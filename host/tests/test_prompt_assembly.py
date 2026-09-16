@@ -590,6 +590,7 @@ def test_all_registered_sections_render_from_assemble_context_only() -> None:
         "runtime-web-capabilities",
         "runtime-environment-variables",
         "runtime-working-directory",
+        "chat-group-workspace",
             "agent-instructions-solution",
             "runtime-connected-computers",
             "runtime-plugin-mcp-capabilities",

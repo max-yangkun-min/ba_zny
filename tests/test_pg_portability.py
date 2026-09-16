@@ -1126,3 +1126,44 @@ def test_pg_trends_timezone_and_cross_year_boundaries() -> None:
     assert next(point for point in week if point["t"] == "2026-12-28")["v"] == 1
     month = collect_trends(sessionmaker, "7d", "month", ["sessions_created"], now=datetime(2027, 1, 2, tzinfo=timezone.utc))["series"][0]["points"]
     assert next(point for point in month if point["t"] == "2027-01")["v"] == 1
+
+
+@pytest.mark.parametrize("operation", ["create", "move"])
+def test_pg_group_join_cannot_race_committed_deletion(tmp_path, operation):
+    """Separate DB transactions model different workers, without process locks."""
+    from concurrent.futures import ThreadPoolExecutor
+    import sqlalchemy as sa
+    from blade_agent.host.db_models import ChatGroupRow
+    from blade_agent.host.sessions.chat_groups import ChatGroupStore
+    from blade_agent.host.sessions.index import SessionIndex
+
+    index = SessionIndex(tmp_path)
+    store = ChatGroupStore(tmp_path)
+    group = store.create("group-user", "共享")
+    if operation == "move":
+        index.create("group-session", "移动", user_id="group-user")
+    engine = index._sessionmaker.kw["bind"]
+    writing = threading.Event()
+
+    def before_write(conn, cursor, statement, parameters, context, executemany):
+        sql = statement.lower()
+        if sql.startswith(("update ", "insert ")):
+            writing.set()
+
+    def join():
+        if operation == "create":
+            return index.create("group-session", "创建", user_id="group-user", chat_group_id=group.id)
+        return index.update_chat_group_id("group-session", group.id)
+
+    sa.event.listen(engine, "before_cursor_execute", before_write)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with engine.begin() as connection:
+                connection.execute(sa.delete(ChatGroupRow).where(ChatGroupRow.id == group.id))
+                future = pool.submit(join)
+                assert writing.wait(5), "membership write did not start"
+            with pytest.raises(ValueError, match="聊天分组不存在"):
+                future.result(timeout=5)
+        assert not index.list(user_id="group-user", chat_group_id=group.id)
+    finally:
+        sa.event.remove(engine, "before_cursor_execute", before_write)

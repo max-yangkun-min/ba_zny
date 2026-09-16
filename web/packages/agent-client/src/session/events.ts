@@ -96,6 +96,8 @@ export interface AgentSessionEvents {
   rewind: { checkpointId: string }
   /** 会话属性（名称、状态、绑定技能等）被服务端更新。 */
   sessionUpdated: {
+    workspacePath?: string
+    chatGroupId?: string | null
     intent?: string
     status?: SessionStatus
     model?: string | null

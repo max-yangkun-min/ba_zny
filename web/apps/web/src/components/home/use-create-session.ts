@@ -20,6 +20,7 @@ interface InternalCreateSessionRequest {
   enable_thinking?: boolean
   solution_id: string
   chat_group_id?: string
+  runtime_type?: "sandbox"
 }
 
 interface CreateSessionResponse {
@@ -87,6 +88,7 @@ export async function createSessionInGroup(groupId: string): Promise<string> {
     model: null,
     solution_id: GENERAL_CHAT_SOLUTION_ID,
     chat_group_id: groupId,
+    runtime_type: "sandbox",
   })
   const now = new Date().toISOString()
   useSessionStore.getState().registerCreatedSession({
@@ -228,6 +230,7 @@ export function useCreateSession() {
             enable_thinking: thinkingEnabled,
           solution_id: GENERAL_CHAT_SOLUTION_ID,
           chat_group_id: chatGroupId,
+          ...(chatGroupId ? { runtime_type: "sandbox" } : {}),
           })
           sessionId = result.session_id
           invalidateChatGroupQueries(chatGroupId)

@@ -748,9 +748,10 @@ class EngineSessionCreateMixin:
         if solution is None or session is None:
             return
         workspace_context = self._workspace_context_for_session(session_id)
-        async with self._workspace_leases.hold(
+        async with self._workspace_leases.hold_movable(
             workspace_context.host_path,
             runtime_binding=workspace_context.lease_binding,
+            shared=await asyncio.to_thread(self._session_manager.uses_group_workspace, session_id),
         ):
             await self._run_solution_init_async(
                 session_id,

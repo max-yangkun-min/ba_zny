@@ -23,6 +23,8 @@ import { useCreateSession } from "../components/home/use-create-session";
 import { PendingConnectorConfigHost } from "../components/home/PendingConnectorConfigHost";
 import { UnifiedShell } from "../components/layout/UnifiedShell";
 import { useSidebarPreference } from "../components/layout/use-sidebar-preference";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
 import type { QuickScenario } from "@/agent";
 
 export function ChatGroupPage() {
@@ -64,6 +66,9 @@ export function ChatGroupPage() {
     },
     enabled: Boolean(groupId),
   });
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteWorkspace, setDeleteWorkspace] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [name, setName] = useState("");
   const [groupNameSaving, setGroupNameSaving] = useState(false);
   const [instructions, setInstructions] = useState("");
@@ -110,13 +115,16 @@ export function ChatGroupPage() {
   }
   async function deleteGroup() {
     const group = groupQuery.data;
-    if (!group || !window.confirm(`确定永久删除分组“${group.name}”及其中的全部会话和工作文件夹吗？此操作不可恢复。`)) return;
+    if (!group || deleting) return;
+    setDeleting(true);
     try {
-      await chatGroupsApi.deleteChatGroup(groupId);
+      await chatGroupsApi.deleteChatGroup(groupId, { deleteWorkspace });
       await queryClient.invalidateQueries({ queryKey: ["chat-groups"] });
       navigate("/chat");
     } catch (error) {
       toast.error(`删除分组失败：${error instanceof Error ? error.message : "请先停止运行中的对话后重试"}`);
+    } finally {
+      setDeleting(false);
     }
   }
   const send = (
@@ -192,8 +200,8 @@ export function ChatGroupPage() {
     }
   }
   async function moveSession(session: SessionInfo, targetGroupId: string | null) {
-    await sessionsApi.updateSession(session.id, { chat_group_id: targetGroupId });
-    useSessionStore.getState().patchSession(session.id, { chat_group_id: targetGroupId });
+    const updated = await sessionsApi.updateSession(session.id, { chat_group_id: targetGroupId });
+    useSessionStore.getState().patchSession(session.id, updated);
     await queryClient.invalidateQueries({ queryKey: ["chat-groups", "sessions", groupId] });
     await queryClient.invalidateQueries({ queryKey: ["chat-groups"] });
     await queryClient.invalidateQueries({ queryKey: ["sessions"] });
@@ -241,7 +249,7 @@ export function ChatGroupPage() {
               <div className="grid h-11 w-11 place-items-center rounded-xl bg-[hsl(var(--muted))]">
                 <Folder size={20} />
               </div>
-              <button type="button" aria-label="永久删除分组" title="永久删除分组" onClick={() => void deleteGroup()} className="rounded-md p-2 text-destructive hover:bg-destructive/10"><Trash2 size={18} /></button>
+              <button type="button" aria-label="永久删除分组" title="永久删除分组" onClick={() => { setDeleteWorkspace(false); setDeleteOpen(true); }} className="rounded-md p-2 text-destructive hover:bg-destructive/10"><Trash2 size={18} /></button>
               <input
                 aria-label="分组名称"
                 value={name}
@@ -357,6 +365,22 @@ export function ChatGroupPage() {
           </section>
         </main>
       </div>
+      <Dialog open={deleteOpen} onOpenChange={(open) => { if (!deleting) setDeleteOpen(open); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>删除分组“{groupQuery.data?.name}”？</DialogTitle>
+            <DialogDescription>分组和其中的全部对话将被删除，无法恢复。默认保留工作文件。</DialogDescription>
+          </DialogHeader>
+          <label className="flex items-start gap-2 text-sm">
+            <input type="checkbox" checked={deleteWorkspace} disabled={deleting} onChange={(event) => setDeleteWorkspace(event.target.checked)} />
+            <span>同时删除工作文件。使用共享目录的其他会话也会失去这些文件。</span>
+          </label>
+          <DialogFooter>
+            <Button variant="outline" disabled={deleting} onClick={() => setDeleteOpen(false)}>取消</Button>
+            <Button variant="destructive" disabled={deleting} onClick={() => void deleteGroup()}>{deleting ? "正在删除…" : "删除"}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </UnifiedShell>
   );
 }

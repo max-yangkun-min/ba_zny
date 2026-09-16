@@ -28,6 +28,14 @@ class Session:
     created_at: str
     raw: dict[str, Any]
 
+    @property
+    def workspace_path(self) -> str | None:
+        return _optional_str(self.raw, "workspace_path")
+
+    @property
+    def chat_group_id(self) -> str | None:
+        return _optional_str(self.raw, "chat_group_id")
+
     @classmethod
     def from_payload(cls, data: dict[str, Any]) -> Session:
         session_id = data.get("id", data.get("session_id", ""))

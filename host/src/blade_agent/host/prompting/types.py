@@ -92,6 +92,7 @@ class ContextServices:
     plugin_mcp_capabilities: ContextFetcher | None = None
     sandbox_agents_md: ContextFetcher | None = None
     group_instruction: ContextFetcher | None = None
+    group_workspace: ContextFetcher | None = None
     # Recall and runtime sources that used to be prefixed onto the user message.
     memory_recall: ContextFetcher | None = None
     skill_recommendations: ContextFetcher | None = None

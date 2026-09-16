@@ -1361,6 +1361,7 @@ export class AgentSocket {
         replay_state?: Record<string, unknown> | null
         project_id?: number
         project_name?: string
+        chat_group_id?: string | null
         workspace_path?: string
       }) => {
         const sessionId = this._resolveSessionId(data)
@@ -1371,8 +1372,10 @@ export class AgentSocket {
           model?: string | null
           bound_skill_id?: string | null
           replay_state?: Record<string, unknown> | null
-          workspace_path?: string
+          chat_group_id?: string | null
+        workspace_path?: string
         } = {}
+        if ("chat_group_id" in data) patch.chat_group_id = data.chat_group_id
         if (typeof data.intent === "string") patch.intent = data.intent
         if (data.status) patch.status = data.status
         if ("model" in data) patch.model = data.model

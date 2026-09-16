@@ -27,7 +27,8 @@ export function getSessionLabel(session: SessionInfo, fallback = "未命名对�
 
 export function isDefaultSessionWorkspace(session: SessionInfo) {
   const workspacePath = session.workspace_path?.replaceAll("\\", "/")
-  return workspacePath?.endsWith(`/智能助手工作空间/${session.id}`) ?? false
+  return (workspacePath?.endsWith(`/智能助手工作空间/${session.id}`) ?? false)
+    || Boolean(session.chat_group_id && workspacePath === `/root/Groups/${session.chat_group_id}`)
 }
 
 export function shouldShowSessionInHistory(session: SessionInfo) {

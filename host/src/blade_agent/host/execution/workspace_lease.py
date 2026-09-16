@@ -68,7 +68,11 @@ class WorkspaceLeaseRegistry:
         workspace: Path,
         *,
         runtime_binding: str = "sandbox",
-    ) -> AsyncIterator[MovableWorkspaceLease]:
+        shared: bool = False,
+    ) -> AsyncIterator[MovableWorkspaceLease | None]:
+        if shared:
+            yield None
+            return
         lease = MovableWorkspaceLease(self, workspace, runtime_binding)
         await lease.acquire()
         try:

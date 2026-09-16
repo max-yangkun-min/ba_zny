@@ -459,7 +459,11 @@ class ChatOrchestrator:
         async def load_tree(_ctx: ContextLoadContext) -> WorkspaceTreeScan:
             return await asyncio.to_thread(_scan_workspace_tree, user_workspace)
 
+        async def load_group_workspace(_ctx: ContextLoadContext) -> str | None:
+            return await asyncio.to_thread(self._session_manager.group_workspace_context, session_id)
+
         services = ContextServices(
+            group_workspace=load_group_workspace,
             user_profile=load_profile,
             environment_keys=load_env_keys,
             workspace_tree=load_tree,
@@ -617,7 +621,21 @@ class ChatOrchestrator:
                 contexts=(),
                 trace=AssemblyTrace(system_sections=(), contexts=()),
             )
-        if load_context is not None and _reuses_frozen_run_context(load_context):
+        reuse_frozen = load_context is not None and _reuses_frozen_run_context(load_context)
+        if reuse_frozen and load_context is not None:
+            from blade_agent.host.prompting.builtin.runtime import load_group_workspace
+            from blade_agent.host.prompting.types import Present
+
+            current_group = await load_group_workspace(load_context)
+            previous_group = load_context.prior.get("chat-group-workspace")
+            if isinstance(current_group, Present) and (
+                previous_group is None or previous_group.value is None
+                or current_group.value.content != previous_group.value.content
+            ):
+                # An explicit move while waiting for an answer starts work in a
+                # different directory. Reload its instructions instead of restoring A.
+                reuse_frozen = False
+        if reuse_frozen and load_context is not None:
             frozen = list(frozen_contexts_from_values(load_context.prior))
             # AskUser 的正文沿用原运行快照，但用户可在这次作答里重新声明或清空
             # 知识库选择；这项显式输入必须覆盖冻结值并进入标准投影。
@@ -1730,8 +1748,13 @@ class ChatOrchestrator:
                 self._set_plan_tracker(request.session_id, plan_progress_tracker)
                 tracker_registered = True
 
-            self._session_manager.index.update_status(
-                request.session_id, SessionStatus.RUNNING
+            await asyncio.to_thread(
+                self._session_manager.index.update_status,
+                request.session_id, SessionStatus.RUNNING,
+                workspace_snapshot=(
+                    getattr(session_info, "workspace_path", None),
+                    getattr(session_info, "chat_group_id", None),
+                ),
             )
             emit(
                 handler,
@@ -1758,9 +1781,17 @@ class ChatOrchestrator:
 
 
             lease_context = self._workspace_context(request.session_id)
+            from blade_agent.host.container_paths import container_group_workspace_path
+
+            group_id = getattr(session_info, "chat_group_id", None)
+            group_workspace = bool(
+                group_id
+                and session_info.workspace_path == container_group_workspace_path(group_id)
+            )
             async with self._workspace_leases.hold_movable(
                 lease_context.host_path,
                 runtime_binding=lease_context.lease_binding,
+                shared=group_workspace,
             ) as acquired_lease:
                 active_workspace_lease = acquired_lease
                 try:

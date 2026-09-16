@@ -17,10 +17,10 @@ from sqlalchemy.exc import IntegrityError
 from .. import db
 from ..session_skill_mutation import SessionSkillMutationCoordinator
 from ._payload_bodies import PayloadBodyStore
+from .chat_groups import claim_group, validate_group_session
 from ..db_models import LlmCallMetric, LlmPayload, ResultFeedbackRow
 from ..db_models import SessionExtraInfo as SessionExtraInfoRow
 from ..db_models import (
-    ChatGroupRow,
     SessionExtraTaskIndex,
     SessionRow,
     SessionRuntimeRow,
@@ -258,6 +258,7 @@ class SessionIndex:
             solution_ref = BuiltinSolutionRef(GENERAL_CHAT_SOLUTION_ID)
             solution_identity = SessionSolutionIdentity.from_source_ref(solution_ref)
             logical_solution_id = GENERAL_CHAT_SOLUTION_ID
+        validate_group_session(chat_group_id, logical_solution_id, template_id)
         if logical_solution_id == GENERAL_CHAT_SOLUTION_ID and biz_role_id is None:
             biz_role_id = "default"
         if solution_identity is not None and template_id:
@@ -280,15 +281,8 @@ class SessionIndex:
         with self._lock, self._sessionmaker() as s:
             chat_group_value: str | None = _clean_optional(chat_group_id)
             if chat_group_value is not None:
-                group = s.execute(
-                    sa.select(ChatGroupRow.id).where(
-                        ChatGroupRow.id == chat_group_value,
-                        ChatGroupRow.user_id == user_id,
-                    )
-                ).scalar_one_or_none()
-                if group is None:
+                if not claim_group(s, chat_group_value, user_id):
                     raise ValueError("聊天分组不存在或正在删除")
-                chat_group_value = str(group)
             s.execute(
                 sa.insert(SessionRow).values(
                     id=session_id,
@@ -522,6 +516,7 @@ class SessionIndex:
         status: SessionStatus,
         *,
         plan_summary: str | None = None,
+        workspace_snapshot: tuple[str | None, str | None] | None = None,
     ) -> None:
         now_str = _now().isoformat()
         values: dict[str, Any] = {"status": status.value, "updated_at": now_str}
@@ -532,11 +527,13 @@ class SessionIndex:
         with self._lock, self._sessionmaker() as s:
             if status != SessionStatus.COMPLETED:
                 db.lock_session_transaction(s, session_id)
-            s.execute(
-                sa.update(SessionRow)
-                .where(SessionRow.id == session_id)
-                .values(**values)
-            )
+            conditions = [SessionRow.id == session_id]
+            if workspace_snapshot is not None:
+                path, group_id = workspace_snapshot
+                conditions.extend((SessionRow.workspace_path == path, SessionRow.chat_group_id == group_id))
+            result = s.execute(sa.update(SessionRow).where(*conditions).values(**values))
+            if workspace_snapshot is not None and db.rowcount(result) != 1:
+                raise ValueError("准备期间工作目录或分组已变化，请重新发送消息")
             s.commit()
 
     def update_template_id(self, session_id: str, template_id: str) -> None:
@@ -557,15 +554,39 @@ class SessionIndex:
             )
             s.commit()
 
-    def update_chat_group_id(self, session_id: str, chat_group_id: str | None) -> SessionInfo | None:
+    def update_chat_group_id(
+        self,
+        session_id: str,
+        chat_group_id: str | None,
+        *,
+        workspace_path: str | None = None,
+    ) -> SessionInfo | None:
         with self._lock, self._sessionmaker() as s:
+            if chat_group_id is not None:
+                user_id = s.execute(sa.select(SessionRow.user_id).where(
+                    SessionRow.id == session_id
+                )).scalar_one_or_none()
+                if user_id is None:
+                    return None
+                if not claim_group(s, chat_group_id, user_id):
+                    raise ValueError("聊天分组不存在或正在删除")
             result = s.execute(
                 sa.update(SessionRow)
-                .where(SessionRow.id == session_id)
-                .values(chat_group_id=chat_group_id)
+                .where(SessionRow.id == session_id, SessionRow.status != SessionStatus.RUNNING.value)
+                .values(
+                    chat_group_id=chat_group_id,
+                    **(
+                        {"workspace_path": workspace_path}
+                        if workspace_path is not None
+                        else {}
+                    ),
+                )
             )
             if db.rowcount(result) == 0:
+                exists = s.execute(sa.select(SessionRow.id).where(SessionRow.id == session_id)).first()
                 s.rollback()
+                if exists is not None:
+                    raise ValueError("请等待当前对话运行结束后再移动分组")
                 return None
             s.commit()
         return self.get(session_id)
@@ -590,11 +611,17 @@ class SessionIndex:
         with self._lock, self._sessionmaker() as s:
             result = s.execute(
                 sa.update(SessionRow)
-                .where(SessionRow.id == session_id)
+                .where(
+                    SessionRow.id == session_id,
+                    sa.or_(SessionRow.chat_group_id.is_(None), SessionRow.workspace_path == cleaned),
+                )
                 .values(workspace_path=cleaned, updated_at=_now().isoformat())
             )
             if db.rowcount(result) == 0:
+                exists = s.execute(sa.select(SessionRow.id).where(SessionRow.id == session_id)).first()
                 s.rollback()
+                if exists is not None:
+                    raise ValueError("分组会话不能单独切换工作目录，请先移出分组")
                 return None
             row = s.execute(
                 sa.select(*_SELECT_COLUMNS).where(SessionRow.id == session_id)
@@ -1460,10 +1487,18 @@ class SessionIndex:
                 raise
         return feedback
 
-    def delete(self, session_id: str, *, runtime_generation: int | None = None) -> bool:
+    def delete(self, session_id: str, *, runtime_generation: int | None = None, expected_chat_group_id: str | None = None) -> bool:
         with self._plugin_mutations.lock(self._plugin_lock_root(session_id)), self._lock, self._sessionmaker() as s:
             self._sequence_blocks.pop(session_id, None)
             db.lock_session_transaction(s, session_id)
+            if expected_chat_group_id is not None:
+                claimed = s.execute(sa.update(SessionRow).where(
+                    SessionRow.id == session_id,
+                    SessionRow.chat_group_id == expected_chat_group_id,
+                    SessionRow.status != SessionStatus.RUNNING.value,
+                ).values(chat_group_id=SessionRow.chat_group_id))
+                if db.rowcount(claimed) != 1:
+                    raise ValueError("会话已移出分组、开始运行或已删除，请刷新后重试")
             if runtime_generation is not None:
                 closed = s.execute(sa.update(SessionRuntimeRow).where(
                     SessionRuntimeRow.session_id == session_id,

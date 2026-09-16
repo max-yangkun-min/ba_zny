@@ -354,7 +354,7 @@ export function UnifiedSidebar({
 
   async function moveSessionToGroup(sessionId: string, groupId: string | null) {
     const updated = await sessionsApi.updateSession(sessionId, { chat_group_id: groupId })
-    patchSession(sessionId, { chat_group_id: updated.chat_group_id })
+    patchSession(sessionId, updated)
     await queryClient.invalidateQueries({ queryKey: ["sessions"] })
     await queryClient.invalidateQueries({ queryKey: ["chat-groups", "sessions"] })
     await queryClient.invalidateQueries({ queryKey: ["chat-groups"] })

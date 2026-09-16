@@ -32,6 +32,8 @@ class ChatSendPayload(TypedDict):
 
 
 class CreateSessionPayload(TypedDict, total=False):
+    chat_group_id: str
+    runtime_type: Literal["sandbox", "daemon", "native"]
     intent: str
     solution_id: str
     solution_ref: dict[str, str]

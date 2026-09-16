@@ -2,18 +2,38 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from collections.abc import Sequence
 from uuid import uuid4
 import sqlalchemy as sa
 from .. import db
 from ..db_models import ChatGroupRow, SessionRow
 from ._index_models import ChatGroup
+from ..solutions.constants import GENERAL_CHAT_SOLUTION_ID
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
-def _group(row: sa.Row[tuple[object, ...]], count: int = 0) -> ChatGroup:
+def _group(row: Sequence[object], count: int = 0) -> ChatGroup:
     group_id, user_id, name, instructions, created_at, updated_at = row
     return ChatGroup(id=str(group_id), user_id=str(user_id), name=str(name), instructions=str(instructions or ""), created_at=datetime.fromisoformat(str(created_at).replace("Z", "+00:00")), updated_at=datetime.fromisoformat(str(updated_at).replace("Z", "+00:00")), session_count=count)
+
+def validate_group_session(group_id: str | None, solution_id: str | None, template_id: str | None) -> None:
+    if group_id is not None and (
+        solution_id not in (None, "", GENERAL_CHAT_SOLUTION_ID)
+        or template_id not in (None, "", "default")
+    ):
+        raise ValueError("工厂/Solution 会话不能加入聊天分组")
+
+
+def claim_group(session, group_id: str, user_id: str) -> bool:
+    """Serialize membership writes and deletion across workers, including SQLite."""
+    result = session.execute(
+        sa.update(ChatGroupRow)
+        .where(ChatGroupRow.id == group_id, ChatGroupRow.user_id == user_id)
+        .values(updated_at=ChatGroupRow.updated_at)
+    )
+    return bool(db.rowcount(result))
+
 
 class ChatGroupStore:
     def __init__(self, workspace) -> None:
@@ -55,6 +75,12 @@ class ChatGroupStore:
 
     def delete(self, group_id: str, user_id: str) -> bool:
         with self._sessionmaker() as session:
+            if not claim_group(session, group_id, user_id):
+                return False
+            if session.execute(sa.select(SessionRow.id).where(
+                SessionRow.chat_group_id == group_id
+            ).limit(1)).first() is not None:
+                raise ValueError("分组中出现了新的对话，请重试删除。")
             result = session.execute(sa.delete(ChatGroupRow).where(ChatGroupRow.id == group_id, ChatGroupRow.user_id == user_id))
             session.commit()
         return bool(db.rowcount(result))

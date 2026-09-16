@@ -343,6 +343,8 @@ export namespace SessionCreatedPayloadSchema {
 export type SessionCreatedPayload = SessionCreatedPayloadSchema.SessionCreatedPayload
 
 export namespace SessionUpdatedPayloadSchema {
+  export type WorkspacePath = (string | null)
+  export type ChatGroupId = (string | null)
   export type SessionId = string
   export type Model = (string | null)
   export type ReplayState = ({
@@ -353,6 +355,8 @@ export namespace SessionUpdatedPayloadSchema {
   export type ProjectName = (string | null)
 
   export interface SessionUpdatedPayload {
+  workspace_path?: WorkspacePath
+  chat_group_id?: ChatGroupId
   session_id: SessionId
   model?: Model
   replay_state?: ReplayState

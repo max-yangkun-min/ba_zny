@@ -1240,6 +1240,8 @@ export class AgentSession {
 
   /** @internal */
   _handleSessionUpdated(data: {
+    workspace_path?: string
+    chat_group_id?: string | null
     intent?: string
     status?: SessionStatus
     model?: string | null
@@ -1254,6 +1256,8 @@ export class AgentSession {
       this.update((s) => ({ ...s, replay }))
     }
     this.emitter.emit("sessionUpdated", {
+      workspacePath: data.workspace_path,
+      chatGroupId: data.chat_group_id,
       intent: data.intent,
       status: data.status,
       model: data.model,

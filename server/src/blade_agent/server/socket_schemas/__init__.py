@@ -196,6 +196,8 @@ class ChatStart(_AllowExtraModel):
 
 
 class SessionUpdated(_AllowExtraModel):
+    workspace_path: str | None = None
+    chat_group_id: str | None = None
     session_id: str
     model: str | None = None
     replay_state: dict[str, Any] | None = None

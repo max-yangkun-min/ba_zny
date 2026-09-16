@@ -104,6 +104,7 @@ class BladeAgentClient:
         offset: int = 0,
         template_id_prefix: str | None = None,
         q: str | None = None,
+        chat_group_id: str | None = None,
     ) -> list[Session]:
         return (
             await self.list_sessions_page(
@@ -111,6 +112,7 @@ class BladeAgentClient:
                 offset=offset,
                 template_id_prefix=template_id_prefix,
                 q=q,
+                chat_group_id=chat_group_id,
             )
         ).items
 
@@ -121,12 +123,15 @@ class BladeAgentClient:
         offset: int = 0,
         template_id_prefix: str | None = None,
         q: str | None = None,
+        chat_group_id: str | None = None,
     ) -> SessionPage:
         params: dict[str, Any] = {"limit": limit, "offset": offset}
         if template_id_prefix:
             params["template_id_prefix"] = template_id_prefix
         if q:
             params["q"] = q.strip()
+        if chat_group_id is not None:
+            params["chat_group_id"] = chat_group_id
         payload = await self._rest.get_json("/api/sessions", params=params)
         if isinstance(payload, list):
             payload = {"items": payload, "total": len(payload), "limit": limit, "offset": offset}
@@ -234,11 +239,47 @@ class BladeAgentClient:
             return await self.set_session_env(session.id, profile.env)
         return session
 
-    async def delete_session(self, session_id: str) -> dict[str, Any]:
-        payload = await self._rest.delete_json(f"/api/sessions/{session_id}")
+    async def delete_session(
+        self, session_id: str, *, delete_workspace: bool = False
+    ) -> dict[str, Any]:
+        query = "?delete_workspace=true" if delete_workspace else ""
+        payload = await self._rest.delete_json(f"/api/sessions/{session_id}{query}")
         if not isinstance(payload, dict):
             raise TypeError(f"unexpected delete session response: {type(payload).__name__}")
         return payload
+
+    async def list_chat_groups(self) -> list[dict[str, Any]]:
+        return await self._rest.get_json("/api/chat-groups")
+
+    async def create_chat_group(
+        self, name: str, *, instructions: str = ""
+    ) -> dict[str, Any]:
+        return await self._rest.post_json(
+            "/api/chat-groups", json={"name": name, "instructions": instructions}
+        )
+
+    async def update_chat_group(
+        self, group_id: str, *, name: str | None = None, instructions: str | None = None
+    ) -> dict[str, Any]:
+        body = {
+            key: value
+            for key, value in {"name": name, "instructions": instructions}.items()
+            if value is not None
+        }
+        return await self._rest.patch_json(f"/api/chat-groups/{group_id}", json=body)
+
+    async def delete_chat_group(
+        self, group_id: str, *, delete_workspace: bool = False
+    ) -> dict[str, Any]:
+        query = "?delete_workspace=true" if delete_workspace else ""
+        return await self._rest.delete_json(f"/api/chat-groups/{group_id}{query}")
+
+    async def move_session_to_group(self, session_id: str, group_id: str | None) -> Session:
+        """Switch the idle sandbox session's directory without moving files."""
+        payload = await self._rest.patch_json(
+            f"/api/sessions/{session_id}", json={"chat_group_id": group_id}
+        )
+        return Session.from_payload(payload)
 
     async def set_session_env(self, session_id: str, env: dict[str, str]) -> Session:
         payload = await self._rest.put_json(f"/api/sessions/{session_id}/env", json={"env": env})

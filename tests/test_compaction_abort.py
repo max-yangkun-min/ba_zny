@@ -169,7 +169,7 @@ class _RecordingIndex:
     def get(self, session_id: str) -> _SessionInfo | None:
         return self._session_info if session_id == "session-1" else None
 
-    def update_status(self, session_id: str, status: SessionStatus, *, plan_summary: str | None = None) -> None:
+    def update_status(self, session_id: str, status: SessionStatus, *, plan_summary: str | None = None, workspace_snapshot: tuple[str | None, str | None] | None = None) -> None:
         del plan_summary
         assert session_id == "session-1"
         self.status_updates.append(status)

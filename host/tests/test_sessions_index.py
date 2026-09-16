@@ -4,6 +4,7 @@ import sqlite3
 from pathlib import Path
 
 from blade_agent.host.sessions.index import SessionIndex
+from blade_agent.host.sessions.chat_groups import ChatGroupStore
 
 
 def test_create_and_read_is_persistent(tmp_path: Path) -> None:
@@ -23,11 +24,12 @@ def test_update_chat_group_id_round_trip(tmp_path: Path) -> None:
     index = SessionIndex(tmp_path)
     index.create("session", "chat", user_id="user")
 
-    moved = index.update_chat_group_id("session", "group")
-    assert moved is not None and moved.chat_group_id == "group"
+    group = ChatGroupStore(tmp_path).create("user", "group")
+    moved = index.update_chat_group_id("session", group.id)
+    assert moved is not None and moved.chat_group_id == group.id
     removed = index.update_chat_group_id("session", None)
     assert removed is not None and removed.chat_group_id is None
-    assert index.update_chat_group_id("missing", "group") is None
+    assert index.update_chat_group_id("missing", group.id) is None
 
 
 def test_existing_table_is_altered_with_is_persistent(tmp_path: Path) -> None:

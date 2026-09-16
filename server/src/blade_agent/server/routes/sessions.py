@@ -19,11 +19,13 @@ from pydantic import BaseModel, Field, model_validator
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import PlainTextResponse
 
+from ._group_workspace_files import remove_group_workspace
+
 from blade_agent.host import app_domain
 from blade_agent.host.projections import ProjectionBuilder, visible_history_entries
 from blade_agent.host.prompting.context_projector import strip_internal_context_fields
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
-from blade_agent.host.container_paths import container_workspace_path
+from blade_agent.host.container_paths import container_workspace_path, container_group_workspace_path
 from blade_agent.host.db import get_host_id
 from blade_agent.host.example_sessions import ensure_user_examples_imported
 from blade_agent.host.agent_board import (
@@ -34,6 +36,7 @@ from blade_agent.host.agent_board import (
 from blade_agent.host._engine_helpers import short_session_id
 from blade_agent.host.sessions import SessionStatus, TemplateId, is_daemon_backed
 from blade_agent.host.sessions.compaction import CompactionSkipped
+from blade_agent.host.sessions.chat_groups import validate_group_session
 from blade_agent.host.sessions.history import FILE_REF_PREFIX
 from blade_agent.host.sessions.runtime_index import RuntimeLifecycleError
 from blade_agent.host.solutions.constants import (
@@ -1068,6 +1071,11 @@ async def _resolve_session_solution_input(
         raise
 
 
+def _validate_group_runtime(group_id: str | None, runtime_type: str) -> None:
+    if group_id is not None and runtime_type != "sandbox":
+        raise HTTPException(409, "共享分组仅支持沙盒会话")
+
+
 @router.post("")
 async def create_session(
     body: CreateSessionRequest, user_id: str = Depends(get_current_user_id)
@@ -1075,7 +1083,9 @@ async def create_session(
     engine = get_engine()
     if body.chat_group_id is not None:
         group_store = getattr(engine, "_chat_group_store", None)
-        if group_store is None or group_store.get(body.chat_group_id, user_id) is None:
+        if group_store is None or await asyncio.to_thread(
+            group_store.get, body.chat_group_id, user_id
+        ) is None:
             raise HTTPException(404, "聊天分组不存在")
 
     async def _create_off_loop(*args: Any, **kwargs: Any) -> Any:
@@ -1156,6 +1166,7 @@ async def create_session(
                 runtime_type = "sandbox"
         if runtime_type not in {"sandbox", "daemon", "native"}:
             raise HTTPException(422, "runtime_type 必须是 sandbox、daemon 或 native")
+        _validate_group_runtime(body.chat_group_id, runtime_type)
         session_depth = guard_session_creation(engine, user_id, body, runtime_type)
         if is_daemon_backed(runtime_type):
             if not runtime_daemon_id:
@@ -1993,37 +2004,110 @@ def update_session_env(
 
 
 @router.patch("/{session_id}")
-def update_session(
+async def update_session(
     session_id: str,
     body: UpdateSessionRequest,
     user_id: str = Depends(get_current_user_id),
 ):
     engine = get_engine()
-    _get_owned_session(engine, session_id, user_id)
-    current = engine.get_session(session_id)
-    if current is None:
-        raise HTTPException(404, "Session not found")
-    if "chat_group_id" in body.model_fields_set:
-        if body.chat_group_id is not None and get_agent_board_store().get_by_session(session_id) is not None:
-            raise HTTPException(409, "工厂项目会话不能移动到聊天分组")
-        # Factory/solution sessions have their own project scope and cannot be
-        # mixed with ordinary chat groups.
-        if body.chat_group_id is not None and (current.solution_id not in (None, "", GENERAL_CHAT_SOLUTION_ID) or (
-            current.template_id not in (None, "", "default")
-        )):
-            raise HTTPException(409, "工厂会话不能移动到聊天分组")
-        if body.chat_group_id is not None:
-            group_store = getattr(engine, "_chat_group_store", None)
-            if group_store is None or group_store.get(body.chat_group_id, user_id) is None:
-                raise HTTPException(404, "聊天分组不存在")
-    if body.intent is not None:
-        engine.session_manager.update_intent(session_id, body.intent.strip())
-    if "chat_group_id" in body.model_fields_set:
-        updated = engine.session_manager.update_chat_group_id(session_id, body.chat_group_id)
+
+    def validate_move():
+        _get_owned_session(engine, session_id, user_id)
+        current = engine.get_session(session_id)
+        if current is None:
+            raise HTTPException(404, "Session not found")
+        if "chat_group_id" in body.model_fields_set:
+            if (
+                body.chat_group_id is not None
+                and get_agent_board_store().get_by_session(session_id) is not None
+            ):
+                raise HTTPException(409, "工厂项目会话不能移动到聊天分组")
+            try:
+                validate_group_session(body.chat_group_id, current.solution_id, current.template_id)
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from exc
+            if body.chat_group_id is not None:
+                group_store = getattr(engine, "_chat_group_store", None)
+                if (
+                    group_store is None
+                    or group_store.get(body.chat_group_id, user_id) is None
+                ):
+                    raise HTTPException(404, "聊天分组不存在")
+        return current
+
+    current = await asyncio.to_thread(validate_move)
+    if (
+        "chat_group_id" in body.model_fields_set
+        and body.chat_group_id != current.chat_group_id
+    ):
+        binding = await asyncio.to_thread(get_session_runtime_index().get, session_id)
+        if binding is not None and is_daemon_backed(binding.runtime_type):
+            raise HTTPException(409, "共享分组仅支持沙盒会话")
+        if (
+            current.status.value == "running"
+            or session_id in engine.running_chat_session_ids()
+        ):
+            raise HTTPException(409, "请等待当前对话运行结束后再移动分组")
+        await engine.ensure_user_home_async(user_id)
+
+        def move():
+            manager = engine.session_manager
+            target = (
+                manager.group_workspace(user_id, body.chat_group_id)
+                if body.chat_group_id
+                else manager.default_workspace_for_session(session_id)
+            )
+            if target is None or target.is_symlink():
+                raise ValueError("工作目录不是可用的普通文件夹")
+            target.mkdir(parents=True, exist_ok=True)
+            updated = manager.update_chat_group_id(session_id, body.chat_group_id)
+            try:
+                engine.rebind_session_workspace(session_id)
+            except Exception:
+                manager.index.update_chat_group_id(
+                    session_id,
+                    current.chat_group_id,
+                    workspace_path=current.workspace_path,
+                )
+                engine.rebind_session_workspace(session_id)
+                raise
+            return updated
+
+        try:
+            updated = await asyncio.to_thread(move)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
         if updated is None:
             raise HTTPException(404, "Session not found")
-    session = _get_session_or_404(engine, session_id)
-    return _session_to_dict(session, user_id)
+        from blade_agent.server.deps import get_socketio_server
+
+        sio = get_socketio_server()
+        await sio.emit(
+            "session:updated",
+            {
+                "session_id": session_id,
+                "chat_group_id": updated.chat_group_id,
+                "workspace_path": updated.workspace_path,
+            },
+            room=session_id,
+        )
+        await sio.emit(
+            "workspace:files_changed", {"session_id": session_id}, room=session_id
+        )
+        from blade_agent.server.workspace_watchers import rebind_active_workspace_watcher
+
+        workspace = await asyncio.to_thread(engine.get_session_sandbox, session_id)
+        if isinstance(workspace, Path):
+            await rebind_active_workspace_watcher(session_id, workspace)
+    if body.intent is not None:
+        await asyncio.to_thread(
+            engine.session_manager.update_intent, session_id, body.intent.strip()
+        )
+
+    def response():
+        return _session_to_dict(_get_session_or_404(engine, session_id), user_id)
+
+    return await asyncio.to_thread(response)
 
 
 @router.patch("/{session_id}/pin")
@@ -2046,16 +2130,27 @@ async def delete_session(
     delete_workspace: bool = Query(False),
     user_id: str = Depends(get_current_user_id),
 ):
+    return await delete_session_owned(session_id, delete_workspace=delete_workspace, user_id=user_id)
+
+
+async def delete_session_owned(
+    session_id: str, *, delete_workspace: bool, user_id: str,
+    expected_chat_group_id: str | None = None,
+):
     engine = get_engine()
     session = engine.get_session(session_id)
     if not session:
         raise HTTPException(404, "Session not found")
     if session.user_id != user_id:
         raise HTTPException(403, "Access denied")
+    if expected_chat_group_id is not None and session.chat_group_id != expected_chat_group_id:
+        raise HTTPException(409, "会话已移出分组，请刷新后重试")
     workspace_to_delete: Path | None = None
     daemon_workspace_to_delete: tuple[str, str] | None = None
     if delete_workspace:
-        expected = container_workspace_path(session_id)
+        expected = (container_group_workspace_path(session.chat_group_id)
+                    if session.chat_group_id and session.workspace_path == container_group_workspace_path(session.chat_group_id)
+                    else container_workspace_path(session_id))
         runtime_binding = get_session_runtime_index().get(session_id)
         if (
             runtime_binding is not None
@@ -2079,9 +2174,15 @@ async def delete_session(
             daemon_workspace_to_delete = (runtime_binding.daemon_id, expected)
         else:
             await engine.ensure_user_home_async(user_id)
-            workspace_to_delete = engine.session_manager.default_workspace_for_session(
-                session_id
-            )
+            if session.chat_group_id and expected == container_group_workspace_path(session.chat_group_id):
+                try:
+                    workspace_to_delete = await asyncio.to_thread(
+                        engine.session_manager.group_workspace, user_id, session.chat_group_id
+                    )
+                except ValueError as exc:
+                    raise HTTPException(409, str(exc)) from exc
+            else:
+                workspace_to_delete = engine.session_manager.default_workspace_for_session(session_id)
             if workspace_to_delete is None or workspace_to_delete.is_symlink():
                 raise HTTPException(
                     409,
@@ -2096,6 +2197,8 @@ async def delete_session(
         if board_store is not None
         else None
     )
+    if expected_chat_group_id is not None and container is not None:
+        raise HTTPException(409, "项目会话不能通过聊天分组删除，请先移出分组")
     if container is not None:
         from ._agent_board_task_runs import stop_container_board_work
 
@@ -2111,12 +2214,18 @@ async def delete_session(
             )
     # 关掉该会话在沙盒浏览器里的标签组：持久沙盒的 Chrome 按用户共享，删会话不清
     # 标签的话，这些无人再可见的 tab（renderer 进程）会一直吃内存。尽力而为不阻塞。
-    await _close_session_browser_tabs(session_id, user_id)
+    if expected_chat_group_id is None:
+        await _close_session_browser_tabs(session_id, user_id)
     try:
-        deleted = await engine.delete_session_async(session_id)
+        condition = ({"expected_chat_group_id": expected_chat_group_id} if expected_chat_group_id is not None else {})
+        deleted = await engine.delete_session_async(session_id, **condition)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     except RuntimeLifecycleError as exc:
         raise HTTPException(503, str(exc)) from exc
     if deleted:
+        if expected_chat_group_id is not None:
+            await _close_session_browser_tabs(session_id, user_id)
         # A failed close leaves the session usable; do not revoke its runtime
         # inputs before the database deletion has actually committed.
         get_runtime_env_store().clear(session_id)
@@ -2150,9 +2259,18 @@ async def delete_session(
                 str(response.get("error") or "会话已删除，但桌面工作文件夹删除失败"),
             )
         workspace_deleted = True
-    if deleted and workspace_to_delete is not None and workspace_to_delete.exists():
-        await asyncio.to_thread(shutil.rmtree, workspace_to_delete)
-        workspace_deleted = True
+    if deleted and workspace_to_delete is not None:
+        def remove_workspace_files() -> bool:
+            if not workspace_to_delete.exists():
+                return False
+            if session.chat_group_id and session.workspace_path == container_group_workspace_path(session.chat_group_id):
+                # Other sessions still use this cwd and watch this directory.
+                # Explicit file deletion clears its contents, not the group root.
+                return remove_group_workspace(workspace_to_delete, keep_root=True)
+            else:
+                shutil.rmtree(workspace_to_delete)
+            return True
+        workspace_deleted = await asyncio.to_thread(remove_workspace_files)
     if deleted:
         try:
             from ..deps import get_search_index_runtime

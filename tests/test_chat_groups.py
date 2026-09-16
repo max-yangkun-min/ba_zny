@@ -115,3 +115,28 @@ def test_session_payload_omits_legacy_chat_project_id(tmp_path: Path) -> None:
 
     assert payload["chat_group_id"] == "grp-1"
     assert "chat_project_id" not in payload
+
+
+@pytest.mark.asyncio
+async def test_group_delete_finishes_cleanup_after_request_cancellation(monkeypatch):
+    import asyncio
+    from blade_agent.server.routes import chat_groups
+
+    started, finish = asyncio.Event(), asyncio.Event()
+    cleaned = []
+
+    async def delete(group_id, user_id, delete_workspace):
+        started.set()
+        await finish.wait()
+        cleaned.append(group_id)
+        return {"deleted": True}
+
+    monkeypatch.setattr(chat_groups, "_delete_chat_group_locked", delete)
+    pending = asyncio.create_task(chat_groups.delete_chat_group("group", False, "user"))
+    await asyncio.wait_for(started.wait(), 1)
+    pending.cancel()
+    finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    assert cleaned == ["group"]
+    assert not chat_groups._GROUP_DELETE_LOCKS

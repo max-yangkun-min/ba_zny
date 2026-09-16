@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import ntpath
 import shlex
@@ -77,7 +78,7 @@ class WorkspaceToolProvider:
                 description=(
                     "永久改变当前独立 Session 的整个工作目录。这是会同时影响后续聊天、"
                     "文件树、预览和项目创建的重操作，只有用户明确要求永久切换目录时才调用。"
-                    "已经属于 Project 的 Session 不允许切换；临时查看其他目录请使用 Bash 内 cd。"
+                    "已经属于 Project 或聊天分组的 Session 不允许切换；临时查看其他目录请使用 Bash 内 cd。"
                     "必须显式填写是否复制当前目录的全部文件。"
                 ),
                 parameters={
@@ -127,6 +128,10 @@ class WorkspaceToolProvider:
             return _error(
                 "当前会话已属于项目，不能切换项目工作目录；请创建或导入另一个项目。"
             )
+
+        session = await asyncio.to_thread(self._session_manager.index.get, context.session_id)
+        if session is not None and session.chat_group_id is not None:
+            return _error("当前会话使用分组共享目录；请先移出分组再永久切换目录。临时访问其他目录可在 Bash 中使用 cd。")
 
         windows = _is_windows_path(requested)
         normalized_result = await self._command_runner.run_command(

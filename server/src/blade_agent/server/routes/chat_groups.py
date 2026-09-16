@@ -5,23 +5,18 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 import asyncio
-import shutil
-import logging
-from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException
+from ._group_workspace_files import remove_group_workspace
+
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, field_validator
 
 from blade_agent.server.deps import get_current_user_id, get_engine, get_session_service_route_store, get_session_computer_store
-from blade_agent.server.deps import get_daemon_registry, get_session_runtime_index, get_runtime_env_store, get_agent_board_store_optional
-from blade_agent.host.sessions import is_daemon_backed
-from blade_agent.host.container_paths import container_workspace_path
-from blade_agent.server.routes.sessions import _close_session_browser_tabs
+from blade_agent.host.container_paths import container_group_workspace_path
 from blade_agent.server.session_service_routes import current_service_url_from_env
 from blade_agent.server.session_route_proxy import _same_service
 
 router = APIRouter(prefix="/api/chat-groups", tags=["chat-groups"])
-logger = logging.getLogger(__name__)
 @dataclass
 class _GroupDeleteLock:
     lock: asyncio.Lock
@@ -96,6 +91,7 @@ def _serialize(group: Any) -> dict[str, Any]:
         "created_at": group.created_at,
         "updated_at": group.updated_at,
         "session_count": group.session_count,
+        "workspace_path": container_group_workspace_path(group.id),
     }
 
 
@@ -105,8 +101,28 @@ def list_chat_groups(user_id: str = Depends(get_current_user_id)):
 
 
 @router.post("")
-def create_chat_group(body: ChatGroupCreate, user_id: str = Depends(get_current_user_id)):
-    return _serialize(_store(get_engine()).create(user_id, body.name, body.instructions))
+async def create_chat_group(
+    body: ChatGroupCreate, user_id: str = Depends(get_current_user_id)
+):
+    engine = get_engine()
+    await engine.ensure_user_home_async(user_id)
+
+    def create():
+        store = _store(engine)
+        group = store.create(user_id, body.name, body.instructions)
+        try:
+            engine.session_manager.group_workspace(user_id, group.id).mkdir(
+                parents=True, exist_ok=True
+            )
+        except Exception:
+            store.delete(group.id, user_id)
+            raise
+        return _serialize(group)
+
+    try:
+        return await asyncio.to_thread(create)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.patch("/{group_id}")
@@ -129,7 +145,11 @@ def update_chat_group(
 
 
 @router.delete("/{group_id}")
-async def delete_chat_group(group_id: str, user_id: str = Depends(get_current_user_id)):
+async def delete_chat_group(
+    group_id: str,
+    delete_workspace: bool = Query(False),
+    user_id: str = Depends(get_current_user_id),
+):
     key = f"{user_id}:{group_id}"
     entry = _GROUP_DELETE_LOCKS.get(key)
     if entry is None:
@@ -138,116 +158,85 @@ async def delete_chat_group(group_id: str, user_id: str = Depends(get_current_us
     entry.users += 1
     try:
         async with entry.lock:
-            return await _delete_chat_group_locked(group_id, user_id)
+            pending = asyncio.create_task(_delete_chat_group_locked(group_id, user_id, delete_workspace))
+            try:
+                return await asyncio.shield(pending)
+            except asyncio.CancelledError:
+                from blade_agent.host.resources.runtime import _drain
+
+                await _drain(pending)
+                raise
     finally:
         entry.users -= 1
         if entry.users == 0 and not entry.lock.locked():
             _GROUP_DELETE_LOCKS.pop(key, None)
 
 
-async def _delete_chat_group_locked(group_id: str, user_id: str):
+async def _delete_chat_group_locked(
+    group_id: str, user_id: str, delete_workspace: bool
+):
+    from blade_agent.server.routes.sessions import delete_session_owned
+
     engine = get_engine()
     store = _store(engine)
-    if store.get(group_id, user_id) is None:
+    if await asyncio.to_thread(store.get, group_id, user_id) is None:
         raise HTTPException(404, "聊天分组不存在")
-    sessions = engine.session_manager.index.list(user_id=user_id, chat_group_id=group_id)
-    await engine.ensure_user_home_async(user_id)
+    sessions = await asyncio.to_thread(
+        engine.session_manager.index.list, user_id=user_id, chat_group_id=group_id
+    )
     route_store = get_session_service_route_store()
     if route_store is not None:
         for session in sessions:
             target = route_store.target_for_session(session.id)
             current = current_service_url_from_env()
-            if target is not None and current is not None and not _same_service(target.service_url, current):
-                raise HTTPException(409, "分组中有由其他服务负责的对话，请在所属服务上删除。")
-    running_ids = getattr(engine, "running_chat_session_ids", lambda: set())()
-    live_ids = set(running_ids)
-    if any(s.status.value in {"running", "streaming"} or s.id in live_ids for s in sessions):
+            if (
+                target is not None
+                and current is not None
+                and not _same_service(target.service_url, current)
+            ):
+                raise HTTPException(
+                    409, "分组中有由其他服务负责的对话，请在所属服务上删除。"
+                )
+    live_ids = set(engine.running_chat_session_ids())
+    if any(s.status.value == "running" or s.id in live_ids for s in sessions):
         raise HTTPException(409, "分组中有对话正在运行，请先停止后再删除。")
-    for session in sessions:
-        workspace = engine.session_manager.default_workspace_for_session(session.id)
-        if workspace is not None and workspace.is_symlink():
-            raise HTTPException(409, "分组中有自定义工作文件夹，请先在会话中处理后再删除。")
+    group_workspace = None
+    if delete_workspace:
+        await engine.ensure_user_home_async(user_id)
+        try:
+            group_workspace = await asyncio.to_thread(
+                engine.session_manager.group_workspace, user_id, group_id
+            )
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
     deleted_sessions = 0
     for session in sessions:
-        board_store = get_agent_board_store_optional()
-        container = board_store.get_by_owner_session(session.id) if board_store is not None else None
-        if container is not None:
-            from ._agent_board_task_runs import stop_container_board_work
-            _stopped, stop_failures = await stop_container_board_work(container.id, session.id)
-            if stop_failures:
-                raise HTTPException(409, "分组中有任务正在运行，请先停止后再删除。")
-        get_runtime_env_store().clear(session.id)
-        await _close_session_browser_tabs(session.id, user_id)
-        binding = get_session_runtime_index().get(session.id)
-        workspace: Path | None = None
-        daemon_workspace: tuple[str, str] | None = None
-        if binding is not None and is_daemon_backed(binding.runtime_type) and binding.daemon_id and binding.blade_home:
-            daemon_workspace = (binding.daemon_id, binding.blade_home)
-            if session.workspace_path and session.workspace_path != binding.blade_home:
-                raise HTTPException(409, "分组中有自定义工作文件夹，请先在会话中处理后再删除。")
-        else:
-            workspace = engine.session_manager.default_workspace_for_session(session.id)
-            if workspace is not None and workspace.is_symlink():
-                raise HTTPException(409, "默认工作文件夹不是可直接删除的普通文件夹")
-            if workspace is not None and session.workspace_path and session.workspace_path != container_workspace_path(session.id):
-                raise HTTPException(409, "分组中有自定义工作文件夹，请先在会话中处理后再删除。")
+        result = await delete_session_owned(
+            session.id,
+            # Clear the shared root only after the atomic membership check below.
+            # A concurrently added member must retain its files when deletion fails.
+            delete_workspace=(
+                delete_workspace
+                and session.workspace_path != container_group_workspace_path(group_id)
+            ),
+            user_id=user_id,
+            expected_chat_group_id=group_id,
+        )
         try:
-            get_session_computer_store().delete_by_session(session.id)
+            await asyncio.to_thread(
+                get_session_computer_store().delete_by_session, session.id
+            )
         except Exception as exc:
-            raise HTTPException(502, "会话关联的远程电脑清理失败，请重试删除分组。") from exc
-        staged: Path | None = None
-        if workspace is not None and workspace.exists():
-            staged = workspace.with_name(f".deleting-{session.id}")
-            try:
-                await asyncio.to_thread(workspace.rename, staged)
-            except OSError as exc:
-                raise HTTPException(502, "分组工作文件夹清理失败，请重试。") from exc
-        try:
-            deleted = await engine.delete_session_async(session.id)
-        except BaseException:
-            if staged is not None and workspace is not None and staged.exists():
-                try:
-                    await asyncio.shield(asyncio.to_thread(staged.rename, workspace))
-                except Exception:
-                    logger.exception("failed to restore staged workspace for %s", session.id)
-            raise
-        if deleted:
-            deleted_sessions += 1
-            if daemon_workspace is not None:
-                daemon_id, daemon_path = daemon_workspace
-                response = await get_daemon_registry().send_request(daemon_id, "remove_directory", {"path": daemon_path}, timeout=30)
-                if not response.get("ok"):
-                    raise HTTPException(502, "分组工作文件夹清理失败，请重试。")
-            if workspace is not None and workspace.exists():
-                try:
-                    await asyncio.to_thread(shutil.rmtree, workspace)
-                except OSError as exc:
-                    raise HTTPException(502, "分组工作文件夹清理失败，请重试。") from exc
-            if session.solution_id == "app-dev":
-                from blade_agent.host.db import get_host_id
-                from blade_agent.server.deps import get_agent_board_store
-                try:
-                    get_agent_board_store().delete_session_port_leases(host_id=get_host_id(), session_id=session.id, runtime_user_id=session.user_id)
-                except Exception as exc:
-                    if staged is not None and staged.exists():
-                        try:
-                            await asyncio.to_thread(shutil.rmtree, staged)
-                        except OSError:
-                            logger.exception("failed to remove staged workspace after lease cleanup failure for %s", session.id)
-                    raise HTTPException(502, "端口资源清理失败，请重试删除分组。") from exc
-            try:
-                from ..deps import get_search_index_runtime
-                get_search_index_runtime().index.delete_session(session.id)
-            except Exception as exc:
-                raise HTTPException(502, "搜索索引清理失败，请重试删除分组。") from exc
-        if staged is not None and staged.exists():
-            try:
-                await asyncio.to_thread(shutil.rmtree, staged)
-            except OSError as exc:
-                raise HTTPException(502, "分组工作文件夹清理失败，请重试。") from exc
-    remaining = engine.session_manager.index.list(user_id=user_id, chat_group_id=group_id)
-    if remaining:
-        raise HTTPException(409, "分组中出现了新的对话，请重试删除。")
-    if not store.delete(group_id, user_id):
+            raise HTTPException(
+                502, "会话关联的远程电脑清理失败，请重试删除分组"
+            ) from exc
+        deleted_sessions += int(result["deleted"])
+    try:
+        deleted = await asyncio.to_thread(store.delete, group_id, user_id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if not deleted:
         raise HTTPException(409, "分组删除未完成，请重试。")
+    if group_workspace is not None:
+        await asyncio.to_thread(remove_group_workspace, group_workspace, keep_root=False)
     return {"deleted": True, "deleted_sessions": deleted_sessions}

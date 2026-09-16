@@ -308,12 +308,32 @@ render_working_directory = _atom(
     error_code="working-directory-render-failed",
 )
 
+async def load_group_workspace(context: ContextLoadContext) -> ContextResult:
+    fetcher = context.services.group_workspace
+    if fetcher is None:
+        return Absent()
+    try:
+        content = await fetcher(context)
+    except Exception:
+        return Unavailable(error_code="chat-group-workspace-read-failed")
+    if not content:
+        return Absent()
+    return _context(
+        content,
+        kind="runtime-context",
+        form="diff",
+        key="chat-group-workspace",
+        title="分组与工作目录",
+    )
+
+
 def register_prompt_sections(registry: PromptRegistry) -> None:
     # Order bands encode how fast each atom changes: 100s barely move within a
     # session, 300s follow the sandbox image or an occasional switch, 500s can
     # change on every step the agent takes. Slow ones stay at the front of the
     # history so the provider prefix cache keeps hitting.
     registry.context(name="date-info", order=140, render=render_today)
+    registry.context(name="chat-group-workspace", order=345, load=load_group_workspace, update_format="diff")
     registry.context(
         name="runtime-web-capabilities",
         order=320,

@@ -127,6 +127,7 @@ class _RecordingIndex:
         status: SessionStatus,
         *,
         plan_summary: str | None = None,
+        workspace_snapshot: tuple[str | None, str | None] | None = None,
     ) -> None:
         del plan_summary
         self.status_updates.append((session_id, status))
@@ -1386,6 +1387,7 @@ async def test_chat_orchestrator_clears_plan_tracker_on_pre_loop_failure(
             status: SessionStatus,
             *,
             plan_summary: str | None = None,
+            workspace_snapshot: tuple[str | None, str | None] | None = None,
         ) -> None:
             del session_id, status, plan_summary
             raise RuntimeError("status failed")

@@ -32,6 +32,7 @@ from ..container_paths import (
     AGENT_WORKSPACE_DIR_NAME,
     CONTAINER_AGENT_HOME,
     container_workspace_path,
+    container_group_workspace_path,
 )
 from ..db_models import SandboxPortPoolRow, SessionRow
 from ..paths import register_user_home_path
@@ -379,6 +380,50 @@ class SessionManager:
         session = self._index.get(session_id) if session_id else None
         return self._persistent_workspace_path(session_id, session)
 
+    def group_workspace(self, user_id: str, group_id: str) -> Path:
+        container_group_workspace_path(group_id)  # Validate before joining a host path.
+        home = self.user_home_for_user(user_id) or self.local_user_home(user_id)
+        parent = home / "Groups"
+        path = parent / group_id
+        if parent.is_symlink() or path.is_symlink():
+            raise ValueError("分组工作目录不能是软链接")
+        return path
+
+    def uses_group_workspace(self, session_id: str) -> bool:
+        session = self._index.get(session_id)
+        return bool(
+            session
+            and session.chat_group_id
+            and session.workspace_path
+            == container_group_workspace_path(session.chat_group_id)
+        )
+
+    def group_workspace_context(self, session_id: str) -> str | None:
+        session = self._index.get(session_id)
+        if session is None or not session.user_id:
+            return None
+        move_path = self.blade_meta_dir(session_id) / "group-move.json"
+        move_note = ""
+        if not session.chat_group_id and not move_path.exists():
+            return None
+        if move_path.exists():
+            move = json.loads(move_path.read_text(encoding="utf-8"))
+            if (
+                move["to_group"] == session.chat_group_id
+                and move["to"] == session.workspace_path
+            ):
+                move_note = (
+                    f"会话已从分组 {move['from_group'] or '未分组'} 移到 "
+                    f"{move['to_group'] or '未分组'}；工作目录已从 {move['from']} "
+                    f"切换到 {move['to']}，原文件未迁移。\n"
+                )
+        return (
+            move_note + f"当前分组: {session.chat_group_id or '未分组'}\n"
+            f"当前工作目录: {self.workspace_display_path(session_id)}\n"
+            "移动分组会切换工作目录，原目录中的文件不会搬迁。"
+            "共享目录可能由其他会话同时修改，请根据实际文件内容协作。"
+        )
+
     def local_user_home(self, user_id: str) -> Path:
         """本地/mock 用户文件根目录。
 
@@ -700,7 +745,7 @@ class SessionManager:
             compaction_ratio=compaction_ratio,
             workspace_path=workspace_path
             or (
-                container_workspace_path(session_id)
+                (container_group_workspace_path(chat_group_id) if chat_group_id else container_workspace_path(session_id))
                 if user_id
                 else str(self.user_workspace(session_id).resolve())
             ),
@@ -951,8 +996,33 @@ class SessionManager:
     def update_intent(self, session_id: str, intent: str) -> None:
         self._index.update_intent(session_id, intent)
 
-    def update_chat_group_id(self, session_id: str, chat_group_id: str | None) -> SessionInfo | None:
-        return self._index.update_chat_group_id(session_id, chat_group_id)
+    def update_chat_group_id(
+        self, session_id: str, chat_group_id: str | None
+    ) -> SessionInfo | None:
+        current = self._index.get(session_id)
+        if current is None:
+            return None
+        target = (
+            container_group_workspace_path(chat_group_id)
+            if chat_group_id
+            else container_workspace_path(session_id)
+        )
+        move = {
+            "from_group": current.chat_group_id,
+            "to_group": chat_group_id,
+            "from": current.workspace_path,
+            "to": target,
+        }
+        path = self.blade_meta_dir(session_id) / "group-move.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(move, ensure_ascii=False), encoding="utf-8")
+        temporary.replace(path)
+        return self._index.update_chat_group_id(
+            session_id,
+            chat_group_id,
+            workspace_path=target,
+        )
 
     def update_model(self, session_id: str, model: str) -> None:
         self._index.update_model(session_id, model)
@@ -1013,12 +1083,18 @@ class SessionManager:
         except OSError:
             logger.warning("删除 %s 失败，保留残留文件: %s", label, path, exc_info=True)
 
-    def delete_session(self, session_id: str, *, runtime_generation: int | None = None) -> bool:
+    def delete_session(self, session_id: str, *, runtime_generation: int | None = None, expected_chat_group_id: str | None = None) -> bool:
         self.invalidate_history_cache(session_id)
         runtime_state = self.runtime_state_dir(session_id)
-        deleted = self._index.delete(session_id, runtime_generation=runtime_generation)
+        condition = ({"expected_chat_group_id": expected_chat_group_id} if expected_chat_group_id is not None else {})
+        deleted = self._index.delete(session_id, runtime_generation=runtime_generation, **condition)
+        self.purge_session_files(session_id, runtime_state)
+        return deleted
+
+    def purge_session_files(self, session_id: str, runtime_state: Path) -> None:
+        """Remove state files after the record is deleted and runtime is stopped."""
+        self.invalidate_history_cache(session_id)
         session_root = self.session_root(session_id)
         self._remove_path_best_effort(session_root, label="session 状态")
         self._remove_path_best_effort(runtime_state, label="session runtime 状态")
         self._remove_path_best_effort(self.resource_meta_dir(session_id), label="会话资源元数据")
-        return deleted

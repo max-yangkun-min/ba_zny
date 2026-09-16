@@ -29,3 +29,56 @@ def test_chat_group_delete_is_owner_scoped(tmp_path):
     assert store.get(group.id, "user-a") is not None
     assert store.delete(group.id, "user-a")
     assert store.get(group.id, "user-a") is None
+
+
+def test_delete_rejects_members_and_move_rechecks_owner(tmp_path):
+    import pytest
+
+    index = SessionIndex(tmp_path)
+    store = ChatGroupStore(tmp_path)
+    group = store.create("user-a", "共享")
+    index.create("s1", "标题", user_id="user-a", chat_group_id=group.id)
+    index.create("s2", "标题", user_id="user-b")
+    with pytest.raises(ValueError):
+        store.delete(group.id, "user-a")
+    with pytest.raises(ValueError):
+        index.update_chat_group_id("s2", group.id)
+    index.update_chat_group_id("s1", None)
+    assert store.delete(group.id, "user-a")
+    with pytest.raises(ValueError):
+        index.update_chat_group_id("s1", group.id)
+    with pytest.raises(ValueError):
+        index.create("s3", "标题", user_id="user-a", chat_group_id=group.id)
+
+
+def test_group_creation_rejects_solution_and_template_inputs(tmp_path):
+    import pytest
+    from blade_agent.host.solutions import BuiltinSolutionRef, SessionSolutionIdentity
+
+    index = SessionIndex(tmp_path)
+    group = ChatGroupStore(tmp_path).create("user-a", "共享")
+    for options in (
+        {"solution_ref": BuiltinSolutionRef("app-dev")},
+        {"solution_identity": SessionSolutionIdentity.from_snapshot("custom")},
+        {"template_id": "ship_attack"},
+    ):
+        with pytest.raises(ValueError, match="不能加入聊天分组"):
+            index.create("s1", "标题", user_id="user-a", chat_group_id=group.id, **options)
+        assert index.get("s1") is None
+
+
+def test_chat_start_rejects_stale_workspace_snapshot(tmp_path):
+    import pytest
+    from blade_agent.host.sessions import SessionStatus
+
+    index = SessionIndex(tmp_path)
+    store = ChatGroupStore(tmp_path)
+    a, b = store.create("user", "A"), store.create("user", "B")
+    index.create("s1", "接力", user_id="user", chat_group_id=a.id, workspace_path="/root/A")
+    index.update_chat_group_id("s1", b.id, workspace_path="/root/B")
+    with pytest.raises(ValueError, match="准备期间工作目录或分组已变化"):
+        index.update_status("s1", SessionStatus.RUNNING, workspace_snapshot=("/root/A", a.id))
+    assert index.get("s1").status == SessionStatus.CREATED
+    index.update_status("s1", SessionStatus.RUNNING, workspace_snapshot=("/root/B", b.id))
+    with pytest.raises(ValueError, match="运行结束"):
+        index.update_chat_group_id("s1", a.id, workspace_path="/root/A")

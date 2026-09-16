@@ -789,6 +789,21 @@ describe("AgentSession + SessionHub", () => {
     expect(session.getState().replay).toBeNull()
   })
 
+  it("分组移动事件保留目录与移出分组的 null，并通知文件刷新", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    const updates = vi.fn()
+    const files = vi.fn()
+    session.on("sessionUpdated", updates)
+    session.on("workspaceChanged", files)
+    socket.fire("session:updated", { session_id: "s1", chat_group_id: "B", workspace_path: "/root/Groups/B" })
+    socket.fire("workspace:files_changed", { session_id: "s1" })
+    expect(updates).toHaveBeenLastCalledWith(expect.objectContaining({ chatGroupId: "B", workspacePath: "/root/Groups/B" }))
+    expect(files).toHaveBeenCalledOnce()
+    socket.fire("session:updated", { session_id: "s1", chat_group_id: null, workspace_path: "/root/智能助手工作空间/s1" })
+    expect(updates).toHaveBeenLastCalledWith(expect.objectContaining({ chatGroupId: null, workspacePath: "/root/智能助手工作空间/s1" }))
+  })
+
   it("服务端推送 session:updated 会同步回放状态到快照", async () => {
     const socket = new FakeSocket()
     const session = await new SessionHub(makeClient(socket)).connect("s1")

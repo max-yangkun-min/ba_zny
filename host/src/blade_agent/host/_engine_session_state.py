@@ -886,7 +886,20 @@ class EngineSessionStateMixin:
         if lifecycle is not None:
             await lifecycle.cleanup_pending()
 
-    async def delete_session_async(self, session_id: str) -> bool:
+    async def delete_session_async(self, session_id: str, *, expected_chat_group_id: str | None = None) -> bool:
+        group_runtime_state = None
+        if expected_chat_group_id is not None:
+            runtime_index = getattr(self, "_session_runtime_index", None)
+            binding = await asyncio.to_thread(runtime_index.get, session_id) if runtime_index is not None else None
+            if binding is not None and binding.runtime_type != "sandbox":
+                raise ValueError("共享分组仅支持沙盒会话")
+            # Group deletion is sandbox-only. Commit the conditional record delete
+            # before touching resources: a moved session must remain untouched.
+            group_runtime_state = await asyncio.to_thread(self._session_manager.runtime_state_dir, session_id)
+            await asyncio.to_thread(
+                self._session_manager.index.delete, session_id,
+                expected_chat_group_id=expected_chat_group_id,
+            )
         stop_and_wait = getattr(self._chat_orchestrator, "stop_and_wait", None)
         if stop_and_wait is not None:
             await stop_and_wait(session_id)
@@ -895,7 +908,7 @@ class EngineSessionStateMixin:
         resources = getattr(self, "_resources", None)
         lifecycle = self._runtime_lifecycle()
         binding = None
-        deleted = False
+        deleted = group_runtime_state is not None
         retain_payload_block = False
         try:
             if resources is not None:
@@ -920,7 +933,10 @@ class EngineSessionStateMixin:
             await self._payload_log_store.block_session(session_id)
             async def finish_delete() -> bool:
                 nonlocal deleted, retain_payload_block
-                if binding is not None and binding.runtime_state == "deleted":
+                if group_runtime_state is not None:
+                    await asyncio.to_thread(self._session_manager.purge_session_files, session_id, group_runtime_state)
+                    deleted = True
+                elif binding is not None and binding.runtime_state == "deleted":
                     deleted = True
                 elif binding is not None:
                     deleted = await asyncio.to_thread(

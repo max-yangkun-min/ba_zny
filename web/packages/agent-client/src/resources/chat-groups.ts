@@ -7,6 +7,7 @@ export interface ChatGroup {
   created_at: string
   updated_at: string
   session_count: number
+  workspace_path: string
 }
 
 export class ChatGroupsResource {
@@ -24,8 +25,9 @@ export class ChatGroupsResource {
     return this.client.json("PATCH", `/api/chat-groups/${encodeURIComponent(groupId)}`, payload)
   }
 
-  delete(groupId: string): Promise<{ deleted: boolean; deleted_sessions: number }> {
-    return this.client.json("DELETE", `/api/chat-groups/${encodeURIComponent(groupId)}`)
+  delete(groupId: string, options?: { deleteWorkspace?: boolean }): Promise<{ deleted: boolean; deleted_sessions: number }> {
+    const query = options?.deleteWorkspace ? "?delete_workspace=true" : ""
+    return this.client.json("DELETE", `/api/chat-groups/${encodeURIComponent(groupId)}${query}`)
   }
 
 }

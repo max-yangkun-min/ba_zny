@@ -399,6 +399,8 @@ export class SessionHub {
       "session:updated",
       (data: {
         session_id?: string
+        workspace_path?: string
+        chat_group_id?: string | null
         intent?: string
         status?: import("../schemas/session").SessionStatus
         model?: string | null

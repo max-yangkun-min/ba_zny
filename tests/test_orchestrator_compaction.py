@@ -125,6 +125,7 @@ class _RecordingIndex:
         status: SessionStatus,
         *,
         plan_summary: str | None = None,
+        workspace_snapshot: tuple[str | None, str | None] | None = None,
     ) -> None:
         del plan_summary
         self.status_updates.append((session_id, status))

@@ -60,6 +60,11 @@ class RestClient:
         response.raise_for_status()
         return response.json()
 
+    async def patch_json(self, path: str, *, json: dict[str, Any]) -> Any:
+        response = await (await self.open()).patch(path, json=json)
+        response.raise_for_status()
+        return response.json()
+
     async def delete_json(self, path: str) -> Any:
         response = await (await self.open()).delete(path)
         response.raise_for_status()

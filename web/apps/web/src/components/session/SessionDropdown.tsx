@@ -292,7 +292,7 @@ export function SessionDropdown({
     const deleteWorkspace =
       session != null &&
       isDefaultSessionWorkspace(session) &&
-      window.confirm("是否同时删除“智能助手工作空间”中这个对话的文件？")
+      window.confirm(session.chat_group_id ? "是否同时删除工作文件？如果使用分组共享目录，其他会话也会失去这些文件。" : "是否同时删除“智能助手工作空间”中这个对话的文件？")
     setDeletingId(sessionId)
     const wasActive = sessionId === activeSessionId
 

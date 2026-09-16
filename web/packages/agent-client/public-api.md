@@ -125,7 +125,7 @@ notification: { type: string; title: string; detail?: string; status: "info" | "
 replayMismatch: { actualMessage?: string; expectedMessage?: string; respond: (decision: "keep_replay" | "continue_replay") => void; }
 rewind: { checkpointId: string; }
 sandboxOom: { toolCallId: string; }
-sessionUpdated: { intent?: string; status?: SessionStatus; model?: string | null; boundSkillId?: string | null; replayState?: Record<string, unknown> | null; }
+sessionUpdated: { workspacePath?: string; chatGroupId?: string | null; intent?: string; status?: SessionStatus; model?: string | null; boundSkillId?: string | null; replayState?: Record<string, unknown> | null; }
 taskListUpdated: { tasks: unknown[]; }
 toolCall: { toolCall: ToolCallInfo; turn: TurnProjection; }
 toolPreview: { toolCallId: string; type: "resource-html" | "resource-uri"; content: string; title: string; mcpApp?: McpAppData; }
@@ -367,13 +367,14 @@ instructions: string
 name: string
 session_count: number
 updated_at: string
+workspace_path: string
 ```
 
 ## `ChatGroupsResource` (class)
 
 ```ts
 create: (payload: { name: string; instructions?: string; }) => Promise<ChatGroup>
-delete: (groupId: string) => Promise<{ deleted: boolean; deleted_sessions: number; }>
+delete: (groupId: string, options?: { deleteWorkspace?: boolean; }) => Promise<{ deleted: boolean; deleted_sessions: number; }>
 list: () => Promise<ChatGroup[]>
 update: (groupId: string, payload: { name?: string; instructions?: string; }) => Promise<ChatGroup>
 ```
