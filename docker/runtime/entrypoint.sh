@@ -47,14 +47,42 @@ if [[ ! "$python_workers_raw" =~ ^[1-9][0-9]*$ ]] || ((python_workers_raw > 16))
 fi
 readonly python_workers="$python_workers_raw"
 
-# HTTP worker 端口从内部端口起连续分配（步长 2，给 Go 端口让位），
-# daemon worker 排在它们之后的第一个空闲号。连续而不是间隔：nginx upstream、
-# SERVICE_URL 和这里必须一一对应，可推算的编号比手写一组值更不容易错。
+# HTTP worker 端口从内部端口起连续分配（步长 2，给 Go 端口让位）。连续而不是
+# 间隔：nginx upstream、SERVICE_URL 和这里必须一一对应，可推算的编号比手写一组
+# 值更不容易错。
 #
-# 例：internal=18020、workers=4 → HTTP 18020/18022/18024/18026，daemon 18028。
-readonly daemon_worker_port=$((internal_port + 2 * python_workers))
-if ((daemon_worker_port > 65535)); then
+# 例：internal=18020、workers=4 → HTTP 18020/18022/18024/18026。
+readonly max_http_worker_port=$((internal_port + 2 * (python_workers - 1)))
+if ((max_http_worker_port > 65535)); then
     echo "blade-agent entrypoint: worker ports overflow the valid range" >&2
+    exit 64
+fi
+
+# daemon worker 放在内部端口**下方**，不排在业务端口之后。业务阶梯只向上长，
+# 所以基数下面那一个号对任意 worker 数都不会被占。
+#
+# 排在后面会被缩容咬到：8 worker 时 daemon 在 18036，缩到 4 worker 就落在
+# 18028——那正是缩容前某个业务 worker 的端口。老会话的归属行还指着 18028
+# （归属只在创建时写一次，没有失效路径，重启也不会重绑），请求于是被转发给
+# 一个活着、但没有这个会话运行态的进程。daemon worker 不设
+# BLADE_AGENT_SERVICE_URL，路由代理是关的，它会把一切当本地处理——既不再
+# 转发也不报路由错误，返回 200 和一个不对的答案（#2789）。放到下方之后，孤儿
+# 归属一律指向没人监听的端口，干净地 502 并留下 session route proxy failed。
+#
+# 顺带：daemon 端口不再随 worker 数漂移，扩缩容时 blade-cli 的重连落点稳定。
+readonly daemon_worker_port=$((internal_port - 1))
+# 下方那个号不在 validate_port 的保护范围里，得自己挡——配错了要在启动期响一
+# 声，而不是等到 nginx 把 daemon 连接转给别人。
+if ((daemon_worker_port < 1024)); then
+    echo "blade-agent entrypoint: daemon worker port $daemon_worker_port is below 1024; raise BLADE_AGENT_INTERNAL_PORT" >&2
+    exit 64
+fi
+if ((daemon_worker_port == public_port)); then
+    echo "blade-agent entrypoint: daemon worker port $daemon_worker_port collides with BLADE_AGENT_PORT" >&2
+    exit 64
+fi
+if ((daemon_worker_port == 18021)); then
+    echo "blade-agent entrypoint: daemon worker port $daemon_worker_port collides with Go port 18021" >&2
     exit 64
 fi
 if [[ "$public_port" == "$internal_port" ]]; then

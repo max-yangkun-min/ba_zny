@@ -493,7 +493,9 @@ while :; do sleep 0.05; done
             "BLADE_NGINX_TEMPLATE_PATH": str(template),
             "BLADE_NGINX_CONFIG_PATH": str(tmp_path / "nginx.conf"),
             "BLADE_AGENT_PORT": "18080",
-            "BLADE_AGENT_INTERNAL_PORT": "18081",
+            # daemon worker 在 internal_port - 1，所以 internal 不能紧挨 public，
+            # 否则 daemon 端口会撞上对外端口、被 entrypoint 的守卫拦下。
+            "BLADE_AGENT_INTERNAL_PORT": "18090",
             "FRONTEND_DIST_DIR": str(frontend_dist),
         }
     )
@@ -624,6 +626,39 @@ def test_runtime_entrypoint_rejects_reserved_go_port(
         "must differ from Go port 18021" in completed.stderr
         or "must be an integer between 1 and 65535" in completed.stderr
     )
+
+
+@pytest.mark.process
+@pytest.mark.parametrize(
+    ("internal_port", "expected_message"),
+    [
+        # daemon = internal-1 = public：紧挨着配就会撞。
+        ("18081", "collides with BLADE_AGENT_PORT"),
+        # daemon = internal-1 = 18021，Go 的端口。
+        ("18022", "collides with Go port 18021"),
+        # daemon 掉到 1024 以下。
+        ("1024", "below 1024"),
+    ],
+)
+def test_runtime_entrypoint_rejects_colliding_daemon_worker_port(
+    tmp_path: Path, internal_port: str, expected_message: str
+) -> None:
+    """daemon worker 在内部端口下方，撞号必须在启动期响一声。
+
+    它不在 validate_port 的保护范围里：那个函数只看 BLADE_AGENT_PORT 和
+    BLADE_AGENT_INTERNAL_PORT 本身。没有这几条守卫的话，配错的后果是 nginx
+    把 daemon 连接转给别人，而不是启动失败——又是一条只会安静不工作的路径。
+    """
+    env, _ = _fake_runtime_env(tmp_path)
+    env["BLADE_AGENT_INTERNAL_PORT"] = internal_port
+    env["BLADE_AGENT_PYTHON_WORKERS"] = "2"
+
+    completed = subprocess.run(
+        [str(RUNTIME_ENTRYPOINT)], env=env, text=True, capture_output=True, timeout=5
+    )
+
+    assert completed.returncode == 64
+    assert expected_message in completed.stderr
 
 
 @pytest.mark.process
@@ -809,7 +844,9 @@ def test_daemon_worker_only_exists_for_multiple_workers(
     base = int(env["BLADE_AGENT_INTERNAL_PORT"])
     expected_ports = {str(base + 2 * i) for i in range(count)}
     if count > 1:
-        expected_ports.add(str(base + 2 * count))
+        # daemon worker 在业务阶梯**下方**，不在它之后——排在之后会被缩容
+        # 撞上旧业务端口（#2789）。
+        expected_ports.add(str(base - 1))
 
     # 自己一个进程组：收尾时整组一起杀，不依赖 entrypoint 的信号转发——
     # 本用例断言的是启动拓扑，不该被关闭语义的平台差异带偏。
