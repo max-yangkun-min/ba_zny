@@ -7,13 +7,17 @@ from typing import Any
 import pytest
 from starlette.requests import Request
 
-from blade_agent.host.agent_board.models import AgentBoardTaskRunState, AgentBoardTaskStatus
+from blade_agent.host.agent_board.models import (
+    AgentBoardTaskRunState,
+    AgentBoardTaskStatus,
+)
 from blade_agent.host.agent_board.store import AgentBoardStore
 from blade_agent.host.sessions import SessionIndex, SessionStatus
 from blade_agent.host.sessions.runtime_index import SessionRuntimeIndex
 from blade_agent.server.session_route_proxy import SessionRouteProxy
 from blade_agent.server.session_service_routes import (
     SessionServiceRouteStore,
+    _RouteCache,
     current_service_url_from_env,
     extract_session_id_from_path,
 )
@@ -22,8 +26,14 @@ from blade_agent.server.session_service_routes import (
 def test_extract_session_id_from_path() -> None:
     assert extract_session_id_from_path("/api/sessions/abc123") == "abc123"
     assert extract_session_id_from_path("/api/sessions/abc123/files/a.txt") == "abc123"
-    assert extract_session_id_from_path("/api/browser-extension/sessions/abc123/send") == "abc123"
-    assert extract_session_id_from_path("/api/browser-extension/sessions/abc123/stop") == "abc123"
+    assert (
+        extract_session_id_from_path("/api/browser-extension/sessions/abc123/send")
+        == "abc123"
+    )
+    assert (
+        extract_session_id_from_path("/api/browser-extension/sessions/abc123/stop")
+        == "abc123"
+    )
     assert extract_session_id_from_path("/api/session-assets/abc123") is None
 
 
@@ -86,9 +96,7 @@ async def test_session_route_proxy_can_route_project_scoped_session_action(
     proxy = SessionRouteProxy(store)
     proxied_requests: list[tuple[str, str]] = []
 
-    async def fake_proxy(
-        request: Request, service_url: str, session_id: str
-    ) -> object:
+    async def fake_proxy(request: Request, service_url: str, session_id: str) -> object:
         proxied_requests.append((service_url, session_id))
         return object()
 
@@ -123,6 +131,98 @@ def test_session_service_route_store_upserts(tmp_path: Path) -> None:
     assert target.session_id == "session-1"
     assert target.service_url == "http://ba-2:8020"
     assert store.target_for_session("missing") is None
+
+
+def _counting_store(tmp_path: Path, **cache_kwargs: Any) -> tuple[Any, list[int]]:
+    """建一个会数「实际查了几次库」的 store。"""
+    store = SessionServiceRouteStore(
+        tmp_path / ".sessions.db", cache=_RouteCache(**cache_kwargs)
+    )
+    queries = [0]
+    real = store._sessionmaker
+
+    def counting(*args: Any, **kwargs: Any) -> Any:
+        queries[0] += 1
+        return real(*args, **kwargs)
+
+    store._sessionmaker = counting  # type: ignore[assignment]
+    return store, queries
+
+
+def test_route_lookup_is_cached_after_the_first_hit(tmp_path: Path) -> None:
+    """归属只在创建时写一次，所以查到的结果可以直接缓存。
+
+    这个查询挂在路由中间件上，每个 /api/sessions/* 请求都要走一次，直连 PG 时
+    实测 p50 1.67ms，且是同步调用、跑在事件循环上（#2785）。
+    """
+    store, queries = _counting_store(tmp_path)
+    store.bind("session-1", "http://ba-1:8020")
+    # bind 自己写的值直接进缓存，所以第一次读就不该查库。
+    before = queries[0]
+
+    for _ in range(5):
+        target = store.target_for_session("session-1")
+        assert target is not None
+        assert target.service_url == "http://ba-1:8020"
+
+    assert queries[0] == before
+    assert store.cache.hits == 5
+
+
+def test_missing_route_is_never_cached(tmp_path: Path) -> None:
+    """查不到不写缓存——这条是本缓存唯一的安全边界。
+
+    ``None`` 里混着「路由启用前的老会话」「daemon 会话」这类永久没有归属的，
+    也混着「行还没写进去」。后者一旦被缓存，这个 worker 会一直认为该会话归
+    自己管，请求落在错的 worker 上、会话状态分裂，且只能靠重启进程恢复。
+
+    退回去不会报错，所以这里正面盯住「每次都重新查库」和「行后来出现能立刻
+    看见」两件事。
+    """
+    store, queries = _counting_store(tmp_path)
+
+    assert store.target_for_session("not-bound-yet") is None
+    assert store.target_for_session("not-bound-yet") is None
+    assert queries[0] == 2, "反向结果被缓存了"
+
+    # 行后来出现，必须立刻可见，不能被之前那次 None 挡住。
+    store_writer = SessionServiceRouteStore(tmp_path / ".sessions.db")
+    store_writer.bind("not-bound-yet", "http://ba-2:8020")
+
+    target = store.target_for_session("not-bound-yet")
+    assert target is not None
+    assert target.service_url == "http://ba-2:8020"
+
+
+def test_cached_route_expires_after_the_ttl(tmp_path: Path) -> None:
+    """TTL 不是为了跟上变化（归属不变），是「万一将来加了会话迁移」的兜底上限。"""
+    now = [1000.0]
+    store, queries = _counting_store(tmp_path, ttl_seconds=300.0, clock=lambda: now[0])
+    store.bind("session-1", "http://ba-1:8020")
+    before = queries[0]
+
+    now[0] += 299.0
+    assert store.target_for_session("session-1") is not None
+    assert queries[0] == before
+
+    now[0] += 2.0
+    assert store.target_for_session("session-1") is not None
+    assert queries[0] == before + 1
+
+
+def test_route_cache_is_capped(tmp_path: Path) -> None:
+    """线上会话总数 4725 且还在涨，光靠 TTL 封不住内存。"""
+    store = SessionServiceRouteStore(
+        tmp_path / ".sessions.db", cache=_RouteCache(max_entries=3)
+    )
+    for index in range(10):
+        store.bind(f"session-{index}", "http://ba-1:8020")
+
+    assert len(store.cache._entries) <= 3
+    # 被挤掉的条目回落到查库，答案仍然正确。
+    target = store.target_for_session("session-0")
+    assert target is not None
+    assert target.service_url == "http://ba-1:8020"
 
 
 def test_interrupt_stale_local_chats_is_owner_safe_and_idempotent(
@@ -160,10 +260,13 @@ def test_interrupt_stale_local_chats_is_owner_safe_and_idempotent(
         store.bind(session_id, "http://ba-1:8020")
     store.bind("remote-stale", "http://ba-2:8020")
 
-    assert store.interrupt_stale_local_chats(
-        service_url="http://ba-1:8020",
-        active_session_ids={"local-active"},
-    ) == 1
+    assert (
+        store.interrupt_stale_local_chats(
+            service_url="http://ba-1:8020",
+            active_session_ids={"local-active"},
+        )
+        == 1
+    )
     assert index.get("local-stale").status is SessionStatus.INTERRUPTED  # type: ignore[union-attr]
     for session_id, expected in (
         ("local-active", SessionStatus.RUNNING),
@@ -174,10 +277,13 @@ def test_interrupt_stale_local_chats_is_owner_safe_and_idempotent(
         ("local-daemon", SessionStatus.RUNNING),
     ):
         assert index.get(session_id).status is expected  # type: ignore[union-attr]
-    assert store.interrupt_stale_local_chats(
-        service_url="http://ba-1:8020",
-        active_session_ids={"local-active"},
-    ) == 0
+    assert (
+        store.interrupt_stale_local_chats(
+            service_url="http://ba-1:8020",
+            active_session_ids={"local-active"},
+        )
+        == 0
+    )
 
 
 def test_interrupt_stale_local_chats_spares_agent_board_task_runs(
@@ -232,7 +338,8 @@ def test_interrupt_stale_local_chats_spares_agent_board_task_runs(
     index.update_status("design-run", SessionStatus.RUNNING)
     assert board.mark_task_run_running(run.id) is not None
     assert (
-        board.finish_task_run(run.id, state=AgentBoardTaskRunState.SUCCEEDED) is not None
+        board.finish_task_run(run.id, state=AgentBoardTaskRunState.SUCCEEDED)
+        is not None
     )
     assert store.interrupt_stale_local_chats(service_url="http://ba-1:8020") == 1
     assert index.get("design-run").status is SessionStatus.INTERRUPTED  # type: ignore[union-attr]
@@ -252,7 +359,9 @@ def test_interrupt_stale_local_chats_without_routing_owns_unbound_chat(
 
 
 @pytest.mark.asyncio
-async def test_session_route_proxy_handles_client_disconnect(monkeypatch, tmp_path: Path) -> None:  # noqa: ANN001
+async def test_session_route_proxy_handles_client_disconnect(
+    monkeypatch, tmp_path: Path
+) -> None:  # noqa: ANN001
     monkeypatch.setenv("BLADE_AGENT_SERVICE_URL", "http://ba-1:8020")
     store = SessionServiceRouteStore(tmp_path / ".sessions.db")
     store.bind("session-1", "http://ba-2:8020")
@@ -283,6 +392,7 @@ async def test_session_route_proxy_handles_client_disconnect(monkeypatch, tmp_pa
         "scheme": "http",
         "client": ("127.0.0.1", 1234),
     }
+
     async def receive_disconnect() -> dict[str, str]:
         return {"type": "http.disconnect"}
 

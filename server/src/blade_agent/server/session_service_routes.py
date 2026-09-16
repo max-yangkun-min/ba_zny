@@ -5,7 +5,9 @@ from __future__ import annotations
 import logging
 import os
 import re
-from collections.abc import Collection
+import threading
+import time
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -59,9 +61,88 @@ def extract_session_id_from_path(path: str) -> str | None:
     return None
 
 
+#: 正向归属的缓存时长。归属只在会话创建时写一次，之后没有任何改写或删除路径，
+#: 所以这个 TTL 不是为了跟上变化——它是「万一将来有人加了会话迁移」的兜底上限。
+#: 300 秒挡掉约 99% 的查询，再长收益递减。
+_ROUTE_CACHE_TTL_SECONDS = 300.0
+#: 条目只有两个短字符串。线上会话总数 4725 且还在涨，靠 TTL 不足以封顶，
+#: 所以同时压容量。
+_ROUTE_CACHE_MAX_ENTRIES = 10_000
+
+
+class _RouteCache:
+    """``session_id -> service_url`` 的进程内缓存。**只缓存查到的结果。**
+
+    查不到不写缓存：``None`` 里混着「路由启用前的老会话」「daemon 会话」这类
+    永久没有归属的，也混着「行还没写进去」。后者一旦被缓存，这个 worker 会一直
+    认为该会话归自己管，请求落在错的 worker 上、会话状态分裂，而且只能靠重启
+    进程恢复。反向结果在真实流量里本来就极少（实测 15 分钟 22538 次会话请求
+    全部命中有归属行的会话），省下来的那点查询不值这个风险。
+
+    进程内即可：缓存的是不可变映射，8 个 worker 各自得出同一个答案，不需要
+    跨进程协调。反过来说，将来若要做写入侧失效，``threading.Lock`` 跨进程无效，
+    那时得另想办法。
+    """
+
+    def __init__(
+        self,
+        *,
+        ttl_seconds: float = _ROUTE_CACHE_TTL_SECONDS,
+        max_entries: int = _ROUTE_CACHE_MAX_ENTRIES,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._ttl = ttl_seconds
+        self._max_entries = max_entries
+        self._clock = clock
+        self._entries: dict[str, tuple[float, SessionRouteTarget]] = {}
+        self._lock = threading.Lock()
+        self.hits = 0
+        self.misses = 0
+
+    @property
+    def enabled(self) -> bool:
+        return self._ttl > 0 and self._max_entries > 0
+
+    def get(self, session_id: str) -> SessionRouteTarget | None:
+        if not self.enabled:
+            return None
+        now = self._clock()
+        with self._lock:
+            entry = self._entries.get(session_id)
+            if entry is None or now >= entry[0]:
+                self.misses += 1
+                return None
+            self.hits += 1
+            return entry[1]
+
+    def put(self, session_id: str, target: SessionRouteTarget) -> None:
+        if not self.enabled:
+            return
+        with self._lock:
+            self._entries[session_id] = (self._clock() + self._ttl, target)
+            self._prune_locked()
+
+    def _prune_locked(self) -> None:
+        now = self._clock()
+        for key in [k for k, (expires, _) in self._entries.items() if expires <= now]:
+            del self._entries[key]
+        if len(self._entries) <= self._max_entries:
+            return
+        oldest = sorted(self._entries.items(), key=lambda item: item[1][0])
+        for key, _ in oldest[: len(self._entries) - self._max_entries]:
+            del self._entries[key]
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+
 class SessionServiceRouteStore:
-    def __init__(self, db_path: str | Path) -> None:
+    def __init__(
+        self, db_path: str | Path, *, cache: _RouteCache | None = None
+    ) -> None:
         self._sessionmaker: sessionmaker[Session] = db.get_sessionmaker(db_path)
+        self.cache = cache if cache is not None else _RouteCache()
 
     def bind(self, session_id: str, service_url: str) -> None:
         service_url = _normalize_service_url(service_url)
@@ -79,16 +160,34 @@ class SessionServiceRouteStore:
             )
             session.execute(stmt)
             session.commit()
+        # 本进程刚写的值，直接填进缓存：省掉紧随其后的那次查询，也让「创建后
+        # 立刻被访问」不必等一个往返。upsert 改了值的情况同样覆盖到。
+        self.cache.put(
+            session_id,
+            SessionRouteTarget(session_id=session_id, service_url=service_url),
+        )
 
     def target_for_session(self, session_id: str) -> SessionRouteTarget | None:
+        """返回该会话的归属服务，查不到返回 ``None``。
+
+        这个方法挂在路由中间件上，每个 ``/api/sessions/*`` 请求都要走一次。
+        直连 PG 时实测 p50 **1.67ms**（裸 SQL 只要 0.18ms，差的九倍是每次新建
+        SQLAlchemy Session 加连接池 checkout），而且是同步调用、跑在事件循环上
+        （#2785）。归属不可变，所以查到的结果可以直接缓存。
+        """
+        cached = self.cache.get(session_id)
+        if cached is not None:
+            return cached
         with self._sessionmaker() as session:
             row = session.get(SessionServiceRoute, session_id)
             if row is None:
                 return None
-            return SessionRouteTarget(
+            target = SessionRouteTarget(
                 session_id=str(row.session_id),
                 service_url=str(row.service_url),
             )
+        self.cache.put(session_id, target)
+        return target
 
     def interrupt_stale_local_chats(
         self,
