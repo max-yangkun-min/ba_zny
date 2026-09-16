@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 import httpx
 
 from blade_agent.host.service_endpoints import optional_service_url
+from blade_agent.server.internal_http import shared_verify_context
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +67,7 @@ class BladeOsClient:
             with httpx.Client(
                 base_url=self._base_url,
                 timeout=self._timeout,
+                verify=shared_verify_context(),
             ) as client:
                 headers = {"Authorization": f"Bearer {self._service_token}"} if self._service_token else {}
                 response = client.get(f"/api/v1/internal/resolve-user?sub={oauth_sub}", headers=headers)
@@ -445,6 +447,7 @@ class BladeOsClient:
                 base_url=self._base_url,
                 timeout=timeout if timeout is not None else self._timeout,
                 transport=self._transport,
+                verify=shared_verify_context(),
             ) as client:
                 response = await client.request(
                     method, path, headers=headers, json=json, files=files, data=form_data, params=params,

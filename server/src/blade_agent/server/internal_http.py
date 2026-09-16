@@ -29,6 +29,7 @@ httpx 默认 ``trust_env=True``，会读 ``HTTP_PROXY`` / ``HTTPS_PROXY`` /
 
 from __future__ import annotations
 
+import ssl
 import urllib.request
 from typing import Any
 
@@ -74,7 +75,34 @@ def internal_urlopen(request: urllib.request.Request, *, timeout: float):
     return _NO_PROXY_OPENER.open(request, timeout=timeout)
 
 
+#: 共享的校验上下文，见 ``shared_verify_context()``。
+_SHARED_VERIFY_CONTEXT = ssl.create_default_context()
+
+
+def shared_verify_context() -> ssl.SSLContext:
+    """进程内共用的 TLS 校验上下文，传给 ``httpx`` 的 ``verify=``。
+
+    ``httpx`` 默认每构造一个客户端就调一次 ``ssl.create_default_context()``，
+    而那一步要把系统 CA bundle 整个读进来解析（实测 224KB / **13.85ms**）。
+    每请求现建现关的 async 路径于是把这 13.85ms 直接花在事件循环上，
+    而内部调用的目标都是回环明文 HTTP，建出来的上下文一次都用不上。
+    实测每次构造 **11.645ms → 0.041ms**（#2785）。
+
+    传共享上下文而不是 ``verify=False``：校验语义一个字不变，而且比
+    ``verify=False`` 还快——后者仍会让 httpx 自己现建一个上下文（0.396ms）。
+
+    ``ssl.SSLContext`` 本来就是设计成跨连接共享的。发往外部、不走本模块工厂的
+    客户端（模型服务、能力中心……）也可以直接用它，它只管校验，与代理无关。
+    """
+    return _SHARED_VERIFY_CONTEXT
+
+
 def _internal_defaults(overrides: dict[str, Any]) -> dict[str, Any]:
     # follow_redirects 一并关掉：内部端点不会重定向，跟随只会在配错时把请求
     # 带去一个没人预期的地方，而且让失败更难看懂。
-    return {"trust_env": False, "follow_redirects": False, **overrides}
+    return {
+        "trust_env": False,
+        "follow_redirects": False,
+        "verify": shared_verify_context(),
+        **overrides,
+    }

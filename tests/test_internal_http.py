@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import re
+import ssl
 import urllib.request
 from pathlib import Path
 
@@ -120,6 +121,36 @@ def test_internal_urlopen_does_not_consult_environment_proxies(
     # 先确认这个测试不是空转：默认 opener 确实会把 HTTP_PROXY 收进来。
     assert picks_up_a_proxy(urllib.request.build_opener()) is True
     assert picks_up_a_proxy(opener) is False
+
+
+@pytest.mark.parametrize("factory", [internal_async_client, internal_client])
+def test_internal_clients_reuse_one_verify_context(
+    factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """构造客户端不得重新解析系统 CA bundle。
+
+    httpx 默认每构造一个客户端就调一次 ``ssl.create_default_context()``，那一步
+    要把整个 CA bundle 读进来解析（实测 224KB / 13.85ms）。内部调用是每请求现建
+    现关的 async 路径，于是这 13.85ms 直接落在事件循环上——而目标全是回环明文
+    HTTP，建出来的上下文一次都用不上（#2785）。
+
+    退回去不会报错，只会让事件循环重新变慢，所以这里盯住"一次都不许再建"。
+    """
+    calls = 0
+    real = ssl.create_default_context
+
+    def counting(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(ssl, "create_default_context", counting)
+    client = factory()
+    try:
+        assert calls == 0
+    finally:
+        if isinstance(client, httpx.Client):
+            client.close()
 
 
 def test_callers_can_still_set_their_own_transport_options() -> None:
