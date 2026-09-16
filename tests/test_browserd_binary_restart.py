@@ -21,7 +21,6 @@ from typing import Any
 import pytest
 
 from blade_agent.host.sandbox._docker_browserd import (
-    BROWSERD_BINARY_DIGEST_CONTAINER_PATH,
     BROWSERD_CONTAINER_PATH,
     DockerBrowserdMixin,
 )
@@ -349,11 +348,13 @@ if [ "$n" -ge 2 ]; then exit 0; else exit 1; fi
 
 
 @pytest.mark.asyncio
-async def test_read_binary_digest_returns_none_when_marker_missing() -> None:
+async def test_read_binary_digest_returns_none_when_binary_absent() -> None:
+    """全新容器里还没有这份二进制——sha256sum 报错，按"读不到"处理，不抛异常
+    阻断整个 _ensure_browserd 流程。"""
     m = _mixin()
 
     def exec_run(**kwargs: Any) -> Any:
-        return SimpleNamespace(exit_code=1, output=b"")
+        return SimpleNamespace(exit_code=1, output=b"sha256sum: No such file\n")
 
     container = SimpleNamespace(exec_run=exec_run)
     digest = await m._read_browserd_binary_digest(container, _to_thread)
@@ -361,16 +362,25 @@ async def test_read_binary_digest_returns_none_when_marker_missing() -> None:
 
 
 @pytest.mark.asyncio
-async def test_read_binary_digest_returns_stored_value() -> None:
+async def test_read_binary_digest_hashes_the_real_bytes() -> None:
+    """摘要必须来自二进制本身，不能来自沙盒里的标记文件——沙盒里的东西是
+    agent 能写的，标记可以伪造，真实字节不行。"""
     m = _mixin()
+    digest_value = "b" * 64
 
     def exec_run(**kwargs: Any) -> Any:
-        assert kwargs["cmd"] == ["cat", BROWSERD_BINARY_DIGEST_CONTAINER_PATH]
-        return SimpleNamespace(exit_code=0, output=b"abc123\n")
+        command = kwargs["cmd"][-1]
+        assert "sha256sum" in command
+        assert BROWSERD_CONTAINER_PATH in command
+        assert ".sha256" not in command, "不得回退到读标记文件"
+        return SimpleNamespace(
+            exit_code=0,
+            output=f"755 {digest_value} {BROWSERD_CONTAINER_PATH}\n".encode(),
+        )
 
     container = SimpleNamespace(exec_run=exec_run)
     digest = await m._read_browserd_binary_digest(container, _to_thread)
-    assert digest == "abc123"
+    assert digest == digest_value
 
 
 @pytest.mark.asyncio

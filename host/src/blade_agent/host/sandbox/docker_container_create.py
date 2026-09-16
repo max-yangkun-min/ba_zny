@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ._docker_threads import docker_to_thread
 from ..container_paths import WORKSPACE_PARENT_PATH
 from ._docker_agent_home import GLOBAL_SKILLS_DIR, install_agent_home
 from ._docker_stats import docker_operation_source
@@ -34,7 +35,9 @@ if TYPE_CHECKING:
     import docker.models.containers
 
 logger = logging.getLogger(__name__)
-_to_thread = asyncio.to_thread
+# Docker 调用一律走专用线程池，不占默认 executor（聊天热路径也在那上面）。
+# 名字保留为 _to_thread：测试按这个名字 monkeypatch。见 _docker_threads。
+_to_thread = docker_to_thread
 
 
 def _path_overlaps(a: str, b: str) -> bool:

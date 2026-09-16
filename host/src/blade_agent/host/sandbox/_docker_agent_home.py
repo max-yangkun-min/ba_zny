@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import logging
 import re
 import unicodedata
 
 import docker.models.containers
+from ._docker_threads import docker_to_thread
 
 logger = logging.getLogger(__name__)
 
@@ -96,7 +96,7 @@ async def install_agent_home(
         f"{GIT_IDENTITY_SETUP_COMMAND}"
     )
     try:
-        result = await asyncio.to_thread(
+        result = await docker_to_thread(
             container.exec_run,
             ["sh", "-c", command, "blade-agent-home", git_user_name, git_user_email],
         )

@@ -1,0 +1,250 @@
+"""Docker API 调用必须跑在自己的线程池上，不占默认 executor。
+
+默认 executor 是 ``min(32, cpu_count + 4)``，而聊天热路径（JSONL 解析、投影
+构建、prompt 组装）也在上面。沙盒起一个容器要发十几个阻塞 Docker 调用，几十
+个会话同时启动就能把默认池排满，聊天轮次排在后面——表现是会话建出来了却迟迟
+不出事件，而 CPU 很低。
+
+这组用例钉住的规则不是"模块里不许出现 asyncio.to_thread"，而是**每个线程派发
+都要落在和它性质相符的池子里**：Docker 调用归 Docker 池，对沙盒内 daemon 的 HTTP
+等待归自己的池，宿主文件读取留在默认 executor。
+
+未登记的派发一律判失败。批量替换 to_thread 时最容易出的错就是把非 Docker 的阻塞
+工作顺手扫进来，这个 PR 里线上 review 连着两轮各抓到一处，靠人眼复查挡不住。
+"""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import threading
+from pathlib import Path
+
+import pytest
+
+from blade_agent.host.sandbox import _docker_client
+from blade_agent.host.sandbox._docker_threads import (
+    DOCKER_API_MAX_WORKERS,
+    docker_to_thread,
+    sandbox_http_to_thread,
+)
+
+_SANDBOX_DIR = Path(_docker_client.__file__).parent
+
+#: 不属于 Docker API 的两个模块：``local.py`` 起本地子进程，``sandbox.py`` 的
+#: ``_grep`` 读文件系统。它们留在默认 executor 上是对的——不是它们把循环饿死的，
+#: 搬过来只会让这个池子的容量规划失去意义。
+_NON_DOCKER_MODULES = {"local.py", "sandbox.py"}
+
+
+def _docker_modules() -> list[Path]:
+    """默认全扫，例外显式列出。
+
+    原先按 ``docker`` / ``_docker`` 前缀挑文件，于是 ``io_limits.py`` 整个漏在
+    扫描外——而它里面全是 Docker 调用。文件名不是判据，内容才是；宁可多扫几个
+    没有线程派发的模块（它们自然不产生任何条目），也不要靠命名约定决定覆盖面。
+    """
+    return sorted(
+        path
+        for path in _SANDBOX_DIR.glob("*.py")
+        if path.name not in _NON_DOCKER_MODULES and path.name != "__init__.py"
+    )
+
+
+#: 把同步调用送进线程的几个入口。
+_DISPATCHERS = {
+    "asyncio.to_thread": "default",
+    "to_thread": "docker",  # 模块/局部别名，指向 docker_to_thread
+    "_to_thread": "docker",
+    "docker_to_thread": "docker",
+    "sandbox_http_to_thread": "sandbox_http",
+    # _docker_assets 把派发入口作为参数传进来，局部统一叫 call；默认就是
+    # docker_to_thread，调用方可以换成自己的（测试里是同步执行）。
+    "call": "docker",
+}
+
+#: 一眼就是 Docker API 的调用目标前缀，自动归类，不必逐条登记。
+_DOCKER_TARGET_PREFIXES = (
+    "container.",
+    "client.",
+    "api.",
+    "volume.",
+    "execution.container.",
+    "self._get_client()",
+    "get_client()",
+)
+
+#: 不是 Docker API、必须显式表态的目标 -> 允许的池子。
+#:
+#: 这张表是本文件的重点。真正的规则不是"模块里不许出现 asyncio.to_thread"，而是
+#: **Docker 调用归 Docker 池，不是 Docker 的不许占它**。批量替换 to_thread 时最容易
+#: 出的错就是把非 Docker 的阻塞工作顺手扫进来——这个 PR 里线上 review 连着两轮各
+#: 抓到一处（appmirrord 的 httpx 登记、后台日志读取）。
+#:
+#: 没登记的目标一律判失败：新增调用必须先想清楚它属于哪一类，而不是等 review 抓。
+_NON_DOCKER_TARGETS = {
+    # 对沙盒内 daemon 的同步 HTTP（各带 2 秒超时），见 _docker_threads 的说明。
+    "_ensure_appmirrord_session_token_locked": "sandbox_http",
+    "read_appmirrord_host_port": "sandbox_http",
+    "resolver": "sandbox_http",
+    # 宿主文件读取，日志可涨到容器 2 GiB 预算：放 Docker 池会堵住容器创建/恢复。
+    "_read": "default",
+    # 下面这些是某次 Docker 操作自身的步骤（读宿主产物、打包、解包、算参数），
+    # 紧挨着它们的 Docker 调用跑，拆到别的池子只会多一次调度。
+    "host_asset_digest": "docker",
+    "build_asset_archive": "docker",
+    "_expected_states": "docker",
+    "_build_and_send": "docker",
+    "read_archive": "docker",
+    "timed_call": "docker",
+    "_record_appmirrord_boot_id": "docker",
+    "persistent_container_mount_mismatch_detail": "docker",
+    "self._post_host_resources": "docker",
+    "self._fresh_io_create_options": "docker",
+    "self._run_container_with_io_fallback": "docker",
+    "self._current_io_policy": "docker",
+}
+
+
+def _dispatch_name(node: ast.Call) -> str | None:
+    func = node.func
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute):
+        rendered = ast.unparse(func)
+        return rendered if rendered in _DISPATCHERS else func.attr
+    return None
+
+
+def _dispatches(path: Path) -> list[tuple[int, str, str]]:
+    """``(行号, 池子, 调用目标)``，只收真正的线程派发。"""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    found: list[tuple[int, str, str]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not node.args:
+            continue
+        name = _dispatch_name(node)
+        pool = _DISPATCHERS.get(name) if name else None
+        if pool is None:
+            continue
+        found.append((node.lineno, pool, ast.unparse(node.args[0])))
+    return found
+
+
+def _looks_like_docker(target: str) -> bool:
+    return any(
+        target.startswith(prefix) or f".{prefix}" in target
+        for prefix in _DOCKER_TARGET_PREFIXES
+    ) or ".containers." in target
+
+
+def test_scan_covers_the_docker_modules() -> None:
+    """扫描范围本身要盯住：新增的 Docker 模块必须自动进来。"""
+    names = {path.name for path in _docker_modules()}
+    assert {
+        "docker.py",
+        "_docker_browserd.py",
+        "_docker_appmirrord.py",
+        "io_limits.py",  # 不以 docker 开头，但满是 Docker 调用
+    } <= names
+    assert names.isdisjoint(_NON_DOCKER_MODULES)
+
+
+def test_docker_calls_use_the_docker_pool() -> None:
+    """Docker API 调用不得落在默认 executor 上（聊天热路径在那儿）。"""
+    offenders = []
+    for path in _docker_modules():
+        for lineno, pool, target in _dispatches(path):
+            if _looks_like_docker(target) and pool != "docker":
+                offenders.append(f"{path.name}:{lineno} {target} -> {pool}")
+    assert offenders == [], (
+        "这些 Docker 调用没走 docker_to_thread，会和聊天热路径抢线程：" f"{offenders}"
+    )
+
+
+def test_non_docker_work_stays_off_the_docker_pool() -> None:
+    """非 Docker 的阻塞工作必须显式表态，未登记的一律失败。"""
+    wrong_pool, unclassified = [], []
+    for path in _docker_modules():
+        for lineno, pool, target in _dispatches(path):
+            if _looks_like_docker(target):
+                continue
+            expected = _NON_DOCKER_TARGETS.get(target)
+            if expected is None:
+                unclassified.append(f"{path.name}:{lineno} {target}")
+            elif expected != pool:
+                wrong_pool.append(
+                    f"{path.name}:{lineno} {target} -> {pool}（应为 {expected}）"
+                )
+    assert unclassified == [], (
+        "这些线程派发没在 _NON_DOCKER_TARGETS 里表态。它是 Docker 操作的一步，"
+        f"还是该让出 Docker 池？登记后再合：{unclassified}"
+    )
+    assert wrong_pool == [], f"池子选错：{wrong_pool}"
+
+
+def test_the_classification_table_has_no_dead_entries() -> None:
+    """表里的条目必须都还对应真实调用，否则它只是在积累噪音。"""
+    live = {
+        target
+        for path in _docker_modules()
+        for _lineno, _pool, target in _dispatches(path)
+    }
+    stale = sorted(set(_NON_DOCKER_TARGETS) - live)
+    assert stale == [], f"这些登记项已经没有对应调用了，删掉：{stale}"
+
+
+@pytest.mark.asyncio
+async def test_docker_to_thread_runs_on_the_docker_pool() -> None:
+    on_docker_pool = await docker_to_thread(
+        lambda: threading.current_thread().name.startswith("blade-docker-api")
+    )
+    assert on_docker_pool
+
+    on_default_pool = await asyncio.to_thread(
+        lambda: threading.current_thread().name.startswith("blade-docker-api")
+    )
+    assert not on_default_pool, "默认 executor 不应该复用 Docker 池的线程名"
+
+
+@pytest.mark.asyncio
+async def test_docker_to_thread_propagates_arguments_and_errors() -> None:
+    """``asyncio.to_thread`` 的替身，位置参数、关键字参数和异常都要照原样透传。"""
+    assert await docker_to_thread(lambda a, b, c=0: a + b + c, 1, 2, c=3) == 6
+
+    def boom() -> None:
+        raise ValueError("boom")
+
+    with pytest.raises(ValueError, match="boom"):
+        await docker_to_thread(boom)
+
+
+@pytest.mark.asyncio
+async def test_sandbox_http_runs_on_its_own_pool() -> None:
+    """沙盒内 daemon 的 HTTP 等待既不占默认池，也不占 Docker 池。"""
+    where = await sandbox_http_to_thread(lambda: threading.current_thread().name)
+    assert where.startswith("blade-sandbox-http")
+
+    on_docker = await docker_to_thread(lambda: threading.current_thread().name)
+    assert on_docker.startswith("blade-docker-api")
+
+
+def test_docker_client_pool_matches_the_thread_pool(monkeypatch: pytest.MonkeyPatch) -> None:
+    """SDK 连接池必须跟线程数一致，否则排队只是从 executor 下移到 urllib3。"""
+    import docker
+
+    captured: dict[str, object] = {}
+
+    def fake_from_env(**kwargs: object) -> object:
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(docker, "from_env", fake_from_env)
+    monkeypatch.setattr(_docker_client, "_client", None)
+    monkeypatch.setattr(
+        _docker_client, "instrument_docker_client", lambda client: client
+    )
+
+    _docker_client.get_process_docker_client()
+
+    assert captured["max_pool_size"] == DOCKER_API_MAX_WORKERS

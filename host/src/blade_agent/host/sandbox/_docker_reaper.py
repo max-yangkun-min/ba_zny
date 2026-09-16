@@ -7,6 +7,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 
+from ._docker_threads import docker_to_thread
 from ._docker_persistent import (
     LABEL_PERSISTENT,
     LABEL_USER_ID,
@@ -69,7 +70,7 @@ async def reap_orphans(
     # 否则底层到 docker.sock 的连接池泄漏，最终耗尽进程 fd（Too many open files）。
     try:
         try:
-            containers = await asyncio.to_thread(
+            containers = await docker_to_thread(
                 client.containers.list,
                 filters={"label": LABEL_TYPE},
                 all=True,
@@ -86,7 +87,7 @@ async def reap_orphans(
             on_reap=on_reap,
         )
     finally:
-        await asyncio.to_thread(client.close)
+        await docker_to_thread(client.close)
 
 
 async def cleanup_legacy_containers() -> int:
@@ -96,7 +97,7 @@ async def cleanup_legacy_containers() -> int:
     client = instrument_docker_client(docker.from_env())
     removed = 0
     try:
-        containers = await asyncio.to_thread(
+        containers = await docker_to_thread(
             client.containers.list, all=True, filters={"label": LABEL_TYPE}
         )
         for container in containers:
@@ -117,13 +118,13 @@ async def cleanup_legacy_containers() -> int:
                 # analytics sandbox owned by another replica. Leave active
                 # containers to their owner; orphan reaping handles stale ones.
                 continue
-            await asyncio.to_thread(container.remove, force=True)
+            await docker_to_thread(container.remove, force=True)
             removed += 1
         if removed:
             logger.info("removed %d legacy sandbox container(s)", removed)
         return removed
     finally:
-        await asyncio.to_thread(client.close)
+        await docker_to_thread(client.close)
 
 
 async def _reap_containers(
@@ -169,7 +170,7 @@ async def _reap_containers(
                     async with lock:
                         # 拿到锁后重新读取心跳，避免 ensure 在锁外刚刚更新过。
                         try:
-                            await asyncio.to_thread(container.reload)
+                            await docker_to_thread(container.reload)
                         except docker.errors.NotFound:
                             skipped += 1
                             continue
@@ -182,7 +183,7 @@ async def _reap_containers(
                         if container.status == "running":
                             # 停掉即"休眠"：代理推导端点时看到容器存在但没在跑
                             # 就报 410，不需要额外写标记文件。
-                            await asyncio.to_thread(container.stop, timeout=10)
+                            await docker_to_thread(container.stop, timeout=10)
                             reaped += 1
                             logger.info(
                                 "已停止空闲持久容器: id=%s, session=%s, type=%s, idle=%.0fs",
@@ -196,7 +197,7 @@ async def _reap_containers(
                 continue
 
             # 临时分析沙盒没有持久心跳语义，超出宽限期后直接删除。
-            await asyncio.to_thread(container.remove, force=True)
+            await docker_to_thread(container.remove, force=True)
             reaped += 1
         except Exception as exc:
             logger.warning(

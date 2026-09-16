@@ -19,11 +19,9 @@ appmirrord 监听容器内 :9224（不映射宿主、不占端口池以外的行
 from __future__ import annotations
 
 import hashlib
-import io
 import logging
 import os
 import secrets
-import tarfile
 import tempfile
 import threading
 import time
@@ -33,6 +31,14 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from ._docker_assets import (
+    SandboxAsset,
+    build_asset_archive,
+    container_file_digest,
+    host_asset_digest,
+    put_assets_if_changed,
+)
+from ._docker_threads import docker_to_thread, sandbox_http_to_thread
 from ._docker_provider_utils import (
     resolve_appmirrord_binary,
     resolve_computer_cli_binary,
@@ -63,9 +69,6 @@ APPMIRRORD_ALIVE_TTL_SEC = 60.0
 #: 触发一次同样的阻塞请求（Codex review 指出）。这个冷却时长比 ALIVE_TTL_SEC
 #: 短，是为了 appmirrord 一旦就绪就能较快恢复注册，不用等一整分钟。
 APPMIRRORD_TOKEN_REGISTER_FAILURE_TTL_SEC = 15.0
-#: 沙盒内落盘的二进制内容摘要，供 _start_appmirrord_process 判断"这次要注入的
-#: 二进制跟容器里已经在跑的是不是同一份"——见该函数头注释。
-APPMIRRORD_BINARY_DIGEST_CONTAINER_PATH = "/usr/local/bin/.blade-appmirrord.sha256"
 
 # appmirrord 的端口是运行期元数据，仍放系统临时目录；token 必须跟 Server 的
 # workspace 一起持久化，不能再被 tmpfiles 或宿主重启清掉。init_deps 会在创建
@@ -552,7 +555,9 @@ class DockerAppmirrordMixin:
         import asyncio
 
         user_id = getattr(self, "_user_id", None)
-        host_port = await asyncio.to_thread(
+        # 端口文件是宿主 /tmp 上的小文件，但它和下面那次 httpx 是同一条命令
+        # 热路径；一起离开 Docker 池，免得 appmirrord 挂掉时把容器执行也拖住。
+        host_port = await sandbox_http_to_thread(
             read_appmirrord_host_port,
             self._session_id,
             user_id,
@@ -565,7 +570,7 @@ class DockerAppmirrordMixin:
             while not registration_lock.acquire(blocking=False):
                 await asyncio.sleep(0.01)
             work = asyncio.create_task(
-                asyncio.to_thread(
+                sandbox_http_to_thread(
                     _ensure_appmirrord_session_token_locked,
                     self._session_id,
                     user_id,
@@ -602,7 +607,7 @@ class DockerAppmirrordMixin:
             return
         import asyncio
 
-        to_thread = asyncio.to_thread
+        to_thread = docker_to_thread
         try:
             source = self._resolve_appmirrord_binary()
             if source is None:
@@ -617,7 +622,9 @@ class DockerAppmirrordMixin:
                 container, to_thread
             )
             previous_health = await self._probe_appmirrord_health(container, to_thread)
-            digest = await self._inject_appmirrord_binary(container, source, to_thread)
+            digest = await self._inject_appmirrord_binary(
+                container, source, to_thread, previous_digest
+            )
             await self._inject_computer_cli(container, to_thread)
             token = self._ensure_global_token()
             token_changed = previous_health is not None and previous_health.get(
@@ -681,10 +688,9 @@ class DockerAppmirrordMixin:
         """
         if sandbox_type != "default":
             return
-        import asyncio
         import time
 
-        to_thread = asyncio.to_thread
+        to_thread = docker_to_thread
         cache: dict[str, float] | None = getattr(self, "_appmirrord_alive_until", None)
         if cache is None:
             cache = {}
@@ -850,29 +856,20 @@ class DockerAppmirrordMixin:
         container: docker.models.containers.Container,
         to_thread: Any,
     ) -> str | None:
-        """读容器里当前的摘要标记文件——代表"正在跑的这份 appmirrord 进程是用
-        哪份二进制内容启动的"。必须在这次注入覆盖它之前调用，否则读到的就是
-        本次要写入的新值，判断不出二进制到底有没有变化。容器是全新的（第一次
-        创建）或者标记文件不存在时返回 None。
+        """容器里那份 appmirrord 二进制当前的内容摘要，取不到时返回 None。
+
+        必须在这次注入覆盖它之前调用，否则读到的就是本次刚写进去的值，判断不出
+        二进制到底有没有变化。
+
+        直接对**真实字节**做 sha256，理由与 _read_browserd_binary_digest 完全
+        一致：标记文件在沙盒里，覆盖得了二进制就改得了标记。
         """
-        try:
-            with docker_operation_source(
-                "containers.exec_run", "read_appmirrord_binary_digest"
-            ):
-                result = await to_thread(
-                    container.exec_run,
-                    cmd=["cat", APPMIRRORD_BINARY_DIGEST_CONTAINER_PATH],
-                    detach=False,
-                    workdir=self.CONTAINER_SESSION_DIR,
-                )
-        except Exception:
-            return None
-        if getattr(result, "exit_code", None) != 0:
-            return None
-        output = (
-            (getattr(result, "output", b"") or b"").decode(errors="replace").strip()
+        return await container_file_digest(
+            container,
+            to_thread,
+            path=APPMIRRORD_CONTAINER_PATH,
+            operation="read_appmirrord_binary_digest",
         )
-        return output or None
 
     async def _probe_appmirrord_health(
         self,
@@ -914,30 +911,23 @@ class DockerAppmirrordMixin:
         container: docker.models.containers.Container,
         source: Path,
         to_thread: Any,
+        previous_digest: str | None = None,
     ) -> str:
         """注入二进制，返回它的内容摘要——连同一份摘要标记文件一起放进沙盒，
         供 _start_appmirrord_process 判断这次注入的二进制是不是跟容器里已经在
         跑的那份不一样（后端镜像升级、旧持久沙盒还活着这个场景）。
+
+        ``previous_digest`` 是容器里那份二进制**当前真实字节**的摘要，语义与
+        ``_inject_browserd_binary`` 完全一致：对得上就不再重传这 6.1MB，对不上
+        一律重传并连带重启进程。
         """
+        asset = SandboxAsset("blade-appmirrord", source, 0o755)
+        digest = await to_thread(host_asset_digest, source)
+        if previous_digest == digest:
+            logger.debug("appmirrord 与容器内一致，跳过注入 (digest=%s)", digest[:12])
+            return digest
 
-        def build_archive() -> tuple[str, bytes]:
-            data = source.read_bytes()
-            digest = hashlib.sha256(data).hexdigest()
-            archive = io.BytesIO()
-            info = tarfile.TarInfo("blade-appmirrord")
-            info.size = len(data)
-            info.mode = 0o755
-            digest_bytes = digest.encode()
-            digest_info = tarfile.TarInfo(".blade-appmirrord.sha256")
-            digest_info.size = len(digest_bytes)
-            digest_info.mode = 0o644
-            with tarfile.open(fileobj=archive, mode="w") as tar:
-                tar.addfile(info, io.BytesIO(data))
-                tar.addfile(digest_info, io.BytesIO(digest_bytes))
-            archive.seek(0)
-            return digest, archive.getvalue()
-
-        digest, archive_data = await to_thread(build_archive)
+        archive_data = await to_thread(build_asset_archive, (asset,))
         with docker_operation_source("containers.put_archive", "install_appmirrord"):
             await to_thread(container.put_archive, "/usr/local/bin", archive_data)
         logger.info("已安装 appmirrord 到沙盒: source=%s", source)
@@ -960,21 +950,15 @@ class DockerAppmirrordMixin:
             )
             return
 
-        def build_archive() -> bytes:
-            data = source.read_bytes()
-            archive = io.BytesIO()
-            info = tarfile.TarInfo("computer")
-            info.size = len(data)
-            info.mode = 0o755
-            with tarfile.open(fileobj=archive, mode="w") as tar:
-                tar.addfile(info, io.BytesIO(data))
-            archive.seek(0)
-            return archive.getvalue()
-
-        archive_data = await to_thread(build_archive)
-        with docker_operation_source("containers.put_archive", "install_computer_cli"):
-            await to_thread(container.put_archive, "/usr/local/bin", archive_data)
-        logger.info("已安装 computer CLI 到沙盒: source=%s", source)
+        await put_assets_if_changed(
+            container,
+            to_thread,
+            assets=(SandboxAsset("computer", Path(source), 0o755),),
+            dest="/usr/local/bin",
+            read_operation="read_computer_cli_digest",
+            put_operation="install_computer_cli",
+            label="computer CLI",
+        )
 
     async def _start_appmirrord_process(
         self,

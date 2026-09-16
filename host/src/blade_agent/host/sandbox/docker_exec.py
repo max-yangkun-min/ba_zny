@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from blade_agent.core.protocols.execution import ExecuteResult
 
+from ._docker_threads import docker_to_thread
 from ._daemon_client import SandboxDaemonError
 from ._docker_async_exec import (
     AsyncDockerExec,
@@ -389,7 +390,7 @@ class DockerExecMixin:
             cancel_arg = execution.execution_id
         try:
             result = await asyncio.wait_for(
-                asyncio.to_thread(
+                docker_to_thread(
                     execution.container.exec_run,
                     cmd=["sh", "-c", cancel_script, "blade-cancel", cancel_arg],
                     workdir=self.CONTAINER_SESSION_DIR,
@@ -447,7 +448,7 @@ class DockerExecMixin:
         if exec_id is None or api is None:
             return False
         try:
-            inspect = await asyncio.to_thread(api.exec_inspect, exec_id)
+            inspect = await docker_to_thread(api.exec_inspect, exec_id)
         except Exception as exc:
             import docker.errors
 
@@ -595,7 +596,7 @@ class DockerExecMixin:
                 pass
 
         try:
-            resp = await asyncio.to_thread(
+            resp = await docker_to_thread(
                 api.exec_create,
                 container.id,
                 cmd=exec_command,
@@ -612,7 +613,7 @@ class DockerExecMixin:
         previous_start_uncertainty = execution.start_may_have_succeeded
         execution.start_may_have_succeeded = True
         try:
-            output_gen = await asyncio.to_thread(
+            output_gen = await docker_to_thread(
                 api.exec_start, exec_id, stream=True, demux=True,
             )
         except Exception as exc:
@@ -714,7 +715,7 @@ class DockerExecMixin:
                 )
 
         try:
-            inspect = await asyncio.to_thread(api.exec_inspect, exec_id)
+            inspect = await docker_to_thread(api.exec_inspect, exec_id)
             exit_code = inspect.get("ExitCode", -1)
             execution.wrapper_finished = (
                 not bool(inspect.get("Running"))
@@ -795,7 +796,7 @@ class DockerExecMixin:
                 tar.addfile(info, io.BytesIO(data))
             buf.seek(0)
             with docker_operation_source("containers.put_archive", "heartbeat"):
-                await asyncio.to_thread(
+                await docker_to_thread(
                     container.put_archive,
                     HEARTBEAT_FILE.rsplit("/", 1)[0],
                     buf,

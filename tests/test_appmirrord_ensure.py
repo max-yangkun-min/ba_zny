@@ -26,7 +26,6 @@ import httpx
 import pytest
 
 from blade_agent.host.sandbox._docker_appmirrord import (
-    APPMIRRORD_BINARY_DIGEST_CONTAINER_PATH,
     APPMIRRORD_CONTAINER_PATH,
     DockerAppmirrordMixin,
     appmirrord_session_token_file,
@@ -399,9 +398,9 @@ if [ "$n" -ge 2 ]; then exit 0; else exit 1; fi
 
 
 @pytest.mark.asyncio
-async def test_read_binary_digest_returns_none_when_marker_missing() -> None:
-    """存量持久沙盒/全新容器没有这份标记文件——cat 失败，按"读不到"处理，不
-    抛异常阻断整个 _ensure_appmirrord 流程。"""
+async def test_read_binary_digest_returns_none_when_binary_absent() -> None:
+    """全新容器里还没有这份二进制——sha256sum 报错，按"读不到"处理，不抛异常
+    阻断整个 _ensure_appmirrord 流程。"""
     m = _mixin()
 
     def exec_run(**kwargs: Any) -> Any:
@@ -413,16 +412,24 @@ async def test_read_binary_digest_returns_none_when_marker_missing() -> None:
 
 
 @pytest.mark.asyncio
-async def test_read_binary_digest_returns_stored_value() -> None:
+async def test_read_binary_digest_hashes_the_real_bytes() -> None:
+    """摘要必须来自二进制本身，不能来自沙盒里的标记文件——理由同 browserd。"""
     m = _mixin()
+    digest_value = "c" * 64
 
     def exec_run(**kwargs: Any) -> Any:
-        assert kwargs["cmd"] == ["cat", APPMIRRORD_BINARY_DIGEST_CONTAINER_PATH]
-        return SimpleNamespace(exit_code=0, output=b"abc123\n")
+        command = kwargs["cmd"][-1]
+        assert "sha256sum" in command
+        assert APPMIRRORD_CONTAINER_PATH in command
+        assert ".sha256" not in command, "不得回退到读标记文件"
+        return SimpleNamespace(
+            exit_code=0,
+            output=f"755 {digest_value} {APPMIRRORD_CONTAINER_PATH}\n".encode(),
+        )
 
     container = SimpleNamespace(exec_run=exec_run)
     digest = await m._read_appmirrord_binary_digest(container, _to_thread)
-    assert digest == "abc123"
+    assert digest == digest_value
 
 
 @pytest.mark.asyncio

@@ -10,6 +10,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from ._docker_threads import docker_to_thread
 
 logger = logging.getLogger(__name__)
 IO_FIELDS = {
@@ -171,11 +172,11 @@ class DockerIOLimitsMixin:
 
     async def _ensure_io_limits(self, container: Any) -> None:
         try:
-            policy = await asyncio.to_thread(self._current_io_policy)
+            policy = await docker_to_thread(self._current_io_policy)
             if policy is None:
                 self._record_io_status(container, "unisolated:not_configured")
                 return
-            info = await asyncio.to_thread(self._get_client().info)
+            info = await docker_to_thread(self._get_client().info)
             failure = self._io_support_failure(info, policy)
             if failure:
                 self._record_io_status(container, f"unisolated:{failure}")
@@ -184,7 +185,7 @@ class DockerIOLimitsMixin:
                 key: {d.path: getattr(d, field) for d in policy.devices}
                 for field, key in IO_FIELDS.items()
             }
-            await asyncio.to_thread(container.reload)
+            await docker_to_thread(container.reload)
             current = normalized_io(container.attrs.get("HostConfig") or {})
             if current != desired:
                 if any(
@@ -214,8 +215,8 @@ class DockerIOLimitsMixin:
                     ]
                     for key in IO_FIELDS.values()
                 }
-                await asyncio.to_thread(self._post_host_resources, container, payload)
-                await asyncio.to_thread(container.reload)
+                await docker_to_thread(self._post_host_resources, container, payload)
+                await docker_to_thread(container.reload)
             if normalized_io(container.attrs.get("HostConfig") or {}) != desired:
                 self._record_io_status(container, "unisolated:readback_mismatch")
                 return

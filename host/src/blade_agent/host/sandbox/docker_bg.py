@@ -25,6 +25,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ._docker_threads import docker_to_thread
 from ._background_ids import background_dir
 from ._daemon_client import SandboxDaemonError
 from ._docker_stats import record_docker_client_call, timed_call
@@ -143,7 +144,7 @@ class DockerBackgroundMixin:
         if build_name is None or get_client is None or getattr(self, "_user_id", None) is None:
             return Probe.UNKNOWN
         try:
-            container = await asyncio.to_thread(
+            container = await docker_to_thread(
                 get_client().containers.get, build_name(sandbox_type)
             )
         except Exception:
@@ -421,7 +422,7 @@ class DockerBackgroundMixin:
                 return
             assert container.client is not None, "Container has no Docker client"
             api = container.client.api
-            resp = await asyncio.to_thread(
+            resp = await docker_to_thread(
                 timed_call, "background.start.docker.exec_create", api.exec_create,
                 container.id,
                 # setsid makes the wrapper the process-group leader, so the pid
@@ -433,7 +434,7 @@ class DockerBackgroundMixin:
             exec_id = resp["Id"] if isinstance(resp, dict) else resp
             # Detached: nothing to read, nothing to keep alive. The wrapper
             # redirects its own output into the bind-mounted log file.
-            await asyncio.to_thread(
+            await docker_to_thread(
                 timed_call, "background.start.docker.exec_start", api.exec_start,
                 exec_id, detach=True,
             )
@@ -472,7 +473,7 @@ class DockerBackgroundMixin:
                 container, sandbox_type, ["/bin/sh", *command[1:]], operation="probe",
             )
             if result is None:
-                result = await asyncio.to_thread(
+                result = await docker_to_thread(
                     timed_call, "background.probe.docker", container.exec_run,
                     cmd=command, workdir=self.CONTAINER_SESSION_DIR,
                 )
@@ -513,7 +514,7 @@ class DockerBackgroundMixin:
                 operation="signal",
             )
             if result is None:
-                result = await asyncio.to_thread(
+                result = await docker_to_thread(
                     timed_call, "background.signal.docker", container.exec_run,
                     cmd=command, workdir=self.CONTAINER_SESSION_DIR,
                 )
@@ -532,7 +533,7 @@ class DockerBackgroundMixin:
         except ImportError:
             return True
         try:
-            await asyncio.to_thread(container.reload)
+            await docker_to_thread(container.reload)
         except Exception as exc:
             try:
                 if isinstance(exc, docker.errors.NotFound):
@@ -590,6 +591,9 @@ class DockerBackgroundMixin:
                 return normalized
             return "\n".join(normalized.splitlines()[-max(tail, 0) :])
 
+        # 宿主文件读取，不是 Docker 调用，而且日志可以涨到 2 GiB 的容器预算：
+        # 放 Docker 池会让足够多的慢读占满 64 个槽位，把容器创建/exec/恢复排在
+        # 后面——正是这个池子要避免的事。留在默认 executor（改动前也在这里）。
         return await asyncio.to_thread(_read)
 
 
@@ -604,7 +608,7 @@ async def read_last_active(
     now = time.time()
     if container.status == "running":
         try:
-            exit_code, output = await asyncio.to_thread(
+            exit_code, output = await docker_to_thread(
                 container.exec_run,
                 cmd=["cat", HEARTBEAT_FILE],
                 workdir=WORKSPACE_PARENT_PATH,

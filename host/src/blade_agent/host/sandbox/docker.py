@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-import io
 import logging
 import os
-import tarfile
 import tempfile
 import time  # noqa: F401 - compatibility surface for tests monkeypatching docker.time
 import uuid
@@ -15,6 +13,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping
 
+from ._docker_assets import SandboxAsset, put_assets_if_changed
+from ._docker_threads import docker_to_thread
 from ._docker_file_daemon import (
     BAKED_AGENTS_MD_PATH,
     DAEMON_LOG_FILENAME,
@@ -67,7 +67,6 @@ from ._docker_mount_validation import (
 )
 from ._docker_reaper import cleanup_legacy_containers, reap_orphans as _reap_orphans
 from ._docker_stats import (
-    docker_operation_source,
     get_docker_client_stats,
     instrument_docker_client,
 )
@@ -92,7 +91,9 @@ if TYPE_CHECKING:
 
     from blade_agent.core.events import EventHandler
 logger = logging.getLogger(__name__)
-_to_thread = asyncio.to_thread
+# Docker 调用一律走专用线程池，不占默认 executor（聊天热路径也在那上面）。
+# 名字保留为 _to_thread：测试按这个名字 monkeypatch。见 _docker_threads。
+_to_thread = docker_to_thread
 
 
 def _fallback_daemon_run_root(preferred: Path) -> Path:
@@ -1084,43 +1085,23 @@ class DockerSandboxProvider(
 
         legacy_mcp_source = Path(legacy_mcp_adapter.__file__)
 
-        def build_archive() -> bytes:
-            files = [
-                (
-                    "lib/blade/legacy_skill_mcp.py",
-                    legacy_mcp_source.read_bytes(),
-                    0o555,
-                ),
-                ("bin/langchain2cli", langchain2cli.read_bytes(), 0o555),
-            ]
-            files.insert(0, ("bin/blade", blade_source.read_bytes(), 0o755))
-            archive = io.BytesIO()
-            with tarfile.open(fileobj=archive, mode="w") as tar:
-                for name, data, mode in files:
-                    info = tarfile.TarInfo(name)
-                    info.size = len(data)
-                    info.mode = mode
-                    tar.addfile(info, io.BytesIO(data))
-            archive.seek(0)
-            return archive.getvalue()
-
-        archive_data = await _to_thread(build_archive)
+        assets = (
+            SandboxAsset("bin/blade", blade_source, 0o755),
+            SandboxAsset("bin/langchain2cli", langchain2cli, 0o555),
+            SandboxAsset("lib/blade/legacy_skill_mcp.py", legacy_mcp_source, 0o555),
+        )
         try:
-            with docker_operation_source(
-                "containers.put_archive", "install_sandbox_cli_assets"
-            ):
-                await _to_thread(
-                    container.put_archive,
-                    "/usr/local",
-                    archive_data,
-                )
+            await put_assets_if_changed(
+                container,
+                _to_thread,
+                assets=assets,
+                dest="/usr/local",
+                read_operation="read_sandbox_cli_digest",
+                put_operation="install_sandbox_cli_assets",
+                label="沙盒内置 CLI",
+            )
         except Exception as exc:
             raise SandboxCreateError(f"安装沙盒内置 CLI 失败: {exc}") from exc
-        logger.info(
-            "已安装最新沙盒内置 CLI: blade=%s langchain2cli=%s",
-            blade_source,
-            langchain2cli,
-        )
 
     def _resolve_builtin_cli_asset(self, filename: str) -> Path:
         for parent in Path(__file__).resolve().parents:

@@ -7,6 +7,7 @@ import logging
 import re
 from dataclasses import dataclass
 from typing import Any
+from ._docker_threads import docker_to_thread
 
 LABEL_PERSISTENT = "blade.persistent"
 LABEL_USER_ID = "blade.user_id"
@@ -164,8 +165,8 @@ async def _locate_persistent_containers(
         ],
     }
     try:
-        by_label = await asyncio.to_thread(client.containers.list, all=True, filters=label_filters)
-        by_volume = await asyncio.to_thread(client.containers.list, all=True, filters={"volume": volume_name})
+        by_label = await docker_to_thread(client.containers.list, all=True, filters=label_filters)
+        by_volume = await docker_to_thread(client.containers.list, all=True, filters={"volume": volume_name})
     except Exception as exc:
         return None, f"Failed to locate persistent containers: {exc}"
 
@@ -287,7 +288,7 @@ async def reset_user_computer(user_id: str, client: Any) -> ResetResult:
         name = _container_name(container)
         cid: str = container.id or container.short_id or ""
         try:
-            await asyncio.to_thread(container.remove, force=True)
+            await docker_to_thread(container.remove, force=True)
             removed_containers += 1
             if cid:
                 removed_container_ids.add(cid)
@@ -301,7 +302,7 @@ async def reset_user_computer(user_id: str, client: Any) -> ResetResult:
 
     removed_volume = False
     try:
-        volume = await asyncio.to_thread(client.volumes.get, volume_name)
+        volume = await docker_to_thread(client.volumes.get, volume_name)
     except docker.errors.NotFound:
         volume = None
     except Exception as exc:
@@ -312,7 +313,7 @@ async def reset_user_computer(user_id: str, client: Any) -> ResetResult:
         )
     if volume is not None:
         try:
-            await asyncio.to_thread(volume.remove, force=True)
+            await docker_to_thread(volume.remove, force=True)
             removed_volume = True
         except Exception as exc:
             return ResetResult(
@@ -369,14 +370,14 @@ async def restart_user_computer(
         try:
             if not recreate:
                 if getattr(container, "status", None) == "paused":
-                    await asyncio.to_thread(container.unpause)
-                await asyncio.to_thread(container.restart)
+                    await docker_to_thread(container.unpause)
+                await docker_to_thread(container.restart)
             else:
                 try:
-                    await asyncio.to_thread(container.stop)
+                    await docker_to_thread(container.stop)
                 except Exception:
                     logger.debug("停止持久沙盒容器 %s 失败，继续强制移除", name, exc_info=True)
-                await asyncio.to_thread(container.remove, force=True)
+                await docker_to_thread(container.remove, force=True)
                 removed_containers += 1
                 if cid:
                     removed_container_ids.add(cid)

@@ -7,7 +7,6 @@ browserd 监听容器内 :9223，docker 把它映射到宿主随机端口；后�
 
 from __future__ import annotations
 
-import hashlib
 import io
 import json
 import logging
@@ -17,6 +16,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ._docker_assets import (
+    SandboxAsset,
+    build_asset_archive,
+    container_file_digest,
+    host_asset_digest,
+    put_assets_if_changed,
+)
+from ._docker_threads import docker_to_thread, sandbox_http_to_thread
 from ._docker_persistent import LABEL_USER_ID, _build_persistent_container_name, _container_labels
 from ._docker_provider_utils import (
     build_provider_container_name,
@@ -33,9 +40,6 @@ logger = logging.getLogger(__name__)
 BROWSERD_CONTAINER_PATH = "/usr/local/bin/blade-browserd"
 BROWSERD_PORT = 9223
 BROWSERD_LOG_PATH = "/tmp/blade-browserd.log"
-#: 沙盒内落盘的二进制内容摘要，供 _start_browserd_process 判断"这次要注入的
-#: 二进制跟容器里已经在跑的是不是同一份"——见该函数头注释。
-BROWSERD_BINARY_DIGEST_CONTAINER_PATH = "/usr/local/bin/.blade-browserd.sha256"
 #: 登录态持久化开启时的 Chrome profile 目录：持久沙盒把 /root 挂到按用户命名的
 #: 持久卷（即用户在 blade-os 的家目录），放这里天然按用户隔离、跨会话保留。
 BROWSERD_PROFILE_CONTAINER_PATH = "/root/.blade/browser-profile"
@@ -209,9 +213,8 @@ class DockerBrowserdMixin:
         """
         if sandbox_type != "default":
             return
-        import asyncio
 
-        to_thread = asyncio.to_thread
+        to_thread = docker_to_thread
         try:
             source = self._resolve_browserd_binary()
             if source is None:
@@ -222,7 +225,9 @@ class DockerBrowserdMixin:
             previous_digest = await self._read_browserd_binary_digest(
                 container, to_thread
             )
-            digest = await self._inject_browserd_binary(container, source, to_thread)
+            digest = await self._inject_browserd_binary(
+                container, source, to_thread, previous_digest
+            )
             await self._inject_chrome_cli(container, to_thread)
             await self._refresh_browser_auth_best_effort(container, to_thread)
             await self._start_browserd_process(
@@ -255,10 +260,9 @@ class DockerBrowserdMixin:
         """
         if sandbox_type != "default":
             return
-        import asyncio
         import time
 
-        to_thread = asyncio.to_thread
+        to_thread = docker_to_thread
         await self._refresh_browser_auth_best_effort(container, to_thread)
         cache: dict[str, float] | None = getattr(self, "_browserd_alive_until", None)
         if cache is None:
@@ -314,7 +318,9 @@ class DockerBrowserdMixin:
             return
         # resolver 还会为 appmirrord 登记 session token，最坏包含一次有超时的
         # HTTP 请求；浏览器认证刷新同样不能把这段同步 IO 留在事件循环里。
-        raw = await to_thread(resolver)
+        # 走 sandbox_http 池而不是 Docker 池：这是对沙盒内 daemon 的网络等待，
+        # 不是 Docker API 调用，卡住时不该连带堵住容器执行。
+        raw = await sandbox_http_to_thread(resolver)
         if not isinstance(raw, Mapping):
             return
         token = str(raw.get("token") or "").strip()
@@ -373,56 +379,47 @@ class DockerBrowserdMixin:
         container: docker.models.containers.Container,
         to_thread: Any,
     ) -> str | None:
-        """读容器里当前的摘要标记文件——代表"正在跑的这份 browserd 进程是用
-        哪份二进制内容启动的"。必须在这次注入覆盖它之前调用，否则读到的就是
-        本次要写入的新值，判断不出二进制到底有没有变化。容器是全新的（第一次
-        创建）或者标记文件不存在时返回 None。
+        """容器里那份 browserd 二进制当前的内容摘要，取不到时返回 None。
+
+        必须在这次注入覆盖它之前调用，否则读到的就是本次刚写进去的值，判断不出
+        二进制到底有没有变化。
+
+        直接对**真实字节**做 sha256，不读任何标记文件。标记文件躺在沙盒里，而
+        智能体在沙盒里是 root——能覆盖 browserd 的就能顺手把标记改成对得上的值，
+        于是宿主再也不会把正确的二进制推回去。持久容器是同一用户所有会话共用的，
+        那就成了一个跨会话的驻留点。摘要贵 26ms，换掉这条路。
         """
-        try:
-            with docker_operation_source(
-                "containers.exec_run", "read_browserd_binary_digest"
-            ):
-                result = await to_thread(
-                    container.exec_run,
-                    cmd=["cat", BROWSERD_BINARY_DIGEST_CONTAINER_PATH],
-                    detach=False,
-                    workdir=self.CONTAINER_SESSION_DIR,
-                )
-        except Exception:
-            return None
-        if getattr(result, "exit_code", None) != 0:
-            return None
-        output = (getattr(result, "output", b"") or b"").decode(errors="replace").strip()
-        return output or None
+        return await container_file_digest(
+            container,
+            to_thread,
+            path=BROWSERD_CONTAINER_PATH,
+            operation="read_browserd_binary_digest",
+        )
 
     async def _inject_browserd_binary(
         self,
         container: docker.models.containers.Container,
         source: Path,
         to_thread: Any,
+        previous_digest: str | None = None,
     ) -> str:
-        """注入二进制，返回它的内容摘要——连同一份摘要标记文件一起放进沙盒，
-        供 _start_browserd_process 判断这次注入的二进制是不是跟容器里已经在
-        跑的那份不一样（后端镜像升级、旧持久沙盒还活着这个场景）。
-        """
-        def build_archive() -> tuple[str, bytes]:
-            data = source.read_bytes()
-            digest = hashlib.sha256(data).hexdigest()
-            archive = io.BytesIO()
-            info = tarfile.TarInfo("blade-browserd")
-            info.size = len(data)
-            info.mode = 0o755
-            digest_bytes = digest.encode()
-            digest_info = tarfile.TarInfo(".blade-browserd.sha256")
-            digest_info.size = len(digest_bytes)
-            digest_info.mode = 0o644
-            with tarfile.open(fileobj=archive, mode="w") as tar:
-                tar.addfile(info, io.BytesIO(data))
-                tar.addfile(digest_info, io.BytesIO(digest_bytes))
-            archive.seek(0)
-            return digest, archive.getvalue()
+        """注入二进制，返回它的内容摘要，供 _start_browserd_process 判断这次的
+        二进制是不是跟容器里已经在跑的那份不一样（后端镜像升级、旧持久沙盒还
+        活着这个场景）。
 
-        digest, archive_data = await to_thread(build_archive)
+        ``previous_digest`` 是容器里那份二进制**当前真实字节**的摘要（见
+        _read_browserd_binary_digest）。对得上就不重传这 6.8MB；对不上一律重传，
+        所以被改过的二进制会在下一次会话启动时被宿主那份覆盖掉，并连带重启进程。
+        持久容器按 (user, type) 复用而 provider 按会话新建，所以"已经在里面了"
+        是常态而非例外。
+        """
+        asset = SandboxAsset("blade-browserd", source, 0o755)
+        digest = await to_thread(host_asset_digest, source)
+        if previous_digest == digest:
+            logger.debug("browserd 与容器内一致，跳过注入 (digest=%s)", digest[:12])
+            return digest
+
+        archive_data = await to_thread(build_asset_archive, (asset,))
         with docker_operation_source("containers.put_archive", "install_browserd"):
             await to_thread(container.put_archive, "/usr/local/bin", archive_data)
         logger.info("已安装 browserd 到沙盒: source=%s", source)
@@ -442,21 +439,15 @@ class DockerBrowserdMixin:
             logger.warning("未找到 chrome CLI 脚本，跳过注入（LLM 浏览器操作不可用）")
             return
 
-        def build_archive() -> bytes:
-            data = source.read_bytes()
-            archive = io.BytesIO()
-            info = tarfile.TarInfo("chrome")
-            info.size = len(data)
-            info.mode = 0o755
-            with tarfile.open(fileobj=archive, mode="w") as tar:
-                tar.addfile(info, io.BytesIO(data))
-            archive.seek(0)
-            return archive.getvalue()
-
-        archive_data = await to_thread(build_archive)
-        with docker_operation_source("containers.put_archive", "install_chrome_cli"):
-            await to_thread(container.put_archive, "/usr/local/bin", archive_data)
-        logger.info("已安装 chrome CLI 到沙盒: source=%s", source)
+        await put_assets_if_changed(
+            container,
+            to_thread,
+            assets=(SandboxAsset("chrome", Path(source), 0o755),),
+            dest="/usr/local/bin",
+            read_operation="read_chrome_cli_digest",
+            put_operation="install_chrome_cli",
+            label="chrome CLI",
+        )
 
     def _browserd_env(self) -> dict[str, str] | None:
         """登录态持久化开启时下发给 browserd 的环境变量；关闭时 None（临时 profile）。
