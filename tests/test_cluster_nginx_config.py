@@ -21,7 +21,9 @@ APP_LOCALHOST_NGINX_CONFIG = (
 )
 RUNTIME_NGINX_TEMPLATE = REPO_ROOT / "docker" / "runtime" / "nginx.conf.template"
 RUNTIME_GO_ROUTES = REPO_ROOT / "docker" / "runtime" / "blade-agent-go-routes.conf"
-RUNTIME_GO_ROUTE_MAPS = REPO_ROOT / "docker" / "runtime" / "blade-agent-go-route-maps.conf"
+RUNTIME_GO_ROUTE_MAPS = (
+    REPO_ROOT / "docker" / "runtime" / "blade-agent-go-route-maps.conf"
+)
 RUNTIME_PROXY_CONFIG = REPO_ROOT / "docker" / "runtime" / "blade-agent-proxy.conf"
 RUNTIME_ENTRYPOINT = REPO_ROOT / "docker" / "runtime" / "entrypoint.sh"
 RUNTIME_HEALTHCHECK = REPO_ROOT / "docker" / "runtime" / "healthcheck.sh"
@@ -72,7 +74,7 @@ def test_deployed_nginx_serves_public_config_and_disables_html_cache() -> None:
 def test_deployed_nginx_preserves_engineio_transport_and_streaming() -> None:
     for path in (CLUSTER_NGINX_CONFIG, MESS_NGINX_CONFIG):
         config = path.read_text(encoding="utf-8")
-        assert 'map $http_upgrade $connection_upgrade {' in config
+        assert "map $http_upgrade $connection_upgrade {" in config
         assert '        "" close;' in config
 
         location_start = config.index("location ^~ /socket.io/")
@@ -232,6 +234,68 @@ def test_runtime_nginx_lets_go_route_regexes_own_api() -> None:
     assert "location ^~ /api/internal/ { return 404; }" in template
 
 
+def test_go_route_map_fallback_follows_the_worker_count() -> None:
+    """Go 生成的 map 兜底不能写死单 worker upstream。
+
+    Go 的 regex location 优先于 `/api/` 前缀（见上一个用例），所以凡是命中
+    regex 但方法不归 Go 的请求，去向由 map 的 `default` 决定，而不是
+    `${BLADE_AGENT_API_UPSTREAM}`。`POST /api/sessions` 就在其中，会话归属绑的
+    是收到请求的那个进程——兜底写死单 worker，多 worker 部署下所有新会话的
+    owner 就恒定是主 worker，其余 worker 只做转发（#2756）。
+
+    nginx 不会为此报错：配置合法、请求有人应答，只是 8 个进程里 7 个闲着。
+    """
+    maps = RUNTIME_GO_ROUTE_MAPS.read_text(encoding="utf-8")
+    defaults = [
+        line.strip()
+        for line in maps.splitlines()
+        if line.strip().startswith("default ")
+    ]
+    assert defaults, "生成的 map 不再有 default 分支，断言需要重写"
+    assert set(defaults) == {"default $blade_agent_python_upstream;"}
+    assert "blade_agent_uvicorn" not in maps
+
+    # 变量必须在 include 之前定义好。nginx 的 map 之间不讲顺序，但把定义放在
+    # include 后面会让"谁定义了它"变得难找。
+    template = RUNTIME_NGINX_TEMPLATE.read_text(encoding="utf-8")
+    definition = "map $host $blade_agent_python_upstream {"
+    include = "include /etc/nginx/blade-agent-go-route-maps.conf;"
+    assert definition in template
+    assert template.index(definition) < template.index(include)
+    assert "${BLADE_AGENT_PYTHON_UPSTREAM}" in _location_block(template, definition)
+
+    # 兜底与 /api/ 必须同一个 upstream,否则同一用户的普通请求和兜底请求会落到
+    # 不同 worker,会话状态跟着分裂。
+    entrypoint = RUNTIME_ENTRYPOINT.read_text(encoding="utf-8")
+    branches = re.findall(
+        r'export BLADE_AGENT_API_UPSTREAM="([^"]+)"\n'
+        r"(?:.*\n)*?"
+        r'\s*export BLADE_AGENT_PYTHON_UPSTREAM="([^"]+)"',
+        entrypoint,
+    )
+    assert len(branches) == 2, "单/多 worker 两个分支都要给 PYTHON_UPSTREAM 赋值"
+    for api_upstream, python_upstream in branches:
+        assert api_upstream == python_upstream
+    # 不在 envsubst 白名单里的变量会原样留在配置里,nginx 报 unknown variable。
+    envsubst = next(
+        line for line in entrypoint.splitlines() if line.strip().startswith("envsubst ")
+    )
+    assert "${BLADE_AGENT_PYTHON_UPSTREAM}" in envsubst
+
+
+def test_app_localhost_nginx_defines_the_go_map_fallback_variable() -> None:
+    """本地 dev 的示例配置 include 同一份生成 map,也得定义那个变量。
+
+    生成文件是两边共用的,运行时镜像靠 envsubst 注入,这份示例不过 envsubst,
+    所以必须自己写一份定义。缺了它 nginx 直接起不来（unknown variable）。
+    """
+    config = APP_LOCALHOST_NGINX_CONFIG.read_text(encoding="utf-8")
+    assert "include /etc/nginx/blade-agent-go-route-maps.conf;" in config
+    definition = "map $host $blade_agent_python_upstream {"
+    assert definition in config
+    assert "http://blade_agent_uvicorn;" in _location_block(config, definition)
+
+
 def test_runtime_image_uses_supervised_entrypoint_and_healthcheck() -> None:
     for dockerfile in (
         REPO_ROOT / "cicd" / "Dockerfile",
@@ -331,7 +395,9 @@ def test_runtime_gateway_sends_history_locate_requests_to_python() -> None:
     assert "map $args $ba_sessions_turns {" in maps
     turns_map = re.search(r"map \$args \$ba_sessions_turns \{(.*?)\n\}", maps, re.S)
     assert turns_map is not None
-    assert "default http://blade_agent_uvicorn;" in turns_map.group(1)
+    # 兜底目标是变量,由 worker 数决定指向哪个 upstream（见
+    # test_go_route_map_fallback_follows_the_worker_count）。这里只关心"回 Python"。
+    assert "default $blade_agent_python_upstream;" in turns_map.group(1)
     # 只有"没有百分号编码、也没有 from_entry_id"的参数才回 Go；其余（含任意编码
     # 写法）留在 Python——nginx 解析不了查询串，猜错就等于把定位请求交回 Go。
     assert "~^(?!.*%)(?!.*from_entry_id).*$ $ba_get;" in turns_map.group(1)
@@ -730,7 +796,9 @@ def test_app_localhost_nginx_carves_out_sdk_auth_to_backend() -> None:
 
 @pytest.mark.process
 @pytest.mark.parametrize("workers", ["1", "2", "4"])
-def test_daemon_worker_only_exists_for_multiple_workers(tmp_path: Path, workers: str) -> None:
+def test_daemon_worker_only_exists_for_multiple_workers(
+    tmp_path: Path, workers: str
+) -> None:
     # 单 worker 必须还是一个进程。daemon worker 一旦拆出去，DaemonRegistry 的
     # 每一处进程内读取都会跨进程——终端订阅、在线判定、密钥吊销都在那条路径
     # 上。所以"不设 BLADE_AGENT_PYTHON_WORKERS 的部署行为不变"这句话，靠的就
@@ -745,7 +813,9 @@ def test_daemon_worker_only_exists_for_multiple_workers(tmp_path: Path, workers:
 
     # 自己一个进程组：收尾时整组一起杀，不依赖 entrypoint 的信号转发——
     # 本用例断言的是启动拓扑，不该被关闭语义的平台差异带偏。
-    process = subprocess.Popen([str(RUNTIME_ENTRYPOINT)], env=env, start_new_session=True)
+    process = subprocess.Popen(
+        [str(RUNTIME_ENTRYPOINT)], env=env, start_new_session=True
+    )
     try:
         ports_file = state_dir / "uvicorn.ports"
         deadline = time.monotonic() + 10
@@ -767,7 +837,9 @@ def test_daemon_worker_only_exists_for_multiple_workers(tmp_path: Path, workers:
                     for line in ports_file.read_text(encoding="utf-8").splitlines()
                     if line.strip()
                 }
-            pytest.fail(f"workers={workers} started ports {sorted(seen)}, want {sorted(expected_ports)}")
+            pytest.fail(
+                f"workers={workers} started ports {sorted(seen)}, want {sorted(expected_ports)}"
+            )
     finally:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(os.getpgid(process.pid), signal.SIGKILL)

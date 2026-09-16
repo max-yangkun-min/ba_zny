@@ -58,6 +58,19 @@ http {
         ~^1:(https|http)$ $1;
     }
 
+    # Go 生成的路由 map 需要知道「不归 Go 管的请求交给谁」。这个目标随 worker
+    # 数变化（单 worker 是 blade_agent_uvicorn，多 worker 是 blade_agent_http_workers），
+    # 而生成产物是构建期产出、提交进仓库、由 Dockerfile 直接 COPY 的静态文件，
+    # 不过 envsubst，所以只能在这里注入。生成器里写死单 worker upstream 时，
+    # 创建会话等兜底请求会不管起了几个 worker 都钉在主 worker 上（#2756）。
+    #
+    # 用 map 而不是 set：set 在 http 上下文非法（nginx 直接报
+    # "set directive is not allowed here"）。map 的 key 用 $host 只是因为
+    # map 必须有个 key，这里的值是常量。
+    map $host $blade_agent_python_upstream {
+        default ${BLADE_AGENT_PYTHON_UPSTREAM};
+    }
+
     # Generated Go route maps must remain in the http context; the companion
     # route include is consumed below inside the server block.
     include /etc/nginx/blade-agent-go-route-maps.conf;

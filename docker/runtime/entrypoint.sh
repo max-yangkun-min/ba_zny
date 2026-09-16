@@ -97,18 +97,25 @@ export BLADE_AGENT_HTTP_WORKER_UPSTREAMS="${http_worker_upstreams%$'\n'}"
 # 跨进程转发整条链路不启用。这样「不设 BLADE_AGENT_PYTHON_WORKERS 的部署
 # 与改动前完全一致」才是真的——只挡住 hash 分流是不够的，daemon 连接被
 # 拆到另一个进程本身就会改变 DaemonRegistry 的所有进程内读取。
+#
+# BLADE_AGENT_PYTHON_UPSTREAM 是 Go 生成的路由 map 的兜底目标（模板里的
+# $blade_agent_python_upstream）。它必须跟 API 走同一个 upstream：Go 的
+# regex location 优先于 /api/ 前缀，兜底目标要是钉死在单 worker 上，创建会话
+# 就恒定落主 worker，会话归属跟着恒定集中（#2756）。
 if ((python_workers == 1)); then
     export BLADE_AGENT_API_UPSTREAM="http://blade_agent_uvicorn"
     export BLADE_AGENT_SOCKET_UPSTREAM="http://blade_agent_uvicorn"
     export BLADE_AGENT_DAEMON_UPSTREAM="http://blade_agent_uvicorn"
+    export BLADE_AGENT_PYTHON_UPSTREAM="http://blade_agent_uvicorn"
 else
     export BLADE_AGENT_API_UPSTREAM="http://blade_agent_http_workers"
     export BLADE_AGENT_SOCKET_UPSTREAM="http://blade_agent_http_workers"
     export BLADE_AGENT_DAEMON_UPSTREAM="http://blade_agent_daemon_worker"
+    export BLADE_AGENT_PYTHON_UPSTREAM="http://blade_agent_http_workers"
 fi
 # The single quotes intentionally pass the variable names to envsubst.
 # shellcheck disable=SC2016
-envsubst '${BLADE_AGENT_PORT} ${BLADE_AGENT_INTERNAL_PORT} ${FRONTEND_DIST_DIR} ${BLADE_AGENT_SPA_UPSTREAM} ${BLADE_AGENT_PYTHON_WORKERS} ${BLADE_AGENT_DAEMON_WORKER_PORT} ${BLADE_AGENT_HTTP_WORKER_UPSTREAMS} ${BLADE_AGENT_API_UPSTREAM} ${BLADE_AGENT_SOCKET_UPSTREAM} ${BLADE_AGENT_DAEMON_UPSTREAM}' \
+envsubst '${BLADE_AGENT_PORT} ${BLADE_AGENT_INTERNAL_PORT} ${FRONTEND_DIST_DIR} ${BLADE_AGENT_SPA_UPSTREAM} ${BLADE_AGENT_PYTHON_WORKERS} ${BLADE_AGENT_DAEMON_WORKER_PORT} ${BLADE_AGENT_HTTP_WORKER_UPSTREAMS} ${BLADE_AGENT_API_UPSTREAM} ${BLADE_AGENT_SOCKET_UPSTREAM} ${BLADE_AGENT_DAEMON_UPSTREAM} ${BLADE_AGENT_PYTHON_UPSTREAM}' \
     <"$nginx_template" >"$nginx_config"
 nginx -t -c "$nginx_config"
 

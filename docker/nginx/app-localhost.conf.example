@@ -17,6 +17,13 @@ http {
         server host.docker.internal:8021;
     }
 
+    # 生成的 map 用 $blade_agent_python_upstream 表示「不归 Go 管的请求交给谁」，
+    # 运行时镜像按 worker 数注入它。本地 dev 只有一个后端，所以直接指过去。
+    # 少了这行 nginx 会报 unknown variable 起不来。
+    map $host $blade_agent_python_upstream {
+        default http://blade_agent_uvicorn;
+    }
+
     # Go 网关的方法路由表：blade-agent-go-routes.conf 里的 proxy_pass 引用 $ba_* 变量，
     # 定义在这份跟踪文件里。别在这里手抄一份——routes 由 `make -C ba` 生成，新增路由
     # 会同时改 routes 和 maps，抄出来的那份不会跟着变，nginx 只会报 unknown variable。

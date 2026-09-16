@@ -1278,6 +1278,17 @@ func generateNginxLocations() error {
 	return nil
 }
 
+// nginxPythonFallbackVariable names the nginx variable that answers "which
+// Python upstream takes the requests Go does not serve".  It must stay a
+// variable rather than a literal upstream name: the target depends on the
+// worker count, which is a runtime setting, while this file is generated at
+// build time and committed (CI re-runs `make routes` and rejects any drift).
+// docker/runtime/nginx.conf.template defines the variable and entrypoint.sh
+// picks its value — the single-worker upstream, or the hashed worker pool.
+// Emitting a fixed upstream here pinned every fallback request, session
+// creation among them, to one worker no matter how many were running (#2756).
+const nginxPythonFallbackVariable = "$blade_agent_python_upstream"
+
 // generateNginxMaps emits only http-context directives.  The generated route
 // locations are included inside the server block, where nginx's `map`
 // directive is illegal; keeping this companion file separate makes `nginx -t`
@@ -1317,7 +1328,7 @@ func generateNginxMaps() error {
 		if _, err := fmt.Fprintf(os.Stdout, "map $request_method %s {\n", methodVariable); err != nil {
 			return err
 		}
-		if _, err := fmt.Fprintln(os.Stdout, "    default http://blade_agent_uvicorn;"); err != nil {
+		if _, err := fmt.Fprintln(os.Stdout, "    default "+nginxPythonFallbackVariable+";"); err != nil {
 			return err
 		}
 		for _, method := range methodVariables[methodVariable] {
@@ -1350,7 +1361,7 @@ func generateNginxMaps() error {
 		if _, err := fmt.Fprintf(os.Stdout, "map $args %s {\n", nginxUpstreamVariable(candidate)); err != nil {
 			return err
 		}
-		if _, err := fmt.Fprintln(os.Stdout, "    default http://blade_agent_uvicorn;"); err != nil {
+		if _, err := fmt.Fprintln(os.Stdout, "    default "+nginxPythonFallbackVariable+";"); err != nil {
 			return err
 		}
 		// nginx does not run regex map entries for an unset variable on all
@@ -1401,7 +1412,7 @@ func generateNginxMaps() error {
 		if _, err := fmt.Fprintf(os.Stdout, "map $args %s {\n", nginxUpstreamVariable(candidate)); err != nil {
 			return err
 		}
-		if _, err := fmt.Fprintln(os.Stdout, "    default http://blade_agent_uvicorn;"); err != nil {
+		if _, err := fmt.Fprintln(os.Stdout, "    default "+nginxPythonFallbackVariable+";"); err != nil {
 			return err
 		}
 		if _, err := fmt.Fprintf(os.Stdout, "    \"\" %s;\n", methodVariable); err != nil {

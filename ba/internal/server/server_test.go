@@ -260,7 +260,7 @@ func TestGenerateNginxMapsUsesHttpContextAndMethodFallback(t *testing.T) {
 	for _, want := range []string{
 		"map $request_method $ba_get {",
 		"GET http://blade_agent_go;",
-		"default http://blade_agent_uvicorn;",
+		"default " + nginxPythonFallbackVariable + ";",
 		"map $args $ba_sessions_list {",
 		`    "" $ba_get;`,
 	} {
@@ -270,6 +270,11 @@ func TestGenerateNginxMapsUsesHttpContextAndMethodFallback(t *testing.T) {
 	}
 	if strings.Contains(output, " if (") || strings.Contains(output, "proxy_pass http://blade_agent_go") {
 		t.Fatalf("map output contains server-context dispatch: %s", output)
+	}
+	// 兜底目标一旦退回成写死的 upstream 名，多 worker 部署下创建会话等请求会重新
+	// 钉在主 worker 上，而配置本身仍然合法、nginx 也不报错（#2756）。
+	if strings.Contains(output, "blade_agent_uvicorn") {
+		t.Fatalf("map output pins a single worker upstream: %s", output)
 	}
 }
 
@@ -294,7 +299,7 @@ func TestGenerateNginxRoutesLocateRequestsToPython(t *testing.T) {
 
 	maps := captureStdout(t, generateNginxMaps)
 	want := "map $args $ba_sessions_turns {\n" +
-		"    default http://blade_agent_uvicorn;\n" +
+		"    default " + nginxPythonFallbackVariable + ";\n" +
 		`    "" $ba_get;` + "\n" +
 		"    ~^(?!.*%)(?!.*from_entry_id).*$ $ba_get;\n" +
 		"}\n"
