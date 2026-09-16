@@ -29,6 +29,10 @@ vi.mock("@/agent/hooks/use-todo-preference", () => ({
   HIDE_TODO_PREFERENCE_KEY: "ui.hide_todo",
   HIDE_TODO_QUERY_KEY: ["user-preference", "ui.hide_todo"],
 }))
+vi.mock("@/agent/hooks/use-nav-store-group", () => ({
+  NAV_STORE_GROUP_PREFERENCE_KEY: "ui.nav_store_group",
+  NAV_STORE_GROUP_QUERY_KEY: ["user-preference", "ui.nav_store_group"],
+}))
 vi.mock("@/agent", () => {
   const useSessionStore = Object.assign(
     (selector: (state: Record<string, unknown>) => unknown) => selector({}),
@@ -157,6 +161,93 @@ describe("设置弹窗定位", () => {
 
     expect(document.body.textContent).toContain("个人电脑配置")
     expect(document.activeElement).toBe(findButton("设备与连接"))
+  })
+
+  // 偏好那一栏的三个开关都走服务端偏好。读不到就不能写：界面上显示的是默认值，
+  // 写回去会把用户已经开着的偏好静默关掉（见 handleSavePreferences 的注释）。
+  function preferenceCheckboxes(): HTMLInputElement[] {
+    return Array.from(document.body.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'))
+  }
+
+  async function openSettingsAndSave() {
+    act(() => {
+      useSettingsDialogStore.getState().openSettings()
+    })
+    await act(async () => {
+      await nextFrame()
+    })
+    act(() => findButton("保存").click())
+    await act(async () => {
+      await nextFrame()
+    })
+  }
+
+  it("偏好读不到时，保存不把它们按界面上的默认值写回去", async () => {
+    // 读请求一直不回来：三项都"不知道"，一个都不该写。
+    mocks.getUserPreference.mockImplementation(() => new Promise(() => {}))
+
+    await openSettingsAndSave()
+
+    expect(mocks.setUserPreference).not.toHaveBeenCalled()
+  })
+
+  it("偏好读到过才写回它的当前值", async () => {
+    mocks.getUserPreference.mockImplementation(() => Promise.resolve("true"))
+
+    await openSettingsAndSave()
+
+    const written = mocks.setUserPreference.mock.calls.map((call) => call[0])
+    expect(written).toEqual(["memory.enabled", "ui.hide_todo", "ui.nav_store_group"])
+  })
+
+  it("用户动过的项即使读不到也照样保存", async () => {
+    mocks.getUserPreference.mockImplementation(() => Promise.reject(new Error("读不到")))
+    act(() => {
+      useSettingsDialogStore.getState().openSettings()
+    })
+    await act(async () => {
+      await nextFrame()
+    })
+
+    // 第三个复选框是「用「商店」收纳技能、知识库和应用市场」。
+    const store = preferenceCheckboxes()[2]
+    act(() => store.click())
+    act(() => findButton("保存").click())
+    await act(async () => {
+      await nextFrame()
+    })
+
+    expect(mocks.setUserPreference).toHaveBeenCalledWith("ui.nav_store_group", "true")
+    expect(mocks.setUserPreference).toHaveBeenCalledTimes(1)
+  })
+
+  it("改了偏好又取消，再打开时回到服务端的值（上次放弃的改动不跨次留存）", async () => {
+    mocks.getUserPreference.mockImplementation(() => Promise.resolve("false"))
+    act(() => {
+      useSettingsDialogStore.getState().openSettings()
+    })
+    await act(async () => {
+      await nextFrame()
+    })
+
+    const store = preferenceCheckboxes()[2]
+    act(() => store.click())
+    expect(preferenceCheckboxes()[2].checked).toBe(true)
+
+    act(() => useSettingsDialogStore.getState().setOpen(false)) // 取消
+    await act(async () => {
+      await nextFrame()
+    })
+
+    act(() => {
+      useSettingsDialogStore.getState().openSettings()
+    })
+    await act(async () => {
+      await nextFrame()
+    })
+
+    // 服务端存的是 false：重新打开就该显示 false，而不是上次没保存的那次勾选。
+    expect(preferenceCheckboxes()[2].checked).toBe(false)
   })
 
   it("每次 openSettings 都递增 nonce：即使在同一个 tab 上也能重新聚焦", () => {

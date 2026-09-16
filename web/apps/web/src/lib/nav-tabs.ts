@@ -19,6 +19,7 @@ import {
   Link2,
 } from "lucide-react"
 import { useRuntimeFeaturesStore, type NavTabSetting } from "@/agent"
+import { useNavStoreGroupPreference } from "@/agent/hooks/use-nav-store-group"
 import { resolveAppUrl } from "@/lib/published-apps"
 import { useRenderModeStore } from "@/stores/render-mode-store"
 
@@ -140,6 +141,70 @@ export interface ResolvedNavTab {
   url?: string
 }
 
+/**
+ * 「商店」分组：用户偏好打开后（`ui.nav_store_group`），这三个页签收进一个二级
+ * 菜单。分组名是固定的——它是用户偏好不是管理员配置，管理员仍然逐个配置这三个
+ * 页签自己的显隐、改名和图标，分组只是把它们换一种排布。
+ */
+export const NAV_STORE_GROUP_ID = "store"
+export const NAV_STORE_GROUP_NAME = "商店"
+export const NAV_STORE_GROUP_TAB_IDS: readonly string[] = ["skills", "knowledge", "apps"]
+
+/** 收拢了若干页签的「商店」分组。 */
+export interface NavStoreGroup {
+  kind: "store"
+  id: string
+  name: string
+  Icon: LucideIcon
+  tabs: ResolvedNavTab[]
+}
+
+/** 导航里的一个条目：普通页签，或「商店」分组。 */
+export type NavEntry = ResolvedNavTab | NavStoreGroup
+
+/**
+ * 应用「商店」分组偏好。顺序仍以传入的页签顺序为准：分组占它第一个成员原来的
+ * 位置，其余成员从列表里摘掉。
+ *
+ * 成员不足两个就不分组——未接入能力中心（hub）时技能和知识库整个不渲染，只剩
+ * 应用市场一个，二级菜单在这里只是让用户多点一次。
+ */
+export function groupNavEntries(
+  tabs: ResolvedNavTab[],
+  groupIntoStore: boolean,
+): NavEntry[] {
+  if (!groupIntoStore) return tabs
+  const members = tabs.filter((tab) => NAV_STORE_GROUP_TAB_IDS.includes(tab.id))
+  if (members.length < 2) return tabs
+
+  // id 在这里只当 React key（三个渲染入口都拿它当 key），所以必须和列表里已有的
+  // 页签 id 都不同。管理员自定义链接页签的 id 是任意的（面板生成 `link-xxx`，但
+  // 服务端不校验未知 id，手写配置可以是任何字符串），撞上就会出现两个同 key 的
+  // 条目，列表复用错元素。让合成的那一个让位，管理员给的数据不动。
+  let groupId = NAV_STORE_GROUP_ID
+  while (tabs.some((tab) => tab.id === groupId)) groupId = `${groupId}-group`
+
+  const group: NavStoreGroup = {
+    kind: "store",
+    id: groupId,
+    name: NAV_STORE_GROUP_NAME,
+    Icon: Store,
+    tabs: members,
+  }
+  const entries: NavEntry[] = []
+  let placed = false
+  for (const tab of tabs) {
+    if (!members.includes(tab)) {
+      entries.push(tab)
+      continue
+    }
+    if (placed) continue
+    entries.push(group)
+    placed = true
+  }
+  return entries
+}
+
 /** 产品层面的页签总数上限（管理面板执行）。服务端硬上限（nav_config.MAX_NAV_TABS=64）
  * 故意更宽：面板保存总会带上全部内置行，两端同值会让满配配置永远保存不进去。 */
 export const MAX_NAV_TABS = 32
@@ -249,13 +314,25 @@ export function resolveNavTabs(
   return result
 }
 
-/** 当前应展示的导航页签。lite 模式下只保留对话，跟改动前的桌面行为一致。 */
-export function useNavTabs(): ResolvedNavTab[] {
+/** 当前应展示的导航页签。lite 模式下只保留对话，跟改动前的桌面行为一致。
+ *  不对外暴露：渲染入口一律走 useNavEntries，免得有人绕过「商店」分组直接取页签。 */
+function useNavTabs(): ResolvedNavTab[] {
   const configured = useRuntimeFeaturesStore((state) => state.navTabs)
   const hubEnabled = useRuntimeFeaturesStore((state) => state.hubEnabled)
   const lite = useRenderModeStore((state) => state.renderMode === "lite")
   return useMemo(
     () => (lite ? [] : resolveNavTabs(configured, { hubEnabled })),
     [configured, hubEnabled, lite],
+  )
+}
+
+/** 当前应展示的导航条目：普通页签，或（偏好打开时）收拢了技能 / 知识库 /
+ *  应用市场的「商店」分组。三个渲染入口都用它取导航，不要各自再判一次偏好。 */
+export function useNavEntries(): NavEntry[] {
+  const tabs = useNavTabs()
+  const { data: groupIntoStore = false } = useNavStoreGroupPreference()
+  return useMemo(
+    () => groupNavEntries(tabs, groupIntoStore),
+    [tabs, groupIntoStore],
   )
 }

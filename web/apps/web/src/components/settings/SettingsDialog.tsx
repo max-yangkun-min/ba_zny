@@ -27,11 +27,33 @@ import { toast } from "sonner"
 import { useLocation } from "wouter"
 import { useRenderModeStore } from "@/stores/render-mode-store"
 import { HIDE_TODO_PREFERENCE_KEY, HIDE_TODO_QUERY_KEY } from "@/agent/hooks/use-todo-preference"
+import {
+  NAV_STORE_GROUP_PREFERENCE_KEY,
+  NAV_STORE_GROUP_QUERY_KEY,
+} from "@/agent/hooks/use-nav-store-group"
 
 import { ApiKeysPanel } from "./ApiKeysPanel"
 import { EnvBucketsPanel } from "./EnvBucketsPanel"
 import { RuntimePanel } from "./RuntimePanel"
 import { UserProfileSettingsPanel } from "./UserProfileSettingsPanel"
+
+/** 「偏好」页里三个走服务端偏好的开关（见 preferenceStateRef）。 */
+type PreferenceField = "memory" | "hideTodo" | "storeGroup"
+
+interface PreferenceFieldState {
+  /** 服务端读过一次（读成功才置位）。 */
+  read: boolean
+  /** 用户在这次打开里动过。 */
+  touched: boolean
+}
+
+function freshPreferenceState(): Record<PreferenceField, PreferenceFieldState> {
+  return {
+    memory: { read: false, touched: false },
+    hideTodo: { read: false, touched: false },
+    storeGroup: { read: false, touched: false },
+  }
+}
 
 export type SettingsTab =
   | "general"
@@ -68,6 +90,7 @@ export function SettingsDialog({
   const [browserUrlDraft, setBrowserUrlDraft] = useState("")
   const [memoryDefaultEnabled, setMemoryDefaultEnabled] = useState(true)
   const [hideTodo, setHideTodo] = useState(false)
+  const [groupNavIntoStore, setGroupNavIntoStore] = useState(false)
   const [renderModeDraft, setRenderModeDraft] = useState(currentRenderMode)
   const [isSavingConfig, setIsSavingConfig] = useState(false)
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false)
@@ -78,6 +101,26 @@ export function SettingsDialog({
   const [upgradeTargetVersion, setUpgradeTargetVersion] = useState<string | null>(null)
   const queryClient = useQueryClient()
   const tabButtonRefs = useRef<Partial<Record<SettingsTab, HTMLButtonElement | null>>>({})
+  // 表单里这三个偏好各自记两件事：
+  //   read    —— 服务端读过一次（读成功才算）；
+  //   touched —— 用户在这次打开里动过。
+  // 保存时"读到过或动过"才写：读失败时界面上是默认值，写回去等于静默关掉用户的偏好。
+  const preferenceStateRef = useRef<Record<PreferenceField, PreferenceFieldState>>(freshPreferenceState())
+  // 宿主（SettingsDialogHost）首次打开后一直挂着这个组件，所以标记必须按"每次打开"
+  // 归位：跨次留存的话，「改了 → 取消 → 再打开」会拿上次放弃的改动当基准——迟到的
+  // 回填被 touched 挡住、保存又把那个值写回去。in-flight 的响应同样只认本次打开。
+  const preferenceOpenSessionRef = useRef(0)
+  const preferenceWasOpenRef = useRef(false)
+
+  const markPreferenceTouched = (field: PreferenceField, value: boolean, apply: (next: boolean) => void) => {
+    preferenceStateRef.current[field].touched = true
+    apply(value)
+  }
+
+  const shouldSavePreference = (field: PreferenceField) => {
+    const state = preferenceStateRef.current[field]
+    return state.read || state.touched
+  }
 
   // 外部入口（如「连接电脑」）指定 tab：弹窗首次打开、或已打开停在别的 tab 时，
   // 都要切过去并把焦点落到该 tab 的按钮上，键盘用户能直接继续操作。
@@ -93,15 +136,44 @@ export function SettingsDialog({
   }, [open, requestedTab, focusNonce])
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      preferenceWasOpenRef.current = false
+      return
+    }
+    if (!preferenceWasOpenRef.current) {
+      preferenceWasOpenRef.current = true
+      preferenceOpenSessionRef.current += 1
+      preferenceStateRef.current = freshPreferenceState()
+    }
+    const session = preferenceOpenSessionRef.current
     setBrowserUrlDraft(browserUrl)
     setRenderModeDraft(currentRenderMode)
-    void userPreferencesApi
-      .getUserPreference("memory.enabled")
-      .then((value) => setMemoryDefaultEnabled(value !== "false"))
-    void userPreferencesApi
-      .getUserPreference(HIDE_TODO_PREFERENCE_KEY)
-      .then((value) => setHideTodo(value === "true"))
+    // 读一次服务端偏好填进表单。两件事都要防：
+    //  · 读失败（或还没回来）时不留 read 标记，保存时就不写这一项——否则会把界面上
+    //    那个默认值当成用户的设置写回去，等于静默关掉用户已经开着的偏好；
+    //  · 读比用户操作慢时，迟到的那次回填不覆盖用户刚改的值。
+    const load = (
+      key: string,
+      field: PreferenceField,
+      apply: (value: string | null) => void,
+    ) => {
+      void userPreferencesApi
+        .getUserPreference(key)
+        .then((value) => {
+          // 这次打开已经过去了（用户关了又开）：这次响应作废。
+          if (session !== preferenceOpenSessionRef.current) return
+          preferenceStateRef.current[field].read = true
+          if (!preferenceStateRef.current[field].touched) apply(value)
+        })
+        .catch(() => {
+          // 读不到就不标记 read：这一项保持"不知道"，保存时跳过。
+        })
+    }
+    load("memory.enabled", "memory", (value) => setMemoryDefaultEnabled(value !== "false"))
+    load(HIDE_TODO_PREFERENCE_KEY, "hideTodo", (value) => setHideTodo(value === "true"))
+    load(NAV_STORE_GROUP_PREFERENCE_KEY, "storeGroup", (value) =>
+      setGroupNavIntoStore(value === "true"),
+    )
   }, [open, browserUrl, currentRenderMode])
 
   const handleSavePreferences = async () => {
@@ -110,15 +182,28 @@ export function SettingsDialog({
       await saveConfig({ browserUrl: browserUrlDraft.trim() })
       // 显示模式只写入浏览器本地状态，不应被服务端偏好保存失败阻塞。
       setRenderMode(renderModeDraft)
-      await userPreferencesApi.setUserPreference(
-        "memory.enabled",
-        memoryDefaultEnabled ? "true" : "false",
-      )
-      await userPreferencesApi.setUserPreference(
-        HIDE_TODO_PREFERENCE_KEY,
-        hideTodo ? "true" : "false",
-      )
+      // 只写"读到过的"或"用户动过的"：读失败时界面上显示的是默认值，写回去会把
+      // 用户已经开着的偏好静默关掉。
+      if (shouldSavePreference("memory")) {
+        await userPreferencesApi.setUserPreference(
+          "memory.enabled",
+          memoryDefaultEnabled ? "true" : "false",
+        )
+      }
+      if (shouldSavePreference("hideTodo")) {
+        await userPreferencesApi.setUserPreference(
+          HIDE_TODO_PREFERENCE_KEY,
+          hideTodo ? "true" : "false",
+        )
+      }
+      if (shouldSavePreference("storeGroup")) {
+        await userPreferencesApi.setUserPreference(
+          NAV_STORE_GROUP_PREFERENCE_KEY,
+          groupNavIntoStore ? "true" : "false",
+        )
+      }
       await queryClient.invalidateQueries({ queryKey: HIDE_TODO_QUERY_KEY })
+      await queryClient.invalidateQueries({ queryKey: NAV_STORE_GROUP_QUERY_KEY })
       onOpenChange(false)
     } finally {
       setIsSavingConfig(false)
@@ -261,9 +346,15 @@ export function SettingsDialog({
                 browserUrlDraft={browserUrlDraft}
                 setBrowserUrlDraft={setBrowserUrlDraft}
                 memoryDefaultEnabled={memoryDefaultEnabled}
-                setMemoryDefaultEnabled={setMemoryDefaultEnabled}
+                setMemoryDefaultEnabled={(value) =>
+                  markPreferenceTouched("memory", value, setMemoryDefaultEnabled)
+                }
                 hideTodo={hideTodo}
-                setHideTodo={setHideTodo}
+                setHideTodo={(value) => markPreferenceTouched("hideTodo", value, setHideTodo)}
+                groupNavIntoStore={groupNavIntoStore}
+                setGroupNavIntoStore={(value) =>
+                  markPreferenceTouched("storeGroup", value, setGroupNavIntoStore)
+                }
                 renderModeDraft={renderModeDraft}
                 setRenderModeDraft={setRenderModeDraft}
                 isSavingConfig={isSavingConfig}
@@ -551,6 +642,8 @@ interface GeneralPanelProps {
   setMemoryDefaultEnabled: (value: boolean) => void
   hideTodo: boolean
   setHideTodo: (value: boolean) => void
+  groupNavIntoStore: boolean
+  setGroupNavIntoStore: (value: boolean) => void
   renderModeDraft: "developer" | "normal" | "lite"
   setRenderModeDraft: (value: "developer" | "normal" | "lite") => void
   isSavingConfig: boolean
@@ -569,6 +662,8 @@ function GeneralPanel(props: GeneralPanelProps) {
     setMemoryDefaultEnabled,
     hideTodo,
     setHideTodo,
+    groupNavIntoStore,
+    setGroupNavIntoStore,
     renderModeDraft,
     setRenderModeDraft,
     isSavingConfig,
@@ -638,6 +733,24 @@ function GeneralPanel(props: GeneralPanelProps) {
             type="checkbox"
             checked={hideTodo}
             onChange={(event) => setHideTodo(event.target.checked)}
+            disabled={configLoading || isSavingConfig}
+            className="mt-0.5 h-4 w-4 shrink-0 rounded border-[hsl(var(--border))]"
+          />
+        </label>
+
+        <label className="flex items-start justify-between gap-3 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
+          <span>
+            <span className="block text-sm text-[hsl(var(--foreground))]">
+              用「商店」收纳技能、知识库和应用市场
+            </span>
+            <span className="mt-0.5 block text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+              开启后，左侧导航里这三项会合成一个「商店」，鼠标移上去展开选择。
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            checked={groupNavIntoStore}
+            onChange={(event) => setGroupNavIntoStore(event.target.checked)}
             disabled={configLoading || isSavingConfig}
             className="mt-0.5 h-4 w-4 shrink-0 rounded border-[hsl(var(--border))]"
           />

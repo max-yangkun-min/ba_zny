@@ -21,7 +21,7 @@ import {
   Folder,
   Plus,
 } from "lucide-react"
-import { useNavTabs } from "@/lib/nav-tabs"
+import { useNavEntries } from "@/lib/nav-tabs"
 import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { useInView } from "react-intersection-observer"
 import { Link, useLocation } from "wouter"
@@ -36,6 +36,7 @@ import { useSessionImport } from "../session/useSessionImport"
 import { HomeSessionItem } from "../home/HomeSessionItem"
 import { createSessionInGroupAndEnter } from "../home/use-create-session"
 import { SidebarUserFooter } from "./SidebarUserFooter"
+import { StoreNavGroup } from "./StoreNavGroup"
 import { BrandLogos } from "./BrandLogos"
 import type { SidebarMode } from "./UnifiedShell"
 import { Popover, PopoverAnchor, PopoverContent } from "../ui/popover"
@@ -197,7 +198,7 @@ export function UnifiedSidebar({
 }: UnifiedSidebarProps) {
   const user = useAuthStore((state) => state.user)
   const isAdmin = Boolean(user?.is_admin)
-  const navTabs = useNavTabs()
+  const navEntries = useNavEntries()
   const [location, navigate] = useLocation()
   const queryClient = useQueryClient()
   const patchSession = useSessionStore((state) => state.patchSession)
@@ -422,8 +423,13 @@ export function UnifiedSidebar({
   }
 
   if (mode === "rail") {
-    const railButtonClass =
-      "flex h-9 w-full items-center justify-center rounded-lg text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))]"
+    // 排版和颜色分开：分组行要把颜色换成自己的选中态，排版得跟旁边那些按钮一致。
+    const railButtonLayoutClass =
+      "flex h-9 w-full items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))]"
+    const railButtonClass = cn(
+      railButtonLayoutClass,
+      "text-[hsl(var(--foreground)/0.92)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
+    )
 
     const openSearchDialog = () => setSearchDialogOpen(true)
 
@@ -463,14 +469,21 @@ export function UnifiedSidebar({
           >
             <Search size={16} aria-hidden="true" />
           </button>
-          {navTabs.map(({ id, name, Icon, href, openMode }) =>
-            openMode === "window" ? (
-              <a key={id} href={href} target="_blank" rel="noreferrer" className={railButtonClass} title={name} aria-label={name}>
-                <Icon size={16} aria-hidden="true" />
+          {navEntries.map((entry) =>
+            entry.kind === "store" ? (
+              <StoreNavGroup
+                key={entry.id}
+                group={entry}
+                variant="rail"
+                triggerClassName={railButtonLayoutClass}
+              />
+            ) : entry.openMode === "window" ? (
+              <a key={entry.id} href={entry.href} target="_blank" rel="noreferrer" className={railButtonClass} title={entry.name} aria-label={entry.name}>
+                <entry.Icon size={16} aria-hidden="true" />
               </a>
             ) : (
-              <Link key={id} href={href} className={railButtonClass} title={name} aria-label={name}>
-                <Icon size={16} aria-hidden="true" />
+              <Link key={entry.id} href={entry.href} className={railButtonClass} title={entry.name} aria-label={entry.name}>
+                <entry.Icon size={16} aria-hidden="true" />
               </Link>
             ),
           )}
@@ -630,11 +643,18 @@ export function UnifiedSidebar({
             </button>
           </div>
         </div>
-        {navTabs.map(({ id, name, Icon, href, matchPaths, openMode }) =>
-          openMode === "window" ? (
+        {navEntries.map((entry) =>
+          entry.kind === "store" ? (
+            <StoreNavGroup
+              key={entry.id}
+              group={entry}
+              variant="expanded"
+              triggerClassName={cn(SIDEBAR_NAV_ITEM_CLASS, "font-medium")}
+            />
+          ) : entry.openMode === "window" ? (
             <a
-              key={id}
-              href={href}
+              key={entry.id}
+              href={entry.href}
               target="_blank"
               rel="noreferrer"
               className={cn(
@@ -642,23 +662,23 @@ export function UnifiedSidebar({
                 "font-medium text-[hsl(var(--foreground)/0.92)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
               )}
             >
-              <Icon size={18} aria-hidden="true" />
-              <span className="@max-[176px]:hidden min-w-0 flex-1 truncate">{name}</span>
+              <entry.Icon size={18} aria-hidden="true" />
+              <span className="@max-[176px]:hidden min-w-0 flex-1 truncate">{entry.name}</span>
             </a>
           ) : (
             <Link
-              key={id}
-              href={href}
+              key={entry.id}
+              href={entry.href}
               className={cn(
                 SIDEBAR_NAV_ITEM_CLASS,
                 "font-medium",
-                matchPaths.includes(location)
+                entry.matchPaths.includes(location)
                   ? "bg-sidebar-item-active text-[hsl(var(--foreground))]"
                   : "text-[hsl(var(--foreground)/0.92)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
               )}
             >
-              <Icon size={18} aria-hidden="true" />
-              <span className="@max-[176px]:hidden min-w-0 flex-1 truncate">{name}</span>
+              <entry.Icon size={18} aria-hidden="true" />
+              <span className="@max-[176px]:hidden min-w-0 flex-1 truncate">{entry.name}</span>
             </Link>
           ),
         )}

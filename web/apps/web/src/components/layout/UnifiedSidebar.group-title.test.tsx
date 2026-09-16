@@ -64,7 +64,7 @@ vi.mock("@/agent", () => ({
   chatGroupSidebarSessionsQueryKey: (groupId: string) => ["chat-group-sessions", groupId],
 }))
 
-vi.mock("@/lib/nav-tabs", () => ({ useNavTabs: () => [] }))
+vi.mock("@/lib/nav-tabs", () => ({ useNavEntries: () => [] }))
 vi.mock("react-intersection-observer", () => ({
   useInView: () => ({ ref: vi.fn(), inView: false }),
 }))

@@ -99,7 +99,7 @@ export function NavConfigPanel() {
       }),
     onSuccess: (data) => {
       queryClient.setQueryData(["admin-nav"], data)
-      // 侧栏经 useNavTabs 读 runtime store（平时由 /api/config 启动时填充），
+      // 侧栏经 useNavEntries 读 runtime store（平时由 /api/config 启动时填充），
       // 这里同步一份，管理员自己的导航立即生效；其他用户刷新后生效。
       useRuntimeFeaturesStore.getState().setFeatures({ navTabs: data.tabs })
     },

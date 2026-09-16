@@ -2,7 +2,7 @@ import { chatGroupsApi, sessionsApi, useAuthStore, useSessionStore } from "@/age
 import { useQueryClient } from "@tanstack/react-query"
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
 import { Folder, Loader2, MessageSquarePlus, Plus, Settings, ShieldCheck, X } from "lucide-react"
-import { useNavTabs } from "@/lib/nav-tabs"
+import { useNavEntries, type ResolvedNavTab } from "@/lib/nav-tabs"
 import { useEffect, useMemo, useState } from "react"
 import { useInView } from "react-intersection-observer"
 import { Dialog as DialogPrimitive } from "radix-ui"
@@ -26,7 +26,7 @@ interface MobileSessionDrawerProps {
 
 export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerProps) {
   const user = useAuthStore((state) => state.user)
-  const navTabs = useNavTabs()
+  const navEntries = useNavEntries()
   const [, navigate] = useLocation()
   const queryClient = useQueryClient()
   const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null)
@@ -79,6 +79,16 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
     requestAnimationFrame(() => navigate(path))
   }
 
+  // 窄屏没有悬停，二级菜单在这里落成缩进的一组行，动作和桌面一致。
+  const openNavTab = (tab: ResolvedNavTab) => {
+    if (tab.openMode === "window") {
+      window.open(tab.href, "_blank", "noopener,noreferrer")
+      onOpenChange(false)
+      return
+    }
+    go(tab.href)
+  }
+
   return (
     <>
       <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
@@ -124,24 +134,40 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
             新建对话
           </button>
 
-          {navTabs.map(({ id, name, Icon, href, openMode }) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => {
-                if (openMode === "window") {
-                  window.open(href, "_blank", "noopener,noreferrer")
-                  onOpenChange(false)
-                } else {
-                  go(href)
-                }
-              }}
-              className="mx-3 mt-2 flex min-h-11 items-center gap-2 rounded-lg border border-[hsl(var(--border))] px-3 text-[13px] font-medium text-[hsl(var(--foreground))]"
-            >
-              <Icon size={14} />
-              {name}
-            </button>
-          ))}
+          {navEntries.map((entry) =>
+            entry.kind === "store" ? (
+              <div
+                key={entry.id}
+                className="mx-3 mt-2 rounded-lg border border-[hsl(var(--border))] p-1"
+              >
+                <div className="flex items-center gap-2 px-2 py-1.5 text-[13px] font-medium text-[hsl(var(--foreground))]">
+                  <entry.Icon size={14} />
+                  {entry.name}
+                </div>
+                {entry.tabs.map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => openNavTab(tab)}
+                    className="flex min-h-11 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] text-[hsl(var(--foreground))] active:bg-[hsl(var(--accent))]"
+                  >
+                    <tab.Icon size={14} />
+                    {tab.name}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <button
+                key={entry.id}
+                type="button"
+                onClick={() => openNavTab(entry)}
+                className="mx-3 mt-2 flex min-h-11 items-center gap-2 rounded-lg border border-[hsl(var(--border))] px-3 text-[13px] font-medium text-[hsl(var(--foreground))]"
+              >
+                <entry.Icon size={14} />
+                {entry.name}
+              </button>
+            ),
+          )}
 
           {user?.is_admin ? (
             <button

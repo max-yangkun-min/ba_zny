@@ -30,6 +30,10 @@ vi.mock("@/agent/hooks/use-todo-preference", () => ({
   HIDE_TODO_PREFERENCE_KEY: "ui.hide_todo",
   HIDE_TODO_QUERY_KEY: ["user-preference", "ui.hide_todo"],
 }))
+vi.mock("@/agent/hooks/use-nav-store-group", () => ({
+  NAV_STORE_GROUP_PREFERENCE_KEY: "ui.nav_store_group",
+  NAV_STORE_GROUP_QUERY_KEY: ["user-preference", "ui.nav_store_group"],
+}))
 vi.mock("@/agent", () => {
   const useSessionStore = Object.assign(
     (selector: (state: Record<string, unknown>) => unknown) => selector({}),

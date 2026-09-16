@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { NAV_TABS, resolveNavTabs } from "./nav-tabs"
+import { groupNavEntries, NAV_TABS, resolveNavTabs, type NavStoreGroup } from "./nav-tabs"
 
 describe("resolveNavTabs", () => {
   it("空配置回落到注册表默认：默认展示的页签按注册表顺序出现、用默认名", () => {
@@ -107,5 +107,56 @@ describe("resolveNavTabs", () => {
     expect(factory.Icon).toBe(NAV_TABS.find((def) => def.id === "factory")!.defaultIcon)
     expect(tabs.some((tab) => tab.id === "scheduled")).toBe(true)
     expect(tabs.some((tab) => tab.id === "not-a-tab")).toBe(false)
+  })
+})
+
+describe("groupNavEntries", () => {
+  it("偏好关闭（默认）时导航一个页签都不动", () => {
+    const tabs = resolveNavTabs([])
+
+    expect(groupNavEntries(tabs, false)).toEqual(tabs)
+  })
+
+  it("偏好打开时三个页签收进「商店」，占第一个成员原来的位置", () => {
+    // 管理员把应用市场排到了最前面：分组跟着第一个成员走，不另起一处。
+    const tabs = resolveNavTabs([{ id: "apps", visible: true }])
+    const entries = groupNavEntries(tabs, true)
+
+    expect(entries.map((entry) => entry.id)).toEqual(["store", "factory", "scheduled"])
+    const store = entries[0] as NavStoreGroup
+    expect(store.name).toBe("商店")
+    expect(store.tabs.map((tab) => tab.id)).toEqual(["apps", "skills", "knowledge"])
+  })
+
+  it("分组里的页签仍是管理员配置过的那份（改名、换图标照样生效）", () => {
+    const tabs = resolveNavTabs([{ id: "skills", visible: true, name: "工具箱" }])
+    const store = groupNavEntries(tabs, true)[0] as NavStoreGroup
+
+    expect(store.tabs.map((tab) => tab.name)).toEqual(["工具箱", "知识库", "应用市场"])
+    expect(store.tabs.map((tab) => tab.href)).toEqual(["/skills", "/knowledge", "/app-market"])
+  })
+
+  it("成员不足两个时不分组——没接能力中心就只剩应用市场一个", () => {
+    const tabs = resolveNavTabs([], { hubEnabled: false })
+
+    expect(tabs.map((tab) => tab.id)).toEqual(["apps", "factory", "scheduled"])
+    expect(groupNavEntries(tabs, true)).toEqual(tabs)
+  })
+
+  it("管理员自定义链接页签正好叫 store 时，分组让出这个 id", () => {
+    // 链接页签的 id 由管理员配置带进来（服务端不校验未知 id），和合成的分组 id
+    // 撞上就是两个同 key 的条目。
+    const tabs = resolveNavTabs([
+      { id: "store", name: "内部商城", url: "https://mall.example.com/", visible: true },
+    ])
+    const entries = groupNavEntries(tabs, true)
+
+    expect(entries.map((entry) => entry.id)).toEqual([
+      "store",
+      "store-group",
+      "factory",
+      "scheduled",
+    ])
+    expect(entries[1]).toMatchObject({ kind: "store", name: "商店" })
   })
 })
