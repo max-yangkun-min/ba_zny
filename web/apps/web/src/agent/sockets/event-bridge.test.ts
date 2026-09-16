@@ -1058,6 +1058,28 @@ describe("AgentSocket running state recovery", () => {
     expect(useChatStore.getState().queues[sessionId]?.paused).toBe(true)
   })
 
+  it.each([false, true])("追加被拒保留当前运行，期间收到终态=%s", async (ended) => {
+    const sessionId = "session-rejected-append"
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    const heldAcks: Array<() => void> = []
+    const client = fakeClient(async () => [], false, (event, _payload, respond) => {
+      if (event !== "chat:send") return
+      heldAcks.push(() => respond(null, { status: "error", message: "追加被拒" }))
+      return true
+    }, handlers)
+    const agentSocket = new AgentSocket(client)
+    handlers.get("chat:start")?.({ session_id: sessionId })
+    const sending = agentSocket.send(sessionId, "追加草稿", undefined, undefined, {
+      queueWhenRunning: true,
+    })
+    await vi.waitFor(() => expect(heldAcks).toHaveLength(1))
+    if (ended) handlers.get("chat:end")?.({ session_id: sessionId, status: "interrupted" })
+    heldAcks.shift()?.()
+    await expect(sending).resolves.toBe(false)
+    expect(useChatStore.getState().isStreaming[sessionId]).toBe(!ended)
+    expect(useChatStore.getState().turns[sessionId]?.some((turn) => turn.role === "user")).toBe(false)
+  })
+
   it("服务端未接受发送时回滚乐观消息并返回失败", async () => {
     const sessionId = "session-server-rejected"
     const client = fakeClient(

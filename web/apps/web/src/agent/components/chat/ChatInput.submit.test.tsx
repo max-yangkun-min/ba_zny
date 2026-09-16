@@ -117,12 +117,16 @@ describe("ChatInput 运行中提交", () => {
       if (!element) throw new Error("输入区未就绪")
       return element as HTMLElement
     })
-    act(() => {
+    // Tiptap 的 onCreate 在 DOM 挂载后的下一次任务执行，等待 editorRef 就绪。
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+    await act(async () => {
       editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
     })
 
     await vi.waitFor(() => expect(onSend).toHaveBeenCalledTimes(1))
     expect(String(onSend.mock.calls[0]?.[0])).toContain("排队这条")
+    expect(onSend.mock.calls[0]?.[1]).toMatchObject({ kbIds: undefined })
+    await vi.waitFor(() => expect(container.querySelector('[data-testid="chat-message-input"]')?.textContent).toBe(""))
   })
 
   it("没有队列面板的宿主：运行中不给排队入口，草稿保留", async () => {

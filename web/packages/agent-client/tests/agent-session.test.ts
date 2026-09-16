@@ -1866,6 +1866,22 @@ describe("AgentSession + SessionHub", () => {
     expect(session.getState().queue.paused).toBe(true)
   })
 
+  it.each([false, true])("追加被拒保留当前运行，期间收到终态=%s", async (ended) => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    socket.fire("chat:start", { session_id: "s1" })
+    socket.ackResponses["chat:send"] = { status: "error", message: "追加被拒" }
+    socket.deferAcks = true
+    const sending = session.send("追加草稿", { queueWhenRunning: true })
+    await vi.waitFor(() => expect(socket.emittedEvents("chat:send")).toHaveLength(1))
+    if (ended) socket.fire("chat:end", { session_id: "s1", status: "interrupted" })
+    socket.flushNextAck()
+    await expect(sending).resolves.toBe(false)
+    expect(session.getState().isStreaming).toBe(!ended)
+    expect(session.getState().turns.some((turn) => turn.role === "user")).toBe(false)
+    expect(session.getState().messages.at(-1)).toMatchObject({ role: "error", content: "追加被拒" })
+  })
+
   it("运行中提交被服务端接受时保留乐观消息", async () => {
     const socket = new FakeSocket()
     const client = makeClient(socket)

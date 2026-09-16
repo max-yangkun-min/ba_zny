@@ -2053,9 +2053,8 @@ export function ChatInput({
             thinkingAvailable && selectedReasoningLevel ? true : undefined,
           reasoningLevel:
             thinkingAvailable ? selectedReasoningLevel || undefined : undefined,
-          // 内置 composer 每轮都显式声明当前选择；空数组就是用户发出一条
-          // 未带知识库 mention 的新消息，因此明确撤销上一轮选择。
-          kbIds,
+          // 只有用户显式 @ 知识库才传选择；纯文本不附加知识库指令。
+          kbIds: kbIds.length > 0 ? kbIds : undefined,
         })
       } catch (error) {
         toast.error(error instanceof Error ? error.message : "发送失败，请重试")

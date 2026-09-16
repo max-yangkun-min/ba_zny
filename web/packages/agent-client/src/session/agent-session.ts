@@ -751,6 +751,7 @@ export class AgentSession {
         return false
       }
     }
+    const wasStreaming = this.state.isStreaming
     const askUserAnswer = options.askUserAnswer
     let optimisticTurnId: string | null = null
     const clientRequestId = createClientRequestId()
@@ -800,6 +801,7 @@ export class AgentSession {
         askUserAnswer,
         optimisticAskAnswer,
         previousAskAnswer,
+        wasStreaming,
         error instanceof Error && error.message ? error.message : "会话订阅失败，消息未发送",
       )
       return false
@@ -839,6 +841,7 @@ export class AgentSession {
         askUserAnswer,
         optimisticAskAnswer,
         previousAskAnswer,
+        wasStreaming,
         error instanceof Error && error.message ? error.message : "消息发送失败，请重试",
       )
       return false
@@ -850,6 +853,7 @@ export class AgentSession {
     askUserAnswer: Record<string, unknown> | undefined,
     optimisticAskAnswer: AskUserAnswerData | undefined,
     previousAskAnswer: AskUserAnswerData | undefined,
+    wasStreaming: boolean,
     message: string,
   ): void {
     this.discardOptimisticSend(
@@ -858,7 +862,11 @@ export class AgentSession {
       optimisticAskAnswer,
       previousAskAnswer,
     )
-    this.update((current) => addErrorMessage({ ...current, isStreaming: false }, message))
+    // 同内置 Web AgentSocket.send：只撤销本次提交设置的乐观运行状态。
+    // 已有运行的状态交给事件更新，既不误停，也不复活已结束的运行。
+    this.update((current) =>
+      addErrorMessage(wasStreaming ? current : { ...current, isStreaming: false }, message),
+    )
   }
 
   /** 撤回一次乐观提交：移除乐观消息、恢复提问作答、清掉回放草稿。 */

@@ -2330,6 +2330,7 @@ export class AgentSocket {
       currentChatState.addErrorMessage(sessionId, "当前回复尚未结束或对话正在整理，请稍后再发送。")
       return false
     }
+    const wasStreaming = currentChatState.isStreaming[sessionId] === true
     const clientRequestId = createClientRequestId()
     this.pendingChatRequestIds.set(sessionId, clientRequestId)
     useChatStore.getState().addUserMessage(sessionId, message, clientRequestId)
@@ -2415,7 +2416,9 @@ export class AgentSocket {
         this.pendingChatRequestIds.delete(sessionId)
       }
       useChatStore.getState().removeOptimisticUserMessages(sessionId, [clientRequestId])
-      useChatStore.getState().setStreaming(sessionId, false)
+      // 同 AgentSession.rollbackOptimisticSend：追加失败不结束已有运行，
+      // 也不把期间已收到终态的运行重新置为 streaming。
+      if (!wasStreaming) useChatStore.getState().setStreaming(sessionId, false)
       this._applyDesiredStreamTokens(sessionId)
       useChatStore
         .getState()
