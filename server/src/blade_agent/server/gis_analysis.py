@@ -11,7 +11,7 @@ from typing import Any
 import socketio
 
 from blade_agent.host.sessions import LegacySessionLayoutError, SessionStatus, is_daemon_backed
-from blade_agent.server.bridge import SocketBridge, shared_viewer_room
+from blade_agent.server.bridge import SocketBridge, shared_viewer_room, status_room
 from blade_agent.server.deps import (
     get_background_sessions,
     get_engine,
@@ -157,6 +157,7 @@ async def run_gis_analysis_chat_background(
                 "status": "error",
             }
             await sio.emit("system:notification", notification_payload, room=session_id)
+            await sio.emit("system:notification", notification_payload, room=status_room(session_id))
             if session.shared:
                 await sio.emit(
                     "system:notification",
@@ -189,6 +190,7 @@ async def run_gis_analysis_chat_background(
             chat_end_payload = {"session_id": session_id, "status": "interrupted"}
             await schedule_search_index_rebuild_async(session_id)
             await sio.emit("chat:end", chat_end_payload, room=session_id)
+            await sio.emit("chat:end", chat_end_payload, room=status_room(session_id))
             current_session = engine.get_session(session_id)
             if current_session is not None and current_session.shared:
                 await sio.emit("chat:end", chat_end_payload, room=shared_viewer_room(session_id))
@@ -209,6 +211,7 @@ async def run_gis_analysis_chat_background(
         chat_end_payload = {"session_id": session_id, "status": "failed"}
         await schedule_search_index_rebuild_async(session_id)
         await sio.emit("chat:end", chat_end_payload, room=session_id)
+        await sio.emit("chat:end", chat_end_payload, room=status_room(session_id))
         current_session = engine.get_session(session_id)
         if current_session is not None and current_session.shared:
             await sio.emit("chat:end", chat_end_payload, room=shared_viewer_room(session_id))
@@ -224,6 +227,7 @@ async def run_gis_analysis_chat_background(
         chat_end_payload = {"session_id": session_id, "status": "failed"}
         await schedule_search_index_rebuild_async(session_id)
         await sio.emit("chat:end", chat_end_payload, room=session_id)
+        await sio.emit("chat:end", chat_end_payload, room=status_room(session_id))
         current_session = engine.get_session(session_id)
         if current_session is not None and current_session.shared:
             await sio.emit("chat:end", chat_end_payload, room=shared_viewer_room(session_id))

@@ -1506,3 +1506,37 @@ def test_raw_event_frames_serialize_each_event_once() -> None:
     assert small < 3
     # 规模翻两番，比值必须持平
     assert large < small * 1.5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event_type,payload,status", [
+    ("agent:end", {"ok": True, "description": "报表"}, "done"),
+    ("agent:end", {"ok": False, "error": "failed"}, "error"),
+    ("bg:tasks_completed", {"task_ids": ["bg-1"]}, "done"),
+    *[("bg:tasks_completed", {"tasks": [task]}, "error") for task in [
+        {"status": "failed"}, {"status": "cancelled"}, {"status": "lost"}, {"exit_code": 2},
+    ]],
+], ids=["agent-done", "agent-error", "background-done", "bg-failed", "bg-cancelled", "bg-lost", "bg-exit-code"])
+async def test_task_endings_reach_status_subscribers_without_turn_stream(
+    event_type: str, payload: dict[str, object], status: str,
+) -> None:
+    sio = _FakeSocketServer()
+    bridge = SocketBridge(sio, "session-1")
+    bridge.on_event(Event(type=event_type, session_id="session-1", payload=payload))
+    await _wait_until(lambda: any(name == "system:notification" for name, _, _ in sio.emitted))
+    notifications = [(name, data) for name, data, room in sio.emitted if room == status_room("session-1")]
+    assert len(notifications) == 1
+    name, data = notifications[0]
+    assert name == "system:notification"
+    assert data["notification_type"] == event_type
+    assert data["status"] == status
+    assert not any(name == "system:notification" and room == "session-1" for name, _, room in sio.emitted)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("run_status", ["paused", "cancelled", "interrupted"])
+async def test_nonterminal_agent_end_does_not_notify_status_room(run_status):
+    sio = _FakeSocketServer()
+    bridge = SocketBridge(sio, "session-1")
+    await bridge._emit_control_event("agent:end", {"ok": True, "run_status": run_status})
+    assert not any(name == "system:notification" for name, _, _ in sio.emitted)

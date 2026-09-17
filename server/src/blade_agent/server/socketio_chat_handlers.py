@@ -1131,6 +1131,11 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                                 notification_payload,
                                 room=session_id,
                             )
+                            await _reply(sio,
+                                "system:notification",
+                                notification_payload,
+                                room=status_room(session_id),
+                            )
                             if session.shared:
                                 await _reply(sio,
                                     "system:notification",
@@ -1340,6 +1345,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     explicit_terminal_payload = chat_end_payload
                     await schedule_search_index_rebuild_async(session_id)
                     await _reply(sio, "chat:end", chat_end_payload, room=session_id)
+                    await _reply(sio, "chat:end", chat_end_payload, room=status_room(session_id))
                     current_session = engine.get_session(session_id)
                     if current_session is not None and current_session.shared:
                         await _reply(sio,
@@ -1371,6 +1377,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                 explicit_terminal_payload = chat_end_payload
                 await schedule_search_index_rebuild_async(session_id)
                 await _reply(sio, "chat:end", chat_end_payload, room=session_id)
+                await _reply(sio, "chat:end", chat_end_payload, room=status_room(session_id))
                 current_session = engine.get_session(session_id)
                 if current_session is not None and current_session.shared:
                     await _reply(sio,
@@ -1407,6 +1414,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                 explicit_terminal_payload = chat_end_payload
                 await schedule_search_index_rebuild_async(session_id)
                 await _reply(sio, "chat:end", chat_end_payload, room=session_id)
+                await _reply(sio, "chat:end", chat_end_payload, room=status_room(session_id))
                 current_session = engine.get_session(session_id)
                 if current_session is not None and current_session.shared:
                     await _reply(sio,

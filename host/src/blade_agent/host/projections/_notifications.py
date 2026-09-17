@@ -62,3 +62,19 @@ def build_system_notification_block(
             "metadata": metadata or {},
         },
     )
+
+
+def background_task_status(payload: dict[str, Any]) -> str:
+    """Match backgroundTaskStatus in the SDK projection builder."""
+    tasks = payload.get("tasks")
+    if not isinstance(tasks, list):
+        return "done"
+    for task in tasks:
+        if not isinstance(task, dict):
+            continue
+        if task.get("status") in {"failed", "cancelled", "lost"}:
+            return "error"
+        exit_code = task.get("exit_code")
+        if isinstance(exit_code, (int, float)) and exit_code != 0:
+            return "error"
+    return "done"

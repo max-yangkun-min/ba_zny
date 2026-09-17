@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from blade_agent.server.auth_setup import authenticate_request
-from blade_agent.server.bridge import create_socket_bridge
+from blade_agent.server.bridge import create_socket_bridge, status_room
 from blade_agent.server.search_index_runtime import schedule_search_index_rebuild_async
 from blade_agent.server.deps import (
     get_background_sessions,
@@ -218,7 +218,9 @@ async def send_extension_chat(session_id: str, body: ExtensionChatSendRequest, r
         except asyncio.CancelledError:
             engine.stop(session_id)
             await schedule_search_index_rebuild_async(session_id)
-            await sio.emit("chat:end", {"session_id": session_id, "status": "interrupted"}, room=session_id)
+            terminal = {"session_id": session_id, "status": "interrupted"}
+            await sio.emit("chat:end", terminal, room=session_id)
+            await sio.emit("chat:end", terminal, room=status_room(session_id))
             raise
         except Exception as exc:
             log.exception("browser extension chat failed session=%s", session_id)
@@ -228,7 +230,9 @@ async def send_extension_chat(session_id: str, body: ExtensionChatSendRequest, r
                 room=session_id,
             )
             await schedule_search_index_rebuild_async(session_id)
-            await sio.emit("chat:end", {"session_id": session_id, "status": "failed"}, room=session_id)
+            terminal = {"session_id": session_id, "status": "failed"}
+            await sio.emit("chat:end", terminal, room=session_id)
+            await sio.emit("chat:end", terminal, room=status_room(session_id))
         finally:
             await engine.release_session_runtime_after_chat(session_id)
             bg.pop(session_id, None)

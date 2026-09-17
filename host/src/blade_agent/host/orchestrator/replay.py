@@ -269,7 +269,7 @@ async def run_replay_slice(
             replay_state=next_state,
         )
         emit(
-            event_handler, "chat:end", session_id, loop_name="root", status="completed"
+            event_handler, "chat:end", session_id, loop_name="root", status="completed", replayed=True
         )
         return next_state
     except asyncio.CancelledError:

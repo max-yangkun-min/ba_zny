@@ -7,6 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
+  configureTaskNotifications: vi.fn(),
+  systemSupported: false,
+  requestSystemNotifyPermission: vi.fn(() => Promise.resolve(true)),
   saveConfig: vi.fn(),
   setUserPreference: vi.fn(),
   apiFetch: vi.fn(() => new Promise(() => {})),
@@ -32,6 +35,13 @@ vi.mock("@/agent/hooks/use-todo-preference", () => ({
 vi.mock("@/agent/hooks/use-nav-store-group", () => ({
   NAV_STORE_GROUP_PREFERENCE_KEY: "ui.nav_store_group",
   NAV_STORE_GROUP_QUERY_KEY: ["user-preference", "ui.nav_store_group"],
+}))
+vi.mock("@/agent/sockets/task-notification", () => ({
+  TASK_NOTIFY_PREF_KEY: "ui.notify_task_done",
+  TASK_NOTIFY_SYSTEM_PREF_KEY: "ui.notify_task_done.system",
+  configureTaskNotifications: mocks.configureTaskNotifications,
+  isSystemNotifySupported: () => mocks.systemSupported,
+  requestSystemNotifyPermission: mocks.requestSystemNotifyPermission,
 }))
 vi.mock("@/agent", () => {
   const useSessionStore = Object.assign(
@@ -197,7 +207,13 @@ describe("设置弹窗定位", () => {
     await openSettingsAndSave()
 
     const written = mocks.setUserPreference.mock.calls.map((call) => call[0])
-    expect(written).toEqual(["memory.enabled", "ui.hide_todo", "ui.nav_store_group"])
+    expect(written).toEqual([
+      "memory.enabled",
+      "ui.hide_todo",
+      "ui.nav_store_group",
+      "ui.notify_task_done",
+      "ui.notify_task_done.system",
+    ])
   })
 
   it("用户动过的项即使读不到也照样保存", async () => {
@@ -264,4 +280,34 @@ describe("设置弹窗定位", () => {
     expect(second).toBe(first + 1)
     expect(useSettingsDialogStore.getState().tab).toBe("runtime")
   })
+})
+
+it("一项偏好读取失败不阻止另一项保存后立即生效", async () => {
+  mocks.getUserPreference.mockImplementation((...args: unknown[]) => args[0] === "ui.notify_task_done"
+    ? Promise.resolve("true") : Promise.reject(new Error("unavailable")))
+  act(() => useSettingsDialogStore.getState().openSettings())
+  await act(async () => { await nextFrame() })
+  const label = Array.from(document.body.querySelectorAll("label")).find((node) => node.textContent?.includes("任务完成时提醒我"))!
+  act(() => label.querySelector("input")!.click())
+  act(() => findButton("保存").click())
+  await act(async () => { await nextFrame() })
+  expect(mocks.configureTaskNotifications).toHaveBeenCalledWith({ enabled: false })
+})
+
+it("其他浏览器保存的系统通知开关需先取得本地授权", async () => {
+  mocks.systemSupported = true
+  vi.stubGlobal("Notification", { permission: "default" })
+  mocks.getUserPreference.mockImplementation(() => Promise.resolve("true"))
+  try {
+    act(() => useSettingsDialogStore.getState().openSettings())
+    await act(async () => { await nextFrame() })
+    const label = Array.from(document.body.querySelectorAll("label")).find((node) => node.textContent?.includes("使用系统级通知"))!
+    const input = label.querySelector("input")!
+    expect(input.checked).toBe(false)
+    await act(async () => { input.click(); await nextFrame() })
+    expect(mocks.requestSystemNotifyPermission).toHaveBeenCalled()
+  } finally {
+    mocks.systemSupported = false
+    vi.unstubAllGlobals()
+  }
 })

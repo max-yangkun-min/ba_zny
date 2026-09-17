@@ -49,6 +49,13 @@ import {
   onSocketConnectionReleased,
 } from "./startup-connection-gate"
 import { agentSocket, setAgentSocket } from "./socket-state"
+import {
+  isTaskEndNotificationType,
+  loadTaskNotificationPrefs,
+  setTaskNotificationIdentity,
+  notifyTaskEvent,
+  type TaskNotifyKind,
+} from "./task-notification"
 import { isPlanUpdateTool, parsePlanUpdate } from "../components/chat/PlanUpdateBlock"
 
 type QueryClientLike = {
@@ -764,6 +771,16 @@ export class AgentSocket {
   private startupGateHeld = isSocketConnectionHeld()
   private connectDeferred = false
   private detachStartupGate: (() => void) | null = null
+  private detachNotificationIdentity: (() => void) | null = null
+
+  private syncNotificationIdentity() {
+    if (this.startupGateHeld) return
+    const userId = useAuthStore.getState().user?.id
+    // Extension hosts own authentication outside auth-store and rebuild this
+    // bridge on logout/server changes. The bridge is their identity boundary.
+    setTaskNotificationIdentity(hasAuthenticatedSession(this.client) ? userId ?? this : null)
+    void loadTaskNotificationPrefs()
+  }
 
   constructor(private client: BladeClient) {
     this.streamTokens = internalStreamTokenPreferences.get(client) ?? true
@@ -779,6 +796,12 @@ export class AgentSocket {
       }
       this.unsubscribe()
     })
+    this.detachNotificationIdentity = useAuthStore.subscribe((state, previous) => {
+      if (state.user?.id === previous.user?.id) return
+      this.attachedSessions.clear()
+      this.syncNotificationIdentity()
+    })
+    this.syncNotificationIdentity()
     // Cookie 认证的会话只有 user、没有持久 bearer token，两种都算已认证。
     if (this.startupGateHeld) {
       this.detachStartupGate = onSocketConnectionReleased(() => this.openStartupGate())
@@ -806,6 +829,7 @@ export class AgentSocket {
 
   private openStartupGate() {
     this.startupGateHeld = false
+    this.syncNotificationIdentity()
     this.detachStartupGate?.()
     this.detachStartupGate = null
     if (!this.connectDeferred) return
@@ -1082,7 +1106,12 @@ export class AgentSocket {
           if (mode === "planning" || mode === "executing") {
             useSessionStore.getState().setMode(sessionId, mode)
           }
-          this._applyProjectionSideEffects(sessionId, update.turn, isReconnectReplay)
+          this._applyProjectionSideEffects(
+            sessionId,
+            update.turn,
+            isReconnectReplay,
+            data.replayed === true,
+          )
         } else if (update.kind === "workspace_changed") {
           notifyWorkspaceFilesChanged(sessionId, undefined, update.workspacePath)
           if (update.workspacePath) {
@@ -1135,6 +1164,8 @@ export class AgentSocket {
       queued?: boolean
       pause_tool_data?: Record<string, unknown>
       cancelled_client_request_ids?: string[]
+      chat_run_id?: string
+      replayed?: boolean
     }) => {
       const sessionId = this._resolveSessionId(data)
       if (sessionId) {
@@ -1236,6 +1267,22 @@ export class AgentSocket {
                 ? "Streaming failed"
                 : "Streaming finished",
         })
+
+        const notifyKind: TaskNotifyKind | null =
+          status === "paused"
+            ? "waiting_input"
+            : status === "failed"
+              ? "failed"
+              : status === "interrupted"
+                ? null
+                : "completed"
+        if (notifyKind && data?.replayed !== true) {
+          notifyTaskEvent({
+            sessionId,
+            kind: notifyKind,
+            dedupeKey: data?.chat_run_id ? `chat:end:${sessionId}:${data.chat_run_id}` : undefined,
+          })
+        }
       }
     })
 
@@ -1604,6 +1651,7 @@ export class AgentSocket {
     sessionId: string,
     turn: TurnProjection,
     suppressPlanReveal = false,
+    isReplay = false,
   ) {
     for (const block of turn.blocks) {
       if (block.type === "tool_result" && isOomResult(block.content)) {
@@ -1726,11 +1774,14 @@ export class AgentSocket {
       )
     }
 
-    for (const block of turn.blocks) {
+    for (const [blockIndex, block] of turn.blocks.entries()) {
       if (block.type !== "system_notification" || !isRecord(block.content)) {
         continue
       }
-      this._applySystemNotification(sessionId, turn.loop_id, block.content as SystemNotification)
+      this._applySystemNotification(sessionId, turn.loop_id, block.content as SystemNotification, {
+        isReplay,
+        dedupeKey: `${sessionId}:${turn.id}:${blockIndex}`,
+      })
     }
 
     for (const toolCall of turn.tool_calls) {
@@ -1937,6 +1988,7 @@ export class AgentSocket {
     sessionId: string,
     loopId: string,
     notification: SystemNotification,
+    options?: { isReplay?: boolean; dedupeKey?: string },
   ) {
     const notificationType = notification.notification_type ?? "system_notification"
     const title = notification.title ?? notificationType
@@ -1961,6 +2013,20 @@ export class AgentSocket {
       loopName: loopId,
     })
 
+    if (
+      !options?.isReplay &&
+      (status === "done" || status === "error") &&
+      isTaskEndNotificationType(notificationType, isRecord(notification.metadata) ? notification.metadata.run_status : undefined)
+    ) {
+      notifyTaskEvent({
+        sessionId,
+        kind: status === "error" ? "failed" : "completed",
+        title,
+        detail,
+        dedupeKey: options?.dedupeKey,
+      })
+    }
+
     if (notificationType !== "bg:started" || !isRecord(notification.metadata)) {
       return
     }
@@ -1974,10 +2040,10 @@ export class AgentSocket {
   subscribe(sessionId: string) {
     const previousSessionId = this.subscribedSession
     const isSameSession = previousSessionId === sessionId
+    this.subscribedSession = sessionId
     if (previousSessionId && !isSameSession) {
-      this.socket.emit("session:unsubscribe", { session_id: previousSessionId })
       useUiBridgeStore.getState().clearSession(previousSessionId)
-      // The server has removed this socket from the full session room. Forget
+      // Switching to status mode drops the full session room. Forget
       // the local join state too, so returning to the session performs a full
       // subscribe instead of mistaking a status-only refresh for a rejoin.
       this.requestedJoins.delete(previousSessionId)
@@ -1987,12 +2053,14 @@ export class AgentSocket {
       this.reconnectingSessions.delete(previousSessionId)
       // 队列快照是会话级状态：切走即丢弃，切回来再取权威快照。
       useChatStore.getState().clearQueue(previousSessionId)
+      // Foreground completion does not mean background work has ended.
+      // Keep only lightweight status events for every previously opened session.
+      this.attachSession(previousSessionId)
     }
     if (!isSameSession) {
       // 延迟切换只保护当前回复；换会话后新订阅应直接使用用户最新选择。
       this.streamTokens = this.desiredStreamTokens
     }
-    this.subscribedSession = sessionId
     if (!isSameSession) {
       // Clear artifacts and card states from previous session
       this.previewArtifactsByToolCall.clear()
@@ -2154,9 +2222,9 @@ export class AgentSocket {
   unsubscribe() {
     const previousSessionId = this.subscribedSession
     if (previousSessionId) {
-      this.socket.emit("session:unsubscribe", { session_id: previousSessionId })
       useUiBridgeStore.getState().clearSession(previousSessionId)
       this.subscribedSession = null
+      this.attachSession(previousSessionId)
       this.requestedJoins.delete(previousSessionId)
       this.joinedSessions.delete(previousSessionId)
       this.pendingJoins.delete(previousSessionId)
@@ -2176,13 +2244,14 @@ export class AgentSocket {
    * 成果表里那几条卡片状态流转到"已完成"；缺失订阅时广播事件永远到不了
    * 前端，卡片就会停留在乐观写入的"运行中"态。
    *
-   * 幂等：后端 session:subscribe handler 只做 enter_room，重复 emit 无副作用。
+   * 状态订阅由服务端一次完成模式切换；当前可见会话保留完整订阅。
    * 同时把 sessionId 记到 attachedSessions，连接断开重连时一并重新订阅，
    * 避免长会话期间断网后再回来时丢掉该 session 的 turn 事件。
    */
   attachSession(sessionId: string) {
     this.attachedSessions.add(sessionId)
-    void this._ensureJoined(sessionId, "status")
+    // Other panels may attach the visible session; retain its full stream.
+    if (sessionId !== this.subscribedSession) void this._ensureJoined(sessionId, "status")
   }
 
   private _ensureJoined(sessionId: string, mode: "full" | "status" = "full"): Promise<void> {
@@ -2253,7 +2322,9 @@ export class AgentSocket {
     return new Promise((resolve, reject) => {
       this.socket.timeout(5_000).emit(
         "session:subscribe",
-        { session_id: sessionId, mode: "status" },
+        sessionId === this.subscribedSession
+          ? { session_id: sessionId, event_format: "raw", internal_stream_tokens: this.streamTokens }
+          : { session_id: sessionId, mode: "status" },
         (
           err: Error | null,
           response?: { ok?: boolean; message?: string; is_running?: boolean },
@@ -2718,6 +2789,9 @@ export class AgentSocket {
   }
 
   destroy() {
+    this.detachNotificationIdentity?.()
+    this.detachNotificationIdentity = null
+    setTaskNotificationIdentity(null)
     this.authBusyReconnect.cancel()
     this.detachStartupGate?.()
     this.detachStartupGate = null

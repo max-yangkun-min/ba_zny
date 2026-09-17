@@ -15,6 +15,7 @@ import socketio
 
 from blade_agent.core.events import Event, EventHandler
 from blade_agent.host.projections.builder import STREAM_DELTA_FLUSH_INTERVAL
+from blade_agent.host.projections._notifications import background_task_status
 from blade_agent.host.sessions import is_daemon_backed
 from blade_agent.host._tool_ui_meta import extract_tool_ui_payload as _extract_tool_ui_payload
 from blade_agent.host._tool_bridge_meta import extract_tool_bridge_payload as _extract_tool_bridge_payload
@@ -34,6 +35,7 @@ _FORWARDED_CONTROL_EVENTS = frozenset(
         "artifact:updated",
         "bg:started",
         "bg:tasks_completed",
+        "agent:end",
         "chat:start",
         "chat:end",
         "skills:changed",
@@ -830,6 +832,28 @@ class SocketBridge(EventHandler):
                     payload,
                     room=shared_viewer_room(self.session_id),
                 )
+            # Status subscribers do not consume turn projections. Deliver only
+            # task endings, without forwarding token/tool streams or replay.
+            if event_type in {"agent:end", "bg:tasks_completed"} and not (
+                event_type == "agent:end" and payload.get("run_status") in {"paused", "cancelled", "interrupted"}
+            ):
+                is_agent = event_type == "agent:end"
+                task_ids = payload.get("task_ids", [])
+                count = payload.get("count", len(task_ids) if isinstance(task_ids, list) else 0)
+                notification = {
+                    "session_id": self.session_id,
+                    "notification_type": event_type,
+                    "status": (
+                        ("error" if payload.get("ok") is False else "done")
+                        if is_agent else background_task_status(payload)
+                    ),
+                    "title": (
+                        str(payload.get("description") or "子任务已结束")
+                        if is_agent else f"后台任务已结束（{count}）"
+                    ),
+                    "detail": payload.get("error") if is_agent else None,
+                }
+                await self.sio.emit("system:notification", notification, room=status_room(self.session_id))
             if event_type in _STATUS_ROOM_EVENTS:
                 await self.sio.emit(
                     event_type,

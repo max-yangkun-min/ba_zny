@@ -632,6 +632,7 @@ async def test_fork_pause_resume_supports_multiple_child_questions(tmp_path: Pat
         and event.payload.get("loop_name") == child_loop_name
     ]
     assert len(child_agent_end_events) == 2
+    assert all(event.payload.get("run_status") == "paused" for event in child_agent_end_events)
 
 
 @pytest.mark.asyncio

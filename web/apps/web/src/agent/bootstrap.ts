@@ -80,8 +80,10 @@ export function bootstrapBladeClient(options: BladeClientOptions): BladeClient {
     },
     ...options,
   })
-  attachClientToStores(client)
+  // 先登记 client 再接线：attachClientToStores 链路里通过 getClient() 取
+  // bootstrappedClient 的逻辑（如用户偏好加载）否则会拿到未初始化异常。
   bootstrappedClient = client
+  attachClientToStores(client)
   return client
 }
 

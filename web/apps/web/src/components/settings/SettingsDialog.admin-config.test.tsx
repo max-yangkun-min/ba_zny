@@ -34,6 +34,13 @@ vi.mock("@/agent/hooks/use-nav-store-group", () => ({
   NAV_STORE_GROUP_PREFERENCE_KEY: "ui.nav_store_group",
   NAV_STORE_GROUP_QUERY_KEY: ["user-preference", "ui.nav_store_group"],
 }))
+vi.mock("@/agent/sockets/task-notification", () => ({
+  TASK_NOTIFY_PREF_KEY: "ui.notify_task_done",
+  TASK_NOTIFY_SYSTEM_PREF_KEY: "ui.notify_task_done.system",
+  configureTaskNotifications: vi.fn(),
+  isSystemNotifySupported: () => false,
+  requestSystemNotifyPermission: vi.fn(() => Promise.resolve(false)),
+}))
 vi.mock("@/agent", () => {
   const useSessionStore = Object.assign(
     (selector: (state: Record<string, unknown>) => unknown) => selector({}),

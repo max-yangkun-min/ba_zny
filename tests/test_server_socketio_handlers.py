@@ -3742,3 +3742,52 @@ async def test_chat_send_distinguishes_missing_selection_from_explicit_clear(
 
     assert engine.kb_calls[0]["kb_note"] is None
     assert "已明确清除知识库选择" in str(engine.kb_calls[1]["kb_note"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("batch", [False, True], ids=["single", "batch"])
+async def test_status_and_full_subscriptions_are_exclusive(monkeypatch, batch):
+    engine = _FakeEngine()
+    engine.get_session = lambda sid: SimpleNamespace(user_id="user-1", shared=False)
+    engine.get_session_sandbox = lambda sid: None
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    monkeypatch.setattr(socketio_handlers, "get_background_sessions", lambda: {})
+    monkeypatch.setattr(socketio_handlers, "_is_session_owned_by_current_service", lambda sid: (True, "local"))
+    monkeypatch.setattr(socketio_handlers, "ensure_session_user_home", lambda *args: None)
+
+    async def refresh(*args):
+        pass
+
+    monkeypatch.setattr(socketio_handlers, "_refresh_session_access_host", refresh)
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+    rooms = set()
+
+    async def get_session(sid):
+        return {"user_id": "user-1"}
+
+    async def enter(sid, room):
+        rooms.add(room)
+
+    async def leave(sid, room):
+        rooms.discard(room)
+
+    sio.get_session = get_session
+    sio.enter_room = enter
+    sio.leave_room = leave
+    sio.rooms = lambda sid: list(rooms)
+
+    async def subscribe(mode):
+        item = {"session_id": "session01", "mode": mode}
+        event = "session:subscribe_batch" if batch else "session:subscribe"
+        return await sio.handlers["/"][event]("sid-owner", {"sessions": [item]} if batch else item)
+
+    await subscribe("status")
+    assert status_room("session01") in rooms
+    await subscribe("full")
+    assert "session01" in rooms
+    assert status_room("session01") not in rooms
+    await subscribe("status")
+    assert "session01" not in rooms
+    assert token_room("session01") not in rooms
+    assert status_room("session01") in rooms

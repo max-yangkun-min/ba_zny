@@ -21,6 +21,15 @@ import { isRecord } from "../type-guards"
 import { createTurnState, PAUSE_TOOL_NAMES, snapshot, toolStatusFromResult, type TurnState } from "./state"
 import { buildContextTurn } from "./context"
 
+// Keep aligned with host/projections/_notifications.py::background_task_status.
+function backgroundTaskStatus(payload: Record<string, unknown>): "done" | "error" {
+  const tasks = Array.isArray(payload.tasks) ? payload.tasks : []
+  return tasks.some((task) => isRecord(task) && (
+    ["failed", "cancelled", "lost"].includes(String(task.status)) ||
+    (typeof task.exit_code === "number" && task.exit_code !== 0)
+  )) ? "error" : "done"
+}
+
 export interface RawEvent {
   type: string
   payload: Record<string, unknown>
@@ -570,7 +579,7 @@ export class ClientProjectionBuilder {
       this.nextTurnId("bg:tasks_completed"),
       loopId,
       "bg:tasks_completed",
-      "done",
+      backgroundTaskStatus(payload),
       `Background tasks completed (${count})`,
       detail || null,
       { task_ids: taskIds, count },
@@ -1051,6 +1060,7 @@ export class ClientProjectionBuilder {
       skill_id: optStr(payload.skill_id),
       description: optStr(payload.description),
       parent_fork_tool_call_id: optStr(payload.parent_fork_tool_call_id),
+      ...(typeof payload.run_status === "string" ? { run_status: payload.run_status } : {}),
       ok,
     }
     if (state) {

@@ -43,6 +43,7 @@ from ._history_dispatch import (
     build_turns_from_history as _build_turns_from_history,
 )
 from ._notifications import (
+    background_task_status,
     build_system_notification_block as _build_system_notification_block,
     build_system_notification_turn as _build_system_notification_turn,
 )
@@ -321,7 +322,7 @@ class ProjectionBuilder:
                 turn_id=self._next_turn_id("bg:tasks_completed"),
                 loop_id=loop_id,
                 notification_type="bg:tasks_completed",
-                status="done",
+                status=background_task_status(payload),
                 title=f"Background tasks completed ({count})",
                 detail=detail or None,
                 metadata={"task_ids": task_ids, "count": count},
@@ -438,6 +439,7 @@ class ProjectionBuilder:
                         "parent_fork_tool_call_id": self._as_optional_str(
                             payload.get("parent_fork_tool_call_id")
                         ),
+                        **({"run_status": payload["run_status"]} if isinstance(payload.get("run_status"), str) else {}),
                         "ok": bool(payload.get("ok", True)),
                     },
                 )
@@ -736,6 +738,7 @@ class ProjectionBuilder:
                         "parent_fork_tool_call_id": self._as_optional_str(
                             payload.get("parent_fork_tool_call_id")
                         ),
+                        **({"run_status": payload["run_status"]} if isinstance(payload.get("run_status"), str) else {}),
                         "ok": ok,
                     },
                 )

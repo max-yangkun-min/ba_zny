@@ -2288,3 +2288,20 @@ describe("真实时序的双通道等价（#2581 I1）", () => {
     expect(history.tool_calls[0].duration_ms).toBeUndefined()
   })
 })
+
+
+describe("background task outcome parity", () => {
+  it.each([
+    [{ status: "completed", exit_code: 0 }, "done"],
+    [{ status: "failed", exit_code: 1 }, "error"],
+    [{ status: "cancelled" }, "error"],
+    [{ status: "lost" }, "error"],
+    [{ exit_code: 2 }, "error"],
+  ])("preserves %j as %s", (task, status) => {
+    const updates = new ClientProjectionBuilder().processBatch([
+      { type: "bg:tasks_completed", payload: { tasks: [task] } },
+    ])
+    const update = updates.find((value) => value.kind === "upsert")
+    expect(update?.kind === "upsert" && update.turn.blocks[0].content).toMatchObject({ status })
+  })
+})

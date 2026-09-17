@@ -469,6 +469,7 @@ class ForkResumeMixin:
                 description=pause_state.description,
                 ok=True,
                 error=None,
+                run_status="paused",
             )
             emit(handler, "chat:end", session_id, **end_payload)
             return ChatResult(

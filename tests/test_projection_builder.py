@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from blade_agent.host.projections import PatchEnvelope, ProjectionBuilder, TurnKind, TurnProjection
 
 from tests.projection_fixtures import FakeHistoryStore, event, strip_turn
@@ -1418,3 +1420,18 @@ def test_update_plan_streaming_and_history_final_state_match() -> None:
     )[0]
 
     assert strip_turn(streamed) == strip_turn(historical)
+
+
+@pytest.mark.parametrize("task,status", [
+    ({"status": "completed", "exit_code": 0}, "done"),
+    ({"status": "failed", "exit_code": 1}, "error"),
+    ({"status": "cancelled"}, "error"),
+    ({"status": "lost"}, "error"),
+    ({"exit_code": 2}, "error"),
+], ids=["success", "failed", "cancelled", "lost", "nonzero"])
+def test_background_completion_preserves_outcome(task, status):
+    projection = ProjectionBuilder().on_event(event(
+        "bg:tasks_completed", seconds=0, payload={"tasks": [task]},
+    ))
+    assert isinstance(projection, TurnProjection)
+    assert projection.blocks[0].content["status"] == status

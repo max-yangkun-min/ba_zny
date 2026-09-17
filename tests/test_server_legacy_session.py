@@ -193,4 +193,10 @@ async def test_chat_send_emits_chat_error_for_legacy_session(
             None,
             "session01",
         ),
+        (
+            "chat:end",
+            {"session_id": "session01", "status": "failed"},
+            None,
+            "session01:status",
+        ),
     ]

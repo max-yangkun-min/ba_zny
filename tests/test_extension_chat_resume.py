@@ -7,7 +7,9 @@ askuser_answer resume（同一 session、同一 engine.chat）。这里只针对
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -156,3 +158,25 @@ async def test_existing_session_model_is_resolved_by_engine_chat(patched):
 
     assert engine.session.model == "anthropic/claude-fable-5"
     assert engine.chat_calls[0]["model_override"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancelled", [False, True], ids=["failure", "cancelled"])
+async def test_terminal_events_reach_full_and_status_subscribers(patched, monkeypatch, cancelled):
+    engine, bg = patched
+    sio = SimpleNamespace(emit=AsyncMock())
+    monkeypatch.setattr(extension_chat, "get_socketio_server", lambda: sio)
+    monkeypatch.setattr(extension_chat, "schedule_search_index_rebuild_async", AsyncMock())
+    error = asyncio.CancelledError() if cancelled else RuntimeError("engine unavailable")
+    engine.chat = AsyncMock(side_effect=error)
+    engine.release_session_runtime_after_chat = AsyncMock()
+    if cancelled:
+        with pytest.raises(asyncio.CancelledError):
+            await _send(bg, {"message": "hello"})
+    else:
+        await _send(bg, {"message": "hello"})
+    terminal = {"session_id": "sess-1", "status": "interrupted" if cancelled else "failed"}
+    sio.emit.assert_any_await("chat:end", terminal, room="sess-1")
+    sio.emit.assert_any_await("chat:end", terminal, room="sess-1:status")
+    engine.release_session_runtime_after_chat.assert_awaited_once_with("sess-1")
+    assert bg == {}

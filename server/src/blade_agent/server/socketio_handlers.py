@@ -357,6 +357,7 @@ async def _persist_queued_chat_interruption(
     remember_raw_terminal_event(session_id, interrupted_payload)
     await schedule_search_index_rebuild_async(session_id)
     await sio.emit("chat:end", interrupted_payload, room=session_id)
+    await sio.emit("chat:end", interrupted_payload, room=status_room(session_id))
     session = engine.get_session(session_id)
     if session is not None and session.shared:
         await sio.emit(
@@ -687,6 +688,18 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
     )
     set_active_workspace_watcher_registry(workspace_watchers)
 
+    async def enter_status_room(sid: str, session_id: str) -> None:
+        # One mode transition replaces unsubscribe + subscribe. Keep the status
+        # room while dropping full-stream rooms; never remove it in this path.
+        await sio.enter_room(sid, status_room(session_id))
+        rooms = set(sio.rooms(sid))
+        if session_id in rooms:
+            await sio.leave_room(sid, session_id)
+            for room in (token_room(session_id), shared_viewer_token_room(session_id)):
+                if room in rooms:
+                    await sio.leave_room(sid, room)
+            await workspace_watchers.unsubscribe(sid, session_id)
+
     @sio.event
     async def connect(sid: str, environ: dict, auth: dict | None = None) -> bool | None:
         """Authenticate on connect via shared auth token or auth cookie."""
@@ -886,7 +899,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             if access_level != "owner":
                 return {"ok": False, "message": "Status subscription requires owner access"}
             room = status_room(session_id)
-            await sio.enter_room(sid, room)
+            await enter_status_room(sid, session_id)
             bg = get_background_sessions()
             is_running = session_id in bg and not bg[session_id].done()
             socket_trace(
@@ -902,6 +915,8 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             )
             return {"ok": True, "session_id": session_id, "room": room, "is_running": is_running}
 
+        if status_room(session_id) in sio.rooms(sid):
+            await sio.leave_room(sid, status_room(session_id))
         room = session_id if access_level == "owner" else shared_viewer_room(session_id)
         overlay_room = (
             token_room(session_id)
@@ -991,12 +1006,14 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                     return
                 room = status_room(session_id)
                 if (session_id, room) not in completed_session_ids:
-                    await sio.enter_room(sid, room)
+                    await enter_status_room(sid, session_id)
                     completed_session_ids.add((session_id, room))
                 is_running = session_id in bg and not bg[session_id].done()
                 results[index] = {"session_id": session_id, "ok": True, "room": room, "is_running": is_running}
                 return
 
+            if status_room(session_id) in sio.rooms(sid):
+                await sio.leave_room(sid, status_room(session_id))
             room = session_id if access_level == "owner" else shared_viewer_room(session_id)
             overlay_room = token_room(session_id) if access_level == "owner" else shared_viewer_token_room(session_id)
             already_done = (session_id, room) in completed_session_ids or room in set(sio.rooms(sid))

@@ -31,6 +31,13 @@ import {
   NAV_STORE_GROUP_PREFERENCE_KEY,
   NAV_STORE_GROUP_QUERY_KEY,
 } from "@/agent/hooks/use-nav-store-group"
+import {
+  configureTaskNotifications,
+  isSystemNotifySupported,
+  requestSystemNotifyPermission,
+  TASK_NOTIFY_PREF_KEY,
+  TASK_NOTIFY_SYSTEM_PREF_KEY,
+} from "@/agent/sockets/task-notification"
 
 import { ApiKeysPanel } from "./ApiKeysPanel"
 import { EnvBucketsPanel } from "./EnvBucketsPanel"
@@ -38,7 +45,7 @@ import { RuntimePanel } from "./RuntimePanel"
 import { UserProfileSettingsPanel } from "./UserProfileSettingsPanel"
 
 /** 「偏好」页里三个走服务端偏好的开关（见 preferenceStateRef）。 */
-type PreferenceField = "memory" | "hideTodo" | "storeGroup"
+type PreferenceField = "memory" | "hideTodo" | "storeGroup" | "taskNotify" | "systemNotify"
 
 interface PreferenceFieldState {
   /** 服务端读过一次（读成功才置位）。 */
@@ -52,6 +59,8 @@ function freshPreferenceState(): Record<PreferenceField, PreferenceFieldState> {
     memory: { read: false, touched: false },
     hideTodo: { read: false, touched: false },
     storeGroup: { read: false, touched: false },
+    taskNotify: { read: false, touched: false },
+    systemNotify: { read: false, touched: false },
   }
 }
 
@@ -91,6 +100,8 @@ export function SettingsDialog({
   const [memoryDefaultEnabled, setMemoryDefaultEnabled] = useState(true)
   const [hideTodo, setHideTodo] = useState(false)
   const [groupNavIntoStore, setGroupNavIntoStore] = useState(false)
+  const [taskNotifyEnabled, setTaskNotifyEnabled] = useState(true)
+  const [systemNotifyEnabled, setSystemNotifyEnabled] = useState(false)
   const [renderModeDraft, setRenderModeDraft] = useState(currentRenderMode)
   const [isSavingConfig, setIsSavingConfig] = useState(false)
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false)
@@ -148,6 +159,7 @@ export function SettingsDialog({
     const session = preferenceOpenSessionRef.current
     setBrowserUrlDraft(browserUrl)
     setRenderModeDraft(currentRenderMode)
+
     // 读一次服务端偏好填进表单。两件事都要防：
     //  · 读失败（或还没回来）时不留 read 标记，保存时就不写这一项——否则会把界面上
     //    那个默认值当成用户的设置写回去，等于静默关掉用户已经开着的偏好；
@@ -174,6 +186,12 @@ export function SettingsDialog({
     load(NAV_STORE_GROUP_PREFERENCE_KEY, "storeGroup", (value) =>
       setGroupNavIntoStore(value === "true"),
     )
+    load(TASK_NOTIFY_PREF_KEY, "taskNotify", (value) =>
+      setTaskNotifyEnabled(value !== "false"),
+    )
+    load(TASK_NOTIFY_SYSTEM_PREF_KEY, "systemNotify", (value) =>
+      setSystemNotifyEnabled(value === "true"),
+    )
   }, [open, browserUrl, currentRenderMode])
 
   const handleSavePreferences = async () => {
@@ -182,6 +200,7 @@ export function SettingsDialog({
       await saveConfig({ browserUrl: browserUrlDraft.trim() })
       // 显示模式只写入浏览器本地状态，不应被服务端偏好保存失败阻塞。
       setRenderMode(renderModeDraft)
+
       // 只写"读到过的"或"用户动过的"：读失败时界面上显示的是默认值，写回去会把
       // 用户已经开着的偏好静默关掉。
       if (shouldSavePreference("memory")) {
@@ -202,11 +221,38 @@ export function SettingsDialog({
           groupNavIntoStore ? "true" : "false",
         )
       }
+      if (shouldSavePreference("taskNotify")) {
+        await userPreferencesApi.setUserPreference(
+          TASK_NOTIFY_PREF_KEY,
+          taskNotifyEnabled ? "true" : "false",
+        )
+        configureTaskNotifications({ enabled: taskNotifyEnabled })
+      }
+      if (shouldSavePreference("systemNotify")) {
+        await userPreferencesApi.setUserPreference(
+          TASK_NOTIFY_SYSTEM_PREF_KEY,
+          systemNotifyEnabled ? "true" : "false",
+        )
+        configureTaskNotifications({ system: systemNotifyEnabled })
+      }
       await queryClient.invalidateQueries({ queryKey: HIDE_TODO_QUERY_KEY })
       await queryClient.invalidateQueries({ queryKey: NAV_STORE_GROUP_QUERY_KEY })
       onOpenChange(false)
     } finally {
       setIsSavingConfig(false)
+    }
+  }
+
+  const handleSystemNotifyChange = async (checked: boolean) => {
+    if (!checked) {
+      markPreferenceTouched("systemNotify", false, setSystemNotifyEnabled)
+      return
+    }
+    const granted = await requestSystemNotifyPermission()
+    if (granted) {
+      markPreferenceTouched("systemNotify", true, setSystemNotifyEnabled)
+    } else {
+      toast.error("浏览器未授权通知权限，无法开启系统级通知")
     }
   }
 
@@ -355,6 +401,12 @@ export function SettingsDialog({
                 setGroupNavIntoStore={(value) =>
                   markPreferenceTouched("storeGroup", value, setGroupNavIntoStore)
                 }
+                taskNotifyEnabled={taskNotifyEnabled}
+                setTaskNotifyEnabled={(value) =>
+                  markPreferenceTouched("taskNotify", value, setTaskNotifyEnabled)
+                }
+                systemNotifyEnabled={systemNotifyEnabled}
+                onSystemNotifyChange={handleSystemNotifyChange}
                 renderModeDraft={renderModeDraft}
                 setRenderModeDraft={setRenderModeDraft}
                 isSavingConfig={isSavingConfig}
@@ -644,6 +696,10 @@ interface GeneralPanelProps {
   setHideTodo: (value: boolean) => void
   groupNavIntoStore: boolean
   setGroupNavIntoStore: (value: boolean) => void
+  taskNotifyEnabled: boolean
+  setTaskNotifyEnabled: (value: boolean) => void
+  systemNotifyEnabled: boolean
+  onSystemNotifyChange: (checked: boolean) => void
   renderModeDraft: "developer" | "normal" | "lite"
   setRenderModeDraft: (value: "developer" | "normal" | "lite") => void
   isSavingConfig: boolean
@@ -664,6 +720,10 @@ function GeneralPanel(props: GeneralPanelProps) {
     setHideTodo,
     groupNavIntoStore,
     setGroupNavIntoStore,
+    taskNotifyEnabled,
+    setTaskNotifyEnabled,
+    systemNotifyEnabled,
+    onSystemNotifyChange,
     renderModeDraft,
     setRenderModeDraft,
     isSavingConfig,
@@ -737,7 +797,6 @@ function GeneralPanel(props: GeneralPanelProps) {
             className="mt-0.5 h-4 w-4 shrink-0 rounded border-[hsl(var(--border))]"
           />
         </label>
-
         <label className="flex items-start justify-between gap-3 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
           <span>
             <span className="block text-sm text-[hsl(var(--foreground))]">
@@ -755,6 +814,13 @@ function GeneralPanel(props: GeneralPanelProps) {
             className="mt-0.5 h-4 w-4 shrink-0 rounded border-[hsl(var(--border))]"
           />
         </label>
+        <TaskNotifySettings
+          taskNotifyEnabled={taskNotifyEnabled}
+          setTaskNotifyEnabled={setTaskNotifyEnabled}
+          systemNotifyEnabled={systemNotifyEnabled}
+          onSystemNotifyChange={onSystemNotifyChange}
+          disabled={configLoading || isSavingConfig}
+        />
         <DisplayModeSettings renderMode={renderModeDraft} setRenderMode={setRenderModeDraft} />
 
       </div>
@@ -857,6 +923,66 @@ function DisplayModeSettings({
       <p className="text-[11px] text-[hsl(var(--muted-foreground))]">
         选择会保存在当前浏览器。
       </p>
+    </div>
+  )
+}
+
+function TaskNotifySettings({
+  taskNotifyEnabled,
+  setTaskNotifyEnabled,
+  systemNotifyEnabled,
+  onSystemNotifyChange,
+  disabled,
+}: {
+  taskNotifyEnabled: boolean
+  setTaskNotifyEnabled: (value: boolean) => void
+  systemNotifyEnabled: boolean
+  onSystemNotifyChange: (checked: boolean) => void
+  disabled: boolean
+}) {
+  const systemSupported = isSystemNotifySupported()
+  const systemDenied =
+    systemSupported && typeof Notification !== "undefined" && Notification.permission === "denied"
+  const systemHint = !systemSupported
+    ? "当前页面不是 HTTPS，浏览器不提供系统级通知；站内提醒不受影响。"
+    : systemDenied
+      ? "浏览器已拒绝通知权限，请在浏览器地址栏的站点设置中重新允许。"
+      : "页面在后台时弹出浏览器系统通知，点击可直接回到会话。"
+  return (
+    <div className="space-y-2">
+      <div className="text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]">
+        任务提醒
+      </div>
+      <label className="flex items-start justify-between gap-3 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
+        <span>
+          <span className="block text-sm text-[hsl(var(--foreground))]">任务完成时提醒我</span>
+          <span className="mt-0.5 block text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+            任务完成、运行失败或需要回复时弹出站内提醒；页面在后台时同时闪烁标题、标记图标并播放提示音。
+          </span>
+        </span>
+        <input
+          type="checkbox"
+          checked={taskNotifyEnabled}
+          onChange={(event) => setTaskNotifyEnabled(event.target.checked)}
+          disabled={disabled}
+          className="mt-0.5 h-4 w-4 shrink-0 rounded border-[hsl(var(--border))]"
+        />
+      </label>
+      <label className="flex items-start justify-between gap-3 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
+        <span>
+          <span className="block text-sm text-[hsl(var(--foreground))]">使用系统级通知</span>
+          <span className="mt-0.5 block text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+            {systemHint}
+          </span>
+        </span>
+        <input
+          type="checkbox"
+          checked={systemNotifyEnabled && systemSupported && Notification.permission === "granted"}
+          onChange={(event) => onSystemNotifyChange(event.target.checked)}
+          disabled={disabled || !systemSupported || systemDenied}
+          className="mt-0.5 h-4 w-4 shrink-0 rounded border-[hsl(var(--border))]"
+        />
+      </label>
     </div>
   )
 }

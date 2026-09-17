@@ -484,19 +484,22 @@ async def test_run_replay_slice_marks_non_final_turn_completed(tmp_path: Path) -
         "next_source_entry_id": first_id,
     }
 
+    handler = _CollectingHandler()
     next_state = await run_replay_slice(
         session_manager=manager,
         tool_registry=ToolRegistry(),
         session_id="replay",
         user_message="现场问题一",
         replay_state=state,
-        event_handler=None,
+        event_handler=handler,
     )
 
     assert next_state["status"] == "replay"
     assert next_state["next_source_entry_id"] == second_id
     assert manager.index.get("replay").status == SessionStatus.COMPLETED
 
+
+    assert all(event.payload.get("replayed") is True for event in handler.events if event.type == "chat:end")
 
 def test_update_replay_session_preserves_engine_progress(tmp_path: Path) -> None:
     """PATCH 不能用自己读到的旧快照覆盖引擎刚推进的播放进度。

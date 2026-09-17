@@ -213,6 +213,11 @@ async def start_project_bootstrap(
                     {"session_id": session_id, "status": "failed"},
                     room=session_id,
                 )
+                await sio.emit(
+                    "chat:end",
+                    {"session_id": session_id, "status": "failed"},
+                    room=status_room(session_id),
+                )
         except asyncio.CancelledError:
             # Bootstrap calls engine.chat directly instead of going through the
             # regular socket chat task.  If cancellation lands while
