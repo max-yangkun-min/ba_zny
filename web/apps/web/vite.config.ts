@@ -3,6 +3,7 @@ import tailwindcss from "@tailwindcss/vite"
 import react from "@vitejs/plugin-react"
 import { defineConfig } from "vite"
 import { firstScreenReport } from "./vite-plugins/first-screen-report"
+import { keepRegExpFeatureDetectionPlugin } from "./vite-plugins/keep-regexp-feature-detection"
 import { webdavDevPlugin } from "./vite-plugins/webdav-dev-plugin"
 
 // 开发代理目标在 Vite 进程侧决定；浏览器仍请求同源 /api、/socket.io。
@@ -10,7 +11,13 @@ import { webdavDevPlugin } from "./vite-plugins/webdav-dev-plugin"
 const backendUrl = process.env.VITE_BACKEND_URL || "http://localhost:8020"
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), webdavDevPlugin(), firstScreenReport()],
+  plugins: [
+    keepRegExpFeatureDetectionPlugin(),
+    react(),
+    tailwindcss(),
+    webdavDevPlugin(),
+    firstScreenReport(),
+  ],
   build: {
     target: "chrome103",
     cssTarget: "chrome103",
