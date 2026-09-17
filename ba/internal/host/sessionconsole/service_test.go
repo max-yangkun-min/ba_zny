@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sandboxmetrics"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -142,4 +144,72 @@ func TestAttentionIncludesOldStaleSessionsAndResourceFailures(t *testing.T) {
 	if v = s.View(Options{AllUsers: true, Today: true, State: "error"}); len(v.Items) != 2 {
 		t.Fatalf("global collection failure hidden: %+v", v.Items)
 	}
+}
+
+func TestCatalogIncludesLocalSessionsWithoutLease(t *testing.T) {
+	db, e := sql.Open("sqlite", ":memory:")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	for _, q := range []string{
+		`CREATE TABLE sessions(id TEXT,user_id TEXT,intent TEXT,status TEXT,created_at TEXT,updated_at TEXT,model TEXT,solution_id TEXT)`,
+		`CREATE TABLE session_runtime(session_id TEXT,runtime_type TEXT)`,
+		`CREATE TABLE session_activity_lease(session_id TEXT,owner_id TEXT,status TEXT,expires_at TEXT,started_at TEXT)`,
+		`CREATE TABLE users(id TEXT,username TEXT,display_name TEXT)`,
+		`CREATE TABLE agent_board_session(session_id TEXT,board_task_id TEXT,session_type TEXT)`,
+	} {
+		if _, e = db.Exec(q); e != nil {
+			t.Fatal(e)
+		}
+	}
+	workspace := t.TempDir()
+	for _, id := range []string{"old-local", "remote", "live", "daemon"} {
+		db.Exec(`INSERT INTO sessions VALUES(?,'u','title','completed','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z','','')`, id)
+		runtime := "sandbox"
+		if id == "daemon" {
+			runtime = "daemon"
+		}
+		db.Exec(`INSERT INTO session_runtime VALUES(?,?)`, id, runtime)
+		if id != "remote" {
+			if err := os.Mkdir(filepath.Join(workspace, id), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	db.Exec(`INSERT INTO session_activity_lease VALUES('live','node:worker','idle','','')`)
+	s := &Service{database: db, node: "node", store: &store{workspace: workspace}}
+	items, err := s.catalog(context.Background(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("catalog lost local history or leaked remote/daemon: %+v", items)
+	}
+	for _, item := range items {
+		if item.observed != (item.ID == "live") {
+			t.Fatalf("historical record entered business collection: %+v", item)
+		}
+	}
+	// A large legacy history is still pending while Docker is unavailable.
+	historyDir := filepath.Join(workspace, "old-local", ".blade", "history")
+	if err = os.MkdirAll(historyDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(historyDir, "session.jsonl"), make([]byte, 2<<20), 0600); err != nil {
+		t.Fatal(err)
+	}
+	collector, err := New(db, workspace, "node", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer collector.store.close()
+	collector.resourcesError = true
+	collector.refresh(context.Background())
+	view := collector.View(Options{AllUsers: true})
+	if view.Status != "resources_unavailable" || view.Backfilling == 0 {
+		t.Fatalf("backfill hid Docker failure: %+v", view)
+	}
+
 }

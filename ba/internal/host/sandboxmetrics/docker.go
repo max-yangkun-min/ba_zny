@@ -109,10 +109,16 @@ func New(node, workspace string) (*Client, error) {
 	default:
 		return nil, fmt.Errorf("unsupported Docker transport %q", u.Scheme)
 	}
-	return &Client{http: &http.Client{Transport: tr, Timeout: time.Second}, base: base, node: node, workspace: workspace, previous: map[string]counters{}}, nil
+	return &Client{http: &http.Client{Transport: tr}, base: base, node: node, workspace: workspace, previous: map[string]counters{}}, nil
 }
 func (c *Client) Close() { c.http.CloseIdleConnections() }
 func (c *Client) get(ctx context.Context, path string, out any) error {
+	timeout := time.Second
+	if strings.HasPrefix(path, "/containers/json?") {
+		timeout = 3 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	req, e := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path, nil)
 	if e != nil {
 		return e
@@ -304,7 +310,15 @@ func (c *Client) resolveWorkspace(ctx context.Context) {
 	if id == "" {
 		return
 	}
-	var self dockerContainer
+	c.resolveContainerWorkspace(ctx, id, workspace)
+}
+
+func (c *Client) resolveContainerWorkspace(ctx context.Context, id, workspace string) {
+	// Inspect uses an object for State; the list endpoint uses a string.
+	// Decode only the mounts needed here, never the list response structure.
+	var self struct {
+		Mounts []struct{ Source, Destination string }
+	}
 	if c.get(ctx, "/containers/"+id+"/json", &self) != nil {
 		return
 	}

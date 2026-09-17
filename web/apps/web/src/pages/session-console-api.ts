@@ -1,6 +1,7 @@
 import { apiFetch } from "@/agent/api/client"
 
 export type ConsoleMetric = {
+  estimated_turns?: number
   completed_turns: number
   artifact_files: number
   calls: number
@@ -27,6 +28,7 @@ export type ConsoleCard = {
   elapsed_seconds: number
   metrics: ConsoleMetric
   resource_ids: string[]
+  backfilling?: boolean
   incomplete: boolean
 }
 export type SandboxResource = {
@@ -50,6 +52,7 @@ export type ConsoleSnapshot = {
   status: string
   items: ConsoleCard[]
   resources: Record<string, SandboxResource> | null
+  backfilling_sessions?: number
   total: number
   live: number
   online_sandboxes: number
@@ -111,6 +114,7 @@ export type SandboxSnapshot = {
   sampled_at: string
   status: string
   items: SandboxCard[]
+  backfilling_sessions?: number
   total: number
   running: number
   sleeping: number

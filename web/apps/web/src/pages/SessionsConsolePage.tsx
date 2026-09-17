@@ -381,7 +381,7 @@ export function SessionsConsolePage() {
             )}
             <span className="console-fresh">
               {effectiveMode === "cards"
-                ? "运行中及今日活动"
+                ? "本节点全部沙盒会话"
                 : "本节点沙盒会话"}{" "}
               · {clock(data?.sampled_at)}
             </span>
@@ -492,10 +492,10 @@ export function SessionsConsolePage() {
           </footer>
           {admin && data && (
             <p className="console-note">
-              本页完成轮次与成果仅统计今日且自{" "}
-              {new Date(data.collection_started_at).toLocaleString("zh-CN")}{" "}
-              起的新记录，不包含此前历史 · Token 均速 = 近一分钟已完成调用输出
-              Token ÷ 60，非实时生成速度 · 成果只计已登记文件 ·
+              轮次与产物按完整会话累计；旧轮次按完成运行段估算，可能包含自动续跑。补采期间显示已确认数量。
+              输出吞吐 = 近一分钟已完成调用输出 Token ÷ 60，思考 Token
+              以模型返回用量为准，
+              不含输入或工具返回内容；不同于聊天中的生成速度。产物按文件去重。{" "}
               共享沙盒资源不代表单个会话独占消耗。
             </p>
           )}
@@ -506,16 +506,30 @@ export function SessionsConsolePage() {
 }
 
 function Summary({ data }: { data: ConsoleSnapshot }) {
+  const backfilling =
+    !!data.backfilling_sessions || data.status === "catching_up"
   const stats = [
     ["展示会话", data.total, "个"],
     ["实时运行", data.live, "个"],
     [
-      "近一分钟输出均速",
+      "近一分钟输出吞吐",
       data.totals.calls === 0 ? null : data.totals.tokens_per_second,
       "Token/s",
     ],
-    ["今日完成轮次", data.totals.completed_turns, "轮"],
-    ["今日登记成果", data.totals.artifact_files, "份"],
+    [
+      data.totals.estimated_turns ? "累计轮次 · 含历史估算" : "累计完成轮次",
+      backfilling && !data.totals.completed_turns
+        ? null
+        : data.totals.completed_turns,
+      "轮",
+    ],
+    [
+      "累计产物",
+      backfilling && !data.totals.artifact_files
+        ? null
+        : data.totals.artifact_files,
+      "份",
+    ],
   ] as const
   return (
     <>
@@ -532,11 +546,15 @@ function Summary({ data }: { data: ConsoleSnapshot }) {
       </div>
       {data.status !== "ready" && (
         <output className="console-warning">
-          {data.status === "catching_up"
-            ? "业务记录补采中，统计可能暂不完整。"
+          {data.status === "resources_unavailable"
+            ? "沙盒资源采集暂不可用。"
             : data.status === "starting"
               ? "正在准备首份统计…"
-              : "部分采集数据不可用或已过期，资源数值仅供参考。"}
+              : data.status !== "catching_up"
+                ? "部分采集数据不可用或已过期，资源数值仅供参考。"
+                : ""}
+          {backfilling &&
+            `历史补采中${data.backfilling_sessions ? ` · 还有 ${data.backfilling_sessions} 个会话` : ""}，累计数暂不完整。`}
         </output>
       )}
     </>
@@ -617,7 +635,7 @@ function Computer({
         <div className="computer-screen">
           <div className="computer-rate">
             <span title="近一分钟已完成调用的输出 Token 总量除以 60；不代表当前调用生成速度">
-              近一分钟输出均速
+              近一分钟输出吞吐
             </span>
             <strong>
               <RollingNumber
@@ -631,23 +649,43 @@ function Computer({
             </strong>
           </div>
           <span className="computer-sample-note">
-            {item.metrics.calls === 0
-              ? "暂无已完成调用样本"
-              : item.metrics.usage_samples < item.metrics.calls
-                ? "部分调用缺少 Token 用量"
-                : "基于已完成调用，非实时速度"}
+            {item.backfilling
+              ? "历史补采中 · 累计数尚未完整"
+              : item.incomplete
+                ? "部分历史缺少统计信息"
+                : item.metrics.calls === 0
+                  ? "暂无已完成调用样本"
+                  : item.metrics.usage_samples < item.metrics.calls
+                    ? "部分调用缺少 Token 用量"
+                    : "基于已完成调用，非实时速度"}
           </span>
           <div className="computer-counters">
             <span>
-              今日完成轮次
+              {item.metrics.estimated_turns
+                ? "累计轮次 · 含估算"
+                : "累计完成轮次"}
               <b>
-                <RollingNumber value={number(item.metrics.completed_turns)} />
+                <RollingNumber
+                  value={
+                    (item.backfilling || item.incomplete) &&
+                    !item.metrics.completed_turns
+                      ? "—"
+                      : number(item.metrics.completed_turns)
+                  }
+                />
               </b>
             </span>
             <span>
-              今日登记成果
+              累计产物
               <b>
-                <RollingNumber value={number(item.metrics.artifact_files)} />
+                <RollingNumber
+                  value={
+                    (item.backfilling || item.incomplete) &&
+                    !item.metrics.artifact_files
+                      ? "—"
+                      : number(item.metrics.artifact_files)
+                  }
+                />
               </b>
             </span>
             <span>

@@ -181,7 +181,7 @@ func (h *sessionConsoleHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 		writeSearchJSON(w, 200, h.service.SandboxView(sessionconsole.Options{User: target, AllUsers: target == "all", Query: q.Get("q"), State: state, Page: page, Size: size, Presentation: q.Get("presentation") == "true"}))
 		return
 	}
-	view := h.service.View(sessionconsole.Options{User: target, AllUsers: admin && target == "all", Query: q.Get("q"), State: state, Page: page, Size: size, Offset: exactOffset, Today: !list, Presentation: q.Get("presentation") == "true"})
+	view := h.service.View(sessionconsole.Options{User: target, AllUsers: admin && target == "all", Query: q.Get("q"), State: state, Page: page, Size: size, Offset: exactOffset, Today: false, Presentation: q.Get("presentation") == "true"})
 	if !admin {
 		view.Resources = nil
 		view.Online = 0

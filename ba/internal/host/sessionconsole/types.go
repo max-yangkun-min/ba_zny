@@ -11,15 +11,17 @@ import (
 const timeFormat = "2006-01-02T15:04:05.000000000Z"
 
 type Counts struct {
-	Turns  int64    `json:"completed_turns"`
-	Files  int64    `json:"artifact_files"`
-	Calls  int64    `json:"calls"`
-	Errors int64    `json:"errors"`
-	Tokens int64    `json:"output_tokens"`
-	Known  int64    `json:"usage_samples"`
-	Rate   *float64 `json:"tokens_per_second"`
+	Estimated int64    `json:"estimated_turns"`
+	Turns     int64    `json:"completed_turns"`
+	Files     int64    `json:"artifact_files"`
+	Calls     int64    `json:"calls"`
+	Errors    int64    `json:"errors"`
+	Tokens    int64    `json:"output_tokens"`
+	Known     int64    `json:"usage_samples"`
+	Rate      *float64 `json:"tokens_per_second"`
 }
 type Session struct {
+	observed    bool
 	ID          string   `json:"id,omitempty"`
 	Key         string   `json:"key"`
 	Number      string   `json:"number"`
@@ -38,22 +40,24 @@ type Session struct {
 	Elapsed     float64  `json:"elapsed_seconds"`
 	Counts      Counts   `json:"metrics"`
 	Resources   []string `json:"resource_ids"`
+	Pending     bool     `json:"backfilling"`
 	Gap         bool     `json:"incomplete"`
 }
 type Snapshot struct {
-	Node       string                           `json:"node_id"`
-	Started    time.Time                        `json:"collection_started_at"`
-	Sampled    time.Time                        `json:"sampled_at"`
-	BusinessAt time.Time                        `json:"business_watermark"`
-	Status     string                           `json:"status"`
-	Items      []Session                        `json:"items"`
-	Resources  map[string]sandboxmetrics.Sample `json:"resources"`
-	Total      int                              `json:"total"`
-	Live       int                              `json:"live"`
-	Online     int                              `json:"online_sandboxes"`
-	Totals     Counts                           `json:"totals"`
-	Page       int                              `json:"page"`
-	PageSize   int                              `json:"page_size"`
+	Node        string                           `json:"node_id"`
+	Started     time.Time                        `json:"collection_started_at"`
+	Sampled     time.Time                        `json:"sampled_at"`
+	BusinessAt  time.Time                        `json:"business_watermark"`
+	Status      string                           `json:"status"`
+	Items       []Session                        `json:"items"`
+	Resources   map[string]sandboxmetrics.Sample `json:"resources"`
+	Backfilling int                              `json:"backfilling_sessions"`
+	Total       int                              `json:"total"`
+	Live        int                              `json:"live"`
+	Online      int                              `json:"online_sandboxes"`
+	Totals      Counts                           `json:"totals"`
+	Page        int                              `json:"page"`
+	PageSize    int                              `json:"page_size"`
 }
 type Options struct {
 	User, Query, State  string

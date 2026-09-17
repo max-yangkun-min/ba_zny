@@ -272,3 +272,55 @@ func TestSelectionMetadataUsesLatestNodeSampleWithoutChangingCounts(t *testing.T
 		t.Fatalf("metadata changed counters: %+v %v", counts, err)
 	}
 }
+
+func TestLifetimeBackfillReopensOldCursorAndRetainsEstimatedTurns(t *testing.T) {
+	root := t.TempDir()
+	s, err := openStore(root, "node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().AddDate(0, 0, -90).UTC().Format(timeFormat)
+	dir := filepath.Join(root, "old", ".blade", "history")
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	content := `{"kind":"run_timing","timestamp":"` + old + `","data":{"scope":"chat","run_id":"old-run","status":"completed"}}` + "\n" +
+		`{"kind":"post_chat_followup","timestamp":"` + old + `","data":{"final_artifacts":[{"kind":"file","target":"/work/report.pdf"}]}}` + "\n"
+	if err = os.WriteFile(filepath.Join(dir, "session.jsonl"), []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate an existing observation-only collector which skipped this history.
+	if _, err = s.db.Exec(`DELETE FROM settings WHERE key='lifetime_v1'; INSERT INTO cursors VALUES('old',?,'',0)`, len(content)); err != nil {
+		t.Fatal(err)
+	}
+	s.close()
+	s, err = openStore(root, "node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	item := Session{ID: "old", Created: old}
+	if _, gap, err := s.consume(ctx, item, 1<<20); err != nil || gap {
+		t.Fatalf("backfill: %v %v", gap, err)
+	}
+	if err = s.maintain(ctx, []Session{item}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	counts, err := s.counts(ctx, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := counts["old"]; c.Turns != 1 || c.Estimated != 1 || c.Files != 1 {
+		t.Fatalf("lifetime counts %+v", c)
+	}
+	s.close()
+	s, err = openStore(root, "node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.close()
+	used, _, err := s.consume(ctx, item, 1<<20)
+	if err != nil || used != 0 {
+		t.Fatalf("restart replayed history: %d %v", used, err)
+	}
+}

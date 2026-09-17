@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -30,6 +31,8 @@ type Service struct {
 	snapshot       Snapshot
 	history        map[string][]Point
 	done           chan struct{}
+	scanOffset     int
+	scanGaps       map[string]bool
 }
 type Point struct {
 	At     time.Time `json:"at"`
@@ -42,7 +45,7 @@ func New(database *sql.DB, workspace, node string, sampler Sampler) (*Service, e
 	if e != nil {
 		return nil, e
 	}
-	return &Service{database: database, store: st, sampler: sampler, node: node, history: map[string][]Point{}, done: make(chan struct{}), snapshot: Snapshot{Node: node, Started: st.started, Status: "starting", Items: []Session{}, Resources: map[string]sandboxmetrics.Sample{}}}, nil
+	return &Service{database: database, store: st, scanGaps: map[string]bool{}, sampler: sampler, node: node, history: map[string][]Point{}, done: make(chan struct{}), snapshot: Snapshot{Node: node, Started: st.started, Status: "starting", Items: []Session{}, Resources: map[string]sandboxmetrics.Sample{}}}, nil
 }
 func (s *Service) Run(ctx context.Context) {
 	defer close(s.done)
@@ -63,7 +66,20 @@ func (s *Service) Run(ctx context.Context) {
 }
 func (s *Service) Wait() { <-s.done }
 func (s *Service) catalog(ctx context.Context, now time.Time) ([]Session, error) {
-	rows, e := s.database.QueryContext(ctx, `SELECT s.id,COALESCE(s.user_id,''),COALESCE(s.intent,''),s.status,s.created_at,s.updated_at,COALESCE(s.model,''),COALESCE(s.solution_id,''),COALESCE(u.username,''),COALESCE(u.display_name,''),l.status,l.expires_at,l.started_at,CASE WHEN b.board_task_id IS NOT NULL THEN 'board_task' WHEN COALESCE(b.session_type,'')<>'' THEN 'board_conversation' ELSE 'chat' END FROM sessions s JOIN session_runtime r ON r.session_id=s.id JOIN session_activity_lease l ON l.session_id=s.id LEFT JOIN users u ON u.id=s.user_id LEFT JOIN agent_board_session b ON b.session_id=s.id WHERE r.runtime_type='sandbox' AND substr(l.owner_id,1,$1)=$2 ORDER BY s.created_at,s.id`, len(s.node)+1, s.node+":")
+	// One shallow directory listing establishes local presence for sessions that
+	// predate activity leases. Never read their histories to populate the catalog.
+	dirs, err := os.ReadDir(s.store.workspace)
+	if err != nil {
+		return nil, err
+	}
+	local := make(map[string]bool, len(dirs))
+	for _, dir := range dirs {
+		if dir.IsDir() {
+			local[dir.Name()] = true
+		}
+	}
+
+	rows, e := s.database.QueryContext(ctx, `SELECT s.id,COALESCE(s.user_id,''),COALESCE(s.intent,''),s.status,s.created_at,s.updated_at,COALESCE(s.model,''),COALESCE(s.solution_id,''),COALESCE(u.username,''),COALESCE(u.display_name,''),COALESCE(l.status,''),COALESCE(l.expires_at,''),COALESCE(l.started_at,''),CASE WHEN b.board_task_id IS NOT NULL THEN 'board_task' WHEN COALESCE(b.session_type,'')<>'' THEN 'board_conversation' ELSE 'chat' END FROM sessions s JOIN session_runtime r ON r.session_id=s.id LEFT JOIN session_activity_lease l ON l.session_id=s.id LEFT JOIN users u ON u.id=s.user_id LEFT JOIN agent_board_session b ON b.session_id=s.id WHERE r.runtime_type='sandbox' AND (substr(l.owner_id,1,$1)=$2 OR l.session_id IS NULL) ORDER BY s.created_at,s.id`, len(s.node)+1, s.node+":")
 	if e != nil {
 		return nil, e
 	}
@@ -74,6 +90,10 @@ func (s *Service) catalog(ctx context.Context, now time.Time) ([]Session, error)
 		var status, lease, expiry, started string
 		if e = rows.Scan(&v.ID, &v.UserID, &v.Intent, &status, &v.Created, &v.Updated, &v.Model, &v.Solution, &v.Username, &v.DisplayName, &lease, &expiry, &started, &v.Source); e != nil {
 			return nil, e
+		}
+		v.observed = lease != ""
+		if !v.observed && !local[v.ID] {
+			continue
 		}
 		v.Key = hash(s.node + "\x00" + v.ID)
 		v.Number = "会话 " + v.Key[:6]
@@ -138,18 +158,32 @@ func (s *Service) refresh(ctx context.Context) {
 			}
 		}
 	}
+	// Bound background history IO independently of catalog/metrics publication.
+	// Prioritize running/recently updated sessions (including just-finished runs),
+	// then rotate through the full catalog fairly.
+	scanCtx, scanCancel := context.WithTimeout(ctx, 2*time.Second)
 	budget := int64(16 << 20)
-	for i := range items {
-		if budget <= 0 {
-			items[i].Gap = true
-			businessOK = false
-			continue
-		}
-		used, gap, err := s.store.consume(ctx, items[i], min(budget, 1<<20))
+	consume := func(i int, limit int64) {
+		used, gap, err := s.store.consume(scanCtx, items[i], min(budget, limit))
 		budget -= used
-		items[i].Gap = gap || err != nil
-		if items[i].Gap {
-			businessOK = false
+		s.scanGaps[items[i].ID] = gap || err != nil
+	}
+	for i := 0; i < min(16, len(items)) && budget > 0 && scanCtx.Err() == nil; i++ {
+		consume(i, 256<<10)
+	}
+	for n := 0; n < min(96, len(items)) && budget > 0 && scanCtx.Err() == nil; n++ {
+		s.scanOffset %= len(items)
+		consume(s.scanOffset, 1<<20)
+		s.scanOffset++
+	}
+	scanCancel()
+	pending := 0
+	for i := range items {
+		gap, seen := s.scanGaps[items[i].ID]
+		items[i].Pending = !seen || s.store.pending[items[i].ID]
+		items[i].Gap = gap && !items[i].Pending
+		if items[i].Pending {
+			pending++
 		}
 	}
 	if e = s.store.selections(ctx, items); e != nil {
@@ -170,11 +204,19 @@ func (s *Service) refresh(ctx context.Context) {
 		}
 	}
 	water := now
+	if pending > 0 {
+		status = "catching_up"
+	}
 	if !businessOK {
 		status = "catching_up"
 		s.mu.RLock()
 		water = s.snapshot.BusinessAt
 		s.mu.RUnlock()
+	}
+	// Resource health is independent of history progress; never hide a failure
+	// behind the (potentially long-running) lifetime backfill.
+	if resourceError {
+		status = "resources_unavailable"
 	}
 	snap := Snapshot{Node: s.node, Started: s.store.started, Sampled: resourceAt, BusinessAt: water, Status: status, Items: items, Resources: resources}
 	s.mu.Lock()
@@ -183,10 +225,17 @@ func (s *Service) refresh(ctx context.Context) {
 	for _, it := range items {
 		present[it.ID] = true
 	}
+	for id := range s.scanGaps {
+		if !present[id] {
+			delete(s.scanGaps, id)
+			delete(s.store.pending, id)
+		}
+	}
 	s.missing = Counts{}
 	for id, c := range counts {
 		if !present[id] {
 			s.missing.Turns += c.Turns
+			s.missing.Estimated += c.Estimated
 			s.missing.Files += c.Files
 			s.missing.Calls += c.Calls
 			s.missing.Tokens += c.Tokens
@@ -310,10 +359,14 @@ func (s *Service) View(o Options) Snapshot {
 			continue
 		}
 		v.Total++
+		if it.Pending {
+			v.Backfilling++
+		}
 		if it.State == "live" {
 			v.Live++
 		}
 		v.Totals.Turns += it.Counts.Turns
+		v.Totals.Estimated += it.Counts.Estimated
 		v.Totals.Files += it.Counts.Files
 		v.Totals.Calls += it.Counts.Calls
 		v.Totals.Tokens += it.Counts.Tokens
@@ -341,6 +394,7 @@ func (s *Service) View(o Options) Snapshot {
 	}
 	if o.AllUsers && q == "" && (o.State == "all" || o.State == "") {
 		v.Totals.Turns += s.missing.Turns
+		v.Totals.Estimated += s.missing.Estimated
 		v.Totals.Files += s.missing.Files
 		v.Totals.Calls += s.missing.Calls
 		v.Totals.Tokens += s.missing.Tokens
@@ -435,6 +489,9 @@ func (s *Service) sampleLoop(ctx context.Context) {
 				namesCancel()
 			}
 			s.mu.Lock()
+			if err != nil && !s.resourcesError && ctx.Err() == nil {
+				slog.Warn("session console Docker sampling failed", "error", err)
+			}
 			s.resourcesError = err != nil
 			if err == nil {
 				s.containers = containers

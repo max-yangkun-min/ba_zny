@@ -88,3 +88,18 @@ func TestLegacyOwnershipRequiresDeploymentMountAndUser(t *testing.T) {
 		t.Fatalf("unknown mount must fail closed: %+v %v", got, err)
 	}
 }
+
+func TestInspectWorkspaceAcceptsDockerStateObject(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/containers/ba/json" {
+			t.Fatalf("unexpected path %s", r.URL.Path)
+		}
+		w.Write([]byte(`{"Id":"ba","State":{"Status":"running","Running":true},"Mounts":[{"Source":"/deployment/workspace","Destination":"/app/workspace"}]}`))
+	}))
+	defer server.Close()
+	c := &Client{http: server.Client(), base: server.URL}
+	c.resolveContainerWorkspace(context.Background(), "ba", "/app/workspace")
+	if c.hostWorkspace != "/deployment/workspace" {
+		t.Fatalf("inspect lost workspace: %q", c.hostWorkspace)
+	}
+}

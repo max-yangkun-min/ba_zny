@@ -26,6 +26,7 @@ type store struct {
 	db              *sql.DB
 	started         time.Time
 	nextMaintenance time.Time
+	pending         map[string]bool
 	node, workspace string
 }
 
@@ -77,8 +78,19 @@ func openStore(workspace, node string) (*store, error) {
 		db.Close()
 		return nil, e
 	}
+	// Rebuild the disposable read model once when moving from observation-only
+	// counters to lifetime history. The node lock excludes other collectors.
+	if _, e = db.Exec(`BEGIN;
+DELETE FROM cursors WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key='lifetime_v1');
+DELETE FROM gaps WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key='lifetime_v1');
+DELETE FROM pending_turns WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key='lifetime_v1');
+INSERT OR IGNORE INTO settings VALUES('lifetime_v1','1');
+COMMIT;`); e != nil {
+		db.Close()
+		return nil, e
+	}
 	success = true
-	return &store{lock: lock, db: db, started: parseTime(start), node: node, workspace: workspace}, nil
+	return &store{lock: lock, db: db, pending: map[string]bool{}, started: parseTime(start), node: node, workspace: workspace}, nil
 }
 func hash(s string) string { sum := sha256.Sum256([]byte(s)); return hex.EncodeToString(sum[:16]) }
 func fileIdentity(target, cwd string) (string, bool) {
@@ -123,13 +135,15 @@ func tailHash(f *os.File, offset int64) string {
 // consume commits facts and the byte cursor atomically. A bounded reader never
 // loads external messages, subagent history, or a workspace directory tree.
 func (s *store) consume(ctx context.Context, item Session, budget int64) (used int64, incomplete bool, err error) {
+	s.pending[item.ID] = true
 	if filepath.Base(item.ID) != item.ID || strings.ContainsAny(item.ID, `/\`) {
 		return 0, true, errors.New("invalid session id")
 	}
 	f, e := sessions.OpenRegularNoFollow(s.workspace, filepath.Join(item.ID, ".blade", "history", "session.jsonl"))
 	if e != nil {
 		if errors.Is(e, os.ErrNotExist) {
-			return 0, false, nil
+			s.pending[item.ID] = false
+			return 0, true, nil
 		}
 		return 0, true, e
 	}
@@ -146,20 +160,12 @@ func (s *store) consume(ctx context.Context, item Session, budget int64) (used i
 		return 0, true, e
 	}
 	cursorExists := e == nil
-	if errors.Is(e, sql.ErrNoRows) && parseTime(item.Created).Before(s.started) {
-		// Start at EOF only for old files already present when observation began.
-		// Allow coarse filesystem timestamps around installation; replay only metadata
-		// in that boundary window and apply the event timestamp filter.
-		if info.ModTime().Before(s.started.Add(-time.Second)) {
-			offset = info.Size()
-			last = tailHash(f, offset)
-		}
-	}
 	if offset > info.Size() || (last != "" && tailHash(f, offset) != last) {
 		offset = 0
 		skipping = false
 	}
 	if cursorExists && offset == info.Size() && !skipping {
+		s.pending[item.ID] = false
 		var gaps int
 		e = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM gaps WHERE session=?`, item.ID).Scan(&gaps)
 		return 0, gaps > 0, e
@@ -207,13 +213,8 @@ func (s *store) consume(ctx context.Context, item Session, budget int64) (used i
 			continue
 		}
 		at := parseTime(r.At)
-		if at.Before(s.started) {
-			continue
-		}
-		if r.Data.Node != s.node {
-			if r.Data.Node == "" && (r.Kind == "run_timing" || len(r.Data.Artifacts) > 0) {
-				incomplete = true
-			}
+		// Ownership is established by the local catalog. Legacy metadata lacks node_id.
+		if r.Data.Node != "" && r.Data.Node != s.node {
 			continue
 		}
 		ids := []string{}
@@ -231,6 +232,15 @@ func (s *store) consume(ctx context.Context, item Session, budget int64) (used i
 			}
 			origin := ""
 			switch r.Data.Reason {
+			case "":
+				// Older run_timing did not distinguish user turns from continuations.
+				// Keep this explicitly approximate count separate from exact turns.
+				if r.Data.Status == "completed" && r.Data.Run != "" {
+					if _, e = tx.ExecContext(ctx, `INSERT OR IGNORE INTO facts VALUES(?,?,?,?)`, item.ID, "estimated_turn", r.Data.Run, at.UTC().Format(timeFormat)); e != nil {
+						return used, true, e
+					}
+				}
+				continue
 			case "user":
 				origin = r.Data.Run
 			case "ask-user-resume", "parent-continuation":
@@ -290,12 +300,12 @@ func (s *store) consume(ctx context.Context, item Session, budget int64) (used i
 	if e = tx.Commit(); e != nil {
 		return used, true, e
 	}
-	return used, incomplete || offset < info.Size(), nil
+	s.pending[item.ID] = offset < info.Size()
+	return used, incomplete || s.pending[item.ID], nil
 }
 func (s *store) counts(ctx context.Context, now time.Time) (map[string]Counts, error) {
 	out := map[string]Counts{}
-	day := time.Date(now.In(time.FixedZone("Asia/Shanghai", 28800)).Year(), now.In(time.FixedZone("Asia/Shanghai", 28800)).Month(), now.In(time.FixedZone("Asia/Shanghai", 28800)).Day(), 0, 0, 0, 0, time.FixedZone("Asia/Shanghai", 28800)).UTC().Format(timeFormat)
-	rows, e := s.db.QueryContext(ctx, `SELECT session,kind,COUNT(*) FROM facts WHERE at>=? GROUP BY session,kind`, day)
+	rows, e := s.db.QueryContext(ctx, `SELECT session,kind,COUNT(*) FROM facts GROUP BY session,kind`)
 	if e != nil {
 		return nil, e
 	}
@@ -307,8 +317,11 @@ func (s *store) counts(ctx context.Context, now time.Time) (map[string]Counts, e
 			return nil, e
 		}
 		v := out[id]
-		if kind == "turn" {
-			v.Turns = n
+		if kind == "estimated_turn" {
+			v.Estimated = n
+			v.Turns += n
+		} else if kind == "turn" {
+			v.Turns += n
 		} else {
 			v.Files = n
 		}
@@ -332,6 +345,7 @@ func (s *store) counts(ctx context.Context, now time.Time) (map[string]Counts, e
 		}
 		old := out[id]
 		c.Turns = old.Turns
+		c.Estimated = old.Estimated
 		c.Files = old.Files
 		if c.Known > 0 {
 			v := float64(c.Tokens) / 60
@@ -344,7 +358,7 @@ func (s *store) counts(ctx context.Context, now time.Time) (map[string]Counts, e
 	if e != nil {
 		return nil, e
 	}
-	rows, e = s.db.QueryContext(ctx, `SELECT kind,total FROM daily_archive WHERE day=?`, Day(now))
+	rows, e = s.db.QueryContext(ctx, `SELECT kind,total FROM daily_archive`)
 	if e != nil {
 		return nil, e
 	}
@@ -356,7 +370,10 @@ func (s *store) counts(ctx context.Context, now time.Time) (map[string]Counts, e
 		if e = rows.Scan(&kind, &count); e != nil {
 			return nil, e
 		}
-		if kind == "turn" {
+		if kind == "estimated_turn" {
+			anonymous.Estimated += count
+			anonymous.Turns += count
+		} else if kind == "turn" {
 			anonymous.Turns += count
 		} else {
 			anonymous.Files += count
@@ -437,12 +454,6 @@ func (s *store) maintain(ctx context.Context, items []Session, now time.Time) er
 				return e
 			}
 		}
-	}
-	if _, e = tx.ExecContext(ctx, `DELETE FROM facts WHERE kind='turn' AND at<?`, now.AddDate(0, 0, -30).UTC().Format(timeFormat)); e != nil {
-		return e
-	}
-	if _, e = tx.ExecContext(ctx, `DELETE FROM daily_archive WHERE day<?`, Day(now.AddDate(0, 0, -30))); e != nil {
-		return e
 	}
 	if e = tx.Commit(); e != nil {
 		return e
