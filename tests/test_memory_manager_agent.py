@@ -75,6 +75,52 @@ async def test_memory_manager_agent_can_finish_without_writing() -> None:
 
 
 @pytest.mark.asyncio
+async def test_memory_review_projects_images_without_mutating_chat_history() -> None:
+    from copy import deepcopy
+
+    from blade_agent.host.memory.store import _serialize_messages
+
+    image_data = "image-bytes-should-not-be-tokenized" * 1000
+    history = [
+        {"role": "user", "content": [
+            {"type": "text", "text": "请记住图中的校验结论"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64," + image_data}},
+        ]},
+        {"role": "assistant", "content": "校验通过", "tool_calls": [
+            {"id": "read-1", "type": "function", "function": {"name": "Read", "arguments": "{}"}},
+        ]},
+        {"role": "tool", "tool_call_id": "read-1", "name": "Read", "content": [
+            {"type": "text", "text": "四套方案校验通过"},
+            {"type": "image", "source": {"type": "base64", "data": image_data}},
+        ], "_blocks": [{"image": image_data}], "_display_content": image_data},
+        {"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": "https://example.invalid/image.png"}},
+        ]},
+    ]
+    original = deepcopy(history)
+    llm = ToolCallLLM([_tool_call("finish", {"reason": "已查看"})])
+    await _agent(llm, _store()).run(MemoryManagerContext(
+        session_id="s1", user_id="u1", messages=tuple(history),
+    ))
+    sent = llm.calls[0]["messages"][1]["content"]
+    projected = json.loads(sent)["messages"]
+    assert len(projected) == len(history)
+    assert image_data not in sent
+    assert "https://example.invalid" not in sent
+    assert "四套方案校验通过" in projected[2]["content"]
+    assert projected[1]["tool_calls"] == history[1]["tool_calls"]
+    assert projected[2]["tool_call_id"] == "read-1"
+    assert projected[3]["content"] == "[image omitted from memory review]"
+    assert "_blocks" not in projected[2]
+    assert "_display_content" not in projected[2]
+    legacy = _serialize_messages(history)
+    assert image_data not in legacy
+    assert "四套方案校验通过" in legacy
+    assert "校验通过" in legacy
+    assert history == original
+
+
+@pytest.mark.asyncio
 async def test_memory_manager_agent_writes_user_memory() -> None:
     store = _store()
     llm = ToolCallLLM([

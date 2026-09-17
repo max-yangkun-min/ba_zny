@@ -23,6 +23,7 @@ from blade_agent.core.tracing import TRACE_SOURCE_HEADER, build_trace_headers, e
 from .. import db
 from ..db_models import Base, MemoryRow, MemoryUserOverride
 from ..llm import LLMProfile, OpenAICompatLLMClient
+from .transcript import memory_message_text
 
 logger = logging.getLogger(__name__)
 
@@ -945,7 +946,7 @@ def _serialize_messages(messages: list[dict[str, Any]]) -> str:
     lines: list[str] = []
     for message in messages:
         role = message.get("role", "unknown")
-        content = message.get("content", "")
+        content = memory_message_text(message.get("content"))
         if role == "user":
             lines.append(f"[用户]: {content}")
         elif role == "assistant":

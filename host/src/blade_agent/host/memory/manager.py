@@ -11,6 +11,7 @@ from blade_agent.core.runtime.types import LLMRequestConfig
 
 from .service import MemoryService
 from .store import MEMORY_CONTENT_MAX_LENGTH, MemoryStore
+from .transcript import memory_message
 
 _MAX_TOOL_CALLS = 6
 
@@ -294,7 +295,7 @@ def _context_payload(context: MemoryManagerContext) -> dict[str, Any]:
         "user_id": context.user_id,
         "biz_role_owner": context.biz_role_owner,
         "skill_names": list(context.skill_names),
-        "messages": list(context.messages),
+        "messages": [memory_message(message) for message in context.messages],
     }
 
 
