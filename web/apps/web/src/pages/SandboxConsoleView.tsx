@@ -27,9 +27,14 @@ const states: Record<string, string> = {
 }
 
 export function SandboxConsoleView({
+  mode,
   anonymous,
   onAnonymous,
-}: { anonymous: boolean; onAnonymous: (value: boolean) => void }) {
+}: {
+  mode: string
+  anonymous: boolean
+  onAnonymous: (value: boolean) => void
+}) {
   const user = useAuthStore((s) => s.user)
   const [owner, setOwner] = useState("all")
   const [state, setState] = useState("all")
@@ -90,12 +95,12 @@ export function SandboxConsoleView({
     if (data && page > pages) setPage(pages)
   }, [data, page, pages])
   useEffect(() => {
-    if (!rotate || hover || pages < 2) return
+    if (mode !== "cards" || !rotate || hover || pages < 2) return
     const timer = window.setInterval(() => {
       if (!document.hidden) setPage((p) => (p >= pages ? 1 : p + 1))
     }, 15_000)
     return () => window.clearInterval(timer)
-  }, [rotate, hover, pages])
+  }, [mode, rotate, hover, pages])
   const change = (fn: () => void) => {
     fn()
     setPage(1)
@@ -154,24 +159,26 @@ export function SandboxConsoleView({
           <option value="other">其他状态</option>
         </select>
         <select
-          aria-label="沙盒卡片密度"
+          aria-label="沙盒每页数量"
           value={size}
           onChange={(e) => change(() => setSize(Number(e.target.value)))}
         >
           {[12, 24, 40].map((n) => (
             <option key={n} value={n}>
-              {n} 张 / 页
+              {n} 台 / 页
             </option>
           ))}
         </select>
-        <label>
-          <input
-            type="checkbox"
-            checked={rotate}
-            onChange={(e) => setRotate(e.target.checked)}
-          />
-          自动轮播
-        </label>
+        {mode === "cards" && (
+          <label>
+            <input
+              type="checkbox"
+              checked={rotate}
+              onChange={(e) => setRotate(e.target.checked)}
+            />
+            自动轮播
+          </label>
+        )}
         <label>
           <input
             type="checkbox"
@@ -212,6 +219,12 @@ export function SandboxConsoleView({
           <h2>暂无符合条件的沙盒</h2>
           <p>可以调整用户或状态筛选。</p>
         </div>
+      ) : mode === "list" ? (
+        <SandboxList
+          items={data.items}
+          anonymous={anonymous}
+          fresh={data.status === "ready"}
+        />
       ) : (
         <div
           className={`console-grid density-${size}`}
@@ -273,12 +286,7 @@ function SandboxComputer({
   const running = r.state === "running"
   const sleeping = r.state === "exited" || r.state === "paused"
   const valid = running && !r.stale && fresh
-  const owner = anonymous
-    ? "匿名用户"
-    : item.display_name || item.username || item.user_id || "归属未记录"
-  const id = anonymous
-    ? item.key.slice(0, 8)
-    : item.id?.slice(0, 12) || item.key.slice(0, 8)
+  const { owner, id } = sandboxIdentity(item, anonymous)
   const memoryPercent =
     valid && r.memory_bytes != null && r.memory_limit_bytes
       ? Math.min(100, (r.memory_bytes / r.memory_limit_bytes) * 100)
@@ -360,5 +368,71 @@ function SandboxComputer({
         </div>
       </MonitorHousing>
     </article>
+  )
+}
+
+function sandboxIdentity(item: SandboxCard, anonymous: boolean) {
+  const owner = anonymous
+    ? "匿名用户"
+    : item.display_name || item.username || item.user_id || "归属未记录"
+  const id = anonymous
+    ? item.key.slice(0, 8)
+    : item.id?.slice(0, 12) || item.key.slice(0, 8)
+  return { owner, id }
+}
+
+function SandboxList({
+  items,
+  anonymous,
+  fresh,
+}: { items: SandboxCard[]; anonymous: boolean; fresh: boolean }) {
+  return (
+    <div className="console-table-scroll">
+      <table className="console-sandbox-table" aria-label="沙盒列表">
+        <thead>
+          <tr>
+            <th>沙盒</th>
+            <th>所属用户</th>
+            <th>状态</th>
+            <th>CPU 使用</th>
+            <th>内存使用</th>
+            <th>读取 / 写入</th>
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((item) => {
+            const { owner, id } = sandboxIdentity(item, anonymous)
+            const r = item.resource
+            const valid = fresh && !r.stale && r.state === "running"
+            return (
+              <tr key={item.key}>
+                <td>
+                  <span title={anonymous ? id : item.id}>{id}</span>
+                  <small>{item.persistent ? "持久沙盒" : "临时沙盒"}</small>
+                </td>
+                <td>{owner}</td>
+                <td>
+                  {states[r.state] || r.state || "状态未知"}
+                  {r.state === "running" && !valid && (
+                    <small>等待有效资源样本</small>
+                  )}
+                </td>
+                <td>
+                  {valid && r.cpu_cores != null
+                    ? `${number(r.cpu_cores, 1)} 核`
+                    : "—"}
+                </td>
+                <td>{valid ? bytes(r.memory_bytes) : "—"}</td>
+                <td>
+                  {valid
+                    ? `${bytes(r.read_bytes_s)}/s / ${bytes(r.write_bytes_s)}/s`
+                    : "—"}
+                </td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </div>
   )
 }

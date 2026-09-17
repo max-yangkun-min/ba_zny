@@ -517,3 +517,14 @@
   .computer-chin { height: 26px; margin: 7px -7px 0; }
   .sandbox-meters strong { font-size: 19px; }
 }
+
+/* Perspective and layout are independent segmented controls. */
+.console-actions { flex-wrap: wrap; }
+.console-view { margin: 0; min-width: 0; gap: 2px; padding: 3px; border: 1px solid var(--console-line); border-radius: 9px; }
+.console-view button { border: 0; padding: 6px 9px; }
+.console-view + .console-view { margin-left: 6px; }
+.console-table-scroll { max-width: 100%; overflow-x: auto; }
+.console-sandbox-table { width: 100%; min-width: 640px; border-collapse: collapse; font-size: 12px; text-align: left; }
+.console-sandbox-table th { color: var(--console-muted); font-weight: 500; }
+.console-sandbox-table th, .console-sandbox-table td { padding: 14px 12px; border-bottom: 1px solid var(--console-line); }
+.console-sandbox-table small { display: block; color: var(--console-muted); margin-top: 3px; font-size: 10px; }

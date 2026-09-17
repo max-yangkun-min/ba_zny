@@ -77,6 +77,7 @@ export function SessionsConsolePage() {
   const user = useAuthStore((s) => s.user)
   const admin = Boolean(user?.is_admin)
   const [mode, setMode] = useState("cards")
+  const [perspective, setPerspective] = useState("sessions")
   const [state, setState] = useState("all")
   const [owner, setOwner] = useState("all")
   const [search, setSearch] = useState("")
@@ -87,15 +88,15 @@ export function SessionsConsolePage() {
   const [rotate, setRotate] = useState(false)
   const [hover, setHover] = useState(false)
   const [anonymous, setAnonymous] = useState(false)
-  const previousMode = useRef(mode)
   const root = useRef<HTMLElement>(null)
   const [, navigate] = useLocation()
   const effectiveMode = admin ? mode : "list"
+  const isSandbox = admin && perspective === "sandboxes"
   const users = useQuery({
     queryKey: ["session-console-users", user?.id],
     queryFn: ({ signal }) => fetchConsoleUsers(signal),
     retry: false,
-    enabled: admin && !anonymous && effectiveMode !== "sandboxes",
+    enabled: admin && !anonymous && !isSandbox,
     staleTime: 60_000,
   })
   const query = useQuery({
@@ -135,11 +136,12 @@ export function SessionsConsolePage() {
           : 5_000,
     refetchIntervalInBackground: false,
     retry: false,
-    enabled: Boolean(user?.id) && effectiveMode !== "sandboxes",
+    enabled: Boolean(user?.id) && !isSandbox,
   })
   const data = query.isError ? undefined : query.data
   const { now, visible } = useConsoleClock(
-    effectiveMode === "cards" &&
+    !isSandbox &&
+      effectiveMode === "cards" &&
       Boolean(data?.items.some((item) => item.run_state === "live")),
   )
   const sampleAge = data
@@ -154,31 +156,31 @@ export function SessionsConsolePage() {
     setNode("")
     setPresentation(false)
     setAnonymous(false)
+    setPerspective("sessions")
     setOwner(user?.id ? "all" : "")
   }, [user?.id])
   useEffect(() => {
     if (page > pages && data) setPage(pages)
   }, [data, page, pages])
   useEffect(() => {
-    if (!rotate || hover || pages < 2) return
+    if (isSandbox || effectiveMode !== "cards" || !rotate || hover || pages < 2)
+      return
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") {
         setPage((p) => (p >= pages ? 1 : p + 1))
       }
     }, 15_000)
     return () => window.clearInterval(timer)
-  }, [rotate, hover, pages])
+  }, [isSandbox, effectiveMode, rotate, hover, pages])
   useEffect(() => {
     const leave = () => {
       if (!document.fullscreenElement) {
         setPresentation(false)
-        setMode(previousMode.current)
       }
     }
     const handleEscape = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setPresentation(false)
-        setMode(previousMode.current)
       }
     }
     document.addEventListener("fullscreenchange", leave)
@@ -195,12 +197,9 @@ export function SessionsConsolePage() {
   async function fullscreen() {
     if (presentation) {
       setPresentation(false)
-      setMode(previousMode.current)
       if (document.fullscreenElement) await document.exitFullscreen()
       return
     }
-    previousMode.current = mode
-    if (mode !== "sandboxes") setMode("cards")
     setPresentation(true)
     try {
       await root.current?.requestFullscreen()
@@ -220,44 +219,54 @@ export function SessionsConsolePage() {
           </div>
           <h1>会话控制台</h1>
           <p>
-            {effectiveMode === "sandboxes"
+            {isSandbox
               ? "每一台电脑，都是一个真实沙盒。"
               : "每一台电脑，都是一个独立会话。"}
           </p>
         </div>
         <div className="console-actions">
           {admin && !presentation && (
-            <div className="console-view">
-              <button
-                type="button"
-                aria-pressed={mode === "cards"}
-                onClick={() => change(() => setMode("cards"))}
-              >
-                <Grid2X2 size={15} />
-                会话卡片
-              </button>
-              <button
-                type="button"
-                aria-pressed={mode === "list"}
-                onClick={() => change(() => setMode("list"))}
-              >
-                <List size={15} />
-                列表
-              </button>
-              <button
-                type="button"
-                aria-pressed={mode === "sandboxes"}
-                onClick={() => change(() => setMode("sandboxes"))}
-              >
-                <Monitor size={15} />
-                沙盒视角
-              </button>
-            </div>
+            <>
+              <fieldset className="console-view" aria-label="查看视角">
+                <button
+                  type="button"
+                  aria-pressed={!isSandbox}
+                  onClick={() => change(() => setPerspective("sessions"))}
+                >
+                  会话视角
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={isSandbox}
+                  onClick={() => change(() => setPerspective("sandboxes"))}
+                >
+                  沙盒视角
+                </button>
+              </fieldset>
+              <fieldset className="console-view" aria-label="展示方式">
+                <button
+                  type="button"
+                  aria-pressed={mode === "cards"}
+                  onClick={() => change(() => setMode("cards"))}
+                >
+                  <Grid2X2 size={15} />
+                  卡片
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={mode === "list"}
+                  onClick={() => change(() => setMode("list"))}
+                >
+                  <List size={15} />
+                  列表
+                </button>
+              </fieldset>
+            </>
           )}
           <button
             type="button"
             onClick={() =>
-              effectiveMode === "sandboxes"
+              isSandbox
                 ? queryClient.invalidateQueries({
                     queryKey: ["sandbox-console"],
                   })
@@ -278,9 +287,10 @@ export function SessionsConsolePage() {
           )}
         </div>
       </header>
-      {effectiveMode === "sandboxes" ? (
+      {isSandbox ? (
         <SandboxConsoleView
           key={user?.id}
+          mode={effectiveMode}
           anonymous={anonymous}
           onAnonymous={setAnonymous}
         />
