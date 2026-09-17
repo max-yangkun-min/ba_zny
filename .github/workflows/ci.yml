@@ -514,14 +514,14 @@ jobs:
         working-directory: web
         run: pnpm dist:check
 
-  # SDK React 兼容 matrix：agent-react 声明支持 React 18/19，两个版本都必须绿
+  # React 19 已在 validate-web 的 pnpm test 中验证，这里只补 React 18 兼容性。
   sdk-react-compat:
     needs: changes
     if: needs.changes.outputs.web == 'true'
     runs-on: blacksmith-4vcpu-ubuntu-2404
     strategy:
       matrix:
-        react-version: ["18", "19"]
+        react-version: ["18"]
     steps:
       - uses: actions/checkout@v4
 

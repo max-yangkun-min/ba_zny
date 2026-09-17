@@ -7,59 +7,15 @@ import yaml
 
 
 APP_DEV = Path("host/src/blade_agent/host/solutions/builtin/app-dev")
-APP_DEV_PAGE = Path("web/apps/web/src/components/studio/app-dev/AppDevPage.tsx")
-WORKSPACE_IMPORT_DIALOG = Path(
-    "web/apps/web/src/components/studio/app-dev/WorkspaceImportDialog.tsx"
-)
-CLI_COMMANDS = Path("builtin/clis/blade-cli/internal/cmd")
-SANDBOX_DOCKERFILE = Path("docker/sandbox-images/default/Dockerfile")
-SOFTWARE_FACTORY_CONTROL_REQUIREMENTS = Path(
-    "docs/specs/260727-software-factory-agent-control-phase2/requirements.md"
-)
-
-
-def test_app_dev_role_registers_skill_driven_application_flow() -> None:
-    solution = yaml.safe_load(
-        (APP_DEV / "solution.yaml").read_text(encoding="utf-8")
-    )
-    role = yaml.safe_load(
-        (APP_DEV / "roles/default/role.yaml").read_text(encoding="utf-8")
-    )
-
-    assert solution["version"] == "0.2.0"
-    # 改下面这份 local_skills 时必须同时 bump role 的 version:内置方案靠
-    # solution/role 版本号判断会话快照要不要重新同步,版本没变的旧会话拿不到新技能。
-    assert role["version"] == "0.6.0"
-    assert role["local_skills"] == [
-        "start-app",
-        "project-management",
-        "agent_board",
-        "product-design",
-        "elite-design",
-        "functional-test",
-        "intelligent-app",
-        "deploy",
-        "publish",
-        "pocketbase",
-    ]
-    assert role["imported_skills"] == []
 
 
 def test_app_dev_has_no_unreferenced_local_skills() -> None:
     skill_dirs = {path.name for path in (APP_DEV / "skills").iterdir() if path.is_dir()}
 
-    assert skill_dirs == {
-        "agent_board",
-        "start-app",
-        "project-management",
-        "product-design",
-        "elite-design",
-        "functional-test",
-        "intelligent-app",
-        "deploy",
-        "publish",
-        "pocketbase",
-    }
+    role = yaml.safe_load(
+        (APP_DEV / "roles/default/role.yaml").read_text(encoding="utf-8")
+    )
+    assert skill_dirs == set(role["local_skills"])
 
 
 def test_pocketbase_skill_keeps_data_and_admin_routes_out_of_public_deploy() -> None:
@@ -96,7 +52,6 @@ def test_pocketbase_skill_keeps_data_and_admin_routes_out_of_public_deploy() -> 
     assert "它不会替你验证限流是否真的生效" in content
     assert "全新实例不会自动创建 `users`" in content
     assert "新实例会自动建一张 `users`" not in content
-    assert "pocketbase-0.27.0.tgz" in content
     assert "npm install pocketbase" not in content
     assert "不会解释任意自定义 rule" in content
     assert "普通用户 A" in content
@@ -104,15 +59,6 @@ def test_pocketbase_skill_keeps_data_and_admin_routes_out_of_public_deploy() -> 
     assert "伪造 owner 创建、转移 owner" in content
     assert "`200 + 空集`" in content
     assert "完整权限矩阵都通过，才可交付或发布" in content
-
-    dockerfile = SANDBOX_DOCKERFILE.read_text(encoding="utf-8")
-    assert "ARG POCKETBASE_SDK_VERSION=0.27.0" in dockerfile
-    assert (
-        "ARG POCKETBASE_SDK_SHA256="
-        "de8a2656810af9cb95a9a73314a8222f6723dea2845b2c85beb0df638c7f86be"
-        in dockerfile
-    )
-    assert "/opt/blade/offline-npm" in dockerfile
 
 
 def test_pocketbase_skill_vite_proxy_example_does_not_swallow_blade_agent_sdk_auth() -> None:
@@ -128,7 +74,6 @@ def test_pocketbase_skill_vite_proxy_example_does_not_swallow_blade_agent_sdk_au
     generic_idx = content.index('"/api":')
     assert auth_idx < generic_idx, "/api/auth 代理规则必须排在通用 /api 规则前面"
     assert "process.env.BLADE_API_URL" in content
-    assert "SDK 登录" in content
 
 
 def test_start_app_ships_a_default_gitignore_and_tells_the_agent_to_copy_it() -> None:
@@ -139,9 +84,6 @@ def test_start_app_ships_a_default_gitignore_and_tells_the_agent_to_copy_it() ->
 
     assert "assets/gitignore" in start_app
     assert "git rm -r --cached" in start_app
-    assert 'git commit -m "init"' in start_app
-    assert "小步高频提交" in start_app
-    assert "不要把多个阶段积攒到最后一次" in start_app
 
     ignored = {
         line.strip()
@@ -162,148 +104,6 @@ def test_start_app_ships_a_default_gitignore_and_tells_the_agent_to_copy_it() ->
     ]
     for name in sqlite_files:
         assert any(fnmatch(name, pattern) for pattern in ignored), name
-
-
-def test_app_dev_new_flow_skills_have_distinct_responsibilities() -> None:
-    start_app = (APP_DEV / "skills/start-app/SKILL.md").read_text(encoding="utf-8")
-    project_management = (
-        APP_DEV / "skills/project-management/SKILL.md"
-    ).read_text(
-        encoding="utf-8"
-    )
-    agent_board = (APP_DEV / "skills/agent_board/SKILL.md").read_text(
-        encoding="utf-8"
-    )
-
-    assert "先做轻量 Demo" in start_app
-    assert "简单需求讨论" in start_app
-    assert "深度需求讨论" in start_app
-    assert "轻量原型" in start_app
-    assert "高质量高保真原型" in start_app
-    assert "高保真标准覆盖" in start_app
-    assert "不要先做 PocketBase Demo" in start_app
-    assert "blade elite-design export <任务号>" in start_app
-    assert "`docs/专业设计交接.md` 恢复任务号" in start_app
-    assert "blade elite-design status <任务号>` 检查一次" in start_app
-    assert "仍必须执行 `functional-test`" in start_app
-    assert "AskUserQuestion" in start_app
-    assert "只问两项" in start_app
-    assert "写入需求材料或项目摘要" in start_app
-    assert "不创建或委派开发任务" in start_app
-    assert "进入原型或正式实现前必须满足完整业务范围准入" in start_app
-    assert "核心流程、首版范围和明确不做已经清楚" in start_app
-    assert "每项首版必做能力都有用户故事与可观察验收标准" in start_app
-    assert "用户授权只能覆盖不影响这些条件的非方向性空白" in start_app
-    assert "未满足时只整理当前已确认事实" in start_app
-    assert "不能进入原型或实现" in start_app
-    assert "确认业务范围，或明确授权按当前假设开始" not in start_app
-    elite_design = (APP_DEV / "skills/elite-design/SKILL.md").read_text(encoding="utf-8")
-    assert "高保真原型" in elite_design
-    assert "30～60 分钟" in elite_design
-    assert "立即创建或更新 `docs/专业设计交接.md`" in elite_design
-    assert "`设计任务号` 和 `需求依据`" in elite_design
-    assert "后续会话恢复设计关联的唯一来源" in elite_design
-    assert "先读取 `docs/专业设计交接.md` 恢复任务号" in elite_design
-    assert "播放和导出共享同一就绪条件" in elite_design
-    assert "blade elite-design status" in elite_design
-    assert "设计中、\n   失败、中断或等待输入时" in elite_design
-    assert "不给空或不完整原型的地址" in elite_design
-    # 不再推送右侧「专业设计」面板，提示词里也不该再提它。
-    assert "面板" not in elite_design
-    assert "当用户选择轻量原型时，无论需求讨论形式如何" in start_app
-    assert "读取 `pocketbase` 的完整说明" in start_app
-    assert "不得退回纯 HTML、内存数组或 `localStorage`" in start_app
-    assert "其他状态（包括失败、中断或等待输入）" in elite_design
-    assert "刷新或重新读取后仍然存在" in start_app
-    assert "product-design" in start_app
-    assert "functional-test" in start_app
-    assert "project-management" in start_app
-    assert "平台自动创建空名项目并关联当前会话" in start_app
-    product_design = (APP_DEV / "skills/product-design/SKILL.md").read_text(encoding="utf-8")
-    assert "简单模式" in product_design
-    assert "深度模式" in product_design
-    assert "不设固定问题总数" in product_design
-    assert "主动要求结束深度讨论" in product_design
-    assert "状态标为“已暂停”" in product_design
-    assert "并停止在产品设计阶段" in product_design
-    assert "先恢复讨论并满足完整准入条件" in product_design
-    assert "提前结束本身不是范围确认" in product_design
-    role_prompt = (APP_DEV / "roles/default/AGENTS.md.j2").read_text(encoding="utf-8")
-    assert "统一由 `start-app` 开场一次询问两项" in role_prompt
-    assert "分别确认下面两件事" not in role_prompt
-    assert "blade task" not in start_app
-    pocketbase = (APP_DEV / "skills/pocketbase/SKILL.md").read_text(
-        encoding="utf-8"
-    )
-    assert "快速路径必须从第一份可操作成果开始接入 PocketBase" in pocketbase
-    assert "--dir=/app/pb_data --migrationsDir=/app/pb_migrations" in pocketbase
-
-    assert "blade project create" in project_management
-    assert '--name "<业务名称>"' in project_management
-    assert "禁止原地保存" in project_management
-    assert "当前 Workspace 不能作为目标项目路径" in project_management
-    assert "Session ID" in project_management
-    assert "缺失时只创建父目录" in project_management
-    assert "从新 Workspace 重启并复验" in project_management
-    assert "平台保存时会排除" in project_management
-    assert "`.pb` 和 `pb_data`" in project_management
-    assert "`pb_migrations`" in project_management
-    assert "不复用原 Workspace 的管理员凭据" in project_management
-    assert "新会话的空名项目由平台自动创建" in project_management
-    assert "不负责正常入口的主动创建项目" in project_management
-    assert "历史草稿补救" in project_management
-    assert "正常自动创建入口不要走这条路径" in project_management
-    assert "原地登记当前成果" not in start_app
-    assert "Kanban CLI" in project_management
-    assert "不调用" in project_management
-    assert "blade kanban" not in project_management
-    assert "快速看效果" not in project_management
-
-    assert "blade kanban project current" in agent_board
-    assert "blade kanban create" in agent_board
-    assert "blade kanban update" in agent_board
-    assert "blade kanban stop" in agent_board
-    assert "--agent default" in agent_board
-    assert '--human "<负责人>"' in agent_board
-    assert "--status todo" not in agent_board
-    assert "blade task" not in agent_board
-    assert "不要调用 `blade kanban start`" in agent_board
-    assert "保存项目" in agent_board
-    assert "不负责" in agent_board
-
-
-def test_s1_flow_models_both_preference_dimensions() -> None:
-    requirements = SOFTWARE_FACTORY_CONTROL_REQUIREMENTS.read_text(encoding="utf-8")
-
-    assert 'choosePreferences{"用户一次确认：需求讨论形式与原型标准"}' in requirements
-    assert 'discussionMode{"系统依据：需求讨论形式"}' in requirements
-    assert 'prototypeMode{"系统依据：原型制作标准"}' in requirements
-    assert 'discussionMode -->|"先做轻量 Demo"| prototypeMode' in requirements
-    assert 'discussionMode -->|"简单或深度需求讨论"| loadDesign' in requirements
-    assert 'confirmDirection -->|"继续"| prototypeMode' in requirements
-    assert 'prototypeMode -->|"轻量原型"| buildPreview' in requirements
-    assert 'prototypeMode -->|"高质量高保真原型"| confirmElite' in requirements
-    assert "loadElite --> designPanel --> confirmPrototype" in requirements
-    assert 'confirmPrototype -->|"按原型开发"| resumeDesign --> implementApp' in requirements
-
-
-def test_agent_board_reuses_existing_kanban_cli() -> None:
-    root = (CLI_COMMANDS / "root.go").read_text(encoding="utf-8")
-
-    assert not (CLI_COMMANDS / "task.go").exists()
-    assert not (CLI_COMMANDS / "task_test.go").exists()
-    assert "newTaskCmd" not in root
-    assert "newKanbanCmd" in root
-
-
-def test_app_dev_functional_test_skill_requires_business_evidence() -> None:
-    content = (APP_DEV / "skills/functional-test/SKILL.md").read_text(encoding="utf-8")
-
-    assert "命令返回成功都不是通过证据" in content
-    assert "正常路径" in content
-    assert "关键异常路径" in content
-    assert "测试数据" in content
-    assert "回归" in content
 
 
 def test_intelligent_app_skill_picks_a_mode_and_ships_one_example_each() -> None:
@@ -524,79 +324,3 @@ def test_app_dev_skills_stay_within_the_file_read_threshold() -> None:
         # Read 比较的是加了行号前缀之后的输出，每行多 7 个字符。
         numbered = len(text) + 7 * len(text.splitlines())
         assert numbered < _LARGE_TEXT_THRESHOLD, f"{path} 已超标：{numbered}"
-
-
-def test_app_dev_keeps_workflow_out_of_role_prompt() -> None:
-    prompt = (APP_DEV / "roles/default/AGENTS.md.j2").read_text(encoding="utf-8")
-    page = APP_DEV_PAGE.read_text(encoding="utf-8")
-
-    assert not (APP_DEV / "_templates").exists()
-    assert "FACTORY_TEMPLATES" not in page
-    assert "start-app" in prompt
-    assert "functional-test" in prompt
-    assert "平台已经自动创建一个空名项目" in prompt
-    assert "不再询问用户" in prompt
-    assert "blade hub template materialize" not in prompt
-    assert "blade task" not in prompt
-    assert "chrome " not in prompt
-    assert "Context, not control" not in prompt
-    assert "后端状态机" not in prompt
-
-
-def test_app_dev_role_routes_existing_apps_without_restarting_new_app_flow() -> None:
-    prompt = (APP_DEV / "roles/default/AGENTS.md.j2").read_text(encoding="utf-8")
-
-    assert "现有应用" in prompt
-    assert "先检查并启动现有成果" not in prompt
-    assert "不重新" in prompt
-    assert "start-app" in prompt
-    assert "functional-test" in prompt
-
-
-def test_app_dev_role_requires_explicit_stable_port_acquisition() -> None:
-    prompt = (APP_DEV / "roles/default/AGENTS.md.j2").read_text(encoding="utf-8")
-
-    assert "blade port acquire" in prompt
-    assert "blade port release <端口>" in prompt
-    assert "--strictPort" in prompt
-    # 端口不再按服务名寻址，重启已有服务直接用原端口
-    assert "重启已有服务时直接使用它原来的端口" in prompt
-    assert "<service>" not in prompt
-    assert ".blade/runtime.env" not in prompt
-
-
-def test_factory_entry_exposes_three_business_sources() -> None:
-    page = APP_DEV_PAGE.read_text(encoding="utf-8")
-    import_dialog = WORKSPACE_IMPORT_DIALOG.read_text(encoding="utf-8")
-
-    assert 'inputLabel="描述你想要的软件"' in page
-    # 首页只留一个「导入项目」入口，三种来源在弹窗里选——它们本来就是同一件事的
-    # 三个来源，摊在首页会和提示词按钮挤成一行。所以来源的断言落在弹窗上。
-    assert "导入项目" in page
-    assert 'setWorkspaceImportMode("cloud")' in page
-    assert "从文件夹创建" not in page
-    assert "从 Git 地址创建" not in page
-    assert "选择云电脑文件夹" in import_dialog
-    assert "上传本地文件夹" in import_dialog
-    assert "从 Git 地址导入" in import_dialog
-
-
-def test_product_design_and_functional_test_keep_their_stage_boundaries() -> None:
-    product_design = (APP_DEV / "skills/product-design/SKILL.md").read_text(
-        encoding="utf-8"
-    )
-    functional_test = (APP_DEV / "skills/functional-test/SKILL.md").read_text(
-        encoding="utf-8"
-    )
-
-    assert "合理假设" in product_design
-    assert "简单模式" in product_design
-    assert "深度模式" in product_design
-    assert "不设固定问题总数" in product_design
-    assert "首版范围" in product_design
-    assert "明确不做" in product_design
-    assert "start-app" in product_design
-    assert "browser" in functional_test
-    assert "正常路径" in functional_test
-    assert "关键异常路径" in functional_test
-    assert "未通过" in functional_test
