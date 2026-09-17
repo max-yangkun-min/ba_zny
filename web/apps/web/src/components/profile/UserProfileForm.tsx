@@ -86,10 +86,16 @@ function normalizeResponseEffort(value: number | null | undefined): number {
 interface UserProfileFormProps {
   value: UserProfileFormValue
   onChange: (value: UserProfileFormValue) => void
+  productName: string
   disabled?: boolean
 }
 
-export function UserProfileForm({ value, onChange, disabled = false }: UserProfileFormProps) {
+export function UserProfileForm({
+  value,
+  onChange,
+  productName,
+  disabled = false,
+}: UserProfileFormProps) {
   const formId = useId()
 
   const update = (patch: Partial<UserProfileFormValue>) => {
@@ -100,10 +106,10 @@ export function UserProfileForm({ value, onChange, disabled = false }: UserProfi
     <div className="space-y-6">
       <header className="space-y-1.5">
         <h2 className="text-lg font-semibold text-[hsl(var(--foreground))]">
-          先让 Blade AI 更懂你
+          先让 {productName} 更懂你
         </h2>
         <p className="text-sm leading-6 text-[hsl(var(--muted-foreground))]">
-          告诉我们你的工作方式，Blade AI 会更懂你的需求，回复也会更贴合你。
+          告诉我们你的工作方式，{productName} 会更懂你的需求，回复也会更贴合你。
           <br />
           之后可以在“设置 → 我的资料”中修改。
         </p>
@@ -121,7 +127,7 @@ export function UserProfileForm({ value, onChange, disabled = false }: UserProfi
 
       <MultiChoiceQuestion
         name={`${formId}-primary-goal`}
-        legend="你最希望 Blade AI 帮你完成哪类工作？"
+        legend={`你最希望 ${productName} 帮你完成哪类工作？`}
         options={PRIMARY_GOAL_OPTIONS}
         values={value.primary_goal}
         customPlaceholder="请补充你最常做的工作"

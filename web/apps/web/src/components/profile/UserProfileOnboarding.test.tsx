@@ -33,7 +33,7 @@ let queryClient: QueryClient
 async function renderGate(strict = false) {
   const content = (
     <QueryClientProvider client={queryClient}>
-      <UserProfileGate userId="user-a">
+      <UserProfileGate userId="user-a" productName="Blade AI">
         <div>普通 Web 主应用</div>
       </UserProfileGate>
     </QueryClientProvider>

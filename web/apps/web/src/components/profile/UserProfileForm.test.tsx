@@ -17,7 +17,7 @@ let currentValue: UserProfileFormValue
 function Harness({ initialValue }: { initialValue: UserProfileFormValue }) {
   const [value, setValue] = useState(initialValue)
   currentValue = value
-  return <UserProfileForm value={value} onChange={setValue} />
+  return <UserProfileForm value={value} onChange={setValue} productName="客户助手" />
 }
 
 function renderForm(initialValue = createUserProfileFormValue()) {
@@ -54,6 +54,14 @@ afterEach(() => {
 })
 
 describe("共享用户资料表单", () => {
+  it("使用公开配置中的产品名呈现身份文案", () => {
+    renderForm()
+
+    expect(container.textContent).toContain("先让 客户助手 更懂你")
+    expect(container.textContent).toContain("你最希望 客户助手 帮你完成哪类工作？")
+    expect(container.textContent).not.toContain("Blade AI")
+  })
+
   it("空表单使用平衡档，并可以直接序列化", () => {
     expect(serializeUserProfileForm(createUserProfileFormValue())).toEqual({
       work_identity: [],

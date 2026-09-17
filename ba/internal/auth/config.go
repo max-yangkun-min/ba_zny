@@ -47,7 +47,8 @@ func LoadConfig(repoRoot string) (bladeauth.Config, error) {
 	// explicit YAML leaves always win, including false and zero.
 	envFields := map[string]string{
 		"CASDOOR_CLIENT_ID": "oauth.client_id", "CASDOOR_CLIENT_SECRET": "oauth.client_secret",
-		"INTERNAL_CASDOOR_ENDPOINT": "oauth.internal_endpoint", "PUBLIC_CASDOOR_PORT": "oauth.public_port",
+		"BLADE_AGENT_LICENSE_SERVICE_TOKEN": "oauth.service_key",
+		"INTERNAL_CASDOOR_ENDPOINT":         "oauth.internal_endpoint", "PUBLIC_CASDOOR_PORT": "oauth.public_port",
 		"COOKIE_NAME": "cookie.name", "COOKIE_SECURE": "cookie.secure", "COOKIE_SAME_SITE": "cookie.same_site",
 		"BLADE_PAT_SIGNING_SECRET": "pat.signing_secret", "JWKS_CACHE_TTL_SECONDS": "jwks_cache_ttl_seconds",
 		"BLADE_AUTH_REVOCATION_CHECK": "verify.revocation_check", "BLADE_AUTH_REVOCATION_CACHE_TTL_SECONDS": "verify.revocation_cache_ttl_seconds",

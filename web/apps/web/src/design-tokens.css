@@ -30,14 +30,14 @@
   --muted-foreground: 45 2% 41%;
   --swf-disabled-foreground: 60 1% 72%;
 
-  /* 主操作：浅色下近黑实心，一屏一个 */
-  --primary: 60 2% 10%;
+  /* 主操作：由 OAuth branding 预设覆盖，默认蓝色 */
+  --primary: var(--branding-primary-light, 214 100% 45%);
   --primary-foreground: 0 0% 100%;
-  --swf-primary-hover: 60 2% 16%;
+  --swf-primary-hover: var(--branding-primary-hover-light, 214 100% 39%);
 
   /* 身份标识色。头像和 Logo 表达的是"这是谁"，不是界面语义，所以不跟着
      --primary 变成近黑。这是全站唯一还带品牌色相的令牌。 */
-  --brand: 223 100% 54%;
+  --brand: var(--branding-primary-light, 223 100% 54%);
   --brand-foreground: 0 0% 100%;
 
   /* 边框两档（实色版，供 border-border / --swf-border-strong 用）。
@@ -83,8 +83,7 @@
 
   --header-bg: 0 0% 97%;
 
-  /* 焦点环用前景色，不用彩色 */
-  --ring: 43 7% 19%;
+  --ring: var(--branding-primary-light, 214 100% 45%);
 
   /* 语义色：只用于状态，不作强调色。
      它们要放在 8%~12% 的同色透明底上当文字用（状态标签、提示条），合成之后
@@ -134,12 +133,12 @@
   --muted-foreground: 0 0% 54%;
   --swf-disabled-foreground: 0 0% 37%;
 
-  /* 主操作：深色下近白实心，与浅色反转 */
-  --primary: 0 0% 95%;
+  /* 深色下仍使用 branding 主色，保证 dark 不是无彩色主题。 */
+  --primary: var(--branding-primary-dark, 214 100% 68%);
   --primary-foreground: 0 0% 10%;
-  --swf-primary-hover: 0 0% 88%;
+  --swf-primary-hover: var(--branding-primary-hover-dark, 214 100% 63%);
 
-  --brand: 223 100% 66%;
+  --brand: var(--branding-primary-dark, 223 100% 66%);
   --brand-foreground: 0 0% 10%;
 
   --border: 0 0% 15%;
@@ -174,7 +173,7 @@
   --user-msg-border: 0 0% 18%;
 
   --header-bg: 0 0% 10%;
-  --ring: 0 0% 85%;
+  --ring: var(--branding-primary-dark, 214 100% 68%);
 
   --swf-success: 95 55% 52%;
   --swf-success-soft: 95 55% 52% / 0.14;

@@ -150,7 +150,9 @@ describe("启动协调", () => {
     await act(async () => {
       root.render(
         <QueryClientProvider client={queryClient}>
-          <UserProfileGate userId="user-1">门禁已放行</UserProfileGate>
+          <UserProfileGate userId="user-1" productName="Blade AI">
+            门禁已放行
+          </UserProfileGate>
         </QueryClientProvider>,
       )
     })

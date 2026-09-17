@@ -395,7 +395,7 @@ requires-dist = [
     { name = "authlib", specifier = ">=1.3.1" },
     { name = "blade-agent-core", editable = "core" },
     { name = "blade-agent-host", editable = "host" },
-    { name = "blade-auth-client", extras = ["fastapi", "socketio"], specifier = "==0.4.20" },
+    { name = "blade-auth-client", extras = ["fastapi", "socketio"], specifier = "==0.4.22" },
     { name = "croniter", specifier = ">=6.0.0" },
     { name = "cryptography", specifier = "<48" },
     { name = "docker", specifier = ">=7.0.0" },
@@ -420,7 +420,7 @@ requires-dist = [
 
 [[package]]
 name = "blade-auth-client"
-version = "0.4.20"
+version = "0.4.22"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
@@ -430,9 +430,9 @@ dependencies = [
     { name = "pyyaml" },
     { name = "sqlalchemy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4e/0b/4815f4da1598556b06746c0ad91dd0236641e97027eab068ae16d73c163e/blade_auth_client-0.4.20.tar.gz", hash = "sha256:042cc33dbbd72748a20c44f85745d13e816b8c6ce0a8b4fdfcdcb06e39815c98", size = 166600, upload-time = "2026-09-11T07:08:34.803Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/9c/7a/ecdd153d777a35f7b4743c9c92712858969a9044b7ed51ff3cc4fa453eb8/blade_auth_client-0.4.22.tar.gz", hash = "sha256:9a43e0c9ed37159a409fceab63eac93e0cfbffa5121ddb018e49c4e4e0aca115", size = 169540, upload-time = "2026-09-16T09:26:51.812Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a8/76/64be71d95d1cca8f5e819df94cf3b6791689054730195dba4d6952cb2d75/blade_auth_client-0.4.20-py3-none-any.whl", hash = "sha256:6078e4e2359cd960a32a5a3f498cfb473b737dbf5a4bed9d370de7dea49200ce", size = 71530, upload-time = "2026-09-11T07:08:33.445Z" },
+    { url = "https://files.pythonhosted.org/packages/4b/83/8556b7093352594a765b210d78d05ce1b37ab051e88b671d72d93593cd42/blade_auth_client-0.4.22-py3-none-any.whl", hash = "sha256:4f5e97d329a03b1cd0876d1f36fc8b87d0760ca916b7d1b5cac6e969b52d10bf", size = 72766, upload-time = "2026-09-16T09:26:50.365Z" },
 ]
 
 [package.optional-dependencies]

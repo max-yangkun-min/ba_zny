@@ -10,7 +10,15 @@ import {
 } from "./UserProfileForm"
 import { profileActionError, userProfileQueryKey, userProfileQueryOptions } from "./user-profile-query"
 
-export function UserProfileGate({ userId, children }: { userId: string; children: ReactNode }) {
+export function UserProfileGate({
+  userId,
+  productName,
+  children,
+}: {
+  userId: string
+  productName: string
+  children: ReactNode
+}) {
   const profileQuery = useQuery(userProfileQueryOptions(userId))
 
   if (profileQuery.isPending) {
@@ -42,7 +50,11 @@ export function UserProfileGate({ userId, children }: { userId: string; children
       <div inert aria-hidden="true">
         {children}
       </div>
-      <UserProfileOnboarding userId={userId} profile={profileQuery.data} />
+      <UserProfileOnboarding
+        userId={userId}
+        profile={profileQuery.data}
+        productName={productName}
+      />
     </>
   )
 }
@@ -72,7 +84,15 @@ function ProfileLoadFailureNotice({
   )
 }
 
-function UserProfileOnboarding({ userId, profile }: { userId: string; profile: UserProfile }) {
+function UserProfileOnboarding({
+  userId,
+  profile,
+  productName,
+}: {
+  userId: string
+  profile: UserProfile
+  productName: string
+}) {
   const queryClient = useQueryClient()
   const [formValue, setFormValue] = useState(() => createUserProfileFormValue(profile))
   const [error, setError] = useState<string | null>(null)
@@ -115,7 +135,12 @@ function UserProfileOnboarding({ userId, profile }: { userId: string; profile: U
         }}
       >
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-5 [scrollbar-gutter:stable] sm:px-8 sm:py-6">
-          <UserProfileForm value={formValue} onChange={setFormValue} disabled={submitting} />
+          <UserProfileForm
+            value={formValue}
+            onChange={setFormValue}
+            productName={productName}
+            disabled={submitting}
+          />
           {error ? (
             <p
               role="alert"

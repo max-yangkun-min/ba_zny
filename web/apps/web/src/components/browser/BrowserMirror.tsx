@@ -6,6 +6,7 @@
 //   收 二进制帧 [w:u16][h:u16][seq:u16][jpeg] | {type:'level'|'pong'|'error'|'newtab'|'copied'}
 //   发 {type:'nav'|'ping'|'ack'|'mouse'|'wheel'|'key'|'emulate'|'quality'|'refresh'|'copy'|'paste'}
 import { apiFetch, getAuthedUrl, useChatStore } from "@/agent"
+import { useAgentAppearance } from "@/agent/api/public-config"
 import { copyToClipboard } from "@/lib/utils"
 import {
   BROWSER_DORMANT_RECHECK_INTERVAL_MS,
@@ -204,6 +205,7 @@ const tabBtn = (active: boolean): React.CSSProperties => ({
 })
 
 export function BrowserMirror({ sessionId }: { sessionId: string }) {
+  const { productName } = useAgentAppearance()
   const imgRef = useRef<HTMLImageElement>(null)
   // 当前 img.src 指向的 blob URL：连接跨越多次 reconnect（同一 session 内切标签/掉线
   // 重连），只在被"更新的一帧"取代时才撤销；reconnect 的 cleanup 不碰它，
@@ -1752,7 +1754,7 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
             <AlertDialog.Overlay className="fixed inset-0 z-[80] bg-black/35 backdrop-blur-[1px] data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0" />
             <AlertDialog.Content className="fixed left-1/2 top-1/2 z-[81] w-[calc(100%_-_2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-[12px] border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-6 shadow-[var(--swf-shadow-overlay)] focus:outline-none data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95">
               <AlertDialog.Title className="text-lg font-semibold text-[hsl(var(--foreground))]">
-                Blade AI 正在操作浏览器
+                {productName} 正在操作浏览器
               </AlertDialog.Title>
               <AlertDialog.Description className="mt-3 text-sm leading-6 text-[hsl(var(--muted-foreground))]">
                 现在接管不会打断它正在执行的这一步，但会挡住它接下来的操作。确定要接管浏览器吗？

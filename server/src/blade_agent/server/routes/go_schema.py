@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Any, NoReturn
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel, Field
 
 from blade_agent.server.deps import (
@@ -25,6 +25,18 @@ public_router = APIRouter(tags=["share"])
 # User settings address a user rather than a session, so they need their own
 # router: the prefix above does not apply to them.
 user_settings_router = APIRouter(tags=["user-settings"])
+public_config_router = APIRouter(tags=["config"])
+
+_PUBLIC_CONFIG_ASSET_RESPONSES: dict[int | str, dict[str, Any]] = {
+    200: {
+        "description": "Hosted public configuration asset",
+        "content": {
+            "application/octet-stream": {
+                "schema": {"type": "string", "format": "binary"}
+            }
+        },
+    }
+}
 
 
 class RenameFileRequest(BaseModel):
@@ -52,6 +64,16 @@ class SetUserPreferenceRequest(BaseModel):
 class EnvBucket(BaseModel):
     bucket: str
     env: dict[str, str]
+
+
+class PublicConfigAsset(BaseModel):
+    url: str | None = None
+
+
+class PublicConfigManifest(BaseModel):
+    version: int = Field(ge=1)
+    values: dict[str, Any]
+    assets: dict[str, PublicConfigAsset]
 
 
 class SetEnvBucketRequest(BaseModel):
@@ -286,4 +308,25 @@ async def get_user_config_value(
     user_id: str = Depends(get_current_user_id),
 ) -> dict[str, Any]:
     """Read one key of the current user's effective Blade OAuth configuration."""
+    _go_owned_route()
+
+
+@public_config_router.get("/api/config/public")
+def get_public_config() -> PublicConfigManifest:
+    """Return the dynamic public OAuth configuration for Blade Agent."""
+    _go_owned_route()
+
+
+@public_config_router.get(
+    "/api/config/public/assets/{key}",
+    response_class=Response,
+    responses=_PUBLIC_CONFIG_ASSET_RESPONSES,
+)
+def get_public_config_asset(
+    key: str,
+    v: str | None = Query(
+        default=None, max_length=128, description="Hosted asset version ID"
+    ),
+) -> Response:
+    """Return one hosted public configuration asset on the Agent origin."""
     _go_owned_route()

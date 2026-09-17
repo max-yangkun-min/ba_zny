@@ -73,8 +73,9 @@ func TestLoadConfigDiscoveryAndServiceOverride(t *testing.T) {
 	t.Setenv("OAUTH_CONFIG_YAML_PATH", "")
 	t.Setenv("OAUTH_CONFIG_YAML_DEFAULT_PATH", "")
 	t.Setenv("BLADE_SERVICE_OAUTH_URL", " http://oauth.local:19000/ ")
+	t.Setenv("BLADE_AGENT_LICENSE_SERVICE_TOKEN", "bk-branding")
 	cfg, err := LoadConfig(root)
-	if err != nil || cfg.OAuth.InternalEndpoint != "http://oauth.local:19000" {
+	if err != nil || cfg.OAuth.InternalEndpoint != "http://oauth.local:19000" || cfg.OAuth.ServiceKey != "bk-branding" {
 		t.Fatalf("service override missing: %v", err)
 	}
 	t.Setenv("OAUTH_CONFIG_YAML_DEFAULT_PATH", repoPath)

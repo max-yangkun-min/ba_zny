@@ -8,7 +8,10 @@ type SidebarModeValue = "expanded" | "rail"
 
 const isBrowser = typeof window !== "undefined" && typeof document !== "undefined"
 
+let brandingThemeMode: "light" | "dark" | null = null
+
 export function resolveEffectiveTheme(theme: ThemeValue): "light" | "dark" {
+  if (brandingThemeMode) return brandingThemeMode
   if (theme !== "system") return theme
   return isBrowser && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"
 }
@@ -586,8 +589,20 @@ export const useUiStore = create<UiState>()((set) => ({
     }),
 
   setTheme: (theme: ThemeValue) => {
+    // An explicit user choice takes precedence over the branding default.
+    brandingThemeMode = null
     localStorage.setItem("blade-theme", theme)
     applyTheme(theme)
     set({ theme })
   },
 }))
+
+/** OAuth branding supplies the initial mode; notify all theme subscribers when it arrives. */
+export function setBrandingThemeMode(mode: "light" | "dark" | null) {
+  const persisted = isBrowser ? localStorage.getItem("blade-theme") : null
+  const explicitTheme = persisted === "light" || persisted === "dark" || persisted === "system" ? persisted : null
+  brandingThemeMode = explicitTheme ? null : mode
+  const nextTheme = explicitTheme ?? mode ?? storedTheme
+  useUiStore.setState({ theme: nextTheme })
+  if (isBrowser) applyTheme(nextTheme)
+}

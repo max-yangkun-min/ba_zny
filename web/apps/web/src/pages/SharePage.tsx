@@ -5,6 +5,7 @@ import {
   useSessionStore,
 } from "@/agent"
 import { useEffect, useMemo, useState } from "react"
+import { BrandLogos } from "@/components/layout/BrandLogos"
 
 type SharePageProps = {
   token: string
@@ -66,7 +67,7 @@ export function SharePage({ token }: SharePageProps) {
   return (
     <div className="flex h-screen flex-col bg-[hsl(var(--background))]">
       <header className="flex h-14 items-center border-b border-[hsl(var(--border))] bg-header-bg px-5">
-        <img src="/images/logo-dark.png" alt="Blade AI" className="h-7 dark:block" />
+        <BrandLogos variant="header" />
       </header>
       <ChatView sessionId={sessionId} />
     </div>

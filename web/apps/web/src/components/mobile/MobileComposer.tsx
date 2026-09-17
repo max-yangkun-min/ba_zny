@@ -1,4 +1,5 @@
 import type { ComposerProps } from "@/agent/components/chat/customization"
+import { useAgentAppearance } from "@/agent/api/public-config"
 import { ArrowUp, Square } from "lucide-react"
 import { useRef, useState } from "react"
 
@@ -11,6 +12,7 @@ export function MobileComposer({
   isStopping,
   externalDraft,
 }: ComposerProps) {
+  const { productName } = useAgentAppearance()
   // 有 externalDraft 时走受控（首页点场景卡填提示词）；没有时用内部 state（聊天页）。
   const [internalText, setInternalText] = useState("")
   const [isSending, setIsSending] = useState(false)
@@ -66,7 +68,7 @@ export function MobileComposer({
           }}
           rows={1}
           aria-label="输入消息"
-          placeholder="告诉 Blade AI 你想完成什么…"
+          placeholder={`告诉 ${productName} 你想完成什么…`}
           // text-base = 16px：低于 16px 时 iOS 聚焦会自动放大页面
           className="max-h-[140px] min-h-11 flex-1 resize-none bg-transparent px-1 py-2 text-base leading-6 text-[hsl(var(--foreground))] outline-none placeholder:text-[hsl(var(--muted-foreground))]"
         />

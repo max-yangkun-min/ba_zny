@@ -6,7 +6,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "blade-agent-core",
     "blade-agent-host",
-    "blade-auth-client[fastapi,socketio]==0.4.20",
+    "blade-auth-client[fastapi,socketio]==0.4.22",
     "fastapi>=0.115.0",
     "uvicorn>=0.34.0",
     "python-multipart>=0.0.22",

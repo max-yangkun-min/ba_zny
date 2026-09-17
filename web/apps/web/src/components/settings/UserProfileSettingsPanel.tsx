@@ -1,4 +1,5 @@
 import { userProfileApi, type UserProfile } from "@/agent"
+import { useAgentAppearance } from "@/agent/api/public-config"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Loader2, RefreshCw, Trash2 } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
@@ -21,6 +22,7 @@ import {
 } from "@/components/profile/user-profile-query"
 
 export function UserProfileSettingsPanel({ userId }: { userId: string }) {
+  const { productName } = useAgentAppearance()
   const queryClient = useQueryClient()
   const queryKey = userProfileQueryKey(userId)
   const profileQuery = useQuery({
@@ -114,6 +116,7 @@ export function UserProfileSettingsPanel({ userId }: { userId: string }) {
       <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 sm:px-6">
         <UserProfileForm
           value={formValue}
+          productName={productName}
           onChange={(nextValue) => {
             formDirtyRef.current = true
             setFormValue(nextValue)

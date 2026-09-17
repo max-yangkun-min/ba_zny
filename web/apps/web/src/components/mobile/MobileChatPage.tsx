@@ -1,4 +1,5 @@
 import { useSessionStore, useUiStore } from "@/agent"
+import { useAgentAppearance } from "@/agent/api/public-config"
 import { ChatView } from "@/agent/components/chat"
 import { openSessionFileInPreview } from "@/agent/lib/open-session-file"
 import { FolderClosed } from "lucide-react"
@@ -23,10 +24,11 @@ export function MobileChatPage() {
   const pushArtifact = useUiStore((state) => state.pushArtifact)
   const setMobilePreviewOpen = useUiStore((state) => state.setMobilePreviewOpen)
   const [fileDrawerOpen, setFileDrawerOpen] = useState(false)
+  const branding = useAgentAppearance()
 
   if (!activeSessionId) {
     return (
-      <MobileShell title="Blade AI">
+      <MobileShell title={branding.productName}>
         <div className="grid flex-1 place-items-center text-sm text-[hsl(var(--muted-foreground))]">
           暂无活跃会话
         </div>

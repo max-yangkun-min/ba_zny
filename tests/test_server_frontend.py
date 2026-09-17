@@ -59,8 +59,27 @@ def test_go_migrated_routes_remain_in_openapi(tmp_path: Path, monkeypatch) -> No
         ("/api/user/env-buckets/{bucket}", "put"),
         ("/api/user/env-buckets/{bucket}", "delete"),
         ("/api/users/me/config/{key}", "get"),
+        ("/api/config/public", "get"),
+        ("/api/config/public/assets/{key}", "get"),
     }
     assert {(path, method) for path, item in paths.items() for method in item} >= expected
+
+    operation = paths["/api/config/public/assets/{key}"]["get"]
+    version = next(
+        parameter for parameter in operation["parameters"] if parameter["name"] == "v"
+    )
+    assert version["in"] == "query"
+    assert version["required"] is False
+    version_string = next(
+        item for item in version["schema"]["anyOf"] if item.get("type") == "string"
+    )
+    assert version_string["maxLength"] == 128
+    assert operation["responses"]["200"]["content"]["application/octet-stream"][
+        "schema"
+    ] == {
+        "type": "string",
+        "format": "binary",
+    }
 
 
 def test_frontend_config_crud_persists(tmp_path: Path, monkeypatch) -> None:

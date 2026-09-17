@@ -247,6 +247,8 @@ var routes = []route{
 	// Effective user configuration is proxied from blade-oauth rather than read
 	// from this deployment's database; see user_config.go.
 	{name: "user_config", path: userConfigPath, methods: []string{http.MethodGet}},
+	{name: "public_config", path: publicConfigPath, methods: []string{http.MethodGet}},
+	{name: "public_config_asset", path: publicConfigAssetPath, methods: []string{http.MethodGet}},
 	// The sandbox development port proxy. Its nginx location is the template's
 	// hand-written `^~ /proxy/` prefix, so nothing is generated for these two;
 	// the entries exist so the Go router owns the paths and the development
@@ -892,6 +894,11 @@ func Run(args []string) error {
 	preferenceHandlers := NewUserPreferenceHandlers(userSettingsStore, authClient)
 	envHandlers := NewUserEnvHandlers(userSettingsStore, authClient)
 	userConfigHandler := NewUserConfigHandler(authClient, oauthEndpoint)
+	var publicConfigAssets publicConfigAssetClient
+	if useLocalAuthChain && !oauthConfig.OAuth.Mock {
+		publicConfigAssets = bladeauth.NewAssetClient(oauthConfig.OAuth, nil)
+	}
+	publicConfigHandler := NewPublicConfigHandler(publicConfigAssets)
 	sessionReader := sessions.NewReader(database, driver)
 	portProxy := NewSandboxPortProxy(
 		authClient, database, sessionReader,
@@ -1165,6 +1172,10 @@ func Run(args []string) error {
 			}
 		case userConfigPath:
 			activeRoutes[i].handler = userConfigHandler.Handler()
+		case publicConfigPath:
+			activeRoutes[i].handler = publicConfigHandler.ConfigHandler()
+		case publicConfigAssetPath:
+			activeRoutes[i].handler = publicConfigHandler.AssetHandler()
 		case sandboxPortProxyPath, sandboxPortProxyDeepPath:
 			activeRoutes[i].handler = portProxy.Handler()
 		case "/metrics":

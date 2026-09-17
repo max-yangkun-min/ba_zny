@@ -14,8 +14,10 @@ import { Redirect, Route, Switch, useLocation, useParams, useSearch } from "wout
 import { WeChatBrowserGuide } from "./components/browser-guard/WeChatBrowserGuide"
 import { ChatRouteBridge } from "./components/layout/ChatRouteBridge"
 import { PageLoadingSkeleton } from "./components/layout/PageLoadingSkeleton"
+import { BrandingThemeProvider } from "./components/layout/BrandingThemeProvider"
 import { RouteTransition } from "./components/layout/RouteTransition"
 import { UserProfileGate } from "./components/profile/UserProfileOnboarding"
+import { useAgentAppearance } from "./agent/api/public-config"
 import { getSolutionSessionRoute } from "./components/session/session-list-utils"
 import { SettingsDialogHost } from "./components/settings/SettingsDialogHost"
 import {
@@ -167,26 +169,28 @@ export function App() {
   }, [search])
 
   return (
-    // 连接器面板里的「连接电脑 / 添加连接器」需要宿主的路由和设置弹窗：面板本身
-    // 在 agent/ 里，扩展也编译同一份代码但既没有这些路由也没有这个弹窗。挂在这里，
-    // 首页、对话页、移动端共用同一套动作。
-    <ConnectorActionsProvider value={connectorActions}>
-      {/* 挂在路由外层,分享页等所有入口都能提示换用 Chrome / Edge */}
-      <WeChatBrowserGuide />
-      {appReady ? (
-        <RouteTransition loaders={routeLoaders}>
-          <Switch>
-            <Route path="/share/:token" component={ShareRoute} />
-            {routeElements(SHELL_PAGE_ROUTES)}
-            <Route>{() => <MainApp />}</Route>
-          </Switch>
-        </RouteTransition>
-      ) : (
-        <AppLoading />
-      )}
-      {/* 路由外层：首页、对话页、移动端抽屉等各种入口共用同一个设置弹窗实例。 */}
-      <SettingsDialogHost />
-    </ConnectorActionsProvider>
+    <BrandingThemeProvider>
+      {/* 连接器面板里的「连接电脑 / 添加连接器」需要宿主的路由和设置弹窗：面板本身
+          在 agent/ 里，扩展也编译同一份代码但既没有这些路由也没有这个弹窗。挂在这里，
+          首页、对话页、移动端共用同一套动作。 */}
+      <ConnectorActionsProvider value={connectorActions}>
+        {/* 挂在路由外层,分享页等所有入口都能提示换用 Chrome / Edge */}
+        <WeChatBrowserGuide />
+        {appReady ? (
+          <RouteTransition loaders={routeLoaders}>
+            <Switch>
+              <Route path="/share/:token" component={ShareRoute} />
+              {routeElements(SHELL_PAGE_ROUTES)}
+              <Route>{() => <MainApp />}</Route>
+            </Switch>
+          </RouteTransition>
+        ) : (
+          <AppLoading />
+        )}
+        {/* 路由外层：首页、对话页、移动端抽屉等各种入口共用同一个设置弹窗实例。 */}
+        <SettingsDialogHost />
+      </ConnectorActionsProvider>
+    </BrandingThemeProvider>
   )
 }
 
@@ -253,6 +257,7 @@ function ShareRoute() {
 }
 
 function MainApp() {
+  const { productName } = useAgentAppearance()
   const user = useAuthStore((s) => s.user)
   const [path] = useLocation()
   const previousPathRef = useRef(path)
@@ -312,7 +317,11 @@ function MainApp() {
     return routes
   }
 
-  return <UserProfileGate userId={user.id}>{routes}</UserProfileGate>
+  return (
+    <UserProfileGate userId={user.id} productName={productName}>
+      {routes}
+    </UserProfileGate>
+  )
 }
 
 export function isProfileOnboardingBypassPath(path: string): boolean {

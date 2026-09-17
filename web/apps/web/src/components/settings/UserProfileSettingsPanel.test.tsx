@@ -13,6 +13,9 @@ const profileApi = vi.hoisted(() => ({
 }))
 
 vi.mock("@/agent", () => ({ userProfileApi: profileApi }))
+vi.mock("@/agent/api/public-config", () => ({
+  useAgentAppearance: () => ({ productName: "客户助手" }),
+}))
 
 import { UserProfileSettingsPanel } from "./UserProfileSettingsPanel"
 
