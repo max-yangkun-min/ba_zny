@@ -79,7 +79,7 @@ func TestSessionRoutesKeepSearchAndSpecialPathsOnFallback(t *testing.T) {
 		{name: "list write", method: http.MethodPost, path: "/api/sessions", want: false},
 		{name: "detail", method: http.MethodGet, path: "/api/sessions/session-1", want: true},
 		{name: "detail delete", method: http.MethodDelete, path: "/api/sessions/session-1", want: false},
-		{name: "console special route", method: http.MethodGet, path: "/api/sessions/console", want: false},
+		{name: "console special route", method: http.MethodGet, path: "/api/sessions/console", want: true},
 		{name: "session import special route", method: http.MethodGet, path: "/api/sessions/import", want: false},
 		{name: "session import preview special route", method: http.MethodGet, path: "/api/sessions/preview-import", want: false},
 		{name: "skill data special route", method: http.MethodGet, path: "/api/sessions/with-skill-data", want: false},

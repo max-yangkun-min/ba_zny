@@ -55,3 +55,4 @@ class ChatResult:
     trace_context: dict[str, str] | None = None
     llm_config: LLMRequestConfig | None = None
     structured_result: dict[str, Any] | None = None
+    workspace_cwd: str = ""

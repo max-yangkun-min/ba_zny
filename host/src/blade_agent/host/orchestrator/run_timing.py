@@ -9,6 +9,10 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from blade_agent.host.db import get_host_id
+
+_NODE_ID = get_host_id()
+
 RunScope = Literal["chat", "subagent"]
 RunStatus = Literal["completed", "failed", "cancelled", "paused", "incomplete"]
 
@@ -24,6 +28,7 @@ def record_run_timing(
     status: RunStatus,
     anchor_entry_id: str = "",
     parent_fork_tool_call_id: str = "",
+    start_reason: str = "",
 ) -> None:
     """追加一条 `run_timing` 注解。
 
@@ -37,7 +42,9 @@ def record_run_timing(
             "loop_name": loop_name,
             "data": {
                 "run_id": run_id,
+                "node_id": _NODE_ID,
                 "scope": scope,
+                "start_reason": start_reason,
                 "anchor_entry_id": anchor_entry_id,
                 "parent_fork_tool_call_id": parent_fork_tool_call_id,
                 "started_at": started_at,

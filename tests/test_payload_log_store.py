@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from sqlalchemy.exc import IntegrityError
 
+from blade_agent.host import db
 from blade_agent.host.sessions import PayloadLogStore, PayloadRecord, PayloadResponseSummary
 from blade_agent.host.sessions.index import SessionIndex
 from blade_agent.core.runtime.types import LLMRequestConfig
@@ -651,6 +652,12 @@ async def test_payload_store_updates_response_and_purges_annotations(tmp_path: P
             12,
         )
         await store.aclose()
+
+        with sqlite3.connect(tmp_path / ".sessions.db") as conn:
+            node_id = conn.execute(
+                "SELECT node_id FROM llm_call_metrics WHERE id = ?", (record.id,)
+            ).fetchone()[0]
+        assert node_id == db.get_host_id()
 
         payload = store.get_payload("s1", record.id)
         assert payload is not None

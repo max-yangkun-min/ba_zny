@@ -149,6 +149,7 @@ class SchedulerService:
             result = await self._engine.chat(
                 run.session_id,
                 task.prompt,
+                start_reason="background",
                 event_handler=None,
                 tool_approval_override=(
                     AutoApproveToolApproval() if task.skip_confirmations else None

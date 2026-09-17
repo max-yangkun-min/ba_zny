@@ -1,0 +1,239 @@
+package sessionconsole
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestMetadataCursorDedupAndRestart(t *testing.T) {
+	root := t.TempDir()
+	s, e := openStore(root, "node")
+	if e != nil {
+		t.Fatal(e)
+	}
+	sid := "s1"
+	dir := filepath.Join(root, sid, ".blade", "history")
+	os.MkdirAll(dir, 0700)
+	file := filepath.Join(dir, "session.jsonl")
+	now := time.Now().UTC()
+	item := Session{ID: sid, Created: now.Format(time.RFC3339Nano)}
+	var content []byte
+	add := func(kind string, data map[string]any) {
+		line, _ := json.Marshal(map[string]any{"kind": kind, "timestamp": now.Format(time.RFC3339Nano), "data": data})
+		content = append(content, line...)
+		content = append(content, '\n')
+	}
+	data := map[string]any{"node_id": "node", "run_id": "run1", "scope": "chat", "status": "completed", "start_reason": "user"}
+	add("run_timing", data)
+	add("run_timing", data)
+	data["run_id"] = "background"
+	data["start_reason"] = "background"
+	add("run_timing", data)
+	add("post_chat_followup", map[string]any{"node_id": "node", "console_cwd": "/workspace", "final_artifacts": []map[string]string{{"kind": "file", "target": "./report.docx"}, {"kind": "file", "target": "/workspace/report.docx"}, {"kind": "link", "target": "https://example.com"}}})
+	os.WriteFile(file, content, 0600)
+	if _, gap, e := s.consume(context.Background(), item, 1<<20); e != nil || gap {
+		t.Fatalf("consume gap=%v %v", gap, e)
+	}
+	counts, e := s.counts(context.Background(), now)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if counts[sid].Turns != 1 || counts[sid].Files != 1 {
+		t.Fatalf("wrong counts %+v", counts)
+	}
+	started := s.started
+	s.close()
+	s, e = openStore(root, "node")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.close()
+	if !s.started.Equal(started) {
+		t.Fatal("statistics epoch reset")
+	}
+	if _, _, e = s.consume(context.Background(), item, 1<<20); e != nil {
+		t.Fatal(e)
+	}
+	// Atomic rewrite must replay safely; append a partial record then finish it.
+	data["run_id"] = "run2"
+	data["start_reason"] = "user"
+	line, _ := json.Marshal(map[string]any{"kind": "run_timing", "timestamp": now.Format(time.RFC3339Nano), "data": data})
+	f, _ := os.OpenFile(file, os.O_APPEND|os.O_WRONLY, 0600)
+	f.Write(line[:len(line)/2])
+	f.Close()
+	_, gap, e := s.consume(context.Background(), item, 1<<20)
+	if e != nil || !gap {
+		t.Fatalf("partial line should wait %v %v", gap, e)
+	}
+	f, _ = os.OpenFile(file, os.O_APPEND|os.O_WRONLY, 0600)
+	f.Write(append(line[len(line)/2:], '\n'))
+	f.Close()
+	s.consume(context.Background(), item, 1<<20)
+	counts, _ = s.counts(context.Background(), now)
+	if counts[sid].Turns != 2 {
+		t.Fatalf("lost tail: %+v", counts)
+	}
+	os.WriteFile(file, content, 0600)
+	s.consume(context.Background(), item, 1<<20)
+	counts, _ = s.counts(context.Background(), now)
+	if counts[sid].Turns != 2 {
+		t.Fatal("rewrite duplicated or subtracted facts")
+	}
+}
+func TestFileIdentityAndLeaseStates(t *testing.T) {
+	a, _ := fileIdentity("./a.txt", "/work")
+	b, _ := fileIdentity("/work/a.txt", "/else")
+	c, _ := fileIdentity("a.txt", "/else")
+	if a != b || a == c {
+		t.Fatal("file identity does not respect cwd")
+	}
+	if _, ok := fileIdentity("a.txt", ""); ok {
+		t.Fatal("guessed unknown cwd")
+	}
+	now := time.Now()
+	if RunState("running", "released", now.Add(time.Minute).Format(time.RFC3339Nano), now) != "stale" {
+		t.Fatal("released lease considered live")
+	}
+	if RunState("waiting_for_input", "running", now.Add(time.Minute).Format(time.RFC3339Nano), now) != "live" {
+		t.Fatal("active child resume appears waiting")
+	}
+	if RunState("running", "running", now.Add(time.Minute).Format(time.RFC3339Nano), now) != "live" {
+		t.Fatal("active lease lost")
+	}
+}
+func TestOnlyOneCollectorOwnsNodeStore(t *testing.T) {
+	root := t.TempDir()
+	s, e := openStore(root, "node")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.close()
+	other, e := openStore(root, "node")
+	if e == nil {
+		other.close()
+		t.Fatal("duplicate collector obtained node lock")
+	}
+}
+
+func TestLargeMessageDoesNotStarveFollowingFacts(t *testing.T) {
+	root := t.TempDir()
+	s, e := openStore(root, "node")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.close()
+	dir := filepath.Join(root, "s", ".blade", "history")
+	if e = os.MkdirAll(dir, 0700); e != nil {
+		t.Fatal(e)
+	}
+	now := time.Now().UTC()
+	fact, _ := json.Marshal(map[string]any{"kind": "run_timing", "timestamp": now.Format(time.RFC3339Nano), "data": map[string]any{"node_id": "node", "run_id": "r", "scope": "chat", "status": "completed", "start_reason": "user"}})
+	content := `{"kind":"message","content":"` + strings.Repeat("x", 2<<20) + "\"}\n" + string(fact) + "\n"
+	if e = os.WriteFile(filepath.Join(dir, "session.jsonl"), []byte(content), 0600); e != nil {
+		t.Fatal(e)
+	}
+	for i := 0; i < 4; i++ {
+		if _, _, e = s.consume(context.Background(), Session{ID: "s"}, 1<<20); e != nil {
+			t.Fatal(e)
+		}
+	}
+	counts, e := s.counts(context.Background(), now)
+	if e != nil || counts["s"].Turns != 1 {
+		t.Fatalf("large message blocked fact: %+v %v", counts, e)
+	}
+}
+
+func TestPausedUserInteractionCompletesOnceAfterResume(t *testing.T) {
+	root := t.TempDir()
+	s, e := openStore(root, "node")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.close()
+	dir := filepath.Join(root, "s", ".blade", "history")
+	os.MkdirAll(dir, 0700)
+	file, e := os.Create(filepath.Join(dir, "session.jsonl"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	now := time.Now().UTC()
+	enc := json.NewEncoder(file)
+	for _, v := range []struct{ run, reason, status string }{
+		{"user1", "user", "paused"},
+		{"auto1", "background", "completed"}, {"auto2", "background", "failed"}, {"auto3", "background", "cancelled"},
+		{"resume1", "ask-user-resume", "paused"}, {"resume2", "parent-continuation", "completed"},
+		{"background", "background", "paused"}, {"resume3", "parent-continuation", "completed"},
+	} {
+		enc.Encode(map[string]any{"kind": "run_timing", "timestamp": now.Format(time.RFC3339Nano), "data": map[string]any{"node_id": "node", "run_id": v.run, "scope": "chat", "status": v.status, "start_reason": v.reason}})
+	}
+	file.Close()
+	// Filesystems can report only whole-second mtime even for a just-written file.
+	coarse := now.Truncate(time.Second)
+	if e = os.Chtimes(filepath.Join(dir, "session.jsonl"), coarse, coarse); e != nil {
+		t.Fatal(e)
+	}
+	if _, _, e = s.consume(context.Background(), Session{ID: "s"}, 1<<20); e != nil {
+		t.Fatal(e)
+	}
+	counts, e := s.counts(context.Background(), now)
+	if e != nil || counts["s"].Turns != 1 {
+		t.Fatalf("wrong resumed count %+v %v", counts, e)
+	}
+}
+
+func TestDeletedSessionRetainsAnonymousDailyCounts(t *testing.T) {
+	s, e := openStore(t.TempDir(), "node")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.close()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	s.db.Exec(`INSERT INTO cursors VALUES('private-id',0,'',0)`)
+	s.db.Exec(`INSERT INTO facts VALUES('private-id','file','path-hash',?)`, now.Format(time.RFC3339Nano))
+	s.db.Exec(`INSERT INTO facts VALUES('private-id','turn','run',?)`, now.Format(time.RFC3339Nano))
+	if e = s.maintain(ctx, nil, now); e != nil {
+		t.Fatal(e)
+	}
+	counts, e := s.counts(ctx, now)
+	if e != nil || counts[""].Turns != 1 || counts[""].Files != 1 {
+		t.Fatalf("lost anonymous totals %+v %v", counts, e)
+	}
+	var n int
+	s.db.QueryRow(`SELECT COUNT(*) FROM facts WHERE session='private-id'`).Scan(&n)
+	if n != 0 {
+		t.Fatal("retained deleted identity")
+	}
+	s.nextMaintenance = time.Time{}
+	if e = s.maintain(ctx, nil, now); e != nil {
+		t.Fatal(e)
+	}
+	counts, _ = s.counts(ctx, now)
+	if counts[""].Turns != 1 {
+		t.Fatal("archived twice")
+	}
+}
+
+func TestCountsIncludeFirstFractionalSecondOfDayAndWindow(t *testing.T) {
+	s, e := openStore(t.TempDir(), "node")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.close()
+	at := parseTime("2026-09-17T16:00:00.123Z")
+	if _, e = s.db.Exec(`INSERT INTO facts VALUES('s','turn','r',?)`, at.UTC().Format(timeFormat)); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.db.Exec(`INSERT INTO calls VALUES('c','s',?,60,0)`, at.UTC().Format(timeFormat)); e != nil {
+		t.Fatal(e)
+	}
+	counts, e := s.counts(context.Background(), parseTime("2026-09-17T16:01:00Z"))
+	if e != nil || counts["s"].Turns != 1 || counts["s"].Calls != 1 {
+		t.Fatalf("fractional boundary lost %+v %v", counts, e)
+	}
+}

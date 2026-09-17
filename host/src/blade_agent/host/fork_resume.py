@@ -22,6 +22,7 @@ from .fork_pause import ChildPauseState, build_child_pause_entry
 from .knowledge_base import KnowledgeBaseSelection
 from .orchestrator import ChatRequest, ChatResult
 from .sessions import SessionStatus, is_daemon_backed
+from .sessions.activity_lease import sandbox_activity
 from .tool_host import MutableLoopToolRegistry
 
 logger = logging.getLogger(__name__)
@@ -39,9 +40,9 @@ class _PendingHistoryPause:
 def _reserve_chat_operation(func):
     @wraps(func)
     async def _wrapped(self, session_id: str, *args: Any, **kwargs: Any):
-        if kwargs.pop("_operation_reserved", False):
-            return await func(self, session_id, *args, **kwargs)
-        with self._chat_operation(session_id):
+        reserved = kwargs.pop("_operation_reserved", False)
+        reservation = contextlib.nullcontext() if reserved else self._chat_operation(session_id)
+        with reservation, sandbox_activity(self._session_manager.workspace / ".sessions.db", session_id):
             return await func(self, session_id, *args, **kwargs)
 
     return _wrapped
@@ -180,6 +181,7 @@ class ForkResumeMixin:
                         interaction_messages=result.interaction_messages,
                         trace_context=result.trace_context,
                         llm_config=result.llm_config,
+                        workspace_cwd=result.workspace_cwd,
                         event_handler=event_handler,
                     )
                     return result
@@ -253,6 +255,7 @@ class ForkResumeMixin:
                     interaction_messages=result.interaction_messages,
                     trace_context=result.trace_context,
                     llm_config=result.llm_config,
+                    workspace_cwd=result.workspace_cwd,
                     event_handler=event_handler,
                 )
             return result

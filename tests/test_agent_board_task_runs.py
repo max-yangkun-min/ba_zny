@@ -1033,6 +1033,7 @@ async def test_shared_workspace_runs_are_serialized(
             session_id: str, *_args: object, **_kwargs: object
         ) -> SimpleNamespace:
             nonlocal active, max_active
+            assert _kwargs["start_reason"] == "background"
             active += 1
             events.append(f"chat:{session_id}")
             max_active = max(max_active, active)

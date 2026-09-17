@@ -473,6 +473,7 @@ async def _start_run_background(
                 session_id,
                 message,
                 headless=True,
+                start_reason="background",
                 event_handler=bridge,
                 output_schema=HEADLESS_TASK_OUTPUT_SCHEMA,
                 submit_result_validator=_validate_submit,

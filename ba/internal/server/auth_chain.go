@@ -94,6 +94,15 @@ func (c *localAuthChain) ResolveUserID(
 func (c *localAuthChain) ResolveCredential(
 	ctx context.Context, r *http.Request, allowQueryToken bool,
 ) (string, auth.Credential, error) {
+	userID, credential, _, err := c.resolveVerified(ctx, r, allowQueryToken)
+	return userID, credential, err
+}
+
+// resolveVerified preserves the claims from the single verification after all
+// local authorization gates have passed.
+func (c *localAuthChain) resolveVerified(
+	ctx context.Context, r *http.Request, allowQueryToken bool,
+) (string, auth.Credential, *bladeauth.Claims, error) {
 	// One budget covers verification, user landing and license together. The
 	// verifier applies the same bound internally; taking it here as well is what
 	// keeps the later stages from extending a request past it.
@@ -104,22 +113,22 @@ func (c *localAuthChain) ResolveCredential(
 	if credential.Token == "" {
 		// No usable credential, including an explicitly selected but malformed
 		// one. Selection already refused to fall back to another identity.
-		return "", credential, &auth.UpstreamError{Status: http.StatusUnauthorized, Detail: "Unauthorized"}
+		return "", credential, nil, &auth.UpstreamError{Status: http.StatusUnauthorized, Detail: "Unauthorized"}
 	}
 
 	// E1/E3/E4 mapping, and the rule that only a failed cookie credential
 	// clears its own cookie, already live in the verifier.
 	verified, err := c.verifier.Verify(ctx, credential)
 	if err != nil {
-		return "", credential, err
+		return "", credential, nil, err
 	}
 	if err := c.checkLocalRevocation(ctx, credential.Token); err != nil {
-		return "", credential, err
+		return "", credential, nil, err
 	}
 
 	user, err := c.users.Resolve(ctx, identityFromClaims(verified.Claims))
 	if err != nil {
-		return "", credential, userResolutionError(err)
+		return "", credential, nil, userResolutionError(err)
 	}
 
 	// The bridge registered the verified user inside Client.userID; moving that
@@ -127,7 +136,7 @@ func (c *localAuthChain) ResolveCredential(
 	// lease is present, so this must run while the router's admission wrapper
 	// still holds the request.
 	if !admission.AdmitVerifiedUser(r.Context(), user.ID) {
-		return "", credential, &auth.UpstreamError{
+		return "", credential, nil, &auth.UpstreamError{
 			Status: http.StatusTooManyRequests,
 			Header: http.Header{"Retry-After": []string{"1"}},
 			Detail: admission.BusyDetail,
@@ -135,9 +144,9 @@ func (c *localAuthChain) ResolveCredential(
 	}
 
 	if err := c.licenseError(ctx, credential.Token); err != nil {
-		return "", credential, err
+		return "", credential, nil, err
 	}
-	return user.ID, credential, nil
+	return user.ID, credential, verified.Claims, nil
 }
 
 // checkLocalRevocation applies the local key state to a centrally verified PAT.

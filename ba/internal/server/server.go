@@ -27,7 +27,9 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/db"
 	"github.com/blade-hq/blade-agent/ba/internal/diag"
 	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
+	"github.com/blade-hq/blade-agent/ba/internal/host/sandboxmetrics"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sandboxports"
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessionconsole"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/host/userprefs"
 	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
@@ -164,6 +166,10 @@ const (
 )
 
 var routes = []route{
+	{path: "/api/sessions/console", methods: []string{http.MethodGet}},
+	{path: "/api/sessions/console/users", methods: []string{http.MethodGet}},
+	{path: "/api/sessions/console/snapshot", methods: []string{http.MethodGet}},
+	{path: "/api/sessions/console/{console_id}/series", methods: []string{http.MethodGet}},
 	{
 		name:    "sessions_extra_info_by_task",
 		path:    "/api/sessions/extra_info/by_task/{task_id}",
@@ -540,10 +546,8 @@ func goHandlerIn(table []route, r *http.Request) http.Handler {
 	return nil
 }
 
-// routeMatches applies route-specific exclusions after the generic pattern
-// matcher has captured dynamic values.  Special FastAPI endpoints such as
-// /api/sessions/console must remain on Python while the generic detail route
-// moves to Go.
+// routeMatches excludes collection names from the generic detail route.
+// Console has its own explicit Go route; import remains on Python.
 func routeMatches(candidate route, path string) bool {
 	_, ok := matchRoute(candidate, path)
 	return ok
@@ -851,6 +855,7 @@ func Run(args []string) error {
 	// return their documented defaults — which strips more than a deployment's
 	// custom names would, never less.
 	var oauthConfig bladeauth.Config
+	var consoleAuth consoleIdentity
 	if useLocalAuthChain {
 		chain, oauth, closeChain, chainErr := buildLocalAuthChain(ctx, configuration.RepoRoot, database, driver)
 		if chainErr != nil {
@@ -858,9 +863,28 @@ func Run(args []string) error {
 		}
 		defer closeChain()
 		authClient.UseIdentityResolver(chain)
+		consoleAuth = chain.consoleIdentity
 		oauthEndpoint = oauth.OAuth.InternalEndpoint
 		oauthConfig = oauth
 	}
+	nodeID := sandboxports.ResolveHostID()
+	dockerMetrics, dockerErr := sandboxmetrics.New(nodeID)
+	var consoleSampler sessionconsole.Sampler
+	if dockerErr == nil {
+		consoleSampler = dockerMetrics
+		defer dockerMetrics.Close()
+	} else {
+		log.Printf("session console Docker collector unavailable: %v", dockerErr)
+	}
+	consoleService, consoleErr := sessionconsole.New(database, configuration.Workspace, nodeID, consoleSampler)
+	if consoleErr == nil {
+		consoleCtx, cancelConsole := context.WithCancel(ctx)
+		go consoleService.Run(consoleCtx)
+		defer func() { cancelConsole(); consoleService.Wait() }()
+	} else {
+		log.Printf("session console unavailable: %v", consoleErr)
+	}
+	consoleHandler := &sessionConsoleHandler{service: consoleService, database: database, identity: consoleAuth}
 	extraInfoHandler := NewSessionExtraInfoHandler(database, driver, authClient)
 	// User settings share the gateway's database handle; the store only reads
 	// and writes existing tables (#2201 forbids migrations on the Go side).
@@ -1062,6 +1086,8 @@ func Run(args []string) error {
 	}
 	for i := range activeRoutes {
 		switch activeRoutes[i].path {
+		case "/api/sessions/console", "/api/sessions/console/users", "/api/sessions/console/snapshot", "/api/sessions/console/{console_id}/series":
+			activeRoutes[i].handler = consoleHandler
 		case extraInfoByTaskPath, extraInfoPostPath, extraInfoGetPath:
 			activeRoutes[i].handler = extraInfoHandler
 		case "/api/sessions/{session_id}/messages":

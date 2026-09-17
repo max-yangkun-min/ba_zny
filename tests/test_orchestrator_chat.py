@@ -707,6 +707,7 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
     )
 
     assert result.output == "final-output"
+    assert result.workspace_cwd == str(rebound_workspace)
     assert workspace_rebind_calls == ["session-1"]
     assert result.status == "completed"
     assert result.model == "override-model"

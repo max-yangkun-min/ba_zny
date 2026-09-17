@@ -147,6 +147,11 @@ class PayloadLogStore:
             ):
                 if col not in cols:
                     conn.exec_driver_sql(f"ALTER TABLE llm_payloads ADD COLUMN {col} {col_def}")
+            metric_cols = {
+                row[1] for row in conn.exec_driver_sql("PRAGMA table_info(llm_call_metrics)")
+            }
+            if "node_id" not in metric_cols:
+                conn.exec_driver_sql("ALTER TABLE llm_call_metrics ADD COLUMN node_id TEXT")
             # 缓存统计最初直接查询 llm_payloads。拆出 append-only 指标表时，
             # SQLite 只创建了空表，老版本重启升级后曲线因此从零开始。必须在下面把
             # llm_payloads 收敛成每个 agent 一份快照之前回填，才能保住所有旧调用。
@@ -742,6 +747,7 @@ class PayloadLogStore:
             )
             s.execute(
                 sa.insert(LlmCallMetric).values(
+                    node_id=db.get_host_id(),
                     id=record.id,
                     session_id=record.session_id,
                     loop_name=record.loop_name,

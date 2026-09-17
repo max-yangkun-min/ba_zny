@@ -70,7 +70,7 @@ describe("运营中心页面", () => {
 
     const html = await renderPage()
 
-    expect(html).toContain("运行会话")
+    expect(html).toContain("会话控制台")
     expect(html).not.toContain("模型服务配置")
     expect(html).not.toContain("Sentry DSN 配置")
   })
@@ -121,7 +121,7 @@ describe("运营中心页面", () => {
 
     expect(html).not.toContain("LLM 观测")
     expect(html).not.toContain("系统信息")
-    expect(html).toContain("运行会话")
+    expect(html).toContain("会话控制台")
   })
 
   it("旧的配置链接继续进入原页面", async () => {

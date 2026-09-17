@@ -180,6 +180,7 @@ class OperationsAnalyticsRunner:
                         session_id,
                         prompt,
                         headless=True,
+                        start_reason="background",
                         output_schema=ANALYST_OUTPUT_SCHEMA,
                         submit_result_validator=validate_submit,
                     ),

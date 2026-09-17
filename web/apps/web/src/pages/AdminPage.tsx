@@ -16,7 +16,7 @@ const sections: Array<{ id: Section; label: string; icon: typeof Bot }> = [
   { id: "runtime", label: "运行资源", icon: Server },
   { id: "capabilities", label: "平台能力", icon: Globe },
   { id: "nav", label: "导航配置", icon: PanelLeft },
-  { id: "sessions", label: "运行会话", icon: Activity },
+  { id: "sessions", label: "会话控制台", icon: Activity },
   { id: "admins", label: "管理员权限", icon: Users },
   { id: "insights", label: "会话洞察", icon: Activity },
 ]
@@ -35,7 +35,7 @@ export function AdminPage() {
   return (
     <div className="flex min-h-screen bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
       <aside className="hidden w-60 shrink-0 border-r border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 sm:block">
-        <div className="mb-6 flex items-center gap-2 px-2 text-sm font-semibold"><ShieldCheck size={18} />{isAdmin ? "运营中心" : "运行会话"}</div>
+        <div className="mb-6 flex items-center gap-2 px-2 text-sm font-semibold"><ShieldCheck size={18} />{isAdmin ? "运营中心" : "会话控制台"}</div>
         <nav className="space-y-1">
           {visibleSections.map(({ id, label, icon: Icon }) => (
             <button key={id} type="button" onClick={() => navigate(`/admin?tab=${id}`)} className={`flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm ${section === id ? "bg-[hsl(var(--accent))]" : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent)/0.6)]"}`}>

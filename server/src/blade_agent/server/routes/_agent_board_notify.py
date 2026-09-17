@@ -197,7 +197,7 @@ async def notify_origin_session(
     sio = get_socketio_server()
     bridge = create_socket_bridge(sio, engine, target_sid)
     try:
-        await engine.chat(target_sid, message, event_handler=bridge)
+        await engine.chat(target_sid, message, event_handler=bridge, start_reason="background")
         # 该路径直接调用 engine.chat，不经过 Socket.IO chat handler 的
         # finally 收尾；必须在这里接管同一套 follow-up / memory finalize，
         # 否则 follow-up 只会留在 pending 状态，下一轮可能覆盖它。

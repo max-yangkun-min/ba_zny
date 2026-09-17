@@ -2,15 +2,28 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import os
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 
 import sqlalchemy as sa
 
 from .. import db
-from ..db_models import SessionActivityLeaseRow, SessionRow
+from ..db_models import SessionActivityLeaseRow, SessionRow, SessionRuntimeRow
+
+_ACTIVITY_IO = ThreadPoolExecutor(max_workers=2, thread_name_prefix="session-activity")
+
+
+async def _activity_io(func, *args):
+    # Optional telemetry cannot exhaust the default executor used by chat IO.
+    return await asyncio.get_running_loop().run_in_executor(_ACTIVITY_IO, partial(func, *args))
+
 
 _LIVE_SESSION_STATES = ("created", "running")
 _PROCESS_OWNER_ID = f"{db.get_host_id()}:{os.getpid()}:{uuid.uuid4().hex}"
@@ -39,7 +52,10 @@ class SessionActivityLeaseStore:
         self.owner_id = owner_id or _PROCESS_OWNER_ID
         self.lease_seconds = lease_seconds
 
-    def acquire(self, session_id: str, *, now: datetime | None = None) -> str | None:
+    def acquire(
+        self, session_id: str, *, now: datetime | None = None,
+        require_live_status: bool = True,
+    ) -> str | None:
         token = uuid.uuid4().hex
         with self._sessionmaker() as session:
             current = _db_now(session, now)
@@ -48,7 +64,7 @@ class SessionActivityLeaseStore:
             persisted_status = session.scalar(
                 sa.select(SessionRow.status).where(SessionRow.id == session_id)
             )
-            if persisted_status not in _LIVE_SESSION_STATES:
+            if persisted_status is None or (require_live_status and persisted_status not in _LIVE_SESSION_STATES):
                 return None
             table = SessionActivityLeaseRow.__table__
             insert = db.dialect_insert(session)
@@ -139,3 +155,69 @@ class SessionActivityLeaseStore:
                 )
             ).scalars()
             return set(rows)
+
+
+_ACTIVITY_TASKS: set[asyncio.Task[None]] = set()
+
+
+@contextmanager
+def sandbox_activity(db_path: Path, session_id: str):
+    """Cover one whole Engine operation, including direct child-fork resumes."""
+    finished = asyncio.Event()
+    task = asyncio.create_task(observe_sandbox_activity(db_path, session_id, finished))
+    _ACTIVITY_TASKS.add(task)
+    task.add_done_callback(_ACTIVITY_TASKS.discard)
+    try:
+        yield task
+    finally:
+        finished.set()  # Never await optional telemetry on the response path.
+
+
+async def _wait_activity_interval(finished: asyncio.Event) -> None:
+    try:
+        await asyncio.wait_for(finished.wait(), timeout=10)
+    except TimeoutError:
+        pass
+
+
+async def observe_sandbox_activity(
+    db_path: Path, session_id: str, finished: asyncio.Event,
+) -> None:
+    """Observe sandbox activity without controlling whether execution is allowed."""
+    store = None
+    token = None
+
+    def sandbox_store():
+        candidate = SessionActivityLeaseStore(db_path)
+        with candidate._sessionmaker() as session:
+            runtime = session.get(SessionRuntimeRow, session_id)
+            if runtime is None or runtime.runtime_type != "sandbox":
+                return None
+        return candidate
+
+    try:
+        store = await _activity_io(sandbox_store)
+        if store is None:
+            return
+        while True:
+            try:
+                if token is None:
+                    # Short chats may already be complete when the IO thread runs.
+                    token = await _activity_io(partial(store.acquire, require_live_status=False), session_id)
+                elif not await _activity_io(store.heartbeat, session_id, token):
+                    token = None
+            except Exception:
+                logging.getLogger(__name__).warning("Session activity update failed", exc_info=True)
+            if finished.is_set():
+                break
+            # Another worker may still own a lease until its 30-second expiry.
+            # Continue observing so a live replacement run can acquire it later.
+            await _wait_activity_interval(finished)
+    except Exception:
+        logging.getLogger(__name__).warning("Session activity observation failed", exc_info=True)
+    finally:
+        if store is not None and token is not None:
+            try:
+                await _activity_io(store.release, session_id, token)
+            except Exception:
+                logging.getLogger(__name__).warning("Session activity release failed", exc_info=True)

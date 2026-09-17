@@ -350,6 +350,7 @@ class LlmCallMetric(Base):
     chat_run_id = sa.Column(sa.Text, nullable=True)
     model = sa.Column(sa.Text, nullable=False)
     source = sa.Column(sa.Text, nullable=False, server_default="ui")
+    node_id = sa.Column(sa.Text, nullable=True)
     finished_at = sa.Column(sa.Text, nullable=False)
     duration_ms = sa.Column(sa.Integer, nullable=True)
     error = sa.Column(sa.Text, nullable=True)

@@ -13,6 +13,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+from blade_agent.host.db import get_host_id
 from blade_agent.core.events import EventHandler, emit
 from blade_agent.core.protocols.execution import (
     EnvResolver,
@@ -1606,7 +1607,11 @@ class Engine(
             {
                 "kind": "post_chat_followup",
                 "loop_name": "root",
-                "data": event_data,
+                "data": {
+                    **event_data,
+                    "console_cwd": str(pending.get("console_cwd") or ""),
+                    "node_id": get_host_id(),
+                },
             }
         )
         if followup_is_current:

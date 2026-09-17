@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from ._docker_threads import docker_to_thread
 from ..container_paths import WORKSPACE_PARENT_PATH
+from ..db import get_host_id
 from ._docker_agent_home import GLOBAL_SKILLS_DIR, install_agent_home
 from ._docker_stats import docker_operation_source
 from ._docker_persistent import (
@@ -309,6 +310,8 @@ class DockerContainerCreateMixin:
             "environment": env,
             "labels": {
                 LABEL_TYPE: sandbox_type,
+                "blade.host_id": get_host_id(),
+                "blade.session_id": "" if self._is_persistent else self._session_id,
                 LABEL_LAST_ACTIVE: str(time.time()),
                 LABEL_PERSISTENT: "true" if self._is_persistent else "false",
                 LABEL_USER_ID: self._user_id or "",

@@ -1273,6 +1273,7 @@ class EngineHelperMixin(CheckpointHelperMixin):
         trace_context: dict[str, str] | None = None,
         llm_config: LLMRequestConfig | None = None,
         event_handler: EventHandler | None = None,
+        workspace_cwd: str = "",
     ) -> None:
         history = await asyncio.to_thread(
             self._session_manager.history_store, session_id
@@ -1326,6 +1327,7 @@ class EngineHelperMixin(CheckpointHelperMixin):
                     "trace_context": dict(trace_context or {}),
                     "llm_config": llm_config,
                     "plan_statuses": plan_statuses,
+                    "console_cwd": workspace_cwd,
                 }
 
         if self._memory_store is None:

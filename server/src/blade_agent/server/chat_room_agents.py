@@ -405,7 +405,9 @@ async def _engage(
     # 放在 try 外面和 finally 里，保证跑挂了灯也会灭。
     await _announce_members(room_id)
     try:
-        await engine.chat(session_id, text, event_handler=bridge, room_note=note)
+        await engine.chat(
+            session_id, text, event_handler=bridge, room_note=note, start_reason="background"
+        )
     except RuntimeError as exc:
         if "already running" in str(exc):
             append_pending_user_message(session_id, text)

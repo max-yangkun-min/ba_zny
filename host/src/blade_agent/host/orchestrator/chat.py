@@ -929,6 +929,7 @@ class ChatOrchestrator:
         # 否则 BashToolProvider 解析出来的默认 cwd 在 sandbox runtime root 外面，
         # 第一条 Bash/BgBash 命令会被 sandbox 拒绝。
         workspace_context = self._workspace_context(request.session_id)
+        artifact_cwd = workspace_context.tool_cwd
         user_workspace = workspace_context.host_path
         if workspace_context.validate_host_path and not user_workspace.is_dir():
             raise RuntimeError(
@@ -1510,7 +1511,9 @@ class ChatOrchestrator:
         active_workspace_lease: MovableWorkspaceLease | None = None
 
         async def _move_workspace_lease() -> None:
+            nonlocal artifact_cwd
             current = self._workspace_context(request.session_id)
+            artifact_cwd = current.tool_cwd
             if active_workspace_lease is not None:
                 await active_workspace_lease.move(
                     current.host_path,
@@ -1584,7 +1587,9 @@ class ChatOrchestrator:
                     return AgentLoopResult(output=reason, turns_used=0)
 
             def _current_tool_cwd() -> str:
-                return self._workspace_context(request.session_id).tool_cwd
+                nonlocal artifact_cwd
+                artifact_cwd = self._workspace_context(request.session_id).tool_cwd
+                return artifact_cwd
 
             def _current_workspace_root() -> str:
                 current = self._workspace_context(request.session_id)
@@ -1710,6 +1715,7 @@ class ChatOrchestrator:
                     duration_ms=int((time.monotonic() - started) * 1000),
                     status=status,  # type: ignore[arg-type]
                     anchor_entry_id=first_turn_id,
+                    start_reason=request.start_reason,
                 )
             except Exception:
                 logger.warning(
@@ -1984,6 +1990,7 @@ class ChatOrchestrator:
             trace_context=dict(tracing_headers) if tracing_headers else None,
             llm_config=llm_config,
             structured_result=structured_result,
+            workspace_cwd=artifact_cwd,
         )
 
     def _build_prompt(
