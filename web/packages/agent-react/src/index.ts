@@ -80,8 +80,17 @@ export { LlmChat } from "./components/LlmChat"
 export type { LlmChatHandle, LlmChatProps } from "./components/LlmChat"
 export type { LlmAdvancedSettings, LlmOverride } from "./components/LlmAdvancedSettings"
 export { MarkdownContent } from "./components/MarkdownContent"
-export { normalizeAdjacentUrlFormatting } from "./components/MarkdownContent"
+export { ExternalAnchor, normalizeAdjacentUrlFormatting, stripSystemReminders } from "./components/MarkdownContent"
 export type { MarkdownContentProps } from "./components/MarkdownContent"
+export { DEFAULT_ALLOWED_TAGS, MarkdownRenderer } from "./components/markdown"
+export type {
+  AllowedTags,
+  CodeBlockOverrides,
+  LinkSafetyConfig,
+  MarkdownComponents,
+  MarkdownRendererProps,
+  RawHtmlPlugin,
+} from "./components/markdown"
 export { WhatIfUserBubble } from "./components/WhatIfUserBubble"
 export type { WhatIfUserBubbleProps } from "./components/WhatIfUserBubble"
 export { parseWhatIfPrompt } from "./lib/whatif-prompt"

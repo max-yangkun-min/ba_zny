@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 359 个公开声明。
+共 369 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -160,6 +160,12 @@ toolCall: { toolCall: ToolCallInfo; turn: TurnProjection; }
 toolPreview: { toolCallId: string; type: "resource-html" | "resource-uri"; content: string; title: string; mcpApp?: McpAppData; }
 toolResult: { toolCall: ToolCallInfo; turn: TurnProjection; source: "live" | "bootstrap_replay" | "reconnect_replay"; }
 workspaceChanged: { filePath?: string; }
+```
+
+## `AllowedTags` (type)
+
+```ts
+export type AllowedTags = Record<string, string[]>
 ```
 
 ## `AppCliAttachment` (interface)
@@ -574,6 +580,12 @@ reset: () => void
 seedSequence: (maxSeq: number) => void
 ```
 
+## `CodeBlockOverrides` (type)
+
+```ts
+export type CodeBlockOverrides = Record<string, ComponentType<{ code: string }>>
+```
+
 ## `collectInlineToolUiCards` (function)
 
 ```ts
@@ -871,6 +883,12 @@ token: string | (() => string | null | undefined) | undefined
 CurrentPlanPanel: ({ messages, running, revealRevision, sessionId, className, }: { messages: ChatMessage[]; running?: boolean; revealRevision?: number; sessionId?: string; className?: string; }) => JSX.Element | null
 ```
 
+## `DEFAULT_ALLOWED_TAGS` (const)
+
+```ts
+DEFAULT_ALLOWED_TAGS: AllowedTags
+```
+
 ## `DEFAULT_REPLAY_SPEED` (const)
 
 ```ts
@@ -928,6 +946,12 @@ user: { id: string; username: string; display_name: string; avatar_url: string |
 bizRoleId: string | undefined
 kind: "existing"
 solutionId: string
+```
+
+## `ExternalAnchor` (function)
+
+```ts
+ExternalAnchor: ({ children, href, ...props }: AnchorProps) => JSX.Element
 ```
 
 ## `extractTextAttachments` (function)
@@ -1268,6 +1292,14 @@ export enum LayoutType {
 }
 ```
 
+## `LinkSafetyConfig` (interface)
+
+```ts
+enabled: boolean
+onLinkCheck: ((url: string) => Promise<boolean> | boolean) | undefined
+renderModal: ((props: { isOpen: boolean; onClose: () => void; onConfirm: () => void; url: string; }) => ReactNode) | undefined
+```
+
 ## `LiveRevisionState` (interface)
 
 ```ts
@@ -1396,6 +1428,16 @@ token: string
 user: { id?: string; username?: string; display_name?: string; } | undefined
 ```
 
+## `MarkdownComponents` (type)
+
+```ts
+export type MarkdownComponents = {
+  [Key in keyof JSX.IntrinsicElements]?: ComponentType<JSX.IntrinsicElements[Key]>
+} & {
+  [tagName: string]: ComponentType<Record<string, unknown>> | undefined
+}
+```
+
 ## `MarkdownContent` (function)
 
 ```ts
@@ -1408,6 +1450,26 @@ MarkdownContent: ({ children, className, mode, sessionId }: MarkdownContentProps
 children: string
 className: string | undefined
 mode: "streaming" | "static" | undefined
+sessionId: string | undefined
+```
+
+## `MarkdownRenderer` (function)
+
+```ts
+MarkdownRenderer: ({ children, className, mode, allowedTags, components, rawHtmlPlugins, codeBlockOverrides, }: MarkdownRendererProps) => DetailedReactHTMLElement<{ className: string; }, HTMLElement>
+```
+
+## `MarkdownRendererProps` (interface)
+
+```ts
+allowedTags: AllowedTags | undefined
+children: string
+className: string | undefined
+codeBlockOverrides: CodeBlockOverrides | undefined
+components: MarkdownComponents | undefined
+linkSafety: LinkSafetyConfig | undefined
+mode: "streaming" | "static" | undefined
+rawHtmlPlugins: RawHtmlPlugin[] | undefined
 sessionId: string | undefined
 ```
 
@@ -1924,6 +1986,15 @@ payload: Record<string, unknown>
 type: string
 ```
 
+## `RawHtmlPlugin` (type)
+
+```ts
+export type RawHtmlPlugin = (
+  tagName: string,
+  attributes: Record<string, string>,
+) => Record<string, string>
+```
+
 ## `reconcileHistoricalUserTurns` (function)
 
 ```ts
@@ -2435,7 +2506,7 @@ className: string | undefined
 client: BladeClient
 plugin: Pick<SessionPlugin, "name" | "icon">
 sessionId: string | null
-shape: "rounded" | "circle" | undefined
+shape: "circle" | "rounded" | undefined
 size: number | undefined
 ```
 
@@ -2811,6 +2882,12 @@ export type SolutionRef = ExistingSolutionRef | PreparedSolutionAsset
 
 ```ts
 sortComputers: (computers: SessionComputer[]) => SessionComputer[]
+```
+
+## `stripSystemReminders` (function)
+
+```ts
+stripSystemReminders: (text: string) => string
 ```
 
 ## `SystemError` (interface)

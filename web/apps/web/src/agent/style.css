@@ -300,6 +300,29 @@
   margin-bottom: 1.2em;
 }
 
+/* 未闭合的加粗/斜体/删除线/行内代码，在闭合符真正到达前先按最终标签
+ * 渲染、只用透明度标出"待确认"——内容和标签结构全程不变，闭合符到达后
+ * 这条规则自然不再匹配，恢复完全不透明，DOM 节点没有被替换过。这个属性
+ * 只由 MarkdownRenderer 引擎自己产出，不区分调用方用的是哪套 prose 外壳
+ * （`.chat-prose`/`.prose`/`.lite-chat-markdown`/无外壳），不按外壳类名
+ * 逐个补，直接全局生效。 */
+[data-markdown-pending="true"] {
+  opacity: 0.6;
+}
+
+/* 宽表格（多列或者有超长不可断行内容）要横向自己滚，不能把聊天区撑宽。
+ * 原来 streamdown 的表格外壳自带 overflow-x-auto，新引擎换成
+ * `.blade-chat-table-wrapper` 这个 class，但那只是引擎自己 SDK 包
+ * （`@blade-hq/agent-react`）样式表里的 scoped 规则，挂在
+ * `.blade-chat-markdown` 之下——内置 Web 这边套的是 `.chat-prose`/
+ * `.prose`/`.lite-chat-markdown` 这几套外壳，从来没有 `.blade-chat-markdown`，
+ * 那条规则永远匹配不上，得在这里再补一条不依赖外壳类名的全局规则。 */
+.blade-chat-table-wrapper {
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+}
+
 /* --- clickable controls: restore pointer cursor ------------------ */
 /* Tailwind v4 preflight 把 button 的 cursor 改成了 default；统一恢复手型。 */
 button:not(:disabled),

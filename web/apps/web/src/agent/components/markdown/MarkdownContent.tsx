@@ -1,17 +1,18 @@
-import { normalizeAdjacentUrlFormatting } from "@blade-hq/agent-react"
-import { Check, Copy, Download, X } from "lucide-react"
 import {
-  type ComponentProps,
-  type ComponentPropsWithRef,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react"
-import { type ExtraProps, Streamdown, defaultRehypePlugins } from "streamdown"
+  type AllowedTags,
+  type CodeBlockOverrides,
+  ExternalAnchor,
+  MarkdownRenderer,
+  type MarkdownComponents,
+  type MarkdownRendererProps,
+  normalizeAdjacentUrlFormatting,
+  stripSystemReminders,
+} from "@blade-hq/agent-react"
+import { Check, Copy, Download, X } from "lucide-react"
+import { type ComponentPropsWithRef, isValidElement, useMemo, useRef, useState } from "react"
 import { Tooltip as TooltipPrimitive } from "radix-ui"
 import { getAuthedUrl } from "../../api/client"
-import { lazyMermaidPlugin } from "../../lib/lazy-mermaid"
+import { MermaidDiagram } from "@/components/MermaidDiagram"
 import type { CitationEntry } from "../../lib/citations"
 import { cn, copyToClipboard } from "@/lib/utils"
 import { CardCodeBlock } from "../card/CardCodeBlock"
@@ -19,131 +20,55 @@ import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui
 
 export { normalizeAdjacentUrlFormatting }
 
-type StreamdownProps = ComponentProps<typeof Streamdown>
-
-/** 外链直接在新标签页打开；URL 仍先经过下方 sanitize 与 harden。 */
-const DIRECT_LINK_CONFIG: NonNullable<StreamdownProps["linkSafety"]> = { enabled: false }
-
-const STREAMDOWN_PLUGINS = { mermaid: lazyMermaidPlugin } satisfies NonNullable<
-  StreamdownProps["plugins"]
->
-
 const SYSTEM_REMINDER_TAG = "system-reminder"
 const TOOL_CALL_TAG = "blade-malformed-tool-call"
 const CITATION_TAG = "blade-citation-ref"
-const CUSTOM_ALLOWED_TAGS: NonNullable<StreamdownProps["allowedTags"]> = {
+const CUSTOM_ALLOWED_TAGS: AllowedTags = {
   [SYSTEM_REMINDER_TAG]: [],
   [TOOL_CALL_TAG]: ["data-key", "data-raw"],
   [CITATION_TAG]: ["data-n"],
 }
-const HIDDEN_SYSTEM_REMINDER_COMPONENTS = {
+const HIDDEN_SYSTEM_REMINDER_COMPONENTS: MarkdownComponents = {
   [SYSTEM_REMINDER_TAG]: () => null,
-} as NonNullable<StreamdownProps["components"]>
+}
+/** 上面那个"渲染成 null"的兜底只在渲染器已经把开始/结束标签配成对、识别成
+ * 一个完整的自定义元素之后才生效——流式过程中开始标签到达、结束标签还
+ * 没写完的这段窗口期，渲染器找不到配对，会把开始标签和它后面的正文一起
+ * 当成没识别出来的普通内容，按"转义成字面量"处理，内部提醒内容反而会
+ * 有那么几帧暴露给用户。`stripSystemReminders` 在文本层面先兜一道：
+ * 完整的一对直接删掉，只出现开始标签、直到字符串末尾都没等到配对结束
+ * 标签的从开始标签起整段截断。这个函数从 `@blade-hq/agent-react` 导入——
+ * 判定逻辑不允许两处各写一份（CLAUDE.md），SDK 侧是唯一实现。 */
+/** mermaid 需要整个跳出 `<pre><code>` 外壳，直接渲染图表——用渲染器的
+ * "按语言整体替换" 扩展点，不再依赖 streamdown 的 `plugins.mermaid`。 */
+const CODE_BLOCK_OVERRIDES: CodeBlockOverrides = {
+  mermaid: MermaidDiagram,
+}
 const malformedToolCallContent = new Map<string, string>()
 
-/**
- * Streamdown's autolink extension can consume a closing inline marker (and
- * following punctuation) when a bare URL is wrapped tightly, e.g.
- * `**https://example.com**。`. Turn the URL into an explicit markdown link
- * before parsing so the destination is unambiguous while retaining styling.
- */
-type SanitizeSchema = {
-  tagNames?: string[]
-  attributes?: Record<string, unknown>
-  [key: string]: unknown
+// 外部链接的统一渲染（新窗口打开、断开 opener、页内锚点保持同页跳转）
+// 从 `@blade-hq/agent-react` 导入——两处原来各写了一份完全相同的判定
+// 逻辑，对齐 CLAUDE.md"判定逻辑不允许两处各写一份"，SDK 侧是唯一实现。
+
+type PreProps = ComponentPropsWithRef<"pre">
+
+type ToolCallProps = ComponentPropsWithRef<"span"> & {
+  "data-key"?: string
+  "data-raw"?: string
 }
-
-const sanitizePlugin = defaultRehypePlugins.sanitize
-const sanitizeFn = Array.isArray(sanitizePlugin) ? sanitizePlugin[0] : sanitizePlugin
-const sanitizeSchema = (
-  Array.isArray(sanitizePlugin) ? sanitizePlugin[1] : {}
-) as SanitizeSchema
-const hardenFn = Array.isArray(defaultRehypePlugins.harden)
-  ? defaultRehypePlugins.harden[0]
-  : defaultRehypePlugins.harden
-
-function buildSanitizeAttributes(
-  allowedTags: NonNullable<StreamdownProps["allowedTags"]>,
-): Record<string, string[]> {
-  return Object.fromEntries(
-    Object.entries(allowedTags).map(([tag, attributes]) => [
-      tag,
-      [
-        ...new Set(
-          attributes.flatMap((attribute) => [
-            attribute,
-            attribute.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase()),
-          ]),
-        ),
-      ],
-    ]),
-  )
-}
-
-function buildRehypePlugins(
-  allowedTags: NonNullable<StreamdownProps["allowedTags"]>,
-): NonNullable<StreamdownProps["rehypePlugins"]> {
-  return Object.values({
-    ...defaultRehypePlugins,
-    sanitize: [
-      sanitizeFn,
-      {
-        ...sanitizeSchema,
-        tagNames: [...(sanitizeSchema.tagNames ?? []), ...Object.keys(allowedTags)],
-        attributes: {
-          ...(sanitizeSchema.attributes ?? {}),
-          ...buildSanitizeAttributes(allowedTags),
-        },
-      },
-    ],
-    harden: [
-      hardenFn,
-      {
-        allowedImagePrefixes: ["*"],
-        allowedLinkPrefixes: ["*"],
-        allowedProtocols: ["*"],
-        defaultOrigin: "http://localhost",
-        allowDataImages: true,
-      },
-    ],
-  }) as NonNullable<StreamdownProps["rehypePlugins"]>
-}
-
-type PreProps = ComponentPropsWithRef<"pre"> & ExtraProps
-
-type ToolCallProps = ComponentPropsWithRef<"span"> &
-  ExtraProps & {
-    "data-key"?: string
-    "data-raw"?: string
-    dataKey?: string
-    dataRaw?: string
-  }
 
 function InlineToolCallBlock({
   children,
-  node,
   "data-key": dataKeyAttribute,
   "data-raw": dataRawAttribute,
-  dataKey,
-  dataRaw,
   ...props
 }: ToolCallProps) {
   const rawText =
-    resolveCollapsedContent({
-      dataKeyAttribute,
-      dataRawAttribute,
-      dataKey,
-      dataRaw,
-      node,
-      children,
-    }) || extractText(children).trim()
+    resolveCollapsedContent({ dataKeyAttribute, dataRawAttribute, children }) || extractText(children).trim()
   const [open, setOpen] = useState(false)
 
   return (
-    <span
-      {...props}
-      className="not-prose relative inline-flex align-baseline"
-    >
+    <span {...props} className="not-prose relative inline-flex align-baseline">
       <button
         type="button"
         onClick={() => setOpen(true)}
@@ -178,25 +103,19 @@ function InlineToolCallBlock({
   )
 }
 
-type CitationRefProps = ComponentPropsWithRef<"span"> &
-  ExtraProps & {
-    "data-n"?: string
-    dataN?: string
-    citations?: Record<number, CitationEntry> | null
-  }
+type CitationRefProps = ComponentPropsWithRef<"span"> & {
+  "data-n"?: string
+  citations?: Record<number, CitationEntry> | null
+}
 
 /** `[n]` 角标的可交互渲染：hover 出来源预览（标题/来源库/原文摘录），有 preview_url
  * 就点击跳转原文。查不到证据（不该发生——注入时已经校验过，防的是极端情况下数据
  * 在渲染这一刻被清空）就静默退化回纯文本 `[n]`，不展示假的可点样式。 */
-function CitationRefBlock({
-  "data-n": dataNAttribute,
-  dataN,
-  citations,
-}: CitationRefProps) {
-  const n = Number(dataNAttribute ?? dataN)
+function CitationRefBlock({ "data-n": dataN, citations }: CitationRefProps) {
+  const n = Number(dataN)
   const entry = Number.isFinite(n) ? citations?.[n] : undefined
 
-  if (!entry) return <>[{dataNAttribute ?? dataN}]</>
+  if (!entry) return <>[{dataN}]</>
 
   const handleClick = () => {
     if (entry.previewUrl) {
@@ -263,55 +182,31 @@ function extractText(value: unknown): string {
 export function resolveCollapsedContent({
   dataKeyAttribute,
   dataRawAttribute,
-  dataKey,
-  dataRaw,
-  node,
   children,
 }: {
   dataKeyAttribute?: string
   dataRawAttribute?: string
-  dataKey?: string
-  dataRaw?: string
-  node?: ExtraProps["node"]
   children?: unknown
 }): string {
-  const nodeProperties =
-    node && typeof node === "object" && "properties" in node
-      ? (node.properties as Record<string, unknown>)
-      : undefined
-  const key =
-    dataKeyAttribute ??
-    dataKey ??
-    stringValue(nodeProperties?.["data-key"]) ??
-    stringValue(nodeProperties?.dataKey) ??
-    extractText(children).trim()
+  const key = dataKeyAttribute ?? extractText(children).trim()
   const cached = key ? malformedToolCallContent.get(key) : undefined
   if (cached) return cached
 
-  const raw =
-    dataRawAttribute ??
-    dataRaw ??
-    stringValue(nodeProperties?.["data-raw"]) ??
-    stringValue(nodeProperties?.dataRaw) ??
-    ""
-  return decodeCollapsedContent(raw) || extractText(children).trim()
+  return decodeCollapsedContent(dataRawAttribute) || extractText(children).trim()
 }
 
-function stringValue(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined
-}
-
-function CodeBlockPre({ children, node: _node, ...props }: PreProps) {
+function CodeBlockPre({ children, ...props }: PreProps) {
   const preRef = useRef<HTMLPreElement>(null)
   const [copied, setCopied] = useState(false)
-  const [hasCodeNode, setHasCodeNode] = useState(false)
-  const [language, setLanguage] = useState("")
 
-  useEffect(() => {
-    const codeEl = preRef.current?.querySelector("code")
-    setHasCodeNode(!!codeEl)
-    setLanguage(codeEl?.className.match(/language-(\S+)/)?.[1] ?? "")
-  }, [])
+  // 直接从子元素的 props 读，每次渲染都重新算——不能用"挂载后查一次 DOM"
+  // 的方式：流式过程中围栏从 ```p 长成 ```python 时，React 会复用同一个
+  // <pre> 组件实例（同一个 key/位置），只在挂载那一刻触发的 effect 不会
+  // 跟着 className 的变化重新读取，语言标签会永久停留在最早读到的值。
+  const codeChild = Array.isArray(children) ? children[0] : children
+  const hasCodeNode = isValidElement(codeChild)
+  const codeClassName = isValidElement<{ className?: string }>(codeChild) ? codeChild.props.className : undefined
+  const language = codeClassName?.match(/language-(\S+)/)?.[1] ?? ""
 
   const getRawCode = () => preRef.current?.querySelector("code")?.textContent ?? ""
 
@@ -581,12 +476,17 @@ function decodeCollapsedContent(value: string | undefined): string {
   }
 }
 
-type MarkdownContentProps = StreamdownProps & {
+type MarkdownContentProps = MarkdownRendererProps & {
   /** 当提供时，markdown 中相对路径的 <img> src 会解析为 session 工作区文件 URL */
   sessionId?: string
   /** 本轮里真实检索到的引用证据（见 `lib/citations.ts`）。提供时，文本里能对上号的
    * `[n]` 会渲染成可 hover 预览/点击跳转原文的角标；查不到证据的 `[n]` 原样是纯文本。 */
   citations?: Record<number, CitationEntry> | null
+  /** 历史遗留 prop：streamdown 自己的代码块内置控件开关。`components.pre`/
+   * `components.code` 一旦被覆盖（这里始终覆盖），streamdown 对应的默认控件
+   * 本来就不会渲染，这个开关从未真正生效过——迁移后继续接受但不使用，
+   * 避免所有既有调用点都要跟着改。 */
+  controls?: boolean | { table?: boolean; code?: boolean; mermaid?: boolean }
 }
 
 export function MarkdownContent({
@@ -594,15 +494,18 @@ export function MarkdownContent({
   children,
   citations,
   components,
+  controls: _controls,
   mode,
-  plugins,
   sessionId,
   ...props
 }: MarkdownContentProps) {
   const resolvedChildren = useMemo(
     () => {
       if (typeof children !== "string") return children
-      const withResolvedImages = sessionId ? resolveSessionImageMarkdown(children, sessionId) : children
+      const withoutReminders = stripSystemReminders(children)
+      const withResolvedImages = sessionId
+        ? resolveSessionImageMarkdown(withoutReminders, sessionId)
+        : withoutReminders
       const normalized = normalizeAdjacentUrlFormatting(withResolvedImages)
       return collapseInlineToolCalls(injectCitationRefs(normalized, citations))
     },
@@ -619,6 +522,7 @@ export function MarkdownContent({
     () => ({
       code: CardCodeBlock,
       pre: CodeBlockPre,
+      a: ExternalAnchor,
       ...(components ?? {}),
       ...HIDDEN_SYSTEM_REMINDER_COMPONENTS,
       [TOOL_CALL_TAG]: InlineToolCallBlock,
@@ -628,29 +532,17 @@ export function MarkdownContent({
     }),
     [citations, components],
   )
-  const resolvedRehypePlugins = useMemo(
-    () => buildRehypePlugins(resolvedAllowedTags),
-    [resolvedAllowedTags],
-  )
-  const resolvedPlugins = useMemo(
-    () => ({
-      ...STREAMDOWN_PLUGINS,
-      ...(plugins ?? {}),
-    }),
-    [plugins],
-  )
   return (
-    <Streamdown
+    <MarkdownRenderer
       {...props}
       className={cn("break-words", props.className)}
-      linkSafety={DIRECT_LINK_CONFIG}
       mode={mode ?? "static"}
-      rehypePlugins={resolvedRehypePlugins}
       allowedTags={resolvedAllowedTags}
       components={resolvedComponents}
-      plugins={resolvedPlugins}
+      codeBlockOverrides={CODE_BLOCK_OVERRIDES}
+      sessionId={sessionId}
     >
       {resolvedChildren}
-    </Streamdown>
+    </MarkdownRenderer>
   )
 }

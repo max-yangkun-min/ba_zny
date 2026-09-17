@@ -1163,6 +1163,7 @@ function AssistantMessageContent({
       {text ? (
         <AssistantText
           text={text}
+          isStreaming={isStreaming}
           sessionId={sessionId}
           messageId={message.entry_id}
           reasoning={reasoning}
@@ -1177,6 +1178,7 @@ function AssistantMessageContent({
 
 function AssistantText({
   text,
+  isStreaming,
   sessionId,
   messageId,
   reasoning,
@@ -1184,6 +1186,7 @@ function AssistantText({
   citations,
 }: {
   text: string
+  isStreaming: boolean
   sessionId: string
   messageId?: string
   reasoning?: string
@@ -1206,7 +1209,13 @@ function AssistantText({
     <div className={cn("text-[15px] leading-8 text-[hsl(var(--foreground))]", className)}>
       <CardContext.Provider value={cardCtx}>
         <MarkdownContent
-          mode="streaming"
+          // 只有这条消息真的还在实时接收内容时才用 streaming 模式——已经
+          // 结束的历史消息（不管是刚说完还是从 REST 历史加载）必须走
+          // static 一次性解析，否则"疑似正在长成表格、还没确定"的尾部段落
+          // 永远等不到"后面再跟两个块才能冻结"这个条件（回复已经说完，
+          // 不会再有新块），会被 suppressPendingTableTail 永久隐藏——回归
+          // 用例：一段普通话正好以竖线开头收尾，说完之后这段话再也不显示。
+          mode={isStreaming ? "streaming" : "static"}
           sessionId={sessionId}
           className="prose prose-invert chat-prose inline max-w-none [&_li>p]:inline [&_p:last-child]:inline"
           controls={{ code: true }}

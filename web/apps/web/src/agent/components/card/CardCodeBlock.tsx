@@ -1,14 +1,11 @@
-import type { JSX } from "react"
-import { useIsCodeFenceIncomplete } from "streamdown"
-import type { ExtraProps } from "streamdown"
+import type { ComponentPropsWithoutRef } from "react"
 import { CardJSON } from "../../lib/card-registry"
 import { normalizeCodeLanguage, useHighlightedCodeHtml } from "../../lib/code-highlight"
 import { CardRenderer } from "./CardRenderer"
 
-type CodeProps = JSX.IntrinsicElements["code"] & ExtraProps
+type CodeProps = ComponentPropsWithoutRef<"code"> & { "data-block-offset"?: number }
 
-export function CardCodeBlock({ className, children, node, ...props }: CodeProps) {
-  const isIncomplete = useIsCodeFenceIncomplete()
+export function CardCodeBlock({ className, children, "data-block-offset": blockOffset, ...props }: CodeProps) {
   const match = /language-(\S+)/.exec(className || "")
   const lang = match?.[1]
   const isInline = !className
@@ -17,13 +14,11 @@ export function CardCodeBlock({ className, children, node, ...props }: CodeProps
   const { highlightedHtml } = useHighlightedCodeHtml(raw, normalizedLang)
 
   if (!isInline && CardJSON.isCardsLanguage(lang)) {
-    return (
-      <CardRenderer
-        raw={raw}
-        blockPosition={node?.position?.start?.line}
-        isCodeFenceIncomplete={isIncomplete}
-      />
-    )
+    // 增量渲染器不像 streamdown 那样通过 context 广播"当前代码块是否还在
+    // 流式增长"——`CardRenderer` 自己会在 JSON 解析失败时按内容形态兜底
+    // 判断是否仍在流式（`looksIncomplete`），少的只是"提前一步立即显示
+    // 加载态"这个快捷路径，不影响最终一定会正确渲染。
+    return <CardRenderer raw={raw} blockPosition={blockOffset} />
   }
 
   if (!isInline && highlightedHtml) {

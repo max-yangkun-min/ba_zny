@@ -80,6 +80,7 @@
  * blade-chat-replay-bar
  * blade-chat-scroll-bottom
  * blade-chat-scroll-bottom-label
+ * blade-chat-table-wrapper
  * blade-chat-textarea
  * blade-chat-thinking
  * blade-chat-tool-row
@@ -313,18 +314,29 @@
     min-width: 0;
   }
 
-  /* 窄容器里真正把版面撑破的是内容而不是内边距：宽表格、大图、超长 URL 都会把整个
-   * 消息区顶宽，然后出现一条横向滚动条。表格自己滚，图片自己缩，长 token 强制断行。 */
-  .blade-chat-markdown [data-streamdown="table-wrapper"] {
-    max-width: 100%;
-    min-width: 0;
+  /* 任务列表项自己已经有 checkbox，不需要再叠一个项目符号——`.contains-task-list`
+   * 命名沿用 streamdown/GitHub 的惯例，宿主如果用了 @tailwindcss/typography 的
+   * `.prose` 会自带同名规则，这里给没有 typography 插件的宿主兜底。 */
+  .blade-chat-markdown .contains-task-list .task-list-item {
+    list-style: none;
   }
 
-  /* 横向滚动发生在 table 的父层。streamdown 用 Tailwind 的 overflow-x-auto 实现它，
-   * 宿主没装 Tailwind 时那个类是空的，所以这里用普通 CSS 兜住。 */
-  .blade-chat-markdown [data-streamdown="table-wrapper"] > div:last-child {
-    overflow-x: auto;
+  /* 勾选框和文字之间原来没有间隔——scoped-preflight 把子树内所有元素的
+   * margin 重置成 0，勾选框和它后面紧跟的文字节点之间没有任何空白/margin
+   * 节点，两者会贴在一起；旧的 streamdown DOM 里有一个显式空格。 */
+  .blade-chat-markdown .contains-task-list .task-list-item input[type="checkbox"] {
+    margin-right: 0.4em;
+  }
+
+  /* 窄容器里真正把版面撑破的是内容而不是内边距：宽表格、大图、超长 URL 都会把整个
+   * 消息区顶宽，然后出现一条横向滚动条。表格自己滚，图片自己缩，长 token 强制断行。
+   * 新渲染器不再产出 streamdown 的 `data-streamdown="table-wrapper"` 属性，改用
+   * 渲染器自己声明的 `.blade-chat-table-wrapper`——原来的 selector 换渲染器之后
+   * 一直没匹配上，宽表格会直接撑破窄容器而不是自己滚，这里补回来。 */
+  .blade-chat-markdown .blade-chat-table-wrapper {
     max-width: 100%;
+    min-width: 0;
+    overflow-x: auto;
   }
 
   .blade-chat-markdown img,
@@ -338,6 +350,13 @@
   .blade-chat-markdown :not(pre) > code,
   .blade-chat-markdown a {
     overflow-wrap: anywhere;
+  }
+
+  /* 未闭合的加粗/斜体/删除线/行内代码，在闭合符真正到达前先按最终标签
+   * 渲染、只用透明度标出"待确认"——内容和标签结构全程不变，闭合符到达后
+   * 这条规则自然不再匹配，恢复完全不透明，DOM 节点没有被替换过。 */
+  .blade-chat-markdown [data-markdown-pending="true"] {
+    opacity: 0.6;
   }
 
   .blade-chat-prose p {

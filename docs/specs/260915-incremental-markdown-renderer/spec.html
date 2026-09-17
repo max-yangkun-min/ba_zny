@@ -1,0 +1,870 @@
+<title>增量 Markdown 渲染器</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+  :root {
+    --paper: #f6f7f9;
+    --paper-raised: #ffffff;
+    --ink: #161b22;
+    --ink-soft: #4a5361;
+    --ink-faint: #8b93a1;
+    --rule: #dfe3e9;
+    --rule-soft: #ebeef2;
+    --frozen: #1f6f78;
+    --frozen-soft: #e3f1f1;
+    --frontier: #a8590a;
+    --frontier-soft: #fbedda;
+    --danger: #a13333;
+    --danger-soft: #fbe9e9;
+    --code-bg: #eef1f4;
+    --shadow: 0 1px 2px rgba(22, 27, 34, 0.04), 0 8px 24px rgba(22, 27, 34, 0.06);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --paper: #12161d;
+      --paper-raised: #191f28;
+      --ink: #e7eaee;
+      --ink-soft: #aab2bf;
+      --ink-faint: #6b7484;
+      --rule: #2a313c;
+      --rule-soft: #212832;
+      --frozen: #5fb8bf;
+      --frozen-soft: #16292b;
+      --frontier: #e2a45c;
+      --frontier-soft: #2c2013;
+      --danger: #e08787;
+      --danger-soft: #2c1a1a;
+      --code-bg: #1c222b;
+      --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.35);
+    }
+  }
+  :root[data-theme="dark"] {
+    --paper: #12161d;
+    --paper-raised: #191f28;
+    --ink: #e7eaee;
+    --ink-soft: #aab2bf;
+    --ink-faint: #6b7484;
+    --rule: #2a313c;
+    --rule-soft: #212832;
+    --frozen: #5fb8bf;
+    --frozen-soft: #16292b;
+    --frontier: #e2a45c;
+    --frontier-soft: #2c2013;
+    --danger: #e08787;
+    --danger-soft: #2c1a1a;
+    --code-bg: #1c222b;
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.35);
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    background: var(--paper);
+    color: var(--ink);
+    font-family: "IBM Plex Sans", system-ui, sans-serif;
+    font-size: 15.5px;
+    line-height: 1.65;
+  }
+  h1, h2, h3, h4 {
+    font-family: "Fraunces", Georgia, serif;
+    font-weight: 600;
+    text-wrap: balance;
+    color: var(--ink);
+  }
+  code, .mono, .tree, .badge-need {
+    font-family: "IBM Plex Mono", ui-monospace, monospace;
+  }
+  a { color: var(--frozen); }
+
+  .shell {
+    display: grid;
+    grid-template-columns: 240px minmax(0, 1fr);
+    max-width: 1180px;
+    margin: 0 auto;
+    gap: 48px;
+    padding: 40px 32px 120px;
+  }
+  @media (max-width: 880px) {
+    .shell { grid-template-columns: 1fr; }
+    .rail { display: none; }
+  }
+
+  /* ---- rail ---- */
+  .rail {
+    position: sticky;
+    top: 40px;
+    align-self: start;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .rail-brand {
+    font-family: "Fraunces", serif;
+    font-size: 15px;
+    font-weight: 600;
+    margin-bottom: 18px;
+    color: var(--ink);
+  }
+  .rail-brand span { color: var(--ink-faint); font-weight: 400; }
+  .rail a {
+    color: var(--ink-soft);
+    text-decoration: none;
+    font-size: 13.5px;
+    padding: 5px 10px;
+    border-radius: 6px;
+    border-left: 2px solid transparent;
+  }
+  .rail a:hover { background: var(--rule-soft); color: var(--ink); }
+  .rail .sub { padding-left: 22px; font-size: 12.5px; color: var(--ink-faint); }
+  .rail .group-label {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--ink-faint);
+    margin: 18px 0 4px;
+    padding: 0 10px;
+  }
+  .rail .group-label:first-child { margin-top: 0; }
+  .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 7px; }
+  .dot.frozen { background: var(--frozen); }
+  .dot.frontier { background: var(--frontier); }
+
+  main { min-width: 0; }
+
+  header.masthead {
+    padding-bottom: 28px;
+    border-bottom: 1px solid var(--rule);
+    margin-bottom: 40px;
+  }
+  .eyebrow {
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    color: var(--frontier);
+    font-weight: 500;
+    margin-bottom: 10px;
+  }
+  h1.title { font-size: 34px; margin: 0 0 12px; line-height: 1.15; }
+  .dek { font-size: 16px; color: var(--ink-soft); max-width: 62ch; margin: 0 0 18px; }
+  .meta-row { display: flex; flex-wrap: wrap; gap: 8px 22px; font-size: 12.5px; color: var(--ink-faint); }
+  .meta-row b { color: var(--ink-soft); font-weight: 500; }
+
+  section { margin-bottom: 56px; scroll-margin-top: 24px; }
+  section > h2 {
+    font-size: 24px;
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    margin: 0 0 6px;
+  }
+  section > h2 .num { color: var(--ink-faint); font-family: "IBM Plex Mono", monospace; font-size: 15px; font-weight: 400; }
+  .section-intro { color: var(--ink-soft); max-width: 68ch; margin: 0 0 28px; }
+
+  p { max-width: 68ch; }
+  ul, ol { max-width: 68ch; padding-left: 1.35em; }
+  li { margin: 4px 0; }
+
+  /* ---- requirement cards ---- */
+  .req-card {
+    background: var(--paper-raised);
+    border: 1px solid var(--rule);
+    border-radius: 10px;
+    padding: 20px 24px;
+    margin-bottom: 16px;
+    box-shadow: var(--shadow);
+  }
+  .req-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 4px; flex-wrap: wrap; }
+  .req-num {
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 12px;
+    color: var(--paper-raised);
+    background: var(--ink-soft);
+    padding: 2px 7px;
+    border-radius: 5px;
+    flex-shrink: 0;
+  }
+  .req-head h3 { font-size: 17px; margin: 0; }
+  .story {
+    font-size: 13.5px;
+    color: var(--ink-soft);
+    font-style: italic;
+    margin: 6px 0 14px;
+    border-left: 2px solid var(--rule);
+    padding-left: 12px;
+  }
+  .ac-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--ink-faint); margin-bottom: 6px; }
+  .ac-list { margin: 0; padding-left: 0; list-style: none; max-width: none; }
+  .ac-list li {
+    position: relative;
+    padding-left: 26px;
+    margin: 8px 0;
+    font-size: 14px;
+  }
+  .ac-list li::before {
+    content: attr(data-i);
+    position: absolute;
+    left: 0;
+    top: 0.05em;
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 11.5px;
+    color: var(--frozen);
+    background: var(--frozen-soft);
+    width: 18px;
+    height: 18px;
+    line-height: 18px;
+    text-align: center;
+    border-radius: 4px;
+  }
+
+  /* ---- non-goals ---- */
+  .nongoals {
+    background: var(--frontier-soft);
+    border: 1px solid color-mix(in srgb, var(--frontier) 35%, transparent);
+    border-radius: 10px;
+    padding: 20px 24px;
+  }
+  .nongoals h3 { margin: 0 0 10px; font-size: 16px; color: var(--frontier); }
+  .nongoals ul { margin: 0; }
+
+  /* ---- diagram: frozen vs frontier ---- */
+  .concept-diagram {
+    background: var(--paper-raised);
+    border: 1px solid var(--rule);
+    border-radius: 12px;
+    padding: 28px 28px 22px;
+    margin: 24px 0 8px;
+    box-shadow: var(--shadow);
+  }
+  .concept-diagram .caption { font-size: 12.5px; color: var(--ink-faint); margin-top: 14px; max-width: none; }
+  .blockrow { display: flex; gap: 3px; align-items: stretch; height: 46px; margin-bottom: 4px; }
+  .block {
+    flex: 1 1 0;
+    border-radius: 5px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 11px;
+    color: var(--paper-raised);
+    position: relative;
+  }
+  .block.frozen { background: var(--frozen); flex-grow: 1.6; }
+  .block.margin { background: color-mix(in srgb, var(--frozen) 55%, var(--frontier) 45%); }
+  .block.frontier { background: var(--frontier); }
+  .legend { display: flex; gap: 22px; margin-top: 16px; font-size: 12.5px; }
+  .legend span { display: flex; align-items: center; gap: 7px; color: var(--ink-soft); }
+  .legend .sw { width: 11px; height: 11px; border-radius: 3px; }
+  .legend .sw.frozen { background: var(--frozen); }
+  .legend .sw.margin { background: color-mix(in srgb, var(--frozen) 55%, var(--frontier) 45%); }
+  .legend .sw.frontier { background: var(--frontier); }
+  .arrow-note {
+    display: flex; align-items: center; gap: 10px; margin-top: 18px;
+    font-size: 12.5px; color: var(--ink-faint);
+  }
+  .arrow-note .k { color: var(--ink-soft); font-weight: 500; font-family: "IBM Plex Mono", monospace; }
+
+  /* ---- pkg tree ---- */
+  .tree {
+    background: var(--code-bg);
+    border-radius: 8px;
+    padding: 16px 20px;
+    font-size: 13px;
+    line-height: 1.75;
+    overflow-x: auto;
+    white-space: pre;
+  }
+  .tree .dim { color: var(--ink-faint); }
+  .tree .new { color: var(--frontier); }
+
+  /* ---- security layers ---- */
+  .layers { display: flex; flex-direction: column; gap: 10px; margin: 18px 0; }
+  .layer {
+    border: 1px solid var(--rule);
+    background: var(--paper-raised);
+    border-radius: 10px;
+    padding: 14px 18px;
+    display: grid;
+    grid-template-columns: 28px 1fr;
+    gap: 4px 14px;
+    align-items: start;
+    box-shadow: var(--shadow);
+  }
+  .layer .n {
+    font-family: "IBM Plex Mono", monospace;
+    background: var(--frozen-soft);
+    color: var(--frozen);
+    width: 28px; height: 28px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 13px; grid-row: span 2;
+  }
+  .layer h4 { margin: 0; font-size: 14.5px; grid-column: 2; }
+  .layer p { margin: 0; font-size: 13.5px; color: var(--ink-soft); grid-column: 2; }
+
+  /* ---- limitation card ---- */
+  .limitation {
+    border: 1px dashed var(--rule);
+    border-radius: 10px;
+    padding: 16px 20px;
+    font-size: 13.5px;
+    color: var(--ink-soft);
+  }
+
+  /* ---- mermaid frame ---- */
+  .diagram-frame {
+    background: var(--paper-raised);
+    border: 1px solid var(--rule);
+    border-radius: 12px;
+    padding: 20px;
+    margin: 20px 0;
+    box-shadow: var(--shadow);
+    overflow-x: auto;
+  }
+
+  /* ---- tasks ---- */
+  .phase {
+    margin-bottom: 30px;
+    border-radius: 12px;
+    border: 1px solid var(--rule);
+    overflow: hidden;
+    background: var(--paper-raised);
+    box-shadow: var(--shadow);
+  }
+  .phase-head {
+    padding: 16px 22px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    border-bottom: 1px solid var(--rule-soft);
+  }
+  .phase-pill {
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 11.5px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-weight: 500;
+    flex-shrink: 0;
+  }
+  .phase-pill.baseline { background: var(--rule-soft); color: var(--ink-soft); }
+  .phase-pill.core { background: var(--frontier-soft); color: var(--frontier); }
+  .phase-pill.ship-a, .phase-pill.ship-b { background: var(--frozen-soft); color: var(--frozen); }
+  .phase-head h3 { margin: 0; font-size: 16px; }
+  .phase-head .pr-tag {
+    margin-left: auto;
+    font-size: 11.5px;
+    color: var(--ink-faint);
+    font-family: "IBM Plex Mono", monospace;
+  }
+  .task-list { list-style: none; margin: 0; padding: 6px 10px; }
+  .task {
+    display: grid;
+    grid-template-columns: 22px 1fr;
+    gap: 2px 12px;
+    padding: 12px 12px;
+    border-radius: 8px;
+  }
+  .task:hover { background: var(--rule-soft); }
+  .task .box {
+    width: 16px; height: 16px; margin-top: 3px;
+    border: 1.5px solid var(--ink-faint);
+    border-radius: 4px;
+  }
+  .task .t-title { font-size: 14.5px; font-weight: 500; grid-column: 2; }
+  .task .t-detail { grid-column: 2; font-size: 13px; color: var(--ink-soft); margin: 3px 0 0; }
+  .task .t-detail ul { margin: 4px 0 0; padding-left: 1.1em; }
+  .need-tag {
+    display: inline-block;
+    margin-top: 6px;
+    font-size: 11px;
+    color: var(--frozen);
+    background: var(--frozen-soft);
+    padding: 1px 8px;
+    border-radius: 999px;
+    grid-column: 2;
+    width: fit-content;
+  }
+  .confirm-flag {
+    margin-top: 8px;
+    grid-column: 2;
+    background: var(--frontier-soft);
+    border-left: 3px solid var(--frontier);
+    padding: 8px 12px;
+    border-radius: 0 6px 6px 0;
+    font-size: 13px;
+    color: color-mix(in srgb, var(--frontier) 70%, var(--ink));
+    width: fit-content;
+  }
+
+  hr.div { border: none; border-top: 1px solid var(--rule); margin: 40px 0; }
+  footer { color: var(--ink-faint); font-size: 12.5px; padding-top: 20px; border-top: 1px solid var(--rule); }
+
+  /* ---- flow diagram (架构/取舍图) ---- */
+  .flow-legend {
+    display: flex; flex-wrap: wrap; gap: 16px;
+    font-size: 12px; color: var(--ink-soft);
+    margin: 10px 0 20px;
+    padding: 10px 14px;
+    background: var(--rule-soft);
+    border-radius: 8px;
+  }
+  .flow-legend span { display: flex; align-items: center; gap: 6px; }
+  .flow-legend .sw { width: 12px; height: 12px; border-radius: 3px; border: 1.5px solid; }
+  .flow-legend .sw.core { border-color: var(--frozen); background: var(--frozen-soft); }
+  .flow-legend .sw.ext { border-color: var(--frontier); background: var(--frontier-soft); }
+  .flow-legend .sw.out { border-style: dashed; border-color: var(--danger); background: var(--danger-soft); }
+
+  .flow { display: flex; flex-direction: column; gap: 0; margin: 8px 0 24px; }
+  .fbox {
+    border: 1.5px solid var(--rule);
+    border-radius: 10px;
+    padding: 14px 18px;
+    background: var(--paper-raised);
+    box-shadow: var(--shadow);
+  }
+  .fbox.core { border-color: var(--frozen); }
+  .fbox.ext { border-color: var(--frontier); }
+  .fbox.out { border-color: var(--danger); border-style: dashed; box-shadow: none; }
+  .fbox .ftitle { font-weight: 600; font-size: 14.5px; margin-bottom: 2px; }
+  .fbox.core .ftitle { color: var(--frozen); }
+  .fbox.ext .ftitle { color: var(--frontier); }
+  .fbox.out .ftitle { color: var(--danger); }
+  .fbox .fnote { font-size: 12.5px; color: var(--ink-faint); margin-bottom: 10px; }
+  .fcols { display: grid; gap: 10px; }
+  .fcols.c2 { grid-template-columns: 1fr 1fr; }
+  .fcols.c5 { grid-template-columns: repeat(5, 1fr); }
+  @media (max-width: 720px) { .fcols.c2, .fcols.c5 { grid-template-columns: 1fr; } }
+  .fcell {
+    border: 1px solid var(--rule-soft);
+    border-radius: 7px;
+    padding: 9px 12px;
+    font-size: 12.5px;
+    background: var(--paper);
+  }
+  .fcell b, .fcell code { display: block; font-size: 12.5px; margin-bottom: 3px; color: var(--ink); }
+  .fcell .d { color: var(--ink-soft); font-size: 12px; }
+  .farrow {
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    font-size: 11.5px; color: var(--ink-faint); padding: 7px 0;
+  }
+  .farrow .line { flex: 1; max-width: 60px; border-top: 1px dashed var(--rule); }
+  .verdict {
+    margin-top: 4px;
+    font-size: 13px;
+    padding: 12px 16px;
+    border-radius: 8px;
+    background: var(--rule-soft);
+    color: var(--ink-soft);
+  }
+  .verdict b { color: var(--ink); }
+
+  .subhead { font-size: 13px; font-weight: 600; color: var(--ink-soft); margin: 4px 0 8px; }
+</style>
+
+<div class="shell">
+  <nav class="rail">
+    <div class="rail-brand">增量 Markdown 渲染器<br><span>replacing streamdown</span></div>
+
+    <div class="group-label">需求</div>
+    <a href="#req-1">1 · 性能不随长度平方增长</a>
+    <a href="#req-2">2 · 未闭合语法降级</a>
+    <a href="#req-3">3 · SDK / apps 范围维持</a>
+    <a href="#req-4">4 · 安全边界不降级</a>
+    <a href="#req-5">5 · 预处理管线不受影响</a>
+    <a href="#req-6">6 · 新旧对照验证</a>
+    <a href="#nongoals">非目标</a>
+
+    <div class="group-label">设计</div>
+    <a href="#arch">架构总览</a>
+    <a href="#incremental">增量解析算法</a>
+    <a href="#heal">未闭合降级</a>
+    <a href="#render">渲染层</a>
+    <a href="#security">安全设计</a>
+    <a href="#pkg">包结构</a>
+    <a href="#testing">测试策略</a>
+    <a href="#rollout">迁移与回滚</a>
+    <a href="#limits">已知限制</a>
+
+    <div class="group-label">任务</div>
+    <a href="#phase-1"><span class="dot" style="background:var(--ink-faint)"></span>阶段一 · 基线</a>
+    <a href="#phase-2"><span class="dot frontier"></span>阶段二 · 核心引擎</a>
+    <a href="#phase-3"><span class="dot frozen"></span>阶段三 · SDK 切换</a>
+    <a href="#phase-4"><span class="dot frozen"></span>阶段四 · apps/web 切换</a>
+  </nav>
+
+  <main>
+    <header class="masthead">
+      <div class="eyebrow">spec · 260915-incremental-markdown-renderer</div>
+      <h1 class="title">用增量解析替换 streamdown</h1>
+      <p class="dek">长回复流式生成时，streamdown 每帧都要对全部已生成内容重新完整分词——O(内容长度²)。参考 DeepSeek Harness 已经趟过的路，自建一套基于 mdast 的增量解析 + 渲染引擎，装进共享 SDK，一次修复两处平行实现。</p>
+      <div class="meta-row">
+        <span><b>状态</b> 待评审</span>
+        <span><b>覆盖面自查</b> 已完成</span>
+        <span><b>影响面</b> agent-react 核心 + apps/web 20+ 消费文件</span>
+        <span><b>上游参考</b> vercel/streamdown#608 · deepseek-ai/deepseek-harness</span>
+      </div>
+    </header>
+
+    <!-- ============ 需求 ============ -->
+    <section id="requirements">
+      <h2><span class="num">§1</span>需求</h2>
+      <p class="section-intro">用 EARS 语法撰写，每条验收标准都要能直接对应一个测试用例。</p>
+
+      <div class="req-card" id="req-1">
+        <div class="req-head"><span class="req-num">需求 1</span><h3>流式渲染性能不随内容总长度呈平方增长</h3></div>
+        <p class="story">作为使用者，我希望长回复在流式生成过程中界面保持流畅，不要因为回复越写越长就越来越卡。</p>
+        <div class="ac-label">验收标准</div>
+        <ol class="ac-list">
+          <li data-i="1">当新内容只是在原有内容末尾追加时，渲染器应该只重新解析"解析前沿"（未稳定的尾部区域），不重新解析已稳定的历史区块。</li>
+          <li data-i="2">当已稳定的历史区块被判定为不再变化时，如果对应的 React 元素树已生成过，渲染器应该复用缓存的元素树，不重新创建。</li>
+          <li data-i="3">当对同一个不断增长的字符串反复调用渲染入口、输入是前一次输入的严格前缀延伸时，单次调用的解析成本应该只与"新增文本长度"相关，不随"已处理历史文本总长度"增长。</li>
+          <li data-i="4">当输入不是简单的尾部追加（整段替换、内容变短）时，渲染器应该回退到一次性完整解析，不得渲染出错误或不完整的结果。</li>
+        </ol>
+      </div>
+
+      <div class="req-card" id="req-2">
+        <div class="req-head"><span class="req-num">需求 2</span><h3>未闭合 Markdown 语法在流式截断处优雅降级</h3></div>
+        <p class="story">作为使用者，我希望模型正在吐字、markdown 语法还没写完整时，页面不要显示出破损的符号或布局错乱，等写完整了再正常渲染。</p>
+        <div class="ac-label">验收标准</div>
+        <ol class="ac-list">
+          <li data-i="1">当行内标记（加粗、斜体、行内代码、链接）在中间被截断、还没有闭合符号时，应该当作普通文本处理，不渲染出裸露符号导致的视觉错乱。</li>
+          <li data-i="2">当此前"未闭合"的标记在后续内容到达后补齐闭合符号时，重新解析这部分内容应该正确渲染出完整的富文本效果。</li>
+          <li data-i="3">当围栏代码块还没有遇到闭合围栏时，应该把已到达的内容当作进行中的代码块渲染，不等闭合围栏出现才显示内容。</li>
+        </ol>
+      </div>
+
+      <div class="req-card" id="req-3">
+        <div class="req-head"><span class="req-num">需求 3</span><h3>SDK 与 apps/web 的功能范围保持现状差异</h3></div>
+        <p class="story">作为维护者，我希望迁移只是换渲染引擎，不是趁机改变两个版本本来就有意做出的功能差异。</p>
+        <div class="ac-label">验收标准</div>
+        <ol class="ac-list">
+          <li data-i="1">apps/web 版渲染 <code>system-reminder</code>、<code>blade-malformed-tool-call</code>、<code>blade-citation-ref</code> 自定义标签时，应按现有行为处理。</li>
+          <li data-i="2">apps/web 版渲染 mermaid 代码块时，插件尚未加载应保持现有懒加载行为。</li>
+          <li data-i="3">代码块渲染出的 DOM 结构应让现有 <code>CardCodeBlock</code> 正常取到语言名和代码文本，不重写其取值逻辑。</li>
+          <li data-i="4">传入 <code>sessionId</code> 且内容含相对路径图片时，应保持现有 <code>resolveSessionImageMarkdown</code> 改写行为。</li>
+          <li data-i="5">SDK 版遇到 apps/web 独有的自定义标签或 mermaid 代码块时，不需要特殊处理，不强行把全部能力搬进 SDK 版。</li>
+          <li data-i="6">SDK 版传入 <code>mode="static"</code> 时应跳过增量路径假设检查，直接走一次性完整解析。</li>
+        </ol>
+      </div>
+
+      <div class="req-card" id="req-4">
+        <div class="req-head"><span class="req-num">需求 4</span><h3>安全边界维持不降级</h3></div>
+        <p class="story">作为产品负责人，我要求换渲染引擎不能引入新的 XSS 或协议注入风险。</p>
+        <div class="ac-label">验收标准</div>
+        <ol class="ac-list">
+          <li data-i="1">内容中的 <code>&lt;script&gt;</code> 标签或内联事件处理器属性不得真正执行，也不得保留在最终 DOM 中。</li>
+          <li data-i="2"><code>javascript:</code> 协议的链接/图片不得渲染为可点击/可加载元素，无论协议前缀白名单配置成什么。</li>
+          <li data-i="3">apps/web 版外链应带 <code>target="_blank"</code> 且 <code>rel</code> 含 <code>noreferrer</code>（SDK 版为 <code>noopener</code>），维持现状。</li>
+          <li data-i="4">自定义标签在文档不同位置反复出现、内容含特殊字符时，sanitize 逻辑应正确处理，不因引入自定义标签而放宽对未授权标签/属性的过滤。</li>
+        </ol>
+      </div>
+
+      <div class="req-card" id="req-5">
+        <div class="req-head"><span class="req-num">需求 5</span><h3>现有文本预处理管线不受影响</h3></div>
+        <p class="story">作为维护者，我希望这次只换"怎么解析和渲染"这一层，不动"渲染前对原始文本做了哪些改写"这一层。</p>
+        <div class="ac-label">验收标准</div>
+        <ol class="ac-list">
+          <li data-i="1"><code>normalizeAdjacentUrlFormatting</code>、<code>collapseInlineToolCalls</code>、<code>injectCitationRefs</code> 处理完的字符串喂给新渲染器，渲染结果应和替换前一致。</li>
+          <li data-i="2">这三个函数的实现和既有单测不在本次改动范围内。</li>
+        </ol>
+      </div>
+
+      <div class="req-card" id="req-6">
+        <div class="req-head"><span class="req-num">需求 6</span><h3>迁移过程中新旧渲染器可对照验证</h3></div>
+        <p class="story">作为维护者，我希望在真正切换之前，确认新渲染器在大量真实/构造内容上跟 streamdown 的渲染结果一致。</p>
+        <div class="ac-label">验收标准</div>
+        <ol class="ac-list">
+          <li data-i="1">给定一组覆盖表格、任务列表、脚注、嵌套列表、代码块、自定义标签、未闭合语法的用例，streamdown 与新渲染器产出的 DOM 结构应一致；任何不一致都视为需人工确认的行为变化，不是自动接受的重构副作用。</li>
+          <li data-i="2">以任意字节数（1/3/7/16 等）切片模拟流式追加同一份文档，每个前缀位置的增量渲染结果应等于对该前缀整篇一次性渲染的结果。</li>
+        </ol>
+      </div>
+
+      <div class="nongoals" id="nongoals">
+        <h3>非目标</h3>
+        <ul>
+          <li>不实现数学公式（KaTeX/remark-math）渲染——两份现有实现都没真正接入，<code>@streamdown/math</code> 只在依赖列表里，代码从未使用。</li>
+          <li>不改变 apps/web 与 SDK 两版本之间既有的功能差异范围，不借机做功能对齐。</li>
+          <li>不改变 <code>CardCodeBlock</code>、<code>lazyMermaidPlugin</code>、<code>resolveSessionImageMarkdown</code>、三个文本预处理函数的对外接口和行为。</li>
+          <li>不处理 browser-extension 单独打包/体积的专项优化，只保证能被现有别名机制正常编译进去。</li>
+          <li>不在本次一并解决"卡住不吐字"或 <code>post_chat_followup</code> 延迟——已分析判定为非前端渲染 bug。</li>
+        </ul>
+      </div>
+    </section>
+
+    <hr class="div">
+
+    <!-- ============ 设计 ============ -->
+    <section id="design">
+      <h2><span class="num">§2</span>技术设计</h2>
+
+      <h3 id="arch">架构图：谁调用谁，数据怎么流</h3>
+      <div class="flow-legend">
+        <span><span class="sw core"></span>青蓝 = 共享核心（只写一次，装进 SDK）</span>
+        <span><span class="sw ext"></span>琥珀 = 各自的扩展点配置（消费方各自维护）</span>
+        <span><span class="sw out"></span>虚线红 = 最终 DOM 前必须过的安全边界</span>
+      </div>
+
+      <div class="flow">
+        <div class="fbox core">
+          <div class="ftitle">调用方：两个 MarkdownContent.tsx，都改成消费同一个核心</div>
+          <div class="fnote">apps/web 和 SDK 各自的对外接口不变，内部从"包一层 &lt;Streamdown&gt;"换成"包一层 &lt;MarkdownRenderer&gt;"</div>
+          <div class="fcols c2">
+            <div class="fcell"><b>SDK：packages/agent-react/.../MarkdownContent.tsx</b><span class="d">131 行，功能精简子集，mode 跟随真实流式状态</span></div>
+            <div class="fcell"><b>apps/web：agent/.../markdown/MarkdownContent.tsx</b><span class="d">656 行，20+ 消费文件，mode 固定 streaming</span></div>
+          </div>
+        </div>
+
+        <div class="farrow"><span class="line"></span>都 import <code>MarkdownRenderer</code><span class="line"></span></div>
+
+        <div class="fbox core">
+          <div class="ftitle">共享核心：packages/agent-react/src/components/markdown/（新增）</div>
+          <div class="fnote">对外只导出一个组件 MarkdownRenderer + 扩展点类型，真正拥有解析/渲染逻辑</div>
+          <div class="fcols c5">
+            <div class="fcell"><code>parse.ts</code><span class="d">mdast-util-from-markdown</span></div>
+            <div class="fcell"><code>incremental.ts</code><span class="d">冻结前缀 + 只解析尾部</span></div>
+            <div class="fcell"><code>heal-incomplete.ts</code><span class="d">未闭合语法降级</span></div>
+            <div class="fcell"><code>render.tsx</code><span class="d">mdast 节点 → React</span></div>
+            <div class="fcell"><code>sanitize.ts</code><span class="d">标签白名单 + 协议黑名单</span></div>
+          </div>
+        </div>
+
+        <div class="farrow"><span class="line"></span>扩展点：components / allowedTags / rawHtmlPlugins<span class="line"></span></div>
+
+        <div class="fbox ext">
+          <div class="ftitle">消费方各自叠加的能力（新增，真正的功能差异都在这一层）</div>
+          <div class="fcols c2">
+            <div class="fcell"><b>SDK 保持精简</b><span class="d">components.pre（复制）、components.a（外链 noopener）——不加自定义标签、不加 mermaid</span></div>
+            <div class="fcell"><b>apps/web 全量</b><span class="d">CardCodeBlock（复制+下载）、system-reminder 等 3 个自定义标签、mermaid 懒加载、resolveSessionImageMarkdown</span></div>
+          </div>
+        </div>
+
+        <div class="farrow"><span class="line"></span>渲染出的 DOM<span class="line"></span></div>
+
+        <div class="fbox out">
+          <div class="ftitle">最终 DOM：两层 sanitize 收口，不因消费方而不同</div>
+          <div class="fcols c2">
+            <div class="fcell"><b>标签/属性白名单</b><span class="d">未声明的自定义标签一律转义成文本</span></div>
+            <div class="fcell"><b>协议黑名单</b><span class="d">javascript: 一律拒绝渲染成可交互元素，不受前缀白名单影响</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="verdict"><b>关键取舍：</b>解析/渲染主链路只写一次，两处消费方各自只加"扩展点配置"，不重复实现——对齐 <code>CLAUDE.md</code>"共享能力先进 SDK"的既定原则，避免重演 #1597 那种两份平行实现各自演进出 bug 的问题。<b>代价：</b>核心引擎要同时满足两种消费方的扩展需求，接口设计要留够余地，不能只照着 apps/web 一家的需求写死。</div>
+
+      <h3 id="incremental">核心算法：冻结前缀 + 只解析前沿</h3>
+      <p class="section-intro">参考 <code>vercel/streamdown</code> PR #608（刚合并未发版）和 DeepSeek Harness 的 <code>IncrementalMarkdownParser</code>，采用前者更简单的块级分割思路。</p>
+
+      <div class="concept-diagram">
+        <div class="blockrow">
+          <div class="block frozen" style="flex-grow:2.4">block 1</div>
+          <div class="block frozen" style="flex-grow:1.8">block 2</div>
+          <div class="block frozen" style="flex-grow:1.4">block 3</div>
+          <div class="block margin" style="flex-grow:1.1">block 4<br>安全边际</div>
+          <div class="block frontier" style="flex-grow:1.3">block 5<br>解析前沿</div>
+        </div>
+        <div class="legend">
+          <span><span class="sw frozen"></span>已冻结 — 复用缓存的字符串与 React 元素</span>
+          <span><span class="sw margin"></span>安全边际 — 仍可能被下一块吸收</span>
+          <span><span class="sw frontier"></span>解析前沿 — 每次追加都重新解析</span>
+        </div>
+        <div class="fcols c2" style="margin-top:16px">
+          <div class="fcell"><b>冻结判定</b><span class="d">以空行结尾、且后面还有 ≥2 个块才算安全——孤立的 <code>#</code> 是标题会结束上一段，<code>#x</code> 不是标题会延续上一段，这类歧义只有看后续内容才能消解</span></div>
+          <div class="fcell"><b>只解析尾部</b><span class="d">新输入是旧输入前缀延伸时，只对 <code>input.slice(verifiedLength)</code> 调用解析器，结果拼在冻结块后面</span></div>
+          <div class="fcell"><b>直接回退整篇解析</b><span class="d">文档含链接引用定义 <code>[label]: url</code> 时——尾部解析看不到更早块里的定义，照抄 streamdown 自己的保守判断，不去解决它</span></div>
+          <div class="fcell"><b>渲染层同理缓存</b><span class="d">冻结块的 React 元素按源码偏移/内容哈希做 key 复用，跨冻结边界是 reconcile 不是 remount，直接规避 DeepSeek 笔记披露过的"任务列表动画重播"问题</span></div>
+        </div>
+      </div>
+
+      <h3 id="heal">未闭合 Markdown 降级</h3>
+      <p class="section-intro"><code>remend</code> 没有独立文档可参考，本次只做轻量"检测 + 转义"，不追求 100% 复刻它的边界行为（本仓库不启用数学公式，那类问题不需要考虑）。</p>
+      <div class="fcols c2">
+        <div class="fcell"><b>行内标记未闭合</b><span class="d"><code>**</code> / <code>_</code> / <code>` `</code> / <code>[...]</code> 缺右半边——扫描到没有闭合符号就不当语法起点，避免裸露符号一路吞到文末</span></div>
+        <div class="fcell"><b>围栏代码块未闭合</b><span class="d">CommonMark 语法本身支持——天然当作"开到文档末尾"处理，只需确保块边界判定不误切</span></div>
+      </div>
+
+      <h3 id="render">渲染层与扩展点</h3>
+      <p class="section-intro">一个函数按 mdast 节点 <code>type</code> 做 switch，DOM 结构对齐现有 streamdown 输出（<code>CardCodeBlock</code> 按 <code>&lt;pre&gt;&lt;code class="language-xxx"&gt;</code> 取值，不能变）。</p>
+      <div class="fcols c2">
+        <div class="fcell"><b><code>components</code></b><span class="d">按节点类型/自定义标签名覆盖渲染函数，替代 streamdown 同名 prop</span></div>
+        <div class="fcell"><b><code>allowedTags</code></b><span class="d">自定义标签白名单（标签名 + 允许属性），供 sanitize 查表放行</span></div>
+        <div class="fcell"><b><code>rawHtmlPlugins</code></b><span class="d">原始 HTML 后处理钩子，承接现在 rehypePlugins 做的 kebab→camel 双写</span></div>
+        <div class="fcell"><b><code>linkSafety</code> / <code>sessionId</code></b><span class="d">原样保留，语义不变</span></div>
+      </div>
+      <p style="margin-top:14px">自定义标签在 mdast 里落在 <code>html</code> 类型节点（只有原始文本，没解析出标签名/属性）——渲染层用一个轻量正则（对齐 streamdown 现有 <code>openingTagPattern</code> 这套逻辑）识别标签名，查 <code>allowedTags</code> 决定走自定义组件还是转义成文本。</p>
+
+      <h3 id="security">安全设计：两层都要过</h3>
+      <div class="layers">
+        <div class="layer">
+          <div class="n">1</div>
+          <h4>标签 / 属性白名单</h4>
+          <p>只有 <code>allowedTags</code> 声明的标签+属性当"结构化标签"处理，其余原始 HTML 一律转义。</p>
+        </div>
+        <div class="layer">
+          <div class="n">2</div>
+          <h4>协议黑名单（不受第 1 层影响）</h4>
+          <p><code>javascript:</code>（含大小写/空白干扰变体）一律拒绝渲染成可交互元素，收口成一个函数调用。</p>
+        </div>
+      </div>
+      <p class="section-intro">新增单测：<code>&lt;script&gt;</code> 注入、<code>onerror</code>、<code>javascript:</code> 协议、自定义标签边界——直接迁移 SDK 版 <code>tests/markdown-content.test.tsx</code> 现有用例。</p>
+
+      <h3 id="pkg">包结构</h3>
+      <div class="tree">web/packages/agent-react/src/components/markdown/     <span class="new">← 新增</span>
+├── parse.ts              <span class="dim"># mdast-util-from-markdown 封装</span>
+├── incremental.ts        <span class="dim"># ParseCache / 增量解析</span>
+├── heal-incomplete.ts    <span class="dim"># 未闭合语法降级</span>
+├── render.tsx            <span class="dim"># mdast → React</span>
+├── sanitize.ts           <span class="dim"># 标签白名单 + 协议黑名单</span>
+├── types.ts              <span class="dim"># 扩展点类型定义</span>
+└── index.ts              <span class="dim"># 导出 MarkdownRenderer</span></div>
+      <p class="section-intro">依赖变化：apps/web 移除 <code>streamdown</code>/<code>@streamdown/cjk</code>/<code>@streamdown/math</code>；agent-react 新增 <code>mdast-util-from-markdown</code>、<code>micromark-extension-gfm</code>。</p>
+
+      <h3 id="testing">测试策略</h3>
+      <div class="fcols c2">
+        <div class="fcell"><b>DOM 快照 fixture</b><span class="d">迁移前用 streamdown 录基线，新渲染器跑同一批用例比对，不一致一律人工确认</span></div>
+        <div class="fcell"><b>增量等价性质测试</b><span class="d">1/3/7/16 字节切片模拟流式追加，每个前缀的增量结果都要等于整篇重新解析</span></div>
+        <div class="fcell"><b>安全测试</b><span class="d">迁移现有 <code>markdown-content.test.tsx</code> / <code>MarkdownContent.links.test.tsx</code></span></div>
+        <div class="fcell"><b>既有单测不动</b><span class="d"><code>MarkdownContent.test.ts</code> 三个文本预处理函数单测</span></div>
+        <div class="fcell"><b>性能回归证据</b><span class="d">仿 streamdown PR #608 的 benchmark，跑"长文档继续追加"场景，新旧耗时对比</span></div>
+      </div>
+
+      <h3 id="rollout">迁移与回滚</h3>
+      <p class="section-intro">不加运行时开关灰度——靠快照 + 等价测试在合并前锁定行为。拆两个独立可 revert 的 PR：① agent-react 核心引擎 + SDK 切换（消费方少，先验证引擎可靠）；② apps/web 切换（消费方 20+，① 验证过再做）。</p>
+
+      <h3 id="limits">已知限制（本次不解决）</h3>
+      <div class="limitation">引用式链接/脚注若定义和引用点跨越"冻结边界"，流式过程中会短暂显示成字面量文本，<code>chat:end</code> 后完整重新解析时恢复正常——跟 DeepSeek 和 streamdown 是同一个已知取舍。</div>
+    </section>
+
+    <hr class="div">
+
+    <!-- ============ 任务 ============ -->
+    <section id="tasks">
+      <h2><span class="num">§3</span>实施计划</h2>
+      <p class="section-intro">四个阶段，按依赖顺序推进；阶段三、四各自对应一个独立 PR。</p>
+
+      <div class="phase" id="phase-1">
+        <div class="phase-head">
+          <span class="phase-pill baseline">阶段一</span>
+          <h3>录制迁移前基线</h3>
+        </div>
+        <ul class="task-list">
+          <li class="task">
+            <span class="box"></span>
+            <div class="t-title">用现有 streamdown 渲染一组覆盖场景用例，录制规范化 DOM 快照</div>
+            <div class="t-detail">
+              <ul>
+                <li>存进 <code>web/packages/agent-react/tests/fixtures/markdown-dom/</code></li>
+                <li>覆盖表格、任务列表、脚注、嵌套列表、代码块、三个自定义标签、未闭合语法</li>
+                <li>既要覆盖 apps/web 独有能力，也要覆盖 SDK 版精简范围</li>
+                <li>录制脚本要能重跑，下次真的改渲染行为时先确认再重新录制</li>
+              </ul>
+            </div>
+            <span class="need-tag">需求 6.1</span>
+          </li>
+        </ul>
+      </div>
+
+      <div class="phase" id="phase-2">
+        <div class="phase-head">
+          <span class="phase-pill core">阶段二</span>
+          <h3>SDK 核心引擎（packages/agent-react）</h3>
+        </div>
+        <ul class="task-list">
+          <li class="task"><span class="box"></span>
+            <div class="t-title">新增 <code>markdown/parse.ts</code>：封装 mdast-util-from-markdown + GFM micromark 扩展</div>
+            <span class="need-tag">需求 1.4</span>
+          </li>
+          <li class="task"><span class="box"></span>
+            <div class="t-title">新增 <code>markdown/incremental.ts</code>：ParseCache / 增量解析</div>
+            <div class="t-detail"><ul><li>冻结前缀判定、只解析尾部、检测链接引用定义时回退、非前缀延伸输入回退</li></ul></div>
+            <span class="need-tag">需求 1.1 · 1.2 · 1.3 · 1.4</span>
+          </li>
+          <li class="task"><span class="box"></span>
+            <div class="t-title">新增 <code>markdown/heal-incomplete.ts</code>：未闭合行内标记检测与转义降级</div>
+            <span class="need-tag">需求 2.1 · 2.2 · 2.3</span>
+          </li>
+          <li class="task"><span class="box"></span>
+            <div class="t-title">新增 <code>markdown/sanitize.ts</code>：标签/属性白名单 + 协议黑名单</div>
+            <span class="need-tag">需求 4.1 · 4.2 · 4.4</span>
+          </li>
+          <li class="task"><span class="box"></span>
+            <div class="t-title">新增 <code>markdown/render.tsx</code>：mdast 节点类型 → React 元素</div>
+            <div class="t-detail"><ul><li>原始 HTML 节点按 allowedTags 决定走自定义组件还是转义</li><li>冻结块 React 元素缓存复用，跨冻结边界 reconcile 不 remount</li></ul></div>
+            <span class="need-tag">需求 1.2 · 3.3 · 6.1</span>
+          </li>
+          <li class="task"><span class="box"></span>
+            <div class="t-title">新增 <code>markdown/types.ts</code> + <code>index.ts</code>：导出 MarkdownRenderer 及扩展点类型</div>
+            <span class="need-tag">需求 3.5 · 3.6</span>
+          </li>
+          <li class="task"><span class="box"></span>
+            <div class="t-title">写增量等价性质测试（1/3/7/16 字节切片）</div>
+            <span class="need-tag">需求 6.2</span>
+          </li>
+          <li class="task"><span class="box"></span>
+            <div class="t-title">写安全测试：迁移现有 markdown-content.test.tsx 用例</div>
+            <span class="need-tag">需求 4.1 · 4.2 · 4.3</span>
+          </li>
+          <li class="task"><span class="box"></span>
+            <div class="t-title">跑阶段一 DOM 快照，确认 SDK 精简范围内产出一致</div>
+            <span class="need-tag">需求 6.1</span>
+          </li>
+        </ul>
+      </div>
+
+      <div class="phase" id="phase-3">
+        <div class="phase-head">
+          <span class="phase-pill ship-a">阶段三</span>
+          <h3>SDK 版 MarkdownContent.tsx 切换</h3>
+          <span class="pr-tag">独立 PR ①</span>
+        </div>
+        <ul class="task-list">
+          <li class="task"><span class="box"></span>
+            <div class="t-title">内部改用 MarkdownRenderer，迁移 components.pre / components.a 覆盖</div>
+            <div class="t-detail"><ul><li>mode 语义（跟随真实流式状态）保持不变</li></ul></div>
+            <span class="need-tag">需求 3.6</span>
+          </li>
+          <li class="task"><span class="box"></span>
+            <div class="t-title">package.json 新增 mdast-util-from-markdown 等依赖，评估移除 streamdown</div>
+          </li>
+          <li class="task"><span class="box"></span>
+            <div class="t-title">跑 typecheck + 全量测试 + 快照对比 + benchmark 对比</div>
+            <span class="need-tag">需求 1.1 · 1.2 · 1.3</span>
+          </li>
+          <li class="task"><span class="box"></span>
+            <div class="t-title">提交 PR ①：只含 packages/agent-react 改动，附快照对比 / 等价测试 / 性能数据</div>
+          </li>
+        </ul>
+      </div>
+
+      <div class="phase" id="phase-4">
+        <div class="phase-head">
+          <span class="phase-pill ship-b">阶段四</span>
+          <h3>apps/web 版 MarkdownContent.tsx 切换</h3>
+          <span class="pr-tag">独立 PR ②，PR ① 合并后开始</span>
+        </div>
+        <ul class="task-list">
+          <li class="task"><span class="box"></span>
+            <div class="t-title">改为从 @blade-hq/agent-react 引入 MarkdownRenderer，迁移 allowedTags / 自定义组件 / mermaid 插件配置</div>
+            <div class="t-detail"><ul><li>文本预处理与会话图片路径改写函数不动</li></ul></div>
+            <div class="confirm-flag">⚑ 需要确认：mode 目前固定传 "streaming"（不管是否真的在流式）——是否保留，还是借这次机会跟随真实流式状态？</div>
+            <span class="need-tag">需求 3.1 · 3.2 · 3.3 · 3.4</span>
+          </li>
+          <li class="task"><span class="box"></span>
+            <div class="t-title">package.json 移除 streamdown / @streamdown/cjk / @streamdown/math</div>
+          </li>
+          <li class="task"><span class="box"></span>
+            <div class="t-title">跑全部既有引用测试（MarkdownContent.test.ts / .links.test.tsx / AssistantTurnBlock 及其余 15+ 消费文件）</div>
+            <span class="need-tag">需求 5.1 · 5.2</span>
+          </li>
+          <li class="task"><span class="box"></span>
+            <div class="t-title">跑完整 DOM 快照 + 真实长会话帧耗时测量，对比历史数据（148 帧超 50ms、最大 211ms）</div>
+            <span class="need-tag">需求 1.1 · 1.2 · 1.3 · 6.1</span>
+          </li>
+          <li class="task"><span class="box"></span>
+            <div class="t-title">确认 browser-extension 能正常编译（别名直接编译 apps/web/src/agent/ 源码树）</div>
+          </li>
+          <li class="task"><span class="box"></span>
+            <div class="t-title">提交 PR ②：附完整快照对比 / 帧耗时对比 / 20+ 消费文件测试通过记录</div>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <footer>docs/specs/260915-incremental-markdown-renderer · requirements.md · design.md · tasks.md</footer>
+  </main>
+</div>

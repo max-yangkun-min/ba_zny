@@ -507,7 +507,11 @@ function ChildText({
   return (
     <div className="pl-8 text-[12px] leading-6 text-[hsl(var(--foreground))]">
       <MarkdownContent
-        mode="streaming"
+        // 同 AssistantTurnBlock.tsx 的 AssistantText：只有真的还在实时接收
+        // 内容时才用 streaming 模式，已结束的子 Agent 回复走 static 一次性
+        // 解析，避免"疑似正在长成表格"的尾部段落因为没有更多块跟上而永久
+        // 隐藏。
+        mode={isStreaming ? "streaming" : "static"}
         sessionId={sessionId}
         className="prose prose-sm prose-invert inline max-w-none [&_li>p]:inline [&_p]:mb-2 [&_p:last-child]:mb-0 [&_p:last-child]:inline"
         controls={{ code: true }}
