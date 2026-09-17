@@ -997,11 +997,11 @@ async def test_each_execution_generation_gets_a_fresh_session(
 
 
 @pytest.mark.asyncio
-async def test_shared_workspace_runs_are_serialized(
+async def test_shared_workspace_runs_can_overlap(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """同项目的共享工作目录任务不得并发执行（#1413）。"""
+    """Shared-directory tasks can overlap and still clean up their processes."""
     store, project_id, task_id = _task_store(tmp_path)
     second_task = store.create_task(
         project_id,
@@ -1021,6 +1021,7 @@ async def test_shared_workspace_runs_are_serialized(
 
     active = 0
     max_active = 0
+    both_running = asyncio.Event()
     events: list[str] = []
 
     class FakeEngine:
@@ -1037,7 +1038,9 @@ async def test_shared_workspace_runs_are_serialized(
             active += 1
             events.append(f"chat:{session_id}")
             max_active = max(max_active, active)
-            await asyncio.sleep(0.01)
+            if active == 2:
+                both_running.set()
+            await both_running.wait()
             active -= 1
             return SimpleNamespace(
                 structured_result={},
@@ -1090,7 +1093,7 @@ async def test_shared_workspace_runs_are_serialized(
         assert run is not None
         assert store.claim_task_run(run.id) is not None
         run = store.bind_task_run_session(
-            run.id, session_id=f"serial-session-{index}"
+            run.id, session_id=f"parallel-session-{index}"
         )
         assert run is not None
         current_task = store.get_task(current_task_id, project_id)
@@ -1103,13 +1106,9 @@ async def test_shared_workspace_runs_are_serialized(
         )
         runs.append(run)
 
-    await asyncio.gather(*background_sessions.values())
+    await asyncio.wait_for(asyncio.gather(*background_sessions.values()), timeout=5)
 
-    assert max_active == 1
-    # 串行且释放锁前先停后台进程：前一个任务 bg_stop 必须先于下一个 chat。
-    assert events == [
-        "chat:serial-session-0",
-        "bg_stop:serial-session-0",
-        "chat:serial-session-1",
-        "bg_stop:serial-session-1",
-    ]
+    assert max_active == 2
+    for index in range(2):
+        session_id = f"parallel-session-{index}"
+        assert events.index(f"chat:{session_id}") < events.index(f"bg_stop:{session_id}")

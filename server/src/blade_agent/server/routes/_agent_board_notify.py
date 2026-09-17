@@ -131,7 +131,7 @@ def build_task_notification_message(
             [
                 "代码交接信息：",
                 "- 执行模式：共享工作目录",
-                f"- 串行原因：{execution.get('serial_reason', '')}",
+                f"- 使用共享目录的原因：{execution.get('serial_reason', '')}",
                 "- 修改已在主工作目录：是",
                 "请检查项目现场并继续处理。",
             ]

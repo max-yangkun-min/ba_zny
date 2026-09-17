@@ -33,7 +33,6 @@ from blade_agent.core.runtime.types import (
 from blade_agent.core.tracing import TracingLLMClient, build_trace_headers
 
 from .._engine_compaction import resolve_compaction_ratio
-from ..execution.workspace_lease import MovableWorkspaceLease, WorkspaceLeaseRegistry
 from ..llm import ContextLengthExceeded, OpenAICompatLLMClient
 from ..knowledge_base import KnowledgeBaseSelection
 from ..memory import (
@@ -286,7 +285,6 @@ class ChatOrchestrator:
         model_profile_resolver: Callable[[str | None], Any] | None = None,
         session_solution_resolver: Callable[[str], Any | None] | None = None,
         session_llm_factory: Callable[[str, str | None], LLMClient] | None = None,
-        workspace_leases: WorkspaceLeaseRegistry | None = None,
         workspace_context_resolver: Callable[[str], WorkspaceRuntimeContext]
         | None = None,
         workspace_runtime_rebinder: Callable[[str], bool] | None = None,
@@ -310,7 +308,6 @@ class ChatOrchestrator:
     ) -> None:
         self._llm = llm
         self._session_llm_factory = session_llm_factory
-        self._workspace_leases = workspace_leases or WorkspaceLeaseRegistry()
         self._workspace_context_resolver = workspace_context_resolver
         self._workspace_runtime_rebinder = workspace_runtime_rebinder
         self._session_skill_root_resolver = session_skill_root_resolver
@@ -767,12 +764,6 @@ class ChatOrchestrator:
         existing = self._running_tasks.get(request.session_id)
         if existing is not None and not existing.done():
             raise RuntimeError(f"Session '{request.session_id}' is already running")
-        if self._pre_chat_hook is not None:
-            maybe = self._pre_chat_hook(request.session_id)
-            if inspect.isawaitable(maybe):
-                # 允许异步预回调:首轮资源物化要在本轮 HookRunner 构造之前有界地等一下
-                await maybe
-
         task = asyncio.create_task(
             self._run_chat(request, event_handler=event_handler),
             name=f"chat:{request.session_id}",
@@ -894,6 +885,12 @@ class ChatOrchestrator:
         *,
         event_handler: EventHandler | None = None,
     ) -> ChatResult:
+        if self._pre_chat_hook is not None:
+            maybe = self._pre_chat_hook(request.session_id)
+            if inspect.isawaitable(maybe):
+                # 允许异步预回调:首轮资源物化要在本轮 HookRunner 构造之前有界地等一下
+                await maybe
+
         session_info = self._session_manager.index.get(request.session_id)
         if session_info is None:
             raise ValueError(f"Session '{request.session_id}' not found")
@@ -1508,17 +1505,9 @@ class ChatOrchestrator:
             _record_request_system_assembly(assembly)
             return assembly.system_prompt
 
-        active_workspace_lease: MovableWorkspaceLease | None = None
-
-        async def _move_workspace_lease() -> None:
+        async def _rebind_workspace_runtime() -> None:
             nonlocal artifact_cwd
-            current = self._workspace_context(request.session_id)
-            artifact_cwd = current.tool_cwd
-            if active_workspace_lease is not None:
-                await active_workspace_lease.move(
-                    current.host_path,
-                    runtime_binding=current.lease_binding,
-                )
+            artifact_cwd = self._workspace_context(request.session_id).tool_cwd
             if self._workspace_runtime_rebinder is not None:
                 self._workspace_runtime_rebinder(request.session_id)
 
@@ -1695,7 +1684,7 @@ class ChatOrchestrator:
                 tracing_provider=self._tracing_provider,
                 suppress_llm_error=lambda exc: isinstance(exc, ContextLengthExceeded),
                 system_prompt_resolver=_refresh_system_prompt,
-                on_workspace_path_changed=_move_workspace_lease,
+                on_workspace_path_changed=_rebind_workspace_runtime,
                 decision_trace_resolver=_request_decision_trace,
             )
 
@@ -1786,24 +1775,7 @@ class ChatOrchestrator:
                     pass
 
 
-            lease_context = self._workspace_context(request.session_id)
-            from blade_agent.host.container_paths import container_group_workspace_path
-
-            group_id = getattr(session_info, "chat_group_id", None)
-            group_workspace = bool(
-                group_id
-                and session_info.workspace_path == container_group_workspace_path(group_id)
-            )
-            async with self._workspace_leases.hold_movable(
-                lease_context.host_path,
-                runtime_binding=lease_context.lease_binding,
-                shared=group_workspace,
-            ) as acquired_lease:
-                active_workspace_lease = acquired_lease
-                try:
-                    loop_result = await _call_agent_loop(llm_history)
-                finally:
-                    active_workspace_lease = None
+            loop_result = await _call_agent_loop(llm_history)
         except asyncio.CancelledError:
             _finish_interrupted()
             raise
