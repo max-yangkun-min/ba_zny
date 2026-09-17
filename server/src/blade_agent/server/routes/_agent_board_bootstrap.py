@@ -25,6 +25,7 @@ from ..deps import (
     get_socketio_server,
 )
 from ._agent_board_messages import ProjectBootstrapOrigin, build_project_initial_message
+from ._agent_board_projection import agent_board_project_room
 from ..knowledge_context import build_knowledge_note
 
 logger = logging.getLogger(__name__)
@@ -154,19 +155,18 @@ async def start_project_bootstrap(
                 generated_title = await engine.finalize_pending_session_title(
                     session_id, pending_title
                 )
+                intent_payload: dict[str, object] = {"session_id": session_id}
                 if generated_title:
-                    intent_payload = {
-                        "session_id": session_id,
-                        "intent": generated_title,
-                    }
-                    current_project = store.get_by_session(session_id)
-                    if current_project is not None and current_project.name:
-                        intent_payload.update(
-                            {
-                                "project_id": current_project.id,
-                                "project_name": current_project.name,
-                            }
-                        )
+                    intent_payload["intent"] = generated_title
+                current_project = await asyncio.to_thread(store.get_by_session, session_id)
+                if current_project is not None and current_project.name:
+                    intent_payload.update(
+                        {
+                            "project_id": current_project.id,
+                            "project_name": current_project.name,
+                        }
+                    )
+                if generated_title or intent_payload.get("project_name"):
                     await sio.emit(
                         "session:updated", intent_payload, room=session_id
                     )
@@ -174,6 +174,16 @@ async def start_project_bootstrap(
                         "session:updated",
                         intent_payload,
                         room=status_room(session_id),
+                    )
+                if current_project is not None and current_project.name:
+                    await sio.emit(
+                        "session:updated",
+                        {
+                            "session_id": session_id,
+                            "project_id": current_project.id,
+                            "project_name": current_project.name,
+                        },
+                        room=agent_board_project_room(current_project.id),
                     )
             except Exception:
                 logger.exception(

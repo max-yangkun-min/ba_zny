@@ -308,7 +308,7 @@ type TabKey = "chat" | "board" | "code" | "git" | "publish"
 
 function getProjectDisplayName(project: AgentBoardProject | null | undefined) {
   const rawName = project?.name?.trim()
-  if (!rawName) return "加载中..."
+  if (!rawName) return "未命名项目"
   const head = rawName.split(/[：:]/)[0]?.trim() || rawName
   const cleaned = head
     .replace(/[-_]?UI[-_]?\d+/i, "")
@@ -1967,7 +1967,7 @@ function SessionPreview({
             </div>
           ) : (
             <div className="flex min-w-0 items-center gap-1.5">
-              <span className="truncate text-[15px] font-semibold">{project ? getProjectDisplayName(project) : "加载中..."}</span>
+              <span className="truncate text-[15px] font-semibold">{project ? getProjectDisplayName(project) : "软件工厂"}</span>
               {onProjectNameChange ? (
                 <button type="button" className="grid h-6 w-6 shrink-0 place-items-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]" onClick={startProjectNameEdit} title="修改项目名称">
                   <Pencil size={12} />

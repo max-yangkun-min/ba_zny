@@ -1548,6 +1548,17 @@ export class AgentSocket {
       // 不能靠 refCount 从 0 变 1 触发——房间页一直挂着，计数始终非零，
       // 不补订阅的话断线重连后就再也收不到房间事件（除非导航或刷新）。
       // 服务和 session 一样用 emit 重订阅，让服务端把新 sid 放进 room。
+      for (const projectId of this.boardProjectRefCounts.keys()) {
+        this.socket.emit("agent-board:project:subscribe", { project_id: projectId },
+          (response: { ok?: boolean }) => {
+            if (!response?.ok) return
+            // 入房间后补取断线期间的变更，后续更新由房间事件继续同步。
+            const queryClient = (globalThis as { __agentQueryClient?: QueryClientLike }).__agentQueryClient
+            void queryClient?.invalidateQueries({ queryKey: ["agent-board", "project", String(projectId)] })
+            void queryClient?.invalidateQueries({ queryKey: ["agent-board", "projects"] })
+          },
+        )
+      }
       for (const roomId of this.chatRoomRefCounts.keys()) {
         this.socket.emit("room:subscribe", { room_id: roomId })
       }

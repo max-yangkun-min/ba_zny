@@ -679,8 +679,14 @@ def test_daemon_project_upload_enforces_shared_rpc_limit(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("session_title", "project_name"),
+    [("上传资料管理应用", ""), (None, "资料管理"), (None, "")],
+    ids=["session-title", "project-title-only", "no-title"],
+)
 async def test_project_bootstrap_reads_uploaded_files_in_project_workspace(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    session_title: str | None, project_name: str,
 ) -> None:
     user_home = tmp_path / "home"
     project_root = user_home / "upload-app"
@@ -690,6 +696,7 @@ async def test_project_bootstrap_reads_uploaded_files_in_project_workspace(
     created_intents: list[str] = []
     renamed_projects: list[tuple[int, str, str]] = []
     emitted_updates: list[dict[str, object]] = []
+    emitted_rooms: list[object] = []
 
     class FakeSessionManager:
         def clear_standalone_workspace_path(self, _session_id: str) -> None:
@@ -712,14 +719,16 @@ async def test_project_bootstrap_reads_uploaded_files_in_project_workspace(
 
         async def finalize_pending_session_title(
             self, session_id: str, pending: dict[str, str]
-        ) -> str:
+        ) -> str | None:
             assert session_id == "bootstrap-session"
             assert pending["first_user_input"] == "开发上传应用"
-            return "上传资料管理应用"
+            return session_title
 
     class FakeStore:
         def get_by_session(self, _session_id: str):
-            return _project(name="")
+            with pytest.raises(RuntimeError, match="no running event loop"):
+                asyncio.get_running_loop()
+            return _project(name=project_name)
         def add_session(self, **_kwargs: object) -> None:
             return None
 
@@ -737,6 +746,7 @@ async def test_project_bootstrap_reads_uploaded_files_in_project_workspace(
         async def emit(self, event: str, payload: object, **_kwargs: object) -> None:
             if event == "session:updated" and isinstance(payload, dict):
                 emitted_updates.append(payload)
+                emitted_rooms.append(_kwargs.get("room"))
             return None
 
     class FakeBridge:
@@ -771,16 +781,21 @@ async def test_project_bootstrap_reads_uploaded_files_in_project_workspace(
     assert "./docs/需求说明.md" in chat_messages[0]
     assert created_intents == [""]
     assert renamed_projects == []
-    assert emitted_updates == [
-        {
-            "session_id": "bootstrap-session",
-            "intent": "上传资料管理应用",
-        },
-        {
-            "session_id": "bootstrap-session",
-            "intent": "上传资料管理应用",
-        },
-    ]
+    expected: dict[str, object] = {"session_id": "bootstrap-session"}
+    if session_title:
+        expected["intent"] = session_title
+    if project_name:
+        expected.update(project_id=_project().id, project_name=project_name)
+    expected_updates = [expected, expected] if session_title or project_name else []
+    expected_rooms = [session_id, f"{session_id}:status"] if expected_updates else []
+    if project_name:
+        expected_updates.append({
+            "session_id": session_id, "project_id": _project().id, "project_name": project_name,
+        })
+        expected_rooms.append(f"agent-board:project:{_project().id}")
+    assert emitted_updates == expected_updates
+    assert emitted_rooms == expected_rooms
+
 
 
 @pytest.mark.asyncio

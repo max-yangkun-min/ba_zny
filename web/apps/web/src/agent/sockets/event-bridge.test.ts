@@ -511,6 +511,43 @@ describe("AgentSocket session list sync", () => {
 })
 
 describe("AgentSocket reconnect recovery", () => {
+  it("重连恢复仍被页面订阅的项目房间，不恢复已退出项目", () => {
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    const client = fakeClient(async () => [], false, undefined, handlers)
+    const agentSocket = new AgentSocket(client)
+    agentSocket.subscribeAgentBoardProject(42)
+    agentSocket.subscribeAgentBoardProject(42)
+    agentSocket.subscribeAgentBoardProject(43)
+    agentSocket.unsubscribeAgentBoardProject(43)
+    const emit = vi.mocked(client.socket().emit)
+    emit.mockClear()
+
+    const invalidateQueries = vi.fn().mockResolvedValue(undefined)
+    const originalQueryClient = (globalThis as { __agentQueryClient?: unknown }).__agentQueryClient
+    ;(globalThis as { __agentQueryClient?: unknown }).__agentQueryClient = { invalidateQueries }
+    try {
+      handlers.get("connect")?.()
+      expect(emit.mock.calls.filter(([event]) => event === "agent-board:project:subscribe"))
+        .toEqual([["agent-board:project:subscribe", { project_id: 42 }, expect.any(Function)]])
+      expect(invalidateQueries).not.toHaveBeenCalledWith({
+        queryKey: ["agent-board", "project", "42"],
+      })
+      const joined = emit.mock.calls.find(([event]) => event === "agent-board:project:subscribe")?.[2] as unknown as ((response: { ok: boolean }) => void) | undefined
+      joined?.({ ok: true })
+      expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ["agent-board", "projects"] })
+      expect(invalidateQueries).toHaveBeenCalledWith({
+        queryKey: ["agent-board", "project", "42"],
+      })
+      expect(invalidateQueries).not.toHaveBeenCalledWith({
+        queryKey: ["agent-board", "project", "43"],
+      })
+    } finally {
+      ;(globalThis as { __agentQueryClient?: unknown }).__agentQueryClient = originalQueryClient
+      agentSocket.unsubscribeAgentBoardProject(42)
+      agentSocket.unsubscribeAgentBoardProject(42)
+    }
+  })
+
   it("空闲会话重新订阅后也会恢复等待回答的持久化投影", async () => {
     const sessionId = "session-paused"
     const fetchTurns = vi.fn(async () => [askTurn("awaiting_answer")])
