@@ -13,9 +13,48 @@ const REVEAL_MAX_CPS = 240
 const REVEAL_DISPLAY_RATIO = 0.82
 /** 到达速度的指数滑动平均系数，越大越跟手、越小越平滑。 */
 const REVEAL_EMA_ALPHA = 0.25
+/**
+ * 估算到达速度时，两次真正到达之间的间隔封顶用这个值，不用真实间隔。
+ *
+ * 一轮回复中途可能出现跟"打字速度"无关的真实静默（工具调用、纯 reasoning
+ * 没有正文输出、网络重连等），静默之后经常是一次性把攒下来的一大段内容
+ * 全部推来。如果直接拿"距上次到达过了多少毫秒"当分母，静默越久、算出来的
+ * 速度越接近 0，会把整体 EMA 拖到 REVEAL_MIN_CPS 这个地板——静默恰好发生
+ * 在回复接近结尾时，这一段本来已经完整到达的内容，反而要按"每秒几个字"的
+ * 最低速度播完，观感是"生成明明已经结束，气泡却还要再吐好几分钟"。
+ *
+ * 真实持续生成时相邻到达间隔在这个值以内（服务端大约 200ms 推一次），封顶
+ * 只影响"这段时间根本没有在产出正文"的异常静默，不影响正常匀速流式的估算。
+ */
+const REVEAL_MAX_ARRIVAL_GAP_MS = 1000
+/**
+ * 积压内容（还没显示、但已经到达）超过一点点之后，追平速度不能再被
+ * `REVEAL_MAX_CPS` 这个固定上限锁死。`REVEAL_MAX_CPS=240` 是给"正常
+ * 逐字到达"这种场景设计的平滑上限，对一次性到达一大段已知内容（工具
+ * 调用/长时间静默后的大段收尾）完全不适用——按固定上限播，积压几万字
+ * 时光追平就要几分钟，而这些内容其实已经完整到达、没有必要按打字速度
+ * 播放。这里让"这一帧该往前推进多少"额外叠加一个随积压量增长的下限：
+ * 按这个时间常数（毫秒）做指数衰减，积压量不管多大，都会在大约
+ * 4-5 倍这个时间常数内追平到可忽略的程度——同时積压很小（正常匀速
+ * 流式的那种小抖动）时这个下限本来就远小于按估算速度算出来的推进量，
+ * 不会影响平时的平滑观感。 */
+const REVEAL_CATCHUP_TIME_CONSTANT_MS = 400
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))
+}
+
+/** JS 字符串按 UTF-16 code unit 计数/切片——多数 emoji 之类的字符是一对
+ * 高/低代理项拼成的，`advance` 按字符数推进时可能刚好落在这一对中间，
+ * `.slice()` 切出来的末尾就是一个孤立的高代理项，浏览器只能显示成一个
+ * 破损的替换字符，下一帧凑齐了才恢复正常——这一帧的显示不能停在这种
+ * 半个字符的位置，宁可少显示一个字符，等下一帧把这一对代理项一起放出来。 */
+function clampToCodeUnitBoundary(text: string, length: number): number {
+  if (length > 0 && length < text.length) {
+    const codeUnit = text.charCodeAt(length - 1)
+    if (codeUnit >= 0xd800 && codeUnit <= 0xdbff) return length - 1
+  }
+  return length
 }
 
 /** 浏览器用 rAF，SSR/测试环境降级到定时器。 */
@@ -173,7 +212,10 @@ export function useTypewriterReveal(
       // 跑一次，多数帧 arrived 都是 0，只有推送到达那一帧才会跳好几个字。
       // 首次到达没有更早的时间戳可比，跳过这一次的速度估算，只记录时间戳。
       if (lastArrivalTsRef.current != null) {
-        const arrivalDt = Math.max(1, ts - lastArrivalTsRef.current)
+        const arrivalDt = Math.min(
+          REVEAL_MAX_ARRIVAL_GAP_MS,
+          Math.max(1, ts - lastArrivalTsRef.current),
+        )
         const instantCps = (arrived / arrivalDt) * 1000
         emaCpsRef.current = emaCpsRef.current + REVEAL_EMA_ALPHA * (instantCps - emaCpsRef.current)
       }
@@ -183,12 +225,18 @@ export function useTypewriterReveal(
     lastTickTsRef.current = ts
 
     const cps = clamp(emaCpsRef.current, REVEAL_MIN_CPS, REVEAL_MAX_CPS)
-    const advance = Math.max(1, Math.round((cps * REVEAL_DISPLAY_RATIO * dt) / 1000))
+    const paced = Math.round((cps * REVEAL_DISPLAY_RATIO * dt) / 1000)
+    const backlog = Math.max(0, currentTargetLen - revealedLenRef.current)
+    const catchUp = Math.ceil((backlog * dt) / REVEAL_CATCHUP_TIME_CONSTANT_MS)
+    const advance = Math.max(1, paced, catchUp)
     revealedLenRef.current = Math.min(currentTargetLen, revealedLenRef.current + advance)
     const revealed = revealedLenRef.current >= currentTargetLen
     setState((s) => ({
       ...s,
-      displayedText: targetTextRef.current.slice(0, revealedLenRef.current),
+      displayedText: targetTextRef.current.slice(
+        0,
+        clampToCodeUnitBoundary(targetTextRef.current, revealedLenRef.current),
+      ),
       revealedLen: revealedLenRef.current,
       isRevealing: !revealed,
     }))

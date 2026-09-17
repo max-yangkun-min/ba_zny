@@ -32,7 +32,7 @@ import {
   getToolDescription,
 } from "./display-utils"
 import { ToolFilePreviewAction, ToolPreviewAction } from "./ToolCallBlock"
-import { PostChatFollowupBlock } from "./PostChatFollowupBlock"
+import { PostChatFollowupBlock, PostChatFollowupSkeleton } from "./PostChatFollowupBlock"
 import { CompactionCard } from "./CompactionCard"
 import { TurnNavRail, type TurnNavItem } from "./TurnNavRail"
 import { contentPreview } from "../../lib/chat"
@@ -865,6 +865,7 @@ export function DeveloperMessageList({
   isReplay?: boolean
 }) {
   const askAnswers = useChatStore((state) => state.askAnswers[sessionId])
+  const awaitingFollowup = useChatStore((state) => !!state.awaitingFollowup[sessionId])
   const agentLoops = useChatStore((state) => state.agentLoops[sessionId] ?? EMPTY_AGENT_LOOPS)
   const rootTurns = turns.filter((turn) => (turn.loop_id || "root") === "root")
 
@@ -1197,6 +1198,11 @@ export function DeveloperMessageList({
               savedFeedback={resultFeedbackByEntry.get(postChatFollowup.assistant_entry_id)}
               onFeedbackSaved={onResultFeedbackSaved}
             />
+          </div>
+        ) : null}
+        {!isStreaming && !isRevealingAny && !postChatFollowup && awaitingFollowup ? (
+          <div className="mt-5 flex justify-start pl-7">
+            <PostChatFollowupSkeleton />
           </div>
         ) : null}
       </div>

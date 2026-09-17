@@ -25,6 +25,7 @@ import {
 import { buildMessageListBlocks } from "./message-list-blocks"
 import { ContextGroupCard } from "./ContextCard"
 import { getToolDescription, getToolTone } from "./display-utils"
+import { PostChatFollowupSkeleton } from "./PostChatFollowupBlock"
 import { HistoricalResultFeedback, ResultFeedback } from "./ResultFeedback"
 import { ToolCallBlock as QuestionBlock } from "./ToolCallBlock"
 import { MarkdownContent } from "../markdown/MarkdownContent"
@@ -78,10 +79,13 @@ type ContextGroupRow = {
 }
 type ContextDividerRow = { type: "context-divider"; key: string }
 
+type FollowupSkeletonRow = { type: "followup-skeleton"; key: string }
+
 type LiteRow =
   | TextRow
   | MemoryRefsRow
   | FollowupRow
+  | FollowupSkeletonRow
   | HistoricalFeedbackRow
   | QuestionRow
   | ToolDescriptionRow
@@ -110,6 +114,7 @@ export function buildLiteRows({
   agentLoops = {},
   resultFeedbackByEntry = new Map(),
   showContexts = false,
+  awaitingFollowup = false,
 }: {
   messages: ChatMessage[]
   followup: PostChatFollowup | null
@@ -117,6 +122,9 @@ export function buildLiteRows({
   agentLoops?: Record<string, { toolCallId: string }>
   resultFeedbackByEntry?: ReadonlyMap<string, SavedResultFeedback>
   showContexts?: boolean
+  /** 追问建议还没到但已经知道会有——渲染骨架屏占位，跟 Full/Developer
+   * 两个消息列表同一套判定：只在"最后一轮 assistant_turn"上显示。 */
+  awaitingFollowup?: boolean
 }) {
   const blocks = buildMessageListBlocks({
     messages,
@@ -125,6 +133,17 @@ export function buildLiteRows({
     showContexts,
   })
   const rows: LiteRow[] = []
+  // 跟 MessageList.tsx 的 lastTurnId 同一套算法：从后往前找最近一个
+  // assistant_turn block，遇到用户消息就停（说明后面还没有助手回复过）。
+  let lastAssistantTurnKey: string | null = null
+  for (let index = blocks.length - 1; index >= 0; index -= 1) {
+    const block = blocks[index]
+    if (block.type === "assistant_turn") {
+      lastAssistantTurnKey = block.key
+      break
+    }
+    if (block.type === "message" && isUserMessage(block.message)) break
+  }
 
   for (const block of blocks) {
     let row: TextRow | null = null
@@ -235,6 +254,8 @@ export function buildLiteRows({
         key: `followup-${followup.assistant_entry_id}`,
         followup,
       })
+    } else if (block.type === "assistant_turn" && block.key === lastAssistantTurnKey && awaitingFollowup) {
+      rows.push({ type: "followup-skeleton", key: `followup-skeleton-${block.key}` })
     } else if (block.type === "assistant_turn") {
       const feedback = block.messages
         .map((message) => message.entry_id && resultFeedbackByEntry.get(message.entry_id))
@@ -334,6 +355,7 @@ export function LiteMessageList({
   const showContexts = false
   const agentLoops = useChatStore((state) => state.agentLoops[sessionId] ?? EMPTY_AGENT_LOOPS)
   const askAnswers = useChatStore((state) => state.askAnswers[sessionId])
+  const awaitingFollowup = useChatStore((state) => !!state.awaitingFollowup[sessionId])
   const rows = useMemo(
     () =>
       buildLiteRows({
@@ -343,8 +365,9 @@ export function LiteMessageList({
         agentLoops,
         resultFeedbackByEntry,
         showContexts,
+        awaitingFollowup,
       }),
-    [agentLoops, followup, messages, resultFeedbackByEntry],
+    [agentLoops, followup, messages, resultFeedbackByEntry, awaitingFollowup],
   )
   const latestUserRow = useMemo(() => {
     for (let index = rows.length - 1; index >= 0; index -= 1) {
@@ -376,11 +399,13 @@ export function LiteMessageList({
         ? 280
         : rows[index]?.type === "followup"
           ? 150
-          : rows[index]?.type === "historical-feedback"
+          : rows[index]?.type === "followup-skeleton"
             ? 48
-            : rows[index]?.type === "tool-description"
-              ? 42
-              : 96,
+            : rows[index]?.type === "historical-feedback"
+              ? 48
+              : rows[index]?.type === "tool-description"
+                ? 42
+                : 96,
     getItemKey: (index) => rows[index]?.key ?? index,
     overscan: 4,
     onChange: (_instance, sync) => {
@@ -406,6 +431,8 @@ export function LiteMessageList({
               ? `${row.key}:${row.feedback.updated_at}`
               : row.type === "memory-refs"
                 ? `${row.key}:${row.refs.length}`
+                : row.type === "followup-skeleton"
+                  ? row.key
               : `${row.key}:${row.followup.suggestions.length}:${row.followup.final_artifacts?.length ?? 0}`,
     )
     .join("|")
@@ -536,6 +563,8 @@ export function LiteMessageList({
                   <div aria-hidden="true" className="h-px w-full bg-[hsl(var(--border)/0.55)]" />
                 ) : row.type === "historical-feedback" ? (
                   <HistoricalResultFeedback feedback={row.feedback} />
+                ) : row.type === "followup-skeleton" ? (
+                  <PostChatFollowupSkeleton />
                 ) : (
                   <LiteFollowup
                     sessionId={sessionId}

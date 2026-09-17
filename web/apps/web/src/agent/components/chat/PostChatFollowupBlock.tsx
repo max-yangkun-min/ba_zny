@@ -1,4 +1,4 @@
-import { ArrowRight, Sparkles } from "lucide-react"
+import { ArrowRight, Loader2, Sparkles } from "lucide-react"
 import type { ResultFeedback as SavedResultFeedback } from "@blade-hq/agent-client"
 import type { PostChatFollowup } from "../../schemas/projection"
 import { useUiBridgeStore } from "../../stores/ui-bridge-store"
@@ -11,6 +11,21 @@ interface Props {
   isViewer: boolean
   savedFeedback?: SavedResultFeedback
   onFeedbackSaved?: (feedback: SavedResultFeedback) => void
+}
+
+/** 追问建议是后端在主回复结束后另起的一次独立 LLM 调用，有真实的推理
+ * 耗时——这段等待期用这个骨架顶住卡片本来的位置，不要让界面在这段时间
+ * 里什么反应都没有、看起来像卡死了。 */
+export function PostChatFollowupSkeleton() {
+  return (
+    <div
+      aria-live="polite"
+      className="flex w-fit items-center gap-2 rounded-xl border border-[hsl(var(--border)/0.75)] bg-[hsl(var(--muted)/0.28)] px-3 py-2.5 text-xs text-[hsl(var(--muted-foreground))]"
+    >
+      <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+      正在生成追问建议…
+    </div>
+  )
 }
 
 export function PostChatFollowupBlock({

@@ -67,6 +67,10 @@ interface ChatState extends ClientAwareState {
   workflowRuns: Record<string, Record<string, WorkflowRunState>>
   activeCompactions: Record<string, ActiveCompactionState | null>
   pendingCompactions: Record<string, boolean>
+  /** 主回复已经结束（`isStreaming` 归位）、追问建议卡片（`post_chat_followup`）
+   * 还没到达的这段窗口——它是后端另起的一次独立 LLM 调用，没有这个信号的话
+   * UI 在这段时间什么反应都没有，用户会以为整个会话卡死了。 */
+  awaitingFollowup: Record<string, boolean>
   /**
    * 每个会话的服务端等待消息队列快照；没有快照时读取方兜底 EMPTY_SESSION_QUEUE。
    * 只由服务端快照驱动，客户端不在这里做乐观增删（revision 门控见 setQueueSnapshot）。
@@ -88,6 +92,7 @@ interface ChatState extends ClientAwareState {
   markInterrupted: (sessionId: string) => void
   markFailed: (sessionId: string) => void
   setStreaming: (sessionId: string, streaming: boolean) => void
+  setAwaitingFollowup: (sessionId: string, awaiting: boolean) => void
   markBackendRunStarted: (sessionId: string) => void
   markPlanUpdatedLive: (sessionId: string) => void
   setCompactionPending: (sessionId: string, pending: boolean) => void
@@ -590,6 +595,7 @@ export const useChatStore = create<ChatState>()((set) => ({
   workflowRuns: {},
   activeCompactions: {},
   pendingCompactions: {},
+  awaitingFollowup: {},
   queues: {},
 
   addUserMessage: (sessionId, content, clientRequestId) => {
@@ -788,6 +794,12 @@ export const useChatStore = create<ChatState>()((set) => ({
     if (!streaming) endStream(sessionId)
     set((state) => ({
       isStreaming: { ...state.isStreaming, [sessionId]: streaming },
+    }))
+  },
+
+  setAwaitingFollowup: (sessionId, awaiting) => {
+    set((state) => ({
+      awaitingFollowup: { ...state.awaitingFollowup, [sessionId]: awaiting },
     }))
   },
 

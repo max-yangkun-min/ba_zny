@@ -70,6 +70,123 @@ describe("useTypewriterReveal", () => {
     expect(result.current.isRevealing).toBe(false)
   })
 
+  it("上一段内容追平之后、真正的新内容隔了很久才到达时，不会把这段新内容的显示速度拖到几乎按最低速播完——回归用例：真实长会话里工具调用/纯 reasoning 造成的静默会拉开真实到达间隔，若照单全收地拿这段间隔去估算速度，静默后紧跟着到达的最后一段内容会被算成'需要好几分钟才能读完'那么慢，表现为生成早就结束、气泡却还在慢慢吐字", () => {
+    const rafQueue = new Map<number, (ts: number) => void>()
+    let nextHandle = 1
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        const handle = nextHandle++
+        rafQueue.set(handle, cb)
+        return handle
+      })
+    const cancelSpy = vi
+      .spyOn(window, "cancelAnimationFrame")
+      .mockImplementation((handle: number) => {
+        rafQueue.delete(handle)
+      })
+    const fireQueuedTick = (ts: number) => {
+      const [[handle, cb]] = rafQueue
+      rafQueue.delete(handle)
+      act(() => cb(ts))
+    }
+
+    const original = "第一段内容".repeat(40) // 200 字，追平只需要一帧巨大的 dt 就能整段贴平
+    const { result, rerender } = renderHook(
+      ({ text }: { text: string }) => useTypewriterReveal(text, true, "a1"),
+      { initialProps: { text: "第" } },
+    )
+    rerender({ text: original })
+    expect(result.current.displayedText).not.toBe(original)
+
+    // 第一帧：真正记录下"上一次到达"的时间戳。
+    fireQueuedTick(0)
+    // 很久之后才轮到下一帧执行（比如标签页被浏览器限流、或者单纯这一帧
+    // 隔了很久）——这一帧本身的巨大 dt 会把这一段旧内容直接追平，不牵涉
+    // 到达速度估算，不是本用例要验证的路径。
+    fireQueuedTick(599_984)
+    expect(result.current.displayedText).toBe(original)
+    expect(result.current.isRevealing).toBe(false)
+
+    // 追平之后隔了很久，真正的新内容才到达（工具调用/纯 reasoning 期间的
+    // 静默）——但这一帧本身的 dt（距上一次真正执行的帧）很小，是静默期间
+    // 唯一会影响观感的量：估算速度会不会被这段静默拖垮。
+    const tail = "尾".repeat(1500)
+    act(() => {
+      rerender({ text: original + tail })
+    })
+    fireQueuedTick(600_000)
+
+    // 静默不该让这最后 1500 字被按 REVEAL_MIN_CPS（约每秒 5 个字）播完——
+    // 那样光追平这一段就要 5 分钟。这里按正常帧间隔（16ms）持续推进，断言
+    // 在远小于"按最低速播完"所需时间内就能追平，不含糊地卡一个具体上限。
+    let ts = 600_000
+    let frames = 0
+    const maxFrames = 1000 // 1000 帧 * 16ms ≈ 16 秒，远小于按最低速追平所需的 5 分钟
+    while (result.current.isRevealing && frames < maxFrames) {
+      ts += 16
+      fireQueuedTick(ts)
+      frames += 1
+    }
+    expect(result.current.displayedText).toBe(original + tail)
+    expect(frames).toBeLessThan(maxFrames)
+
+    rafSpy.mockRestore()
+    cancelSpy.mockRestore()
+  })
+
+  it("一次性到达一大段积压内容（比如工具调用后的收尾长文）不会被固定速度上限锁住——回归用例：真实长会话（两三万字）里追问卡片等 UI 依赖'已经追平'这个信号，按旧的固定 REVEAL_MAX_CPS 播完要两分钟左右，新内容一次到达就该按积压量加速追平，不能让积压量决定要播多久", () => {
+    const rafQueue = new Map<number, (ts: number) => void>()
+    let nextHandle = 1
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        const handle = nextHandle++
+        rafQueue.set(handle, cb)
+        return handle
+      })
+    const cancelSpy = vi
+      .spyOn(window, "cancelAnimationFrame")
+      .mockImplementation((handle: number) => {
+        rafQueue.delete(handle)
+      })
+    const fireQueuedTick = (ts: number) => {
+      const [[handle, cb]] = rafQueue
+      rafQueue.delete(handle)
+      act(() => cb(ts))
+    }
+
+    const { result, rerender } = renderHook(
+      ({ text }: { text: string }) => useTypewriterReveal(text, true, "a1"),
+      { initialProps: { text: "第" } },
+    )
+    // 建立起正常的估算速度：几帧、每帧到达量不大，模拟真实逐字流式。
+    rerender({ text: "第一二三四" })
+    fireQueuedTick(0)
+    fireQueuedTick(16)
+
+    // 一次性到达一大段积压内容——两万多字，模拟工具调用/长时间静默后的
+    // 收尾大段文本。
+    const bigBurst = "尾".repeat(24000)
+    act(() => {
+      rerender({ text: `第一二三四${bigBurst}` })
+    })
+
+    let ts = 16
+    let frames = 0
+    const maxFrames = 300 // 300 帧 * 16ms ≈ 4.8 秒，远小于按旧固定上限追平所需的两分钟
+    while (result.current.isRevealing && frames < maxFrames) {
+      ts += 16
+      fireQueuedTick(ts)
+      frames += 1
+    }
+    expect(result.current.displayedText).toBe(`第一二三四${bigBurst}`)
+    expect(frames).toBeLessThan(maxFrames)
+
+    rafSpy.mockRestore()
+    cancelSpy.mockRestore()
+  })
+
   it("非实时直播（历史/回放）永远整段显示，不会被截断", () => {
     const longText = "很长的历史消息".repeat(10)
     const { result } = renderHook(() => useTypewriterReveal(longText, false, "h1"))
@@ -189,6 +306,54 @@ describe("useTypewriterReveal", () => {
     // 没有永久卡死：一旦轮到执行，确实往前推进了显示内容。
     expect(result.current.displayedText.length).toBeGreaterThan(1)
     expect(result.current.displayedText).not.toBe("第")
+
+    rafSpy.mockRestore()
+    cancelSpy.mockRestore()
+  })
+
+  it("推进步数刚好落在 emoji 这类代理对中间时，不切出孤立的高代理项——回归用例：JS 字符串按 UTF-16 code unit 计数/切片，emoji 之类的字符占两个 code unit，整数步进的推进量没有 codepoint 边界感知，切在代理对中间会渲染出一帧损坏字符", () => {
+    const rafQueue = new Map<number, (ts: number) => void>()
+    let nextHandle = 1
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        const handle = nextHandle++
+        rafQueue.set(handle, cb)
+        return handle
+      })
+    const cancelSpy = vi
+      .spyOn(window, "cancelAnimationFrame")
+      .mockImplementation((handle: number) => {
+        rafQueue.delete(handle)
+      })
+    const fireQueuedTick = (ts: number) => {
+      const [[handle, cb]] = rafQueue
+      rafQueue.delete(handle)
+      act(() => cb(ts))
+    }
+
+    const emoji = "😀" // 一对代理项，字符串下标里占 2 个 code unit
+    const { result, rerender } = renderHook(
+      ({ text }: { text: string }) => useTypewriterReveal(text, true, "a1"),
+      { initialProps: { text: "第" } },
+    )
+    rerender({ text: `第${emoji}后续文字` })
+
+    // 默认 cps=18、首帧 dt 取默认值 16ms，advance 算出来正好是 1——第一帧
+    // 推进到"第"之后、代理对的高代理项那个位置。
+    fireQueuedTick(0)
+    // 绝不能是孤立的高代理项：要么还没显示这个字符（回退到"第"），要么
+    // 已经把这一对代理项完整放出来了。
+    expect([...result.current.displayedText]).not.toContain(emoji[0])
+    expect(result.current.displayedText === "第" || result.current.displayedText.includes(emoji)).toBe(true)
+
+    // 继续推进，最终这一对代理项必须完整、正确地显示出来。
+    let ts = 0
+    for (let i = 0; i < 20 && result.current.isRevealing; i += 1) {
+      ts += 16
+      fireQueuedTick(ts)
+    }
+    expect(result.current.displayedText).toBe(`第${emoji}后续文字`)
 
     rafSpy.mockRestore()
     cancelSpy.mockRestore()
