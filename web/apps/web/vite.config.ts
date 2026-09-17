@@ -4,11 +4,15 @@ import react from "@vitejs/plugin-react"
 import { defineConfig } from "vite"
 import { firstScreenReport } from "./vite-plugins/first-screen-report"
 import { keepRegExpFeatureDetectionPlugin } from "./vite-plugins/keep-regexp-feature-detection"
+import { resolveBrowserTarget } from "./vite-plugins/legacy-browsers"
 import { webdavDevPlugin } from "./vite-plugins/webdav-dev-plugin"
 
 // 开发代理目标在 Vite 进程侧决定；浏览器仍请求同源 /api、/socket.io。
 // 这与产品里的后端地址选择是不同入口——后者已下线，前端不再有地址覆盖能力。
 const backendUrl = process.env.VITE_BACKEND_URL || "http://localhost:8020"
+
+// 默认 chrome103；VITE_LEGACY_BROWSERS=1 时降到 Chromium 90 / Firefox 78，见 docs/legacy-browser-build.md。
+const browserTarget = resolveBrowserTarget()
 
 export default defineConfig({
   plugins: [
@@ -19,8 +23,8 @@ export default defineConfig({
     firstScreenReport(),
   ],
   build: {
-    target: "chrome103",
-    cssTarget: "chrome103",
+    target: browserTarget,
+    cssTarget: browserTarget,
     rollupOptions: {
       output: {
         manualChunks(id) {
