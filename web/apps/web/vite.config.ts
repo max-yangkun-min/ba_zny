@@ -53,11 +53,6 @@ export default defineConfig({
     strictPort: true,
     allowedHosts: true,
     proxy: {
-      "/api-registry": {
-        target: process.env.VITE_REGISTRY_URL || "http://localhost:8010",
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/api-registry/, "/api"),
-      },
       "/api": {
         target: backendUrl,
         // 浏览器镜像帧流 /api/sessions/{sid}/browser/stream 走 WebSocket，需代理升级请求

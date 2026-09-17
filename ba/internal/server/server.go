@@ -306,7 +306,7 @@ var routes = []route{
 		methods:       []string{http.MethodGet, http.MethodHead},
 		templateOwned: true,
 		excludedPrefixes: []string{
-			"/api", "/frontend_config", "/static", "/socket.io",
+			"/api", "/api-registry", "/frontend_config", "/static", "/socket.io",
 			"/proxy", "/app-proxy", "/ws", "/docs", "/assets",
 		},
 	},

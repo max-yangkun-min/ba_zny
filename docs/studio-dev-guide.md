@@ -56,4 +56,4 @@ web/apps/web/src/components/studio/
 
 ## API 代理
 
-开发时 Vite 将 `/api-registry` 代理到 skill_registry 服务（默认 `http://localhost:8010`），可通过 `VITE_REGISTRY_URL` 环境变量覆盖。
+能力中心（skill_registry / Blade Hub）的请求统一走 `/api/registry/*`，和其它 `/api/*` 一样由 Vite 代理到 BA 后端，再由后端带 registry token 转发。开发与生产是同一条链路；BA 后端需要配置好 Hub 地址（`BLADE_SERVICE_HUB_URL`）。

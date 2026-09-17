@@ -13,7 +13,10 @@ import type {
 import type { ToolResource } from "../../schemas/studio/tool"
 import type { BladeClient } from "@blade-hq/agent-client"
 
-export const REGISTRY_PREFIX = "/api-registry"
+// 走 /api/registry 而不是 /api-registry：生产形态的 nginx（runtime 模板、集群、app-localhost）
+// 只把 /api/ 转给后端，/api-registry/* 会落进 SPA 兜底拿到 200 + index.html，
+// 前端静默失败（#2823）。后端两个前缀是同一批 handler，走 /api/ 下的这一个即可。
+export const REGISTRY_PREFIX = "/api/registry"
 
 const API_TO_FRONTEND_TYPE: Record<string, string> = {
   tool: "tools",

@@ -88,7 +88,7 @@ export interface NetdiskRefreshSummary {
   errors?: { path: string; error: string }[]
 }
 
-/** bh DocumentOut（经 /api-registry/kb/{id}/documents 透传）。 */
+/** bh DocumentOut（经 /api/registry/kb/{id}/documents 透传）。 */
 export interface KnowledgeBaseDocument {
   id: number
   kb_id?: number

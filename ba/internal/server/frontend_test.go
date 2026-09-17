@@ -117,7 +117,10 @@ func TestFrontendHandlerUnavailableWithoutBuild(t *testing.T) {
 // HTML looks like a successful page load to the client.
 func TestSPAFallbackExcludesDynamicPrefixes(t *testing.T) {
 	candidate := routeByName(t, "spa_fallback")
-	for _, path := range []string{"/api/typo", "/api", "/frontend_config/settings.json", "/static/x.js"} {
+	// /api-registry is the legacy registry prefix (#2823): no nginx config forwards
+	// it, so it lands here. It is not under "/api/" by segment, and without its own
+	// entry the client received the app shell with 200 instead of a JSON 404.
+	for _, path := range []string{"/api/typo", "/api", "/api-registry/skills/orgs", "/api-registry", "/frontend_config/settings.json", "/static/x.js"} {
 		if _, ok := matchRoute(candidate, path); ok {
 			t.Fatalf("path=%q must not be claimed by the SPA fallback", path)
 		}
