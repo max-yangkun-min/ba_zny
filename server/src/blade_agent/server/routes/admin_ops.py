@@ -5,11 +5,13 @@ from __future__ import annotations
 # pyright: reportArgumentType=false, reportGeneralTypeIssues=false, reportAttributeAccessIssue=false
 
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from typing import Any
+from collections.abc import Iterable
 
 import sqlalchemy as sa
+from sqlalchemy.orm import load_only
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
@@ -75,10 +77,25 @@ def _session_dict(row: SessionRow) -> dict[str, Any]:
         "updated_at": row.updated_at,
     }
 
-def _session_in_range(db, session_id: str, lo: datetime | None, hi: datetime | None) -> bool:
+def _load_sessions(db, ids: Iterable[str]) -> dict[str, SessionRow]:
+    # Bound IN parameters and avoid loading large session JSON fields.
+    unique_ids = list(dict.fromkeys(ids))
+    sessions = {}
+    for offset in range(0, len(unique_ids), 500):
+        rows = db.scalars(
+            sa.select(SessionRow)
+            .options(load_only(SessionRow.id, SessionRow.intent, SessionRow.user_id,
+                               SessionRow.created_at, SessionRow.updated_at))
+            .where(SessionRow.id.in_(unique_ids[offset:offset + 500]))
+        ).all()
+        sessions.update((row.id, row) for row in rows)
+    return sessions
+
+
+def _session_in_range(sessions: dict[str, SessionRow], session_id: str, lo: datetime | None, hi: datetime | None) -> bool:
     if lo is None and hi is None:
         return True
-    row = db.get(SessionRow, session_id)
+    row = sessions.get(session_id)
     if row is None:
         return False
     try:
@@ -128,7 +145,8 @@ def overview(
                     OpsSessionAnalysis.batch_id == latest.id
                 )
             ).all()
-            rows = [r for r in rows if _session_in_range(db, r.session_id, lo, hi)]
+            sessions = _load_sessions(db, (r.session_id for r in rows)) if lo or hi else {}
+            rows = [r for r in rows if _session_in_range(sessions, r.session_id, lo, hi)]
             total, inspected = len(rows), sum(bool(r.inspected) for r in rows)
         return {
             "analyzed": bool(latest),
@@ -185,21 +203,21 @@ def capabilities(
     sessions: dict[str, set[str]] = {}
     store = _store()
     with store._sessionmaker() as db:
-        batches = db.scalars(
-            sa.select(OpsBatch).where(OpsBatch.status == "completed")
+        rows = db.scalars(
+            sa.select(OpsSessionAnalysis)
+            .join(OpsBatch, OpsBatch.id == OpsSessionAnalysis.batch_id)
+            .where(OpsBatch.status == "completed")
         ).all()
-        for batch in batches:
-            for row in db.scalars(
-                sa.select(OpsSessionAnalysis).where(
-                    OpsSessionAnalysis.batch_id == batch.id
-                )
-            ).all():
-                for capability in _json(row.capabilities_json, []):
-                    name = str(capability)
-                    session_set = sessions.setdefault(name, set())
-                    if _session_in_range(db, row.session_id, lo, hi) and row.session_id not in session_set:
-                        counter[name] += 1
-                        session_set.add(row.session_id)
+        session_rows = _load_sessions(db, (r.session_id for r in rows)) if lo or hi else {}
+        for row in rows:
+            if not _session_in_range(session_rows, row.session_id, lo, hi):
+                continue
+            for capability in _json(row.capabilities_json, []):
+                name = str(capability)
+                session_set = sessions.setdefault(name, set())
+                if row.session_id not in session_set:
+                    counter[name] += 1
+                    session_set.add(row.session_id)
     # Keep known low/zero-use platform capabilities visible.
     for name in ("mcp2cli", "langchain2cli"):
         counter.setdefault(name, 0)
@@ -228,33 +246,25 @@ def _drilldown(kind: str, name: str, start: str | None, end: str | None):
     ids: set[str] = set()
     with store._sessionmaker() as db:
         if kind == "task":
-            links = db.execute(
-                sa.select(OpsSessionTag, OpsBatch)
+            ids = set(db.scalars(
+                sa.select(OpsSessionTag.session_id)
                 .join(OpsBatch, OpsBatch.id == OpsSessionTag.batch_id)
                 .join(OpsTag, OpsTag.id == OpsSessionTag.tag_id)
-                .where(OpsTag.type == "task", OpsTag.name == name)
-            ).all()
-            ids = {
-                link.session_id
-                for link, batch in links
-                if batch.status == "completed" and _session_in_range(db, link.session_id, lo, hi)
-
-            }
+                .where(OpsTag.type == "task", OpsTag.name == name, OpsBatch.status == "completed")
+            ).all())
         else:
-            rows = db.execute(
-                sa.select(OpsSessionAnalysis, OpsBatch)
+            rows = db.scalars(
+                sa.select(OpsSessionAnalysis)
                 .join(OpsBatch, OpsBatch.id == OpsSessionAnalysis.batch_id)
                 .where(OpsBatch.status == "completed")
             ).all()
-            for row, batch in rows:
-                if (
-                    not _session_in_range(db, row.session_id, lo, hi)
-                    or batch.status != "completed"
-                ):
-                    continue
-                if name in [str(value) for value in _json(row.capabilities_json, [])]:
-                    ids.add(row.session_id)
-        return {"items": _session_list(db, sorted(ids))}
+            ids = {
+                str(row.session_id) for row in rows
+                if name in [str(value) for value in _json(row.capabilities_json, [])]
+            }
+        session_rows = _load_sessions(db, sorted(ids))
+        ids = {sid for sid in ids if _session_in_range(session_rows, sid, lo, hi)}
+        return {"items": _session_list(session_rows, sorted(ids))}
 
 
 @router.get("/tasks/{name}/sessions")
@@ -287,15 +297,18 @@ def _aggregate_labels(tag_type: str, start: str | None, end: str | None):
             t.id: t
             for t in db.scalars(sa.select(OpsTag).where(OpsTag.type == tag_type)).all()
         }
-        for link in db.execute(
+        links = db.execute(
             sa.select(OpsSessionTag, OpsBatch).join(
                 OpsBatch, OpsBatch.id == OpsSessionTag.batch_id
-            )
-        ).all():
+            ).join(OpsTag, OpsTag.id == OpsSessionTag.tag_id)
+            .where(OpsBatch.status == "completed", OpsTag.type == tag_type)
+        ).all()
+        session_rows = _load_sessions(db, (link.session_id for link, _ in links)) if lo or hi else {}
+        for link in links:
             assoc, batch = link
             if (
                 batch.status != "completed"
-                or not _session_in_range(db, assoc.session_id, lo, hi)
+                or not _session_in_range(session_rows, assoc.session_id, lo, hi)
             ):
                 continue
             tag = tags.get(assoc.tag_id)
@@ -322,25 +335,27 @@ def issues(
     items = []
     store = _store()
     with store._sessionmaker() as db:
-        for issue in db.scalars(
-            sa.select(OpsIssue).order_by(OpsIssue.impact_count.desc())
-        ).all():
-            batch = db.get(OpsBatch, issue.batch_id)
-            if (
-                not batch
-                or batch.status != "completed"
-            ):
-                continue
-            tag = db.get(OpsTag, issue.tag_id) if issue.tag_id else None
-            ids = [
-                x
-                for x in db.scalars(
-                    sa.select(OpsIssueSession.session_id).where(
-                        OpsIssueSession.issue_id == issue.id
-                    )
-                ).all()
-            ]
-            ids = [sid for sid in ids if _session_in_range(db, sid, lo, hi)]
+        issue_rows = db.execute(
+            sa.select(OpsIssue, OpsTag)
+            .join(OpsBatch, OpsBatch.id == OpsIssue.batch_id)
+            .outerjoin(OpsTag, OpsTag.id == OpsIssue.tag_id)
+            .where(OpsBatch.status == "completed")
+            .order_by(OpsIssue.impact_count.desc())
+        ).all()
+        links = db.execute(
+            sa.select(OpsIssueSession.issue_id, OpsIssueSession.session_id)
+            .join(OpsIssue, OpsIssue.id == OpsIssueSession.issue_id)
+            .join(OpsBatch, OpsBatch.id == OpsIssue.batch_id)
+            .where(OpsBatch.status == "completed")
+            .order_by(OpsIssueSession.issue_id, OpsIssueSession.session_id)
+        ).all()
+        session_rows = _load_sessions(db, (sid for _, sid in links))
+        issue_sessions: dict[int, list[str]] = defaultdict(list)
+        for issue_id, sid in links:
+            if _session_in_range(session_rows, sid, lo, hi):
+                issue_sessions[issue_id].append(sid)
+        for issue, tag in issue_rows:
+            ids = issue_sessions[issue.id]
             if not ids and (lo or hi):
                 continue
             items.append(
@@ -351,7 +366,7 @@ def issues(
                     "root_cause": issue.root_cause,
                     "verification": issue.verification,
                     "impact_count": issue.impact_count,
-                    "sessions": _session_list(db, ids),
+                    "sessions": _session_list(session_rows, ids),
                 }
             )
     return {"items": items}
@@ -370,13 +385,14 @@ def detours(
         rows = db.execute(
             sa.select(OpsSessionAnalysis, OpsBatch)
             .join(OpsBatch, OpsBatch.id == OpsSessionAnalysis.batch_id)
-            .where(OpsSessionAnalysis.detour.is_(True))
+            .where(OpsSessionAnalysis.detour.is_(True), OpsBatch.status == "completed")
         ).all()
+        session_rows = _load_sessions(db, (row.session_id for row, _ in rows))
         for row, batch in rows:
             if (
-                batch.status == "completed" and _session_in_range(db, row.session_id, lo, hi)
+                batch.status == "completed" and _session_in_range(session_rows, row.session_id, lo, hi)
             ):
-                session = db.get(SessionRow, row.session_id)
+                session = session_rows.get(row.session_id)
                 if session:
                     items.append(
                         {
@@ -423,8 +439,8 @@ def issue_failures(issue_id: int, _: AuthenticatedUser = Depends(_require_admin)
         }
 
 
-def _session_list(db, ids: list[str]):
-    return [_session_dict(row) for sid in ids if (row := db.get(SessionRow, sid))]
+def _session_list(sessions: dict[str, SessionRow], ids: list[str]):
+    return [_session_dict(row) for sid in ids if (row := sessions.get(sid))]
 
 
 @router.get("/compare")
@@ -441,29 +457,40 @@ def compare(
             .where(OpsBatch.status == "completed")
             .order_by(OpsBatch.started_at.asc())
         ).all()
+        analysis_rows = db.scalars(
+            sa.select(OpsSessionAnalysis)
+            .join(OpsBatch, OpsBatch.id == OpsSessionAnalysis.batch_id)
+            .where(OpsBatch.status == "completed")
+        ).all()
+        session_rows = _load_sessions(db, (r.session_id for r in analysis_rows)) if lo or hi else {}
+        by_batch: dict[str, list[OpsSessionAnalysis]] = defaultdict(list)
+        for row in analysis_rows:
+            if _session_in_range(session_rows, row.session_id, lo, hi):
+                by_batch[row.batch_id].append(row)
+        failures = db.execute(
+            sa.select(OpsFailureEvent.batch_id, OpsFailureEvent.session_id,
+                      sa.func.count(OpsFailureEvent.id))
+            .join(OpsBatch, OpsBatch.id == OpsFailureEvent.batch_id)
+            .join(OpsSessionAnalysis, sa.and_(
+                OpsSessionAnalysis.batch_id == OpsFailureEvent.batch_id,
+                OpsSessionAnalysis.session_id == OpsFailureEvent.session_id,
+            ))
+            .where(OpsBatch.status == "completed")
+            .group_by(OpsFailureEvent.batch_id, OpsFailureEvent.session_id)
+        ).all()
+        failure_counts: Counter[str] = Counter()
+        failed_sessions: Counter[str] = Counter()
+        for batch_id, sid, count in failures:
+            if _session_in_range(session_rows, sid, lo, hi):
+                failure_counts[batch_id] += count
+                failed_sessions[batch_id] += 1
         result = []
         for batch in batches:
-            rows = db.scalars(
-                sa.select(OpsSessionAnalysis).where(
-                    OpsSessionAnalysis.batch_id == batch.id
-                )
-            ).all()
-            rows = [r for r in rows if _session_in_range(db, r.session_id, lo, hi)]
+            rows = by_batch[batch.id]
             if not rows and (lo or hi):
                 continue
-            failure_count = (
-                db.scalar(sa.select(sa.func.count(OpsFailureEvent.id)).where(
-                    OpsFailureEvent.batch_id == batch.id,
-                    OpsFailureEvent.session_id.in_([r.session_id for r in rows]),
-                ))
-                or 0
-            )
-            failed_session_count = db.scalar(
-                sa.select(sa.func.count(sa.distinct(OpsFailureEvent.session_id))).where(
-                    OpsFailureEvent.batch_id == batch.id,
-                    OpsFailureEvent.session_id.in_([r.session_id for r in rows]),
-                )
-            ) or 0
+            failure_count = failure_counts[batch.id]
+            failed_session_count = failed_sessions[batch.id]
             result.append(
                 {
                     "batch_id": batch.id,
