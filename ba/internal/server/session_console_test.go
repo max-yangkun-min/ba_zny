@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessionconsole"
 	bladeauth "github.com/blade-hq/blade-oauth/sdk/go"
 	_ "modernc.org/sqlite"
 	"net/http"
@@ -52,13 +53,28 @@ func TestConsoleAdminDecisionAndRouteGates(t *testing.T) {
 	h.identity = func(context.Context, *http.Request) (string, *bladeauth.Claims, error) {
 		return "ordinary", &bladeauth.Claims{IsAdmin: &no}, nil
 	}
-	for _, path := range []string{"/api/sessions/console/users", "/api/sessions/console/snapshot", "/api/sessions/console/opaque/series"} {
+	for _, path := range []string{"/api/sessions/console/sandboxes", "/api/sessions/console/users", "/api/sessions/console/snapshot", "/api/sessions/console/opaque/series"} {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 		if w.Code != 403 {
 			t.Fatalf("%s: %d", path, w.Code)
 		}
 	}
+	h.service = &sessionconsole.Service{}
+	h.identity = func(context.Context, *http.Request) (string, *bladeauth.Claims, error) {
+		return "admin", &bladeauth.Claims{IsAdmin: &yes}, nil
+	}
+	for _, tc := range []struct {
+		query string
+		code  int
+	}{{"?target_user_id=all", 200}, {"?run_state=completed", 422}, {"?page_size=101", 422}, {"?node_id=another", 409}} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "/api/sessions/console/sandboxes"+tc.query, nil))
+		if w.Code != tc.code {
+			t.Fatalf("sandbox %s: %d %s", tc.query, w.Code, w.Body.String())
+		}
+	}
+
 	h.identity = func(context.Context, *http.Request) (string, *bladeauth.Claims, error) {
 		return "", nil, auth.ErrUnauthorized
 	}
@@ -69,7 +85,7 @@ func TestConsoleAdminDecisionAndRouteGates(t *testing.T) {
 	}
 }
 func TestConsoleRoutesExplicitlyOwned(t *testing.T) {
-	for _, path := range []string{"/api/sessions/console", "/api/sessions/console/users", "/api/sessions/console/snapshot", "/api/sessions/console/id/series"} {
+	for _, path := range []string{"/api/sessions/console/sandboxes", "/api/sessions/console", "/api/sessions/console/users", "/api/sessions/console/snapshot", "/api/sessions/console/id/series"} {
 		r := httptest.NewRequest("GET", path, nil)
 		found := false
 		for _, candidate := range routes {

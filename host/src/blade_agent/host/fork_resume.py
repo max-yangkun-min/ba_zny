@@ -23,6 +23,7 @@ from .knowledge_base import KnowledgeBaseSelection
 from .orchestrator import ChatRequest, ChatResult
 from .sessions import SessionStatus, is_daemon_backed
 from .sessions.activity_lease import sandbox_activity
+from .sessions.console_selection import load_history_with_selection
 from .tool_host import MutableLoopToolRegistry
 
 logger = logging.getLogger(__name__)
@@ -151,7 +152,9 @@ class ForkResumeMixin:
                 )
                 if pause_state is not None and pause_state.session_id == session_id:
                     pre_chat_history = await asyncio.to_thread(
-                        self._session_manager.history_store, session_id
+                        load_history_with_selection, self._session_manager, session_id,
+                        model_override or session_model, reasoning_level_override, thinking_override,
+                        runtime_binding is not None and runtime_binding.runtime_type == "sandbox",
                     )
                     interaction_start = len(pre_chat_history.entries())
                     result = await self._resume_child_fork(
@@ -186,7 +189,9 @@ class ForkResumeMixin:
                     )
                     return result
                 pre_chat_history = await asyncio.to_thread(
-                    self._session_manager.history_store, session_id
+                    load_history_with_selection, self._session_manager, session_id,
+                    model_override or session_model, reasoning_level_override, thinking_override,
+                    runtime_binding is not None and runtime_binding.runtime_type == "sandbox",
                 )
                 loop_name = (
                     self._lookup_loop_name_for_tool_call(session_id, str(tool_call_id))
@@ -211,7 +216,9 @@ class ForkResumeMixin:
 
             if pre_chat_history is None:
                 pre_chat_history = await asyncio.to_thread(
-                    self._session_manager.history_store, session_id
+                    load_history_with_selection, self._session_manager, session_id,
+                    model_override or session_model, reasoning_level_override, thinking_override,
+                    runtime_binding is not None and runtime_binding.runtime_type == "sandbox",
                 )
             pre_history_entries = pre_chat_history.entries(
                 branch_tip=next_branch_tip

@@ -167,6 +167,7 @@ const (
 
 var routes = []route{
 	{path: "/api/sessions/console", methods: []string{http.MethodGet}},
+	{path: "/api/sessions/console/sandboxes", methods: []string{http.MethodGet}},
 	{path: "/api/sessions/console/users", methods: []string{http.MethodGet}},
 	{path: "/api/sessions/console/snapshot", methods: []string{http.MethodGet}},
 	{path: "/api/sessions/console/{console_id}/series", methods: []string{http.MethodGet}},
@@ -870,7 +871,7 @@ func Run(args []string) error {
 		oauthConfig = oauth
 	}
 	nodeID := sandboxports.ResolveHostID()
-	dockerMetrics, dockerErr := sandboxmetrics.New(nodeID)
+	dockerMetrics, dockerErr := sandboxmetrics.New(nodeID, configuration.Workspace)
 	var consoleSampler sessionconsole.Sampler
 	if dockerErr == nil {
 		consoleSampler = dockerMetrics
@@ -1093,7 +1094,7 @@ func Run(args []string) error {
 	}
 	for i := range activeRoutes {
 		switch activeRoutes[i].path {
-		case "/api/sessions/console", "/api/sessions/console/users", "/api/sessions/console/snapshot", "/api/sessions/console/{console_id}/series":
+		case "/api/sessions/console", "/api/sessions/console/sandboxes", "/api/sessions/console/users", "/api/sessions/console/snapshot", "/api/sessions/console/{console_id}/series":
 			activeRoutes[i].handler = consoleHandler
 		case extraInfoByTaskPath, extraInfoPostPath, extraInfoGetPath:
 			activeRoutes[i].handler = extraInfoHandler

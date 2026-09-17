@@ -21,10 +21,10 @@ func TestReadOnlySamplingCountersAndUnknownFirstSample(t *testing.T) {
 		}
 		switch {
 		case r.URL.Path == "/containers/json":
-			if !strings.Contains(r.URL.Query().Get("filters"), "blade.host_id=node") {
-				t.Error("missing ownership filter")
+			if !strings.Contains(r.URL.Query().Get("filters"), "blade.sandbox_type") {
+				t.Error("missing sandbox filter")
 			}
-			json.NewEncoder(w).Encode([]any{map[string]any{"Id": "c", "State": "running", "Labels": map[string]string{"blade.user_id": "u", "blade.persistent": "true"}}})
+			json.NewEncoder(w).Encode([]any{map[string]any{"Id": "c", "State": "running", "Labels": map[string]string{"blade.host_id": "node", "blade.user_id": "u", "blade.persistent": "true"}}})
 		case strings.HasSuffix(r.URL.Path, "/stats"):
 			json.NewEncoder(w).Encode(map[string]any{"read": stamp, "cpu_stats": map[string]any{"cpu_usage": map[string]any{"total_usage": cpu}}, "memory_stats": map[string]any{"usage": 1000, "stats": map[string]uint64{"inactive_file": 100}}, "blkio_stats": map[string]any{"io_service_bytes_recursive": []any{map[string]any{"Op": "Read", "Value": cpu}}}})
 		case r.URL.Path == "/containers/c/json":
@@ -55,5 +55,36 @@ func TestReadOnlySamplingCountersAndUnknownFirstSample(t *testing.T) {
 	}
 	if calls != 5 {
 		t.Fatal(calls)
+	}
+}
+
+func TestLegacyOwnershipRequiresDeploymentMountAndUser(t *testing.T) {
+	fixtures := `[
+      {"Id":"ours","State":"exited","Labels":{"blade.host_id":"node"}},
+      {"Id":"legacy","State":"exited","Labels":{"blade.persistent":"true","blade.user_id":"u"},"Mounts":[{"Source":"/deployment/workspace/.builtin-skills","Destination":"/root/.agents/skills"}]},
+      {"Id":"other-node","State":"exited","Labels":{"blade.host_id":"other","blade.persistent":"true","blade.user_id":"u"},"Mounts":[{"Source":"/deployment/workspace/.builtin-skills","Destination":"/root/.agents/skills"}]},
+      {"Id":"other-mount","State":"exited","Labels":{"blade.persistent":"true","blade.user_id":"u"},"Mounts":[{"Source":"/another/workspace/.builtin-skills","Destination":"/root/.agents/skills"}]},
+      {"Id":"no-user","State":"exited","Labels":{"blade.persistent":"true"},"Mounts":[{"Source":"/deployment/workspace/.builtin-skills","Destination":"/root/.agents/skills"}]},
+      {"Id":"deploy","State":"exited","Labels":{"blade.host_id":"node","blade.deploy":"true"}}
+    ]`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/containers/json" {
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+		w.Write([]byte(fixtures))
+	}))
+	defer server.Close()
+	c := &Client{http: server.Client(), base: server.URL, node: "node", hostWorkspace: "/deployment/workspace", previous: map[string]counters{}}
+	got, err := c.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].ID != "ours" || got[1].ID != "legacy" {
+		t.Fatalf("ownership leaked or lost: %+v", got)
+	}
+	c.hostWorkspace = ""
+	got, err = c.Collect(context.Background())
+	if err != nil || len(got) != 1 || got[0].ID != "ours" {
+		t.Fatalf("unknown mount must fail closed: %+v %v", got, err)
 	}
 }

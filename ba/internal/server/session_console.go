@@ -126,11 +126,19 @@ func (h *sessionConsoleHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 	if state == "" {
 		state = q.Get("filter")
 	}
-	switch state {
-	case "", "all", "running", "live", "stale", "waiting", "completed", "failed", "interrupted", "active", "error":
-	default:
-		writeSearchProblem(w, 422, "无效的状态筛选")
+	sandboxView := route == "/api/sessions/console/sandboxes"
+	switch {
+	case sandboxView && (state == "" || state == "all" || state == "running" || state == "sleeping" || state == "other"):
+	case sandboxView:
+		writeSearchProblem(w, 422, "无效的沙盒状态筛选")
 		return
+	default:
+		switch state {
+		case "", "all", "running", "live", "stale", "waiting", "completed", "failed", "interrupted", "active", "error":
+		default:
+			writeSearchProblem(w, 422, "无效的状态筛选")
+			return
+		}
 	}
 	size, page := 24, 1
 	for key, dst := range map[string]*int{"page": &page, "page_size": &size} {
@@ -167,6 +175,10 @@ func (h *sessionConsoleHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 	}
 	if size < 1 || size > 100 {
 		writeSearchProblem(w, 422, "每页数量应为 1–100")
+		return
+	}
+	if sandboxView {
+		writeSearchJSON(w, 200, h.service.SandboxView(sessionconsole.Options{User: target, AllUsers: target == "all", Query: q.Get("q"), State: state, Page: page, Size: size, Presentation: q.Get("presentation") == "true"}))
 		return
 	}
 	view := h.service.View(sessionconsole.Options{User: target, AllUsers: admin && target == "all", Query: q.Get("q"), State: state, Page: page, Size: size, Offset: exactOffset, Today: !list, Presentation: q.Get("presentation") == "true"})

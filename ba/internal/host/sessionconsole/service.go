@@ -18,6 +18,7 @@ type Sampler interface {
 }
 type Service struct {
 	containers     []sandboxmetrics.Container
+	sandboxOwners  map[string]sandboxOwner
 	resourcesError bool
 	missing        Counts
 	resourceAt     time.Time
@@ -150,6 +151,9 @@ func (s *Service) refresh(ctx context.Context) {
 		if items[i].Gap {
 			businessOK = false
 		}
+	}
+	if e = s.store.selections(ctx, items); e != nil {
+		businessOK = false
 	}
 	if e = s.collectCalls(ctx, now); e != nil {
 		businessOK = false
@@ -330,6 +334,7 @@ func (s *Service) View(o Options) Snapshot {
 			it.DisplayName = ""
 			it.Intent = ""
 			it.Model = ""
+			it.Reasoning = ""
 			it.Solution = ""
 		}
 		v.Items = append(v.Items, it)
@@ -393,6 +398,14 @@ func (s *Service) Users() []map[string]string {
 	for _, it := range s.snapshot.Items {
 		users[it.UserID] = map[string]string{"id": it.UserID, "username": it.Username, "display_name": it.DisplayName}
 	}
+	for _, c := range s.containers {
+		if c.UserID != "" {
+			owner := s.sandboxOwners[c.UserID]
+			if _, exists := users[c.UserID]; !exists {
+				users[c.UserID] = map[string]string{"id": c.UserID, "username": owner.Username, "display_name": owner.Name}
+			}
+		}
+	}
 	out := []map[string]string{}
 	for _, v := range users {
 		out = append(out, v)
@@ -415,10 +428,17 @@ func (s *Service) sampleLoop(ctx context.Context) {
 			sampleCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 			containers, err := s.sampler.Collect(sampleCtx)
 			cancel()
+			var owners map[string]sandboxOwner
+			if err == nil {
+				namesCtx, namesCancel := context.WithTimeout(ctx, time.Second)
+				owners = s.sandboxNames(namesCtx, containers)
+				namesCancel()
+			}
 			s.mu.Lock()
 			s.resourcesError = err != nil
 			if err == nil {
 				s.containers = containers
+				s.sandboxOwners = owners
 				s.resourceAt = time.Now().UTC()
 			}
 			s.mu.Unlock()

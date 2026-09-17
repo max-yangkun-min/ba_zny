@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -50,10 +51,12 @@ type counters struct {
 	at               time.Time
 }
 type Client struct {
-	http     *http.Client
-	base     string
-	node     string
-	previous map[string]counters
+	http          *http.Client
+	base          string
+	workspace     string
+	hostWorkspace string
+	node          string
+	previous      map[string]counters
 }
 
 func Opaque(value string) string {
@@ -61,7 +64,7 @@ func Opaque(value string) string {
 	return hex.EncodeToString(sum[:12])
 }
 
-func New(node string) (*Client, error) {
+func New(node, workspace string) (*Client, error) {
 	endpoint := os.Getenv("DOCKER_HOST")
 	if endpoint == "" {
 		endpoint = "unix:///var/run/docker.sock"
@@ -106,7 +109,7 @@ func New(node string) (*Client, error) {
 	default:
 		return nil, fmt.Errorf("unsupported Docker transport %q", u.Scheme)
 	}
-	return &Client{http: &http.Client{Transport: tr, Timeout: time.Second}, base: base, node: node, previous: map[string]counters{}}, nil
+	return &Client{http: &http.Client{Transport: tr, Timeout: time.Second}, base: base, node: node, workspace: workspace, previous: map[string]counters{}}, nil
 }
 func (c *Client) Close() { c.http.CloseIdleConnections() }
 func (c *Client) get(ctx context.Context, path string, out any) error {
@@ -129,6 +132,7 @@ type dockerContainer struct {
 	ID     string `json:"Id"`
 	State  string
 	Labels map[string]string
+	Mounts []struct{ Source, Destination string }
 }
 type stats struct {
 	Read time.Time
@@ -151,13 +155,29 @@ type stats struct {
 }
 
 // Collect is called by exactly one worker. Only containers carrying our node
-// label are read: a Docker daemon can serve several independent deployments.
+// label or an exact deployment mount are read: Docker may host other deployments.
 func (c *Client) Collect(ctx context.Context) ([]Container, error) {
-	filter, _ := json.Marshal(map[string][]string{"label": {"blade.sandbox_type", "blade.host_id=" + c.node}})
+	filter, _ := json.Marshal(map[string][]string{"label": {"blade.sandbox_type"}})
 	var list []dockerContainer
 	if e := c.get(ctx, "/containers/json?all=1&filters="+url.QueryEscape(string(filter)), &list); e != nil {
 		return nil, e
 	}
+	// Legacy persistent sandboxes have no node label. Their exact deployment
+	// mount and user label establish ownership without modifying containers.
+	if c.hostWorkspace == "" && c.workspace != "" {
+		c.resolveWorkspace(ctx)
+	}
+	owned := list[:0]
+	for _, item := range list {
+		if item.Labels["blade.deploy"] == "true" {
+			continue
+		}
+		node := item.Labels["blade.host_id"]
+		if node == c.node || (node == "" && c.ownsLegacy(item)) {
+			owned = append(owned, item)
+		}
+	}
+	list = owned
 	result := make([]Container, len(list))
 	next := make([]counters, len(list))
 	sem := make(chan struct{}, 8)
@@ -254,4 +274,58 @@ func (c *Client) Collect(ctx context.Context) ([]Container, error) {
 	}
 	c.previous = previous
 	return out, nil
+}
+
+// Resolve Docker host paths using the running BA container's bind mounts.
+// Outside a container the configured workspace is already a host path.
+func (c *Client) resolveWorkspace(ctx context.Context) {
+	workspace, err := filepath.Abs(c.workspace)
+	if err != nil {
+		return
+	}
+	if _, err := os.Stat("/.dockerenv"); os.IsNotExist(err) {
+		c.hostWorkspace = workspace
+		return
+	}
+	id := os.Getenv("HOSTNAME")
+	hexID := regexp.MustCompile(`^[a-f0-9]{12,64}$`)
+	if !hexID.MatchString(id) {
+		id = ""
+		data, _ := os.ReadFile("/proc/self/cgroup")
+		id = regexp.MustCompile(`[a-f0-9]{64}`).FindString(string(data))
+		if id == "" {
+			data, _ = os.ReadFile("/proc/self/mountinfo")
+			match := regexp.MustCompile(`/containers/([a-f0-9]{64})/`).FindStringSubmatch(string(data))
+			if len(match) == 2 {
+				id = match[1]
+			}
+		}
+	}
+	if id == "" {
+		return
+	}
+	var self dockerContainer
+	if c.get(ctx, "/containers/"+id+"/json", &self) != nil {
+		return
+	}
+	longest := 0
+	for _, m := range self.Mounts {
+		dest := filepath.Clean(m.Destination)
+		rel, err := filepath.Rel(dest, workspace)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, "../") && len(dest) > longest {
+			c.hostWorkspace = filepath.Join(m.Source, rel)
+			longest = len(dest)
+		}
+	}
+}
+func (c *Client) ownsLegacy(item dockerContainer) bool {
+	if c.hostWorkspace == "" || item.Labels["blade.persistent"] != "true" || item.Labels["blade.user_id"] == "" {
+		return false
+	}
+	for _, m := range item.Mounts {
+		if filepath.Clean(m.Source) == filepath.Join(c.hostWorkspace, ".builtin-skills") && m.Destination == "/root/.agents/skills" {
+			return true
+		}
+	}
+	return false
 }

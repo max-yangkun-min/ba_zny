@@ -477,3 +477,23 @@ async def test_session_route_proxy_streams_request_body(
 
     assert response.status_code == 200
     assert [chunk for chunk in sent_chunks if chunk] == chunks
+
+@pytest.mark.asyncio
+async def test_console_stop_routes_to_owning_worker(monkeypatch, tmp_path):
+    monkeypatch.setenv('BLADE_AGENT_SERVICE_URL','http://127.0.0.1:18020')
+    store=SessionServiceRouteStore(tmp_path/'.sessions.db')
+    store.bind('running-session','http://127.0.0.1:18024')
+    proxy=SessionRouteProxy(store)
+    forwarded=[]
+    async def forward(request,service_url,session_id):
+        forwarded.append((request.method,service_url,session_id))
+        return object()
+    async def local(_):
+        pytest.fail('stop must not execute on the non-owning worker')
+    monkeypatch.setattr(proxy,'_proxy',forward)
+    request=Request({'type':'http','method':'POST','path':'/api/sessions/running-session/stop','query_string':b'','headers':[],'server':('localhost',80),'scheme':'http'})
+    try:
+        await proxy.dispatch(request,local)
+    finally:
+        await proxy.close()
+    assert forwarded==[('POST','http://127.0.0.1:18024','running-session')]

@@ -17,6 +17,8 @@ export type ConsoleCard = {
   username?: string
   display_name?: string
   intent?: string
+  reasoning_level?: string
+  source?: string
   model?: string
   solution_id?: string
   run_state: string
@@ -73,13 +75,13 @@ export function fetchConsole(
     node_id: params.node,
     run_state: params.state,
     q: params.search,
+    presentation: String(params.presentation),
   })
   const cards = params.admin && params.mode === "cards"
   if (params.admin) q.set("target_user_id", params.user)
   if (cards) {
     q.set("page", String(params.page))
     q.set("page_size", String(params.size))
-    q.set("presentation", String(params.presentation))
   } else {
     q.set("limit", String(params.size))
     q.set("offset", String((params.page - 1) * params.size))
@@ -89,24 +91,59 @@ export function fetchConsole(
     { signal },
   )
 }
-export type ResourcePoint = {
-  at: string
-  cpu_cores: number | null
-  memory_bytes: number | null
-}
-export function fetchConsoleSeries(
-  key: string,
-  node: string,
-  signal?: AbortSignal,
-) {
-  return apiFetch<{ resources: Record<string, ResourcePoint[]> }>(
-    `/api/sessions/console/${encodeURIComponent(key)}/series?node_id=${encodeURIComponent(node)}`,
-    { signal },
-  )
-}
-
 export function fetchConsoleUsers(signal?: AbortSignal) {
   return apiFetch<{
     items: { id: string; username: string; display_name: string }[]
   }>("/api/sessions/console/users", { signal })
+}
+
+export type SandboxCard = {
+  key: string
+  id?: string
+  user_id?: string
+  username?: string
+  display_name?: string
+  persistent: boolean
+  resource: SandboxResource
+}
+export type SandboxSnapshot = {
+  node_id: string
+  sampled_at: string
+  status: string
+  items: SandboxCard[]
+  total: number
+  running: number
+  sleeping: number
+  other: number
+  cpu_cores: number
+  memory_bytes: number
+  cpu_samples: number
+  memory_samples: number
+  page: number
+  page_size: number
+}
+export function fetchSandboxes(
+  params: {
+    node: string
+    user: string
+    state: string
+    search: string
+    page: number
+    size: number
+    presentation: boolean
+  },
+  signal?: AbortSignal,
+) {
+  const q = new URLSearchParams({
+    node_id: params.node,
+    target_user_id: params.user,
+    run_state: params.state,
+    q: params.search,
+    page: String(params.page),
+    page_size: String(params.size),
+    presentation: String(params.presentation),
+  })
+  return apiFetch<SandboxSnapshot>(`/api/sessions/console/sandboxes?${q}`, {
+    signal,
+  })
 }

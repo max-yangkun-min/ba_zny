@@ -446,3 +446,28 @@ func reflectJSON(a, b map[string]any) bool {
 	bj, _ := json.Marshal(b)
 	return string(aj) == string(bj)
 }
+
+func TestConsoleSelectionDoesNotChangeConversationBranch(t *testing.T) {
+	root := t.TempDir()
+	data := `{"kind":"message","id":"u","message":{"role":"user","content":"hello"}}
+{"kind":"message","id":"a","parent_id":"u","message":{"role":"assistant","content":"hi"}}
+{"kind":"console_selection","id":"metadata","data":{"model":"chosen"}}
+`
+	if err := os.WriteFile(filepath.Join(root, "session.jsonl"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h, err := ReadHistory(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.ActiveBranch != "a" || *h.ActiveBranchTip() != "a" {
+		t.Fatalf("metadata changed branch: %+v", h)
+	}
+	entries := h.ActiveBranchEntries()
+	if len(entries) != 3 || entries[0].ID != "u" || entries[1].ID != "a" {
+		t.Fatalf("lost conversation: %+v", entries)
+	}
+	if checkpointEntry(h.Entries[2], CheckpointAny) {
+		t.Fatal("metadata became a checkpoint")
+	}
+}

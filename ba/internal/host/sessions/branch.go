@@ -11,8 +11,11 @@ package sessions
 func (h History) ActiveBranchTip() *string {
 	active := ""
 	for _, entry := range h.Entries {
+		if IsDetachedAnnotation(entry.Kind) {
+			continue
+		}
 		switch entry.Kind {
-		case "session_header", "turn_timing", "post_chat_followup", "run_timing":
+		case "session_header":
 			continue
 		case "rewind_marker":
 			// Entry's typed TargetID is empty for a null or missing target,

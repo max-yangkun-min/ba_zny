@@ -29,7 +29,7 @@ SEARCHABLE_MESSAGE_KINDS = frozenset(
     {"message", "planning_summary", "compaction"}
 )
 DETACHED_ANNOTATION_KINDS = frozenset(
-    {"post_chat_followup", "turn_timing", "run_timing"}
+    {"post_chat_followup", "turn_timing", "run_timing", "console_selection"}
 )
 _SYSTEM_REMINDER_RE = re.compile(
     r"^\s*<system-reminder>\s*[\s\S]*?\s*</system-reminder>\s*$",

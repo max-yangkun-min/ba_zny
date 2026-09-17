@@ -27,6 +27,7 @@ type Session struct {
 	Username    string   `json:"username,omitempty"`
 	DisplayName string   `json:"display_name,omitempty"`
 	Intent      string   `json:"intent,omitempty"`
+	Reasoning   string   `json:"reasoning_level,omitempty"`
 	Model       string   `json:"model,omitempty"`
 	Solution    string   `json:"solution_id,omitempty"`
 	Source      string   `json:"source"`

@@ -110,7 +110,7 @@ func historyBranch(entries []Entry, tip string) []Entry {
 }
 
 func checkpointEntry(e Entry, g CheckpointGranularity) bool {
-	if e.Kind == "post_chat_followup" || e.Kind == "turn_timing" || e.Kind == "run_timing" || e.Kind == "session_header" || e.Kind == "rewind_marker" {
+	if IsDetachedAnnotation(e.Kind) || e.Kind == "session_header" || e.Kind == "rewind_marker" {
 		return false
 	}
 	if g == CheckpointAny {

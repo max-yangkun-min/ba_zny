@@ -54,6 +54,7 @@ func openStore(workspace, node string) (*store, error) {
 	for _, q := range []string{
 		`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY,value TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS cursors (session TEXT PRIMARY KEY,offset INTEGER NOT NULL,tail TEXT NOT NULL,skipping INTEGER NOT NULL DEFAULT 0)`,
+		`CREATE TABLE IF NOT EXISTS selections (session TEXT PRIMARY KEY,model TEXT NOT NULL,reasoning TEXT NOT NULL,at TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS pending_turns (session TEXT PRIMARY KEY,run TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS gaps (session TEXT PRIMARY KEY)`,
 		`CREATE TABLE IF NOT EXISTS facts (session TEXT NOT NULL,kind TEXT NOT NULL,id TEXT NOT NULL,at TEXT NOT NULL,PRIMARY KEY(session,kind,id))`,
@@ -97,6 +98,8 @@ type record struct {
 	Kind string `json:"kind"`
 	At   string `json:"timestamp"`
 	Data struct {
+		Model     string                          `json:"model"`
+		Reasoning string                          `json:"reasoning_level"`
 		Node      string                          `json:"node_id"`
 		Run       string                          `json:"run_id"`
 		Scope     string                          `json:"scope"`
@@ -172,7 +175,7 @@ func (s *store) consume(ctx context.Context, item Session, budget int64) (used i
 	reader := bufio.NewReaderSize(io.LimitReader(f, budget), 64<<10)
 	for used < budget {
 		line, e := reader.ReadSlice('\n')
-		annotation := bytes.Contains(line, []byte(`"run_timing"`)) || bytes.Contains(line, []byte(`"post_chat_followup"`))
+		annotation := bytes.Contains(line, []byte(`"console_selection"`)) || bytes.Contains(line, []byte(`"run_timing"`)) || bytes.Contains(line, []byte(`"post_chat_followup"`))
 		if errors.Is(e, bufio.ErrBufferFull) {
 			if !skipping && annotation {
 				incomplete = true
@@ -216,6 +219,12 @@ func (s *store) consume(ctx context.Context, item Session, budget int64) (used i
 		ids := []string{}
 		kind := ""
 		switch r.Kind {
+		case "console_selection":
+			_, e = tx.ExecContext(ctx, `INSERT INTO selections VALUES(?,?,?,?) ON CONFLICT(session) DO UPDATE SET model=excluded.model,reasoning=excluded.reasoning,at=excluded.at WHERE excluded.at>=selections.at`, item.ID, r.Data.Model, r.Data.Reasoning, at.UTC().Format(timeFormat))
+			if e != nil {
+				return used, true, e
+			}
+			continue
 		case "run_timing":
 			if r.Data.Scope != "chat" {
 				continue
@@ -423,7 +432,7 @@ func (s *store) maintain(ctx context.Context, items []Session, now time.Time) er
 				return e
 			}
 		}
-		for _, table := range []string{"facts", "cursors", "gaps", "pending_turns"} {
+		for _, table := range []string{"facts", "cursors", "gaps", "pending_turns", "selections"} {
 			if _, e = tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE session=?`, id); e != nil {
 				return e
 			}
@@ -440,4 +449,29 @@ func (s *store) maintain(ctx context.Context, items []Session, now time.Time) er
 	}
 	s.nextMaintenance = now.Add(10 * time.Minute)
 	return nil
+}
+
+func (s *store) selections(ctx context.Context, items []Session) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT session,model,reasoning FROM selections`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	byID := map[string]int{}
+	for i := range items {
+		byID[items[i].ID] = i
+	}
+	for rows.Next() {
+		var id, model, reasoning string
+		if err := rows.Scan(&id, &model, &reasoning); err != nil {
+			return err
+		}
+		if i, ok := byID[id]; ok {
+			if model != "" {
+				items[i].Model = model
+			}
+			items[i].Reasoning = reasoning
+		}
+	}
+	return rows.Err()
 }

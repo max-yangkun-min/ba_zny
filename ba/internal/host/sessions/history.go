@@ -45,6 +45,16 @@ type History struct {
 	ActiveBranch string
 }
 
+// IsDetachedAnnotation reports metadata that must never advance a conversation branch.
+func IsDetachedAnnotation(kind string) bool {
+	switch kind {
+	case "post_chat_followup", "turn_timing", "run_timing", "console_selection":
+		return true
+	default:
+		return false
+	}
+}
+
 // ActiveBranchEntries returns the entries exposed by Python's
 // JsonlHistoryStore.entries() followed by its detached annotations.  The
 // on-disk root log is append-only and therefore contains abandoned sibling
@@ -55,7 +65,7 @@ type History struct {
 func (h History) ActiveBranchEntries() []Entry {
 	entries := historyBranch(h.Entries, h.ActiveBranch)
 	for _, entry := range h.Entries {
-		if entry.Kind == "post_chat_followup" || entry.Kind == "turn_timing" || entry.Kind == "run_timing" {
+		if IsDetachedAnnotation(entry.Kind) {
 			entries = append(entries, entry)
 		}
 	}
@@ -452,13 +462,14 @@ func readHistoryWithOpenersWithOptions(open historyOpenFunc, listSubagents histo
 	}
 	history := History{Entries: entries, Subagents: make(map[string][]Entry)}
 	for _, entry := range entries {
+		if IsDetachedAnnotation(entry.Kind) {
+			continue
+		}
 		switch entry.Kind {
 		case "session_header":
 			continue
 		case "rewind_marker":
 			history.ActiveBranch = entry.TargetID
-		case "post_chat_followup", "turn_timing", "run_timing":
-			continue
 		default:
 			if entry.ID != "" && entry.ActivateBranch != nil && !*entry.ActivateBranch {
 				continue

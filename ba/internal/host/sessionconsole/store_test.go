@@ -237,3 +237,38 @@ func TestCountsIncludeFirstFractionalSecondOfDayAndWindow(t *testing.T) {
 		t.Fatalf("fractional boundary lost %+v %v", counts, e)
 	}
 }
+
+func TestSelectionMetadataUsesLatestNodeSampleWithoutChangingCounts(t *testing.T) {
+	root := t.TempDir()
+	s, err := openStore(root, "node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.close()
+	dir := filepath.Join(root, "s", ".blade", "history")
+	os.MkdirAll(dir, 0700)
+	now := time.Now().UTC()
+	var content []byte
+	for _, row := range []struct {
+		offset                 int
+		node, model, reasoning string
+	}{{2, "node", "selected", "high"}, {1, "node", "older", "low"}, {3, "other", "foreign", "off"}} {
+		line, _ := json.Marshal(map[string]any{"kind": "console_selection", "timestamp": now.Add(time.Duration(row.offset) * time.Second).Format(time.RFC3339Nano), "data": map[string]string{"node_id": row.node, "model": row.model, "reasoning_level": row.reasoning}})
+		content = append(content, append(line, '\n')...)
+	}
+	os.WriteFile(filepath.Join(dir, "session.jsonl"), content, 0600)
+	items := []Session{{ID: "s", Created: now.Format(time.RFC3339Nano)}}
+	if _, gap, err := s.consume(context.Background(), items[0], 1<<20); err != nil || gap {
+		t.Fatalf("consume %v %v", gap, err)
+	}
+	if err := s.selections(context.Background(), items); err != nil {
+		t.Fatal(err)
+	}
+	if items[0].Model != "selected" || items[0].Reasoning != "high" {
+		t.Fatalf("wrong selection %+v", items[0])
+	}
+	counts, err := s.counts(context.Background(), now)
+	if err != nil || counts["s"].Turns != 0 || counts["s"].Files != 0 {
+		t.Fatalf("metadata changed counters: %+v %v", counts, err)
+	}
+}

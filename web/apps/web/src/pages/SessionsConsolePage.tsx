@@ -1,8 +1,9 @@
 import { BladeApiError } from "@blade-hq/agent-client"
 import { useAuthStore } from "@/agent"
-import { useQuery } from "@tanstack/react-query"
+import { stopConsoleSession } from "@/agent/api/sessions"
+import { reasoningLevelLabel } from "@/agent/lib/reasoning-levels"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
-  Activity,
   ArrowUpRight,
   ChevronLeft,
   ChevronRight,
@@ -12,19 +13,26 @@ import {
   Minimize,
   Monitor,
   RefreshCw,
-  X,
+  Square,
 } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { useLocation } from "wouter"
 import {
   fetchConsole,
-  fetchConsoleSeries,
   fetchConsoleUsers,
   type ConsoleCard,
   type ConsoleSnapshot,
   type SandboxResource,
 } from "./session-console-api"
 import "./session-console.css"
+import {
+  MonitorHousing,
+  RollingNumber,
+  number,
+  bytes,
+  clock,
+} from "./console-visuals"
+import { SandboxConsoleView } from "./SandboxConsoleView"
 
 const labels: Record<string, string> = {
   live: "运行中",
@@ -33,39 +41,6 @@ const labels: Record<string, string> = {
   completed: "已完成",
   failed: "失败",
   interrupted: "已中断",
-}
-const number = (value: number | null | undefined, digits = 0) =>
-  value == null
-    ? "—"
-    : value.toLocaleString("zh-CN", { maximumFractionDigits: digits })
-const bytes = (value: number | null | undefined) =>
-  value == null
-    ? "—"
-    : value >= 1024 ** 3
-      ? `${number(value / 1024 ** 3, 1)} GB`
-      : value >= 1024 ** 2
-        ? `${number(value / 1024 ** 2, 1)} MB`
-        : `${number(value / 1024, 1)} KB`
-const clock = (value?: string) =>
-  !value || value.startsWith("0001")
-    ? "等待采集"
-    : new Date(value).toLocaleTimeString("zh-CN", { hour12: false })
-
-// Changed digits roll into the real sample; unchanged digits remain still.
-function RollingNumber({ value }: { value: string }) {
-  return (
-    <span className="console-number" aria-label={value}>
-      <span aria-hidden="true">
-        {Array.from(value, (digit, index) => (
-          <span className="console-digit-slot" key={`${value.length - index}`}>
-            <span className="console-digit" key={digit}>
-              {digit}
-            </span>
-          </span>
-        ))}
-      </span>
-    </span>
-  )
 }
 function useConsoleClock(enabled: boolean) {
   const [now, setNow] = useState(Date.now)
@@ -98,6 +73,7 @@ function duration(seconds: number) {
 }
 
 export function SessionsConsolePage() {
+  const queryClient = useQueryClient()
   const user = useAuthStore((s) => s.user)
   const admin = Boolean(user?.is_admin)
   const [mode, setMode] = useState("cards")
@@ -105,12 +81,12 @@ export function SessionsConsolePage() {
   const [owner, setOwner] = useState("all")
   const [search, setSearch] = useState("")
   const [page, setPage] = useState(1)
-  const [size, setSize] = useState(24)
+  const [size, setSize] = useState(12)
   const [node, setNode] = useState("")
   const [presentation, setPresentation] = useState(false)
   const [rotate, setRotate] = useState(false)
   const [hover, setHover] = useState(false)
-  const [selected, setSelected] = useState<ConsoleCard | null>(null)
+  const [anonymous, setAnonymous] = useState(false)
   const previousMode = useRef(mode)
   const root = useRef<HTMLElement>(null)
   const [, navigate] = useLocation()
@@ -119,7 +95,7 @@ export function SessionsConsolePage() {
     queryKey: ["session-console-users", user?.id],
     queryFn: ({ signal }) => fetchConsoleUsers(signal),
     retry: false,
-    enabled: admin && !presentation,
+    enabled: admin && !anonymous && effectiveMode !== "sandboxes",
     staleTime: 60_000,
   })
   const query = useQuery({
@@ -133,7 +109,7 @@ export function SessionsConsolePage() {
       search,
       page,
       size,
-      presentation,
+      anonymous,
     ],
     queryFn: ({ signal }) =>
       fetchConsole(
@@ -146,7 +122,7 @@ export function SessionsConsolePage() {
           search,
           page,
           size,
-          presentation,
+          presentation: anonymous,
         },
         signal,
       ),
@@ -159,7 +135,7 @@ export function SessionsConsolePage() {
           : 5_000,
     refetchIntervalInBackground: false,
     retry: false,
-    enabled: Boolean(user?.id),
+    enabled: Boolean(user?.id) && effectiveMode !== "sandboxes",
   })
   const data = query.isError ? undefined : query.data
   const { now, visible } = useConsoleClock(
@@ -176,22 +152,22 @@ export function SessionsConsolePage() {
   }, [data?.node_id, node])
   useEffect(() => {
     setNode("")
-    setSelected(null)
     setPresentation(false)
+    setAnonymous(false)
     setOwner(user?.id ? "all" : "")
   }, [user?.id])
   useEffect(() => {
     if (page > pages && data) setPage(pages)
   }, [data, page, pages])
   useEffect(() => {
-    if (!rotate || hover || selected || pages < 2) return
+    if (!rotate || hover || pages < 2) return
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") {
         setPage((p) => (p >= pages ? 1 : p + 1))
       }
     }, 15_000)
     return () => window.clearInterval(timer)
-  }, [rotate, hover, selected, pages])
+  }, [rotate, hover, pages])
   useEffect(() => {
     const leave = () => {
       if (!document.fullscreenElement) {
@@ -201,10 +177,6 @@ export function SessionsConsolePage() {
     }
     const handleEscape = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (selected) {
-          setSelected(null)
-          return
-        }
         setPresentation(false)
         setMode(previousMode.current)
       }
@@ -215,11 +187,10 @@ export function SessionsConsolePage() {
       document.removeEventListener("fullscreenchange", leave)
       document.removeEventListener("keydown", handleEscape)
     }
-  }, [selected])
+  }, [])
   const change = (fn: () => void) => {
     fn()
     setPage(1)
-    setSelected(null)
   }
   async function fullscreen() {
     if (presentation) {
@@ -229,8 +200,7 @@ export function SessionsConsolePage() {
       return
     }
     previousMode.current = mode
-    setMode("cards")
-    setSelected(null)
+    if (mode !== "sandboxes") setMode("cards")
     setPresentation(true)
     try {
       await root.current?.requestFullscreen()
@@ -249,7 +219,11 @@ export function SessionsConsolePage() {
             <Monitor size={14} /> 沙盒会话 · 当前节点
           </div>
           <h1>会话控制台</h1>
-          <p>每一台电脑，都是一个独立会话。</p>
+          <p>
+            {effectiveMode === "sandboxes"
+              ? "每一台电脑，都是一个真实沙盒。"
+              : "每一台电脑，都是一个独立会话。"}
+          </p>
         </div>
         <div className="console-actions">
           {admin && !presentation && (
@@ -260,7 +234,7 @@ export function SessionsConsolePage() {
                 onClick={() => change(() => setMode("cards"))}
               >
                 <Grid2X2 size={15} />
-                卡片
+                会话卡片
               </button>
               <button
                 type="button"
@@ -270,11 +244,25 @@ export function SessionsConsolePage() {
                 <List size={15} />
                 列表
               </button>
+              <button
+                type="button"
+                aria-pressed={mode === "sandboxes"}
+                onClick={() => change(() => setMode("sandboxes"))}
+              >
+                <Monitor size={15} />
+                沙盒视角
+              </button>
             </div>
           )}
           <button
             type="button"
-            onClick={() => query.refetch()}
+            onClick={() =>
+              effectiveMode === "sandboxes"
+                ? queryClient.invalidateQueries({
+                    queryKey: ["sandbox-console"],
+                  })
+                : query.refetch()
+            }
             aria-label="刷新"
           >
             <RefreshCw
@@ -290,178 +278,218 @@ export function SessionsConsolePage() {
           )}
         </div>
       </header>
-      {admin && data && <Summary data={data} />}
-      <div className="console-toolbar">
-        {!presentation && (
-          <>
-            <input
-              aria-label="搜索会话"
-              placeholder="搜索会话标题或编号"
-              value={search}
-              onChange={(e) => change(() => setSearch(e.target.value))}
-            />
-            {admin && (
-              <select
-                aria-label="筛选用户"
-                value={owner}
-                onChange={(e) => change(() => setOwner(e.target.value))}
-              >
-                <option value="all">全部用户</option>
-                <option value={user?.id}>我的会话</option>
-                {users.data?.items
-                  .filter((u) => u.id !== user?.id)
-                  .map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.display_name || u.username}
-                    </option>
-                  ))}
-              </select>
-            )}
-          </>
-        )}
-        <select
-          aria-label="筛选状态"
-          value={state}
-          onChange={(e) => change(() => setState(e.target.value))}
-        >
-          <option value="all">全部状态</option>
-          <option value="running">运行中与失联</option>
-          <option value="live">实时运行</option>
-          <option value="stale">已失联</option>
-          <option value="waiting">等待输入</option>
-          <option value="completed">已完成</option>
-          <option value="failed">失败</option>
-          <option value="active">近期活跃</option>
-          <option value="error">需要关注</option>
-        </select>
-        {effectiveMode === "cards" && (
-          <>
-            <select
-              aria-label="卡片密度"
-              value={size}
-              onChange={(e) => change(() => setSize(Number(e.target.value)))}
-            >
-              <option value={12}>12 张 / 页</option>
-              <option value={24}>24 张 / 页</option>
-              <option value={40}>40 张 / 页</option>
-            </select>
-            <label>
-              <input
-                type="checkbox"
-                checked={rotate}
-                onChange={(e) => setRotate(e.target.checked)}
-              />
-              自动轮播
-            </label>
-          </>
-        )}
-        <span className="console-fresh">
-          {effectiveMode === "cards" ? "运行中及今日活动" : "本节点沙盒会话"} ·{" "}
-          {clock(data?.sampled_at)}
-        </span>
-      </div>
-      {query.isError ? (
-        <div className="console-empty" role="alert">
-          会话数据暂时不可用，请刷新重试。
-          {String(query.error).includes("node_mismatch") &&
-            "请求切换了节点，请通过固定节点入口访问。"}
-        </div>
-      ) : query.isPending ? (
-        <div className="console-empty" aria-live="polite">
-          正在读取会话状态…
-        </div>
-      ) : !data?.items.length ? (
-        <div className="console-empty">
-          <Monitor size={36} />
-          <h2>暂无符合条件的沙盒会话</h2>
-          <p>沙盒会话开始运行后会出现在这里，也可以调整筛选条件。</p>
-        </div>
-      ) : effectiveMode === "cards" ? (
-        <div
-          className={`console-grid density-${size}`}
-          onMouseEnter={() => setHover(true)}
-          onMouseLeave={() => setHover(false)}
-        >
-          {data.items.map((item) => (
-            <Computer
-              key={item.key}
-              item={item}
-              resources={data.resources ?? {}}
-              presentation={presentation}
-              elapsedExtra={Math.min(sampleAge, 15)}
-              animate={visible && fresh}
-              onClick={() => setSelected(item)}
-            />
-          ))}
-        </div>
+      {effectiveMode === "sandboxes" ? (
+        <SandboxConsoleView
+          key={user?.id}
+          anonymous={anonymous}
+          onAnonymous={setAnonymous}
+        />
       ) : (
-        <div className="console-list">
-          {data.items.map((item) => (
-            <article key={item.key}>
-              <div>
-                <strong>{item.intent || item.number}</strong>
-                <small>
-                  {item.username || "我的会话"} · {item.model || "默认模型"} ·{" "}
-                  {item.solution_id || "默认方案"}
-                </small>
-                <small>
-                  开始于 {new Date(item.created_at).toLocaleString("zh-CN")}
-                  {item.run_state === "live"
-                    ? ` · 已运行 ${number(item.elapsed_seconds / 60)} 分钟`
-                    : ""}
-                </small>
-              </div>
-              <span className={`console-state state-${item.run_state}`}>
-                {labels[item.run_state] ?? "状态未知"}
-              </span>
-              {item.id && (!admin || item.user_id === user?.id) && (
-                <button
-                  type="button"
-                  onClick={() => navigate(`/chat/${item.id}`)}
+        <>
+          {admin && data && <Summary data={data} />}
+          <div className="console-toolbar">
+            {!anonymous && (
+              <>
+                <input
+                  aria-label="搜索会话"
+                  placeholder="搜索会话标题或编号"
+                  value={search}
+                  onChange={(e) => change(() => setSearch(e.target.value))}
+                />
+                {admin && (
+                  <select
+                    aria-label="筛选用户"
+                    value={owner}
+                    onChange={(e) => change(() => setOwner(e.target.value))}
+                  >
+                    <option value="all">全部用户</option>
+                    <option value={user?.id}>我的会话</option>
+                    {users.data?.items
+                      .filter((u) => u.id !== user?.id)
+                      .map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.display_name || u.username}
+                        </option>
+                      ))}
+                  </select>
+                )}
+              </>
+            )}
+            <select
+              aria-label="筛选状态"
+              value={state}
+              onChange={(e) => change(() => setState(e.target.value))}
+            >
+              <option value="all">全部状态</option>
+              <option value="running">运行中与失联</option>
+              <option value="live">实时运行</option>
+              <option value="stale">已失联</option>
+              <option value="waiting">等待输入</option>
+              <option value="completed">已完成</option>
+              <option value="failed">失败</option>
+              <option value="active">近期活跃</option>
+              <option value="error">需要关注</option>
+            </select>
+            {effectiveMode === "cards" && (
+              <>
+                <select
+                  aria-label="卡片密度"
+                  value={size}
+                  onChange={(e) =>
+                    change(() => setSize(Number(e.target.value)))
+                  }
                 >
-                  进入
-                  <ArrowUpRight size={14} />
-                </button>
-              )}
-            </article>
-          ))}
-        </div>
-      )}
-      <footer className="console-footer">
-        <span>
-          共 {number(data?.total)} 个会话 · 第 {page} / {pages} 页
-          {admin && data
-            ? ` · 真实在线沙盒 ${data.sampled_at.startsWith("0001") ? "—" : data.online_sandboxes} 台（去重）`
-            : ""}
-        </span>
-        <div>
-          <button
-            type="button"
-            aria-label="上一页"
-            disabled={page === 1}
-            onClick={() => setPage((p) => p - 1)}
-          >
-            <ChevronLeft size={16} />
-          </button>
-          <button
-            type="button"
-            aria-label="下一页"
-            disabled={page >= pages}
-            onClick={() => setPage((p) => p + 1)}
-          >
-            <ChevronRight size={16} />
-          </button>
-        </div>
-      </footer>
-      {admin && data && (
-        <p className="console-note">
-          统计自 {new Date(data.collection_started_at).toLocaleString("zh-CN")}{" "}
-          起 · Token 速度按近一分钟已完成调用计算 · 成果只计已登记文件 ·
-          共享沙盒资源不代表单个会话独占消耗。
-        </p>
-      )}
-      {selected && admin && !query.isError && (
-        <Details item={selected} node={node} close={() => setSelected(null)} />
+                  <option value={12}>12 张 / 页</option>
+                  <option value={24}>24 张 / 页</option>
+                  <option value={40}>40 张 / 页</option>
+                </select>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={rotate}
+                    onChange={(e) => setRotate(e.target.checked)}
+                  />
+                  自动轮播
+                </label>
+              </>
+            )}
+            {admin && (
+              <label>
+                <input
+                  type="checkbox"
+                  checked={anonymous}
+                  onChange={(e) =>
+                    change(() => {
+                      setAnonymous(e.target.checked)
+                      setSearch("")
+                      setOwner("all")
+                    })
+                  }
+                />
+                匿名展示
+              </label>
+            )}
+            <span className="console-fresh">
+              {effectiveMode === "cards"
+                ? "运行中及今日活动"
+                : "本节点沙盒会话"}{" "}
+              · {clock(data?.sampled_at)}
+            </span>
+          </div>
+          {data && data.status !== "ready" && (
+            <p className="console-warning">
+              {data.status === "resources_unavailable"
+                ? "沙盒资源采集暂不可用，业务指标仍按已采集记录展示。"
+                : "采集尚未完整，当前数字仅代表已采集记录。"}
+            </p>
+          )}
+          {query.isError ? (
+            <div className="console-empty" role="alert">
+              会话数据暂时不可用，请刷新重试。
+              {String(query.error).includes("node_mismatch") &&
+                "请求切换了节点，请通过固定节点入口访问。"}
+            </div>
+          ) : query.isPending ? (
+            <div className="console-empty" aria-live="polite">
+              正在读取会话状态…
+            </div>
+          ) : !data?.items.length ? (
+            <div className="console-empty">
+              <Monitor size={36} />
+              <h2>暂无符合条件的沙盒会话</h2>
+              <p>沙盒会话开始运行后会出现在这里，也可以调整筛选条件。</p>
+            </div>
+          ) : effectiveMode === "cards" ? (
+            <div
+              className={`console-grid density-${size}`}
+              onMouseEnter={() => setHover(true)}
+              onMouseLeave={() => setHover(false)}
+            >
+              {data.items.map((item) => (
+                <Computer
+                  key={item.key}
+                  item={item}
+                  resources={data.resources ?? {}}
+                  presentation={anonymous}
+                  elapsedExtra={Math.min(sampleAge, 15)}
+                  animate={visible && fresh}
+                  currentUserId={user?.id}
+                  admin={admin}
+                  onRefresh={() => void query.refetch()}
+                  navigate={navigate}
+                />
+              ))}
+            </div>
+          ) : (
+            <div className="console-list">
+              {data.items.map((item) => (
+                <article key={item.key}>
+                  <div>
+                    <strong>{item.intent || item.number}</strong>
+                    <small>
+                      {anonymous
+                        ? "匿名会话"
+                        : item.display_name || item.username || "未知用户"}{" "}
+                      · {item.model || "默认模型"} ·{" "}
+                      {item.solution_id || "默认方案"}
+                    </small>
+                    <small>
+                      开始于 {new Date(item.created_at).toLocaleString("zh-CN")}
+                      {item.run_state === "live"
+                        ? ` · 已运行 ${number(item.elapsed_seconds / 60)} 分钟`
+                        : ""}
+                    </small>
+                  </div>
+                  <span className={`console-state state-${item.run_state}`}>
+                    {labels[item.run_state] ?? "状态未知"}
+                  </span>
+                  <SessionActions
+                    item={item}
+                    currentUserId={user?.id}
+                    admin={admin}
+                    onRefresh={() => void query.refetch()}
+                    navigate={navigate}
+                  />
+                </article>
+              ))}
+            </div>
+          )}
+          <footer className="console-footer">
+            <span>
+              共 {number(data?.total)} 个会话 · 第 {page} / {pages} 页
+              {admin && data
+                ? ` · 真实在线沙盒 ${data.sampled_at.startsWith("0001") ? "—" : data.online_sandboxes} 台（去重）`
+                : ""}
+            </span>
+            <div>
+              <button
+                type="button"
+                aria-label="上一页"
+                disabled={page === 1}
+                onClick={() => setPage((p) => p - 1)}
+              >
+                <ChevronLeft size={16} />
+              </button>
+              <button
+                type="button"
+                aria-label="下一页"
+                disabled={page >= pages}
+                onClick={() => setPage((p) => p + 1)}
+              >
+                <ChevronRight size={16} />
+              </button>
+            </div>
+          </footer>
+          {admin && data && (
+            <p className="console-note">
+              本页完成轮次与成果仅统计今日且自{" "}
+              {new Date(data.collection_started_at).toLocaleString("zh-CN")}{" "}
+              起的新记录，不包含此前历史 · Token 均速 = 近一分钟已完成调用输出
+              Token ÷ 60，非实时生成速度 · 成果只计已登记文件 ·
+              共享沙盒资源不代表单个会话独占消耗。
+            </p>
+          )}
+        </>
       )}
     </section>
   )
@@ -471,7 +499,11 @@ function Summary({ data }: { data: ConsoleSnapshot }) {
   const stats = [
     ["展示会话", data.total, "个"],
     ["实时运行", data.live, "个"],
-    ["输出速度", data.totals.tokens_per_second, "Token/s"],
+    [
+      "近一分钟输出均速",
+      data.totals.calls === 0 ? null : data.totals.tokens_per_second,
+      "Token/s",
+    ],
     ["今日完成轮次", data.totals.completed_turns, "轮"],
     ["今日登记成果", data.totals.artifact_files, "份"],
   ] as const
@@ -506,27 +538,43 @@ function Computer({
   presentation,
   elapsedExtra,
   animate,
-  onClick,
+  currentUserId,
+  admin,
+  onRefresh,
+  navigate,
 }: {
   item: ConsoleCard
   resources: Record<string, SandboxResource>
   presentation: boolean
   elapsedExtra: number
   animate: boolean
-  onClick: () => void
+  currentUserId?: string
+  admin: boolean
+  onRefresh: () => void
+  navigate: (path: string) => void
 }) {
   const resource = resources[item.resource_ids[0]]
   return (
-    <button
-      type="button"
+    <article
       className={`console-computer state-${item.run_state}${animate && item.run_state === "live" ? " is-animating" : ""}`}
-      onClick={onClick}
-      aria-label={`查看${item.number}详情`}
+      aria-label={presentation ? item.number : item.intent || item.number}
     >
-      <div className="computer-frame">
+      <MonitorHousing
+        actions={
+          <SessionActions
+            item={item}
+            currentUserId={currentUserId}
+            admin={admin}
+            onRefresh={onRefresh}
+            navigate={navigate}
+          />
+        }
+      >
         <div className="computer-title">
           <span className="computer-light" />
-          <span>{presentation ? item.number : item.intent || item.number}</span>
+          <span title={presentation ? item.number : item.intent || item.number}>
+            {presentation ? item.number : item.intent || item.number}
+          </span>
           <small className="computer-status">
             {labels[item.run_state] ?? "状态未知"}
             {item.run_state === "live" && (
@@ -541,25 +589,53 @@ function Computer({
             )}
           </small>
         </div>
+        <div className="computer-identity">
+          <span title={item.display_name || item.username}>
+            {presentation
+              ? "匿名会话"
+              : item.display_name || item.username || "未知用户"}
+          </span>
+          <span title={item.model}>
+            {presentation ? "" : item.model || "默认模型"}
+          </span>
+          <span>
+            {presentation
+              ? ""
+              : `思考：${item.reasoning_level === "default" ? "模型默认" : item.reasoning_level ? reasoningLevelLabel(item.reasoning_level) : "未记录"}`}
+          </span>
+        </div>
         <div className="computer-screen">
           <div className="computer-rate">
-            <span>输出速度</span>
+            <span title="近一分钟已完成调用的输出 Token 总量除以 60；不代表当前调用生成速度">
+              近一分钟输出均速
+            </span>
             <strong>
               <RollingNumber
-                value={number(item.metrics.tokens_per_second, 1)}
+                value={
+                  item.metrics.calls === 0
+                    ? "—"
+                    : number(item.metrics.tokens_per_second, 1)
+                }
               />
               <small>Token/s</small>
             </strong>
           </div>
+          <span className="computer-sample-note">
+            {item.metrics.calls === 0
+              ? "暂无已完成调用样本"
+              : item.metrics.usage_samples < item.metrics.calls
+                ? "部分调用缺少 Token 用量"
+                : "基于已完成调用，非实时速度"}
+          </span>
           <div className="computer-counters">
             <span>
-              完成轮次
+              今日完成轮次
               <b>
                 <RollingNumber value={number(item.metrics.completed_turns)} />
               </b>
             </span>
             <span>
-              登记成果
+              今日登记成果
               <b>
                 <RollingNumber value={number(item.metrics.artifact_files)} />
               </b>
@@ -618,95 +694,62 @@ function Computer({
                 </div>
               </>
             ) : (
-              <span>资源暂不可用 · 等待沙盒分配或采集</span>
+              <span>未关联到可采集沙盒</span>
             )}
           </div>
         </div>
-        <div className="computer-chin">
-          <span>{item.number}</span>
-          <span>{item.incomplete ? "记录补采中" : "仅展示状态与数字"}</span>
-        </div>
-      </div>
-      <div className="computer-stand" />
-    </button>
+      </MonitorHousing>
+    </article>
   )
 }
-function Details({
+
+function SessionActions({
   item,
-  node,
-  close,
-}: { item: ConsoleCard; node: string; close: () => void }) {
-  const query = useQuery({
-    queryKey: ["console-series", node, item.key],
-    queryFn: ({ signal }) => fetchConsoleSeries(item.key, node, signal),
-    retry: false,
+  currentUserId,
+  admin,
+  onRefresh,
+  navigate,
+}: {
+  item: ConsoleCard
+  currentUserId?: string
+  admin: boolean
+  onRefresh: () => void
+  navigate: (path: string) => void
+}) {
+  const stop = useMutation({
+    mutationFn: () => stopConsoleSession(item.id!),
+    onSuccess: onRefresh,
   })
-  const dialog = useRef<HTMLDialogElement>(null)
   useEffect(() => {
-    dialog.current?.showModal()
-  }, [])
+    if (item.run_state !== "live") stop.reset()
+  }, [item.run_state, stop.reset])
+  if (!item.id) return null
+  const own = !admin || item.user_id === currentUserId
   return (
-    <dialog
-      ref={dialog}
-      className="console-modal"
-      aria-label="会话指标详情"
-      onCancel={close}
-    >
-      <header>
-        <h2>{item.number} · 资源趋势</h2>
-        <button type="button" onClick={close} aria-label="关闭详情">
-          <X size={20} />
+    <div className="computer-actions">
+      {own && (
+        <button type="button" onClick={() => navigate(`/chat/${item.id}`)}>
+          <ArrowUpRight size={13} />
+          进入会话
         </button>
-      </header>
-      <p>近 15 分钟 · 共享沙盒数值不按会话平均分配</p>
-      {query.isPending ? (
-        <p>读取趋势中…</p>
-      ) : query.isError ? (
-        <p role="alert">趋势暂时不可用。</p>
-      ) : (
-        Object.entries(query.data?.resources ?? {}).map(([id, points]) => {
-          const valid = points.filter((p) => p.cpu_cores != null)
-          const peak = Math.max(0, ...valid.map((p) => p.cpu_cores ?? 0))
-          const max = Math.max(1, peak)
-          return (
-            <div key={id}>
-              <h3>CPU 核心占用</h3>
-              {valid.length < 2 ? (
-                <p>等待更多样本</p>
-              ) : (
-                <svg
-                  viewBox="0 0 600 120"
-                  role="img"
-                  aria-label="近十五分钟 CPU 趋势"
-                >
-                  <polyline
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    points={valid
-                      .map(
-                        (p, i) =>
-                          `${(i / (valid.length - 1)) * 600},${115 - (p.cpu_cores! / max) * 105}`,
-                      )
-                      .join(" ")}
-                  />
-                </svg>
-              )}
-              <small>
-                峰值 {number(peak, 1)} 核 · {points.length} 个样本
-              </small>
-            </div>
-          )
-        })
       )}
-      <p>
-        <Activity size={14} />
-        有效 Token 用量样本 {item.metrics.usage_samples} / {item.metrics.calls}{" "}
-        次调用
-      </p>
-      <p>
-        成果为已登记的文件，同一会话重复改写同一路径只算一份；工具调用、子智能体不另算完成轮次。
-      </p>
-    </dialog>
+      {(admin || own) && item.run_state === "live" && (
+        <button
+          type="button"
+          disabled={stop.isPending || stop.isSuccess}
+          onClick={() => stop.mutate()}
+        >
+          <Square size={12} />
+          {stop.isPending || stop.isSuccess ? "正在停止…" : "停止运行"}
+        </button>
+      )}
+      {stop.isError && (
+        <span role="alert">
+          {stop.error instanceof BladeApiError && stop.error.status === 403
+            ? "没有停止此会话的权限"
+            : "停止失败，请重试"}
+        </span>
+      )}
+    </div>
   )
 }
