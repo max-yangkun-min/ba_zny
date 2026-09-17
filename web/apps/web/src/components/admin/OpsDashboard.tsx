@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { BarChart3, RefreshCw, Play, Settings2 } from "lucide-react"
-import { Fragment, useEffect, useMemo, useState } from "react"
+import { Fragment, useEffect, useMemo, useRef, useState } from "react"
 import { apiFetch } from "@/agent/api/client"
 
 type Range = { start?: string; end?: string }
@@ -34,36 +34,40 @@ type Settings = {
   run_at_utc: string
   run_at_beijing: string
 }
+const tabs = [["tasks", "任务类型"], ["capabilities", "能力使用"], ["issues", "问题清单"], ["detours", "绕弯会话"], ["compare", "批次对比"], ["manage", "分析管理"]] as const
+type Tab = typeof tabs[number][0]
 const queryString = ({ start, end }: Range) =>
   start || end
     ? `?${new URLSearchParams({ ...(start ? { start } : {}), ...(end ? { end } : {}) })}`
     : ""
 
 function SessionList({ sessions }: { sessions: Session[] }) {
+  const [showAll, setShowAll] = useState(false)
   if (!sessions.length)
     return (
       <span className="text-[hsl(var(--muted-foreground))]">暂无贡献会话</span>
     )
   return (
-    <div className="flex flex-wrap gap-x-3 gap-y-1">
-      {sessions.map((session) => (
-        <span key={session.id} className="inline-flex items-center gap-1">
+    <div className="flex max-h-48 flex-col gap-2 overflow-y-auto">
+      {(showAll ? sessions : sessions.slice(0, 3)).map((session) => (
+        <span key={session.id} className="inline-flex min-w-0 items-center gap-1">
           <a
-            className="text-primary underline"
+            className="min-w-0 text-primary underline"
             href={`/history/${encodeURIComponent(session.id)}`}
           >
-            <span className="inline-block max-w-[24rem] truncate align-bottom" title="会话标题已隐藏详情">
+            <span className="inline-block max-w-full truncate align-bottom" title="会话标题已隐藏详情">
               {session.title || "未命名会话"}
             </span>
           </a>
           <a
-            className="text-xs text-[hsl(var(--muted-foreground))] underline"
+            className="shrink-0 whitespace-nowrap text-xs text-[hsl(var(--muted-foreground))] underline"
             href={`/debug/${encodeURIComponent(session.id)}`}
           >
             调试
           </a>
         </span>
       ))}
+      {sessions.length > 3 && <button type="button" className="text-left text-xs text-primary underline" onClick={() => setShowAll(!showAll)}>{showAll ? "收起会话" : `查看全部 ${sessions.length} 个会话`}</button>}
     </div>
   )
 }
@@ -75,25 +79,17 @@ function Table({
   items: Item[]
   columns: Array<[string, string]>
 }) {
-  const [expanded, setExpanded] = useState<number | null>(null)
-  const [details, setDetails] = useState<Record<number, Session[]>>({})
-  const [loading, setLoading] = useState<number | null>(null)
-  async function toggle(item: Item, index: number) {
-    if (!item.__link) return
-    if (expanded === index) return setExpanded(null)
-    setExpanded(index)
-    if (details[index]) return
-    setLoading(index)
-    try {
-      const response = await apiFetch<{ items: Session[] }>(String(item.__link))
-      setDetails((current) => ({ ...current, [index]: response.items }))
-    } finally {
-      setLoading(null)
-    }
-  }
+  const [page, setPage] = useState(0)
+  const [expanded, setExpanded] = useState<string | null>(null)
+  const detail = useQuery({
+    queryKey: ["ops-session-details", expanded],
+    queryFn: () => apiFetch<{ items: Session[] }>(expanded!),
+    enabled: Boolean(expanded),
+  })
+  const currentPage = Math.min(page, Math.max(0, Math.ceil(items.length / 20) - 1))
   return (
     <div className="overflow-x-auto rounded-lg border border-[hsl(var(--border))]">
-      <table className="w-full text-left text-sm">
+      <table className="w-full text-left text-sm leading-6">
         <thead className="bg-[hsl(var(--muted)/0.5)]">
           <tr>
             {columns.map(([key, label]) => (
@@ -104,20 +100,20 @@ function Table({
           </tr>
         </thead>
         <tbody>
-          {items.map((item, index) => (
+          {items.slice(currentPage * 20, (currentPage + 1) * 20).map((item, index) => (
             <Fragment key={String(item.id ?? item.name ?? index)}>
               <tr className="border-t border-[hsl(var(--border))]">
                 {columns.map(([key]) => (
-                  <td key={key} className="px-3 py-2 align-top">
+                  <td key={key} className="min-w-24 max-w-sm break-words px-3 py-3 align-top">
                     {key === "__link" && item.__link ? (
                       <button
                         type="button"
                         className="text-primary underline"
-                        onClick={() => void toggle(item, index)}
+                        onClick={() => setExpanded(expanded === item.__link ? null : String(item.__link))}
                       >
-                        {loading === index
+                        {expanded === item.__link && detail.isPending
                           ? "加载中…"
-                          : expanded === index
+                          : expanded === item.__link
                             ? "收起"
                             : "查看会话"}
                       </button>
@@ -132,30 +128,43 @@ function Table({
                         ? `${(Number(item[key] ?? 0) * 100).toFixed(1)}%`
                         : ["started_at", "finished_at", "updated_at", "created_at"].includes(key) && item[key]
                           ? new Date(String(item[key])).toLocaleString()
-                          : String(item[key] ?? "—")
+                          : <CellText value={String(item[key] ?? "—")} />
                     )}
                   </td>
                 ))}
               </tr>
-              {expanded === index && item.__link ? (
+              {expanded === item.__link && item.__link ? (
                 <tr
                   key={`${String(item.id ?? item.name ?? index)}-details`}
                   className="border-t border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.2)]"
                 >
                   <td colSpan={columns.length} className="px-3 py-3">
-                    <SessionList sessions={details[index] ?? []} />
+                    {detail.isPending ? "正在加载会话…" : detail.isError ? <button type="button" onClick={() => void detail.refetch()}>会话加载失败，点击重试</button> : <SessionList sessions={detail.data?.items ?? []} />}
                   </td>
                 </tr>
               ) : null}
             </Fragment>
           ))}
+          {!items.length && <tr><td colSpan={columns.length} className="p-8 text-center text-muted-foreground">暂无记录</td></tr>}
         </tbody>
       </table>
+      {items.length > 20 && <div className="flex items-center justify-end gap-3 border-t p-3 text-sm">
+        <span>共 {items.length} 条 · 第 {currentPage + 1} / {Math.ceil(items.length / 20)} 页</span>
+        <button type="button" disabled={currentPage === 0} className="rounded border px-3 py-1 disabled:opacity-40" onClick={() => { setPage(currentPage - 1); setExpanded(null) }}>上一页</button>
+        <button type="button" disabled={(currentPage + 1) * 20 >= items.length} className="rounded border px-3 py-1 disabled:opacity-40" onClick={() => { setPage(currentPage + 1); setExpanded(null) }}>下一页</button>
+      </div>}
     </div>
   )
 }
 
+function CellText({ value }: { value: string }) {
+  if (value.length <= 100) return <span>{value}</span>
+  return <details><summary className="cursor-pointer text-muted-foreground"><span className="line-clamp-3">{value.slice(0, 100)}…</span><span className="text-primary">展开全文</span></summary><p className="mt-2 whitespace-pre-wrap">{value}</p></details>
+}
+
 export function OpsDashboard() {
+  const [tab, setTab] = useState<Tab>("tasks")
+  const previousStatus = useRef<string | undefined>(undefined)
   const [range, setRange] = useState<Range>({})
   const [startInput, setStartInput] = useState("")
   const [endInput, setEndInput] = useState("")
@@ -168,42 +177,49 @@ export function OpsDashboard() {
     queryFn: () => apiFetch<Overview>(`/api/admin/ops/overview${suffix}`),
     refetchInterval: (query) =>
       query.state.data?.latest_run?.status === "running" ? 2_000 : false,
-    refetchIntervalInBackground: true,
+
   })
   const tasks = useQuery({
+    enabled: tab === "tasks",
     queryKey: ["ops-tasks", suffix],
     queryFn: () => apiFetch<ListResponse>(`/api/admin/ops/tasks${suffix}`),
   })
   const capabilities = useQuery({
+    enabled: tab === "capabilities",
     queryKey: ["ops-capabilities", suffix],
     queryFn: () =>
       apiFetch<ListResponse>(`/api/admin/ops/capabilities${suffix}`),
   })
   const issues = useQuery({
+    enabled: tab === "issues",
     queryKey: ["ops-issues", suffix],
     queryFn: () => apiFetch<ListResponse>(`/api/admin/ops/issues${suffix}`),
   })
   const detours = useQuery({
+    enabled: tab === "detours",
     queryKey: ["ops-detours", suffix],
     queryFn: () => apiFetch<ListResponse>(`/api/admin/ops/detours${suffix}`),
   })
   const compare = useQuery({
+    enabled: tab === "compare",
     queryKey: ["ops-compare", suffix],
     queryFn: () => apiFetch<ListResponse>(`/api/admin/ops/compare${suffix}`),
   })
   const tags = useQuery({
+    enabled: tab === "manage",
     queryKey: ["ops-tags"],
     queryFn: () => apiFetch<ListResponse>("/api/admin/ops/tags"),
   })
   const settings = useQuery({
+    enabled: tab === "manage",
     queryKey: ["ops-settings"],
     queryFn: () => apiFetch<Settings>("/api/admin/ops/settings"),
   })
   const batches = useQuery({
+    enabled: tab === "manage",
     queryKey: ["ops-batches"],
     queryFn: () => apiFetch<ListResponse>("/api/admin/ops/batches"),
-    refetchInterval: 5_000,
-    refetchIntervalInBackground: true,
+    refetchInterval: overview.data?.latest_run?.status === "running" ? 5_000 : false,
   })
   useEffect(() => {
     if (settings.data) {
@@ -221,6 +237,7 @@ export function OpsDashboard() {
       "ops-compare",
       "ops-tags",
       "ops-batches",
+      "ops-session-details",
     ],
     [],
   )
@@ -261,12 +278,11 @@ export function OpsDashboard() {
     onSuccess: () => client.invalidateQueries({ queryKey: ["ops-tags"] }),
   })
   useEffect(() => {
-    if (
-      overview.data?.latest_run?.status &&
-      overview.data.latest_run.status !== "running"
-    )
+    const status = overview.data?.latest_run?.status
+    if (previousStatus.current === "running" && status && status !== "running")
       for (const key of resultKeys)
         void client.invalidateQueries({ queryKey: [key] })
+    previousStatus.current = status
   }, [client, overview.data?.latest_run?.status, resultKeys])
   const data = overview.data
   const latestRunStatus = data?.latest_run?.status
@@ -294,7 +310,7 @@ export function OpsDashboard() {
     return Number.isNaN(timestamp) ? value : new Date(timestamp).toLocaleString()
   }
   return (
-    <div className="mx-auto max-w-6xl space-y-6 p-6">
+    <div className="mx-auto max-w-[1440px] space-y-5 p-4 sm:p-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold">会话洞察</h2>
@@ -302,7 +318,7 @@ export function OpsDashboard() {
             由智能体抽样分析已完成的会话，覆盖率见批次信息。
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <label className="text-sm">
             起始{" "}
             <input
@@ -339,7 +355,7 @@ export function OpsDashboard() {
           </label>
           <button
             type="button"
-            className="inline-flex items-center gap-1 rounded-md bg-[hsl(var(--primary))] px-3 py-2 text-sm text-white disabled:opacity-50"
+            className="inline-flex min-w-0 items-center gap-1 rounded-md bg-[hsl(var(--primary))] px-3 py-2 text-sm text-white disabled:opacity-50"
             disabled={trigger.isPending || latestRunStatus === "running"}
             onClick={() => trigger.mutate()}
           >
@@ -353,10 +369,14 @@ export function OpsDashboard() {
           分析正在进行，完成后会自动刷新所有结果。
         </p>
       ) : null}
-      <section className="rounded-lg border border-[hsl(var(--border))] p-4">
+      <nav aria-label="洞察分类" className="flex gap-1 overflow-x-auto border-b">
+        {tabs.map(([id, label]) => <button key={id} type="button" aria-current={tab === id ? "page" : undefined} onClick={() => setTab(id)} className={`shrink-0 border-b-2 px-4 py-3 text-sm ${tab === id ? "border-primary font-semibold text-primary" : "border-transparent text-muted-foreground hover:text-foreground"}`}>{label}</button>)}
+      </nav>
+      {trigger.isError && <p role="alert" className="text-sm text-destructive">分析启动失败：{trigger.error.message}</p>}
+      {tab === "manage" && <section className="rounded-lg border border-[hsl(var(--border))] p-4">
         <h3 className="mb-2 font-semibold">分析任务</h3>
         {batches.isError ? <p className="text-sm text-destructive">任务列表加载失败，请稍后重试。</p> : (
-          <div className="space-y-1 text-sm">
+          <div className="max-h-64 space-y-1 overflow-y-auto text-sm">
             {(batches.data?.items ?? []).map((batch) => (
               <div key={String(batch.id)} className="flex flex-wrap gap-x-4 gap-y-1 border-t py-2 first:border-t-0">
                 <span>{String(formatValue(batch.started_at))}</span><span>{String(batch.trigger_type) === "daily" ? "自动" : "手动"}</span>
@@ -367,8 +387,8 @@ export function OpsDashboard() {
             {!batches.data?.items?.length ? <span className="text-muted-foreground">暂无任务记录</span> : null}
           </div>
         )}
-      </section>
-      {!data?.analyzed ? (
+      </section>}
+      {overview.isPending ? <p className="p-8 text-center text-muted-foreground">正在加载分析概况…</p> : overview.isError ? <button type="button" onClick={() => void overview.refetch()}>概况加载失败，点击重试</button> : !data?.analyzed ? (
         <div className="rounded-lg border border-dashed border-[hsl(var(--border))] p-8 text-center">
           <p className="font-medium">尚未分析</p>
           <p className="mt-1 text-sm text-[hsl(var(--muted-foreground))]">
@@ -380,9 +400,7 @@ export function OpsDashboard() {
           <div className="grid gap-3 sm:grid-cols-3">
             <Stat
               label="最近分析"
-              value={
-                data.latest_batch?.finished_at || data.latest_batch?.started_at
-              }
+              value={formatValue(data.latest_batch?.finished_at || data.latest_batch?.started_at)}
             />
             <Stat label="覆盖会话" value={data.latest_batch?.session_count} />
             <Stat
@@ -395,34 +413,34 @@ export function OpsDashboard() {
               {data.coverage.uninspected_note}
             </p>
           ) : null}
-          <section>
+          {tab === "tasks" && <section>
             <h3 className="mb-2 flex items-center gap-2 font-semibold">
               <BarChart3 size={16} />
               任务类型
             </h3>
-            <Table
+            {tasks.isPending ? <p className="p-8 text-muted-foreground">正在加载…</p> : tasks.isError ? <button type="button" onClick={() => void tasks.refetch()}>加载失败，点击重试</button> : <Table key={suffix}
               items={taskItems}
               columns={[
                 ["name", "类型"],
                 ["session_count", "会话数"],
-                ["__link", "下钻"],
+                ["__link", "相关会话"],
               ]}
-            />
-          </section>
-          <section>
+            />}
+          </section>}
+          {tab === "capabilities" && <section>
             <h3 className="mb-2 font-semibold">能力使用</h3>
-            <Table
+            {capabilities.isPending ? <p className="p-8 text-muted-foreground">正在加载…</p> : capabilities.isError ? <button type="button" onClick={() => void capabilities.refetch()}>加载失败，点击重试</button> : <Table key={suffix}
               items={capabilityItems}
               columns={[
                 ["name", "能力（别名保持原样）"],
                 ["session_count", "会话数"],
-                ["__link", "下钻"],
+                ["__link", "相关会话"],
               ]}
-            />
-          </section>
-          <section>
+            />}
+          </section>}
+          {tab === "issues" && <section>
             <h3 className="mb-2 font-semibold">问题清单</h3>
-            <Table
+            {issues.isPending ? <p className="p-8 text-muted-foreground">正在加载…</p> : issues.isError ? <button type="button" onClick={() => void issues.refetch()}>加载失败，点击重试</button> : <Table key={suffix}
               items={issues.data?.items ?? []}
               columns={[
                 ["tag", "标签"],
@@ -432,11 +450,11 @@ export function OpsDashboard() {
                 ["impact_count", "影响次数"],
                 ["sessions", "贡献会话"],
               ]}
-            />
-          </section>
-          <section>
+            />}
+          </section>}
+          {tab === "detours" && <section>
             <h3 className="mb-2 font-semibold">绕弯会话</h3>
-            <Table
+            {detours.isPending ? <p className="p-8 text-muted-foreground">正在加载…</p> : detours.isError ? <button type="button" onClick={() => void detours.refetch()}>加载失败，点击重试</button> : <Table key={suffix}
               items={detourItems}
               columns={[
                 ["title", "会话"],
@@ -445,11 +463,11 @@ export function OpsDashboard() {
                 ["stuck_at", "卡在哪"],
                 ["sessions", "历史"],
               ]}
-            />
-          </section>
-          <section>
+            />}
+          </section>}
+          {tab === "compare" && <section>
             <h3 className="mb-2 font-semibold">跨批次与版本对比</h3>
-            <Table
+            {compare.isPending ? <p className="p-8 text-muted-foreground">正在加载…</p> : compare.isError ? <button type="button" onClick={() => void compare.refetch()}>加载失败，点击重试</button> : <Table key={suffix}
               items={compare.data?.items ?? []}
               columns={[
                 ["started_at", "批次"],
@@ -461,20 +479,23 @@ export function OpsDashboard() {
                 ["failure_count", "失败事件"],
                 ["failure_rate", "失败率"],
               ]}
-            />
-          </section>
+            />}
+          </section>}
         </>
       )}
-      <TagManager
+      {tab === "manage" && <>
+      {tags.isPending ? <p>正在加载标签…</p> : tags.isError ? <button type="button" onClick={() => void tags.refetch()}>标签加载失败，点击重试</button> : <TagManager
         tags={tags.data?.items ?? []}
         onAction={(action) => tagMutation.mutate(action)}
         pending={tagMutation.isPending}
-      />
+      />}
+      {(save.isError || tagMutation.isError) && <p role="alert" className="text-destructive">操作失败，请重试。</p>}
       <section className="rounded-lg border border-[hsl(var(--border))] p-4">
         <h3 className="mb-3 flex items-center gap-2 font-semibold">
           <Settings2 size={16} />
           自动分析设置
         </h3>
+        {settings.isError && <button type="button" onClick={() => void settings.refetch()}>设置加载失败，点击重试</button>}
         <div className="flex flex-wrap items-center gap-4 text-sm">
           <label className="flex items-center gap-2">
             <input
@@ -499,7 +520,7 @@ export function OpsDashboard() {
           <button
             type="button"
             className="rounded-md border px-3 py-1.5"
-            disabled={save.isPending}
+            disabled={save.isPending || !settings.data}
             onClick={() => save.mutate()}
           >
             <RefreshCw size={14} className="mr-1 inline" />
@@ -512,6 +533,7 @@ export function OpsDashboard() {
           前后反而是高峰。
         </p>
       </section>
+      </>}
     </div>
   )
 }
@@ -528,7 +550,7 @@ function TagManager({
   return (
     <section>
       <h3 className="mb-2 font-semibold">标签管理</h3>
-      <div className="overflow-x-auto rounded-lg border border-[hsl(var(--border))]">
+      <div className="max-h-[32rem] overflow-auto rounded-lg border border-[hsl(var(--border))]">
         <table className="w-full text-left text-sm">
           <thead className="bg-[hsl(var(--muted)/0.5)]">
             <tr>
