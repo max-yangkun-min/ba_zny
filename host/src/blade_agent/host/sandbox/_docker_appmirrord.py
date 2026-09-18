@@ -31,14 +31,8 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from ._docker_assets import (
-    SandboxAsset,
-    build_asset_archive,
-    container_file_digest,
-    host_asset_digest,
-    put_assets_if_changed,
-)
-from ._docker_threads import docker_to_thread, sandbox_http_to_thread
+from ._docker_assets import SandboxAsset, put_assets_if_changed
+from ._docker_threads import docker_to_thread, sandbox_support_to_thread
 from ._docker_provider_utils import (
     resolve_appmirrord_binary,
     resolve_computer_cli_binary,
@@ -557,7 +551,7 @@ class DockerAppmirrordMixin:
         user_id = getattr(self, "_user_id", None)
         # 端口文件是宿主 /tmp 上的小文件，但它和下面那次 httpx 是同一条命令
         # 热路径；一起离开 Docker 池，免得 appmirrord 挂掉时把容器执行也拖住。
-        host_port = await sandbox_http_to_thread(
+        host_port = await sandbox_support_to_thread(
             read_appmirrord_host_port,
             self._session_id,
             user_id,
@@ -570,7 +564,7 @@ class DockerAppmirrordMixin:
             while not registration_lock.acquire(blocking=False):
                 await asyncio.sleep(0.01)
             work = asyncio.create_task(
-                sandbox_http_to_thread(
+                sandbox_support_to_thread(
                     _ensure_appmirrord_session_token_locked,
                     self._session_id,
                     user_id,
@@ -618,14 +612,29 @@ class DockerAppmirrordMixin:
             await self._publish_appmirrord_host_port(container, to_thread)
             # 必须在覆盖二进制之前读旧摘要——注入会把摘要标记文件也一起覆盖成
             # 新值，晚读就永远读到"新==新"，判断不出二进制到底有没有变。
-            previous_digest = await self._read_appmirrord_binary_digest(
-                container, to_thread
-            )
             previous_health = await self._probe_appmirrord_health(container, to_thread)
-            digest = await self._inject_appmirrord_binary(
-                container, source, to_thread, previous_digest
+            # appmirrord 和 computer CLI 一起走共享注入路径，理由同 browserd：
+            # 一次探测覆盖两个文件，mode 判据和上传并发上界自动跟上。
+            assets = [SandboxAsset("blade-appmirrord", source, 0o755)]
+            computer = resolve_computer_cli_binary()
+            if computer is not None and Path(computer).is_file():
+                assets.append(SandboxAsset("computer", Path(computer), 0o755))
+            else:
+                logger.warning(
+                    "未找到 computer CLI 二进制，跳过注入（agent 操作被镜像应用的能力不可用）"
+                )
+
+            outcome = await put_assets_if_changed(
+                container,
+                to_thread,
+                assets=tuple(assets),
+                dest="/usr/local/bin",
+                read_operation="read_appmirrord_assets",
+                put_operation="install_appmirrord",
+                label="appmirrord",
             )
-            await self._inject_computer_cli(container, to_thread)
+            digest = outcome.digest(APPMIRRORD_CONTAINER_PATH)
+            previous_digest = outcome.previous_digest(APPMIRRORD_CONTAINER_PATH)
             token = self._ensure_global_token()
             token_changed = previous_health is not None and previous_health.get(
                 "token_fingerprint"
@@ -851,26 +860,6 @@ class DockerAppmirrordMixin:
             else None
         )
 
-    async def _read_appmirrord_binary_digest(
-        self,
-        container: docker.models.containers.Container,
-        to_thread: Any,
-    ) -> str | None:
-        """容器里那份 appmirrord 二进制当前的内容摘要，取不到时返回 None。
-
-        必须在这次注入覆盖它之前调用，否则读到的就是本次刚写进去的值，判断不出
-        二进制到底有没有变化。
-
-        直接对**真实字节**做 sha256，理由与 _read_browserd_binary_digest 完全
-        一致：标记文件在沙盒里，覆盖得了二进制就改得了标记。
-        """
-        return await container_file_digest(
-            container,
-            to_thread,
-            path=APPMIRRORD_CONTAINER_PATH,
-            operation="read_appmirrord_binary_digest",
-        )
-
     async def _probe_appmirrord_health(
         self,
         container: docker.models.containers.Container,
@@ -905,60 +894,6 @@ class DockerAppmirrordMixin:
             return None
         data = payload.get("data") if isinstance(payload, dict) else None
         return data if isinstance(data, dict) else None
-
-    async def _inject_appmirrord_binary(
-        self,
-        container: docker.models.containers.Container,
-        source: Path,
-        to_thread: Any,
-        previous_digest: str | None = None,
-    ) -> str:
-        """注入二进制，返回它的内容摘要——连同一份摘要标记文件一起放进沙盒，
-        供 _start_appmirrord_process 判断这次注入的二进制是不是跟容器里已经在
-        跑的那份不一样（后端镜像升级、旧持久沙盒还活着这个场景）。
-
-        ``previous_digest`` 是容器里那份二进制**当前真实字节**的摘要，语义与
-        ``_inject_browserd_binary`` 完全一致：对得上就不再重传这 6.1MB，对不上
-        一律重传并连带重启进程。
-        """
-        asset = SandboxAsset("blade-appmirrord", source, 0o755)
-        digest = await to_thread(host_asset_digest, source)
-        if previous_digest == digest:
-            logger.debug("appmirrord 与容器内一致，跳过注入 (digest=%s)", digest[:12])
-            return digest
-
-        archive_data = await to_thread(build_asset_archive, (asset,))
-        with docker_operation_source("containers.put_archive", "install_appmirrord"):
-            await to_thread(container.put_archive, "/usr/local/bin", archive_data)
-        logger.info("已安装 appmirrord 到沙盒: source=%s", source)
-        return digest
-
-    async def _inject_computer_cli(
-        self,
-        container: docker.models.containers.Container,
-        to_thread: Any,
-    ) -> None:
-        """注入 computer CLI（Go 单文件二进制，agent 操作被镜像应用的手）。
-
-        与 appmirrord 同开关（即无开关）同时机；缺失只降级（agent 少一只手，
-        appmirrord 本体照常运行）。
-        """
-        source = resolve_computer_cli_binary()
-        if source is None or not source.is_file():
-            logger.warning(
-                "未找到 computer CLI 二进制，跳过注入（agent 操作被镜像应用的能力不可用）"
-            )
-            return
-
-        await put_assets_if_changed(
-            container,
-            to_thread,
-            assets=(SandboxAsset("computer", Path(source), 0o755),),
-            dest="/usr/local/bin",
-            read_operation="read_computer_cli_digest",
-            put_operation="install_computer_cli",
-            label="computer CLI",
-        )
 
     async def _start_appmirrord_process(
         self,

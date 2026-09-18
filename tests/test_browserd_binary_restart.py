@@ -348,57 +348,54 @@ if [ "$n" -ge 2 ]; then exit 0; else exit 1; fi
 
 
 @pytest.mark.asyncio
-async def test_read_binary_digest_returns_none_when_binary_absent() -> None:
-    """全新容器里还没有这份二进制——sha256sum 报错，按"读不到"处理，不抛异常
-    阻断整个 _ensure_browserd 流程。"""
-    m = _mixin()
+async def test_ensure_browserd_feeds_the_restart_decision_from_one_probe(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """注入与重启判定共用同一次探测的结果。
 
-    def exec_run(**kwargs: Any) -> Any:
-        return SimpleNamespace(exit_code=1, output=b"sha256sum: No such file\n")
-
-    container = SimpleNamespace(exec_run=exec_run)
-    digest = await m._read_browserd_binary_digest(container, _to_thread)
-    assert digest is None
-
-
-@pytest.mark.asyncio
-async def test_read_binary_digest_hashes_the_real_bytes() -> None:
-    """摘要必须来自二进制本身，不能来自沙盒里的标记文件——沙盒里的东西是
-    agent 能写的，标记可以伪造，真实字节不行。"""
-    m = _mixin()
-    digest_value = "b" * 64
-
-    def exec_run(**kwargs: Any) -> Any:
-        command = kwargs["cmd"][-1]
-        assert "sha256sum" in command
-        assert BROWSERD_CONTAINER_PATH in command
-        assert ".sha256" not in command, "不得回退到读标记文件"
-        return SimpleNamespace(
-            exit_code=0,
-            output=f"755 {digest_value} {BROWSERD_CONTAINER_PATH}\n".encode(),
-        )
-
-    container = SimpleNamespace(exec_run=exec_run)
-    digest = await m._read_browserd_binary_digest(container, _to_thread)
-    assert digest == digest_value
-
-
-@pytest.mark.asyncio
-async def test_inject_binary_returns_sha256_of_source_content(tmp_path: Path) -> None:
-    m = _mixin()
+    这两件事以前各探一次容器、各写一份逻辑，于是共享注入路径每加一条保证
+    （mode 判据、上传并发上界），这边就漏一次。现在只有一条路径，这个用例盯住
+    接线没断：容器里那份旧二进制的摘要要原样进 _start_browserd_process。
+    """
     source = tmp_path / "blade-browserd"
-    payload = b"fake browserd binary content"
-    source.write_bytes(payload)
-    expected = hashlib.sha256(payload).hexdigest()
+    source.write_bytes(b"new browserd build")
+    new_digest = hashlib.sha256(b"new browserd build").hexdigest()
+    old_digest = hashlib.sha256(b"old browserd build").hexdigest()
 
-    put_calls: list[bytes] = []
+    m = _mixin()
+    monkeypatch.setattr(m, "_resolve_browserd_binary", lambda: source)
+
+    started: dict[str, Any] = {}
+
+    async def fake_start(
+        container: Any, to_thread: Any, digest: str, previous: str | None
+    ) -> None:
+        started["digest"] = digest
+        started["previous"] = previous
+
+    async def noop(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(m, "_start_browserd_process", fake_start)
+    monkeypatch.setattr(m, "_refresh_browser_auth_best_effort", noop)
+
+    puts: list[tuple[str, bytes]] = []
+
+    def exec_run(**_kwargs: Any) -> Any:
+        # 容器里装的是上一版 browserd
+        line = f"755 {old_digest} {BROWSERD_CONTAINER_PATH}\n"
+        return SimpleNamespace(exit_code=0, output=line.encode())
 
     def put_archive(path: str, data: bytes) -> bool:
-        assert path == "/usr/local/bin"
-        put_calls.append(data)
+        puts.append((path, data))
         return True
 
-    container = SimpleNamespace(put_archive=put_archive)
-    digest = await m._inject_browserd_binary(container, source, _to_thread)
-    assert digest == expected
-    assert len(put_calls) == 1
+    container = SimpleNamespace(
+        id="cid-1", short_id="cid-1", exec_run=exec_run, put_archive=put_archive
+    )
+
+    await m._ensure_browserd(container, "default")
+
+    assert len(puts) == 1, "容器里是旧版本，必须重传"
+    assert started["digest"] == new_digest
+    assert started["previous"] == old_digest, "重启判定拿到的必须是容器里原来那份"

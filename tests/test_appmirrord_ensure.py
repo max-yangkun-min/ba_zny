@@ -11,7 +11,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import os
 import shutil
 import subprocess
@@ -396,63 +395,6 @@ if [ "$n" -ge 2 ]; then exit 0; else exit 1; fi
     finally:
         subprocess.run(["pkill", "-9", "-f", str(fake_bin)], check=False)
 
-
-@pytest.mark.asyncio
-async def test_read_binary_digest_returns_none_when_binary_absent() -> None:
-    """全新容器里还没有这份二进制——sha256sum 报错，按"读不到"处理，不抛异常
-    阻断整个 _ensure_appmirrord 流程。"""
-    m = _mixin()
-
-    def exec_run(**kwargs: Any) -> Any:
-        return SimpleNamespace(exit_code=1, output=b"")
-
-    container = SimpleNamespace(exec_run=exec_run)
-    digest = await m._read_appmirrord_binary_digest(container, _to_thread)
-    assert digest is None
-
-
-@pytest.mark.asyncio
-async def test_read_binary_digest_hashes_the_real_bytes() -> None:
-    """摘要必须来自二进制本身，不能来自沙盒里的标记文件——理由同 browserd。"""
-    m = _mixin()
-    digest_value = "c" * 64
-
-    def exec_run(**kwargs: Any) -> Any:
-        command = kwargs["cmd"][-1]
-        assert "sha256sum" in command
-        assert APPMIRRORD_CONTAINER_PATH in command
-        assert ".sha256" not in command, "不得回退到读标记文件"
-        return SimpleNamespace(
-            exit_code=0,
-            output=f"755 {digest_value} {APPMIRRORD_CONTAINER_PATH}\n".encode(),
-        )
-
-    container = SimpleNamespace(exec_run=exec_run)
-    digest = await m._read_appmirrord_binary_digest(container, _to_thread)
-    assert digest == digest_value
-
-
-@pytest.mark.asyncio
-async def test_inject_binary_returns_sha256_of_source_content(tmp_path: Path) -> None:
-    """_inject_appmirrord_binary 返回值必须是这份二进制内容真实的 sha256，
-    _start_appmirrord_process 的新旧对比全靠这个值可信。"""
-    m = _mixin()
-    source = tmp_path / "blade-appmirrord"
-    payload = b"fake appmirrord binary content"
-    source.write_bytes(payload)
-    expected = hashlib.sha256(payload).hexdigest()
-
-    put_calls: list[bytes] = []
-
-    def put_archive(path: str, data: bytes) -> bool:
-        assert path == "/usr/local/bin"
-        put_calls.append(data)
-        return True
-
-    container = SimpleNamespace(put_archive=put_archive)
-    digest = await m._inject_appmirrord_binary(container, source, _to_thread)
-    assert digest == expected
-    assert len(put_calls) == 1
 
 
 def test_ensure_global_token_generates_once_and_reuses_cache(tmp_path: Path) -> None:
@@ -1146,14 +1088,20 @@ async def test_registration_during_daemon_restart_returns_without_blocking_execu
     async def no_op(*args, **kwargs) -> None:
         return None
 
-    async def read_digest(*args, **kwargs) -> str:
-        return "same-digest"
-
     async def probe(*args, **kwargs) -> dict[str, str]:
         return {"token_fingerprint": "old-token"}
 
-    async def inject(*args, **kwargs) -> str:
-        return "same-digest"
+    class _Outcome:
+        uploaded = False
+
+        def digest(self, _path: str) -> str:
+            return "same-digest"
+
+        def previous_digest(self, _path: str) -> str:
+            return "same-digest"
+
+    async def inject(*args, **kwargs):
+        return _Outcome()
 
     restart_started = asyncio.Event()
     allow_restart_to_finish = asyncio.Event()
@@ -1164,10 +1112,9 @@ async def test_registration_during_daemon_restart_returns_without_blocking_execu
         return True
 
     monkeypatch.setattr(m, "_publish_appmirrord_host_port", no_op)
-    monkeypatch.setattr(m, "_read_appmirrord_binary_digest", read_digest)
     monkeypatch.setattr(m, "_probe_appmirrord_health", probe)
-    monkeypatch.setattr(m, "_inject_appmirrord_binary", inject)
-    monkeypatch.setattr(m, "_inject_computer_cli", no_op)
+    monkeypatch.setattr(mod, "put_assets_if_changed", inject)
+    monkeypatch.setattr(mod, "resolve_computer_cli_binary", lambda: None)
     monkeypatch.setattr(m, "_ensure_global_token", lambda: "global-token")
     monkeypatch.setattr(m, "_start_appmirrord_process", restart)
 

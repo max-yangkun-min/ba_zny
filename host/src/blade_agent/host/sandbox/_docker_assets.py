@@ -54,6 +54,7 @@ host binaries all look like that too.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import logging
@@ -61,7 +62,7 @@ import tarfile
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from ._docker_stats import docker_operation_source
 from ._docker_threads import docker_to_thread
@@ -83,8 +84,15 @@ logger = logging.getLogger(__name__)
 #: three seconds for the last one -- which is the right trade against an OOM.
 #: If that ever becomes the binding constraint, stream the tar from a spooled
 #: temporary file instead of buffering it; ``put_archive`` accepts a file object.
+#:
+#: **Awaited on the event loop, never inside a pool thread.** The first version
+#: took a ``threading.Semaphore`` from within the worker that was already
+#: running on the Docker pool, so sixty of sixty-four Docker threads would sit
+#: parked in ``acquire()`` during an upgrade herd -- container starts, readiness
+#: probes and command execution all queued behind uploads that were not even
+#: running yet. Queueing on the loop costs a coroutine instead of a thread.
 _MAX_CONCURRENT_UPLOADS = 4
-_upload_slots = threading.Semaphore(_MAX_CONCURRENT_UPLOADS)
+_upload_slots = asyncio.Semaphore(_MAX_CONCURRENT_UPLOADS)
 
 #: Bytes per read while hashing. Hashing used to slurp whole files, which is
 #: fine for one caller and not for sixty-four: a cold cache under the
@@ -109,6 +117,32 @@ class FileState:
 
     digest: str
     mode: int
+
+
+@dataclass(frozen=True, slots=True)
+class InjectionOutcome:
+    """What one injection decided, and what it saw before deciding.
+
+    The two daemons need more than "did it upload": ``browserd`` and
+    ``appmirrord`` restart their process when the binary's bytes changed, and
+    that judgment wants the same probe this call already made. Returning it
+    keeps them on this path instead of running a second probe of their own --
+    which is how they drifted into a parallel implementation and missed the
+    mode check and the upload bound twice in a row.
+    """
+
+    uploaded: bool
+    expected: Mapping[str, FileState]
+    present: Mapping[str, FileState]
+
+    def digest(self, path: str) -> str:
+        """Host-side digest for ``path`` -- what the container holds now."""
+        return self.expected[path].digest
+
+    def previous_digest(self, path: str) -> str | None:
+        """Digest the container held *before* this call; ``None`` if absent."""
+        state = self.present.get(path)
+        return state.digest if state is not None else None
 
 
 #: ``(resolved path, size, mtime_ns) -> sha256``.
@@ -262,11 +296,8 @@ async def put_assets_if_changed(
     read_operation: str,
     put_operation: str,
     label: str,
-) -> bool:
-    """Upload ``assets`` unless the container already holds this exact state.
-
-    Returns whether anything was uploaded.
-    """
+) -> InjectionOutcome:
+    """Upload ``assets`` unless the container already holds this exact state."""
     call = to_thread if to_thread is not None else docker_to_thread
     expected = await call(_expected_states, dest, assets)
     present = await container_file_states(
@@ -277,23 +308,23 @@ async def put_assets_if_changed(
     )
     if present == expected:
         logger.debug("%s 与容器内一致，跳过注入", label)
-        return False
+        return InjectionOutcome(uploaded=False, expected=expected, present=present)
 
     def _build_and_send() -> None:
-        # 信号量圈住「构建 + 上传」整段：只圈构建不圈上传的话，缓冲区仍然活到
-        # put_archive 返回，峰值不受任何约束。
-        with _upload_slots:
-            archive_data = build_asset_archive(assets)
-            with docker_operation_source("containers.put_archive", put_operation):
-                container.put_archive(dest, archive_data)
+        archive_data = build_asset_archive(assets)
+        with docker_operation_source("containers.put_archive", put_operation):
+            container.put_archive(dest, archive_data)
 
-    await call(_build_and_send)
+    # 名额在事件循环上等，拿到了才占线程；圈住「构建 + 上传」整段，只圈构建的话
+    # 缓冲区仍然活到 put_archive 返回，峰值不受任何约束。
+    async with _upload_slots:
+        await call(_build_and_send)
     logger.info(
         "已安装 %s 到沙盒: %s",
         label,
         ", ".join(str(asset.source) for asset in assets),
     )
-    return True
+    return InjectionOutcome(uploaded=True, expected=expected, present=present)
 
 
 def _expected_states(dest: str, assets: Sequence[SandboxAsset]) -> dict[str, FileState]:

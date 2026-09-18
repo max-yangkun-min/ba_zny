@@ -22,13 +22,22 @@ with ``events_nonzero_ratio 0.00`` at ``cpu_mean_pct 5.86``, which reads like
 Adding cores does not help, which is why raising ``cpu_cores`` in that run
 changed nothing.
 
-So Docker gets its own pool. The invariant, pinned by
-``tests/test_docker_thread_pool.py``: **no Docker API call runs on the default
-executor.** Inside this package, call :func:`docker_to_thread` rather than
-``asyncio.to_thread`` whenever the callable talks to the Docker daemon. Work
-that does not -- local subprocesses in ``local.py``, filesystem grep in
-``sandbox.py`` -- stays where it is; it is not what starved the loop, and
-moving it would only make this pool's sizing meaningless.
+So Docker gets its own pool, and the rest of the layer's blocking work gets a
+second one. The invariant, pinned by ``tests/test_docker_thread_pool.py``:
+
+    **Docker API calls on the Docker pool, every other blocking call in this
+    layer on the support pool, nothing left on the default executor.**
+
+The rule reads as one sentence on purpose. An earlier version said only "no
+``asyncio.to_thread`` in these modules", which is both too strict and too
+loose: it pushed a 2 GiB background-log read onto the Docker pool to satisfy
+the letter of it, while saying nothing about the HTTP calls that a blanket
+search-and-replace had swept in. Three review rounds landed on that gap.
+
+Two modules stay out of scope: ``local.py`` runs local subprocesses and
+``sandbox.py`` greps the filesystem, neither through Docker and neither on the
+path that starved the loop. Moving them would only make these pools' sizing
+meaningless.
 """
 
 from __future__ import annotations
@@ -60,27 +69,33 @@ _DOCKER_API_EXECUTOR = ThreadPoolExecutor(
 )
 
 
-#: Threads for blocking HTTP to the daemons running *inside* a sandbox --
-#: appmirrord's health probe and session-token registration, and the browser
-#: auth resolver that piggybacks on it.
+#: Threads for the sandbox layer's blocking work that is *not* a Docker API
+#: call: appmirrord's health probe and session-token registration (2-second
+#: HTTP timeouts, run just before every tool command), the browser auth
+#: resolver that piggybacks on it, the platform IO-policy read (a synchronous
+#: ``UserDB`` query), and background-log reads (host files that may reach the
+#: container's 2 GiB budget).
 #:
-#: These do not belong on either of the other two pools, and the reason is the
-#: failure case rather than the happy one. Each call carries a 2-second timeout,
-#: and they run just before a tool command executes, so an appmirrord that is
-#: down turns them into the longest waits in the system at the highest
-#: frequency. On the default executor they would starve the chat hot path --
-#: the very thing this module exists to prevent. On the Docker pool they would
-#: starve container execution, including the Docker-driven recovery that would
-#: have brought appmirrord back.
+#: One pool rather than one per kind, because they share the property that
+#: matters: each can block on something outside this process, and neither of
+#: the other two pools may absorb that. The default executor is the chat hot
+#: path -- roughly eight threads on a four-core deployment, shared with history
+#: parsing, projection building and prompt assembly. The Docker pool is what
+#: starts containers and runs commands, including the recovery that would bring
+#: a wedged daemon back.
 #:
-#: Smaller than the Docker pool on purpose: there is one appmirrord per user
-#: container and nothing here fans out, so this only needs to cover concurrent
-#: users, and a tighter bound keeps a wedged daemon from parking threads.
-SANDBOX_HTTP_MAX_WORKERS = 32
+#: That gives the layer a rule with no third case: **Docker API calls on the
+#: Docker pool, every other blocking call here on this one, nothing left on the
+#: default executor.** ``tests/test_docker_thread_pool.py`` pins it.
+#:
+#: Smaller than the Docker pool on purpose: nothing here fans out per container,
+#: so it only needs to cover concurrent users, and a tighter bound keeps a
+#: wedged dependency from parking threads.
+SANDBOX_SUPPORT_MAX_WORKERS = 32
 
-_SANDBOX_HTTP_EXECUTOR = ThreadPoolExecutor(
-    max_workers=SANDBOX_HTTP_MAX_WORKERS,
-    thread_name_prefix="blade-sandbox-http",
+_SANDBOX_SUPPORT_EXECUTOR = ThreadPoolExecutor(
+    max_workers=SANDBOX_SUPPORT_MAX_WORKERS,
+    thread_name_prefix="blade-sandbox-support",
 )
 
 
@@ -104,8 +119,8 @@ async def docker_to_thread(
     return await _run_on(_DOCKER_API_EXECUTOR, func, args, kwargs)
 
 
-async def sandbox_http_to_thread(
+async def sandbox_support_to_thread(
     func: Callable[..., _T], /, *args: Any, **kwargs: Any
 ) -> _T:
-    """Run a blocking call to an in-sandbox daemon on its own pool."""
-    return await _run_on(_SANDBOX_HTTP_EXECUTOR, func, args, kwargs)
+    """Run the sandbox layer's non-Docker blocking work on its own pool."""
+    return await _run_on(_SANDBOX_SUPPORT_EXECUTOR, func, args, kwargs)

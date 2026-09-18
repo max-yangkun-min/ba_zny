@@ -20,6 +20,7 @@ mode 一起比是因为它一起坏：`chmod -x` 不改字节，只看摘要就�
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import re
@@ -89,7 +90,7 @@ def _asset(tmp_path: Path, content: bytes = b"binary-v1") -> SandboxAsset:
 
 
 async def _put(container: _Container, asset: SandboxAsset) -> bool:
-    return await put_assets_if_changed(
+    outcome = await put_assets_if_changed(
         container,
         _inline_to_thread,
         assets=(asset,),
@@ -98,6 +99,7 @@ async def _put(container: _Container, asset: SandboxAsset) -> bool:
         put_operation="install_thing",
         label="thing",
     )
+    return outcome.uploaded
 
 
 # --- 宿主侧摘要 ------------------------------------------------------------
@@ -259,7 +261,7 @@ async def test_partial_result_uploads(tmp_path: Path) -> None:
     second = SandboxAsset("other-thing", second_source, 0o755)
     container = _Container({f"{DEST}/blade-thing": (b"first", 0o755)})
 
-    uploaded = await put_assets_if_changed(
+    outcome = await put_assets_if_changed(
         container,
         _inline_to_thread,
         assets=(first, second),
@@ -268,7 +270,7 @@ async def test_partial_result_uploads(tmp_path: Path) -> None:
         put_operation="install_things",
         label="things",
     )
-    assert uploaded is True
+    assert outcome.uploaded is True
     assert container.files[f"{DEST}/other-thing"][0] == b"second"
 
 
@@ -355,44 +357,136 @@ async def test_no_paths_needs_no_exec() -> None:
     ) == {}
 
 
-# --- 两个二进制注入点 ------------------------------------------------------
+# --- 上传并发上界 ----------------------------------------------------------
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("module_name", "mixin_name", "inject_name"),
-    [
-        ("_docker_browserd", "DockerBrowserdMixin", "_inject_browserd_binary"),
-        ("_docker_appmirrord", "DockerAppmirrordMixin", "_inject_appmirrord_binary"),
-    ],
-    ids=["browserd", "appmirrord"],
-)
-async def test_binary_injection_skips_only_on_a_real_match(
-    tmp_path: Path, module_name: str, mixin_name: str, inject_name: str
+async def test_upload_bound_queues_on_the_loop_not_in_a_pool_thread(
+    tmp_path: Path,
 ) -> None:
-    """摘要以前算出来只用于决定重不重启，不用于决定传不传；现在两者共用同一个值。"""
-    import importlib
+    """名额要在事件循环上等，等到了才占线程。
 
-    module = importlib.import_module(f"blade_agent.host.sandbox.{module_name}")
-    mixin = getattr(module, mixin_name)()
-    mixin._config = SimpleNamespace()
-    mixin._session_id = "sess"
-    inject = getattr(mixin, inject_name)
+    第一版拿的是 ``threading.Semaphore``，而且是在已经跑在 Docker 池上的那个
+    worker 里拿——升级潮下 64 个 Docker 线程里会有 60 个停在 acquire() 上，容器
+    启动、探活和命令执行全排在"还没开始跑的上传"后面，正是这个池子要消除的东西。
 
-    source = tmp_path / "the-binary"
-    source.write_bytes(b"the-binary-bytes")
-    digest = host_asset_digest(source)
+    这里用"同时进入线程派发的数量"来量：名额如果在派发之前拿，就永远不会超过
+    上界；如果在派发之后拿，8 个请求会一次性全部进来。
+    """
+    inflight = 0
+    peak = 0
+    release = asyncio.Event()
 
-    # 容器里没有 / 对不上（含全新容器的 None）：照传。
+    async def tracking_call(fn: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal inflight, peak
+        # 只数上传那一段：探测阶段（算宿主摘要、读容器状态）本来就不受上界约束，
+        # 它们便宜且必须并行。
+        if getattr(fn, "__name__", "") != "_build_and_send":
+            return fn(*args, **kwargs)
+        inflight += 1
+        peak = max(peak, inflight)
+        try:
+            await release.wait()  # 把上传按住，逼出并发峰值
+            return fn(*args, **kwargs)
+        finally:
+            inflight -= 1
+
+    async def one(index: int) -> None:
+        source = tmp_path / f"bin-{index}"
+        source.write_bytes(f"payload-{index}".encode())
+        await put_assets_if_changed(
+            _Container(),
+            tracking_call,
+            assets=(SandboxAsset(f"bin-{index}", source, 0o755),),
+            dest=DEST,
+            read_operation="read_bound",
+            put_operation="install_bound",
+            label="bound",
+        )
+
+    tasks = [asyncio.create_task(one(i)) for i in range(8)]
+    # 让它们都跑到被按住的那一步
+    for _ in range(50):
+        await asyncio.sleep(0)
+    held = peak
+    release.set()
+    await asyncio.gather(*tasks)
+
+    limit = _docker_assets._MAX_CONCURRENT_UPLOADS
+    assert held <= limit, f"同时占了 {held} 个线程，上界是 {limit}——名额没在循环上等"
+
+
+# --- 供 daemon 重启判定使用的返回值 -------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_outcome_reports_both_sides_of_the_comparison(tmp_path: Path) -> None:
+    """browserd / appmirrord 靠这两个访问器决定要不要重启进程。
+
+    它们以前各自再探一次容器才拿得到 previous——那条平行实现正是 mode 判据和
+    上传并发上界连着漏两轮的地方。现在这次探测的结果直接还给调用方。
+    """
+    asset = _asset(tmp_path, b"new-bytes")
+    path = f"{DEST}/blade-thing"
+
     fresh = _Container()
-    assert await inject(fresh, source, _inline_to_thread, None) == digest
-    assert len(fresh.put_archive_calls) == 1
+    outcome = await put_assets_if_changed(
+        fresh,
+        _inline_to_thread,
+        assets=(asset,),
+        dest=DEST,
+        read_operation="read_thing",
+        put_operation="install_thing",
+        label="thing",
+    )
+    assert outcome.uploaded is True
+    assert outcome.digest(path) == hashlib.sha256(b"new-bytes").hexdigest()
+    assert outcome.previous_digest(path) is None  # 全新容器
 
-    stale = _Container()
-    assert await inject(stale, source, _inline_to_thread, "an-older-digest") == digest
-    assert len(stale.put_archive_calls) == 1
+    stale = _Container({path: (b"old-bytes", 0o755)})
+    outcome = await put_assets_if_changed(
+        stale,
+        _inline_to_thread,
+        assets=(asset,),
+        dest=DEST,
+        read_operation="read_thing",
+        put_operation="install_thing",
+        label="thing",
+    )
+    assert outcome.uploaded is True
+    assert outcome.previous_digest(path) == hashlib.sha256(b"old-bytes").hexdigest()
+    assert outcome.previous_digest(path) != outcome.digest(path)  # → 要重启
 
-    # 对得上：不传，返回值仍是真实摘要（_start_*_process 的重启判定依赖它）。
-    reused = _Container()
-    assert await inject(reused, source, _inline_to_thread, digest) == digest
-    assert reused.put_archive_calls == []
+    same = _Container({path: (b"new-bytes", 0o755)})
+    outcome = await put_assets_if_changed(
+        same,
+        _inline_to_thread,
+        assets=(asset,),
+        dest=DEST,
+        read_operation="read_thing",
+        put_operation="install_thing",
+        label="thing",
+    )
+    assert outcome.uploaded is False
+    assert outcome.previous_digest(path) == outcome.digest(path)  # → 不重启
+
+
+@pytest.mark.asyncio
+async def test_mode_repair_alone_does_not_look_like_a_new_binary(tmp_path: Path) -> None:
+    """只是权限被改掉时要修回来，但不该触发 daemon 重启——字节没变。"""
+    asset = _asset(tmp_path, b"same-bytes")
+    path = f"{DEST}/blade-thing"
+    container = _Container({path: (b"same-bytes", 0o644)})
+
+    outcome = await put_assets_if_changed(
+        container,
+        _inline_to_thread,
+        assets=(asset,),
+        dest=DEST,
+        read_operation="read_thing",
+        put_operation="install_thing",
+        label="thing",
+    )
+    assert outcome.uploaded is True
+    assert container.files[path][1] & 0o111
+    assert outcome.previous_digest(path) == outcome.digest(path)

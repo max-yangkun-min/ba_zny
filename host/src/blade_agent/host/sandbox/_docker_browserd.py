@@ -16,14 +16,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ._docker_assets import (
-    SandboxAsset,
-    build_asset_archive,
-    container_file_digest,
-    host_asset_digest,
-    put_assets_if_changed,
-)
-from ._docker_threads import docker_to_thread, sandbox_http_to_thread
+from ._docker_assets import SandboxAsset, put_assets_if_changed
+from ._docker_threads import docker_to_thread, sandbox_support_to_thread
 from ._docker_persistent import LABEL_USER_ID, _build_persistent_container_name, _container_labels
 from ._docker_provider_utils import (
     build_provider_container_name,
@@ -220,15 +214,29 @@ class DockerBrowserdMixin:
             if source is None:
                 logger.warning("未找到 browserd 二进制，跳过注入（浏览器镜像不可用）")
                 return
-            # 必须在覆盖二进制之前读旧摘要——注入会把摘要标记文件也一起覆盖成
-            # 新值，晚读就永远读到"新==新"，判断不出二进制到底有没有变。
-            previous_digest = await self._read_browserd_binary_digest(
-                container, to_thread
+            # browserd 和 chrome CLI 一起走共享注入路径：一次探测覆盖两个文件，
+            # 而且自动带上 mode 判据和上传并发上界。以前这里各写一份，于是共享
+            # 路径每加一条保证，这边就漏一次（线上 review 连抓三轮）。
+            assets = [SandboxAsset("blade-browserd", source, 0o755)]
+            chrome = resolve_chrome_cli_script()
+            if chrome is not None and Path(chrome).is_file():
+                assets.append(SandboxAsset("chrome", Path(chrome), 0o755))
+            else:
+                logger.warning("未找到 chrome CLI 脚本，跳过注入（LLM 浏览器操作不可用）")
+
+            outcome = await put_assets_if_changed(
+                container,
+                to_thread,
+                assets=tuple(assets),
+                dest="/usr/local/bin",
+                read_operation="read_browserd_assets",
+                put_operation="install_browserd",
+                label="browserd",
             )
-            digest = await self._inject_browserd_binary(
-                container, source, to_thread, previous_digest
-            )
-            await self._inject_chrome_cli(container, to_thread)
+            # 重启判定要的是"这次的二进制跟容器里原来那份是不是同一个"，正是上面
+            # 那次探测已经拿到的东西——不必再读一遍。
+            digest = outcome.digest(BROWSERD_CONTAINER_PATH)
+            previous_digest = outcome.previous_digest(BROWSERD_CONTAINER_PATH)
             await self._refresh_browser_auth_best_effort(container, to_thread)
             await self._start_browserd_process(
                 container, to_thread, digest, previous_digest
@@ -320,7 +328,7 @@ class DockerBrowserdMixin:
         # HTTP 请求；浏览器认证刷新同样不能把这段同步 IO 留在事件循环里。
         # 走 sandbox_http 池而不是 Docker 池：这是对沙盒内 daemon 的网络等待，
         # 不是 Docker API 调用，卡住时不该连带堵住容器执行。
-        raw = await sandbox_http_to_thread(resolver)
+        raw = await sandbox_support_to_thread(resolver)
         if not isinstance(raw, Mapping):
             return
         token = str(raw.get("token") or "").strip()
@@ -372,81 +380,6 @@ class DockerBrowserdMixin:
             default_path
             if default_path is not None and default_path.is_file()
             else None
-        )
-
-    async def _read_browserd_binary_digest(
-        self,
-        container: docker.models.containers.Container,
-        to_thread: Any,
-    ) -> str | None:
-        """容器里那份 browserd 二进制当前的内容摘要，取不到时返回 None。
-
-        必须在这次注入覆盖它之前调用，否则读到的就是本次刚写进去的值，判断不出
-        二进制到底有没有变化。
-
-        直接对**真实字节**做 sha256，不读任何标记文件。标记文件躺在沙盒里，而
-        智能体在沙盒里是 root——能覆盖 browserd 的就能顺手把标记改成对得上的值，
-        于是宿主再也不会把正确的二进制推回去。持久容器是同一用户所有会话共用的，
-        那就成了一个跨会话的驻留点。摘要贵 26ms，换掉这条路。
-        """
-        return await container_file_digest(
-            container,
-            to_thread,
-            path=BROWSERD_CONTAINER_PATH,
-            operation="read_browserd_binary_digest",
-        )
-
-    async def _inject_browserd_binary(
-        self,
-        container: docker.models.containers.Container,
-        source: Path,
-        to_thread: Any,
-        previous_digest: str | None = None,
-    ) -> str:
-        """注入二进制，返回它的内容摘要，供 _start_browserd_process 判断这次的
-        二进制是不是跟容器里已经在跑的那份不一样（后端镜像升级、旧持久沙盒还
-        活着这个场景）。
-
-        ``previous_digest`` 是容器里那份二进制**当前真实字节**的摘要（见
-        _read_browserd_binary_digest）。对得上就不重传这 6.8MB；对不上一律重传，
-        所以被改过的二进制会在下一次会话启动时被宿主那份覆盖掉，并连带重启进程。
-        持久容器按 (user, type) 复用而 provider 按会话新建，所以"已经在里面了"
-        是常态而非例外。
-        """
-        asset = SandboxAsset("blade-browserd", source, 0o755)
-        digest = await to_thread(host_asset_digest, source)
-        if previous_digest == digest:
-            logger.debug("browserd 与容器内一致，跳过注入 (digest=%s)", digest[:12])
-            return digest
-
-        archive_data = await to_thread(build_asset_archive, (asset,))
-        with docker_operation_source("containers.put_archive", "install_browserd"):
-            await to_thread(container.put_archive, "/usr/local/bin", archive_data)
-        logger.info("已安装 browserd 到沙盒: source=%s", source)
-        return digest
-
-    async def _inject_chrome_cli(
-        self,
-        container: docker.models.containers.Container,
-        to_thread: Any,
-    ) -> None:
-        """注入 chrome CLI（Python 单文件，驱动沙盒预装 Playwright，无需构建）。
-
-        与 browserd 同时机注入；缺失只降级（LLM 少一只手，镜像照常）。
-        """
-        source = resolve_chrome_cli_script()
-        if source is None or not source.is_file():
-            logger.warning("未找到 chrome CLI 脚本，跳过注入（LLM 浏览器操作不可用）")
-            return
-
-        await put_assets_if_changed(
-            container,
-            to_thread,
-            assets=(SandboxAsset("chrome", Path(source), 0o755),),
-            dest="/usr/local/bin",
-            read_operation="read_chrome_cli_digest",
-            put_operation="install_chrome_cli",
-            label="chrome CLI",
         )
 
     def _browserd_env(self) -> dict[str, str] | None:

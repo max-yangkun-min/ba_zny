@@ -5,12 +5,13 @@
 个会话同时启动就能把默认池排满，聊天轮次排在后面——表现是会话建出来了却迟迟
 不出事件，而 CPU 很低。
 
-这组用例钉住的规则不是"模块里不许出现 asyncio.to_thread"，而是**每个线程派发
-都要落在和它性质相符的池子里**：Docker 调用归 Docker 池，对沙盒内 daemon 的 HTTP
-等待归自己的池，宿主文件读取留在默认 executor。
+这组用例钉住的规则只有一句，没有第三种去处：
+
+    **Docker 调用归 Docker 池，本层其余阻塞调用归 support 池，默认 executor 上
+    不留任何东西。**
 
 未登记的派发一律判失败。批量替换 to_thread 时最容易出的错就是把非 Docker 的阻塞
-工作顺手扫进来，这个 PR 里线上 review 连着两轮各抓到一处，靠人眼复查挡不住。
+工作顺手扫进 Docker 池，线上 review 连着三轮各抓到一处，靠人眼复查挡不住。
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from blade_agent.host.sandbox import _docker_client
 from blade_agent.host.sandbox._docker_threads import (
     DOCKER_API_MAX_WORKERS,
     docker_to_thread,
-    sandbox_http_to_thread,
+    sandbox_support_to_thread,
 )
 
 _SANDBOX_DIR = Path(_docker_client.__file__).parent
@@ -57,7 +58,7 @@ _DISPATCHERS = {
     "to_thread": "docker",  # 模块/局部别名，指向 docker_to_thread
     "_to_thread": "docker",
     "docker_to_thread": "docker",
-    "sandbox_http_to_thread": "sandbox_http",
+    "sandbox_support_to_thread": "support",
     # _docker_assets 把派发入口作为参数传进来，局部统一叫 call；默认就是
     # docker_to_thread，调用方可以换成自己的（测试里是同步执行）。
     "call": "docker",
@@ -84,15 +85,15 @@ _DOCKER_TARGET_PREFIXES = (
 #: 没登记的目标一律判失败：新增调用必须先想清楚它属于哪一类，而不是等 review 抓。
 _NON_DOCKER_TARGETS = {
     # 对沙盒内 daemon 的同步 HTTP（各带 2 秒超时），见 _docker_threads 的说明。
-    "_ensure_appmirrord_session_token_locked": "sandbox_http",
-    "read_appmirrord_host_port": "sandbox_http",
-    "resolver": "sandbox_http",
-    # 宿主文件读取，日志可涨到容器 2 GiB 预算：放 Docker 池会堵住容器创建/恢复。
-    "_read": "default",
+    "_ensure_appmirrord_session_token_locked": "support",
+    "read_appmirrord_host_port": "support",
+    "resolver": "support",
+    # 宿主文件读取，日志可涨到容器 2 GiB 预算。
+    "_read": "support",
+    # 在 server 里接 RuntimeSandboxLimitsStore，会同步查一次 UserDB。
+    "self._current_io_policy": "support",
     # 下面这些是某次 Docker 操作自身的步骤（读宿主产物、打包、解包、算参数），
     # 紧挨着它们的 Docker 调用跑，拆到别的池子只会多一次调度。
-    "host_asset_digest": "docker",
-    "build_asset_archive": "docker",
     "_expected_states": "docker",
     "_build_and_send": "docker",
     "read_archive": "docker",
@@ -102,7 +103,6 @@ _NON_DOCKER_TARGETS = {
     "self._post_host_resources": "docker",
     "self._fresh_io_create_options": "docker",
     "self._run_container_with_io_fallback": "docker",
-    "self._current_io_policy": "docker",
 }
 
 
@@ -183,6 +183,24 @@ def test_non_docker_work_stays_off_the_docker_pool() -> None:
     assert wrong_pool == [], f"池子选错：{wrong_pool}"
 
 
+def test_nothing_in_this_layer_is_left_on_the_default_executor() -> None:
+    """默认 executor 是聊天热路径的（4 核部署约 8 线程），本层不许再占它。
+
+    这条是三轮 review 反复踩的那个坑的收口：规则只有两类去处，没有"留在原地"
+    这个选项。
+    """
+    offenders = [
+        f"{path.name}:{lineno} {target}"
+        for path in _docker_modules()
+        for lineno, pool, target in _dispatches(path)
+        if pool == "default"
+    ]
+    assert offenders == [], (
+        "这些还在默认 executor 上，会挤聊天热路径；按性质选 docker 或 support 池："
+        f"{offenders}"
+    )
+
+
 def test_the_classification_table_has_no_dead_entries() -> None:
     """表里的条目必须都还对应真实调用，否则它只是在积累噪音。"""
     live = {
@@ -222,8 +240,8 @@ async def test_docker_to_thread_propagates_arguments_and_errors() -> None:
 @pytest.mark.asyncio
 async def test_sandbox_http_runs_on_its_own_pool() -> None:
     """沙盒内 daemon 的 HTTP 等待既不占默认池，也不占 Docker 池。"""
-    where = await sandbox_http_to_thread(lambda: threading.current_thread().name)
-    assert where.startswith("blade-sandbox-http")
+    where = await sandbox_support_to_thread(lambda: threading.current_thread().name)
+    assert where.startswith("blade-sandbox-support")
 
     on_docker = await docker_to_thread(lambda: threading.current_thread().name)
     assert on_docker.startswith("blade-docker-api")

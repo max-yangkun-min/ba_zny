@@ -25,7 +25,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ._docker_threads import docker_to_thread
+from ._docker_threads import docker_to_thread, sandbox_support_to_thread
 from ._background_ids import background_dir
 from ._daemon_client import SandboxDaemonError
 from ._docker_stats import record_docker_client_call, timed_call
@@ -591,10 +591,10 @@ class DockerBackgroundMixin:
                 return normalized
             return "\n".join(normalized.splitlines()[-max(tail, 0) :])
 
-        # 宿主文件读取，不是 Docker 调用，而且日志可以涨到 2 GiB 的容器预算：
-        # 放 Docker 池会让足够多的慢读占满 64 个槽位，把容器创建/exec/恢复排在
-        # 后面——正是这个池子要避免的事。留在默认 executor（改动前也在这里）。
-        return await asyncio.to_thread(_read)
+        # 宿主文件读取，不是 Docker 调用，而且日志可以涨到 2 GiB 的容器预算。
+        # 放 Docker 池会占满槽位、把容器创建/exec/恢复排在后面；放默认 executor
+        # 会去挤聊天热路径那八个线程。两边都不能放，走 support 池。
+        return await sandbox_support_to_thread(_read)
 
 
 async def read_last_active(

@@ -7,19 +7,13 @@
 
 from __future__ import annotations
 
-import io
 import py_compile
 import re
 import subprocess
 import sys
-import tarfile
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any
 
-import pytest
 
-from blade_agent.host.sandbox._docker_browserd import DockerBrowserdMixin
 from blade_agent.host.sandbox._docker_helpers import default_chrome_cli_script_path
 
 CHROME_CLI = default_chrome_cli_script_path()
@@ -56,35 +50,6 @@ def test_chrome_cli_unknown_verb_fails_fast() -> None:
     )
     assert result.returncode == 1
     assert "未知命令" in result.stderr
-
-
-@pytest.mark.asyncio
-async def test_inject_chrome_cli_puts_executable() -> None:
-    m = DockerBrowserdMixin()
-    m._config = SimpleNamespace()
-    m._session_id = "test-wp5"
-    captured: dict[str, Any] = {}
-
-    def put_archive(path: str, data: bytes) -> bool:
-        captured["path"] = path
-        captured["data"] = data
-        return True
-
-    async def to_thread(fn: Any, *args: Any, **kwargs: Any) -> Any:
-        return fn(*args, **kwargs)
-
-    container = SimpleNamespace(put_archive=put_archive)
-    await m._inject_chrome_cli(container, to_thread)  # type: ignore[arg-type]
-
-    assert captured["path"] == "/usr/local/bin"
-    with tarfile.open(fileobj=io.BytesIO(captured["data"])) as tar:
-        member = tar.getmember("chrome")
-        assert member.mode & 0o111, "chrome 必须可执行"
-        extracted = tar.extractfile(member)
-        assert extracted is not None
-        content = extracted.read()
-    assert CHROME_CLI is not None
-    assert content == Path(CHROME_CLI).read_bytes()
 
 
 def _run_snippet(

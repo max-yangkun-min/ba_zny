@@ -10,7 +10,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from ._docker_threads import docker_to_thread
+from ._docker_threads import docker_to_thread, sandbox_support_to_thread
 
 logger = logging.getLogger(__name__)
 IO_FIELDS = {
@@ -172,7 +172,11 @@ class DockerIOLimitsMixin:
 
     async def _ensure_io_limits(self, container: Any) -> None:
         try:
-            policy = await docker_to_thread(self._current_io_policy)
+            # 这个 resolver 在 server 里接的是 RuntimeSandboxLimitsStore，会同步
+            # 查一次 UserDB——是数据库工作，不是 Docker 调用。放 Docker 池会让库
+            # 延迟或连接池争用占满 64 个槽位；放默认 executor 会去挤聊天热路径那
+            # 八个线程。两边都不能放，走 support 池。
+            policy = await sandbox_support_to_thread(self._current_io_policy)
             if policy is None:
                 self._record_io_status(container, "unisolated:not_configured")
                 return
