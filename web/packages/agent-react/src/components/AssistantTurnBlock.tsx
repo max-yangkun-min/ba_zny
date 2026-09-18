@@ -268,7 +268,7 @@ function executionSummaryLabel({
       .slice(lastExceptionalEvent.messageIndex + 1)
       .some(hasRenderableMessageContent)
     if (lastExceptionalEvent.status === "error") {
-      return recovered ? `${completedLabel} · 部分步骤失败` : "执行失败"
+      return recovered ? completedLabel : "执行失败"
     }
     return recovered ? `${completedLabel} · 部分步骤未完成` : "执行已中断"
   }

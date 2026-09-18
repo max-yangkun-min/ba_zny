@@ -418,7 +418,7 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
     expect(summary.getAttribute("aria-expanded")).toBe("true")
   })
 
-  it("工具失败后恢复成功时标记为部分步骤失败", () => {
+  it("工具失败后恢复成功时按普通完成展示，不追加失败后缀", () => {
     render(
       <AssistantTurnBlock
         messages={[
@@ -448,8 +448,7 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
     )
 
     const summary = screen.getByTestId("assistant-execution-summary")
-    expect(summary.textContent).toContain("执行完成 · 部分步骤失败")
-    expect(summary.textContent).not.toBe("执行失败")
+    expect(summary.textContent).toBe("执行完成")
   })
 
   it("非文本最终回复在异常恢复后常驻折叠区外", () => {
@@ -485,13 +484,13 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
     )
 
     const summary = screen.getByTestId("assistant-execution-summary")
-    expect(summary.textContent).toContain("执行完成 · 部分步骤失败")
+    expect(summary.textContent).toBe("执行完成")
     expect(summary.getAttribute("aria-expanded")).toBe("true")
     expect(screen.getByAltText("消息附件")).toBeTruthy()
     expect(screen.getByTitle("结果报告.pdf")).toBeTruthy()
   })
 
-  it("子消息失败后根轮次恢复成功时标记为部分步骤失败", () => {
+  it("子消息失败后根轮次恢复成功时按普通完成展示，不追加失败后缀", () => {
     render(
       <AssistantTurnBlock
         messages={[
@@ -514,8 +513,7 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
     )
 
     const summary = screen.getByTestId("assistant-execution-summary")
-    expect(summary.textContent).toContain("执行完成 · 部分步骤失败")
-    expect(summary.textContent).not.toBe("执行失败")
+    expect(summary.textContent).toBe("执行完成")
   })
 
   it("混合异常按最后出现的取消状态显示中断", () => {

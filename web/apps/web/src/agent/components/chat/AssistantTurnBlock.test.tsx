@@ -561,7 +561,7 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
     }
   })
 
-  it("工具失败后恢复成功时标记为部分步骤失败", () => {
+  it("工具失败后恢复成功时按普通完成展示，不追加失败后缀", () => {
     const html = renderToStaticMarkup(
       <AssistantTurnBlock
         turnKey="execution-recovered-error"
@@ -591,11 +591,12 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
       />,
     )
 
-    expect(html).toContain("执行完成 · 部分步骤失败")
+    expect(html).toContain(">执行完成<")
+    expect(html).not.toContain("部分步骤失败")
     expect(html).not.toContain(">执行失败<")
   })
 
-  it("子消息失败后根轮次恢复成功时标记为部分步骤失败", () => {
+  it("子消息失败后根轮次恢复成功时按普通完成展示，不追加失败后缀", () => {
     const html = renderToStaticMarkup(
       <AssistantTurnBlock
         turnKey="execution-message-recovered"
@@ -618,7 +619,8 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
       />,
     )
 
-    expect(html).toContain("执行完成 · 部分步骤失败")
+    expect(html).toContain(">执行完成<")
+    expect(html).not.toContain("部分步骤失败")
     expect(html).not.toContain(">执行失败<")
   })
 
