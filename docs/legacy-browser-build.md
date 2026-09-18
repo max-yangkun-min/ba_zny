@@ -17,7 +17,7 @@ VITE_LEGACY_BROWSERS=1 pnpm --filter @agent/web build
 |---|---|---|---|
 | 语法 | `build.target` / `cssTarget` = `chrome103` | `['chrome90','firefox78']`，class static block、私有字段、`??=` 等被降级 | 本文档随同落地 |
 | 运行时 API | 不处理 | 产物多一个 `assets/legacy-polyfills-<hash>.js`，index.html 用普通 `<script>` 在所有 module script 之前引入。内容见 `src/legacy/polyfills.ts` | 已落地 |
-| CSS | 不处理 | 展平 Tailwind v4 的 `@layer`、降级 `oklch()`、补独立 `translate` 的回退、`dvh` → `vh` | 后续 PR |
+| CSS | 不处理 | PostCSS 展平 Tailwind v4 的 `@layer`、降级 `oklch()`；给独立 `translate`/`rotate`/`scale` 属性补 `transform` 回退；`dvh`/`svh`/`lvh` → `vh`。见 `vite-plugins/legacy-css.ts` | 已落地 |
 
 三层缺一不可：只降语法，页面仍会因为缺 API 或样式整层失效而不可用。开关的定义集中在 `web/apps/web/vite-plugins/legacy-browsers.ts`。
 
@@ -28,6 +28,17 @@ Vite 会把 index.html 里的 module script 合并成一个入口，入口静态
 文件名带内容哈希并放在 `assets/` 下：根目录的静态文件在生产形态有一小时缓存，固定文件名会让升级后的页面继续用旧 polyfill；`assets/` 下的哈希文件走 immutable 缓存，与其它 chunk 一致。
 
 `crypto.randomUUID` 单独说明：它不只是版本问题（Chrome 92+），还只在安全上下文暴露。内网 http 部署即使内核够新也拿不到，所以补丁按「是否存在」判断，而不是按版本。
+
+## CSS 这一层为什么需要
+
+Tailwind v4 的产物建立在几样旧内核没有的能力上，缺任何一样页面都不可用：
+
+- `@layer`（Chrome 99）：不认的内核把整层规则丢掉，页面等于没有样式。`oklch()`（Chrome 111）是默认调色板。这两样交给 `postcss-preset-env`；`color-mix()` Tailwind 自带普通颜色的前置回退。
+- 独立的 `translate` / `rotate` / `scale` 属性（Chrome 104）：Dialog 靠它居中。不认的内核上弹窗从「放到中心再回移一半」变成「左上角贴在屏幕中心」，落到右下象限，按钮点不到。回退包在 `@supports not (translate: 0)` 里，认识独立属性的浏览器跳过它，不会叠加两次；规则自己已经写了 `transform` 的不动。回退不是每条规则各拼一个 `transform`：Tailwind 把 translate / rotate / scale 各自发成独立的工具类规则，`transform` 是一个属性，后命中的规则会整个覆盖前面的。所以每条规则只设置自己那部分 `--blade-legacy-*` 变量，`transform` 统一是同一个引用变量的表达式，靠级联组合。`scale` 的百分比（Tailwind 发的是 `--tw-scale-x: 125%`）换算成数字，老的 `transform: scale()` 语法只接受数字。自定义属性会继承，所以回退块最前面还有一条 `*, ::before, ::after` 规则给每个元素一份中性默认值（与 Tailwind 给 `--tw-*` 兜底的做法相同），子元素不会把祖先的位移带进自己的 `transform`。关键帧里写的 `transform`（`tw-animate-css` 的进入 / 退出动画）前面也拼上同一个表达式，动画期间元素保持自己的位移，Dialog 是原地缩放进入而不是从角落滑过来。
+- `dvh` / `svh` / `lvh`（Chrome 108）：整条声明作废，用它限高的弹窗按内容撑开。
+- 低版本构建的 CSS 压缩器换成 esbuild：默认的 Lightning CSS 会把 `@supports not (translate: 0)` 当成永假整块删掉。
+
+写这类文件的注释时注意：Tailwind 的扫描器会把源码注释里的类名也当成候选，生成多余的工具类，让默认构建的 CSS 发生变化。
 
 ## 不保证的部分
 

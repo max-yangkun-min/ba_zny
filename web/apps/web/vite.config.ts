@@ -5,6 +5,7 @@ import { defineConfig } from "vite"
 import { firstScreenReport } from "./vite-plugins/first-screen-report"
 import { keepRegExpFeatureDetectionPlugin } from "./vite-plugins/keep-regexp-feature-detection"
 import { LEGACY_BROWSER_TARGETS, isLegacyBrowserBuild, resolveBrowserTarget } from "./vite-plugins/legacy-browsers"
+import { legacyPostcssPlugins } from "./vite-plugins/legacy-css"
 import { legacyPolyfills } from "./vite-plugins/legacy-polyfills"
 import { webdavDevPlugin } from "./vite-plugins/webdav-dev-plugin"
 
@@ -14,6 +15,7 @@ const backendUrl = process.env.VITE_BACKEND_URL || "http://localhost:8020"
 
 // 默认 chrome103；VITE_LEGACY_BROWSERS=1 时降到 Chromium 90 / Firefox 78，见 docs/legacy-browser-build.md。
 const browserTarget = resolveBrowserTarget()
+const legacyBrowserBuild = isLegacyBrowserBuild()
 
 export default defineConfig({
   plugins: [
@@ -23,11 +25,15 @@ export default defineConfig({
     webdavDevPlugin(),
     firstScreenReport(),
     // 只在低版本构建里注入；默认构建的产物与首屏体积不变。
-    ...(isLegacyBrowserBuild() ? [legacyPolyfills(LEGACY_BROWSER_TARGETS)] : []),
+    ...(legacyBrowserBuild ? [legacyPolyfills(LEGACY_BROWSER_TARGETS)] : []),
   ],
+  // 低版本构建才挂 PostCSS；默认构建不经过它。
+  css: legacyBrowserBuild ? { postcss: { plugins: legacyPostcssPlugins(LEGACY_BROWSER_TARGETS) } } : undefined,
   build: {
     target: browserTarget,
     cssTarget: browserTarget,
+    // 默认的 Lightning CSS 压缩器会把 `@supports not (translate: 0)` 当成永假整块删掉，回退就没了。
+    ...(legacyBrowserBuild ? { cssMinify: "esbuild" as const } : {}),
     rollupOptions: {
       output: {
         manualChunks(id) {
