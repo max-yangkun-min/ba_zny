@@ -7,8 +7,7 @@
  */
 
 import { XIcon } from "lucide-react"
-import { useEffect, useState } from "react"
-import { readLiveTokensPerSecond } from "@/lib/token-speed"
+import { useState } from "react"
 import {
   Dialog,
   DialogClose,
@@ -101,7 +100,7 @@ function GroupDetails({ title, group }: { title: string; group: SessionStatsGrou
         unit=""
       />
       <MetricRow
-        label="解码速度"
+        label="平均生成速度"
         metric={group.decode_tokens_per_second}
         format={(v) => v.toFixed(0)}
         unit=" tok/s"
@@ -142,14 +141,12 @@ function GroupDetails({ title, group }: { title: string; group: SessionStatsGrou
 }
 
 export function SessionStatsBadge({
-  sessionId,
   isStreaming,
   stats,
   loading,
   stale,
   unavailable,
 }: {
-  sessionId: string
   isStreaming: boolean
   stats: SessionStats | undefined
   loading: boolean
@@ -157,69 +154,24 @@ export function SessionStatsBadge({
   unavailable: boolean
 }) {
   const [open, setOpen] = useState(false)
-  // 流式期间每秒采一次窗口速度：窗口本身按 delta 写入（在 event-bridge 里），
-  // 这里只负责按节奏重渲染。空闲不跑定时器。
-  //
-  // 注意 tick 只用来**触发重渲**，取值时必须现读 `Date.now()`：这个组件在两次
-  // tick 之间还会因为消息/打字机更新而重渲，而那时窗口里已经有比 `clock` 更新的
-  // 事件。拿旧时间戳去读，那些事件就成了"未来"的，跨度会被算成负数或不断缩小，
-  // 速度于是瞬间虚高/消失/掉回历史均值，直到下一次 tick 才对。
-  // 这个 state 只用来触发重渲（值本身不用）：窗口速度会随时间衰减，没有新
-  // delta 时也得定期把显示拉回真实值。用 `void` 显式表明"读到它就是为了建
-  // 依赖"，而不是漏了使用。
-  const [tick, setTick] = useState(0)
-  useEffect(() => {
-    if (!isStreaming) return
-    const timer = window.setInterval(() => setTick((value) => value + 1), 1_000)
-    return () => window.clearInterval(timer)
-  }, [isStreaming])
-  void tick
-  const liveTps = isStreaming ? readLiveTokensPerSecond(sessionId, Date.now()) : null
-
-  // 历史统计取不到 ≠ 实时速度取不到：后者是在前端按 delta 自己算的，跟 /stats
-  // 没关系。`/stats` 那一条请求失败（或这轮还没结算）时不能把实时值一起藏掉，
-  // 那正好是它最有用的时候。只有连实时值都没有时才显示"暂不可用"。
   if (unavailable) {
-    if (liveTps === null) {
-      return (
-        <p className="text-[11px] text-[hsl(var(--muted-foreground))]">统计暂不可用</p>
-      )
-    }
-    return (
-      <div className="text-[11px] leading-5 text-[hsl(var(--muted-foreground))]">
-        <span>实时 {liveTps.toFixed(0)} tok/s</span>
-      </div>
-    )
+    return <p className="text-[11px] text-[hsl(var(--muted-foreground))]">统计暂不可用</p>
   }
-  // 首轮还没结算过时 stats 是空对象/undefined，但实时速度此刻已经能算了 —
-  // 不能因为历史统计没数据就把这个数字也藏起来，那正好是它最有用的时候。
   if (!stats) {
-    if (liveTps === null) {
-      return (
-        <p className="text-[11px] text-[hsl(var(--muted-foreground))]">
-          {loading ? "正在统计本次会话…" : "统计暂不可用"}
-        </p>
-      )
-    }
-    return (
-      <div className="text-[11px] leading-5 text-[hsl(var(--muted-foreground))]">
-        <span>实时 {liveTps.toFixed(0)} tok/s</span>
-      </div>
-    )
+    return <p className="text-[11px] text-[hsl(var(--muted-foreground))]">
+      {loading ? "正在统计本次会话…" : "暂无已完成的模型请求"}
+    </p>
   }
 
   const { total } = stats
   const requests = total.model_requests
   const hasDurations = hasDurationSamples(total)
   const hasUsage = total.total_tokens.sample_count > 0
-  // 流式期间显示当前窗口速度，空闲回落到历史平均：两者口径不同（实时是
-  // 最近 1s，历史是全会话 Σtokens/Σdecode_ms），混在一起会让人看不懂
-  // 为什么数字会跳。用同一个位置、同一串文案，只在流式时换成实时值。
-  const decodeTps = liveTps ?? total.decode_tokens_per_second.value
+  const decodeTps = total.decode_tokens_per_second.value
   return (
     <div className="text-[11px] leading-5 text-[hsl(var(--muted-foreground))]">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-        {hasDurations || liveTps !== null ? (
+        {hasDurations ? (
           <>
             {requests.sample_count > 0 ? (
               <>
@@ -234,8 +186,7 @@ export function SessionStatsBadge({
               </>
             ) : null}
             <span>
-              {liveTps !== null ? "实时 " : ""}
-              {decodeTps === null ? "解码速度 —" : `${decodeTps.toFixed(0)} tok/s`}
+              {decodeTps === null ? "平均生成速度 —" : `平均生成 ${decodeTps.toFixed(0)} tok/s`}
             </span>
           </>
         ) : (
@@ -252,6 +203,7 @@ export function SessionStatsBadge({
             </span>
           </>
         ) : null}
+        {isStreaming ? <span className="opacity-70">（已完成请求）</span> : null}
         {stale ? <span className="opacity-70">（上次结果，正在刷新）</span> : null}
         <button
           type="button"

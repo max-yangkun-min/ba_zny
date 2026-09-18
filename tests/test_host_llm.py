@@ -1791,6 +1791,8 @@ async def test_complete_streams_tool_call_argument_deltas(
 async def test_complete_consumes_dict_stream_without_model_construction(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    ticks = iter([10.0, 12.0])
+    monkeypatch.setattr(llm_client, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
     chunks = [
         {
             "choices": [
@@ -1839,7 +1841,8 @@ async def test_complete_consumes_dict_stream_without_model_construction(
             return FakeResponse()
 
         async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
-            return None
+            # Slow cleanup must not enter the shared decode duration.
+            monkeypatch.setattr(llm_client, "time", SimpleNamespace(monotonic=lambda: 999.0))
 
     class FakeStreamingResponse:
         def create(self, **kwargs: Any) -> FakeResponseContext:
@@ -1877,6 +1880,8 @@ async def test_complete_consumes_dict_stream_without_model_construction(
         "completion_tokens": 3,
         "total_tokens": 5,
     }
+
+    assert result["_stream_duration_ms"] == 2000
 
 
 @pytest.mark.asyncio

@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from blade_agent.host.llm_usage import token_count
+from blade_agent.host.worker_roles import prepare_once
+
 import asyncio
+import hashlib
 import json
 import logging
 import uuid
@@ -74,6 +78,7 @@ class PayloadRecord:
     request_body: dict[str, Any]
     started_at: str
     finished_at: str | None = None
+    stream_duration_ms: int | None = None
     loop_name: str = "root"
     request_url: str | None = None
     source: str = "ui"
@@ -123,11 +128,25 @@ class PayloadLogStore:
         # workspace 旁边，不跟着数据库后端走。
         self._bodies = PayloadBodyStore.for_workspace(self._db_path.parent)
         if db.is_sqlite(self._db_path):
-            self._ensure_sqlite_legacy_columns()
+            prepare_once(
+                workspace_root=self._db_path.parent,
+                key="llm-payload-schema-v1",
+                prepare=self._ensure_sqlite_legacy_columns,
+                fingerprint_of=self._sqlite_schema_fingerprint,
+            )
 
     @classmethod
     def for_workspace(cls, workspace: Path) -> "PayloadLogStore":
         return cls(Path(workspace) / ".sessions.db")
+
+    def _sqlite_schema_fingerprint(self) -> str:
+        # A restored/replaced database must not reuse a stale ready marker.
+        with db.get_engine(self._db_path).connect() as conn:
+            rows = conn.exec_driver_sql(
+                "SELECT name, sql FROM sqlite_master WHERE tbl_name IN "
+                "('llm_payloads', 'llm_call_metrics', 'payload_annotations') ORDER BY name"
+            ).fetchall()
+        return hashlib.sha256(repr([tuple(row) for row in rows]).encode()).hexdigest()
 
     def _ensure_sqlite_legacy_columns(self) -> None:
         engine = db.get_engine(self._db_path)
@@ -152,6 +171,8 @@ class PayloadLogStore:
             }
             if "node_id" not in metric_cols:
                 conn.exec_driver_sql("ALTER TABLE llm_call_metrics ADD COLUMN node_id TEXT")
+            if "stream_duration_ms" not in metric_cols:
+                conn.exec_driver_sql("ALTER TABLE llm_call_metrics ADD COLUMN stream_duration_ms INTEGER")
             # 缓存统计最初直接查询 llm_payloads。拆出 append-only 指标表时，
             # SQLite 只创建了空表，老版本重启升级后曲线因此从零开始。必须在下面把
             # llm_payloads 收敛成每个 agent 一份快照之前回填，才能保住所有旧调用。
@@ -748,6 +769,7 @@ class PayloadLogStore:
             s.execute(
                 sa.insert(LlmCallMetric).values(
                     node_id=db.get_host_id(),
+                    stream_duration_ms=record.stream_duration_ms,
                     id=record.id,
                     session_id=record.session_id,
                     loop_name=record.loop_name,
@@ -781,16 +803,8 @@ class PayloadLogStore:
             )
         )
         usage = summary.usage if summary is not None and summary.usage else {}
-        prompt_tokens = (
-            usage.get("prompt_tokens")
-            if isinstance(usage.get("prompt_tokens"), int)
-            else None
-        )
-        completion_tokens = (
-            usage.get("completion_tokens")
-            if isinstance(usage.get("completion_tokens"), int)
-            else None
-        )
+        prompt_tokens = token_count(usage.get("prompt_tokens"))
+        completion_tokens = token_count(usage.get("completion_tokens"))
         return (
             summary_json,
             prompt_tokens,

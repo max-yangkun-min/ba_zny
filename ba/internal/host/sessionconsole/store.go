@@ -69,6 +69,17 @@ func openStore(workspace, node string) (*store, error) {
 			return nil, e
 		}
 	}
+	var hasDecodeColumn int
+	if e = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('calls') WHERE name='stream_duration_ms'`).Scan(&hasDecodeColumn); e != nil {
+		db.Close()
+		return nil, e
+	}
+	if hasDecodeColumn == 0 {
+		if _, e = db.Exec(`ALTER TABLE calls ADD COLUMN stream_duration_ms REAL`); e != nil {
+			db.Close()
+			return nil, e
+		}
+	}
 	if _, e = db.Exec(`INSERT OR IGNORE INTO settings VALUES('started',?)`, time.Now().UTC().Format(timeFormat)); e != nil {
 		db.Close()
 		return nil, e
@@ -332,14 +343,18 @@ func (s *store) counts(ctx context.Context, now time.Time) (map[string]Counts, e
 	if e != nil {
 		return nil, e
 	}
-	rows, e = s.db.QueryContext(ctx, `SELECT session,COUNT(*),COUNT(tokens),COALESCE(SUM(tokens),0),SUM(failed) FROM calls WHERE at>=? GROUP BY session`, now.Add(-time.Minute).UTC().Format(timeFormat))
+	rows, e = s.db.QueryContext(ctx, `SELECT session,COUNT(*),COUNT(tokens),COALESCE(SUM(tokens),0),SUM(failed),
+COALESCE(SUM(CASE WHEN failed=0 AND tokens>=0 AND stream_duration_ms>0 THEN tokens END),0),
+COALESCE(SUM(CASE WHEN failed=0 AND tokens>=0 AND stream_duration_ms>0 THEN stream_duration_ms END),0),
+COUNT(CASE WHEN failed=0 AND tokens>=0 AND stream_duration_ms>0 THEN 1 END)
+FROM calls WHERE at>=? GROUP BY session`, now.Add(-time.Minute).UTC().Format(timeFormat))
 	if e != nil {
 		return nil, e
 	}
 	for rows.Next() {
 		var id string
 		var c Counts
-		if e = rows.Scan(&id, &c.Calls, &c.Known, &c.Tokens, &c.Errors); e != nil {
+		if e = rows.Scan(&id, &c.Calls, &c.Known, &c.Tokens, &c.Errors, &c.DecodeTokens, &c.DecodeMS, &c.DecodeSamples); e != nil {
 			rows.Close()
 			return nil, e
 		}
@@ -347,10 +362,7 @@ func (s *store) counts(ctx context.Context, now time.Time) (map[string]Counts, e
 		c.Turns = old.Turns
 		c.Estimated = old.Estimated
 		c.Files = old.Files
-		if c.Known > 0 {
-			v := float64(c.Tokens) / 60
-			c.Rate = &v
-		}
+		c.setDecodeRate()
 		out[id] = c
 	}
 	e = rows.Err()

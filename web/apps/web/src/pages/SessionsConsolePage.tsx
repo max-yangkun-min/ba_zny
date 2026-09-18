@@ -493,9 +493,9 @@ export function SessionsConsolePage() {
           {admin && data && (
             <p className="console-note">
               轮次与产物按完整会话累计；旧轮次按完成运行段估算，可能包含自动续跑。补采期间显示已确认数量。
-              输出吞吐 = 近一分钟已完成调用输出 Token ÷ 60，思考 Token
-              以模型返回用量为准，
-              不含输入或工具返回内容；不同于聊天中的生成速度。产物按文件去重。{" "}
+              平均生成速度 = 已完成请求的输出 Token 总和 ÷ 对应生成耗时总和；
+              仅取近一分钟成功且同时有用量、耗时的请求，不含首字等待与工具执行。
+              聊天按全会话统计，因此数值可能不同。缺少样本显示 —。产物按文件去重。{" "}
               共享沙盒资源不代表单个会话独占消耗。
             </p>
           )}
@@ -512,7 +512,7 @@ function Summary({ data }: { data: ConsoleSnapshot }) {
     ["展示会话", data.total, "个"],
     ["实时运行", data.live, "个"],
     [
-      "近一分钟输出吞吐",
+      "近一分钟平均生成速度",
       data.totals.calls === 0 ? null : data.totals.tokens_per_second,
       "Token/s",
     ],
@@ -634,8 +634,8 @@ function Computer({
         </div>
         <div className="computer-screen">
           <div className="computer-rate">
-            <span title="近一分钟已完成调用的输出 Token 总量除以 60；不代表当前调用生成速度">
-              近一分钟输出吞吐
+            <span title="近一分钟成功请求的真实输出 Token 总和除以对应生成耗时总和">
+              近一分钟平均生成速度
             </span>
             <strong>
               <RollingNumber
@@ -647,6 +647,7 @@ function Computer({
               />
               <small>Token/s</small>
             </strong>
+            <span>{item.metrics.decode_samples} 个有效请求样本</span>
           </div>
           <span className="computer-sample-note">
             {item.backfilling

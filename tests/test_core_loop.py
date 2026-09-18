@@ -240,6 +240,7 @@ async def test_agent_loop_executes_qwen35_inline_xml_tool_call() -> None:
         [
             {
                 "role": "assistant",
+                "_stream_duration_ms": 1234,
                 "content": """开始
 <tool_call>
 <function=Write>
@@ -282,11 +283,11 @@ async def test_agent_loop_executes_qwen35_inline_xml_tool_call() -> None:
     ]
     assert response_events[0].payload["content"] == "开始\n\n完成后"
     assert response_events[0].payload["first_token_ms"] >= 0
-    assert response_events[0].payload["stream_duration_ms"] >= 0
+    assert response_events[0].payload["stream_duration_ms"] == 1234
     assert response_events[0].payload["tool_calls"][0]["function"]["name"] == "Write"
     first_assistant = next(entry for entry in entries if entry["role"] == "assistant")
     assert first_assistant["_first_token_ms"] >= 0
-    assert first_assistant["_stream_duration_ms"] >= 0
+    assert first_assistant["_stream_duration_ms"] == 1234
     expected_blocks = [
         {"type": "text", "text": "开始\n"},
         {

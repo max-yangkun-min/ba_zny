@@ -426,3 +426,23 @@ def test_deprecated_run_anchor_does_not_feed_turn_average() -> None:
         )
     )
     assert dropped["main"]["chat_turn_duration_ms"]["sample_count"] == 0
+
+
+def test_cache_usage_matches_operational_statistics() -> None:
+    from blade_agent.host.llm_usage import cached_tokens
+
+    for fields, expected in [
+        ({"prompt_tokens_details": {"cached_tokens": 85}}, 85),
+        ({"cached_tokens": 85}, 85),
+        ({"prompt_cache_hit_tokens": 85}, 85),
+        ({"prompt_tokens_details": {"cached_tokens": 0}, "cached_tokens": 85}, 0),
+        ({"cached_tokens": True}, None),
+        ({"cached_tokens": -1}, None),
+        ({}, None),
+    ]:
+        usage = {"prompt_tokens": 100, "completion_tokens": 10, **fields}
+        result = fold_session_stats(_snapshot(entries=[_assistant("a", usage=usage)]))
+        assert cached_tokens(usage) == expected
+        assert result["total"]["cache_hit_ratio"]["value"] == (
+            None if expected is None else expected / 100
+        )

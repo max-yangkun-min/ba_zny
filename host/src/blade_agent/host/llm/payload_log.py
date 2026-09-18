@@ -23,6 +23,8 @@ from ..sessions.payload_log_store import (
     PayloadResponseSummary,
 )
 
+from ..llm_usage import cached_tokens
+
 logger = logging.getLogger(__name__)
 
 
@@ -107,18 +109,6 @@ def _finish_provider_attempt(
     capture.current_attempt = None
 
 
-def _extract_cached_tokens(usage: dict[str, Any] | None) -> int | None:
-    if not isinstance(usage, dict):
-        return None
-    try:
-        details = usage.get("prompt_tokens_details")
-        if isinstance(details, dict):
-            val = details.get("cached_tokens")
-            if isinstance(val, int):
-                return val
-    except Exception:
-        logger.debug("failed to extract cached_tokens from usage", exc_info=True)
-    return None
 
 
 class PayloadLoggingLLMClient:
@@ -220,7 +210,7 @@ class PayloadLoggingLLMClient:
                             finish_reason=attempt_response.get("_finish_reason"),
                             usage=usage_dict,
                             content_len=len(str(attempt_response.get("content") or "")),
-                            cached_tokens=_extract_cached_tokens(usage_dict),
+                            cached_tokens=cached_tokens(usage_dict),
                         )
                         if attempt_response is not None
                         else None
@@ -235,6 +225,10 @@ class PayloadLoggingLLMClient:
                         request_url=attempt.url,
                         started_at=attempt.started_at,
                         finished_at=attempt.finished_at,
+                        stream_duration_ms=(
+                            attempt_response.get("_stream_duration_ms")
+                            if attempt_response is not None and not attempt.error else None
+                        ),
                         source=source,
                         decision_trace=capture.decision_trace,
                     )

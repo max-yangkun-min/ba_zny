@@ -354,6 +354,7 @@ class LlmCallMetric(Base):
     node_id = sa.Column(sa.Text, nullable=True)
     finished_at = sa.Column(sa.Text, nullable=False)
     duration_ms = sa.Column(sa.Integer, nullable=True)
+    stream_duration_ms = sa.Column(sa.Integer, nullable=True)
     error = sa.Column(sa.Text, nullable=True)
     prompt_tokens = sa.Column(sa.Integer, nullable=True)
     completion_tokens = sa.Column(sa.Integer, nullable=True)

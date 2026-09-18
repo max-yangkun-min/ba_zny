@@ -711,8 +711,8 @@ async def agent_loop(
                 message["_first_token_ms"] = round(
                     (first_token_at - llm_started_at) * 1000
                 )
-                message["_stream_duration_ms"] = round(
-                    (finished_at - first_token_at) * 1000
+                message.setdefault(
+                    "_stream_duration_ms", round((finished_at - first_token_at) * 1000)
                 )
 
             def _append_response_block(

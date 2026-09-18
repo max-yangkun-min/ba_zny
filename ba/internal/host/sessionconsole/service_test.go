@@ -80,7 +80,7 @@ func TestCallsUseCompletionNodeAndMigrationKeepsCursor(t *testing.T) {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	for _, q := range []string{`CREATE TABLE sessions(id TEXT)`, `INSERT INTO sessions VALUES('moved')`, `CREATE TABLE session_runtime(session_id TEXT,runtime_type TEXT)`, `INSERT INTO session_runtime VALUES('moved','sandbox')`, `CREATE TABLE llm_call_metrics(id TEXT,session_id TEXT,finished_at TEXT,completion_tokens INTEGER,error TEXT,node_id TEXT)`} {
+	for _, q := range []string{`CREATE TABLE sessions(id TEXT)`, `INSERT INTO sessions VALUES('moved')`, `CREATE TABLE session_runtime(session_id TEXT,runtime_type TEXT)`, `INSERT INTO session_runtime VALUES('moved','sandbox')`, `CREATE TABLE llm_call_metrics(id TEXT,session_id TEXT,finished_at TEXT,completion_tokens INTEGER,error TEXT,node_id TEXT,stream_duration_ms REAL)`} {
 		if _, e = db.Exec(q); e != nil {
 			t.Fatal(e)
 		}
@@ -93,7 +93,7 @@ func TestCallsUseCompletionNodeAndMigrationKeepsCursor(t *testing.T) {
 	now := time.Now().UTC()
 	at := now.Format(timeFormat)
 	for _, node := range []string{"A", "B", ""} {
-		if _, e = db.Exec(`INSERT INTO llm_call_metrics VALUES(?,'moved',?,600,NULL,?)`, node, at, node); e != nil {
+		if _, e = db.Exec(`INSERT INTO llm_call_metrics VALUES(?,'moved',?,600,NULL,?,3000)`, node, at, node); e != nil {
 			t.Fatal(e)
 		}
 	}
@@ -159,6 +159,7 @@ func TestCatalogIncludesLocalSessionsWithoutLease(t *testing.T) {
 		`CREATE TABLE session_activity_lease(session_id TEXT,owner_id TEXT,status TEXT,expires_at TEXT,started_at TEXT)`,
 		`CREATE TABLE users(id TEXT,username TEXT,display_name TEXT)`,
 		`CREATE TABLE agent_board_session(session_id TEXT,board_task_id TEXT,session_type TEXT)`,
+		`CREATE TABLE llm_call_metrics(id TEXT,session_id TEXT,finished_at TEXT,completion_tokens INTEGER,error TEXT,node_id TEXT,stream_duration_ms INTEGER)`,
 	} {
 		if _, e = db.Exec(q); e != nil {
 			t.Fatal(e)
@@ -206,8 +207,15 @@ func TestCatalogIncludesLocalSessionsWithoutLease(t *testing.T) {
 	}
 	defer collector.store.close()
 	collector.resourcesError = true
+	// A completed call can outlive its local session directory/catalogue entry.
+	if _, err = db.Exec(`INSERT INTO llm_call_metrics VALUES('call','remote',?,600,NULL,'node',3000)`, time.Now().UTC().Format(timeFormat)); err != nil {
+		t.Fatal(err)
+	}
 	collector.refresh(context.Background())
 	view := collector.View(Options{AllUsers: true})
+	if view.Totals.Rate == nil || *view.Totals.Rate != 200 || view.Totals.DecodeSamples != 1 {
+		t.Fatalf("uncatalogued call lost decode counters: %+v", view.Totals)
+	}
 	if view.Status != "resources_unavailable" || view.Backfilling == 0 {
 		t.Fatalf("backfill hid Docker failure: %+v", view)
 	}

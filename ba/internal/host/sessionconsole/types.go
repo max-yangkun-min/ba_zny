@@ -11,15 +11,43 @@ import (
 const timeFormat = "2006-01-02T15:04:05.000000000Z"
 
 type Counts struct {
-	Estimated int64    `json:"estimated_turns"`
-	Turns     int64    `json:"completed_turns"`
-	Files     int64    `json:"artifact_files"`
-	Calls     int64    `json:"calls"`
-	Errors    int64    `json:"errors"`
-	Tokens    int64    `json:"output_tokens"`
-	Known     int64    `json:"usage_samples"`
-	Rate      *float64 `json:"tokens_per_second"`
+	DecodeTokens  int64    `json:"decode_tokens"`
+	DecodeMS      float64  `json:"decode_duration_ms"`
+	DecodeSamples int64    `json:"decode_samples"`
+	Estimated     int64    `json:"estimated_turns"`
+	Turns         int64    `json:"completed_turns"`
+	Files         int64    `json:"artifact_files"`
+	Calls         int64    `json:"calls"`
+	Errors        int64    `json:"errors"`
+	Tokens        int64    `json:"output_tokens"`
+	Known         int64    `json:"usage_samples"`
+	Rate          *float64 `json:"tokens_per_second"`
 }
+
+// Accumulate raw counters once for both catalogued and missing sessions.
+func (c *Counts) add(other Counts) {
+	c.Turns += other.Turns
+	c.Estimated += other.Estimated
+	c.Files += other.Files
+	c.Calls += other.Calls
+	c.Tokens += other.Tokens
+	c.Known += other.Known
+	c.Errors += other.Errors
+	c.DecodeTokens += other.DecodeTokens
+	c.DecodeMS += other.DecodeMS
+	c.DecodeSamples += other.DecodeSamples
+	c.Rate = nil
+}
+
+// Weight all contributing requests by their observed decode duration.
+func (c *Counts) setDecodeRate() {
+	c.Rate = nil
+	if c.DecodeMS > 0 && c.DecodeSamples > 0 {
+		rate := float64(c.DecodeTokens) * 1000 / c.DecodeMS
+		c.Rate = &rate
+	}
+}
+
 type Session struct {
 	observed    bool
 	ID          string   `json:"id,omitempty"`

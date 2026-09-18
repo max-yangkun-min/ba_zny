@@ -229,7 +229,7 @@ func TestCountsIncludeFirstFractionalSecondOfDayAndWindow(t *testing.T) {
 	if _, e = s.db.Exec(`INSERT INTO facts VALUES('s','turn','r',?)`, at.UTC().Format(timeFormat)); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = s.db.Exec(`INSERT INTO calls VALUES('c','s',?,60,0)`, at.UTC().Format(timeFormat)); e != nil {
+	if _, e = s.db.Exec(`INSERT INTO calls(id,session,at,tokens,failed) VALUES('c','s',?,60,0)`, at.UTC().Format(timeFormat)); e != nil {
 		t.Fatal(e)
 	}
 	counts, e := s.counts(context.Background(), parseTime("2026-09-17T16:01:00Z"))
@@ -322,5 +322,45 @@ func TestLifetimeBackfillReopensOldCursorAndRetainsEstimatedTurns(t *testing.T) 
 	used, _, err := s.consume(ctx, item, 1<<20)
 	if err != nil || used != 0 {
 		t.Fatalf("restart replayed history: %d %v", used, err)
+	}
+}
+
+func TestDecodeRateUsesMatchingSuccessfulSamples(t *testing.T) {
+	s, err := openStore(t.TempDir(), "node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.close()
+	now := time.Now().UTC()
+	for _, row := range []struct {
+		id, session string
+		tokens, ms  any
+		failed      int
+	}{
+		{"a", "s1", 100, 1000, 0},
+		{"b", "s2", 900, 3000, 0},
+		{"unknown-time", "s1", 90000, nil, 0},
+		{"unknown-usage", "s1", nil, 90000, 0},
+		{"failed", "s1", 90000, 100, 1},
+		{"zero-span", "s1", 90000, 0, 0},
+		{"zero-output", "zero", 0, 1000, 0},
+		{"missing", "missing", nil, nil, 0},
+	} {
+		_, err = s.db.Exec(`INSERT INTO calls(id,session,at,tokens,failed,stream_duration_ms) VALUES(?,?,?,?,?,?)`, row.id, row.session, now.Format(timeFormat), row.tokens, row.failed, row.ms)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	counts, err := s.counts(context.Background(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts["s1"].DecodeSamples != 1 || *counts["s1"].Rate != 100 || *counts["s2"].Rate != 300 || *counts["zero"].Rate != 0 || counts["missing"].Rate != nil {
+		t.Fatalf("bad sample pairing: %+v", counts)
+	}
+	service := &Service{snapshot: Snapshot{Items: []Session{{ID: "s1", Counts: counts["s1"]}, {ID: "s2", Counts: counts["s2"]}}}}
+	view := service.View(Options{AllUsers: true, State: "all"})
+	if view.Totals.Rate == nil || *view.Totals.Rate != 250 || view.Totals.DecodeSamples != 2 {
+		t.Fatalf("expected duration-weighted 250, got %+v", view.Totals)
 	}
 }

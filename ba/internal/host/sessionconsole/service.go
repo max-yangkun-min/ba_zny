@@ -198,10 +198,6 @@ func (s *Service) refresh(ctx context.Context) {
 	}
 	for i := range items {
 		items[i].Counts = counts[items[i].ID]
-		if items[i].Counts.Rate == nil && items[i].Counts.Calls == 0 && businessOK && now.Sub(s.store.started) >= time.Minute {
-			zero := float64(0)
-			items[i].Counts.Rate = &zero
-		}
 	}
 	water := now
 	if pending > 0 {
@@ -234,13 +230,7 @@ func (s *Service) refresh(ctx context.Context) {
 	s.missing = Counts{}
 	for id, c := range counts {
 		if !present[id] {
-			s.missing.Turns += c.Turns
-			s.missing.Estimated += c.Estimated
-			s.missing.Files += c.Files
-			s.missing.Calls += c.Calls
-			s.missing.Tokens += c.Tokens
-			s.missing.Known += c.Known
-			s.missing.Errors += c.Errors
+			s.missing.add(c)
 		}
 	}
 	for id, r := range resources {
@@ -277,7 +267,7 @@ func (s *Service) collectCalls(ctx context.Context, now time.Time) error {
 	if since.Before(s.store.started) {
 		since = s.store.started
 	}
-	rows, e := s.database.QueryContext(ctx, `SELECT m.id,m.session_id,m.finished_at,m.completion_tokens,CASE WHEN COALESCE(m.error,'')='' THEN 0 ELSE 1 END FROM llm_call_metrics m JOIN session_runtime r ON r.session_id=m.session_id WHERE m.finished_at >= $1 AND r.runtime_type='sandbox' AND m.node_id=$2`, since.Add(-time.Second).UTC().Format("2006-01-02T15:04:05"), s.node)
+	rows, e := s.database.QueryContext(ctx, `SELECT m.id,m.session_id,m.finished_at,m.completion_tokens,m.stream_duration_ms,CASE WHEN COALESCE(m.error,'')='' THEN 0 ELSE 1 END FROM llm_call_metrics m JOIN session_runtime r ON r.session_id=m.session_id WHERE m.finished_at >= $1 AND r.runtime_type='sandbox' AND m.node_id=$2`, since.Add(-time.Second).UTC().Format("2006-01-02T15:04:05"), s.node)
 	if e != nil {
 		return e
 	}
@@ -293,14 +283,15 @@ func (s *Service) collectCalls(ctx context.Context, now time.Time) error {
 	for rows.Next() {
 		var id, sid, at string
 		var tokens sql.NullInt64
+		var decodeMS sql.NullFloat64
 		var failed int
-		if e = rows.Scan(&id, &sid, &at, &tokens, &failed); e != nil {
+		if e = rows.Scan(&id, &sid, &at, &tokens, &decodeMS, &failed); e != nil {
 			return e
 		}
 		if parseTime(at).Before(since) || parseTime(at).After(now) {
 			continue
 		}
-		if _, e = tx.ExecContext(ctx, `INSERT OR REPLACE INTO calls VALUES(?,?,?,?,?)`, id, sid, parseTime(at).UTC().Format(timeFormat), tokens, failed); e != nil {
+		if _, e = tx.ExecContext(ctx, `INSERT OR REPLACE INTO calls(id,session,at,tokens,failed,stream_duration_ms) VALUES(?,?,?,?,?,?)`, id, sid, parseTime(at).UTC().Format(timeFormat), tokens, failed, decodeMS); e != nil {
 			return e
 		}
 	}
@@ -365,13 +356,7 @@ func (s *Service) View(o Options) Snapshot {
 		if it.State == "live" {
 			v.Live++
 		}
-		v.Totals.Turns += it.Counts.Turns
-		v.Totals.Estimated += it.Counts.Estimated
-		v.Totals.Files += it.Counts.Files
-		v.Totals.Calls += it.Counts.Calls
-		v.Totals.Tokens += it.Counts.Tokens
-		v.Totals.Known += it.Counts.Known
-		v.Totals.Errors += it.Counts.Errors
+		v.Totals.add(it.Counts)
 		for _, id := range it.Resources {
 			if r, ok := s.snapshot.Resources[id]; ok {
 				if now.Sub(r.SampledAt) > 15*time.Second {
@@ -393,23 +378,14 @@ func (s *Service) View(o Options) Snapshot {
 		v.Items = append(v.Items, it)
 	}
 	if o.AllUsers && q == "" && (o.State == "all" || o.State == "") {
-		v.Totals.Turns += s.missing.Turns
-		v.Totals.Estimated += s.missing.Estimated
-		v.Totals.Files += s.missing.Files
-		v.Totals.Calls += s.missing.Calls
-		v.Totals.Tokens += s.missing.Tokens
-		v.Totals.Known += s.missing.Known
-		v.Totals.Errors += s.missing.Errors
+		v.Totals.add(s.missing)
 	}
 	for _, r := range v.Resources {
 		if r.State == "running" {
 			v.Online++
 		}
 	}
-	if !v.BusinessAt.IsZero() && now.Sub(v.Started) >= time.Minute && (v.Totals.Known > 0 || v.Totals.Calls == 0) {
-		rate := float64(v.Totals.Tokens) / 60
-		v.Totals.Rate = &rate
-	}
+	v.Totals.setDecodeRate()
 	start := (v.Page - 1) * v.PageSize
 	if o.Offset != nil {
 		start = max(0, *o.Offset)

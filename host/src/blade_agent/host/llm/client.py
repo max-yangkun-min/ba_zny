@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -865,6 +866,8 @@ class OpenAICompatLLMClient(LLMClientProtocol):
         reasoning_parts: list[str] = []
         reasoning_details: list[dict[str, Any]] = []
         tool_calls_acc: dict[int, dict[str, Any]] = {}
+        first_output_at: float | None = None
+        stream_duration_ms: int | None = None
         usage: CompletionUsage | None = None
         finish_reason: str | None = None
 
@@ -925,18 +928,20 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                                     )
                                     or None
                                 )
+                        content = _stream_field(delta, "content")
+                        tool_calls = _stream_field(delta, "tool_calls", [])
+                        if first_output_at is None and (reasoning_text or content or tool_calls):
+                            first_output_at = time.monotonic()
                         if reasoning_text:
                             reasoning_parts.append(reasoning_text)
                             if on_reasoning_delta:
                                 on_reasoning_delta(reasoning_text)
 
-                        content = _stream_field(delta, "content")
                         if content:
                             content_parts.append(str(content))
                             if on_delta:
                                 on_delta(delta)
 
-                        tool_calls = _stream_field(delta, "tool_calls", [])
                         if not tool_calls:
                             continue
                         for tool_call_delta in tool_calls:
@@ -998,6 +1003,9 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                                             }
                                         )
                                 acc["pending_argument_deltas"].clear()
+                    if first_output_at is not None:
+                        # Exclude transport teardown and local response assembly.
+                        stream_duration_ms = round((time.monotonic() - first_output_at) * 1000)
             except APIError as exc:
                 if not _is_provider_empty_stream_error(exc):
                     _raise_if_image_input_unsupported(exc, profile)
@@ -1107,6 +1115,9 @@ class OpenAICompatLLMClient(LLMClientProtocol):
             )
         if finish_reason:
             result["_finish_reason"] = finish_reason
+        if stream_duration_ms is not None:
+            # One observed decode span shared by history and operational metrics.
+            result["_stream_duration_ms"] = stream_duration_ms
         return result
 
 

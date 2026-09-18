@@ -8,6 +8,9 @@ export type ConsoleMetric = {
   errors: number
   output_tokens: number
   usage_samples: number
+  decode_tokens: number
+  decode_duration_ms: number
+  decode_samples: number
   tokens_per_second: number | null
 }
 export type ConsoleCard = {

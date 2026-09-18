@@ -62,6 +62,7 @@ class _CapturingLLM:
             "role": "assistant",
             "content": "ok",
             "_finish_reason": "stop",
+            "_stream_duration_ms": 1234,
             "_usage": {
                 "prompt_tokens": 10,
                 "completion_tokens": 2,
@@ -226,6 +227,10 @@ async def test_payload_logging_client_records_final_provider_body(
         await store.aclose()
         [summary] = store.list_payloads("s1")
         assert summary["loop_name"] == "agent:12345678"
+        with sqlite3.connect(tmp_path / ".sessions.db") as conn:
+            assert conn.execute(
+                "SELECT stream_duration_ms FROM llm_call_metrics WHERE session_id='s1'"
+            ).fetchone() == (1234,)
         detail = store.get_payload("s1", summary["id"])
         assert detail is not None
         assert detail["finished_at"] != write_time
@@ -924,3 +929,43 @@ def test_session_index_finds_stale_unpinned_sessions(tmp_path: Path) -> None:
         old.updated_at.replace(year=2026, month=5, day=25)
     )
     assert stale == ["old"]
+
+
+def test_sqlite_payload_upgrade_has_one_owner_even_with_stale_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from blade_agent.host import worker_roles
+
+    original = PayloadLogStore.for_workspace(tmp_path)
+    # Simulate restoring an older database while the workspace keeps its ready marker.
+    with sqlite3.connect(tmp_path / ".sessions.db") as conn:
+        conn.execute("ALTER TABLE llm_call_metrics DROP COLUMN stream_duration_ms")
+    outdated = original._sqlite_schema_fingerprint()
+    owner_thread = threading.get_ident()
+    peer_waiting = threading.Event()
+    prepared_by: list[int] = []
+    prepare = PayloadLogStore._ensure_sqlite_legacy_columns
+    read_marker = worker_roles._read_marker
+
+    def tracked_prepare(self: PayloadLogStore) -> None:
+        prepared_by.append(threading.get_ident())
+        prepare(self)
+
+    def tracked_marker(path: Path) -> dict[str, object] | None:
+        peer_waiting.set()
+        return read_marker(path)
+
+    monkeypatch.setattr(worker_roles, "is_multi_worker", lambda: True)
+    monkeypatch.setattr(worker_roles, "is_daemon_worker", lambda: threading.get_ident() == owner_thread)
+    monkeypatch.setattr(worker_roles, "_POLL_SECONDS", 0.001)
+    monkeypatch.setattr(worker_roles, "_read_marker", tracked_marker)
+    monkeypatch.setattr(PayloadLogStore, "_ensure_sqlite_legacy_columns", tracked_prepare)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        peers = [pool.submit(PayloadLogStore.for_workspace, tmp_path) for _ in range(3)]
+        assert peer_waiting.wait(timeout=2)
+        owner = PayloadLogStore.for_workspace(tmp_path)
+        for peer in peers:
+            assert peer.result(timeout=2)._sqlite_schema_fingerprint() == owner._sqlite_schema_fingerprint()
+    assert prepared_by == [owner_thread]
+    assert owner._sqlite_schema_fingerprint() != outdated

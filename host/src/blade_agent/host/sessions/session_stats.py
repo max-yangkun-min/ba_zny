@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from typing import Any, Iterable
 
 from blade_agent.core.protocols.history import HistoryStore
+from blade_agent.host.llm_usage import cached_tokens, token_count
 
 #: 需要求平均的指标：分子、分母、是否同时返回合计。
 _RATIO_METRICS: dict[str, tuple[str, str, bool]] = {
@@ -92,12 +93,11 @@ def _messages(entries: Iterable[dict[str, Any]], role: str) -> list[dict[str, An
 
 
 def _usage_tokens(usage: dict[str, Any]) -> tuple[float | None, float | None, float | None]:
-    prompt = _non_negative(usage.get("prompt_tokens"))
-    completion = _non_negative(usage.get("completion_tokens"))
-    cached = _non_negative(
-        usage.get("cached_tokens", usage.get("prompt_cache_hit_tokens"))
+    return (
+        token_count(usage.get("prompt_tokens")),
+        token_count(usage.get("completion_tokens")),
+        cached_tokens(usage),
     )
-    return prompt, completion, cached
 
 
 def _accumulate_entries(
