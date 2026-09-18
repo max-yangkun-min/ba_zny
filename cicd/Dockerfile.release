@@ -296,6 +296,9 @@ COPY --from=browserd-build /out/ /app/browserd/dist/
 COPY --from=appmirrord-build /out/ /app/appmirrord/dist/
 COPY builtin/clis/chrome-cli/chrome /app/builtin/clis/chrome-cli/chrome
 COPY web/apps/web/dist /app/web/apps/web/dist
+# 低版本浏览器构建产物（VITE_LEGACY_BROWSERS=1）。部署时 FRONTEND_DIST_DIR 指向它即可切换，
+# nginx / Go 网关 / Python 静态服务都读这一个变量。见 docs/legacy-browser-build.md。
+COPY web/apps/web/dist-legacy /app/web/apps/web/dist-legacy
 COPY browser-extension /app/browser-extension
 COPY cluster_mode /app/cluster_mode
 COPY mess_mode /app/mess_mode

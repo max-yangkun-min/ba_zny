@@ -19,6 +19,8 @@ web/**/node_modules
 web/apps/web/dist
 !web/apps/web/dist
 !web/apps/web/dist/**
+!web/apps/web/dist-legacy
+!web/apps/web/dist-legacy/**
 web/.turbo
 # 手机壳的原生工程（Gradle / Xcode 产物）与镜像无关，且体积很大
 web/apps/mobile/android

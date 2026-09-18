@@ -9,7 +9,17 @@ cd web
 VITE_LEGACY_BROWSERS=1 pnpm --filter @agent/web build
 ```
 
-产物仍在 `web/apps/web/dist`，用它替换部署里的前端目录即可。
+产物仍在 `web/apps/web/dist`。这条命令只在本地调试或用旧镜像时才用得上：正式镜像已经自带低版本产物，见下一节。
+
+## 镜像里自带，部署时一个变量切换
+
+发布流水线会同时构建两份前端打进同一个镜像：`/app/web/apps/web/dist`（默认）和 `/app/web/apps/web/dist-legacy`（低版本）。不另出镜像 tag。部署时给 ba 容器加环境变量：
+
+```
+FRONTEND_DIST_DIR=/app/web/apps/web/dist-legacy
+```
+
+nginx、Go 网关、Python 静态服务三处都读这一个变量，改完重建容器即可；不设就是默认前端。blade-service-deployer 里对应 `.env` 的 `WEB_LEGACY_BROWSERS=1`。
 
 ## 这个开关做什么
 

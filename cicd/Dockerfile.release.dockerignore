@@ -54,6 +54,8 @@ appmirrord/dist/**
 !web/apps/web/
 !web/apps/web/dist/
 !web/apps/web/dist/**
+!web/apps/web/dist-legacy/
+!web/apps/web/dist-legacy/**
 
 !configs/
 !configs/oauth_config.mock.yaml

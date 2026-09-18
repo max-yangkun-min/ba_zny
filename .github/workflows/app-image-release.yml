@@ -201,12 +201,22 @@ jobs:
             cd web
           fi
           pnpm --filter @agent/web build
+          # 低版本浏览器构建（docs/legacy-browser-build.md）：同一镜像多带一份 dist-legacy，
+          # 部署时用 FRONTEND_DIST_DIR=/app/web/apps/web/dist-legacy 切换，不另出镜像 tag。
+          VITE_LEGACY_BROWSERS=1 pnpm --filter @agent/web build --outDir dist-legacy
           pnpm --filter @blade/browser-extension build
 
       - uses: actions/upload-artifact@v4
         with:
           name: web-dist
           path: web/apps/web/dist
+          retention-days: 1
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist-legacy
+          path: web/apps/web/dist-legacy
           retention-days: 1
           if-no-files-found: error
 
@@ -426,6 +436,11 @@ jobs:
         with:
           name: web-dist
           path: web/apps/web/dist
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist-legacy
+          path: web/apps/web/dist-legacy
 
       - uses: actions/download-artifact@v4
         with:

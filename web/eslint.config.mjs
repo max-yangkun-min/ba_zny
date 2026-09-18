@@ -12,6 +12,7 @@ export default tseslint.config(
     ignores: [
       "**/node_modules/**",
       "**/dist/**",
+      "**/dist-legacy/**",
       "**/dist-embed/**",
       // gen-types.mjs 生成文件自带 eslint-disable 头，避免 unused-directive 告警
       "packages/agent-client/src/types/**",
