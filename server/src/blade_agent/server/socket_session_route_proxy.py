@@ -56,17 +56,22 @@ class SocketSessionRouteProxy:
 
     def __init__(self) -> None:
         self._routes: dict[tuple[str, str], _RouteClient] = {}
+        self._connecting: dict[tuple[str, str], asyncio.Task[_RouteClient]] = {}
 
     async def disconnect(self, sid: str) -> None:
-        keys = [key for key in self._routes if key[0] == sid]
-        for key in keys:
-            route = self._routes.pop(key, None)
-            if route is None:
-                continue
-            await _disconnect_route(route)
+        keys = self._routes.keys() | self._connecting.keys()
+        await asyncio.gather(*(
+            self.unsubscribe(sid=sid, session_id=key[1])
+            for key in keys if key[0] == sid
+        ))
 
     async def unsubscribe(self, *, sid: str, session_id: str) -> None:
-        route = self._routes.pop((sid, session_id), None)
+        key = (sid, session_id)
+        pending = self._connecting.pop(key, None)
+        route = self._routes.pop(key, None)
+        if pending is not None:
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
         if route is not None:
             await _disconnect_route(route)
 
@@ -175,11 +180,42 @@ class SocketSessionRouteProxy:
         service_url: str,
     ) -> _RouteClient:
         key = (sid, session_id)
+        pending = self._connecting.get(key)
+        if pending is not None:
+            route = await asyncio.shield(pending)
+            if route.service_url == service_url:
+                return route
+            if self._connecting.get(key) is pending:
+                self._connecting.pop(key)
+            return await self._ensure_route(
+                sio=sio, sid=sid, session_id=session_id, service_url=service_url,
+            )
         route = self._routes.get(key)
         if route is not None and route.client.connected and route.service_url == service_url:
             return route
-        if route is not None:
-            await self.disconnect(sid)
+        pending = asyncio.create_task(self._connect_route(
+            sio=sio, sid=sid, session_id=session_id, service_url=service_url,
+            previous=self._routes.get(key),
+        ))
+        # Publish before the first await: subscribe and queue queries arrive together.
+        self._connecting[key] = pending
+
+        def finished(task: asyncio.Task[_RouteClient]) -> None:
+            if self._connecting.get(key) is task:
+                self._connecting.pop(key)
+            # A caller may have been cancelled while the shared connection continued.
+            if not task.cancelled():
+                task.exception()
+
+        pending.add_done_callback(finished)
+        return await asyncio.shield(pending)
+
+    async def _connect_route(
+        self, *, sio: socketio.AsyncServer, sid: str, session_id: str,
+        service_url: str, previous: _RouteClient | None,
+    ) -> _RouteClient:
+        if previous is not None:
+            await _disconnect_route(previous)
 
         token = await _socket_auth_token(sio, sid)
         if token is None:
@@ -199,11 +235,13 @@ class SocketSessionRouteProxy:
                 socketio_path="socket.io",
                 wait_timeout=10,
             )
+            if not sio.manager.is_connected(sid, "/"):
+                raise ConnectionError("browser disconnected during session route connection")
         except BaseException:
-            if client.connected:
-                await _disconnect_route(route)
+            # Engine.IO may already be connected before the Socket.IO namespace is.
+            await _disconnect_route(route)
             raise
-        self._routes[key] = route
+        self._routes[(sid, session_id)] = route
         log.info(
             "socket session route upstream connected sid=%s session=%s target=%s",
             sid,

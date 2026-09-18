@@ -24,6 +24,7 @@ from blade_agent.server.bridge import (
 class _FakeSocketServer:
     def __init__(self) -> None:
         self.emitted: list[tuple[str, dict[str, object], str | None]] = []
+        self.manager = SimpleNamespace(is_connected=lambda *_args: True)
 
     async def emit(
         self,
@@ -1540,3 +1541,54 @@ async def test_nonterminal_agent_end_does_not_notify_status_room(run_status):
     bridge = SocketBridge(sio, "session-1")
     await bridge._emit_control_event("agent:end", {"ok": True, "run_status": run_status})
     assert not any(name == "system:notification" for name, _, _ in sio.emitted)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disconnect_after_frame", [False, True], ids=["queued", "replaying"])
+async def test_disconnected_replay_stops_without_joining_or_blocking_loop(
+    monkeypatch: pytest.MonkeyPatch, disconnect_after_frame: bool,
+) -> None:
+    import threading
+
+    connected = True
+    prepared_off_loop: list[bool] = []
+    main_thread = threading.get_ident()
+
+    class ReplaySocket(_FakeSocketServer):
+        async def emit(self, event, payload, room=None, to=None, **_kwargs):
+            nonlocal connected
+            self.emitted.append((event, payload, to or room))
+            if to is not None:
+                connected = False
+
+        async def leave_room(self, *_args):
+            pass
+
+        async def enter_room(self, *_args):
+            pytest.fail("disconnected client must not rejoin")
+
+    sio = ReplaySocket()
+    sio.manager.is_connected = lambda *_args: connected
+    bridge = SocketBridge(sio, "session-1")
+    bridge._event_buffer = [
+        {"type": "llm:content:delta", "payload": {"content": "x" * 100}, "stream_sequence": i}
+        for i in range(3)
+    ]
+    original_frames = bridge._raw_event_frames
+
+    def prepare(events):
+        prepared_off_loop.append(threading.get_ident() != main_thread)
+        return original_frames(events)
+
+    monkeypatch.setattr(bridge, "_raw_event_frames", prepare)
+    monkeypatch.setattr(bridge_module, "_RAW_SOCKET_PAYLOAD_LIMIT", 150)
+    await bridge._raw_emit_lock.acquire()
+    replay = asyncio.create_task(bridge.replay_and_subscribe("sid-1", "session-1"))
+    await asyncio.sleep(0)
+    if not disconnect_after_frame:
+        connected = False
+    bridge._raw_emit_lock.release()
+    assert await replay is False
+    assert len(sio.emitted) == (1 if disconnect_after_frame else 0)
+    assert prepared_off_loop == ([True] if disconnect_after_frame else [])
+    assert not bridge._raw_emit_lock.locked()

@@ -932,9 +932,11 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         )
         already_subscribed = room in set(sio.rooms(sid))
         if active_bridge is not None and not already_subscribed:
-            await active_bridge.replay_and_subscribe(
+            joined = await active_bridge.replay_and_subscribe(
                 sid, room, stream_tokens=payload.internal_stream_tokens
             )
+            if joined is False:
+                return {"ok": False, "message": "Socket disconnected during subscription"}
         else:
             await sio.enter_room(sid, room)
             if payload.internal_stream_tokens:
@@ -1022,11 +1024,14 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 is_running = session_id in current_bg and not current_bg[session_id].done()
                 active_bridge = _active_socket_bridges.get(session_id) if is_running and access_level == "owner" else None
                 if active_bridge is not None and not already_done:
-                    await active_bridge.replay_and_subscribe(
+                    joined = await active_bridge.replay_and_subscribe(
                         sid,
                         room,
                         stream_tokens=item.internal_stream_tokens,
                     )
+                    if joined is False:
+                        results[index] = {"session_id": session_id, "ok": False, "message": "Socket disconnected during subscription"}
+                        return
                 else:
                     await sio.enter_room(sid, room)
                     if item.internal_stream_tokens:

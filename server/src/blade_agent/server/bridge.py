@@ -1102,7 +1102,7 @@ class SocketBridge(EventHandler):
 
     async def replay_and_subscribe(
         self, sid: str, room: str, *, stream_tokens: bool = True
-    ) -> None:
+    ) -> bool:
         """Replay the active turn before atomically joining its live room."""
         # Let a flush task that was already scheduled enter the lock first. Any
         # events still pending once we own the lock are covered by the replay
@@ -1119,6 +1119,8 @@ class SocketBridge(EventHandler):
                 # should still be allowed to join the live room.
                 pass
         async with self._raw_emit_lock:
+            if not self.sio.manager.is_connected(sid, "/"):
+                return False
             if self._raw_event_flush_handle is not None:
                 self._raw_event_flush_handle.cancel()
                 self._raw_event_flush_handle = None
@@ -1139,7 +1141,12 @@ class SocketBridge(EventHandler):
             ]
             if room == shared_viewer_room(self.session_id):
                 replay_events = self._viewer_safe_events(replay_events)
-            for event_payload, _ in self._raw_event_frames(replay_events):
+            # A long active run can contain many token events. Preparing its
+            # replay must not monopolize the worker's event loop.
+            frames = await asyncio.to_thread(self._raw_event_frames, replay_events)
+            for event_payload, _ in frames:
+                if not self.sio.manager.is_connected(sid, "/"):
+                    return False
                 origins = [
                     origin
                     for event in event_payload["events"]
@@ -1161,9 +1168,12 @@ class SocketBridge(EventHandler):
                     )
                 else:
                     await self.sio.emit("turn:events", replay_payload, to=sid)
+            if not self.sio.manager.is_connected(sid, "/"):
+                return False
             await self.sio.enter_room(sid, room)
             if stream_tokens:
                 await self.sio.enter_room(sid, overlay_room)
+            return True
 
     @staticmethod
     def _tool_name_from_event_payload(payload: dict[str, Any]) -> str:

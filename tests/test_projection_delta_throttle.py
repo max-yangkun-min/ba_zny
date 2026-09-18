@@ -487,6 +487,8 @@ async def test_replayed_first_token_frame_can_acknowledge_delivery() -> None:
     callbacks: list[object] = []
 
     class _ReplaySocketServer:
+        manager = type("Manager", (), {"is_connected": lambda *_args: True})()
+
         async def emit(self, *args: object, **kwargs: object) -> None:
             callback = kwargs.get("callback")
             if callable(callback):

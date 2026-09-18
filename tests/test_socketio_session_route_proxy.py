@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -226,6 +227,8 @@ async def test_internal_route_proxy_declares_server_identity(
             self.connected = True
 
     class FakeSio:
+        manager = SimpleNamespace(is_connected=lambda *_args: True)
+
         async def get_session(self, sid: str) -> dict[str, str]:
             assert sid == "sid-1"
             return {"auth_token": "token-1"}
@@ -644,3 +647,109 @@ async def test_proxy_serializes_forwarded_send_before_stop() -> None:
     assert await send_task == {"status": "accepted"}
     assert await stop_task == {"status": "interrupted"}
     assert call_order == ["send", "stop"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("close_during_connect", [False, True], ids=["connected", "connecting"])
+async def test_concurrent_route_requests_share_connection_and_cleanup(
+    monkeypatch: pytest.MonkeyPatch, close_during_connect: bool,
+) -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+    clients: list[Any] = []
+
+    class Client:
+        connected = False
+
+        def __init__(self, **_kwargs: Any) -> None:
+            clients.append(self)
+
+        def on(self, *_args: Any, **_kwargs: Any) -> None:
+            pass
+
+        async def connect(self, *_args: Any, **_kwargs: Any) -> None:
+            self.connected = True
+            started.set()
+            await release.wait()
+
+        async def disconnect(self) -> None:
+            self.connected = False
+
+    async def token(*_args: Any) -> str:
+        return "test-token"
+
+    monkeypatch.setattr(socket_session_route_proxy.socketio, "AsyncClient", Client)
+    monkeypatch.setattr(socket_session_route_proxy, "_socket_auth_token", token)
+    proxy = socket_session_route_proxy.SocketSessionRouteProxy()
+    requests = [asyncio.create_task(proxy._ensure_route(
+        sio=SimpleNamespace(manager=SimpleNamespace(is_connected=lambda *_args: True)),
+        sid="browser", session_id="session01",
+        service_url="http://owner",
+    )) for _ in range(3)]
+    await asyncio.wait_for(started.wait(), 1)
+    # Cancelling one request must not abort the connection shared by the others.
+    requests[0].cancel()
+    await asyncio.gather(requests[0], return_exceptions=True)
+    requests = requests[1:]
+    if close_during_connect:
+        await proxy.disconnect("browser")
+        results = await asyncio.gather(*requests, return_exceptions=True)
+        assert all(isinstance(result, asyncio.CancelledError) for result in results)
+    else:
+        release.set()
+        results = await asyncio.gather(*requests)
+        assert all(result is results[0] for result in results)
+        await proxy.disconnect("browser")
+    assert len(clients) == 1
+    assert not any(client.connected for client in clients)
+    assert not proxy._routes
+    assert not proxy._connecting
+
+
+@pytest.mark.asyncio
+async def test_failed_route_retry_and_replacement_leave_other_sessions_connected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clients: list[Any] = []
+    fail = True
+
+    class Client:
+        connected = False
+
+        def __init__(self, **_kwargs: Any) -> None:
+            clients.append(self)
+
+        def on(self, *_args: Any, **_kwargs: Any) -> None:
+            pass
+
+        async def connect(self, *_args: Any, **_kwargs: Any) -> None:
+            if fail:
+                raise OSError("owner unreachable")
+            self.connected = True
+
+        async def disconnect(self) -> None:
+            self.connected = False
+
+    async def token(*_args: Any) -> str:
+        return "test-token"
+
+    monkeypatch.setattr(socket_session_route_proxy.socketio, "AsyncClient", Client)
+    monkeypatch.setattr(socket_session_route_proxy, "_socket_auth_token", token)
+    proxy = socket_session_route_proxy.SocketSessionRouteProxy()
+
+    async def ensure(session_id: str, url: str = "http://owner") -> Any:
+        return await proxy._ensure_route(
+            sio=SimpleNamespace(manager=SimpleNamespace(is_connected=lambda *_args: True)),
+            sid="browser", session_id=session_id, service_url=url,
+        )
+
+    with pytest.raises(OSError, match="owner unreachable"):
+        await ensure("session01")
+    fail = False
+    first, other = await asyncio.gather(ensure("session01"), ensure("session02"))
+    replacement = await ensure("session01", "http://new-owner")
+    assert not first.client.connected
+    assert other.client.connected
+    assert replacement.client.connected
+    await proxy.disconnect("browser")
+    assert not any(client.connected for client in clients)
