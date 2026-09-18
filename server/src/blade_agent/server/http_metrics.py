@@ -15,13 +15,70 @@ routing, which is exactly the failure an operator needs to see.
 from __future__ import annotations
 
 import time
+from http import HTTPStatus
 from typing import Any
 
 from .http_admission import request_route_family
-from .observability import observe_http_in_flight, observe_http_request
+from .observability import (
+    observe_http_endpoint,
+    observe_http_in_flight,
+    observe_http_request,
+)
 
 Scope = dict[str, Any]
 Message = dict[str, Any]
+
+# Catch-all routes match any unmatched path, so their template says nothing
+# about which interface was called: ``/api/{full_path:path}`` is the API 404
+# handler and ``/{full_path:path}`` is the SPA fallback that also swallows
+# static assets and mistyped URLs. Labelling them with their own template would
+# create one huge bucket that hides the real distribution, so they fall back to
+# the route family instead.
+_CATCH_ALL_PATHS = frozenset(
+    {
+        "/api/{full_path:path}",
+        "/{full_path:path}",
+        "/app-proxy/{label}/{path:path}",
+        "/frontend_config/{file_path:path}",
+    }
+)
+
+# Prefix for requests that never reached the router (Socket.IO polling,
+# admission rejections, unmatched paths), so they are never mistaken for a real
+# route template. Panels label interface latency and should filter these out
+# with ``endpoint!~"^unrouted:"``: a WebSocket long-poll held open for 60s is
+# transport behaviour, not interface latency, and mixing it in distorts both the
+# average and the percentiles.
+_UNROUTED_PREFIX = "unrouted:"
+
+# Socket.IO's HTTP polling lives here. It is a long-lived transport: the server
+# holds the request open until there is something to deliver (ping_interval is
+# 60s, see app.py), so its duration is connection lifetime rather than request
+# latency.
+_LONG_LIVED_PATH_PREFIXES = ("/socket.io",)
+
+# Server-sent events are the other long-lived shape. Detected by media type
+# rather than by route so a new SSE endpoint is covered without touching this
+# list: the streaming routes are ordinary APIRoutes (agent-board export,
+# solution-layout assets, env checks) and nothing in the path distinguishes
+# them from a normal JSON API.
+_STREAMING_MEDIA_TYPES = (b"text/event-stream",)
+
+
+def _is_long_lived_path(path: str) -> bool:
+    return path.startswith(_LONG_LIVED_PATH_PREFIXES)
+
+
+def _is_streaming_response(message: Message) -> bool:
+    """True if this ``http.response.start`` announces a streaming body."""
+    for name, value in message.get("headers") or []:
+        if (
+            name.lower() == b"content-type"
+            and value.split(b";")[0].strip() in _STREAMING_MEDIA_TYPES
+        ):
+            return True
+    return False
+
 
 # The fixed set of method label values. The HTTP grammar allows any token as a
 # method, and this middleware runs before authentication, so a caller can send
@@ -40,6 +97,102 @@ def method_label(method: str) -> str:
     if not method:
         return "unknown"
     return "other"
+
+
+# The status label is bounded by source, not by one global allowlist, because
+# the two sources have opposite requirements.
+#
+# Platform responses are ours: telling 401 from 404 from 422 is the whole reason
+# this metric carries a status, and a hand-written short list would silently
+# downgrade a code the moment some handler starts returning it (415, 416, 501,
+# the redirects). So platform statuses keep the registered set verbatim -- fixed
+# and enumerable, and every real status stays distinct.
+#
+# Proxied responses are not ours. `/app-proxy/{label}` and
+# `/app-proxy/{label}/{path:path}` return whatever a user's published
+# application produced (see session_port_proxy), across seven methods. Applying
+# the registry there would let one application cycle roughly 63 labels and mint
+# a full set of histogram buckets for each: about 1.1 MiB on top of the ~5.2 MiB
+# the platform routes already use, which overruns the 6 MiB the scrape-budget
+# test reserves and moves the exposition toward the gateway's 8 MiB cutoff --
+# where the whole worker's Python metrics disappear, silently.
+#
+# The exact code of someone else's application is not something this dashboard
+# can interpret anyway; the class already answers the only question we ask of it
+# ("is the proxied app failing"). So proxied statuses collapse to their class,
+# which bounds that side to six values no matter what the application does.
+# 499 is nginx's "client closed request": not registered with IANA, but this
+# server returns it (see session_route_proxy), so it belongs in the platform set.
+_KNOWN_STATUSES = frozenset(int(code) for code in HTTPStatus) | {499}
+
+# Requests whose status comes from a user's published application rather than
+# from this server. Matched by path prefix for the same reason
+# `_LONG_LIVED_PATH_PREFIXES` is: it is the one thing known before routing, and
+# both the routed and the catch-all app-proxy templates share it.
+_PROXIED_PATH_PREFIXES = ("/app-proxy",)
+
+
+# The complete set a collapsed status can take. Named so the scrape-budget test
+# can bound the proxied side by construction instead of restating the number.
+_STATUS_CLASSES = frozenset({"1xx", "2xx", "3xx", "4xx", "5xx", "other"})
+
+# `_PROXY_METHODS` in session_port_proxy; the count is what the budget depends
+# on, and duplicating the list here would be one more thing to keep in sync.
+_PROXY_METHOD_COUNT = 7
+
+
+def _status_class(status: int) -> str:
+    """Collapse a status to its class, or ``other`` outside 100-599."""
+    if 100 <= status <= 599:
+        return f"{status // 100}xx"
+    return "other"
+
+
+def is_proxied_path(path: str) -> bool:
+    """True if the response status is produced by a proxied user application."""
+    return path.startswith(_PROXIED_PATH_PREFIXES)
+
+
+def status_label(status: int, *, proxied: bool = False) -> str:
+    """Reduce a response status to a bounded label value.
+
+    ``proxied`` marks a status that came from a user's published application,
+    which bounds it to its class. Platform statuses keep every registered code.
+    """
+    if proxied:
+        return _status_class(status)
+    if status in _KNOWN_STATUSES:
+        return str(status)
+    return _status_class(status)
+
+
+def endpoint_label(scope: Scope, route_family: str) -> str:
+    """Return the matched route template, or a distinguishable fallback.
+
+    Starlette fills ``scope["route"]`` only once routing has succeeded, so this
+    is read after the response has been produced. Anything that never reaches
+    the router (Socket.IO polling, admission rejections, requests the router
+    could not match at all) has no route, and falls back to a prefixed value.
+
+    The template is used rather than the raw path on purpose: the raw path is
+    unbounded, so using it would mint a new series per session id or file name.
+
+    The fallback is prefixed rather than reusing the bare family name so the two
+    are not confusable. Without the prefix, a request with no route and a real
+    route template that happens to be named ``socketio`` would produce the same
+    label value, and the endpoint panel could not drop the long-lived transports
+    (Socket.IO polling, SSE) that have no business being read as interface
+    latency.
+    """
+    route = scope.get("route")
+    path = getattr(route, "path", None)
+    if not path:
+        return f"{_UNROUTED_PREFIX}{route_family}"
+    if path in _CATCH_ALL_PATHS:
+        # A catch-all is by definition the unknown bucket; reporting its own
+        # template would imply we know which interface it was.
+        return f"{_UNROUTED_PREFIX}{route_family}"
+    return path
 
 
 class HTTPMetrics:
@@ -65,13 +218,17 @@ class HTTPMetrics:
         # a success.
         status = 200
         response_started = False
+        path = scope.get("path", "")
+        long_lived = _is_long_lived_path(path)
+        proxied = is_proxied_path(path)
         observe_http_in_flight(1)
 
         async def send_with_status(message: Message) -> None:
-            nonlocal status, response_started
+            nonlocal status, response_started, long_lived
             if message["type"] == "http.response.start":
                 status = int(message.get("status", 200))
                 response_started = True
+                long_lived = long_lived or _is_streaming_response(message)
             await send(message)
 
         try:
@@ -86,4 +243,25 @@ class HTTPMetrics:
             raise
         finally:
             observe_http_in_flight(-1)
-            observe_http_request(route, method, status, time.monotonic() - started)
+            duration = time.monotonic() - started
+            # 旧的 route 族计数器保持原始状态码：它的标签契约先于本 PR 存在，既有
+            # 面板和告警按精确码选择，改了会静默失配。它按 route 族聚合、每个组合只
+            # 占一行，所以基数压力远小于逐接口直方图；那一侧的既有暴露另行跟踪。
+            observe_http_request(route, method, str(status), duration)
+            # 长连接（Socket.IO 轮询、SSE 流）不进逐接口指标：它们的"耗时"是
+            # 连接寿命而不是接口延迟，混进来会同时拉偏平均值和分位数。
+            #
+            # 这里只是跳过新指标，route 族与 _http_requests_total 照旧记录，
+            # 所以「谁在占用连接」仍然看得到，只是不假装那是接口延迟。
+            if not long_lived:
+                # Read scope["route"] here rather than before the call: the router
+                # only populates it once a route has matched, and scope is the same
+                # object mutated in place, so the value is visible by now.
+                observe_http_endpoint(
+                    endpoint_label(scope, route),
+                    method,
+                    # 逐接口直方图每个组合占一整组 bucket 行，所以它才是承受不起
+                    # 不受控状态码的那一个；被代理的状态码进一步只留分级。
+                    status_label(status, proxied=proxied),
+                    duration,
+                )

@@ -93,6 +93,109 @@ blade-agent-diagnostics-*.tar.gz
 - `blade_agent_frontend_latency_seconds`
 - `blade_agent_event_loop_lag_seconds`
 - `blade_agent_pyroscope_enabled`
+- `blade_agent_http_request_duration_seconds`（按 route 族，20 个粗分组）
+- `blade_agent_http_endpoint_duration_seconds`（按路由模板，逐接口）
+
+### HTTP 两层粒度的区别
+
+同一批 HTTP 请求由两个指标记，不是重复：
+
+- `blade_agent_http_request_duration_seconds{route,method}`：`route` 是**路由族**
+  （`sessions` / `agent-board` / `observability` …，共 20 个），回答「哪个区域慢」。
+  它是 Go 网关 `blade_agent_go_http_request_duration_seconds` 的对照物，但**两边只在
+  一部分族上取值相同**（见下）。
+- `blade_agent_http_endpoint_duration_seconds{endpoint,method,status}`：`endpoint` 是
+  **路由模板**（`/api/sessions/{session_id}/messages`），回答「哪个接口慢」，并带
+  `status` 以便把慢的 401/404 和慢的 200 分开看。
+
+**两层对比有两重口径差异，缺一不可。**
+
+其一，**标签对不上**。Go 的 `RouteLabel`（`ba/internal/metrics/middleware.go`）和 Python 的
+`request_route_family`（`server/src/blade_agent/server/http_admission.py`）是两个独立的
+分类器，只在一部分族上取值相同：`/api/solutions/...` 在 Go 侧是 `api-other`、Python 侧是
+`other`，`/app-proxy/...` 是 `published-app-proxy` 对 `other`，`/health`、`/proxy/...`
+同理。不限定族就会把「`api-other` 网关」和「`other` Python」两条毫不相关的曲线并排画在同
+一个面板里。面板用 `build_ba_http.py` 的 `_SHARED_ROUTE_FAMILIES` 限定到对得上的族；**改
+任一侧分类器时要同步这份名单**。根治办法是两个分类器共用同一张映射表，尚未做。
+
+其二，**请求总体不同**，即使族名对上也存在。Go 侧覆盖全部网关请求（包含它本地答的
+static / health / 404），Python 侧只覆盖转发给 uvicorn 的那部分；同一个 route 族里混有
+两类请求时，两边的平均值属于**不同的请求总体**，相减得到的是流量构成差异，甚至会得到
+负数（实测 `sessions` 族就是 −2978 ms）。
+
+所以两层曲线**只能各自看趋势**：既不能相减，也不能从两条线的相对高低反推时间花在哪一层。
+面板里的「两层请求量对比」用于确认某族是否大部分由网关本地回答，它揭示口径差异，不能
+纠正它。
+
+**长连接（Socket.IO 轮询 / SSE）不计入逐接口指标**。它们的时长是连接寿命而不是接口延迟
+（`ping_interval` 60s，见 `app.py`），混进来会同时拉偏平均值和分位数。route 族指标仍然
+记录它们，所以「谁占着连接」依旧看得到。没有路由模板的请求在逐接口指标里带 `unrouted:`
+前缀，面板用 `endpoint!~"^unrouted:"` 过滤。
+
+Go 网关侧同理但只能做到 route 粒度：网关直方图按 handler 完整生命周期记录，
+`socketio`、`sandbox-port-proxy`（`/proxy/...`）、`published-app-proxy`（`/app-proxy/...`）
+都是长连接，而 Go 直方图最高有限桶只有 60s（`ba/internal/metrics/metrics.go`），混进去会让
+分位数直接顶在 60s。
+
+**面板里任何读作「延迟」的数字都不含这三个族**，`GO_LATENCY_ONLY` 统一负责：概览的
+p95 / p99、按 route 分组的平均耗时 / p95 / p50 / p99 全部带上它。按 route 分组时长连接本
+来是独立曲线、不污染别的族，但它贴在 60s 的样子与「p95 抬升 = 少数用户被拖慢」的读法直接
+冲突，看板上没法要求每个人记住哪几条曲线要换一种读法。连接寿命本身有价值，所以单独给了
+「长连接寿命（Socket.IO / WebSocket 代理）」一个面板，而不是丢掉。
+
+计数口径（「入口 QPS」「错误率」「各接口 QPS」「各接口错误率」）保持全量，长连接本来就该
+计入。**SSE 在 Go 侧归属各自的 API 族，route 粒度上分不出来，仍包含在延迟面板里**——要
+彻底分开需要 Go 侧也按响应 `content-type` 排除（即把 Python 的 `_is_streaming_response`
+搬到网关），尚未做。
+
+这个排除会连带影响**请求量**：面板的「接口 QPS」取自逐接口直方图的 `_count`，所以成功的
+SSE 响应也不在其中（`env` 检查、`solution-layout` build-stream 等）。要看这些接口的请求
+量，用 route 族的 `blade_agent_http_requests_total`——它无条件计数，覆盖全部请求。流式接
+口的**错误**响应一般是 JSON 而不是 `text/event-stream`，仍会正常计入逐接口指标。
+
+两条关于标签的约束，改动前必读：
+
+- **endpoint 只能取路由模板，不能取原始路径。** 原始路径带 session id、project id、
+  文件名，每个请求都会新开一条 series，标签空间无界增长，在真实流量下会把
+  Prometheus 撑爆。指标里的 `{session_id}` 是模板字面量，不是真实 id。
+- **路由模板总集固定，所以基数有界。** 当前 601 个 method+模板组合，乘上常见状态码约
+  3600 条 series 上界（旧 route 指标约 1080）。**它不随流量增长**——这是可以接受的关键。
+- **bucket 数量是硬预算，不是调参偏好。** 每个组合占一条 bucket 行 + `_sum`/`_count`/
+  `_created`，601 组合 × 6 状态码 × 每个 17 行 ≈ 6 万行。Go 网关拒收超过
+  `maxPythonMetricsBytes`（8 MiB，见 `ba/internal/metrics/python.go`）的 Python 暴露体，
+  且一旦超限会丢掉**整个 worker** 的指标——是所有 Python 指标一起消失，不只是新指标。
+  实测按 14 个 bucket 算为 8.4 MiB、已超限，因此这里只用 7 个 bucket（估算 5.7 MiB，
+  留 2.3 MiB 余量，最高有限上界 30s）。**改这个指标的 bucket 或标签后必须重新估算
+  体积**，超限不会报错；`tests/test_http_metrics.py` 里有锁住该预算的用例。
+- **逐接口指标的 status 标签必须收敛，不能直接用上游状态码。** `/app-proxy/{label}` 与
+  `/app-proxy/{label}/{path:path}` 把用户已发布应用返回的状态码原样透传
+  （`session_port_proxy.py`），那不是我们能控制的输入。直接入标签，一个会变状态码的应用
+  就能为每个码新开一整组 bucket 行，把暴露体推过上面那条 8 MiB 线。收敛在
+  `http_metrics.py` 的 `status_label()`，**按来源分两档**：
+
+  - **平台自己的响应**保留注册表（`http.HTTPStatus`）里的精确码 + 499（nginx 语义，本服务
+    会返回）。区分 401 / 404 / 422 正是这个指标带 status 的理由；手写短名单会在某个 handler
+    开始返回 415 / 416 / 501 / 重定向时静默降级，所以用注册表而不是短名单。
+  - **被代理的响应**（路径前缀 `/app-proxy`）一律只留 `4xx` 这类分级。这一侧的状态码由用户
+    发布的应用决定，不是我们的输入：若也按注册表保留，一个应用就能遍历 63 个标签 × 7 个
+    方法，多吃约 1.1 MiB，把暴露体推出 6 MiB 预留。别人应用的精确码本来也不是这个看板能
+    解读的，分级已经回答了「被代理的应用是不是在报错」。
+
+  代理侧因此有个与应用行为无关的上界：endpoint 数 × 方法数 × 6 个分级。`_STATUS_CLASSES`
+  与 `_PROXY_METHOD_COUNT` 就是给预算用例引用的，用例按这两个数算最坏情况，并反向断言
+  「代理侧若保留精确码会击穿预算」——否则那个上界的推导会悄悄失效。
+
+  **旧的 `blade_agent_http_requests_total` 保持原始状态码**：它的标签契约先于这个指标存在，
+  既有面板和告警按精确码选择。它按 route 族聚合、每个组合只占一行，基数压力远小于逐接口
+  直方图。那一侧同样存在透传状态码的既有暴露，但属先于本次改动的问题，另行跟踪。
+- **catch-all 路由必须排除。** `/api/{full_path:path}`（API 404）与
+  `/{full_path:path}`（SPA 兼静态资源）会接住一切未命中路径，按模板记就会合成一个巨大
+  的桶、盖住真实分布，所以它们回退到 route 族。名单在
+  `server/src/blade_agent/server/http_metrics.py` 的 `_CATCH_ALL_PATHS`，新增 catch-all
+  路由时要同步——漏一个不会报错，只会多一个混淆桶。
+
+面板：`docs/observability/dashboards/ba-http.json`（Grafana uid `ba-http`）。改面板先改
+同目录的 `build_ba_http.py` 再重新生成，不要直接编辑导出的 JSON。
 
 `blade_agent_socket_payload_bytes` 统计的是 `ensure_ascii=True` 下的序列化体积，与
 `python-socketio` 真正发送时的编码口径一致（`packet.py` 用 `json.dumps(data,

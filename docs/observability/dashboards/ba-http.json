@@ -1,0 +1,1067 @@
+{
+  "uid": "ba-http",
+  "title": "Blade Agent · 接口耗时",
+  "tags": [
+    "blade-agent"
+  ],
+  "timezone": "browser",
+  "time": {
+    "from": "now-3h",
+    "to": "now"
+  },
+  "refresh": "10s",
+  "schemaVersion": 39,
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "概览（Go 网关入口口径）",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "panels": []
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "接口 p95（不含长连接）",
+      "description": "已排除传输类长连接（Socket.IO 轮询、/proxy 与 /app-proxy 的 WebSocket）：网关按 handler 完整生命周期记录，它们的时长是连接寿命不是接口延迟，而 Go 直方图最高有限桶只有 60s，混进来会让分位数直接顶在 60s。SSE 在 Go 侧归属各自的 API 族、route 粒度上分不出来，仍包含在内。下面「入口 QPS」「错误率」是全量口径，未做此排除。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 1
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(blade_agent_go_http_request_duration_seconds_bucket{route!~\"socketio|sandbox-port-proxy|published-app-proxy\"}[5m])))",
+          "legendFormat": "接口 p95（不含长连接）",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "fillOpacity": 10
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area"
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "接口 p99（不含长连接）",
+      "description": "已排除传输类长连接（Socket.IO 轮询、/proxy 与 /app-proxy 的 WebSocket）：网关按 handler 完整生命周期记录，它们的时长是连接寿命不是接口延迟，而 Go 直方图最高有限桶只有 60s，混进来会让分位数直接顶在 60s。SSE 在 Go 侧归属各自的 API 族、route 粒度上分不出来，仍包含在内。下面「入口 QPS」「错误率」是全量口径，未做此排除。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 1
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(blade_agent_go_http_request_duration_seconds_bucket{route!~\"socketio|sandbox-port-proxy|published-app-proxy\"}[5m])))",
+          "legendFormat": "接口 p99（不含长连接）",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "fillOpacity": 10
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area"
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "入口 QPS",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 1
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(blade_agent_go_http_requests_total[5m]))",
+          "legendFormat": "入口 QPS",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": {
+            "fillOpacity": 10
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area"
+      }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "错误率",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 1
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(blade_agent_go_http_requests_total{status=~\"5..\"}[5m])) / clamp_min(sum(rate(blade_agent_go_http_requests_total[5m])), 0.001)",
+          "legendFormat": "错误率",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "fillOpacity": 10
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area"
+      }
+    },
+    {
+      "id": 6,
+      "type": "row",
+      "title": "按接口耗时（Go 网关，不含长连接）",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 5
+      },
+      "panels": []
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "各接口平均耗时",
+      "description": "平均耗时看整体水位，被快请求拉平，要和右侧 p95 一起读。已排除传输类长连接，它们在下面的「长连接寿命」面板里单独看。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 6
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (route) (rate(blade_agent_go_http_request_duration_seconds_sum{route!~\"socketio|sandbox-port-proxy|published-app-proxy\"}[5m])) / clamp_min(sum by (route) (rate(blade_agent_go_http_request_duration_seconds_count{route!~\"socketio|sandbox-port-proxy|published-app-proxy\"}[5m])), 0.001)",
+          "legendFormat": "{{route}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 8,
+            "lineWidth": 1
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "table",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "各接口 p95",
+      "description": "p95 看长尾：avg 平稳而这里抬升，说明少数用户在被拖慢。已排除传输类长连接——否则它们会贴在直方图 60s 的最高有限桶上，让这句读法失效。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 6
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le, route) (rate(blade_agent_go_http_request_duration_seconds_bucket{route!~\"socketio|sandbox-port-proxy|published-app-proxy\"}[5m])))",
+          "legendFormat": "{{route}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 8,
+            "lineWidth": 1
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "table",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "各接口 p50 / p99",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 15
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.5, sum by (le, route) (rate(blade_agent_go_http_request_duration_seconds_bucket{route!~\"socketio|sandbox-port-proxy|published-app-proxy\"}[5m])))",
+          "legendFormat": "{{route}} p50",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.99, sum by (le, route) (rate(blade_agent_go_http_request_duration_seconds_bucket{route!~\"socketio|sandbox-port-proxy|published-app-proxy\"}[5m])))",
+          "legendFormat": "{{route}} p99",
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 8,
+            "lineWidth": 1
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "table",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "长连接寿命（Socket.IO / WebSocket 代理）",
+      "description": "上面各面板排除掉的三个族在这里单独看。**这些数字是连接寿命，不是接口延迟**：网关按 handler 完整生命周期记录，Socket.IO 轮询由服务端挂起到有数据可发（ping_interval 60s），/proxy 与 /app-proxy 是 WebSocket。曲线贴在 60s 是直方图最高有限桶的钳制效果，属预期，不代表接口变慢。用它看「谁占着连接」，不要用它判断接口性能。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 24
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (route) (rate(blade_agent_go_http_request_duration_seconds_sum{route=~\"socketio|sandbox-port-proxy|published-app-proxy\"}[5m])) / clamp_min(sum by (route) (rate(blade_agent_go_http_request_duration_seconds_count{route=~\"socketio|sandbox-port-proxy|published-app-proxy\"}[5m])), 0.001)",
+          "legendFormat": "{{route}} 平均",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le, route) (rate(blade_agent_go_http_request_duration_seconds_bucket{route=~\"socketio|sandbox-port-proxy|published-app-proxy\"}[5m])))",
+          "legendFormat": "{{route}} p95",
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 8,
+            "lineWidth": 1
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "table",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "各接口 QPS",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 15
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (route) (rate(blade_agent_go_http_requests_total[5m]))",
+          "legendFormat": "{{route}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 8,
+            "lineWidth": 1
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "table",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "各接口错误 QPS（5xx / 4xx）",
+      "description": "这里是每秒失败请求数（绝对量），不是失败占比——流量涨了曲线就会涨，哪怕失败比例没变。占比看概览的「错误率」，它是除过总量的；要判断某个族是否异常，把这条和左边「各接口 QPS」对着看。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 24
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (route) (rate(blade_agent_go_http_requests_total{status=~\"5..\"}[5m]))",
+          "legendFormat": "{{route}} 5xx",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (route) (rate(blade_agent_go_http_requests_total{status=~\"4..\"}[5m]))",
+          "legendFormat": "{{route}} 4xx",
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 8,
+            "lineWidth": 1
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "table",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 13,
+      "type": "row",
+      "title": "单接口耗时（Python 路由模板）",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 33
+      },
+      "panels": []
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "接口平均耗时",
+      "description": "endpoint 是路由模板（如 /api/sessions/{session_id}/messages），不是原始路径，所以基数有界。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 34
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (endpoint) (rate(blade_agent_http_endpoint_duration_seconds_sum{endpoint!~\"^unrouted:\"}[5m])) / clamp_min(sum by (endpoint) (rate(blade_agent_http_endpoint_duration_seconds_count{endpoint!~\"^unrouted:\"}[5m])), 0.001)",
+          "legendFormat": "{{endpoint}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 8,
+            "lineWidth": 1
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "table",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "接口 p95",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 34
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le, endpoint) (rate(blade_agent_http_endpoint_duration_seconds_bucket{endpoint!~\"^unrouted:\"}[5m])))",
+          "legendFormat": "{{endpoint}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 8,
+            "lineWidth": 1
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "table",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "接口 QPS（不含流式接口）",
+      "description": "请求量来自逐接口直方图的 _count，所以口径跟着它走：成功的流式响应（SSE）不进这个指标，因此 env 检查、solution-layout build-stream 这类接口不会出现在这里。要看它们的请求量，用 route 族的 blade_agent_http_requests_total，它记录全部请求。流式接口的错误响应通常是 JSON、不是 text/event-stream，仍会计入。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 43
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (endpoint) (rate(blade_agent_http_endpoint_duration_seconds_count{endpoint!~\"^unrouted:\"}[5m]))",
+          "legendFormat": "{{endpoint}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 8,
+            "lineWidth": 1
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "table",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 17,
+      "type": "timeseries",
+      "title": "非 200 接口平均耗时",
+      "description": "只统计非 200：慢的 401/404 和慢的 200 是两回事，混在一起看会把正常的接口水位拉偏。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 43
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (endpoint,status) (rate(blade_agent_http_endpoint_duration_seconds_sum{status!=\"200\",endpoint!~\"^unrouted:\"}[5m])) / clamp_min(sum by (endpoint,status) (rate(blade_agent_http_endpoint_duration_seconds_count{status!=\"200\",endpoint!~\"^unrouted:\"}[5m])), 0.001)",
+          "legendFormat": "{{endpoint}} {{status}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 8,
+            "lineWidth": 1
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "table",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 18,
+      "type": "timeseries",
+      "title": "非 200 接口 QPS",
+      "description": "口径同「接口 QPS」：来自逐接口直方图的 _count。流式接口的失败响应一般是 JSON，会正常计入；只有真正以 text/event-stream 返回的成功流式响应不在这里。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 52
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (endpoint, status) (rate(blade_agent_http_endpoint_duration_seconds_count{status!=\"200\",endpoint!~\"^unrouted:\"}[5m]))",
+          "legendFormat": "{{endpoint}} {{status}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 8,
+            "lineWidth": 1
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "table",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 19,
+      "type": "row",
+      "title": "网关 vs Python（定位慢在哪一层）",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 61
+      },
+      "panels": []
+    },
+    {
+      "id": 20,
+      "type": "timeseries",
+      "title": "同一接口两层平均耗时对比",
+      "description": "两层各自的平均耗时趋势，只展示两边 route 取值一致的族。两条线不能相减，也不能从相对高低判断时间花在哪一层：网关侧包含它本地答的请求，Python 侧只包含被转发来的，同一族里两者是不同的请求总体。只能各自看各自的趋势和突变。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 62
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (route) (rate(blade_agent_go_http_request_duration_seconds_sum{route=~\"socketio|sessions|app-cli|ls|stop|background-tasks|workspace-transfer|app-mirror-health|browser-health|observability|search|agent-board|auth|version|chat-groups|projects|daemon|scheduled-tasks\"}[5m])) / clamp_min(sum by (route) (rate(blade_agent_go_http_request_duration_seconds_count{route=~\"socketio|sessions|app-cli|ls|stop|background-tasks|workspace-transfer|app-mirror-health|browser-health|observability|search|agent-board|auth|version|chat-groups|projects|daemon|scheduled-tasks\"}[5m])), 0.001)",
+          "legendFormat": "{{route}} 网关",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (route) (rate(blade_agent_http_request_duration_seconds_sum{route=~\"socketio|sessions|app-cli|ls|stop|background-tasks|workspace-transfer|app-mirror-health|browser-health|observability|search|agent-board|auth|version|chat-groups|projects|daemon|scheduled-tasks\"}[5m])) / clamp_min(sum by (route) (rate(blade_agent_http_request_duration_seconds_count{route=~\"socketio|sessions|app-cli|ls|stop|background-tasks|workspace-transfer|app-mirror-health|browser-health|observability|search|agent-board|auth|version|chat-groups|projects|daemon|scheduled-tasks\"}[5m])), 0.001)",
+          "legendFormat": "{{route}} Python",
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 8,
+            "lineWidth": 1
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "table",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "两层请求量对比（判断口径差异）",
+      "description": "看某族在两层各有多少请求（同样只含两边 route 一致的族）。网关量明显大于 Python 量，说明该族有相当部分由网关本地回答，此时两层的平均耗时属于不同请求总体，差值不能当作跳数开销（实测 sessions 族的差值会是负数）。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 62
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (route) (rate(blade_agent_go_http_requests_total{route=~\"socketio|sessions|app-cli|ls|stop|background-tasks|workspace-transfer|app-mirror-health|browser-health|observability|search|agent-board|auth|version|chat-groups|projects|daemon|scheduled-tasks\"}[5m]))",
+          "legendFormat": "{{route}} 网关",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (route) (rate(blade_agent_http_requests_total{route=~\"socketio|sessions|app-cli|ls|stop|background-tasks|workspace-transfer|app-mirror-health|browser-health|observability|search|agent-board|auth|version|chat-groups|projects|daemon|scheduled-tasks\"}[5m]))",
+          "legendFormat": "{{route}} Python",
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 8,
+            "lineWidth": 1
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "table",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 22,
+      "type": "row",
+      "title": "并发与准入",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 71
+      },
+      "panels": []
+    },
+    {
+      "id": 23,
+      "type": "timeseries",
+      "title": "在途请求数",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 72
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "blade_agent_go_http_in_flight_requests",
+          "legendFormat": "网关 {{instance}}",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(blade_agent_http_in_flight_requests)",
+          "legendFormat": "Python 合计",
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 8,
+            "lineWidth": 1
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "table",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 24,
+      "type": "timeseries",
+      "title": "准入拒绝速率",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 72
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (group, kind) (rate(blade_agent_go_http_admission_rejected_total[5m]))",
+          "legendFormat": "网关 {{group}}/{{kind}}",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (group, kind) (rate(blade_agent_http_admission_rejected_total[5m]))",
+          "legendFormat": "Python {{group}}/{{kind}}",
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 8,
+            "lineWidth": 1
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "table",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    }
+  ]
+}

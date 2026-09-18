@@ -11,7 +11,13 @@ from collections.abc import Awaitable, Callable
 from contextlib import contextmanager
 from typing import Any
 
-from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Gauge, Histogram
+from prometheus_client import (
+    CONTENT_TYPE_LATEST,
+    CollectorRegistry,
+    Counter,
+    Gauge,
+    Histogram,
+)
 from prometheus_client import generate_latest as prometheus_generate_latest
 
 logger = logging.getLogger(__name__)
@@ -127,6 +133,43 @@ _http_request_duration = Histogram(
     buckets=(0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60),
     registry=_registry,
 )
+# Per-endpoint latency. The route-family histogram above answers "which area is
+# slow" with 20 coarse buckets; this one answers "which interface is slow" by
+# labelling with the router's own path template (e.g.
+# /api/sessions/{session_id}/messages). It is additive: the family metric keeps
+# its old labels so existing dashboards and alerts do not change meaning.
+#
+# The label is the *template*, never the raw path. A raw path carries session
+# ids, project ids and file names, so every request would mint a new series and
+# the label space would grow without bound. Status is included because a slow
+# 4xx/5xx is a different problem from a slow 200 and operators need to split
+# them without a second metric.
+#
+# Buckets are deliberately coarser than the family histogram, and the number of
+# them is a hard budget rather than a tuning preference. The Go gateway refuses
+# any Python exposition larger than maxPythonMetricsBytes (8 MiB, see
+# ba/internal/metrics/python.go) and drops the *entire* worker body when it is
+# exceeded, so an over-sized metric here would silently remove every Python
+# metric from the scrape, not just its own. Each combination costs one line per
+# bucket plus _sum/_count/_created, and with ~601 method+template pairs times
+# the status values actually observed this adds up fast: at 14 buckets the
+# exposition measured 8.4 MiB and already exceeded the cap; the current seven
+# buckets measure about 5.7 MiB. If you add buckets or labels here, re-estimate
+# before merging; the failure is silent.
+#
+# The top finite bucket only needs to cover ordinary slow requests, because
+# long-lived transports (Socket.IO polling, SSE) are excluded before they reach
+# this metric, see http_metrics. A few seconds to tens of seconds is the range
+# that matters; do not add 60/120 buckets to chase connection lifetimes that are
+# deliberately not recorded.
+_http_endpoint_duration = Histogram(
+    "blade_agent_http_endpoint_duration_seconds",
+    "HTTP request duration in seconds by matched route template.",
+    ["endpoint", "method", "status"],
+    buckets=(0.005, 0.025, 0.1, 0.5, 2, 10, 30),
+    registry=_registry,
+)
+
 _http_in_flight = Gauge(
     "blade_agent_http_in_flight_requests",
     "HTTP requests currently being served by the Python server.",
@@ -155,17 +198,23 @@ def render_prometheus_metrics() -> bytes:
     return prometheus_generate_latest(_registry)
 
 
-def observe_chat_send_accepted(*, session_id: str, source: str, setup_ms: float) -> None:
+def observe_chat_send_accepted(
+    *, session_id: str, source: str, setup_ms: float
+) -> None:
     _pending_chat_sources[session_id] = source if source in {"ui", "sdk"} else "unknown"
     _chat_setup_duration.observe(max(setup_ms, 0.0) / 1000.0)
 
 
-def observe_chat_event(event_type: str, session_id: str, payload: dict[str, Any]) -> None:
+def observe_chat_event(
+    event_type: str, session_id: str, payload: dict[str, Any]
+) -> None:
     now = time.monotonic()
     if event_type == "chat:start":
         _chat_starts[session_id] = now
         _first_delta_seen.discard(session_id)
-        _chat_started_total.labels(source=_pending_chat_sources.pop(session_id, "internal")).inc()
+        _chat_started_total.labels(
+            source=_pending_chat_sources.pop(session_id, "internal")
+        ).inc()
         _chat_active.inc()
         return
     if event_type == "chat:end":
@@ -209,7 +258,9 @@ def observe_socket_emit(channel: str, size_bytes: int) -> None:
 
 
 def observe_frontend_event(event: str, latency_ms: float | None = None) -> None:
-    safe_event = event if event in {"turn_events_apply", "turn_patch_apply"} else "other"
+    safe_event = (
+        event if event in {"turn_events_apply", "turn_patch_apply"} else "other"
+    )
     _frontend_stream_events_total.labels(event=safe_event).inc()
     if latency_ms is not None and latency_ms >= 0:
         _frontend_latency.labels(event=safe_event).observe(latency_ms / 1000.0)
@@ -227,7 +278,9 @@ def observe_stage(stage: str):
     try:
         yield
     finally:
-        _agent_stage_duration.labels(stage=stage).observe(max(time.monotonic() - started, 0.0))
+        _agent_stage_duration.labels(stage=stage).observe(
+            max(time.monotonic() - started, 0.0)
+        )
 
 
 async def observe_async_stage(stage: str, fn: Callable[[], Awaitable[Any]]) -> Any:
@@ -283,14 +336,36 @@ def start_pyroscope_from_env() -> bool:
     return True
 
 
-def observe_http_request(route: str, method: str, status: int, duration_seconds: float) -> None:
+def observe_http_request(
+    route: str, method: str, status: str, duration_seconds: float
+) -> None:
     """记录一次已完成的 HTTP 请求。
 
-    status 用整数而不是 "2xx" 这类聚合值：排障时要区分 404 和 403，而标签基数
-    由 route 限定，多出的状态码组合是有限且稳定的。
+    ``status`` 是原始状态码：这个指标的标签契约先于逐接口指标存在，既有面板和告警
+    按精确码选择。它按 route 族聚合、每个组合只占一行，基数压力远小于逐接口直方图
+    （后者每个组合占一整组 bucket 行，因此那边的 status 必须收敛）。
     """
-    _http_requests_total.labels(route=route, method=method, status=str(status)).inc()
-    _http_request_duration.labels(route=route, method=method).observe(max(duration_seconds, 0.0))
+    _http_requests_total.labels(route=route, method=method, status=status).inc()
+    _http_request_duration.labels(route=route, method=method).observe(
+        max(duration_seconds, 0.0)
+    )
+
+
+def observe_http_endpoint(
+    endpoint: str, method: str, status: str, duration_seconds: float
+) -> None:
+    """记录一次已完成的 HTTP 请求，按路由模板区分接口。
+
+    ``endpoint`` 必须是路由模板而不是原始路径：原始路径带 session id / 文件名，
+    每个请求都会新开一条 series，把 Prometheus 的标签空间撑爆。调用方负责在拿不到
+    模板时退回一个固定值（见 http_metrics.endpoint_label）。
+
+    ``status`` 同理必须收敛过（见 http_metrics.status_label）：这个指标每个组合占
+    一整组 bucket 行，状态码不受控会直接把暴露体撑过网关上限。
+    """
+    _http_endpoint_duration.labels(
+        endpoint=endpoint, method=method, status=status
+    ).observe(max(duration_seconds, 0.0))
 
 
 def observe_http_in_flight(delta: int) -> None:
@@ -322,7 +397,9 @@ def observability_status() -> dict[str, Any]:
         "metrics": {"enabled": True, "path": "/metrics"},
         "profiling": {
             "pyroscope_enabled": bool(_pyroscope_started),
-            "pyroscope_configured": bool(os.environ.get("PYROSCOPE_SERVER_ADDRESS", "").strip()),
+            "pyroscope_configured": bool(
+                os.environ.get("PYROSCOPE_SERVER_ADDRESS", "").strip()
+            ),
             "py_spy_installed": shutil.which("py-spy") is not None,
         },
     }
