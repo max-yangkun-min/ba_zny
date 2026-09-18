@@ -11,16 +11,31 @@ import (
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
 	_ "modernc.org/sqlite"
 )
 
-// TestHistoryMessagesFixtureEndpoint is a deliberately small seam for the
-// Python/SDK context-parity test. The Python test owns fixture creation; this
-// test opens that same workspace and runs the real Go /messages handler (with
-// its normal readable-session middleware), writing the HTTP response body to
-// the requested file. Keeping the seam in a Go test avoids adding a production
-// command or a second cross-process protocol just for parity coverage.
+// TestHistoryMessagesFixtureEndpoint and TestHistoryTurnsFixtureEndpoint are a
+// deliberately small seam for the Python/SDK context-parity test. The Python
+// test owns fixture creation; these tests open that same workspace and run the
+// real Go handler (with its normal readable-session middleware), writing the
+// HTTP response body to the requested file. Keeping the seam in a Go test
+// avoids adding a production command or a second cross-process protocol just
+// for parity coverage.
+//
+// Both endpoints share one harness because the fixture setup is identical and
+// duplicating it would let the two drift.
 func TestHistoryMessagesFixtureEndpoint(t *testing.T) {
+	runHistoryFixtureEndpoint(t, "/messages")
+}
+
+// TestHistoryTurnsFixtureEndpoint exercises /turns, including the locate window
+// that Go took over from Python (#2865).
+func TestHistoryTurnsFixtureEndpoint(t *testing.T) {
+	runHistoryFixtureEndpoint(t, "/turns")
+}
+
+func runHistoryFixtureEndpoint(t *testing.T, endpoint string) {
 	workspace := os.Getenv("BLADE_HISTORY_PARITY_WORKSPACE")
 	sessionID := os.Getenv("BLADE_HISTORY_PARITY_SESSION")
 	userID := os.Getenv("BLADE_HISTORY_PARITY_USER")
@@ -28,6 +43,7 @@ func TestHistoryMessagesFixtureEndpoint(t *testing.T) {
 	if workspace == "" || sessionID == "" || userID == "" || output == "" {
 		t.Skip("fixture endpoint seam is enabled only by the cross-language parity test")
 	}
+	query := os.Getenv("BLADE_HISTORY_PARITY_QUERY")
 
 	database, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
@@ -64,21 +80,36 @@ func TestHistoryMessagesFixtureEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	handler, err := NewHistoryHandler(NewFileHistoryLoader(workspace), nil)
+	// Use the production builder, not the BasicHistoryProjector fallback: the
+	// fallback exists for local smoke tests and numbers turns from zero, so
+	// parity runs against it would compare the wrong implementation.
+	projector, err := NewBuilderProjectorFactory(func() *projections.ProjectionBuilder {
+		return projections.NewBuilder(projections.BuilderOptions{
+			DisplayNameResolver: projections.DefaultToolDisplayName,
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := NewHistoryHandler(NewFileHistoryLoader(workspace), projector)
 	if err != nil {
 		t.Fatal(err)
 	}
 	handler.WithReadableSessionAuth(authClient, database)
 	request := httptest.NewRequest(
 		http.MethodGet,
-		"/api/sessions/"+url.PathEscape(sessionID)+"/messages",
+		"/api/sessions/"+url.PathEscape(sessionID)+endpoint+query,
 		nil,
 	)
 	request.Header.Set("Authorization", "Bearer parity-fixture")
 	recorder := httptest.NewRecorder()
-	handler.MessagesHandler().ServeHTTP(recorder, request)
+	if endpoint == "/messages" {
+		handler.MessagesHandler().ServeHTTP(recorder, request)
+	} else {
+		handler.TurnsHandler().ServeHTTP(recorder, request)
+	}
 	if recorder.Code != http.StatusOK {
-		t.Fatalf("Go /messages status=%d body=%s", recorder.Code, recorder.Body.String())
+		t.Fatalf("Go %s%s status=%d body=%s", endpoint, query, recorder.Code, recorder.Body.String())
 	}
 	if err := os.WriteFile(output, recorder.Body.Bytes(), 0o600); err != nil {
 		t.Fatal(err)

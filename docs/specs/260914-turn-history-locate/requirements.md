@@ -35,8 +35,11 @@
    （`entry_not_in_branch`）。两者 SHALL NOT 返回空窗口。
 7. IF 请求同时给出 `before` 与 `from_entry_id` THEN 服务端 SHALL 返回 400。
 8. 目录与定位 SHALL 复用同一份分支投影与同一套稳定 id（目录的 `entry_id` 就是 `/turns` 的 `turn_id`）。
-9. WHEN 标准镜像接收携带 `from_entry_id` 的 `/turns` 请求 THEN 网关 SHALL 把它整条交给 Python
-   handler；SHALL NOT 由 Go 认领（Go 会忽略该参数并返回最新一页）。
+9. WHEN 标准镜像接收携带 `from_entry_id` 的 `/turns` 请求 THEN 服务端 SHALL 返回定位窗口。
+
+   > 原实现要求网关把它整条交给 Python handler（Go 会忽略该参数并返回最新一页）。该分流已被
+   > #2865 取消：Go handler 已实现同等的切片与 404/409/400 语义，`/turns` 全形态归 Go。
+   > 本条约束回归为行为层面——只要窗口正确，由哪一侧实现不再是指定项。
 
 ### 客户端定位时序
 

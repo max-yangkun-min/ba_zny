@@ -69,25 +69,21 @@ flowchart LR
 
 ### 网关分流
 
-标准镜像里 `GET /turns` 归 Go。Go 不认识 `from_entry_id`，认领就会按「没有这个参数」返回最新一页，
-用户点了窗口外的发言看起来毫无反应——沉默的错误。
+标准镜像里 `GET /turns` 归 Go。本方案最初把带 `from_entry_id` 的请求整条交给 Python，
+理由是「Go 不认识 `from_entry_id`，认领就会按『没有这个参数』返回最新一页」。
 
-处理方式是在路由表上把这件事显式化：`route.pythonQueryParam = "from_entry_id"`。
+**该分流已被 #2865 取消**：定位的切片与校验（含 404 / 409 / 400）已搬进 Go handler，
+`route.pythonQueryParam` 机制本身随之删除，`/turns` 全形态归 Go。下面保留原始设计，
+仅作为当时取舍的记录：
 
-- `ownsRouteIn` 遇到带该参数的请求不再认领，`ba serve` 与开发网关自动回落 Python（生产里由 nginx 决定）。
-- 生成 nginx 时给该路由单独一个变量 `$ba_sessions_turns`，并 emit
+- ~~`ownsRouteIn` 遇到带该参数的请求不再认领，`ba serve` 与开发网关自动回落 Python~~。
+- ~~生成 nginx 时给该路由单独一个变量 `$ba_sessions_turns`~~，以及配套的 `map $args`。
 
-  ```
-  map $args $ba_sessions_turns {
-      default http://blade_agent_uvicorn;
-      "" $ba_get;
-      ~^(?!.*%)(?!.*from_entry_id).*$ $ba_get;
-  }
-  ```
+当时选择分流的真正代价在 #2865 里被量化：定位请求落在「运行结束 / 重连补数」的对账路径上，
+每次都触发 Python 侧的全量投影构建（#2103），且会话越长越慢——恰好抵消了定位本身的价值。
 
-  只有「没有百分号编码、也没有 from_entry_id」的参数才回 Go；任意编码写法留在 Python——
-  nginx 解析不了查询串，猜错就等于把定位请求交回 Go。
-- `turn-index` 不进 Go 路由表，按 `/turn-commands` 的既有做法落回 nginx 的 `/api/` 前缀。
+- `turn-index` 仍不进 Go 路由表，按 `/turn-commands` 的既有做法落回 nginx 的 `/api/` 前缀。
+  定位搬进 Go 后，目录与定位分别由 Python 和 Go 实现，两侧对「哪些轮可导航」的判据必须保持一致。
 
 两侧都由同一张路由表推出来，Go 单测钉住「带参数的请求回落 Python」，Python 侧钉住生成产物里的
 那条 map 规则与 location，改路由时不会静默退化。
@@ -168,10 +164,12 @@ flowchart LR
 - **Python**：目录的顺序 / 过滤（子循环、内部提示、纯图片、回答去重）/ 外部化读回 /
   不物化工具结果；定位窗口、会话首条时 `next_before=None`、未知目标 404、旧分支 409、
   两个参数同给 400。
-- **Go**：带 `from_entry_id` 的 `/turns` 不归 Go（含无值、编码写法），不带参数仍归 Go；
-  生成的 map 与 location 指向 Python；`turn-index` 不被 Go 认领且请求真的落到 Python。
-- **Python（部署）**：生成的 nginx 配置里 turns 走 `$ba_sessions_turns`、map 只放行非定位请求；
-  Python 仍注册 `turn-index`。
+- **Go**：`/turns` 的定位窗口、400/404/409、翻页衔接，以及与 Python handler 的逐字段
+  parity；`turn-index` 不被 Go 认领且请求真的落到 Python。
+- **Go（#2865 后）**：生成产物里不再有 `$ba_sessions_turns`，turns 的 location 走共用方法
+  map；定位请求不再转发 Python。
+- **Python（部署）**：Python 仍注册 `turn-index`（定位实现保留作为直连 uvicorn 部署的路径
+  与 parity 参照）。
 - **agent-client**：分页/定位的参数透传与窗口替换路径；权威刷新按当前窗口首条取窗口、
   窗口首条不在分支上（404）时回落最新一页。
 - **agent-react**：hook 的完整时序（已加载直接滚不发请求、未加载一次请求后滚、失败可重试且重拉目录、

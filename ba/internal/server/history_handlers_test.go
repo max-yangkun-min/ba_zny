@@ -241,6 +241,171 @@ func TestTurnsUsesStableCursorAndModeAcrossPages(t *testing.T) {
 	}
 }
 
+func TestTurnsLocateWindowRunsFromTargetToNewest(t *testing.T) {
+	projector := &recordingProjector{turns: locateTurns("turn-0", "turn-1", "turn-2", "turn-3", "turn-4")}
+	handler, err := NewHistoryHandler(staticHistoryLoader{snapshot: HistorySnapshot{ActiveBranch: "turn-4"}}, projector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := httptest.NewRecorder()
+	// limit 远小于锚点到末尾的轮数：定位窗口不吃 limit，必须全部返回。
+	handler.Turns(recorder, requestForHistory("/api/sessions/s1/turns?limit=1&from_entry_id=turn-2"))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	page := decodeResponse(t, recorder).(map[string]any)
+	if got := turnIDs(t, page); !reflect.DeepEqual(got, []string{"turn-2", "turn-3", "turn-4"}) {
+		t.Fatalf("locate window=%v want turn-2..turn-4", got)
+	}
+	// next_before 是锚点本身，所以接下来向上翻页和普通窗口走同一条路。
+	if next := page["next_before"]; next != "turn-2" {
+		t.Fatalf("next_before=%v want the anchor itself", next)
+	}
+}
+
+// 定位后继续向上翻页必须与 Python 一致：拿 next_before 作为 before 再取一页，
+// 拿到的是锚点之前那段，而不是空窗口。
+func TestTurnsLocateThenPagesBackwards(t *testing.T) {
+	projector := &recordingProjector{turns: locateTurns("turn-0", "turn-1", "turn-2", "turn-3", "turn-4")}
+	handler, err := NewHistoryHandler(staticHistoryLoader{snapshot: HistorySnapshot{ActiveBranch: "turn-4"}}, projector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	locate := httptest.NewRecorder()
+	handler.Turns(locate, requestForHistory("/api/sessions/s1/turns?from_entry_id=turn-3"))
+	if locate.Code != http.StatusOK {
+		t.Fatalf("locate status=%d body=%s", locate.Code, locate.Body.String())
+	}
+	next, _ := decodeResponse(t, locate).(map[string]any)["next_before"].(string)
+	if next != "turn-3" {
+		t.Fatalf("locate next_before=%q", next)
+	}
+
+	older := httptest.NewRecorder()
+	handler.Turns(older, requestForHistory("/api/sessions/s1/turns?limit=2&before="+next))
+	if older.Code != http.StatusOK {
+		t.Fatalf("older status=%d body=%s", older.Code, older.Body.String())
+	}
+	if got := turnIDs(t, decodeResponse(t, older).(map[string]any)); !reflect.DeepEqual(got, []string{"turn-1", "turn-2"}) {
+		t.Fatalf("older page=%v want turn-1..turn-2", got)
+	}
+}
+
+func TestTurnsRejectsBeforeCombinedWithLocate(t *testing.T) {
+	projector := &recordingProjector{turns: locateTurns("turn-0", "turn-1")}
+	handler, err := NewHistoryHandler(staticHistoryLoader{snapshot: HistorySnapshot{ActiveBranch: "turn-1"}}, projector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := httptest.NewRecorder()
+	handler.Turns(recorder, requestForHistory("/api/sessions/s1/turns?before=turn-1&from_entry_id=turn-0"))
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	detail := decodeResponse(t, recorder).(map[string]any)["detail"].(map[string]any)
+	if detail["code"] != "invalid_history_query" {
+		t.Fatalf("detail=%#v", detail)
+	}
+}
+
+// 锚点属于被 rewind 掉的分支时是 409：目录已经过期，客户端该重拉目录。
+// 判据来自 AllEntries（含全部分支），所以不需要额外读盘。
+func TestTurnsLocateOnDiscardedBranchReturnsConflict(t *testing.T) {
+	projector := &recordingProjector{turns: locateTurns("turn-0", "turn-1")}
+	snapshot := HistorySnapshot{
+		Entries: []sessions.Entry{
+			historyEntry("turn-0", "", "message", "root", `{"role":"user","content":"zero"}`),
+			historyEntry("turn-1", "turn-0", "message", "root", `{"role":"assistant","content":"one"}`),
+			// 已被 rewind 掉、不在当前分支上的发言仍存在于历史里。
+			historyEntry("turn-9", "turn-0", "message", "root", `{"role":"user","content":"gone"}`),
+		},
+		ActiveBranch: "turn-1",
+	}
+	handler, err := NewHistoryHandler(staticHistoryLoader{snapshot: snapshot}, projector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := httptest.NewRecorder()
+	handler.Turns(recorder, requestForHistory("/api/sessions/s1/turns?from_entry_id=turn-9"))
+	if recorder.Code != http.StatusConflict {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	detail := decodeResponse(t, recorder).(map[string]any)["detail"].(map[string]any)
+	if detail["code"] != "entry_not_in_branch" {
+		t.Fatalf("detail=%#v", detail)
+	}
+}
+
+// 锚点根本不存在时是 404：这个 id 本身无效，不是目录过期。
+func TestTurnsLocateOnUnknownEntryReturnsNotFound(t *testing.T) {
+	projector := &recordingProjector{turns: locateTurns("turn-0")}
+	snapshot := HistorySnapshot{
+		Entries: []sessions.Entry{
+			historyEntry("turn-0", "", "message", "root", `{"role":"user","content":"zero"}`),
+		},
+		ActiveBranch: "turn-0",
+	}
+	handler, err := NewHistoryHandler(staticHistoryLoader{snapshot: snapshot}, projector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := httptest.NewRecorder()
+	handler.Turns(recorder, requestForHistory("/api/sessions/s1/turns?from_entry_id=never-existed"))
+	if recorder.Code != http.StatusNotFound {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	detail := decodeResponse(t, recorder).(map[string]any)["detail"].(map[string]any)
+	if detail["code"] != "entry_not_found" {
+		t.Fatalf("detail=%#v", detail)
+	}
+}
+
+// 空值的 from_entry_id 仍是定位请求（与 Python 同义），返回 404 而不是默认页。
+func TestTurnsLocateWithEmptyValueIsStillALocate(t *testing.T) {
+	projector := &recordingProjector{turns: locateTurns("turn-0")}
+	snapshot := HistorySnapshot{
+		Entries: []sessions.Entry{
+			historyEntry("turn-0", "", "message", "root", `{"role":"user","content":"zero"}`),
+		},
+		ActiveBranch: "turn-0",
+	}
+	handler, err := NewHistoryHandler(staticHistoryLoader{snapshot: snapshot}, projector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := httptest.NewRecorder()
+	handler.Turns(recorder, requestForHistory("/api/sessions/s1/turns?from_entry_id="))
+	if recorder.Code != http.StatusNotFound {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+}
+
+func locateTurns(ids ...string) []projections.TurnProjection {
+	turns := make([]projections.TurnProjection, 0, len(ids))
+	for _, id := range ids {
+		turns = append(turns, projections.TurnProjection{ID: id, TurnID: id})
+	}
+	return turns
+}
+
+func turnIDs(t *testing.T, page map[string]any) []string {
+	t.Helper()
+	raw, ok := page["turns"].([]any)
+	if !ok {
+		t.Fatalf("turns missing from response: %#v", page)
+	}
+	ids := make([]string, 0, len(raw))
+	for _, item := range raw {
+		turn, isMap := item.(map[string]any)
+		if !isMap {
+			t.Fatalf("turn is not an object: %#v", item)
+		}
+		id, _ := turn["turn_id"].(string)
+		ids = append(ids, id)
+	}
+	return ids
+}
+
 func TestTurnsRejectsMissingCursor(t *testing.T) {
 	projector := &recordingProjector{turns: []projections.TurnProjection{{ID: "one", TurnID: "one"}}}
 	handler, err := NewHistoryHandler(staticHistoryLoader{snapshot: HistorySnapshot{ActiveBranch: "one"}}, projector)

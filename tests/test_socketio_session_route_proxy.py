@@ -21,6 +21,7 @@ from blade_agent.server import socketio_handlers
 from blade_agent.server import deps as deps_module
 from blade_agent.server import socket_session_route_proxy
 from blade_agent.server.deps import get_engine, get_user_db
+from blade_agent.server.routes import sessions as sessions_routes
 
 from tests.projection_fixtures import event
 
@@ -581,6 +582,112 @@ async def test_routed_context_raw_event_matches_history_projection(
         check=False,
     )
     assert sdk_result.returncode == 0, sdk_result.stdout + "\n" + sdk_result.stderr
+
+
+def test_turns_locate_window_matches_python_handler(tmp_path: Path) -> None:
+    """Go 的定位窗口必须与 Python handler 逐字段一致（#2865）。
+
+    定位的切片与 404/409/400 校验从 Python 搬进了 Go。搬移最容易出的错是「看起来
+    能用」但边界不同：limit 被误加上、next_before 取了别的轮、错误码拼错。这里对同一个
+    真实会话快照分别跑两侧 handler，直接比响应体。
+
+    Python 侧实现保留作为行为参照（直连 uvicorn 的部署仍用它），所以这个对比不是
+    一次性转录，而是持续可跑的等价性证据。
+    """
+    workspace = tmp_path / "workspace"
+    skills = tmp_path / "skills"
+    workspace.mkdir()
+    skills.mkdir()
+    create_app(workspace=workspace, skills_path=skills)
+    engine = get_engine()
+    user_id = "turns-parity-user"
+    get_user_db().ensure_casdoor_user(user_id, user_id)
+    session_id = engine.create_session(
+        "turns parity",
+        session_id="turns-parity-session",
+        user_id=user_id,
+    )
+    history_store = engine.session_manager.history_store(session_id)
+    # 一串联的根循环发言，保证投影里有多轮可以定位。
+    entries = []
+    parent = ""
+    for index in range(6):
+        role = "user" if index % 2 == 0 else "assistant"
+        entry = {
+            "id": f"turn-{index}",
+            "parent_id": parent,
+            "kind": "message",
+            "loop_name": "root",
+            "message": {"role": role, "content": f"消息 {index}"},
+        }
+        entries.append(entry)
+        parent = entry["id"]
+    for entry in entries:
+        history_store.append(entry)
+
+    projected = ProjectionBuilder().from_history(history_store)
+    turn_ids = [turn.turn_id for turn in projected]
+    assert len(turn_ids) >= 4, f"用例前提：至少 4 轮，实际 {turn_ids}"
+
+    repo_root = Path(__file__).resolve().parents[1]
+    # 定位到中间某一轮：窗口应包含它及其后的全部轮。
+    anchor = turn_ids[1]
+    cases = {
+        "all": "",
+        "page": "?limit=2",
+        "locate": f"?from_entry_id={anchor}",
+        # limit 远小于窗口：定位窗口不吃 limit。
+        "locate_ignores_limit": f"?limit=1&from_entry_id={anchor}",
+    }
+
+    for name, query in cases.items():
+        go_output = tmp_path / f"go-turns-{name}.json"
+        go_result = subprocess.run(
+            [
+                "go",
+                "test",
+                "./internal/server",
+                "-run",
+                "^TestHistoryTurnsFixtureEndpoint$",
+                "-count=1",
+                "-v",
+            ],
+            cwd=repo_root / "ba",
+            env={
+                **os.environ,
+                "GOWORK": "off",
+                "BLADE_HISTORY_PARITY_WORKSPACE": str(workspace),
+                "BLADE_HISTORY_PARITY_SESSION": session_id,
+                "BLADE_HISTORY_PARITY_USER": user_id,
+                "BLADE_HISTORY_PARITY_OUTPUT": str(go_output),
+                "BLADE_HISTORY_PARITY_QUERY": query,
+            },
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        assert go_result.returncode == 0, go_result.stdout + "\n" + go_result.stderr
+        assert go_output.is_file(), go_result.stdout + "\n" + go_result.stderr
+        go_page = json.loads(go_output.read_text(encoding="utf-8"))
+
+        # 同一份快照上跑 Python handler 作为 oracle。limit 必须与发给 Go 的一致，
+        # 否则比的是两个不同请求。
+        py_page = sessions_routes.get_session_turns_page(
+            session_id,
+            limit=2 if name == "page" else 40,
+            before=None,
+            from_entry_id=anchor if name.startswith("locate") else None,
+            user_id=user_id,
+        )
+        expected = json.loads(py_page.model_dump_json())
+
+        assert go_page == expected, f"{name}: Go 与 Python 响应不一致"
+
+        if name == "locate":
+            # 锚点之后的全部轮都在窗口里，而不是只到 limit。
+            assert [turn["turn_id"] for turn in go_page["turns"]] == turn_ids[1:]
+            assert go_page["next_before"] == anchor
 
 
 @pytest.mark.asyncio

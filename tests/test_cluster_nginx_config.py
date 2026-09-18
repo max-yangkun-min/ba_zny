@@ -390,12 +390,12 @@ def test_direct_python_workers_keep_history_and_extra_info_fallback() -> None:
         assert f'@router.get("{path}"' in sessions_source
 
 
-def test_runtime_gateway_sends_history_locate_requests_to_python() -> None:
-    """带 from_entry_id 的定位请求必须整条落到 Python。
+def test_runtime_gateway_serves_history_locate_in_go() -> None:
+    """带 from_entry_id 的定位请求归 Go，不再按查询串分流给 Python。
 
-    nginx 的 location 只按路径匹配：/turns 归 Go，而"从某条发言定位到最新"的切片
-    只有 Python 那份实现。生成的路由若把它交给 Go，Go 会按"没有这个参数"返回最新
-    一页——用户点了窗口外的发言看起来毫无反应，也不会报错。
+    切片与校验已经搬进 Go handler，所以 nginx 不需要再为 /turns 生成查询串 map。
+    这条用例钉的是"别把它又推回 Python"——那种回退不会报错，只会让定位重新走
+    一遗 Python 的全量投影。
     """
     locations = RUNTIME_GO_ROUTES.read_text(encoding="utf-8")
     maps = RUNTIME_GO_ROUTE_MAPS.read_text(encoding="utf-8")
@@ -406,19 +406,16 @@ def test_runtime_gateway_sends_history_locate_requests_to_python() -> None:
         re.S,
     )
     assert turns_location is not None, "turns 的 location 不在 Go 路由表里"
-    assert "proxy_pass $ba_sessions_turns;" in turns_location.group(1)
+    # 与方法名共用同一个变量：default 分支的用途只剩"方法不匹配时回落 Python"。
+    assert "proxy_pass $ba_get;" in turns_location.group(1)
 
-    assert "map $args $ba_sessions_turns {" in maps
-    turns_map = re.search(r"map \$args \$ba_sessions_turns \{(.*?)\n\}", maps, re.S)
-    assert turns_map is not None
-    # 兜底目标是变量,由 worker 数决定指向哪个 upstream（见
-    # test_go_route_map_fallback_follows_the_worker_count）。这里只关心"回 Python"。
-    assert "default $blade_agent_python_upstream;" in turns_map.group(1)
-    # 只有"没有百分号编码、也没有 from_entry_id"的参数才回 Go；其余（含任意编码
-    # 写法）留在 Python——nginx 解析不了查询串，猜错就等于把定位请求交回 Go。
-    assert "~^(?!.*%)(?!.*from_entry_id).*$ $ba_get;" in turns_map.group(1)
+    # /turns 的查询串 map 已经删干净；残留的 $ba_sessions_turns 说明定位又被推回
+    # 了 Python。
+    assert "$ba_sessions_turns" not in locations
+    assert "$ba_sessions_turns" not in maps
+    assert "from_entry_id" not in maps
 
-    # 目录接口没有 Go 实现，整条走 nginx 的 /api/ 前缀；一旦被 Go 路由表认领，请求
+    # 目录接口仍没有 Go 实现，整条走 nginx 的 /api/ 前缀；一旦被 Go 路由表认领，请求
     # 会以 Go 自己的 JSON 404 结束，Python 那份实现收不到。
     assert "/turn-index" not in locations
 

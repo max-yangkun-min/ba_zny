@@ -11,6 +11,9 @@
 - [x] `routes/sessions.py`：`GET /{session_id}/turn-index` 与内部提示判据（与前端逐条对应）。
 - [x] `ba/internal/server/server.go`：`route.pythonQueryParam`、`ownsRouteIn` 回落、
       nginx map/location 生成；重新生成两份 conf。
+      **已于 #2865 回退**：定位的切片与校验搬进 Go handler，`pythonQueryParam` 机制连同
+      `$ba_sessions_turns` map 一起删除，两份 conf 重新生成。Python 侧实现保留作为行为参照，
+      只在直连 uvicorn 的部署下服务。
 - [x] 测试：`tests/test_server_sessions_routes.py`（目录 + 定位）、
       `ba/internal/server/server_test.go`（归属与生成产物）、`tests/test_cluster_nginx_config.py`
       （生成产物与 Python 注册）。

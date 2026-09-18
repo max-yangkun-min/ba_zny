@@ -39,6 +39,10 @@ const (
 var (
 	ErrHistorySessionID = errors.New("invalid session id")
 	ErrHistoryCursor    = errors.New("history cursor is no longer valid")
+	// Locate targets that cannot become a window. They stay separate errors
+	// because the client acts on them differently; see unlocatableEntryError.
+	ErrHistoryEntryNotFound    = errors.New("history entry not found")
+	ErrHistoryEntryNotInBranch = errors.New("history entry is not on the current branch")
 )
 
 // legacyHistoryError keeps the session identifier available for the same
@@ -926,7 +930,7 @@ func (h *HistoryHandler) History(w http.ResponseWriter, r *http.Request) {
 	writeHistoryJSON(w, http.StatusOK, payload)
 }
 
-// Turns serves GET /api/sessions/{session_id}/turns?limit=&before=.
+// Turns serves GET /api/sessions/{session_id}/turns?limit=&before=&from_entry_id=.
 func (h *HistoryHandler) Turns(w http.ResponseWriter, r *http.Request) {
 	limitRaw, limitPresent := queryValue(r, "limit")
 	if limitPresent && limitRaw == "" {
@@ -938,6 +942,7 @@ func (h *HistoryHandler) Turns(w http.ResponseWriter, r *http.Request) {
 		writeHistoryJSON(w, http.StatusUnprocessableEntity, map[string]any{"detail": err.Error()})
 		return
 	}
+	fromEntryID, hasFromEntryID := optionalFromEntryID(r)
 	snapshot, ok := h.loadAllowLegacyWithChildren(w, r)
 	if !ok {
 		return
@@ -995,14 +1000,33 @@ func (h *HistoryHandler) Turns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	before, hasBefore := optionalBeforeCursor(r)
-	var cursor *string
-	if hasBefore {
-		cursor = before
-	}
-	start, end, err := pageBoundsWithCursor(turns, cursor, limit)
-	if err != nil {
-		writeHistoryCursorError(w)
-		return
+	var start, end int
+	if hasFromEntryID {
+		// Locate is a different window, not a page: it starts at the target and
+		// runs to the newest turn, deliberately ignoring limit. Python has always
+		// answered it that way (#2722) and clients rely on the window containing
+		// both the target and everything after it, so paginating here would leave
+		// a gap the user cannot scroll past.
+		if hasBefore {
+			writeHistoryInvalidQueryError(w, "before and from_entry_id cannot be combined")
+			return
+		}
+		start, err = locateEntryStart(turns, fromEntryID, snapshot)
+		if err != nil {
+			historyError(w, err)
+			return
+		}
+		end = len(turns)
+	} else {
+		var cursor *string
+		if hasBefore {
+			cursor = before
+		}
+		start, end, err = pageBoundsWithCursor(turns, cursor, limit)
+		if err != nil {
+			writeHistoryCursorError(w)
+			return
+		}
 	}
 	mode, err := h.mode.ResolveMode(r.Context(), primaryEntryMaps, snapshot.ActiveBranch)
 	if err != nil {
@@ -1077,6 +1101,20 @@ func historyError(w http.ResponseWriter, err error) {
 	if errors.Is(err, ErrHistoryCursor) {
 		writeHistoryJSON(w, http.StatusConflict, map[string]any{"detail": map[string]any{
 			"code": "cursor_invalid", "message": "History cursor is no longer valid",
+		}})
+		return
+	}
+	// Locate misses have their own codes so the client can tell a stale
+	// navigation index from a bogus id.
+	if errors.Is(err, ErrHistoryEntryNotInBranch) {
+		writeHistoryJSON(w, http.StatusConflict, map[string]any{"detail": map[string]any{
+			"code": "entry_not_in_branch", "message": "Entry is not on the current branch",
+		}})
+		return
+	}
+	if errors.Is(err, ErrHistoryEntryNotFound) {
+		writeHistoryJSON(w, http.StatusNotFound, map[string]any{"detail": map[string]any{
+			"code": "entry_not_found", "message": "Entry not found in this session",
 		}})
 		return
 	}
@@ -1160,6 +1198,55 @@ func optionalBeforeCursor(r *http.Request) (*string, bool) {
 		return nil, false
 	}
 	return &value, true
+}
+
+// optionalFromEntryID reads the locate target. An empty value is still a
+// locate request: Python treats `from_entry_id=` as "locate at entry id ”",
+// which simply finds nothing, and answering the default page instead would be
+// a silent difference in meaning.
+func optionalFromEntryID(r *http.Request) (string, bool) {
+	value, present := queryValue(r, "from_entry_id")
+	if !present {
+		return "", false
+	}
+	return value, true
+}
+
+// locateEntryStart returns the index the located window starts at, or an error
+// carrying the right status for an unlocatable target.
+func locateEntryStart(turns []projections.TurnProjection, entryID string, snapshot HistorySnapshot) (int, error) {
+	for index, turn := range turns {
+		if turn.TurnID == entryID {
+			return index, nil
+		}
+	}
+	return 0, unlocatableEntryError(entryID, snapshot)
+}
+
+// unlocatableEntryError distinguishes "this entry id belongs to a branch that
+// was thrown away" from "this entry id does not exist". They are different
+// things to a client: the first means the navigation index is stale (a rewind
+// or checkout moved the branch) and should be reloaded, the second means the id
+// itself is bogus. Neither may answer an empty window, which a client renders
+// as "this history really is empty".
+//
+// The check costs no extra IO: Turns already loaded the whole snapshot, and
+// allNodeEntries() covers every branch, so a miss in the projected window can
+// be classified against the entries that are already in memory.
+func unlocatableEntryError(entryID string, snapshot HistorySnapshot) error {
+	for _, entry := range snapshot.allNodeEntries() {
+		if entry.ID == entryID {
+			return ErrHistoryEntryNotInBranch
+		}
+	}
+	return ErrHistoryEntryNotFound
+}
+
+func writeHistoryInvalidQueryError(w http.ResponseWriter, message string) {
+	writeHistoryJSON(w, http.StatusBadRequest, map[string]any{"detail": map[string]any{
+		"code":    "invalid_history_query",
+		"message": message,
+	}})
 }
 
 func queryValue(r *http.Request, key string) (string, bool) {
