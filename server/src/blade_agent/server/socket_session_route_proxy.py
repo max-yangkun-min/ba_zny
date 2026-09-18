@@ -136,6 +136,20 @@ def _retryable_route_failure(failure: SessionRouteError) -> bool:
     return failure.reason in _RETRYABLE_FAILURES
 
 
+def _remaining_seconds(deadline: float) -> float:
+    """距 deadline 还剩多少秒（可为负）。
+
+    每个子步骤都现取一次：建连、等锁、订阅、owner 调用共用同一个 deadline，
+    而不是各自预取一个满额超时。
+    """
+    return deadline - time.monotonic()
+
+
+def _remaining_timeout(deadline: float) -> int:
+    """剩余预算的整秒数，至少 1（socketio 的 timeout 只接受 int）。"""
+    return max(1, math.ceil(_remaining_seconds(deadline)))
+
+
 def _retry_budget_allows(deadline: float) -> bool:
     """剩余预算够不够再建一次连。
 
@@ -145,7 +159,7 @@ def _retry_budget_allows(deadline: float) -> bool:
     单次尝试的 wait_timeout 会被封顶到剩余预算以内（见 `_call`），所以这里只
     要还有一点时间就值得再试一次；留给建连至少 1 秒。
     """
-    return deadline - time.monotonic() >= _MIN_RETRY_BUDGET_SECONDS
+    return _remaining_seconds(deadline) >= _MIN_RETRY_BUDGET_SECONDS
 
 
 @dataclass(slots=True)
@@ -298,19 +312,17 @@ class SocketSessionRouteProxy:
         while True:
             failure: SessionRouteError | None = None
             route: _RouteClient | None = None
-            # 整个尝试（建连 + 订阅 + owner 调用）都受同一个预算约束，不只是建连：
-            # session:subscribe 的 SDK 只等 5 秒，而订阅与 owner 调用各自默认 30 秒。
-            # 只封顶 wait_timeout 的话，服务端仍可能在客户端早已报失败、丢弃 ack
-            # 之后才把订阅/队列改掉。
-            remaining = deadline - time.monotonic()
+            # 整个尝试（建连 + 订阅 + owner 调用 + 等锁）共用这一个 deadline：
+            # 每一步都只能花"剩下多少",而不是各自预取一个完整超时。三处各拿一次
+            # 满额的话，10 秒的队列请求最坏能跑 30 秒，早就越过 SDK 丢弃 ack 的
+            # 时刻——服务端会在无人接收的情况下把订阅/队列改掉。
+            remaining = _remaining_seconds(deadline)
             if remaining <= 0:
-                failure = SessionRouteError(
+                raise SessionRouteError(
                     REASON_OWNER_TIMEOUT,
                     "session route call exceeded the caller deadline",
                 )
-                raise failure
-            attempt_timeout = max(1, min(_CONNECT_WAIT_TIMEOUT_SECONDS, math.ceil(remaining)))
-            call_timeout = max(1, math.ceil(remaining))
+            attempt_timeout = max(1, min(_CONNECT_WAIT_TIMEOUT_SECONDS, _remaining_timeout(deadline)))
             try:
                 route = await self._ensure_route(
                     sio=sio,
@@ -330,15 +342,27 @@ class SocketSessionRouteProxy:
                 failure.__cause__ = exc
             else:
                 try:
-                    async with route.lock:
-                        if ensure_subscribed:
-                            await self._ensure_subscribed_locked(route, timeout=call_timeout)
-                        result = await route.client.call(event, payload, timeout=call_timeout)
-                        if mark_subscribed:
-                            route.subscribed = True
-                        return result
+                    # 等锁也算进预算：另一个调用方正握着这把锁跑它自己的尝试时，
+                    # 这里不能无期限地排队等下去。
+                    async with asyncio.timeout(max(0.001, _remaining_seconds(deadline))):
+                        async with route.lock:
+                            if ensure_subscribed:
+                                await self._ensure_subscribed_locked(
+                                    route, timeout=_remaining_timeout(deadline)
+                                )
+                            result = await route.client.call(
+                                event, payload, timeout=_remaining_timeout(deadline)
+                            )
+                            if mark_subscribed:
+                                route.subscribed = True
+                            return result
                 except asyncio.CancelledError:
                     raise
+                except (TimeoutError, asyncio.TimeoutError):
+                    failure = SessionRouteError(
+                        REASON_OWNER_TIMEOUT,
+                        "session route call exceeded the caller deadline",
+                    )
                 except SessionRouteError as exc:
                     failure = exc
                 except Exception as exc:

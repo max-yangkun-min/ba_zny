@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -1168,6 +1169,54 @@ async def test_permanent_rejection_is_not_retried(
 
     assert failure.value.reason == socket_session_route_proxy.REASON_OWNER_REJECTED
     assert rejected_client.connect_count == 1
+
+
+@pytest.mark.asyncio
+async def test_substeps_share_one_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """子步骤共用同一个 deadline：建连花掉的时间必须在后面体现出来。
+
+    如果每个子步骤各预取一次满额超时，10 秒预算的队列请求最坏能跑 30 秒
+    （建连 + 订阅 + 调用各 10 秒），远超 SDK 丢弃 ack 的时刻。改用可控时钟：
+    建连吃 3 秒，后面的订阅与 owner 调用只能拿到剩下的 7 秒。
+    """
+    sio = _FakeSio(sessions={"sid-1": {"auth_token": "token-1"}})
+    client = _FakeRouteClient()
+    monkeypatch.setattr(
+        socket_session_route_proxy.socketio, "AsyncClient", lambda **_: client
+    )
+    proxy = socket_session_route_proxy.SocketSessionRouteProxy()
+
+    now = {"value": 1000.0}
+    real_monotonic = time.monotonic
+
+    def fake_monotonic() -> float:
+        return now["value"]
+
+    monkeypatch.setattr(socket_session_route_proxy.time, "monotonic", fake_monotonic)
+
+    real_connect = client.connect
+
+    async def connect_that_spends_time(service_url: str, **kwargs: Any) -> None:
+        # 模拟建连花掉 3 秒（队列预算 10 秒）。
+        now["value"] += 3.0
+        await real_connect(service_url, **kwargs)
+
+    monkeypatch.setattr(client, "connect", connect_that_spends_time)
+
+    await proxy.queue_command(
+        sio=sio,  # type: ignore[arg-type]
+        sid="sid-1",
+        event="chat:queue:cancel",
+        payload={"session_id": "session01"},
+        session_id="session01",
+        service_url="http://ba-2:8020",
+    )
+
+    # 队列预算 10 秒、建连已花 3 秒，后面两步必须 <= 7 秒而不是重新拿 10 秒。
+    assert client.call_timeouts, client.calls
+    assert all(timeout <= 7 for timeout in client.call_timeouts), client.call_timeouts
+    # 时钟没被 asyncio 内部复用，恢复后不影响其他用例。
+    monkeypatch.setattr(socket_session_route_proxy.time, "monotonic", real_monotonic)
 
 
 @pytest.mark.asyncio
