@@ -22,6 +22,7 @@ export { SDK_NAME, SDK_VERSION } from "./version"
 // ============================== 实时会话 ==============================
 export { AgentSession } from "./session/agent-session"
 export type { AttachAppOptions, SendOptions } from "./session/agent-session"
+export { AgentSessionError } from "./session/errors"
 export { SessionHub } from "./session/hub"
 export type { SessionConnectOptions } from "./session/hub"
 export type { AgentSessionEvents, AgentSessionEventName } from "./session/events"

@@ -1939,6 +1939,135 @@ describe("AgentSession + SessionHub", () => {
     expect(onError).toHaveBeenCalledWith({ message: "模型服务不可用" })
   })
 
+  it("system:error 的 code 贯通到 error 事件", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    const onError = vi.fn()
+    session.on("error", onError)
+
+    socket.fire("system:error", {
+      message: "连接已中断，请重新发送。",
+      code: "route_broken",
+      session_id: "s1",
+    })
+
+    expect(session.getState().errorMessage).toBe("连接已中断，请重新发送。")
+    expect(onError).toHaveBeenCalledWith({
+      message: "连接已中断，请重新发送。",
+      code: "route_broken",
+    })
+  })
+
+  it("chat:send ack 失败时 error 事件带上机器可读原因", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    const onError = vi.fn()
+    session.on("error", onError)
+    socket.ackResponses["chat:send"] = {
+      status: "error",
+      message: "本次操作超时，请重试。",
+      code: "owner_timeout",
+    }
+
+    await expect(session.send("再试一次")).resolves.toBe(false)
+
+    expect(session.getState().messages.at(-1)).toMatchObject({
+      role: "error",
+      content: "本次操作超时，请重试。",
+    })
+    expect(onError).toHaveBeenCalledWith({
+      message: "本次操作超时，请重试。",
+      code: "owner_timeout",
+    })
+  })
+
+  it("代理失败先发 system:error 再回同一失败 ack 时只投递一次 error", async () => {
+    // socketio_chat_handlers 在转发 chat:send 失败时先 _reply system:error，
+    // 再用同一个 route_failure_reply 回 ack。两条通道都会到达这里，调用方
+    // 不应该因此收到两次 error（重复提示、重试逻辑跑两遍）。
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    const onError = vi.fn()
+    session.on("error", onError)
+
+    // 真实时序：system:error 在 send 等待 ack 期间、ack 落地前到达。
+    socket.ackResponses["chat:send"] = {
+      status: "error",
+      message: "连接已中断，请重新发送。",
+      code: "route_broken",
+    }
+    socket.beforeAck = (event, data) => {
+      if (event !== "chat:send") return
+      // 服务端先推 system:error，紧接着同一个失败作为 ack 返回。
+      socket.fire("system:error", {
+        message: "连接已中断，请重新发送。",
+        code: "route_broken",
+        session_id: "s1",
+      })
+    }
+    await expect(session.send("再试一次")).resolves.toBe(false)
+
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(onError).toHaveBeenCalledWith({
+      message: "连接已中断，请重新发送。",
+      code: "route_broken",
+    })
+  })
+
+  it("后续不同原因的 ack 失败仍会投递 error", async () => {
+    // 去重只针对紧随 system:error 的那一条 ack；不能把它变成永久静音。
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    const onError = vi.fn()
+    session.on("error", onError)
+
+    socket.fire("system:error", {
+      message: "连接已中断，请重新发送。",
+      code: "route_broken",
+      session_id: "s1",
+    })
+    socket.ackResponses["chat:send"] = {
+      status: "error",
+      message: "本次操作超时，请重试。",
+      code: "owner_timeout",
+    }
+    await expect(session.send("再试一次")).resolves.toBe(false)
+
+    expect(onError).toHaveBeenCalledTimes(2)
+    expect(onError).toHaveBeenLastCalledWith({
+      message: "本次操作超时，请重试。",
+      code: "owner_timeout",
+    })
+  })
+
+  it("上一条残留的 system:error 不会静音后续无关的发送失败", async () => {
+    // 队列/停止失败会写下去重标记；若它没有时间边界，之后一次恰好文案与 code
+    // 相同的发送失败就会被当成重复件而静音，调用方永远拿不到 error。
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    const onError = vi.fn()
+    session.on("error", onError)
+
+    socket.fire("system:error", {
+      message: "连接已中断，请重新发送。",
+      code: "route_broken",
+      session_id: "s1",
+    })
+    expect(onError).toHaveBeenCalledTimes(1)
+
+    // 很久之后（超出本次等待窗口）才发起的发送，拿到同样文案与 code 的失败 ack。
+    session._handleChatEnd("completed")
+    socket.ackResponses["chat:send"] = {
+      status: "error",
+      message: "连接已中断，请重新发送。",
+      code: "route_broken",
+    }
+    await expect(session.send("再试一次")).resolves.toBe(false)
+
+    // 这属于一次新的失败，必须投递：1 次旧的 + 1 次新的。
+    expect(onError).toHaveBeenCalledTimes(2)
+  })
+
   it("subscribe 订阅者在状态变化时收到通知，dispose 后不再接收事件", async () => {
     const socket = new FakeSocket()
     const client = makeClient(socket)

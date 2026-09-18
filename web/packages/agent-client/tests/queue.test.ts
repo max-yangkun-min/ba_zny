@@ -183,6 +183,40 @@ describe("队列快照合并规则", () => {
       message: "队列操作失败",
     })
   })
+
+  it("队列失败保留服务端给的 code，供调用方决定是否重试", () => {
+    // 路由失败时服务端在 ack 里同时回 message（业务文案）与 code（机器原因）；
+    // 只留 message 的话，调用方无法区分 owner_timeout / route_broken / owner_busy，
+    // 也就无法实现文档里承诺的重试。
+    expect(
+      parseQueueAck(
+        { status: "error", message: "本次操作超时，请重试。", code: "owner_timeout" },
+        "s1",
+      ),
+    ).toEqual({
+      ok: false,
+      conflict: false,
+      snapshot: null,
+      message: "本次操作超时，请重试。",
+      code: "owner_timeout",
+    })
+
+    // 没有 code 的旧服务端仍然工作，且不会多出一个 undefined 字段。
+    expect(parseQueueAck({ status: "error", message: "Access denied" }, "s1")).toEqual({
+      ok: false,
+      conflict: false,
+      snapshot: null,
+      message: "Access denied",
+    })
+
+    // 成功响应也一并带上 code（当前为空，但不得因此丢字段）。
+    expect(
+      parseQueueAck(
+        { status: "queued", message: null, ...queueSnapshot(3, [queueItem("a")]) },
+        "s1",
+      ),
+    ).toMatchObject({ ok: true, snapshot: { revision: 3 } })
+  })
 })
 
 describe("队列广播与本地快照", () => {

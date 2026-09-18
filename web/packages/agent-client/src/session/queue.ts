@@ -79,6 +79,11 @@ export interface QueueOperationResult {
   /** 服务端快照；缺失时为 null，调用方不得据此清空本地队列。 */
   snapshot: SessionQueueSnapshot | null
   message: string | null
+  /**
+   * 服务端给的机器可读失败原因（如 `owner_timeout` / `route_broken` / `owner_busy`），
+   * 供调用方决定要不要重试；`message` 是可以直接展示的业务文案。
+   */
+  code?: string
 }
 
 const QUEUE_FAILURE_MESSAGE = "队列操作失败"
@@ -194,18 +199,37 @@ export function parseQueueAck(response: unknown, fallbackSessionId: string): Que
   }
   const message =
     typeof response.message === "string" && response.message ? response.message : null
+  const code = typeof response.code === "string" && response.code ? response.code : undefined
   const status = response.status
   if (status !== "ok" && status !== "conflict" && status !== "queued") {
-    return { ok: false, conflict: false, snapshot: null, message: message ?? QUEUE_FAILURE_MESSAGE }
+    return {
+      ok: false,
+      conflict: false,
+      snapshot: null,
+      message: message ?? QUEUE_FAILURE_MESSAGE,
+      ...(code ? { code } : {}),
+    }
   }
   const snapshot = toQueueSnapshot(response, fallbackSessionId)
   if (status === "conflict") {
-    return { ok: false, conflict: true, snapshot, message: message ?? QUEUE_FAILURE_MESSAGE }
+    return {
+      ok: false,
+      conflict: true,
+      snapshot,
+      message: message ?? QUEUE_FAILURE_MESSAGE,
+      ...(code ? { code } : {}),
+    }
   }
   if (!snapshot) {
-    return { ok: false, conflict: false, snapshot: null, message: message ?? QUEUE_FAILURE_MESSAGE }
+    return {
+      ok: false,
+      conflict: false,
+      snapshot: null,
+      message: message ?? QUEUE_FAILURE_MESSAGE,
+      ...(code ? { code } : {}),
+    }
   }
-  return { ok: true, conflict: false, snapshot, message }
+  return { ok: true, conflict: false, snapshot, message, ...(code ? { code } : {}) }
 }
 
 /** 等待中的条目才能改正文；已经交给运行或开始执行的条目不再可编辑。 */

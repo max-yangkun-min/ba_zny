@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 372 个公开声明。
+共 373 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -132,6 +132,16 @@ subscribe: (listener: () => void) => () => void
 updateQueuedMessage: (itemId: string, expectedVersion: number, content: string) => Promise<QueueOperationResult>
 ```
 
+## `AgentSessionError` (class)
+
+```ts
+cause: unknown
+code: string | undefined
+message: string
+name: "AgentSessionError"
+stack: string | undefined
+```
+
 ## `AgentSessionEventName` (type)
 
 ```ts
@@ -146,7 +156,7 @@ attachRequested: { label: string; content: string; }
 backgroundTask: { id: string; command: string; description?: string; status: "starting" | "running" | "cancelling" | "succeeded" | "failed" | "cancelled" | "lost"; failureReason?: string | null; exitCode?: number | null; elapsedSeconds: number; output?: string; }
 chatEnd: { status: string; }
 command: { action: string; payload: unknown; toolCallId?: string; }
-error: { message: string; }
+error: { message: string; code?: string; }
 insertTextRequested: { text: string; }
 message: { message: ChatMessage; turn: TurnProjection; }
 modeChange: { mode: "planning" | "executing"; }
@@ -1990,6 +2000,7 @@ queuedMessageStatusLabel: (status: QueuedMessageStatus) => string
 ## `QueueOperationResult` (interface)
 
 ```ts
+code: string | undefined
 conflict: boolean
 message: string | null
 ok: boolean

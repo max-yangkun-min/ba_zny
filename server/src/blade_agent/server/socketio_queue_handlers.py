@@ -14,6 +14,10 @@ import socketio
 
 from blade_agent.server.deps import get_session_message_queue
 from blade_agent.server.session_message_queue import QueueConflict, QueueSnapshot
+from blade_agent.server.socket_session_route_proxy import (
+    is_route_socket_closed,
+    route_failure_reply,
+)
 from blade_agent.server.socket_schemas import (
     ChatAppend,
     ChatQueueCancel,
@@ -147,28 +151,38 @@ def register_queue_handlers(
                 )
             )
         except Exception as exc:
-            log.warning(
-                "socket session route %s failed: sid=%s session=%s owner=%s error=%s",
-                event,
-                sid,
-                session_id,
-                owner_service_url,
-                exc,
-                exc_info=True,
-            )
-            await sio.emit(
-                "system:error",
-                {
-                    "message": "Session owner service unavailable",
-                    "session_id": session_id,
-                    "route": {
+            reply = route_failure_reply(exc)
+            if is_route_socket_closed(exc):
+                log.debug(
+                    "socket session route %s skipped: sid=%s session=%s socket already closed",
+                    event,
+                    sid,
+                    session_id,
+                )
+            else:
+                log.warning(
+                    "socket session route %s failed: sid=%s session=%s owner=%s reason=%s error=%s",
+                    event,
+                    sid,
+                    session_id,
+                    owner_service_url,
+                    getattr(exc, "reason", "unexpected"),
+                    exc,
+                    exc_info=True,
+                )
+                await sio.emit(
+                    "system:error",
+                    {
+                        **reply,
                         "session_id": session_id,
-                        "service_url": owner_service_url,
+                        "route": {
+                            "session_id": session_id,
+                            "service_url": owner_service_url,
+                        },
                     },
-                },
-                to=sid,
-            )
-            return _error_ack("Session owner service unavailable")
+                    to=sid,
+                )
+            return {"status": "error", **reply}
         return (
             result
             if isinstance(result, dict)

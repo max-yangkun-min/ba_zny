@@ -366,9 +366,19 @@ export class SessionHub {
         session._handleChatEnd(data?.status ?? "completed")
       }
     })
-    socket.on("system:error", (data: { message: string; session_id?: string }) => {
-      for (const session of this.route(data.session_id)) session._handleSystemError(data.message)
-    })
+    socket.on(
+      "system:error",
+      (data: {
+        message: string
+        code?: string | number | null
+        session_id?: string
+      }) => {
+        const code = data.code == null ? undefined : String(data.code)
+        for (const session of this.route(data.session_id)) {
+          session._handleSystemError(data.message, code)
+        }
+      },
+    )
     // 队列广播只发给 owner 房间；快照本体就是载荷，旧 revision 由会话实例丢弃。
     socket.on("chat:queue:updated", (data: Record<string, unknown> & { session_id?: string }) => {
       for (const session of this.route(data?.session_id)) session._handleQueueUpdated(data)

@@ -79,7 +79,11 @@ from blade_agent.server.session_message_queue import PAUSE_REASON_USER_STOP
 from blade_agent.server.search_index_runtime import (
     schedule_search_index_rebuild_async,
 )
-from blade_agent.server.socket_session_route_proxy import SocketSessionRouteProxy
+from blade_agent.server.socket_session_route_proxy import (
+    SocketSessionRouteProxy,
+    is_route_socket_closed,
+    route_failure_reply,
+)
 from blade_agent.server.routes.sessions_helpers import (
     _is_session_project_member,
     ensure_session_user_home,
@@ -866,17 +870,25 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                     service_url=owner_service_url,
                 )
             except Exception as exc:
-                log.warning(
-                    "socket session route subscribe failed: sid=%s session=%s owner=%s error=%s",
-                    sid,
-                    session_id,
-                    owner_service_url,
-                    exc,
-                    exc_info=True,
-                )
+                if is_route_socket_closed(exc):
+                    log.debug(
+                        "socket session route subscribe skipped: sid=%s session=%s socket already closed",
+                        sid,
+                        session_id,
+                    )
+                else:
+                    log.warning(
+                        "socket session route subscribe failed: sid=%s session=%s owner=%s reason=%s error=%s",
+                        sid,
+                        session_id,
+                        owner_service_url,
+                        getattr(exc, "reason", "unexpected"),
+                        exc,
+                        exc_info=True,
+                    )
                 return {
                     "ok": False,
-                    "message": "Session owner service unavailable",
+                    **route_failure_reply(exc),
                     "route": {"session_id": session_id, "service_url": owner_service_url},
                 }
         log_socket_session_route(
@@ -1065,8 +1077,11 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 try:
                     result = await _socket_session_route_proxy.subscribe(sio=sio, sid=sid, payload=item.model_dump(mode="python", exclude_none=True), session_id=session_id, service_url=owner_service_url)
                 except Exception as exc:
-                    log.warning("socket session route subscribe_batch failed: sid=%s session=%s owner=%s error=%s", sid, session_id, owner_service_url, exc, exc_info=True)
-                    results[index] = {"session_id": session_id, "ok": False, "message": "Session owner service unavailable"}
+                    if is_route_socket_closed(exc):
+                        log.debug("socket session route subscribe_batch skipped: sid=%s session=%s socket already closed", sid, session_id)
+                    else:
+                        log.warning("socket session route subscribe_batch failed: sid=%s session=%s owner=%s reason=%s error=%s", sid, session_id, owner_service_url, getattr(exc, "reason", "unexpected"), exc, exc_info=True)
+                    results[index] = {"session_id": session_id, "ok": False, **route_failure_reply(exc)}
                 else:
                     results[index] = result if isinstance(result, dict) else {"session_id": session_id, "ok": True}
                 continue
@@ -1233,20 +1248,29 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                     service_url=owner_service_url,
                 )
             except Exception as exc:
-                log.warning(
-                    "socket session route stop failed: sid=%s session=%s owner=%s error=%s",
-                    sid,
-                    session_id,
-                    owner_service_url,
-                    exc,
-                    exc_info=True,
-                )
-                await sio.emit(
-                    "system:error",
-                    {"message": "Session owner service unavailable"},
-                    to=sid,
-                )
-                return {"status": "error", "message": "Session owner service unavailable"}
+                reply = route_failure_reply(exc)
+                if is_route_socket_closed(exc):
+                    log.debug(
+                        "socket session route stop skipped: sid=%s session=%s socket already closed",
+                        sid,
+                        session_id,
+                    )
+                else:
+                    log.warning(
+                        "socket session route stop failed: sid=%s session=%s owner=%s reason=%s error=%s",
+                        sid,
+                        session_id,
+                        owner_service_url,
+                        getattr(exc, "reason", "unexpected"),
+                        exc,
+                        exc_info=True,
+                    )
+                    await sio.emit(
+                        "system:error",
+                        {**reply, "session_id": session_id},
+                        to=sid,
+                    )
+                return {"status": "error", **reply}
         log_socket_session_route(
             event="chat:stop",
             session_id=session_id,

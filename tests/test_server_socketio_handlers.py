@@ -24,6 +24,7 @@ from blade_agent.server.bridge import (
 from blade_agent.server import socketio_handlers
 from blade_agent.server import deps as deps_module
 from blade_agent.server import socketio_chat_handlers
+from blade_agent.server import socket_session_route_proxy
 from blade_agent.server.deps import RuntimeEnvStore
 from blade_agent.server.session_message_queue import (
     active_chat_run_id,
@@ -3791,3 +3792,118 @@ async def test_status_and_full_subscriptions_are_exclusive(monkeypatch, batch):
     assert "session01" not in rooms
     assert token_room("session01") not in rooms
     assert status_room("session01") in rooms
+
+
+async def _chat_send_with_failing_route(
+    monkeypatch: pytest.MonkeyPatch,
+    reason: str,
+) -> tuple[dict[str, Any], list[tuple[str, dict[str, Any]]]]:
+    """drive chat:send 走到会话路由分支并让转发失败，返回 (ack, emitted)。"""
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+    socketio_handlers._queued_chat_send_tasks.clear()
+    socketio_handlers._pending_chat_send_ownership.clear()
+    emitted: list[tuple[str, dict[str, Any]]] = []
+
+    class FailingProxy:
+        async def chat_send(self, **_kwargs: Any) -> dict[str, Any]:
+            raise socket_session_route_proxy.SessionRouteError(reason, "boom")
+
+    async def fake_emit(
+        event: str,
+        data: dict[str, Any],
+        to: str | None = None,
+        room: str | None = None,
+        callback: Any = None,
+    ) -> None:
+        del to, room, callback
+        emitted.append((event, data))
+
+    async def allow(*_args: object, **_kwargs: object) -> bool:
+        return True
+
+    async def fake_get_session(_sid: str) -> dict[str, str]:
+        return {"user_id": "user-1"}
+
+    monkeypatch.setattr(
+        socketio_chat_handlers,
+        "_is_session_owned_by_current_service",
+        lambda _session_id: (False, "http://localhost:8022"),
+    )
+    monkeypatch.setattr(socketio_chat_handlers, "_require_session_owner", allow)
+    monkeypatch.setattr(
+        socketio_handlers,
+        "_is_session_owned_by_current_service",
+        lambda _session_id: (False, "http://localhost:8022"),
+    )
+    monkeypatch.setattr(socketio_handlers, "_socket_session_route_proxy", FailingProxy())
+    sio.emit = fake_emit  # type: ignore[method-assign]
+    sio.get_session = fake_get_session  # type: ignore[method-assign]
+
+    ack = await sio.handlers["/"]["chat:send"](
+        "sid-1",
+        {"session_id": "session01", "message": "hello"},
+    )
+    return ack, emitted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reason", "expected_code", "expected_message"),
+    [
+        (
+            socket_session_route_proxy.REASON_OWNER_TIMEOUT,
+            "owner_timeout",
+            "本次操作超时，请重试。",
+        ),
+        (
+            socket_session_route_proxy.REASON_OWNER_UNREACHABLE,
+            "owner_unreachable",
+            "会话暂时无法连接，请稍后重试。",
+        ),
+        (
+            socket_session_route_proxy.REASON_MISSING_AUTH_TOKEN,
+            "missing_auth_token",
+            "登录状态已失效，请刷新页面后重试。",
+        ),
+    ],
+)
+async def test_chat_send_route_failure_ack_carries_reason(
+    monkeypatch: pytest.MonkeyPatch,
+    reason: str,
+    expected_code: str,
+    expected_message: str,
+) -> None:
+    """③ 不同失败原因在 ack 与 system:error 里可分辨，不再共用一句文案。"""
+    ack, emitted = await _chat_send_with_failing_route(monkeypatch, reason)
+
+    assert ack["status"] == "error"
+    assert ack["code"] == expected_code
+    # 用户可见文案是业务语言，排障细节只在 code 与日志里。
+    assert ack["message"] == expected_message
+    assert [event for event, _ in emitted] == ["system:error"]
+    assert emitted[0][1]["message"] == expected_message
+    assert emitted[0][1]["code"] == expected_code
+    assert emitted[0][1]["session_id"] == "session01"
+
+
+@pytest.mark.asyncio
+async def test_chat_send_socket_closed_is_silent(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """③ 浏览器已经断开：没有人可通知，不 emit、不记 WARNING。"""
+    with caplog.at_level(
+        logging.WARNING, logger="blade_agent.server.socketio_chat_handlers"
+    ):
+        ack, emitted = await _chat_send_with_failing_route(
+            monkeypatch, socket_session_route_proxy.REASON_SOCKET_CLOSED
+        )
+
+    assert ack["code"] == "socket_closed"
+    assert emitted == []
+    assert not [
+        record
+        for record in caplog.records
+        if record.levelno >= logging.WARNING and "chat_send" in record.getMessage()
+    ]

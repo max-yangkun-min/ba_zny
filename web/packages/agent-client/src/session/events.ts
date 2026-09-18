@@ -24,8 +24,13 @@ export interface AgentSessionEvents {
   }
   /** 一轮回复结束。status: completed / paused / interrupted / failed。 */
   chatEnd: { status: string }
-  /** 运行错误（system:error、发送失败等）。 */
-  error: { message: string }
+  /**
+   * 运行错误（system:error、发送失败等）。
+   *
+   * `code` 是服务端给的机器可读原因（如 `owner_timeout` / `route_broken`），
+   * 供调用方决定要不要重试；`message` 是可以直接展示的业务文案。
+   */
+  error: { message: string; code?: string }
   /** planning / executing 模式切换。 */
   modeChange: { mode: "planning" | "executing" }
   /**

@@ -49,6 +49,7 @@ import {
   type ConnectionStatus,
   type SessionState,
 } from "./state"
+import { AgentSessionError } from "./errors"
 
 /** SessionHub 注入给 AgentSession 的运行时依赖（socket 收发 + REST 补数）。 */
 export interface SessionRuntime {
@@ -139,6 +140,21 @@ function isOomText(value: unknown): boolean {
   return typeof value === "string" && OOM_KEYWORDS_RE.test(value)
 }
 
+/** 从抛出的错误里取出可展示文案与机器可读原因；认不出的用兜底文案。 */
+function describeSessionError(
+  error: unknown,
+  fallback: string,
+): { message: string; code?: string } {
+  if (error instanceof AgentSessionError) {
+    return {
+      message: error.message || fallback,
+      ...(error.code ? { code: error.code } : {}),
+    }
+  }
+  if (error instanceof Error && error.message) return { message: error.message }
+  return { message: fallback }
+}
+
 function parseJsonRecord(value: unknown): Record<string, unknown> | null {
   if (isRecord(value)) return value
   if (typeof value !== "string") return null
@@ -189,11 +205,15 @@ function isCursorInvalidError(error: unknown): boolean {
 
 /** 队列命令的传输层失败（超时 / 断线）：结果未知，UI 应保留草稿并提示重试。 */
 function queueRequestFailure(error: unknown): QueueOperationResult {
+  const failure =
+    error instanceof AgentSessionError
+      ? { message: error.message, ...(error.code ? { code: error.code } : {}) }
+      : { message: error instanceof Error && error.message ? error.message : "队列操作失败" }
   return {
     ok: false,
     conflict: false,
     snapshot: null,
-    message: error instanceof Error && error.message ? error.message : "队列操作失败",
+    ...failure,
   }
 }
 
@@ -282,6 +302,21 @@ export class AgentSession {
   private pendingReplayMode: string | undefined
   private pendingReplayKbIds: number[] | undefined
   private recentChatEndAt = 0
+  /**
+   * 最近一次已经通过 `error` 事件投递过的服务端失败（`message` + `code`）。
+   *
+   * `chat:send` 被代理时服务端会先发 `system:error`、再用同一条失败回 ack，两条
+   * 通道都会到达这里：前者走 `_handleSystemError`，后者走发送失败的回滚。不去重
+   * 的话调用方会收到两次同一个 `error`（重复提示、重试逻辑跑两遍）。
+   *
+   * 带代际边界，只认「本次 `emitWithAck` 等待期间」投递的那一条：否则队列/停止
+   * 失败留下的标记会一直挂着，之后一次无关的订阅失败只是文案码相同就被当成
+   * 重复而静音。用单调递增的代际号而不是时间戳，同一毫秒内的两条也不会混淆。
+   */
+  private lastDeliveredSystemError: { message: string; code?: string; generation: number } | null =
+    null
+  /** 每次投递 `system:error` 递增，用于判定某条失败是否属于本次等待。 */
+  private systemErrorGeneration = 0
   private subscriptionReplaySource: "bootstrap_replay" | "reconnect_replay" | null = null
   private disposed = false
   private getAppContext: AttachAppOptions["getContext"] | null = null
@@ -796,16 +831,20 @@ export class AgentSession {
     try {
       await this.ensureJoined()
     } catch (error) {
+      const failure = describeSessionError(error, "会话订阅失败，消息未发送")
       this.rollbackOptimisticSend(
         optimisticTurnId,
         askUserAnswer,
         optimisticAskAnswer,
         previousAskAnswer,
         wasStreaming,
-        error instanceof Error && error.message ? error.message : "会话订阅失败，消息未发送",
+        failure.message,
+        failure.code,
       )
       return false
     }
+    // 本次等待的起点：只有这之后投递的 system:error 才可能是本条 ack 的重复件。
+    const waitStartedAt = this.systemErrorGeneration
     try {
       const response = await this.runtime.emitWithAck("chat:send", payload, 30_000)
       if (response?.status === "queued") {
@@ -828,21 +867,25 @@ export class AgentSession {
         return true
       }
       if (response?.status !== "accepted") {
-        throw new Error(
+        throw new AgentSessionError(
           typeof response?.message === "string"
             ? response.message
             : "消息未被服务端接受",
+          typeof response?.code === "string" ? response.code : undefined,
         )
       }
       return true
     } catch (error) {
+      const failure = describeSessionError(error, "消息发送失败，请重试")
       this.rollbackOptimisticSend(
         optimisticTurnId,
         askUserAnswer,
         optimisticAskAnswer,
         previousAskAnswer,
         wasStreaming,
-        error instanceof Error && error.message ? error.message : "消息发送失败，请重试",
+        failure.message,
+        failure.code,
+        waitStartedAt,
       )
       return false
     }
@@ -855,6 +898,9 @@ export class AgentSession {
     previousAskAnswer: AskUserAnswerData | undefined,
     wasStreaming: boolean,
     message: string,
+    code?: string,
+    /** 本次等待开始时的代际号；不传表示没有可去重的窗口（如订阅失败）。 */
+    waitStartedAt?: number,
   ): void {
     this.discardOptimisticSend(
       optimisticTurnId,
@@ -867,6 +913,24 @@ export class AgentSession {
     this.update((current) =>
       addErrorMessage(wasStreaming ? current : { ...current, isStreaming: false }, message),
     )
+    // 发送/订阅失败以前只有聊天流里的一条红字，调用方拿不到机器可读原因；
+    // error 事件本就承诺覆盖"发送失败"，把 code 一起带出去。
+    //
+    // 但服务端代理失败时会先发 system:error 再回同一个失败 ack，那条已经投递过
+    // 了；这里再 emit 一次会让调用方收到重复的 error（重复提示、重试跑两遍）。
+    // 只认本次等待窗口内投递、且文案与 code 都相同的那一条。
+    const delivered = this.lastDeliveredSystemError
+    if (
+      waitStartedAt !== undefined &&
+      delivered &&
+      delivered.generation > waitStartedAt &&
+      delivered.message === message &&
+      delivered.code === code
+    ) {
+      this.lastDeliveredSystemError = null
+      return
+    }
+    this.emitter.emit("error", { message, ...(code ? { code } : {}) })
   }
 
   /** 撤回一次乐观提交：移除乐观消息、恢复提问作答、清掉回放草稿。 */
@@ -1208,7 +1272,12 @@ export class AgentSession {
 
   /** @internal */
   _handleChatStart(): void {
-    this.update((s) => ({ ...s, status: "running", errorMessage: null, isStreaming: true }))
+    this.update((s) => ({
+      ...s,
+      status: "running",
+      errorMessage: null,
+      isStreaming: true,
+    }))
   }
 
   /** @internal */
@@ -1218,14 +1287,31 @@ export class AgentSession {
   }
 
   /** @internal */
-  _handleSystemError(message: string): void {
+  _handleSystemError(message: string, code?: string): void {
     this.flushPatches()
     const finalMessage = isOomText(message) ? OOM_MESSAGE : message
     this.update((s) =>
-      addErrorMessage(markFailed({ ...s, status: "failed", errorMessage: finalMessage, isStreaming: false }), finalMessage),
+      addErrorMessage(
+        markFailed({
+          ...s,
+          status: "failed",
+          errorMessage: finalMessage,
+          isStreaming: false,
+        }),
+        finalMessage,
+      ),
     )
     this.recentChatEndAt = Date.now()
-    this.emitter.emit("error", { message: finalMessage })
+    this.systemErrorGeneration += 1
+    this.lastDeliveredSystemError = {
+      message: finalMessage,
+      ...(code ? { code } : {}),
+      generation: this.systemErrorGeneration,
+    }
+    this.emitter.emit("error", {
+      message: finalMessage,
+      ...(code ? { code } : {}),
+    })
   }
 
   /** @internal */
@@ -1910,10 +1996,11 @@ export class AgentSession {
       )
       .then((response) => {
         if (response && response.ok === false) {
-          throw new Error(
+          throw new AgentSessionError(
             typeof response.message === "string" && response.message
               ? response.message
               : "Session subscription failed",
+            typeof response.code === "string" ? response.code : undefined,
           )
         }
         this.joined = true

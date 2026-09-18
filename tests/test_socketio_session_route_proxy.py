@@ -707,13 +707,11 @@ async def test_proxy_serializes_forwarded_send_before_stop() -> None:
             timeout: int,
         ) -> dict[str, str]:
             if event == "chat:send":
-                assert timeout == 30
                 send_started.set()
                 await release_send.wait()
                 call_order.append("send")
                 return {"status": "accepted"}
             assert event == "chat:stop"
-            assert timeout == 30
             call_order.append("stop")
             return {"status": "interrupted"}
 
@@ -860,3 +858,630 @@ async def test_failed_route_retry_and_replacement_leave_other_sessions_connected
     assert replacement.client.connected
     await proxy.disconnect("browser")
     assert not any(client.connected for client in clients)
+
+
+class _FakeRouteClient:
+    """可编程的上游连接：连接状态、调用结果都由测试指定。"""
+
+    def __init__(
+        self,
+        *,
+        connected: bool = True,
+        result: Any = None,
+        call_error: BaseException | None = None,
+        connect_error: BaseException | None = None,
+        reject_namespace: bool = False,
+    ) -> None:
+        self.connected = connected
+        self.result = {"status": "accepted"} if result is None else result
+        self.call_error = call_error
+        self.connect_error = connect_error
+        #: 模拟 python-socketio：namespace 被拒时先回调 connect_error 再报错。
+        self.reject_namespace = reject_namespace
+        #: 拒绝时带上的 payload（如 AuthRefreshBusy 的 code=auth_busy）。
+        self.reject_payload: Any = None
+        #: 真实 client 在 raise 前会先 disconnect()，failed_namespaces 已经清空；
+        #: 保留这个字段是为了订住"不再依赖事后读它"。
+        self.failed_namespaces: list[str] = []
+        self.calls: list[tuple[str, Any]] = []
+        self.call_timeouts: list[int] = []
+        self.handlers: dict[str, Any] = {}
+        self.disconnect_count = 0
+        self.connect_count = 0
+
+    def on(self, event: str, handler: Any) -> None:
+        self.handlers[event] = handler
+
+    async def connect(self, service_url: str, **_kwargs: Any) -> None:
+        self.service_url = service_url
+        self.connect_count += 1
+        error, self.connect_error = self.connect_error, None
+        if self.reject_namespace:
+            handler = self.handlers.get("connect_error")
+            if handler is not None:
+                if self.reject_payload is None:
+                    handler("/")
+                else:
+                    handler(self.reject_payload)
+        if error is not None:
+            # 真实 client 会先 disconnect 再抛，failed_namespaces 同时被丢掉。
+            self.failed_namespaces = []
+            raise error
+        self.connected = True
+
+    async def call(self, event: str, payload: Any, *, timeout: int) -> Any:
+        # timeout 现在按调用方剩余预算封顶（订阅只有 5 秒），所以记下来而不是
+        # 硬断言 30；需要断言上限的用例自己查 self.call_timeouts。
+        self.call_timeouts.append(timeout)
+        self.calls.append((event, payload))
+        if self.call_error is not None:
+            raise self.call_error
+        return self.result
+
+    async def disconnect(self) -> None:
+        self.disconnect_count += 1
+        self.connected = False
+
+
+class _FakeSio:
+    def __init__(
+        self,
+        sessions: dict[str, dict[str, Any]] | None = None,
+        *,
+        connected: bool = True,
+    ) -> None:
+        self.sessions = (
+            {"sid-1": {"auth_token": "token-1"}} if sessions is None else sessions
+        )
+        self.connected = connected
+        self.manager = SimpleNamespace(is_connected=lambda *_args: self.connected)
+        self.emitted: list[tuple[str, Any, str]] = []
+
+    async def get_session(self, sid: str) -> dict[str, Any]:
+        if sid not in self.sessions:
+            raise KeyError(sid)
+        return self.sessions[sid]
+
+    async def emit(self, event: str, data: Any, *, to: str, callback: Any = None) -> None:
+        del callback
+        self.emitted.append((event, data, to))
+
+
+def _route(
+    client: Any,
+    *,
+    sid: str = "sid-1",
+    session_id: str = "session01",
+    service_url: str = "http://ba-2:8020",
+    subscribed: bool = True,
+) -> Any:
+    return socket_session_route_proxy._RouteClient(  # noqa: SLF001
+        sid=sid,
+        session_id=session_id,
+        service_url=service_url,
+        client=client,
+        subscribed=subscribed,
+    )
+
+
+@pytest.mark.asyncio
+async def test_closed_browser_socket_is_reported_as_socket_closed() -> None:
+    """③ 浏览器已经断开要能和"owner 不可用"分开。"""
+    proxy = socket_session_route_proxy.SocketSessionRouteProxy()
+
+    with pytest.raises(socket_session_route_proxy.SessionRouteError) as failure:
+        await proxy.subscribe(
+            sio=_FakeSio(sessions={}),  # type: ignore[arg-type]
+            sid="sid-1",
+            payload={"session_id": "session01"},
+            session_id="session01",
+            service_url="http://ba-2:8020",
+        )
+
+    assert socket_session_route_proxy.is_route_socket_closed(failure.value)
+    assert proxy._routes == {}  # noqa: SLF001
+    assert proxy._connecting == {}  # noqa: SLF001
+
+
+def test_route_failure_reasons_are_distinguishable() -> None:
+    """③ 四类原因在 ack 与日志里必须能分辨，认不出的才回落到通用文案。"""
+    replies = {
+        "timeout": socket_session_route_proxy.route_failure_reply(
+            socket_session_route_proxy._call_failure(  # noqa: SLF001
+                socketio.exceptions.TimeoutError()
+            )
+        ),
+        "unreachable": socket_session_route_proxy.route_failure_reply(
+            socket_session_route_proxy.SessionRouteError(
+                socket_session_route_proxy.REASON_OWNER_UNREACHABLE, "no route"
+            )
+        ),
+        "missing_token": socket_session_route_proxy.route_failure_reply(
+            socket_session_route_proxy.SessionRouteError(
+                socket_session_route_proxy.REASON_MISSING_AUTH_TOKEN, "no token"
+            )
+        ),
+        "broken": socket_session_route_proxy.route_failure_reply(
+            socket_session_route_proxy._call_failure(  # noqa: SLF001
+                socketio.exceptions.BadNamespaceError("/ is not a connected namespace")
+            )
+        ),
+        "socket_closed": socket_session_route_proxy.route_failure_reply(
+            socket_session_route_proxy.SessionRouteError(
+                socket_session_route_proxy.REASON_SOCKET_CLOSED, "gone"
+            )
+        ),
+        "unexpected": socket_session_route_proxy.route_failure_reply(RuntimeError("boom")),
+    }
+
+    assert [reply.get("code") for reply in replies.values()] == [
+        "owner_timeout",
+        "owner_unreachable",
+        "missing_auth_token",
+        "route_broken",
+        "socket_closed",
+        None,
+    ]
+    messages = [reply["message"] for reply in replies.values()]
+    assert len(set(messages)) == len(messages)
+    assert (
+        replies["unexpected"]["message"]
+        == socket_session_route_proxy._GENERIC_UNAVAILABLE_MESSAGE  # noqa: SLF001
+    )
+    # 面向非技术用户的可见文案：不能出现 owner / connection / credentials 这类排障术语。
+    for reply in replies.values():
+        assert not any(
+            term in reply["message"].lower()
+            for term in ("session owner", "connect", "credential", "namespace")
+        )
+    assert socket_session_route_proxy.is_route_socket_closed(
+        socket_session_route_proxy.SessionRouteError(
+            socket_session_route_proxy.REASON_SOCKET_CLOSED, "gone"
+        )
+    )
+
+
+def test_connect_failure_separates_unreachable_from_rejected() -> None:
+    """只靠 `namespace_rejected` 区分拒绝与不可达，不再事后读 client 字段。
+
+    python-socketio 的 connect() 在 raise 前会先 disconnect()，那会清空
+    failed_namespaces；事后读它永远为空，namespace 拒绝会被错归成
+    owner_unreachable（于是不该重试的失败被重试，用户拿到 "请稍后重试" 而不是
+    "无法打开，请联系管理员"）。所以拒绝标记必须在连接期间由 connect_error
+    捕获，这里钉的就是这个入参语义。
+    """
+    connect_error = socketio.exceptions.ConnectionError(
+        "One or more namespaces failed to connect: /"
+    )
+
+    unreachable = socket_session_route_proxy._connect_failure(  # noqa: SLF001
+        socketio.exceptions.ConnectionError("Cannot connect to host ba-2:8020"),
+        rejected_payload=None,
+    )
+    assert unreachable is not None
+    assert unreachable.reason == socket_session_route_proxy.REASON_OWNER_UNREACHABLE
+
+    # 空的 payload 也是拒绝：owner 回了 connect_error，只是没带 data。
+    rejected = socket_session_route_proxy._connect_failure(  # noqa: SLF001
+        connect_error, rejected_payload={}
+    )
+    assert rejected is not None
+    assert rejected.reason == socket_session_route_proxy.REASON_OWNER_REJECTED
+
+    # auth_busy（429）是"刚重启、稍后就好"的暂时状态，不是永久拒绝。
+    busy = socket_session_route_proxy._connect_failure(  # noqa: SLF001
+        connect_error,
+        rejected_payload={"code": "auth_busy", "status": 429, "retry_after": 1},
+    )
+    assert busy is not None
+    assert busy.reason == socket_session_route_proxy.REASON_OWNER_BUSY
+    assert socket_session_route_proxy._retryable_route_failure(busy)
+
+    # 认不出的异常不归路由层处理。
+    assert (
+        socket_session_route_proxy._connect_failure(  # noqa: SLF001
+            RuntimeError("unexpected"), rejected_payload=None
+        )
+        is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_auth_busy_rejection_is_transient_not_permanent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """owner 回 429 auth_busy 时是"稍后重试"，不能说成"请联系管理员"。
+
+    AuthRefreshBusy 的 socketio_error() 会带 code=auth_busy/status=429/retry_after；
+    如果只记"被拒了"这一个布尔值，这种临时状态会被归成 owner_rejected——既不重试
+    （owner_rejected 不在可重试集合里），又把用户引向找管理员。
+    """
+    sio = _FakeSio()
+    busy_client = _FakeRouteClient(
+        connect_error=socketio.exceptions.ConnectionError(
+            "One or more namespaces failed to connect: /"
+        ),
+        reject_namespace=True,
+    )
+    busy_client.reject_payload = {"code": "auth_busy", "status": 429, "retry_after": 1}
+    healthy = _FakeRouteClient()
+    clients = [busy_client, healthy]
+    monkeypatch.setattr(
+        socket_session_route_proxy.socketio, "AsyncSocket", None, raising=False
+    )
+    monkeypatch.setattr(
+        socket_session_route_proxy.socketio, "AsyncClient", lambda **_: clients.pop(0)
+    )
+    proxy = socket_session_route_proxy.SocketSessionRouteProxy()
+
+    # owner_busy 在可重试集合里，所以这一轮会重连一次并成功。
+    waits: list[float] = []
+    real_sleep = socket_session_route_proxy.asyncio.sleep
+
+    async def record_sleep(seconds: float) -> None:
+        waits.append(seconds)
+        await real_sleep(0)
+
+    monkeypatch.setattr(socket_session_route_proxy.asyncio, "sleep", record_sleep)
+
+    result = await proxy.chat_send(
+        sio=sio,  # type: ignore[arg-type]
+        sid="sid-1",
+        payload={"session_id": "session01", "message": "hello"},
+        session_id="session01",
+        service_url="http://ba-2:8020",
+    )
+
+    assert result == {"status": "accepted"}
+    assert busy_client.connect_count == 1
+    assert healthy.connect_count == 1
+    # 按 owner 告知的 retry_after 等待，而不是立刻重试：立即重试会落在同一个
+    # 容量窗口里再次被拒，两次尝试都白费。
+    assert waits == [1.0], waits
+
+
+@pytest.mark.asyncio
+async def test_permanent_rejection_is_not_retried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """没有 auth_busy 的拒绝是永久拒绝：不重试，直接把原因交给调用方。"""
+    sio = _FakeSio()
+    rejected_client = _FakeRouteClient(
+        connect_error=socketio.exceptions.ConnectionError(
+            "One or more namespaces failed to connect: /"
+        ),
+        reject_namespace=True,
+    )
+    monkeypatch.setattr(
+        socket_session_route_proxy.socketio, "AsyncClient", lambda **_: rejected_client
+    )
+    proxy = socket_session_route_proxy.SocketSessionRouteProxy()
+
+    with pytest.raises(socket_session_route_proxy.SessionRouteError) as failure:
+        await proxy.chat_send(
+            sio=sio,  # type: ignore[arg-type]
+            sid="sid-1",
+            payload={"session_id": "session01", "message": "hello"},
+            session_id="session01",
+            service_url="http://ba-2:8020",
+        )
+
+    assert failure.value.reason == socket_session_route_proxy.REASON_OWNER_REJECTED
+    assert rejected_client.connect_count == 1
+
+
+@pytest.mark.asyncio
+async def test_connect_attempt_stays_within_caller_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """单次建连不得等超调用方愿意等的时长，否则重试永远来不及。
+
+    session:subscribe 的 SDK 只等 5 秒，而默认 wait_timeout 是 10 秒；不封顶的话
+    首次尝试就把预算花光，重试变成不可能（服务端还会在客户端早已报失败并丢弃 ack
+    之后才完成订阅）。封顶后两次尝试都装得进预算。
+    """
+    sio = _FakeSio()
+    seen_timeouts: list[int] = []
+
+    class _TimedClient(_FakeRouteClient):
+        async def connect(self, service_url: str, **kwargs: Any) -> None:
+            seen_timeouts.append(kwargs.get("wait_timeout"))
+            await super().connect(service_url, **kwargs)
+
+    flaky = _TimedClient(
+        connect_error=socketio.exceptions.ConnectionError("Cannot connect to host")
+    )
+    healthy = _TimedClient()
+    clients = [flaky, healthy]
+    monkeypatch.setattr(
+        socket_session_route_proxy.socketio, "AsyncClient", lambda **_: clients.pop(0)
+    )
+    proxy = socket_session_route_proxy.SocketSessionRouteProxy()
+
+    result = await proxy.subscribe(
+        sio=sio,  # type: ignore[arg-type]
+        sid="sid-1",
+        payload={"session_id": "session01"},
+        session_id="session01",
+        service_url="http://ba-2:8020",
+    )
+
+    assert result == {"status": "accepted"}
+    # 两次尝试都发起了，且每次的 wait_timeout 都没有超过订阅的 5 秒预算。
+    assert len(seen_timeouts) == 2
+    assert all(0 < timeout <= 5 for timeout in seen_timeouts), seen_timeouts
+    # 不只建连：订阅调用（session:subscribe）本身也受同一个预算约束，否则服务端
+    # 仍可能在客户端早已报失败、丢弃 ack 之后才把订阅改掉。这里断言的正是"被
+    # 封顶到 5 秒"，而不是沿用默认的 30。
+    assert healthy.calls and healthy.calls[0][0] == "session:subscribe", healthy.calls
+    assert healthy.call_timeouts[0] <= 5, healthy.call_timeouts
+
+    # chat_send 会先走内部的 _ensure_subscribed_locked 订阅再发命令；那条调用
+    # 同样要吃预算，不能写死 30 秒。
+    wide_sio = _FakeSio(sessions={"sid-9": {"auth_token": "token-9"}})
+    wide = _TimedClient()
+    monkeypatch.setattr(
+        socket_session_route_proxy.socketio, "AsyncClient", lambda **_: wide
+    )
+    await proxy.chat_send(
+        sio=wide_sio,  # type: ignore[arg-type]
+        sid="sid-9",
+        payload={"session_id": "session09", "message": "hello"},
+        session_id="session09",
+        service_url="http://ba-2:8020",
+    )
+    assert [event for event, _ in wide.calls] == ["session:subscribe", "chat:send"]
+    # chat:send 的预算是 30 秒，两次调用都封顶在这个值以内（而不是订阅的 5 秒）。
+    assert all(5 < timeout <= 30 for timeout in wide.call_timeouts), wide.call_timeouts
+
+    # 队列命令的预算是 10 秒：它先走的内部订阅也必须封顶到 10 以内，不能写死 30。
+    queue_sio = _FakeSio(sessions={"sid-8": {"auth_token": "token-8"}})
+    queued = _TimedClient()
+    monkeypatch.setattr(
+        socket_session_route_proxy.socketio, "AsyncClient", lambda **_: queued
+    )
+    await proxy.queue_command(
+        sio=queue_sio,  # type: ignore[arg-type]
+        sid="sid-8",
+        event="chat:queue:cancel",
+        payload={"session_id": "session08"},
+        session_id="session08",
+        service_url="http://ba-2:8020",
+    )
+    assert [event for event, _ in queued.calls] == ["session:subscribe", "chat:queue:cancel"]
+    assert all(timeout <= 10 for timeout in queued.call_timeouts), queued.call_timeouts
+
+
+@pytest.mark.asyncio
+async def test_namespace_rejection_survives_connect_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """namespace 被拒必须判成 owner_rejected，而不是"连不上"。
+
+    python-socketio 的 connect() 在抛 ConnectionError 前先 disconnect()，
+    那会把 failed_namespaces 清空。若靠事后读这个字段判定，只能看到空列表，
+    于是拒绝被归成 owner_unreachable——本来不该重试的失败被重试，用户看到的
+    也是"请稍后重试"而不是"无法打开，请联系管理员"。这里用会回调
+    connect_error 的 fake client 跑完整连接路径。
+    """
+    sio = _FakeSio()
+    rejected_client = _FakeRouteClient(
+        connect_error=socketio.exceptions.ConnectionError(
+            "One or more namespaces failed to connect: /"
+        ),
+        reject_namespace=True,
+    )
+    monkeypatch.setattr(
+        socket_session_route_proxy.socketio,
+        "AsyncClient",
+        lambda **_: rejected_client,
+    )
+    proxy = socket_session_route_proxy.SocketSessionRouteProxy()
+
+    with pytest.raises(socket_session_route_proxy.SessionRouteError) as failure:
+        await proxy.chat_send(
+            sio=sio,  # type: ignore[arg-type]
+            sid="sid-1",
+            payload={"session_id": "session01", "message": "hello"},
+            session_id="session01",
+            service_url="http://ba-2:8020",
+        )
+
+    assert failure.value.reason == socket_session_route_proxy.REASON_OWNER_REJECTED
+    # 前提成立：事后读 client 的那个字段确实是空的，说明判定不依赖它。
+    assert rejected_client.failed_namespaces == []
+    # 拒绝不重试：判成 unreachable 的话会再连一次（reject_namespace 已被消费，
+    # 于是"连上了"），用户白等一轮还拿到错的文案。
+    assert rejected_client.connect_count == 1
+
+
+@pytest.mark.asyncio
+async def test_broken_route_is_rebuilt_and_retried_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """④ 上游被断后一次重试内自愈，不再把失败甩给用户。"""
+    sio = _FakeSio()
+    broken = _FakeRouteClient(
+        call_error=socketio.exceptions.BadNamespaceError("/ is not a connected namespace")
+    )
+    healthy = _FakeRouteClient()
+    clients = [healthy]
+    monkeypatch.setattr(
+        socket_session_route_proxy.socketio, "AsyncClient", lambda **_: clients.pop(0)
+    )
+    proxy = socket_session_route_proxy.SocketSessionRouteProxy()
+    proxy._routes[("sid-1", "session01")] = _route(broken)  # noqa: SLF001
+
+    result = await proxy.chat_send(
+        sio=sio,  # type: ignore[arg-type]
+        sid="sid-1",
+        payload={"session_id": "session01", "message": "hello"},
+        session_id="session01",
+        service_url="http://ba-2:8020",
+    )
+
+    assert result == {"status": "accepted"}
+    assert broken.disconnect_count == 1
+    assert [event for event, _ in broken.calls] == ["chat:send"]
+    assert [event for event, _ in healthy.calls] == ["session:subscribe", "chat:send"]
+    assert clients == []
+    assert proxy._routes[("sid-1", "session01")].client is healthy  # noqa: SLF001
+    assert proxy._connecting == {}  # noqa: SLF001
+
+
+@pytest.mark.asyncio
+async def test_owner_timeout_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    """超时不重试：owner 可能已经收到并开始跑，重发会让它跑两遍。"""
+    sio = _FakeSio()
+    slow = _FakeRouteClient(call_error=socketio.exceptions.TimeoutError())
+    created: list[_FakeRouteClient] = []
+
+    def make_client(**_kwargs: Any) -> _FakeRouteClient:
+        client = _FakeRouteClient()
+        created.append(client)
+        return client
+
+    monkeypatch.setattr(socket_session_route_proxy.socketio, "AsyncClient", make_client)
+    proxy = socket_session_route_proxy.SocketSessionRouteProxy()
+    proxy._routes[("sid-1", "session01")] = _route(slow)  # noqa: SLF001
+
+    with pytest.raises(socket_session_route_proxy.SessionRouteError) as failure:
+        await proxy.chat_send(
+            sio=sio,  # type: ignore[arg-type]
+            sid="sid-1",
+            payload={"session_id": "session01", "message": "hello"},
+            session_id="session01",
+            service_url="http://ba-2:8020",
+        )
+
+    assert failure.value.reason == socket_session_route_proxy.REASON_OWNER_TIMEOUT
+    assert [event for event, _ in slow.calls] == ["chat:send"]
+    assert created == []
+
+
+@pytest.mark.asyncio
+async def test_unreachable_owner_is_retried_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """没建立起来的连接上没有包发出去，重试一次是安全的。"""
+    sio = _FakeSio()
+    flaky = _FakeRouteClient(
+        connect_error=socketio.exceptions.ConnectionError("Cannot connect to host")
+    )
+    healthy = _FakeRouteClient()
+    clients = [flaky, healthy]
+    monkeypatch.setattr(
+        socket_session_route_proxy.socketio, "AsyncClient", lambda **_: clients.pop(0)
+    )
+    proxy = socket_session_route_proxy.SocketSessionRouteProxy()
+
+    result = await proxy.subscribe(
+        sio=sio,  # type: ignore[arg-type]
+        sid="sid-1",
+        payload={"session_id": "session01"},
+        session_id="session01",
+        service_url="http://ba-2:8020",
+    )
+
+    assert result == {"status": "accepted"}
+    assert flaky.disconnect_count == 1
+    assert clients == []
+    assert [event for event, _ in healthy.calls] == ["session:subscribe"]
+    assert proxy._connecting == {}  # noqa: SLF001
+
+
+class _GatedRouteClient(_FakeRouteClient):
+    """在 call / connect 上等闸门，用来编排两个并发调用方的交错顺序。"""
+
+    def __init__(
+        self,
+        *,
+        call_gate: asyncio.Event | None = None,
+        connect_gate: asyncio.Event | None = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(**kwargs)
+        self.call_gate = call_gate
+        self.connect_gate = connect_gate
+
+    async def connect(self, service_url: str, **kwargs: Any) -> None:
+        self.service_url = service_url
+        if self.connect_gate is not None:
+            await self.connect_gate.wait()
+        await super().connect(service_url, **kwargs)
+
+    async def call(self, event: str, payload: Any, *, timeout: int) -> Any:
+        if self.call_gate is not None:
+            await self.call_gate.wait()
+        return await super().call(event, payload, timeout=timeout)
+
+
+@pytest.mark.asyncio
+async def test_drop_failed_route_keeps_the_younger_generation() -> None:
+    """① 重试清理按代际判定：只摘自己那一代，不动并发调用换上的新路由。"""
+    proxy = socket_session_route_proxy.SocketSessionRouteProxy()
+    key = ("sid-1", "session01")
+    stale_client = _FakeRouteClient()
+    stale = _route(stale_client)
+    younger_client = _FakeRouteClient()
+    younger = _route(younger_client)
+    pending: asyncio.Task[Any] = asyncio.create_task(asyncio.sleep(0))
+    proxy._routes[key] = younger  # noqa: SLF001
+    proxy._connecting[key] = pending  # noqa: SLF001
+
+    await proxy._drop_failed_route(  # noqa: SLF001
+        sid=key[0], session_id=key[1], route=stale
+    )
+
+    assert proxy._routes[key] is younger  # noqa: SLF001
+    assert proxy._connecting[key] is pending  # noqa: SLF001
+    assert not pending.cancelled()
+    assert younger_client.disconnect_count == 0
+    await pending
+
+
+@pytest.mark.asyncio
+async def test_concurrent_retry_does_not_cancel_the_other_callers_route(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """① 两个调用方共享同一条坏路由时，后重试的那个不能掐掉前一个刚建起的连接。"""
+    sio = _FakeSio()
+    call_gate = asyncio.Event()
+    connect_gate = asyncio.Event()
+    broken = _GatedRouteClient(
+        call_error=socketio.exceptions.BadNamespaceError(
+            "/ is not a connected namespace"
+        ),
+        call_gate=call_gate,
+    )
+    healthy = _GatedRouteClient(connect_gate=connect_gate)
+    clients = [healthy]
+    monkeypatch.setattr(
+        socket_session_route_proxy.socketio, "AsyncClient", lambda **_: clients.pop(0)
+    )
+    proxy = socket_session_route_proxy.SocketSessionRouteProxy()
+    proxy._routes[("sid-1", "session01")] = _route(broken)  # noqa: SLF001
+
+    async def send() -> Any:
+        return await proxy.chat_send(
+            sio=sio,  # type: ignore[arg-type]
+            sid="sid-1",
+            payload={"session_id": "session01", "message": "hello"},
+            session_id="session01",
+            service_url="http://ba-2:8020",
+        )
+
+    first = asyncio.create_task(send())
+    second = asyncio.create_task(send())
+    # 等到两个调用方都卡住：一个在 call 闸门上持锁，另一个在锁上排队。
+    await asyncio.sleep(0)
+    call_gate.set()
+    # 放行第一个调用方去重试；它会在新连接的 connect 闸门上停住。
+    await asyncio.sleep(0)
+    connect_gate.set()
+    results = await asyncio.gather(first, second, return_exceptions=True)
+
+    assert results == [{"status": "accepted"}, {"status": "accepted"}]
+    assert [event for event, _ in healthy.calls] == [
+        "session:subscribe",
+        "chat:send",
+        "chat:send",
+    ]
