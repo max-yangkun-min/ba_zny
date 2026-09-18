@@ -205,13 +205,13 @@ function executionSummaryLabel({
     ? `执行完成 ${formatExecutionDuration(durationMs)}`
     : "执行完成"
   const lastExceptionalEvent = findLastExceptionalEvent(messages)
-  if (lastExceptionalEvent) {
+  // 工具/命令执行失败是常态（find 没找到、命令返回非零等），回合摘要不据此改写文案：
+  // 摘要只说「跑完了 + 用时」，失败细节留给展开的执行过程。
+  // 中断是另一回事——用户主动停下的回合不能显示成正常完成。
+  if (lastExceptionalEvent?.status === "cancelled") {
     const recovered = messages
       .slice(lastExceptionalEvent.messageIndex + 1)
       .some(hasRenderableMessageContent)
-    if (lastExceptionalEvent.status === "error") {
-      return recovered ? completedLabel : "执行失败"
-    }
     return recovered ? `${completedLabel} · 部分步骤未完成` : "执行已中断"
   }
   return completedLabel

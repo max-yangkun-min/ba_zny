@@ -211,7 +211,7 @@ describe("LlmChat（标准 OpenAI 协议）", () => {
     }
   })
 
-  it("工具成功但最终模型请求失败时整轮显示失败", async () => {
+  it("工具成功但最终模型请求失败时给出错误原因，回合摘要不报失败", async () => {
     const fetchImpl = vi
       .fn()
       .mockResolvedValueOnce(
@@ -247,7 +247,7 @@ describe("LlmChat（标准 OpenAI 协议）", () => {
     ask("查询订单")
 
     await waitFor(() => expect(screen.getByText(/最终请求断开/)).toBeTruthy())
-    expect(screen.getByText("执行失败")).toBeTruthy()
+    expect(screen.getByTestId("assistant-execution-summary").textContent).toContain("执行完成")
     await waitFor(() =>
       expect(screen.getByTestId("assistant-execution-summary").getAttribute("aria-expanded")).toBe(
         "true",
@@ -721,7 +721,7 @@ describe("再一轮 review 指出的收尾问题", () => {
     await waitFor(() => expect(screen.getByText("被切开了")).toBeTruthy())
   })
 
-  it("没有执行入口时工具卡片标成失败，不给绿勾", async () => {
+  it("没有执行入口时工具行标成失败，不给绿勾", async () => {
     const fetchImpl = vi.fn(async () =>
       sse([
         `data: ${JSON.stringify({
@@ -734,9 +734,11 @@ describe("再一轮 review 指出的收尾问题", () => {
 
     ask("查一下")
 
-    // 没执行却显示"完成"，等于骗人说查过了
+    // 没执行却显示"完成"，等于骗人说查过了。摘要统一说「执行完成」后，失败标记落在工具行本身。
     await expandLatestExecutionProcess()
-    await waitFor(() => expect(screen.getByText("执行失败")).toBeTruthy())
+    await waitFor(() =>
+      expect(screen.getByTestId("execution-tool-intent").className).toContain("text-red-500"),
+    )
   })
 
   it("reset 之后不会再把「已停止」补回已清空的对话", async () => {

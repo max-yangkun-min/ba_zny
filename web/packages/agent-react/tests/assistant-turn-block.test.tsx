@@ -373,7 +373,7 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
     expect(screen.getByText("最终回复")).toBeTruthy()
   })
 
-  it("流式工具失败后自动展开并显示失败摘要", () => {
+  it("流式工具失败后仍自动展开执行过程", () => {
     const pendingMessage: ChatMessage = {
       role: "assistant",
       content: "",
@@ -414,7 +414,7 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
     )
 
     const summary = screen.getByTestId("assistant-execution-summary")
-    expect(summary.textContent).toContain("执行失败")
+    expect(summary.textContent).toContain("执行完成")
     expect(summary.getAttribute("aria-expanded")).toBe("true")
   })
 
