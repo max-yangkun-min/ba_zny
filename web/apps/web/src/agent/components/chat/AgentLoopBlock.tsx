@@ -86,6 +86,7 @@ export function AgentLoopBlock({
 }: Props) {
   const agentLoops = useChatStore((state) => state.agentLoops[sessionId] ?? EMPTY_AGENT_LOOPS)
   const messages = useChatStore((state) => state.messages[sessionId] ?? EMPTY_MESSAGES)
+  const askAnswers = useChatStore((state) => state.askAnswers[sessionId])
 
   const loopEntry = useMemo(() => {
     for (const [loopName, info] of Object.entries(agentLoops)) {
@@ -110,8 +111,9 @@ export function AgentLoopBlock({
     [loopToolCalls],
   )
   const hasAwaitingAnswer = useMemo(
-    () => visibleLoopToolCalls.some((childToolCall) => childToolCall.status === "awaiting_answer"),
-    [visibleLoopToolCalls],
+    () => visibleLoopToolCalls.some((childToolCall) =>
+      childToolCall.status === "awaiting_answer" && !askAnswers?.[childToolCall.id]),
+    [visibleLoopToolCalls, askAnswers],
   )
   const [expanded, setExpanded] = useState(defaultExpanded || hasAwaitingAnswer)
   const completedToolLabels = useMemo<CompletedToolLabel[]>(
@@ -163,7 +165,7 @@ export function AgentLoopBlock({
 
   const description = safeParseDescription(toolCall.arguments)
   const status: LoopStatus =
-    hasAwaitingAnswer || toolCall.status === "awaiting_answer"
+    hasAwaitingAnswer || (toolCall.status === "awaiting_answer" && visibleLoopToolCalls.length === 0)
       ? "awaiting_answer"
       : toolCall.status === "pending" || loopEntry?.info.status === "running"
         ? "running"
@@ -198,7 +200,7 @@ export function AgentLoopBlock({
             >
               <span className="min-w-0 flex items-center gap-2">
                 {status === "awaiting_answer" ? (
-                  <MessageSquareMore size={14} className="shrink-0 text-[hsl(var(--swf-warning))]" />
+                  <MessageSquareMore size={14} className="shrink-0 text-[hsl(var(--swf-warning))] motion-safe:animate-pulse" />
                 ) : (
                   <Bot size={14} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
                 )}
@@ -232,7 +234,7 @@ export function AgentLoopBlock({
           {!expanded ? (
             <div className="flex flex-col gap-1 py-2">
               {visibleLoopToolCalls.length > 0 ? (
-                visibleLoopToolCalls.map((childToolCall) => (
+                visibleLoopToolCalls.slice(-1).map((childToolCall) => (
                   <ToolCallBlock
                     key={childToolCall.id}
                     toolCall={childToolCall}

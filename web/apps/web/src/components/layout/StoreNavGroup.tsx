@@ -131,9 +131,8 @@ export function StoreNavGroup({ group, variant, triggerClassName }: StoreNavGrou
           className={cn(
             triggerClassName,
             colorClassName,
-            // 展开态是 <button>，浏览器默认 text-align: center，会把文字推到
-            // flex-1 的标签居中的位置；旁边的页签行是 <a>，本来就是左对齐。
-            variant === "expanded" && "text-left",
+            // button 默认按内容收窄；展开态占满整行，让右侧空白也能悬停或点击。
+            variant === "expanded" && "w-full text-left",
           )}
         >
           {variant === "rail" ? (

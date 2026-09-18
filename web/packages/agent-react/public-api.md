@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 369 个公开声明。
+共 372 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -160,6 +160,29 @@ toolCall: { toolCall: ToolCallInfo; turn: TurnProjection; }
 toolPreview: { toolCallId: string; type: "resource-html" | "resource-uri"; content: string; title: string; mcpApp?: McpAppData; }
 toolResult: { toolCall: ToolCallInfo; turn: TurnProjection; source: "live" | "bootstrap_replay" | "reconnect_replay"; }
 workspaceChanged: { filePath?: string; }
+```
+
+## `AgentTaskCard` (function)
+
+```ts
+AgentTaskCard: ({ title, status, activity, children, className, recordId }: AgentTaskCardProps) => JSX.Element
+```
+
+## `AgentTaskCardProps` (interface)
+
+```ts
+activity: string | undefined
+children: ReactNode
+className: string | undefined
+recordId: string | undefined
+status: AgentTaskStatus
+title: string
+```
+
+## `AgentTaskStatus` (type)
+
+```ts
+export type AgentTaskStatus = "running" | "waiting_input" | "completed" | "failed" | "cancelled"
 ```
 
 ## `AllowedTags` (type)
@@ -2269,6 +2292,7 @@ disable_tools: (string[] & string[]) | undefined
 enable_thinking: boolean | null | undefined
 env: Record<string, string> | undefined
 id: string
+initiator: "unknown" | "ui" | "sdk" | null | undefined
 intent: string
 is_example: boolean | undefined
 is_headless: boolean | undefined
@@ -2332,6 +2356,7 @@ SessionInfo = type({
   "shared?": "boolean",
   "memory_enabled?": "boolean",
   "is_persistent?": "boolean",
+  "initiator?": "'ui' | 'sdk' | 'unknown' | null",
   "is_headless?": "boolean",
   "viewer_role?": "'owner' | 'viewer'",
   "template_id?": "string | null",
@@ -2654,7 +2679,7 @@ getSessionTurnsPage: (sessionId: string, options?: SessionTurnsQuery, init?: Req
 getSharedSession: (token: string) => Promise<TurnProjection[]>
 importSession: (file: File, name?: string, solutionOverride?: string | null | ImportSessionOptions) => Promise<{ session_id: string; }>
 listBackgroundTasks: (sessionId: string, init?: RequestInit) => Promise<BackgroundTask[]>
-listDir: (sessionId: string, dirPath: string) => Promise<FileEntry[]>
+listDir: (sessionId: string, dirPath: string, showHidden?: boolean) => Promise<FileEntry[]>
 listResultFeedback: (sessionId: string) => Promise<ResultFeedback[]>
 listSessionPlugins: (sessionId: string, init?: RequestInit) => Promise<{ plugins: SessionPlugin[]; sync_version: number; sync_pending: boolean; }>
 listSessions: (template_id_prefix?: string, solution_id?: string) => Promise<SessionInfo[]>

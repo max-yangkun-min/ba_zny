@@ -252,7 +252,7 @@ func (h *WorkspaceFileHandlers) listDir(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusOK, items)
 		return
 	}
-	items, err := h.Resolver.ListForUser(r.Context(), authenticatedUserID(r.Context()), sessionID, rawPath)
+	items, err := h.Resolver.ListForUserWithHidden(r.Context(), authenticatedUserID(r.Context()), sessionID, rawPath, r.URL.Query().Get("show_hidden") == "true")
 	if err != nil {
 		writeWorkspaceError(w, err, false)
 		return

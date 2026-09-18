@@ -35,7 +35,7 @@ func sessionHandlerDB(t *testing.T) *sql.DB {
 			is_example INTEGER, memory_enabled INTEGER, is_persistent INTEGER,
 			is_headless INTEGER, session_env TEXT, compaction_ratio REAL,
 			workspace_id TEXT, workspace_path TEXT, disable_tools_json TEXT,
-			ba_version TEXT, sandbox_version TEXT, chat_group_id TEXT
+			ba_version TEXT, sandbox_version TEXT, chat_group_id TEXT, initiator TEXT
 		);
 	`)
 	if err != nil {

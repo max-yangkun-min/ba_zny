@@ -40,6 +40,9 @@ export interface HomeSessionItemProps {
   isEditing: boolean
   titleDraft: string
   titleSaving: boolean
+  /** Compact rows are used only in the sidebar. */
+  compact?: boolean
+  showInitiator?: boolean
   /** 当前搜索关键词；非空时驱动标题与片段的高亮渲染。 */
   highlightQuery?: string
   onNavigate: () => void
@@ -61,6 +64,8 @@ export function HomeSessionItem({
   titleDraft,
   titleSaving,
   highlightQuery = "",
+  showInitiator = false,
+  compact = false,
   onNavigate,
   onBeginEdit,
   onCancelEdit,
@@ -153,7 +158,8 @@ export function HomeSessionItem({
             }
       }
       className={cn(
-        "group hover-row [--hover-row-surface:hsl(var(--sidebar-item-hover))] flex w-full flex-col rounded-[9px] px-[9px] py-[8px] text-left transition-colors",
+        compact ? "py-1.5" : "py-2",
+        "group hover-row [--hover-row-surface:hsl(var(--sidebar-item-hover))] flex w-full flex-col rounded-[9px] px-[9px] text-left transition-colors",
         !isEditing &&
           "cursor-pointer text-[hsl(var(--foreground)/0.92)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))] focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] focus-visible:outline-none",
         isActive && "bg-sidebar-item-active text-[hsl(var(--foreground))]",
@@ -219,10 +225,11 @@ export function HomeSessionItem({
             ) : null}
             <span
               title={label}
-              className={`min-w-0 flex-1 truncate font-medium leading-snug ${SIDEBAR_HISTORY_ITEM_TEXT_CLASS}`}
+              className={cn("min-w-0 flex-1 truncate leading-snug", compact ? "text-[13px] font-normal" : `${SIDEBAR_HISTORY_ITEM_TEXT_CLASS} font-medium`)}
             >
               <HighlightedText text={label} query={highlightQuery} />
             </span>
+            {showInitiator && session.initiator === "sdk" ? <span className="shrink-0 rounded bg-sidebar-item-active px-1 text-[10px] text-muted-foreground">SDK</span> : null}
             {!session.is_persistent ? (
               <span
                 className="inline-flex shrink-0 items-center rounded-full border border-[hsl(var(--muted-foreground))]/25 px-1.5 py-0.5 text-[9px] font-medium text-[hsl(var(--muted-foreground))]"

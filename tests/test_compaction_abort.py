@@ -89,6 +89,7 @@ class _CollectingEventHandler:
 @dataclass
 class _SessionInfo:
     id: str
+    initiator: str = "ui"
     intent: str = ""
     status: SessionStatus = SessionStatus.CREATED
     created_at: datetime = datetime.now(timezone.utc)

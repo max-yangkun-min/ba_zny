@@ -115,11 +115,23 @@ def ensure_sqlite_legacy_columns(conn: sa.Connection) -> None:
         ("ba_version", "TEXT"),
         ("sandbox_version", "TEXT"),
         ("chat_group_id", "TEXT"),
+        ("initiator", "TEXT"),
     ):
         if name not in columns:
             conn.exec_driver_sql(
                 f"ALTER TABLE sessions ADD COLUMN {name} {declaration}"
             )
+    if "initiator" not in columns and sa.inspect(conn).has_table("llm_call_metrics"):
+        conn.exec_driver_sql("""
+            UPDATE sessions SET initiator = COALESCE((
+                SELECT source FROM llm_call_metrics
+                WHERE session_id = sessions.id AND loop_name = 'root'
+                  AND source IN ('ui', 'sdk')
+                ORDER BY finished_at, id LIMIT 1
+            ), 'unknown') WHERE initiator IS NULL
+        """)
+    elif "initiator" not in columns:
+        conn.exec_driver_sql("UPDATE sessions SET initiator = 'unknown' WHERE initiator IS NULL")
     # 索引必须在补列之后建：老库的 sessions 表可能连 chat_project_id 都没有。
     conn.exec_driver_sql(
         "CREATE INDEX IF NOT EXISTS idx_sessions_chat_group ON sessions (chat_group_id)"

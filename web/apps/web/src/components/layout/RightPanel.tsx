@@ -39,6 +39,8 @@ import { AppDevPreviewPanel } from "./AppDevPreviewPanel"
 import { FilePreviewTab } from "./FilePreviewTab"
 import { SkillTestPanel } from "./SkillTestPanel"
 import {
+  Code,
+  File,
   FileText,
   Globe,
   History,
@@ -208,7 +210,6 @@ function TabBar({
 }
 
 const WORKSPACE_TAB_ICONS: Record<string, ComponentType<{ size?: number }>> = {
-  files: FileText,
   "vibe-preview": Monitor,
   // 和普通对话页那套页签栏用同一个图标：History 是带箭头的时钟、Clock3 是时钟，
   // 两个挤在一起分不出来，而「版本记录」就在旁边。
@@ -226,18 +227,20 @@ function WorkspaceTabBar({
   setTab,
   unreadTabs,
   actions,
+  fileIcon: FileIcon,
 }: {
   tabs: [string, string][]
   tab: string
   setTab: (tab: string) => void
   unreadTabs?: string[]
   actions?: ReactNode
+  fileIcon: ComponentType<{ size?: number }>
 }) {
   return (
     <div className="workspace-tab-bar flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3">
       <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
         {tabs.map(([id, label]) => {
-          const Icon = WORKSPACE_TAB_ICONS[id] ?? FileText
+          const Icon = id === "files" ? FileIcon : WORKSPACE_TAB_ICONS[id] ?? FileText
           const active = tab === id
           return (
             <button
@@ -374,12 +377,9 @@ export function RightPanel({
 
   const storeTab = useUiStore((state) => state.activeRightTab)
   const rightTabActivationId = useUiStore((state) => state.rightTabActivationId)
-  const rightPanelAutoJump = useUiStore((state) => state.rightPanelAutoJump)
   const unreadTabs = useUiStore((state) => state.rightPanelUnreadTabs)
   const setStoreTab = useUiStore((state) => state.setActiveRightTab)
-  const setRightPanelAutoJump = useUiStore((state) => state.setRightPanelAutoJump)
   const clearRightPanelTabUnread = useUiStore((state) => state.clearRightPanelTabUnread)
-  const activateLatestUnreadArtifact = useUiStore((state) => state.activateLatestUnreadArtifact)
   const [localTab, setLocalTab] = useState<string | null>(null)
   const activationRef = useRef(rightTabActivationId)
   const projectFileContentsRef = useRef<Map<string, string>>(new Map())
@@ -402,17 +402,8 @@ export function RightPanel({
     (next: string) => {
       const currentUnreadTabs = useUiStore.getState().rightPanelUnreadTabs
       const hasUnread = currentUnreadTabs.includes(next)
-      // 「浏览器」「电脑镜像」标签不改写自动跳转：这个开关同时承担镜像标签的跟随，
-      // 点开这两个面板恰恰是想围观 agent 操作，不能把跟随悄悄关掉。
-      // 其余标签保持原语义：手动切换视为用户接管，只在有未读时保持开启。
-      if (next !== "browser" && next !== "app-mirror") {
-        setRightPanelAutoJump(hasUnread)
-      }
       if (hasUnread) {
         clearRightPanelTabUnread(next)
-        if (next === "files") {
-          activateLatestUnreadArtifact()
-        }
       }
       setTabState(next)
       // 用户手动选的页签跨刷新、跨会话记住；自动跳转不走这里，不会污染记忆。
@@ -420,9 +411,7 @@ export function RightPanel({
       onManualTabChange?.(next)
     },
     [
-      activateLatestUnreadArtifact,
       clearRightPanelTabUnread,
-      setRightPanelAutoJump,
       setTabState,
       onManualTabChange,
     ],
@@ -649,14 +638,7 @@ export function RightPanel({
       )
     if (used) setAgentUsedComputerMirror(true)
   }, [agentUsedComputerMirror, appMirrorRunning, messages])
-  // 「标签页存不存在」和「要不要自动跳转过去」是两处独立判定，event-bridge.ts
-  // 的 _maybeRevealComputerMirrorPanel 只处理实时事件流里能识别到的直接调用
-  // （跟这里的 isAgentComputerToolCall 历史消息扫描是同一个判据、同一个漏判
-  // 场景：Solution 工具函数间接调用识别不到）。跳转这一半不能只靠 event-bridge
-  // 补，运行时状态命中时这里也要补一次，否则标签虽然出现了，用户还是停在原地
-  // 看不到画面——这正是"改了一个入口漏了另一个"的典型情况，两处入口用同一个
-  // 兜底信号堵上，不是各自发明一套。effect 依赖数组只放 appMirrorRunning，
-  // 值从 false 变 true 时只会触发这一次，不会在用户后续手动切走标签后又抢跳。
+  // 运行时发现电脑镜像时只提示更新，不抢占用户当前页签。
   // biome-ignore lint/correctness/useExhaustiveDependencies: activeSessionId 只在触发时读一次判断弹窗归属，不是这个 effect 的触发源
   useEffect(() => {
     if (!appMirrorRunning) return
@@ -667,13 +649,7 @@ export function RightPanel({
     // 再抢用户当前正看着的面板标签——真实反馈：agent 一操作镜像，面板就把
     // 用户手动切开的其它标签拽走，但用户其实一直在独立窗口里围观。
     if (activeSessionId && isAppMirrorPopupOpen(activeSessionId)) return
-    if (!uiStore.rightPanelAutoJump) {
-      uiStore.markRightPanelTabUnread("app-mirror")
-      return
-    }
-    uiStore.clearRightPanelTabUnread("app-mirror")
-    uiStore.setActiveRightTab("app-mirror")
-    if (uiStore.rightPanelCollapsed) uiStore.setRightPanelCollapsed(false)
+    uiStore.markRightPanelTabUnread("app-mirror")
   }, [appMirrorRunning])
   // 「AI 正在使用电脑」这句文案只在智能体**此刻**真的在操作浏览器时才该出现——
   // agentUsedBrowser 只管页签存不存在（历史上用过、粘住不消失，理由见上面注释），
@@ -757,20 +733,8 @@ export function RightPanel({
         ? undefined
         : "file"
     const target = buildProjectFileArtifact(filePath, nextContent, Date.now(), previewType)
-    // App Dev 项目文件流式写入沿用原行为：面板折叠时也弹开。但同一次编辑操作
-    // 按 STREAM_DELTA_FLUSH_INTERVAL 节流会多次触发这个事件（加上完成态再一
-    // 次），不是第一片内容时只静默刷新，不重新抢页签——否则用户手动切走后，
-    // 下一片流式内容一到又被强制拽回预览页。
-    //
-    // 用 event.content_delta 判断"是不是第一片"，不能用 isSameOp（同一个
-    // tool_call_id 的客户端累积标记）：流式 provider 偶尔不给 tool_call_id，
-    // host 会把它记成空串，同一 session 里后续每一次全新 Write 都会撞上同一个
-    // opKey，isSameOp 永远为真且不会复位；content_delta 是服务端按 offset
-    // 生命周期算的（一次操作完成就清空 offset），不受这个撞键影响（见
-    // review：撞键场景下 isSameOp 会把用户切走的页签/关掉的文件误判成"续传"，
-    // 该给的揭示提示和未读标记就丢了）。
+    // 同一次编辑的后续片段只刷新内容，不重新切换用户选中的文件。
     revealWorkspaceArtifact(target, artifactKey, {
-      revealWhenCollapsed: true,
       silentUpdate: Boolean(event.content_delta),
     })
   }, [])
@@ -784,16 +748,7 @@ export function RightPanel({
       if (event.project_id !== projectId) return
       const uiStore = useUiStore.getState()
       const boardTabId = appDevBoardTabId ?? "vibe-board"
-      if (uiStore.rightPanelAutoJump) {
-        uiStore.clearRightPanelTabUnread(boardTabId)
-        if (boardTabId === "vibe-board") {
-          uiStore.setActiveRightTab("vibe-board")
-        } else {
-          setLocalTab(boardTabId)
-        }
-      } else {
-        uiStore.markRightPanelTabUnread(boardTabId)
-      }
+      uiStore.markRightPanelTabUnread(boardTabId)
     })
     const offFileOp = socket.onAgentBoardFileOp((event) => {
       if (event.project_id !== projectId) return
@@ -810,7 +765,7 @@ export function RightPanel({
     const result: [string, string][] = []
     if (hasPlan) result.push(["situation", "规划"])
     if (activeSessionId) {
-      result.push(["files", "文件"])
+      result.push(["files", isAppDev ? "代码" : "文件"])
     } else if (!hasExtraTabs) {
       result.push(["preview", "预览"])
     }
@@ -946,15 +901,13 @@ export function RightPanel({
       }
       if (next === "preview" || next === "code") {
         setFilePreviewMode(next === "code" ? "source" : "preview")
-        // 与旧 TabBar 的 setTab 一致：进入文件区即消掉 files 未读，并激活最新未读产物。
+        // 回到文件区保留用户选中的文件，只清除顶层未读提示。
         if (useUiStore.getState().rightPanelUnreadTabs.includes("files")) {
           clearRightPanelTabUnread("files")
-          activateLatestUnreadArtifact()
         }
       }
     },
     [
-      activateLatestUnreadArtifact,
       clearRightPanelTabUnread,
       onManualTabChange,
       setFilePreviewMode,
@@ -984,30 +937,6 @@ export function RightPanel({
 
   const actions = (
     <div className="right-panel-actions flex items-center gap-2">
-      <label className="right-panel-auto-jump flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-[11px] font-medium text-[hsl(var(--muted-foreground))]">
-        <input
-          type="checkbox"
-          checked={rightPanelAutoJump}
-          onChange={(event) => setRightPanelAutoJump(event.target.checked)}
-          className="sr-only"
-        />
-        <span
-          className={
-            rightPanelAutoJump
-              ? "flex h-4 w-7 items-center rounded-full bg-[hsl(var(--swf-success))] px-0.5 transition-colors"
-              : "flex h-4 w-7 items-center rounded-full bg-[hsl(var(--muted-foreground))]/30 px-0.5 transition-colors"
-          }
-        >
-          <span
-            className={
-              rightPanelAutoJump
-                ? "h-3 w-3 translate-x-3 rounded-full bg-white transition-transform"
-                : "h-3 w-3 rounded-full bg-white transition-transform"
-            }
-          />
-        </span>
-        <span>自动跳转</span>
-      </label>
       {isAppDev && activeSessionId ? (
         <button
           type="button"
@@ -1043,12 +972,12 @@ export function RightPanel({
           activeTab={activePlainTab}
           onSelect={handlePlainTabSelect}
           // 旧 TabBar 的 files 未读徽标语义：面板折叠期间来了新文件 → 预览页签亮点；
-          // 自动跳转关时 agent 操作浏览器 → 浏览器页签亮点。
+          // 后台浏览器活动只提示更新。
           unreadTabs={[
             ...(unreadTabs.includes("files") ? (["preview"] as FileAreaTab[]) : []),
             ...(unreadTabs.includes("browser") ? (["browser"] as FileAreaTab[]) : []),
             ...(unreadTabs.includes("app-mirror") ? (["app-mirror"] as FileAreaTab[]) : []),
-            // 自动跳转关掉时，看板事件把 vibe-board 标成未读；普通对话这套页签栏
+            // 看板事件把 vibe-board 标成未读；普通对话这套页签栏
             // 用的是 board 这个名字，不映射的话这个红点永远出不来、也永远消不掉。
             ...(unreadTabs.includes("vibe-board") ? (["board"] as FileAreaTab[]) : []),
           ]}
@@ -1083,6 +1012,7 @@ export function RightPanel({
     <div className="flex h-full min-h-0 flex-col bg-[hsl(var(--background))]">
       {workspaceMode ? (
         <WorkspaceTabBar
+          fileIcon={isAppDev ? Code : File}
           tabs={tabs}
           tab={effectiveTab}
           setTab={setTab}

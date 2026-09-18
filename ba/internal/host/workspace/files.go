@@ -451,6 +451,11 @@ func (r Resolver) List(ctx context.Context, sessionID, rawPath string) ([]ListEn
 // ListForUser lists either the session workspace or the authenticated user's
 // /root namespace.  A blank user id deliberately cannot resolve /root.
 func (r Resolver) ListForUser(ctx context.Context, userID, sessionID, rawPath string) ([]ListEntry, error) {
+	return r.ListForUserWithHidden(ctx, userID, sessionID, rawPath, false)
+}
+
+// ListForUserWithHidden optionally includes hidden entries while protecting platform metadata.
+func (r Resolver) ListForUserWithHidden(ctx context.Context, userID, sessionID, rawPath string, showHidden bool) ([]ListEntry, error) {
 	resolved, err := r.resolveTarget(ctx, userID, sessionID, rawPath)
 	if err != nil {
 		return nil, err
@@ -486,7 +491,8 @@ func (r Resolver) ListForUser(ctx context.Context, userID, sessionID, rawPath st
 		// Name-based hiding happens before resolving a symlink, matching
 		// Python's `_should_hide_workspace_entry` and avoiding an unnecessary
 		// access decision for dot-prefixed implementation files.
-		if hiddenEntryName(entry.Name()) {
+		if (!showHidden && hiddenEntryName(entry.Name())) ||
+			(!resolved.userHome && readPath == resolved.root && isProtectedMetadataName(entry.Name())) {
 			continue
 		}
 		mode := info.Mode()
@@ -530,7 +536,10 @@ func (r Resolver) ListForUser(ctx context.Context, userID, sessionID, rawPath st
 		// Python checks the visible entry name first, then follows a symlink
 		// for the suffix check (Path.is_file()). Preserve that detail so a
 		// visible link named `report.pyc` is hidden just like the Python route.
-		if shouldHide(entry.Name(), info, linkedInfo) {
+		if !resolved.userHome && rejectProtectedMetadataPath(resolved.root, displayTarget) != nil {
+			continue
+		}
+		if !showHidden && shouldHide(entry.Name(), info, linkedInfo) {
 			continue
 		}
 		created := fileCreatedAt(info)

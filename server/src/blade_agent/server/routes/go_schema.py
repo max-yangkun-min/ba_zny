@@ -91,6 +91,7 @@ def _go_owned_route() -> NoReturn:
 async def list_dir(
     session_id: str,
     workspace_path: str = ".",
+    show_hidden: bool = False,
     user_id: str = Depends(get_current_user_id),
 ):
     """List files in a directory under a session's sandbox."""

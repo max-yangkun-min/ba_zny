@@ -7,11 +7,13 @@ from __future__ import annotations
 import json
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
+from functools import lru_cache, wraps
+from inspect import signature
 from typing import Any
 from collections.abc import Iterable
 
 import sqlalchemy as sa
-from sqlalchemy.orm import load_only
+from sqlalchemy.orm import defer, load_only
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
@@ -29,13 +31,44 @@ from blade_agent.host.db_models import (
 from blade_agent.server import deps
 from blade_agent.server.auth import AuthenticatedUser
 from .admin_env import _require_admin
+from ._ops_cache import OpsResultCache
 
 router = APIRouter(prefix="/api/admin/ops", tags=["admin-ops"])
+
+@lru_cache(maxsize=8)
+def _result_cache(store):
+    return OpsResultCache()
+
+
+def _result_revision(store) -> tuple:
+    # All workers observe the same database revision. No shared cache writes or
+    # new infrastructure are required; completed batches are immutable.
+    with store._sessionmaker() as db:
+        batches = tuple(db.execute(sa.select(OpsBatch.id, OpsBatch.finished_at)
+            .where(OpsBatch.status == "completed").order_by(OpsBatch.id)).all())
+        tags = tuple(db.execute(sa.select(OpsTag.id, OpsTag.name, OpsTag.type)
+            .order_by(OpsTag.id)).all())
+    return batches, tags
+
+
+def _cached_result(func):
+    params = signature(func)
+
+    @wraps(func)
+    def cached(*args, **kwargs):
+        bound = params.bind(*args, **kwargs)
+        bound.apply_defaults()
+        key = (func.__name__, tuple((name, value) for name, value in bound.arguments.items() if name != "_"))
+        store = _store()
+        return _result_cache(store).get(key, lambda: _result_revision(store), lambda: func(*args, **kwargs))
+
+    return cached
+
 
 @router.get("/batches")
 def batches(_: AuthenticatedUser = Depends(_require_admin)):
     with _store()._sessionmaker() as db:
-        rows = db.scalars(sa.select(OpsBatch).order_by(OpsBatch.started_at.desc()).limit(20)).all()
+        rows = db.scalars(sa.select(OpsBatch).options(defer(OpsBatch.result_yaml)).order_by(OpsBatch.started_at.desc()).limit(20)).all()
         return {"items": [{"id": b.id, "trigger_type": b.trigger_type, "started_at": b.started_at,
             "finished_at": b.finished_at, "status": b.status, "session_count": b.session_count,
             "error": b.error, "analysis_start": b.analysis_start, "analysis_end": b.analysis_end} for b in rows]}
@@ -116,6 +149,17 @@ def _batch_matches_range(batch: OpsBatch, lo: datetime | None, hi: datetime | No
     return (hi is None or start is None or start <= hi) and (lo is None or end is None or end >= lo)
 
 
+@_cached_result
+def _coverage(batch_id: str, start: str | None, end: str | None):
+    lo, hi = _range(start, end)
+    with _store()._sessionmaker() as db:
+        rows = db.execute(sa.select(OpsSessionAnalysis.session_id, OpsSessionAnalysis.inspected)
+            .where(OpsSessionAnalysis.batch_id == batch_id)).all()
+        sessions = _load_sessions(db, (r.session_id for r in rows)) if lo or hi else {}
+        rows = [r for r in rows if _session_in_range(sessions, r.session_id, lo, hi)]
+        return len(rows), sum(bool(r.inspected) for r in rows)
+
+
 @router.get("/overview")
 def overview(
     start: str | None = Query(None),
@@ -126,7 +170,7 @@ def overview(
     store = _store()
     with store._sessionmaker() as db:
         batches = db.scalars(
-            sa.select(OpsBatch).order_by(OpsBatch.started_at.desc())
+            sa.select(OpsBatch).options(defer(OpsBatch.result_yaml)).order_by(OpsBatch.started_at.desc())
         ).all()
         if lo or hi:
             batches = [
@@ -137,53 +181,44 @@ def overview(
         latest_run = batches[0] if batches else None
         latest = next((batch for batch in batches if batch.status == "completed"), None)
         settings = db.scalar(sa.select(OpsSettings).order_by(OpsSettings.id.asc()))
-        inspected = 0
-        total = 0
-        if latest:
-            rows = db.scalars(
-                sa.select(OpsSessionAnalysis).where(
-                    OpsSessionAnalysis.batch_id == latest.id
-                )
-            ).all()
-            sessions = _load_sessions(db, (r.session_id for r in rows)) if lo or hi else {}
-            rows = [r for r in rows if _session_in_range(sessions, r.session_id, lo, hi)]
-            total, inspected = len(rows), sum(bool(r.inspected) for r in rows)
-        return {
-            "analyzed": bool(latest),
-            "latest_run": None
-            if not latest_run
-            else {
-                "id": latest_run.id,
-                "status": latest_run.status,
-                "error": latest_run.error,
-            },
-            "latest_batch": None
-            if not latest
-            else {
-                "id": latest.id,
-                "started_at": latest.started_at,
-                "finished_at": latest.finished_at,
-                "status": latest.status,
-                "session_count": latest.session_count,
-                "ba_version": latest.ba_version,
-                "sandbox_version": latest.sandbox_version,
-                "parse_error": latest.parse_error,
-            },
-            "coverage": {
-                "analyzed_sessions": inspected,
-                "total_sessions": total,
-                "uninspected_note": "智能体只深挖了重要会话，其余仅做了初步归类"
-                if latest and inspected < total
-                else "",
-            },
-            "settings": {
-                "auto_enabled": bool(settings and settings.auto_enabled),
-                "run_at_utc": settings.run_at_utc if settings else "19:00",
-            },
-        }
+    total, inspected = _coverage(latest.id, start, end) if latest else (0, 0)
+    return {
+        "analyzed": bool(latest),
+        "latest_run": None
+        if not latest_run
+        else {
+            "id": latest_run.id,
+            "status": latest_run.status,
+            "error": latest_run.error,
+        },
+        "latest_batch": None
+        if not latest
+        else {
+            "id": latest.id,
+            "started_at": latest.started_at,
+            "finished_at": latest.finished_at,
+            "status": latest.status,
+            "session_count": latest.session_count,
+            "ba_version": latest.ba_version,
+            "sandbox_version": latest.sandbox_version,
+            "parse_error": latest.parse_error,
+        },
+        "coverage": {
+            "analyzed_sessions": inspected,
+            "total_sessions": total,
+            "uninspected_note": "智能体只深挖了重要会话，其余仅做了初步归类"
+            if latest and inspected < total
+            else "",
+        },
+        "settings": {
+            "auto_enabled": bool(settings and settings.auto_enabled),
+            "run_at_utc": settings.run_at_utc if settings else "19:00",
+        },
+    }
 
 
 @router.get("/tasks")
+@_cached_result
 def tasks(
     start: str | None = Query(None),
     end: str | None = Query(None),
@@ -193,6 +228,7 @@ def tasks(
 
 
 @router.get("/capabilities")
+@_cached_result
 def capabilities(
     start: str | None = Query(None),
     end: str | None = Query(None),
@@ -268,6 +304,7 @@ def _drilldown(kind: str, name: str, start: str | None, end: str | None):
 
 
 @router.get("/tasks/{name}/sessions")
+@_cached_result
 def task_sessions(
     name: str,
     start: str | None = Query(None),
@@ -278,6 +315,7 @@ def task_sessions(
 
 
 @router.get("/capabilities/{name}/sessions")
+@_cached_result
 def capability_sessions(
     name: str,
     start: str | None = Query(None),
@@ -297,19 +335,15 @@ def _aggregate_labels(tag_type: str, start: str | None, end: str | None):
             t.id: t
             for t in db.scalars(sa.select(OpsTag).where(OpsTag.type == tag_type)).all()
         }
-        links = db.execute(
-            sa.select(OpsSessionTag, OpsBatch).join(
+        links = db.scalars(
+            sa.select(OpsSessionTag).join(
                 OpsBatch, OpsBatch.id == OpsSessionTag.batch_id
             ).join(OpsTag, OpsTag.id == OpsSessionTag.tag_id)
             .where(OpsBatch.status == "completed", OpsTag.type == tag_type)
         ).all()
-        session_rows = _load_sessions(db, (link.session_id for link, _ in links)) if lo or hi else {}
-        for link in links:
-            assoc, batch = link
-            if (
-                batch.status != "completed"
-                or not _session_in_range(session_rows, assoc.session_id, lo, hi)
-            ):
+        session_rows = _load_sessions(db, (link.session_id for link in links)) if lo or hi else {}
+        for assoc in links:
+            if not _session_in_range(session_rows, assoc.session_id, lo, hi):
                 continue
             tag = tags.get(assoc.tag_id)
             if tag:
@@ -326,6 +360,7 @@ def _aggregate_labels(tag_type: str, start: str | None, end: str | None):
 
 
 @router.get("/issues")
+@_cached_result
 def issues(
     start: str | None = Query(None),
     end: str | None = Query(None),
@@ -373,6 +408,7 @@ def issues(
 
 
 @router.get("/detours")
+@_cached_result
 def detours(
     start: str | None = Query(None),
     end: str | None = Query(None),
@@ -382,29 +418,28 @@ def detours(
     items = []
     store = _store()
     with store._sessionmaker() as db:
-        rows = db.execute(
-            sa.select(OpsSessionAnalysis, OpsBatch)
+        rows = db.scalars(
+            sa.select(OpsSessionAnalysis)
             .join(OpsBatch, OpsBatch.id == OpsSessionAnalysis.batch_id)
             .where(OpsSessionAnalysis.detour.is_(True), OpsBatch.status == "completed")
         ).all()
-        session_rows = _load_sessions(db, (row.session_id for row, _ in rows))
-        for row, batch in rows:
-            if (
-                batch.status == "completed" and _session_in_range(session_rows, row.session_id, lo, hi)
-            ):
+        session_rows = _load_sessions(db, (row.session_id for row in rows))
+        for row in rows:
+            if _session_in_range(session_rows, row.session_id, lo, hi):
                 session = session_rows.get(row.session_id)
                 if session:
                     items.append(
                         {
                             **_session_dict(session),
                             "stuck_at": row.stuck_at,
-                            "batch_id": batch.id,
+                            "batch_id": row.batch_id,
                         }
                     )
     return {"items": items}
 
 
 @router.get("/issues/{issue_id}/failures")
+@_cached_result
 def issue_failures(issue_id: int, _: AuthenticatedUser = Depends(_require_admin)):
     store = _store()
     with store._sessionmaker() as db:
@@ -444,6 +479,7 @@ def _session_list(sessions: dict[str, SessionRow], ids: list[str]):
 
 
 @router.get("/compare")
+@_cached_result
 def compare(
     start: str | None = Query(None),
     end: str | None = Query(None),
@@ -453,7 +489,7 @@ def compare(
     store = _store()
     with store._sessionmaker() as db:
         batches = db.scalars(
-            sa.select(OpsBatch)
+            sa.select(OpsBatch).options(defer(OpsBatch.result_yaml))
             .where(OpsBatch.status == "completed")
             .order_by(OpsBatch.started_at.asc())
         ).all()

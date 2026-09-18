@@ -33,8 +33,12 @@ function makeTarget(content: string) {
 function resetStore() {
   useUiStore.setState({
     artifacts: [],
-    activeRightTab: "situation",
-    rightPanelCollapsed: true,
+    activeRightTab: "preview",
+    filePreviewVisible: true,
+    activeArtifactIndex: -1,
+    previewUnreadArtifactKeys: [],
+    rightPanelUnreadTabs: [],
+    rightPanelCollapsed: false,
     rightPanelAutoJump: true,
   })
 }
@@ -44,20 +48,19 @@ describe("revealWorkspaceArtifact 的 silentUpdate", () => {
     resetStore()
   })
 
-  it("首次揭示（silentUpdate 未传）会切到预览页签并展开面板", () => {
-    revealWorkspaceArtifact(makeTarget("v1"), FILE_KEY, { revealWhenCollapsed: true })
+  it("文件区内首次更新会自动激活文件", () => {
+    revealWorkspaceArtifact(makeTarget("v1"), FILE_KEY)
     const state = useUiStore.getState()
     expect(state.activeRightTab).toBe("preview")
     expect(state.artifacts.some((a) => a.key === FILE_KEY)).toBe(true)
   })
 
   it("silentUpdate 为真且已经打开时，只刷新内容，不重新抢页签焦点", () => {
-    revealWorkspaceArtifact(makeTarget("v1"), FILE_KEY, { revealWhenCollapsed: true })
+    revealWorkspaceArtifact(makeTarget("v1"), FILE_KEY)
     // 模拟用户手动切到别的页签。
     useUiStore.getState().setActiveRightTab("vibe-board")
 
     revealWorkspaceArtifact(makeTarget("v2"), FILE_KEY, {
-      revealWhenCollapsed: true,
       silentUpdate: true,
     })
 
@@ -71,12 +74,42 @@ describe("revealWorkspaceArtifact 的 silentUpdate", () => {
     // content_delta 已经是 true，但这个客户端从没揭示过这个文件——不能因为
     // "沉默"就永远不揭示它。
     revealWorkspaceArtifact(makeTarget("v1"), FILE_KEY, {
-      revealWhenCollapsed: true,
       silentUpdate: true,
     })
 
     const state = useUiStore.getState()
     expect(state.activeRightTab).toBe("preview")
     expect(state.artifacts.find((a) => a.key === FILE_KEY)?.content).toBe("v1")
+  })
+})
+
+
+describe("文件自动打开的范围", () => {
+  beforeEach(resetStore)
+
+  it.each([false, true])("切到其他页签不抢焦点，开关为 %s 时都保留原文件", (enabled) => {
+    useUiStore.getState().pushArtifact(makeTarget("old"), "user")
+    useUiStore.setState({ filePreviewVisible: false, activeRightTab: "browser", rightPanelAutoJump: enabled })
+    revealWorkspaceArtifact({ ...makeTarget("new"), key: "other.md" }, "other.md")
+    const state = useUiStore.getState()
+    expect(state.activeRightTab).toBe("browser")
+    expect(state.activeArtifactIndex).toBe(0)
+    expect(state.previewUnreadArtifactKeys).toContain("other.md")
+    expect(state.rightPanelAutoJump).toBe(enabled)
+  })
+
+  it("关闭开关后，文件区内也只更新内容与未读提示", () => {
+    useUiStore.getState().pushArtifact(makeTarget("old"), "user")
+    useUiStore.getState().setRightPanelAutoJump(false)
+    revealWorkspaceArtifact({ ...makeTarget("new"), key: "other.md" }, "other.md")
+    expect(useUiStore.getState().activeArtifactIndex).toBe(0)
+    expect(useUiStore.getState().previewUnreadArtifactKeys).toContain("other.md")
+  })
+
+  it("开启时只激活文件，不触发顶层页签切换", () => {
+    const activation = useUiStore.getState().rightTabActivationId
+    revealWorkspaceArtifact(makeTarget("new"), FILE_KEY)
+    expect(useUiStore.getState().activeArtifactIndex).toBe(0)
+    expect(useUiStore.getState().rightTabActivationId).toBe(activation)
   })
 })

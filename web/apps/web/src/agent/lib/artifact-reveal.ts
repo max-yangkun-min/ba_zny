@@ -9,7 +9,7 @@ import { isUserReadableFile } from "./session-file-preview"
 export function revealWorkspaceArtifact(
   target: PreviewTarget,
   artifactKey: string,
-  options?: { revealWhenCollapsed?: boolean; silentUpdate?: boolean },
+  options?: { silentUpdate?: boolean },
 ) {
   const uiStore = useUiStore.getState()
 
@@ -45,12 +45,11 @@ export function revealWorkspaceArtifact(
 
   // 面板已展开时才自动跳转到最新文件；面板折叠时不强制弹开——
   // 是否展开由布局控制器按文件数量阈值决定（需求 10），少量产出只给交付卡片。
-  const canReveal = options?.revealWhenCollapsed || !uiStore.rightPanelCollapsed
+  const canReveal = uiStore.filePreviewVisible && !uiStore.rightPanelCollapsed
   if (uiStore.rightPanelAutoJump && canReveal) {
     uiStore.clearRightPanelTabUnread("files")
     uiStore.clearPreviewArtifactUnread(artifactKey)
-    uiStore.setActiveRightTab("preview")
-    uiStore.pushArtifact(target, "system")
+    uiStore.upsertArtifact(target, { reveal: false, activate: true })
   } else {
     uiStore.upsertArtifact(target, { reveal: false, activate: false })
     uiStore.markRightPanelTabUnread("files")

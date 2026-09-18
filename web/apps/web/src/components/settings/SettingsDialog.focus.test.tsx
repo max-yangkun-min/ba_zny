@@ -311,3 +311,36 @@ it("其他浏览器保存的系统通知开关需先取得本地授权", async (
     vi.unstubAllGlobals()
   }
 })
+
+
+it.each(["granted", "denied", "default"])("系统通知授权等待期间显示引导并禁用重复操作，结束后恢复（%s）", async (permission) => {
+  const granted = permission === "granted"
+  mocks.systemSupported = true
+  vi.stubGlobal("Notification", { permission: "default" })
+  let resolvePermission!: (allowed: boolean) => void
+  mocks.requestSystemNotifyPermission.mockImplementationOnce(() => new Promise<boolean>((resolve) => { resolvePermission = resolve }))
+  try {
+    act(() => useSettingsDialogStore.getState().openSettings())
+    await act(async () => { await nextFrame() })
+    const label = Array.from(document.body.querySelectorAll("label")).find((node) => node.textContent?.includes("使用系统级通知"))!
+    const input = label.querySelector("input")!
+    act(() => input.click())
+    expect(input.disabled).toBe(true)
+    expect(input.getAttribute("aria-busy")).toBe("true")
+    expect(label.textContent).toContain("正在等待通知授权")
+    expect(label.textContent).toContain("点击“允许”")
+    expect(findButton("保存").disabled).toBe(true)
+    await act(async () => {
+      vi.stubGlobal("Notification", { permission })
+      resolvePermission(granted)
+      await nextFrame()
+    })
+    expect(input.disabled).toBe(permission === "denied")
+    expect(input.checked).toBe(granted)
+    expect(label.textContent).not.toContain("正在等待通知授权")
+    expect(findButton("保存").disabled).toBe(false)
+  } finally {
+    mocks.systemSupported = false
+    vi.unstubAllGlobals()
+  }
+})

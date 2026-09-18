@@ -19,8 +19,8 @@ func fixture(t *testing.T) *sql.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db.Exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY,intent TEXT NOT NULL,status TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,plan_summary TEXT,user_id TEXT,solution_id TEXT,solution_identity_json TEXT,biz_role_id TEXT,template_id TEXT,model TEXT,shared INTEGER,primary_skill_id TEXT,bound_skill_id TEXT,replay_state TEXT,is_pinned INTEGER,pinned_at TEXT,is_example INTEGER,memory_enabled INTEGER,is_persistent INTEGER,is_headless INTEGER,session_env TEXT,compaction_ratio REAL,workspace_id TEXT,workspace_path TEXT,disable_tools_json TEXT,ba_version TEXT,sandbox_version TEXT,chat_group_id TEXT); CREATE TABLE session_shares(token TEXT PRIMARY KEY,session_id TEXT,created_by TEXT,created_at TEXT,expires_at TEXT,revoked INTEGER); CREATE TABLE session_index_migrations(name TEXT PRIMARY KEY,version INTEGER,applied_at TEXT)`)
-	db.Exec(`INSERT INTO sessions VALUES ('s1','one','completed','2026-01-01T00:00:00Z','2026-01-02T00:00:00Z',NULL,'u1',NULL,NULL,NULL,NULL,NULL,0,NULL,NULL,'{"x":1}',0,NULL,0,1,NULL,0,'{"A":"B"}',NULL,NULL,NULL,'["Read",2]','1','2',NULL),('s2','two','running','2026-01-03T00:00:00Z','2026-01-04T00:00:00Z',NULL,'u2',NULL,NULL,NULL,NULL,NULL,1,NULL,NULL,NULL,1,'2026-01-04T00:00:00Z',0,1,1,0,NULL,NULL,NULL,NULL,'[]','1','2','p')`)
+	db.Exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY,intent TEXT NOT NULL,status TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,plan_summary TEXT,user_id TEXT,solution_id TEXT,solution_identity_json TEXT,biz_role_id TEXT,template_id TEXT,model TEXT,shared INTEGER,primary_skill_id TEXT,bound_skill_id TEXT,replay_state TEXT,is_pinned INTEGER,pinned_at TEXT,is_example INTEGER,memory_enabled INTEGER,is_persistent INTEGER,is_headless INTEGER,session_env TEXT,compaction_ratio REAL,workspace_id TEXT,workspace_path TEXT,disable_tools_json TEXT,ba_version TEXT,sandbox_version TEXT,chat_group_id TEXT,initiator TEXT); CREATE TABLE session_shares(token TEXT PRIMARY KEY,session_id TEXT,created_by TEXT,created_at TEXT,expires_at TEXT,revoked INTEGER); CREATE TABLE session_index_migrations(name TEXT PRIMARY KEY,version INTEGER,applied_at TEXT)`)
+	db.Exec(`INSERT INTO sessions VALUES ('s1','one','completed','2026-01-01T00:00:00Z','2026-01-02T00:00:00Z',NULL,'u1',NULL,NULL,NULL,NULL,NULL,0,NULL,NULL,'{"x":1}',0,NULL,0,1,NULL,0,'{"A":"B"}',NULL,NULL,NULL,'["Read",2]','1','2',NULL,'sdk'),('s2','two','running','2026-01-03T00:00:00Z','2026-01-04T00:00:00Z',NULL,'u2',NULL,NULL,NULL,NULL,NULL,1,NULL,NULL,NULL,1,'2026-01-04T00:00:00Z',0,1,1,0,NULL,NULL,NULL,NULL,'[]','1','2','p','ui')`)
 	db.Exec(`INSERT INTO session_shares VALUES ('tok','s1',NULL,'2026-01-01T00:00:00Z',NULL,0); INSERT INTO session_index_migrations VALUES ('m',2,'2026-01-01T00:00:00Z')`)
 	return db
 }
@@ -39,7 +39,7 @@ func TestReaderSQLiteQueries(t *testing.T) {
 	}
 	u := "u1"
 	rows, err := r.List(ctx, ListOptions{UserID: &u, Limit: 10})
-	if err != nil || len(rows) != 1 {
+	if err != nil || len(rows) != 1 || rows[0].Initiator == nil || *rows[0].Initiator != "sdk" {
 		t.Fatalf("list=%v err=%v", rows, err)
 	}
 	n, err := r.Count(ctx, ListOptions{UserID: &u})

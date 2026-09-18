@@ -583,6 +583,7 @@ func (h *SessionHandler) sessionPayload(ctx context.Context, session sessions.Se
 		"shared":           session.Shared,
 		"memory_enabled":   session.MemoryEnabled,
 		"is_persistent":    boolPtrValue(session.IsPersistent),
+		"initiator":        stringPtrAny(session.Initiator),
 		"is_headless":      session.IsHeadless,
 		"primary_skill_id": stringPtrAny(session.PrimarySkillID),
 		"bound_skill_id":   stringPtrAny(session.BoundSkillID),

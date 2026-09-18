@@ -11,23 +11,10 @@ import { toast } from "sonner"
 export const TASK_NOTIFY_PREF_KEY = "ui.notify_task_done"
 export const TASK_NOTIFY_SYSTEM_PREF_KEY = "ui.notify_task_done.system"
 
-export type TaskNotifyKind = "completed" | "failed" | "waiting_input"
-
-/** 代表一次任务/子任务收尾的 system:notification 类型；
- *  workspace_change、agent:start 之类的进度性 done 状态不算任务完成。 */
-const TASK_END_NOTIFICATION_TYPES = new Set([
-  "agent:end",
-  "bg:tasks_completed",
-])
-
-export function isTaskEndNotificationType(notificationType: string, runStatus?: unknown): boolean {
-  if (notificationType === "agent:end" && ["paused", "cancelled", "interrupted"].includes(String(runStatus))) return false
-  return TASK_END_NOTIFICATION_TYPES.has(notificationType)
-}
+export type TaskNotifyKind = "completed" | "waiting_input"
 
 const KIND_LABEL: Record<TaskNotifyKind, string> = {
   completed: "任务已完成",
-  failed: "运行失败",
   waiting_input: "等待你的回复",
 }
 
@@ -134,6 +121,18 @@ export function notifyTaskEvent(args: {
   })
 }
 
+// activeSessionId may outlive the chat page, so Web must check the route too.
+function isViewingSession(sessionId: string): boolean {
+  if (document.hidden) return false
+  if (window.location.protocol === "chrome-extension:") {
+    return useSessionStore.getState().activeSessionId === sessionId
+  }
+  const match = window.location.pathname.match(
+    /^\/(?:chat|p\/[^/]+\/(?:chat|elite-design)|sol\/[^/]+\/sess|elite-design|gis)\/([^/]+)\/?$/,
+  )
+  return match !== null && match[1] === encodeURIComponent(sessionId)
+}
+
 function deliverTaskEvent(args: {
   sessionId: string
   kind: TaskNotifyKind
@@ -148,6 +147,9 @@ function deliverTaskEvent(args: {
     deliveredKeys.add(args.dedupeKey)
   }
 
+  // Mark the event above as handled even when the user has already seen it.
+  if (args.kind === "completed" && isViewingSession(args.sessionId)) return
+
   const sessionLabel = resolveSessionLabel(args.sessionId)
   const body = [KIND_LABEL[args.kind], args.title].filter(Boolean).join(" · ")
   const description = args.detail ? `${body}\n${args.detail}` : body
@@ -155,13 +157,12 @@ function deliverTaskEvent(args: {
     navigateToSession(args.sessionId)
   }
   const options = {
+    id: `task-status:${args.sessionId}`,
     description,
     duration: 8000,
     action: { label: "查看", onClick: open },
   }
-  if (args.kind === "failed") {
-    toast.error(sessionLabel, options)
-  } else if (args.kind === "waiting_input") {
+  if (args.kind === "waiting_input") {
     toast.info(sessionLabel, options)
   } else {
     toast.success(sessionLabel, options)

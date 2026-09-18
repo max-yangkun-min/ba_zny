@@ -141,9 +141,10 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
     expect(screen.getByText("命令执行：分析订单数据")).toBeTruthy()
     expect(screen.getByText("文件处理：批量更新销售报告")).toBeTruthy()
     expect(screen.queryByText("文件：/workspace/销售报告.md")).toBeNull()
-    const agentResult = screen.getByRole("button", { name: "子任务：收集竞品信息" })
-    expect(screen.queryByText("已完成竞品收集")).toBeNull()
-    fireEvent.click(agentResult)
+    const agentCard = screen.getByText("收集竞品信息").closest("details")!
+    expect(agentCard.open).toBe(false)
+    fireEvent.click(agentCard.querySelector("summary")!)
+    expect(agentCard.open).toBe(true)
     expect(screen.getByText("已完成竞品收集")).toBeTruthy()
     expect(screen.queryByText("参数")).toBeNull()
     expect(screen.getByText("最终回复")).toBeTruthy()

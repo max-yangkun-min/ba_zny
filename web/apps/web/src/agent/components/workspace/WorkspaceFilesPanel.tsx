@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query"
-import { FileText, FolderTree, FolderUp, Loader2, PanelRightOpen, RefreshCw, Upload } from "lucide-react"
+import { Eye, EyeOff, FileText, FolderTree, FolderUp, Loader2, PanelRightOpen, RefreshCw, Upload } from "lucide-react"
 import {
   type ChangeEvent,
   type ReactNode,
@@ -9,10 +9,11 @@ import {
   useRef,
   useState,
 } from "react"
-import { uploadFiles } from "../../api/sessions"
+import { listDir as listSessionDir, uploadFiles } from "../../api/sessions"
 import { isUiMeta } from "../../lib/ui-meta"
 import { cn } from "@/lib/utils"
 import type { PreviewTarget } from "../../stores/ui-store"
+import { useSessionStore } from "../../stores/session-store"
 import { useChatStore } from "../../stores/chat-store"
 import { useUiStore } from "../../stores/ui-store"
 import { FileTree } from "./FileTree"
@@ -81,6 +82,16 @@ export function WorkspaceFilesPanel({
   const [uploadFileCount, setUploadFileCount] = useState(0)
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("files")
   const [isSyncing, setIsSyncing] = useState(false)
+  const [showHidden, setShowHidden] = useState(false)
+  const runtimeType = useSessionStore((state) =>
+    state.sessions.find((session) => session.id === sessionId)?.runtime_type,
+  )
+  const canShowHidden = !listDir && runtimeType !== "daemon" && runtimeType !== "native"
+  const hiddenFilesVisible = canShowHidden && showHidden
+  const listFiles = useCallback(
+    (id: string, path: string) => listSessionDir(id, path, hiddenFilesVisible),
+    [hiddenFilesVisible],
+  )
   const queryClient = useQueryClient()
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
@@ -268,6 +279,22 @@ export function WorkspaceFilesPanel({
             </button>
           ) : null}
         </div>
+        {canShowHidden && activeTab === "files" ? (
+          <button
+            type="button"
+            disabled={!sessionId}
+            onClick={() => setShowHidden((value) => !value)}
+            aria-pressed={hiddenFilesVisible}
+            aria-label={hiddenFilesVisible ? "隐藏隐藏文件" : "显示隐藏文件"}
+            title={hiddenFilesVisible ? "隐藏隐藏文件" : "显示隐藏文件"}
+            className={cn(
+              "ml-auto rounded p-1 transition-colors hover:bg-[hsl(var(--muted-foreground))/10] disabled:opacity-50",
+              hiddenFilesVisible ? "text-[hsl(var(--primary))]" : "text-[hsl(var(--muted-foreground))]",
+            )}
+          >
+            {hiddenFilesVisible ? <Eye size={12} /> : <EyeOff size={12} />}
+          </button>
+        ) : null}
         {onSync ? <div className="flex items-center gap-1">
           <button
             type="button"
@@ -364,8 +391,8 @@ export function WorkspaceFilesPanel({
             onShareFile={onShareFile}
             allowDelete={allowDelete}
             onOpenFile={onOpenFile}
-            listDir={listDir}
-            queryKeyScope={queryKeyScope}
+            listDir={listDir ?? listFiles}
+            queryKeyScope={canShowHidden ? [...(queryKeyScope ?? [sessionId]), hiddenFilesVisible] : queryKeyScope}
           />
         </div>
       )}

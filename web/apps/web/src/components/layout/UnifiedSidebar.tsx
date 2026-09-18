@@ -19,7 +19,6 @@ import {
   Search,
   ShieldCheck,
   Folder,
-  Plus,
 } from "lucide-react"
 import { useNavEntries } from "@/lib/nav-tabs"
 import { useEffect, useMemo, useState, type ReactNode } from "react"
@@ -36,6 +35,8 @@ import { useSessionImport } from "../session/useSessionImport"
 import { HomeSessionItem } from "../home/HomeSessionItem"
 import { createSessionInGroupAndEnter } from "../home/use-create-session"
 import { SidebarUserFooter } from "./SidebarUserFooter"
+import { SidebarViewMenu } from "./SidebarViewMenu"
+import { getSidebarView, useSidebarViewStore } from "@/stores/sidebar-view-store"
 import { StoreNavGroup } from "./StoreNavGroup"
 import { BrandLogos } from "./BrandLogos"
 import type { SidebarMode } from "./UnifiedShell"
@@ -50,7 +51,6 @@ import {
 
 const SESSION_PAGE_SIZE = 20
 const SIDEBAR_PRIMARY_TEXT_CLASS = "text-[14px]"
-const SIDEBAR_SECONDARY_TEXT_CLASS = "text-[12px]"
 /** 导航项：原型为 14px / 图标 18px / padding 9px / radius 9px。 */
 const SIDEBAR_NAV_ITEM_CLASS =
   "flex items-center gap-[11px] rounded-[9px] px-[9px] py-[9px] text-[14px] transition-colors"
@@ -65,10 +65,11 @@ interface GroupSidebarItemProps {
   creatingGroupId: string | null
   onCreateSession: () => Promise<void>
   active: boolean
+  showSdk: boolean
   renderSession: (session: SessionInfo) => ReactNode
 }
 
-function GroupSidebarItem({ group, expanded, onToggle, onDropSession, creatingGroupId, onCreateSession, active, renderSession }: GroupSidebarItemProps) {
+function GroupSidebarItem({ group, expanded, onToggle, onDropSession, creatingGroupId, onCreateSession, active, renderSession, showSdk }: GroupSidebarItemProps) {
   const [draggingOver, setDraggingOver] = useState(false)
   const [loading, setLoading] = useState(false)
   const creating = creatingGroupId === group.id
@@ -86,7 +87,7 @@ function GroupSidebarItem({ group, expanded, onToggle, onDropSession, creatingGr
     },
     enabled: expanded,
   })
-  const sessions = sessionsQuery.data?.pages.flatMap((page) => page.items) ?? []
+  const sessions = (sessionsQuery.data?.pages.flatMap((page) => page.items) ?? []).filter((session) => !session.is_pinned && (showSdk || session.initiator !== "sdk"))
   return (
     <div>
       <div
@@ -137,7 +138,6 @@ function GroupSidebarItem({ group, expanded, onToggle, onDropSession, creatingGr
         >
           <Folder size={15} className="shrink-0" />
           <span className="min-w-0 flex-1 truncate">{group.name}</span>
-          <span className="shrink-0 text-[11px] text-[hsl(var(--muted-foreground))]">{group.session_count}</span>
         </button>
         {/* 悬停才出现的行内操作，浮在标题右端（见 app.css 的 .hover-row）。 */}
         <div className="hover-row-actions group-create-action pr-1" data-visible={creating ? "true" : undefined}>
@@ -184,6 +184,8 @@ interface UnifiedSidebarProps {
    * 于把悬浮"钉"住），跟按钮上写的"收起"正好相反，所以这份实例要把文案换成
    * 如实描述这个动作的"固定展开"。 */
   isHoverPeekOverlay?: boolean
+  /** Hidden hover overlays stay mounted for list continuity, but must dismiss menus. */
+  isVisible?: boolean
   expandedGroupIds?: Set<string>
   onExpandedGroupIdsChange?: (value: Set<string> | ((current: Set<string>) => Set<string>)) => void
 }
@@ -193,11 +195,15 @@ export function UnifiedSidebar({
   onToggleMode,
   installGlobalShortcuts = true,
   isHoverPeekOverlay = false,
+  isVisible = true,
   expandedGroupIds: controlledExpandedGroupIds,
   onExpandedGroupIdsChange,
 }: UnifiedSidebarProps) {
   const user = useAuthStore((state) => state.user)
   const isAdmin = Boolean(user?.is_admin)
+  const savedView = useSidebarViewStore((state) => state.views[user?.id ?? "anonymous"])
+  const view = savedView ?? getSidebarView(user?.id ?? "anonymous")
+  const updateView = (change: Partial<typeof view>) => useSidebarViewStore.getState().update(user?.id ?? "anonymous", change)
   const navEntries = useNavEntries()
   const [location, navigate] = useLocation()
   const queryClient = useQueryClient()
@@ -238,13 +244,12 @@ export function UnifiedSidebar({
 
   const { data, isError, isFetchingNextPage, isPending, hasNextPage, fetchNextPage } =
     useInfiniteQuery({
-      queryKey: ["sessions", "home-sidebar", user?.id ?? "anonymous", "default"],
+      queryKey: ["sessions", "home-sidebar", user?.id ?? "anonymous", "default", "all-groups"],
       queryFn: ({ pageParam }) =>
         sessionsApi.listSessionsPaginated({
           limit: SESSION_PAGE_SIZE,
           offset: pageParam,
           template_id_prefix: "default",
-          chat_group_id: "none",
         }),
       initialPageParam: 0,
       getNextPageParam: (lastPage, allPages) => {
@@ -272,12 +277,19 @@ export function UnifiedSidebar({
     [data?.pages],
   )
   const sessions = useMemo(
-    () => filterSessionsBySelectedSolution(allLoadedSessions, null),
-    [allLoadedSessions],
+    () => filterSessionsBySelectedSolution(allLoadedSessions, null).filter((session) => view.showSdk || session.initiator !== "sdk"),
+    [allLoadedSessions, view.showSdk],
   )
   const groupedSessions = useMemo(
-    () => groupSessionsByTime(sessions, { includePinned: true, monthGroupOlder: true }),
-    [sessions],
+    () => {
+      const buckets = groupSessionsByTime(sessions, { includePinned: true, monthGroupOlder: true })
+      if (view.display === "time") return buckets
+      const pinned = buckets.filter((group) => group.key === "pinned")
+      const recent = buckets.filter((group) => group.key !== "pinned").flatMap((group) => group.sessions)
+        .filter((session) => view.display !== "groups" || !session.chat_group_id)
+      return [...pinned, ...(recent.length ? [{ key: "recent", label: view.display === "groups" ? "最近" : "", sessions: recent }] : [])]
+    },
+    [sessions, view.display],
   )
   const visibleSessionCount = groupedSessions.reduce((sum, group) => sum + group.sessions.length, 0)
   // 直接从 URL 进来的会话如果老到超出首页大小，在它出现在 allLoadedSessions
@@ -296,7 +308,8 @@ export function UnifiedSidebar({
     // 直接从 URL 进来的会话还没加载到时不受 inView 限制——用户不是在滚动翻历史，
     // 是被链接直接带到这个会话；找到之前都得继续拉页。
     const routedSessionHasGroup = routedSessionId !== null && sessionStoreSessions.some((item) => item.id === routedSessionId && (item as SessionInfo & { chat_group_id?: string | null }).chat_group_id != null)
-    if (routedSessionMissing && !routedSessionHasGroup) {
+    const hiddenSdk = !view.showSdk && sessionStoreSessions.some((item) => item.id === routedSessionId && item.initiator === "sdk")
+    if (routedSessionMissing && !routedSessionHasGroup && !hiddenSdk) {
       void fetchNextPage()
       return
     }
@@ -311,6 +324,7 @@ export function UnifiedSidebar({
     routedSessionMissing,
     routedSessionId,
     sessionStoreSessions,
+    view.showSdk,
   ])
 
   function beginEditTitle(session: SessionInfo) {
@@ -389,13 +403,15 @@ export function UnifiedSidebar({
     const liveSession = sessionStoreSessions.find((item) => item.id === session.id)
     const displaySession = liveSession ? { ...session, ...liveSession } : session
     return <HomeSessionItem
+      compact
+      showInitiator
       key={session.id}
       session={displaySession}
       isActive={location === `/chat/${session.id}`}
       isEditing={editingSessionId === session.id}
       titleDraft={titleDraft}
       titleSaving={titleSaving}
-      onNavigate={() => void navigate(`/chat/${session.id}`)}
+      onNavigate={() => { setHistoryOpen(false); void navigate(`/chat/${session.id}`) }}
       onBeginEdit={() => beginEditTitle(displaySession)}
       onCancelEdit={cancelEditTitle}
       onDraftChange={setTitleDraft}
@@ -421,6 +437,94 @@ export function UnifiedSidebar({
       navigate("/chat")
     }
   }
+
+  const conversationList = (
+      <section className="group/history flex min-h-0 flex-1 flex-col">
+        <div className="flex h-9 shrink-0 items-center justify-between px-2 text-[14px] font-medium text-sidebar-foreground">
+          <span>对话</span>
+          {isVisible ? <SidebarViewMenu view={view} onChange={updateView}
+            allExpanded={chatGroups.length > 0 && chatGroups.every((group) => expandedGroupIds.has(group.id))}
+            onToggleGroups={() => setExpandedGroupIds(chatGroups.every((group) => expandedGroupIds.has(group.id)) ? new Set() : new Set(chatGroups.map((group) => group.id)))}
+            onCreateGroup={() => setCreateGroupOpen(true)} /> : null}
+        </div>
+        <div ref={setScrollRoot} className="hover-scrollbar min-h-0 flex-1 overflow-y-auto pr-1">
+          {view.display === "groups" ? <>
+            {groupedSessions.filter((group) => group.key === "pinned").map((group) => <div key={group.key} className="mb-2">
+              <div className="px-2 pb-1 text-[11px] font-normal text-muted-foreground">置顶</div>
+              {group.sessions.map(renderGroupSession)}
+            </div>)}
+            {chatGroupsPending || chatGroupsError || chatGroups.length > 0 ? <div className="mb-2 @max-[176px]:hidden">
+              <div className="px-2 pb-1 text-[11px] font-normal text-muted-foreground">我的分组</div>
+        {chatGroupsPending ? <p className="px-2 text-[12px] text-[hsl(var(--muted-foreground))]">加载分组中…</p> : chatGroupsError ? <div className="px-2 text-[12px] text-[hsl(var(--muted-foreground))]"><p>分组加载失败</p><button type="button" onClick={() => void refetchChatGroups()} className="mt-1 rounded border border-[hsl(var(--border))] px-2 py-1">重试</button></div> : chatGroups.length ? <div className="space-y-0.5">
+          {chatGroups.map((group) => <GroupSidebarItem
+            key={group.id}
+            group={group}
+            expanded={expandedGroupIds.has(group.id)}
+            onToggle={() => setExpandedGroupIds((current) => {
+              const next = new Set(current)
+              if (next.has(group.id)) next.delete(group.id)
+              else next.add(group.id)
+              return next
+            })}
+            onDropSession={(sessionId) => handleDropSession(sessionId, group.id)}
+            creatingGroupId={creatingGroupId}
+            onCreateSession={() => handleCreateSessionInGroup(group.id)}
+            active={location === `/chat/groups/${group.id}`}
+            showSdk={view.showSdk}
+            renderSession={renderGroupSession}
+          />)}
+        </div> : <p className="px-2 text-[12px] text-[hsl(var(--muted-foreground))]">暂无分组</p>}
+            </div> : null}
+          </> : null}
+          {isPending ? (
+            <div className="space-y-1">
+              {Array.from({ length: 5 }).map((_, index) => (
+                <div
+                  key={`history-skeleton-${index}`}
+                  className="flex items-center gap-2 rounded-md px-2 py-2 animate-pulse"
+                  aria-hidden="true"
+                >
+                  <div className="h-4 w-4 shrink-0 rounded-full bg-sidebar-item-active" />
+                  <div className="h-3 flex-1 rounded bg-sidebar-item-active" />
+                </div>
+              ))}
+            </div>
+          ) : isError ? (
+            <div className={`px-2 py-2 text-[hsl(var(--muted-foreground))] ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>历史记录加载失败</div>
+          ) : allLoadedSessions.length > 0 ? (
+            <div className="space-y-2">
+              {visibleSessionCount === 0 ? (
+                <div className={`px-2 py-2 text-[hsl(var(--muted-foreground))] ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>
+                  {view.display === "groups" ? "暂无未分组会话" : "当前筛选下暂无会话"}
+                </div>
+              ) : (
+                <>
+                  {groupedSessions.filter((group) => view.display !== "groups" || group.key !== "pinned").map((group) => (
+                    <div key={group.key}>
+                      {group.label ? <div className="flex items-center gap-1 px-2 pb-1 text-[11px] font-normal text-muted-foreground">
+                        {group.key === "pinned" ? <Pin size={12} aria-hidden="true" /> : null}
+                        {group.label}
+                      </div> : null}
+                      <div className="space-y-0.5">
+                        {group.sessions.map(renderGroupSession)}
+                      </div>
+                    </div>
+                  ))}
+                </>
+              )}
+              {hasNextPage ? <div ref={loadMoreRef} className="h-1" aria-hidden="true" /> : null}
+              {isFetchingNextPage ? (
+                <div className="flex items-center justify-center py-3 text-[hsl(var(--muted-foreground))]">
+                  <Loader2 size={14} className="animate-spin" />
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <div className={`px-2 py-2 text-[hsl(var(--muted-foreground))] ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>{view.display === "groups" ? "暂无未分组会话" : "当前筛选下暂无会话"}</div>
+          )}
+        </div>
+      </section>
+  )
 
   if (mode === "rail") {
     // 排版和颜色分开：分组行要把颜色换成自己的选中态，排版得跟旁边那些按钮一致。
@@ -512,66 +616,14 @@ export function UnifiedSidebar({
             align="start"
             sideOffset={2}
             onOpenAutoFocus={(event) => event.preventDefault()}
-            className="max-h-[min(72vh,640px)] w-[336px] gap-0 overflow-hidden p-0"
+            className="h-[min(72vh,640px)] w-[336px] gap-0 overflow-hidden p-2"
           >
-            <div className="min-h-0 overflow-y-auto p-2">
-              {isPending ? (
-                <div className="flex items-center justify-center gap-2 py-8 text-sm text-[hsl(var(--muted-foreground))]">
-                  <Loader2 size={16} className="animate-spin" />
-                  正在加载会话…
-                </div>
-              ) : isError ? (
-                <p className="px-3 py-8 text-center text-sm text-[hsl(var(--muted-foreground))]">
-                  历史会话暂时无法读取
-                </p>
-              ) : visibleSessionCount === 0 ? (
-                <p className="px-3 py-8 text-center text-sm text-[hsl(var(--muted-foreground))]">
-                  暂无历史会话
-                </p>
-              ) : (
-                <div className="space-y-3">
-                  {groupedSessions.map((group) => (
-                    <div key={group.key}>
-                      <div className="flex items-center gap-1 px-2 pb-1 text-[11px] font-medium text-[hsl(var(--muted-foreground))]">
-                        {group.key === "pinned" ? <Pin size={12} aria-hidden="true" /> : null}
-                        {group.label}
-                      </div>
-                      <div className="space-y-0.5">
-                        {group.sessions.map((session) => (
-                          <HomeSessionItem
-                            key={session.id}
-                            session={session}
-                            isActive={location === `/chat/${session.id}`}
-                            isEditing={editingSessionId === session.id}
-                            titleDraft={titleDraft}
-                            titleSaving={titleSaving}
-                            onNavigate={() => {
-                              setHistoryOpen(false)
-                              void navigate(`/chat/${session.id}`)
-                            }}
-                            onBeginEdit={() => beginEditTitle(session)}
-                            onCancelEdit={cancelEditTitle}
-                            onDraftChange={setTitleDraft}
-                            onSaveTitle={() => saveTitle(session)}
-                            onTogglePin={() => handleTogglePin(session)}
-                            onConfirmDelete={(deleteWorkspace) =>
-                              handleConfirmDelete(session, deleteWorkspace)
-                            }
-                            moveOptions={chatGroups}
-                            currentGroupId={session.chat_group_id}
-                            onMove={(groupId) => handleMoveSession(session, groupId)}
-                          />
-                        ))}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
+            {conversationList}
           </PopoverContent>
         </Popover>
         <div className="flex-1" />
         <SidebarUserFooter variant="rail" />
+        <CreateChatGroupDialog open={createGroupOpen} onOpenChange={setCreateGroupOpen} onCreated={() => queryClient.invalidateQueries({ queryKey: ["chat-groups"] })} />
         <SessionSearchDialog open={searchDialogOpen} onClose={() => setSearchDialogOpen(false)} />
       </aside>
     )
@@ -698,130 +750,13 @@ export function UnifiedSidebar({
         ) : null}
       </nav>
 
-      {/* 窄于阈值时整块隐藏，不让"分组加载失败"/"重试"这类错误态文案在极窄宽度下
-          硬挤裂开——跟上面导航项、下面 nav 是同一个 @container 阈值。 */}
-      <section className="@max-[176px]:hidden mb-2 px-1">
-        <div className="flex h-8 items-center justify-between px-2 text-[12px] font-semibold text-[hsl(var(--muted-foreground))]">
-          <span>分组</span>
-          <button
-            type="button"
-            className="rounded p-1 hover:bg-sidebar-item-hover"
-            title="新建分组"
-            onClick={() => setCreateGroupOpen(true)}
-          ><Plus size={14} /></button>
-        </div>
-        {chatGroupsPending ? <p className="px-2 text-[12px] text-[hsl(var(--muted-foreground))]">加载分组中…</p> : chatGroupsError ? <div className="px-2 text-[12px] text-[hsl(var(--muted-foreground))]"><p>分组加载失败</p><button type="button" onClick={() => void refetchChatGroups()} className="mt-1 rounded border border-[hsl(var(--border))] px-2 py-1">重试</button></div> : chatGroups.length ? <div className="max-h-64 space-y-0.5 overflow-y-auto">
-          {chatGroups.map((group) => <GroupSidebarItem
-            key={group.id}
-            group={group}
-            expanded={expandedGroupIds.has(group.id)}
-            onToggle={() => setExpandedGroupIds((current) => {
-              const next = new Set(current)
-              if (next.has(group.id)) next.delete(group.id)
-              else next.add(group.id)
-              return next
-            })}
-            onDropSession={(sessionId) => handleDropSession(sessionId, group.id)}
-            creatingGroupId={creatingGroupId}
-            onCreateSession={() => handleCreateSessionInGroup(group.id)}
-            active={location === `/chat/groups/${group.id}`}
-            renderSession={renderGroupSession}
-          />)}
-        </div> : <p className="px-2 text-[12px] text-[hsl(var(--muted-foreground))]">暂无分组</p>}
-      </section>
-
       <CreateChatGroupDialog
         open={createGroupOpen}
         onOpenChange={setCreateGroupOpen}
         onCreated={() => queryClient.invalidateQueries({ queryKey: ["chat-groups"] })}
       />
 
-      <section className="group/history flex min-h-0 flex-1 flex-col">
-        {allLoadedSessions.length > 0 ? (
-          <div
-            className={cn(
-              "flex h-8 shrink-0 items-center px-2 font-semibold text-[hsl(var(--muted-foreground))]",
-              SIDEBAR_SECONDARY_TEXT_CLASS,
-            )}
-          >
-            对话
-          </div>
-        ) : null}
-        <div ref={setScrollRoot} className="hover-scrollbar min-h-0 flex-1 overflow-y-auto pr-1">
-          {isPending ? (
-            <div className="space-y-1">
-              {Array.from({ length: 5 }).map((_, index) => (
-                <div
-                  key={`history-skeleton-${index}`}
-                  className="flex items-center gap-2 rounded-md px-2 py-2 animate-pulse"
-                  aria-hidden="true"
-                >
-                  <div className="h-4 w-4 shrink-0 rounded-full bg-sidebar-item-active" />
-                  <div className="h-3 flex-1 rounded bg-sidebar-item-active" />
-                </div>
-              ))}
-            </div>
-          ) : isError ? (
-            <div className={`px-2 py-2 text-[hsl(var(--muted-foreground))] ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>历史记录加载失败</div>
-          ) : allLoadedSessions.length > 0 ? (
-            <div className="space-y-2.5">
-              {visibleSessionCount === 0 ? (
-                <div className={`px-2 py-2 text-[hsl(var(--muted-foreground))] ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>
-                  暂无历史会话
-                </div>
-              ) : (
-                <>
-                  {groupedSessions.map((group) => (
-                    <div key={group.key}>
-                      <div
-                        className={cn(
-                          "flex items-center gap-1 px-2 pb-1 font-semibold text-[hsl(var(--muted-foreground))]",
-                          SIDEBAR_SECONDARY_TEXT_CLASS,
-                        )}
-                      >
-                        {group.key === "pinned" ? <Pin size={12} aria-hidden="true" /> : null}
-                        {group.label}
-                      </div>
-                      <div className="space-y-0.5">
-                        {group.sessions.map((session) => (
-                          <HomeSessionItem
-                            key={session.id}
-                            session={session}
-                            isActive={location === `/chat/${session.id}`}
-                            isEditing={editingSessionId === session.id}
-                            titleDraft={titleDraft}
-                            titleSaving={titleSaving}
-                            onNavigate={() => void navigate(`/chat/${session.id}`)}
-                            onBeginEdit={() => beginEditTitle(session)}
-                            onCancelEdit={cancelEditTitle}
-                            onDraftChange={setTitleDraft}
-                            onSaveTitle={() => saveTitle(session)}
-                            onTogglePin={() => handleTogglePin(session)}
-                            onConfirmDelete={(deleteWorkspace) =>
-                              handleConfirmDelete(session, deleteWorkspace)
-                            }
-                            moveOptions={chatGroups}
-                            currentGroupId={session.chat_group_id}
-                            onMove={(groupId) => handleMoveSession(session, groupId)}
-                          />
-                        ))}
-                      </div>
-                    </div>
-                  ))}
-                </>
-              )}
-              {hasNextPage ? <div ref={loadMoreRef} className="h-1" aria-hidden="true" /> : null}
-              {isFetchingNextPage ? (
-                <div className="flex items-center justify-center py-3 text-[hsl(var(--muted-foreground))]">
-                  <Loader2 size={14} className="animate-spin" />
-                </div>
-              ) : null}
-            </div>
-          ) : (
-            <div className={`px-2 py-2 text-[hsl(var(--muted-foreground))] ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>暂无历史会话</div>
-          )}
-        </div>
-      </section>
+      {conversationList}
 
       <div className="mt-2 pt-2">
         <SidebarUserFooter />

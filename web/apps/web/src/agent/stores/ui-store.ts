@@ -181,7 +181,9 @@ interface UiState extends ClientAwareState {
   rightPanelCollapsed: boolean
   activeRightTab: ActiveRightTab
   rightTabActivationId: number
+  /** Only follows file updates while the file panel is visible. */
   rightPanelAutoJump: boolean
+  filePreviewVisible: boolean
   rightPanelUnreadTabs: string[]
   /**
    * 聊天页侧栏展开/图标栏状态，以及"用户是否手动调整过侧栏折叠状态/文件区展开
@@ -429,6 +431,7 @@ export const useUiStore = create<UiState>()((set) => ({
   activeRightTab: "situation",
   rightTabActivationId: 0,
   rightPanelAutoJump: true,
+  filePreviewVisible: false,
   sidebarMode: storedSidebarPref?.sidebarMode ?? "expanded",
   desktopSidebarMode: storedSidebarPref?.sidebarMode ?? "expanded",
   desktopSidebarExpandedSize: storedSidebarPref?.expandedSize,
@@ -456,15 +459,7 @@ export const useUiStore = create<UiState>()((set) => ({
       activeRightTab: tab,
       rightTabActivationId: state.rightTabActivationId + 1,
     })),
-  // 不管调用方是设置里的勾选框、切换标签页的未读接管、还是激活产物，只要显式
-  // 写了这个值就清掉 autoJumpForcedOff——道理是这个标记的唯一意义是"当下这个
-  // false 值是不是折叠造成的、展开时该不该恢复暂存值"；只要 rightPanelAutoJump
-  // 被这个 action 重新写过，当下的值就已经是最新的事实，不该再被更早的暂存值
-  // 盖回去。真正需要"折叠时暂存、展开时恢复"的只有 forceAutoJumpOffForCollapse/
-  // restoreAutoJumpIfForcedOff 那条闭环自己，它们不经过这里。之前给设置勾选框
-  // 单独开过一个 setRightPanelAutoJumpFromUser，后来发现标签页/产物激活这些
-  // 入口也需要同样的行为——每个入口单独判断"算不算用户表态"只会不断漏，不如
-  // 把这条规则收到唯一的写入点上，调用方不用关心。
+  // 显式选择文件自动打开后，不再用折叠前的暂存值覆盖它。
   setRightPanelAutoJump: (enabled) => set({ rightPanelAutoJump: enabled, autoJumpForcedOff: false }),
   setSidebarMode: (mode) => set({ sidebarMode: mode }),
   // 调用方负责只在真的是桌面宽度下的用户操作时才传 true——窄屏（手机抽屉式

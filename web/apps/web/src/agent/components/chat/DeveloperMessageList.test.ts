@@ -503,7 +503,7 @@ describe("开发者模式消息块", () => {
 
     const container = document.createElement("div")
     container.innerHTML = html
-    const agentCard = detailsWithSummary(html, "派生子智能体")
+    const agentCard = detailsWithSummary(html, "子智能体")
     expect(agentCard?.open).toBe(false)
     expect(container.textContent).toContain("父智能体最终回复")
     expect(container.textContent).toContain("子智能体内部回复")
@@ -542,7 +542,7 @@ describe("开发者模式消息块", () => {
       }),
     ])
     expect(html).toContain("实时子智能体回复")
-    expect(detailsWithSummary(html, "派生子智能体")?.open).toBe(false)
+    expect(detailsWithSummary(html, "子智能体")?.open).toBe(false)
     useChatStore.setState({ agentLoops: {} })
   })
 
@@ -574,9 +574,9 @@ describe("开发者模式消息块", () => {
         }],
       }),
     ])
-    const card = detailsWithSummary(html, "派生子智能体")
+    const card = detailsWithSummary(html, "子智能体")
     expect(card?.open).toBe(true)
-    expect(html).toContain("派生子智能体 — 等待回答")
+    expect(html).toContain("等待回答")
   })
 
   it("流式 nested child loop 沿用已归属父 loop 的 Agent 调用", () => {
@@ -641,9 +641,9 @@ describe("开发者模式消息块", () => {
         tool_calls: [],
       }),
     ])
-    const card = detailsWithSummary(html, "派生子智能体")
+    const card = detailsWithSummary(html, "子智能体")
     expect(card?.open).toBe(true)
-    expect(html).toContain("派生子智能体 — 等待回答")
+    expect(html).toContain("等待回答")
   })
 
   it("不在界面标题或常驻信息中展示投影序号", () => {
@@ -1232,6 +1232,50 @@ describe("开发者模式新发言顶置", () => {
       container.remove()
       window.HTMLElement.prototype.scrollIntoView = originalScrollIntoView
       window.HTMLElement.prototype.getBoundingClientRect = originalGetBoundingClientRect
+    }
+  })
+})
+
+
+describe("子智能体卡片状态", () => {
+  function taskTurns(status: "pending" | "awaiting_answer" = "pending"): TurnProjection[] {
+    return [turn({
+      turn_id: "card-parent",
+      blocks: [{ type: "tool_use", tool_call_id: "card-agent", tool_name: "Agent", content: {} }],
+      tool_calls: [{ id: "card-agent", tool_name: "Agent", display_name: "Agent", arguments: '{"description":"核验数据"}', status }],
+    })]
+  }
+  it("尚未收到子轮次时就显示独立卡片", () => {
+    const html = renderDeveloperTurns(taskTurns())
+    expect(html).toContain('data-agent-card="running"')
+    expect(detailsWithSummary(html, "子智能体")?.open).toBe(false)
+    expect(detailsWithSummary(html, "子智能体")?.textContent).toContain("核验数据")
+  })
+  it("折叠标题持续显示最新动作", () => {
+    const turns = [...taskTurns(), turn({
+      turn_id: "card-child", loop_id: "card-child", parent_fork_tool_call_id: "card-agent", status: "streaming",
+      blocks: [{ type: "text", content: "正在核对最新一批数据" }],
+    })]
+    const card = detailsWithSummary(renderDeveloperTurns(turns), "子智能体")
+    expect(card?.open).toBe(false)
+    expect(card?.querySelector("summary")?.textContent).toContain("正在核对最新一批数据")
+  })
+  it("已提交答案的旧问题不再触发提问状态", () => {
+    const oldAnswers = useChatStore.getState().askAnswers
+    useChatStore.setState({ askAnswers: { "session-1": { "card-question": { selections: { 0: [0] }, custom: {} } } } })
+    const container = document.createElement("div")
+    const root = createRoot(container)
+    try {
+      const turns = [...taskTurns("awaiting_answer"), turn({
+        turn_id: "card-question-turn", loop_id: "card-child", parent_fork_tool_call_id: "card-agent", status: "paused",
+        blocks: [{ type: "tool_use", tool_call_id: "card-question", tool_name: "AskUserQuestion", content: { questions: [{ question: "选择范围", options: [{ label: "全部" }] }] } }],
+      })]
+      act(() => root.render(createElement(DeveloperMessageList, { sessionId: "session-1", turns, isViewer: false, isLoadingHistory: false, sessionStatus: "idle" })))
+      expect(container.querySelector('[data-agent-card="waiting_input"]')).toBeNull()
+      expect(container.querySelector<HTMLDetailsElement>("[data-agent-card]")?.open).toBe(false)
+    } finally {
+      act(() => root.unmount())
+      useChatStore.setState({ askAnswers: oldAnswers })
     }
   })
 })

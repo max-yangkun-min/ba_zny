@@ -968,8 +968,9 @@ export class SessionsResource {
     )
   }
 
-  listDir(sessionId: string, dirPath: string): Promise<FileEntry[]> {
-    return this.client.json("GET", `/api/sessions/${sessionId}/ls/${encodeURIComponent(dirPath)}`)
+  listDir(sessionId: string, dirPath: string, showHidden = false): Promise<FileEntry[]> {
+    const query = showHidden ? "?show_hidden=true" : ""
+    return this.client.json("GET", `/api/sessions/${sessionId}/ls/${encodeURIComponent(dirPath)}${query}`)
   }
 
   async countFiles(sessionId: string, dirPath = ""): Promise<number> {

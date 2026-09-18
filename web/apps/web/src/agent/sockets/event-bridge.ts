@@ -50,7 +50,6 @@ import {
 } from "./startup-connection-gate"
 import { agentSocket, setAgentSocket } from "./socket-state"
 import {
-  isTaskEndNotificationType,
   loadTaskNotificationPrefs,
   setTaskNotificationIdentity,
   notifyTaskEvent,
@@ -1110,7 +1109,6 @@ export class AgentSocket {
             sessionId,
             update.turn,
             isReconnectReplay,
-            data.replayed === true,
           )
         } else if (update.kind === "workspace_changed") {
           notifyWorkspaceFilesChanged(sessionId, undefined, update.workspacePath)
@@ -1268,15 +1266,11 @@ export class AgentSocket {
                 : "Streaming finished",
         })
 
+        // Only the main chat run's two actionable terminal states notify users.
+        // Queue acknowledgements and replayed terminal events are not new completions.
         const notifyKind: TaskNotifyKind | null =
-          status === "paused"
-            ? "waiting_input"
-            : status === "failed"
-              ? "failed"
-              : status === "interrupted"
-                ? null
-                : "completed"
-        if (notifyKind && data?.replayed !== true) {
+          data?.status === "paused" ? "waiting_input" : data?.status === "completed" ? "completed" : null
+        if (notifyKind && !data?.queued && data?.replayed !== true) {
           notifyTaskEvent({
             sessionId,
             kind: notifyKind,
@@ -1651,7 +1645,6 @@ export class AgentSocket {
     sessionId: string,
     turn: TurnProjection,
     suppressPlanReveal = false,
-    isReplay = false,
   ) {
     for (const block of turn.blocks) {
       if (block.type === "tool_result" && isOomResult(block.content)) {
@@ -1752,13 +1745,7 @@ export class AgentSocket {
         .sessions.find((session) => session.id === sessionId && session.solution_id === "app-dev")
       if (isAppDevApplicationPreview(ui, Boolean(appDevSession))) {
         const uiStore = useUiStore.getState()
-        if (uiStore.rightPanelAutoJump) {
-          uiStore.clearRightPanelTabUnread("vibe-preview")
-          uiStore.setActiveRightTab("vibe-preview")
-          if (uiStore.rightPanelCollapsed) uiStore.setRightPanelCollapsed(false)
-        } else {
-          uiStore.markRightPanelTabUnread("vibe-preview")
-        }
+        uiStore.markRightPanelTabUnread("vibe-preview")
         invalidateAppDevPreview(sessionId)
         continue
       }
@@ -1774,14 +1761,11 @@ export class AgentSocket {
       )
     }
 
-    for (const [blockIndex, block] of turn.blocks.entries()) {
+    for (const block of turn.blocks) {
       if (block.type !== "system_notification" || !isRecord(block.content)) {
         continue
       }
-      this._applySystemNotification(sessionId, turn.loop_id, block.content as SystemNotification, {
-        isReplay,
-        dedupeKey: `${sessionId}:${turn.id}:${blockIndex}`,
-      })
+      this._applySystemNotification(sessionId, turn.loop_id, block.content as SystemNotification)
     }
 
     for (const toolCall of turn.tool_calls) {
@@ -1850,10 +1834,7 @@ export class AgentSocket {
     )
   }
 
-  /** agent 一旦在沙盒里跑 `chrome ...`（操作内置浏览器）就自动把右侧面板切到
-   *  「浏览器」标签，让用户围观。与文件预览共用 rightTabActivationId → 谁最后发生
-   *  谁占据面板，不再是文件单向碾压。用户手动切走别的标签会关掉 rightPanelAutoJump
-   *  （见 RightPanel.setTab），此后浏览器活动只标未读、不再抢占。
+  /** 浏览器活动只标记未读，不改变用户选中的页签。
    *
    *  `chrome shutdown` 排除在外，不触发跳转也不标未读：这条命令的意图是关闭
    *  浏览器省资源，把面板重新拽出来、重新连上镜像流（viewers 从 0 变回 >0）
@@ -1865,7 +1846,7 @@ export class AgentSocket {
    *  变成复合命令、不再是纯 shutdown 时，后续每次调用都会被最上面那行 dedupe
    *  提前拦掉，永远评估不到最新的参数——历史记录一次性加载完整参数、不会有
    *  这个"中途只看到一半"的问题，于是流式和历史对同一条最终命令算出不同结果，
-   *  违反"流式与历史必须产生相同结果"这条不变量。只有真的要展开面板时才标
+   *  违反"流式与历史必须产生相同结果"这条不变量。只有确认有浏览器活动时才标
    *  去重，命中 shutdown 分支时不标，让后续参数增量继续重新判断。 */
   private _maybeRevealBrowserPanel(toolCall: { id: string; arguments?: string }) {
     if (this.browserRevealedToolCalls.has(toolCall.id)) return
@@ -1873,20 +1854,11 @@ export class AgentSocket {
     if (isAgentBrowserShutdownToolCall(toolCall.arguments)) return
     this.browserRevealedToolCalls.add(toolCall.id)
     const uiStore = useUiStore.getState()
-    if (uiStore.rightPanelAutoJump) {
-      uiStore.clearRightPanelTabUnread("browser")
-      uiStore.setActiveRightTab("browser")
-      // agent 开始操作浏览器时，若右侧面板是收起的，自动展开，让用户直接看到镜像
-      // （否则自动跳转到「浏览器」标签但面板收着，等于没跳）。
-      if (uiStore.rightPanelCollapsed) uiStore.setRightPanelCollapsed(false)
-    } else {
-      uiStore.markRightPanelTabUnread("browser")
-    }
+    uiStore.markRightPanelTabUnread("browser")
   }
 
   /** 同 _maybeRevealBrowserPanel，只是判据换成 `computer launch`（启动通用应用
-   *  镜像）、目标标签换成「app-mirror」。两者并列、互不影响——一次对话里agent
-   *  可能既操作过浏览器又启动过应用镜像，谁最后发生谁占据面板。
+   *  镜像）、未读提示的目标标签换成「app-mirror」。
    *
    *  用户已经把「电脑镜像」拿到独立窗口里看着时（AppMirrorViewer 的「新窗口
    *  打开」按钮，见 popup-registry.ts）跳过：独立窗口和面板标签是两块完全
@@ -1912,18 +1884,12 @@ export class AgentSocket {
     // "unknown"（result 缺失，见 classifyAgentComputerLaunchOutcome 头注释）
     // 正常不会出现在实时流里——这条 tool_call 是刚跑完、还没被压缩过的，
     // result 应该是完整的；真出现了大概率是别的异常。跟 RightPanel.tsx 的
-    // 历史标签页展示不同，这里决定的是"要不要自动把用户跳过去"，证据不足时
-    // 保守起见不跳转，不能反过来按"succeeded"处理。
+    // 历史标签页展示不同，这里决定的是"要不要提示用户有新画面"，证据不足时
+    // 保守起见不提示，不能反过来按"succeeded"处理。
     if (outcome === "failed" || outcome === "unknown") return
     if (isAppMirrorPopupOpen(sessionId)) return
     const uiStore = useUiStore.getState()
-    if (uiStore.rightPanelAutoJump) {
-      uiStore.clearRightPanelTabUnread("app-mirror")
-      uiStore.setActiveRightTab("app-mirror")
-      if (uiStore.rightPanelCollapsed) uiStore.setRightPanelCollapsed(false)
-    } else {
-      uiStore.markRightPanelTabUnread("app-mirror")
-    }
+    uiStore.markRightPanelTabUnread("app-mirror")
   }
 
   private _notifySandboxOom(sessionId: string, key: string) {
@@ -1988,7 +1954,6 @@ export class AgentSocket {
     sessionId: string,
     loopId: string,
     notification: SystemNotification,
-    options?: { isReplay?: boolean; dedupeKey?: string },
   ) {
     const notificationType = notification.notification_type ?? "system_notification"
     const title = notification.title ?? notificationType
@@ -2012,20 +1977,6 @@ export class AgentSocket {
       detail,
       loopName: loopId,
     })
-
-    if (
-      !options?.isReplay &&
-      (status === "done" || status === "error") &&
-      isTaskEndNotificationType(notificationType, isRecord(notification.metadata) ? notification.metadata.run_status : undefined)
-    ) {
-      notifyTaskEvent({
-        sessionId,
-        kind: status === "error" ? "failed" : "completed",
-        title,
-        detail,
-        dedupeKey: options?.dedupeKey,
-      })
-    }
 
     if (notificationType !== "bg:started" || !isRecord(notification.metadata)) {
       return

@@ -16,7 +16,7 @@ import {
   HelpCircle,
 } from "lucide-react"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
-import { useTypewriterReveal } from "@blade-hq/agent-react"
+import { AgentTaskCard, type AgentTaskStatus, useTypewriterReveal } from "@blade-hq/agent-react"
 import { contextProjectionData, getContextDisplayState, getContextGroupDisplayState, groupAdjacentContextRuns, isHiddenInternalMessage, type ResultFeedback as SavedResultFeedback } from "@blade-hq/agent-client"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
 import { AskUserQuestionBlock, parseAskUserQuestion } from "./AskUserQuestionBlock"
@@ -532,6 +532,21 @@ function buildDeveloperRows(rootTurns: TurnProjection[]): DeveloperRow[] {
 }
 
 
+function toolsForTurn(turn: TurnProjection): Map<string, ToolCallInfo> {
+  const toolCalls = new Map(turn.tool_calls.map((toolCall) => [toolCall.id, toolCallFromProjection(toolCall)]))
+  for (const block of turn.blocks) {
+    if (block.type === "tool_use" && block.tool_call_id && !toolCalls.has(block.tool_call_id)) {
+      toolCalls.set(block.tool_call_id, toolCallFromBlock(block))
+    }
+  }
+  return toolCalls
+}
+
+function isPendingQuestion(tool: ToolCallInfo, turn: TurnProjection, answers?: Record<string, AskUserAnswerData>): boolean {
+  return formatToolName(tool.name) === "AskUserQuestion" && !answers?.[tool.id] &&
+    (tool.status === "awaiting_answer" || (tool.status === "pending" && turn.status === "paused"))
+}
+
 function TurnTimeline({
   turn,
   sessionId,
@@ -580,12 +595,7 @@ function TurnTimeline({
   }
   if (turn.role === "user") return <UserEvent turn={turn} />
 
-  const toolCalls = new Map(turn.tool_calls.map((toolCall) => [toolCall.id, toolCallFromProjection(toolCall)]))
-  for (const block of turn.blocks) {
-    if (block.type === "tool_use" && block.tool_call_id && !toolCalls.has(block.tool_call_id)) {
-      toolCalls.set(block.tool_call_id, toolCallFromBlock(block))
-    }
-  }
+  const toolCalls = toolsForTurn(turn)
   const renderedTools = new Set<string>()
   const events: React.ReactNode[] = []
   for (const [index, block] of turn.blocks.entries()) {
@@ -611,7 +621,7 @@ function TurnTimeline({
         renderedTools.add(toolCall.id)
         const childTurns = childTurnsByToolCallId.get(toolCall.id) ?? []
         events.push(
-          childTurns.length > 0 && formatToolName(toolCall.name) === "Agent" ? (
+          formatToolName(toolCall.name) === "Agent" ? (
             <DeveloperAgentEvent
               key={`${turn.turn_id}-agent-${toolCall.id}`}
               turnId={turn.turn_id}
@@ -646,7 +656,7 @@ function TurnTimeline({
     if (renderedTools.has(toolCall.id) || formatToolName(toolCall.name) === "AskUserQuestion") continue
     const childTurns = childTurnsByToolCallId.get(toolCall.id) ?? []
     events.push(
-      childTurns.length > 0 && formatToolName(toolCall.name) === "Agent" ? (
+      formatToolName(toolCall.name) === "Agent" ? (
         <DeveloperAgentEvent
           key={`${turn.turn_id}-agent-${toolCall.id}`}
           turnId={turn.turn_id}
@@ -698,44 +708,77 @@ function DeveloperAgentEvent({
   childTurnsByToolCallId: ReadonlyMap<string, TurnProjection[]>
 }) {
   const description = getToolDescription(toolCall) || "子智能体"
-  const hasAwaitingAnswer = childTurns.some((turn) =>
-    turn.tool_calls.some((childToolCall) => childToolCall.status === "awaiting_answer") ||
-    (turn.status === "paused" && (
-      turn.tool_calls.some((childToolCall) => childToolCall.status === "pending") ||
-      turn.blocks.some((block) => block.type === "tool_use" && formatToolName(block.tool_name ?? "") === "AskUserQuestion")
-    )),
-  )
-  const [open, setOpen] = useState(hasAwaitingAnswer)
-  useEffect(() => {
-    if (hasAwaitingAnswer) setOpen(true)
-  }, [hasAwaitingAnswer])
+  const pendingQuestion = childTurns.flatMap((turn) => [...toolsForTurn(turn).values()]
+    .filter((tool) => isPendingQuestion(tool, turn, askAnswers)))[0]
+  const pendingQuestionData = pendingQuestion
+    ? parseAskUserQuestion(typeof pendingQuestion.result === "string" ? pendingQuestion.result : null) ?? parseAskUserQuestion(pendingQuestion.arguments)
+    : null
+  const hasAwaitingAnswer = Boolean(pendingQuestion) || (childTurns.length === 0 && toolCall.status === "awaiting_answer")
+  const status: AgentTaskStatus = hasAwaitingAnswer ? "waiting_input"
+    : toolCall.status === "error" ? "failed"
+    : toolCall.status === "cancelled" ? "cancelled"
+    : toolCall.status === "pending" || toolCall.status === "awaiting_answer" ? "running" : "completed"
+  let activity = status === "running" ? "正在准备任务…" : undefined
+  for (const turn of [...childTurns].reverse()) {
+    if (turn.role !== "assistant") continue
+    const tools = toolsForTurn(turn)
+    for (const block of [...turn.blocks].reverse()) {
+      if (block.type === "tool_use" && block.tool_call_id) {
+        const tool = tools.get(block.tool_call_id)
+        if (tool) activity = [developerToolLabel(tool), getToolDescription(tool)].filter(Boolean).join(" · ")
+      } else if (block.type === "text") {
+        activity = formatDeveloperContent(block.content).replace(/\s+/g, " ").trim().slice(0, 180) || activity
+      } else if (block.type === "thinking") {
+        activity = "正在思考下一步…"
+      }
+      if (activity && activity !== "正在准备任务…") break
+    }
+    if (!turn.blocks.length && tools.size > 0) {
+      const latest = [...tools.values()].at(-1)!
+      activity = [developerToolLabel(latest), getToolDescription(latest)].filter(Boolean).join(" · ")
+    }
+    if (activity && activity !== "正在准备任务…") break
+  }
+  if (pendingQuestion) {
+    activity = pendingQuestionData?.questions[0]?.question || "需要你的回复才能继续"
+  }
   return (
-    <details
-      open={open}
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-      data-list-record-id={toolRecordId(turnId, toolCall.id)}
-      className="group py-1.5 scroll-mt-4"
+    <AgentTaskCard
+      title={description}
+      status={status}
+      activity={activity}
+      recordId={toolRecordId(turnId, toolCall.id)}
     >
-      <summary className="flex cursor-pointer list-none items-center gap-2 text-sm leading-6 [&::-webkit-details-marker]:hidden">
-        <Bot size={16} className="shrink-0 text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
-        <span className="min-w-0 truncate font-medium text-[hsl(var(--foreground))]">派生子智能体{hasAwaitingAnswer ? " — 等待回答" : ""}</span>
-        <span className="min-w-0 truncate text-[hsl(var(--muted-foreground))]">· {description}</span>
-      </summary>
-      <div className="ml-6 mt-1.5 border-l border-[hsl(var(--border)/0.55)] pl-3">
-        {childTurns.map((childTurn) => (
-          <TurnTimeline
-            key={childTurn.turn_id}
-            turn={childTurn}
-            sessionId={sessionId}
-            isViewer={isViewer}
-            sessionStatus={sessionStatus}
-            askAnswers={askAnswers}
-            onAnswer={onAnswer}
-            childTurnsByToolCallId={childTurnsByToolCallId}
-          />
-        ))}
-      </div>
-    </details>
+      {pendingQuestion && pendingQuestionData ? (
+        <AskUserQuestionBlock
+          data={pendingQuestionData}
+          answered={false}
+          toolCallId={pendingQuestion.id}
+          sessionStatus={sessionStatus ?? ""}
+          onAnswer={isViewer ? undefined : onAnswer}
+        />
+      ) : null}
+      {childTurns.length === 0 ? (
+        <div className="whitespace-pre-wrap break-words text-xs text-[hsl(var(--muted-foreground))]">
+          {toolCall.result != null ? formatDeveloperContent(toolCall.result) : status === "waiting_input" ? "等待你的回复…" : status === "running" ? "子智能体正在启动…" : "暂无执行结果。"}
+        </div>
+      ) : childTurns.map((childTurn) => (
+        <TurnTimeline
+          key={childTurn.turn_id}
+          turn={pendingQuestionData && pendingQuestion ? {
+            ...childTurn,
+            blocks: childTurn.blocks.filter((block) => block.tool_call_id !== pendingQuestion.id),
+            tool_calls: childTurn.tool_calls.filter((tool) => tool.id !== pendingQuestion.id),
+          } : childTurn}
+          sessionId={sessionId}
+          isViewer={isViewer}
+          sessionStatus={sessionStatus}
+          askAnswers={askAnswers}
+          onAnswer={onAnswer}
+          childTurnsByToolCallId={childTurnsByToolCallId}
+        />
+      ))}
+    </AgentTaskCard>
   )
 }
 

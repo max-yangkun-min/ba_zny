@@ -28,6 +28,8 @@ beforeEach(() => {
     rightPanelUnreadTabs: [],
     rightPanelCollapsed: false,
     rightPanelAutoJump: true,
+    filePreviewVisible: true,
+    activeRightTab: "preview",
   })
 })
 

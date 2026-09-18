@@ -49,6 +49,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   mocks.getUserPreference.mockResolvedValue(null)
   setHidden(false)
+  window.history.replaceState(null, "", "/")
 })
 
 afterEach(() => {
@@ -65,22 +66,60 @@ describe("notifyTaskEvent", () => {
     expect(title).toBe("月度报表")
     expect(options.description).toContain("任务已完成")
     expect(options.action.label).toBe("查看")
+    expect(options.id).toBe("task-status:s1")
+  })
+
+  it.each(["/chat/s1?right_panel=files", "/p/200/chat/s1", "/sol/general/sess/s1"])(
+    "skips completion for the foreground session at %s and consumes duplicates", async (path) => {
+      window.history.replaceState(null, "", path)
+      const mod = await loadModule()
+      mod.notifyTaskEvent({ sessionId: "s1", kind: "completed", dedupeKey: "seen" })
+      await flush()
+      expect(mocks.toastSuccess).not.toHaveBeenCalled()
+      window.history.replaceState(null, "", "/chat/s2")
+      mod.notifyTaskEvent({ sessionId: "s1", kind: "completed", dedupeKey: "seen" })
+      await flush()
+      expect(mocks.toastSuccess).not.toHaveBeenCalled()
+      mod.notifyTaskEvent({ sessionId: "s1", kind: "completed", dedupeKey: "new-run" })
+      await flush()
+      expect(mocks.toastSuccess).toHaveBeenCalledOnce()
+    },
+  )
+
+  it("still notifies when the same session is in a background tab", async () => {
+    window.history.replaceState(null, "", "/chat/s1")
+    setHidden(true)
+    const mod = await loadModule()
+    mod.notifyTaskEvent({ sessionId: "s1", kind: "completed" })
+    await flush()
+    expect(mocks.toastSuccess).toHaveBeenCalledOnce()
+    mod.setTaskNotificationIdentity(null) // Stop the background title timer.
+  })
+
+  it("keeps waiting-for-reply reminders on the current session", async () => {
+    window.history.replaceState(null, "", "/chat/s1")
+    const mod = await loadModule()
+    mod.notifyTaskEvent({ sessionId: "s1", kind: "waiting_input" })
+    await flush()
+    expect(mocks.toastInfo).toHaveBeenCalledOnce()
   })
 
   it("suppresses everything when disabled", async () => {
     const mod = await loadModule()
     mod.configureTaskNotifications({ enabled: false })
-    mod.notifyTaskEvent({ sessionId: "s1", kind: "failed" })
+    mod.notifyTaskEvent({ sessionId: "s1", kind: "completed" })
     await flush()
     expect(mocks.toastError).not.toHaveBeenCalled()
+    expect(mocks.toastSuccess).not.toHaveBeenCalled()
+    expect(mocks.toastInfo).not.toHaveBeenCalled()
   })
 
-  it("uses error/info variants per kind", async () => {
+  it("uses success/info variants for the two main task outcomes", async () => {
     const mod = await loadModule()
-    mod.notifyTaskEvent({ sessionId: "s1", kind: "failed" })
+    mod.notifyTaskEvent({ sessionId: "s1", kind: "completed" })
     mod.notifyTaskEvent({ sessionId: "s1", kind: "waiting_input" })
     await flush()
-    expect(mocks.toastError).toHaveBeenCalledTimes(1)
+    expect(mocks.toastSuccess).toHaveBeenCalledTimes(1)
     expect(mocks.toastInfo).toHaveBeenCalledTimes(1)
   })
 
@@ -117,20 +156,6 @@ describe("notifyTaskEvent", () => {
     await flush()
     expect(mocks.getUserPreference).toHaveBeenCalledTimes(4)
     expect(mocks.toastSuccess).not.toHaveBeenCalled()
-  })
-})
-
-describe("isTaskEndNotificationType", () => {
-  it("only treats task-ending notification types as completion", async () => {
-    const { isTaskEndNotificationType } = await loadModule()
-    expect(isTaskEndNotificationType("agent:end")).toBe(true)
-    expect(isTaskEndNotificationType("bg:tasks_completed")).toBe(true)
-    expect(isTaskEndNotificationType("scenario:init_script_failed")).toBe(false)
-    // P2 回归：创建项目/切换目录也用 done，但不代表任务完成。
-    expect(isTaskEndNotificationType("workspace_change")).toBe(false)
-    expect(isTaskEndNotificationType("agent:start")).toBe(false)
-    expect(isTaskEndNotificationType("bg:started")).toBe(false)
-    expect(isTaskEndNotificationType("system_notification")).toBe(false)
   })
 })
 
@@ -200,9 +225,4 @@ it.each(["reject", "pending"])("系统偏好 %s 不阻塞站内提醒", async (f
   await flush()
   expect(mocks.toastSuccess).toHaveBeenCalledOnce()
   expect(mod.isSystemNotifyEnabled()).toBe(false)
-})
-
-it.each(["paused", "cancelled", "interrupted"])("子任务 %s 不当作成功完成", async (status) => {
-  const mod = await loadModule()
-  expect(mod.isTaskEndNotificationType("agent:end", status)).toBe(false)
 })

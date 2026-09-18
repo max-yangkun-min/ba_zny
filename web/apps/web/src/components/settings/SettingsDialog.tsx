@@ -102,6 +102,7 @@ export function SettingsDialog({
   const [groupNavIntoStore, setGroupNavIntoStore] = useState(false)
   const [taskNotifyEnabled, setTaskNotifyEnabled] = useState(true)
   const [systemNotifyEnabled, setSystemNotifyEnabled] = useState(false)
+  const [requestingSystemNotify, setRequestingSystemNotify] = useState(false)
   const [renderModeDraft, setRenderModeDraft] = useState(currentRenderMode)
   const [isSavingConfig, setIsSavingConfig] = useState(false)
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false)
@@ -195,6 +196,7 @@ export function SettingsDialog({
   }, [open, browserUrl, currentRenderMode])
 
   const handleSavePreferences = async () => {
+    if (requestingSystemNotify) return
     setIsSavingConfig(true)
     try {
       await saveConfig({ browserUrl: browserUrlDraft.trim() })
@@ -248,11 +250,19 @@ export function SettingsDialog({
       markPreferenceTouched("systemNotify", false, setSystemNotifyEnabled)
       return
     }
-    const granted = await requestSystemNotifyPermission()
-    if (granted) {
-      markPreferenceTouched("systemNotify", true, setSystemNotifyEnabled)
-    } else {
-      toast.error("浏览器未授权通知权限，无法开启系统级通知")
+    if (requestingSystemNotify) return
+    const session = preferenceOpenSessionRef.current
+    setRequestingSystemNotify(true)
+    try {
+      const granted = await requestSystemNotifyPermission()
+      if (!preferenceWasOpenRef.current || session !== preferenceOpenSessionRef.current) return
+      if (granted) {
+        markPreferenceTouched("systemNotify", true, setSystemNotifyEnabled)
+      } else {
+        toast.error("尚未获得通知权限。请重新开启，并在浏览器提示中点击“允许”。")
+      }
+    } finally {
+      setRequestingSystemNotify(false)
     }
   }
 
@@ -406,6 +416,7 @@ export function SettingsDialog({
                   markPreferenceTouched("taskNotify", value, setTaskNotifyEnabled)
                 }
                 systemNotifyEnabled={systemNotifyEnabled}
+                requestingSystemNotify={requestingSystemNotify}
                 onSystemNotifyChange={handleSystemNotifyChange}
                 renderModeDraft={renderModeDraft}
                 setRenderModeDraft={setRenderModeDraft}
@@ -698,6 +709,7 @@ interface GeneralPanelProps {
   setGroupNavIntoStore: (value: boolean) => void
   taskNotifyEnabled: boolean
   setTaskNotifyEnabled: (value: boolean) => void
+  requestingSystemNotify: boolean
   systemNotifyEnabled: boolean
   onSystemNotifyChange: (checked: boolean) => void
   renderModeDraft: "developer" | "normal" | "lite"
@@ -722,6 +734,7 @@ function GeneralPanel(props: GeneralPanelProps) {
     setGroupNavIntoStore,
     taskNotifyEnabled,
     setTaskNotifyEnabled,
+    requestingSystemNotify,
     systemNotifyEnabled,
     onSystemNotifyChange,
     renderModeDraft,
@@ -818,6 +831,7 @@ function GeneralPanel(props: GeneralPanelProps) {
           taskNotifyEnabled={taskNotifyEnabled}
           setTaskNotifyEnabled={setTaskNotifyEnabled}
           systemNotifyEnabled={systemNotifyEnabled}
+          requestingSystemNotify={requestingSystemNotify}
           onSystemNotifyChange={onSystemNotifyChange}
           disabled={configLoading || isSavingConfig}
         />
@@ -837,7 +851,7 @@ function GeneralPanel(props: GeneralPanelProps) {
         <button
           type="button"
           onClick={onSave}
-          disabled={configLoading || isSavingConfig}
+          disabled={configLoading || isSavingConfig || requestingSystemNotify}
           className="rounded-md bg-[hsl(var(--primary))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--primary-foreground))] transition-colors hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
         >
           保存
@@ -930,12 +944,14 @@ function DisplayModeSettings({
 function TaskNotifySettings({
   taskNotifyEnabled,
   setTaskNotifyEnabled,
+  requestingSystemNotify,
   systemNotifyEnabled,
   onSystemNotifyChange,
   disabled,
 }: {
   taskNotifyEnabled: boolean
   setTaskNotifyEnabled: (value: boolean) => void
+  requestingSystemNotify: boolean
   systemNotifyEnabled: boolean
   onSystemNotifyChange: (checked: boolean) => void
   disabled: boolean
@@ -957,7 +973,7 @@ function TaskNotifySettings({
         <span>
           <span className="block text-sm text-[hsl(var(--foreground))]">任务完成时提醒我</span>
           <span className="mt-0.5 block text-xs leading-5 text-[hsl(var(--muted-foreground))]">
-            任务完成、运行失败或需要回复时弹出站内提醒；页面在后台时同时闪烁标题、标记图标并播放提示音。
+            仅在任务完成或等待你回复时提醒；后台任务的进度和完成状态不提醒。
           </span>
         </span>
         <input
@@ -974,12 +990,21 @@ function TaskNotifySettings({
           <span className="mt-0.5 block text-xs leading-5 text-[hsl(var(--muted-foreground))]">
             {systemHint}
           </span>
+          <span aria-live="polite" className="mt-1 block text-xs leading-5 text-[hsl(var(--primary))]">
+            {requestingSystemNotify ? (
+              <span className="inline-flex items-start gap-1.5">
+                <Loader2 size={14} aria-hidden="true" className="mt-0.5 shrink-0 motion-safe:animate-spin" />
+                正在等待通知授权…请在 Chrome 等浏览器弹出的通知权限提示中点击“允许”。若未看到弹窗，请查看地址栏旁的通知图标。
+              </span>
+            ) : null}
+          </span>
         </span>
         <input
           type="checkbox"
           checked={systemNotifyEnabled && systemSupported && Notification.permission === "granted"}
           onChange={(event) => onSystemNotifyChange(event.target.checked)}
-          disabled={disabled || !systemSupported || systemDenied}
+          aria-busy={requestingSystemNotify}
+          disabled={disabled || requestingSystemNotify || !systemSupported || systemDenied}
           className="mt-0.5 h-4 w-4 shrink-0 rounded border-[hsl(var(--border))]"
         />
       </label>

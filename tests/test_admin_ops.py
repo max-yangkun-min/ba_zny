@@ -101,3 +101,11 @@ def test_merging_tag_into_itself_is_rejected_without_deleting_links(tmp_path, us
     with store._sessionmaker() as db:
         assert db.get(OpsTag, tag_id) is not None
         assert db.get(OpsSessionTag, (batch.id, "s1", tag_id)) is not None
+
+
+def test_warm_cache_still_requires_admin(tmp_path, user_db: UserDB, monkeypatch) -> None:
+    store = OperationsAnalyticsStore(tmp_path / "sessions.db")
+    client = _client(store, user_db, monkeypatch)
+    assert client.get("/api/admin/ops/tasks").status_code == 200
+    client.app.dependency_overrides[deps.get_current_auth] = lambda: _auth("other-user")
+    assert client.get("/api/admin/ops/tasks").status_code == 403

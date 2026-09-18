@@ -118,10 +118,14 @@ function seedMessagesWithToolCommands(sessionId: string, commands: string[]) {
   useChatStore.getState().setTurns(sessionId, [turn])
 }
 
-async function renderPanel() {
+async function renderPanel(workspace = false) {
   const content = (
     <QueryClientProvider client={queryClient}>
-      <RightPanel />
+      <RightPanel
+        workspaceMode={workspace}
+        workspaceInitialTab={workspace ? "files" : undefined}
+        extraTabs={workspace ? [{ id: "git", label: "版本记录", render: () => null }] : undefined}
+      />
     </QueryClientProvider>
   )
   await act(async () => {
@@ -277,11 +281,8 @@ describe("RightPanel 电脑镜像标签页出现条件", () => {
     expect(appMirrorTabButton()).toBeTruthy()
   })
 
-  it("运行时状态兜底命中 running:true 时，右侧面板应该自动跳转到「电脑镜像」标签，不能只让标签出现、留用户停在原地", async () => {
-    // 覆盖"标签存不存在"和"要不要自动跳转"这两处判定必须用同一个兜底信号堵上
-    // 的场景——event-bridge.ts 的实时事件流识别不了间接调用，不会触发跳转，
-    // RightPanel 这边收到运行时状态后要自己补上这一跳，否则用户停在原来的
-    // 标签（比如"浏览器"）看不到 Warlock 画面，跟本轮真实复现的现象一致。
+  it("运行时发现电脑镜像只标记未读，不抢占当前页签", async () => {
+    // 文件开关不再让运行时探测抢占浏览器页签。
     const sessionId = "session-app-mirror-auto-jump"
     seedSession(sessionId)
     seedMessagesWithToolCommands(sessionId, [
@@ -297,7 +298,8 @@ describe("RightPanel 电脑镜像标签页出现条件", () => {
 
     await renderPanel()
 
-    expect(useUiStore.getState().activeRightTab).toBe("app-mirror")
+    expect(useUiStore.getState().activeRightTab).toBe("browser")
+    expect(useUiStore.getState().rightPanelUnreadTabs).toContain("app-mirror")
   })
 
   it("用户已经把电脑镜像拿到独立窗口里看着时，运行时状态命中 running:true 不应该抢面板当前标签", async () => {
@@ -693,5 +695,27 @@ describe("电脑镜像探测的过载退避", () => {
     expect(signals[1].aborted).toBe(false)
     await act(async () => { root.render(null) })
     expect(signals[1].aborted).toBe(true)
+  })
+})
+
+
+describe("文件自动打开偏好", () => {
+  it.each([true, false])("切换工作区页签后保留开关选择 %s", async (enabled) => {
+    seedSession("file-auto-open")
+    useUiStore.setState({ rightPanelAutoJump: enabled, artifacts: [], activeArtifactIndex: -1 })
+    await renderPanel(true)
+    const toggle = () => container.querySelector<HTMLInputElement>('input[role="switch"]')
+    expect(toggle()?.checked).toBe(enabled)
+    expect(useUiStore.getState().filePreviewVisible).toBe(true)
+    expect(container.querySelector(".right-panel-actions input")).toBeNull()
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="版本记录"]')!.click())
+    expect(useUiStore.getState().rightPanelAutoJump).toBe(enabled)
+    expect(useUiStore.getState().filePreviewVisible).toBe(false)
+    expect(toggle()).toBeNull()
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="文件"]')!.click())
+    expect(toggle()?.checked).toBe(enabled)
+    expect(useUiStore.getState().filePreviewVisible).toBe(true)
+    await act(async () => toggle()!.click())
+    expect(useUiStore.getState().rightPanelAutoJump).toBe(!enabled)
   })
 })

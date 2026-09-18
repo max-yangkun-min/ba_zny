@@ -894,6 +894,11 @@ class ChatOrchestrator:
         session_info = self._session_manager.index.get(request.session_id)
         if session_info is None:
             raise ValueError(f"Session '{request.session_id}' not found")
+        if session_info.initiator is None:
+            await asyncio.to_thread(
+                self._session_manager.index.record_initiator,
+                request.session_id, "sdk" if request.headless else "ui",
+            )
         effective_compaction_ratio = resolve_compaction_ratio(
             request.compaction_ratio,
             session_info,

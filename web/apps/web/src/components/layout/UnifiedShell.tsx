@@ -418,6 +418,7 @@ export function UnifiedShell({
               onToggleMode={toggleSidebar}
               installGlobalShortcuts={false}
               isHoverPeekOverlay
+              isVisible={isHoverPeeking}
               expandedGroupIds={expandedGroupIds}
               onExpandedGroupIdsChange={setExpandedGroupIds}
             />

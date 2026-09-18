@@ -22,6 +22,12 @@ export function FilePreviewTab({
 }) {
   const artifacts = useUiStore((state) => state.artifacts)
   const activeIndex = useUiStore((state) => state.activeArtifactIndex)
+  const autoOpenFiles = useUiStore((state) => state.rightPanelAutoJump)
+  const setAutoOpenFiles = useUiStore((state) => state.setRightPanelAutoJump)
+  useEffect(() => {
+    useUiStore.setState({ filePreviewVisible: true })
+    return () => useUiStore.setState({ filePreviewVisible: false })
+  }, [])
   const [treeOpen, setTreeOpen] = useState(false)
   const [treePinned, setTreePinned] = useState(!compactLayout)
   const [browseLocation, setBrowseLocation] = useState<BrowseLocation>("workspace")
@@ -104,10 +110,11 @@ export function FilePreviewTab({
           <button
             type="button"
             onClick={() => setBrowseLocation("workspace")}
-            className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-md px-2 py-1 transition-colors ${
+            aria-pressed={browseLocation === "workspace"}
+            className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-md border px-2 py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] ${
               browseLocation === "workspace"
-                ? "bg-[hsl(var(--background))] text-[hsl(var(--foreground))]"
-                : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+                ? "border-[hsl(var(--primary))]/30 bg-[hsl(var(--primary))]/10 font-semibold text-[hsl(var(--primary))]"
+                : "border-transparent text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
             }`}
           >
             <FolderTree size={12} />
@@ -116,10 +123,11 @@ export function FilePreviewTab({
           <button
             type="button"
             onClick={() => setBrowseLocation("home")}
-            className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-md px-2 py-1 transition-colors ${
+            aria-pressed={browseLocation === "home"}
+            className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-md border px-2 py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] ${
               browseLocation === "home"
-                ? "bg-[hsl(var(--background))] text-[hsl(var(--foreground))]"
-                : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+                ? "border-[hsl(var(--primary))]/30 bg-[hsl(var(--primary))]/10 font-semibold text-[hsl(var(--primary))]"
+                : "border-transparent text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
             }`}
           >
             <Monitor size={12} />
@@ -149,6 +157,23 @@ export function FilePreviewTab({
           </button>
         )}
       </div>
+      <label
+        className="flex shrink-0 cursor-pointer items-center justify-between gap-2 border-b border-[hsl(var(--border))] px-3 py-2 text-[11px] text-[hsl(var(--muted-foreground))]"
+        title="在文件区内自动打开智能体更新的文件；切到其他页面时仅提示有更新"
+      >
+        <span>自动打开文件</span>
+        <input
+          type="checkbox"
+          role="switch"
+          aria-checked={autoOpenFiles}
+          checked={autoOpenFiles}
+          onChange={(event) => setAutoOpenFiles(event.target.checked)}
+          className="peer sr-only"
+        />
+        <span className="flex h-4 w-7 shrink-0 items-center rounded-full bg-[hsl(var(--muted-foreground))]/30 px-0.5 transition-colors peer-checked:bg-[hsl(var(--primary))] peer-focus-visible:ring-2 peer-focus-visible:ring-[hsl(var(--ring))] peer-focus-visible:ring-offset-2">
+          <span className={`h-3 w-3 rounded-full bg-white transition-transform ${autoOpenFiles ? "translate-x-3" : ""}`} />
+        </span>
+      </label>
       <WorkspaceFilesPanel
         key={`${sessionId}-${currentRootPath}`}
         sessionId={sessionId}
@@ -162,7 +187,8 @@ export function FilePreviewTab({
     </div>
   )
 
-  if (treePinned) {
+  // Keep the tree visible until a file is opened, without changing the user's pin preference.
+  if (treePinned || artifacts.length === 0) {
     // 原型 1b：宽预览 + 右侧窄文件树，默认较窄但可拖动调整宽度。
     return (
       <PanelGroup

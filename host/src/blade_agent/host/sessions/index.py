@@ -99,6 +99,7 @@ _SELECT_COLUMNS = (
     SessionRow.ba_version,
     SessionRow.sandbox_version,
     SessionRow.chat_group_id,
+    SessionRow.initiator,
 )
 
 # 序号块大小：见 next_sequence 落库预留策略（02 §3）。
@@ -1098,6 +1099,15 @@ class SessionIndex:
                 .where(SessionRow.id == session_id)
                 .values(memory_enabled=enabled, updated_at=_now().isoformat())
             )
+            s.commit()
+
+    def record_initiator(self, session_id: str, source: str) -> None:
+        if source not in {"ui", "sdk"}:
+            raise ValueError("Unknown session initiator")
+        with self._sessionmaker() as s:
+            s.execute(sa.update(SessionRow).where(
+                SessionRow.id == session_id, SessionRow.initiator.is_(None),
+            ).values(initiator=source))
             s.commit()
 
     def mark_headless(self, session_id: str) -> None:

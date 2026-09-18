@@ -66,6 +66,7 @@ class _SessionInfo:
     user_id: str | None = "user-1"
     template_id: str | None = TemplateId.SHIP_ATTACK.value
     solution_id: str | None = None
+    initiator: str | None = None
 
 
 class _RecordingEventHandler:
@@ -120,6 +121,11 @@ class _RecordingIndex:
 
     def get(self, session_id: str) -> _SessionInfo | None:
         return self._session_info if session_id == self._session_info.id else None
+
+    def record_initiator(self, session_id: str, source: str) -> None:
+        session = self.get(session_id)
+        if session is not None and session.initiator is None:
+            session.initiator = source
 
     def update_status(
         self,
@@ -706,6 +712,7 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
         )
     )
 
+    assert session_manager.index.get("session-1").initiator == "ui"
     assert result.output == "final-output"
     assert result.workspace_cwd == str(rebound_workspace)
     assert workspace_rebind_calls == ["session-1"]
@@ -895,6 +902,7 @@ async def test_chat_orchestrator_headless_wires_tools_and_result(
         event_handler=handler,
     )
 
+    assert session_manager.index.get("session-1").initiator == "sdk"
     assert tool_registry.subset_calls[0][1] == {"builtin:AskUserQuestion", "fork:Agent"}
     assert captured["pause_on_tools"] == set()
     assert captured["terminal_tools"] == {"headless:submit_result"}

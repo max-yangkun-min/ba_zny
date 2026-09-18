@@ -147,3 +147,6 @@ export type { AgentComputerLaunchOutcome } from "./lib/agent-computer-command"
 // ============================== 客户端全量转出 ==============================
 // 方便接入方只装一个包：agent-client 的全部公共面从这里原样可用。
 export * from "@blade-hq/agent-client"
+
+export { AgentTaskCard } from "./components/AgentTaskCard"
+export type { AgentTaskCardProps, AgentTaskStatus } from "./components/AgentTaskCard"

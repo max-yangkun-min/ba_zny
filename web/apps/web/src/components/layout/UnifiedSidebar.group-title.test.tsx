@@ -42,6 +42,8 @@ vi.mock("wouter", () => ({
   useLocation: () => [locationRef.value, navigate],
 }))
 
+const sidebarSessions = vi.hoisted(() => ({ items: [] as import("@/agent").SessionInfo[] }))
+
 const groups = [
   { id: "g1", name: "BA 开发", session_count: 4 },
   { id: "g2", name: "营销推广", session_count: 1 },
@@ -58,7 +60,10 @@ vi.mock("@/agent", () => ({
       deleteSession: vi.fn(),
     }),
   sessionsApi: {
-    listSessionsPaginated: async () => ({ items: [], total: 0 }),
+    listSessionsPaginated: async (params: { chat_group_id?: string }) => {
+      const items = sidebarSessions.items.filter((session) => !params.chat_group_id || session.chat_group_id === params.chat_group_id)
+      return { items, total: items.length }
+    },
   },
   chatGroupsApi: { listChatGroups: async () => groups },
   chatGroupSidebarSessionsQueryKey: (groupId: string) => ["chat-group-sessions", groupId],
@@ -72,15 +77,13 @@ vi.mock("../session/useSessionImport", () => ({ useSessionImport: () => ({}) }))
 vi.mock("../session/SessionSearchDialog", () => ({ SessionSearchDialog: () => null }))
 vi.mock("../layout/SidebarBrandMark", () => ({ SidebarBrandMark: () => null }))
 vi.mock("../layout/SidebarUserFooter", () => ({ SidebarUserFooter: () => null }))
-vi.mock("../home/HomeSessionItem", () => ({ HomeSessionItem: () => null }))
+vi.mock("../home/HomeSessionItem", () => ({ HomeSessionItem: ({ session }: { session: { id: string; intent: string } }) => <div data-session-id={session.id}>{session.intent}</div> }))
 vi.mock("../layout/BrandLogos", () => ({ BrandLogos: () => null }))
 vi.mock("../chat-groups/create-chat-group", () => ({ CreateChatGroupDialog: () => null }))
-vi.mock("../session/session-list-utils", () => ({
-  filterSessionsBySelectedSolution: (sessions: unknown[]) => sessions,
-  groupSessionsByTime: () => [],
-}))
+
 
 import { UnifiedSidebar } from "./UnifiedSidebar"
+import { useSidebarViewStore } from "@/stores/sidebar-view-store"
 
 let root: Root | null = null
 let host: HTMLDivElement | null = null
@@ -92,6 +95,8 @@ beforeEach(() => {
   // 展开状态存在 localStorage 里（readExpandedGroupIds），不清的话上一条用例
   // 展开过的分组会带进下一条，开局就不是"全部收起"。
   window.localStorage.clear()
+  sidebarSessions.items = []
+  useSidebarViewStore.setState({ views: {} })
 })
 
 afterEach(() => {
@@ -199,4 +204,58 @@ describe("侧栏分组标题点击", () => {
     // 箭头只负责开合，不该顺手把用户带走
     expect(navigate).not.toHaveBeenCalled()
   })
+})
+
+
+it("统一列表过滤 SDK 并在不同显示方式中保留分组与置顶会话", async () => {
+  const base = { status: "completed" as const, created_at: "2026-09-18T00:00:00Z", updated_at: "2026-09-18T00:00:00Z", template_id: "default" as const }
+  sidebarSessions.items = [
+    { ...base, id: "pin", intent: "置顶任务", is_pinned: true, chat_group_id: "g1" },
+    { ...base, id: "group-ui", intent: "分组任务", chat_group_id: "g1", initiator: "ui" },
+    { ...base, id: "group-sdk", intent: "SDK 分组任务", chat_group_id: "g1", initiator: "sdk" },
+    { ...base, id: "recent", intent: "最近任务" },
+    { ...base, id: "sdk", intent: "SDK 任务", initiator: "sdk" },
+  ]
+  await renderSidebar()
+  const ids = () => [...host!.querySelectorAll("[data-session-id]")].map((node) => node.getAttribute("data-session-id"))
+  expect(ids()).toEqual(["pin", "recent"])
+  await act(async () => {
+    groupTitleButton("BA 开发")?.click()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+  expect(ids()).toEqual(["pin", "group-ui", "recent"])
+  act(() => useSidebarViewStore.getState().update("user-1", { showSdk: true }))
+  expect(ids()).toEqual(["pin", "group-ui", "group-sdk", "recent", "sdk"])
+  act(() => useSidebarViewStore.getState().update("user-1", { display: "flat" }))
+  expect(ids()).toEqual(["pin", "group-ui", "group-sdk", "recent", "sdk"])
+  expect(groupTitleButton("BA 开发")).toBeUndefined()
+  act(() => useSidebarViewStore.getState().update("user-1", { display: "time", showSdk: false }))
+  expect(ids()).toEqual(["pin", "group-ui", "recent"])
+  expect(host!.querySelector('[aria-label="对话列表设置"] svg')).not.toBeNull()
+})
+
+it("悬浮侧栏收回时关闭列表菜单和子菜单，重新展开不恢复旧菜单", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  host = document.createElement("div")
+  document.body.append(host)
+  root = createRoot(host)
+  const render = async (visible: boolean) => act(async () => {
+    root?.render(<QueryClientProvider client={client}><UnifiedSidebar variant="home" isHoverPeekOverlay isVisible={visible} /></QueryClientProvider>)
+  })
+  await render(true)
+  await act(async () => {
+    host!.querySelector('[aria-label="对话列表设置"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }))
+  })
+  expect(document.body.style.pointerEvents).not.toBe("none")
+  const filter = [...document.querySelectorAll('[role="menuitem"]')].find((item) => item.textContent === "会话筛选")!
+  await act(async () => {
+    filter.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }))
+  })
+  expect(document.querySelector('[role="menuitemcheckbox"]')).not.toBeNull()
+  await render(false)
+  expect(document.querySelector('[role="menu"]')).toBeNull()
+  await render(true)
+  expect(document.querySelector('[role="menu"]')).toBeNull()
+  expect(host!.querySelector('[aria-label="对话列表设置"]')).not.toBeNull()
 })

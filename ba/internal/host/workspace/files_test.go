@@ -1006,3 +1006,46 @@ func TestValidateUTF8RejectsMalformedBytes(t *testing.T) {
 	}
 	_, _ = io.Copy(io.Discard, file)
 }
+
+func TestListWithHiddenIncludesDotEntriesButProtectsMetadata(t *testing.T) {
+	r, session := testResolver(t)
+	root, _ := r.Resolve(context.Background(), session, ".")
+	for _, name := range []string{".git", ".blade", "src", "src/.config", "src/.blade"} {
+		if err := os.MkdirAll(filepath.Join(root, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, ".env"), []byte("TEST=1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path  string
+		show  bool
+		names []string
+	}{
+		{".", false, []string{"src"}},
+		{".", true, []string{".git", "src", ".env"}},
+		{"src", false, []string{}},
+		{"src", true, []string{".config", ".blade"}},
+	} {
+		items, err := r.ListForUserWithHidden(context.Background(), "", session, tc.path, tc.show)
+		if err != nil {
+			t.Fatal(err)
+		}
+		names := map[string]bool{}
+		for _, item := range items {
+			names[item.Name] = true
+		}
+		if len(items) != len(tc.names) {
+			t.Fatalf("path=%s hidden=%v items=%+v", tc.path, tc.show, items)
+		}
+		for _, name := range tc.names {
+			if !names[name] {
+				t.Fatalf("missing %s in %+v", name, items)
+			}
+		}
+	}
+	if _, err := r.ListForUserWithHidden(context.Background(), "", session, ".blade", true); !errors.Is(err, ErrOutsideRoot) {
+		t.Fatalf("metadata should remain protected: %v", err)
+	}
+}

@@ -1,0 +1,73 @@
+// @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { act } from "react"
+import { createRoot } from "react-dom/client"
+import { expect, it, vi } from "vitest"
+import * as sessionsApi from "../../api/sessions"
+import { WorkspaceFilesPanel } from "./WorkspaceFilesPanel"
+
+vi.mock("../../api/client", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../api/client")>(),
+  getAuthedUrl: (path: string) => path,
+}))
+
+vi.hoisted(() => {
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+  })
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as typeof ResizeObserver
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+})
+
+it("toggles hidden files in root and expanded directories without mixing cached listings", async () => {
+  const downloadDir = vi.spyOn(sessionsApi, "getDownloadDirUrl").mockReturnValue("/download")
+  const listDir = vi.spyOn(sessionsApi, "listDir").mockImplementation(async (_session, path, showHidden) => {
+    const entries = path === "."
+      ? [{ name: "src", path: "src", is_dir: true, created_at: 0 }]
+      : []
+    return showHidden
+      ? [...entries, { name: ".env", path: path === "." ? ".env" : "src/.env", is_dir: false, created_at: 0 }]
+      : entries
+  })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } } })
+  const container = document.createElement("div")
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <WorkspaceFilesPanel sessionId="hidden-files" expandedDirs={new Set([".", "src"])} />
+        </QueryClientProvider>,
+      )
+    })
+    const settle = async (check: () => void) => {
+      await act(async () => {
+        await vi.waitFor(check)
+      })
+    }
+    await settle(() => expect(listDir).toHaveBeenCalledWith("hidden-files", "src", false))
+    expect(container.textContent).not.toContain(".env")
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[aria-label="显示隐藏文件"]')!.click()
+    })
+    await settle(() => expect(listDir).toHaveBeenCalledWith("hidden-files", "src", true))
+
+    expect(container.textContent?.match(/\.env/g)).toHaveLength(2)
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[aria-label="隐藏隐藏文件"]')!.click()
+    })
+    expect(container.textContent).not.toContain(".env")
+  } finally {
+    act(() => root.unmount())
+    client.clear()
+    container.remove()
+    listDir.mockRestore()
+    downloadDir.mockRestore()
+  }
+})

@@ -23,7 +23,7 @@ type Session struct {
 	CompactionRatio                                               *float64
 	WorkspaceID, WorkspacePath                                    *string
 	DisableTools                                                  []string
-	BAVersion, SandboxVersion, ChatGroupID                        *string
+	BAVersion, SandboxVersion, ChatGroupID, Initiator             *string
 }
 
 type Share struct {

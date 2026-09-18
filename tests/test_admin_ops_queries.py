@@ -76,8 +76,13 @@ def test_queries_are_batched_and_preserve_filter_semantics(tmp_path, monkeypatch
         for start, end in [(None, None), (START, END)]:
             statements.clear()
             result = read_all(admin_ops, start, end)
-            # Eight endpoints have fixed queries plus at most one set of IN chunks each.
-            assert len(statements) <= 16 + 8 * ceil((count + 1) / 500)
+            # Cold reads add two small revision queries per cached result (8 total).
+            assert len(statements) <= 32 + 8 * ceil((count + 1) / 500)
+            assert all("result_yaml" not in sql for sql in statements)
+            statements.clear()
+            assert read_all(admin_ops, start, end) == result
+            assert len(statements) == 18  # 16 revision checks + live overview/settings.
+            assert all("ops_session_analysis" not in sql and "ops_session_tag" not in sql for sql in statements)
             filtered = start is not None
             existing_count = sum(i % 5 < 3 for i in range(count)) if filtered else count
             analysis_count = existing_count if filtered else count + 1
@@ -101,3 +106,53 @@ def test_queries_are_batched_and_preserve_filter_semantics(tmp_path, monkeypatch
                 assert all(s["user_id"] == "用户" for s in sessions)
     finally:
         sa.event.remove(engine, "before_cursor_execute", capture)
+
+
+def test_cache_expiry_and_cross_worker_invalidation(tmp_path, monkeypatch):
+    from blade_agent.server.routes import _ops_cache
+
+    clock = [0.0]
+    monkeypatch.setattr(_ops_cache, "monotonic", lambda: clock[0])
+    store = OperationsAnalyticsStore(tmp_path / "sessions.db")
+    seed(store)
+    monkeypatch.setattr(admin_ops, "_store", lambda: store)
+    first = admin_ops.tasks(start=None, end=None)
+    cache = admin_ops._result_cache(store)
+    # A second worker has its own cache but reads the same database revision.
+    second_cache = _ops_cache.OpsResultCache()
+    monkeypatch.setattr(admin_ops, "_result_cache", lambda _: second_cache)
+    assert admin_ops.tasks(start=None, end=None) == first
+    with store._sessionmaker() as db:
+        tag = db.scalar(sa.select(OpsTag))
+        tag.name = "新任务名称"
+        db.commit()
+    assert admin_ops.tasks(start=None, end=None)["items"][0]["name"] == "新任务名称"
+    monkeypatch.setattr(admin_ops, "_result_cache", lambda _: cache)
+    assert admin_ops.tasks(start=None, end=None)["items"][0]["name"] == "新任务名称"
+    # Completing a batch in another worker makes new results visible immediately.
+    with store._sessionmaker() as db:
+        tag = db.scalar(sa.select(OpsTag))
+        db.add(OpsSessionTag(batch_id="b3", session_id="new-session", tag_id=tag.id))
+        db.get(OpsBatch, "b3").status = "completed"
+        db.commit()
+    assert admin_ops.tasks(start=None, end=None)["items"][0]["count"] == 14
+    # Only session metadata changes may remain stale for the requested six hours.
+    details = admin_ops.task_sessions("新任务名称", start=None, end=None)
+    with store._sessionmaker() as db:
+        db.get(SessionRow, "s0000").intent = "修改后的标题"
+        db.commit()
+    clock[0] = _ops_cache.TTL_SECONDS - 1
+    assert admin_ops.task_sessions("新任务名称", start=None, end=None) == details
+    clock[0] = _ops_cache.TTL_SECONDS
+    assert admin_ops.task_sessions("新任务名称", start=None, end=None)["items"][0]["title"] == "修改后的标题"
+
+
+def test_overview_run_status_stays_live_with_cached_coverage(tmp_path, monkeypatch):
+    store = OperationsAnalyticsStore(tmp_path / "sessions.db")
+    seed(store)
+    monkeypatch.setattr(admin_ops, "_store", lambda: store)
+    assert admin_ops.overview(start=None, end=None)["latest_run"]["status"] == "running"
+    with store._sessionmaker() as db:
+        db.get(OpsBatch, "b3").status = "failed"
+        db.commit()
+    assert admin_ops.overview(start=None, end=None)["latest_run"]["status"] == "failed"

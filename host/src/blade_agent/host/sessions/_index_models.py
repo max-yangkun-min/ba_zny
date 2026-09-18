@@ -47,6 +47,7 @@ class SessionInfo:
     is_example: bool = False
     memory_enabled: bool = True
     is_persistent: bool = False
+    initiator: str | None = None
     is_headless: bool = False
     session_env: dict[str, str] | None = None
     compaction_ratio: float | None = None

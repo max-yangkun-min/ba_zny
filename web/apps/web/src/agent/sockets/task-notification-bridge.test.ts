@@ -106,7 +106,7 @@ describe("任务提醒链路", () => {
     }
   })
 
-  it("非任务收尾类型的 done/error 通知不触发完成提醒", () => {
+  it("子智能体、后台任务和系统状态都不触发任务提醒", () => {
     const handlers = new Map<string, (...args: unknown[]) => void>()
     new AgentSocket(fakeClient(async () => [], false, undefined, handlers))
     const onNotification = handlers.get("system:notification")
@@ -139,11 +139,13 @@ describe("任务提醒链路", () => {
       status: "done",
       title: "子智能体完成",
     })
-    expect(notifyTaskEvent).toHaveBeenCalledTimes(1)
-    expect(vi.mocked(notifyTaskEvent).mock.calls[0][0]).toMatchObject({
-      sessionId: "s1",
-      kind: "completed",
+    onNotification?.({
+      session_id: "s1",
+      notification_type: "bg:tasks_completed",
+      status: "done",
+      title: "后台任务完成",
     })
+    expect(notifyTaskEvent).not.toHaveBeenCalled()
   })
 })
 
@@ -155,7 +157,7 @@ it("回放终态更新会话状态但不弹出完成提醒", () => {
   expect(notifyTaskEvent).not.toHaveBeenCalled()
 })
 
-it.each(["paused", "cancelled"])("实时投影保留子任务 %s 并抑制成功提醒", (runStatus) => {
+it.each(["paused", "cancelled", "interrupted", "completed", "failed"])("实时投影保留子任务 %s 但不发提醒", (runStatus) => {
   const handlers = new Map<string, (...args: unknown[]) => void>()
   new AgentSocket(fakeClient(async () => [], false, undefined, handlers))
   vi.mocked(notifyTaskEvent).mockClear()
@@ -183,4 +185,32 @@ it("刷新当前会话状态保留完整订阅和 token 偏好", async () => {
   expect(timedEmits).toHaveBeenCalledWith("session:subscribe", {
     session_id: "visible-session", event_format: "raw", internal_stream_tokens: true,
   }, expect.any(Function))
+})
+
+
+it.each([
+  ["completed", false, false, "completed"],
+  ["paused", false, false, "waiting_input"],
+  ["failed", false, false, null],
+  ["interrupted", false, false, null],
+  ["cancelled", false, false, null],
+  [undefined, false, false, null],
+  ["unknown", false, false, null],
+  ["completed", true, false, null],
+  ["paused", true, false, null],
+  ["completed", false, true, null],
+  ["paused", false, true, null],
+] as const)("主任务结束 %s queued=%s replayed=%s", (status, queued, replayed, expected) => {
+  const handlers = new Map<string, (...args: unknown[]) => void>()
+  new AgentSocket(fakeClient(async () => [], false, undefined, handlers))
+  vi.mocked(notifyTaskEvent).mockClear()
+  handlers.get("chat:start")?.({ session_id: "main-task" })
+  handlers.get("chat:end")?.({ session_id: "main-task", status, queued, replayed, chat_run_id: "run-1" })
+  if (expected) {
+    expect(notifyTaskEvent).toHaveBeenCalledExactlyOnceWith({
+      sessionId: "main-task", kind: expected, dedupeKey: "chat:end:main-task:run-1",
+    })
+  } else {
+    expect(notifyTaskEvent).not.toHaveBeenCalled()
+  }
 })

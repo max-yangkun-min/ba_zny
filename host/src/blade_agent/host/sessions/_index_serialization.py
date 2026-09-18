@@ -140,6 +140,7 @@ def row_to_info(
         ba_version,
         sandbox_version,
         chat_group_id,
+        initiator,
     ) = row
     session_id = str(sid)
     solution_identity = None
@@ -231,6 +232,7 @@ def row_to_info(
         is_example=bool(is_example) if is_example is not None else False,
         memory_enabled=bool(memory_enabled) if memory_enabled is not None else True,
         is_persistent=bool(is_persistent) if is_persistent is not None else False,
+        initiator=None if initiator is None else str(initiator),
         is_headless=bool(is_headless) if is_headless is not None else False,
         session_env=load_session_env(session_env),
         compaction_ratio=None if compaction_ratio is None else float(compaction_ratio),

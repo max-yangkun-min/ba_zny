@@ -1457,7 +1457,7 @@ describe("流式与历史加载渲染等价", () => {
 })
 
 describe("chrome shutdown 不该把右侧面板拽回浏览器标签", () => {
-  it("chrome shutdown 不触发面板跳转，其它 chrome 命令照常跳转", () => {
+  it("chrome shutdown 不触发面板跳转，其它 chrome 命令只提示未读", () => {
     const agentSocket = new AgentSocket(fakeClient(async () => [])) as unknown as {
       _applyProjectionSideEffects: (sessionId: string, turn: TurnProjection) => void
     }
@@ -1504,13 +1504,14 @@ describe("chrome shutdown 不该把右侧面板拽回浏览器标签", () => {
     }
     agentSocket._applyProjectionSideEffects("session-shutdown-panel", openTurn)
 
-    // 对照组：普通浏览器操作还是要正常跳转过去，不能被这次改动误伤。
-    expect(useUiStore.getState().activeRightTab).toBe("browser")
+    // 对照组：普通浏览器操作仍然提示未读，不能被这次改动误伤。
+    expect(useUiStore.getState().activeRightTab).toBe("situation")
+    expect(useUiStore.getState().rightPanelUnreadTabs).toContain("browser")
   })
 
   // 复合命令：shutdown 之外还带着别的浏览器动作时，不能把整条命令当纯 shutdown
   // 抑制掉面板跳转——后半段的 `chrome new` 才是这次工具调用真正要看的东西。
-  it("shutdown 之外还有别的浏览器动作的复合命令照常跳转", () => {
+  it("shutdown 之外还有别的浏览器动作的复合命令仍提示未读", () => {
     const agentSocket = new AgentSocket(fakeClient(async () => [])) as unknown as {
       _applyProjectionSideEffects: (sessionId: string, turn: TurnProjection) => void
     }
@@ -1537,7 +1538,8 @@ describe("chrome shutdown 不该把右侧面板拽回浏览器标签", () => {
     }
     agentSocket._applyProjectionSideEffects("session-composite-panel", compositeTurn)
 
-    expect(useUiStore.getState().activeRightTab).toBe("browser")
+    expect(useUiStore.getState().activeRightTab).toBe("situation")
+    expect(useUiStore.getState().rightPanelUnreadTabs).toContain("browser")
   })
 
   // 复现了 Codex review 抓到的真实 bug：工具调用参数是流式到达的，前半段单看
@@ -1546,7 +1548,7 @@ describe("chrome shutdown 不该把右侧面板拽回浏览器标签", () => {
   // 变成复合命令时，后续调用会被去重提前拦掉，永远评估不到最新参数——同一条
   // 最终命令，历史一次性加载（上面那个用例）会跳转，流式却不会，违反"流式与
   // 历史必须产生相同结果"这条不变量。
-  it("流式参数从纯 shutdown 增量变成复合命令时也要跳转（不能被过早的去重拦住）", () => {
+  it("流式参数从纯 shutdown 增量变成复合命令时也要提示未读（不能被过早的去重拦住）", () => {
     const agentSocket = new AgentSocket(fakeClient(async () => [])) as unknown as {
       _applyProjectionSideEffects: (sessionId: string, turn: TurnProjection) => void
     }
@@ -1579,12 +1581,13 @@ describe("chrome shutdown 不该把右侧面板拽回浏览器标签", () => {
     )
     expect(useUiStore.getState().activeRightTab).toBe("situation")
 
-    // 参数继续流入，变成复合命令：这次必须跳转，不能因为上一步的判断被去重拦住。
+    // 参数继续流入，变成复合命令：这次必须提示未读，不能因为上一步的判断被去重拦住。
     agentSocket._applyProjectionSideEffects(
       "session-streaming-composite",
       makeTurn('{"command":"chrome shutdown && chrome new http://localhost:3000"}'),
     )
-    expect(useUiStore.getState().activeRightTab).toBe("browser")
+    expect(useUiStore.getState().activeRightTab).toBe("situation")
+    expect(useUiStore.getState().rightPanelUnreadTabs).toContain("browser")
   })
 })
 
@@ -1633,7 +1636,7 @@ describe("电脑镜像独立窗口已打开时不抢面板标签", () => {
     expect(useUiStore.getState().activeRightTab).toBe("situation")
   })
 
-  it("没有独立窗口时，computer launch 照常跳转到 app-mirror（对照组）", () => {
+  it("没有独立窗口时，computer launch 只标记 app-mirror 未读（对照组）", () => {
     const sessionId = "session-app-mirror-no-popup"
     const agentSocket = new AgentSocket(fakeClient(async () => [])) as unknown as {
       _applyProjectionSideEffects: (sessionId: string, turn: TurnProjection) => void
@@ -1669,7 +1672,8 @@ describe("电脑镜像独立窗口已打开时不抢面板标签", () => {
     }
     agentSocket._applyProjectionSideEffects(sessionId, launchTurn)
 
-    expect(useUiStore.getState().activeRightTab).toBe("app-mirror")
+    expect(useUiStore.getState().activeRightTab).toBe("situation")
+    expect(useUiStore.getState().rightPanelUnreadTabs).toContain("app-mirror")
   })
 })
 
@@ -1712,7 +1716,7 @@ describe("computer launch 只有真的启动成功才展示/跳转电脑镜像�
     expect(useUiStore.getState().activeRightTab).toBe("situation")
     expect(useUiStore.getState().rightPanelUnreadTabs).not.toContain("app-mirror")
 
-    // 状态更新为成功之后（同一个 tool_call.id），应该正常展示/跳转——验证
+    // 状态更新为成功之后（同一个 tool_call.id），应该正常提示未读——验证
     // 还在跑的那一次调用没有被误标成"已处理"，挡住后续真正成功时的展示。
     const succeededTurn: TurnProjection = {
       ...pendingTurn,
@@ -1733,7 +1737,8 @@ describe("computer launch 只有真的启动成功才展示/跳转电脑镜像�
     }
     agentSocket._applyProjectionSideEffects(sessionId, succeededTurn)
 
-    expect(useUiStore.getState().activeRightTab).toBe("app-mirror")
+    expect(useUiStore.getState().activeRightTab).toBe("situation")
+    expect(useUiStore.getState().rightPanelUnreadTabs).toContain("app-mirror")
   })
 
   it("exec 不存在/不可执行/启动后随即退出（result.exit_code 非零）时不展示面板", () => {

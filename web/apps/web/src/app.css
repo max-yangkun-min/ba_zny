@@ -1399,7 +1399,6 @@ html[data-panel-resize-active] body::before {
     width: auto;
     padding-inline: 8px;
   }
-  .factory-mobile-panel .right-panel-auto-jump > span:last-child,
   .factory-mobile-panel .right-panel-publish-label,
   .factory-mobile-panel .app-dev-preview-selection-label {
     display: none;
@@ -1411,9 +1410,6 @@ html[data-panel-resize-active] body::before {
   }
   .factory-mobile-panel .right-panel-actions {
     gap: 4px;
-  }
-  .factory-mobile-panel .right-panel-auto-jump {
-    gap: 0;
   }
   .factory-mobile-panel .right-panel-publish {
     width: 30px;

@@ -207,7 +207,6 @@ interface Props {
 
 export function PreviewPanel({ artifacts, activeIndex, modeControlledByTabBar, hideTabBar, compactLayout }: Props) {
   const setActive = useUiStore((s) => s.setActiveArtifact)
-  const setRightPanelAutoJump = useUiStore((s) => s.setRightPanelAutoJump)
   const unreadArtifactKeys = useUiStore((s) => s.previewUnreadArtifactKeys)
   const closeArtifact = useUiStore((s) => s.closeArtifact)
   const [textArtifactStates, setTextArtifactStates] = useState<Record<string, TextArtifactDraftState>>({})
@@ -248,12 +247,10 @@ export function PreviewPanel({ artifacts, activeIndex, modeControlledByTabBar, h
   )
 
   const handleActivateArtifact = useCallback(
-    (artifact: PreviewTarget, index: number) => {
-      const artifactId = getArtifactId(artifact)
-      setRightPanelAutoJump(unreadArtifactKeys.includes(artifactId))
+    (index: number) => {
       setActive(index)
     },
-    [setActive, setRightPanelAutoJump, unreadArtifactKeys],
+    [setActive],
   )
 
   useEffect(() => {
@@ -296,9 +293,9 @@ export function PreviewPanel({ artifacts, activeIndex, modeControlledByTabBar, h
               key={`${art.key ?? art.title ?? "tab"}-${i}`}
               role="tab"
               tabIndex={0}
-              onClick={() => handleActivateArtifact(art, i)}
+              onClick={() => handleActivateArtifact(i)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") handleActivateArtifact(art, i)
+                if (e.key === "Enter" || e.key === " ") handleActivateArtifact(i)
               }}
               className={cn(
                 "group relative flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap px-2.5 py-2 text-xs font-medium transition-colors",
