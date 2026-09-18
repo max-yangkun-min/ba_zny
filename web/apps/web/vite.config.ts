@@ -4,7 +4,8 @@ import react from "@vitejs/plugin-react"
 import { defineConfig } from "vite"
 import { firstScreenReport } from "./vite-plugins/first-screen-report"
 import { keepRegExpFeatureDetectionPlugin } from "./vite-plugins/keep-regexp-feature-detection"
-import { resolveBrowserTarget } from "./vite-plugins/legacy-browsers"
+import { LEGACY_BROWSER_TARGETS, isLegacyBrowserBuild, resolveBrowserTarget } from "./vite-plugins/legacy-browsers"
+import { legacyPolyfills } from "./vite-plugins/legacy-polyfills"
 import { webdavDevPlugin } from "./vite-plugins/webdav-dev-plugin"
 
 // 开发代理目标在 Vite 进程侧决定；浏览器仍请求同源 /api、/socket.io。
@@ -21,6 +22,8 @@ export default defineConfig({
     tailwindcss(),
     webdavDevPlugin(),
     firstScreenReport(),
+    // 只在低版本构建里注入；默认构建的产物与首屏体积不变。
+    ...(isLegacyBrowserBuild() ? [legacyPolyfills(LEGACY_BROWSER_TARGETS)] : []),
   ],
   build: {
     target: browserTarget,
