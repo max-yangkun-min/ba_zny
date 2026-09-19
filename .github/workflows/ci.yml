@@ -364,6 +364,13 @@ jobs:
           rm -rf .venv
           uv sync --frozen --group dev
 
+      - name: Prepare Go history parity tests
+        # The history parity test invokes ba/internal/server. Compile that test
+        # package before pytest's 30-second budget, including on a cold Go cache.
+        # Building Blade CLI above does not prepare this package.
+        working-directory: ba
+        run: GOWORK=off go test ./internal/server -run '^$'
+
       - name: Pytest fast gate
         run: |
           uv run --no-sync pytest -q -n 4 --dist loadfile \

@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import asyncio
 
-import websockets
 from fastapi import WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
+from websockets.exceptions import ConnectionClosed
 
 
 class ProbeError(Exception):
@@ -50,8 +50,11 @@ async def pump_bidirectional(client: WebSocket, upstream) -> None:
                     await upstream.send(data)
                 elif (text := msg.get("text")) is not None:
                     await upstream.send(text)
-        except (WebSocketDisconnect, RuntimeError):
+        except (WebSocketDisconnect, ConnectionClosed):
             return
+        except RuntimeError as exc:
+            if not _is_closed_websocket_error(exc):
+                raise
 
     async def upstream_to_client() -> None:
         try:
@@ -60,19 +63,40 @@ async def pump_bidirectional(client: WebSocket, upstream) -> None:
                     await client.send_bytes(message)
                 else:
                     await client.send_text(message)
-        except websockets.WebSocketException:
+        except (WebSocketDisconnect, ConnectionClosed):
             return
+        except RuntimeError as exc:
+            if not _is_closed_websocket_error(exc):
+                raise
 
-    done, pending = await asyncio.wait(
-        {
-            asyncio.create_task(client_to_upstream()),
-            asyncio.create_task(upstream_to_client()),
-        },
-        return_when=asyncio.FIRST_COMPLETED,
+    tasks = (
+        asyncio.create_task(client_to_upstream()),
+        asyncio.create_task(upstream_to_client()),
     )
-    del done
-    for task in pending:
-        task.cancel()
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        # Own both tasks until they finish, including when the route is cancelled.
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        errors = [result for result in results if isinstance(result, Exception)]
+        if len(errors) == 1:
+            raise errors[0]
+        if errors:
+            raise ExceptionGroup("WebSocket forwarding failed", errors)
+
+
+def _is_closed_websocket_error(exc: RuntimeError) -> bool:
+    # Starlette / Uvicorn report a close racing a send as RuntimeError. Do not
+    # suppress other RuntimeErrors (invalid ASGI messages, application bugs).
+    return str(exc) in {
+        'Cannot call "receive" once a disconnect message has been received.',
+        'Cannot call "send" once a close message has been sent.',
+        "Unexpected ASGI message 'websocket.send', after sending 'websocket.close' "
+        "or response already completed.",
+    }
 
 
 async def safe_close_websocket(websocket: WebSocket, code: int, reason: str) -> None:

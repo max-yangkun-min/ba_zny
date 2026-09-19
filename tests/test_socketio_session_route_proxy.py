@@ -256,7 +256,10 @@ async def test_internal_route_proxy_declares_server_identity(
 
 
 @pytest.mark.asyncio
-async def test_route_proxy_relays_browser_ack_for_first_token_frame() -> None:
+@pytest.mark.parametrize("ack_timeout", [False, True], ids=["received", "timeout"])
+async def test_route_proxy_relays_browser_ack_for_first_token_frame(
+    monkeypatch: pytest.MonkeyPatch, ack_timeout: bool,
+) -> None:
     handlers: dict[str, Any] = {}
     browser_callbacks: list[Any] = []
 
@@ -299,6 +302,8 @@ async def test_route_proxy_relays_browser_ack_for_first_token_frame() -> None:
         ],
     }
 
+    if ack_timeout:
+        monkeypatch.setattr(socket_session_route_proxy, "_ROUTED_DELIVERY_ACK_TIMEOUT", 0)
     upstream_handler = handlers["turn:events"]
     forwarding = asyncio.create_task(upstream_handler(payload))
     await asyncio.sleep(0)
@@ -307,6 +312,20 @@ async def test_route_proxy_relays_browser_ack_for_first_token_frame() -> None:
     assert len(browser_callbacks) == 1
     browser_ack = browser_callbacks[0]
     assert callable(browser_ack)
+    if ack_timeout:
+        result = await forwarding
+        assert result == {"delivered": False}
+        browser_ack()  # A late browser ACK must not mutate a cancelled future.
+        bridge = SocketBridge(FakeSio(), "session01")  # type: ignore[arg-type]
+        record = []
+        monkeypatch.setattr(bridge, "_record_first_token_delivery", lambda *args: record.append(args))
+        callback = bridge._delivery_acknowledgement([("root", "turn-1", 123, 0)])
+        callback(result)
+        assert record == []
+        callback()
+        callback()
+        assert len(record) == 1
+        return
     browser_ack()
     assert await forwarding is None
 

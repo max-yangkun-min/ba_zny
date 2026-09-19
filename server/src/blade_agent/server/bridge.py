@@ -585,6 +585,8 @@ class SocketBridge(EventHandler):
 
         def on_received(*_args: Any) -> None:
             nonlocal acknowledged
+            if _args and isinstance(_args[0], dict) and _args[0].get("delivered") is False:
+                return
             if acknowledged:
                 return
             acknowledged = True

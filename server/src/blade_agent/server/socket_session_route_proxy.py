@@ -577,7 +577,10 @@ class SocketSessionRouteProxy:
                         route.session_id,
                         route.sid,
                     )
-                    raise
+                    # The upstream AsyncClient runs this handler in a background
+                    # task. Report failed delivery without leaking its timeout or
+                    # acknowledging a frame the browser has never confirmed.
+                    return {"delivered": False}
                 if len(args) == 1:
                     return args[0]
                 return args or None
