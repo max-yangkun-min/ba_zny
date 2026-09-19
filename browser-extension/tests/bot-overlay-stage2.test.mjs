@@ -52,14 +52,14 @@ assert.match(
 
 assert.match(
   visualIndicator,
-  /在线 · 点我展开/,
-  "Bot mini dock should use the prototype collapsed copy",
+  /打开助手 · 可拖动/,
+  "Bot mini dock should explain that it can be moved",
 );
 
 assert.match(
   visualIndicator,
-  /width:30px; height:26px[\s\S]*width:5px; height:44px|width:30px;height:26px[\s\S]*width:5px;height:44px/s,
-  "Bot mini dock should use the prototype peeking head and slim rail dimensions",
+  /width:32px;height:40px/,
+  "Bot mini dock should have a compact footprint",
 );
 
 assert.match(
@@ -94,8 +94,8 @@ assert.doesNotMatch(
 
 assert.match(
   visualIndicator,
-  /blade-bot-console-panel[\s\S]*width:344px[\s\S]*Blade 智能体/s,
-  "connected Bot should expose the prototype lightweight console panel",
+  /blade-bot-console-panel[\s\S]*width:304px[\s\S]*Blade 智能体/s,
+  "connected Bot should expose a compact console panel",
 );
 
 // The lightweight panel is kept minimal: no always-on suggestions, just a post-task result card + input.
@@ -147,8 +147,8 @@ assert.match(
 
 assert.match(
   visualIndicator,
-  /if \(state\.connected\)[\s\S]*showBotRobot\(\)/s,
-  "a connected page should show the floating robot, not just the console panel",
+  /if \(state\.connected\)[\s\S]*if \(!botExpanded\) showBotMiniDock\(state\)/s,
+  "connection updates should leave the idle assistant collapsed",
 );
 
 assert.match(
@@ -167,23 +167,18 @@ assert.match(
 
 assert.match(
   visualIndicator,
-  /function anchorBotRobotToCursor\([\s\S]*let side = "right"[\s\S]*setBotRobotBubbleSide\(side\)/s,
+  /function anchorBotRobotToCursor\([\s\S]*positionBotRobotBubble\(\)/s,
   "the intent bubble should sit on the robot's right by default (prototype), flipping left only near the right edge",
 );
 
 // Task end: the poller's `done` is the authoritative signal (HIDE_AGENT_INDICATORS only fires on unbind),
-// so the pet must leave the operating pose and swap the last action's intent for a short closing line.
+// so the pet must leave the operating pose and return to the quiet entry.
 assert.match(
   visualIndicator,
-  /msg\.phase === "done"[\s\S]*if \(botAgentActive\) retractBotFromWork\(wrap\)/s,
-  "on task done the active pet should retract from the working pose with a wrap-up line",
+  /msg\.phase === "done"[\s\S]*retractBotFromWork\(\)/s,
+  "on task done the active pet should retract from the working pose to the compact entry",
 );
 
-assert.match(
-  visualIndicator,
-  /function wrapUpBubbleText\([\s\S]*结果我放在面板里了/s,
-  "the task-end bubble should be a closing line, never the last action's description",
-);
 
 assert.match(
   visualIndicator,
@@ -191,16 +186,16 @@ assert.match(
   "an active robot should carry the agent intent in its own Bot-style bubble",
 );
 
-// On unbind/stop, deactivate settles the pet back via the shared retract helper (which docks it).
+// On unbind/stop, deactivate returns to the compact entry through the shared helper.
 assert.match(
   visualIndicator,
-  /function deactivate\(\)[\s\S]*retractBotFromWork\(""\)/s,
+  /function deactivate\(\)[\s\S]*retractBotFromWork\(\)/s,
   "deactivate should settle the pet back to its dock on unbind",
 );
 assert.match(
   visualIndicator,
-  /function retractBotFromWork\([\s\S]*dockBotRobot\(\)/s,
-  "retracting from work should return the resident robot to its dock",
+  /function retractBotFromWork\([\s\S]*hideBotRobot\(\);[\s\S]*hideBotPanel\(\)/s,
+  "retracting from work should hide the robot and restore the compact entry",
 );
 
 // the robot must not follow the user's real mouse: its only real-mouse listener is the
@@ -212,9 +207,9 @@ function functionBody(source, name) {
   return source.slice(start, next === -1 ? source.length : next);
 }
 assert.doesNotMatch(
-  functionBody(visualIndicator, "onBotRobotMove"),
+  functionBody(visualIndicator, "makeOverlayMovable"),
   /anchorBotRobotToCursor/,
-  "onBotRobotMove (real-mouse drag) must not call anchorBotRobotToCursor",
+  "manual overlay movement must not call anchorBotRobotToCursor",
 );
 
 // --- phase 5.5: in-page task submission reuses the side panel's REST chain + same session ---
@@ -449,7 +444,7 @@ assert.match(
 // settles back to its dock (panel collapsed) rather than staying mid-page.
 assert.match(
   visualIndicator,
-  /msg\.phase === "done"[\s\S]*hideAgentWorkingLayer\(\)[\s\S]*retractBotFromWork\(wrap\)/s,
+  /msg\.phase === "done"[\s\S]*hideAgentWorkingLayer\(\)[\s\S]*retractBotFromWork\(\)/s,
   "task completion should clear the 1.0 working layer (phantom cursor/glow/stop) before retracting the pet",
 );
 assert.match(
@@ -459,8 +454,8 @@ assert.match(
 );
 assert.match(
   visualIndicator,
-  /function retractBotFromWork\([\s\S]*hideBotPanel\(\);\s*\n\s*dockBotRobot\(\)/s,
-  "retracting from work should leave the panel collapsed with the pet docked bottom-right",
+  /function retractBotFromWork\([\s\S]*hideBotRobot\(\);\s*\n\s*hideBotPanel\(\)/s,
+  "retracting from work should leave the panel collapsed with the compact entry visible",
 );
 
 // #7 (option A): the pet must not echo the raw assistant narration (it reads like tool logs); while

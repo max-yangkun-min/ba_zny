@@ -532,36 +532,40 @@ async function closeSidePanelForWindow(tabId, windowId = undefined) {
 }
 
 async function openSidePanelForGroupTab(tabId, windowId) {
-  if (!FEATURE_FLAGS.sidePanel || !chrome.sidePanel?.setOptions || !tabId) return;
+  if (!FEATURE_FLAGS.sidePanel || !chrome.sidePanel?.setOptions || !tabId) return false;
   // chrome.sidePanel.open() only works while the user gesture is still active, i.e. before the
   // first await. When the caller knows the windowId (a click-driven path), open synchronously
   // up front; setOptions can follow. Without a windowId (agent-driven paths) fall back to resolving
   // the tab first — that path has no gesture to preserve anyway.
-  let openPromise = Promise.resolve();
+  let openPromise = Promise.resolve(false);
   if (windowId !== undefined && chrome.sidePanel?.open) {
-    openPromise = chrome.sidePanel.open({ windowId }).catch((error) => {
+    openPromise = chrome.sidePanel.open({ windowId }).then(() => true).catch((error) => {
       console.warn("[Blade] side panel group-tab open failed:", error);
+      return false;
     });
   }
-  await chrome.sidePanel.setOptions({
+  const configured = await chrome.sidePanel.setOptions({
     tabId,
     path: "dist/sidepanel.react.html",
     enabled: true,
-  }).catch((error) => {
+  }).then(() => true).catch((error) => {
     console.warn("[Blade] side panel group-tab options failed:", error);
+    return false;
   });
-  await openPromise;
+  let opened = await openPromise;
   if (windowId === undefined && chrome.sidePanel?.open) {
     let tab = null;
     try {
       tab = await chrome.tabs.get(tabId);
     } catch {}
     if (tab?.windowId !== undefined) {
-      await chrome.sidePanel.open({ windowId: tab.windowId }).catch((error) => {
+      opened = await chrome.sidePanel.open({ windowId: tab.windowId }).then(() => true).catch((error) => {
         console.warn("[Blade] side panel group-tab open failed:", error);
+        return false;
       });
     }
   }
+  return configured && opened;
 }
 
 async function updateGroupAssistantSession(groupId, sessionId) {
@@ -1487,7 +1491,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     } else if (msg.type === "bot:openFullAssistant") {
       if (!sender.tab?.id) throw new Error("无法识别当前页面");
       // Open in the caller's window synchronously so the content-script click gesture survives.
-      await openSidePanelForGroupTab(sender.tab.id, sender.tab.windowId);
+      const opened = await openSidePanelForGroupTab(sender.tab.id, sender.tab.windowId);
+      if (!opened) throw new Error("无法打开侧栏，请点击浏览器工具栏中的 Blade 图标重试");
       sendResponse({ success: true });
     } else if (msg.type === "bot:submitTask") {
       if (!sender.tab?.id) throw new Error("无法识别当前页面");

@@ -24,15 +24,10 @@
   let botRobotHead = null;
   let botRobotBubbleTimer = null;
   let botAgentActive = false;
-  let botPanelBeforeWork = false;
   let botTaskResultText = "";        // summary shown in the panel's post-task result card
   let botTaskResultFailed = false;   // whether the last task ended in failure/interruption
   let botExpanded = false;
-  let botUserCollapsed = false;
-  let botGreeted = false;
-  let botRobotDragging = false;
-  let botRobotMoved = false;
-  let botRobotDragOffset = { x: 0, y: 0 };
+  let botRobotPinned = false;
   let botAskUser = null;                 // in-page confirm/clarify card (AskUserQuestion)
   let botAskUserPending = null;          // { toolCallId, questions } currently awaiting a reply
   let botAskUserSelections = new Map();  // qIdx -> Set(optIdx)
@@ -45,6 +40,122 @@
     connected: false,
     connecting: false,
   };
+
+  // All page surfaces share drag, keyboard, persistence and viewport constraints.
+  const movableOverlays = new Map();
+  function makeOverlayMovable(node, handle, { edge = false, persist = true, onMove, onPosition } = {}) {
+    const key = `blade.overlay.position.${node.id}`;
+    let position = null;
+    let touched = false;
+    let drag = null;
+    let suppressClick = false;
+    const bounds = () => ({
+      x: Math.max(0, window.innerWidth - node.offsetWidth - 16),
+      y: Math.max(0, window.innerHeight - node.offsetHeight - 16),
+    });
+    const clamp = (n, max) => Math.max(8, Math.min(max + 8, n));
+    function place(left, top, snap = true) {
+      const b = bounds();
+      const x = edge && snap ? (left + node.offsetWidth / 2 < window.innerWidth / 2 ? 8 : b.x + 8) : clamp(left, b.x);
+      const y = clamp(top, b.y);
+      node.style.left = `${Math.round(x)}px`;
+      node.style.top = `${Math.round(y)}px`;
+      node.style.right = 'auto';
+      node.style.bottom = 'auto';
+      if (edge) node.dataset.side = x < window.innerWidth / 2 ? 'left' : 'right';
+      onPosition?.();
+      return { x: b.x ? (x - 8) / b.x : 0, y: b.y ? (y - 8) / b.y : 0 };
+    }
+    function layout() {
+      if (drag || node.style.display === 'none') return;
+      if (position) {
+        const b = bounds();
+        place(8 + position.x * b.x, 8 + position.y * b.y);
+      } else {
+        const rect = node.getBoundingClientRect();
+        place(rect.left, rect.top);
+      }
+    }
+    function save() {
+      const rect = node.getBoundingClientRect();
+      const nextPosition = place(rect.left, rect.top);
+      position = persist ? nextPosition : null;
+      touched = true;
+      if (persist) {
+        try { chrome.storage.local.set({ [key]: position }).catch(() => {}); } catch {}
+      }
+    }
+    handle.style.touchAction = 'none';
+    handle.style.cursor = 'grab';
+    handle.style.userSelect = 'none';
+    handle.tabIndex = 0;
+    handle.title = '拖动调整位置；方向键移动';
+    handle.addEventListener('pointerdown', (event) => {
+      if (!event.isPrimary || event.button !== 0 || drag) return;
+      suppressClick = false;
+      const control = event.target.closest('button, input, textarea, select, a');
+      if (control && control !== handle) return;
+      const rect = node.getBoundingClientRect();
+      drag = { id: event.pointerId, x: event.clientX, y: event.clientY, left: rect.left, top: rect.top, moved: false };
+      handle.setPointerCapture(event.pointerId);
+    });
+    handle.addEventListener('pointermove', (event) => {
+      if (!drag || drag.id !== event.pointerId) return;
+      const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+      if (!drag.moved && Math.hypot(dx, dy) < 5) return;
+      drag.moved = true;
+      touched = true;
+      handle.style.cursor = 'grabbing';
+      node.dataset.dragging = 'true';
+      onMove?.();
+      place(drag.left + dx, drag.top + dy, false);
+      event.preventDefault();
+    });
+    function finish(event) {
+      if (!drag || drag.id !== event.pointerId) return;
+      const moved = drag.moved;
+      drag = null;
+      suppressClick = moved;
+      delete node.dataset.dragging;
+      handle.style.cursor = 'grab';
+      if (moved) save();
+      if (handle.hasPointerCapture(event.pointerId)) handle.releasePointerCapture(event.pointerId);
+    }
+    for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) handle.addEventListener(event, finish);
+    handle.addEventListener('click', (event) => {
+      if (suppressClick && event.detail !== 0) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+      suppressClick = false;
+    }, true);
+    handle.addEventListener('keydown', (event) => {
+      if (event.target !== handle) return;
+      const delta = { ArrowLeft: [-24, 0], ArrowRight: [24, 0], ArrowUp: [0, -24], ArrowDown: [0, 24] }[event.key];
+      if (!delta) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const rect = node.getBoundingClientRect();
+      const x = edge && delta[0] ? (delta[0] < 0 ? 8 : window.innerWidth) : rect.left + delta[0];
+      place(x, rect.top + delta[1]);
+      onMove?.();
+      save();
+    });
+    movableOverlays.set(node, layout);
+    new ResizeObserver(layout).observe(node);
+    if (persist) {
+      try {
+        chrome.storage.local.get(key).then((stored) => {
+          const value = stored[key];
+          if (touched || !value || !Number.isFinite(value.x) || !Number.isFinite(value.y)) return;
+          position = { x: Math.max(0, Math.min(1, value.x)), y: Math.max(0, Math.min(1, value.y)) };
+          layout();
+        }).catch(() => {});
+      } catch {}
+    }
+    return layout;
+  }
+  window.addEventListener('resize', () => movableOverlays.forEach((layout) => layout()));
 
   function sanitizeIntent(value) {
     const text = String(value || "").replace(/\s+/g, " ").trim();
@@ -129,14 +240,10 @@
       positionIntentBubble(false);
     }
     if (botMiniDockState.hasAuth && botMiniDockState.connectable) {
-      if (botMiniDockState.connected) {
-        showBotRobot();
-        if (botExpanded && !botUserCollapsed) {
-          if (botPanel) botPanel.style.display = "flex";
-        }
-      } else {
-        showBotMiniDock();
-      }
+      if (botAgentActive && !botAskUserPending) showBotRobot();
+      if (botExpanded) {
+        if (botPanel) botPanel.style.display = "flex";
+      } else if (!botAgentActive) showBotMiniDock();
     }
     // Restore a still-pending confirm bubble after the page read / screenshot finishes.
     if (botAskUserPending && botAskUser) botAskUser.style.display = "flex";
@@ -187,14 +294,23 @@
       @keyframes bot-float { 0%,100%{ transform: translateY(0); } 50%{ transform: translateY(-3px); } }
       @keyframes bot-glow { 0%,100%{ opacity:.6; } 50%{ opacity:1; } }
       @keyframes bot-pulse { 0%,100%{ opacity: .5; } 50%{ opacity: 1; } }
-      @keyframes bot-rise { from { transform: translateY(6px); opacity:0; } to { transform: translateY(0); opacity:1; } }
+      @keyframes bot-rise { from { opacity:0; } to { opacity:1; } }
       @keyframes bot-blink { 0%,92%,100%{ transform: scaleY(1); } 96%{ transform: scaleY(.14); } }
-      @keyframes bot-hpulse { 0%,100%{ box-shadow: 0 0 0 0 rgba(79,70,229,.32); } 50%{ box-shadow: 0 0 0 6px rgba(79,70,229,0); } }
-      #blade-bot-mini-dock .blade-bot-mini-text { max-width:0; opacity:0; margin-right:0; overflow:hidden; white-space:nowrap; transition:max-width .3s cubic-bezier(0.22,1,0.36,1), opacity .2s ease, margin-right .3s ease; }
-      #blade-bot-mini-dock[data-peek="true"] .blade-bot-mini-text { max-width:150px; opacity:1; margin-right:9px; }
+      #blade-bot-mini-dock { opacity:.65; transition:opacity .15s ease; }
+      #blade-bot-mini-dock:hover, #blade-bot-mini-dock:focus-visible, #blade-bot-mini-dock[data-dragging] { opacity:1; }
+      #blade-bot-mini-dock .blade-bot-mini-text { display:none; position:absolute; right:calc(100% + 8px); padding:6px 9px; border-radius:7px; background:#fff; box-shadow:0 2px 12px #0002; white-space:nowrap; pointer-events:none; }
+      #blade-bot-mini-dock[data-side="left"] .blade-bot-mini-text { right:auto; left:calc(100% + 8px); }
+      #blade-bot-mini-dock:hover .blade-bot-mini-text, #blade-bot-mini-dock:focus-visible .blade-bot-mini-text { display:block; }
+      #blade-bot-mini-dock[data-dragging] .blade-bot-mini-text { display:none; }
+      #blade-bot-console-panel, #blade-bot-askuser { box-sizing:border-box; max-width:calc(100vw - 16px); max-height:calc(100vh - 16px) !important; }
+      #blade-bot-console-panel { overflow-y:auto !important; }
+      #blade-bot-console-panel > *, #blade-bot-askuser > :first-child, #blade-bot-askuser > :last-child { flex-shrink:0; }
+      #blade-bot-console-panel *, #blade-bot-askuser * { box-sizing:border-box; }
+      #blade-bot-console-panel :focus-visible, #blade-bot-askuser :focus-visible, #blade-bot-mini-dock:focus-visible, .blade-bot-robot-body:focus-visible { outline:2px solid #6366f1 !important; outline-offset:2px; }
+      #blade-bot-robot[data-dragging] { transition:none !important; }
       @media (prefers-reduced-motion: reduce) {
         #blade-bot-mini-dock, #blade-bot-mini-dock *, #blade-bot-console-panel, #blade-bot-console-panel *,
-        #blade-bot-robot, #blade-bot-robot * { animation:none !important; transition:none !important; }
+        #blade-bot-robot, #blade-bot-robot *, #blade-bot-askuser, #blade-bot-askuser * { animation:none !important; transition:none !important; }
       }
     `;
     document.head.appendChild(s);
@@ -233,51 +349,22 @@
     botRobotBubbleText = botRobot.querySelector(".blade-bot-robot-bubble-text");
     botRobotBubbleTail = botRobot.querySelector(".blade-bot-robot-bubble-tail");
     botRobotHead = botRobot.querySelector(".blade-bot-robot-head");
-    botRobotBody.addEventListener("mousedown", onBotRobotDown);
+    botRobotBody.setAttribute("role", "button");
+    botRobotBody.setAttribute("aria-label", "展开 Blade 助手");
+    makeOverlayMovable(botRobot, botRobotBody, {
+      persist: false, onMove: () => { botRobotPinned = true; }, onPosition: positionBotRobotBubble,
+    });
+    botRobotBody.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onBotRobotClick(); }
+    });
     botRobotBody.addEventListener("click", onBotRobotClick);
     document.body.appendChild(botRobot);
     return botRobot;
   }
 
-  function onBotRobotDown(e) {
-    e.preventDefault();
-    botRobotDragging = true;
-    botRobotMoved = false;
-    const rect = botRobot.getBoundingClientRect();
-    botRobotDragOffset = { x: e.clientX - rect.left, y: e.clientY - rect.top };
-    if (botRobotBody) botRobotBody.style.cursor = "grabbing";
-    window.addEventListener("mousemove", onBotRobotMove);
-    window.addEventListener("mouseup", onBotRobotUp, { once: true });
-  }
-
-  function onBotRobotMove(e) {
-    if (!botRobotDragging || !botRobot) return;
-    botRobotMoved = true;
-    const w = botRobot.offsetWidth || 44;
-    const h = botRobot.offsetHeight || 56;
-    const left = Math.max(8, Math.min(window.innerWidth - w - 8, e.clientX - botRobotDragOffset.x));
-    const top = Math.max(54, Math.min(window.innerHeight - h - 8, e.clientY - botRobotDragOffset.y));
-    botRobot.style.right = "auto";
-    botRobot.style.bottom = "auto";
-    botRobot.style.left = `${Math.round(left)}px`;
-    botRobot.style.top = `${Math.round(top)}px`;
-  }
-
-  function onBotRobotUp() {
-    botRobotDragging = false;
-    window.removeEventListener("mousemove", onBotRobotMove);
-    if (botRobotBody) botRobotBody.style.cursor = "grab";
-  }
-
   function onBotRobotClick() {
-    if (botRobotMoved) { botRobotMoved = false; return; }
-    if (botExpanded) {
-      botUserCollapsed = true;
-      hideBotPanel();
-    } else {
-      botUserCollapsed = false;
-      showBotPanel();
-    }
+    if (botExpanded) hideBotPanel();
+    else showBotPanel();
   }
 
   function showBotRobot() {
@@ -293,6 +380,12 @@
   function setBotRobotBubble(text, ms = 3200, state = "normal") {
     const value = sanitizeIntent(text);
     if (!value) return clearBotRobotBubble();
+    if (!botAgentActive) {
+      const status = botPanel?.querySelector('.blade-bot-status');
+      if (status) { status.textContent = value; status.style.display = 'block'; }
+      if (!botExpanded && botMiniDock) setBotMiniDockText(value);
+      return;
+    }
     ensureBotRobot();
     botRobotBubbleText.textContent = value;
     const error = state === "error";
@@ -307,6 +400,7 @@
       botRobotBubbleTail.style.borderColor = border;
     }
     botRobotBubble.style.display = controlLayerHidden ? "none" : "block";
+    positionBotRobotBubble();
     if (botRobotBubbleTimer) { clearTimeout(botRobotBubbleTimer); botRobotBubbleTimer = null; }
     if (ms > 0) botRobotBubbleTimer = setTimeout(clearBotRobotBubble, ms);
   }
@@ -318,7 +412,7 @@
 
   // Anchor the robot to the 1.0 phantom cursor tip (operation anchor). Body floats up-right of the tip.
   function anchorBotRobotToCursor(x, y) {
-    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (botRobotPinned || !Number.isFinite(x) || !Number.isFinite(y)) return;
     const robot = ensureBotRobot();
     // The phantom-cursor arrow is the bot's "left hand": the head sits to the right of the tip so the
     // cursor lands just off the head's mid-left (a small gap keeps the arrow and head from overlapping;
@@ -331,26 +425,26 @@
     robot.style.left = `${Math.round(left)}px`;
     robot.style.top = `${Math.round(top)}px`;
     robot.style.display = controlLayerHidden ? "none" : "block";
-    // Prototype: mouse on the robot's lower-left, intent bubble on the RIGHT by default;
-    // only flip to the left when the right side would overflow the viewport (and back if left also overflows).
-    const headLeftAbs = left;
-    const headRightAbs = left + 42;
-    const bubbleW = 230;
-    let side = "right";
-    if (headRightAbs + 11 + bubbleW > window.innerWidth - 8) side = "left";
-    if (side === "left" && headLeftAbs - 11 - bubbleW < 8) side = "right";
-    setBotRobotBubbleSide(side);
+    positionBotRobotBubble();
   }
 
-  // Return the robot to its resident bottom-right dock.
-  function dockBotRobot() {
-    if (!botRobot) return;
-    botRobot.style.transition = "left .3s ease, top .3s ease";
-    botRobot.style.left = "auto";
-    botRobot.style.top = "auto";
-    botRobot.style.right = "26px";
-    botRobot.style.bottom = "30px";
-    setBotRobotBubbleSide("left");
+  function positionBotRobotBubble() {
+    if (!botRobot || !botRobotBubble) return;
+    const rect = botRobot.getBoundingClientRect();
+    // Use the destination while the robot is animating between browser actions.
+    const left = Number.parseFloat(botRobot.style.left) || rect.left;
+    const robotTop = Number.parseFloat(botRobot.style.top) || rect.top;
+    const rightSpace = window.innerWidth - left - rect.width - 8;
+    const leftSpace = left - 8;
+    const side = rightSpace >= 242 || rightSpace >= leftSpace ? "right" : "left";
+    setBotRobotBubbleSide(side);
+    botRobotBubble.style.boxSizing = "border-box";
+    botRobotBubble.style.maxWidth = `${Math.max(32, Math.min(220, (side === "right" ? rightSpace : leftSpace) - 11))}px`;
+    botRobotBubble.style.overflowWrap = "anywhere";
+    const height = botRobotBubble.offsetHeight;
+    const top = Math.max(8, Math.min(window.innerHeight - height - 8, robotTop + rect.height / 2 - height / 2));
+    botRobotBubble.style.top = `${top - robotTop}px`;
+    botRobotBubble.style.transform = "none";
   }
 
   function setBotRobotBubbleSide(side) {
@@ -393,24 +487,25 @@
     botPanel.id = "blade-bot-console-panel";
     botPanel.setAttribute("aria-label", "Blade 智能体");
     botPanel.style.cssText = `
-      position:fixed;z-index:2147483645;width:344px;right:20px;bottom:110px;
+      position:fixed;z-index:2147483645;width:304px;right:20px;bottom:64px;
       display:none;flex-direction:column;max-height:min(560px,calc(100vh - 160px));
       border-radius:16px;background:#fff;border:1px solid #e3e6ef;
-      box-shadow:0 24px 60px rgba(15,23,42,.22);overflow:hidden;
+      box-shadow:0 12px 32px rgba(15,23,42,.12);overflow:hidden;
       animation:bot-rise .2s ease;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
       color:#1f2330;pointer-events:auto;
     `;
     botPanel.innerHTML = `
-      <div style="display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid #eceef4;">
+      <div class="blade-bot-drag-handle" role="group" aria-label="移动助手面板" style="display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid #eceef4;">
         <span style="width:26px;height:26px;border-radius:7px;background:#1f2330;color:#fff;display:grid;place-items:center;font-weight:700;font-size:12px;">B</span>
         <div style="flex:1;min-width:0;">
           <div style="font-size:13px;font-weight:600;line-height:1.2;">Blade 智能体</div>
           <div style="display:flex;align-items:center;gap:6px;font-size:11.5px;color:#6b7280;margin-top:1px;">
-            <span style="width:7px;height:7px;border-radius:50%;background:#16a34a;animation:bot-pulse 1.6s ease-in-out infinite;"></span>已连接当前网页
+            <span style="width:7px;height:7px;border-radius:50%;background:#16a34a;"></span>已连接当前网页
           </div>
         </div>
-        <button class="blade-bot-collapse" title="收起" type="button" style="width:26px;height:26px;border:1px solid #e3e6ef;border-radius:7px;background:#fff;color:#6b7280;cursor:pointer;font-size:14px;line-height:1;">-</button>
+        <button class="blade-bot-collapse" title="收起" aria-label="收起助手" type="button" style="width:26px;height:26px;border:1px solid #e3e6ef;border-radius:7px;background:#fff;color:#6b7280;cursor:pointer;font-size:14px;line-height:1;">-</button>
       </div>
+      <div class="blade-bot-status" role="status" style="display:none;padding:8px 12px;font-size:12px;line-height:1.5;color:#555b6e;"></div>
       <!-- result artifact card: only appears after a task produces a summary (轻量优先，无常驻建议) -->
       <div class="blade-bot-result" style="display:none;margin:12px 14px 0;border:1px solid #d9deec;border-radius:12px;overflow:hidden;background:#fff;box-shadow:0 4px 14px rgba(49,46,129,.08);">
         <div style="display:flex;align-items:center;gap:8px;padding:9px 11px;background:#f5f6ff;border-bottom:1px solid #e6e8f5;">
@@ -427,21 +522,24 @@
         </div>
       </div>
       <div style="padding:10px 12px;border-top:1px solid #eceef4;background:#fff;">
-        <div style="display:grid;grid-template-columns:1fr auto;gap:7px;margin-bottom:8px;">
-          <input class="blade-bot-composer" placeholder="让助手在这页上做点什么..." style="height:36px;padding:0 11px;border:1px solid #d8dde8;border-radius:9px;font-size:13px;outline:none;font-family:inherit;">
+        <div style="display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px;margin-bottom:8px;">
+          <input class="blade-bot-composer" aria-label="告诉助手要做什么" placeholder="让助手在这页上做点什么..." style="min-width:0;height:36px;padding:0 11px;border:1px solid #d8dde8;border-radius:9px;font-size:13px;outline:none;font-family:inherit;">
           <button class="blade-bot-send" type="button" style="height:36px;padding:0 16px;border:0;border-radius:9px;background:#4f46e5;color:#fff;font:inherit;font-size:13px;font-weight:600;cursor:pointer;">发送</button>
         </div>
         <button class="blade-bot-open-full" type="button" style="display:flex;align-items:center;justify-content:center;gap:7px;width:100%;height:36px;border:0;border-radius:9px;background:#eef2ff;color:#4f46e5;font:inherit;font-size:12.5px;font-weight:600;cursor:pointer;">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3H5a2 2 0 0 0-2 2v4"></path><path d="M15 3h4a2 2 0 0 1 2 2v4"></path><path d="M9 21H5a2 2 0 0 1-2-2v-4"></path><path d="M15 21h4a2 2 0 0 0 2-2v-4"></path></svg>
-          展开完整助手 · 查看完整过程
+          在侧栏中打开完整助手
         </button>
       </div>
     `;
+    makeOverlayMovable(botPanel, botPanel.querySelector(".blade-bot-drag-handle"));
+    botPanel.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") { event.stopPropagation(); hideBotPanel(); (botAgentActive ? botRobotBody : botMiniDock)?.focus(); }
+    });
     botPanelInput = botPanel.querySelector(".blade-bot-composer");
     botPanel.querySelector(".blade-bot-collapse")?.addEventListener("click", () => {
-      botUserCollapsed = true;
       hideBotPanel();
-      showBotRobot();
+      (botAgentActive ? botRobotBody : botMiniDock)?.focus();
     });
     botPanel.querySelector(".blade-bot-send")?.addEventListener("click", submitBotPanelTask);
     botPanelInput?.addEventListener("keydown", (e) => {
@@ -505,6 +603,8 @@
       if (result && result.success === false) {
         console.warn("[Blade] open full assistant failed:", result.error);
         setBotRobotBubble(`打不开完整助手：${result.error || "未知错误"}`, 5000, "error");
+      } else {
+        hideBotPanel();
       }
     } catch (error) {
       console.warn("[Blade] open full assistant message failed:", error);
@@ -522,13 +622,14 @@
       setBotRobotBubble("先告诉我要在这页做什么", 2600);
       return;
     }
-    botPanelInput.value = "";
     clearBotTaskResult();
     setBotRobotBubble("收到，我来处理这一页…", 0);
     try {
       const result = await chrome.runtime.sendMessage({ type: "bot:submitTask", task });
       if (result && result.success === false) {
         setBotRobotBubble(`没接住这个任务：${result.error || "未知错误"}`, 5000, "error");
+      } else {
+        if (botPanelInput.value.trim() === task) botPanelInput.value = "";
       }
     } catch (error) {
       console.warn("[Blade] submit task failed:", error);
@@ -544,27 +645,17 @@
     botMiniDock.type = "button";
     botMiniDock.setAttribute("aria-label", "展开 Blade 助手");
     botMiniDock.style.cssText = `
-      position:fixed;z-index:2147483645;right:0;top:42vh;display:none;
-      align-items:center;cursor:pointer;pointer-events:auto;border:0;background:transparent;
-      padding:0 0 0 12px;color:inherit;font:inherit;user-select:none;
+      position:fixed;z-index:2147483645;right:8px;top:42vh;display:none;
+      width:32px;height:40px;align-items:center;justify-content:center;pointer-events:auto;
+      border:1px solid #e3e6ef;border-radius:10px;background:#fff;box-shadow:0 2px 8px #0f172a12;
+      padding:0;color:#555b6e;font:600 14px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
     `;
     botMiniDock.innerHTML = `
-      <span class="blade-bot-mini-text" style="font-size:11.5px;font-weight:600;color:#3730a3;white-space:nowrap;">在线 · 点我展开</span>
-      <span aria-hidden="true" style="position:relative; width:30px; height:26px; flex:0 0 auto; border-radius:11px 4px 4px 11px; background:linear-gradient(160deg,#ffffff,#eef1fb); border:1px solid #dfe3f2; box-shadow:-6px 8px 22px rgba(49,46,129,.24), inset 0 1px 2px #fff; animation:bot-hpulse 2.2s ease-in-out infinite;">
-        <span style="position:absolute; inset:6px 7px 7px 6px; border-radius:6px; background:#1E1B4B; display:flex; align-items:center; justify-content:center; gap:4px;">
-          <span style="width:5px;height:5px;border-radius:50%;background:#EEF2FF;box-shadow:0 0 5px rgba(129,140,248,.9);animation:bot-blink 4.6s ease-in-out infinite;"></span>
-          <span style="width:5px;height:5px;border-radius:50%;background:#EEF2FF;box-shadow:0 0 5px rgba(129,140,248,.9);animation:bot-blink 4.6s ease-in-out infinite;"></span>
-        </span>
-        <span class="blade-bot-mini-dot" style="position:absolute; left:-3px; top:-3px; width:8px; height:8px; border-radius:50%; background:#16a34a; border:1.5px solid #fff;"></span>
-      </span>
-      <span aria-hidden="true" style="width:5px; height:44px; flex:0 0 auto; margin-left:2px; border-radius:4px 0 0 4px; background:linear-gradient(180deg,#4f46e5,#6366f1);"></span>
+      <span class="blade-bot-mini-text" style="font-size:12px;font-weight:400;">打开助手 · 可拖动</span>
+      <span aria-hidden="true">B</span>
+      <span class="blade-bot-mini-dot" aria-hidden="true" style="position:absolute;right:5px;bottom:5px;width:5px;height:5px;border-radius:50%;background:#94a3b8;"></span>
     `;
-    botMiniDock.addEventListener("mouseenter", () => {
-      botMiniDock.dataset.peek = "true";
-    });
-    botMiniDock.addEventListener("mouseleave", () => {
-      delete botMiniDock.dataset.peek;
-    });
+    makeOverlayMovable(botMiniDock, botMiniDock, { edge: true });
     botMiniDock.addEventListener("click", connectCurrentTabFromBotMiniDock);
     document.body.appendChild(botMiniDock);
     return botMiniDock;
@@ -573,6 +664,7 @@
   function setBotMiniDockText(text) {
     const node = botMiniDock?.querySelector(".blade-bot-mini-text");
     if (node) node.textContent = text;
+    botMiniDock?.setAttribute("aria-label", `${text}；可拖动调整位置`);
   }
 
   function setBotMiniDockDot(color) {
@@ -596,13 +688,7 @@
       setBotMiniDockText("已连接当前网页");
       setBotMiniDockDot("#16a34a");
       hideBotMiniDock();
-      botUserCollapsed = false;
-      showBotRobot();
       showBotPanel();
-      if (!botGreeted) {
-        botGreeted = true;
-        setBotRobotBubble("已连接当前网页，需要我做什么？");
-      }
     } catch (error) {
       botMiniDockState = { ...botMiniDockState, connecting: false, connected: false };
       setBotMiniDockText(error?.message || "这个页面暂时无法操作");
@@ -615,11 +701,11 @@
     const dock = ensureBotMiniDock();
     dock.style.display = controlLayerHidden ? "none" : "inline-flex";
     if (botMiniDockState.connected) {
-      setBotMiniDockText("已连接当前网页");
-      setBotMiniDockDot("#16a34a");
+      setBotMiniDockText(botTaskResultText ? (botTaskResultFailed ? "任务未完成 · 查看详情" : "任务已完成 · 查看结果") : "打开助手 · 可拖动");
+      setBotMiniDockDot(botTaskResultText ? (botTaskResultFailed ? "#d97706" : "#4f46e5") : "#16a34a");
     } else if (!botMiniDockState.connecting) {
-      setBotMiniDockText("在线 · 点我展开");
-      setBotMiniDockDot("#16a34a");
+      setBotMiniDockText("打开助手 · 可拖动");
+      setBotMiniDockDot("#94a3b8");
     }
   }
 
@@ -631,15 +717,27 @@
     botMiniDockState = { ...botMiniDockState, ...state };
     const panel = ensureBotPanel();
     renderBotPanelResult();
+    const status = panel.querySelector(".blade-bot-status");
+    if (status) status.style.display = "none";
     panel.style.display = controlLayerHidden ? "none" : "flex";
+    if (!panel.style.left && botMiniDock?.offsetWidth) {
+      const anchor = botMiniDock.getBoundingClientRect();
+      panel.style.left = `${anchor.left < window.innerWidth / 2 ? anchor.right + 8 : anchor.left - panel.offsetWidth - 8}px`;
+      panel.style.top = `${anchor.top}px`;
+      panel.style.right = "auto";
+      panel.style.bottom = "auto";
+    }
     botExpanded = true;
     hideBotMiniDock();
-    showBotRobot();
+    if (!botAgentActive) hideBotRobot();
+    movableOverlays.get(panel)?.();
+    botPanelInput?.focus();
   }
 
   function hideBotPanel() {
     if (botPanel) botPanel.style.display = "none";
     botExpanded = false;
+    if (!botAgentActive && botMiniDockState.hasAuth && botMiniDockState.connectable) showBotMiniDock();
   }
 
   // --- Phase 6: in-page high-risk confirm / clarification bubble (AskUserQuestion) ---
@@ -656,21 +754,23 @@
     botAskUser.style.cssText = `
       position:fixed;z-index:2147483646;width:328px;right:20px;bottom:110px;display:none;
       flex-direction:column;max-height:min(560px,calc(100vh - 160px));border-radius:16px;
-      background:#fff;border:1px solid #e3e6ef;box-shadow:0 24px 60px rgba(15,23,42,.24);
+      background:#fff;border:1px solid #e3e6ef;box-shadow:0 12px 32px rgba(15,23,42,.14);
       overflow:hidden;animation:bot-rise .2s ease;pointer-events:auto;color:#1f2330;
       font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
     `;
     botAskUser.innerHTML = `
-      <div style="display:flex;align-items:center;gap:9px;padding:12px 14px;border-bottom:1px solid #eceef4;">
+      <div class="blade-bot-drag-handle" role="group" aria-label="移动确认卡片" style="display:flex;align-items:center;gap:9px;padding:12px 14px;border-bottom:1px solid #eceef4;">
         <span style="width:26px;height:26px;border-radius:7px;background:#fff7ed;color:#c2410c;display:grid;place-items:center;font-size:15px;">!</span>
         <div style="flex:1;min-width:0;font-size:13px;font-weight:600;">需要你确认一下</div>
       </div>
+      <div class="blade-bot-ask-error" role="status" style="display:none;padding:8px 14px;color:#b91c1c;font-size:12px;"></div>
       <div class="blade-bot-ask-body" style="padding:12px 14px;overflow-y:auto;"></div>
       <div style="display:flex;gap:8px;padding:10px 14px;border-top:1px solid #eceef4;background:#fbfbfe;">
         <button class="blade-bot-ask-cancel" type="button" style="flex:1;height:36px;border:1px solid #e3e6ef;border-radius:9px;background:#fff;color:#6b7280;font:inherit;font-size:13px;font-weight:600;cursor:pointer;">取消</button>
         <button class="blade-bot-ask-confirm" type="button" style="flex:1;height:36px;border:0;border-radius:9px;background:#4f46e5;color:#fff;font:inherit;font-size:13px;font-weight:600;cursor:pointer;opacity:.55;">确认</button>
       </div>
     `;
+    makeOverlayMovable(botAskUser, botAskUser.querySelector(".blade-bot-drag-handle"));
     botAskUser.querySelector(".blade-bot-ask-cancel").addEventListener("click", () => submitBotAskUser(true));
     botAskUser.querySelector(".blade-bot-ask-confirm").addEventListener("click", () => submitBotAskUser(false));
     document.body.appendChild(botAskUser);
@@ -692,6 +792,9 @@
 
   function renderBotAskUser(toolCallId, questions) {
     const card = ensureBotAskUser();
+    const error = card.querySelector(".blade-bot-ask-error");
+    error.textContent = "";
+    error.style.display = "none";
     botAskUserPending = { toolCallId, questions };
     botAskUserSelections = new Map();
     botAskUserCustom = new Map();
@@ -781,12 +884,11 @@
   function showBotAskUser(toolCallId, questions) {
     if (!toolCallId || !Array.isArray(questions) || questions.length === 0) return;
     if (toolCallId === botAskUserAnsweredId) return; // ignore stale re-relay of an answered question
-    // Bring the robot home so the confirm bubble sits beside its resident dock, then render.
-    dockBotRobot();
-    showBotRobot();
-    setBotRobotBubble("我需要你确认一下再继续", 0);
+    hideBotPanel();
+    hideBotRobot();
     renderBotAskUser(toolCallId, questions);
     botAskUser.style.display = controlLayerHidden ? "none" : "flex";
+    movableOverlays.get(botAskUser)?.();
   }
 
   function hideBotAskUser() {
@@ -828,8 +930,10 @@
     hideBotAskUser();
     setBotRobotBubble(cancel ? "好的，已取消这个操作" : "收到，继续处理…", 0);
     const restoreForRetry = (message) => {
-      setBotRobotBubble(message, 5000, "error");
       showBotAskUser(toolCallId, questions);
+      const error = botAskUser.querySelector(".blade-bot-ask-error");
+      error.textContent = message;
+      error.style.display = "block";
     };
     chrome.runtime
       .sendMessage({ type: "bot:answerTask", toolCallId, answerText, selections, custom })
@@ -839,6 +943,7 @@
         } else {
           botAskUserAnsweredId = toolCallId;
           botAskUserPending = null;
+          if (botAgentActive) showBotRobot();
         }
       })
       .catch((error) => {
@@ -850,20 +955,21 @@
   function applyBotConnectionState(state) {
     botMiniDockState = { ...botMiniDockState, ...state };
     if (!state.hasAuth || !state.connectable) {
-      hideBotMiniDock();
       hideBotPanel();
+      hideBotMiniDock();
       hideBotRobot();
       // 登出/失联时若正挂着确认卡片：一并清掉待答的 AskUser，避免残留卡片把回答提交到已停止/
       // 未鉴权的会话（也让 showAllControlLayer 不再把陈旧的 pending 卡片恢复出来）。
       hideBotAskUser();
       botAskUserPending = null;
+      if (botAgentActive) deactivate();
       return;
     }
     if (state.connected) {
-      hideBotMiniDock();
-      showBotRobot();
-      if (botUserCollapsed) hideBotPanel();
-      else showBotPanel(state);
+      if (isActive && !botAgentActive) activate();
+      if (botAgentActive) return;
+      hideBotRobot();
+      if (!botExpanded) showBotMiniDock(state);
     } else {
       hideBotPanel();
       hideBotRobot();
@@ -872,6 +978,7 @@
       // 还会被 SHOW_CONTROL_LAYER 恢复出来，让用户把回答提交到一个已解绑的会话。
       hideBotAskUser();
       botAskUserPending = null;
+      if (botAgentActive) deactivate();
     }
   }
 
@@ -1088,8 +1195,8 @@
     // controllable page (bot task, side panel task, or an agent-opened tab), the robot follows
     // the operation anchor and its console panel steps aside.
     if (botMiniDockState.hasAuth && botMiniDockState.connectable) {
+      if (!botAgentActive) botRobotPinned = false;
       botAgentActive = true;
-      botPanelBeforeWork = botExpanded;
       hideBotPanel();
       hideBotMiniDock();
       showBotRobot();
@@ -1097,33 +1204,13 @@
     }
   }
 
-  // Take the pet out of the operating pose and settle it back to its resting spot.
-  // `bubbleText` is a short closing line (or "" to just clear the stale intent bubble).
-  // At task end the panel is left collapsed (the result lives in the card, surfaced when the user
-  // reopens the panel) — the pet just rests at its bottom-right dock.
-  function retractBotFromWork(bubbleText) {
-    if (!botAgentActive) return;
+  // Work ends quietly at the compact entry; the result remains in the panel.
+  function retractBotFromWork() {
     botAgentActive = false;
+    botRobotPinned = false;
     setBotRobotWorking(false);
-    if (bubbleText) setBotRobotBubble(bubbleText, 8000);
-    else clearBotRobotBubble();
-    if (botMiniDockState.connected) {
-      hideBotPanel();
-      dockBotRobot();
-    } else if (botMiniDockState.hasAuth && botMiniDockState.connectable) {
-      // not a resident (user-connected) bot on this tab: retract to the edge mini dock
-      hideBotRobot();
-      showBotMiniDock();
-    } else {
-      hideBotRobot();
-    }
-  }
-
-  // Short closing line for the robot bubble at task end — never the last action's description.
-  function wrapUpBubbleText(summary) {
-    return summary && summary.trim()
-      ? "处理好了，结果我放在面板里了"
-      : "这一页处理好了，需要别的随时叫我";
+    hideBotRobot();
+    hideBotPanel();
   }
 
   // Tear down the 1.0 agent working layer (phantom cursor, glow border, stop button). Shared by
@@ -1141,8 +1228,8 @@
 
   function deactivate() {
     hideAgentWorkingLayer();
-    // Unbind/stop: settle the pet back to its dock without a closing line (the task didn't finish here).
-    retractBotFromWork("");
+    // Unbind/stop: return to the compact entry.
+    retractBotFromWork();
   }
 
   const notifyUserPageInteraction = (event) => {
@@ -1198,26 +1285,20 @@
         showBotAskUser(msg.toolCallId, msg.questions);
       } else if (msg.phase === "failed") {
         // Backend ended in failure/interruption: settle the pet like `done`, but present a failure
-        // result card + closing line (not the success "已完成"), so the user has an error/retry path.
+        // result card (not the success "已完成"), so the user has an error/retry path.
         hideBotAskUser();
+        botAskUserPending = null;
         setBotTaskResult(msg.text || "任务未完成或被中断，可点开面板重试。", true);
         hideAgentWorkingLayer();
-        const failWrap = "这一页没能处理完，点开面板看看或重试";
-        if (botAgentActive) retractBotFromWork(failWrap);
-        else if (botMiniDockState.connected) { dockBotRobot(); setBotRobotBubble(failWrap, 8000, "error"); }
+        retractBotFromWork();
       } else if (msg.phase === "done") {
         hideBotAskUser();
+        botAskUserPending = null;
         // Post-task summary lives in the panel's result card (user opens the panel to view it).
         if (msg.text) setBotTaskResult(msg.text);
-        // Task finished: the poller's `done` is the authoritative end-of-task signal, since
-        // HIDE_AGENT_INDICATORS only fires on unbind. Take the pet out of the operating pose and
-        // replace the last action's lingering intent bubble with a short closing line.
-        const wrap = wrapUpBubbleText(msg.text);
-        // Task finished: clear the lingering 1.0 phantom cursor / glow / stop button, then settle
-        // the pet back to its bottom-right dock (panel collapsed) with a short closing line.
+        // The terminal update clears work indicators and leaves results in the compact entry.
         hideAgentWorkingLayer();
-        if (botAgentActive) retractBotFromWork(wrap);
-        else if (botMiniDockState.connected) { dockBotRobot(); setBotRobotBubble(wrap, 8000); }
+        retractBotFromWork();
       } else if (msg.phase === "message" && !botAgentActive) {
         // Option A: never surface the raw assistant narration in the pet bubble — it reads like tool
         // logs ("我现在运行 blade browser read…"). While the task runs but the pet isn't mid
@@ -1228,7 +1309,7 @@
       sendResponse({ success: true });
     }
     // 2.0: the bot (robot / mini dock) is the connected indicator — never render the 1.0 bottom pill.
-    // Pull the current bot connection state instead so a freshly bound tab shows the robot right away.
+    // Pull the current connection state so a freshly bound tab shows the compact entry.
     else if (msg.type === "SHOW_STATIC_INDICATOR") { hideStaticPill(); requestBotConnectionState(); sendResponse({ success: true }); }
     else if (msg.type === "HIDE_STATIC_INDICATOR") { hideStaticPill(); sendResponse({ success: true }); }
   });
