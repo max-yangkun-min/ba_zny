@@ -23,6 +23,8 @@ IMAGE_ATTACHMENT_RE = re.compile(
 )
 _IMAGE_URL = re.compile(r"^/api/sessions/([^/]+)/media/([a-f0-9]{64})$")
 MODEL_IMAGE_MAX_EDGE = 2000
+MODEL_IMAGE_MAX_BYTES = 256 * 1024
+_MODEL_ENCODING_REVISION = 2
 _MAX_BYTES = 3 * 1024 * 1024
 _CACHE_BYTES = 64 * 1024 * 1024
 _cache: OrderedDict[tuple[str, str], str] = OrderedDict()
@@ -69,6 +71,13 @@ def _encode_image(raw: bytes, edge: int, budget: int) -> tuple[bytes, str, int, 
             return raw, Image.MIME[source.format], *image.size
         if image.mode not in {"1", "L", "LA", "P", "RGB", "RGBA", "I", "I;16"}:
             image = image.convert("RGB")
+        # Browser PNGs often carry an entirely opaque alpha channel. Keeping
+        # that channel would prevent JPEG encoding even when the PNG is huge.
+        if image.mode in {"RGBA", "LA", "PA"} or "transparency" in image.info:
+            rgba = image.convert("RGBA")
+            if rgba.getchannel("A").getextrema() == (255, 255):
+                image = rgba.convert("RGB")
+                image.info.pop("transparency", None)
         image.thumbnail((edge, edge), Image.Resampling.LANCZOS)
         while True:
             buffer = io.BytesIO()
@@ -81,7 +90,10 @@ def _encode_image(raw: bytes, edge: int, budget: int) -> tuple[bytes, str, int, 
             ):
                 for quality in (85, 70, 55):
                     buffer = io.BytesIO()
-                    image.convert("RGB").save(buffer, format="JPEG", quality=quality)
+                    # Retain full color resolution for small UI text.
+                    image.convert("RGB").save(
+                        buffer, format="JPEG", quality=quality, subsampling=0
+                    )
                     if buffer.tell() <= budget:
                         return buffer.getvalue(), "image/jpeg", *image.size
             if max(image.size) <= 512:
@@ -107,14 +119,19 @@ class ImageAssetStore:
     def _derived(self, asset: str) -> dict[str, Any]:
         manifest = self._path(f"{asset}.model-v1.json")
         if manifest.exists() and self._path(f"{asset}.model-v1").is_file():
-            return json.loads(manifest.read_bytes())
+            meta = json.loads(manifest.read_bytes())
+            if meta.get("encoding_revision") == _MODEL_ENCODING_REVISION:
+                return meta
         raw = self._path(asset).read_bytes()
         with _work_slots:
-            data, mime, width, height = _encode_image(raw, MODEL_IMAGE_MAX_EDGE, _MAX_BYTES)
+            data, mime, width, height = _encode_image(
+                raw, MODEL_IMAGE_MAX_EDGE, MODEL_IMAGE_MAX_BYTES
+            )
             preview, _, _, _ = _encode_image(raw, 512, _MAX_BYTES)
         with Image.open(io.BytesIO(raw)) as source:
             original = ImageOps.exif_transpose(source)
             meta = {
+                "encoding_revision": _MODEL_ENCODING_REVISION,
                 "mime_type": mime,
                 "width": width,
                 "height": height,

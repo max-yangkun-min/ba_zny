@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import random
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -27,6 +28,79 @@ def inline(raw):
             "detail": "high",
         },
     }
+
+
+def opaque_screenshot():
+    # An opaque RGBA PNG under the old 3 MiB/2000px limits, like browser captures.
+    image = Image.frombytes("L", (800, 400), random.Random(7).randbytes(800 * 400))
+    output = io.BytesIO()
+    image.convert("RGBA").save(output, "PNG", compress_level=0)
+    return output.getvalue()
+
+
+def test_wire_budget_reencodes_existing_assets_without_dropping_images(tmp_path):
+    store = ImageAssetStore(tmp_path / "session")
+    raw = opaque_screenshot()
+    part = store.put(raw)
+    asset = part["image_url"]["url"].rsplit("/", 1)[1]
+    manifest = store.root / f"{asset}.model-v1.json"
+    meta = json.loads(manifest.read_bytes())
+    meta.pop("encoding_revision")
+    # Reproduce an already-generated .84 derivative, not only a new upload.
+    (store.root / f"{asset}.model-v1").write_bytes(raw)
+    manifest.write_text(json.dumps(meta))
+    messages = [{"role": "user", "content": [part] * 4}]
+    before = json.dumps(messages)
+    wire = store.materialize(messages)
+    assert len(wire[0]["content"]) == 4
+    assert json.dumps(messages) == before
+    assert (store.root / asset).read_bytes() == raw
+    for image_part in wire[0]["content"]:
+        encoded = image_part["image_url"]["url"]
+        data = base64.b64decode(encoded.split(",", 1)[1])
+        assert len(data) <= image_assets.MODEL_IMAGE_MAX_BYTES < len(raw)
+        with Image.open(io.BytesIO(data)) as decoded:
+            assert decoded.size == (800, 400)
+            assert decoded.format == "JPEG"
+    assert store.materialize(messages) == wire
+
+
+def test_budget_preserves_real_transparency(tmp_path):
+    image = Image.open(io.BytesIO(opaque_screenshot()))
+    image.putpixel((0, 0), (0, 0, 0, 0))
+    output = io.BytesIO()
+    image.save(output, "PNG", compress_level=0)
+    store = ImageAssetStore(tmp_path / "session")
+    part = store.put(output.getvalue())
+    wire = store.wire_url(part["image_url"]["url"])
+    data = base64.b64decode(wire.split(",", 1)[1])
+    assert len(data) <= image_assets.MODEL_IMAGE_MAX_BYTES
+    with Image.open(io.BytesIO(data)) as decoded:
+        assert decoded.mode == "RGBA"
+        assert decoded.getchannel("A").getextrema()[0] < 255
+
+
+def test_unbound_client_uses_wire_budget_and_preserves_detail():
+    from blade_agent.host.llm.images import compress_message_images
+
+    part = inline(opaque_screenshot())
+    messages = [{"role": "user", "content": [part]}]
+    wire = compress_message_images(messages)
+    payload = wire[0]["content"][0]["image_url"]
+    assert payload["detail"] == "high"
+    assert len(base64.b64decode(payload["url"].split(",", 1)[1])) <= image_assets.MODEL_IMAGE_MAX_BYTES
+    assert messages[0]["content"][0] == part
+
+
+def test_unbound_client_does_not_send_oversized_original_on_encoding_failure(monkeypatch):
+    from blade_agent.host.llm.images import compress_message_images
+
+    def fail(*args):
+        raise ValueError("image cannot meet budget")
+
+    monkeypatch.setattr(image_assets, "_encode_image", fail)
+    with pytest.raises(ValueError, match="cannot meet budget"):
+        compress_message_images([{"role": "user", "content": [inline(picture())]}])
 
 
 def test_resource_preserves_original_and_reuses_bounded_wire_cache(
@@ -194,7 +268,7 @@ async def test_actual_request_boundary_resolves_only_vision_images(
     from blade_agent.host.sessions.image_assets import ImageAssetLLMClient
 
     store = ImageAssetStore(tmp_path / "session")
-    part = store.put(picture((100, 50)))
+    part = store.put(opaque_screenshot())
     client = OpenAICompatLLMClient(
         LLMProfile(
             model="test",
@@ -220,6 +294,9 @@ async def test_actual_request_boundary_resolves_only_vision_images(
     serialized = json.dumps(captured)
     assert ("data:image/" in serialized) == vision
     assert "/api/sessions/" not in serialized
+    if vision:
+        wire_part = captured[0]["messages"][0]["content"][1]
+        assert len(base64.b64decode(wire_part["image_url"]["url"].split(",", 1)[1])) <= image_assets.MODEL_IMAGE_MAX_BYTES
     if not vision:
         assert "image removed" in serialized
 

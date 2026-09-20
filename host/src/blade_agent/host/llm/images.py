@@ -8,48 +8,39 @@ must not make the whole request fail.
 from __future__ import annotations
 
 import base64
-import io
 from typing import Any
 
-from PIL import Image
-
-_IMAGE_MAX_DIMENSION = 1280
 _IMAGE_PART_TYPES = frozenset({"image_url", "image"})
 _IMAGE_PART_INDICES_FIELD = "_image_part_indices"
 
 
 def _compress_image_part(part: dict[str, Any]) -> dict[str, Any]:
-    """压缩 image_url 中的 base64 图片，缩放到合理尺寸以节省 tokens。"""
+    """Apply the same wire budget when no session image store is bound."""
     if part.get("type") != "image_url":
         return part
     url = (part.get("image_url") or {}).get("url", "")
     if not url.startswith("data:"):
         return part
-    try:
-        _, encoded = url.split(",", 1)
-        raw = base64.b64decode(encoded)
-        img = Image.open(io.BytesIO(raw))
-        w, h = img.size
-        if w <= _IMAGE_MAX_DIMENSION and h <= _IMAGE_MAX_DIMENSION:
-            return part
-        scale = _IMAGE_MAX_DIMENSION / max(w, h)
-        img = img.resize((round(w * scale), round(h * scale)), Image.LANCZOS)
-        buf = io.BytesIO()
-        if img.mode in ("RGBA", "LA", "PA"):
-            img.save(buf, format="PNG", optimize=True)
-            mime_type = "image/png"
-        else:
-            if img.mode != "RGB":
-                img = img.convert("RGB")
-            img.save(buf, format="JPEG", quality=85)
-            mime_type = "image/jpeg"
-        new_encoded = base64.b64encode(buf.getvalue()).decode("ascii")
-        return {
-            "type": "image_url",
-            "image_url": {"url": f"data:{mime_type};base64,{new_encoded}"},
-        }
-    except Exception:
-        return part
+    from ..sessions.image_assets import (
+        MODEL_IMAGE_MAX_BYTES,
+        MODEL_IMAGE_MAX_EDGE,
+        _encode_image,
+    )
+
+    _, encoded = url.split(",", 1)
+    raw = base64.b64decode(encoded)
+    data, mime_type, _, _ = _encode_image(
+        raw, MODEL_IMAGE_MAX_EDGE, MODEL_IMAGE_MAX_BYTES
+    )
+    new_encoded = base64.b64encode(data).decode("ascii")
+    return {
+        **part,
+        "type": "image_url",
+        "image_url": {
+            **part.get("image_url", {}),
+            "url": f"data:{mime_type};base64,{new_encoded}",
+        },
+    }
 
 
 def compress_message_images(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:

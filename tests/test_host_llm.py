@@ -2186,7 +2186,7 @@ async def test_complete_converts_image_input_provider_error(
                         {"type": "text", "text": "describe"},
                         {
                             "type": "image_url",
-                            "image_url": {"url": "data:image/png;base64,AAA"},
+                            "image_url": {"url": "https://example.test/image.png"},
                         },
                     ],
                 }
