@@ -188,16 +188,26 @@ class _FakeEngine:
         del session_id
         return contextlib.nullcontext()
 
+    def _chat_capacity(self, session_id: str):
+        async def release():
+            pass
+        return contextlib.nullcontext(release)
+
     async def _chat(
         self,
         session_id: str,
         message: object,
         *,
         _operation_reserved: bool = False,
+        _capacity_release=None,
         **kwargs: object,
     ) -> None:
         assert _operation_reserved is True
-        await self.chat(session_id, message, **kwargs)
+        try:
+            await self.chat(session_id, message, **kwargs)
+        finally:
+            if _capacity_release is not None:
+                await _capacity_release()
 
     def take_pending_session_title(self, session_id: str) -> None:
         del session_id
@@ -746,8 +756,9 @@ async def test_chat_send_allows_executing_resume_with_askuser_answer(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("capacity", [False, True], ids=["compaction", "capacity"])
 async def test_chat_send_reserves_before_mode_switch(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, capacity: bool,
 ) -> None:
     sio = socketio.AsyncServer(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
@@ -758,7 +769,15 @@ async def test_chat_send_reserves_before_mode_switch(
     def reject_compacting(_session_id: str):
         raise RuntimeError("Session 'session01' is being compacted")
 
-    engine._chat_operation = reject_compacting  # type: ignore[method-assign]
+    from blade_agent.host.sessions.activity_lease import SessionCapacityError
+
+    def reject_capacity(_session_id: str):
+        raise SessionCapacityError(3)
+
+    if capacity:
+        engine._chat_capacity = reject_capacity
+    else:
+        engine._chat_operation = reject_compacting  # type: ignore[method-assign]
     monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
     monkeypatch.setattr(
         socketio_handlers,
@@ -788,18 +807,21 @@ async def test_chat_send_reserves_before_mode_switch(
             "message": "继续执行",
             "mode": "executing",
             "whatif": {"from_step": 1, "quotes": [], "deprecate_entry_ids": []},
+            **({"askuser_answer": {"tool_call_id": "question-1", "answer": "继续"}} if capacity else {}),
         },
     )
 
     assert response == {
         "status": "error",
-        "message": "Session 'session01' is being compacted",
+        "message": str(SessionCapacityError(3)) if capacity else "Session 'session01' is being compacted",
         "code": 409,
     }
     assert engine.switch_mode_calls == []
     assert engine.chat_calls == []
     assert background_sessions == {}
     assert emitted == []
+
+    assert engine._session.status.value == "waiting_for_input"
 
 
 @pytest.mark.asyncio

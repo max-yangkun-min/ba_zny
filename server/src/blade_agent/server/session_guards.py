@@ -10,12 +10,7 @@ from blade_agent.host.sessions import SessionStatus
 
 log = logging.getLogger(__name__)
 
-MAX_RUNNING_SESSIONS = 10
 MAX_PARENT_DEPTH = 3
-CREATION_WINDOW = timedelta(minutes=1)
-MAX_CREATIONS_PER_WINDOW = 10
-REAPER_CREATION_WINDOW = timedelta(minutes=10)
-REAPER_MAX_CREATIONS = 30
 CHAT_IDLE_TIMEOUT = timedelta(hours=2)
 
 
@@ -40,30 +35,6 @@ def session_depth(index: Any, session_id: str | None) -> int:
     return depth
 
 
-def recent_creation_count(index: Any, user_id: str, now: datetime, window: timedelta) -> int:
-    cutoff = _utc(now) - window
-    return sum(
-        1
-        for item in index.list(user_id=user_id)
-        if _utc(item.created_at) >= cutoff
-    )
-
-
-def running_count(engine: Any, user_id: str) -> int:
-    count = 0
-    runtime_index = getattr(engine, "_session_runtime_index", None)
-    for item in engine.session_manager.index.list(user_id=user_id):
-        if not _is_sandbox(engine.session_manager.index, runtime_index, item):
-            continue
-        if getattr(item.status, "value", item.status) != "running":
-            continue
-        checker = getattr(engine, "has_running_chat", None)
-        if callable(checker) and not checker(item.id):
-            continue
-        count += 1
-    return count
-
-
 def _is_sandbox(index: Any, runtime_index: Any, item: Any) -> bool:
     binding = runtime_index.get(item.id) if runtime_index is not None else None
     if binding is not None:
@@ -78,19 +49,13 @@ def validate_creation_limits(
     *,
     parent_session_id: str | None,
     runtime_type: str | None,
-    now: datetime | None = None,
 ) -> int:
-    """Raise ValueError with an agent-readable message when a limit is hit."""
+    """Validate sandbox parent ownership/depth; execution quota belongs to Engine."""
     if runtime_type != "sandbox":
         return 0
     index = getattr(getattr(engine, "session_manager", None), "index", None)
-    if index is None or not callable(getattr(index, "list", None)):
+    if index is None:
         return 0
-    current = now or datetime.now(timezone.utc)
-    if running_count(engine, user_id) >= MAX_RUNNING_SESSIONS:
-        raise ValueError("已达到同时运行会话上限（10 个），请等待现有会话完成后再试")
-    if recent_creation_count(index, user_id, current, CREATION_WINDOW) >= MAX_CREATIONS_PER_WINDOW:
-        raise ValueError("会话创建过于频繁（每分钟最多 10 个），请稍后再试")
     if parent_session_id:
         parent = index.get(parent_session_id)
         if parent is None or parent.user_id != user_id:
@@ -137,17 +102,13 @@ def append_reaper_message(engine: Any, session_id: str, reason: str) -> None:
 
 
 async def reap_runaway_sessions(engine: Any, *, now: datetime | None = None) -> int:
-    """Stop stale sandbox chats and users exceeding the creation burst limit."""
+    """Stop stale sandbox chats and over-deep child chains."""
     current = now or datetime.now(timezone.utc)
     index = getattr(getattr(engine, "session_manager", None), "index", None)
     runtime_index = getattr(engine, "_session_runtime_index", None)
     if index is None:
         return 0
     sessions = index.list()
-    by_user: dict[str, list[Any]] = {}
-    for item in sessions:
-        if item.user_id:
-            by_user.setdefault(item.user_id, []).append(item)
     targets: dict[str, str] = {}
     for item in sessions:
         if getattr(item.status, "value", item.status) != "running":
@@ -158,19 +119,6 @@ async def reap_runaway_sessions(engine: Any, *, now: datetime | None = None) -> 
             targets[item.id] = "运行时间超过 2 小时且长时间无交互"
         if session_depth(index, item.id) > MAX_PARENT_DEPTH:
             targets[item.id] = "会话链深度超过 3 层"
-    for user_id, items in by_user.items():
-        recent = [
-            x for x in items
-            if _utc(current) - _utc(x.created_at) <= REAPER_CREATION_WINDOW
-            and _is_sandbox(index, runtime_index, x)
-        ]
-        if len(recent) <= REAPER_MAX_CREATIONS:
-            continue
-        for item in items:
-            if getattr(item.status, "value", item.status) != "running":
-                continue
-            if _is_sandbox(index, runtime_index, item):
-                targets[item.id] = "用户在 10 分钟内创建会话过多"
     for session_id, reason in targets.items():
         try:
             engine.stop(session_id)

@@ -610,6 +610,7 @@ def init_deps(
     # 管理员配过的沙盒资源上限要在启动时就装回引擎，否则重启一次就退回默认值。
     engine.apply_sandbox_limits(_runtime_sandbox_limits_store.load_limits())
     engine.set_sandbox_io_limits_reader(_runtime_sandbox_limits_store.load_io_limits)
+    engine._session_capacity_reader = lambda: get_runtime_sandbox_limits_store().load_limits().max_active_sessions_per_user
     _web_access_store = WebAccessSettingsStore(user_db)
     # 同理：没配过就不注册联网检索工具，配过的要在启动时装回去。
     engine.apply_web_access_config(_web_access_store.load())

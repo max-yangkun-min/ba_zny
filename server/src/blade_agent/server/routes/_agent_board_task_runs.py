@@ -365,114 +365,116 @@ async def _start_run_background(
         failure: Exception | None = None
         interrupted = False
         try:
-            store = get_agent_board_store()
-            project = store.get(run.project_id)
-            if project is None:
-                raise RuntimeError("看板项目不存在")
-            task_workspace = await _load_run_workspace(
-                run,
-                runtime=runtime,
-                project_workspace_path=project.workspace_path,
-            )
-            if task_workspace is None:
-                if is_daemon_backed(runtime.runtime_type):
-                    task_workspace = TaskWorkspace(
-                        mode="shared_workspace",
-                        workspace_path=project.workspace_path,
-                        serial_reason="daemon_runtime",
-                        project_workspace_path=project.workspace_path,
+            async with engine._chat_capacity(session_id) as capacity_release:
+                store = get_agent_board_store()
+                project = store.get(run.project_id)
+                if project is None:
+                    raise RuntimeError("看板项目不存在")
+                task_workspace = await _load_run_workspace(
+                    run,
+                    runtime=runtime,
+                    project_workspace_path=project.workspace_path,
+                )
+                if task_workspace is None:
+                    if is_daemon_backed(runtime.runtime_type):
+                        task_workspace = TaskWorkspace(
+                            mode="shared_workspace",
+                            workspace_path=project.workspace_path,
+                            serial_reason="daemon_runtime",
+                            project_workspace_path=project.workspace_path,
+                        )
+                    else:
+                        if runtime.host_home is None:
+                            raise RuntimeError("任务运行环境缺少用户目录")
+                        project_root = _resolve_project_root(
+                            project.workspace_path,
+                            runtime.host_home,
+                        )
+                        async with _task_git(runtime) as git:
+                            task_workspace = await prepare_task_workspace(
+                                git=git,
+                                user_home=runtime.host_home,
+                                project_workspace=project_root,
+                                visible_project_workspace=project.workspace_path,
+                                project_id=project.id,
+                                task_id=task.id,
+                            )
+                    updated_run = store.update_task_run_workspace(
+                        run.id,
+                        execution_json=task_workspace.to_json(),
                     )
-                else:
-                    if runtime.host_home is None:
-                        raise RuntimeError("任务运行环境缺少用户目录")
-                    project_root = _resolve_project_root(
-                        project.workspace_path,
-                        runtime.host_home,
-                    )
+                    if updated_run is None:
+                        raise asyncio.CancelledError
+
+                engine.rebind_session_workspace(session_id)
+                if initialize_solution:
+                    if is_daemon_backed(runtime.runtime_type):
+                        await materialize_daemon_session_assets(
+                            engine,
+                            session_id,
+                            runtime,
+                        )
+                    else:
+                        await engine.run_deferred_solution_init(session_id)
+
+                running = store.mark_task_run_running(run.id)
+                if running is None:
+                    raise asyncio.CancelledError
+                running_task = store.get_task(task.id, task.project_id)
+                if running_task is None:
+                    raise RuntimeError("看板任务不存在")
+                await emit_board_task_changed(
+                    task.project_id,
+                    running_task,
+                    "updated",
+                )
+
+                async def _validate_submit(_arguments, _context):  # noqa: ANN001
+                    assert task_workspace is not None
                     async with _task_git(runtime) as git:
-                        task_workspace = await prepare_task_workspace(
+                        return await validate_task_handoff(
+                            task_workspace,
                             git=git,
                             user_home=runtime.host_home,
-                            project_workspace=project_root,
-                            visible_project_workspace=project.workspace_path,
-                            project_id=project.id,
-                            task_id=task.id,
                         )
-                updated_run = store.update_task_run_workspace(
-                    run.id,
-                    execution_json=task_workspace.to_json(),
-                )
-                if updated_run is None:
-                    raise asyncio.CancelledError
 
-            engine.rebind_session_workspace(session_id)
-            if initialize_solution:
-                if is_daemon_backed(runtime.runtime_type):
-                    await materialize_daemon_session_assets(
-                        engine,
-                        session_id,
-                        runtime,
+                message = recovery_message or build_headless_message(
+                    project,
+                    running_task,
+                    comment=run.instruction or None,
+                )
+                chat_result = await engine._chat(
+                    session_id,
+                    message,
+                    _capacity_release=capacity_release,
+                    headless=True,
+                    start_reason="background",
+                    event_handler=bridge,
+                    output_schema=HEADLESS_TASK_OUTPUT_SCHEMA,
+                    submit_result_validator=_validate_submit,
+                )
+                structured_result = chat_result.structured_result or {}
+                handoff_ready = (
+                    chat_result.finish_reason == "terminal_tool"
+                    and chat_result.status == "completed"
+                    and not str(structured_result.get("err_msg") or "").strip()
+                )
+                if not handoff_ready:
+                    failure = RuntimeError(
+                        str(structured_result.get("err_msg") or "").strip()
+                        or "智能体未提交有效结果"
                     )
                 else:
-                    await engine.run_deferred_solution_init(session_id)
-
-            running = store.mark_task_run_running(run.id)
-            if running is None:
-                raise asyncio.CancelledError
-            running_task = store.get_task(task.id, task.project_id)
-            if running_task is None:
-                raise RuntimeError("看板任务不存在")
-            await emit_board_task_changed(
-                task.project_id,
-                running_task,
-                "updated",
-            )
-
-            async def _validate_submit(_arguments, _context):  # noqa: ANN001
-                assert task_workspace is not None
-                async with _task_git(runtime) as git:
-                    return await validate_task_handoff(
-                        task_workspace,
-                        git=git,
-                        user_home=runtime.host_home,
+                    async with _task_git(runtime) as git:
+                        task_workspace = await enrich_task_handoff(
+                            task_workspace,
+                            git=git,
+                            user_home=runtime.host_home,
+                        )
+                    store.update_task_run_workspace(
+                        run.id,
+                        execution_json=task_workspace.to_json(),
                     )
-
-            message = recovery_message or build_headless_message(
-                project,
-                running_task,
-                comment=run.instruction or None,
-            )
-            chat_result = await engine.chat(
-                session_id,
-                message,
-                headless=True,
-                start_reason="background",
-                event_handler=bridge,
-                output_schema=HEADLESS_TASK_OUTPUT_SCHEMA,
-                submit_result_validator=_validate_submit,
-            )
-            structured_result = chat_result.structured_result or {}
-            handoff_ready = (
-                chat_result.finish_reason == "terminal_tool"
-                and chat_result.status == "completed"
-                and not str(structured_result.get("err_msg") or "").strip()
-            )
-            if not handoff_ready:
-                failure = RuntimeError(
-                    str(structured_result.get("err_msg") or "").strip()
-                    or "智能体未提交有效结果"
-                )
-            else:
-                async with _task_git(runtime) as git:
-                    task_workspace = await enrich_task_handoff(
-                        task_workspace,
-                        git=git,
-                        user_home=runtime.host_home,
-                    )
-                store.update_task_run_workspace(
-                    run.id,
-                    execution_json=task_workspace.to_json(),
-                )
         except asyncio.CancelledError:
             interrupted = True
             raise

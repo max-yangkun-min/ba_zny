@@ -108,7 +108,6 @@ class SchedulerService:
                 task.user_id,
                 parent_session_id=None,
                 runtime_type="sandbox",
-                now=triggered_at,
             )
             session_id = await asyncio.to_thread(
                 self._engine.create_session,

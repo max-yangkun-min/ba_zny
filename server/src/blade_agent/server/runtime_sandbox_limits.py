@@ -52,6 +52,8 @@ def validate_limits(limits: SandboxResourceLimits) -> SandboxResourceLimits:
     越界直接报错而不是悄悄裁剪：管理员填了 0.1 核却看到界面显示 1 核，会以为自己
     改错了地方。
     """
+    if type(limits.max_active_sessions_per_user) is not int or limits.max_active_sessions_per_user < 1:
+        raise SandboxLimitsError("每用户同时执行的会话上限必须为正整数")
     if not MIN_CPU_CORES <= limits.cpu_limit_max_cores <= MAX_CPU_CORES:
         raise SandboxLimitsError(
             f"CPU 上限要在 {MIN_CPU_CORES:g} 到 {MAX_CPU_CORES:g} 核之间"
@@ -61,6 +63,7 @@ def validate_limits(limits: SandboxResourceLimits) -> SandboxResourceLimits:
             f"进程数上限要在 {MIN_PIDS_LIMIT} 到 {MAX_PIDS_LIMIT} 之间"
         )
     return SandboxResourceLimits(
+        max_active_sessions_per_user=limits.max_active_sessions_per_user,
         io_limits=limits.io_limits,
         persistent_mem_limit=validate_size(
             limits.persistent_mem_limit, "持久沙盒内存上限"
@@ -104,6 +107,7 @@ class RuntimeSandboxLimitsStore:
             defaults = SandboxResourceLimits()
             return validate_limits(
                 SandboxResourceLimits(
+                    max_active_sessions_per_user=parsed.get("max_active_sessions_per_user", defaults.max_active_sessions_per_user),
                     io_limits=(
                         SandboxIOLimits.model_validate(parsed["io_limits"])
                         if parsed.get("io_limits") is not None
@@ -164,6 +168,7 @@ class RuntimeSandboxLimitsStore:
     def _serialize(validated: SandboxResourceLimits) -> str:
         return json.dumps(
             {
+                "max_active_sessions_per_user": validated.max_active_sessions_per_user,
                 "io_limits": (
                     validated.io_limits.model_dump(mode="json")
                     if validated.io_limits is not None

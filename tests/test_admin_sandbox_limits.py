@@ -24,6 +24,7 @@ DEFAULT_BODY = {
     "temp_storage_size": "5G",
     "cpu_limit_max_cores": 4.0,
     "pids_limit": 2048,
+    "max_active_sessions_per_user": 16,
 }
 
 
@@ -150,7 +151,7 @@ def test_saved_limits_reach_the_engine_without_a_restart(user_db: UserDB) -> Non
 
     response = client.put(
         "/api/admin/sandbox-limits",
-        json={**DEFAULT_BODY, "cpu_limit_max_cores": 8, "persistent_mem_limit": "6g"},
+        json={**DEFAULT_BODY, "cpu_limit_max_cores": 8, "persistent_mem_limit": "6g", "max_active_sessions_per_user": 3},
     )
 
     assert response.status_code == 200
@@ -158,6 +159,7 @@ def test_saved_limits_reach_the_engine_without_a_restart(user_db: UserDB) -> Non
     assert engine.applied[-1].persistent_mem_limit == "6g"
     # 重启后走的是 store，两条路径必须给出同一个值。
     assert store.load_limits().persistent_mem_limit == "6g"
+    assert store.load_limits().max_active_sessions_per_user == 3
 
 
 def test_saved_limits_flow_into_the_sandbox_config(user_db: UserDB) -> None:

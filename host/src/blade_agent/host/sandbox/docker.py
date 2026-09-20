@@ -230,6 +230,7 @@ class SandboxResourceLimits:
     默认值与 :class:`SandboxConfig` 保持一致，代表「管理员没配过」。
     """
 
+    max_active_sessions_per_user: int = 16
     io_limits: SandboxIOLimits | None = None
     persistent_mem_limit: str = SandboxConfig.persistent_mem_limit
     persistent_storage_size: str = SandboxConfig.persistent_storage_size

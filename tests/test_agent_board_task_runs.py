@@ -997,9 +997,11 @@ async def test_each_execution_generation_gets_a_fresh_session(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("capacity_exhausted", [False, True], ids=["overlap", "capacity"])
 async def test_shared_workspace_runs_can_overlap(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    capacity_exhausted: bool,
 ) -> None:
     """Shared-directory tasks can overlap and still clean up their processes."""
     store, project_id, task_id = _task_store(tmp_path)
@@ -1030,7 +1032,15 @@ async def test_shared_workspace_runs_can_overlap(
             return None
 
         @staticmethod
-        async def chat(
+        def _chat_capacity(_session_id):
+            from contextlib import nullcontext
+            from blade_agent.host.sessions.activity_lease import SessionCapacityError
+            if capacity_exhausted:
+                raise SessionCapacityError(1)
+            return nullcontext(async_no_op)
+
+        @staticmethod
+        async def _chat(
             session_id: str, *_args: object, **_kwargs: object
         ) -> SimpleNamespace:
             nonlocal active, max_active
@@ -1053,6 +1063,7 @@ async def test_shared_workspace_runs_can_overlap(
             events.append(f"bg_stop:{session_id}")
 
     async def fake_load_run_workspace(*_args: object, **_kwargs: object):
+        events.append("prepare")
         return TaskWorkspace(
             "shared_workspace",
             "/root/task-runs",
@@ -1108,6 +1119,11 @@ async def test_shared_workspace_runs_can_overlap(
 
     await asyncio.wait_for(asyncio.gather(*background_sessions.values()), timeout=5)
 
+    if capacity_exhausted:
+        assert events == []
+        assert max_active == 0
+        assert all(store.get_task_run(run.id).state != AgentBoardTaskRunState.RUNNING for run in runs)
+        return
     assert max_active == 2
     for index in range(2):
         session_id = f"parallel-session-{index}"

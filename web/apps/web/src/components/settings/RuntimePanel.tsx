@@ -73,6 +73,7 @@ interface DaemonListResponse {
 }
 
 interface SandboxLimits {
+  max_active_sessions_per_user: number
   persistent_mem_limit: string
   persistent_storage_size: string
   temp_mem_limit: string
@@ -460,7 +461,7 @@ export function SandboxLimitsPanel() {
       const { cpu_cores_range: _c, pids_range: _p, io_limits: _io, ...values } = data
       setDraft(values)
       void queryClient.invalidateQueries({ queryKey: ["sandbox-limits"] })
-      toast.success("已保存，新建的沙盒立即生效")
+      toast.success("已保存，会话上限对后续启动立即生效")
     },
     onError: (error: Error) => toast.error(error.message || "保存失败"),
   })
@@ -475,14 +476,13 @@ export function SandboxLimitsPanel() {
     <div className="space-y-3 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4">
       <div>
         <div className="flex items-center gap-2">
-          <div className="text-xs font-medium text-[hsl(var(--foreground))]">沙盒资源限制</div>
+          <div className="text-xs font-medium text-[hsl(var(--foreground))]">会话与运行资源限制</div>
           <span className="rounded bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
             仅管理员可见
           </span>
         </div>
         <div className="mt-1 text-[11px] leading-4 text-[hsl(var(--muted-foreground))]">
-          限制单个沙盒最多能占用多少机器资源。不设上限时，一个跑飞的任务会把整台机器占满，
-          所有人都会卡住。
+          设置每位用户可同时执行的会话数量，以及单个沙盒的资源上限，避免个别任务占满机器。
         </div>
       </div>
 
@@ -490,6 +490,14 @@ export function SandboxLimitsPanel() {
         <InlineLoading label="加载资源限制" />
       ) : (
         <>
+          <LimitField
+            label="每用户同时执行的会话上限"
+            hint="只计算正在执行的会话，等待回答或确认不计入；调低上限不会停止已有任务"
+            value={String(draft.max_active_sessions_per_user)}
+            onChange={(v) => update({ max_active_sessions_per_user: Number(v) || 0 })}
+            placeholder="16"
+            type="number"
+          />
           <div className="grid grid-cols-2 gap-3">
             <LimitField
               label="常驻沙盒内存上限"

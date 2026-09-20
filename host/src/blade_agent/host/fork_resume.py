@@ -42,14 +42,30 @@ def _reserve_chat_operation(func):
     @wraps(func)
     async def _wrapped(self, session_id: str, *args: Any, **kwargs: Any):
         reserved = kwargs.pop("_operation_reserved", False)
+        capacity_release = kwargs.pop("_capacity_release", None)
         reservation = contextlib.nullcontext() if reserved else self._chat_operation(session_id)
-        with reservation, sandbox_activity(self._session_manager.workspace / ".sessions.db", session_id):
-            return await func(self, session_id, *args, **kwargs)
+        with reservation:
+            capacity = contextlib.nullcontext() if capacity_release is not None else self._chat_capacity(session_id)
+            async with capacity:
+                try:
+                    return await func(self, session_id, *args, **kwargs)
+                finally:
+                    if capacity_release is not None:
+                        await capacity_release()
 
     return _wrapped
 
 
 class ForkResumeMixin:
+    def _chat_capacity(self, session_id: str):
+        from .sandbox import SandboxResourceLimits
+
+        return sandbox_activity(
+            self._session_manager.workspace / ".sessions.db", session_id,
+            getattr(self, "_session_capacity_reader", None)
+            or (lambda: SandboxResourceLimits().max_active_sessions_per_user),
+        )
+
     @_reserve_chat_operation
     async def _chat(
         self,

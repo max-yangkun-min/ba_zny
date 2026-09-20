@@ -34,6 +34,7 @@ router = APIRouter(prefix="/api/admin/sandbox-limits", tags=["admin-sandbox-limi
 
 
 class SandboxLimitsBody(BaseModel):
+    max_active_sessions_per_user: int = Field(default=16, ge=1, strict=True, description="每用户同时执行的沙盒会话上限，等待用户回答或确认不计入")
     io_limits: SandboxIOLimits | None = Field(default=None, description="每容器设备 IO 上限；null 不管理现有规则，空 devices 显式清除")
     persistent_mem_limit: str = Field(description="单个持久沙盒的内存上限，如 8g")
     persistent_storage_size: str = Field(description="单个持久沙盒的磁盘上限，如 8G")
@@ -44,6 +45,7 @@ class SandboxLimitsBody(BaseModel):
 
     def to_limits(self) -> SandboxResourceLimits:
         return SandboxResourceLimits(
+            max_active_sessions_per_user=self.max_active_sessions_per_user,
             io_limits=self.io_limits,
             persistent_mem_limit=self.persistent_mem_limit,
             persistent_storage_size=self.persistent_storage_size,
@@ -62,6 +64,7 @@ class SandboxLimitsResponse(SandboxLimitsBody):
     @classmethod
     def of(cls, limits: SandboxResourceLimits) -> "SandboxLimitsResponse":
         return cls(
+            max_active_sessions_per_user=limits.max_active_sessions_per_user,
             io_limits=limits.io_limits,
             persistent_mem_limit=limits.persistent_mem_limit,
             persistent_storage_size=limits.persistent_storage_size,

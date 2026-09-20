@@ -1442,12 +1442,13 @@ async def resume_session_rest(
     bridge = create_socket_bridge(sio, engine, session_id)
     token = await _registry_token(auth)
 
-    async def _run() -> None:
+    async def _run(capacity_release) -> None:
         try:
             await engine._chat(
                 session_id,
                 recovery_message,
                 _operation_reserved=True,
+                _capacity_release=capacity_release,
                 event_handler=bridge,
                 registry_token=token,
             )
@@ -1472,9 +1473,40 @@ async def resume_session_rest(
             await engine.release_session_runtime_after_chat(session_id)
             get_background_sessions().pop(session_id, None)
 
-    get_background_sessions()[session_id] = asyncio.create_task(
-        _run(), name=f"session-resume:{session_id}"
-    )
+    ready = asyncio.get_running_loop().create_future()
+
+    async def _run_reserved() -> None:
+        try:
+            with engine._chat_operation(session_id):
+                async with engine._chat_capacity(session_id) as capacity_release:
+                    ready.set_result(None)
+                    await _run(capacity_release)
+        except Exception as exc:
+            if not ready.done():
+                ready.set_exception(exc)
+            else:
+                log.exception("session resume failed: %s", session_id)
+        finally:
+            if get_background_sessions().get(session_id) is asyncio.current_task():
+                get_background_sessions().pop(session_id, None)
+
+    task = asyncio.create_task(_run_reserved(), name=f"session-resume:{session_id}")
+    get_background_sessions()[session_id] = task
+
+    def settle_cancelled_start(done_task):
+        if not ready.done() and done_task.cancelled():
+            ready.set_exception(RuntimeError("会话启动已取消，请重试"))
+
+    task.add_done_callback(settle_cancelled_start)
+    try:
+        await asyncio.shield(ready)
+    except asyncio.CancelledError:
+        ready.cancel()
+        task.cancel()
+        raise
+    except (RuntimeError, ValueError) as exc:
+        get_background_sessions().pop(session_id, None)
+        raise HTTPException(409, str(exc)) from exc
     return {"status": "resumed", "source": "chat"}
 
 

@@ -1031,7 +1031,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     room=shared_viewer_room(session_id),
                 )
 
-        async def _run() -> None:
+        async def _run(capacity_release) -> None:
             pending_title: dict[str, Any] | None = None
             pending_memory: dict[str, Any] | None = None
             # 队列用这个标识把"立即补充"绑定到具体一轮，避免投递给旧运行的补充
@@ -1330,6 +1330,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                         session_id,
                         message,
                         _operation_reserved=True,
+                        _capacity_release=capacity_release,
                         **chat_kwargs,
                     )
                 finally:
@@ -1491,10 +1492,11 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
         async def _run_reserved() -> None:
             try:
                 with engine._chat_operation(session_id):
-                    reservation_ready.set_result(None)
-                    await run_allowed.wait()
-                    await _run()
-            except RuntimeError as exc:
+                    async with engine._chat_capacity(session_id) as capacity_release:
+                        reservation_ready.set_result(None)
+                        await run_allowed.wait()
+                        await _run(capacity_release)
+            except (RuntimeError, ValueError) as exc:
                 if not reservation_ready.done():
                     reservation_ready.set_exception(exc)
                     return
@@ -1520,6 +1522,9 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
         try:
             await asyncio.shield(reservation_ready)
         except asyncio.CancelledError:
+            reservation_ready.cancel()
+            if not reservation_ready.cancelled():
+                reservation_ready.exception()
             task.cancel()
             try:
                 await task
@@ -1531,7 +1536,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                 _active_socket_bridges.pop(session_id, None)
             _untrack_pending_chat_send(session_id, request_task)
             raise
-        except RuntimeError as exc:
+        except (RuntimeError, ValueError) as exc:
             message = str(exc)
             if bg.get(session_id) is task:
                 bg.pop(session_id, None)

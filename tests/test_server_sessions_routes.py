@@ -2105,3 +2105,36 @@ def test_turns_rejects_before_combined_with_from_entry_id(monkeypatch) -> None:
 
     assert excinfo.value.status_code == 400
     assert excinfo.value.detail["code"] == "invalid_history_query"
+
+
+@pytest.mark.asyncio
+async def test_resume_rejects_capacity_before_accepting_or_changing_history(monkeypatch):
+    import contextlib
+    from blade_agent.host.sessions import SessionStatus
+    from blade_agent.host.sessions.activity_lease import SessionCapacityError
+
+    session = SimpleNamespace(user_id="u1", status=SessionStatus.INTERRUPTED)
+    engine = _FakeEngine(session)
+    engine.has_running_chat = lambda _: False
+    engine._chat_operation = lambda _: contextlib.nullcontext()
+
+    def capacity(_):
+        raise SessionCapacityError(2)
+
+    engine._chat_capacity = capacity
+    background = {}
+    monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
+    monkeypatch.setattr(sessions_routes, "get_background_sessions", lambda: background)
+    monkeypatch.setattr(sessions_routes, "get_agent_board_store_optional", lambda: None)
+    monkeypatch.setattr(sessions_routes, "get_socketio_server", lambda: None)
+    monkeypatch.setattr(sessions_routes, "create_socket_bridge", lambda *_: None)
+
+    async def registry_token(_):
+        return None
+
+    monkeypatch.setattr(sessions_routes, "_registry_token", registry_token)
+    with pytest.raises(HTTPException, match="每用户 2 个") as error:
+        await sessions_routes.resume_session_rest("session-1", SimpleNamespace(user_id="u1"))
+    assert error.value.status_code == 409
+    assert background == {}
+    assert session.status == SessionStatus.INTERRUPTED

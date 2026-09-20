@@ -91,166 +91,223 @@ def test_session_delete_cascades_activity_lease(user_db) -> None:
         assert session.get(SessionActivityLeaseRow, "s1") is None
 
 
-@pytest.mark.asyncio
-async def test_sandbox_observer_tracks_short_completed_chat_off_event_loop(user_db, monkeypatch):
-    import asyncio
-    import threading
-    from blade_agent.host.db_models import SessionRuntimeRow
-    from blade_agent.host.sessions.activity_lease import observe_sandbox_activity
+def test_parallel_capacity_is_atomic_and_scoped_to_user(user_db):
+    from blade_agent.host.sessions.activity_lease import SessionCapacityError
 
-    _seed_session(user_db, "short", status="completed")
-    with user_db._sessionmaker() as session:
-        session.add(SessionRuntimeRow(session_id="short", runtime_type="sandbox", bound_at="now"))
-        session.commit()
-    event_loop_thread = threading.get_ident()
-    original = SessionActivityLeaseStore.acquire
-    threads = []
+    for name in ("a", "b", "other"):
+        _seed_session(user_db, name, status="completed", user_id="u2" if name == "other" else "u1")
+    stores = [SessionActivityLeaseStore(user_db._db_path, owner_id=f"worker-{i}") for i in range(2)]
+    now = datetime(2026, 9, 3, tzinfo=timezone.utc)
 
-    def acquire(self, *args, **kwargs):
-        threads.append(threading.get_ident())
-        return original(self, *args, **kwargs)
+    def acquire(item):
+        i, name = item
+        try:
+            return stores[i].acquire(name, now=now, require_live_status=False, max_active_sessions=1)
+        except SessionCapacityError as error:
+            assert "每用户 1 个" in str(error)
+            return None
 
-    monkeypatch.setattr(SessionActivityLeaseStore, "acquire", acquire)
-    finished = asyncio.Event()
-    finished.set()  # A fast chat can finish before the observer gets a thread.
-    await observe_sandbox_activity(user_db._db_path, "short", finished)
-    assert threads and event_loop_thread not in threads
-    with user_db._sessionmaker() as session:
-        row = session.get(SessionActivityLeaseRow, "short")
-        assert row is not None and row.status == "released"
-        assert row.owner_id.startswith(SessionActivityLeaseStore(user_db._db_path).owner_id)
-
-
-@pytest.mark.asyncio
-async def test_observer_ignores_daemon_and_preserves_chat_on_storage_failure(user_db, monkeypatch):
-    import asyncio
-    from blade_agent.host.db_models import SessionRuntimeRow
-    from blade_agent.host.sessions.activity_lease import observe_sandbox_activity
-
-    _seed_session(user_db, "daemon")
-    with user_db._sessionmaker() as session:
-        session.add(SessionRuntimeRow(session_id="daemon", runtime_type="daemon", bound_at="now"))
-        session.commit()
-    finished = asyncio.Event()
-    finished.set()
-    await observe_sandbox_activity(user_db._db_path, "daemon", finished)
-    with user_db._sessionmaker() as session:
-        assert session.get(SessionActivityLeaseRow, "daemon") is None
-
-    def fail(*args, **kwargs):
-        raise RuntimeError("database unavailable")
-
-    monkeypatch.setattr(SessionActivityLeaseStore, "__init__", fail)
-    await observe_sandbox_activity(user_db._db_path, "daemon", finished)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(acquire, enumerate(("a", "b"))))
+    assert sum(bool(token) for token in results) == 1
+    assert stores[0].acquire("other", now=now, require_live_status=False, max_active_sessions=1)
+    winner = next(i for i, token in enumerate(results) if token)
+    loser = 1 - winner
+    with pytest.raises(RuntimeError, match="正在执行"):
+        stores[winner].acquire(("a", "b")[winner], now=now, require_live_status=False, max_active_sessions=1)
+    assert stores[winner].release(("a", "b")[winner], results[winner], now=now)
+    assert stores[loser].acquire(("a", "b")[loser], now=now, require_live_status=False, max_active_sessions=1)
+    assert stores[winner].acquire(("a", "b")[winner], now=now + timedelta(seconds=31), require_live_status=False, max_active_sessions=1)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cancel", [False, True], ids=["complete", "cancel"])
-async def test_chat_lifecycle_records_and_releases_real_sandbox_lease(tmp_path, monkeypatch, cancel):
+@pytest.mark.parametrize("outcome", ["completed", "waiting_for_input", "cancelled", "failed"])
+async def test_chat_capacity_covers_preparation_and_releases_on_exit(tmp_path, outcome):
     import asyncio
-    import threading
-    from types import SimpleNamespace
-    from blade_agent.host.db_models import SessionRuntimeRow
     from contextlib import nullcontext
-    from blade_agent.host.fork_resume import _reserve_chat_operation
-    from blade_agent.host.sessions.activity_lease import _ACTIVITY_TASKS
-
+    from types import SimpleNamespace
+    from blade_agent.host.fork_resume import ForkResumeMixin, _reserve_chat_operation
+    from blade_agent.host.sessions.activity_lease import SessionCapacityError
     from blade_agent.server.auth import UserDB
+
     user_db = UserDB(tmp_path / ".sessions.db")
-    _seed_session(user_db, "s1")
-    with user_db._sessionmaker() as session:
-        session.add(SessionRuntimeRow(session_id="s1", runtime_type="sandbox", bound_at="now"))
-        session.commit()
-    acquired = asyncio.Event()
-    running = asyncio.Event()
-    finish = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    original = SessionActivityLeaseStore.acquire
-    database_started = asyncio.Event()
-    database_continue = threading.Event()
+    _seed_session(user_db, "first", status="completed")
+    _seed_session(user_db, "second", status="waiting_for_input")
 
-    def acquire(self, *args, **kwargs):
-        loop.call_soon_threadsafe(database_started.set)
-        assert database_continue.wait(2)
-        token = original(self, *args, **kwargs)
-        loop.call_soon_threadsafe(acquired.set)
-        return token
+    class Engine(ForkResumeMixin):
+        _session_manager = SimpleNamespace(workspace=tmp_path)
+        _session_capacity_reader = staticmethod(lambda: 1)
+        _chat_operation = staticmethod(lambda _: nullcontext())
 
-    monkeypatch.setattr(SessionActivityLeaseStore, "acquire", acquire)
-    original_release = SessionActivityLeaseStore.release
-    release_continue = threading.Event()
-
-    def release(self, *args, **kwargs):
-        assert release_continue.wait(2)
-        return original_release(self, *args, **kwargs)
-
-    monkeypatch.setattr(SessionActivityLeaseStore, "release", release)
-    engine = SimpleNamespace(
-        _session_manager=SimpleNamespace(workspace=user_db._db_path.parent),
-        _chat_operation=lambda _: nullcontext(),
-    )
+    started, finish = asyncio.Event(), asyncio.Event()
 
     @_reserve_chat_operation
     async def run(self, session_id):
-        running.set()
-        # Direct child resumes are covered even without invoking ChatOrchestrator.
-        await database_started.wait()
-        database_continue.set()
+        started.set()
         await finish.wait()
-        return "done"
+        if outcome == "failed":
+            raise ValueError("failed")
+        with user_db._sessionmaker() as session:
+            session.get(SessionRow, session_id).status = outcome
+            session.commit()
+        return outcome
 
-    task = asyncio.create_task(run(engine, "s1", _operation_reserved=cancel))
-    await asyncio.wait_for(running.wait(), 2)
-    await asyncio.wait_for(acquired.wait(), 2)
-    with user_db._sessionmaker() as session:
-        assert session.get(SessionActivityLeaseRow, "s1").status == "running"
-    if cancel:
+    engine = Engine()
+    task = asyncio.create_task(run(engine, "first"))
+    await asyncio.wait_for(started.wait(), 2)
+    with pytest.raises(SessionCapacityError):
+        await run(engine, "second")
+    if outcome == "cancelled":
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
     else:
         finish.set()
-        assert await task == "done"
-    # Chat returns (or propagates cancellation) before telemetry cleanup can finish.
-    release_continue.set()
-    await asyncio.wait_for(asyncio.gather(*_ACTIVITY_TASKS), 2)
+        if outcome == "failed":
+            with pytest.raises(ValueError, match="failed"):
+                await task
+        else:
+            assert await task == outcome
+    with user_db._sessionmaker() as session:
+        assert session.get(SessionActivityLeaseRow, "first").status == "released"
+    async with engine._chat_capacity("second"):
+        pass
+
+
+@pytest.mark.asyncio
+async def test_capacity_waits_off_event_loop_and_cleans_cancelled_acquire(user_db, monkeypatch):
+    import asyncio
+    import threading
+    from blade_agent.host.sessions.activity_lease import sandbox_activity
+
+    _seed_session(user_db, "s1")
+    original = SessionActivityLeaseStore.acquire
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    unblock = threading.Event()
+    threads = []
+
+    def acquire(self, *args, **kwargs):
+        threads.append(threading.get_ident())
+        loop.call_soon_threadsafe(entered.set)
+        assert unblock.wait(2)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(SessionActivityLeaseStore, "acquire", acquire)
+
+    async def run():
+        async with sandbox_activity(user_db._db_path, "s1", lambda: 1):
+            pytest.fail("cancelled acquisition must not start chat")
+
+    task = asyncio.create_task(run())
+    await asyncio.wait_for(entered.wait(), 2)
+    task.cancel()
+    unblock.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert threading.get_ident() not in threads
     with user_db._sessionmaker() as session:
         assert session.get(SessionActivityLeaseRow, "s1").status == "released"
 
 
 @pytest.mark.asyncio
-async def test_observer_retries_competing_lease_until_new_worker_can_acquire(user_db, monkeypatch):
-    import asyncio
+async def test_capacity_reads_saved_limit_each_time_and_excludes_daemon(user_db):
     from blade_agent.host.db_models import SessionRuntimeRow
+    from blade_agent.host.sandbox import SandboxResourceLimits
+    from blade_agent.host.sessions.activity_lease import sandbox_activity, SessionCapacityError
+    from blade_agent.server.runtime_sandbox_limits import RuntimeSandboxLimitsStore
+
+    for name in ("a", "b", "daemon"):
+        _seed_session(user_db, name)
+    with user_db._sessionmaker() as session:
+        session.add(SessionRuntimeRow(session_id="daemon", runtime_type="daemon", bound_at="now"))
+        session.commit()
+    store = RuntimeSandboxLimitsStore(user_db)
+    store.save_limits(SandboxResourceLimits(max_active_sessions_per_user=1))
+    def reader():
+        return store.load_limits().max_active_sessions_per_user
+    async with sandbox_activity(user_db._db_path, "a", reader):
+        with pytest.raises(SessionCapacityError):
+            async with sandbox_activity(user_db._db_path, "b", reader):
+                pass
+        async with sandbox_activity(user_db._db_path, "daemon", reader):
+            pass
+        store.save_limits(SandboxResourceLimits(max_active_sessions_per_user=2))
+        async with sandbox_activity(user_db._db_path, "b", reader):
+            store.save_limits(SandboxResourceLimits(max_active_sessions_per_user=1))
+        with pytest.raises(SessionCapacityError):
+            async with sandbox_activity(user_db._db_path, "b", reader):
+                pass
+
+
+@pytest.mark.asyncio
+async def test_recent_creation_history_does_not_reject_or_stop_sessions():
+    from types import SimpleNamespace
+    from blade_agent.server.session_guards import validate_creation_limits, reap_runaway_sessions
+
+    now = datetime.now(timezone.utc)
+    items = [SimpleNamespace(id=str(i), user_id="u1", status="running" if i == 0 else "completed", created_at=now, updated_at=now) for i in range(40)]
+    index = SimpleNamespace(
+        list=lambda **_: items,
+        get_extra_info=lambda _: SimpleNamespace(extra={"created_by": "sandbox"}),
+    )
+    engine = SimpleNamespace(session_manager=SimpleNamespace(index=index))
+    assert validate_creation_limits(engine, "u1", parent_session_id=None, runtime_type="sandbox") == 0
+    assert await reap_runaway_sessions(engine, now=now) == 0
+
+
+@pytest.mark.asyncio
+async def test_capacity_storage_errors_are_friendly_and_cleanup_does_not_fail_completed_turn(user_db, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+    from blade_agent.host.sessions.activity_lease import sandbox_activity
+
+    _seed_session(user_db, "s1")
+
+    def unavailable(*_args, **_kwargs):
+        raise OperationalError("query", {}, RuntimeError("database unavailable"))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SessionActivityLeaseStore, "acquire", unavailable)
+        with pytest.raises(RuntimeError, match="暂时无法读取会话运行状态"):
+            async with sandbox_activity(user_db._db_path, "s1", lambda: 1):
+                pytest.fail("must not start without capacity check")
+    with monkeypatch.context() as patch:
+        patch.setattr(SessionActivityLeaseStore, "release", unavailable)
+        async with sandbox_activity(user_db._db_path, "s1", lambda: 1):
+            pass
+
+
+@pytest.mark.asyncio
+async def test_lost_capacity_lease_stops_execution_instead_of_reviving_slot(user_db, monkeypatch):
+    import asyncio
     from blade_agent.host.sessions import activity_lease
 
-    _seed_session(user_db, "replacement")
+    _seed_session(user_db, "s1")
+
+    async def tick(_):
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(activity_lease, "_wait_activity_interval", tick)
+    monkeypatch.setattr(SessionActivityLeaseStore, "heartbeat", lambda *_: False)
+
+    async def run():
+        async with activity_lease.sandbox_activity(user_db._db_path, "s1", lambda: 1):
+            await asyncio.Event().wait()
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(asyncio.create_task(run()), timeout=2)
     with user_db._sessionmaker() as session:
-        session.add(SessionRuntimeRow(session_id="replacement", runtime_type="sandbox", bound_at="now"))
-        session.commit()
-    previous = SessionActivityLeaseStore(user_db._db_path, owner_id="previous-worker")
-    assert previous.acquire("replacement")
-    finished = asyncio.Event()
-    original = SessionActivityLeaseStore.acquire
-    attempts = []
+        assert session.get(SessionActivityLeaseRow, "s1").status == "released"
 
-    def acquire(self, *args, **kwargs):
-        token = original(self, *args, **kwargs)
-        attempts.append(token)
-        if token:
-            asyncio_loop.call_soon_threadsafe(finished.set)
-        return token
 
-    async def expire_previous(_finished):
-        with user_db._sessionmaker() as session:
-            session.get(SessionActivityLeaseRow, "replacement").expires_at = "2000-01-01T00:00:00+00:00"
-            session.commit()
-
-    asyncio_loop = asyncio.get_running_loop()
-    monkeypatch.setattr(SessionActivityLeaseStore, "acquire", acquire)
-    monkeypatch.setattr(activity_lease, "_wait_activity_interval", expire_previous)
-    await asyncio.wait_for(activity_lease.observe_sandbox_activity(user_db._db_path, "replacement", finished), 2)
-    assert len(attempts) == 2 and attempts[0] is None and attempts[1]
-    with user_db._sessionmaker() as session:
-        row = session.get(SessionActivityLeaseRow, "replacement")
-        assert row.owner_id != "previous-worker" and row.status == "released"
+def test_expired_lease_cannot_reclaim_a_slot_admitted_to_another_session(user_db):
+    _seed_session(user_db, "a")
+    _seed_session(user_db, "b")
+    now = datetime(2026, 9, 3, tzinfo=timezone.utc)
+    first = SessionActivityLeaseStore(user_db._db_path, owner_id="worker-a")
+    second = SessionActivityLeaseStore(user_db._db_path, owner_id="worker-b")
+    token_a = first.acquire("a", now=now, max_active_sessions=1)
+    later = now + timedelta(seconds=31)
+    assert second.acquire("b", now=later, max_active_sessions=1)
+    assert not first.heartbeat("a", token_a, now=later)
+    assert second.list_active_session_ids(now=later) == {"b"}

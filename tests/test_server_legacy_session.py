@@ -108,6 +108,11 @@ class _LegacyChatEngine:
         del session_id
         return contextlib.nullcontext()
 
+    def _chat_capacity(self, session_id: str):
+        async def release():
+            pass
+        return contextlib.nullcontext(release)
+
     async def _chat(
         self,
         session_id: str,
