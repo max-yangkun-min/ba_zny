@@ -1,3 +1,5 @@
+import { getClient } from "../../api/client"
+import { MessageImage } from "@blade-hq/agent-react"
 import { ChevronLeft, ChevronRight, Download, ExternalLink, Minus, Plus, RotateCcw, X } from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom"
@@ -17,6 +19,7 @@ export function ImageLightbox({ open, onOpenChange, images, initialIndex = 0 }: 
   const dragStart = useRef({ x: 0, y: 0 })
   const translateStart = useRef({ x: 0, y: 0 })
   const imgRef = useRef<HTMLImageElement>(null)
+  const [loadedSource, setLoadedSource] = useState<string | null>(null)
 
   const reset = useCallback(() => {
     setScale(1)
@@ -32,11 +35,13 @@ export function ImageLightbox({ open, onOpenChange, images, initialIndex = 0 }: 
   const zoomOut = useCallback(() => setScale((s) => Math.max(s - 0.5, 0.5)), [])
 
   const goPrev = useCallback(() => {
+    setLoadedSource(null)
     setCurrentIndex((i) => Math.max(0, i - 1))
     reset()
   }, [reset])
 
   const goNext = useCallback(() => {
+    setLoadedSource(null)
     setCurrentIndex((i) => Math.min(images.length - 1, i + 1))
     reset()
   }, [images.length, reset])
@@ -45,6 +50,7 @@ export function ImageLightbox({ open, onOpenChange, images, initialIndex = 0 }: 
   const prevOpenRef = useRef(false)
   useEffect(() => {
     if (open && !prevOpenRef.current) {
+      setLoadedSource(null)
       setCurrentIndex(initialIndex)
       reset()
     }
@@ -122,18 +128,18 @@ export function ImageLightbox({ open, onOpenChange, images, initialIndex = 0 }: 
 
   const handleDownload = useCallback(() => {
     const img = images[currentIndex] ?? images[0]
-    if (!img?.src) return
+    const source = imgRef.current?.getAttribute("src")
+    if (!img || !source) return
     const a = document.createElement("a")
-    a.href = img.src
+    a.href = source
     a.download = img.alt || "image.png"
     a.click()
   }, [images, currentIndex])
 
   const handleOpenInNewTab = useCallback(() => {
-    const img = images[currentIndex] ?? images[0]
-    if (!img?.src) return
-    window.open(img.src, "_blank")
-  }, [images, currentIndex])
+    const source = imgRef.current?.getAttribute("src")
+    if (source) window.open(source, "_blank", "noopener,noreferrer")
+  }, [])
 
   if (!open) return null
 
@@ -176,7 +182,8 @@ export function ImageLightbox({ open, onOpenChange, images, initialIndex = 0 }: 
         <button
           type="button"
           onClick={handleDownload}
-          title="下载图片"
+          disabled={loadedSource !== current.src}
+          title={loadedSource === current.src ? "下载图片" : "原图加载中"}
           className="rounded-full bg-black/50 p-2 text-white/80 transition-colors hover:bg-black/70 hover:text-white"
         >
           <Download size={18} />
@@ -184,7 +191,8 @@ export function ImageLightbox({ open, onOpenChange, images, initialIndex = 0 }: 
         <button
           type="button"
           onClick={handleOpenInNewTab}
-          title="新标签页打开"
+          disabled={loadedSource !== current.src}
+          title={loadedSource === current.src ? "新标签页打开" : "原图加载中"}
           className="rounded-full bg-black/50 p-2 text-white/80 transition-colors hover:bg-black/70 hover:text-white"
         >
           <ExternalLink size={18} />
@@ -273,9 +281,12 @@ export function ImageLightbox({ open, onOpenChange, images, initialIndex = 0 }: 
         onMouseLeave={handleMouseUp}
         onDoubleClick={handleDoubleClick}
       >
-        <img
+        <MessageImage
+          client={current.src.startsWith("/api/") ? getClient() : undefined}
+          original
           ref={imgRef}
           src={current.src}
+          onLoad={() => setLoadedSource(current.src)}
           alt={current.alt}
           draggable={false}
           className="max-h-full max-w-full select-none object-contain"

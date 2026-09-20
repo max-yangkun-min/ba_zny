@@ -323,7 +323,7 @@ async def _run_native_chat(
         session_id=session_id,
         payload={"loop_name": "root", "turn_id": run_id, "model": "codex"},
     ))
-    history = engine.session_manager.history_store(session_id)
+    history = await asyncio.to_thread(engine.session_manager.history_store, session_id)
     pending = native_pending_request(session_id)
     if askuser_answer and pending is not None:
         answer_data = {
@@ -799,7 +799,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                 if model_override is not None:
                     should_update_model = model_override != session_model
 
-        current_mode = engine.get_mode(session_id)
+        current_mode = await asyncio.to_thread(engine.get_mode, session_id)
         has_resume_payload = isinstance(askuser_answer, dict) and bool(askuser_answer)
         raw_user_text, _ = _extract_text_from_message(message)
 
@@ -1075,7 +1075,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                         resolved = resolver(session_id)
                         computer_context = resolved if isinstance(resolved, str) else None
                         if computer_context is not None and not computer_context.startswith("__"):
-                            engine.session_manager.history_store(session_id).append({
+                            (await asyncio.to_thread(engine.session_manager.history_store, session_id)).append({
                                 "kind": "context",
                                 "loop_name": "root",
                                 "source": {"kind": "runtime-context", "form": "diff", "key": "connected-computers"},

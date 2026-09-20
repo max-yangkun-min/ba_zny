@@ -119,10 +119,7 @@ class ForkResumeMixin:
                     session_id,
                     model=resolved_model,
                 )
-        pending_history_pause = self._history_pending_fork_pause(
-            session_id,
-            branch_tip=branch_tip,
-        )
+        pending_history_pause = await asyncio.to_thread(self._history_pending_fork_pause, session_id, branch_tip=branch_tip)
         if askuser_answer is None and pending_history_pause is not None:
             if self._get_fork_pause_state(pending_history_pause.child_pause_tool_call_id) is None:
                 raise RuntimeError(self._fork_pause_state_lost_message())
@@ -304,7 +301,7 @@ class ForkResumeMixin:
     ) -> ChatResult:
         if pause_state.session_id != session_id:
             raise RuntimeError("fork pause session mismatch")
-        history_store = self._session_manager.history_store(session_id)
+        history_store = await asyncio.to_thread(self._session_manager.history_store, session_id)
         handler = event_handler or self._event_handler_for_session(session_id)
         answer_data = dict(askuser_answer)
         display_answer = extract_message_text(
@@ -331,7 +328,7 @@ class ForkResumeMixin:
             client_request_id=client_request_id,
         )
 
-        context_builder = self._session_manager.context_builder(session_id)
+        context_builder = await asyncio.to_thread(self._session_manager.context_builder, session_id)
         child_history = context_builder.build_child_llm_context(
             child_loop_name=pause_state.child_loop_name,
             parent_history_snapshot=pause_state.parent_llm_history_snapshot,

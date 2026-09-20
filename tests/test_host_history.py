@@ -661,7 +661,7 @@ def test_annotate_image_part_indices_records_multimodal_positions() -> None:
         "role": "user",
         "content": [
             {"type": "text", "text": "看图"},
-            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC"}},
             {"type": "text", "text": "继续"},
             {"type": "image", "source": {"type": "base64", "data": "BBB"}},
         ],
@@ -684,7 +684,7 @@ def test_persist_runtime_entry_records_image_part_indices(tmp_path: Path) -> Non
                 {"type": "text", "text": "看图"},
                 {
                     "type": "image_url",
-                    "image_url": {"url": "data:image/png;base64,AAA"},
+                    "image_url": {"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC"},
                 },
             ],
         },
@@ -715,7 +715,7 @@ def test_context_builder_records_image_indices_for_synthetic_tool_result(
                     {"type": "text", "text": "已读取图片"},
                     {
                         "type": "image_url",
-                        "image_url": {"url": "data:image/png;base64,AAA"},
+                        "image_url": {"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC"},
                     },
                 ],
             },

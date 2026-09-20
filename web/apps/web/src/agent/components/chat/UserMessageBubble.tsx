@@ -1,3 +1,5 @@
+import { getClient } from "../../api/client"
+import { MessageImage } from "@blade-hq/agent-react"
 import { useQueries } from "@tanstack/react-query"
 import { chatErrorForDisplay } from "@blade-hq/agent-client"
 import { Loader2 } from "lucide-react"
@@ -92,9 +94,11 @@ export function UserMessageBubble({ message, className }: UserMessageProps) {
       </div>
     )
   }
+  const imageSourcePaths = new Set(imageParts.map((part) => part.image_url.source_path))
   const imageTextAttachmentMeta = activeSessionId
     ? textAttachments.flatMap((attachment) => {
-        if (!isImageTextAttachment(attachment.name, attachment.uploadedPath)) return []
+        if (!isImageTextAttachment(attachment.name, attachment.uploadedPath)
+            || imageSourcePaths.has(attachment.uploadedPath ?? attachment.name)) return []
         return [{ ...attachment, filePath: attachment.uploadedPath ?? attachment.name }]
       })
     : []
@@ -192,8 +196,11 @@ export function UserMessageBubble({ message, className }: UserMessageProps) {
                 className="cursor-zoom-in"
                 title="查看大图"
               >
-                <img
+                <MessageImage
+                  client={part.image_url.url.startsWith("/api/") ? getClient() : undefined}
                   src={part.image_url.url}
+                width={part.image_url.width}
+                height={part.image_url.height}
                   alt="用户上传的图片"
                   className="max-h-64 rounded-xl border border-[hsl(var(--user-msg-border))] object-cover"
                 />

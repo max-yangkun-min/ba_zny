@@ -11,6 +11,7 @@ import shutil
 import tempfile
 import threading
 from collections.abc import Sequence
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -39,14 +40,17 @@ _path_locks: dict[str, threading.Lock] = {}
 _path_locks_guard = threading.Lock()
 
 
-def _get_path_lock(path: Path) -> threading.Lock:
+@contextmanager
+def _get_path_lock(path: Path):
     path_key = str(path.resolve())
     with _path_locks_guard:
         lock = _path_locks.get(path_key)
         if lock is None:
             lock = threading.Lock()
             _path_locks[path_key] = lock
-        return lock
+        from .image_migration import history_process_lock
+    with lock, history_process_lock(path):
+        yield
 
 
 def _now_iso() -> str:
@@ -193,6 +197,10 @@ class JsonlHistoryStore(HistoryStore):
             if not self._session_file.exists():
                 self._source_signature = "missing"
                 return False
+            from .image_assets import ImageAssetStore
+            from .image_migration import migrate_locked
+            image_store = ImageAssetStore(self._session_root, self._history_dir)
+            history_bytes = migrate_locked(self._session_file, image_store)
             self._raw_entries = []
             self._annotations = []
             self._by_id = {}
@@ -200,7 +208,7 @@ class JsonlHistoryStore(HistoryStore):
             self._active_branch = None
             self._deprecated_ids = set()
             for line_number, line in enumerate(
-                self._session_file.read_text(encoding="utf-8").splitlines(),
+                history_bytes.decode("utf-8").splitlines(),
                 start=1,
             ):
                 line = line.strip()
@@ -223,6 +231,8 @@ class JsonlHistoryStore(HistoryStore):
             return True
 
     def append(self, entry: Entry, *, branch_tip: str | None = None) -> str:
+        from .image_assets import ImageAssetStore
+        entry = ImageAssetStore(self._session_root, self._history_dir).externalize(entry)
         raw = self._normalize_entry(dict(entry), branch_tip=branch_tip)
         self._persist_raw(raw)
         self._apply_loaded_entry(raw)

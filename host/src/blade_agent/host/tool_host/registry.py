@@ -28,7 +28,9 @@ async def _call_provider(
         else nullcontext()
     )
     with scope:
-        return await provider.call_tool(local_name, arguments, context=context)
+        from ..sessions.image_assets import externalize_tool_result
+        result = await provider.call_tool(local_name, arguments, context=context)
+        return await externalize_tool_result(result)
 
 
 def llm_visible_tool_name(runtime_name: str) -> str:

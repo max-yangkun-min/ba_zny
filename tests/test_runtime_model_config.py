@@ -2155,7 +2155,7 @@ def test_fixed_key_model_does_not_use_session_pat(
     engine.set_session_api_key_resolver(lambda _: "current-user-pat")
     session_id = engine.create_session("direct", model="direct")
 
-    assert engine._get_session_llm(session_id) is engine._llm
+    assert engine._get_session_llm(session_id)._inner is engine._llm
 
 
 @pytest.mark.asyncio

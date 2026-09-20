@@ -1,4 +1,6 @@
 import { sessionsApi } from "@/agent"
+import { getClient } from "@/agent/api/client"
+import { MessageImage } from "@blade-hq/agent-react"
 
 type HistoryNode = sessionsApi.HistoryNode
 type ContentPart = sessionsApi.ContentPart
@@ -302,7 +304,8 @@ function NodeDetailDialog({
                         <div className="mb-1 text-[10px] text-[hsl(var(--muted-foreground))]">
                           image {part.image_url.detail ? `(${part.image_url.detail})` : ""}
                         </div>
-                        <img
+                        <MessageImage
+                          client={part.image_url.url.startsWith("/api/") ? getClient() : undefined}
                           src={part.image_url.url}
                           alt={`image-${i}`}
                           className="max-h-60 max-w-full rounded object-contain"

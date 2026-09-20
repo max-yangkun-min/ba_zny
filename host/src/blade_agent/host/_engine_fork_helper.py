@@ -173,14 +173,14 @@ async def spawn_fork_agent(
         return ToolResult(output="session not found", is_error=True)
 
     loop_name = f"agent:{uuid.uuid4().hex[:8]}"
-    session_config = session_manager.get_session_config(session_id)
+    session_config = await asyncio.to_thread(session_manager.get_session_config, session_id)
     # 持久 session 在容器里的 cwd 必须与运行期 root resolver 保持一致，
     # 否则 sandbox runtime 会拒绝 cwd outside root。
     user_workspace = session_manager.sandbox_workspace_for_session(session_id)
-    context_builder = session_manager.context_builder(session_id)
+    context_builder = await asyncio.to_thread(session_manager.context_builder, session_id)
     parent_llm_history = context_builder.build_llm_context()
     parent_history_summary = _build_parent_history_summary(parent_llm_history)
-    context_builder = session_manager.context_builder(session_id)
+    context_builder = await asyncio.to_thread(session_manager.context_builder, session_id)
     root_prior = (
         await asyncio.to_thread(
             ContextProjector().prior_state,
@@ -666,7 +666,7 @@ async def spawn_fork_agent(
                     request.context.loop_name, child_pause_entry
                 )
             else:
-                history_store = session_manager.history_store(session_id)
+                history_store = await asyncio.to_thread(session_manager.history_store, session_id)
                 history_store.append(child_pause_entry)
             if child_pause_tool_call_id and on_child_pause is not None:
                 dynamic_entries: tuple[Any, ...] = ()
@@ -772,7 +772,7 @@ async def spawn_fork_agent(
         )
         try:
             record_run_timing(
-                session_manager.history_store(session_id),
+                (await asyncio.to_thread(session_manager.history_store, session_id)),
                 run_id=run_id,
                 scope="subagent",
                 loop_name=loop_name,

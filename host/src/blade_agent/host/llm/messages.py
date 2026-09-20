@@ -12,7 +12,6 @@ from typing import Any
 from .compat import OpenAICompat
 from .images import (
     _IMAGE_PART_INDICES_FIELD,
-    compress_message_images,
     strip_images,
 )
 from .repair import Repair, repair_messages
@@ -237,6 +236,4 @@ def prepare_messages_for_request(
         )
     if not compat.supports_image_input:
         repaired = strip_images(repaired)
-    else:
-        repaired = compress_message_images(repaired)
     return [_strip_wire_internal_fields(message) for message in repaired]

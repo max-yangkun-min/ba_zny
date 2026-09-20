@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from datetime import datetime, timedelta, timezone
 import logging
 from typing import Any
@@ -122,7 +124,7 @@ async def reap_runaway_sessions(engine: Any, *, now: datetime | None = None) -> 
     for session_id, reason in targets.items():
         try:
             engine.stop(session_id)
-            append_reaper_message(engine, session_id, reason)
+            await asyncio.to_thread(append_reaper_message, engine, session_id, reason)
             index.update_status(session_id, SessionStatus.INTERRUPTED)
             log.warning("session reaped: session=%s reason=%s", session_id, reason)
         except Exception:

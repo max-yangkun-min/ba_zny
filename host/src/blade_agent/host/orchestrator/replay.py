@@ -171,7 +171,7 @@ async def run_replay_slice(
         )
         return None
 
-    history = session_manager.history_store(session_id)
+    history = await asyncio.to_thread(session_manager.history_store, session_id)
     replay_tool_registry = MutableLoopToolRegistry(tool_registry)
     session_manager.index.update_status(session_id, SessionStatus.RUNNING)
     emit(event_handler, "chat:start", session_id, loop_name="root")

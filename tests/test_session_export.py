@@ -595,8 +595,18 @@ async def test_export_then_import_round_trips_workspace_and_metadata_separately(
         source_engine.session_manager.blade_meta_dir("session-a") / "history"
     )
     source_history_dir.mkdir(parents=True, exist_ok=True)
-    source_history_dir.joinpath("session.jsonl").write_text(
-        '{"kind":"message"}\n', encoding="utf-8"
+    import base64
+    import shutil
+    from PIL import Image
+    from blade_agent.host.sessions.history import JsonlHistoryStore
+    from blade_agent.host.sessions.image_assets import ImageAssetStore
+
+    raw = io.BytesIO()
+    Image.new("RGB", (40, 20), "red").save(raw, "PNG")
+    source_assets = ImageAssetStore(source_sandbox, source_history_dir)
+    part = source_assets.put(raw.getvalue())
+    JsonlHistoryStore(source_sandbox, history_dir=source_history_dir).append(
+        {"kind": "message", "message": {"role": "user", "content": [part]}}
     )
 
     export_response = build_session_export_response(source_engine, "session-a")
@@ -634,9 +644,19 @@ async def test_export_then_import_round_trips_workspace_and_metadata_separately(
     assert result["session_id"] == "session-b"
     assert (target_sandbox / "notes.md").read_text() == "hello"
     assert not (target_sandbox / ".blade").exists(), "元数据不应混进沙盒工作区"
-    assert (
-        target_metadata_root / "history" / "session.jsonl"
-    ).read_text() == '{"kind":"message"}\n'
+    # The archive is self-contained: neither the original session nor its
+    # runtime metadata may be consulted when displaying/sending imported images.
+    shutil.rmtree(source_sandbox)
+    shutil.rmtree(source_history_dir.parent)
+    target_history = target_metadata_root / "history"
+    imported = JsonlHistoryStore(target_sandbox, history_dir=target_history)
+    url = imported.entries()[0]["message"]["content"][0]["image_url"]["url"]
+    assert url.startswith("/api/sessions/session-b/media/")
+    asset_id = url.rsplit("/", 1)[1]
+    assert (target_history / "media" / asset_id).read_bytes() == raw.getvalue()
+    assert (target_history / "media" / f"{asset_id}.preview").is_file()
+    restored_wire = ImageAssetStore(target_sandbox, target_history).wire_url(url)
+    assert base64.b64decode(restored_wire.split(",", 1)[1]) == raw.getvalue()
 
 
 def test_import_does_not_overwrite_fresh_setup_with_stale_archived_metadata(

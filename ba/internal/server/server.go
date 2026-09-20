@@ -205,6 +205,7 @@ var routes = []route{
 		methods: []string{http.MethodGet},
 	},
 	{path: "/api/sessions/{session_id}/history", methods: []string{http.MethodGet}},
+	{path: "/api/sessions/{session_id}/media/{asset_id}", methods: []string{http.MethodGet}},
 	{path: "/api/search", methods: []string{http.MethodGet}},
 	{path: "/api/sessions/{session_id}/ls", methods: []string{http.MethodGet}, acceptTrailingSlash: true},
 	{path: "/api/sessions/{session_id}/ls/{workspace_path...}", methods: []string{http.MethodGet}},
@@ -223,6 +224,7 @@ var routes = []route{
 	{name: "session_share_create", path: "/api/sessions/{session_id}/share", methods: []string{http.MethodPost}, publicSharing: true},
 	{name: "session_share_revoke", path: "/api/sessions/{session_id}/share/{token}", methods: []string{http.MethodDelete}, publicSharing: true},
 	{name: "public_share", path: "/api/share/{token}", methods: []string{http.MethodGet}, publicSharing: true},
+	{name: "public_share_image", path: "/api/share/{token}/media/{asset_id}", methods: []string{http.MethodGet}, publicSharing: true},
 	// User settings address a user, not a session, so they never enter owner
 	// routing. Both spellings of the preference path stay separate routes:
 	// "/api/user/..." and "/api/users/me/..." are different paths in Python.
@@ -1087,6 +1089,8 @@ func Run(args []string) error {
 			activeRoutes[i].handler = historyHandler.MessagesHandler()
 		case "/api/sessions/{session_id}/turns":
 			activeRoutes[i].handler = historyHandler.TurnsHandler()
+		case "/api/sessions/{session_id}/media/{asset_id}":
+			activeRoutes[i].handler = historyHandler.ImagesHandler(configuration.Workspace)
 		case "/api/sessions/{session_id}/history":
 			activeRoutes[i].handler = historyHandler.HistoryHandler()
 		case "/api/search":
@@ -1137,6 +1141,8 @@ func Run(args []string) error {
 			activeRoutes[i].handler = exportHandler.CreateShareHandler()
 		case "/api/sessions/{session_id}/share/{token}":
 			activeRoutes[i].handler = exportHandler.RevokeShareHandler()
+		case "/api/share/{token}/media/{asset_id}":
+			activeRoutes[i].handler = exportHandler.PublicImagesHandler(configuration.Workspace)
 		case "/api/share/{token}":
 			activeRoutes[i].handler = exportHandler.PublicShareHandler()
 		case userPreferencePath:

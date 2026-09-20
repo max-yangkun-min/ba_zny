@@ -607,7 +607,7 @@ async def _settle_run(
     task = store.get_task(settled.task_id, settled.project_id)
     if task is None:
         return True
-    sync_task_runtime_events(task)
+    await asyncio.to_thread(sync_task_runtime_events, task)
     _settle_session_status(task, state)
     await emit_board_task_changed(task.project_id, task, "updated")
     asyncio.create_task(

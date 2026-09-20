@@ -392,7 +392,7 @@ async def test_payload_logging_client_skips_capture_without_session(
     store = PayloadLogStore.for_workspace(tmp_path)
     client = PayloadLoggingLLMClient(_CapturingLLM(), store)
     monkeypatch.setattr(
-        "blade_agent.host.llm.payload_log.deepcopy",
+        "blade_agent.host.sessions.image_assets.reference_payload",
         lambda _body: pytest.fail("sessionless requests must not copy payloads"),
     )
     try:

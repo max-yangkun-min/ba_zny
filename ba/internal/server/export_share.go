@@ -185,41 +185,54 @@ func (h *ExportShareHandler) publicShare(w http.ResponseWriter, r *http.Request)
 		writeExportError(w, 500, "share reader is not configured")
 		return
 	}
-	token := r.PathValue("token")
-	share, err := h.options.Reader.GetShare(r.Context(), token)
-	if err != nil {
-		writeExportError(w, 500, "failed to read share")
-		return
-	}
-	if share == nil {
-		writeExportError(w, 404, "Share link not found")
-		return
-	}
-	if share.Revoked || (share.ExpiresAt != nil && share.ExpiresAt.Before(time.Now().UTC())) {
-		writeExportError(w, 410, "Share link expired")
-		return
-	}
-	session, err := h.options.Reader.Get(r.Context(), share.SessionID)
-	if err != nil {
-		writeExportError(w, 500, "failed to read session")
-		return
-	}
-	if session == nil {
-		writeExportError(w, 410, "Share link expired")
+	sessionID, ok := h.sharedSession(w, r)
+	if !ok {
 		return
 	}
 	if checker := h.options.CheckWorkspaceVersion; checker != nil {
-		if err := checker(r.Context(), share.SessionID); err != nil {
+		if err := checker(r.Context(), sessionID); err != nil {
 			historyError(w, err)
 			return
 		}
 	}
-	value, err := h.options.LoadSharedTurns(r.Context(), share.SessionID)
+	value, err := h.options.LoadSharedTurns(r.Context(), sessionID)
 	if err != nil {
 		historyError(w, err)
 		return
 	}
+	shareImageReferences(value, sessionID, r.PathValue("token"))
 	writeExportJSON(w, 200, value)
+}
+
+func (h *ExportShareHandler) sharedSession(w http.ResponseWriter, r *http.Request) (string, bool) {
+	if h.options.Reader == nil {
+		writeExportError(w, 500, "share reader is not configured")
+		return "", false
+	}
+	token := r.PathValue("token")
+	share, err := h.options.Reader.GetShare(r.Context(), token)
+	if err != nil {
+		writeExportError(w, 500, "failed to read share")
+		return "", false
+	}
+	if share == nil {
+		writeExportError(w, 404, "Share link not found")
+		return "", false
+	}
+	if share.Revoked || (share.ExpiresAt != nil && share.ExpiresAt.Before(time.Now().UTC())) {
+		writeExportError(w, 410, "Share link expired")
+		return "", false
+	}
+	session, err := h.options.Reader.Get(r.Context(), share.SessionID)
+	if err != nil {
+		writeExportError(w, 500, "failed to read session")
+		return "", false
+	}
+	if session == nil {
+		writeExportError(w, 410, "Share link expired")
+		return "", false
+	}
+	return share.SessionID, true
 }
 
 func redactSharedContext(value any) (any, error) {

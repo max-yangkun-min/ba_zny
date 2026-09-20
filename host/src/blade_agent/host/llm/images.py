@@ -96,7 +96,7 @@ def strip_images(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 }
             )
         elif len(filtered) != len(content):
-            result.append({**message, "content": filtered})
+            result.append({**message, "content": [*filtered, {"type": "text", "text": "[image removed: model does not support vision]"}]})
         else:
             result.append(message)
     return result
@@ -124,3 +124,11 @@ def _valid_image_part_indices(
             return None
         indices.add(item)
     return indices if indices else None
+
+
+def has_message_images(messages: list[dict[str, Any]]) -> bool:
+    return any(
+        isinstance(message.get("content"), list)
+        and any(_is_image_part(part) for part in message["content"])
+        for message in messages
+    )

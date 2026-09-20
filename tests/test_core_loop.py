@@ -796,7 +796,8 @@ async def test_agent_loop_emits_user_message_for_injected_pending_messages() -> 
 
 
 @pytest.mark.asyncio
-async def test_agent_loop_preserves_images_in_pending_user_messages() -> None:
+@pytest.mark.parametrize("async_prepare", [False, True])
+async def test_agent_loop_preserves_images_in_pending_user_messages(async_prepare: bool) -> None:
     recorder = _EventRecorder()
     llm = _FakeLLM(
         [
@@ -816,13 +817,16 @@ async def test_agent_loop_preserves_images_in_pending_user_messages() -> None:
         "image_url": {"url": "data:image/png;base64,aW1hZ2U="},
     }
 
+    def prepare(message):
+        return [{"type": "text", "text": message}, image_part]
+
+    async def prepare_async(message):
+        return prepare(message)
+
     context = replace(
         _context(recorder),
         drain_pending_user_messages=lambda: pending.pop(0) if pending else [],
-        prepare_pending_user_message=lambda message: [
-            {"type": "text", "text": message},
-            image_part,
-        ],
+        prepare_pending_user_message=prepare_async if async_prepare else prepare,
     )
 
     result = await agent_loop(

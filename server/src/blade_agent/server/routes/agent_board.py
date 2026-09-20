@@ -1562,7 +1562,7 @@ async def create_project_from_session(
             project=project,
             files_copied=files_copied,
         )
-        manager.history_store(req.session_id).append(
+        (await asyncio.to_thread(manager.history_store, req.session_id)).append(
             {"kind": "workspace_change", "loop_name": "root", "data": change}
         )
         if runtime.runtime_type == "sandbox":
@@ -2004,7 +2004,7 @@ async def register_project_session(
         files_copied=0,
     )
     try:
-        engine.session_manager.history_store(session_id).append(
+        (await asyncio.to_thread(engine.session_manager.history_store, session_id)).append(
             {"kind": "workspace_change", "loop_name": "root", "data": change}
         )
     except Exception:
@@ -2152,7 +2152,7 @@ async def list_board_task_events(
     task = store.get_task(task_id, project_id)
     if not task:
         raise HTTPException(404, "任务不存在")
-    sync_task_runtime_events(task)
+    await asyncio.to_thread(sync_task_runtime_events, task)
     return [
         asdict(event)
         for event in store.list_task_events(

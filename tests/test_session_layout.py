@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -109,16 +110,7 @@ def test_session_manager_missing_top_level_dir_is_legacy(
 
     missing_dir = getattr(manager, missing_dir_getter)("session-1")
     assert missing_dir.is_dir()
-    if missing_dir_getter == "blade_meta_dir":
-        history_file = manager.history_dir("session-1") / "session.jsonl"
-        history_file.unlink()
-        for path in (
-            manager.history_dir("session-1"),
-            manager.blade_meta_dir("session-1") / "forks",
-            manager.blade_meta_dir("session-1") / "trace",
-        ):
-            path.rmdir()
-    missing_dir.rmdir()
+    shutil.rmtree(missing_dir)
 
     assert manager.is_legacy_layout("session-1") is True
 

@@ -8,7 +8,6 @@ import time
 import uuid
 from collections.abc import Callable
 from contextvars import ContextVar
-from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -55,7 +54,8 @@ _REQUEST_CAPTURE: ContextVar[_RequestCapture | None] = ContextVar(
 
 
 def capture_final_request(body: dict[str, Any], request_url: str | None) -> None:
-    """Capture the exact provider body built by the OpenAI-compatible transport."""
+    """Capture provider fields, referencing immutable model-image bytes separately."""
+    from ..sessions.image_assets import reference_payload
     capture = _REQUEST_CAPTURE.get()
     if capture is None:
         return
@@ -63,7 +63,7 @@ def capture_final_request(body: dict[str, Any], request_url: str | None) -> None
         _finish_provider_attempt(capture, None, "provider transport retried")
     capture.url = request_url
     attempt = _ProviderAttempt(
-        body=deepcopy(body),
+        body=reference_payload(body),
         url=request_url,
         started_at=datetime.now(timezone.utc).isoformat(),
         started=time.monotonic(),

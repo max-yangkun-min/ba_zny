@@ -1001,8 +1001,8 @@ class Engine(
         event_handler: EventHandler | None = None,
     ) -> dict[str, Any]:
         self._get_existing_modern_session(session_id)
-        history = self._session_manager.history_store(session_id)
-        current_mode = ModeId(str(self.get_mode(session_id)))
+        history = await asyncio.to_thread(self._session_manager.history_store, session_id)
+        current_mode = ModeId(str((await asyncio.to_thread(self.get_mode, session_id))))
         resolved_target = ModeId(str(target_mode))
         self._remember_session_event_handler(session_id, event_handler)
         if current_mode == resolved_target:
@@ -1372,7 +1372,7 @@ class Engine(
             if _title_generation_locked(history_store.all_entries()):
                 return None
             llm_config = LLMRequestConfig(
-                model=self._session_manager.get_session_config(session_id).model
+                model=(await asyncio.to_thread(self._session_manager.get_session_config, session_id)).model
             )
             if trace_context is None:
                 # 这个时间点还没有真正的 chat_run_id（整轮任务尚未开始），
@@ -1425,7 +1425,7 @@ class Engine(
         if self.get_session(session_id) is None:
             return None
         llm_config = LLMRequestConfig(
-            model=self._session_manager.get_session_config(session_id).model
+            model=(await asyncio.to_thread(self._session_manager.get_session_config, session_id)).model
         )
         return await generate_review_summary_text(
             self._get_session_llm(session_id, llm_config.model),
@@ -1447,7 +1447,7 @@ class Engine(
         llm_config = pending.get("llm_config")
         if not isinstance(llm_config, LLMRequestConfig):
             llm_config = LLMRequestConfig(
-                model=self._session_manager.get_session_config(session_id).model
+                model=(await asyncio.to_thread(self._session_manager.get_session_config, session_id)).model
             )
         conversation = list(pending.get("conversation") or [])
         plan_statuses = pending.get("plan_statuses")
@@ -1525,7 +1525,7 @@ class Engine(
         generated_title = result.get("title")
         generated_project_title = result.get("project_title")
         title_updated: str | None = None
-        history_store = self._session_manager.history_store(session_id)
+        history_store = await asyncio.to_thread(self._session_manager.history_store, session_id)
         if (
             needs_title
             and isinstance(generated_title, str)

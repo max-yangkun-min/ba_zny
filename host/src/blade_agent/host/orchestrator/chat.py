@@ -836,6 +836,7 @@ class ChatOrchestrator:
             raise ManualCompactionConflictError("会话正在执行回溯，请等待操作完成")
         if session_id in self._chat_entry_operations:
             raise ManualCompactionConflictError("会话正在对话中，请等待结束后再整理")
+        history_store = await asyncio.to_thread(self._session_manager.history_store, session_id)
         session_llm = (
             self._session_llm_factory(session_id, None)
             if self._session_llm_factory is not None
@@ -850,7 +851,7 @@ class ChatOrchestrator:
             if session_llm
             else self._compactor_factory,
             session_id=session_id,
-            history_store=self._session_manager.history_store(session_id),
+            history_store=history_store,
             running_tasks=self._running_tasks,
             compaction_tasks=self._compaction_tasks,
             event_handler=event_handler or self._event_handler,
@@ -933,6 +934,10 @@ class ChatOrchestrator:
         workspace_context = self._workspace_context(request.session_id)
         artifact_cwd = workspace_context.tool_cwd
         user_workspace = workspace_context.host_path
+        from ..sessions.image_assets import ImageAssetStore, current_image_store
+        image_store = ImageAssetStore(self._session_manager.session_dir(request.session_id))
+        # _run_chat owns its asyncio Task; children inherit this session-bound scope.
+        current_image_store.set(image_store)
         if workspace_context.validate_host_path and not user_workspace.is_dir():
             raise RuntimeError(
                 "项目文件夹已被移动或删除，无法继续工作。"
@@ -1049,7 +1054,7 @@ class ChatOrchestrator:
         # 该变量未使用
         # tool_specs = mode_registry.to_llm_schema()
         available_tools = mode_registry.list_tools()
-        session_config = self._session_manager.get_session_config(request.session_id)
+        session_config = await asyncio.to_thread(self._session_manager.get_session_config, request.session_id)
         llm_config = build_llm_config(
             request=request,
             mode=mode,
@@ -1174,17 +1179,18 @@ class ChatOrchestrator:
             ),
             llm_config=multimodal_llm_config,
         )
-        image_attachment_policy = ImageAttachmentPolicy(
-            supports_image_input=multimodal_policy.supports_image_input,
-        )
+        # Preserve uploaded images independently of the selected model; the
+        # provider boundary applies the effective vision capability.
+        image_attachment_policy = ImageAttachmentPolicy()
         runtime_user_message: dict[str, Any] | None = None
         interaction_messages: list[dict[str, Any]] = []
         if request.message is not None:
-            runtime_message = _inject_image_attachments(
-                request.message,
+            runtime_message = await asyncio.to_thread(
+                _inject_image_attachments, request.message,
                 user_workspace,
                 image_attachment_policy,
             )
+            runtime_message = await asyncio.to_thread(image_store.externalize, runtime_message)
             runtime_user_message = {
                 "role": "user",
                 "content": runtime_message,
@@ -1196,12 +1202,11 @@ class ChatOrchestrator:
             display_content = (
                 request.display_message
                 if request.display_message is not None
-                else (
-                    runtime_message
-                    if not multimodal_policy.supports_image_input
-                    else request.message
-                )
+                else runtime_message
             )
+            from ..sessions.image_assets import display_with_images
+            display_content = await asyncio.to_thread(image_store.externalize, display_content)
+            display_content = display_with_images(display_content, runtime_message)
             interaction_messages = [{"role": "user", "content": display_content}]
         direct_user_entry: dict[str, Any] | None = None
         if request.message is not None:
@@ -1398,6 +1403,8 @@ class ChatOrchestrator:
             *,
             record_interaction: bool = False,
         ) -> str:
+            from ..sessions.image_assets import expose_user_images
+            expose_user_images(entry)
             normalized = normalize_runtime_entry_in_place(entry)
             entry_payload = with_persisted_tool_display_names(
                 normalized.entry,
@@ -1663,8 +1670,8 @@ class ChatOrchestrator:
                         else None
                     ),
                     prepare_pending_user_message=lambda message: (
-                        _inject_image_attachments(
-                            message,
+                        asyncio.to_thread(
+                            _inject_image_attachments, message,
                             self._workspace_context(request.session_id).host_path,
                             image_attachment_policy,
                         )

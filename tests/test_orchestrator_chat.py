@@ -624,7 +624,7 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
         captured["second_system_prompt"] = await kwargs["system_prompt_resolver"]()
         current_workspace[0] = rebound_workspace
         await kwargs["on_workspace_path_changed"]()
-        captured["pending_runtime_message"] = kwargs[
+        captured["pending_runtime_message"] = await kwargs[
             "context"
         ].prepare_pending_user_message(
             "[附件: chart.png] 已上传到工作区路径: chart.png"

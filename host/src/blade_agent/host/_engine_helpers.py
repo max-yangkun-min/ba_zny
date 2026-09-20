@@ -1316,9 +1316,7 @@ class EngineHelperMixin(CheckpointHelperMixin):
                             exc_info=True,
                         )
                 self._pending_session_titles[session_id] = {
-                    "conversation": self._session_manager.context_builder(
-                        session_id
-                    ).build_llm_context(),
+                    "conversation": (await asyncio.to_thread(self._session_manager.context_builder, session_id)).build_llm_context(),
                     "needs_title": not bool((session.intent or "").strip())
                     and not _title_generation_locked(history.all_entries()),
                     "user_entry_id": user_entry_id,

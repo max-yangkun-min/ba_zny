@@ -150,3 +150,5 @@ export * from "@blade-hq/agent-client"
 
 export { AgentTaskCard } from "./components/AgentTaskCard"
 export type { AgentTaskCardProps, AgentTaskStatus } from "./components/AgentTaskCard"
+
+export { MessageImage, type MessageImageProps } from "./components/MessageImage"

@@ -280,6 +280,7 @@ async def _upload_session_skill(
                     "请确认设备在线后重新上传。",
                 ) from exc
 
+    await asyncio.to_thread(engine.session_manager.history_store, session_id)
     engine.chat.emit_partner_skill_installed(
         session_id,
         name=result.name,

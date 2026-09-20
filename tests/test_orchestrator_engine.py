@@ -983,7 +983,7 @@ async def test_engine_queues_and_finalizes_followup_and_memory(
     assert engine.get_session(session_id).intent == "生成标题"
     assert captured["followup_trace_context"] == pending_refresh["trace_context"]
     assert captured["needs_title"] is False
-    assert captured["memory_manager_llm"] is engine._llm
+    assert captured["memory_manager_llm"]._inner is engine._llm
     assert captured["memory_manager_config"].extra_headers["X-Session-ID"] == session_id
     manager_context = captured["memory_manager_context"]
     assert manager_context.session_id == session_id

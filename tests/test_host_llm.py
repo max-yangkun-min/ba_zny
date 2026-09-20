@@ -845,6 +845,10 @@ def test_prepare_history_uses_runtime_text_only_override_to_strip_images() -> No
 
     prepared = client.prepare_history(messages)
 
+    assert prepared[0]["content"][-1] == {
+        "type": "text", "text": "[image removed: model does not support vision]",
+    }
+    prepared[0]["content"] = prepared[0]["content"][:-1]
     assert prepared == [
         {"role": "user", "content": [{"type": "text", "text": "describe"}]}
     ]
@@ -1142,6 +1146,10 @@ def test_prepare_messages_strips_images_for_non_vision_models() -> None:
 
     prepared = _prepare_messages_for_request(messages, compat)
 
+    assert prepared[0]["content"][-1] == {
+        "type": "text", "text": "[image removed: model does not support vision]",
+    }
+    prepared[0]["content"] = prepared[0]["content"][:-1]
     assert prepared[0]["content"] == [{"type": "text", "text": "describe"}]
 
 
@@ -1164,6 +1172,10 @@ def test_prepare_messages_strips_images_by_recorded_indices_for_text_models() ->
 
     prepared = _prepare_messages_for_request(messages, compat)
 
+    assert prepared[0]["content"][-1] == {
+        "type": "text", "text": "[image removed: model does not support vision]",
+    }
+    prepared[0]["content"] = prepared[0]["content"][:-1]
     assert prepared == [
         {
             "role": "user",
@@ -1193,6 +1205,10 @@ def test_prepare_messages_falls_back_to_scan_when_image_indices_are_stale() -> N
 
     prepared = _prepare_messages_for_request(messages, compat)
 
+    assert prepared[0]["content"][-1] == {
+        "type": "text", "text": "[image removed: model does not support vision]",
+    }
+    prepared[0]["content"] = prepared[0]["content"][:-1]
     assert prepared == [
         {"role": "user", "content": [{"type": "text", "text": "describe"}]}
     ]

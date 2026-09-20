@@ -734,6 +734,14 @@ class OpenAICompatLLMClient(LLMClientProtocol):
         prepared_messages = prepare_messages_for_request(
             messages, compat, repairs, for_send=True
         )
+        from ..sessions.image_assets import current_image_store
+        from .images import compress_message_images, has_message_images
+        image_store = current_image_store.get()
+        if compat.supports_image_input and has_message_images(prepared_messages):
+            if image_store is not None:
+                prepared_messages = await asyncio.to_thread(image_store.materialize, prepared_messages)
+            else:
+                prepared_messages = await asyncio.to_thread(compress_message_images, prepared_messages)
         reasoning = _reasoning_decision(profile, compat)
         kwargs, request_options = _build_request_kwargs(
             profile,

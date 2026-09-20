@@ -23,19 +23,19 @@ export function getResultText(result: unknown): string | null {
 }
 
 /**
- * 从工具结果中提取图片 URL 列表（data:image/... base64 或 http URL）。
+ * 从工具结果提取图片资源及尺寸，供鉴权加载与预留布局使用。
  */
-export function getResultImageUrls(result: unknown): string[] {
+export function getResultImages(result: unknown): { url: string; width?: number; height?: number }[] {
   if (!Array.isArray(result)) return []
   return result
     .filter(
-      (p): p is { type: "image_url"; image_url: { url: string } } =>
+      (p): p is { type: "image_url"; image_url: { url: string; width?: number; height?: number } } =>
         typeof p === "object" &&
         p !== null &&
         p.type === "image_url" &&
         typeof p.image_url?.url === "string",
     )
-    .map((p) => p.image_url.url)
+    .map((p) => p.image_url)
 }
 
 export function parseJsonValue(value?: string | null): unknown {

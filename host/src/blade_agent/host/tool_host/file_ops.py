@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from contextlib import nullcontext
 import json
@@ -777,6 +778,19 @@ class FileToolProvider:
                     if temp_reader_path is not None:
                         temp_reader_path.unlink(missing_ok=True)
                     return json_error(scrub_host_path(str(exc), context.cwd))
+                from ..sessions.image_assets import current_image_store
+                store = current_image_store.get()
+                if store is not None:
+                    try:
+                        part = await asyncio.to_thread(store.put, raw)
+                        return _wrap_result(ToolResult(
+                            output=f"已读取图片: {display}", extra_content=[part],
+                        ))
+                    except Exception as exc:
+                        return json_error(scrub_host_path(str(exc), context.cwd))
+                    finally:
+                        if temp_reader_path is not None:
+                            temp_reader_path.unlink(missing_ok=True)
                 try:
                     resized_bytes, mime_type, original_size, resized_size = resize_image(
                         raw, str(reader_host_path),

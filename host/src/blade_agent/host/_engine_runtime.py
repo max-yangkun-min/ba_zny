@@ -460,12 +460,16 @@ class EngineRuntimeMixin:
         session_id: str,
         model: str | None = None,
     ) -> Any:
+        from .sessions.image_assets import ImageAssetLLMClient, ImageAssetStore
+        image_llm = ImageAssetLLMClient(
+            self._llm, ImageAssetStore(self._session_manager.session_root(session_id)),
+        )
         if model is None:
             model = self._session_manager.get_session_config(session_id).model
         if not self.resolve_model_config(model).gateway_mode:
-            return self._llm
+            return image_llm
         if self._session_api_key_resolver is None:
-            return self._llm
+            return image_llm
         from .llm.session_client import SessionScopedLLMClient
 
         api_key = self._resolve_session_api_key(session_id)
@@ -475,7 +479,7 @@ class EngineRuntimeMixin:
                 "请先在设置页面生成访问令牌后重试"
             )
         return SessionScopedLLMClient(
-            self._llm,
+            image_llm,
             api_key,
             user_id=self._resolve_session_user_id(session_id),
         )

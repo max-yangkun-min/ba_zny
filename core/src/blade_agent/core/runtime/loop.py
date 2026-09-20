@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import re
@@ -613,7 +614,7 @@ async def agent_loop(
                 ]
             return f"<user-supplement>{content}</user-supplement>"
 
-        def _inject_pending_user_messages() -> bool:
+        async def _inject_pending_user_messages() -> bool:
             """Append queued user supplements and make them visible live.
 
             A supplement can arrive while the final assistant response is
@@ -632,6 +633,8 @@ async def agent_loop(
                 if context.prepare_pending_user_message is not None
                 else pending_msgs
             )
+            runtime_messages = [await message if inspect.isawaitable(message) else message
+                                for message in runtime_messages]
             if all(isinstance(message, str) for message in runtime_messages):
                 combined_runtime_content: Any = "\n".join(runtime_messages)
             else:
@@ -648,7 +651,7 @@ async def agent_loop(
                 "user:message",
                 context.session_id,
                 entry_id=str(supplement_id or ""),
-                display_content=display_content,
+                display_content=supplement.get("_display_content", display_content),
             )
             return True
 
@@ -1170,7 +1173,7 @@ async def agent_loop(
                 # A user supplement may arrive while this final response is
                 # streaming.  Do not let the loop return with only the user
                 # message persisted; feed it into another model turn first.
-                if _inject_pending_user_messages():
+                if await _inject_pending_user_messages():
                     schedule_text_output_review()
                     # A supplement must get at least one turn even when the
                     # previous response consumed the configured turn budget.
@@ -1206,7 +1209,7 @@ async def agent_loop(
                 # the first check.  Check once more immediately before
                 # returning so a supplement cannot fall through to finally as
                 # an unanswered user-only turn.
-                if _inject_pending_user_messages():
+                if await _inject_pending_user_messages():
                     schedule_text_output_review()
                     turn_limit = max(turn_limit, turns_used + 1)
                     turn_index += 1
@@ -1662,7 +1665,7 @@ async def agent_loop(
                 return maybe_result
 
             # Inject any user messages that arrived while tools were executing.
-            if _inject_pending_user_messages():
+            if await _inject_pending_user_messages():
                 # The next loop iteration is the response to the supplement.
                 turn_limit = max(turn_limit, turns_used + 1)
 
@@ -1700,7 +1703,7 @@ async def agent_loop(
     finally:
         # Preserve supplements that arrive during cancellation, failure, or
         # the tiny window after the final response check.
-        _inject_pending_user_messages()
+        await _inject_pending_user_messages()
 
         if plan_progress_tracker is not None and context.loop_name == "root":
             await plan_progress_tracker.finalize(

@@ -511,9 +511,9 @@ async def _forward_native_event(msg: dict, *, daemon_id: str) -> None:
         call_id = str(payload.get("id") or "")
         if call_id:
             _native_tool_call_payloads[(session_id, call_id)] = dict(payload)
-        _persist_native_tool_call(session_id, payload)
+        await asyncio.to_thread(_persist_native_tool_call, session_id, payload)
     elif event_type == "tool:result:done":
-        _persist_native_tool_result(session_id, payload)
+        await asyncio.to_thread(_persist_native_tool_result, session_id, payload)
     # Import lazily because socketio_handlers imports the daemon lifecycle
     # helpers during application startup.
     from .socketio_handlers import _active_socket_bridges
@@ -678,7 +678,7 @@ async def _forward_native_request(msg: dict, *, daemon_id: str) -> None:
     }
     # native_request does not pass through _forward_native_event, so persist
     # the synthetic question explicitly before the live projection.
-    _persist_native_tool_call(session_id, question_payload)
+    await asyncio.to_thread(_persist_native_tool_call, session_id, question_payload)
     bridge = _active_socket_bridges.get(session_id)
     if bridge is not None:
         bridge.on_event(Event(

@@ -10,6 +10,9 @@ export interface ImageUrlContentPart {
   type: "image_url"
   image_url: {
     url: string
+    source_path?: string
+    width?: number
+    height?: number
   }
 }
 

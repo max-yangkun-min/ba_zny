@@ -413,6 +413,28 @@ function externalSolutionRef(
 }
 
 export class SessionsResource {
+  private readonly pendingImages = new Map<string, Promise<Blob>>()
+
+  /** Fetch an immutable message image using this client's authenticated identity. */
+  fetchImage(sessionId: string, assetId: string, preview = true): Promise<Blob> {
+    return this.fetchImagePath(`/api/sessions/${encodeURIComponent(sessionId)}/media/${encodeURIComponent(assetId)}`, preview)
+  }
+
+  /** Fetch a public-share image; the server validates the share token on every request. */
+  fetchSharedImage(token: string, assetId: string, preview = true): Promise<Blob> {
+    return this.fetchImagePath(`/api/share/${encodeURIComponent(token)}/media/${encodeURIComponent(assetId)}`, preview)
+  }
+
+  private fetchImagePath(resource: string, preview: boolean): Promise<Blob> {
+    const path = `${resource}${preview ? "?variant=preview" : ""}`
+    const identity = this.client.buildAuthedUrl(path)
+    const existing = this.pendingImages.get(identity)
+    if (existing) return existing
+    const pending = this.client.blob("GET", path).finally(() => this.pendingImages.delete(identity))
+    this.pendingImages.set(identity, pending)
+    return pending
+  }
+
   constructor(private client: BladeClient) {}
 
   getMcpApp(sessionId: string, sourceId: string, init?: RequestInit): Promise<McpAppArchive> {

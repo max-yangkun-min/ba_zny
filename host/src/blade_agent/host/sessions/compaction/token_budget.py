@@ -395,6 +395,11 @@ def _image_size_from_part(part: dict[str, Any]) -> tuple[int, int] | None:
         url = payload.get("url")
         if not isinstance(url, str):
             return None
+        if url.startswith("/api/sessions/") and "/media/" in url:
+            # A model asset is bounded even when Go cannot decode its original format.
+            # Keep this conservative estimate out of presentation dimensions.
+            from ..image_assets import MODEL_IMAGE_MAX_EDGE
+            return MODEL_IMAGE_MAX_EDGE, MODEL_IMAGE_MAX_EDGE
         return _size_from_data_url(url)
 
     if part_type == "image":

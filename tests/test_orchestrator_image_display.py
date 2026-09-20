@@ -63,7 +63,7 @@ async def test_gateway_multimodal_policy_uses_session_api_key(
 
 
 @pytest.mark.asyncio
-async def test_chat_orchestrator_persists_text_model_image_placeholder_display(
+async def test_chat_orchestrator_preserves_image_assets_for_text_model(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -106,15 +106,14 @@ async def test_chat_orchestrator_persists_text_model_image_placeholder_display(
         memory_store=_RecordingMemoryStore(),
     )
 
+    from .test_image_assets import inline, picture
+    image_part = inline(picture((32, 16)))
     await orchestrator.chat(
         ChatRequest(
             session_id="session-1",
             message=[
                 {"type": "text", "text": "请看这张图"},
-                {
-                    "type": "image_url",
-                    "image_url": {"url": "data:image/png;base64,direct"},
-                },
+                image_part,
             ],
             model_override="text-model",
         )
@@ -123,13 +122,6 @@ async def test_chat_orchestrator_persists_text_model_image_placeholder_display(
     stored_message = session_manager._history_store.entries()[1]["message"]
     display_content = stored_message["_display_content"]
     assert isinstance(display_content, list)
-    assert display_content == [
-        {"type": "text", "text": "请看这张图"},
-        {
-            "type": "text",
-            "text": (
-                "[图片未发送给模型: 直接上传的图片]\n"
-                "原因: 当前模型不支持图片输入。图片已保存到工作区路径: 直接上传的图片"
-            ),
-        },
-    ]
+    assert display_content[0] == {"type": "text", "text": "请看这张图"}
+    assert display_content[1]["image_url"]["url"].startswith("/api/sessions/session-1/media/")
+    assert "data:image" not in str(stored_message)

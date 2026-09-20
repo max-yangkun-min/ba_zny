@@ -288,7 +288,7 @@ class WorkspaceToolProvider:
         old_persisted_path = session.workspace_path if session is not None else None
         try:
             self._session_manager.update_workspace_path(context.session_id, target)
-            self._session_manager.history_store(context.session_id).append(
+            (await asyncio.to_thread(self._session_manager.history_store, context.session_id)).append(
                 {
                     "kind": "workspace_change",
                     "loop_name": context.loop_name,

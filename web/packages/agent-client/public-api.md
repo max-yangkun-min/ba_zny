@@ -844,7 +844,7 @@ toolCallId: string | undefined
 ## `ImageUrlContentPart` (interface)
 
 ```ts
-image_url: { url: string; }
+image_url: { url: string; source_path?: string; width?: number; height?: number; }
 type: "image_url"
 ```
 
@@ -1821,7 +1821,9 @@ deleteFile: (sessionId: string, filePath: string) => Promise<void>
 deleteSession: (sessionId: string, options?: { deleteWorkspace?: boolean; }) => Promise<{ deleted: boolean; workspace_deleted?: boolean; }>
 downloadFile: (sessionId: string, filePath: string, downloadName?: string) => Promise<void>
 exportSession: (sessionId: string) => Promise<void>
+fetchImage: (sessionId: string, assetId: string, preview?: boolean) => Promise<Blob>
 fetchSessionPluginIcon: (sessionId: string, name: string) => Promise<Blob>
+fetchSharedImage: (token: string, assetId: string, preview?: boolean) => Promise<Blob>
 getBackgroundTask: (sessionId: string, taskId: string, tail?: number, init?: RequestInit) => Promise<BackgroundTask>
 getDownloadDirUrl: (sessionId: string, dirPath: string) => string
 getMcpApp: (sessionId: string, sourceId: string, init?: RequestInit) => Promise<McpAppArchive>

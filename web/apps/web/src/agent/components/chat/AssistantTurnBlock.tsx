@@ -1,3 +1,5 @@
+import { getClient } from "../../api/client"
+import { MessageImage } from "@blade-hq/agent-react"
 import {
   ArrowUpRight,
   BookOpen,
@@ -1150,9 +1152,12 @@ function AssistantMessageContent({
       {imageParts.length > 0 && (
         <div className="grid gap-2">
           {imageParts.map((part) => (
-            <img
+            <MessageImage
+              client={part.image_url.url.startsWith("/api/") ? getClient() : undefined}
               key={part.image_url.url}
               src={part.image_url.url}
+                width={part.image_url.width}
+                height={part.image_url.height}
               alt="消息附件"
               className="max-h-72 rounded-xl border border-[hsl(var(--border))] object-cover"
             />

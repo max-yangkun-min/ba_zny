@@ -1,3 +1,4 @@
+import { MessageImage } from "./MessageImage"
 import type { AskUserAnswerData, ChatMessage, MemoryRefInfo, ToolCallInfo } from "@blade-hq/agent-client"
 import {
   collectInlineToolUiCards,
@@ -823,9 +824,11 @@ function AssistantMessageContent({
       {imageParts.length > 0 ? (
         <div className="grid gap-2">
           {imageParts.map((part) => (
-            <img
+            <MessageImage
               key={part.image_url.url}
               src={part.image_url.url}
+                width={part.image_url.width}
+                height={part.image_url.height}
               alt="消息附件"
               className="max-h-72 rounded-xl border border-[hsl(var(--border))] object-cover"
             />

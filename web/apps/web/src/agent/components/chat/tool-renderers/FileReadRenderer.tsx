@@ -1,3 +1,5 @@
+import { getClient } from "../../../api/client"
+import { MessageImage } from "@blade-hq/agent-react"
 import { useState } from "react"
 import { ImageLightbox } from "../ImageLightbox"
 import { extractToolFilePath, formatToolFileName } from "../display-utils"
@@ -7,7 +9,7 @@ import {
   extractErrorMessage,
   getFileName,
   getNumberValue,
-  getResultImageUrls,
+  getResultImages,
   getResultText,
   getStringValue,
   isPlainObject,
@@ -80,7 +82,8 @@ export function FileReadRenderer({ toolCall }: ToolRendererProps) {
 
   // 提取文本和图片
   const resultText = getResultText(toolCall.result)
-  const imageUrls = getResultImageUrls(toolCall.result)
+  const images = getResultImages(toolCall.result)
+  const imageUrls = images.map((image) => image.url)
   const isImageResult = imageUrls.length > 0
 
   const errorMessage = extractErrorMessage(resultText)
@@ -141,8 +144,11 @@ export function FileReadRenderer({ toolCall }: ToolRendererProps) {
               className="cursor-zoom-in"
               title="查看大图"
             >
-              <img
+              <MessageImage
+                client={url.startsWith("/api/") ? getClient() : undefined}
                 src={url}
+                width={images[idx].width}
+                height={images[idx].height}
                 alt={fileName}
                 className="max-h-64 rounded-lg border border-[hsl(var(--border))] object-contain"
               />

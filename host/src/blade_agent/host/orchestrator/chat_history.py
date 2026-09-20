@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import mimetypes
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,9 +14,8 @@ from blade_agent.core.events import EventHandler, emit
 from .._tool_bridge_meta import extract_tool_bridge_payload
 from .._tool_ui_meta import extract_tool_ui_payload
 
-_IMAGE_ATTACHMENT_RE = re.compile(
-    r"\[附件:\s*([^\]]+)\](?:\s*已上传到工作区路径:\s*([^\r\n]+))?"
-)
+from ..sessions.image_assets import IMAGE_ATTACHMENT_RE as _IMAGE_ATTACHMENT_RE
+
 _IMAGE_ATTACHMENT_EXTENSIONS = {
     ".png",
     ".jpg",
@@ -297,6 +295,14 @@ def _build_image_attachment_parts(
         mime_type, _ = mimetypes.guess_type(relative_path)
         if not mime_type or not mime_type.startswith("image/"):
             mime_type = "image/png"
+        from ..sessions.image_assets import current_image_store
+        store = current_image_store.get()
+        if store is not None:
+            part = store.put(payload)
+            part["image_url"]["source_path"] = relative_path
+            image_parts.append(part)
+            seen_paths.add(relative_path)
+            continue
         encoded = base64.b64encode(payload).decode("ascii")
         image_parts.append(
             {
@@ -381,7 +387,9 @@ def _inject_image_attachments(
                     message,
                     "当前模型不支持图片输入",
                 )
-            return message
+            from ..sessions.image_assets import current_image_store
+            store = current_image_store.get()
+            return store.externalize(message) if store is not None else message
         seen_paths: set[str] = set()
         image_parts: list[dict[str, Any]] = []
         result_parts: list[Any] = []

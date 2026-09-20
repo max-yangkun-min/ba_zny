@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import logging
 from pathlib import Path
 from typing import Any
@@ -39,7 +41,7 @@ async def maybe_snapshot_skill_files(
         return
     try:
         if history_store is None:
-            history_store = session_manager.history_store(session_id)
+            history_store = await asyncio.to_thread(session_manager.history_store, session_id)
         store = FileSnapshotStore(
             session_manager.blade_meta_dir(session_id) / "file-snapshots"
         )
