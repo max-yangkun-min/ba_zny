@@ -71,7 +71,8 @@ func TestCredentialSources(t *testing.T) {
 	}
 	t.Setenv("BLADE_APP_DOMAIN", "apps.example.test")
 	r := httptest.NewRequest("GET", "http://platform.example.test/api/sessions", nil)
-	r.Header.Set("Origin", "https://one.apps.example.test")
+	// 应用子域的形态:沙盒预览 {port}-{session_id}-test.<域>
+	r.Header.Set("Origin", "https://3000-s1-test.apps.example.test")
 	r.AddCookie(&http.Cookie{Name: "blade_token", Value: "ambient"})
 	if got := SelectCredential(r, "blade_token", false); got.Source != "" {
 		t.Fatal("application borrowed platform cookie")

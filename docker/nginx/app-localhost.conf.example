@@ -175,6 +175,10 @@ http {
     #   已发布应用 {product_name}-{short_id}.app.ba.test → /app-proxy/{label}
     # 沙盒那条更具体、且带 -test 结尾,必须写在前面——nginx 按定义顺序匹配正则
     # server_name,否则会被下面的通配 server 抢先命中。
+    # BLADE_APP_DOMAIN 直接设成整个环境的根域(平台服务和应用同域)也可以:平台按上面
+    # 两种地址的形态识别应用页面(见 host/app_domain.py 的 is_app_host),agent / hub /
+    # os / oauth 这些固定服务子域不长这个形状,仍然是平台站。此时通配 server 要写在
+    # 各固定服务 server 之后,别把它们抢走。
 
     # 沙盒开发端口(会话私有,按端口归属校验)
     server {

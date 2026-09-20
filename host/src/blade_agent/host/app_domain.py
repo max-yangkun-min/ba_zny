@@ -8,10 +8,11 @@
     沙盒开发端口   {port}-{session_id}-test.<BLADE_APP_DOMAIN>
     已发布应用     {short_id}.<发布域> / {product_name}-{short_id}.<发布域>
 发布域由 ``BLADE_PUBLISHED_APP_DOMAIN`` 单独指定,不设时回退到 ``BLADE_APP_DOMAIN``。
-**两个域下面只能有用户产出的应用,不能挂任何平台服务**(agent/hub/os/oauth 都不行):
-子域一律按"应用页面"处理——剥 cookie、只放行登录路径——平台站放进去就登不上了。——
-预览只有作者本人能进,可以和平台同一个可注册域;已发布应用给所有人访问,建议放到独立
-可注册域(如 ``bladeai.site``)让浏览器的 site 隔离替平台挡住 cookie 与 CSRF。
+**平台服务(agent/hub/os/oauth…)可以和应用共用同一个域**:``is_app_host`` 认的是上面
+两种地址的形态,不是"只要是子域就算应用",所以 ``agent.<域>`` 这样的固定服务子域不会
+被当成应用页面。预览只有作者本人能进,可以和平台同一个可注册域;已发布应用给所有人
+访问,建议放到独立可注册域(如 ``bladeai.site``)让浏览器的 site 隔离替平台挡住
+cookie 与 CSRF。
 两种 URL 都由 nginx 按最左标签转发到 server 的反代路由(见 docker/nginx/app-localhost.conf
 与 routes/session_port_proxy.py)。product_name 只是装饰前缀,路由只认 short_id。
 """
@@ -28,6 +29,17 @@ _PUBLISHED_ENV_KEY = "BLADE_PUBLISHED_APP_DOMAIN"
 _SLUG_UNSAFE_RE = re.compile(r"[^a-z0-9]+")
 _BARE_DOMAIN_RE = re.compile(r"[a-z0-9.-]+(:[0-9]{1,5})?")
 _MAX_SLUG_LENGTH = 30
+
+# 已发布应用地址里的 short_id:主机名安全、不暴露内部自增主键。长度和字符集定在这里,
+# 因为它同时决定了"哪个主机名算应用子域"(见 is_app_host)和发布时分配什么 ID
+# (server 的 app_analytics_store 直接用这两个常量生成与校验)。
+SHORT_ID_LENGTH = 8
+SHORT_ID_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz"
+_SHORT_ID_RE = re.compile(r"[0-9a-z]{%d}" % SHORT_ID_LENGTH)
+# 沙盒预览主机名的最左标签:{port}-{session_id}-test。端口必须是合法端口号,和 nginx 的
+# server_name 正则、sandbox_port_from_host 的反解口径一致——只看 "-test" 结尾会把
+# agent-test 这类平台自己的测试站也吃进来。
+_SANDBOX_LABEL_RE = re.compile(r"([0-9]{1,5})-.+-test")
 
 
 def _parse_domain(value: str) -> tuple[str, str] | None:
@@ -109,14 +121,43 @@ def host_from_header(value: str) -> str:
         return ""
 
 
-def is_app_host(hostname: str) -> bool:
-    """``hostname`` 是不是应用域(沙盒预览或已发布应用)下的子域。
+def is_short_id(value: str) -> bool:
+    """``value`` 是不是一枚合法 short_id。"""
+    return _SHORT_ID_RE.fullmatch((value or "").strip().lower()) is not None
 
-    未配置域名时恒为 False。只认真正的子域(``x.<域名>``),域名本身和别的域都不算。
+
+def _is_app_label(label: str) -> bool:
+    """最左标签是不是 sandbox_port_url / published_app_url 生成出来的。
+
+    两种形态:``{port}-{session_id}-test`` 和 ``{product_name}-{short_id}`` / ``{short_id}``。
+    已发布应用只按最后一个 ``-`` 段路由(product_name 只是装饰前缀,见
+    routes/session_port_proxy.py),所以这里也只看那一段是不是 short_id。
+    """
+    sandbox = _SANDBOX_LABEL_RE.fullmatch(label)
+    if sandbox is not None and 1 <= int(sandbox.group(1)) <= 65535:
+        return True
+    return is_short_id(label.rsplit("-", 1)[-1])
+
+
+def is_app_host(hostname: str) -> bool:
+    """``hostname`` 是不是一个用户产出的应用页面所在的主机名。
+
+    未配置域名时恒为 False。判据是**地址形态**,不是"只要挂在应用域下面就算":必须是
+    应用域的真子域(``x.<域名>``,域名本身不算),且最左标签是 ``sandbox_port_url`` 或
+    ``published_app_url`` 生成得出来的那两种形状。平台服务(``agent``/``hub``/``os``/
+    ``oauth``…)和应用共用同一个域时,固定服务子域不长这个形状,因此不会被误判成应用
+    ——它们要能正常登录,这一点必须成立。
+
     这是"这个请求来自用户产出的应用页面"的唯一判据,鉴权闸门和 Origin 守卫都用它。
+    认不出的子域按平台站处理是安全的:能真正取到应用内容的主机名只有上面两种形状,
+    别的标签在反代路由上根本解析不出会话端口或 short_id。
     """
     host = (hostname or "").strip().lower().rstrip(".")
     if not host:
+        return False
+    # nginx 也是按最左标签转发到反代路由的,这里跟它保持同一个判据。
+    label = host.split(".", 1)[0]
+    if not _is_app_label(label):
         return False
     for domain in (app_domain(), published_app_domain()):
         if domain is None:

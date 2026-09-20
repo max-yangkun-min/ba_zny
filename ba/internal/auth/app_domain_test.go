@@ -23,7 +23,7 @@ func TestClientAuthenticationStripsAppOriginCookie(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := httptest.NewRequest(http.MethodGet, "https://agent.example.com/api/search", nil)
-	req.Header.Set("Origin", "https://preview.apps.example.com")
+	req.Header.Set("Origin", "https://3000-s1-test.apps.example.com")
 	req.Header.Set("Authorization", "Bearer u1")
 	req.Header.Set("Cookie", "session=platform")
 	if _, err := client.UserID(context.Background(), req); err != nil {
@@ -42,7 +42,7 @@ func TestWithoutAppDomainCookiesStripsOnlyAmbientCookie(t *testing.T) {
 	t.Setenv("BLADE_PUBLISHED_APP_DOMAIN", "")
 
 	req := httptest.NewRequest(http.MethodGet, "https://agent.example.com/api/search", nil)
-	req.Header.Set("Origin", "https://preview.apps.example.com:8443")
+	req.Header.Set("Origin", "https://3000-s1-test.apps.example.com:8443")
 	req.Header.Set("Authorization", "Bearer token")
 	req.Header.Set("Cookie", "session=platform")
 
@@ -70,7 +70,7 @@ func TestWithoutAppDomainCookiesLeavesNonPlatformTargetsUntouched(t *testing.T) 
 		origin     string
 		targetHost string
 	}{
-		{name: "target app host", origin: "https://x.apps.example.com", targetHost: "y.apps.example.com"},
+		{name: "target app host", origin: "https://3000-s1-test.apps.example.com", targetHost: "my-app-k3m9x2ab.apps.example.com"},
 		{name: "preview apex", origin: "https://apps.example.com", targetHost: "agent.example.com"},
 		{name: "published apex", origin: "https://published.example", targetHost: "agent.example.com"},
 		{name: "no origin", origin: "", targetHost: "agent.example.com"},
@@ -96,7 +96,7 @@ func TestWithoutAppDomainCookiesRecognizesPublishedSubdomain(t *testing.T) {
 	t.Setenv("BLADE_PUBLISHED_APP_DOMAIN", "https://apps.example.com")
 
 	req := httptest.NewRequest(http.MethodGet, "https://agent.example.com/api/search", nil)
-	req.Header.Set("Origin", "https://my-app.apps.example.com")
+	req.Header.Set("Origin", "https://my-app-k3m9x2ab.apps.example.com")
 	req.Header.Set("Cookie", "session=platform")
 	got := WithoutAppDomainCookies(req)
 	if got.Header.Get("Cookie") != "" {
@@ -117,5 +117,78 @@ func TestConfiguredDomainHostRejectsUnsupportedOrEmptyValues(t *testing.T) {
 	}
 	if got := configuredDomainHost(" HTTPS://Apps.Example.com:8443/ "); got != "apps.example.com" {
 		t.Fatalf("configuredDomainHost normalized value = %q", got)
+	}
+}
+
+// TestIsAppHostWhenPlatformSharesTheAppDomain covers the 2026-09-20 regression:
+// with BLADE_APP_DOMAIN set to the environment root domain, every fixed
+// platform service subdomain was classified as a user application, so the
+// platform lost its own login endpoints.  Only hostnames shaped like a sandbox
+// preview or a published app are applications.
+func TestIsAppHostWhenPlatformSharesTheAppDomain(t *testing.T) {
+	t.Setenv("BLADE_APP_DOMAIN", "https://dev003.example.com")
+	t.Setenv("BLADE_PUBLISHED_APP_DOMAIN", "")
+
+	for _, host := range []string{
+		"agent.dev003.example.com",
+		"os.dev003.example.com",
+		"hub.dev003.example.com",
+		"oauth.dev003.example.com",
+		"gitea.dev003.example.com",
+		"llm.dev003.example.com",
+		"dev003.example.com",
+	} {
+		if isAppHost(host) {
+			t.Errorf("isAppHost(%q) = true, want platform host", host)
+		}
+	}
+	for _, host := range []string{
+		"21070-2026-0920-0717-abc-test.dev003.example.com",
+		"app-chronometer-0tle0pkc.dev003.example.com",
+		"0tle0pkc.dev003.example.com",
+	} {
+		if !isAppHost(host) {
+			t.Errorf("isAppHost(%q) = false, want application host", host)
+		}
+	}
+}
+
+// TestPlatformStagingHostIsNotASandbox pins that a "-test" suffix alone does
+// not make a host an application: a sandbox label carries the port too, so a
+// platform staging host such as agent-test stays a platform host.
+func TestPlatformStagingHostIsNotASandbox(t *testing.T) {
+	t.Setenv("BLADE_APP_DOMAIN", "https://dev003.example.com")
+	t.Setenv("BLADE_PUBLISHED_APP_DOMAIN", "")
+	for _, host := range []string{
+		"agent-test.dev003.example.com",
+		"hub-test.dev003.example.com",
+		"test.dev003.example.com",
+		"99999-s1-test.dev003.example.com",
+	} {
+		if isAppHost(host) {
+			t.Errorf("isAppHost(%q) = true, want platform host", host)
+		}
+	}
+	for _, host := range []string{
+		"21070-s1-test.dev003.example.com",
+		"1-s1-test.dev003.example.com",
+	} {
+		if !isAppHost(host) {
+			t.Errorf("isAppHost(%q) = false, want application host", host)
+		}
+	}
+}
+
+func TestIsAppHostMatchesTheLeftmostLabel(t *testing.T) {
+	t.Setenv("BLADE_APP_DOMAIN", "example.com")
+	t.Setenv("BLADE_PUBLISHED_APP_DOMAIN", "")
+	if !isAppHost("3000-s1-test.staging.example.com") {
+		t.Error("a sandbox label below an extra level is still an application host")
+	}
+	if isAppHost("agent.staging.example.com") {
+		t.Error("a platform label below an extra level is not an application host")
+	}
+	if isAppHost("3000-s1-test.other.test") {
+		t.Error("an app-shaped label outside the configured domain is not an app host")
 	}
 }

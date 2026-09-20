@@ -111,11 +111,57 @@ def test_is_app_host(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("BLADE_APP_DOMAIN", "https://apps.example.com:81/")
     assert app_domain.is_app_host("3000-s1-test.apps.example.com")
     assert app_domain.is_app_host("My-App-K3M9X2AB.apps.example.com.")
+    # 不带装饰前缀的已发布应用就是裸 short_id
+    assert app_domain.is_app_host("k3m9x2ab.apps.example.com")
     # 域名本身、别的域、只是前缀像都不算
     assert not app_domain.is_app_host("apps.example.com")
     assert not app_domain.is_app_host("agent.example.com")
     assert not app_domain.is_app_host("evil-apps.example.com")
     assert not app_domain.is_app_host("")
+
+
+def test_platform_services_share_the_app_domain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """BLADE_APP_DOMAIN 就是整个环境的根域时,固定服务子域仍然是平台站。
+
+    判据是应用地址的形态,不是"挂在这个域下面就算"——否则 agent 主站会被规则二把
+    /api/auth/providers 403 掉,整个环境登不上。
+    """
+    monkeypatch.setenv("BLADE_APP_DOMAIN", "https://dev003.example.com")
+    for name in ("agent", "os", "hub", "oauth", "gitea", "llm"):
+        assert not app_domain.is_app_host(f"{name}.dev003.example.com"), name
+    assert not app_domain.is_app_host("dev003.example.com")
+    # 应用侧不受影响
+    assert app_domain.is_app_host("21070-2026-0920-0717-abc-test.dev003.example.com")
+    assert app_domain.is_app_host("app-chronometer-0tle0pkc.dev003.example.com")
+    assert app_domain.is_app_host("0tle0pkc.dev003.example.com")
+
+
+def test_platform_staging_host_is_not_a_sandbox(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``-test`` 结尾不等于沙盒:沙盒标签必须是 ``{port}-{session_id}-test``。
+
+    否则 agent-test 这类平台自己的测试站会被当成应用,登录接口照样 403。
+    """
+    monkeypatch.setenv("BLADE_APP_DOMAIN", "https://dev003.example.com")
+    assert not app_domain.is_app_host("agent-test.dev003.example.com")
+    assert not app_domain.is_app_host("hub-test.dev003.example.com")
+    assert not app_domain.is_app_host("test.dev003.example.com")
+    # 端口号超范围的也不是沙盒生成得出来的
+    assert not app_domain.is_app_host("99999-s1-test.dev003.example.com")
+    assert app_domain.is_app_host("21070-s1-test.dev003.example.com")
+    assert app_domain.is_app_host("1-s1-test.dev003.example.com")
+
+
+def test_is_app_host_only_looks_at_leftmost_label(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """多级子域下只看最左标签:nginx 也是按最左标签转发的。"""
+    monkeypatch.setenv("BLADE_APP_DOMAIN", "example.com")
+    assert app_domain.is_app_host("3000-s1-test.staging.example.com")
+    assert not app_domain.is_app_host("agent.staging.example.com")
 
 
 def test_is_app_host_false_without_domain(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -151,10 +197,11 @@ def test_published_domain_separate_from_preview_domain(
         app_domain.published_app_url("My App", "k3m9x2ab")
         == "https://my-app-k3m9x2ab.example.site"
     )
-    # 两个域下的子域都算应用页面
+    # 两个域下形如应用地址的子域都算应用页面
     assert app_domain.is_app_host("3000-s1-test.apps.example.com")
     assert app_domain.is_app_host("my-app-k3m9x2ab.example.site")
     assert not app_domain.is_app_host("example.site")
+    assert not app_domain.is_app_host("agent.example.site")
     # 沙盒端口反解只认预览域
     assert app_domain.sandbox_port_from_host("3000-s1-test.example.site") is None
 

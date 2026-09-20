@@ -1,9 +1,14 @@
 """不让"用户产出的应用页面"拿平台 cookie 调平台接口。
 
 沙盒预览和已发布应用跑在 ``*.<BLADE_APP_DOMAIN>`` 子域上,它们和 agent 主站往往是同一个
-可注册域(比如 ``x.apps.bladeai.com.cn`` 与 ``agent.bladeai.com.cn``)。浏览器把这类请求算作
-same-site:``SameSite=Lax`` 的登录 cookie 照发,而 CORS 中间件又对带 cookie 的请求原样反射
-Origin——于是应用里的一段 JS 就能以当前用户身份读写 agent API。
+可注册域,甚至就是同一个域下的兄弟子域(比如 ``3000-s1-test.bladeai.com.cn`` 与
+``agent.bladeai.com.cn``)。浏览器把这类请求算作 same-site:``SameSite=Lax`` 的登录 cookie
+照发,而 CORS 中间件又对带 cookie 的请求原样反射 Origin——于是应用里的一段 JS 就能以当前
+用户身份读写 agent API。
+
+两条规则都以 ``is_app_host`` 为准,而它认的是**应用地址的形态**(沙盒 ``…-test``、已发布
+``…-{short_id}``),不是"挂在应用域下面就算"。所以 ``agent`` / ``hub`` / ``os`` / ``oauth``
+这些固定服务子域和应用共用一个域时仍然是平台站,登录接口不会被规则二 403 掉。
 
 规则一:**Origin 是应用子域、而请求目标 Host 不是应用子域,就把 Cookie 头剥掉。**
 不是 403——用 SDK 接入的应用(``connect-blade-agent-frontend``)本来就在应用子域上用

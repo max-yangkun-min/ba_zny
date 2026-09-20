@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import sqlalchemy as sa
-from blade_agent.host import db
+from blade_agent.host import app_domain, db
 from blade_agent.host.db_models import AppAnalyticsApp, AppAnalyticsEvent
 
 _MAX_EVENTS = 20
@@ -31,15 +31,16 @@ _SERVICE_KEY_RE = re.compile(r"^[a-zA-Z0-9._:/-]{1,200}$")
 # 短链代理会继续转发到上一次部署的旧端口)。
 _UNSET_SERVICE_URL: Any = object()
 
-# 对外域名 {product_name}-{short_id}.<域名> 里的 short_id：8 位小写 base36，主机名安全、
-# 不暴露内部自增主键。域名标签大小写不敏感，统一小写避免歧义。
-_SHORT_ID_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz"
-_SHORT_ID_LENGTH = 8
-_SHORT_ID_RE = re.compile(r"^[0-9a-z]{%d}$" % _SHORT_ID_LENGTH)
+# 对外域名 {product_name}-{short_id}.<域名> 里的 short_id。长度和字符集是 app_domain 定
+# 的——它同时用这套形状判断一个主机名算不算应用子域，两边写死两份就会分叉。
+# 域名标签大小写不敏感，统一小写避免歧义。
 
 
 def _generate_short_id() -> str:
-    return "".join(secrets.choice(_SHORT_ID_ALPHABET) for _ in range(_SHORT_ID_LENGTH))
+    return "".join(
+        secrets.choice(app_domain.SHORT_ID_ALPHABET)
+        for _ in range(app_domain.SHORT_ID_LENGTH)
+    )
 
 
 def _now() -> datetime:
@@ -414,7 +415,7 @@ class AnalyticsStore:
     def get_app_record_by_short_id(self, short_id: str) -> dict[str, Any] | None:
         """按 short_id 返回发布登记行,不按运行状态过滤。用于代理入口刷新 stale 状态。"""
         short_id = str(short_id or "").strip().lower()
-        if not _SHORT_ID_RE.fullmatch(short_id):
+        if not app_domain.is_short_id(short_id):
             return None
         with self._sessionmaker() as session:
             row = session.scalar(

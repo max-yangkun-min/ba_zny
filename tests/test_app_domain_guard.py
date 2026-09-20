@@ -135,6 +135,49 @@ def test_platform_host_keeps_all_auth_paths(client: TestClient) -> None:
     assert resp.status_code != 403
 
 
+def test_platform_host_keeps_auth_paths_when_sharing_the_app_domain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """BLADE_APP_DOMAIN 是整个环境的根域时,agent 主站必须还能读登录方式。
+
+    回归 2026-09-20:去掉域名里的 ``apps.`` 一节之后,agent / os / hub / oauth / gitea /
+    llm 全被判成应用子域,``/api/auth/providers`` 一律 403,前端拿不到登录方式,整个
+    环境登不上。
+    """
+    c = _make_client(monkeypatch, "https://dev003.example.com")
+    for name in ("agent", "os", "hub", "oauth", "gitea", "llm"):
+        resp = c.get(
+            "/api/auth/providers", headers={"host": f"{name}.dev003.example.com"}
+        )
+        assert resp.status_code != 403, name
+    # 同一个域下的应用子域仍然被拦住
+    for host in (
+        "21070-s1-test.dev003.example.com",
+        "app-chronometer-0tle0pkc.dev003.example.com",
+    ):
+        assert c.get("/api/auth/providers", headers={"host": host}).status_code == 403
+
+
+def test_platform_host_keeps_cookie_when_sharing_the_app_domain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    c = _make_client(monkeypatch, "https://dev003.example.com")
+    # 平台站之间互相调用不剥 cookie
+    body = _get(
+        c,
+        host="agent.dev003.example.com",
+        origin="https://hub.dev003.example.com",
+    )
+    assert body["cookie"] == "blade_session=secret"
+    # 应用子域打平台站仍然剥
+    body = _get(
+        c,
+        host="agent.dev003.example.com",
+        origin="https://21070-s1-test.dev003.example.com",
+    )
+    assert body["cookie"] is None
+
+
 def test_guard_is_noop_without_app_domain(monkeypatch: pytest.MonkeyPatch) -> None:
     c = _make_client(monkeypatch, None)
     body = _get(c, host="agent.example.com", origin="https://x.apps.example.com")
