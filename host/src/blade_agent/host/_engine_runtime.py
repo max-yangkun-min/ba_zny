@@ -22,6 +22,7 @@ from blade_agent.core.protocols.execution import (
 )
 from blade_agent.core.runtime.types import ToolResult
 from .sessions import is_daemon_backed
+from .paths import register_user_home_path
 
 from ._engine_helpers import build_sandbox_config, spawn_fork_agent
 from .orchestrator.port_context import build_access_origin
@@ -246,10 +247,11 @@ class EngineRuntimeMixin:
         session = SimpleNamespace(user_id=user_id)
         user_home = self._resolve_user_home_host_path(session)
         if user_home is None:
-            # Local development keeps the historical unregistered HOME semantics;
-            # SessionManager maps workspaces locally and file routes retain .root.
+            # Register the mounted HOME for tool path translation without caching
+            # it as an authoritative Blade OS home in SessionManager.
             local_home = self._session_manager.local_user_home(user_id)
             local_home.mkdir(parents=True, exist_ok=True)
+            register_user_home_path(local_home)
             return local_home
         self._session_manager.register_user_home(user_id, user_home)
         return user_home

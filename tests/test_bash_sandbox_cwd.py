@@ -241,3 +241,53 @@ async def test_bash_tool_provider_accepts_native_cwd_outside_daemon_home() -> No
 
     assert result.is_error is False
     assert runner.fg_calls[0][1] == "/tmp/external-project"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("external_home", [False, True], ids=["local", "registered"])
+@pytest.mark.parametrize("group_id", ["group-1", None], ids=["group", "standalone"])
+async def test_session_home_maps_tools_and_context_to_mounted_workspace(
+    tmp_path: Path, external_home: bool, group_id: str | None
+) -> None:
+    from test_host_sessions import _make_engine
+    from blade_agent.host.paths import resolve_tool_path, to_display_cwd
+    from blade_agent.host.prompting.builtin.workspace import build_cwd_info
+
+    engine = _make_engine(tmp_path)
+    manager = engine.session_manager
+    if external_home:
+        manager.register_user_home("user-1", tmp_path / "external-home")
+    if group_id:
+        from blade_agent.host.sessions.chat_groups import ChatGroupStore
+
+        group_id = ChatGroupStore(tmp_path / "workspace").create("user-1", "分析").id
+    # Restoring a session must prepare the same mapping as creating one.
+    manager.create_session("session-1", "分析", user_id="user-1", chat_group_id=group_id)
+    sandbox = engine._create_sandbox_provider(session_id="session-1")
+    workspace = manager.sandbox_workspace_for_session("session-1")
+    expected = f"/root/Groups/{group_id}" if group_id else DISPLAY_ROOT
+    assert sandbox.CONTAINER_SESSION_DIR == expected
+
+    runner = _FakeCommandRunner()
+    provider = BashToolProvider(runner)
+    context = _context(workspace)
+    for tool in ("Bash", "BgBash"):
+        result = await provider.call_tool(
+            tool, {"command": "pwd", "description": "查看目录"}, context=context
+        )
+        assert not result.is_error
+        assert json.loads(result.output)["cwd"] == expected
+    assert runner.fg_calls[0][1] == expected
+    assert runner.bg_calls[0][1] == expected
+
+    for raw in ("report.txt", f"{expected}/report.txt"):
+        path = resolve_tool_path(raw, user_workspace=workspace)
+        assert path.as_host_path() == workspace / "report.txt"
+        assert path.as_sandbox_path() == f"{expected}/report.txt"
+    cwd = to_display_cwd(workspace, home_alias=True)
+    assert cwd == expected.replace("/root", "$HOME", 1)
+    assert f"当前工作目录: {cwd}" in build_cwd_info(cwd, path_namespace="sandbox")
+    if group_id:
+        assert f"当前工作目录: {expected}" in manager.group_workspace_context("session-1")
+    if not external_home:
+        assert manager.user_home_for_user("user-1") is None
