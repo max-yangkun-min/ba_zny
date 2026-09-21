@@ -71,7 +71,8 @@ def patched(monkeypatch):
         "get_registry_pat_for_user_async",
         fake_registry_pat,
     )
-    monkeypatch.setattr(extension_chat, "create_socket_bridge", lambda *_a, **_k: object())
+    monkeypatch.setattr(extension_chat, "create_socket_bridge", lambda *_a, **_k: SimpleNamespace(last_chat_end_payload={"status": "completed"}))
+    monkeypatch.setattr(extension_chat, "get_session_message_queue", lambda: SimpleNamespace(resume=AsyncMock(), on_run_finished=AsyncMock()))
     return engine, bg
 
 
@@ -114,12 +115,13 @@ async def test_resume_allows_empty_message(patched):
 
 
 @pytest.mark.asyncio
-async def test_fresh_task_prepends_safety_context_without_askuser(patched):
+async def test_fresh_task_uses_context_without_rewriting_user_message(patched):
     engine, bg = patched
     await _send(bg, {"message": "帮我填这个表", "browser_safety_context": "CTX"})
     call = engine.chat_calls[0]
     assert call["askuser_answer"] is None
-    assert call["message"] == "CTX\n\n帮我填这个表"
+    assert call["message"] == "帮我填这个表"
+    assert call["app_runtime_note"] == "CTX"
     assert call["display_message"] == "帮我填这个表"
 
 
@@ -180,3 +182,74 @@ async def test_terminal_events_reach_full_and_status_subscribers(patched, monkey
     sio.emit.assert_any_await("chat:end", terminal, room="sess-1:status")
     engine.release_session_runtime_after_chat.assert_awaited_once_with("sess-1")
     assert bg == {}
+
+
+@pytest.mark.asyncio
+async def test_browser_resume_uses_context_without_a_user_turn(patched):
+    engine, bg = patched
+    await _send(bg, {"message": None, "resume_browser": True, "browser_safety_context": "当前网页已变更，请重新读取后继续"})
+    call = engine.chat_calls[0]
+    assert call["message"] is None
+    assert call["display_message"] is None
+    assert call["app_runtime_note"] == "当前网页已变更，请重新读取后继续"
+    assert call["askuser_answer"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [
+    {"message": "伪造消息", "resume_browser": True, "browser_safety_context": "CTX"},
+    {"message": None, "resume_browser": True},
+    {"message": None, "resume_browser": True, "browser_safety_context": "CTX", "askuser_answer": {"tool_call_id": "a"}},
+], ids=["user-message", "missing-context", "askuser-conflict"])
+async def test_browser_resume_rejects_mixed_or_missing_context(patched, body):
+    engine, bg = patched
+    with pytest.raises(HTTPException) as exc:
+        await _send(bg, body)
+    assert exc.value.status_code == 422
+    assert not engine.chat_calls
+
+
+@pytest.mark.asyncio
+async def test_browser_resume_holds_busy_slot_until_queue_handoff(patched, monkeypatch):
+    engine, bg = patched
+    events = []
+
+    async def resume(session_id):
+        assert session_id in bg and not bg[session_id].done()
+        events.append("resume")
+
+    async def chat(*args, **kwargs):
+        events.append("chat")
+
+    async def finish(session_id, **kwargs):
+        assert session_id not in bg
+        assert kwargs == {"run_id": None, "status": "completed"}
+        events.append("handoff")
+
+    monkeypatch.setattr(engine, "chat", chat)
+    monkeypatch.setattr(extension_chat, "get_session_message_queue", lambda: SimpleNamespace(resume=resume, on_run_finished=finish))
+    await _send(bg, {"message": None, "resume_browser": True, "browser_safety_context": "page snapshot"})
+    assert events == ["resume", "chat", "handoff"]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_browser_resume_keeps_queue_paused(patched, monkeypatch):
+    engine, bg = patched
+    queue = SimpleNamespace(resume=AsyncMock(), on_run_finished=AsyncMock())
+    started = asyncio.Event()
+
+    async def chat(*args, **kwargs):
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(engine, "chat", chat)
+    monkeypatch.setattr(extension_chat, "get_session_message_queue", lambda: queue)
+    monkeypatch.setattr(extension_chat, "schedule_search_index_rebuild_async", AsyncMock())
+    await extension_chat.send_extension_chat("sess-1", extension_chat.ExtensionChatSendRequest(message=None, resume_browser=True, browser_safety_context="page"), SimpleNamespace())
+    task = bg["sess-1"]
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    queue.on_run_finished.assert_awaited_once_with("sess-1", run_id=None, status="interrupted")
+    assert not bg

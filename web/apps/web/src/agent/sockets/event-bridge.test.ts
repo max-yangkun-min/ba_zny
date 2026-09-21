@@ -1,4 +1,4 @@
-import type { BladeClient } from "@blade-hq/agent-client"
+import { BladeClient } from "@blade-hq/agent-client"
 import { describe, expect, it, vi } from "vitest"
 import type { TurnProjection } from "../schemas/projection"
 import {
@@ -99,6 +99,7 @@ function fakeClient(
   return {
     options: { token: "test-token" },
     socket: () => socket,
+    requestCommand: BladeClient.prototype.requestCommand,
     sessions: {
       getSession: async (sessionId: string) => ({
         id: sessionId,
@@ -1961,6 +1962,22 @@ describe("生成速度只在请求完成后刷新", () => {
       expect(invalidateQueries).not.toHaveBeenCalledWith({ queryKey: ["session-stats", sessionId] })
     } finally {
       global.__agentQueryClient = previous
+    }
+  })
+})
+
+
+describe("host command transport", () => {
+  it("routes follow-ups and AskUser answers through the host gate", async () => {
+    const client = fakeClient(async () => [])
+    const transport = vi.fn(async () => ({ status: "accepted" }))
+    client.options.commandTransport = transport
+    const socket = new AgentSocket(client)
+    for (const answer of [undefined, { tool_call_id: "ask", selections: {}, custom: { "0": "确认" } }]) {
+      const id = answer ? "host-answer" : "host-followup"
+      useChatStore.getState().setStreaming(id, false)
+      await expect(socket.send(id, "继续", "executing", answer)).resolves.toBe(true)
+      expect(transport).toHaveBeenLastCalledWith("chat:send", expect.objectContaining({ session_id: id, askuser_answer: answer }), expect.any(Function))
     }
   })
 })

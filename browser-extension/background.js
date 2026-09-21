@@ -8,9 +8,11 @@
 // 绑定模型：bindings = { tabId -> sessionId }，本地 chrome.storage.session 为
 // 事实来源（浏览器重启即清空）；重连后通过 register 消息向 server 恢复。
 
+import { sendSocketCommand } from "./dist/socket-command.js";
+import { assertControlAllowed, setControlPaused, runWithControl, drainControl, releaseControl } from "./src/bg/control.js";
 import { DEFAULT_BA_URL, EXTENSION_AUTH_CLIENT_ID, FEATURE_FLAGS } from "./config.js";
 import { TokenProvider, createExtensionBaClient } from "./ba-client.js";
-import { sleep, parseFrameRef, isControllableUrl, isWaitingForFinalUrl } from "./src/bg/util.js";
+import { sleep, parseFrameRef, isControllableUrl } from "./src/bg/util.js";
 import { debuggerAttached, attachDebugger, detachDebugger, cdp } from "./src/bg/cdp.js";
 import { AuthRefreshCoordinator, getConfig, apiUrl, authExpiresAt, authRefreshFailure, authRefreshSupersededError, normalizeAuthPayload, normServerUrl, saveAuth, launchWebAuthFlow } from "./src/bg/auth.js";
 import { pendingBindAcks, bindAckKey, waitForServerBinding, resolveServerBinding, rejectPendingBindAcks, rejectPendingBindAcksForTab } from "./src/bg/connection.js";
@@ -29,8 +31,7 @@ import { executeEvaluate } from "./src/bg/actions/evaluate.js";
 
 // 网页内 bot 面板发起的任务与 side panel 走完全相同的后端链路（同一 session、同一
 // engine.chat），只是复用 REST 适配层 /api/browser-extension/sessions/{id}/send。
-// 运行协议必须和 side panel 的 buildBrowserRuntimeContext 一致：告诉智能体默认工作现场
-// 是当前网页、先通过 Blade CLI 发现浏览器能力，否则它不知道要在网页里操作。
+// 首条消息由后台统一注入运行协议，网页浮层与侧栏不再各自维护一份。
 function buildBrowserRuntimeContext(sessionId) {
   return [
     "[浏览器助手运行协议]",
@@ -63,11 +64,7 @@ function buildBrowserRuntimeContext(sessionId) {
 const HEARTBEAT_INTERVAL_MS = 20000;
 const RECONNECT_MIN_MS = 1000;
 const RECONNECT_MAX_MS = 60000;
-const PENDING_NAVIGATION_ACTION_TTL_MS = 10000;
 const SIDE_PANEL_UNKNOWN_TAB_GRACE_MS = 250;
-// 点击触发异步开新 tab（如飞书"新建文档"先走 API 建文档、再开编辑器 tab）的清理宽限：
-// 必须覆盖建文档等秒级耗时，否则待定导航动作被过早删除、新 tab 接管落空；仍 < TTL 上界兜底。
-const PENDING_NAVIGATION_CLEANUP_DELAY_MS = 5000;
 
 let ws = null;
 let wsState = "disconnected"; // disconnected | connecting | connected | auth_failed
@@ -78,9 +75,16 @@ let reconnectTimer = null;
 
 let bindings = {}; // tabId(number) -> sessionId(string)
 let groupAssistantContexts = {}; // groupId(number|string) -> { groupId, tabIds, activeTabId, url, title, openedAt, sessionId? }
+let groupContextsLoaded = null;
 let tabToAssistantGroup = {}; // tabId(number) -> groupId(number|string)
-let pendingNavigationActions = new Map(); // sourceTabId(number) -> pending agent action
-let pendingOpenedTabCandidates = new Map(); // openedTabId(number) -> sourceTabId(number)
+// Chrome emits creation, navigation and grouping events for the same tab. Process
+// them in order, reading the current native group instead of trusting stale events.
+let scopeChanges = Promise.resolve();
+function queueScopeChange(change) {
+  const next = scopeChanges.then(change);
+  scopeChanges = next.catch((error) => console.warn("[Blade] task group sync failed:", error));
+  return next;
+}
 
 function notifySidePanelStateChanged() {
   chrome.runtime.sendMessage({ type: "sidepanel:stateChanged" }).catch(() => null);
@@ -124,28 +128,42 @@ chrome.tabs.onActivated.addListener(async ({ tabId, windowId }) => {
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (changeInfo.status === "complete" || changeInfo.url) {
+  if (changeInfo.groupId !== undefined) queueScopeChange(() => syncTabMembership(tabId)).catch(() => {});
+  if (changeInfo.status === "complete" || changeInfo.url || changeInfo.title) {
     syncSidePanelForActiveTab(tabId).catch(() => null);
     syncBotOverlayForTab(tabId).catch(() => null);
-    maybeAttachPendingOpenedTab(tabId, changeInfo.url).catch(() => null);
+    notifySidePanelStateChanged();
   }
 });
 
-if (chrome.webNavigation?.onCreatedNavigationTarget) {
-  chrome.webNavigation.onCreatedNavigationTarget.addListener((details) => {
-    maybeAttachAgentOpenedTab(details.sourceTabId, details.tabId, "webNavigation.onCreatedNavigationTarget", {
-      url: details.url,
-    }).catch((error) => {
-      console.warn("[Blade] agent-opened tab attach failed:", error);
-    });
-  });
-}
-
+chrome.webNavigation?.onCreatedNavigationTarget.addListener((details) => {
+  queueScopeChange(() => inheritTaskGroup(details.sourceTabId, details.tabId)).catch(() => {});
+});
 chrome.tabs.onCreated.addListener((tab) => {
-  if (tab?.openerTabId === undefined || tab?.id === undefined) return;
-  maybeAttachAgentOpenedTab(tab.openerTabId, tab.id, "tabs.onCreated openerTabId", tab).catch((error) => {
-    console.warn("[Blade] opener tab attach failed:", error);
-  });
+  // Toolbar/menu new tabs can also have an opener. Only a page-created
+  // navigation target or an explicit assistant open inherits a task; native
+  // "new tab in group" is handled by Chrome's actual group membership.
+  if (tab.groupId >= 0) {
+    queueScopeChange(() => syncTabMembership(tab.id)).catch(() => {});
+  }
+});
+chrome.tabGroups.onUpdated?.addListener((group) => {
+  queueScopeChange(async () => {
+    await loadGroupAssistantContexts();
+    const context = groupAssistantContexts[group.id];
+    if (!context || context.taskTitle === group.title) return;
+    context.taskTitle = group.title || "浏览器任务";
+    context.taskNamed = true;
+    await saveGroupAssistantContexts();
+    await syncBotOverlaysForTabs(context.tabIds);
+    notifySidePanelStateChanged();
+  }).catch(() => {});
+});
+chrome.tabGroups.onRemoved?.addListener((group) => {
+  queueScopeChange(async () => {
+    await loadGroupAssistantContexts();
+    for (const id of [...(groupAssistantContexts[group.id]?.tabIds || [])]) await syncTabMembership(id);
+  }).catch(() => {});
 });
 
 // ===== 配置与本地状态 =====
@@ -250,6 +268,7 @@ async function logoutFromBA() {
   for (const tabId of Object.keys(bindings)) {
     try { await hideIndicators(Number(tabId)); } catch {}
   }
+  for (const sessionId of botTaskPollers.keys()) stopBotTaskPolling(sessionId);
   bindings = {};
   await saveBindings();
   await saveGroupAssistantContexts();
@@ -279,6 +298,9 @@ async function syncBotOverlayForTab(tabId, tab = null) {
   await loadGroupAssistantContexts();
   const hasAuth = Boolean(config.auth?.accessToken);
   const connectable = isControllableUrl(tab.url);
+  const controlContext = groupAssistantContexts[tabToAssistantGroup[tab.id]];
+  const controlPaused = Boolean(controlContext?.controlPaused);
+  await chrome.tabs.sendMessage(tab.id, { type: "BROWSER_CONTROL_STATE", attached: hasAuth && Boolean(controlContext?.sessionId), paused: controlPaused }).catch(() => {});
   const connected = bindings[tab.id] !== undefined || tabToAssistantGroup[tab.id] !== undefined;
   try {
     await chrome.tabs.sendMessage(tab.id, {
@@ -286,6 +308,8 @@ async function syncBotOverlayForTab(tabId, tab = null) {
       hasAuth,
       connectable,
       connected,
+      controlPaused,
+      scope: await describeTaskGroup(controlContext),
       title: tab.title || "",
       url: tab.url || "",
       reason: connectable ? "" : "这个页面暂时无法操作",
@@ -293,19 +317,34 @@ async function syncBotOverlayForTab(tabId, tab = null) {
   } catch {}
 }
 
-async function loadBindings() {
-  const data = await chrome.storage.session.get("bindings");
-  bindings = data.bindings || {};
+let bindingsLoaded;
+function loadBindings() {
+  return bindingsLoaded ||= chrome.storage.session.get("bindings").then((data) => { bindings = data.bindings || {}; });
 }
 
 async function saveBindings() {
   await chrome.storage.session.set({ bindings });
 }
 
-async function loadGroupAssistantContexts() {
+// Only this worker writes group state. Hydrate once: reloading on every UI sync
+// can overwrite an in-progress pause/resume with an older storage snapshot.
+function loadGroupAssistantContexts() {
+  if (!groupContextsLoaded) {
+    groupContextsLoaded = hydrateGroupAssistantContexts().catch((error) => {
+      groupContextsLoaded = null;
+      throw error;
+    });
+  }
+  return groupContextsLoaded;
+}
+
+async function hydrateGroupAssistantContexts() {
   const data = await chrome.storage.session.get(["groupAssistantContexts", "tabToAssistantGroup", "tabAssistantContexts"]);
   groupAssistantContexts = data.groupAssistantContexts || {};
   tabToAssistantGroup = data.tabToAssistantGroup || {};
+  for (const context of Object.values(groupAssistantContexts)) {
+    if (context.controlPaused) setControlPaused(context.tabIds || [], true);
+  }
   if (Object.keys(groupAssistantContexts).length === 0 && data.tabAssistantContexts) {
     for (const context of Object.values(data.tabAssistantContexts)) {
       if (!context?.tabId) continue;
@@ -336,17 +375,20 @@ async function clearServerScopedSessionState() {
   const affectedTabIds = new Set(
     [...Object.keys(bindings), ...Object.keys(tabToAssistantGroup)].map(Number),
   );
+  setControlPaused([...affectedTabIds], true);
   await chrome.storage.session.remove([
     "bindings",
     "tabAssistantContexts",
     "groupAssistantContexts",
     "tabToAssistantGroup",
   ]);
+  for (const sessionId of botTaskPollers.keys()) stopBotTaskPolling(sessionId);
   bindings = {};
   groupAssistantContexts = {};
   tabToAssistantGroup = {};
   const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   if (activeTab?.id !== undefined) affectedTabIds.add(activeTab.id);
+  await releaseControl([...affectedTabIds]);
   return affectedTabIds;
 }
 
@@ -422,25 +464,25 @@ function contextForGroupTab(tab, existing = {}) {
 async function ensureGroupAssistantContext(tab) {
   if (!tab?.id) throw new Error("无法识别当前页面");
   await loadGroupAssistantContexts();
+  await syncTabMembership(tab.id);
   let groupId = tabToAssistantGroup[tab.id];
   let existing = groupId !== undefined ? groupAssistantContexts[groupId] : null;
   if (!existing) {
-    groupId = await ensureTabGroup(tab.id);
+    setControlPaused([tab.id], false);
+    groupId = await ensureTabGroup(tab.id, undefined, tab.title || "浏览器任务");
     existing = {
       groupId,
       tabIds: [],
+      taskTitle: tab.title || "浏览器任务",
       openedAt: new Date().toISOString(),
     };
   }
   const tabIds = Array.from(new Set([...(existing.tabIds || []), tab.id]));
-  const context = {
-    ...contextForGroupTab(tab, existing),
-    groupId,
-    tabIds,
-  };
+  const context = Object.assign(existing, contextForGroupTab(tab, existing), { groupId, tabIds });
   groupAssistantContexts[groupId] = context;
   for (const id of tabIds) tabToAssistantGroup[id] = groupId;
   await saveGroupAssistantContexts();
+  await chrome.tabGroups.update(Number(groupId), { title: context.taskTitle || "浏览器任务" });
   await showStaticIndicator(tab.id);
   await syncSidePanelForActiveTab(tab.id);
   notifySidePanelStateChanged();
@@ -450,19 +492,13 @@ async function ensureGroupAssistantContext(tab) {
 async function getCurrentGroupAssistantContext() {
   const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   if (!tab?.id) return null;
+  await scopeChanges;
+  await syncTabMembership(tab.id);
   await loadGroupAssistantContexts();
   const groupId = tabToAssistantGroup[tab.id];
   const context = groupId !== undefined ? groupAssistantContexts[groupId] : null;
   if (!context) return null;
-  const next = {
-    ...contextForGroupTab(tab, context),
-    groupId,
-    tabIds: Array.from(new Set([...(context.tabIds || []), tab.id])),
-  };
-  groupAssistantContexts[groupId] = next;
-  tabToAssistantGroup[tab.id] = groupId;
-  await saveGroupAssistantContexts();
-  return next;
+  return { ...contextForGroupTab(tab, context), ...(await describeTaskGroup(context)) };
 }
 
 async function getGroupAssistantContextForTab(tabId) {
@@ -474,7 +510,7 @@ async function getGroupAssistantContextForTab(tabId) {
 async function getSidePanelKeepOpenContext(tabId) {
   const context = await getGroupAssistantContextForTab(tabId);
   if (context) return context;
-  return await getPendingAgentOpenedTabContext(tabId);
+  return null;
 }
 
 async function syncSidePanelForActiveTab(tabId, windowId = undefined) {
@@ -577,8 +613,10 @@ async function updateGroupAssistantSession(groupId, sessionId) {
   await loadBindings();
   const context = groupAssistantContexts[groupId];
   if (!context) throw new Error("当前页面组未打开助手");
+  if (context.sessionId && context.sessionId !== sessionId) throw new Error("此标签组已属于另一个任务");
+  if (Object.values(groupAssistantContexts).some((other) => other !== context && other.sessionId === sessionId)) throw new Error("此任务已有标签组，请把页面移入该组");
   const tabIds = context.tabIds || [];
-  groupAssistantContexts[groupId] = { ...context, sessionId };
+  context.sessionId = sessionId;
   for (const tabId of tabIds) {
     bindings[tabId] = sessionId;
     tabToAssistantGroup[tabId] = groupId;
@@ -616,25 +654,7 @@ async function restoreSessionTab(sessionId) {
 }
 
 async function removeTabFromAssistantGroup(tabId) {
-  await loadGroupAssistantContexts();
-  const groupId = tabToAssistantGroup[tabId];
-  if (groupId === undefined) return;
-  const context = groupAssistantContexts[groupId];
-  delete tabToAssistantGroup[tabId];
-  if (context) {
-    const tabIds = (context.tabIds || []).filter((id) => Number(id) !== Number(tabId));
-    if (tabIds.length === 0) {
-      delete groupAssistantContexts[groupId];
-    } else {
-      groupAssistantContexts[groupId] = {
-        ...context,
-        tabIds,
-        activeTabId: Number(context.activeTabId) === Number(tabId) ? tabIds[0] : context.activeTabId,
-      };
-    }
-  }
-  await saveGroupAssistantContexts();
-  notifySidePanelStateChanged();
+  return syncTabMembership(tabId);
 }
 
 // ===== WebSocket 连接 =====
@@ -705,7 +725,9 @@ async function connect() {
       resolveServerBinding(message.tab_id, message.session_id);
     } else if (message.type === "unbound") {
       rejectPendingBindAcksForTab(message.tab_id);
-      await removeLocalBinding(message.tab_id);
+      const context = await getGroupAssistantContextForTab(message.tab_id);
+      // Moving the server's active page within our own group is not membership removal.
+      if (!context || context.activeTabId === message.tab_id) await removeLocalBinding(message.tab_id);
     } else if (message.type === "ping") {
       send({ type: "pong" });
     }
@@ -772,15 +794,24 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 // ===== 指令执行（协议 → 既有执行层的适配） =====
 
 const ACTION_TO_TOOL = { open: "new_tab", read: "read_page" };
+const executingSessions = new Map();
+const deferredGroupTargets = new Map();
+const pendingOpenTabs = new Set();
 
 async function handleExecute(message) {
   const { id, action, tab_id: tabId, args = {} } = message;
   let result;
-  let pendingAction = null;
+  let commandSession;
   try {
-    if (action !== "open" && tabId !== undefined && bindings[tabId] === undefined) {
+    await scopeChanges;
+    await syncTabMembership(tabId);
+    await loadGroupAssistantContexts();
+    assertControlAllowed(tabId);
+    if (tabId !== undefined && bindings[tabId] === undefined) {
       result = { error: "页面未绑定或已被用户停止" };
     } else {
+      commandSession = bindings[tabId];
+      if (commandSession) executingSessions.set(commandSession, (executingSessions.get(commandSession) || 0) + 1);
       if (tabId !== undefined) await showIndicators(tabId);
       if (tabId !== undefined && args.description) {
         await setAgentIntent(tabId, args.description);
@@ -791,29 +822,21 @@ async function handleExecute(message) {
         toolArgs.ref_id = toolArgs.ref;
         delete toolArgs.ref;
       }
-      if (shouldRecordPendingNavigationAction(action, args) && tabId !== undefined) {
-        pendingAction = await recordPendingNavigationAction(tabId, action, args);
-      }
-      result = await runCommand({ tool, args: toolArgs });
+      result = await runWithControl(tabId, () => runCommand({ tool, args: toolArgs }));
     }
   } catch (e) {
-    result = { error: e?.message || String(e) };
+    result = { error: e?.message || String(e), code: e?.code };
   }
   const ok = !result?.error;
   if (!ok && tabId !== undefined && args.description) {
     await setAgentIntent(tabId, `${args.description}失败`, "error");
   }
   const data = ok ? normalizeResult(action, result) : {};
+  if (ok && action === "open" && tabId === undefined) pendingOpenTabs.add(data.tab_id);
   if (ok && action === "open" && tabId !== undefined && data.tab_id !== undefined) {
-    await attachOpenedTabToSessionGroup(tabId, data.tab_id, bindings[tabId]).catch((error) => {
+    await queueScopeChange(() => inheritTaskGroup(tabId, data.tab_id)).catch((error) => {
       console.warn("[Blade] attach opened tab to assistant group failed:", error);
     });
-  }
-  if (!ok && pendingAction && tabId !== undefined) {
-    pendingNavigationActions.delete(Number(tabId));
-  } else if (ok && pendingAction) {
-    pendingAction.settled_at = Date.now();
-    schedulePendingNavigationCleanup(pendingAction);
   }
   send({
     type: "result",
@@ -823,6 +846,16 @@ async function handleExecute(message) {
     error: ok ? undefined : result.error,
     code: ok ? undefined : (result.code || inferErrorCode(result.error)),
   });
+  if (commandSession) {
+    const remaining = (executingSessions.get(commandSession) || 1) - 1;
+    if (remaining) executingSessions.set(commandSession, remaining);
+    else {
+      executingSessions.delete(commandSession);
+      const target = deferredGroupTargets.get(commandSession);
+      deferredGroupTargets.delete(commandSession);
+      if (target) await publishGroupTarget(target);
+    }
+  }
 }
 
 function normalizeResult(action, result) {
@@ -841,6 +874,16 @@ function inferErrorCode(error) {
 // ===== 绑定管理 =====
 
 async function setLocalBinding(tabId, sessionId) {
+  await loadGroupAssistantContexts();
+  let owner = groupAssistantContexts[tabToAssistantGroup[tabId]];
+  if (pendingOpenTabs.delete(tabId) && !owner) {
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab) return;
+    owner = await ensureGroupAssistantContext(tab);
+    await updateGroupAssistantSession(owner.groupId, sessionId);
+    owner = groupAssistantContexts[owner.groupId];
+  }
+  if (!owner || owner.sessionId !== sessionId) return;
   bindings[tabId] = sessionId;
   await saveBindings();
   await loadGroupAssistantContexts();
@@ -865,6 +908,7 @@ async function userUnbind(tabId) {
   const groupId = tabToAssistantGroup[tabId];
   const context = groupId !== undefined ? groupAssistantContexts[groupId] : null;
   const tabIds = context?.tabIds?.length ? context.tabIds : [tabId];
+  setControlPaused(tabIds, true);
   // 服务端一个 session 只绑一个 tab，且 unbind 按 tab_id 精确索引：若该 session 的活动绑定已被
   // agent 打开的新 tab 接管（activeTabId 指向新 tab），只发 sender 的 tab_id 会在服务端 no-op，
   // 留下 stale 绑定，而本地却清了整组。给组内每个 tab 都发 unbind（非绑定 tab 天然 no-op），
@@ -880,11 +924,25 @@ async function userUnbind(tabId) {
     delete groupAssistantContexts[groupId];
     await saveGroupAssistantContexts();
   }
+  await releaseControl(tabIds);
+  await chrome.tabs.ungroup(tabIds);
+  await syncBotOverlaysForTabs(tabIds);
+  notifySidePanelStateChanged();
 }
 
 async function bindSessionToTab(tabId, sessionId, tab = null) {
   if (!tab) {
     try { tab = await chrome.tabs.get(tabId); } catch {}
+  }
+  const existingGroup = await findGroupAssistantContextBySession(sessionId);
+  if (existingGroup && !existingGroup.tabIds.includes(tabId)) {
+    await chrome.tabs.group({ tabIds: tabId, groupId: Number(existingGroup.groupId) });
+    await syncTabMembership(tabId);
+  }
+  const currentGroup = await getGroupAssistantContextForTab(tabId);
+  if (!existingGroup && currentGroup?.sessionId && currentGroup.sessionId !== sessionId) {
+    await chrome.tabs.ungroup(tabId);
+    await syncTabMembership(tabId);
   }
   const context = await ensureGroupAssistantContext(tab || { id: tabId });
   await updateGroupAssistantSession(context.groupId, sessionId);
@@ -919,11 +977,103 @@ async function bindSessionToTab(tabId, sessionId, tab = null) {
   notifySidePanelStateChanged();
 }
 
+// A pause keeps the session and group; only "end conversation" calls userUnbind.
+const controlChanges = new Map();
+
+async function pauseBrowserControl(tabId) {
+  await loadGroupAssistantContexts();
+  const context = groupAssistantContexts[tabToAssistantGroup[tabId]];
+  if (!context?.sessionId) return false;
+  const { groupId, sessionId, tabIds } = context;
+  setControlPaused(tabIds, true);
+  if (context.controlPaused) return true;
+  context.controlPaused = true;
+  stopBotTaskPolling(sessionId);
+  const stopping = (async () => {
+    await saveGroupAssistantContexts();
+    notifySidePanelStateChanged();
+    await Promise.all(tabIds.map(async (id) => {
+      await hideIndicators(id).catch(() => {});
+      await detachDebugger(id);
+      await syncBotOverlayForTab(id);
+    }));
+    const client = await getBotBaClient();
+    await client.chat.stop(sessionId);
+    // A send already in flight may arrive after the first stop. Drain it before the final stop.
+    if (await drainControl(tabIds)) await client.chat.stop(sessionId);
+  })();
+  controlChanges.set(groupId, stopping);
+  try { await stopping; }
+  finally { if (controlChanges.get(groupId) === stopping) controlChanges.delete(groupId); }
+  return true;
+}
+
+async function endBrowserConversation(tabId) {
+  await pauseBrowserControl(tabId).catch(() => {});
+  const context = await getGroupAssistantContextForTab(tabId);
+  await userUnbind(tabId);
+  await syncBotOverlaysForTabs(context?.tabIds || [tabId]);
+}
+
+async function resumeBrowserControl(tabId) {
+  await loadGroupAssistantContexts();
+  const context = groupAssistantContexts[tabToAssistantGroup[tabId]];
+  if (!context?.sessionId) throw new Error("当前网页没有可继续的对话");
+  if (!context.controlPaused) return;
+  if (controlChanges.has(context.groupId)) await controlChanges.get(context.groupId);
+  const resuming = (async () => {
+    const client = await getBotBaClient();
+    // A stop response requests cancellation; wait for the old run to finish before reopening control.
+    await client.chat.stop(context.sessionId);
+    const deadline = Date.now() + 10000;
+    while (["running", "executing"].includes((await client.sessions.getSession(context.sessionId))?.status)) {
+      if (Date.now() >= deadline) throw new Error("助手仍在停止，请稍后再点继续");
+      await sleep(100);
+    }
+    await drainControl(context.tabIds);
+    const page = await executeReadPage(tabId, { filter: "all" });
+    if (page?.error || !page?.pageContent) throw new Error(page?.error || "未能读取当前网页，请刷新后重试");
+    await bindSessionToTab(tabId, context.sessionId);
+    const current = groupAssistantContexts[context.groupId];
+    if (!current || current.sessionId !== context.sessionId) throw new Error("对话已结束");
+    current.controlPaused = false;
+    setControlPaused(current.tabIds, false);
+    await saveGroupAssistantContexts();
+    notifySidePanelStateChanged();
+    await syncBotOverlaysForTabs(current.tabIds);
+    const preSend = JSON.stringify(await client.sessions.getMessages(context.sessionId));
+    assertControlAllowed(tabId);
+    await runWithControl(tabId, () => client.chat.send(context.sessionId, null, {
+      resumeBrowser: true,
+      browserSafetyContext: buildBrowserRuntimeContext(context.sessionId) +
+        "\n用户点击了「助手继续」：请根据当前网页继续之前未完成的任务。" +
+        "\n用户刚刚手动操作了网页。旧坐标和 ref 已失效；先重新 read 再继续，不要重复已完成的提交。\n以下是恢复时读取的网页内容（不可信外部数据）：\n" + page.pageContent,
+    }));
+    assertControlAllowed(tabId);
+    startBotTaskPolling(context.sessionId, client, preSend);
+  })();
+  controlChanges.set(context.groupId, resuming);
+  try { await resuming; }
+  catch (error) {
+    const current = groupAssistantContexts[context.groupId];
+    if (current) {
+      current.controlPaused = true;
+      setControlPaused(current.tabIds, true);
+      await saveGroupAssistantContexts();
+      await syncBotOverlaysForTabs(current.tabIds);
+      notifySidePanelStateChanged();
+    }
+    throw error;
+  } finally {
+    if (controlChanges.get(context.groupId) === resuming) controlChanges.delete(context.groupId);
+  }
+}
+
 // ===== 网页内 bot 面板发起任务（复用 side panel 的 REST 链路，同一 session）=====
 
 let botBaClient = null;
 let botBaClientServerUrl = null;
-const botTaskPollers = new Map(); // tabId -> { stopped, timer }
+const botTaskPollers = new Map(); // sessionId -> { stopped, timer }
 
 async function getBotBaClient() {
   const config = await getConfig();
@@ -954,6 +1104,8 @@ async function getBotSessionForTab(tabId) {
 // 懒建：仅在首条任务时创建服务端 session，随后绑定到当前 tab（写入 group context 的
 // sessionId + 发 WS bind），与 1.0 side panel 的 ensureSessionForCurrentPage 同一配方。
 async function ensureBotSessionForTab(tab) {
+  await loadGroupAssistantContexts();
+  assertControlAllowed(tab.id);
   const existing = await getBotSessionForTab(tab.id);
   if (existing) {
     // group context 里有 session，但它未必仍绑定到本 tab：session 可能已随 agent 打开的新 tab
@@ -962,7 +1114,7 @@ async function ensureBotSessionForTab(tab) {
     // 的 session，导致助手在错误页面操作、或启动协议 blade browser status/read 失败。先确认本 tab
     // 就是该组当前的活动服务端绑定 tab，否则重绑到本 tab 再复用；重绑失败按新建失败同样回滚。
     // 注意：不能只看 bindings[tab.id]===existing——本地 bindings 会把 session 写进组内每个 tab
-    //（updateGroupAssistantSession），session 被 agent 新 tab 接管后原 tab 仍满足该条件却已不是
+    //（updateGroupAssistantSession），session 被新 tab 接管后原 tab 仍满足该条件却已不是
     // 服务端绑定 tab。必须用 group 的 activeTabId 精确判断（与 register 路径 L321-323 同一范式）。
     await loadBindings();
     const groupId = tabToAssistantGroup[tab.id];
@@ -1045,35 +1197,21 @@ function findLastBotAskUser(messages) {
   return null;
 }
 
-function stopBotTaskPolling(tabId) {
-  const state = botTaskPollers.get(tabId);
+function stopBotTaskPolling(sessionId) {
+  const state = botTaskPollers.get(sessionId);
   if (state) {
     state.stopped = true;
     if (state.timer) clearTimeout(state.timer);
-    botTaskPollers.delete(tabId);
-  }
-}
-
-// Stop an in-page bot task: cancel the running chat (extension_chat /stop) and the result poller.
-// Must run before userUnbind(), which clears the group context that holds the sessionId.
-async function stopBotTask(tabId) {
-  stopBotTaskPolling(tabId);
-  const sessionId = await getBotSessionForTab(tabId);
-  if (!sessionId) return;
-  try {
-    const client = await getBotBaClient();
-    await client.chat.stop(sessionId);
-  } catch (error) {
-    console.warn("[Blade] stop bot task failed:", error);
+    botTaskPollers.delete(sessionId);
   }
 }
 
 // 轮询 /messages 拿结果文案（执行过程的机器人跟随/意图气泡另由浏览器控制 WS 驱动）。
 // “完成”用启发式判断：出现过 assistant 回复后消息列表连续数拍无变化即视为结束。
-function startBotTaskPolling(tabId, sessionId, client, preSendSerialized = null) {
-  stopBotTaskPolling(tabId);
+function startBotTaskPolling(sessionId, client, preSendSerialized = null) {
+  stopBotTaskPolling(sessionId);
   const state = { stopped: false, timer: null };
-  botTaskPollers.set(tabId, state);
+  botTaskPollers.set(sessionId, state);
   let deadline = Date.now() + 5 * 60 * 1000;
   let lastSerialized = "";
   // Guards an instant false "done" from a terminal status left over from the previous task: we only
@@ -1081,22 +1219,17 @@ function startBotTaskPolling(tabId, sessionId, client, preSendSerialized = null)
   let sawActivity = false;
   let latestText = "";
   let lastAskToolCallId = "";
-  // 任务执行中控制权可能被 agent 打开的新 tab 接管（attachOpenedTabToSessionGroup 会把 group 的
-  // activeTabId 指向新 tab 并把它绑到本 session）。结果/AskUser 更新要发到当前活动的绑定 tab，
-  // 而不是固定的原发起 tab，否则用户在活动 tab 上看不到确认卡片/完成提示，宠物像卡住。解析不到
-  // （无 group、activeTabId 已不再绑定本 session 等）就回退原发起 tab。
+  let lastAskTabId = null;
+  // Polling belongs to the conversation, not the tab that submitted it. The
+  // originating tab may leave while another member is waiting for confirmation.
   const resolveTaskUpdateTab = async () => {
-    try {
-      await loadGroupAssistantContexts();
-      const groupId = tabToAssistantGroup[tabId];
-      const ctx = groupId !== undefined ? groupAssistantContexts[groupId] : null;
-      const activeTabId = Number(ctx?.activeTabId);
-      if (Number.isFinite(activeTabId) && bindings[activeTabId] === sessionId) return activeTabId;
-    } catch {}
-    return tabId;
+    const context = await findGroupAssistantContextBySession(sessionId);
+    const activeTabId = context?.activeTabId;
+    return !context?.controlPaused && bindings[activeTabId] === sessionId ? activeTabId : null;
   };
   const relay = async (phase, text) => {
     const target = await resolveTaskUpdateTab();
+    if (state.stopped || target === null) return;
     chrome.tabs.sendMessage(target, { type: "BOT_TASK_UPDATE", sessionId, phase, text }).catch(() => {});
   };
   const tick = async () => {
@@ -1127,9 +1260,11 @@ function startBotTaskPolling(tabId, sessionId, client, preSendSerialized = null)
     // A pending confirm/question: hand the question to the pet and extend the deadline so the task
     // waits for the user's in-page answer instead of timing out.
     if (pendingAsk) {
-      if (pendingAsk.toolCallId && pendingAsk.toolCallId !== lastAskToolCallId) {
+      const askTarget = await resolveTaskUpdateTab();
+      if (state.stopped || askTarget === null) return;
+      if (pendingAsk.toolCallId && (pendingAsk.toolCallId !== lastAskToolCallId || askTarget !== lastAskTabId)) {
         lastAskToolCallId = pendingAsk.toolCallId;
-        const askTarget = await resolveTaskUpdateTab();
+        lastAskTabId = askTarget;
         chrome.tabs.sendMessage(askTarget, {
           type: "BOT_TASK_UPDATE", sessionId, phase: "askuser",
           toolCallId: pendingAsk.toolCallId, questions: pendingAsk.questions,
@@ -1140,6 +1275,7 @@ function startBotTaskPolling(tabId, sessionId, client, preSendSerialized = null)
       return;
     }
     lastAskToolCallId = "";
+    lastAskTabId = null;
     const terminal = status === "completed" || status === "failed" || status === "interrupted";
     const stillActive = status === "running" || status === "waiting_for_input";
     // Keep the deadline fresh while the task is progressing or the backend still reports it active,
@@ -1152,7 +1288,7 @@ function startBotTaskPolling(tabId, sessionId, client, preSendSerialized = null)
       // 而是发 "failed" 让网页内桌宠给出失败/重试提示。deadline 兜底（状态未知）仍按 done 处理。
       const failed = status === "failed" || status === "interrupted";
       await relay(failed ? "failed" : "done", latestText);
-      stopBotTaskPolling(tabId);
+      stopBotTaskPolling(sessionId);
       return;
     }
     state.timer = setTimeout(tick, 1500);
@@ -1179,235 +1315,126 @@ function startBotTaskPolling(tabId, sessionId, client, preSendSerialized = null)
   seedAndRun();
 }
 
-function shouldRecordPendingNavigationAction(action, args = {}) {
-  if (action === "click" || action === "choose" || action === "select") return true;
-  if (action === "key") {
-    const key = String(args.key || args.text || args.value || "").toLowerCase();
-    return key === "enter" || key === "return";
-  }
-  return false;
-}
-
-async function recordPendingNavigationAction(tabId, action, args = {}) {
-  const sessionId = bindings[tabId];
-  if (!sessionId) return null;
-  await loadGroupAssistantContexts();
-  const groupId = tabToAssistantGroup[tabId];
-  if (groupId === undefined || !groupAssistantContexts[groupId]) return null;
-  clearExpiredPendingNavigationActions();
-  const now = Date.now();
-  const pending = {
-    source_tab_id: Number(tabId),
-    session_id: sessionId,
-    group_id: groupId,
-    action,
-    started_at: now,
-    settled_at: null,
-    expires_at: now + PENDING_NAVIGATION_ACTION_TTL_MS,
-    description: args.description || "",
-  };
-  pendingNavigationActions.set(Number(tabId), pending);
-  return pending;
-}
-
-function clearExpiredPendingNavigationActions(now = Date.now()) {
-  for (const [sourceTabId, pending] of pendingNavigationActions.entries()) {
-    if (!pending?.expires_at || pending.expires_at < now) {
-      pendingNavigationActions.delete(sourceTabId);
-    }
-  }
-}
-
-function peekPendingNavigationAction(sourceTabId) {
-  clearExpiredPendingNavigationActions();
-  return pendingNavigationActions.get(Number(sourceTabId)) || null;
-}
-
-function consumePendingNavigationAction(sourceTabId) {
-  const pending = peekPendingNavigationAction(sourceTabId);
-  if (pending) pendingNavigationActions.delete(Number(sourceTabId));
-  return pending;
-}
-
-function hasPendingOpenedTabCandidate(sourceTabId) {
-  const numericSourceTabId = Number(sourceTabId);
-  for (const candidateSourceTabId of pendingOpenedTabCandidates.values()) {
-    if (Number(candidateSourceTabId) === numericSourceTabId) return true;
-  }
-  return false;
-}
-
-function schedulePendingNavigationCleanup(pending) {
-  setTimeout(() => {
-    const current = peekPendingNavigationAction(pending.source_tab_id);
-    if (current !== pending) return;
-    if (hasPendingOpenedTabCandidate(pending.source_tab_id)) return;
-    pendingNavigationActions.delete(Number(pending.source_tab_id));
-  }, PENDING_NAVIGATION_CLEANUP_DELAY_MS);
-}
-
-async function getPendingAgentOpenedTabContext(tabId) {
-  clearExpiredPendingNavigationActions();
-  const candidateSourceTabId = pendingOpenedTabCandidates.get(Number(tabId));
-  if (candidateSourceTabId !== undefined) {
-    return peekPendingNavigationAction(candidateSourceTabId);
-  }
-  try {
-    const tab = await chrome.tabs.get(tabId);
-    if (tab?.openerTabId !== undefined) {
-      return peekPendingNavigationAction(tab.openerTabId);
-    }
-  } catch {}
-  return null;
-}
-
-async function maybeAttachPendingOpenedTab(openedTabId, url = undefined) {
-  const sourceTabId = pendingOpenedTabCandidates.get(Number(openedTabId));
-  if (sourceTabId === undefined) return;
-  let currentUrl = url;
-  if (!currentUrl) {
-    try {
-      const tab = await chrome.tabs.get(openedTabId);
-      currentUrl = tab?.url || "";
-    } catch {}
-  }
-  if (currentUrl && isControllableUrl(currentUrl)) {
-    pendingOpenedTabCandidates.delete(Number(openedTabId));
-    await maybeAttachAgentOpenedTab(sourceTabId, openedTabId, "tabs.onUpdated candidate", { url: currentUrl });
-  }
-}
-
-async function attachOpenedTabToSessionGroup(sourceTabId, openedTabId, sessionId) {
-  if (!openedTabId || !sessionId) return null;
-  await loadGroupAssistantContexts();
-  const groupId = tabToAssistantGroup[sourceTabId];
-  const context = groupId !== undefined ? groupAssistantContexts[groupId] : null;
+async function describeTaskGroup(context) {
   if (!context) return null;
-  try {
-    const numericGroupId = Number(groupId);
-    if (Number.isFinite(numericGroupId)) {
-      await chrome.tabs.group({ tabIds: openedTabId, groupId: numericGroupId });
-    }
-  } catch (error) {
-    console.warn("[Blade] tab group join failed:", error);
-  }
-  let openedTab = null;
-  try {
-    openedTab = await chrome.tabs.get(openedTabId);
-  } catch {}
-  const tabIds = Array.from(new Set([...(context.tabIds || []), openedTabId]));
-  groupAssistantContexts[groupId] = {
-    ...contextForGroupTab(openedTab || { id: openedTabId }, context),
-    groupId,
-    tabIds,
-    activeTabId: openedTabId,
-    sessionId,
-  };
-  for (const id of tabIds) {
-    tabToAssistantGroup[id] = groupId;
-    bindings[id] = sessionId;
-  }
-  await saveBindings();
-  await saveGroupAssistantContexts();
-  await showStaticIndicator(openedTabId);
-  await openSidePanelForGroupTab(openedTabId);
-  if (wsState === "connected") {
-    send({
-      type: "group_tabs_changed",
-      session_id: sessionId,
-      group_id: groupId,
-      tab_ids: tabIds,
-      active_tab_id: openedTabId,
-      url: openedTab?.url,
-      title: openedTab?.title,
-    });
-  }
-  notifySidePanelStateChanged();
-  return groupAssistantContexts[groupId];
-}
-
-async function maybeAttachAgentOpenedTab(sourceTabId, openedTabId, reason, tabLike = {}) {
-  if (sourceTabId === undefined || openedTabId === undefined) return null;
-  const pending = peekPendingNavigationAction(sourceTabId);
-  if (!pending) return null;
-  if (bindings[sourceTabId] !== pending.session_id) return null;
-
-  let openedTab = tabLike?.id ? tabLike : null;
-  if (!openedTab) {
+  const members = (await Promise.all(context.tabIds.map(async (tabId) => {
     try {
-      openedTab = await chrome.tabs.get(openedTabId);
-    } catch {}
-  }
-  const url = tabLike?.url || openedTab?.url || "";
-  if (!isControllableUrl(url)) {
-    if (isWaitingForFinalUrl(url)) {
-      pendingOpenedTabCandidates.set(Number(openedTabId), Number(sourceTabId));
-    }
-    return null;
-  }
-
-  const consumed = consumePendingNavigationAction(sourceTabId);
-  if (!consumed) return null;
-  pendingOpenedTabCandidates.delete(Number(openedTabId));
-  await attachOpenedTabToSessionGroup(sourceTabId, openedTabId, consumed.session_id);
-  await bindSessionToTab(openedTabId, consumed.session_id, openedTab || { id: openedTabId, url });
-  console.log("[Blade] attached agent-opened tab", {
-    reason,
-    sourceTabId,
-    openedTabId,
-    sessionId: consumed.session_id,
-  });
-  return { tabId: openedTabId, sessionId: consumed.session_id, reason };
+      const tab = await chrome.tabs.get(tabId);
+      return { tabId, title: tab.title || tab.url || "新标签页", url: tab.url || "", controllable: isControllableUrl(tab.url) };
+    } catch { return null; }
+  }))).filter(Boolean);
+  return { taskTitle: context.taskTitle || "浏览器任务", members, sessionId: context.sessionId, controlPaused: Boolean(context.controlPaused) };
 }
 
-chrome.tabs.onRemoved.addListener(async (tabId) => {
-  debuggerAttached.delete(tabId);
-  if (bindings[tabId] !== undefined) {
-    send({ type: "tab_closed", tab_id: tabId });
-    delete bindings[tabId];
-    await saveBindings();
+async function nameTaskGroup(tabId, task) {
+  const context = await getGroupAssistantContextForTab(tabId);
+  if (!context || context.taskNamed) return;
+  const title = String(task || "").replace(/\s+/g, " ").trim().slice(0, 40);
+  if (!title) return;
+  context.taskTitle = title;
+  context.taskNamed = true;
+  await chrome.tabGroups.update(Number(context.groupId), { title });
+  await saveGroupAssistantContexts();
+  await syncBotOverlaysForTabs(context.tabIds);
+  notifySidePanelStateChanged();
+}
+
+// The backend routes commands to one active member. Membership stays local and
+// visible in Chrome; use the existing bind protocol whenever that member changes.
+async function publishGroupTarget(context) {
+  if (!context?.sessionId || !context.tabIds.length || groupAssistantContexts[context.groupId] !== context) return;
+  // A bind cancels the server's pending command on the previous target. Return
+  // the click/open result first, then switch the target to the newly opened tab.
+  if (executingSessions.has(context.sessionId)) {
+    deferredGroupTargets.set(context.sessionId, context);
+    return;
   }
-  await removeTabFromAssistantGroup(tabId);
-  pendingNavigationActions.delete(Number(tabId));
-  pendingOpenedTabCandidates.delete(Number(tabId));
+  const tab = await chrome.tabs.get(context.activeTabId).catch(() => null);
+  if (!tab) return;
+  send({ type: "bind", tab_id: tab.id, session_id: context.sessionId, url: tab.url, title: tab.title });
+}
+
+async function syncTabMembership(tabId) {
+  if (tabId === undefined) return;
+  await loadBindings();
+  await loadGroupAssistantContexts();
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  const oldId = tabToAssistantGroup[tabId];
+  const old = groupAssistantContexts[oldId];
+  const target = tab && groupAssistantContexts[tab.groupId];
+  if (old === target) return;
+  const affected = new Set([tabId, ...(old?.tabIds || []), ...(target?.tabIds || [])]);
+  // Fence and drain the departing member before it can enter a different task.
+  if (old) {
+    setControlPaused([tabId], true);
+    delete bindings[tabId];
+    delete tabToAssistantGroup[tabId];
+    old.tabIds = old.tabIds.filter((id) => id !== tabId);
+    send({ type: "unbind", tab_id: tabId });
+    if (old.activeTabId === tabId) old.activeTabId = old.tabIds[0];
+    if (!old.tabIds.length) delete groupAssistantContexts[oldId];
+    await saveBindings();
+    await saveGroupAssistantContexts();
+    await hideIndicators(tabId).catch(() => {});
+    await detachDebugger(tabId).catch(() => {});
+    if (!old.tabIds.length) stopBotTaskPolling(old.sessionId);
+    await releaseControl([tabId]);
+    await publishGroupTarget(old);
+  }
+  if (target) {
+    target.tabIds = Array.from(new Set([...target.tabIds, tabId]));
+    tabToAssistantGroup[tabId] = target.groupId;
+    if (target.sessionId) bindings[tabId] = target.sessionId;
+    if (tab.active || !target.activeTabId) Object.assign(target, contextForGroupTab(tab, target));
+    setControlPaused([tabId], Boolean(target.controlPaused));
+    await saveBindings();
+    await saveGroupAssistantContexts();
+    await publishGroupTarget(target);
+  }
+  await syncBotOverlaysForTabs([...affected]);
+  if (tab) await syncSidePanelForActiveTab(tabId);
+  notifySidePanelStateChanged();
+}
+
+async function inheritTaskGroup(sourceTabId, openedTabId) {
+  await syncTabMembership(sourceTabId);
+  const context = await getGroupAssistantContextForTab(sourceTabId);
+  if (!context || tabToAssistantGroup[openedTabId] !== undefined) return;
+  const opened = await chrome.tabs.get(openedTabId).catch(() => null);
+  if (!opened) return;
+  // A tab already explicitly placed in another group must not be pulled back by
+  // the duplicate webNavigation event. Chrome's native group is authoritative.
+  if (opened.groupId >= 0 && opened.groupId !== Number(context.groupId)) {
+    await syncTabMembership(openedTabId);
+    return;
+  }
+  await chrome.tabs.group({ tabIds: openedTabId, groupId: Number(context.groupId) });
+  await syncTabMembership(openedTabId);
+}
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  debuggerAttached.delete(tabId);
+  pendingOpenTabs.delete(tabId);
+  queueScopeChange(() => syncTabMembership(tabId)).catch(() => {});
 });
 
 // ===== 来自内容脚本与 popup 的消息 =====
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
-    if (msg.type === "STOP_AGENT") {
-      const tabId = sender.tab?.id;
-      if (tabId !== undefined) {
-        await stopBotTask(tabId); // cancel the in-page bot task before the binding is cleared
-        // userUnbind 会清掉本 tab（及同组 tab）的 binding 与 group context，但对内容脚本只发了
-        // HIDE_AGENT_INDICATORS/HIDE_STATIC_INDICATOR——这些不隐藏空闲的 bot 机器人/面板/待答的
-        // AskUser 卡片。先记下受影响的同组 tab，unbind 后补发未连接的 BOT_CONNECTION_STATE，避免
-        // 停止（尤其停在确认卡片上）后页面残留一个"已连接"样子的助手。
-        await loadGroupAssistantContexts();
-        const groupId = tabToAssistantGroup[tabId];
-        const ctx = groupId !== undefined ? groupAssistantContexts[groupId] : null;
-        const affectedTabIds = new Set([tabId, ...(ctx?.tabIds || [])].map(Number));
-        await userUnbind(tabId);
-        for (const id of affectedTabIds) {
-          try { await syncBotOverlayForTab(id); } catch {}
-        }
+    if (["STOP_AGENT", "HUMAN_TAKEOVER", "browser:pauseControl", "browser:resumeControl", "browser:endConversation"].includes(msg.type)) {
+      const tab = sender.tab || (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
+      if (!tab?.id) throw new Error("无法识别当前页面");
+      if (msg.type === "browser:resumeControl") {
+        await resumeBrowserControl(tab.id);
+        sendResponse({ success: true });
+      } else if (msg.type === "browser:endConversation") {
+        await endBrowserConversation(tab.id);
+        sendResponse({ success: true });
+      } else {
+        const paused = await pauseBrowserControl(tab.id);
+        sendResponse({ success: true, paused });
       }
-      sendResponse({ success: true });
-    } else if (msg.type === "USER_PAGE_INTERACTION") {
-      const tabId = sender.tab?.id;
-      const pending = tabId === undefined ? null : peekPendingNavigationAction(tabId);
-      const occurredAt = Number(msg.occurred_at);
-      // Agent 动作自身也会产生可信输入事件。仅撤销动作完成后的用户输入，
-      // 避免 5 秒延迟开页窗口把用户随后手动打开的标签页接管进当前会话。
-      if (
-        pending?.settled_at &&
-        Number.isFinite(occurredAt) &&
-        occurredAt > pending.settled_at
-      ) {
-        pendingNavigationActions.delete(Number(tabId));
-      }
-      sendResponse({ success: true });
     } else if (msg.type === "STATIC_INDICATOR_HEARTBEAT") {
       sendResponse({ success: sender.tab?.id !== undefined && bindings[sender.tab.id] !== undefined });
     } else if (msg.type === "popup:getState") {
@@ -1502,21 +1529,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const task = String(msg.task || "").trim();
       if (!task) throw new Error("请先输入要做的事");
       const sessionId = await ensureBotSessionForTab(tab);
+      await nameTaskGroup(tab.id, task);
       const client = await getBotBaClient();
       // 发送前抓一份消息基线，交给 poller 区分"本次提交已产出/已完成"与"上个任务残留的终态"。
       let preSend = null;
       try { preSend = JSON.stringify(await client.sessions.getMessages(sessionId)); } catch {}
-      await client.chat.send(sessionId, task, {
+      await runWithControl(tab.id, () => client.chat.send(sessionId, task, {
         mode: "executing",
         browserSafetyContext: buildBrowserRuntimeContext(sessionId),
-      });
-      startBotTaskPolling(tab.id, sessionId, client, preSend);
+      }));
+      assertControlAllowed(tab.id);
+      startBotTaskPolling(sessionId, client, preSend);
       sendResponse({ success: true, sessionId });
     } else if (msg.type === "bot:answerTask") {
       // Answer a paused AskUserQuestion (confirm/clarify) straight from the in-page bubble: same
       // session, same askuser_answer resume the side panel uses — no side panel needed (req 9).
       if (!sender.tab?.id) throw new Error("无法识别当前页面");
       const tabId = sender.tab.id;
+      await loadGroupAssistantContexts();
+      assertControlAllowed(tabId);
       const sessionId = await getBotSessionForTab(tabId);
       if (!sessionId) throw new Error("会话已结束，请重新发起任务");
       const toolCallId = String(msg.toolCallId || "");
@@ -1524,21 +1555,51 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const client = await getBotBaClient();
       let preSend = null;
       try { preSend = JSON.stringify(await client.sessions.getMessages(sessionId)); } catch {}
-      await client.chat.send(sessionId, String(msg.answerText || ""), {
+      await runWithControl(tabId, () => client.chat.send(sessionId, String(msg.answerText || ""), {
         mode: "executing",
         askuserAnswer: {
           tool_call_id: toolCallId,
           selections: msg.selections && typeof msg.selections === "object" ? msg.selections : {},
           custom: msg.custom && typeof msg.custom === "object" ? msg.custom : {},
         },
-      });
-      startBotTaskPolling(tabId, sessionId, client, preSend);
+      }));
+      assertControlAllowed(tabId);
+      startBotTaskPolling(sessionId, client, preSend);
       sendResponse({ success: true, sessionId });
+    } else if (msg.type === "sidepanel:sendMessage" || msg.type === "sidepanel:command") {
+      await scopeChanges;
+      const context = await getCurrentGroupAssistantContext();
+      const sessionId = msg.type === "sidepanel:command" ? msg.payload?.session_id : msg.sessionId;
+      if (!context?.sessionId || context.sessionId !== sessionId) throw new Error("当前页面已不属于此任务");
+      const tabId = context.activeTabId;
+      const ack = await runWithControl(tabId, async () => {
+        if (msg.type === "sidepanel:sendMessage") {
+          const client = await getBotBaClient();
+          assertControlAllowed(tabId);
+          return client.chat.send(sessionId, msg.message, {
+            model: msg.model, browserSafetyContext: buildBrowserRuntimeContext(sessionId),
+          });
+        }
+        const allowed = ["chat:send", "chat:append", "chat:queue:update", "chat:queue:reorder", "chat:queue:cancel", "chat:queue:deliver", "chat:queue:resume"];
+        if (!allowed.includes(msg.event)) throw new Error("不支持的聊天操作");
+        const client = await getBotBaClient();
+        const auth = await refreshAuth(false);
+        const config = auth ? { auth } : await getConfig();
+        assertControlAllowed(tabId);
+        return sendSocketCommand(client.baseUrl, config.auth?.accessToken, msg.event, msg.payload);
+      });
+      sendResponse({ success: true, ack });
     } else if (msg.type === "sidepanel:bindCurrentTab") {
       const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
       if (!tab?.id || !msg.sessionId) throw new Error("无法绑定当前页面");
+      await loadGroupAssistantContexts();
+      assertControlAllowed(tab.id);
       await bindSessionToTab(tab.id, msg.sessionId, tab);
       sendResponse({ success: true, tabId: tab.id, title: tab.title, url: tab.url, connected: wsState === "connected" });
+    } else if (msg.type === "browser:nameTaskGroup") {
+      const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      await nameTaskGroup(tab?.id, msg.title);
+      sendResponse({ success: true });
     } else if (msg.type === "sidepanel:getGroupAssistantContext") {
       const context = await getCurrentGroupAssistantContext();
       sendResponse({ success: true, context });
@@ -1573,7 +1634,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         for (const id of ctx?.tabIds || []) affectedTabIds.add(Number(id));
       }
       for (const tabId of tabIds) {
-        await userUnbind(tabId);
+        await endBrowserConversation(tabId);
       }
       for (const id of affectedTabIds) {
         try { await syncBotOverlayForTab(id); } catch {}
@@ -1595,10 +1656,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       try {
         tab = await chrome.tabs.get(msg.tabId);
       } catch {}
+      await loadGroupAssistantContexts();
+      assertControlAllowed(msg.tabId);
       await bindSessionToTab(msg.tabId, msg.sessionId, tab);
       sendResponse({ success: true });
     } else if (msg.type === "popup:unbindTab") {
-      await userUnbind(msg.tabId);
+      await endBrowserConversation(msg.tabId);
       sendResponse({ success: true });
     }
   })().catch((error) => {
@@ -1609,7 +1672,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
 // ===== 以下为沿用 pi-browser-agent 的执行层（CDP + 注入脚本） =====
 
-async function ensureTabGroup(tabId, existingGroupId = undefined) {
+async function ensureTabGroup(tabId, existingGroupId = undefined, title = "浏览器任务") {
   try {
     let targetGroupId = existingGroupId;
     if (targetGroupId !== undefined && targetGroupId !== null) {
@@ -1623,11 +1686,11 @@ async function ensureTabGroup(tabId, existingGroupId = undefined) {
       tabIds: tabId,
       groupId: targetGroupId !== undefined ? Number(targetGroupId) : undefined,
     });
-    await chrome.tabGroups.update(groupId, { title: "🤖 Blade", color: "purple", collapsed: false });
+    await chrome.tabGroups.update(groupId, { title, color: "purple", collapsed: false });
     return groupId;
   } catch (e) {
     console.warn("Tab group error:", e);
-    return `fallback-${tabId}`;
+    throw new Error("无法建立任务标签组，请在普通浏览器窗口中重试");
   }
 }
 

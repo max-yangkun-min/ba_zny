@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import type { BladeClient } from "../src/blade-client"
+import { BladeClient } from "../src/blade-client"
 import type { TurnProjection } from "../src/schemas/projection"
 import { AgentSession, type SessionRuntime } from "../src/session/agent-session"
 import { SessionHub } from "../src/session/hub"
@@ -104,6 +104,8 @@ class QueueSocket {
 
 function makeClient(socket: QueueSocket, turns: TurnProjection[] = []): BladeClient {
   return {
+    options: { baseUrl: "http://test.local" },
+    requestCommand: BladeClient.prototype.requestCommand,
     socket: () => socket,
     sessions: {
       getSessionTurnIndex: vi.fn(async () => ({ sessionId: "s1", items: [] })),

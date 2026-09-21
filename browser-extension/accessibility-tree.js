@@ -1508,6 +1508,14 @@
           if (type) line += ` type="${type}"`;
           const ph = el.getAttribute("placeholder");
           if (ph) line += ` placeholder="${ph}"`;
+          // Accessible names describe the field, not its current value. Preserve manual edits
+          // in a fresh read while retaining the existing sensitive-field redaction boundary.
+          if (["input", "textarea"].includes(el.tagName.toLowerCase()) &&
+              !isSensitive(el) && !["checkbox", "radio", "file"].includes(el.type)) {
+            const value = String(el.value || "").replace(/\s+/g, " ");
+            line += ` value="${escapeAttr(value.slice(0, 200))}"`;
+            if (value.length > 200) line += " value_truncated";
+          }
           if (el.tagName.toLowerCase() === "select" && !isSensitive(el)) {
             const selected =
               el.querySelector("option[selected]") || el.options[el.selectedIndex];

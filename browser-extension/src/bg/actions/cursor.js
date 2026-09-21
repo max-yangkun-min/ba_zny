@@ -1,3 +1,4 @@
+import { executeScript } from "../control.js";
 // 动作公共依赖：ref → 坐标解析、幻影光标移动。
 // 拆分自 background.js（见 docs/specs/260710-browser-control-optimization/background-refactor-plan.md）。
 // click/drag/scroll/upload/type 等动作共用。
@@ -6,7 +7,7 @@ import { updateCursor } from "../indicators.js";
 
 /** 解析 ref 元素的可点击坐标（含上传按钮拦截、可见性/遮挡校验）。自包含注入脚本。 */
 export async function getElementCoords(tabId, refId, options = {}) {
-  const results = await chrome.scripting.executeScript({
+  const results = await executeScript({
     target: { tabId },
     func: (refId, options) => {
       const el = window.__piElementMap[refId]?.deref();
@@ -130,7 +131,7 @@ export async function moveCursorToUploadTarget(tabId, refId) {
   if (!refId) return null;
   const parsed = parseFrameRef(refId);
   try {
-    const result = await chrome.scripting.executeScript({
+    const result = await executeScript({
       target: { tabId, ...parsed.target },
       func: (refId) => {
         const root = window.__piElementMap[refId]?.deref();
@@ -193,7 +194,7 @@ export async function moveCursorToUploadTarget(tabId, refId) {
 /** 把光标移到当前聚焦元素中心。 */
 export async function moveCursorToFocusedElement(tabId) {
   try {
-    const result = await chrome.scripting.executeScript({
+    const result = await executeScript({
       target: { tabId },
       func: () => {
         const el = document.activeElement;

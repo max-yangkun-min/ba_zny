@@ -1,3 +1,4 @@
+import { executeScript } from "../control.js";
 // 动作：表单选择类交互——select（原生/自定义下拉、autocomplete 兜底）、
 // fill（文本框/contenteditable 富文本，需求 4 富文本输入落点）、choose（单选/多选/评分/树/穿梭框等）。
 // 拆分自 background.js（见 docs/specs/260710-browser-control-optimization/background-refactor-plan.md）。
@@ -10,7 +11,7 @@ export async function executeSelect(tabId, args) {
   if (!args.ref_id) return { error: "select requires ref_id", code: "element_not_found" };
   await moveCursorToRef(tabId, args.ref_id);
   const parsed = parseFrameRef(args.ref_id);
-  const result = await chrome.scripting.executeScript({
+  const result = await executeScript({
     target: { tabId, ...parsed.target },
     func: async (refId, selectorArgs) => {
       const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -301,7 +302,7 @@ export async function executeFill(tabId, args) {
 
   const parsed = parseFrameRef(args.ref_id);
   const scriptArgs = [parsed.refId, String(args.text), Boolean(args.append)];
-  const prepare = await chrome.scripting.executeScript({
+  const prepare = await executeScript({
     target: { tabId, ...parsed.target },
     func: (refId, text, append) => {
       const el = window.__piElementMap[refId]?.deref();
@@ -420,7 +421,7 @@ export async function executeFill(tabId, args) {
     await sleep(100);
   }
 
-  const verify = await chrome.scripting.executeScript({
+  const verify = await executeScript({
     target: { tabId, ...parsed.target },
     func: (refId) => {
       const el = window.__piElementMap[refId]?.deref();
@@ -516,7 +517,7 @@ export async function executeChoose(tabId, args) {
   const parsed = parseFrameRef(args.ref_id || "");
   await moveCursorToRef(tabId, args.ref_id);
   const target = parsed.target.frameIds ? { tabId, ...parsed.target } : { tabId };
-  const result = await chrome.scripting.executeScript({
+  const result = await executeScript({
     target,
     func: async (refId, optionText) => {
       const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -813,13 +814,13 @@ export async function executeChoose(tabId, args) {
 async function findChoiceCandidatesAcrossFrames(tabId, optionText) {
   let results;
   try {
-    results = await chrome.scripting.executeScript({
+    results = await executeScript({
       target: { tabId, allFrames: true },
       func: findChoiceCandidatesInFrame,
       args: [optionText],
     });
   } catch {
-    results = await chrome.scripting.executeScript({
+    results = await executeScript({
       target: { tabId },
       func: findChoiceCandidatesInFrame,
       args: [optionText],

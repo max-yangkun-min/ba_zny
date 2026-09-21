@@ -181,19 +181,7 @@ export class SessionHub {
         // biome-ignore lint/suspicious/noExplicitAny: 泛化 emit，事件名由调用方保证
         ;(this.client.socket() as any).emit(event, data)
       },
-      emitWithAck: (event, data, timeoutMs) =>
-        new Promise((resolve, reject) => {
-          // biome-ignore lint/suspicious/noExplicitAny: 泛化 emit，事件名由调用方保证
-          ;(this.client.socket() as any)
-            .timeout(timeoutMs)
-            .emit(event, data, (err: Error | null, response?: Record<string, unknown>) => {
-              if (err) {
-                reject(err)
-                return
-              }
-              resolve(response)
-            })
-        }),
+      emitWithAck: (event, data, timeoutMs) => this.client.requestCommand(event, data as Record<string, unknown>, timeoutMs),
       ensureConnected: () => this.ensureConnected(),
       fetchTurnsPage: (sessionId, query, init) =>
         this.client.sessions.getSessionTurnsPage(sessionId, query, init),

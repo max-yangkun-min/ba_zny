@@ -1,3 +1,4 @@
+import { assertControlAllowed, expectAgentInput } from "./control.js";
 // Chrome DevTools Protocol 附着与调用封装。
 // 拆分自 background.js（见 docs/specs/260710-browser-control-optimization/background-refactor-plan.md）。
 // 需求 5（CDP 调用超时）与需求 8（附着态校验 / already-attached 诊断）的落点。
@@ -31,17 +32,25 @@ export async function detachDebugger(tabId) {
 }
 
 export async function cdp(tabId, method, params = {}, { timeout = CDP_COMMAND_TIMEOUT_MS } = {}) {
+  assertControlAllowed(tabId);
   let timedOut = false;
-  const send = async () => {
+  const dispatch = async () => {
+    await attachDebugger(tabId);
+    assertControlAllowed(tabId);
+    const clearExpected = await expectAgentInput(tabId, method, params);
     try {
-      await attachDebugger(tabId);
+      assertControlAllowed(tabId);
       return await chrome.debugger.sendCommand({ tabId }, method, params);
-    } catch (e) {
-      // debugger 被 detach（比如页面导航），尝试重新 attach
+    } finally { await clearExpected(); }
+  };
+  const send = async () => {
+    try { return await dispatch(); }
+    catch (e) {
+      // Navigation can detach the debugger; retry only while control is still granted.
       if (!timedOut && (String(e).includes("Detached") || String(e).includes("not attached"))) {
         debuggerAttached.delete(tabId);
-        await attachDebugger(tabId);
-        return await chrome.debugger.sendCommand({ tabId }, method, params);
+        assertControlAllowed(tabId);
+        return await dispatch();
       }
       throw e;
     }

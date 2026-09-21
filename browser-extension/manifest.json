@@ -48,7 +48,7 @@
 
   "content_scripts": [
     {
-      "js": ["aria-engine.js", "accessibility-tree.js"],
+      "js": ["control-input.js", "aria-engine.js", "accessibility-tree.js"],
       "matches": ["<all_urls>"],
       "run_at": "document_start",
       "all_frames": true

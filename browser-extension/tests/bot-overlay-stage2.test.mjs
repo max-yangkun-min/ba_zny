@@ -269,17 +269,7 @@ assert.match(
   "the bot overlay ids must sit inside the same skip-selector as the 1.0 overlay",
 );
 
-// stopping the agent must also cancel the in-page bot task, before the binding is cleared
-assert.match(
-  background,
-  /msg\.type === "STOP_AGENT"[\s\S]*stopBotTask\(tabId\)[\s\S]*userUnbind\(tabId\)/s,
-  "STOP_AGENT should cancel the bot task before userUnbind clears the session binding",
-);
-assert.match(
-  background,
-  /async function stopBotTask\(tabId\)[\s\S]*stopBotTaskPolling\(tabId\)[\s\S]*client\.chat\.stop\(sessionId\)/s,
-  "stopBotTask should stop the poller and cancel the running chat via the REST stop endpoint",
-);
+// Pause/end behavior is exercised through real background handlers in bg-control.test.mjs.
 
 // --- phase 6 (方案 B): in-page high-risk confirmation via AskUserQuestion resume, no side panel ---
 

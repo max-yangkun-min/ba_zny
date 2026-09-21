@@ -437,16 +437,6 @@ assert.match(
   /updateCurrentGroupAssistantSession[\s\S]*sidepanel:updateGroupAssistantSession/s,
   "extension chat adapter should write the first real session id back to the group assistant context",
 );
-assert.match(
-  sidepanelChatAdapterTs,
-  /sendBrowserExtensionMessage[\s\S]*\/api\/browser-extension\/sessions\/.*\/send/s,
-  "extension chat adapter should send the first temp-state message after creating the real BA session",
-);
-assert.match(
-  sidepanelChatAdapterTs,
-  /sendBrowserExtensionMessage[\s\S]*browser_safety_context:\s*buildBrowserRuntimeContext\(sessionId\)/,
-  "extension first-message route should inject browser runtime context without changing the displayed user message",
-);
 assert.doesNotMatch(
   sidepanelChatAdapterTs,
   /listBrowserExtensionSessions|restoreSessionTab/,
@@ -622,16 +612,8 @@ assert.doesNotMatch(
   /chrome\.(debugger|scripting|webNavigation)|captureVisibleTab|executeScript/,
   "sidepanel must not directly read pages, capture screenshots, attach debugger, or inject scripts",
 );
-assert.match(
-  background,
-  /if \(action !== "open" && tabId !== undefined && bindings\[tabId\] === undefined\)/,
-  "background should reject non-open browser actions for unbound tabs",
-);
-assert.match(
-  background,
-  /action === "open"[\s\S]*attachOpenedTabToSessionGroup/s,
-  "background should attach agent-opened tabs to the current assistant group in MVP",
-);
+// Unbound tabs, including late open commands, are exercised by bg-control.test.mjs.
+
 assert.doesNotMatch(
   sidepanelHtml,
   /id="session-list"/,
@@ -702,45 +684,20 @@ assert.match(
   /sidepanel:setServerUrl[\s\S]*clearServerScopedSessionState[\s\S]*syncBotOverlaysForTabs/,
   "sidepanel and popup server changes should share the same session-state cleanup",
 );
-assert.match(
-  background,
-  /attachOpenedTabToSessionGroup[\s\S]*openSidePanelForGroupTab/s,
-  "agent-opened tabs should enable and show the same group side panel content",
-);
+
 assert.ok(
   manifest.permissions.includes("webNavigation"),
   "manifest should request webNavigation so agent-opened tabs can be detected reliably",
 );
-assert.match(
-  background,
-  /PENDING_NAVIGATION_ACTION_TTL_MS[\s\S]*recordPendingNavigationAction[\s\S]*consumePendingNavigationAction/s,
-  "background should keep a short pending agent-action window for new-tab inheritance",
-);
+
 assert.match(
   backgroundModules,
   /items = computeItems\(\)[\s\S]*match = matchOption\(items\)[\s\S]*if \(match\) break/,
   "custom select polling should wait for the requested option instead of stopping at unrelated options",
 );
-assert.match(
-  background,
-  /schedulePendingNavigationCleanup[\s\S]*hasPendingOpenedTabCandidate[\s\S]*pendingNavigationActions\.delete/s,
-  "background should clear settled pending tab-open actions so manual tabs are not misclassified as agent-opened",
-);
-assert.match(
-  background,
-  /settled_at[\s\S]*USER_PAGE_INTERACTION[\s\S]*occurredAt > pending\.settled_at[\s\S]*pendingNavigationActions\.delete/s,
-  "a real user interaction after an agent action settles should cancel delayed tab takeover",
-);
-assert.match(
-  visualIndicator,
-  /event\.isTrusted[\s\S]*USER_PAGE_INTERACTION[\s\S]*pointerdown[\s\S]*keydown/s,
-  "the page should report trusted pointer and keyboard interactions for tab-takeover attribution",
-);
-assert.match(
-  background,
-  /chrome\.webNavigation\.onCreatedNavigationTarget\.addListener[\s\S]*maybeAttachAgentOpenedTab/s,
-  "background should use webNavigation created-navigation-target events for agent-opened tabs",
-);
+
+// Human input and delayed takeover cancellation are covered by the control behavior tests.
+
 assert.match(
   background,
   /async function buildRegisterBindings[\s\S]*activeTabId[\s\S]*registeredGroups[\s\S]*return entries/s,
@@ -751,21 +708,9 @@ assert.match(
   /auth_ok[\s\S]*buildRegisterBindings\(\)[\s\S]*type: "register"/,
   "background auth reconnect should use active-tab-only register entries",
 );
-assert.match(
-  background,
-  /chrome\.tabs\.onCreated\.addListener[\s\S]*openerTabId[\s\S]*maybeAttachAgentOpenedTab/s,
-  "background should fall back to tabs.onCreated openerTabId for agent-opened tabs",
-);
-assert.match(
-  background,
-  /getSidePanelKeepOpenContext[\s\S]*getPendingAgentOpenedTabContext\(tabId\)[\s\S]*syncSidePanelForActiveTab[\s\S]*if \(keepOpenContext\)[\s\S]*enabled:\s*true/s,
-  "pending agent-opened tabs should keep the side panel enabled while the new page is still loading",
-);
-assert.match(
-  background,
-  /maybeAttachAgentOpenedTab[\s\S]*attachOpenedTabToSessionGroup[\s\S]*bindSessionToTab/s,
-  "agent-opened tabs should inherit the session group and switch the server active binding",
-);
+
+
+
 assert.match(
   sidepanelReactTsx,
   /function PendingTabChat[\s\S]*ChatInput|ChatInput[\s\S]*function PendingTabChat/s,
@@ -792,42 +737,42 @@ assert.match(
   "bound-session sidepanel chat should keep using the generic BA ChatView so UI, thinking, tools, and AskUser rendering stay unchanged",
 );
 assert.match(
-  sidepanelChatAdapterTs,
+  background,
   /必须先面向当前网页完成|不得用本地文件替代|当前页面不可编辑/,
   "browser runtime context should make current-page editing a product rule instead of a weak preference",
 );
 assert.match(
-  sidepanelChatAdapterTs,
+  background,
   /blade browser --help[\s\S]*不要凭记忆调用 blade browser/,
   "browser runtime context should force the assistant to inspect command help before the first browser operation",
 );
 assert.match(
-  sidepanelChatAdapterTs,
+  background,
   /blade browser status[\s\S]*blade browser read --filter all/,
   "browser runtime context should require status and full page read before deciding how to handle the first request",
 );
 assert.match(
-  sidepanelChatAdapterTs,
+  background,
   /完成启动协议前[\s\S]*AskUserQuestion[\s\S]*Write/,
   "browser runtime context should prevent asking questions or writing files before reading the current page",
 );
 assert.match(
-  sidepanelChatAdapterTs,
+  background,
   /本会话所有后续请求[\s\S]*可能关联当前网页[\s\S]*先感知网页状态再决策/,
   "browser runtime context should carry the browser assistant rules across later turns",
 );
 assert.match(
-  sidepanelChatAdapterTs,
+  background,
   /click\/type\/fill\/select\/press[\s\S]*可读方式验证[\s\S]*read --filter all/,
   "browser runtime context should emphasize readable verification after each page-changing action",
 );
 assert.match(
-  sidepanelChatAdapterTs,
+  background,
   /多列|弹窗|旧 ref|不要手动补偿侧边栏/,
   "browser runtime context should guide multi-column refs and popup recovery without manual sidepanel coordinate compensation",
 );
 assert.match(
-  sidepanelChatAdapterTs,
+  background,
   /--screenshot-coordinates[\s\S]*--expect-text[\s\S]*裸 x\/y 始终是 viewport 坐标/,
   "browser runtime context should require explicit screenshot coordinates while keeping bare viewport coordinates stable",
 );

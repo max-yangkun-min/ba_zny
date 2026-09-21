@@ -1,3 +1,4 @@
+import { executeScript } from "../control.js";
 // 动作：文件上传（经 CDP DOM.setFileInputFiles 写入 input[type=file]，含路径安全校验与回读验证）。
 // 拆分自 background.js（见 docs/specs/260710-browser-control-optimization/background-refactor-plan.md）。
 import { parseFrameRef } from "../util.js";
@@ -21,7 +22,7 @@ export async function executeUpload(tabId, args) {
   const visualTarget = await moveCursorToUploadTarget(tabId, refId);
 
   const parsed = parseFrameRef(refId);
-  const targetResult = await chrome.scripting.executeScript({
+  const targetResult = await executeScript({
     target: { tabId, ...parsed.target },
     func: (refId) => {
       const root = window.__piElementMap[refId]?.deref();
@@ -59,14 +60,14 @@ export async function executeUpload(tabId, args) {
     return { error: "文件上传失败：" + message, code };
   } finally {
     try {
-      await chrome.scripting.executeScript({
+      await executeScript({
         target: { tabId, ...parsed.target },
         func: () => document.querySelectorAll('input[type="file"][data-blade-upload-target="true"]').forEach((node) => node.removeAttribute("data-blade-upload-target")),
       });
     } catch {}
   }
 
-  const verify = await chrome.scripting.executeScript({
+  const verify = await executeScript({
     target: { tabId, ...parsed.target },
     func: async (refId, expectedPath) => {
       const root = window.__piElementMap[refId]?.deref();
@@ -115,7 +116,7 @@ export async function executeUpload(tabId, args) {
       code: "upload_failed",
     };
   }
-  await chrome.scripting.executeScript({
+  await executeScript({
     target: { tabId, ...parsed.target },
     func: (refId) => {
       const root = window.__piElementMap[refId]?.deref();
@@ -135,7 +136,7 @@ export async function executeUpload(tabId, args) {
 
 async function clearUploadedInput(tabId, parsed) {
   try {
-    await chrome.scripting.executeScript({
+    await executeScript({
       target: { tabId, ...parsed.target },
       func: (refId) => {
         const root = window.__piElementMap[refId]?.deref();

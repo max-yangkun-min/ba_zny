@@ -1,3 +1,4 @@
+import { executeScript } from "../control.js";
 // 动作：点击（ref 点击 / 坐标点击，含命中校验与控制层拦截）。
 // 拆分自 background.js（见 docs/specs/260710-browser-control-optimization/background-refactor-plan.md）。
 // 需求 1（坐标点击准确）/需求 9.10（click 内 rect 回退）的落点。
@@ -28,7 +29,7 @@ async function resolveActionableCoords(tabId, refId, { timeout = ACTIONABLE_TIME
 
 /** 坐标落在 Blade 控制层上时拦截。 */
 export async function rejectIfBladeOverlayAt(tabId, x, y) {
-  const result = await chrome.scripting.executeScript({
+  const result = await executeScript({
     target: { tabId },
     func: (x, y) => {
       const hit = document.elementFromPoint(x, y);
@@ -58,7 +59,7 @@ export async function executeClick(tabId, args) {
     if (args.ref_id) {
       const parsed = parseFrameRef(args.ref_id);
       if (parsed.target.frameIds) {
-        const result = await chrome.scripting.executeScript({
+        const result = await executeScript({
           target: { tabId, ...parsed.target },
           func: (refId) => {
             const clickablePointForRef = (refId) => {

@@ -40,6 +40,8 @@ export interface BladeClientOptions {
   socketToken?: string | (() => string | null | undefined)
   /** login() 取得的令牌存放位置，默认 "local"（localStorage，刷新页面不掉登录）。 */
   tokenStorage?: TokenStorageMode
+  /** Host-owned command transport; event subscriptions stay on the normal socket. */
+  commandTransport?: (event: string, payload: Record<string, unknown>, send: () => Promise<Record<string, unknown>>) => Promise<Record<string, unknown>>
   fetchImpl?: typeof fetch
   onRefreshSuccess?: () => void | Promise<void>
 }
@@ -187,6 +189,17 @@ export class BladeClient {
       })
     }
     return this.socketInstance
+  }
+
+  requestCommand(event: string, payload: Record<string, unknown>, timeoutMs: number): Promise<Record<string, unknown>> {
+    const send = () => new Promise<Record<string, unknown>>((resolve, reject) => {
+      // biome-ignore lint/suspicious/noExplicitAny: event names are supplied by the typed session API
+      ;(this.socket() as any).timeout(timeoutMs).emit(event, payload, (error: Error | null, ack?: Record<string, unknown>) => {
+        if (error) reject(error)
+        else resolve(ack ?? {})
+      })
+    })
+    return this.options.commandTransport?.(event, payload, send) ?? send()
   }
 
   async json<T>(method: HttpMethod, path: string, body?: unknown): Promise<T> {

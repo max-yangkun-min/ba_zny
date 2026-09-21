@@ -139,3 +139,25 @@ describe("会话历史定位接口", () => {
     expect(urls[1]).toBe("https://blade.example.com/api/sessions/s1/turn-index")
   })
 })
+
+
+describe("host command transport", () => {
+  it("routes sends and queue operations through the host and preserves their acknowledgements", async () => {
+    const ack = { status: "accepted" }
+    const transport = vi.fn(async () => ack)
+    const client = new BladeClient({ baseUrl: "http://example.test", commandTransport: transport })
+    const socket = vi.spyOn(client, "socket")
+    for (const event of ["chat:send", "chat:append", "chat:queue:resume"]) {
+      await expect(client.requestCommand(event, { session_id: "s" }, 100)).resolves.toBe(ack)
+      expect(transport).toHaveBeenLastCalledWith(event, { session_id: "s" }, expect.any(Function))
+    }
+    expect(socket).not.toHaveBeenCalled()
+  })
+
+  it("propagates takeover rejection instead of falling back to the socket", async () => {
+    const client = new BladeClient({ baseUrl: "http://example.test", commandTransport: async () => { throw new Error("paused") } })
+    const socket = vi.spyOn(client, "socket")
+    await expect(client.requestCommand("chat:send", {}, 100)).rejects.toThrow("paused")
+    expect(socket).not.toHaveBeenCalled()
+  })
+})

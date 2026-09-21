@@ -12,6 +12,7 @@ import { SidePanelApp } from "./SidePanelApp"
 import {
   getCachedExtensionAccessToken,
   getExtensionState,
+  sendBrowserCommand,
   refreshExtensionAccessToken,
   subscribeExtensionStateChanged,
 } from "./extension-chat-adapter"
@@ -22,6 +23,7 @@ async function boot() {
   await refreshExtensionAccessToken(false).catch(() => null)
   const client = bootstrapBladeClient({
     baseUrl: state.serverUrl,
+    commandTransport: sendBrowserCommand,
     token: () => getCachedExtensionAccessToken(),
     onRefreshSuccess: async () => {
       await refreshExtensionAccessToken(true)
@@ -59,8 +61,8 @@ async function boot() {
       // 否则：登出重建时新 AgentSocket 会解析到尚未清掉的旧 token 而以上一个用户身份重连；登录重建
       // 时又会解析不到刚拿到的 token 而不连接。
       await refreshExtensionAccessToken(false).catch(() => null)
-      // 任一 auth 转变都要重建 socket bridge：扩展的 chat 发送走 REST（sendBrowserExtensionMessage），
-      // 不经装配层的 getSocket().send，所以不会触发 AgentSocket 的惰性 _ensureConnected。登出态
+      // 任一 auth 转变都要重建 socket bridge：首条消息由后台发送，
+      // 不会触发侧栏 AgentSocket 的惰性 _ensureConnected。登出态
       // 打开侧边栏时 socket 无 token、autoConnect:false；登录后若不重建，socket 永不连接，侧边栏会漏掉
       // chat:start/patch/end 直到重载。登出转变则要 destroy 旧的已鉴权连接。auth 转变是罕见的刻意
       // 操作，不会重蹈普通 token 刷新频繁 reconnect 的覆辙。

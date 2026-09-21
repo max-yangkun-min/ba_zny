@@ -1,3 +1,4 @@
+import { executeScript } from "../control.js";
 // 动作：文本输入（type）与按键（key）。
 // 拆分自 background.js（见 docs/specs/260710-browser-control-optimization/background-refactor-plan.md）。
 // 需求 4（富文本光标驱动输入）与需求 9（组合键）的落点。
@@ -28,7 +29,7 @@ export async function executeType(tabId, args) {
   if (args.ref_id) {
     await moveCursorToRef(tabId, args.ref_id);
     const parsed = parseFrameRef(args.ref_id);
-    const result = await chrome.scripting.executeScript({
+    const result = await executeScript({
       target: { tabId, ...parsed.target },
       func: (refId, text, clearFirst) => {
         const el = window.__piElementMap[refId]?.deref();

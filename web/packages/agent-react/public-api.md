@@ -382,6 +382,7 @@ models: ModelsResource
 onSocketReplaced: (listener: () => void) => () => void
 options: BladeClientOptions
 plugins: PluginsResource
+requestCommand: (event: string, payload: Record<string, unknown>, timeoutMs: number) => Promise<Record<string, unknown>>
 responseFromInit: (path: string, init?: RequestInit) => Promise<Response>
 sessions: SessionsResource
 setBaseUrl: (baseUrl: string) => void
@@ -397,6 +398,7 @@ token: string | null
 
 ```ts
 baseUrl: string
+commandTransport: ((event: string, payload: Record<string, unknown>, send: () => Promise<Record<string, unknown>>) => Promise<Record<string, unknown>>) | undefined
 fetchImpl: { (input: RequestInfo | URL, init?: RequestInit): Promise<Response>; (input: string | URL | Request, init?: RequestInit): Promise<Response>; } | undefined
 onRefreshSuccess: (() => void | Promise<void>) | undefined
 socketToken: string | (() => string | null | undefined) | undefined
@@ -908,6 +910,7 @@ createSocket: (options: CreateSocketOptions) => TypedSocket
 baseUrl: string
 path: string | undefined
 token: string | (() => string | null | undefined) | undefined
+transports: ("polling" | "websocket")[] | undefined
 ```
 
 ## `CurrentPlanPanel` (function)

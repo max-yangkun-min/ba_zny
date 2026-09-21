@@ -6,6 +6,8 @@ export type TypedSocket = Socket<ServerToClientEvents, ClientToServerEvents>
 
 export interface CreateSocketOptions extends AuthOptions {
   baseUrl: string
+  /** MV3 service workers have WebSocket but no XMLHttpRequest. */
+  transports?: ("polling" | "websocket")[]
   path?: string
 }
 
@@ -14,6 +16,7 @@ export function createSocket(options: CreateSocketOptions): TypedSocket {
   return io(options.baseUrl, {
     path: options.path ?? "/socket.io",
     withCredentials: true,
+    ...(options.transports ? { transports: options.transports } : {}),
     query: token ? { token } : undefined,
     auth:
       typeof options.token === "function"

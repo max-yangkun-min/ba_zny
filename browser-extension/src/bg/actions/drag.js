@@ -1,3 +1,4 @@
+import { executeScript } from "../control.js";
 // 动作：拖拽（仅坐标模式，CDP 鼠标拖拽为主、DOM pointer/HTML5 拖拽为兜底，含排序命中校验）。
 // 拆分自 background.js（见 docs/specs/260710-browser-control-optimization/background-refactor-plan.md）。
 import { sleep, parseFrameRef } from "../util.js";
@@ -136,7 +137,7 @@ async function resolveViewportPoint(tabId, spec) {
     return { point, hit, viewport_metrics: metrics, coordinate_epoch: await getCoordinateEpoch(tabId), coordinate_space: "viewport_css_pixel", source: "frame_ref", refId: spec.refId };
   }
 
-  const results = await chrome.scripting.executeScript({
+  const results = await executeScript({
     target: { tabId },
     func: async (spec) => {
       const controlSelector = "#pi-stop-container, #pi-stop-button, #pi-phantom-cursor, #pi-cursor, #pi-agent-intent-bubble";
@@ -383,7 +384,7 @@ async function resolveViewportPoint(tabId, spec) {
 
 async function getCoordinateEpoch(tabId) {
   try {
-    const results = await chrome.scripting.executeScript({
+    const results = await executeScript({
       target: { tabId },
       func: () => {
         if (!window.__bladeCoordinateTrackerInstalled) {
@@ -594,7 +595,7 @@ async function performDomPointerDrag(tabId, sourceRef, targetRef, from, to, step
     if (parsedSource.target.frameIds || parsedTarget.target.frameIds) {
       return { ...attempt, ok: false, error: "frame refs not supported by dom pointer strategy" };
     }
-    const result = await chrome.scripting.executeScript({
+    const result = await executeScript({
       target: { tabId },
       func: (sourceRef, targetRef, from, to, steps) => {
         const source = sourceRef ? window.__piElementMap[sourceRef]?.deref() : document.elementFromPoint(from.x, from.y);
@@ -672,7 +673,7 @@ export function activationPoint(from, to) {
 async function getDragOrderSignatureFromPoint(tabId, x, y) {
   if (!Number.isFinite(Number(x)) || !Number.isFinite(Number(y))) return null;
   try {
-    const results = await chrome.scripting.executeScript({
+    const results = await executeScript({
       target: { tabId },
       func: (x, y) => {
         const el = document.elementFromPoint(x, y);

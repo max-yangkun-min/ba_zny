@@ -1144,25 +1144,20 @@ export class AgentSocket {
         this.pendingReplayMessages.delete(sessionId)
         this.pendingReplayModes.delete(sessionId)
         this.pendingReplayKbIds.delete(sessionId)
-        this.socket.emit(
-          "chat:send",
-          {
-            session_id: sessionId,
-            message,
-            mode,
-            client_request_id: this.pendingChatRequestIds.get(sessionId),
-            replay_decision: keepReplay ? "keep_replay" : "continue_replay",
-            kb_ids: kbIds,
-          },
-          (response: { status: string; message?: string | null }) => {
-            if (response.status === "accepted") return
-            useChatStore.getState().setStreaming(sessionId, false)
-            this._applyDesiredStreamTokens(sessionId)
-            useChatStore
-              .getState()
-              .addErrorMessage(sessionId, response.message || "消息未被服务端接受")
-          },
-        )
+        void this.client.requestCommand("chat:send", {
+          session_id: sessionId,
+          message,
+          mode,
+          client_request_id: this.pendingChatRequestIds.get(sessionId),
+          replay_decision: keepReplay ? "keep_replay" : "continue_replay",
+          kb_ids: kbIds,
+        }, 30_000).then((response) => {
+          if (response.status !== "accepted") throw new Error(typeof response.message === "string" ? response.message : "消息未被服务端接受")
+        }).catch((error) => {
+          useChatStore.getState().setStreaming(sessionId, false)
+          this._applyDesiredStreamTokens(sessionId)
+          useChatStore.getState().addErrorMessage(sessionId, error instanceof Error ? error.message : "消息未被服务端接受")
+        })
       },
     )
 
@@ -2270,19 +2265,7 @@ export class AgentSocket {
       if (this._shouldWaitForJoinBeforeSend(sessionId)) {
         await this._ensureJoined(sessionId)
       }
-      const response = await new Promise<Record<string, unknown>>((resolve, reject) => {
-        this.socket.timeout(30_000).emit(
-          "chat:send",
-          payload,
-          (error: Error | null, ack: Record<string, unknown> | undefined) => {
-            if (error) {
-              reject(error)
-              return
-            }
-            resolve(ack ?? {})
-          },
-        )
-      })
+      const response = await this.client.requestCommand("chat:send", payload, 30_000)
       if (response.status === "queued") {
         // 服务端按运行状态把这条消息改道进了等待队列：撤掉乐观消息交给队列面板。
         // ack 里的 running 是服务端判定那一刻的快照，可能已经被这期间到达的
@@ -2360,19 +2343,8 @@ export class AgentSocket {
     payload: Record<string, unknown>,
   ): Promise<QueueOperationResult> {
     this._ensureConnected()
-    return new Promise<QueueOperationResult>((resolve, reject) => {
-      this.socket.timeout(QUEUE_ACK_TIMEOUT_MS).emit(
-        event,
-        payload,
-        (error: Error | null, ack: unknown) => {
-          if (error) {
-            reject(error)
-            return
-          }
-          resolve(parseQueueAck(ack, sessionId))
-        },
-      )
-    })
+    return this.client.requestCommand(event, payload, QUEUE_ACK_TIMEOUT_MS)
+      .then((ack) => parseQueueAck(ack, sessionId))
   }
 
   /**

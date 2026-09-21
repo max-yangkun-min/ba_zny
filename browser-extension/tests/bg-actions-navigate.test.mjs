@@ -67,4 +67,11 @@ await check("executeNewTab 无 url 时用 about:blank", async () => {
   assert.deepEqual(tabsCreate, [{ url: "about:blank", active: true }]);
 });
 
+await check("executeNewTab uses the opener window even when another window is focused", async () => {
+  tabsCreate = [];
+  getResult = { status: "complete", url: "https://final", title: "T", windowId: 9 };
+  await executeNewTab({ tabId: 7, url: "https://x" });
+  assert.deepEqual(tabsCreate, [{ url: "https://x", active: true, openerTabId: 7, windowId: 9 }]);
+});
+
 console.log(`\nbg-actions-navigate: ${passed} 项全部通过`);

@@ -3,17 +3,18 @@ import { useChatStore, useSessionStore } from "#blade-agent-ui"
 import { ChatInput, ChatView, type ChatViewProps } from "#blade-agent-ui/components/chat"
 import {
   bindCurrentTab,
+  changeBrowserControl,
   createBrowserExtensionSession,
   getCurrentGroupAssistantContext,
   getCurrentPageContext,
   getExtensionState,
   loginToBA,
+  nameTaskGroup,
   logoutFromBA,
   sendBrowserExtensionMessage,
   setExtensionServerUrl,
   subscribeExtensionStateChanged,
   updateCurrentGroupAssistantSession,
-  unbindSession,
   type BrowserExtensionSession,
   type BrowserMessageOptions,
   type BrowserPageContext,
@@ -29,6 +30,7 @@ type MessageContent = Parameters<NonNullable<ChatViewProps["onBeforeSend"]>>[0]
 type BrowserSendOptions = BrowserMessageOptions
 
 export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
+  const [isControlBusy, setIsControlBusy] = useState(false)
   const [sessionId, setSessionId] = useState<string | null>(initialSessionId)
   const [extensionState, setExtensionState] = useState<ExtensionSidePanelState | null>(null)
   const [currentPage, setCurrentPage] = useState<BrowserPageContext | null>(null)
@@ -64,11 +66,11 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
         setActiveSession(context.sessionId)
       }
       setSessionId(context.sessionId)
-    } else if (context && sessionId && !context.tabIds.some((tabId) => state.bindings?.[String(tabId)] === sessionId)) {
+    } else {
       setSessionId(null)
     }
     return { state, page, context }
-  }, [sessionId, setActiveSession, upsertSession])
+  }, [setActiveSession, upsertSession])
 
   useEffect(() => {
     void refreshShellState().catch((error) => setNotice(error?.message || "加载插件状态失败"))
@@ -124,6 +126,8 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
       )
       await updateCurrentGroupAssistantSession(context.groupId, session.id)
       await bindCurrentTab(session.id)
+      const taskText = typeof message === "string" ? message : Array.isArray(message) ? message.map((part) => "text" in part ? part.text : "").join(" ") : ""
+      await nameTaskGroup(taskText)
       await sendBrowserExtensionMessage(session.id, message, { model: options.model })
       await refreshShellState()
       setNotice("已连接当前网页")
@@ -153,6 +157,9 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
 
   const beforeSend = useCallback(
     async (content: Parameters<NonNullable<ChatViewProps["onBeforeSend"]>>[0]) => {
+      const context = await getCurrentGroupAssistantContext()
+      if (!context?.sessionId || context.sessionId !== sessionId) throw new Error("当前标签已离开此任务，请在所属任务组内继续")
+      if (context?.controlPaused) throw new Error("你正在操作网页，请先点击「助手继续」")
       if (sessionId) {
         await bindCurrentTab(sessionId)
       }
@@ -169,6 +176,7 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
       const restoredSessionId = restored.context?.sessionId
       if (
         restoredSessionId &&
+        !restored.context?.controlPaused &&
         restored.page.tabId !== undefined &&
         restored.context?.tabIds.includes(restored.page.tabId) &&
         restored.state.bindings?.[String(restored.page.tabId)] !== restoredSessionId
@@ -234,6 +242,16 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
     setNotice("已切换到当前页面继续")
   }, [refreshShellState, sessionId])
 
+  const changeControl = async (action: "pauseControl" | "resumeControl" | "endConversation") => {
+    setIsControlBusy(true)
+    try {
+      await changeBrowserControl(action)
+      if (action === "endConversation") setSessionId(null)
+      await refreshShellState()
+    } catch (error) { setNotice(error instanceof Error ? error.message : "操作失败，请重试") }
+    finally { setIsControlBusy(false) }
+  }
+
   const bindings = extensionState?.bindings || {}
   const activeGroupContext =
     currentPage?.tabId !== undefined && groupContext?.tabIds.includes(currentPage.tabId) ? groupContext : null
@@ -250,6 +268,7 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
   const hasTemporaryContext = Boolean(pendingGroupContext)
   const selectedSession = groupContext?.sessionId ? sessionFromGroupContext(groupContext) : null
   const shellTitle =
+    groupContext?.taskTitle ||
     selectedSession?.intent ||
     selectedSession?.source_page?.title ||
     currentPage?.title ||
@@ -285,6 +304,25 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
             onOpenSettings={() => setSettingsOpen((v) => !v)}
           />
         )}
+        {isLoggedIn && activeGroupContext && (
+          <details className="shrink-0 border-b px-3 py-2 text-xs">
+            <summary className="cursor-pointer">{activeGroupContext.taskTitle || "浏览器任务"} · {activeGroupContext.tabIds.length} 个标签 · {activeGroupContext.controlPaused ? "你正在操作" : activeGroupContext.sessionId ? "助手可操作" : "等待任务"}</summary>
+            <ul className="max-h-40 overflow-auto pt-2">
+              {(activeGroupContext.members || []).map((member) => (
+                <li key={member.tabId} className="py-1" title={member.url}>{member.title}{member.tabId === currentPage?.tabId ? "（当前页）" : ""}{member.controllable ? "" : "（无法操作）"}</li>
+              ))}
+            </ul>
+          </details>
+        )}
+        {isLoggedIn && activeGroupContext?.sessionId && (
+          <div className="flex shrink-0 items-center gap-2 border-b px-3 py-2 text-xs">
+            <span className="min-w-0 flex-1">{activeGroupContext.controlPaused ? "整组已暂停 · 对话已保留" : "助手可操作组内页面"}</span>
+            <button type="button" disabled={isControlBusy} className="rounded border px-2 py-1 disabled:opacity-50" onClick={() => void changeControl(activeGroupContext.controlPaused ? "resumeControl" : "pauseControl")}>
+              {isControlBusy ? "正在处理…" : activeGroupContext.controlPaused ? "助手继续" : "我来操作"}
+            </button>
+            <button type="button" disabled={isControlBusy} className="rounded px-2 py-1 text-muted-foreground" onClick={() => void changeControl("endConversation")}>结束会话</button>
+          </div>
+        )}
         {!isLoggedIn ? (
           <LoginPanel
             serverUrl={extensionState?.serverUrl || ""}
@@ -304,7 +342,7 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
             inputLabel="告诉 Blade Agent 在当前页面做什么"
             onBeforeSend={beforeSend}
             onCommand={(commandId) => {
-              if (commandId === "stop-control" && sessionId) void unbindSession(sessionId)
+              if (commandId === "stop-control" && sessionId) void changeControl("pauseControl")
             }}
             classNames={{
               root: "blade-sidepanel-chat",

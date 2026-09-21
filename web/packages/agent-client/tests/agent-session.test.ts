@@ -107,6 +107,8 @@ function makeClient(
   viewerRoleBySession: Record<string, "owner" | "viewer"> = {},
 ): BladeClient {
   return {
+    options: { baseUrl: "http://test.local" },
+    requestCommand: BladeClient.prototype.requestCommand,
     socket: () => socket,
     sessions: {
       getSessionTurnsPage: vi.fn(async (sessionId: string) =>
@@ -300,6 +302,8 @@ describe("AgentSession + SessionHub", () => {
     let history = [makeTurn({ turn_id: "h1", sequence: 1, blocks: [textBlock("回复了一半")] })]
     const getSessionTurns = vi.fn(async () => projectedPage(history))
     const client = {
+      options: { baseUrl: "http://test.local" },
+      requestCommand: BladeClient.prototype.requestCommand,
       socket: () => socket,
       sessions: { getSessionTurnsPage: getSessionTurns },
     } as unknown as BladeClient
@@ -322,6 +326,8 @@ describe("AgentSession + SessionHub", () => {
     let history = [makeTurn({ turn_id: "h1", sequence: 1, blocks: [textBlock("旧消息")] })]
     const getSessionTurns = vi.fn(async () => projectedPage(history))
     const client = {
+      options: { baseUrl: "http://test.local" },
+      requestCommand: BladeClient.prototype.requestCommand,
       socket: () => socket,
       sessions: { getSessionTurnsPage: getSessionTurns },
     } as unknown as BladeClient
@@ -364,6 +370,8 @@ describe("AgentSession + SessionHub", () => {
       })
     let history: TurnProjection[] = []
     const client = {
+      options: { baseUrl: "http://test.local" },
+      requestCommand: BladeClient.prototype.requestCommand,
       socket: () => socket,
       sessions: {
         getSessionTurnsPage: vi.fn(async () => projectedPage(history)),
@@ -419,6 +427,8 @@ describe("AgentSession + SessionHub", () => {
       })
     })
     const client = {
+      options: { baseUrl: "http://test.local" },
+      requestCommand: BladeClient.prototype.requestCommand,
       socket: () => socket,
       sessions: {
         getSessionTurnsPage: getSessionTurns,
@@ -1140,6 +1150,8 @@ describe("AgentSession + SessionHub", () => {
         })
       })
       const client = {
+        options: { baseUrl: "http://test.local" },
+        requestCommand: BladeClient.prototype.requestCommand,
         socket: () => socket,
         sessions: { getSessionTurnsPage: getSessionTurns },
       } as unknown as BladeClient
@@ -2147,6 +2159,8 @@ describe("socket 实例被替换（setBaseUrl）", () => {
     let current: FakeSocket = oldSocket
     // 模拟 BladeClient.setBaseUrl：换掉 socket 实例
     const client = {
+      options: { baseUrl: "http://test.local" },
+      requestCommand: BladeClient.prototype.requestCommand,
       socket: () => current,
       sessions: {
         getSessionTurnsPage: vi.fn(async () => projectedPage([])),

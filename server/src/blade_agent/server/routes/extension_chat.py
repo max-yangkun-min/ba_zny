@@ -32,6 +32,7 @@ class ExtensionChatSendRequest(BaseModel):
     mode: str | None = "executing"
     model: str | None = None
     browser_safety_context: str | None = None
+    resume_browser: bool = False
     # 网页内直接回答 AskUserQuestion（高风险确认/澄清）时携带，语义与 Socket.IO chat:send
     # 的 askuser_answer 完全一致：{tool_call_id, selections, custom, note?}，由 engine.chat 续答挂起的问题。
     askuser_answer: dict[str, Any] | None = None
@@ -125,8 +126,13 @@ async def send_extension_chat(session_id: str, body: ExtensionChatSendRequest, r
     auth = await authenticate_request(request, allow_query_token=True)
     message = body.message
     has_resume = isinstance(body.askuser_answer, dict) and bool(body.askuser_answer)
-    # 续答时消息可为空（答案本身由 askuser_answer 承载），非续答时仍要求非空消息。
-    if not has_resume and message in ("", None, []):
+    if body.resume_browser and (
+        has_resume or message is not None or not (body.browser_safety_context or "").strip()
+    ):
+        raise HTTPException(status_code=422, detail="browser resume requires context and no user message")
+    # Explicit browser continuation has no fabricated user turn. AskUser answers
+    # remain a separate resume path; ordinary messages must still be non-empty.
+    if not has_resume and not body.resume_browser and message in ("", None, []):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="message is required")
 
     engine = get_engine()
@@ -191,31 +197,34 @@ async def send_extension_chat(session_id: str, body: ExtensionChatSendRequest, r
         )
         or auth.token
     )
-    # 续答不再前置运行协议（那是首条任务用的现场约束）；这里发送的是用户对挂起问题的回答。
-    runtime_message = message
-    if (
-        not has_resume
-        and isinstance(message, str)
-        and isinstance(body.browser_safety_context, str)
-        and body.browser_safety_context.strip()
-    ):
-        runtime_message = f"{body.browser_safety_context.strip()}\n\n{message}"
+    # Runtime notes use the standard application Context contribution. They must
+    # never be prefixed onto a user message or stored as a synthetic user turn.
+    runtime_note = body.browser_safety_context if not has_resume else None
 
     resume_answer = body.askuser_answer if has_resume else None
 
     async def _run() -> None:
         bridge = create_socket_bridge(sio, engine, session_id)
+        terminal_status: str | None = None
         try:
+            if body.resume_browser:
+                # bg already owns this continuation, so dispatch cannot overtake it.
+                await get_session_message_queue().resume(session_id)
             await engine.chat(
                 session_id,
-                runtime_message,
+                message,
+                app_runtime_note=runtime_note,
                 model_override=model_override,
                 display_message=message,
                 event_handler=bridge,
                 registry_token=registry_token,
                 askuser_answer=resume_answer,
             )
+            terminal_payload = getattr(bridge, "last_chat_end_payload", None)
+            if isinstance(terminal_payload, dict):
+                terminal_status = terminal_payload.get("status")
         except asyncio.CancelledError:
+            terminal_status = "interrupted"
             engine.stop(session_id)
             await schedule_search_index_rebuild_async(session_id)
             terminal = {"session_id": session_id, "status": "interrupted"}
@@ -223,6 +232,7 @@ async def send_extension_chat(session_id: str, body: ExtensionChatSendRequest, r
             await sio.emit("chat:end", terminal, room=status_room(session_id))
             raise
         except Exception as exc:
+            terminal_status = "failed"
             log.exception("browser extension chat failed session=%s", session_id)
             await sio.emit(
                 "system:error",
@@ -234,8 +244,13 @@ async def send_extension_chat(session_id: str, body: ExtensionChatSendRequest, r
             await sio.emit("chat:end", terminal, room=session_id)
             await sio.emit("chat:end", terminal, room=status_room(session_id))
         finally:
-            await engine.release_session_runtime_after_chat(session_id)
-            bg.pop(session_id, None)
+            try:
+                await engine.release_session_runtime_after_chat(session_id)
+            finally:
+                bg.pop(session_id, None)
+                await get_session_message_queue().on_run_finished(
+                    session_id, run_id=None, status=terminal_status,
+                )
 
     bg[session_id] = asyncio.create_task(_run())
     return JSONResponse({"ok": True, "session_id": session_id, "status": "running"}, status_code=202)

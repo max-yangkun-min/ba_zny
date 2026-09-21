@@ -500,10 +500,18 @@
         <div style="flex:1;min-width:0;">
           <div style="font-size:13px;font-weight:600;line-height:1.2;">Blade 智能体</div>
           <div style="display:flex;align-items:center;gap:6px;font-size:11.5px;color:#6b7280;margin-top:1px;">
-            <span style="width:7px;height:7px;border-radius:50%;background:#16a34a;"></span>已连接当前网页
+            <span style="width:7px;height:7px;border-radius:50%;background:#16a34a;"></span><span class="blade-bot-connection-label">已连接当前网页</span>
           </div>
         </div>
         <button class="blade-bot-collapse" title="收起" aria-label="收起助手" type="button" style="width:26px;height:26px;border:1px solid #e3e6ef;border-radius:7px;background:#fff;color:#6b7280;cursor:pointer;font-size:14px;line-height:1;">-</button>
+      </div>
+      <details class="blade-bot-scope" style="padding:8px 12px;font:12px system-ui;border-bottom:1px solid #eceef4;">
+        <summary class="blade-bot-scope-summary" style="cursor:pointer;"></summary>
+        <ul class="blade-bot-scope-members" style="margin:8px 0;padding-left:18px;max-height:160px;overflow:auto;"></ul>
+      </details>
+      <div class="blade-bot-control" style="display:flex;gap:8px;padding:8px 12px;">
+        <button class="blade-bot-toggle-control" type="button" style="flex:1;padding:7px;border:1px solid #d8dde8;border-radius:8px;background:#eef2ff;color:#3730a3;cursor:pointer;">我来操作</button>
+        <button class="blade-bot-end" type="button" style="padding:7px;border:1px solid #d8dde8;border-radius:8px;background:white;color:#6b7280;cursor:pointer;">结束会话</button>
       </div>
       <div class="blade-bot-status" role="status" style="display:none;padding:8px 12px;font-size:12px;line-height:1.5;color:#555b6e;"></div>
       <!-- result artifact card: only appears after a task produces a summary (轻量优先，无常驻建议) -->
@@ -532,6 +540,8 @@
         </button>
       </div>
     `;
+    botPanel.querySelector(".blade-bot-toggle-control").addEventListener("click", () => changeBrowserControl(botMiniDockState.controlPaused ? "browser:resumeControl" : "browser:pauseControl"));
+    botPanel.querySelector(".blade-bot-end").addEventListener("click", () => changeBrowserControl("browser:endConversation"));
     makeOverlayMovable(botPanel, botPanel.querySelector(".blade-bot-drag-handle"));
     botPanel.addEventListener("keydown", (event) => {
       if (event.key === "Escape") { event.stopPropagation(); hideBotPanel(); (botAgentActive ? botRobotBody : botMiniDock)?.focus(); }
@@ -615,6 +625,49 @@
   // Submit a task straight from the in-page panel: it runs through the exact same backend as the
   // side panel (same session, same engine.chat) via the browser-extension REST adapter — the bot
   // is just the in-page skin. The full transcript stays available by expanding the full assistant.
+  async function changeBrowserControl(type) {
+    const buttons = botPanel.querySelectorAll(".blade-bot-control button");
+    buttons.forEach((button) => { button.disabled = true; });
+    const status = botPanel.querySelector(".blade-bot-status");
+    status.style.display = "block";
+    status.textContent = type === "browser:resumeControl" ? "正在读取当前网页…" : "正在交还控制…";
+    try {
+      const response = await chrome.runtime.sendMessage({ type });
+      if (!response?.success) throw new Error(response?.error || "操作失败，请重试");
+      status.textContent = botMiniDockState.controlPaused ? "整个任务组已暂停，原对话已保留。" : "";
+    } catch (error) { status.textContent = error.message; }
+    finally { buttons.forEach((button) => { button.disabled = false; }); }
+  }
+
+  function renderBrowserControl() {
+    if (!botPanel) return;
+    const paused = Boolean(botMiniDockState.controlPaused);
+    const scope = botMiniDockState.scope;
+    const attached = Boolean(scope?.sessionId);
+    botPanel.querySelector(".blade-bot-control").style.display = attached ? "flex" : "none";
+    botPanel.querySelector(".blade-bot-scope").style.display = scope ? "block" : "none";
+    botPanel.querySelector(".blade-bot-connection-label").textContent = scope ? (paused ? "你正在操作 · 整组已暂停" : "已加入任务标签组") : "尚未加入任务";
+    botPanel.querySelector(".blade-bot-scope-summary").textContent = scope ? `${scope.taskTitle} · ${scope.members.length} 个标签 · ${paused ? "你正在操作" : attached ? "助手可操作" : "等待任务"}` : "";
+    const members = botPanel.querySelector(".blade-bot-scope-members");
+    members.replaceChildren(...(scope?.members || []).map((member) => {
+      const item = document.createElement("li");
+      item.textContent = member.title + (member.controllable ? "" : "（此页面无法操作）");
+      item.title = member.url;
+      item.style.padding = "4px 0";
+      return item;
+    }));
+    botPanel.querySelector(".blade-bot-toggle-control").textContent = paused ? "助手继续" : "我来操作";
+    const send = botPanel.querySelector(".blade-bot-send");
+    send.disabled = paused;
+    send.style.opacity = paused ? ".45" : "1";
+    send.style.cursor = paused ? "not-allowed" : "pointer";
+    botPanelInput.disabled = paused;
+    botPanelInput.placeholder = paused ? "对话已保留，点「助手继续」恢复" : "让助手在这页上做点什么...";
+    const status = botPanel.querySelector(".blade-bot-status");
+    status.style.display = paused ? "block" : "none";
+    status.textContent = paused ? "整个任务组已暂停，原对话已保留。" : "";
+  }
+
   async function submitBotPanelTask() {
     const task = String(botPanelInput?.value || "").trim();
     if (!task) {
@@ -700,7 +753,10 @@
     botMiniDockState = { ...botMiniDockState, ...state };
     const dock = ensureBotMiniDock();
     dock.style.display = controlLayerHidden ? "none" : "inline-flex";
-    if (botMiniDockState.connected) {
+    if (botMiniDockState.controlPaused) {
+      setBotMiniDockText("你正在操作 · 对话已保留");
+      setBotMiniDockDot("#d97706");
+    } else if (botMiniDockState.connected) {
       setBotMiniDockText(botTaskResultText ? (botTaskResultFailed ? "任务未完成 · 查看详情" : "任务已完成 · 查看结果") : "打开助手 · 可拖动");
       setBotMiniDockDot(botTaskResultText ? (botTaskResultFailed ? "#d97706" : "#4f46e5") : "#16a34a");
     } else if (!botMiniDockState.connecting) {
@@ -719,6 +775,7 @@
     renderBotPanelResult();
     const status = panel.querySelector(".blade-bot-status");
     if (status) status.style.display = "none";
+    renderBrowserControl();
     panel.style.display = controlLayerHidden ? "none" : "flex";
     if (!panel.style.left && botMiniDock?.offsetWidth) {
       const anchor = botMiniDock.getBoundingClientRect();
@@ -965,6 +1022,17 @@
       if (botAgentActive) deactivate();
       return;
     }
+    if (state.controlPaused) {
+      hideAgentWorkingLayer();
+      botAgentActive = false;
+      hideBotRobot();
+      hideBotAskUser();
+      botAskUserPending = null;
+      renderBrowserControl();
+      if (!botExpanded) showBotMiniDock(state);
+      return;
+    }
+    renderBrowserControl();
     if (state.connected) {
       if (isActive && !botAgentActive) activate();
       if (botAgentActive) return;
@@ -1132,7 +1200,7 @@
       <svg width="16" height="16" viewBox="0 0 256 256" fill="currentColor" style="margin-right:8px;vertical-align:middle;">
         <path d="M128,20A108,108,0,1,0,236,128,108.12,108.12,0,0,0,128,20Zm0,192a84,84,0,1,1,84-84A84.09,84.09,0,0,1,128,212Zm40-112v56a12,12,0,0,1-12,12H100a12,12,0,0,1-12-12V100a12,12,0,0,1,12-12h56A12,12,0,0,1,168,100Z"/>
       </svg>
-      <span style="vertical-align:middle;">停止智能体控制</span>
+      <span style="vertical-align:middle;">我来操作</span>
     `;
     btn.style.cssText = `
       position:relative;padding:12px 16px;background:#EEF2FF;color:#1E1B4B;
@@ -1186,6 +1254,7 @@
   }
 
   function activate() {
+    if (botMiniDockState.controlPaused) return;
     isActive = true;
     showGlow();
     showStopButton();
@@ -1232,16 +1301,6 @@
     retractBotFromWork();
   }
 
-  const notifyUserPageInteraction = (event) => {
-    if (!event.isTrusted) return;
-    chrome.runtime.sendMessage({
-      type: "USER_PAGE_INTERACTION",
-      occurred_at: Date.now(),
-    }).catch(() => null);
-  };
-  window.addEventListener("pointerdown", notifyUserPageInteraction, true);
-  window.addEventListener("keydown", notifyUserPageInteraction, true);
-
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.type === "SHOW_AGENT_INDICATORS") { activate(); sendResponse({ success: true }); }
     else if (msg.type === "HIDE_AGENT_INDICATORS") { deactivate(); sendResponse({ success: true }); }
@@ -1278,6 +1337,7 @@
     }
     else if (msg.type === "BOT_CONNECTION_STATE") { applyBotConnectionState(msg); sendResponse({ success: true }); }
     else if (msg.type === "BOT_TASK_UPDATE") {
+      if (botMiniDockState.controlPaused) { sendResponse({ success: true }); return; }
       // During active operation the intent bubbles (SET_AGENT_INTENT) drive the pet; the task
       // result is shown when work ends (here if already idle, else buffered for deactivate()).
       if (msg.phase === "askuser") {
