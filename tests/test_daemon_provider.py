@@ -290,3 +290,64 @@ async def test_daemon_home_write_does_not_apply_project_root() -> None:
     await provider.write_file("/opt/blade-workspace/.blade/note.txt", "hello")
 
     assert "root" not in captured
+
+
+class _ErrorRegistry:
+    """让 send_request 按 daemon 的 errorResponse 形状回一个失败。"""
+
+    def __init__(self, *, error: str, code: str) -> None:
+        self._error = error
+        self._code = code
+
+    async def send_request(
+        self,
+        daemon_id: str,
+        method: str,
+        params: dict[str, Any] | None,
+        *,
+        timeout: float,
+    ) -> dict[str, Any]:
+        del daemon_id, params, timeout
+        if method == "session_runtime_fence":
+            return {"ok": True, "result": {"state": "open"}}
+        return {"ok": False, "error": self._error, "code": self._code}
+
+
+def _error_provider(*, error: str, code: str) -> DaemonSandboxProvider:
+    return DaemonSandboxProvider(
+        _ErrorRegistry(error=error, code=code),  # type: ignore[arg-type]
+        "daemon-1",
+        "/workspace",
+        "session-1",
+        "/root",
+    )
+
+
+@pytest.mark.asyncio
+async def test_daemon_read_file_reports_missing_file_as_file_not_found() -> None:
+    provider = _error_provider(error="open /w/PLAN.yaml: no such file", code="not_found")
+
+    with pytest.raises(FileNotFoundError):
+        await provider.read_file("/workspace/PLAN.yaml")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "code",
+    ["permission_denied", "internal", "bad_params", ""],
+    ids=["permission", "internal", "bad-params", "no-code"],
+)
+async def test_daemon_read_file_keeps_other_failures_distinct(code: str) -> None:
+    """只有 daemon 明确报 not_found 才是"文件不存在"。
+
+    原来所有 RPC 失败都翻成 FileNotFoundError，上层只能把 daemon 掉线、权限不足
+    当成"文件没有"，本该重试的故障被静默成正常结果。
+    """
+    provider = _error_provider(error="daemon says no", code=code)
+
+    with pytest.raises(OSError) as excinfo:
+        await provider.read_file("/workspace/PLAN.yaml")
+
+    assert not isinstance(excinfo.value, FileNotFoundError)
+    assert "daemon says no" in str(excinfo.value)
+

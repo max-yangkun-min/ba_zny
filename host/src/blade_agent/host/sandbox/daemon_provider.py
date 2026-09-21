@@ -38,7 +38,28 @@ def daemon_session_home(workspace_path: str) -> str:
 
 
 class DaemonRpcError(Exception):
-    pass
+    """daemon RPC 失败。
+
+    ``code`` 来自 daemon 的 ``errorResponse``（``not_found`` /
+    ``permission_denied`` / ``bad_params`` / ``internal`` ...），传输层断连没有
+    code。调用方据此区分"文件不存在"和"这次读不到"，不要靠错误文本猜。
+    """
+
+    def __init__(self, message: str, *, code: str = "") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def _read_failure(path: str, exc: DaemonRpcError) -> OSError:
+    """把 daemon 的读失败翻成调用方能区分的异常。
+
+    只有 daemon 明确报 ``not_found`` 才是"文件不存在"；断连、超时、权限不足这
+    类失败必须保持成普通 ``OSError``——原来一律翻成 ``FileNotFoundError``，上层
+    只能把 daemon 掉线当成"文件没有"，本该重试的故障就被静默成了正常结果。
+    """
+    if exc.code == "not_found":
+        return FileNotFoundError(str(exc))
+    return OSError(f"读取 daemon 文件失败 {path}: {exc}")
 
 
 class DaemonSandboxProvider:
@@ -141,7 +162,10 @@ class DaemonSandboxProvider:
             raise DaemonRpcError(str(exc)) from exc
 
         if not response.get("ok"):
-            raise DaemonRpcError(response.get("error", "unknown daemon error"))
+            raise DaemonRpcError(
+                response.get("error", "unknown daemon error"),
+                code=str(response.get("code") or ""),
+            )
         return response.get("result", {})
 
     async def execute_command(
@@ -249,7 +273,7 @@ class DaemonSandboxProvider:
                 return base64.b64decode(content_b64).decode("utf-8", errors="replace")
             return result.get("content", "")
         except DaemonRpcError as exc:
-            raise FileNotFoundError(str(exc)) from exc
+            raise _read_failure(path, exc) from exc
 
     async def read_file_bytes(self, path: str, *, max_bytes: int | None = None) -> bytes:
         import base64

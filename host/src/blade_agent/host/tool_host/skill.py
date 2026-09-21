@@ -22,7 +22,12 @@ from blade_agent.core.protocols.execution import EnvResolver, SkillRunner
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult
 
 from ..memory import MemoryInjectionCoordinator, MemoryStore
-from ..skills import SkillMeta, SkillRegistry, canonical_to_disk
+from ..skills import (
+    SkillMeta,
+    SkillRegistry,
+    canonical_to_disk,
+    read_host_skill_md,
+)
 from ._skill_sandbox_tools import (
     install_skill_deps,
     scrub_sandbox_error,
@@ -462,14 +467,20 @@ class SkillKernel:
         return _exec
 
     async def _read_skill_md(self, session_id: str, meta: SkillMeta) -> str:
-        """读 SKILL.md：host skill 直读文件，container skill 经 Docker API 读。"""
+        """读 SKILL.md：container skill 经运行时 exec 读，host skill 交给 skills 模块。
+
+        两条分支读的是不同的文件系统，这由 ``source_kind`` 决定而不是由运行时
+        决定：container 来源的 md_path 是容器 / daemon 内路径，host 来源的
+        md_path 是服务端路径。所以 host 分支不能改走 file_system——那会把路径
+        当成运行时路径解析，daemon 会话下直接读不到。
+        """
         if getattr(meta, "source_kind", "host") == "container":
             exec_fn = self._container_exec_fn(session_id)
             if exec_fn is not None:
                 _, out = await exec_fn(f"cat {shlex.quote(meta.md_path)}")
                 return out
             return ""
-        return Path(meta.md_path).read_text(encoding="utf-8")
+        return await read_host_skill_md(meta.md_path)
 
     async def _invoke_skill_tool(
         self,

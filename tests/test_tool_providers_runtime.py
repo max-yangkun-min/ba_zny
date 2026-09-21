@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from blade_agent.core.protocols.execution import ReadResult
 from blade_agent.core.runtime.types import ToolResult, ToolSpec
 from blade_agent.host.tool_host import (
     BuiltinToolProvider,
@@ -13,6 +14,7 @@ from blade_agent.host.tool_host import (
     ForkToolProvider,
     ToolRegistry,
 )
+from blade_agent.host.paths import to_display_cwd
 from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
 
 from ._tool_providers_helpers import (
@@ -21,11 +23,37 @@ from ._tool_providers_helpers import (
 )
 
 
+class _PlanFileSystem:
+    """只回答 PLAN.yaml 的最小 FileSystem，用于验证读取走运行时而不是宿主磁盘。
+
+    ``plan=None`` 模拟文件不存在，``error`` 模拟运行时读取失败。
+    """
+
+    def __init__(self, plan: str | None, *, error: Exception | None = None) -> None:
+        self._plan = plan
+        self._error = error
+        self.read_paths: list[str] = []
+
+    async def read_file(
+        self,
+        path: str,
+        *,
+        offset: int = 0,
+        limit: int | None = None,
+    ) -> ReadResult:
+        self.read_paths.append(path)
+        if self._error is not None:
+            raise self._error
+        if self._plan is None:
+            raise FileNotFoundError(path)
+        return ReadResult(self._plan, "sum-plan", len(self._plan.splitlines()))
+
+
 @pytest.mark.asyncio
 async def test_builtin_tool_provider_lists_update_plan_and_reads_plan(tmp_path: Path) -> None:
     handler = CollectingHandler()
-    provider = BuiltinToolProvider()
-    (tmp_path / "PLAN.yaml").write_text("title: demo\n", encoding="utf-8")
+    file_system = _PlanFileSystem("title: demo\n")
+    provider = BuiltinToolProvider(file_system=file_system)
     tool_names = [tool.name for tool in provider.list_tools()]
 
     ask_result = await provider.call_tool(
@@ -53,6 +81,60 @@ async def test_builtin_tool_provider_lists_update_plan_and_reads_plan(tmp_path: 
     assert json.loads(ask_result.output)["questions"][0]["question"] == "继续吗？"
     assert handler.events == []
     assert json.loads(exit_result.output)["plan"] == "title: demo\n"
+    # 路径按运行时视角解析后交给 file_system，不是宿主路径
+    assert file_system.read_paths == [
+        f"{to_display_cwd(tmp_path)}/PLAN.yaml"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_builtin_exit_plan_mode_reads_runtime_not_host_disk(tmp_path: Path) -> None:
+    """宿主上同名的 PLAN.yaml 不得影响结果——daemon 会话里它是另一台机器的文件。"""
+    (tmp_path / "PLAN.yaml").write_text("title: host-copy\n", encoding="utf-8")
+    provider = BuiltinToolProvider(file_system=_PlanFileSystem("title: runtime\n"))
+
+    result = await provider.call_tool("ExitPlanMode", {}, context=_context(tmp_path))
+
+    assert json.loads(result.output)["plan"] == "title: runtime\n"
+
+
+@pytest.mark.asyncio
+async def test_builtin_exit_plan_mode_reports_missing_plan(tmp_path: Path) -> None:
+    provider = BuiltinToolProvider(file_system=_PlanFileSystem(None))
+
+    result = await provider.call_tool("ExitPlanMode", {}, context=_context(tmp_path))
+
+    payload = json.loads(result.output)
+    assert payload["status"] == "awaiting_confirmation"
+    assert payload["plan"] == "（未找到 PLAN.yaml）"
+
+
+@pytest.mark.asyncio
+async def test_builtin_exit_plan_mode_without_file_system_reports_missing_plan(
+    tmp_path: Path,
+) -> None:
+    result = await BuiltinToolProvider().call_tool(
+        "ExitPlanMode", {}, context=_context(tmp_path)
+    )
+
+    assert json.loads(result.output)["plan"] == "（未找到 PLAN.yaml）"
+
+
+@pytest.mark.asyncio
+async def test_builtin_exit_plan_mode_reports_runtime_failure_as_tool_error(
+    tmp_path: Path,
+) -> None:
+    """运行时读不到不等于没有计划：后者可重试，不能让用户去确认一份空计划。"""
+    provider = BuiltinToolProvider(
+        file_system=_PlanFileSystem(None, error=OSError("sandbox daemon unreachable"))
+    )
+
+    result = await provider.call_tool("ExitPlanMode", {}, context=_context(tmp_path))
+
+    assert result.is_error is True
+    payload = json.loads(result.output)
+    assert payload["error_code"] == "plan_read_failed"
+    assert "sandbox daemon unreachable" in payload["error"]
 
 
 @pytest.mark.asyncio

@@ -25,7 +25,7 @@ import pytest
 from blade_agent.core.protocols.execution import ExecuteResult
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult
 from blade_agent.host.execution import LocalExecutionRuntime
-from blade_agent.host.skills import SkillRegistry
+from blade_agent.host.skills import SkillMeta, SkillRegistry
 from blade_agent.host.tool_host import SkillKernel
 from tests._helpers import make_skill_disk_path
 from tests._helpers.fake_sandbox import fake_runtime_provider
@@ -778,3 +778,75 @@ async def test_fake_sandbox_with_requirements_runs_skill(tmp_path: Path) -> None
 
     assert result.is_error is False
     assert runtime.sandbox.supports_deps_install()
+
+
+class _CatRuntime:
+    """只实现 run_command 的最小运行时，模拟容器内 cat SKILL.md。"""
+
+    def __init__(self, content: str) -> None:
+        self.content = content
+        self.commands: list[str] = []
+
+    async def run_command(self, command: str, *, timeout: float = 120) -> ExecuteResult:
+        self.commands.append(command)
+        return ExecuteResult(output=self.content, exit_code=0)
+
+
+@pytest.mark.asyncio
+async def test_read_skill_md_host_source_reads_server_file(tmp_path: Path) -> None:
+    skills_dir = tmp_path / "skills"
+    skill_dir = _write_skill(skills_dir, "host_read")
+    runtime = LocalExecutionRuntime(tmp_path, provider=fake_runtime_provider(tmp_path))
+    kernel = SkillKernel(SkillRegistry(skills_dir, registry_url=""), runtime)
+    md_path = skill_dir / "SKILL.md"
+
+    content = await kernel._read_skill_md(
+        "test-session",
+        SkillMeta(skill_id="host_read", md_path=str(md_path), source_kind="host"),
+    )
+
+    assert content == md_path.read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_read_skill_md_container_source_uses_runtime_exec(tmp_path: Path) -> None:
+    runtime = LocalExecutionRuntime(tmp_path, provider=fake_runtime_provider(tmp_path))
+    cat_runtime = _CatRuntime("---\nname: in-container\n---\nbody\n")
+    kernel = SkillKernel(
+        SkillRegistry(tmp_path / "skills", registry_url=""),
+        runtime,
+        runtime_resolver=lambda _session_id: cat_runtime,
+    )
+
+    content = await kernel._read_skill_md(
+        "test-session",
+        SkillMeta(
+            skill_id="in-container",
+            md_path="/root/.agents/skills/in-container/SKILL.md",
+            source_kind="container",
+        ),
+    )
+
+    assert content == "---\nname: in-container\n---\nbody\n"
+    assert cat_runtime.commands == [
+        "cat /root/.agents/skills/in-container/SKILL.md"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_read_skill_md_container_source_without_runtime_returns_empty(
+    tmp_path: Path,
+) -> None:
+    runtime = LocalExecutionRuntime(tmp_path, provider=fake_runtime_provider(tmp_path))
+    kernel = SkillKernel(SkillRegistry(tmp_path / "skills", registry_url=""), runtime)
+
+    content = await kernel._read_skill_md(
+        "test-session",
+        SkillMeta(
+            skill_id="in-container",
+            md_path="/root/.agents/skills/in-container/SKILL.md",
+            source_kind="container",
+        ),
+    )
+
+    assert content == ""

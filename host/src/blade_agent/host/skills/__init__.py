@@ -30,6 +30,7 @@ from .registry import (
     _extract_skill_meta_from_content,
     canonical_to_disk,
     disk_to_canonical,
+    read_host_skill_md,
     should_auto_search,
 )
 
@@ -46,6 +47,7 @@ __all__ = [
     "PartnerSkillInstallRequest",
     "PartnerSkillInstallResult",
     "PartnerSkillValidationError",
+    "read_host_skill_md",
     "read_skill_id",
     "resolve_skill_id",
     "SKILL_ID_FILENAME",

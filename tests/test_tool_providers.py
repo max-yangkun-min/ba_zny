@@ -845,6 +845,91 @@ async def test_file_tool_provider_returns_image_content_for_vision_model(tmp_pat
     assert result.extra_content[0]["image_url"]["url"].startswith("data:image/png;base64,")
 
 
+class _FixedBytesFileSystem(LocalPathFileSystem):
+    """read_file_bytes 返回固定内容，用来把运行时字节与宿主同名文件区分开。"""
+
+    def __init__(self, payload: bytes | None) -> None:
+        super().__init__()
+        self._payload = payload
+
+    async def read_file_bytes(self, path: str) -> bytes:
+        if self._payload is None:
+            raise OSError("运行时读取失败")
+        return self._payload
+
+
+@pytest.mark.asyncio
+async def test_file_tool_provider_image_uses_runtime_bytes_not_host_file(
+    tmp_path: Path,
+) -> None:
+    """图片内容必须来自运行时；宿主上的同名文件不参与。"""
+    (tmp_path / "photo.png").write_bytes(b"host-copy-not-a-png")
+    provider = FileToolProvider(_FixedBytesFileSystem(_ONE_BY_ONE_PNG))
+
+    result = await provider.call_tool(
+        "Read",
+        {"file_path": "photo.png"},
+        context=_context(
+            tmp_path,
+            multimodal_policy=MultimodalPolicy(
+                model="vision-model",
+                supports_image_input=True,
+            ),
+        ),
+    )
+
+    assert result.is_error is False
+    assert result.extra_content is not None
+    assert result.extra_content[0]["image_url"]["url"].startswith(
+        "data:image/png;base64,"
+    )
+
+
+@pytest.mark.asyncio
+async def test_file_tool_provider_rejects_oversized_image_by_runtime_size(
+    tmp_path: Path,
+) -> None:
+    oversized = b"\x89PNG\r\n\x1a\n" + b"0" * (file_ops._IMAGE_MAX_BYTES + 1)
+    provider = FileToolProvider(_FixedBytesFileSystem(oversized))
+
+    result = await provider.call_tool(
+        "Read",
+        {"file_path": "photo.png"},
+        context=_context(
+            tmp_path,
+            multimodal_policy=MultimodalPolicy(
+                model="vision-model",
+                supports_image_input=True,
+            ),
+        ),
+    )
+
+    assert result.is_error is True
+    assert "图片文件过大" in result.output
+
+
+@pytest.mark.asyncio
+async def test_file_tool_provider_reports_runtime_image_read_failure(
+    tmp_path: Path,
+) -> None:
+    provider = FileToolProvider(_FixedBytesFileSystem(None))
+
+    result = await provider.call_tool(
+        "Read",
+        {"file_path": "photo.png"},
+        context=_context(
+            tmp_path,
+            multimodal_policy=MultimodalPolicy(
+                model="vision-model",
+                supports_image_input=True,
+            ),
+        ),
+    )
+
+    assert result.is_error is True
+    assert "运行时读取失败" in result.output
+
+
 @pytest.mark.asyncio
 async def test_file_tool_provider_write_emits_artifact_created_except_plan_yaml(tmp_path: Path) -> None:
     handler = CollectingHandler()

@@ -756,28 +756,20 @@ class FileToolProvider:
             if (
                 resolved_host_path.suffix.lower() in _IMAGE_EXTENSIONS
             ):
-                try:
-                    file_size = (
-                        len(sandbox_file_bytes)
-                        if sandbox_file_bytes is not None
-                        else reader_host_path.stat().st_size
-                    )
-                except OSError:
-                    file_size = 0
+                # 图片后缀必定命中上面的 should_export_for_local_reader，字节已由
+                # file_system.read_file_bytes 从运行时取回。这里不再回退到宿主读盘：
+                # 那条回退在沙盒 / daemon 会话里读的是 host 上的同名文件，而且是
+                # 同步 IO，会阻塞事件循环。
+                if sandbox_file_bytes is None:
+                    if temp_reader_path is not None:
+                        temp_reader_path.unlink(missing_ok=True)
+                    return json_error(f"读取图片内容失败: {display}")
+                raw = sandbox_file_bytes
+                file_size = len(raw)
                 if file_size > _IMAGE_MAX_BYTES:
                     if temp_reader_path is not None:
                         temp_reader_path.unlink(missing_ok=True)
                     return json_error(f"图片文件过大（{file_size} 字节，上限 10MB）: {display}")
-                try:
-                    raw = (
-                        sandbox_file_bytes
-                        if sandbox_file_bytes is not None
-                        else reader_host_path.read_bytes()
-                    )
-                except OSError as exc:
-                    if temp_reader_path is not None:
-                        temp_reader_path.unlink(missing_ok=True)
-                    return json_error(scrub_host_path(str(exc), context.cwd))
                 from ..sessions.image_assets import current_image_store
                 store = current_image_store.get()
                 if store is not None:

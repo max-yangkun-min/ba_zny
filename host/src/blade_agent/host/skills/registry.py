@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import shutil
@@ -113,6 +114,19 @@ class SkillPathConflictError(ValueError):
         super().__init__(
             f"skill alias conflict '{alias}': {existing_dir} <-> {new_dir}"
         )
+
+
+async def read_host_skill_md(md_path: str) -> str:
+    """读 ``source_kind="host"`` 技能的 SKILL.md。
+
+    host 来源的 ``md_path`` 按定义就在服务端文件系统上（会话快照目录、registry
+    下载结果）；容器 / daemon 来源声明 ``source_kind="container"``，由调用方走
+    运行时 exec 读取，不会进到这里。放在 skills 模块是因为"host 来源技能的正文
+    从哪里来"属于技能领域，tool_host 只负责把结果交给模型。
+
+    读盘本身是同步的，放线程池执行，避免在 agent loop 的事件循环里阻塞。
+    """
+    return await asyncio.to_thread(Path(md_path).read_text, encoding="utf-8")
 
 
 def _is_skipped_skill_dir(name: str) -> bool:

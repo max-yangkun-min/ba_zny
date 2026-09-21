@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
+import logging
 from typing import Any
 
+from blade_agent.core.protocols.execution import FileSystem
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
+from blade_agent.host.paths import resolve_tool_path
 from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
 
 from .html_render import (
@@ -15,7 +17,12 @@ from .html_render import (
     make_html_render_tool_spec,
     render_html,
 )
-from ._util import json_error
+from ._util import activation_scope, json_error, scrub_host_path
+
+logger = logging.getLogger(__name__)
+
+PLAN_FILE_NAME = "PLAN.yaml"
+_PLAN_NOT_FOUND = "（未找到 PLAN.yaml）"
 
 
 def _builtin_json_error(message: str, *, code: str = "tool_error") -> ToolResult:
@@ -178,8 +185,10 @@ class BuiltinToolProvider:
         self,
         *,
         enable_html_render_tool: bool = False,
+        file_system: FileSystem | None = None,
     ) -> None:
         self._enable_html_render_tool = enable_html_render_tool
+        self._file_system = file_system
 
     def list_tools(self) -> list[ToolSpec]:
         tools = [
@@ -296,6 +305,31 @@ class BuiltinToolProvider:
             tools.append(make_html_render_tool_spec())
         return tools
 
+    async def _read_plan(self, context: ToolCallContext) -> str:
+        """经运行时文件系统读回 PLAN.yaml。
+
+        workspace_root 是运行时视角的路径：daemon 会话（native namespace）下它
+        指向 daemon 机器上的目录，在 host 进程里直接打开要么找不到、要么读到
+        本机同名文件。这里统一交给 file_system 路由。
+
+        错误分两类，调用方按类型区分：文件确实不存在抛 ``FileNotFoundError``，
+        按"没有计划"处理；运行时不可达、权限不足这类失败原样抛出，必须报成工具
+        错误——把它们也说成"没有计划"，用户会被请求确认一份空计划，而这本来是
+        重试就能恢复的。docker 与 local provider 都把「文件不存在」归一成
+        ``FileNotFoundError``、其余归一成 ``OSError``，这个区分是成立的。
+        """
+        if self._file_system is None:
+            raise FileNotFoundError(PLAN_FILE_NAME)
+        resolved = resolve_tool_path(
+            PLAN_FILE_NAME,
+            user_workspace=context.workspace_root or context.cwd,
+            runtime_home=context.runtime_home,
+            path_namespace=context.path_namespace,
+        )
+        with activation_scope(self._file_system, context.session_id):
+            result = await self._file_system.read_file(resolved.as_display())
+        return result.content
+
     async def call_tool(
         self,
         tool_name: str,
@@ -333,11 +367,16 @@ class BuiltinToolProvider:
             )
 
         if local_name == "ExitPlanMode":
-            plan_path = Path(context.workspace_root or context.cwd) / "PLAN.yaml"
-            if plan_path.exists():
-                plan = plan_path.read_text(encoding="utf-8")
-            else:
-                plan = "（未找到 PLAN.yaml）"
+            try:
+                plan = await self._read_plan(context)
+            except FileNotFoundError:
+                plan = _PLAN_NOT_FOUND
+            except Exception as exc:
+                logger.warning("读取 PLAN.yaml 失败", exc_info=True)
+                return _builtin_json_error(
+                    f"读取计划失败，请稍后重试: {scrub_host_path(str(exc), context.cwd)}",
+                    code="plan_read_failed",
+                )
             return ToolResult(
                 output=json.dumps(
                     {"status": "awaiting_confirmation", "plan": plan},
