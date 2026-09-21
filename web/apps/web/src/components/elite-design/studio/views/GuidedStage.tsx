@@ -135,16 +135,23 @@ export function GuidedStage({ spec, mode, storyIds, showAssumptions, moduleIds, 
 
       {showBottom && (
         <div className="demo-bottom">
-          {mode === 'story' && demo.current?.storyName && (
-            <span className="story-chip">📖 {demo.current.storyName}</span>
-          )}
-          {screen && (
-            <span className="pageinfo">
-              <span className="dot" />
-              {screen.name}
-              {demo.keyframes.length > 0 && <span className="sub">· 第 {demo.index + 1}/{demo.keyframes.length} 步</span>}
-            </span>
-          )}
+          {/* 左侧信息固定占位：故事名、页面名和步数都会随播放变长变短，直接放进
+              flex 行里会把后面的播放按钮一起推着走，用户瞄准时按钮已经挪开了。
+              这里给信息区一个与内容无关的宽度，长了就省略，播放按钮的横坐标恒定。 */}
+          <div className="demo-bottom-info">
+            {mode === 'story' && demo.current?.storyName && (
+              <span className="story-chip">
+                📖 <span className="story-chip-name">{demo.current.storyName}</span>
+              </span>
+            )}
+            {screen && (
+              <span className="pageinfo">
+                <span className="dot" />
+                <span className="pageinfo-name">{screen.name}</span>
+                {demo.keyframes.length > 0 && <span className="sub">· 第 {demo.index + 1}/{demo.keyframes.length} 步</span>}
+              </span>
+            )}
+          </div>
           <PlayerControls demo={demo} />
           {onToggleBottom && (
             <button

@@ -1,25 +1,53 @@
 /* 演示层样式：三视角共用（React 应用与导出原型都用同一套类名）。
-   自带主题 tokens，便于导出后独立运行。 */
+   自带主题 tokens，便于导出后独立运行。
+
+   这里的默认值是全站设计令牌（web/apps/web/src/design-tokens.css）的字面量快照，
+   导出的独立 HTML 没有那套令牌，只能写死。应用内由 studio.css 在
+   .elite-studio-root 上改写成 hsl(var(--primary)) 这类引用，跟着主题和
+   OAuth branding 实时走——所以改色时两处要一起改，不要只改一边。 */
 :root {
-  --bg: #f5f6f9;
-  --surface: #ffffff;
-  --surface-2: #eef0f5;
-  --ink: #1b1d24;
-  --soft: #6b7180;
-  --line: #e4e7ee;
-  --accent2: #4a57c4;
-  --shadow: 0 6px 24px rgba(20, 22, 34, 0.1);
+  --bg: #f7f7f7;
+  --surface: #fafafa;
+  --surface-2: #f0f0ef;
+  --ink: #34322d;
+  --soft: #6b6a66;
+  --line: #e9e9e8;
+  --accent2: #0063e6;
+  /* 实心主色块上的文字色：浅色主题是白字，深色主题下主色变亮要换成深字 */
+  --on-accent: #ffffff;
+  --warn: #8b5a00;
+  --warn-soft: rgba(139, 90, 0, 0.12);
+  --danger: #c62734;
+  --danger-soft: rgba(198, 39, 52, 0.1);
+  /* 实心语义色块（警告/危险）上的文字色，与 --on-accent 分开：语义色和主色的
+     明暗走向不一定一致，混用会在改其中一方时安静地把对比度改没。 */
+  --on-semantic: #ffffff;
+  --shadow: 0 8px 24px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.04);
+
+  /* 圆角档位同样取自全站令牌（--swf-radius-*），深浅色共用一份。
+     名字必须带 demo- 前缀：这里是 :root，而 --radius-sm/md/lg 已经被 Tailwind
+     的 @theme 占用（rounded-sm/md/lg 和 ui/button 都在读），同名覆盖会把整站
+     的圆角一起改掉，而且不会报错。 */
+  --demo-radius-md: 8px;
+  --demo-radius-lg: 12px;
+  --demo-radius-pill: 100px;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #14151a;
-    --surface: #1b1d24;
-    --surface-2: #23252f;
-    --ink: #e9eaef;
-    --soft: #9aa0ae;
-    --line: #2c2f3a;
-    --accent2: #8791f2;
-    --shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+    --bg: #1a1a1a;
+    --surface: #1c1c1c;
+    --surface-2: #242424;
+    --ink: #d9d9d9;
+    --soft: #8a8a8a;
+    --line: #262626;
+    --accent2: #5ca3ff;
+    --on-accent: #1a1a1a;
+    --warn: #ffc23d;
+    --warn-soft: rgba(255, 194, 61, 0.14);
+    --danger: #f57272;
+    --danger-soft: rgba(245, 114, 114, 0.14);
+    --on-semantic: #1a1a1a;
+    --shadow: 0 8px 24px rgba(0, 0, 0, 0.28), 0 1px 2px rgba(0, 0, 0, 0.16);
   }
 }
 
@@ -38,18 +66,26 @@
 /* 换页节点：居中偏上的"进入 XXX 页面"卡片，该步期间持续显示 */
 .page-enter-card {
   position: absolute; top: 22%; left: 50%; transform: translateX(-50%);
-  background: var(--accent2); color: #fff; padding: 11px 26px; border-radius: 12px;
+  background: var(--accent2); color: var(--on-accent); padding: 11px 26px; border-radius: 12px;
   font-size: 17px; font-weight: 700; letter-spacing: 0.02em; white-space: nowrap;
   z-index: 14; box-shadow: 0 12px 30px rgba(0, 0, 0, 0.30);
   animation: pageEnterIn 0.3s ease;
 }
 @keyframes pageEnterIn { from { opacity: 0; transform: translate(-50%, -8px); } to { opacity: 1; transform: translate(-50%, 0); } }
 .demo-bottom { position: relative; z-index: 2; flex-shrink: 0; padding: 7px 14px; background: var(--surface); box-shadow: 0 -5px 8px -2px rgba(0, 0, 0, 0.10); display: flex; align-items: center; gap: 14px; }
-.demo-bottom .player { flex: 1; }
-.pageinfo { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink); white-space: nowrap; flex-shrink: 0; }
-.pageinfo .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent2); }
-.pageinfo .sub { color: var(--soft); }
-.story-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; color: var(--accent2); background: color-mix(in srgb, var(--accent2) 12%, transparent); border-radius: 100px; padding: 3px 10px; white-space: nowrap; flex-shrink: 0; }
+.demo-bottom .player { flex: 1; min-width: 0; }
+/* 固定宽度的信息位。故事名、页面名、步数都会随播放变长变短，若让它们按内容撑开，
+   后面的播放按钮就会跟着左右平移——用户抬手去点的一瞬间按钮已经挪开了。
+   这里宽度只跟容器走、不跟内容走，超出的文字省略。 */
+.demo-bottom-info { flex: 0 0 clamp(180px, 30%, 420px); min-width: 0; display: flex; align-items: center; gap: 10px; overflow: hidden; }
+.pageinfo { display: inline-flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; color: var(--ink); white-space: nowrap; }
+.pageinfo .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent2); flex-shrink: 0; }
+/* 省略号要挂在文字自己的盒子上：.pageinfo / .story-chip 是 flex 容器，
+   text-overflow 对它们无效，超长时会直接硬切掉半个字。 */
+.pageinfo-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pageinfo .sub { color: var(--soft); flex-shrink: 0; }
+.story-chip { display: inline-flex; align-items: center; gap: 4px; min-width: 0; font-size: 12px; font-weight: 600; color: var(--accent2); background: color-mix(in srgb, var(--accent2) 12%, transparent); border-radius: var(--demo-radius-pill); padding: 3px 10px; white-space: nowrap; }
+.story-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 /* 应用内：原型全铺 */
 .demo-frame { position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--surface-2); }
@@ -132,8 +168,8 @@
   width: 20px; height: 20px;
   border-radius: 50%;
   border: none;
-  background: #d98324;
-  color: #fff;
+  background: var(--warn);
+  color: var(--on-semantic);
   font-size: 12px;
   display: grid; place-items: center;
   cursor: pointer;
@@ -142,7 +178,7 @@
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
 }
 .assume-marker.assume-marker-active, .assume-marker.active { animation: pulse 1.4s infinite; }
-@keyframes pulse { 0%,100% { box-shadow: 0 0 0 0 rgba(217,131,36,0.5); } 50% { box-shadow: 0 0 0 7px rgba(217,131,36,0); } }
+@keyframes pulse { 0%,100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--warn) 50%, transparent); } 50% { box-shadow: 0 0 0 7px transparent; } }
 @media (prefers-reduced-motion: reduce) { .assume-marker.active, .assume-marker.assume-marker-active { animation: none; } .spotlight, .callout, .sim-cursor { transition: none; } }
 
 /* 模拟鼠标 */
@@ -227,13 +263,14 @@
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--ink);
-  border-radius: 8px;
+  border-radius: var(--demo-radius-md);
   cursor: pointer;
   font-size: 13px;
 }
 .pbtn:disabled { opacity: 0.4; cursor: default; }
-.pbtn-play { background: var(--accent2); color: #fff; border-color: var(--accent2); }
-.player-count, .pcount { margin-left: 6px; color: var(--soft); font-size: 13px; font-variant-numeric: tabular-nums; }
+.pbtn-play { background: var(--accent2); color: var(--on-accent); border-color: var(--accent2); }
+/* 步数从 1/9 变成 10/12 时宽度会变，右侧"回到开头"按钮会跟着移动——同上，给它一个下限宽度。 */
+.player-count, .pcount { margin-left: 6px; min-width: 4.5em; text-align: center; color: var(--soft); font-size: 13px; font-variant-numeric: tabular-nums; }
 
 .timeline { position: relative; height: 22px; margin: 0 14px; flex: 1; }
 .tl-track { position: absolute; top: 9px; left: 0; right: 0; height: 4px; background: var(--line); border-radius: 100px; }
@@ -262,7 +299,7 @@
 }
 .keynode:hover .keynode-dot { transform: scale(1.3); border-color: var(--accent2); }
 .keynode-done .keynode-dot { background: var(--accent2); border-color: var(--accent2); }
-.keynode-active .keynode-dot { background: #fff; border-color: var(--accent2); transform: scale(1.4); }
+.keynode-active .keynode-dot { background: var(--surface); border-color: var(--accent2); transform: scale(1.4); }
 
 /* ---- 关切点 bar ---- */
 .concern-bar { display: flex; align-items: center; gap: 12px; padding: 10px 0; flex-wrap: wrap; }
@@ -271,12 +308,12 @@
 .concern-pill {
   display: inline-flex; align-items: center; gap: 6px;
   background: var(--surface); border: 1px solid var(--line);
-  border-radius: 100px; padding: 5px 12px 5px 6px; font-size: 13px;
+  border-radius: var(--demo-radius-pill); padding: 5px 12px 5px 6px; font-size: 13px;
 }
-.concern-rank { width: 18px; height: 18px; border-radius: 50%; background: var(--accent2); color: #fff; font-size: 11px; display: grid; place-items: center; font-weight: 700; }
+.concern-rank { width: 18px; height: 18px; border-radius: 50%; background: var(--accent2); color: var(--on-accent); font-size: 11px; display: grid; place-items: center; font-weight: 700; }
 .src { font-size: 10px; padding: 1px 6px; border-radius: 100px; font-weight: 600; }
 .src-user { background: color-mix(in srgb, var(--accent2) 15%, transparent); color: var(--accent2); }
-.src-assumed { background: rgba(217,131,36,0.16); color: #b5670f; }
+.src-assumed { background: var(--warn-soft); color: var(--warn); }
 
 /* ---- chips ---- */
 .chips, .algo-tabs { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -285,7 +322,7 @@
   border: 1px solid var(--line); background: var(--surface); color: var(--ink);
   font-size: 13px; cursor: pointer;
 }
-.chip-active { background: var(--accent2); color: #fff; border-color: var(--accent2); }
+.chip-active { background: var(--accent2); color: var(--on-accent); border-color: var(--accent2); }
 
 /* ---- 数据视图 ---- */
 .data-view { display: grid; grid-template-columns: 1.3fr 1fr; gap: 16px; height: 100%; width: 100%; min-height: 0; padding: 16px; box-sizing: border-box; }
@@ -328,7 +365,7 @@
 .curtain-title { font-size: 22px; font-weight: 800; }
 .curtain-sub { font-size: 13px; opacity: 0.75; }
 .curtain-actions { display: flex; gap: 10px; align-items: center; margin-top: 12px; flex-wrap: wrap; justify-content: center; }
-.curtain-replay { border: none; background: var(--accent2); color: #fff; border-radius: 100px; padding: 11px 26px; font-size: 14px; font-weight: 700; cursor: pointer; }
+.curtain-replay { border: none; background: var(--accent2); color: var(--on-accent); border-radius: 100px; padding: 11px 26px; font-size: 14px; font-weight: 700; cursor: pointer; }
 .curtain-replay:hover { filter: brightness(1.1); }
 .curtain-ghost { display: inline-flex; align-items: center; gap: 5px; border: 1px solid rgba(255,255,255,0.35); background: transparent; color: #fff; border-radius: 100px; padding: 10px 18px; font-size: 13px; font-weight: 600; cursor: pointer; }
 .curtain-ghost:hover { background: rgba(255,255,255,0.12); }
