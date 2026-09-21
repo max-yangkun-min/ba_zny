@@ -42,8 +42,13 @@ export const DEFAULT_AGENT_APPEARANCE: AgentAppearance = {
 }
 
 export const publicConfigQueryKey = ["public-config", "agent"] as const
-export const PUBLIC_CONFIG_REFRESH_INTERVAL = 30_000
-export const PUBLIC_ASSET_RECOVERY_INTERVAL = PUBLIC_CONFIG_REFRESH_INTERVAL
+/** 品牌配置几乎不变，拉长到 5 分钟；轮询由 `usePublicConfigAutoRefresh` 单点负责。 */
+export const PUBLIC_CONFIG_REFRESH_INTERVAL = 5 * 60_000
+/**
+ * Logo / favicon 加载失败后的重试间隔。和配置刷新间隔是两件事，不要合并成一个常量：
+ * 图片挂掉要尽快自愈，配置刷新可以慢。
+ */
+export const PUBLIC_ASSET_RECOVERY_INTERVAL = 30_000
 
 function objectRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -105,16 +110,32 @@ export function shouldRetryPublicConfig(failureCount: number, error: unknown): b
   return failureCount < 2
 }
 
+const publicConfigQueryOptions = {
+  queryKey: publicConfigQueryKey,
+  queryFn: fetchPublicConfig,
+  staleTime: PUBLIC_CONFIG_REFRESH_INTERVAL,
+  retry: shouldRetryPublicConfig,
+}
+
+/**
+ * 读公开配置。这里**不能**写 `refetchInterval`：react-query 的定时器是每个 observer
+ * 各起一个（`QueryObserver#updateRefetchInterval` 的 `setInterval` 挂在 observer 上，
+ * 且无视 staleTime），而这个 hook 同时被 App、BrandingThemeProvider、useSceneBranding、
+ * 页头 / 侧栏的 BrandLogos 等六七处消费——写在这里就变成六七个相位错开的定时器，
+ * 表现为 `/api/config/public` 每几秒就被请求一次。轮询只由下面的单点 owner 负责。
+ */
 export function usePublicConfig(): PublicConfig {
-  const query = useQuery({
-    queryKey: publicConfigQueryKey,
-    queryFn: fetchPublicConfig,
-    staleTime: 5 * 60 * 1000,
-    retry: shouldRetryPublicConfig,
+  const query = useQuery(publicConfigQueryOptions)
+  return query.data ?? EMPTY_PUBLIC_CONFIG
+}
+
+/** 公开配置轮询的唯一 owner，只在 `App` 根组件调用一次，其余消费方走 `usePublicConfig` 读缓存。 */
+export function usePublicConfigAutoRefresh(): void {
+  useQuery({
+    ...publicConfigQueryOptions,
     refetchInterval: PUBLIC_CONFIG_REFRESH_INTERVAL,
     refetchIntervalInBackground: false,
   })
-  return query.data ?? EMPTY_PUBLIC_CONFIG
 }
 
 export function useAgentAppearance(): AgentAppearance {

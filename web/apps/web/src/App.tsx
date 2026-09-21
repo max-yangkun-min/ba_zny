@@ -17,7 +17,7 @@ import { PageLoadingSkeleton } from "./components/layout/PageLoadingSkeleton"
 import { BrandingThemeProvider } from "./components/layout/BrandingThemeProvider"
 import { RouteTransition } from "./components/layout/RouteTransition"
 import { UserProfileGate } from "./components/profile/UserProfileOnboarding"
-import { useAgentAppearance } from "./agent/api/public-config"
+import { useAgentAppearance, usePublicConfigAutoRefresh } from "./agent/api/public-config"
 import { getSolutionSessionRoute } from "./components/session/session-list-utils"
 import { SettingsDialogHost } from "./components/settings/SettingsDialogHost"
 import {
@@ -141,6 +141,8 @@ const MAIN_PAGE_ROUTES = [
 // 过渡宿主和意图预热共用的完整表：两层路由都在这一份里，宿主按 pathname 决定要等哪些模块。
 const PAGE_ROUTES = [...SHELL_PAGE_ROUTES, ...MAIN_PAGE_ROUTES]
 export function App() {
+  // 公开配置轮询的唯一入口：定时器是 per-observer 的，只能挂在全站唯一挂载一次的根上。
+  usePublicConfigAutoRefresh()
   useSceneBranding()
   const openSettings = useSettingsDialogStore((state) => state.openSettings)
   const connectorActions = useMemo<ConnectorActions>(
