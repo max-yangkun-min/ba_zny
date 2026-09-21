@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from blade_agent.core.protocols.execution import ExecuteResult
 
-from ._docker_threads import docker_to_thread
+from ._docker_threads import docker_to_thread, sandbox_support_to_thread
 from ._daemon_client import SandboxDaemonError
 from ._docker_async_exec import (
     AsyncDockerExec,
@@ -426,7 +426,9 @@ class DockerExecMixin:
                     execution,
                     wait_for_target=False,
                 ) or await self._docker_foreground_execution_finished(execution):
-                    shutil.rmtree(execution.execution_dir, ignore_errors=True)
+                    await sandbox_support_to_thread(
+                        shutil.rmtree, execution.execution_dir, ignore_errors=True
+                    )
                     return
                 await asyncio.sleep(0.1)
 
@@ -499,7 +501,11 @@ class DockerExecMixin:
                 or terminated
                 or not execution.start_may_have_succeeded
             ):
-                shutil.rmtree(execution.execution_dir, ignore_errors=True)
+                # 智能体每跑一次前台工具都会走到这里，是确定的热路径：递归删除
+                # 控制目录在事件循环上做就是逐次 syscall 阻塞整个 worker。
+                await sandbox_support_to_thread(
+                    shutil.rmtree, execution.execution_dir, ignore_errors=True
+                )
             else:
                 self._defer_foreground_cleanup(execution)
 

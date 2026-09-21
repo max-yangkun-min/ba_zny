@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import shlex
 import shutil
 from dataclasses import dataclass
@@ -32,6 +33,18 @@ class SolutionInitFailed(RuntimeError):
         )
 
 
+def _stage_solution(solution_dir: Path, staged_solution_dir: Path) -> None:
+    """把方案目录复制到运行时可见的暂存目录（同步，调用方负责开线程）。"""
+    if staged_solution_dir.exists():
+        shutil.rmtree(staged_solution_dir)
+    staged_solution_dir.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(
+        solution_dir,
+        staged_solution_dir,
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+    )
+
+
 async def run(
     *,
     init_script: Path,
@@ -48,14 +61,8 @@ async def run(
         return
 
     if stage_solution:
-        if staged_solution_dir.exists():
-            shutil.rmtree(staged_solution_dir)
-        staged_solution_dir.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(
-            solution_dir,
-            staged_solution_dir,
-            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
-        )
+        # 整棵方案目录的删除 + 复制，代价随方案大小增长，必须离开事件循环。
+        await asyncio.to_thread(_stage_solution, solution_dir, staged_solution_dir)
     try:
         init_relative_path = init_script.relative_to(solution_dir)
     except ValueError:

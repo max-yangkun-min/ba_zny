@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import tempfile
 from dataclasses import dataclass
 from enum import StrEnum
@@ -161,6 +162,24 @@ def atomic_write_text(path: Path, content: str) -> None:
 
 def atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
     atomic_write_text(path, json.dumps(payload, ensure_ascii=False))
+
+
+def prepare_task_dir(task_dir: Path, *, command: str, meta: dict[str, Any]) -> None:
+    """建好一个后台任务的控制目录并写入 cmd/meta。
+
+    整块都是同步文件操作，调用方必须在线程里执行（docker provider 走 sandbox
+    support 池，local provider 走默认 executor），不要把这几步拆开摊回事件循环。
+
+    控制文件一律原子写：写了一半的 meta.json 对恢复扫描的破坏性和写了一半的
+    result 一样大。
+    """
+    if task_dir.exists():
+        shutil.rmtree(task_dir)
+    task_dir.mkdir(parents=True, exist_ok=True)
+    (task_dir / "artifacts").mkdir(exist_ok=True)
+    atomic_write_text(task_dir / CMD_FILE, command)
+    (task_dir / CMD_FILE).chmod(0o700)
+    atomic_write_json(task_dir / META_FILE, meta)
 
 
 def _load_json(path: Path) -> dict[str, Any] | None:

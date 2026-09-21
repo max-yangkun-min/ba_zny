@@ -7,6 +7,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 
+from ._docker_client import get_process_docker_client
 from ._docker_threads import docker_to_thread
 from ._docker_persistent import (
     LABEL_PERSISTENT,
@@ -15,7 +16,6 @@ from ._docker_persistent import (
     _persistent_lock_key,
     _build_persistent_container_name,
 )
-from ._docker_stats import instrument_docker_client
 from .docker_bg import read_last_active
 
 logger = logging.getLogger(__name__)
@@ -57,74 +57,66 @@ async def reap_orphans(
     - 持久容器（label blade.persistent=true）：仅 `stop`，保留容器层与
       named volume 供下次唤醒；只有显式 `reset_user_computer()` 才会真正删除
     """
-    import docker
-    import docker.errors
 
+    # 进程级共享客户端：每次扫描都 docker.from_env() 会向 daemon 发一次版本协商
+    # 请求（实测中位 12.9 ms），而这是周期任务，它整个握手都落在事件循环上。
+    # 共享客户端只在进程内首次构造一次，且构造本身也放到 Docker 线程池上。
+    # 客户端归进程所有，这里不再 close——连接池由它自己复用。
     try:
-        client = instrument_docker_client(docker.from_env())
+        client = await docker_to_thread(get_process_docker_client)
     except Exception as exc:
         logger.warning("orphan 扫描失败: %s", exc)
         return
 
-    # container 对象内部持有 client.api 连接，必须在整个扫描结束后再关闭 client，
-    # 否则底层到 docker.sock 的连接池泄漏，最终耗尽进程 fd（Too many open files）。
     try:
-        try:
-            containers = await docker_to_thread(
-                client.containers.list,
-                filters={"label": LABEL_TYPE},
-                all=True,
-            )
-        except Exception as exc:
-            logger.warning("orphan 扫描失败: %s", exc)
-            return
-
-        await _reap_containers(
-            containers,
-            timeout_sec=timeout_sec,
-            grace_period_sec=grace_period_sec,
-            read_last_active_func=read_last_active_func,
-            on_reap=on_reap,
+        containers = await docker_to_thread(
+            client.containers.list,
+            filters={"label": LABEL_TYPE},
+            all=True,
         )
-    finally:
-        await docker_to_thread(client.close)
+    except Exception as exc:
+        logger.warning("orphan 扫描失败: %s", exc)
+        return
+
+    await _reap_containers(
+        containers,
+        timeout_sec=timeout_sec,
+        grace_period_sec=grace_period_sec,
+        read_last_active_func=read_last_active_func,
+        on_reap=on_reap,
+    )
 
 
 async def cleanup_legacy_containers() -> int:
     """Remove pre-single-track and old session-scoped persistent containers."""
-    import docker
-
-    client = instrument_docker_client(docker.from_env())
+    client = await docker_to_thread(get_process_docker_client)
     removed = 0
-    try:
-        containers = await docker_to_thread(
-            client.containers.list, all=True, filters={"label": LABEL_TYPE}
+    containers = await docker_to_thread(
+        client.containers.list, all=True, filters={"label": LABEL_TYPE}
+    )
+    for container in containers:
+        labels = container.labels or {}
+        if labels.get(LABEL_DEPLOY) == "true":
+            continue
+        user_id = labels.get(LABEL_USER_ID) or ""
+        sandbox_type = labels.get(LABEL_TYPE) or "default"
+        expected = (
+            _build_persistent_container_name(user_id, sandbox_type)
+            if user_id and labels.get(LABEL_PERSISTENT) == "true"
+            else None
         )
-        for container in containers:
-            labels = container.labels or {}
-            if labels.get(LABEL_DEPLOY) == "true":
-                continue
-            user_id = labels.get(LABEL_USER_ID) or ""
-            sandbox_type = labels.get(LABEL_TYPE) or "default"
-            expected = (
-                _build_persistent_container_name(user_id, sandbox_type)
-                if user_id and labels.get(LABEL_PERSISTENT) == "true"
-                else None
-            )
-            if expected is not None and container.name == expected:
-                continue
-            if labels.get(LABEL_PERSISTENT) != "true" and getattr(container, "status", None) == "running":
-                # A rolling/multi-instance startup may see a live temporary
-                # analytics sandbox owned by another replica. Leave active
-                # containers to their owner; orphan reaping handles stale ones.
-                continue
-            await docker_to_thread(container.remove, force=True)
-            removed += 1
-        if removed:
-            logger.info("removed %d legacy sandbox container(s)", removed)
-        return removed
-    finally:
-        await docker_to_thread(client.close)
+        if expected is not None and container.name == expected:
+            continue
+        if labels.get(LABEL_PERSISTENT) != "true" and getattr(container, "status", None) == "running":
+            # A rolling/multi-instance startup may see a live temporary
+            # analytics sandbox owned by another replica. Leave active
+            # containers to their owner; orphan reaping handles stale ones.
+            continue
+        await docker_to_thread(container.remove, force=True)
+        removed += 1
+    if removed:
+        logger.info("removed %d legacy sandbox container(s)", removed)
+    return removed
 
 
 async def _reap_containers(

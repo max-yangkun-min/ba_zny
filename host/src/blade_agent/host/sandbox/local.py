@@ -645,16 +645,11 @@ class LocalSandboxProvider:
         actual_cwd = self._resolve_background_cwd(cwd)
         self._bg_logs_dir.mkdir(parents=True, exist_ok=True)
         bg_dir = self._background_dir(bg_id)
-        if bg_dir.exists():
-            shutil.rmtree(bg_dir)
-        bg_dir.mkdir(parents=True, exist_ok=True)
-        (bg_dir / "artifacts").mkdir(exist_ok=True)
-
-        bg_state.atomic_write_text(bg_dir / bg_state.CMD_FILE, command)
-        (bg_dir / bg_state.CMD_FILE).chmod(0o700)
-        bg_state.atomic_write_json(
-            bg_dir / bg_state.META_FILE,
-            {
+        await asyncio.to_thread(
+            bg_state.prepare_task_dir,
+            bg_dir,
+            command=command,
+            meta={
                 "id": bg_id,
                 "command": command,
                 "description": description,

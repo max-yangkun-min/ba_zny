@@ -68,7 +68,6 @@ from ._docker_mount_validation import (
 from ._docker_reaper import cleanup_legacy_containers, reap_orphans as _reap_orphans
 from ._docker_stats import (
     get_docker_client_stats,
-    instrument_docker_client,
 )
 from .docker_bg import DockerBackgroundMixin, read_last_active
 from .docker_container_create import DockerContainerCreateMixin
@@ -1282,10 +1281,11 @@ class DockerSandboxProvider(
     @staticmethod
     async def list_alive_session_ids() -> set[str]:
         """Return session ids that still have a blade sandbox container."""
-        import docker
-
+        # 周期性扫描：用进程级共享客户端，避免每轮都在事件循环上做一次
+        # docker.from_env() 的版本协商往返（实测中位 12.9 ms）。客户端归进程
+        # 所有，这里不再 close。
         try:
-            client = instrument_docker_client(docker.from_env())
+            client = await _to_thread(get_process_docker_client)
         except Exception as exc:
             logger.warning("sandbox session 扫描失败: %s", exc)
             return set()
@@ -1303,5 +1303,3 @@ class DockerSandboxProvider(
         except Exception as exc:
             logger.warning("sandbox session 扫描失败: %s", exc)
             return set()
-        finally:
-            await _to_thread(client.close)

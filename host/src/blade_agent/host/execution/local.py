@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -44,6 +45,12 @@ def _path_exists(path: Path) -> bool:
         return path.exists()
     except OSError:
         return False
+
+
+def _stage_runner_script(source: Path, dest: Path) -> None:
+    """把 langchain_runner.py 放到容器可见的目录下（同步，调用方负责开线程）。"""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source, dest)
 
 
 class LocalExecutionRuntime(ExecutionRuntime):
@@ -378,12 +385,12 @@ class LocalExecutionRuntime(ExecutionRuntime):
         # 容器内 tool_path：区分 builtin skill 和 session skill
         container_tool_path = self.container_tool_path(skill_dir)
 
-        # 将 runner 脚本复制到 workspace（容器可见）
+        # 将 runner 脚本复制到 workspace（容器可见）。每次技能工具调用都会走到，
+        # 建目录 + 复制一起放线程池，不要摊回事件循环。
         runner_dir = self._runtime_state_root / "runner"
-        runner_dir.mkdir(parents=True, exist_ok=True)
         host_runner = Path(__file__).with_name("langchain_runner.py")
         dest_runner = runner_dir / "langchain_runner.py"
-        shutil.copy2(host_runner, dest_runner)
+        await asyncio.to_thread(_stage_runner_script, host_runner, dest_runner)
 
         # session_dir 注入使用容器内路径
         injections["session_dir"] = container_session_dir

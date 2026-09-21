@@ -142,6 +142,12 @@ class SkillNotInstalledError(SkillUseError):
         super().__init__(self.message)
 
 
+def _spill_skill_result(result_path: Path, encoded: str) -> None:
+    """把超长技能结果写到会话缓存目录（同步，调用方负责开线程）。"""
+    result_path.parent.mkdir(parents=True, exist_ok=True)
+    result_path.write_text(encoded, encoding="utf-8")
+
+
 class SkillUseService:
     def __init__(
         self,
@@ -970,12 +976,12 @@ class SkillUseService:
             return payload
 
         result_dir = session_workspace / _SKILL_RESULTS_CACHE_REL
-        result_dir.mkdir(parents=True, exist_ok=True)
         filename = (
             f"{skill_id.replace('/', '__')}-{tool_name}-{uuid.uuid4().hex[:8]}.json"
         )
         result_path = result_dir / filename
-        result_path.write_text(encoded, encoding="utf-8")
+        # 超过内联上限才落盘，正好是内容最大的那一批，不能在事件循环上写。
+        await asyncio.to_thread(_spill_skill_result, result_path, encoded)
         rt = self._kernel._resolve_runtime(session_id)
         return {
             "skill_id": skill_id,

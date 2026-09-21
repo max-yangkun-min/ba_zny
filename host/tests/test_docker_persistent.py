@@ -411,9 +411,10 @@ def test_reap_stops_idle_persistent_and_removes_temp(monkeypatch: pytest.MonkeyP
     client = FakeDockerClient()
     client.containers.list.return_value = [persistent, temp]
 
-    import docker
-
-    monkeypatch.setattr(docker, "from_env", lambda: client)
+    monkeypatch.setattr(
+        "blade_agent.host.sandbox._docker_reaper.get_process_docker_client",
+        lambda: client,
+    )
     monkeypatch.setattr(
         "blade_agent.host.sandbox.docker.read_last_active",
         Mock(side_effect=[
@@ -429,23 +430,26 @@ def test_reap_stops_idle_persistent_and_removes_temp(monkeypatch: pytest.MonkeyP
     persistent.stop.assert_called_once_with(timeout=10)
     persistent.remove.assert_not_called()
     temp.remove.assert_called_once_with(force=True)
-    # 每次扫描后必须关闭 docker client，否则到 docker.sock 的连接池泄漏耗尽 fd。
-    client.close.assert_called_once()
+    # 客户端是进程级共享的，扫描结束不得关闭——关掉会让其余 Docker 调用全部失效。
+    client.close.assert_not_called()
 
 
-def test_reap_closes_client_even_when_list_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    """容器列举失败时也要关闭 client，避免 fd 泄漏（Too many open files）。"""
+def test_reap_keeps_shared_client_open_when_list_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """列举失败也只是记日志返回：客户端归进程所有，关掉它会拖垮其余调用。"""
     patch_docker_errors(monkeypatch)
     client = FakeDockerClient()
     client.containers.list = Mock(side_effect=RuntimeError("boom"))
 
-    import docker
-
-    monkeypatch.setattr(docker, "from_env", lambda: client)
+    monkeypatch.setattr(
+        "blade_agent.host.sandbox._docker_reaper.get_process_docker_client",
+        lambda: client,
+    )
 
     asyncio.run(DockerSandboxProvider.reap_orphans(timeout_sec=1800, grace_period_sec=300))
 
-    client.close.assert_called_once()
+    client.close.assert_not_called()
 
 
 def test_reap_keeps_persistent_when_heartbeat_recent(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -456,9 +460,10 @@ def test_reap_keeps_persistent_when_heartbeat_recent(monkeypatch: pytest.MonkeyP
     client = FakeDockerClient()
     client.containers.list.return_value = [active]
 
-    import docker
-
-    monkeypatch.setattr(docker, "from_env", lambda: client)
+    monkeypatch.setattr(
+        "blade_agent.host.sandbox._docker_reaper.get_process_docker_client",
+        lambda: client,
+    )
     # last_active 接近 now → idle < timeout → 跳过
     monkeypatch.setattr(
         "blade_agent.host.sandbox.docker.read_last_active",
@@ -482,10 +487,11 @@ def test_reap_skips_deploy_containers_even_when_idle(monkeypatch: pytest.MonkeyP
     client = FakeDockerClient()
     client.containers.list.return_value = [deploy]
 
-    import docker
-
     read_last_active = AsyncMock(return_value=0.0)
-    monkeypatch.setattr(docker, "from_env", lambda: client)
+    monkeypatch.setattr(
+        "blade_agent.host.sandbox._docker_reaper.get_process_docker_client",
+        lambda: client,
+    )
     monkeypatch.setattr("blade_agent.host.sandbox.docker.read_last_active", read_last_active)
     monkeypatch.setattr("blade_agent.host.sandbox.docker.time.time", lambda: 4000.0)
 

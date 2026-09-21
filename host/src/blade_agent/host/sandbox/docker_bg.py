@@ -18,7 +18,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import shutil
 import sys
 import time
 from collections.abc import Mapping, Sequence
@@ -371,18 +370,11 @@ class DockerBackgroundMixin:
             env = await refresher(env, sandbox_type)
 
         bg_dir = self._background_dir(bg_id)
-        if bg_dir.exists():
-            shutil.rmtree(bg_dir)
-        bg_dir.mkdir(parents=True, exist_ok=True)
-        (bg_dir / "artifacts").mkdir(exist_ok=True)
-
-        # Every control file goes through atomic write: a half-written meta.json
-        # would break the recovery scan just as badly as a half-written result.
-        bg.atomic_write_text(bg_dir / bg.CMD_FILE, command)
-        (bg_dir / bg.CMD_FILE).chmod(0o700)
-        bg.atomic_write_json(
-            bg_dir / bg.META_FILE,
-            {
+        await sandbox_support_to_thread(
+            bg.prepare_task_dir,
+            bg_dir,
+            command=command,
+            meta={
                 "id": bg_id,
                 "command": command,
                 "description": description,

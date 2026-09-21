@@ -269,7 +269,9 @@ async def spawn_fork_agent(
                 )
             active_skill_id = meta.skill_id
             active_skill_aliases = meta.aliases()
-            skill_body = Path(meta.md_path).read_text(encoding="utf-8")
+            skill_body = await asyncio.to_thread(
+                Path(meta.md_path).read_text, encoding="utf-8"
+            )
         else:
             try:
                 skill_body = skill_registry.get_body(request.skill_id)

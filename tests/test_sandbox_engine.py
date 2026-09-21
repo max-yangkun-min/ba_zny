@@ -285,7 +285,7 @@ def test_engine_config_reads_sandbox_image_from_env(monkeypatch: pytest.MonkeyPa
 
 
 @pytest.mark.asyncio
-async def test_get_computer_upgrade_status_closes_docker_client(
+async def test_get_computer_upgrade_status_keeps_shared_docker_client_open(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -293,7 +293,10 @@ async def test_get_computer_upgrade_status_closes_docker_client(
 
     engine = _make_engine(tmp_path)
     client = SimpleNamespace(close=Mock())
-    monkeypatch.setattr("docker.from_env", lambda: client)
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.get_process_docker_client",
+        lambda: client,
+    )
     monkeypatch.setattr(
         "blade_agent.host._engine_computer.read_persistent_container_version",
         Mock(side_effect=docker.errors.NotFound("missing")),
@@ -302,17 +305,21 @@ async def test_get_computer_upgrade_status_closes_docker_client(
     status = await engine.get_computer_upgrade_status("user-1")
 
     assert status["reason"] == "no_container"
-    client.close.assert_called_once()
+    # 进程级共享客户端不属于调用方，关掉它会让后续所有 Docker 调用失效
+    client.close.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_upgrade_user_computer_closes_docker_client(
+async def test_upgrade_user_computer_keeps_shared_docker_client_open(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     engine = _make_engine(tmp_path)
     client = SimpleNamespace(close=Mock())
-    monkeypatch.setattr("docker.from_env", lambda: client)
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.get_process_docker_client",
+        lambda: client,
+    )
     monkeypatch.setattr(
         "blade_agent.host._engine_computer.resolve_newest_local_sandbox_image",
         Mock(return_value=None),
@@ -321,7 +328,8 @@ async def test_upgrade_user_computer_closes_docker_client(
     result = await engine.upgrade_user_computer("user-1")
 
     assert result == UpgradeResult(success=False, error_msg="无可升级的版本")
-    client.close.assert_called_once()
+    # 进程级共享客户端不属于调用方，关掉它会让后续所有 Docker 调用失效
+    client.close.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -331,7 +339,10 @@ async def test_upgrade_user_computer_resolves_home_before_reset(
 ) -> None:
     engine = _make_engine(tmp_path)
     client = SimpleNamespace(close=Mock())
-    monkeypatch.setattr("docker.from_env", lambda: client)
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.get_process_docker_client",
+        lambda: client,
+    )
     monkeypatch.setattr(
         "blade_agent.host._engine_computer.resolve_newest_local_sandbox_image",
         Mock(return_value=("registry.example/sandbox:v2.0.0", (2, 0, 0))),
@@ -355,7 +366,8 @@ async def test_upgrade_user_computer_resolves_home_before_reset(
         await engine.upgrade_user_computer("user-1")
 
     upgrade.assert_not_awaited()
-    client.close.assert_called_once()
+    # 进程级共享客户端不属于调用方，关掉它会让后续所有 Docker 调用失效
+    client.close.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -365,7 +377,10 @@ async def test_upgrade_user_computer_rejects_home_drift_before_reset(
 ) -> None:
     engine = _make_engine(tmp_path)
     client = SimpleNamespace(close=Mock())
-    monkeypatch.setattr("docker.from_env", lambda: client)
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.get_process_docker_client",
+        lambda: client,
+    )
     monkeypatch.setattr(
         "blade_agent.host._engine_computer.resolve_newest_local_sandbox_image",
         Mock(return_value=("registry.example/sandbox:v2.0.0", (2, 0, 0))),
@@ -389,17 +404,21 @@ async def test_upgrade_user_computer_rejects_home_drift_before_reset(
         await engine.upgrade_user_computer("user-1")
 
     upgrade.assert_not_awaited()
-    client.close.assert_called_once()
+    # 进程级共享客户端不属于调用方，关掉它会让后续所有 Docker 调用失效
+    client.close.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_reset_user_computer_closes_docker_client(
+async def test_reset_user_computer_keeps_shared_docker_client_open(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     engine = _make_engine(tmp_path)
     client = SimpleNamespace(close=Mock())
-    monkeypatch.setattr("docker.from_env", lambda: client)
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.get_process_docker_client",
+        lambda: client,
+    )
     reset = AsyncMock(return_value=ResetResult(success=False, error_msg="boom"))
     monkeypatch.setattr("blade_agent.host._engine_computer.reset_docker_user_computer", reset)
 
@@ -407,7 +426,8 @@ async def test_reset_user_computer_closes_docker_client(
 
     assert result == ResetResult(success=False, error_msg="boom")
     reset.assert_awaited_once_with("user-1", client)
-    client.close.assert_called_once()
+    # 进程级共享客户端不属于调用方，关掉它会让后续所有 Docker 调用失效
+    client.close.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -421,7 +441,10 @@ async def test_reset_user_computer_recreates_registered_home(
     (user_home / "old.txt").write_text("remove", encoding="utf-8")
     engine.session_manager.register_user_home("user-1", user_home)
     client = SimpleNamespace(close=Mock())
-    monkeypatch.setattr("docker.from_env", lambda: client)
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.get_process_docker_client",
+        lambda: client,
+    )
     monkeypatch.setattr(
         "blade_agent.host._engine_computer.reset_docker_user_computer",
         AsyncMock(return_value=ResetResult(success=True)),
@@ -452,7 +475,10 @@ async def test_restart_user_sandbox_recreates_with_new_image_and_keeps_workspace
         _ensure_container=AsyncMock(side_effect=ensure_container),
         disconnect=AsyncMock(),
     )
-    monkeypatch.setattr("docker.from_env", lambda: client)
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.get_process_docker_client",
+        lambda: client,
+    )
     monkeypatch.setattr(
         "blade_agent.host._engine_computer.read_persistent_container_image",
         Mock(return_value="registry.example/sandbox:v1.0.0"),
@@ -484,7 +510,8 @@ async def test_restart_user_sandbox_recreates_with_new_image_and_keeps_workspace
     assert build_provider.call_args.kwargs["image"] == "registry.example/sandbox:v2.0.0"
     provider._ensure_container.assert_awaited_once_with("default")
     provider.disconnect.assert_awaited_once()
-    client.close.assert_called_once()
+    # 进程级共享客户端不属于调用方，关掉它会让后续所有 Docker 调用失效
+    client.close.assert_not_called()
     assert preserved.read_text(encoding="utf-8") == "keep"
 
 
@@ -499,13 +526,15 @@ async def test_restart_user_sandbox_resolves_home_before_docker_changes(
         "ensure_user_home_async",
         AsyncMock(side_effect=RuntimeError("home unavailable")),
     )
-    docker_from_env = Mock()
-    monkeypatch.setattr("docker.from_env", docker_from_env)
+    get_client = Mock()
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.get_process_docker_client", get_client
+    )
 
     with pytest.raises(RuntimeError, match="home unavailable"):
         await engine.restart_user_sandbox("user-1")
 
-    docker_from_env.assert_not_called()
+    get_client.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -515,7 +544,10 @@ async def test_restart_user_sandbox_rejects_home_drift_before_restart(
 ) -> None:
     engine = _make_engine(tmp_path)
     client = SimpleNamespace(close=Mock())
-    monkeypatch.setattr("docker.from_env", lambda: client)
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.get_process_docker_client",
+        lambda: client,
+    )
     monkeypatch.setattr(
         "blade_agent.host._engine_computer.read_persistent_container_image",
         Mock(return_value="registry.example/sandbox:v1.0.0"),
@@ -539,7 +571,8 @@ async def test_restart_user_sandbox_rejects_home_drift_before_restart(
         await engine.restart_user_sandbox("user-1")
 
     restart.assert_not_awaited()
-    client.close.assert_called_once()
+    # 进程级共享客户端不属于调用方，关掉它会让后续所有 Docker 调用失效
+    client.close.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -551,7 +584,10 @@ async def test_restart_user_sandbox_honors_pinned_configured_image(
     monkeypatch.setattr(engine._config, "sandbox_image", "registry.example/sandbox:v2.0.0")
     client = SimpleNamespace(close=Mock())
     provider = SimpleNamespace(_ensure_container=AsyncMock(), disconnect=AsyncMock())
-    monkeypatch.setattr("docker.from_env", lambda: client)
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.get_process_docker_client",
+        lambda: client,
+    )
     monkeypatch.setattr(
         "blade_agent.host._engine_computer.read_persistent_container_image",
         Mock(return_value="registry.example/sandbox:v1.0.0"),
@@ -590,7 +626,10 @@ async def test_restart_user_sandbox_switches_to_configured_image_repository(
     monkeypatch.setattr(engine._config, "sandbox_image", "new-registry.example/sandbox:v1.0.0")
     client = SimpleNamespace(close=Mock())
     provider = SimpleNamespace(_ensure_container=AsyncMock(), disconnect=AsyncMock())
-    monkeypatch.setattr("docker.from_env", lambda: client)
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.get_process_docker_client",
+        lambda: client,
+    )
     monkeypatch.setattr(
         "blade_agent.host._engine_computer.read_persistent_container_image",
         Mock(return_value="old-registry.example/sandbox:v9.0.0"),

@@ -70,6 +70,12 @@ APPMIRRORD_TOKEN_REGISTER_FAILURE_TTL_SEC = 15.0
 _appmirrord_token_dir: Path | None = None
 
 
+def _write_appmirrord_port_files(paths: list[Path], host_port: int) -> None:
+    """落盘 appmirrord 宿主端口（同步，调用方负责开线程）。"""
+    for path in paths:
+        path.write_text(str(host_port))
+
+
 def configure_appmirrord_token_dir(path: Path) -> None:
     """配置宿主侧 appmirrord token 的持久目录。"""
     global _appmirrord_token_dir
@@ -828,10 +834,13 @@ class DockerAppmirrordMixin:
                 "未能探测到 appmirrord 宿主端口映射（%s/tcp 未发布）", APPMIRRORD_PORT
             )
             return
-        appmirrord_port_file(self._session_id).write_text(str(int(host_port)))
+        port_files = [appmirrord_port_file(self._session_id)]
         user_id = getattr(self, "_user_id", "") or ""
         if user_id:
-            appmirrord_port_file(user_port_key(user_id)).write_text(str(int(host_port)))
+            port_files.append(appmirrord_port_file(user_port_key(user_id)))
+        await sandbox_support_to_thread(
+            _write_appmirrord_port_files, port_files, int(host_port)
+        )
         logger.info("appmirrord 宿主端口: %s -> 沙盒 %s", host_port, APPMIRRORD_PORT)
 
     def _ensure_global_token(self) -> str:

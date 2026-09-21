@@ -90,10 +90,20 @@ _NON_DOCKER_TARGETS = {
     "resolver": "support",
     # 宿主文件读取，日志可涨到容器 2 GiB 预算。
     "_read": "support",
+    # 宿主控制目录的递归删除：前台执行结束和取消清理各一处，和 Docker daemon
+    # 无关，不许占 Docker 池。
+    "shutil.rmtree": "support",
+    # 后台任务控制目录的建目录 + 原子写，纯宿主文件操作。
+    "bg.prepare_task_dir": "support",
+    # appmirrord 宿主端口落盘，纯宿主文件写。
+    "_write_appmirrord_port_files": "support",
     # 在 server 里接 RuntimeSandboxLimitsStore，会同步查一次 UserDB。
     "self._current_io_policy": "support",
     # 下面这些是某次 Docker 操作自身的步骤（读宿主产物、打包、解包、算参数），
     # 紧挨着它们的 Docker 调用跑，拆到别的池子只会多一次调度。
+    # 构造/取回进程级 Docker 客户端：首次会向 daemon 发一次版本协商请求，本身
+    # 就是一次 Docker 往返，归 Docker 池。
+    "get_process_docker_client": "docker",
     "_expected_states": "docker",
     "_build_and_send": "docker",
     "read_archive": "docker",
