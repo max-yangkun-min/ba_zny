@@ -494,19 +494,22 @@ async def _refresh_session_access_host(sio: socketio.AsyncServer, sid: str, sess
         get_session_access_host_store().set(session_id, access_host)
 
 
-def _session_owner_service_url(session_id: str) -> str | None:
+async def _session_owner_service_url(session_id: str) -> str | None:
     store = get_session_service_route_store()
     if store is None:
         return None
-    target = store.target_for_session(session_id)
+    target = await store.target_for_session_async(session_id)
     return target.service_url if target is not None else None
 
 
-def _is_session_owned_by_current_service(session_id: str) -> tuple[bool, str | None]:
+async def _is_session_owned_by_current_service(
+    session_id: str,
+) -> tuple[bool, str | None]:
+    """归属判定。每个 socket 事件都要走一次，所以不能同步查库（#2785）。"""
     current = current_service_url_from_env()
     if current is None:
         return True, None
-    target = _session_owner_service_url(session_id)
+    target = await _session_owner_service_url(session_id)
     if target is None or target.rstrip("/") == current.rstrip("/"):
         return True, target
     return False, target
@@ -846,7 +849,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         if payload is None:
             return
         session_id = payload.session_id
-        owned_here, owner_service_url = _is_session_owned_by_current_service(session_id)
+        owned_here, owner_service_url = await _is_session_owned_by_current_service(session_id)
         if not owned_here:
             log_socket_session_route(
                 event="session:subscribe",
@@ -1068,7 +1071,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
         for index, item in enumerate(payload.sessions):
             session_id = item.session_id
-            owned_here, owner_service_url = _is_session_owned_by_current_service(session_id)
+            owned_here, owner_service_url = await _is_session_owned_by_current_service(session_id)
             if not owned_here:
                 log_socket_session_route(event="session:subscribe_batch", session_id=session_id, owner_service_url=owner_service_url, action="proxy", sid=sid)
                 if owner_service_url is None:
@@ -1226,7 +1229,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         if not isinstance(session_id, str):
             await sio.emit("system:error", {"message": "Access denied for session"}, to=sid)
             return {"status": "error", "message": "Access denied for session"}
-        owned_here, owner_service_url = _is_session_owned_by_current_service(session_id)
+        owned_here, owner_service_url = await _is_session_owned_by_current_service(session_id)
         if not owned_here:
             await _cancel_pending_proxied_chat_sends(sio, session_id, sid)
             log_socket_session_route(

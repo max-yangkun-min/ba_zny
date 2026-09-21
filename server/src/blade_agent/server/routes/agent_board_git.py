@@ -832,22 +832,26 @@ async def list_project_dir(
             if isinstance(item, dict) and str(item.get("name") or "") != ".git"
         ]
     _, user_home, resolved = _resolve_project_file_path(project_id, dir_path, user_id)
-    if not resolved.is_dir():
-        return []
     try:
-        children = sorted(
-            resolved.iterdir(),
-            key=lambda item: (not item.is_dir(), item.name.lower()),
-        )
+        return await asyncio.to_thread(_scan_project_dir, resolved, user_home)
     except PermissionError as exc:
         raise HTTPException(403, "无权访问该目录") from exc
+
+
+def _scan_project_dir(resolved: Path, user_home: Path) -> list[dict]:
+    """Read one directory level off the event loop (#2055)."""
+    if not resolved.is_dir():
+        return []
     return [
         {
             "name": child.name,
             "path": _to_user_visible_path(child, user_home),
             "is_dir": child.is_dir(),
         }
-        for child in children
+        for child in sorted(
+            resolved.iterdir(),
+            key=lambda item: (not item.is_dir(), item.name.lower()),
+        )
         if child.name != ".git"
     ]
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -87,6 +88,52 @@ async def _sync_directory(
         {"path": target, "exclusive": False},
     )
     limit = daemon_rpc_file_size_limit()
+    # 整棵树的遍历和 stat 先在线程里走完，循环体里只剩 await（#2055）。
+    entries = await asyncio.to_thread(
+        _plan_directory_entries, source, target, excluded_top_levels, limit
+    )
+    for entry in entries:
+        if entry.is_dir:
+            await daemon_request(
+                runtime,
+                "create_directory",
+                {"path": entry.native_path, "exclusive": False},
+            )
+            continue
+        content = await asyncio.to_thread(entry.path.read_bytes)
+        await daemon_request(
+            runtime,
+            "write_file",
+            {
+                "path": entry.native_path,
+                "content_base64": base64.b64encode(content).decode("ascii"),
+                "exclusive": not replace_existing,
+                "mode": entry.mode,
+            },
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _DirectoryEntry:
+    path: Path
+    native_path: str
+    is_dir: bool
+    mode: int
+
+
+def _plan_directory_entries(
+    source: Path,
+    target: str,
+    excluded_top_levels: set[str] | frozenset[str],
+    limit: int,
+) -> list[_DirectoryEntry]:
+    """遍历整棵树并一次性取齐每个条目的元信息。
+
+    原来这段和 ``daemon_request`` 交织在一个 async 循环里：``rglob`` 走全树、
+    每个文件还 ``stat`` 两次（一次取 size、一次取 mode），全压在事件循环上。
+    体积上限在这里就判，免得把超限文件读进内存再失败。
+    """
+    entries: list[_DirectoryEntry] = []
     for path in sorted(source.rglob("*")):
         relative = path.relative_to(source)
         if relative.parts and relative.parts[0] in excluded_top_levels:
@@ -95,29 +142,25 @@ async def _sync_directory(
             continue
         native_path = daemon_native_path(target, *relative.parts)
         if path.is_dir():
-            await daemon_request(
-                runtime,
-                "create_directory",
-                {"path": native_path, "exclusive": False},
+            entries.append(
+                _DirectoryEntry(path=path, native_path=native_path, is_dir=True, mode=0)
             )
             continue
-        size = path.stat().st_size
-        if size > limit:
+        stat = path.stat()
+        if stat.st_size > limit:
             raise DaemonAssetTooLargeError(
                 f"Session 运行资产中的 {relative.as_posix()} "
                 f"超过 daemon 单文件 {limit // (1024 * 1024)} MB 限制"
             )
-        content = await asyncio.to_thread(path.read_bytes)
-        await daemon_request(
-            runtime,
-            "write_file",
-            {
-                "path": native_path,
-                "content_base64": base64.b64encode(content).decode("ascii"),
-                "exclusive": not replace_existing,
-                "mode": path.stat().st_mode & 0o111,
-            },
+        entries.append(
+            _DirectoryEntry(
+                path=path,
+                native_path=native_path,
+                is_dir=False,
+                mode=stat.st_mode & 0o111,
+            )
         )
+    return entries
 
 
 async def sync_session_skills_to_daemon(engine: Any, session_id: str) -> None:

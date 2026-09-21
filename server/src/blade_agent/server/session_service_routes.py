@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
@@ -188,6 +189,24 @@ class SessionServiceRouteStore:
             )
         self.cache.put(session_id, target)
         return target
+
+    async def target_for_session_async(
+        self, session_id: str
+    ) -> SessionRouteTarget | None:
+        """``target_for_session`` 的 async 版：查库那一下不压在事件循环上。
+
+        **命中缓存时不进线程池。** 缓存命中是一次 dict 取值，为它换一次线程
+        往返反而更慢，还白白多一次事件循环唤醒——而真实流量里绝大多数请求都
+        命中（#2787）。只有未命中时才把整个同步方法丢进线程，那一下是新建
+        SQLAlchemy Session + 连接池 checkout，直连 PG 实测 p50 1.67ms。
+
+        ``async def`` 里一律用这个方法。同步上下文（FastAPI 的同步 ``def``
+        路由、已经跑在线程池里的代码、启动期脚本）才用 ``target_for_session``。
+        """
+        cached = self.cache.get(session_id)
+        if cached is not None:
+            return cached
+        return await asyncio.to_thread(self.target_for_session, session_id)
 
     def interrupt_stale_local_chats(
         self,

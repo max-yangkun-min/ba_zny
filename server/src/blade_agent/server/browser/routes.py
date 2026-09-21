@@ -320,6 +320,22 @@ def _extension_dir() -> Path | None:
     return None
 
 
+def _build_extension_zip(source: Path, server_url: str) -> bytes:
+    """打包插件目录。**调用方必须放进线程池**：遍历加 DEFLATE 都是阻塞的。"""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for path in sorted(source.rglob("*")):
+            if not path.is_file():
+                continue
+            relative_path = path.relative_to(source)
+            archive_path = f"blade-browser-extension/{relative_path}"
+            if relative_path.as_posix() == _CONFIG_JS_NAME:
+                archive.writestr(archive_path, _packaged_extension_config(path, server_url))
+            else:
+                archive.write(path, archive_path)
+    return buffer.getvalue()
+
+
 @router.get("/api/browser/extension.zip")
 async def download_extension(
     request: Request,
@@ -330,18 +346,9 @@ async def download_extension(
         raise HTTPException(404, "插件目录不存在，请检查部署")
     server_url = _public_server_url(request)
     # 目录很小，每次现场打包，不做缓存
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        for path in sorted(source.rglob("*")):
-            if path.is_file():
-                relative_path = path.relative_to(source)
-                archive_path = f"blade-browser-extension/{relative_path}"
-                if relative_path.as_posix() == _CONFIG_JS_NAME:
-                    archive.writestr(archive_path, _packaged_extension_config(path, server_url))
-                else:
-                    archive.write(path, archive_path)
+    content = await asyncio.to_thread(_build_extension_zip, source, server_url)
     return Response(
-        content=buffer.getvalue(),
+        content=content,
         media_type="application/zip",
         headers={"Content-Disposition": 'attachment; filename="blade-browser-extension.zip"'},
     )

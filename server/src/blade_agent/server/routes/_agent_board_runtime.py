@@ -223,15 +223,20 @@ def task_runtime_summary(task: Any) -> dict[str, Any]:
     return summary
 
 
+def _probe_repo_dir(target_dir: Path) -> tuple[bool, bool]:
+    """确保目录存在，并判断它是否已是 git 仓库 / 是否非空。"""
+    target_dir.mkdir(parents=True, exist_ok=True)
+    is_git = (target_dir / ".git").is_dir()
+    return is_git, (not is_git and any(target_dir.iterdir()))
+
+
 async def sync_repo_to_dir(
     repo_url: str, target_dir: Path, env: dict[str, str] | None = None
 ) -> dict[str, str]:
     if not repo_url:
         return {}
-    target_dir.mkdir(parents=True, exist_ok=True)
-
-    is_git = (target_dir / ".git").is_dir()
-    has_files = not is_git and any(target_dir.iterdir())
+    # mkdir + is_dir + iterdir 是一串阻塞 syscall，合成一次线程往返（#2055）。
+    is_git, has_files = await asyncio.to_thread(_probe_repo_dir, target_dir)
 
     if is_git:
         return await _run_git_sync(["git", "pull", "--ff-only"], target_dir, env)
@@ -243,6 +248,9 @@ async def sync_repo_to_dir(
     # 任何步骤失败都清理 .git，避免后续 poll 走 git pull 路径无法恢复
     import shutil
 
+    async def discard_git_dir() -> None:
+        await asyncio.to_thread(shutil.rmtree, target_dir / ".git", ignore_errors=True)
+
     for step_cmd in (
         ["git", "init"],
         ["git", "remote", "add", "origin", repo_url],
@@ -250,13 +258,13 @@ async def sync_repo_to_dir(
     ):
         result = await _run_git_sync(step_cmd, target_dir, env)
         if result.get("repo_sync_state") == "failed":
-            shutil.rmtree(target_dir / ".git", ignore_errors=True)
+            await discard_git_dir()
             return result
 
     # 检测远端默认分支，checkout 并设置跟踪（后续 sync 走 git pull）
     default_branch = await _detect_remote_default_branch(target_dir, env)
     if not default_branch:
-        shutil.rmtree(target_dir / ".git", ignore_errors=True)
+        await discard_git_dir()
         return {
             "repo_sync_state": "skipped",
             "repo_sync_message": "远端仓库暂无分支，等待首次推送",

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import logging
+import asyncio
 import io
+import logging
 import re
 import shutil
 import zipfile
@@ -463,6 +464,12 @@ def _validate_publishable_skill_metadata(metadata: dict[str, Any], content: str)
 
 
 def _build_skill_zip(skill_data: Path) -> bytes:
+    """Pack ``skill_data`` into a zip. **Callers must run this in a thread.**
+
+    ``rglob("*")`` walks the whole subtree and DEFLATE burns CPU on every
+    file, so both halves would stall the event loop for as long as the skill
+    is large (#2055).
+    """
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False) as zf:
         for file_path in sorted(skill_data.rglob("*")):
@@ -516,7 +523,7 @@ async def skill_publish(
     content = skill_md.read_text(encoding="utf-8")
     _validate_publishable_skill_metadata(metadata, content)
 
-    buf = io.BytesIO(_build_skill_zip(skill_data))
+    buf = io.BytesIO(await asyncio.to_thread(_build_skill_zip, skill_data))
 
     # main-only 发布模型：发布 = 把内容同步到 skill repo 的 main 分支（检索/下载/展示
     # 都读 main），不打版本 tag、不建 release。bh 两个接口：

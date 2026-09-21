@@ -692,25 +692,34 @@ async def list_dir(
         ]
     assert runtime.host_home is not None
     resolved = _resolve_dir_path(workspace_path, runtime.host_home)
-    if not resolved.exists() or not resolved.is_dir():
-        return []
-    entries = []
     try:
-        for child in sorted(
-            resolved.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())
-        ):
-            if child.name == ".git":
-                continue
-            entries.append(
-                {
-                    "name": child.name,
-                    "path": _to_user_visible_path(child, runtime.host_home),
-                    "is_dir": child.is_dir(),
-                }
-            )
+        return await asyncio.to_thread(
+            _scan_dir_entries, resolved, runtime.host_home
+        )
     except PermissionError:
         raise HTTPException(403, "无权访问该目录")
-    return entries
+
+
+def _scan_dir_entries(resolved: Path, host_home: Path) -> list[dict]:
+    """Read one directory level. Every syscall here stays off the event loop.
+
+    ``iterdir`` plus one ``is_dir`` per child is a stat syscall per entry, so
+    the cost grows with the directory. Production ``/app/workspace`` holds
+    142481 files (#2055).
+    """
+    if not resolved.is_dir():
+        return []
+    return [
+        {
+            "name": child.name,
+            "path": _to_user_visible_path(child, host_home),
+            "is_dir": child.is_dir(),
+        }
+        for child in sorted(
+            resolved.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())
+        )
+        if child.name != ".git"
+    ]
 
 
 @router.get("/check-path")
@@ -3000,20 +3009,32 @@ async def list_workspace_dirs(
     user_home = await get_engine().ensure_user_home_async(user_id)
     proj_resolved = _resolve_project_dir(project.workspace_path, user_home).resolve()
     host_dir = _resolve_project_dir(parent, user_home)
-    dirs: list[dict] = []
-    if host_dir.is_dir():
-        for child in sorted(host_dir.iterdir()):
-            if not child.is_dir() or child.name.startswith("."):
-                continue
-            rel = child.resolve().relative_to(user_home.resolve())
-            dirs.append(
-                {
-                    "name": child.name,
-                    "path": f"/root/{rel}",
-                    "is_project_root": child.resolve() == proj_resolved,
-                }
-            )
+    dirs = await asyncio.to_thread(
+        _scan_workspace_subdirs, host_dir, user_home, proj_resolved
+    )
     return {"dirs": dirs, "parent": parent}
+
+
+def _scan_workspace_subdirs(
+    host_dir: Path, user_home: Path, proj_resolved: Path
+) -> list[dict]:
+    """List child directories for the export picker, off the event loop."""
+    if not host_dir.is_dir():
+        return []
+    home_resolved = user_home.resolve()
+    dirs: list[dict] = []
+    for child in sorted(host_dir.iterdir()):
+        if not child.is_dir() or child.name.startswith("."):
+            continue
+        child_resolved = child.resolve()
+        dirs.append(
+            {
+                "name": child.name,
+                "path": f"/root/{child_resolved.relative_to(home_resolved)}",
+                "is_project_root": child_resolved == proj_resolved,
+            }
+        )
+    return dirs
 
 
 @router.get("/projects/{project_id}/export")

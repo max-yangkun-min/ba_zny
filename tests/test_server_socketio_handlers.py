@@ -35,6 +35,20 @@ from blade_agent.server.socket_schemas import ChatEnd, ChatSend
 from _core_loop_helpers import _FakeLLM, _tool_call, wait_until
 
 
+# 归属判定是 async（#2785：查库那一下不能压在事件循环上），替身也必须是 async。
+async def _owned_locally(_session_id: str) -> tuple[bool, str | None]:
+    return True, None
+
+
+async def _owned_locally_named(_session_id: str) -> tuple[bool, str]:
+    return True, "local"
+
+
+async def _owned_remotely(_session_id: str) -> tuple[bool, str]:
+    return False, "http://localhost:8022"
+
+
+
 def _socket_auth(token: str) -> dict[str, str]:
     return {"token": token, "sdk": "test-client", "sdk_version": "1"}
 
@@ -1192,7 +1206,7 @@ async def test_chat_stop_resolves_pending_send_ownership_before_terminal_event(
     monkeypatch.setattr(
         socketio_handlers,
         "_is_session_owned_by_current_service",
-        lambda _session_id: (True, None),
+        _owned_locally,
     )
 
     async def block_send_owner_check(
@@ -1317,7 +1331,7 @@ async def test_chat_stop_ignores_delayed_rollback_after_replacement_invalidates_
     monkeypatch.setattr(
         socketio_handlers,
         "_is_session_owned_by_current_service",
-        lambda _session_id: (True, None),
+        _owned_locally,
     )
 
     async def block_send_owner_check(
@@ -1418,7 +1432,7 @@ async def test_slow_followup_does_not_block_next_chat(
     monkeypatch.setattr(
         socketio_handlers,
         "_is_session_owned_by_current_service",
-        lambda _session_id: (True, None),
+        _owned_locally,
     )
 
     async def allow_finalizer_owner(
@@ -3000,7 +3014,7 @@ async def test_chat_stop_proxies_to_session_owner(
     monkeypatch.setattr(
         socketio_handlers,
         "_is_session_owned_by_current_service",
-        lambda session_id: (False, "http://localhost:8022"),
+        _owned_remotely,
     )
     monkeypatch.setattr(
         socketio_handlers,
@@ -3072,7 +3086,7 @@ async def test_chat_stop_cancels_same_user_send_before_proxy_forwarding(
 
     proxy = FakeSocketSessionRouteProxy()
 
-    def remote_route(_session_id: str) -> tuple[bool, str]:
+    async def remote_route(_session_id: str) -> tuple[bool, str]:
         return False, "http://localhost:8022"
 
     async def allow_owner_check(*_args: object, **_kwargs: object) -> bool:
@@ -3182,7 +3196,7 @@ async def test_chat_stop_ack_does_not_wait_for_task_cleanup(
     monkeypatch.setattr(
         socketio_handlers,
         "_is_session_owned_by_current_service",
-        lambda _session_id: (True, None),
+        _owned_locally,
     )
     monkeypatch.setattr(socketio_handlers, "_require_session_owner", allow_owner)
     monkeypatch.setattr(
@@ -3476,7 +3490,7 @@ async def test_subscribe_batch_replays_only_running_owner_event_streams(
             get_including_closed=lambda _session_id: None,
         ),
     )
-    monkeypatch.setattr(socketio_handlers, "_is_session_owned_by_current_service", lambda session_id: (True, "local"))
+    monkeypatch.setattr(socketio_handlers, "_is_session_owned_by_current_service", _owned_locally_named)
     monkeypatch.setattr(socketio_handlers, "ensure_session_user_home", lambda engine, session: ensured.append(next(key for key, value in sessions.items() if value is session)))
 
     async def refresh(sio, sid: str, session_id: str) -> None:
@@ -3589,7 +3603,7 @@ async def test_subscribe_batch_rechecks_running_state_after_replay_slot_wait(
             get_including_closed=lambda _session_id: None,
         ),
     )
-    monkeypatch.setattr(socketio_handlers, "_is_session_owned_by_current_service", lambda session_id: (True, "local"))
+    monkeypatch.setattr(socketio_handlers, "_is_session_owned_by_current_service", _owned_locally_named)
     monkeypatch.setattr(socketio_handlers, "ensure_session_user_home", lambda engine, session: None)
 
     async def refresh(*args) -> None:
@@ -3775,7 +3789,7 @@ async def test_status_and_full_subscriptions_are_exclusive(monkeypatch, batch):
     engine.get_session_sandbox = lambda sid: None
     monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
     monkeypatch.setattr(socketio_handlers, "get_background_sessions", lambda: {})
-    monkeypatch.setattr(socketio_handlers, "_is_session_owned_by_current_service", lambda sid: (True, "local"))
+    monkeypatch.setattr(socketio_handlers, "_is_session_owned_by_current_service", _owned_locally_named)
     monkeypatch.setattr(socketio_handlers, "ensure_session_user_home", lambda *args: None)
 
     async def refresh(*args):
@@ -3850,13 +3864,13 @@ async def _chat_send_with_failing_route(
     monkeypatch.setattr(
         socketio_chat_handlers,
         "_is_session_owned_by_current_service",
-        lambda _session_id: (False, "http://localhost:8022"),
+        _owned_remotely,
     )
     monkeypatch.setattr(socketio_chat_handlers, "_require_session_owner", allow)
     monkeypatch.setattr(
         socketio_handlers,
         "_is_session_owned_by_current_service",
-        lambda _session_id: (False, "http://localhost:8022"),
+        _owned_remotely,
     )
     monkeypatch.setattr(socketio_handlers, "_socket_session_route_proxy", FailingProxy())
     sio.emit = fake_emit  # type: ignore[method-assign]

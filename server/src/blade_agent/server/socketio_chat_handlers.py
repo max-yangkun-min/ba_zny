@@ -564,7 +564,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                 to=sid,
             )
             return
-        owned_here, owner_service_url = _is_session_owned_by_current_service(session_id)
+        owned_here, owner_service_url = await _is_session_owned_by_current_service(session_id)
         if not owned_here:
             if sid is None:
                 # 服务端发起的运行只在会话 owner 上调度，这里没有连接可以转发出去。
@@ -1057,7 +1057,9 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
             run_started = time.monotonic()
             explicit_terminal_payload: dict[str, Any] | None = None
             try:
-                runtime_binding = get_session_runtime_index().get_including_closed(session_id)
+                runtime_binding = await asyncio.to_thread(
+                    get_session_runtime_index().get_including_closed, session_id
+                )
                 if runtime_binding is not None and runtime_binding.runtime_state != "active":
                     raise RuntimeError("会话正在关闭或已删除")
                 if (
@@ -1072,7 +1074,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     resolver = getattr(engine, "_connected_computers_resolver", None)
                     computer_context = None
                     if callable(resolver):
-                        resolved = resolver(session_id)
+                        resolved = await asyncio.to_thread(resolver, session_id)
                         computer_context = resolved if isinstance(resolved, str) else None
                         if computer_context is not None and not computer_context.startswith("__"):
                             (await asyncio.to_thread(engine.session_manager.history_store, session_id)).append({

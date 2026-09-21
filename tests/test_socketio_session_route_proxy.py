@@ -68,10 +68,13 @@ async def test_chat_append_proxies_to_session_owner_before_local_enqueue(
         "get_background_sessions",
         lambda: background_sessions,
     )
+    async def owned_remotely(_session_id: str) -> tuple[bool, str]:
+        return False, "http://localhost:8022"
+
     monkeypatch.setattr(
         socketio_handlers,
         "_is_session_owned_by_current_service",
-        lambda session_id: (False, "http://localhost:8022"),
+        owned_remotely,
     )
     monkeypatch.setattr(
         socketio_handlers,

@@ -52,6 +52,13 @@ def load_analyst_prompt(path: Path = ANALYST_PROMPT_PATH) -> str:
     return prompt
 
 
+def _reset_output_dir(output: Path) -> None:
+    """清掉上一轮的临时会话目录再重建。删整棵树的耗时随内容增长，留在线程池里。"""
+    if output.exists():
+        shutil.rmtree(output)
+    output.mkdir(parents=True)
+
+
 class OperationsAnalyticsRunner:
     """Prepare materials, run a headless analyst, ingest and clean up."""
 
@@ -84,9 +91,7 @@ class OperationsAnalyticsRunner:
         temp_parent.mkdir(parents=True, exist_ok=True)
         session_id = f"ops-analytics-{batch_id}"
         output = temp_parent / session_id
-        if output.exists():
-            shutil.rmtree(output)
-        output.mkdir(parents=True)
+        await asyncio.to_thread(_reset_output_dir, output)
         submitted_path: Path | None = None
         runtime = self.engine._execution_runtime
         manager = self.engine._session_manager
@@ -221,4 +226,4 @@ class OperationsAnalyticsRunner:
                 await runtime.drop_session_async(session_id)
             finally:
                 await asyncio.to_thread(manager.delete_session, session_id)
-                shutil.rmtree(output, ignore_errors=True)
+                await asyncio.to_thread(shutil.rmtree, output, ignore_errors=True)

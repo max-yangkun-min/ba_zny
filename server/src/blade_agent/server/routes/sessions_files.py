@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
@@ -134,18 +136,17 @@ async def preview_as_pdf(
     转换结果按源文件 mtime+size 缓存，避免重复转换。
     需要沙盒镜像内安装 LibreOffice。
     """
-    if daemon_session_files(session_id, user_id) is not None:
+    # daemon_session_files 会查 session_runtime 和 sessions 两张表，同步 SQLAlchemy。
+    # preview_sqlite 靠"定义成同步 def、由 FastAPI 放进线程池"躲开了这一下，本函数
+    # 是 async，必须自己进线程池（#2785）。
+    if await asyncio.to_thread(daemon_session_files, session_id, user_id) is not None:
         raise HTTPException(409, "桌面工作区暂不支持在线转换 Office 预览")
     ctx = await _require_session_sandbox_async(session_id, user_id)
     resolved = _resolve_sandbox_path(ctx.sandbox, file_path, user_home=ctx.user_home)
-    if not resolved.exists() or resolved.is_dir():
-        raise HTTPException(404, "File not found")
-    if not can_convert_to_pdf(resolved):
-        raise HTTPException(422, "此文件格式不支持转换预览")
-    workspace = ctx.sandbox.resolve()
-
-    # 优先返回缓存
-    cached = get_cached_pdf(resolved, workspace)
+    # 路径判定、workspace resolve 和缓存查找是一串 stat/readlink，合成一次线程往返。
+    workspace, cached = await asyncio.to_thread(
+        _resolve_pdf_cache_hit, resolved, ctx.sandbox
+    )
     if cached is not None:
         return FileResponse(cached, media_type="application/pdf", headers={"Cache-Control": "no-cache"})
 
@@ -158,6 +159,20 @@ async def preview_as_pdf(
     local_runtime = session_runtime(session_id)
     pdf_path = await convert_to_pdf_in_sandbox(resolved, workspace, local_runtime.sandbox)
     return FileResponse(pdf_path, media_type="application/pdf", headers={"Cache-Control": "no-cache"})
+
+
+def _resolve_pdf_cache_hit(resolved: Path, sandbox: Path) -> tuple[Path, Path | None]:
+    """校验源文件并查一次转换缓存，全部 stat 留在线程池里。
+
+    返回 ``(workspace, 命中的 PDF 或 None)``。校验失败直接抛 ``HTTPException``，
+    由 ``asyncio.to_thread`` 原样传回调用方。
+    """
+    if not resolved.exists() or resolved.is_dir():
+        raise HTTPException(404, "File not found")
+    if not can_convert_to_pdf(resolved):
+        raise HTTPException(422, "此文件格式不支持转换预览")
+    workspace = sandbox.resolve()
+    return workspace, get_cached_pdf(resolved, workspace)
 
 
 @router.get("/{session_id}/sqlite/{file_path:path}")

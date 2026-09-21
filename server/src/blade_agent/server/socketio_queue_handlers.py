@@ -107,7 +107,7 @@ def register_queue_handlers(
     ) -> dict[str, Any] | None:
         """非本实例拥有的会话转发给 owner；本地会话返回 None 继续本地执行。"""
         owned_here, owner_service_url = (
-            socketio_handlers._is_session_owned_by_current_service(session_id)
+            await socketio_handlers._is_session_owned_by_current_service(session_id)
         )
         if owned_here:
             socketio_handlers.log_socket_session_route(

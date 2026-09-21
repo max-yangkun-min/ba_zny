@@ -185,15 +185,11 @@ async def _delete_chat_group_locked(
         engine.session_manager.index.list, user_id=user_id, chat_group_id=group_id
     )
     route_store = get_session_service_route_store()
-    if route_store is not None:
+    current = current_service_url_from_env()
+    if route_store is not None and current is not None:
         for session in sessions:
-            target = route_store.target_for_session(session.id)
-            current = current_service_url_from_env()
-            if (
-                target is not None
-                and current is not None
-                and not _same_service(target.service_url, current)
-            ):
+            target = await route_store.target_for_session_async(session.id)
+            if target is not None and not _same_service(target.service_url, current):
                 raise HTTPException(
                     409, "分组中有由其他服务负责的对话，请在所属服务上删除。"
                 )

@@ -78,7 +78,7 @@ class SessionRouteProxy:
         """Proxy a request when the given Session belongs to another service."""
         if not self.enabled or self._store is None or self._current_service_url is None:
             return None
-        target = self._store.target_for_session(session_id)
+        target = await self._store.target_for_session_async(session_id)
         if target is None or _same_service(target.service_url, self._current_service_url):
             logger.info(
                 "session route first_hop=%s owner=%s action=local session=%s method=%s path=%s",
