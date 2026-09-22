@@ -9,6 +9,7 @@ import asyncio
 import logging
 import time
 import uuid
+from weakref import WeakValueDictionary
 from dataclasses import dataclass, field
 
 from collections.abc import Sequence
@@ -89,9 +90,18 @@ class DaemonRegistry:
     """管理所有活跃的 daemon 连接。以 daemon_id 为 key。"""
 
     def __init__(self) -> None:
+        self._handshake_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._connections: dict[str, DaemonConnection] = {}
         self._user_daemons: dict[str, set[str]] = {}
         self._terminal_streams: dict[tuple[str, str], set[WebSocket]] = {}
+
+    def handshake_lock(self, machine_id: str) -> asyncio.Lock:
+        """Keep threaded handshakes for one machine in arrival order."""
+        lock = self._handshake_locks.get(machine_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._handshake_locks[machine_id] = lock
+        return lock
 
     def register(
         self,

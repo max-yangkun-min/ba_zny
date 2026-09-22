@@ -2435,7 +2435,7 @@ def _resolve_assignee_user(
 
 
 @router.get("/projects/{project_id}/board-tasks")
-async def list_board_tasks(
+def list_board_tasks(
     project_id: int, user_id: str = Depends(get_current_user_id)
 ):
     _get_project_or_404(project_id, user_id)
@@ -2444,7 +2444,7 @@ async def list_board_tasks(
 
 
 @router.get("/projects/{project_id}/board-tasks/{task_id}")
-async def get_board_task(
+def get_board_task(
     project_id: int,
     task_id: int,
     user_id: str = Depends(get_current_user_id),

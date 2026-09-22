@@ -15,7 +15,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from blade_agent.core.events import Event
 
-from .daemon_store import DaemonStore
+from .daemon_store import DaemonStore, run_daemon_store_write
 from .daemon_registry import DaemonRegistry
 from .deps import get_session_runtime_index, get_socketio_server
 
@@ -252,44 +252,47 @@ async def daemon_websocket_handler(
         await websocket.close(code=4001, reason="missing key")
         return
 
-    result = daemon_store.verify_key(key)
-    if result is None:
-        await websocket.close(code=4002, reason="invalid key")
-        return
+    # Serialize only handshakes for the same machine; other loop tasks stay free.
+    async with daemon_registry.handshake_lock(machine_id):
+        result = await asyncio.to_thread(daemon_store.verify_key, key)
+        if result is None:
+            await websocket.close(code=4002, reason="invalid key")
+            return
 
-    user_id = result[0]
+        user_id = result[0]
 
-    if not machine_id:
-        await websocket.close(code=4003, reason="missing machine_id")
-        return
+        if not machine_id:
+            await websocket.close(code=4003, reason="missing machine_id")
+            return
 
-    await websocket.accept()
+        await websocket.accept()
 
-    # 自动 upsert 实例
-    instance = daemon_store.upsert_instance(
-        user_id=user_id,
-        machine_id=machine_id,
-        hostname=hostname,
-        os=daemon_os,
-        arch=daemon_arch,
-        blade_home=blade_home,
-        workspace=workspace,
-        daemon_version=daemon_version,
-    )
-    daemon_id = instance.id
+        # 自动 upsert 实例
+        instance = await run_daemon_store_write(
+            daemon_store.upsert_instance,
+            user_id=user_id,
+            machine_id=machine_id,
+            hostname=hostname,
+            os=daemon_os,
+            arch=daemon_arch,
+            blade_home=blade_home,
+            workspace=workspace,
+            daemon_version=daemon_version,
+        )
+        daemon_id = instance.id
 
-    conn = daemon_registry.register(
-        daemon_id=daemon_id,
-        user_id=user_id,
-        ws=websocket,
-        workspace=workspace,
-        hostname=hostname,
-        blade_home=blade_home,
-        user_home=user_home,
-        api_url=api_url,
-        daemon_version=daemon_version,
-        allowed_paths=instance.allowed_paths,
-    )
+        conn = daemon_registry.register(
+            daemon_id=daemon_id,
+            user_id=user_id,
+            ws=websocket,
+            workspace=workspace,
+            hostname=hostname,
+            blade_home=blade_home,
+            user_home=user_home,
+            api_url=api_url,
+            daemon_version=daemon_version,
+            allowed_paths=instance.allowed_paths,
+        )
 
     await websocket.send_json({
         "type": "connected",
@@ -329,7 +332,7 @@ async def daemon_websocket_handler(
 
             if msg_type == "pong":
                 daemon_registry.update_heartbeat(daemon_id)
-                daemon_store.touch_heartbeat(daemon_id)
+                await run_daemon_store_write(daemon_store.touch_heartbeat, daemon_id)
             elif msg_type == "response":
                 req_id = msg.get("id")
                 if req_id:
@@ -337,7 +340,9 @@ async def daemon_websocket_handler(
             elif msg_type == "runtime_inventory":
                 runtimes = msg.get("runtimes")
                 if isinstance(runtimes, list):
-                    daemon_store.sync_agent_runtimes(daemon_id, runtimes)
+                    await run_daemon_store_write(
+                        daemon_store.sync_agent_runtimes, daemon_id, runtimes
+                    )
             elif msg_type == "native_event":
                 await _forward_native_event(msg, daemon_id=daemon_id)
             elif msg_type == "native_request":

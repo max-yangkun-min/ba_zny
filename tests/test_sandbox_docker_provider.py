@@ -4,6 +4,7 @@ import asyncio
 import io
 import os
 import tarfile
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -227,11 +228,11 @@ class _FakeContainer:
     id = "cid-1"
     short_id = "cid-1"
     status = "running"
-    image = _FakeImage()
     put_archive_calls: list[tuple[str, bytes]]
 
     def __init__(self) -> None:
         self.name = "fake-container"
+        self.image_threads: list[str] = []
         self.labels: dict[str, str] = {}
         self.put_archive_calls = []
         self.fail_put_archive = False
@@ -248,6 +249,12 @@ class _FakeContainer:
         self.started = False
         self.reload_calls = 0
         self.client = _FakeContainerClient()
+
+    @property
+    def image(self):
+        # Docker SDK properties can perform blocking API calls too.
+        self.image_threads.append(threading.current_thread().name)
+        return _FakeImage()
 
     @property
     def update_payloads(self) -> list[dict[str, object]]:
@@ -459,7 +466,13 @@ class _FakeContainers:
 class _FakeClient:
     def __init__(self) -> None:
         self.containers = _FakeContainers()
-        self.images = SimpleNamespace(list=lambda name=None: [])
+        self.image_list_threads: list[str] = []
+
+        def list_images(name=None):
+            self.image_list_threads.append(threading.current_thread().name)
+            return []
+
+        self.images = SimpleNamespace(list=list_images)
         self.api = SimpleNamespace()
         self.closed = False
 
@@ -2128,6 +2141,8 @@ async def test_ensure_persistent_container_installs_builtin_cli_on_reused_contai
     reused = await provider._ensure_persistent_container("default")
 
     assert reused is container
+    assert container.image_threads
+    assert all(name.startswith("blade-docker-api") for name in container.image_threads)
     # 容器创建/复用现在无条件尝试注入 browserd/chrome-cli，put_archive 不止这一次
     # 调用——只断言 CLI 资产这一次目标路径 "/usr/local"（browserd/chrome-cli 装
     # 到 "/usr/local/bin"，路径不同，过滤后不会互相干扰）。
@@ -2246,6 +2261,11 @@ async def test_ensure_persistent_container_recreates_stale_worktree_mounts(
 
     assert stale_container.removed is True
     assert recreated is fake_client.containers.created[0]
+    assert fake_client.image_list_threads and recreated.image_threads
+    assert all(
+        name.startswith("blade-docker-api")
+        for name in fake_client.image_list_threads + recreated.image_threads
+    )
     assert len(fake_client.containers.created) == 1
     assert recreated.put_archive_calls
     # 容器创建现在无条件尝试注入 browserd/chrome-cli，CLI 资产不一定是最后一次

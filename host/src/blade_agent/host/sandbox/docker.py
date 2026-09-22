@@ -837,7 +837,7 @@ class DockerSandboxProvider(
             container_id: str = container.id or container.short_id or ""
             self._containers[sandbox_type] = container
             self._container_ids[sandbox_type] = container_id
-            self._cache_image_digest(sandbox_type, container)
+            await _to_thread(self._cache_image_digest, sandbox_type, container)
             # ensure 时刷一次心跳，让 reap 看到真实活跃时间。
             await self._persist_heartbeat(container)
 

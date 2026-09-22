@@ -104,6 +104,8 @@ _NON_DOCKER_TARGETS = {
     # 构造/取回进程级 Docker 客户端：首次会向 daemon 发一次版本协商请求，本身
     # 就是一次 Docker 往返，归 Docker 池。
     "get_process_docker_client": "docker",
+    "resolve_newest_local_sandbox_image": "docker",
+    "self._cache_image_digest": "docker",
     "_expected_states": "docker",
     "_build_and_send": "docker",
     "read_archive": "docker",

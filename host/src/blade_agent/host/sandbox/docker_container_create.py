@@ -97,7 +97,9 @@ class DockerContainerCreateMixin:
         client = self._get_client()
         image = self._image
         if self._is_persistent:
-            newest_local_image = resolve_newest_local_sandbox_image(client, self._image)
+            newest_local_image = await _to_thread(
+                resolve_newest_local_sandbox_image, client, self._image
+            )
             if newest_local_image is not None:
                 image = newest_local_image[0]
 
@@ -498,7 +500,7 @@ class DockerContainerCreateMixin:
                 raise SandboxCreateError(
                     f"容器创建后状态刷新失败 (image={image}): {exc}"
                 ) from exc
-            self._cache_image_digest(sandbox_type, container)
+            await _to_thread(self._cache_image_digest, sandbox_type, container)
         await self._ensure_io_limits(container)
         await self._install_sandbox_cli_assets(container)
         await install_agent_home(

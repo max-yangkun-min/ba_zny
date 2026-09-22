@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel
 
 from blade_agent.server import deps
-from blade_agent.server.daemon_store import DaemonStore
+from blade_agent.server.daemon_store import DaemonStore, run_daemon_store_write
 from blade_agent.server.daemon_registry import DaemonDisconnected, DaemonRegistry, DaemonVersionError
 from blade_agent.server.session_computer_store import SessionComputerStore
 from blade_agent.server.auth_setup import authenticate_request
@@ -306,7 +306,7 @@ async def refresh_runtime_inventory(
     registry: DaemonRegistry = Depends(deps.get_daemon_registry),
 ) -> dict:
     """Reload the daemon's login-shell PATH and immediately re-probe providers."""
-    inst = store.get_instance(instance_id)
+    inst = await asyncio.to_thread(store.get_instance, instance_id)
     if inst is None or inst.user_id != user_id:
         raise HTTPException(404, "daemon instance not found")
     if not registry.is_online(instance_id):
@@ -321,7 +321,7 @@ async def refresh_runtime_inventory(
     result = response.get("result") if isinstance(response, dict) else None
     runtimes = result.get("runtimes") if isinstance(result, dict) else None
     if isinstance(runtimes, list):
-        store.sync_agent_runtimes(instance_id, runtimes)
+        await run_daemon_store_write(store.sync_agent_runtimes, instance_id, runtimes)
     return {"ok": True, "runtimes": runtimes if isinstance(runtimes, list) else []}
 
 

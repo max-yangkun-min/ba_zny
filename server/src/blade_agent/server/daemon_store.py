@@ -6,13 +6,19 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import json
 import secrets
 import threading
 import uuid
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
+from typing import ParamSpec, TypeVar
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -26,6 +32,22 @@ KEY_HEX_LEN = 8
 ID_PREFIX = "dmi_"
 PREF_KEY = "daemon.key"
 PREF_DEFAULT_RUNTIME = "runtime.default"
+
+
+# Store writes already serialize on DaemonStore._lock. Queue them without parking
+# default-executor threads on that lock. Running transactions finish on cancellation.
+_DAEMON_STORE_WRITES = ThreadPoolExecutor(max_workers=1, thread_name_prefix="daemon-store")
+
+
+_P = ParamSpec("_P")
+_T = TypeVar("_T")
+
+
+async def run_daemon_store_write(
+    func: Callable[_P, _T], /, *args: _P.args, **kwargs: _P.kwargs
+) -> _T:
+    call = partial(contextvars.copy_context().run, func, *args, **kwargs)
+    return await asyncio.get_running_loop().run_in_executor(_DAEMON_STORE_WRITES, call)
 
 
 def _now_iso() -> str:
