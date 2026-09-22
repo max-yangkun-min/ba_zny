@@ -4,7 +4,7 @@ import { parseMarkdown } from "./parse"
 
 /** 补了闭合符、还没被真正的闭合符证实的行内格式化节点类型——`markPendingNodes`
  * 只给这几种打"待确认"标记，其余节点类型不受影响。 */
-const PENDING_NODE_TYPES = new Set(["strong", "emphasis", "delete", "inlineCode"])
+const PENDING_NODE_TYPES = new Set(["strong", "emphasis", "inlineCode"])
 
 /** 递归标记"起始偏移落在补的闭合符影响范围内"的行内格式化节点——渲染层
  * （`render.tsx`）据此加一个"待确认"的展示态属性，纯样式层面的区分，

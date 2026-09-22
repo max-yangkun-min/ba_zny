@@ -41,6 +41,8 @@ const FIXTURE_DIR = join(__dirname, "fixtures/markdown-dom")
 /** 已知的、有意识做出的内容简化——不复刻这些差异跟"新旧渲染器行为一致"
  * 不矛盾，原因见各条注释。 */
 const KNOWN_TEXT_DIFFERENCES: Record<string, string> = {
+  // 删除线语法已移除，波浪号按原文显示。
+  strikethrough: MARKDOWN_DOM_CORPUS.strikethrough,
   // streamdown 额外渲染一个 sr-only 的 "Footnotes" 标题（无障碍辅助文字），
   // 新渲染器没有加这个标题——纯装饰性的可访问性文案，不影响脚注本身的
   // 功能（编号、跳转、回链都保留了，见下面单独的结构性用例）。

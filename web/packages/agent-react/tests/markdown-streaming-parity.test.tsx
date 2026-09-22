@@ -25,7 +25,7 @@ import { MarkdownRenderer } from "../src/components/markdown"
  * 用户已经确认"开始做吧"），跟 streamdown 逐字符比时机只会制造大量预期
  * 之内的噪音。真正要验证的是两件事：
  * 1. 文档写完时，双方对"到底是不是加粗/斜体/删除线"这个结构性判断一致
- *    （`assertFinalStateParity`）——这才是加粗 bug 那类真实缺陷会露出来
+ *    （删除线已停用，作为明确差异；`assertFinalStateParity`）——这才是加粗 bug 那类真实缺陷会露出来
  *    的地方。
  * 2. 我们自己的"已确认（非 pending）格式化，后续帧里必须原样还在"这条
  *    不变量本身成立（`assertConfirmedFormattingIsMonotonic`），不依赖
@@ -77,7 +77,10 @@ function assertFinalStateParity(name: string, document: string) {
   const newRender = render(<MarkdownRenderer mode="static">{document}</MarkdownRenderer>)
   try {
     const expected = extractInlineFormatting(streamdownRender.container)
+    // 删除线语法已移除，不再沿用 streamdown 的删除线结构。
+    expected.del = []
     const actual = extractInlineFormatting(newRender.container)
+    if (document.includes("~~")) expect(newRender.container.textContent).toContain("~~")
     expect(actual, `[${name}] 文档完整写完后，行内格式化结构判断跟 streamdown 不一致`).toEqual(expected)
   } finally {
     streamdownRender.unmount()

@@ -5,8 +5,8 @@ import { gfm } from "micromark-extension-gfm"
 import type { Root } from "mdast"
 
 /**
- * Markdown 字符串 -> mdast 语法树，启用 GFM（表格、任务列表、删除线、脚注、
- * 自动链接）。不做增量缓存——那是 `incremental.ts` 的职责，这里只是纯函数
+ * Markdown 字符串 -> mdast 语法树，启用 GFM（表格、任务列表、脚注、
+ * 自动链接），禁用删除线，波浪号保留为原文。不做增量缓存——那是 `incremental.ts` 的职责，这里只是纯函数
  * 封装，方便增量解析对"整篇重新解析"和"只解析一段尾部"复用同一套扩展配置。
  *
  * `cjkFriendlyExtension` 覆盖了 CommonMark 默认的强调符号（`**`/`_`）
@@ -23,7 +23,7 @@ import type { Root } from "mdast"
  */
 export function parseMarkdown(markdown: string): Root {
   return fromMarkdown(markdown, {
-    extensions: [cjkFriendlyExtension(), gfm()],
+    extensions: [cjkFriendlyExtension(), gfm(), { disable: { null: ["strikethrough"] } }],
     mdastExtensions: [gfmFromMarkdown()],
   })
 }

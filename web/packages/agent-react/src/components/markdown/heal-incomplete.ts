@@ -1,7 +1,7 @@
 /**
  * 未闭合行内标记的降级处理：只处理"尾部文本"（增量解析里真正在增长、
  * 还没冻结的那一段），在喂给 `mdast-util-from-markdown` 之前，给还没找到
- * 闭合符的自配对标记（`**`/`__`/`~~`/`*`/`_`/反引号 run）**在末尾补上
+ * 闭合符的自配对标记（`**`/`__`/`*`/`_`/反引号 run）**在末尾补上
  * 对应的闭合符**，让解析器把它当成一个已经完整闭合的行内节点——内容照常
  * 实时展示，不会比"到达"晚；标签从一开始就是最终形态（比如 `<strong>`），
  * 不是"先展示成字面量、闭合符真正到达后再跳变"，也不会有"先转义成星号、
@@ -71,9 +71,9 @@ export function healIncompleteMarkdown(text: string): HealResult {
   return { text: healedText, pendingFromOffset }
 }
 
-const DELIMITER_RE = /(\*+|_+|~~|`+|!?\[|\])/g
+const DELIMITER_RE = /(\*+|_+|`+|!?\[|\])/g
 
-/** 通用（非定界符游程）标记——`~~`/反引号 run 这类只需要"字符串完全相等
+/** 通用（非定界符游程）标记——反引号 run 这类只需要"字符串完全相等
  * 才出栈"的简单配对，没有 flanking/多倍关系这些规则。 */
 interface LiteralMarker {
   kind: "literal"
@@ -104,7 +104,7 @@ function openMarkerText(entry: OpenMarker): string {
 /**
  * 从左到右扫描一遍，返回两样东西：
  * - `openStack`：扫描结束时仍然"开着"、需要在末尾补闭合符的自配对标记
- *   （`**`/`__`/`~~`/`*`/`_`/反引号 run），按打开的先后顺序排列。
+ *   （`**`/`__`/`*`/`_`/反引号 run），按打开的先后顺序排列。
  * - `truncateAt`：第一个找不到 `]` 的 `[`/`![` 的起始位置（这类不参与
  *   补闭合符，直接从这里截断），没有就是 `null`。
  */
@@ -181,8 +181,8 @@ function scanMarkers(
         continue
       }
 
-      // 剩下的只有 `~~` 和未闭合的反引号 run（已闭合的都在 protectedRanges
-      // 里被跳过了）——这两种没有 flanking/多倍关系，继续用简单的"跟栈顶
+      // 剩下的只有未闭合的反引号 run（已闭合的都在 protectedRanges
+      // 里被跳过了）——没有 flanking/多倍关系，继续用简单的"跟栈顶
       // 字符串完全相等就出栈，否则入栈"。
       const stackTop = openStack[openStack.length - 1]
       if (stackTop && stackTop.kind === "literal" && stackTop.marker === marker) {
@@ -331,13 +331,13 @@ function findNextOccurrence(
   return null
 }
 
-/** `*`/`_`/`~~` 单独出现在行首、后面跟着空格或者到行尾都是同一个字符——
+/** `*`/`_` 单独出现在行首、后面跟着空格或者到行尾都是同一个字符——
  * 分别对应列表项目符号（`* foo`）和分隔线（`***`/`- - -` 这类）。只有
- * `*`/`_`/`~~` 这几种会被误判成块级语法，反引号 run 和 `[`/`![` 不会，
+ * `*`/`_` 这几种会被误判成块级语法，反引号 run 和 `[`/`![` 不会，
  * 不需要检查。`marker` 现在可能是一整个游程（比如 `****`），判断逻辑不
  * 依赖游程长度，跟原来按单字符/双字符区分时行为一致。 */
 function isListOrThematicBreakMarker(text: string, absoluteStart: number, marker: string): boolean {
-  if (!"*_~".includes(marker[0])) return false
+  if (!"*_".includes(marker[0])) return false
   const lineStart = text.lastIndexOf("\n", absoluteStart - 1) + 1
   const beforeMarker = text.slice(lineStart, absoluteStart)
   if (!/^ {0,3}$/.test(beforeMarker)) return false // 前面不是行首缩进，肯定不是块级标记

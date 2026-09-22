@@ -2,7 +2,6 @@ import type {
   Blockquote,
   Code,
   Definition,
-  Delete,
   Emphasis,
   FootnoteDefinition,
   FootnoteReference,
@@ -444,14 +443,6 @@ function renderNode(
         pendingProps(node),
         key,
         renderChildren((node as Strong).children, context),
-      )
-    case "delete":
-      return renderIntrinsic(
-        context,
-        "del",
-        pendingProps(node),
-        key,
-        renderChildren((node as Delete).children, context),
       )
     case "inlineCode":
       return renderIntrinsic(context, "code", pendingProps(node), key, (node as InlineCode).value)

@@ -22,6 +22,7 @@ import {
   useRef,
   useState,
 } from "react"
+import { streamdownMarkdownOptions } from "@/agent/lib/streamdown-options"
 import { Streamdown } from "streamdown"
 
 import { Shimmer } from "./shimmer"
@@ -193,7 +194,7 @@ export const ReasoningContent = memo(
       )}
       {...props}
     >
-      <Streamdown components={streamdownComponents} plugins={streamdownPlugins}>
+      <Streamdown {...streamdownMarkdownOptions} components={streamdownComponents} plugins={streamdownPlugins}>
         {children}
       </Streamdown>
     </CollapsibleContent>
@@ -255,7 +256,7 @@ export function ThinkingBadge({ reasoning, variant = "inline", onClick }: Thinki
             </DialogClose>
           </div>
           <div className="overflow-auto px-4 py-3 whitespace-normal [&_*]:whitespace-normal [&_p]:my-1.5 [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_ul]:my-1.5 [&_ol]:my-1.5">
-            <Streamdown components={streamdownComponents} plugins={streamdownPlugins}>
+            <Streamdown {...streamdownMarkdownOptions} components={streamdownComponents} plugins={streamdownPlugins}>
               {compactReasoning}
             </Streamdown>
           </div>

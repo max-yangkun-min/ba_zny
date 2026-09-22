@@ -23,6 +23,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { streamdownMarkdownOptions } from "@/agent/lib/streamdown-options"
 import { Streamdown } from "streamdown";
 
 import { Shimmer } from "./shimmer";
@@ -217,7 +218,7 @@ export const ReasoningContent = memo(
       )}
       {...props}
     >
-      <Streamdown components={streamdownComponents} plugins={streamdownPlugins}>
+      <Streamdown {...streamdownMarkdownOptions} components={streamdownComponents} plugins={streamdownPlugins}>
         {children}
       </Streamdown>
     </CollapsibleContent>
