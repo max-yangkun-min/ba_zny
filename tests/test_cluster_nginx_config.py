@@ -896,6 +896,55 @@ def test_daemon_worker_only_exists_for_multiple_workers(
         process.wait(timeout=10)
 
 
+BROWSER_CHANNEL_LOCATIONS = (
+    "/api/browser/ws",
+    "/api/browser/command",
+    "/api/browser/status",
+)
+
+
+@pytest.mark.parametrize("path", BROWSER_CHANNEL_LOCATIONS)
+def test_runtime_nginx_pins_the_browser_channel_to_one_worker(path: str) -> None:
+    """插件连接表是进程内状态，三个入口必须落在同一个 worker 上。
+
+    插件的 WebSocket 与沙盒里 blade browser 发来的命令都不带 blade_token，
+    hash key 落到 $remote_addr——一个是用户浏览器公网 IP，一个是沙盒容器 IP，
+    多 worker 下几乎必然分到不同进程，命令那侧查不到连接，恒报「插件未连接」
+    （#2958）。少钉一个入口就等于没修。
+    """
+    template = RUNTIME_NGINX_TEMPLATE.read_text(encoding="utf-8")
+    marker = f"location = {path} "
+    assert marker in template, f"{path} 必须是精确匹配 location，否则会被 /api/ 前缀接走"
+    location = template.split(marker, 1)[1].split("\n        }", 1)[0]
+    # 和 /ws/daemon 同一个理由：单 worker 时必须能指回业务进程，不能写死。
+    assert "${BLADE_AGENT_DAEMON_UPSTREAM}" in location
+    assert "blade_agent_daemon_worker" not in location
+    assert "blade-agent-proxy.conf" in location, "WebSocket 升级头来自这个 include"
+
+
+def test_browser_channel_and_daemon_ws_share_one_upstream() -> None:
+    """三个插件入口与 /ws/daemon 必须解析到同一个 upstream 变量。
+
+    分别钉到不同 worker 等于没钉：连接表还是跨不过进程。
+    """
+    template = RUNTIME_NGINX_TEMPLATE.read_text(encoding="utf-8")
+    upstreams = set()
+    for path in ("/ws/daemon", *BROWSER_CHANNEL_LOCATIONS):
+        location = template.split(f"location = {path} ", 1)[1].split("\n        }", 1)[0]
+        upstreams.update(
+            line.split("proxy_pass", 1)[1].strip().rstrip(";")
+            for line in location.splitlines()
+            if "proxy_pass" in line
+        )
+    assert upstreams == {"${BLADE_AGENT_DAEMON_UPSTREAM}"}, upstreams
+
+
+def test_extension_download_stays_on_the_hashed_pool() -> None:
+    """extension.zip 是静态下载，不碰连接表，不该跟着挤到单个 worker。"""
+    template = RUNTIME_NGINX_TEMPLATE.read_text(encoding="utf-8")
+    assert "location = /api/browser/extension.zip" not in template
+
+
 def test_runtime_nginx_routes_ws_daemon_through_a_substituted_upstream() -> None:
     # 单 worker 时 /ws/daemon 必须能指回业务进程，所以这里不能写死
     # blade_agent_daemon_worker——写死就等于强制拆进程。

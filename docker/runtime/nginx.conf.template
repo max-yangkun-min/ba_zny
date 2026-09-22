@@ -150,6 +150,34 @@ ${BLADE_AGENT_HTTP_WORKER_UPSTREAMS}
             proxy_pass ${BLADE_AGENT_DAEMON_UPSTREAM};
             include /etc/nginx/blade-agent-proxy.conf;
         }
+        # 浏览器插件通道：连接表 (user_id -> BrowserClient) 是 BrowserChannelManager
+        # 的进程内状态，且没有跨 worker 转发。插件的 WebSocket 与沙盒里 blade
+        # browser 发来的命令都不带 blade_token，hash key 落到 $remote_addr——一个是
+        # 用户浏览器的公网 IP，一个是沙盒容器 IP，8 worker 下约 7/8 的概率分到不同
+        # 进程，于是命令那一侧查不到连接，恒报「用户的浏览器插件未连接」(#2958)。
+        #
+        # daemon 当年必须做应用层转发，是因为 daemon RPC 从业务逻辑内部发起、没有
+        # 独立 URL（见 daemon_forward.py）。插件通道的三个入口都是确定路径，nginx
+        # 钉住即可，不需要再造一套转发和在线状态同步。
+        #
+        # 用精确匹配：它优先于 /api/ 前缀，也优先于 go-routes 里的正则 location。
+        # 复用 daemon worker——它本来就是跨进程连接的单点持有者，且不在
+        # blade_agent_http_workers 池里，不接普通 API 流量。单 worker 部署时
+        # BLADE_AGENT_DAEMON_UPSTREAM 就是原来的 upstream，行为不变。
+        #
+        # extension.zip 是静态下载，不碰连接表，继续走 /api/ 分流。
+        location = /api/browser/ws {
+            proxy_pass ${BLADE_AGENT_DAEMON_UPSTREAM};
+            include /etc/nginx/blade-agent-proxy.conf;
+        }
+        location = /api/browser/command {
+            proxy_pass ${BLADE_AGENT_DAEMON_UPSTREAM};
+            include /etc/nginx/blade-agent-proxy.conf;
+        }
+        location = /api/browser/status {
+            proxy_pass ${BLADE_AGENT_DAEMON_UPSTREAM};
+            include /etc/nginx/blade-agent-proxy.conf;
+        }
         # /api/ must stay a plain prefix location: `ba routes --nginx` writes
         # one regex location per migrated route into the include above, and a
         # `^~` here outranks every regex, which silently sends each migrated

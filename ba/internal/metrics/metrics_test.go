@@ -387,11 +387,14 @@ func TestPythonMetricsURL(t *testing.T) {
 	}
 }
 
-// TestWorkerMetricsURLsFollowsTheEntrypointLayout pins the port arithmetic to
-// docker/runtime/entrypoint.sh, which allocates HTTP workers at
+// TestWorkerMetricsURLsFollowsTheEntrypointLayout pins the HTTP worker port
+// arithmetic to docker/runtime/entrypoint.sh, which allocates them at
 // internalPort + 2*i and leaves the odd ports to the Go gateway. A mismatch
 // would scrape the gateway itself or a non-existent process and report a
 // fraction of Python's metrics without any error.
+//
+// The daemon worker at internalPort-1 is scraped as well; that is pinned
+// separately by TestWorkerMetricsURLsIncludeTheDaemonWorker.
 func TestWorkerMetricsURLsFollowsTheEntrypointLayout(t *testing.T) {
 	urls := WorkerMetricsURLs("127.0.0.1", "18020", 4)
 	want := []string{
@@ -400,19 +403,18 @@ func TestWorkerMetricsURLsFollowsTheEntrypointLayout(t *testing.T) {
 		"http://127.0.0.1:18024/metrics",
 		"http://127.0.0.1:18026/metrics",
 	}
-	if len(urls) != len(want) {
-		t.Fatalf("got %d urls, want %d: %v", len(urls), len(want), urls)
+	if len(urls) != len(want)+1 {
+		t.Fatalf("got %d urls, want %d: %v", len(urls), len(want)+1, urls)
 	}
 	for index := range want {
 		if urls[index] != want[index] {
 			t.Errorf("urls[%d] = %q, want %q", index, urls[index], want[index])
 		}
 	}
-	// The daemon worker on internalPort-1 serves no HTTP traffic and must not
-	// be scraped.
+	// The odd ports belong to the Go gateway and must never be scraped.
 	for _, url := range urls {
-		if strings.Contains(url, ":18019/") {
-			t.Errorf("the daemon worker port must not be scraped: %q", url)
+		if strings.Contains(url, ":18021/") || strings.Contains(url, ":18023/") {
+			t.Errorf("a Go gateway port must not be scraped: %q", url)
 		}
 	}
 }
@@ -612,5 +614,41 @@ func TestMethodLabelKeepsStandardMethods(t *testing.T) {
 	}
 	if got := MethodLabel(""); got != "unknown" {
 		t.Errorf("MethodLabel(\"\") = %q, want unknown", got)
+	}
+}
+
+// TestWorkerMetricsURLsIncludeTheDaemonWorker pins that the daemon worker is
+// scraped in multi-worker deployments.
+//
+// nginx pins /api/browser/{ws,command,status} to that process because the
+// extension connection table is process-local state (#2958). Leaving it out of
+// the scrape would drop exactly the traffic centralisation made single-homed:
+// its request counts, latencies and admission rejections would be missing from
+// the aggregated endpoint, and a failure on that path would be invisible.
+func TestWorkerMetricsURLsIncludeTheDaemonWorker(t *testing.T) {
+	got := WorkerMetricsURLs("127.0.0.1", "18020", 4)
+	want := []string{
+		"http://127.0.0.1:18020/metrics",
+		"http://127.0.0.1:18022/metrics",
+		"http://127.0.0.1:18024/metrics",
+		"http://127.0.0.1:18026/metrics",
+		"http://127.0.0.1:18019/metrics", // daemon worker: internalPort-1
+	}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("WorkerMetricsURLs = %v, want %v", got, want)
+	}
+}
+
+// TestWorkerMetricsURLsSkipTheDaemonPortForOneWorker keeps single-worker
+// deployments unchanged: the entrypoint only starts a separate daemon process
+// when workers > 1, so internalPort-1 is nobody's port there and scraping it
+// would just log transport errors on every request to /metrics.
+func TestWorkerMetricsURLsSkipTheDaemonPortForOneWorker(t *testing.T) {
+	for _, workers := range []int{0, 1} {
+		got := WorkerMetricsURLs("127.0.0.1", "18020", workers)
+		want := []string{"http://127.0.0.1:18020/metrics"}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("workers=%d: WorkerMetricsURLs = %v, want %v", workers, got, want)
+		}
 	}
 }
