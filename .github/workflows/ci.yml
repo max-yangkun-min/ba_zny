@@ -83,6 +83,10 @@ jobs:
               - '.github/workflows/ci.yml'
               - 'local_check.sh'
             web:
+              - 'scripts/stamp-browser-extension-version.mjs'
+              - 'browser-extension/tests/release-version.test.mjs'
+              - 'browser-extension/manifest.json'
+              - '.github/workflows/app-image-release.yml'
               - '.github/actions/private-go/**'
               - 'cicd/github-known-hosts'
               - 'configs/**'
@@ -465,6 +469,9 @@ jobs:
       - name: Install dependencies
         working-directory: web
         run: pnpm install --frozen-lockfile
+
+      - name: Browser extension release version tests
+        run: node --test browser-extension/tests/release-version.test.mjs
 
       - name: Install Python dependencies for type generation
         run: uv sync --frozen

@@ -206,6 +206,13 @@ jobs:
           VITE_LEGACY_BROWSERS=1 pnpm --filter @agent/web build --outDir dist-legacy
           pnpm --filter @blade/browser-extension build
 
+      - name: Stamp browser extension release version
+        env:
+          PACKAGE_VERSION: ${{ needs.prepare.outputs.package_version }}
+        run: |
+          node .release-tooling/scripts/stamp-browser-extension-version.mjs \
+            browser-extension/manifest.json "${PACKAGE_VERSION}"
+
       - uses: actions/upload-artifact@v4
         with:
           name: web-dist
@@ -224,6 +231,15 @@ jobs:
         with:
           name: browser-extension-dist
           path: browser-extension/dist
+          retention-days: 1
+          if-no-files-found: error
+
+      # Image jobs check out the release source again. Transfer the stamped
+      # manifest too, or the distributed extension keeps its source version.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: browser-extension-manifest
+          path: browser-extension/manifest.json
           retention-days: 1
           if-no-files-found: error
 
@@ -446,6 +462,11 @@ jobs:
         with:
           name: browser-extension-dist
           path: browser-extension/dist
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: browser-extension-manifest
+          path: browser-extension
 
       # build-push-action 的 secrets 输入按行解析，多行私钥只会留下第一行
       # （"-----BEGIN OPENSSH PRIVATE KEY-----"），容器里 ssh 报 error in libcrypto。
