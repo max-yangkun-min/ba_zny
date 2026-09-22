@@ -520,11 +520,26 @@ def build() -> dict[str, Any]:
                 _target(
                     "blade_agent_go_http_in_flight_requests", "网关 {{instance}}", "A"
                 ),
-                _target("sum(blade_agent_http_in_flight_requests)", "Python 合计", "B"),
+                # Python 侧按 worker（instance）拆开，不求和：每个 uvicorn 是独立
+                # 进程、独立 registry，Prometheus 抓取时自动附带 instance 标签。
+                # 求和后只能看到全局在途数，看不出「哪个 worker 单独堆了请求」——
+                # 而这正是排查 event loop 被占死时的第一个问题。
+                #
+                # 注意这个值量的是「已被接受、正在占用协程」的请求，不是 uvicorn
+                # accept 队列里的排队数（ASGI 层拿不到队列深度）。判读要和同一
+                # 看板的 event loop lag 一起看：在途高 + lag 高是 event loop 被
+                # 同步代码卡住，在途高 + lag 低则是下游（DB / LLM / 沙盒）慢。
+                _target(
+                    "blade_agent_http_in_flight_requests", "Python {{instance}}", "B"
+                ),
             ],
             y=72,
             x=0,
             unit="short",
+            description="网关侧按 instance 拆；Python 侧同样按 instance 拆（每个 uvicorn"
+            " 独立进程）。这是「正在被处理」的请求数，不是 uvicorn 排队深度：ASGI"
+            " 层拿不到 accept 队列长度。要和 event loop lag 一起判读——在途高"
+            " + lag 高＝event loop 被同步代码卡住；在途高 + lag 低＝下游慢。",
         )
     )
     panels.append(

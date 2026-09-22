@@ -951,7 +951,7 @@
       "id": 23,
       "type": "timeseries",
       "title": "在途请求数",
-      "description": "",
+      "description": "网关侧按 instance 拆；Python 侧同样按 instance 拆（每个 uvicorn 独立进程）。这是「正在被处理」的请求数，不是 uvicorn 排队深度：ASGI 层拿不到 accept 队列长度。要和 event loop lag 一起判读——在途高 + lag 高＝event loop 被同步代码卡住；在途高 + lag 低＝下游慢。",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -977,8 +977,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(blade_agent_http_in_flight_requests)",
-          "legendFormat": "Python 合计",
+          "expr": "blade_agent_http_in_flight_requests",
+          "legendFormat": "Python {{instance}}",
           "refId": "B"
         }
       ],
