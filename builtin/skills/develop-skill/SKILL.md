@@ -24,7 +24,7 @@ metadata:
 - frontmatter 必须包含非空的 `name` 和 `description`；`description` 同时写清能力和触发条件。
 - 正文只保留执行顺序、关键判断、输入输出与失败处理，不复制平台帮助全文。
 - 所有正文引用都必须存在，不保留占位文本、无关说明或重复资料。
-- 新工具统一实现为 MCP stdio server，并用 `mcp.json` 声明 `command`、`args` 和可选 `env`；不要再创建新的 `tools.py`。
+- 新工具统一实现为 MCP stdio server，并用 `mcp.json` 声明 `command`、`args` 和可选 `env`；不要再创建新的 `tools.py`。目录变量、二进制上传和 HTTP 配置见 [MCP 清单](references/mcp.md)。
 
 ## Skill Editor 场景
 

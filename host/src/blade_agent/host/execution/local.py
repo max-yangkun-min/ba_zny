@@ -164,6 +164,16 @@ class LocalExecutionRuntime(ExecutionRuntime):
                 result.output.strip(),
             )
 
+    def _command_env(self, env: Mapping[str, str] | None) -> dict[str, str]:
+        from ..sandbox.daemon_provider import DaemonSandboxProvider
+
+        values = dict(env or {})
+        if not isinstance(self._provider, DaemonSandboxProvider):
+            # The logical Workspace, not the command's possibly nested cwd.
+            # Re-evaluated after Folder moves; background jobs keep their snapshot.
+            values["SESSION_DIR"] = self._sandbox.container_session_dir
+        return values
+
     async def run_command(
         self,
         command: str,
@@ -176,7 +186,7 @@ class LocalExecutionRuntime(ExecutionRuntime):
             command,
             cwd=cwd,
             timeout=timeout,
-            env=env,
+            env=self._command_env(env),
         )
 
     async def run_command_stream(
@@ -191,7 +201,7 @@ class LocalExecutionRuntime(ExecutionRuntime):
             command,
             cwd=cwd,
             timeout=timeout,
-            env=env,
+            env=self._command_env(env),
         ):
             yield ExecChunk(
                 kind=chunk.kind if chunk.kind in {"stdout", "stderr", "end"} else "stdout",
@@ -235,7 +245,7 @@ class LocalExecutionRuntime(ExecutionRuntime):
             run_nonce=uuid.uuid4().hex,
             description=description,
             owner=owner,
-            env=env,
+            env=self._command_env(env),
         )
         # The registry poller is what notices completion, but the callback is
         # still the only immediate path to `bg:tasks_completed` and the agent

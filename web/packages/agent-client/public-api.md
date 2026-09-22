@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 245 个公开声明。
+共 246 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -1983,7 +1983,7 @@ total_pv: number
 ## `SkillDefinition` (interface)
 
 ```ts
-files: TextFile[]
+files: SkillFile[]
 name: string
 ```
 
@@ -1991,6 +1991,16 @@ name: string
 
 ```ts
 export type SkillEditorTemplateId = "skill_editor"
+```
+
+## `SkillFile` (type)
+
+```ts
+export type SkillFile = TextFile & {
+  /** 二进制内容使用 base64；省略时为 UTF-8 文本。 */
+  encoding?: "utf-8" | "base64"
+  executable?: boolean
+}
 ```
 
 ## `SkillMentionAvailability` (interface)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 from pathlib import Path
@@ -57,7 +58,9 @@ async def install_skill_deps(
     source_root, container_skill_dir = rt.container_skill_location(skill_dir)
     requirements_path = skill_dir / "requirements.txt"
     pyproject_path = skill_dir / "pyproject.toml"
-    cache_key = deps_cache_key(source_root, skill_dir, requirements_path, pyproject_path)
+    cache_key = await asyncio.to_thread(
+        deps_cache_key, source_root, skill_dir, requirements_path, pyproject_path
+    )
 
     kwargs: dict[str, Any] = {
         "cache_key": cache_key,

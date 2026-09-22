@@ -27,7 +27,12 @@ from .models import (
     SessionSkillUploadResult,
     UploadResult,
 )
-from .payloads import ChatSendPayload, CreateSessionPayload, SessionSkillUploadPayload
+from .payloads import (
+    ChatSendPayload,
+    CreateSessionPayload,
+    SessionSkillFilePayload,
+    SessionSkillUploadPayload,
+)
 from .types import (
     ExistingSolutionRef,
     PreparedSolution,
@@ -355,7 +360,7 @@ class BladeAgentClient:
         session_id: str,
         *,
         name: str,
-        files: list[dict[str, str]],
+        files: list[SessionSkillFilePayload],
     ) -> SessionSkillUploadResult:
         body: SessionSkillUploadPayload = {"name": name, "files": files}
         payload = await self._rest.post_json(

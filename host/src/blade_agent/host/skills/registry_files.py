@@ -143,4 +143,7 @@ def extract_skill_zip(zf: ZipFile, extract_root: Path) -> set[str]:
             continue
         with zf.open(member) as src, target.open("wb") as dst:
             shutil.copyfileobj(src, dst)
+        executable = (member.external_attr >> 16) & 0o111
+        if executable:
+            target.chmod((target.stat().st_mode & 0o777) | executable)
     return top_level_dirs

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/base64"
 	"fmt"
 	"io/fs"
 	"os"
@@ -14,8 +15,10 @@ import (
 )
 
 type textResourceFile struct {
-	Path    string `json:"path"`
-	Content string `json:"content"`
+	Path       string `json:"path"`
+	Content    string `json:"content"`
+	Encoding   string `json:"encoding,omitempty"`
+	Executable bool   `json:"executable,omitempty"`
 }
 
 type skillUploadResult struct {
@@ -38,6 +41,10 @@ type localUploadFile struct {
 var skillNamePattern = regexp.MustCompile(`^[a-z0-9-]+/[a-z0-9-]+$`)
 
 func readTextDirectory(root string, requireFiles bool) ([]textResourceFile, error) {
+	return readResourceDirectory(root, requireFiles, false)
+}
+
+func readResourceDirectory(root string, requireFiles, skillFiles bool) ([]textResourceFile, error) {
 	root = filepath.Clean(strings.TrimSpace(root))
 	info, err := os.Stat(root)
 	if err != nil {
@@ -64,16 +71,26 @@ func readTextDirectory(root string, requireFiles bool) ([]textResourceFile, erro
 		if err != nil {
 			return err
 		}
-		if !utf8.Valid(data) {
-			return client.NewInputError("%s is not UTF-8 text", filePath)
+		content, encoding := string(data), ""
+		if !utf8.Valid(data) || (skillFiles && strings.IndexByte(content, 0) >= 0) {
+			if !skillFiles {
+				return client.NewInputError("%s is not UTF-8 text", filePath)
+			}
+			content, encoding = base64.StdEncoding.EncodeToString(data), "base64"
+		}
+		fileInfo, err := entry.Info()
+		if err != nil {
+			return err
 		}
 		relative, err := filepath.Rel(root, filePath)
 		if err != nil {
 			return err
 		}
 		files = append(files, textResourceFile{
-			Path:    filepath.ToSlash(relative),
-			Content: string(data),
+			Path:       filepath.ToSlash(relative),
+			Content:    content,
+			Encoding:   encoding,
+			Executable: skillFiles && fileInfo.Mode().Perm()&0111 != 0,
 		})
 		return nil
 	})
@@ -90,7 +107,7 @@ func uploadLocalSkill(
 	api *client.Client,
 	sessionID, skillPath string,
 ) (skillUploadResult, error) {
-	files, err := readTextDirectory(skillPath, true)
+	files, err := readResourceDirectory(skillPath, true, true)
 	if err != nil {
 		return skillUploadResult{}, err
 	}
@@ -98,6 +115,9 @@ func uploadLocalSkill(
 	var skillMarkdown string
 	for _, file := range files {
 		if file.Path == "SKILL.md" {
+			if file.Encoding == "base64" {
+				return skillUploadResult{}, client.NewInputError("SKILL.md must be UTF-8 text")
+			}
 			hasSkillFile = true
 			skillMarkdown = file.Content
 			break

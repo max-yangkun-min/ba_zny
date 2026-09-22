@@ -685,6 +685,7 @@ class SkillUseService:
         include_mcp: bool,
     ) -> dict[str, Any]:
         skill_dir = Path(meta.md_path).parent
+        runtime = self._kernel._resolve_runtime(session_id)
         display_path = meta.md_path
         try:
             relative_md = Path(meta.md_path).resolve().relative_to(workspace.resolve())
@@ -693,6 +694,10 @@ class SkillUseService:
         else:
             workspace_path = session_workspace_display_path(session_id, workspace)
             display_path = f"{workspace_path}/{relative_md.as_posix()}"
+        runtime_skill_dir = None
+        if runtime is not None and self._plugin_mcp_supported(session_id) and getattr(meta, "source_kind", "host") == "host":
+            _, runtime_skill_dir = runtime.container_skill_location(skill_dir)
+            display_path = f"{runtime_skill_dir}/SKILL.md"
         payload: dict[str, Any] = {
             "skill_id": meta.skill_id,
             "description": meta.description,
@@ -714,7 +719,6 @@ class SkillUseService:
                 }
                 return payload
             if (skill_dir / "mcp.json").is_file():
-                runtime = self._kernel._resolve_runtime(session_id)
                 try:
                     await install_skill_deps(meta, skill_dir, runtime)
                 except Exception as exc:
@@ -723,11 +727,13 @@ class SkillUseService:
                         f"{scrub_sandbox_error(str(exc), workspace, runtime)}"
                     ) from exc
             try:
-                mcp_runtime = build_mcp_runtime(
+                mcp_runtime = await asyncio.to_thread(
+                    build_mcp_runtime,
                     session_id=session_id,
                     skill_id=meta.skill_id,
                     workspace=workspace,
                     skill_dir=skill_dir,
+                    runtime_skill_dir=runtime_skill_dir,
                 )
             except (OSError, ValueError, json.JSONDecodeError) as exc:
                 raise SkillExecutionError(f"Skill MCP 运行配置无效：{exc}") from exc

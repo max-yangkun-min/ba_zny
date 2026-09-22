@@ -186,8 +186,9 @@ def test_build_skills_prompt_exposes_native_mcp_command(tmp_path: Path) -> None:
     assert 'path="/root/智能助手工作空间' in prompt
     assert "tool_command=" in prompt
     assert "mcp2cli --mcp-stdio" in prompt
-    assert "/.agents/skills/native/server.py" in prompt
-    assert "STATE=" in prompt
+    assert "/.agents/skills/native" in prompt
+    assert "STATE" in prompt
+    assert "${SESSION_DIR}/state" in prompt
 
 
 def test_build_skills_prompt_does_not_expose_mcp_command_for_native_runtime(

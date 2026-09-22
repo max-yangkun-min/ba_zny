@@ -230,6 +230,12 @@ async def _upload_session_skill(
     if session.user_id != user_id:
         raise HTTPException(403, "Access denied")
 
+    binding = await asyncio.to_thread(get_session_runtime_index().get, session_id)
+    if binding is not None and is_daemon_backed(binding.runtime_type) and any(
+        file.encoding != "utf-8" or file.executable for file in body.files
+    ):
+        raise HTTPException(422, "二进制和可执行 Skill 上传目前仅支持沙盒会话")
+
     # 必须写进会话 Skill 运行根目录：智能体的 <available_skills> 和
     # GET /api/sessions/{id}/skills 都只扫描这里，写别处等于没上传。
     skill_root = engine.session_manager.sandbox_skill_root(session_id)
@@ -244,7 +250,6 @@ async def _upload_session_skill(
 
     engine.skill_registry.invalidate_session_skills(skill_root)
 
-    binding = get_session_runtime_index().get(session_id)
     if binding is not None and is_daemon_backed(binding.runtime_type):
         # 「我的电脑」会话的技能副本在 daemon 上，建会话时一次性铺好。
         # 这次上传必须一并送过去，否则注册表宣称技能可用、智能体却读不到。

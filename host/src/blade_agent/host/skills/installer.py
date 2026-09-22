@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import os
 import re
 import shutil
 import uuid
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import Literal
 
 from pydantic import BaseModel
 
@@ -20,6 +23,8 @@ class SessionSkillUploadError(ValueError):
 class SessionSkillFile(BaseModel):
     path: str
     content: str
+    encoding: Literal["utf-8", "base64"] = "utf-8"
+    executable: bool = False
 
 
 class SessionSkillUploadRequest(BaseModel):
@@ -138,7 +143,19 @@ def upload_session_skill(
                 raise SessionSkillUploadError(
                     f"Skill file path conflicts with an existing entry: {relative_path.as_posix()}"
                 )
-            destination.write_text(skill_file.content, encoding="utf-8")
+            try:
+                data = (base64.b64decode(skill_file.content, validate=True)
+                        if skill_file.encoding == "base64" else skill_file.content.encode("utf-8"))
+            except (ValueError, binascii.Error) as exc:
+                raise SessionSkillUploadError(f"Invalid base64 content: {skill_file.path}") from exc
+            if relative_path.name in {"SKILL.md", "mcp.json"}:
+                try:
+                    data.decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    raise SessionSkillUploadError(f"{skill_file.path} must be UTF-8 text") from exc
+            destination.write_bytes(data)
+            if skill_file.executable:
+                destination.chmod(destination.stat().st_mode | 0o111)
             _ensure_within_target(staging, destination, detail_path=relative_path)
 
         overwritten = _remove_existing_target(target)

@@ -69,6 +69,19 @@ def build_skills_prompt(
         raw_md_path = str(skill.md_path or "").strip()
         if getattr(skill, "source_kind", "host") == "container" and raw_md_path:
             path_attr = f' path="{escape(raw_md_path, quote=True)}"'
+            source_dir = getattr(skill, "source_dir", None)
+            if path_namespace == "sandbox" and source_dir is not None:
+                manifest = Path(source_dir) / "mcp.json"
+                if manifest.is_file():
+                    try:
+                        command = native_mcp2cli_command(
+                            manifest, skill_dir=str(PurePosixPath(raw_md_path).parent),
+                        )
+                    except (OSError, ValueError) as exc:
+                        logger.warning("Invalid global Skill MCP %s: %s", manifest, exc)
+                        tool_attr = f' mcp_error="{escape(str(exc), quote=True)}"'
+                    else:
+                        tool_attr = f' tool_command="{escape(command, quote=True)}"'
         elif raw_md_path:
             raw_path = Path(raw_md_path)
             if (
@@ -113,10 +126,9 @@ def build_skills_prompt(
                     command = native_mcp2cli_command(
                         manifest_path,
                         skill_dir=str(sandbox_md_path.parent),
-                        session_dir=str(PurePosixPath(to_display_cwd(workspace_root))),
-                        plugin_scope=not getattr(skill, "local", True),
                     )
                 except (OSError, ValueError, json.JSONDecodeError) as exc:
+                    tool_attr = f' mcp_error="{escape(str(exc), quote=True)}"'
                     logger.warning(
                         "Ignore invalid local Skill MCP manifest %s: %s",
                         manifest_path,

@@ -180,9 +180,9 @@ mcp2cli bake install petstore              # 生成 ~/.local/bin/petstore 包装
    mcp2cli bake create myapi --mcp <地址> \
      --auth-header "Authorization:Bearer env:MYAPI_TOKEN" --exclude "delete-*" --methods GET,POST
    ```
-5. **安装**包装脚本到技能目录：`mcp2cli bake install myapi --dir .claude/skills/myapi/scripts/`
-6. **写 SKILL.md**（放在 `.claude/skills/myapi/`），教另一个智能体怎么用这个 API。frontmatter 写 `name`、`description`、`allowed-tools: Bash(bash *)`；正文包含：
-   - **核心流程**：`${CLAUDE_SKILL_DIR}/scripts/myapi --list` 发现命令、`<命令> --help` 查参数、带参数执行
+5. **安装**包装脚本到待发布 Skill 的 `scripts/`：`mcp2cli bake install myapi --dir <Skill目录>/scripts/`。Skill Editor 中目录为 `skill_data/`。
+6. **写 SKILL.md**（放在同一 Skill 目录），教另一个智能体怎么用这个 API。frontmatter 写 `name`、`description`；正文包含：
+   - **核心流程**：以可用技能索引中 SKILL.md 所在目录作为 `<Skill目录>`，运行 `<Skill目录>/scripts/myapi --list` 发现命令；不要依赖未注入的 `CLAUDE_SKILL_DIR` 变量、`<命令> --help` 查参数、带参数执行
    - **查询前检查清单**：目标是哪个数据集或资源？要不要分页？哪些字段输出过大需要排除或 `--head` 截断？这个端点要什么日期/过滤格式？
    - **坑与反模式**：把实测中每个意外都写下来——日期写法怪癖、输出超大的字段、不同端点参数命名不一致、数据范围与预期不符、二进制格式过文本管道会损坏
    - **输出处理**：`--pretty` 便于阅读、`--head N` 限制条数、管道接 `jq` 过滤；二进制导出用 `--raw > output.xlsx`

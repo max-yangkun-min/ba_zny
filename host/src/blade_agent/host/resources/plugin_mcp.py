@@ -82,8 +82,8 @@ def _stdio(package: Path, config: dict[str, Any]) -> None:
     elif "/" in command or "\\" in command or command in {".", ".."} or "${" in command:
         raise ValueError("MCP command 必须是命令名或 ./ 开头的插件路径")
     env = config.get("env", {})
-    if {"PLUGIN_ROOT", "PLUGIN_DATA"} & env.keys():
-        raise ValueError("PLUGIN_ROOT 和 PLUGIN_DATA 由运行时提供")
+    if {"PLUGIN_ROOT", "PLUGIN_DATA", "WORKSPACE_DIR"} & env.keys():
+        raise ValueError("PLUGIN_ROOT、PLUGIN_DATA 和 WORKSPACE_DIR 由运行时提供")
     if any(not name or "=" in name or "\x00" in name for name in env):
         raise ValueError("MCP 环境变量名无效")
     if any("\x00" in value for value in [*config.get("args", []), *env.values()]):

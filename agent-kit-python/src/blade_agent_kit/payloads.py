@@ -50,6 +50,8 @@ class CreateSessionPayload(TypedDict, total=False):
 class SessionSkillFilePayload(TypedDict):
     path: str
     content: str
+    encoding: NotRequired[Literal["utf-8", "base64"]]
+    executable: NotRequired[bool]
 
 
 class SessionSkillUploadPayload(TypedDict):

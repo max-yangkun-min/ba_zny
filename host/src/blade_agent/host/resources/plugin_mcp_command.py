@@ -281,9 +281,14 @@ def main():
         data.mkdir(parents=True, exist_ok=True)
         data = data.resolve(strict=True)
         values = {"PLUGIN_ROOT": str(root), "PLUGIN_DATA": str(data)}
+        workspace = os.environ.get("SESSION_DIR")
+        if workspace:
+            values["WORKSPACE_DIR"] = workspace
+        elif any("${WORKSPACE_DIR}" in value for value in [*config.get("args", []), *config.get("env", {}).values()]):
+            fail("当前运行环境未提供业务工作目录")
 
         def expand(value):
-            return re.sub(r"\$\{(PLUGIN_ROOT|PLUGIN_DATA)\}", lambda match: values[match[1]], value)
+            return re.sub(r"\$\{(PLUGIN_ROOT|PLUGIN_DATA|WORKSPACE_DIR)\}", lambda match: values[match[1]], value)
 
         executable = config["command"]
         if executable.startswith("./"):
@@ -298,8 +303,8 @@ def main():
         server_command = [executable, *(expand(value) for value in config.get("args", []))]
         command += ["--mcp-stdio", shlex.join(server_command)]
         normalize = str.upper if os.name == "nt" else lambda key: key
-        if any(normalize(key) in values for key in config.get("env", {})):
-            fail("PLUGIN_ROOT 和 PLUGIN_DATA 由运行时提供")
+        if any(normalize(key) in {"PLUGIN_ROOT", "PLUGIN_DATA", "WORKSPACE_DIR"} for key in config.get("env", {})):
+            fail("PLUGIN_ROOT、PLUGIN_DATA 和 WORKSPACE_DIR 由运行时提供")
         env = {normalize(key): expand(value) for key, value in config.get("env", {}).items()}
         env.update(values)
         if descriptor.get("sdk_generation") == "1":

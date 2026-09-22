@@ -1,19 +1,31 @@
-"""Build mcp2cli runtime descriptors for session Skills."""
+"""Validate Skill MCP manifests and bind paths in the execution environment."""
 
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import posixpath
 import re
 import shlex
-from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from ..paths import session_workspace_display_path
 
 _ALIAS_RE = re.compile(r"[^a-z0-9]+")
+_TEMPLATE_RE = re.compile(r"\$\{([^}]+)\}")
+# Executed in the sandbox, not in the Host. exec preserves stdio and signals.
+# Workspace is deliberately not saved in baked.json: a session can move folders.
+_STDIO_LAUNCH = """import json,os,re,sys
+p=json.loads(sys.argv[1]); roots={"SKILL_DIR":sys.argv[2],"SESSION_DIR":os.environ["SESSION_DIR"]}
+def expand(v): return re.sub(r"\\$\\{(SKILL_DIR|SESSION_DIR)\\}",lambda m:roots[m[1]],v)
+argv=[expand(p["command"]),*[expand(v) for v in p.get("args",[])]]
+if argv[0].startswith("./"): argv[0]=os.path.join(roots["SKILL_DIR"],argv[0])
+env=dict(os.environ); env.update({k:expand(v) for k,v in p.get("env",{}).items()})
+os.execvpe(argv[0],argv,env)
+"""
 
 
 def mcp_alias(skill_id: str) -> str:
@@ -24,45 +36,125 @@ def mcp_alias(skill_id: str) -> str:
     return f"{slug[:48]}-{digest}"
 
 
-def _container_skill_dir(session_id: str, workspace: Path, skill_dir: Path) -> str:
-    try:
-        relative = skill_dir.resolve().relative_to(workspace.resolve())
-    except ValueError:
-        return str(skill_dir)
-    root = session_workspace_display_path(session_id, workspace)
-    return f"{root}/{relative.as_posix()}"
+def _check_text(value: str, *, templates: bool) -> None:
+    if "\x00" in value:
+        raise ValueError("mcp.json must not contain NUL characters")
+    unknown = set(_TEMPLATE_RE.findall(value)) - (
+        {"SKILL_DIR", "SESSION_DIR"} if templates else set()
+    )
+    if unknown:
+        raise ValueError(f"Unsupported MCP template: {', '.join(sorted(unknown))}")
 
 
-def _native_runtime(
-    manifest_path: Path,
-    *,
-    skill_dir: str,
-    session_dir: str,
-) -> dict[str, Any]:
+def load_mcp_manifest(manifest_path: Path) -> dict[str, Any]:
+    """One contract for authoring validation, local prompts and Hub use/update."""
     payload = json.loads(manifest_path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
         raise ValueError("mcp.json must contain a JSON object")
-    command = payload.get("command")
-    args = payload.get("args", [])
-    env = payload.get("env", {})
-    if not isinstance(command, str) or not command.strip():
-        raise ValueError("mcp.json command must be a non-empty string")
-    if not isinstance(args, list) or not all(isinstance(item, str) for item in args):
-        raise ValueError("mcp.json args must be a string array")
-    if not isinstance(env, dict) or not all(
-        isinstance(key, str) and isinstance(value, str) for key, value in env.items()
-    ):
-        raise ValueError("mcp.json env must be a string map")
-
-    def expand(value: str) -> str:
-        return value.replace("${SKILL_DIR}", skill_dir).replace(
-            "${SESSION_DIR}", session_dir
+    transport = payload.get("type", "stdio")
+    if not isinstance(transport, str) or transport not in {"stdio", "streamable-http"}:
+        raise ValueError(f"Unsupported MCP transport: {transport}")
+    allowed = (
+        {"type", "command", "args", "env"}
+        if transport == "stdio"
+        else {"type", "url", "headers"}
+    )
+    unknown = payload.keys() - allowed
+    if unknown:
+        raise ValueError(f"Unsupported mcp.json fields: {', '.join(sorted(unknown))}")
+    if transport == "stdio":
+        command, args, env = (
+            payload.get("command"),
+            payload.get("args", []),
+            payload.get("env", {}),
         )
+        if not isinstance(command, str) or not command.strip():
+            raise ValueError("mcp.json command must be a non-empty string")
+        if not isinstance(args, list) or not all(
+            isinstance(item, str) for item in args
+        ):
+            raise ValueError("mcp.json args must be a string array")
+        if not isinstance(env, dict) or not all(
+            isinstance(k, str)
+            and isinstance(v, str)
+            and k
+            and "=" not in k
+            and "\x00" not in k
+            for k, v in env.items()
+        ):
+            raise ValueError("mcp.json env must be a string map with valid names")
+        for value in [command, *args, *env.values()]:
+            _check_text(value, templates=True)
+    else:
+        url, headers = payload.get("url"), payload.get("headers", {})
+        if not isinstance(url, str) or not url or any(c.isspace() for c in url):
+            raise ValueError("HTTP MCP url must be a non-empty string")
+        _check_text(url, templates=False)
+        try:
+            parsed = urlsplit(url)
+            _ = parsed.port
+            hostname = parsed.hostname
+        except ValueError as exc:
+            raise ValueError("HTTP MCP url has invalid port or hostname") from exc
+        if (
+            not hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or "#" in url
+        ):
+            raise ValueError(
+                "HTTP MCP url must be a non-empty string without credentials or fragment"
+            )
+        if parsed.scheme not in {"http", "https"}:
+            raise ValueError("HTTP MCP url must use http or https")
+        try:
+            loopback = ipaddress.ip_address(hostname).is_loopback
+        except ValueError:
+            loopback = hostname == "localhost"
+        if parsed.scheme == "http" and not loopback:
+            raise ValueError("remote HTTP MCP must use HTTPS")
+        if not isinstance(headers, dict):
+            raise ValueError("HTTP MCP headers must use env: or file: references")
+        for key, value in headers.items():
+            if (
+                not isinstance(key, str)
+                or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", key)
+                or not isinstance(value, str)
+            ):
+                raise ValueError("HTTP MCP headers must use env: or file: references")
+            _check_text(value, templates=False)
+            if not (
+                re.fullmatch(r"env:MCP_[A-Za-z0-9_]+", value)
+                or (
+                    value.startswith("file:/run/secrets/")
+                    and posixpath.normpath(value[5:]).startswith("/run/secrets/")
+                )
+            ):
+                raise ValueError("HTTP MCP headers must use env: or file: references")
+    return payload
 
+
+def _runtime(payload: dict[str, Any], skill_dir: str) -> dict[str, Any]:
+    if payload.get("type") == "streamable-http":
+        return {
+            "type": "mcp_streamable_http",
+            "url": payload["url"],
+            "headers": payload.get("headers", {}),
+        }
     return {
         "type": "mcp_stdio",
-        "command": shlex.join([expand(command), *(expand(item) for item in args)]),
-        "env": {key: expand(value) for key, value in env.items()},
+        "command": shlex.join(
+            [
+                "python3",
+                "-c",
+                _STDIO_LAUNCH,
+                json.dumps(payload, ensure_ascii=False),
+                skill_dir,
+            ]
+        ),
+        # All manifest env values are set by the launcher, after resolving the
+        # current Workspace. Baking any of them here would freeze old paths.
+        "env": {},
     }
 
 
@@ -70,45 +162,18 @@ def native_mcp2cli_command(
     manifest_path: Path,
     *,
     skill_dir: str,
-    session_dir: str,
-    plugin_scope: bool = False,
     path_namespace: str = "sandbox",
 ) -> str:
-    """Build the direct mcp2cli command shown for an already-local Skill."""
+    """Build a direct command; Workspace binding happens at each invocation."""
     if path_namespace != "sandbox":
         raise ValueError("plugin MCP requires a session sandbox runtime")
-    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if isinstance(payload, dict) and payload.get("type") == "streamable-http":
-        url = payload.get("url")
-        headers = payload.get("headers", {})
-        parsed = urlsplit(url) if isinstance(url, str) else None
-        if (
-            not isinstance(url, str)
-            or not url
-            or not parsed.hostname
-            or parsed.username is not None
-            or parsed.password is not None
-            or parsed.fragment
-        ):
-            raise ValueError("HTTP MCP url must be a non-empty string")
-        try:
-            parsed.port
-        except ValueError as exc:
-            raise ValueError("HTTP MCP url has invalid port") from exc
-        if parsed.scheme not in {"http", "https"}:
-            raise ValueError("HTTP MCP url must use http or https")
-        if plugin_scope and parsed.scheme == "http" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
-            raise ValueError("remote HTTP MCP must use HTTPS")
-        if not isinstance(headers, dict) or not all(isinstance(k, str) and isinstance(v, str) and ((v.startswith("env:MCP_") and v[8:].replace("_", "").isalnum()) or (v.startswith("file:/run/secrets/") and posixpath.normpath(v[5:]).startswith("/run/secrets/"))) if plugin_scope else (isinstance(k, str) and isinstance(v, str) and (v.startswith("env:") or v.startswith("file:"))) for k, v in headers.items()):
-            raise ValueError("HTTP MCP headers must use env: or file: references")
-        args = ["mcp2cli", "--mcp", url, "--transport", "streamable"]
-        for key, value in sorted(headers.items()):
+    runtime = _runtime(load_mcp_manifest(manifest_path), skill_dir)
+    if runtime["type"] == "mcp_streamable_http":
+        args = ["mcp2cli", "--mcp", runtime["url"], "--transport", "streamable"]
+        for key, value in sorted(runtime["headers"].items()):
             args.extend(("--auth-header", f"{key}:{value}"))
-        return shlex.join(args)
-    runtime = _native_runtime(manifest_path, skill_dir=skill_dir, session_dir=session_dir)
-    args = ["mcp2cli", "--mcp-stdio", runtime["command"]]
-    for key, value in sorted(runtime["env"].items()):
-        args.extend(("--env", f"{key}={value}"))
+    else:
+        args = ["mcp2cli", "--mcp-stdio", runtime["command"]]
     return shlex.join(args)
 
 
@@ -118,41 +183,20 @@ def build_mcp_runtime(
     skill_id: str,
     workspace: Path,
     skill_dir: Path,
+    runtime_skill_dir: str | None = None,
     path_namespace: str = "sandbox",
 ) -> dict[str, Any] | None:
-    """Return a baked mcp2cli descriptor, or ``None`` for document-only Skills."""
+    """Return a baked descriptor with a stable package path and live Workspace."""
     if path_namespace != "sandbox":
         raise ValueError("plugin MCP requires a session sandbox runtime")
     manifest = skill_dir / "mcp.json"
     if manifest.is_file():
-        container_skill_dir = _container_skill_dir(
-            session_id, workspace, skill_dir
-        )
-        payload = json.loads(manifest.read_text(encoding="utf-8"))
-        if isinstance(payload, dict) and payload.get("type") == "streamable-http":
-            runtime = {"type": "mcp_streamable_http", "url": payload.get("url"), "headers": payload.get("headers", {})}
-            parsed = urlsplit(runtime["url"]) if isinstance(runtime["url"], str) else None
-            if (
-                not isinstance(runtime["url"], str)
-                or not runtime["url"]
-                or not parsed.hostname
-                or parsed.username is not None
-                or parsed.password is not None
-                or parsed.fragment
-            ):
-                raise ValueError("HTTP MCP url must be a non-empty string")
-            if parsed.scheme not in {"http", "https"}:
-                raise ValueError("HTTP MCP url must use http or https")
-            if parsed.scheme == "http" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
-                raise ValueError("remote HTTP MCP must use HTTPS")
-            try:
-                parsed.port
-            except ValueError as exc:
-                raise ValueError("HTTP MCP url has invalid port") from exc
-            if not isinstance(runtime["headers"], dict) or not all(isinstance(k, str) and isinstance(v, str) and ((v.startswith("env:MCP_") and v[8:].replace("_", "").isalnum()) or (v.startswith("file:/run/secrets/") and posixpath.normpath(v[5:]).startswith("/run/secrets/"))) for k, v in runtime["headers"].items()):
-                raise ValueError("HTTP MCP headers must use env: or file: references")
-        else:
-            runtime = _native_runtime(manifest, skill_dir=container_skill_dir, session_dir=session_workspace_display_path(session_id, workspace))
+        if runtime_skill_dir is None:
+            # Lightweight callers without a runtime must provide a workspace-
+            # relative Skill. Never silently emit an unmapped Host path.
+            relative = skill_dir.resolve().relative_to(workspace.resolve())
+            runtime_skill_dir = f"{session_workspace_display_path(session_id, workspace)}/{relative.as_posix()}"
+        runtime = _runtime(load_mcp_manifest(manifest), runtime_skill_dir)
     elif (skill_dir / "tools.py").is_file() or (
         skill_dir / "tools" / "__init__.py"
     ).is_file():
@@ -163,11 +207,6 @@ def build_mcp_runtime(
         }
     else:
         return None
-
-    runtime.update(
-        {
-            "alias": mcp_alias(skill_id),
-            "invoke": f"mcp2cli @{mcp_alias(skill_id)}",
-        }
-    )
+    alias = mcp_alias(skill_id)
+    runtime.update(alias=alias, invoke=f"mcp2cli @{alias}")
     return runtime

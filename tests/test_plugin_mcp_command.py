@@ -434,3 +434,18 @@ def test_unrelated_import_failures_do_not_flip_generation(tmp_path):
 
     payload = json.loads(result.stdout)
     assert "errorCode" not in payload
+
+
+def test_plugin_workspace_is_bound_per_invocation_without_moving_plugin_data(tmp_path):
+    server = PluginMCPServer("local", {
+        "type": "stdio", "command": "python3", "args": ["${WORKSPACE_DIR}/input"],
+        "env": {"OUTPUT": "${WORKSPACE_DIR}/output"},
+    })
+    for workspace in ["/root/智能助手工作空间/s1", "/root/Groups/a", "/root/Groups/b"]:
+        result = invoke(tmp_path, server, ["--list"], {"SESSION_DIR": workspace})
+        assert result.returncode == 0, result.stderr
+        payload = json.loads(result.stdout)
+        assert "WORKSPACE_DIR=" + workspace in payload["args"]
+        assert "OUTPUT=" + workspace + "/output" in payload["args"]
+        assert "PLUGIN_DATA=" + str(tmp_path / "plugin-data/plugin") in payload["args"]
+        assert payload["cwd"] == str(tmp_path)

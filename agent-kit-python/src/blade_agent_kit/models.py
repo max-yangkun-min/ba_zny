@@ -132,6 +132,8 @@ class UploadResult:
 class SessionSkillFile:
     path: str
     content: str
+    encoding: str = "utf-8"
+    executable: bool = False
 
 
 @dataclass(frozen=True)

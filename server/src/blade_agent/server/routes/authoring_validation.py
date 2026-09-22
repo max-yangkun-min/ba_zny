@@ -119,7 +119,6 @@ def _validate_skill_dir(
             native_mcp2cli_command(
                 mcp_manifest,
                 skill_dir=str(skill_dir),
-                session_dir=str(workspace),
             )
         except (OSError, UnicodeError, ValueError) as exc:
             raise HTTPException(422, f"mcp.json 运行配置无效：{exc}") from exc

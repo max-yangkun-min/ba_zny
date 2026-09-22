@@ -79,8 +79,9 @@ def test_native_mcp_manifest_expands_skill_and_session_paths(tmp_path: Path) -> 
 
     assert runtime is not None
     assert runtime["type"] == "mcp_stdio"
-    assert "/s1/.agents/skills/org/demo/server.py" in runtime["command"]
-    assert runtime["env"]["STATE_ROOT"].endswith("/s1/state")
+    assert "/s1/.agents/skills/org/demo" in runtime["command"]
+    assert runtime["env"] == {}
+    assert "${SESSION_DIR}/state" in runtime["command"]
 
 
 def test_native_mcp_manifest_uses_registered_daemon_workspace(tmp_path: Path) -> None:
@@ -101,8 +102,9 @@ def test_native_mcp_manifest_uses_registered_daemon_workspace(tmp_path: Path) ->
     )
 
     assert runtime is not None
-    assert "/home/user/.blade/workspaces/session/.agents/skills/org/demo/server.py" in runtime["command"]
-    assert runtime["env"]["STATE_ROOT"] == "/home/user/.blade/workspaces/session/state"
+    assert "/home/user/.blade/workspaces/session/.agents/skills/org/demo" in runtime["command"]
+    assert runtime["env"] == {}
+    assert "${SESSION_DIR}/state" in runtime["command"]
 
 
 def test_document_only_skill_has_no_runtime(tmp_path: Path) -> None:
@@ -130,12 +132,12 @@ def test_native_mcp2cli_command_is_directly_invokable(tmp_path: Path) -> None:
     command = native_mcp2cli_command(
         manifest,
         skill_dir="/workspace/.agents/skills/demo",
-        session_dir="/workspace",
     )
 
     assert command.startswith("mcp2cli --mcp-stdio ")
-    assert "/workspace/.agents/skills/demo/server.py" in command
-    assert "--env STATE=/workspace/state" in command
+    assert "/workspace/.agents/skills/demo" in command
+    assert "${SESSION_DIR}/state" in command
+    assert "/workspace/state" not in command
 
 
 def test_native_mcp2cli_command_rejects_non_sandbox_runtime(tmp_path: Path) -> None:
@@ -146,7 +148,6 @@ def test_native_mcp2cli_command_rejects_non_sandbox_runtime(tmp_path: Path) -> N
         native_mcp2cli_command(
             manifest,
             skill_dir="/workspace/.agents/skills/demo",
-            session_dir="/workspace",
             path_namespace="native",
         )
 
@@ -169,7 +170,7 @@ def test_streamable_http_runtime_uses_transport_and_secret_references(tmp_path: 
     (skill_dir / "mcp.json").write_text(json.dumps({"type":"streamable-http","url":"https://mcp.example/mcp","headers":{"Authorization":"env:MCP_TOKEN","X-Key":"file:/run/secrets/key"}}), encoding="utf-8")
     runtime = build_mcp_runtime(session_id="s1", skill_id="org/demo", workspace=tmp_path, skill_dir=skill_dir)
     assert runtime is not None and runtime["type"] == "mcp_streamable_http"
-    command = native_mcp2cli_command(skill_dir / "mcp.json", skill_dir="/unused", session_dir="/unused")
+    command = native_mcp2cli_command(skill_dir / "mcp.json", skill_dir="/unused")
     assert "--transport streamable" in command and "Authorization:env:MCP_TOKEN" in command
 
 def test_streamable_http_rejects_plaintext_headers(tmp_path: Path) -> None:
@@ -188,7 +189,7 @@ def test_streamable_http_rejects_url_credentials(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="non-empty string"):
         build_mcp_runtime(session_id="s1", skill_id="org/demo", workspace=tmp_path, skill_dir=skill_dir)
     with pytest.raises(ValueError, match="non-empty string"):
-        native_mcp2cli_command(skill_dir / "mcp.json", skill_dir="/unused", session_dir="/unused")
+        native_mcp2cli_command(skill_dir / "mcp.json", skill_dir="/unused")
 
 
 def test_mcp_alias_is_stable_and_valid() -> None:

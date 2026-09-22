@@ -39,6 +39,7 @@ export type {
   SessionDefinition,
   SessionSetupStage,
   SkillDefinition,
+  SkillFile,
   TextFile,
   SolutionDefinition,
 } from "./session/definition"

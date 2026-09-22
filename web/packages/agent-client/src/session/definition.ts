@@ -8,11 +8,17 @@ export type SolutionDefinition =
   /** 自定义 Solution：文本文件路径均相对于 Solution 根目录。 */
   | { files: TextFile[]; role?: string }
 
+export type SkillFile = TextFile & {
+  /** 二进制内容使用 base64；省略时为 UTF-8 文本。 */
+  encoding?: "utf-8" | "base64"
+  executable?: boolean
+}
+
 export interface SkillDefinition {
   /** 会话内安装名，格式为 `组织/名称`。 */
   name: string
   /** 必须包含根目录的 SKILL.md。 */
-  files: TextFile[]
+  files: SkillFile[]
 }
 
 export interface SessionConfig {
