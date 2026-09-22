@@ -1474,6 +1474,22 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
     }
   })
 
+  it("仅有工具的流式消息不渲染占据列表间距的空正文", () => {
+    const container = document.createElement("div")
+    container.innerHTML = renderToStaticMarkup(
+      <AssistantTurnBlock
+        turnKey="tool-only-spacing"
+        sessionId="tool-only-spacing"
+        messages={[{ ...completedMessages[0], content: "", reasoning: undefined, status: "streaming" }]}
+        isStreaming
+        customization={{ components: { ToolCall: () => <div data-testid="spacing-tool">工具</div> } }}
+      />,
+    )
+    const toolList = container.querySelector('[data-testid="spacing-tool"]')?.parentElement
+    expect(toolList).not.toBeNull()
+    expect(toolList?.parentElement?.children.length).toBe(1)
+  })
+
   it("运行中显示进行中和已用时，不冒充执行完成", () => {
     const html = renderToStaticMarkup(
       <AssistantTurnBlock

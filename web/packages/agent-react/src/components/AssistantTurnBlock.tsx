@@ -380,7 +380,7 @@ function ExecutionToolRow({
                     ? <Bot className={iconClass} aria-hidden="true" />
                     : <Wrench className={iconClass} aria-hidden="true" />
   const rowClassName = cn(
-    "flex min-w-0 items-center gap-1 py-1.5 text-xs leading-[22px]",
+    "flex min-w-0 items-center gap-1 min-h-7 text-xs leading-5",
     failed ? "text-red-500" : "text-[hsl(var(--muted-foreground))]",
   )
   return (
@@ -608,7 +608,7 @@ export function AssistantTurnBlock({
         </div>
       </div>
       {effectiveMode === "detail" ? (
-        <div className="ml-10 flex flex-col gap-3 pt-1">
+        <div className="ml-10 flex flex-col gap-1">
           {messages.map((message, index) => {
             const isLast = index === messages.length - 1
             const streamingThis = isStreaming && isLast
@@ -626,7 +626,7 @@ export function AssistantTurnBlock({
             return (
               <div
                 key={message.entry_id ?? `${message.timestamp ?? "assistant"}-${index}`}
-                className="flex flex-col gap-3"
+                className="flex flex-col gap-1"
               >
                 {showReasoning && message.reasoning ? (
                   <ThinkingBlock
@@ -647,7 +647,7 @@ export function AssistantTurnBlock({
                       renderers={renderers}
                     />
                   ) : (
-                    <div key={part.key} className="flex flex-col gap-0.5">
+                    <div key={part.key} className="flex flex-col gap-1">
                       {part.toolCalls.map((toolCall) => {
                         const custom = renderers?.toolCall?.(toolCall)
                         return custom !== null && custom !== undefined ? (
@@ -675,7 +675,7 @@ export function AssistantTurnBlock({
                   />
                 ) : null}
                 {orderedParts.length === 0 && toolCalls.length > 0 ? (
-                  <div className="flex flex-col gap-0.5">
+                  <div className="flex flex-col gap-1">
                     {toolCalls.map((toolCall) => {
                       const custom = renderers?.toolCall?.(toolCall)
                       return custom !== null && custom !== undefined ? (

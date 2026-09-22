@@ -611,7 +611,7 @@ function AssistantTurnBlockBase({
         </div>
       )}
       {hasExecutionProcess && effectiveMode === "detail" ? (
-        <div className="ml-10 flex flex-col gap-3 pt-1">
+        <div className="ml-10 flex flex-col gap-1">
           <AssistantMessages
             messages={assistantTurnMessages}
             isStreaming={isStreaming}
@@ -825,7 +825,7 @@ function DetailedToolCallList({
   customization?: ChatViewCustomization
 }) {
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex flex-col gap-1">
       {groupDetailedToolCalls(toolCalls).map((item) => {
         if (item.kind === "read_group") {
           return (
@@ -935,7 +935,7 @@ function AssistantMessages({
           return (
             <div
               key={message.entry_id ?? `${message.timestamp ?? "assistant"}-${index}`}
-              className="flex flex-col gap-3"
+              className="flex flex-col gap-1"
             >
               {showReasoning && (
                 <Reasoning isStreaming={isReasoningStreamingLastMessage}>
@@ -1056,7 +1056,7 @@ function CompactToolGroupBlock({
   customization?: ChatViewCustomization
 }) {
   return (
-    <div className="flex flex-col gap-0.5">
+    <div className="flex flex-col gap-1">
       {toolCalls.map((toolCall) => {
         const CustomToolCall = customization?.components?.ToolCall
         return CustomToolCall ? (
@@ -1135,7 +1135,6 @@ function AssistantMessageContent({
     !text &&
     imageParts.length === 0 &&
     fileParts.length === 0 &&
-    !isStreaming &&
     !reasoning &&
     !failed
   ) {

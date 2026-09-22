@@ -207,11 +207,11 @@ export function ToolCallBlock({
 
   return (
     <div className="ml-4 text-xs">
-      <div className={cn("border-l-[3px] flex items-center gap-2 px-3 py-2", toneClass)}>
+      <div className={cn("border-l-[3px] flex items-center gap-2 min-h-7 px-3 leading-5", toneClass)}>
         <button
           type="button"
           onClick={() => setExpanded(!expanded)}
-          className="flex min-w-0 flex-1 items-center gap-2 text-left transition-colors hover:bg-white/3 focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
+          className="flex min-h-7 min-w-0 flex-1 items-center gap-2 text-left transition-colors hover:bg-white/3 focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
           aria-expanded={expanded}
         >
           <ChevronRight

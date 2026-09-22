@@ -357,11 +357,11 @@ export function ToolCallBlock({
 
   return (
     <div className={cn(indentClass, "text-xs", customization?.classNames?.toolCall)}>
-      <div className="flex items-center gap-2 py-2 pr-3">
+      <div className="flex items-center gap-2 min-h-7 pr-3 leading-5">
         <button
           type="button"
           onClick={() => setExpanded(!expanded)}
-          className="flex min-w-0 flex-1 items-center gap-2 text-left transition-colors hover:bg-[hsl(var(--swf-fill-light))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
+          className="flex min-h-7 min-w-0 flex-1 items-center gap-2 text-left transition-colors hover:bg-[hsl(var(--swf-fill-light))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
           aria-expanded={expanded}
         >
           <ChevronRight
