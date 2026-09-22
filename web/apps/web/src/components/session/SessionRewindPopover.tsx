@@ -102,7 +102,8 @@ export function SessionRewindPopover({ sessionId, anchorRect, onClose }: Session
         </div>
 
         <div className="border-t border-[hsl(var(--border))] px-4 py-1.5 text-[10px] text-[hsl(var(--muted-foreground))]">
-          回到某一步后，那条消息会回到输入框；走出过不同路线时，虚线圆点可以切回去
+          切换或回溯只会修改对话记录，不会修改、删除或恢复工作目录中的文件。
+          回到某一步后，那条消息会回到输入框；虚线圆点可以切换分支。
         </div>
       </div>
     </>,

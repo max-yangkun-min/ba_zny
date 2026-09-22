@@ -1,3 +1,4 @@
+import { useDismissSkillSuggestionsOnModeChange } from "@/agent/hooks/use-dismiss-skill-suggestions-on-mode-change"
 import {
   ATTACHMENT_SIZE_LIMIT_BYTES,
   FileCompletionMenu,
@@ -599,6 +600,8 @@ export function HomeInput({
       },
     },
   })
+
+  useDismissSkillSuggestionsOnModeChange(editor)
 
   // 首屏占位符打字机效果（design.html 2.2 节：Manus 实测输入框占位符是逐字打出的，
   // 不是一次性闪现）。只在挂载后第一次播放一遍，之后规划模式切换文案仍然直接整句换，

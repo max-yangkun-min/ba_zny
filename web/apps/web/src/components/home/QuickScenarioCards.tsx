@@ -1,3 +1,6 @@
+import { useSkillIdFilter } from "@/agent/hooks/use-skills"
+import { visibleSkills } from "@/agent/lib/skill-visibility"
+import { useRenderModeStore } from "@/stores/render-mode-store"
 import {
   skillsApi,
   scenariosApi,
@@ -240,6 +243,9 @@ function CustomScenarioModal({
   const [selectedSkills, setSelectedSkills] = useState<string[]>(
     initialScenario ? normalizeSkillList(initialScenario.skills) : [],
   )
+  const filterSkillIds = useSkillIdFilter()
+  const visibleSelectedSkills = filterSkillIds(selectedSkills)
+  const renderMode = useRenderModeStore((state) => state.renderMode)
   const [skillQuery, setSkillQuery] = useState("")
   const [skillSearchLoading, setSkillSearchLoading] = useState(false)
   const [skillOptions, setSkillOptions] = useState<Array<{ skillId: string; displayName: string }>>([])
@@ -286,11 +292,12 @@ function CustomScenarioModal({
     }
     let cancelled = false
     setSkillSearchLoading(true)
+    setSkillOptions([])
     const timer = window.setTimeout(async () => {
       try {
-        const results = await skillsApi.searchSkills(query, 8)
+        const results = await skillsApi.searchSkills(query, 8, undefined, renderMode === "developer")
         if (cancelled) return
-        const normalized = normalizeSkillSearchResults(results).filter(
+        const normalized = normalizeSkillSearchResults(visibleSkills(results, renderMode)).filter(
           (item) => !selectedSkills.includes(item.skillId),
         )
         setSkillOptions(normalized)
@@ -308,7 +315,7 @@ function CustomScenarioModal({
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [selectedSkills, skillQuery])
+  }, [selectedSkills, skillQuery, renderMode])
 
   function addSkill(skillId: string) {
     const normalized = skillId.trim()
@@ -533,10 +540,10 @@ function CustomScenarioModal({
               </div>
 
               <div className="mt-2 flex min-h-10 flex-wrap gap-2 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-2">
-                {selectedSkills.length === 0 ? (
+                {visibleSelectedSkills.length === 0 ? (
                   <span className="text-xs text-[hsl(var(--muted-foreground))]">暂无已选技能</span>
                 ) : (
-                  selectedSkills.map((skillId) => (
+                  visibleSelectedSkills.map((skillId) => (
                     <span
                       key={skillId}
                       className="inline-flex items-center gap-1 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--accent))] px-2 py-1 text-xs text-[hsl(var(--foreground))]"
@@ -696,7 +703,7 @@ function CustomScenarioModal({
                       </p>
                     ) : null}
                     <p className="mt-1 text-[11px] text-[hsl(var(--muted-foreground))]">
-                      skills: {item.skills.length > 0 ? item.skills.join(", ") : "无"}
+                      skills: {filterSkillIds(item.skills).join(", ") || "无"}
                     </p>
                   </div>
                   <button
@@ -731,6 +738,8 @@ function CustomScenarioCard({
   onEdit: (scenario: QuickScenario) => void
   deleting: boolean
 }) {
+  const filterSkillIds = useSkillIdFilter()
+  const visibleScenarioSkills = filterSkillIds(scenario.skills)
   const Icon = ICON_BY_VALUE[scenario.icon]
 
   return (
@@ -742,7 +751,7 @@ function CustomScenarioCard({
         type="button"
         onClick={() => onSelect(scenario)}
         className="flex h-[34px] items-center gap-1.5 rounded-xl border border-[hsl(var(--border))] px-3 transition-colors hover:bg-[hsl(var(--accent))]"
-        title={scenario.skills.length > 0 ? `skills: ${scenario.skills.join(", ")}` : undefined}
+        title={visibleScenarioSkills.length > 0 ? `skills: ${visibleScenarioSkills.join(", ")}` : undefined}
       >
         {Icon ? (
           <Icon size={16} color="hsl(var(--muted-foreground))" aria-hidden="true" />

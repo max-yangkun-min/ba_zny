@@ -6,6 +6,7 @@
 @import "tw-animate-css";
 /* 全站设计令牌的唯一来源，宿主应用的 src/app.css 也 import 同一份。 */
 @import "../design-tokens.css";
+@import "../hover-row.css";
 @plugin "@tailwindcss/typography";
 @source "./**/*.{ts,tsx}";
 /* agent/ 树的 shadcn 原语已改用 @/components/ui（#2734）。消费这份样式入口的宿主

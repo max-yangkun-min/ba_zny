@@ -5,6 +5,8 @@ export interface SkillSummary {
   description: string
   path: string
   references: string[]
+  /** Platform-provided skill; hidden outside developer view. */
+  builtin?: boolean
   local: boolean
 }
 
@@ -13,6 +15,8 @@ export interface SkillSearchResult {
   display_name: string
   dir_name: string
   description: string
+  /** Platform-provided skill; hidden outside developer view. */
+  builtin?: boolean
   local: boolean
   /** 本地技能恒为 true；Hub 结果为该账号是否已安装。 */
   installed: boolean

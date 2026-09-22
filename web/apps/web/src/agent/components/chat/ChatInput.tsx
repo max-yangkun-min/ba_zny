@@ -1,3 +1,4 @@
+import { useDismissSkillSuggestionsOnModeChange } from "../../hooks/use-dismiss-skill-suggestions-on-mode-change"
 import { EditorContent, type Editor as TiptapEditor, useEditor } from "@tiptap/react"
 import StarterKit from "@tiptap/starter-kit"
 import {
@@ -1652,6 +1653,8 @@ export function ChatInput({
       },
     },
   })
+
+  useDismissSkillSuggestionsOnModeChange(editor)
 
   useEffect(() => {
     const dom = editor?.view.dom

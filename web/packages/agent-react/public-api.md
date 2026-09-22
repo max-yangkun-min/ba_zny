@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 376 个公开声明。
+共 378 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -2533,6 +2533,20 @@ queueWhenRunning: boolean | undefined
 replayDecision: "keep_replay" | "continue_replay" | undefined
 thinkingOverride: boolean | undefined
 whatif: { from_step: number; quotes: Array<Record<string, unknown>>; deprecate_entry_ids: string[]; } | undefined
+```
+
+## `SessionBranchPicker` (function)
+
+```ts
+SessionBranchPicker: ({ tree, disabled, onCheckout, }: SessionBranchPickerProps) => JSX.Element | null
+```
+
+## `SessionBranchPickerProps` (interface)
+
+```ts
+disabled: boolean | undefined
+onCheckout: (checkpointId: string, position: "before" | "turn_end") => Promise<void>
+tree: { nodes: CheckpointNode[]; leaf_id: string | null; }
 ```
 
 ## `SessionComputer` (interface)

@@ -128,11 +128,17 @@ def list_skills(user_id: str = Depends(get_current_user_id)):
 def search_skills(
     q: str = Query(..., description="Search query"),
     limit: int = Query(10, ge=1, le=50, description="Maximum number of results"),
+    include_builtin: bool = Query(True, description="Include built-in skills"),
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
     """Search skills by query using semantic search."""
     engine = get_engine()
-    results = engine.search_skills(q, top_k=limit, registry_token=_registry_token(auth))
+    results = engine.search_skills(
+        q,
+        top_k=limit,
+        registry_token=_registry_token(auth),
+        include_builtin=include_builtin,
+    )
     return {"results": results}
 
 

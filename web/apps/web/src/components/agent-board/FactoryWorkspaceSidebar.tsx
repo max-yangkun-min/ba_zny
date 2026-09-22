@@ -1,3 +1,4 @@
+import { SessionBranchesButton } from "@/agent/components/session/SessionBranchesButton"
 import {
   apiFetchResponse,
   appDevTemplatesApi,
@@ -903,6 +904,7 @@ function FactoryWorkspaceSidebarImpl({
             </button>
           )}
           <div className="hover-row-actions pr-1">
+            {isOwnSession(session) ? <SessionBranchesButton session={session} sessionId={session.session_id} onCheckout={() => openSessionRow(project.id, session)} /> : null}
             <IconButton
               icon={Pencil}
               label="修改对话名称"
@@ -1501,6 +1503,7 @@ function FactoryWorkspaceSidebarImpl({
                           <span className="min-w-0 flex-1 truncate">{getSessionTitle(draft)}</span>
                         </button>
                         <div className="hover-row-actions pr-1">
+                          <SessionBranchesButton session={draft} sessionId={draft.session_id} onCheckout={() => onSelectDraft?.(draft.session_id)} />
                           <IconButton
                             icon={Trash2}
                             label="删除草稿"

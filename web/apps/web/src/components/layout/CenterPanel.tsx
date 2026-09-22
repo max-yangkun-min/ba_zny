@@ -1,3 +1,4 @@
+import { isSkillEditorSession } from "@/agent/components/session/session-utils"
 import {
   getSocket,
   useChatStore,
@@ -73,11 +74,8 @@ export function CenterPanel({
   // 技能编辑器的回溯语义不一样（可以连技能文件一起恢复，时间线不分叉），要按会话
   // 认，不能只看调用方有没有传 onDoubleEscape——它的 embed 布局就没有传，光看
   // handler 会把通用回溯装到技能编辑器会话上，把旧对话配上新文件。
-  const isSkillEditorSession =
-    activeSession?.solution_id === "skill_editor"
-    || activeSession?.template_id === "skill_editor"
   const canRewind =
-    !onDoubleEscape && !isSkillEditorSession && activeSession?.viewer_role !== "viewer"
+    !onDoubleEscape && !isSkillEditorSession(activeSession) && activeSession?.viewer_role !== "viewer"
 
   if (!activeSessionId) {
     return (

@@ -144,3 +144,42 @@ def test_list_scenario_resources_from_bladehub(tmp_path: Path, monkeypatch) -> N
     assert "items" in body
     assert len(body["items"]) == 1
     assert body["items"][0]["name"] == "写PPT"
+
+
+def test_search_excludes_builtins_before_filling_result_quota(
+    tmp_path, monkeypatch
+) -> None:
+    from blade_agent.host.skills.registry import SkillMeta
+
+    client, user_id = _make_client(tmp_path)
+    engine = get_engine()
+    builtins = [
+        SkillMeta(
+            skill_id=f"platform-{i}", description="skill", source_kind="container"
+        )
+        for i in range(6)
+    ]
+    monkeypatch.setattr(engine, "_builtin_skills", builtins)
+    hub = [
+        SkillMeta(skill_id="platform-0", description="skill", local=False),
+        SkillMeta(skill_id="hub/one", description="skill", local=False),
+    ]
+    monkeypatch.setattr(
+        engine._skill_registry,
+        "search_hub",
+        lambda _q, *, top_k, **_kwargs: hub[:top_k],
+    )
+    response = client.get(
+        "/api/skills/search",
+        params={"q": "skill", "limit": 2, "include_builtin": "false"},
+        headers=_auth(user_id),
+    )
+    assert response.status_code == 200
+    results = response.json()["results"]
+    assert [item["skill_id"] for item in results] == ["demo/skill", "hub/one"]
+    assert not any(item["builtin"] for item in results)
+    developer = client.get(
+        "/api/skills/search", params={"q": "skill", "limit": 2}, headers=_auth(user_id)
+    )
+    assert developer.status_code == 200
+    assert developer.json()["results"][0]["builtin"] is True

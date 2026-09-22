@@ -88,6 +88,7 @@ class EngineSkillMixin:
         *,
         top_k: int = 10,
         registry_token: str | None = None,
+        include_builtin: bool = True,
     ) -> list[Any]:
         """技能补全菜单的搜索源：本地技能和 Blade Hub 各占一半名额。
 
@@ -99,7 +100,8 @@ class EngineSkillMixin:
         local_matches = [
             meta
             for meta in local_by_id.values()
-            if _matches_query(
+            if (include_builtin or meta.source_kind != "container")
+            and _matches_query(
                 query,
                 meta.skill_id,
                 meta.display_name,
@@ -113,13 +115,29 @@ class EngineSkillMixin:
         # 手边就有的技能。这里保留 Hub 的标题和描述（可能更新），只纠正可用性
         # ——换成丢弃 Hub 那份，用户就会搜不到本地描述没覆盖到的那些词。
         hub_matches = [
-            replace(meta, local=True) if meta.skill_id in local_by_id else meta
+            replace(
+                meta, local=True, source_kind=local_by_id[meta.skill_id].source_kind
+            )
+            if meta.skill_id in local_by_id
+            else meta
             for meta in self._skill_registry.search_hub(
                 query,
-                top_k=top_k,
+                top_k=top_k
+                + (
+                    sum(
+                        meta.source_kind == "container" for meta in local_by_id.values()
+                    )
+                    if not include_builtin
+                    else 0
+                ),
                 registry_token=registry_token,
             )
         ]
+
+        if not include_builtin:
+            hub_matches = [
+                meta for meta in hub_matches if meta.source_kind != "container"
+            ]
 
         local_quota = max(1, top_k // 2)
         results = list(local_matches[:local_quota])
@@ -182,6 +200,7 @@ class EngineSkillMixin:
             "path": "",
             "references": self._extract_skill_references(content),
             "local": False,
+            "builtin": False,
             "content": content,
         }
 
@@ -246,6 +265,7 @@ class EngineSkillMixin:
             "path": meta.md_path,
             "references": [],
             "local": meta.local,
+            "builtin": meta.source_kind == "container",
         }
 
     def reset_skill_test(
@@ -298,6 +318,7 @@ class EngineSkillMixin:
             "dir_name": meta.dir_name,
             "description": meta.description,
             "local": meta.local,
+            "builtin": meta.source_kind == "container",
             # 本地技能天然可用；Hub 结果按 Hub 报的安装状态。前端据此决定是
             # 直接使用，还是先让智能体 install / use。
             "installed": True if meta.local else bool(meta.installed),
@@ -320,6 +341,7 @@ class EngineSkillMixin:
             "path": meta.md_path,
             "references": self._extract_skill_references(content),
             "local": meta.local,
+            "builtin": meta.source_kind == "container",
         }
 
     def _skill_detail(self, meta: SkillMeta, content: str) -> dict[str, Any]:

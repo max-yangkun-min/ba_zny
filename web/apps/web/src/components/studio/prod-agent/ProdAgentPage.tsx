@@ -1,3 +1,6 @@
+import { useSkillIdFilter } from "@/agent/hooks/use-skills"
+import { visibleSkills } from "@/agent/lib/skill-visibility"
+import { useRenderModeStore } from "@/stores/render-mode-store"
 import {
   type MulticaRuntime,
   type ProdAgentRecord,
@@ -79,6 +82,9 @@ export function ProdAgentPage() {
   const [initialMode, setInitialMode] = useState("executing")
   const [skillInputMode, setSkillInputMode] = useState<SkillInputMode>("external")
   const [selectedSkills, setSelectedSkills] = useState<string[]>([])
+  const filterSkillIds = useSkillIdFilter()
+  const visibleSelectedSkills = filterSkillIds(selectedSkills)
+  const renderMode = useRenderModeStore((state) => state.renderMode)
   const [skillQuery, setSkillQuery] = useState("")
   const [skillSearchLoading, setSkillSearchLoading] = useState(false)
   const [skillOptions, setSkillOptions] = useState<Array<{ skillId: string; displayName: string }>>([])
@@ -163,6 +169,7 @@ export function ProdAgentPage() {
     () => agentDetailQuery.data ?? bladeaiAgents.find((item) => item.id === routeAgentId) ?? null,
     [agentDetailQuery.data, bladeaiAgents, routeAgentId],
   )
+  const visibleAgentSkills = filterSkillIds(selectedAgent?.skills ?? [])
   const detailTabs = useMemo<Array<[AgentDetailTab, string]>>(
     () =>
       isGeneralAssistant(selectedAgent)
@@ -269,11 +276,12 @@ export function ProdAgentPage() {
     }
     let cancelled = false
     setSkillSearchLoading(true)
+    setSkillOptions([])
     const timer = window.setTimeout(async () => {
       try {
-        const results = await skillsApi.searchSkills(query, 8)
+        const results = await skillsApi.searchSkills(query, 8, undefined, renderMode === "developer")
         if (cancelled) return
-        const normalized = normalizeSkillSearchResults(results).filter(
+        const normalized = normalizeSkillSearchResults(visibleSkills(results, renderMode)).filter(
           (item) => !selectedSkills.includes(item.skillId),
         )
         setSkillOptions(normalized)
@@ -287,7 +295,7 @@ export function ProdAgentPage() {
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [skillQuery, selectedSkills])
+  }, [skillQuery, selectedSkills, renderMode])
 
   function addSkill(skillId: string) {
     const normalized = skillId.trim()
@@ -687,7 +695,7 @@ export function ProdAgentPage() {
                       </div>
                     ) : (
                       <div className="flex min-h-10 flex-wrap gap-2 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-2">
-                        {selectedAgent.skills.length > 0 ? selectedAgent.skills.map((skillId) => (
+                        {visibleAgentSkills.length > 0 ? visibleAgentSkills.map((skillId) => (
                           <span key={skillId} className="inline-flex items-center rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--accent))] px-2 py-1 text-xs">
                             {skillId}
                           </span>
@@ -987,7 +995,7 @@ export function ProdAgentPage() {
                   {skillInputMode === "external" ? (
                     <div className="relative">
                       <div className="flex min-h-10 flex-wrap items-center gap-2 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-2">
-                        {selectedSkills.map((skillId) => (
+                        {visibleSelectedSkills.map((skillId) => (
                           <span
                             key={skillId}
                             className="inline-flex items-center gap-1 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--accent))] px-2 py-1 text-xs text-[hsl(var(--foreground))]"
@@ -1005,7 +1013,7 @@ export function ProdAgentPage() {
                         ))}
                         <input
                           className="h-8 min-w-[220px] flex-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2.5 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
-                          placeholder={selectedSkills.length === 0 ? "搜索 skill（例如 sf_module）" : "继续输入搜索并添加"}
+                          placeholder={visibleSelectedSkills.length === 0 ? "搜索 skill（例如 sf_module）" : "继续输入搜索并添加"}
                           value={skillQuery}
                           onChange={(e) => setSkillQuery(e.target.value)}
                           onKeyDown={(event) => {
@@ -1019,7 +1027,7 @@ export function ProdAgentPage() {
                           }}
                         />
                       </div>
-                      {selectedSkills.length === 0 ? (
+                      {visibleSelectedSkills.length === 0 ? (
                         <div className="mt-2 text-xs text-[hsl(var(--muted-foreground))]">暂无已选技能</div>
                       ) : null}
                       <div className="relative">

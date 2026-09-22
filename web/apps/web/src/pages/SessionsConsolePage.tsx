@@ -37,12 +37,14 @@ import { ConsoleCollectionStatus } from "./ConsoleCollectionStatus"
 
 const labels: Record<string, string> = {
   live: "运行中",
-  stale: "已失联",
+  stale: "未在运行",
   waiting: "等待输入",
   completed: "已完成",
   failed: "失败",
   interrupted: "已中断",
 }
+const staleDescription = "当前没有正在执行的任务，可能尚未开始或运行已中断；对话记录仍保留。"
+
 function useConsoleClock(enabled: boolean) {
   const [now, setNow] = useState(Date.now)
   const [visible, setVisible] = useState(() => !document.hidden)
@@ -332,9 +334,9 @@ export function SessionsConsolePage() {
               onChange={(e) => change(() => setState(e.target.value))}
             >
               <option value="all">全部状态</option>
-              <option value="running">运行中与失联</option>
+              <option value="running">运行中与未在运行</option>
               <option value="live">实时运行</option>
-              <option value="stale">已失联</option>
+              <option value="stale">未在运行</option>
               <option value="waiting">等待输入</option>
               <option value="completed">已完成</option>
               <option value="failed">失败</option>
@@ -449,7 +451,7 @@ export function SessionsConsolePage() {
                         : ""}
                     </small>
                   </div>
-                  <span className={`console-state state-${item.run_state}`}>
+                  <span className={`console-state state-${item.run_state}`} title={item.run_state === "stale" ? staleDescription : undefined}>
                     {labels[item.run_state] ?? "状态未知"}
                   </span>
                   <SessionActions
@@ -589,7 +591,7 @@ function Computer({
           <span title={presentation ? item.number : item.intent || item.number}>
             {presentation ? item.number : item.intent || item.number}
           </span>
-          <small className="computer-status">
+          <small className="computer-status" title={item.run_state === "stale" ? staleDescription : undefined}>
             {labels[item.run_state] ?? "状态未知"}
             {item.run_state === "live" && (
               <span className="computer-elapsed" title="本轮运行时长">

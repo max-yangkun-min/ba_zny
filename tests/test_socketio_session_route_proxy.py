@@ -607,6 +607,8 @@ async def test_routed_context_raw_event_matches_history_projection(
     assert sdk_result.returncode == 0, sdk_result.stdout + "\n" + sdk_result.stderr
 
 
+# Executes the real Go endpoint in subprocesses, including cold compilation.
+@pytest.mark.process
 def test_turns_locate_window_matches_python_handler(tmp_path: Path) -> None:
     """Go 的定位窗口必须与 Python handler 逐字段一致（#2865）。
 

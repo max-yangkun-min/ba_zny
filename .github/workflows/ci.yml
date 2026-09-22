@@ -476,12 +476,13 @@ jobs:
       - name: Install Python dependencies for type generation
         run: uv sync --frozen
 
-      # 该用例由 Python 会话历史生成真实 live artifact，再交给 agent-client
-      # 的 Vitest 消费；Python shard 没有 Node/pnpm，统一在双栈依赖齐全处执行。
-      - name: Cross-language Context parity
+      # Context 校验调用 Node/Vitest，turns 定位校验调用 Go（含冷编译）。
+      # 二者标记 process，统一在依赖齐全处串行执行，保留 Python 快速门禁预算。
+      - name: Cross-language parity
         run: |
           uv run --no-sync pytest -q -n 0 --timeout=120 --run-process \
-            tests/test_socketio_session_route_proxy.py::test_routed_context_raw_event_matches_history_projection
+            tests/test_socketio_session_route_proxy.py::test_routed_context_raw_event_matches_history_projection \
+            tests/test_socketio_session_route_proxy.py::test_turns_locate_window_matches_python_handler
 
       # 这一步必须留在 web 这条路径上。软件工厂主标题的衬线字体是按标题文案
       # 子集化的，而改文案只动 AppDevPage.tsx——那只会命中 web 过滤器，不会触发

@@ -1395,7 +1395,7 @@ async def resume_session_rest(
         raise HTTPException(409, "会话正在运行")
     run_state = derive_run_state(session.status, is_live=False)
     if run_state not in {"stale", "interrupted"}:
-        raise HTTPException(409, "只能复活已失联或已中断的会话")
+        raise HTTPException(409, "只能继续未在运行或已中断的会话")
 
     board_store = get_agent_board_store_optional()
     linked = None

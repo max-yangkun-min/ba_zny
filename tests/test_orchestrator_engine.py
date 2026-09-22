@@ -2543,3 +2543,10 @@ async def test_engine_skill_stats_and_session_skills_use_skill_id(
         *builtin_ids,
     }
     assert engine.search_skills("月结")[0]["skill_id"] == "finance/close"
+    for items in (session_skills, engine.list_skills()):
+        assert all(item["builtin"] == (item["skill_id"] in builtin_ids) for item in items)
+    assert engine.search_skills("月结")[0]["builtin"] is False
+    builtin_id = next(iter(builtin_ids))
+    assert next(
+        item for item in engine.search_skills(builtin_id) if item["skill_id"] == builtin_id
+    )["builtin"] is True

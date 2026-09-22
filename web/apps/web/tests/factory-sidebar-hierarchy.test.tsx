@@ -536,3 +536,31 @@ describe("协作项目的标识标签", () => {
     expect(html).toContain("他人的项目")
   })
 })
+
+describe("工厂分支入口归属", () => {
+  it.each([undefined, "owner-1", "other-user"])("复用会话归属规则：%s", (owner) => {
+    authState.currentUserId = "owner-1"
+    const html = renderToStaticMarkup(
+      <FactoryWorkspaceSidebar
+        currentProject={{
+          id: 7,
+          name: "项目",
+          description: "",
+          user_id: "owner-1",
+          created_at: "2026-09-18",
+          updated_at: "2026-09-18",
+        }}
+        currentSessions={[{ ...session("branch-session"), owner_user_id: owner }]}
+        activeSessionId={null}
+        collapsed={false}
+        creatingConversation={false}
+        onToggle={() => undefined}
+        onCreateConversation={() => undefined}
+        onSelectSession={() => undefined}
+        onRenameSession={async () => undefined}
+        onRemoveSession={() => undefined}
+      />,
+    )
+    expect(html.includes('aria-label="对话分支"')).toBe(owner !== "other-user")
+  })
+})

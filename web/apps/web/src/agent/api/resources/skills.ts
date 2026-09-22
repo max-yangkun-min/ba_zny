@@ -108,8 +108,8 @@ export class SkillsResource {
     })
   }
 
-  async searchSkills(query: string, limit = 10, init?: RequestInit): Promise<SkillSearchResult[]> {
-    const params = new URLSearchParams({ q: query, limit: String(limit) })
+  async searchSkills(query: string, limit = 10, init?: RequestInit, includeBuiltin = true): Promise<SkillSearchResult[]> {
+    const params = new URLSearchParams({ q: query, limit: String(limit), include_builtin: String(includeBuiltin) })
     const response = await this.client.jsonFromInit<{ results: SkillSearchResult[] }>(
       `/api/skills/search?${params}`,
       init,

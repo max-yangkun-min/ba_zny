@@ -151,4 +151,7 @@ export * from "@blade-hq/agent-client"
 export { AgentTaskCard } from "./components/AgentTaskCard"
 export type { AgentTaskCardProps, AgentTaskStatus } from "./components/AgentTaskCard"
 
+export { SessionBranchPicker } from "./components/SessionBranchPicker"
+export type { SessionBranchPickerProps } from "./components/SessionBranchPicker"
+
 export { MessageImage, type MessageImageProps } from "./components/MessageImage"

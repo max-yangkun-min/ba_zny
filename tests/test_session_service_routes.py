@@ -409,9 +409,11 @@ async def test_session_route_proxy_handles_client_disconnect(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["upload", "checkout"])
 async def test_session_route_proxy_streams_request_body(
     monkeypatch,
     tmp_path: Path,
+    action: str,
 ) -> None:  # noqa: ANN001
     monkeypatch.setenv("BLADE_AGENT_SERVICE_URL", "http://ba-1:8020")
     store = SessionServiceRouteStore(tmp_path / ".sessions.db")
@@ -435,6 +437,7 @@ async def test_session_route_proxy_streams_request_body(
             return SimpleNamespace(method=method, target_url=target_url, **kwargs)
 
         async def send(self, req: Any, *, stream: bool) -> FakeResponse:
+            assert req.target_url == f"http://ba-2:8020/api/sessions/session-1/{action}"
             assert stream is True
             assert hasattr(req.content, "__aiter__")
             async for chunk in req.content:
@@ -449,7 +452,7 @@ async def test_session_route_proxy_streams_request_body(
     scope = {
         "type": "http",
         "method": "POST",
-        "path": "/api/sessions/session-1/upload",
+        "path": f"/api/sessions/session-1/{action}",
         "query_string": b"",
         "headers": [(b"content-type", b"multipart/form-data; boundary=x")],
         "server": ("testserver", 80),

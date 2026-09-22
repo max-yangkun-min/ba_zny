@@ -245,7 +245,7 @@ async def test_rewind_rejected_while_chat_is_running(tmp_path: Path) -> None:
     # Simulate an active turn (e.g. another tab / direct API call).
     engine._chat_orchestrator.running_tasks[SID] = _FakeRunningTask()
 
-    for mode in ("both", "code"):
+    for mode in ("conversation", "both", "code"):
         with pytest.raises(ValueError, match="会话正在进行中"):
             await Engine.checkout(engine, SID, ids["u2"], "before", mode=mode, linear=True)
     # Files untouched and history not truncated by the rejected calls.

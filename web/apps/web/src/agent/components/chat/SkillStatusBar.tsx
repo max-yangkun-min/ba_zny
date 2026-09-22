@@ -1,3 +1,5 @@
+import { useRenderModeStore } from "../../../stores/render-mode-store"
+import { visibleSkills } from "../../lib/skill-visibility"
 import { useQuery } from "@tanstack/react-query"
 import { RefreshCw } from "lucide-react"
 import { type ReactNode, useMemo } from "react"
@@ -108,11 +110,14 @@ export function SkillStatusBar({
   onOpenSkills?: () => void
 }) {
   const { data: skillStats, error, loading } = useSkillStats(sessionId)
-  const { data: sessionSkills = [] } = useQuery({
+  const mode = useRenderModeStore((state) => state.renderMode)
+  const { data: allSessionSkills = [], isLoading: skillsLoading, isError: skillsError } = useQuery({
     queryKey: ["session-skills", sessionId],
     queryFn: ({ signal }) => listSessionSkills(sessionId, { signal }),
     enabled: Boolean(sessionId),
   })
+  const sessionSkills = visibleSkills(allSessionSkills, mode)
+  const loadedReady = !skillsLoading && !skillsError
   const {
     data: contextStats,
     loading: contextStatsLoading,
@@ -137,8 +142,8 @@ export function SkillStatusBar({
   const items = [
     {
       key: "loaded",
-      dotClass: statsReady ? "bg-[hsl(var(--swf-success))]" : "bg-[hsl(var(--muted-foreground))]",
-      text: statsReady ? `已加载 ${skillStats.loaded_skill_count} 个技能` : "技能状态不可用",
+      dotClass: loadedReady ? "bg-[hsl(var(--swf-success))]" : "bg-[hsl(var(--muted-foreground))]",
+      text: loadedReady ? `已加载 ${sessionSkills.length} 个技能` : "技能状态不可用",
     },
     {
       key: "total",
@@ -253,7 +258,7 @@ export function SkillStatusBar({
                       <RefreshCw size={12} className={isResyncing ? "animate-spin" : ""} />
                     </button>
                   ) : null}
-                  {(statsReady && sessionSkills.length > 0) ? (
+                  {(loadedReady && sessionSkills.length > 0) ? (
                     <HoverPanel title="已加载技能">
                       {sessionSkills.length > 0 ? <div className="max-h-40 overflow-y-auto">
                         {sessionSkills.map((skill) => (

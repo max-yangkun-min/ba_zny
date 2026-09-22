@@ -1,3 +1,5 @@
+import { useRenderModeStore } from "../../stores/render-mode-store"
+import { visibleSkills } from "./skill-visibility"
 import { listSessionSkills, listSessionWorkflows, listSkills, listWorkflows, searchSkills } from "../api/skills"
 import type { SkillSearchResult, SkillSummary } from "../schemas/skill"
 import type {
@@ -31,7 +33,7 @@ function toItem(skill: SkillSearchResult | SkillSummary): SkillSuggestionSkillIt
 async function loadSessionSkills(sessionId: string | null) {
   if (!sessionId) return []
   try {
-    return await listSessionSkills(sessionId)
+    return visibleSkills(await listSessionSkills(sessionId), useRenderModeStore.getState().renderMode)
   } catch {
     return []
   }
@@ -52,7 +54,7 @@ async function getDefaultSuggestions(
     return (await loadSessionSkills(sessionId)).map(toItem)
   }
   try {
-    return (await listSkills()).slice(0, DEFAULT_SUGGESTION_LIMIT).map(toItem)
+    return visibleSkills(await listSkills(), useRenderModeStore.getState().renderMode).slice(0, DEFAULT_SUGGESTION_LIMIT).map(toItem)
   } catch {
     return []
   }
@@ -147,7 +149,7 @@ export async function getSkillSuggestions(
 
   try {
     const seen = new Set(sessionMatches.map((item) => item.skillId))
-    const remote = (await searchSkills(trimmed, 10))
+    const remote = visibleSkills(await searchSkills(trimmed, 10, undefined, useRenderModeStore.getState().renderMode === "developer"), useRenderModeStore.getState().renderMode)
       .filter((item) => !seen.has(item.skill_id))
       .map(toItem)
     return [...sessionMatches, ...remote]
