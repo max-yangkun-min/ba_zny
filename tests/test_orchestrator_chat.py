@@ -1880,3 +1880,40 @@ async def test_chat_without_user_message_skips_memory_recall(
     assert result.status == "completed"
     assert memory_store.increment_calls == []
     assert "memory:inject:done" not in [event.type for event in handler.events]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("start_reason", ["user", "background", "background-completion"])
+async def test_background_wake_source_survives_live_event_and_history(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, start_reason: str,
+) -> None:
+    from blade_agent.host.projections import ProjectionBuilder
+
+    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        return AgentLoopResult(output="ok", turns_used=1)
+
+    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
+    sessions = _RecordingSessionManager(tmp_path)
+    orchestrator = ChatOrchestrator(
+        llm=_StubLLM(), session_manager=sessions,
+        tool_registry=_RecordingToolRegistry(), prompt_builder=_RecordingPromptBuilder(),
+        skill_registry=_RecordingSkillRegistry(), memory_store=_RecordingMemoryStore(),
+    )
+    handler = _RecordingEventHandler()
+    prompt = "<system-notification>后台任务已结束</system-notification>"
+    await orchestrator.chat(
+        ChatRequest(session_id="session-1", message=prompt, start_reason=start_reason),
+        event_handler=handler,
+    )
+    live = next(event.payload for event in handler.events if event.type == "user:message")
+    assert live["start_reason"] == start_reason
+    entries = sessions._history_store.entries()
+    entry = next(item for item in entries if item.get("message", {}).get("content") == prompt)
+    assert entry["message"].get("_start_reason") == ("background-completion" if start_reason == "background-completion" else None)
+    from tests.projection_fixtures import FakeHistoryStore
+
+    # This recorder returns IDs without attaching them like the real store.
+    turns = ProjectionBuilder().from_history(FakeHistoryStore([{**entry, "id": live["entry_id"]}]))
+    turn = turns[0]
+    notices = [block.content for block in turn.blocks if block.type == "system_notification"]
+    assert notices == ([{"notification_type": "bg:wakeup"}] if start_reason == "background-completion" else [])

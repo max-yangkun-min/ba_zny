@@ -165,6 +165,7 @@ func TestPausedUserInteractionCompletesOnceAfterResume(t *testing.T) {
 	enc := json.NewEncoder(file)
 	for _, v := range []struct{ run, reason, status string }{
 		{"user1", "user", "paused"},
+		{"completion", "background-completion", "completed"},
 		{"auto1", "background", "completed"}, {"auto2", "background", "failed"}, {"auto3", "background", "cancelled"},
 		{"resume1", "ask-user-resume", "paused"}, {"resume2", "parent-continuation", "completed"},
 		{"background", "background", "paused"}, {"resume3", "parent-continuation", "completed"},

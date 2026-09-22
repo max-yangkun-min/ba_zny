@@ -663,6 +663,9 @@ export class ClientProjectionBuilder {
       client_request_id:
         typeof payload.client_request_id === "string" ? payload.client_request_id : null,
     }
+    if (payload.start_reason === "background-completion") {
+      turn.blocks.push({ type: "system_notification", content: { notification_type: "bg:wakeup" } })
+    }
     this.latestTurns.set("root", turn)
     return [{ kind: "upsert", turn }]
   }

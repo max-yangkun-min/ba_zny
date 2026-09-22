@@ -25,7 +25,7 @@ from blade_agent.core.runtime.types import ToolResult
 from blade_agent.host.sandbox.local import DEFAULT_MAX_PIPE_CAPTURE_BYTES
 from blade_agent.host.sandbox.protocol import SandboxProvider
 
-from .bg_state import Probe
+from .bg_state import WAKE_STATUSES, Probe
 from .bg_store import BgStore
 from .local import LocalExecutionRuntime
 
@@ -472,10 +472,10 @@ class SessionExecutionRuntime(ExecutionRuntime):
         except Exception:
             logger.warning("background has_running check failed", exc_info=True)
             return True
-        # An unconsumed completion is state too: dropping the runtime here would
-        # lose a notification the agent has not seen yet.
+        # Definite results still need their completion callback. Lost/cancelled
+        # notices survive on disk and can be read by a later runtime.
         try:
-            return bool(manager.take_agent_notifications())
+            return any(task.get("status") in WAKE_STATUSES for task in manager.take_agent_notifications())
         except Exception:
             logger.warning("background notification check failed", exc_info=True)
             return True

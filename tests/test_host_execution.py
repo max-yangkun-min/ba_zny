@@ -1046,8 +1046,9 @@ async def test_release_idle_runtime_keeps_background_state(tmp_path: Path) -> No
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", [None, "lost", "cancelled", "succeeded", "failed"])
 async def test_release_idle_runtime_disconnects_without_stopping_sandbox(
-    tmp_path: Path,
+    tmp_path: Path, status: str | None,
 ) -> None:
     workspace = tmp_path / "workspace"
     session_dir = workspace / "session-a"
@@ -1075,14 +1076,18 @@ async def test_release_idle_runtime_disconnects_without_stopping_sandbox(
         session_dir_resolver=lambda sid: workspace / sid,
         sandbox_provider_factory=lambda root, sid: provider,
     )
-    runtime.runtime_for_session("session-a")
+    local_runtime = runtime.runtime_for_session("session-a")
+    local_runtime.background_manager.take_agent_notifications = (  # type: ignore[method-assign]
+        lambda: [] if status is None else [{"status": status}]
+    )
 
     released = await runtime.release_idle_runtime_async("session-a")
 
-    assert released is True
-    assert disconnect_called is True
+    can_release = status not in {"succeeded", "failed"}
+    assert released is can_release
+    assert disconnect_called is can_release
     assert stop_called is False
-    assert "session-a" not in runtime._runtimes
+    assert ("session-a" not in runtime._runtimes) is can_release
 
 
 @pytest.mark.asyncio

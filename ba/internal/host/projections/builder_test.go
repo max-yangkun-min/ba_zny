@@ -599,3 +599,27 @@ func TestProjectionBuilderFoldRejectsPersistenceFallbackStart(t *testing.T) {
 		t.Fatalf("folded turn must be marked as producer-reported: %#v", turns[0])
 	}
 }
+
+func TestBackgroundWakeHistoryNotice(t *testing.T) {
+	for _, reason := range []string{"user", "background", "background-completion"} {
+		t.Run(reason, func(t *testing.T) {
+			turns, err := NewBuilder(BuilderOptions{}).FromHistory([]map[string]any{{
+				"id": "wake", "kind": "message", "loop_name": "root",
+				"message": map[string]any{"role": "user", "content": "<system-notification>任务已结束</system-notification>", "_start_reason": reason},
+			}})
+			if err != nil || len(turns) != 1 {
+				t.Fatalf("turns=%+v err=%v", turns, err)
+			}
+			want := 1
+			if reason == "background-completion" {
+				want = 2
+			}
+			if len(turns[0].Blocks) != want {
+				t.Fatalf("blocks=%+v", turns[0].Blocks)
+			}
+			if want == 2 && (turns[0].Blocks[1].Type != ContentSystemNotification || !reflect.DeepEqual(turns[0].Blocks[1].Content, map[string]any{"notification_type": "bg:wakeup"})) {
+				t.Fatalf("notice=%+v", turns[0].Blocks[1])
+			}
+		})
+	}
+}

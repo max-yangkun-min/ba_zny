@@ -760,3 +760,22 @@ async def test_unfinished_while_a_terminal_result_is_still_undelivered(
     assert registry._has_unfinished() is True
 
     await registry.aclose()
+
+
+@pytest.mark.parametrize("status", ["lost", "cancelled"])
+async def test_passive_terminal_notices_do_not_keep_polling(provider: FakeProvider, status: str) -> None:
+    seed(provider)
+    registry = make_registry(provider)
+    registry.store.synthesize_terminal("bg-1", reason=status, status=status, now=200.0)
+    await registry.list_tasks()
+    assert registry._has_unfinished() is False
+    assert registry.is_notified("bg-1") is False
+    await registry.aclose()
+
+    # Releasing the poller must not erase the notice. A new active session
+    # reads the same terminal status from disk without needing the old runtime.
+    restored = make_registry(provider)
+    pending = restored.take_agent_notifications()
+    assert len(pending) == 1
+    assert pending[0]["status"] == status
+    await restored.aclose()

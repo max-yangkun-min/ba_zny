@@ -1,3 +1,4 @@
+import { isBackgroundWakeMessage } from "@blade-hq/agent-client"
 import { ChevronDown, Lightbulb, MessageSquare } from "lucide-react"
 import { type VirtualItem, useVirtualizer } from "@tanstack/react-virtual"
 import {
@@ -20,6 +21,7 @@ import type { ChatMessage } from "../../schemas/message"
 import type { PostChatFollowup } from "../../schemas/projection"
 import type { ResultFeedback } from "@blade-hq/agent-client"
 import {
+  BackgroundWakeNotice,
   turnNavItemsFromMessages,
   useTurnNavigation,
   useTypewriterReveal,
@@ -1613,7 +1615,9 @@ function MessageListContent({
           data-entry-id={block.message.entry_id}
           className="msg-animate scroll-mt-6"
         >
-          {isUserMessage(block.message) ? (
+          {isBackgroundWakeMessage(block.message) ? (
+            <BackgroundWakeNotice />
+          ) : isUserMessage(block.message) ? (
             customization?.components?.UserMessage ? (
               <customization.components.UserMessage
                 message={block.message}

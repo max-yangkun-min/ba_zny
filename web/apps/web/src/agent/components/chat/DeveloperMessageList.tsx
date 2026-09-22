@@ -1,3 +1,5 @@
+import { BackgroundWakeNotice } from "@blade-hq/agent-react"
+import { isBackgroundWakeMessage } from "@blade-hq/agent-client"
 import {
   Bot,
   Brain,
@@ -326,6 +328,9 @@ function TextEvent({ content, sessionId }: { content: unknown; sessionId: string
 }
 
 function UserEvent({ turn }: { turn: TurnProjection }) {
+  if (isBackgroundWakeMessage({ blocks: turn.blocks })) {
+    return <div data-entry-id={turn.turn_id}><BackgroundWakeNotice /></div>
+  }
   const content = turn.blocks
     .filter((block) => block.type === "text")
     .map((block) => formatDeveloperContent(block.content))

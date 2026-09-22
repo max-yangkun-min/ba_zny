@@ -194,6 +194,7 @@ export {
   getTextContent,
   groupMessagesByLoop,
   isHiddenInternalMessage,
+  isBackgroundWakeMessage,
   normalizeMessageContent,
   transformSlashCommand,
 } from "./schemas/message-utils"

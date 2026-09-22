@@ -8,6 +8,37 @@ from blade_agent.core.protocols.execution import BackgroundTaskManager
 
 
 class EngineBackgroundMixin:
+    def _background_wake_prompt(self, tasks: list[dict[str, Any]]) -> str:
+        """Text for the run that a background completion wakes up.
+
+        Built from the same `take_agent_notifications()` list the agent loop
+        uses, and paired with `mark_notified`. Previously this path composed its
+        own message without touching the delivery markers, so the loop then
+        picked the same task up again and appended a second notification for one
+        completion.
+        """
+        lines = ["<system-notification>", "以下后台任务已结束："]
+        for task in tasks:
+            task_id = str(task.get("id") or task.get("task_id") or "").strip() or "unknown"
+            status = str(task.get("status") or "").strip() or "done"
+            reason = str(task.get("failure_reason") or "").strip()
+            exit_code = task.get("exit_code")
+            summary = (
+                str(task.get("description") or "").strip()
+                or str(task.get("command") or "").strip()
+                or task_id
+            )
+            detail = status if not reason else f"{status}: {reason}"
+            if exit_code is not None:
+                detail = f"{detail}，退出码 {exit_code}"
+            line = f"- {task_id}: {summary}（{detail}）"
+            log_path = str(task.get("log_path") or "").strip()
+            if log_path:
+                line = f"{line} 日志: {log_path}"
+            lines.append(line)
+        lines.append("</system-notification>")
+        return "\n".join(lines)
+
     def _get_bg_manager(self, session_id: str) -> BackgroundTaskManager | None:
         return self._execution_runtime.background_manager_for_session(session_id)
 

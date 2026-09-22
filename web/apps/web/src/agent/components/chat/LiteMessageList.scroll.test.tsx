@@ -114,6 +114,21 @@ describe("LiteMessageList 新发言顶置", () => {
     useChatStore.setState({ agentLoops: {}, askAnswers: {} })
   })
 
+  it("后台唤醒显示共享卡片并隐藏内部提示词", () => {
+    const container = document.createElement("div")
+    const root = createRoot(container)
+    roots.push(root)
+    const wake = message("user", "wake", "<system-notification>private-command</system-notification>")
+    wake.blocks = [{ type: "system_notification", content: { notification_type: "bg:wakeup" } }]
+    act(() => root.render(
+      <LiteMessageList sessionId="lite-scroll" messages={[wake]} followup={null} isViewer={false} isLoadingHistory={false} />,
+    ))
+    expect(container.querySelectorAll("[data-background-wakeup]")).toHaveLength(1)
+    expect(container.textContent).toContain("后台任务已结束")
+    expect(container.textContent).not.toContain("private-command")
+    expect(container.querySelector("button")).toBeNull()
+  })
+
   it("顶部 sentinel 持续相交时只发起一次旧页请求", () => {
     const container = document.createElement("div")
     const root = createRoot(container)

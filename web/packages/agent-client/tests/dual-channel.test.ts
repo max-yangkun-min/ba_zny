@@ -2305,3 +2305,42 @@ describe("background task outcome parity", () => {
     expect(update?.kind === "upsert" && update.turn.blocks[0].content).toMatchObject({ status })
   })
 })
+
+it("后台唤醒来源在流式和历史中生成相同卡片，仍不作为用户导航点", async () => {
+  const { projectHistory } = await import("../src/shared/projection/history")
+  const { isBackgroundWakeMessage, isHiddenInternalMessage } = await import("../src/schemas/message-utils")
+  const content = "<system-notification>任务已结束</system-notification>"
+  const updates = new ClientProjectionBuilder().processBatch([
+    { type: "user:message", payload: { entry_id: "wake", display_content: content, start_reason: "background-completion" } },
+  ])
+  const live = updates.flatMap((update) => update.kind === "upsert" ? [update.turn] : [])
+  const history = projectHistory([
+    { id: "wake", kind: "message", message: { role: "user", content, _start_reason: "background-completion" } },
+  ])
+  expect(live[0].blocks).toEqual(history[0].blocks)
+  for (const turns of [live, history]) {
+    const messages = withTurns(createInitialSessionState("session"), turns).messages
+    expect(messages).toHaveLength(1)
+    expect(isBackgroundWakeMessage(messages[0])).toBe(true)
+    expect(isHiddenInternalMessage(messages[0])).toBe(true)
+  }
+  const ordinary = projectHistory([{ id: "user", kind: "message", message: { role: "user", content } }])
+  expect(isBackgroundWakeMessage({ blocks: ordinary[0].blocks })).toBe(false)
+})
+
+
+it("普通 background 定时或协作输入保留正文，不显示后台完成卡片", async () => {
+  const { projectHistory } = await import("../src/shared/projection/history")
+  const { isBackgroundWakeMessage } = await import("../src/schemas/message-utils")
+  const content = "每天生成销售日报"
+  const updates = new ClientProjectionBuilder().processBatch([
+    { type: "user:message", payload: { entry_id: "scheduled", display_content: content, start_reason: "background" } },
+  ])
+  const live = updates.flatMap((update) => update.kind === "upsert" ? [update.turn] : [])
+  const history = projectHistory([{ id: "scheduled", kind: "message", message: { role: "user", content, _start_reason: "background" } }])
+  for (const turns of [live, history]) {
+    const messages = withTurns(createInitialSessionState("scheduled-session"), turns).messages
+    expect(isBackgroundWakeMessage(messages[0])).toBe(false)
+    expect(messages[0].content).toBe(content)
+  }
+})

@@ -39,3 +39,27 @@ describe("SDK MessageList 常规模式可见性", () => {
     expect(screen.queryByText("这些说明只供智能体理解项目要求。")).toBeNull()
   })
 })
+
+it("后台唤醒显示说明卡片，隐藏内部原文和用户操作", () => {
+  const content = "<system-notification>bg-secret 日志: /root/private.log</system-notification>"
+  const message: ChatMessage = {
+    role: "user", content, entry_id: "wake-1",
+    blocks: [
+      { type: "text", content },
+      { type: "system_notification", content: { notification_type: "bg:wakeup" } },
+    ],
+  }
+  const { container, rerender } = render(
+    <MessageList messages={[message]} isStreaming sessionId="wake-session" />,
+  )
+  expect(container.querySelectorAll("[data-background-wakeup]")).toHaveLength(1)
+  expect(screen.getByText("助手已自动继续处理结果")).toBeTruthy()
+  expect(container.textContent).not.toContain("bg-secret")
+  expect(container.querySelector("[data-background-wakeup] button")).toBeNull()
+  rerender(<MessageList messages={[{ ...message }]} isStreaming={false} sessionId="wake-session" />)
+  expect(container.querySelectorAll("[data-background-wakeup]")).toHaveLength(1)
+  // 其他内部通知不能被顺带放出来。
+  rerender(<MessageList messages={[{ ...message, blocks: [] }]} isStreaming={false} />)
+  expect(container.querySelector("[data-background-wakeup]")).toBeNull()
+  expect(container.textContent).not.toContain("bg-secret")
+})

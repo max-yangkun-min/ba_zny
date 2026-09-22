@@ -60,6 +60,11 @@ TERMINAL_STATUSES = frozenset(
 )
 
 
+# Only definite results justify starting a new agent run. Lost/cancelled
+# notices stay on disk for a later active loop, without keeping a poller alive.
+WAKE_STATUSES = frozenset({BgStatus.SUCCEEDED, BgStatus.FAILED})
+
+
 class StopReason(StrEnum):
     USER_STOP = "user_stop"
     SESSION_TEARDOWN = "session_teardown"

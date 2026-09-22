@@ -2318,9 +2318,15 @@ def test_engine_delete_session_stops_chat_before_removing_session(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "preparing"), [
+    ("succeeded", False), ("failed", False), ("lost", False), ("cancelled", False),
+    ("lost", True), ("cancelled", True),
+])
 async def test_engine_background_completion_triggers_chat_when_idle(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    status: str,
+    preparing: bool,
 ) -> None:
     engine = Engine(
         tmp_path / "skills",
@@ -2332,6 +2338,12 @@ async def test_engine_background_completion_triggers_chat_when_idle(
     handler = _RecordingEventHandler()
     engine._session_event_handlers[session_id] = handler
     calls: list[tuple[str, str, Any]] = []
+    released: list[str] = []
+
+    async def release_runtime(sid: str) -> None:
+        released.append(sid)
+
+    monkeypatch.setattr(engine, "release_session_runtime_after_chat", release_runtime)
 
     async def fake_chat(
         session_id_arg: str,
@@ -2340,7 +2352,7 @@ async def test_engine_background_completion_triggers_chat_when_idle(
         event_handler: Any = None,
         **kwargs: Any,
     ) -> ChatResult:
-        del kwargs
+        assert kwargs["start_reason"] == "background-completion"
         calls.append((session_id_arg, str(message), event_handler))
         return ChatResult(
             output="ok", status="completed", duration_ms=0, mode="executing"
@@ -2375,27 +2387,41 @@ async def test_engine_background_completion_triggers_chat_when_idle(
             take_agent_notifications=lambda: [
                 {
                     "id": "task-1",
-                    "status": "succeeded",
+                    "status": status,
                     "exit_code": 0,
                     "description": "长任务",
                     "command": "sleep 20",
-                }
+                },
+                {"id": "sleeping-server", "status": "lost"},
+                {"id": "stopped-task", "status": "cancelled"},
             ],
             mark_notified=marked.append,
         ),
     )
 
+    if preparing:
+        engine.chat_orchestrator._chat_entry_operations.add(session_id)
     engine._on_background_task_completed(session_id, {"id": "task-1"})
 
-    await asyncio.sleep(0)
+    await engine._background_wakeup_tasks[session_id]
+    engine.chat_orchestrator._chat_entry_operations.discard(session_id)
 
+    if status in {"lost", "cancelled"}:
+        assert calls == []
+        assert marked == []
+        assert released == ([] if preparing else [session_id])
+        return
+
+    assert released == []
     assert len(calls) == 1
     called_session, message, called_handler = calls[0]
     assert called_session == session_id
     assert called_handler is handler
     assert "task-1" in message
     assert "长任务" in message
-    assert "succeeded" in message
+    assert status in message
+    assert "sleeping-server" not in message
+    assert "stopped-task" not in message
     # Marked delivered here, so the agent loop will not append it a second time.
     assert marked == ["task-1"]
 

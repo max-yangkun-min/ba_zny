@@ -21,6 +21,7 @@ from blade_agent.core.protocols.execution import (
     SkillRunner,
 )
 from blade_agent.core.runtime.types import ToolResult
+from .execution.bg_state import WAKE_STATUSES
 from .sessions import is_daemon_backed
 from .paths import register_user_home_path
 
@@ -790,37 +791,6 @@ class EngineRuntimeMixin:
     def _has_running_chat(self, session_id: str) -> bool:
         return self.has_running_chat(session_id)
 
-    def _background_wake_prompt(self, tasks: list[dict[str, Any]]) -> str:
-        """Text for the run that a background completion wakes up.
-
-        Built from the same `take_agent_notifications()` list the agent loop
-        uses, and paired with `mark_notified`. Previously this path composed its
-        own message without touching the delivery markers, so the loop then
-        picked the same task up again and appended a second notification for one
-        completion.
-        """
-        lines = ["<system-notification>", "以下后台任务已完成："]
-        for task in tasks:
-            task_id = str(task.get("id") or task.get("task_id") or "").strip() or "unknown"
-            status = str(task.get("status") or "").strip() or "done"
-            reason = str(task.get("failure_reason") or "").strip()
-            exit_code = task.get("exit_code")
-            summary = (
-                str(task.get("description") or "").strip()
-                or str(task.get("command") or "").strip()
-                or task_id
-            )
-            detail = status if not reason else f"{status}: {reason}"
-            if exit_code is not None:
-                detail = f"{detail}，退出码 {exit_code}"
-            line = f"- {task_id}: {summary}（{detail}）"
-            log_path = str(task.get("log_path") or "").strip()
-            if log_path:
-                line = f"{line} 日志: {log_path}"
-            lines.append(line)
-        lines.append("</system-notification>")
-        return "\n".join(lines)
-
     def _on_background_task_completed(
         self, session_id: str, status: dict[str, Any]
     ) -> None:
@@ -844,8 +814,18 @@ class EngineRuntimeMixin:
                     return
                 # Claim the notifications here so the loop does not also
                 # deliver them. One completion, one message.
-                pending = manager.take_agent_notifications()
+                # A missing process is not a new result (for example after
+                # sandbox sleep). Cancellation must not restart work either.
+                # Keep these notices available to the next active loop.
+                pending = [
+                    task for task in manager.take_agent_notifications()
+                    if task.get("status") in WAKE_STATUSES
+                ]
                 if not pending:
+                    # The original chat may have kept this runtime because a
+                    # task was still running. No new chat will finalize it now.
+                    with self._chat_operation(session_id):
+                        await self.release_session_runtime_after_chat(session_id)
                     return
                 claimed = [
                     task_id
@@ -863,7 +843,7 @@ class EngineRuntimeMixin:
                         session_id,
                         self._background_wake_prompt(pending),
                         event_handler=self._event_handler_for_session(session_id),
-                        start_reason="background",
+                        start_reason="background-completion",
                     )
                 except BaseException:
                     # The prompt never made it into the history, so un-claim and

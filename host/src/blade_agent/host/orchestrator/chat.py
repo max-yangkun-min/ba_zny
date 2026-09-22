@@ -1235,6 +1235,8 @@ class ChatOrchestrator:
                 "content": display_content,
                 "_display_content": display_content,
             }
+            if request.start_reason == "background-completion":
+                stored_user_message["_start_reason"] = request.start_reason
             if runtime_content != display_content:
                 stored_user_message["_runtime_content"] = runtime_content
             direct_user_entry = {
@@ -1357,6 +1359,7 @@ class ChatOrchestrator:
                     request.session_id,
                     entry_id=current_turn_start_entry_id,
                     display_content=display_content,
+                    start_reason=request.start_reason,
                     client_request_id=request.client_request_id,
                     chat_run_id=chat_run_id,
                 )

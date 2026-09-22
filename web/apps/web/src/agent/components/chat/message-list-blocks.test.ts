@@ -507,3 +507,20 @@ describe("15% active turn semantics", () => {
     ).toBe("turn-1")
   })
 })
+
+it("后台唤醒保留卡片位置，但不充当助手回复的用户回溯锚点", () => {
+  const wake = message("user", "wake", "<system-notification>后台任务已结束</system-notification>", {
+    blocks: [{ type: "system_notification", content: { notification_type: "bg:wakeup" } }],
+  })
+  const blocks = buildMessageListBlocks({
+    messages: [wake, message("assistant", "reply", "处理完毕")],
+    agentLoopNames: new Set(), sessionIsStreaming: false,
+  })
+  expect(blocks).toHaveLength(2)
+  expect(blocks[0].type).toBe("message")
+  expect(blocks[1].type).toBe("assistant_turn")
+  if (blocks[1].type === "assistant_turn") {
+    expect(blocks[1].userEntryId).toBeNull()
+    expect(blocks[1].railTitle).not.toContain("system-notification")
+  }
+})

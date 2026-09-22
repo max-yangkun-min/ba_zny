@@ -1,10 +1,11 @@
+import { BackgroundWakeNotice } from "./BackgroundWakeNotice"
 import type {
   AskUserAnswerData,
   ChatMessage,
   PostChatFollowup,
   ResultFeedback,
 } from "@blade-hq/agent-client"
-import { isHiddenInternalMessage } from "@blade-hq/agent-client"
+import { isBackgroundWakeMessage, isHiddenInternalMessage } from "@blade-hq/agent-client"
 import { ChevronDown, Layers, Lightbulb, MessageSquare } from "lucide-react"
 import {
   useCallback,
@@ -172,7 +173,7 @@ export function MessageList({
     () =>
       messages.filter((message) => {
         if ((message.loop_name ?? "root") !== "root") return false
-        if (isHiddenInternalMessage(message)) return false
+        if (isHiddenInternalMessage(message) && !isBackgroundWakeMessage(message)) return false
         if (message.kind === "context") return false
         return message.role !== "tool" || getPlanningDividerKind(message) !== null
       }),
@@ -409,7 +410,9 @@ export function MessageList({
                     if (block.type === "message") {
                       return (
                         <div key={block.key} data-entry-id={block.message.entry_id}>
-                          {isUserMessage(block.message) ? (
+                          {isBackgroundWakeMessage(block.message) ? (
+                            <BackgroundWakeNotice />
+                          ) : isUserMessage(block.message) ? (
                             <UserMessageBubble
                               message={block.message}
                               classNames={classNames}

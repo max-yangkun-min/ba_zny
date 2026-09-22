@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 378 个公开声明。
+共 380 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -338,6 +338,12 @@ message: string
 ok: boolean
 reason: string | null | undefined
 task: BackgroundTask | null | undefined
+```
+
+## `BackgroundWakeNotice` (function)
+
+```ts
+BackgroundWakeNotice: () => JSX.Element
 ```
 
 ## `BizRole` (interface)
@@ -1239,6 +1245,12 @@ isAgentComputerToolCall: (argumentsJson: string | null | undefined) => boolean
 
 ```ts
 isAppDevToolUiCard: (card: ToolUiCard, isAppDev: boolean) => boolean
+```
+
+## `isBackgroundWakeMessage` (function)
+
+```ts
+isBackgroundWakeMessage: (message: Pick<ChatMessage, "blocks">) => boolean
 ```
 
 ## `isCommandEnvelope` (function)

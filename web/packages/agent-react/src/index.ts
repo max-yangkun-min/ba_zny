@@ -155,3 +155,5 @@ export { SessionBranchPicker } from "./components/SessionBranchPicker"
 export type { SessionBranchPickerProps } from "./components/SessionBranchPicker"
 
 export { MessageImage, type MessageImageProps } from "./components/MessageImage"
+
+export { BackgroundWakeNotice } from "./components/BackgroundWakeNotice"

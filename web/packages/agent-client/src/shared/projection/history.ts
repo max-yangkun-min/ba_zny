@@ -150,6 +150,9 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
         ? buildToolCalls(message.tool_calls)
         : []
       const blocks = buildBlocks(message, toolCalls)
+      if (role === "user" && message._start_reason === "background-completion") {
+        blocks.push({ type: "system_notification", content: { notification_type: "bg:wakeup" } })
+      }
       const turn: FollowupTurn = {
         id,
         sequence: ++sequence,

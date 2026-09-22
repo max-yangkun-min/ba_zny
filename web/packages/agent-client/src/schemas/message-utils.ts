@@ -293,3 +293,13 @@ export function groupMessagesByLoop(messages: ChatMessage[]): MessageGroup[] {
 
   return groups
 }
+
+/** A typed wake input stays internal for navigation, but has a visible notice. */
+export function isBackgroundWakeMessage(message: Pick<ChatMessage, "blocks">): boolean {
+  return message.blocks?.some((block) => {
+    const content = block.content
+    return block.type === "system_notification" && content !== null &&
+      typeof content === "object" && "notification_type" in content &&
+      content.notification_type === "bg:wakeup"
+  }) ?? false
+}

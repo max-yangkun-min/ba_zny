@@ -22,6 +22,16 @@ function message(
 }
 
 describe("轻量消息筛选", () => {
+  it("后台唤醒只生成提示卡片，不暴露内部指令或用户操作", () => {
+    const rows = buildLiteRows({
+      messages: [message("user", "wake", "<system-notification>task-id command log-path</system-notification>", {
+        blocks: [{ type: "system_notification", content: { notification_type: "bg:wakeup" } }],
+      })],
+      followup: null,
+    })
+    expect(rows).toEqual([{ type: "background-wakeup", key: expect.any(String) }])
+  })
+
   it("展示本轮自动注入的记忆引用", () => {
     const rows = buildLiteRows({
       messages: [

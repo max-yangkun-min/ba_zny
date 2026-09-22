@@ -502,7 +502,13 @@ def build_turns_from_history(
                 loop_id=loop_id,
                 role="user",
                 status="completed",
-                blocks=[ContentBlock(type="text", content=display_content)],
+                blocks=[ContentBlock(type="text", content=display_content)] + (
+                    [ContentBlock(
+                        type="system_notification",
+                        content={"notification_type": "bg:wakeup"},
+                    )]
+                    if message.get("_start_reason") == "background-completion" else []
+                ),
                 tool_calls=[],
                 model=None,
                 usage=None,

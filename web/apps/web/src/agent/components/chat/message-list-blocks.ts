@@ -1,4 +1,4 @@
-import { groupAdjacentContextRuns } from "@blade-hq/agent-client"
+import { groupAdjacentContextRuns, isBackgroundWakeMessage } from "@blade-hq/agent-client"
 import { contentPreview, isHiddenInternalMessage } from "../../lib/chat"
 import type { ChatMessage } from "../../schemas/message"
 
@@ -101,7 +101,7 @@ export function buildMessageListBlocks({
     const loopName = message.loop_name ?? "root"
     if (loopName !== "root") return false
     if (agentLoopNames.has(loopName)) return false
-    if (isHiddenInternalMessage(message)) return false
+    if (isHiddenInternalMessage(message) && !isBackgroundWakeMessage(message)) return false
     if (message.kind === "context") return showContexts && Boolean(message.context)
     if (message.kind === "compaction") return true
     return message.role !== "tool" || getPlanningDividerKind(message) !== null
@@ -226,7 +226,7 @@ export function buildMessageListBlocks({
 
     flushAssistant()
     const persistentId = message.entry_id ?? null
-    if (message.role === "user") {
+    if (message.role === "user" && !isHiddenInternalMessage(message)) {
       lastUserPreview = getMessagePreview(message)
       pendingUserEntryId = persistentId
     }

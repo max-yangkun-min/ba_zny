@@ -11,8 +11,8 @@ import { useBladeClient } from "../../provider"
 import type { ChatMessage, ToolCallInfo } from "../../schemas/message"
 import type { PostChatFollowup } from "../../schemas/projection"
 import type { ResultFeedback as SavedResultFeedback } from "@blade-hq/agent-client"
-import { chatErrorForDisplay } from "@blade-hq/agent-client"
-import { collectMemoryRefs, MemoryRefsHint, useMessagePin } from "@blade-hq/agent-react"
+import { chatErrorForDisplay, isBackgroundWakeMessage } from "@blade-hq/agent-client"
+import { BackgroundWakeNotice, collectMemoryRefs, MemoryRefsHint, useMessagePin } from "@blade-hq/agent-react"
 import { useChatStore, type AgentLoopInfo } from "../../stores/chat-store"
 import { useUiBridgeStore } from "../../stores/ui-bridge-store"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
@@ -82,6 +82,7 @@ type ContextDividerRow = { type: "context-divider"; key: string }
 type FollowupSkeletonRow = { type: "followup-skeleton"; key: string }
 
 type LiteRow =
+  | { type: "background-wakeup"; key: string }
   | TextRow
   | MemoryRefsRow
   | FollowupRow
@@ -153,6 +154,10 @@ export function buildLiteRows({
       followup != null &&
       block.messages.some((message) => message.entry_id === followup.assistant_entry_id)
     if (block.type === "message") {
+      if (isBackgroundWakeMessage(block.message)) {
+        rows.push({ type: "background-wakeup", key: block.message.render_id ?? block.key })
+        continue
+      }
       const role = isUserMessage(block.message)
         ? "user"
         : isErrorMessage(block.message)
@@ -425,7 +430,7 @@ export function LiteMessageList({
             ? `${row.key}:${row.running ? 1 : 0}`
               : row.type === "context-group"
                 ? `${row.key}:${row.contexts.length}:${row.contexts.at(-1)?.context_revision ?? ""}`
-                : row.type === "context-divider"
+                : row.type === "context-divider" || row.type === "background-wakeup"
                   ? row.key
                   : row.type === "historical-feedback"
               ? `${row.key}:${row.feedback.updated_at}`
@@ -538,6 +543,8 @@ export function LiteMessageList({
               >
                 {row.type === "text" ? (
                   <PlainTextMessage row={row} sessionId={sessionId} />
+                ) : row.type === "background-wakeup" ? (
+                  <BackgroundWakeNotice />
                 ) : row.type === "memory-refs" ? (
                   <MemoryRefsHint refs={row.refs} />
                 ) : row.type === "question" ? (

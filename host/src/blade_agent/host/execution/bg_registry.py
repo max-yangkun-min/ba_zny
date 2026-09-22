@@ -34,6 +34,7 @@ from .bg_budget import (
     ContainerBudget,
 )
 from .bg_state import (
+    WAKE_STATUSES,
     BgSnapshot,
     BgStatus,
     Probe,
@@ -498,7 +499,7 @@ class BgTaskRegistry:
             entry = self._entries.get(task_id)
             if entry is None or entry.terminal is None:
                 return True
-            if not self._store.is_notified(task_id):
+            if entry.terminal.status in WAKE_STATUSES and not self._store.is_notified(task_id):
                 return True
         return False
 
