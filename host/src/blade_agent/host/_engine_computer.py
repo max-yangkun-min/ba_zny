@@ -85,6 +85,7 @@ class EngineComputerMixin:
                 timeout_sec=cfg.session_cleanup_timeout_sec,
                 grace_period_sec=cfg.orphan_grace_period_sec,
                 on_reap=on_reap,
+                configured_image=cfg.image,
             )
         except Exception:
             logger.warning("orphan reap 失败 (non-fatal)", exc_info=True)

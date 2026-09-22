@@ -1266,12 +1266,14 @@ class DockerSandboxProvider(
         timeout_sec: int = 1800,
         grace_period_sec: int = 300,
         on_reap: Any = None,
+        configured_image: str | None = None,
     ) -> None:
         await _reap_orphans(
             timeout_sec=timeout_sec,
             grace_period_sec=grace_period_sec,
             read_last_active_func=read_last_active,
             on_reap=on_reap,
+            configured_image=configured_image,
         )
 
     @staticmethod

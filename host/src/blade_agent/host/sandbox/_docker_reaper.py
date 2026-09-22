@@ -17,6 +17,8 @@ from ._docker_persistent import (
     _build_persistent_container_name,
 )
 from .docker_bg import read_last_active
+from .._async_io import run_async_cancellation_safe
+from ._docker_upgrade import local_upgrade_target, upgrade_sleeping_container
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +49,7 @@ async def reap_orphans(
     grace_period_sec: int = 300,
     read_last_active_func=read_last_active,
     on_reap: Callable[[str], int | None | Awaitable[int | None]] | None = None,
+    configured_image: str | None = None,
 ) -> None:
     """扫描并回收无主 blade 容器。
 
@@ -54,8 +57,7 @@ async def reap_orphans(
     `last_active` 时间戳：idle > timeout_sec 即视为可回收。
 
     - 临时容器：直接 `remove(force=True)`
-    - 持久容器（label blade.persistent=true）：仅 `stop`，保留容器层与
-      named volume 供下次唤醒；只有显式 `reset_user_computer()` 才会真正删除
+    - 持久容器：空闲后 stop；本地存在更新镜像时替换休眠容器，保留挂载。
     """
 
     # 进程级共享客户端：每次扫描都 docker.from_env() 会向 daemon 发一次版本协商
@@ -78,12 +80,20 @@ async def reap_orphans(
         logger.warning("orphan 扫描失败: %s", exc)
         return
 
+    target = None
+    if configured_image:
+        try:
+            target = await docker_to_thread(local_upgrade_target, client, configured_image)
+        except Exception:
+            logger.warning("本地沙盒升级镜像检查失败，保留现有容器")
     await _reap_containers(
         containers,
         timeout_sec=timeout_sec,
         grace_period_sec=grace_period_sec,
         read_last_active_func=read_last_active_func,
         on_reap=on_reap,
+        upgrade_client=client,
+        upgrade_target=target,
     )
 
 
@@ -107,6 +117,15 @@ async def cleanup_legacy_containers() -> int:
         )
         if expected is not None and container.name == expected:
             continue
+        if container.name.startswith("blade-upgrade-"):
+            # A concurrent upgrader can publish and wake this candidate
+            # after our list snapshot. Never force-delete that live sandbox.
+            try:
+                await docker_to_thread(container.remove)
+                removed += 1
+            except Exception:
+                logger.debug("跳过正在发布的升级候选容器", exc_info=True)
+            continue
         if labels.get(LABEL_PERSISTENT) != "true" and getattr(container, "status", None) == "running":
             # A rolling/multi-instance startup may see a live temporary
             # analytics sandbox owned by another replica. Leave active
@@ -126,6 +145,8 @@ async def _reap_containers(
     grace_period_sec: int,
     read_last_active_func,
     on_reap,
+    upgrade_client=None,
+    upgrade_target=None,
 ) -> None:
     import docker.errors
 
@@ -136,6 +157,25 @@ async def _reap_containers(
     for container in containers:
         if container.labels.get(LABEL_DEPLOY) == "true":
             skipped += 1
+            continue
+
+        # Already sleeping containers need no heartbeat expiry to upgrade.
+        if (
+            upgrade_target is not None
+            and container.labels.get(LABEL_PERSISTENT) == "true"
+            and container.status in {"created", "exited"}
+        ):
+            user_id = container.labels.get(LABEL_USER_ID)
+            if user_id:
+                lock_key = _persistent_lock_key(user_id, container.labels.get(LABEL_TYPE, "default"))
+                lock = _persistent_container_locks.setdefault(lock_key, asyncio.Lock())
+                try:
+                    async with lock:
+                        await run_async_cancellation_safe(docker_to_thread(
+                            upgrade_sleeping_container, upgrade_client, container, upgrade_target,
+                        ))
+                except Exception:
+                    logger.warning("休眠沙盒升级失败: id=%s", container.short_id)
             continue
 
         last_active = await read_last_active_func(
@@ -181,6 +221,10 @@ async def _reap_containers(
                                 "已停止空闲持久容器: id=%s, session=%s, type=%s, idle=%.0fs",
                                 container.short_id, sid, stype, now - last_active,
                             )
+                            if upgrade_target is not None:
+                                await run_async_cancellation_safe(docker_to_thread(
+                                    upgrade_sleeping_container, upgrade_client, container, upgrade_target,
+                                ))
                         else:
                             skipped += 1
                         continue

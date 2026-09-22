@@ -113,6 +113,8 @@ _NON_DOCKER_TARGETS = {
     "self._post_host_resources": "docker",
     "self._fresh_io_create_options": "docker",
     "self._run_container_with_io_fallback": "docker",
+    "local_upgrade_target": "docker",  # local image list/inspect
+    "upgrade_sleeping_container": "docker",  # inspect/create/remove/rename transaction
 }
 
 
