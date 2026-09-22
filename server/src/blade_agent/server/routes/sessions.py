@@ -502,7 +502,9 @@ async def _sandbox_listeners(session_id: str) -> tuple[PortListener, ...]:
     """
     engine = get_engine()
     try:
-        runtime = engine._execution_runtime.runtime_for_session(session_id)
+        runtime = await asyncio.to_thread(
+            engine._execution_runtime.runtime_for_session, session_id
+        )
         result = await runtime.run_command(
             LISTENER_PROBE_COMMAND,
             cwd=".",
@@ -1649,29 +1651,45 @@ def _sync_port_observations(
     )
 
 
-async def reconcile_app_dev_port_leases() -> None:
-    """Observe app-dev sandboxes and reclaim long-idle port leases.
-
-    Port leases are user-scoped while a user may have several app-dev sessions.
-    Probe the published host ports without touching the sandbox runtime.  A
-    failed probe is deliberately treated as unknown and left occupied: the
-    background task must never start an idle container or reclaim a live service.
-    """
+def _app_dev_port_probe_sessions() -> dict[str, str]:
+    """Collect one sandbox session per user; all database reads stay off-loop."""
     engine = get_engine()
     sessions_by_user: dict[str, str] = {}
-    for session in engine.session_manager.index.list_all():
-        if session.solution_id != "app-dev":
-            continue
-        binding = get_session_runtime_index().get(session.session_id)
+    candidates = [
+        session
+        for session in engine.session_manager.index.list_all(
+            solution_filter=SolutionManifestIdFilter("app-dev")
+        )
+        if session.solution_id == "app-dev"
+    ]
+    bindings = {
+        binding.session_id: binding
+        for binding in get_session_runtime_index().list_by_session_ids(
+            [session.id for session in candidates]
+        )
+    }
+    for session in candidates:
+        binding = bindings.get(session.id)
         if binding is not None and is_daemon_backed(binding.runtime_type):
             continue
-        sessions_by_user.setdefault(session.user_id, session.session_id)
+        sessions_by_user.setdefault(session.user_id, session.id)
+    return sessions_by_user
+
+
+async def reconcile_app_dev_port_leases() -> None:
+    """Probe existing app-dev sandboxes and reclaim long-idle port leases.
+
+    Port leases are user-scoped while a user may have several app-dev sessions.
+    A failed probe is treated as unknown and left occupied. The background task
+    must never start an idle container or reclaim a live service.
+    """
+    sessions_by_user = await asyncio.to_thread(_app_dev_port_probe_sessions)
 
     store = get_agent_board_store()
     for runtime_user_id, session_id in sessions_by_user.items():
         try:
-            runtime = get_engine()._execution_runtime.runtime_for_session(
-                session_id
+            runtime = await asyncio.to_thread(
+                get_engine()._execution_runtime.runtime_for_session, session_id
             )
             probe = getattr(runtime.sandbox.provider, "probe_existing_container", None)
             if not callable(probe):

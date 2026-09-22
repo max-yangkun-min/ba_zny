@@ -501,6 +501,10 @@ async def _run_published_app_reconciler(interval_seconds: float) -> None:
 
 async def _run_app_dev_port_reconciler(interval_seconds: float) -> None:
     import asyncio
+    from blade_agent.host.worker_roles import is_daemon_worker, is_multi_worker
+
+    if is_multi_worker() and not is_daemon_worker():
+        return
 
     while True:
         try:
