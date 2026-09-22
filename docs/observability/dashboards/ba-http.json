@@ -28,8 +28,8 @@
     {
       "id": 2,
       "type": "stat",
-      "title": "接口 p95（不含长连接）",
-      "description": "已排除传输类长连接（Socket.IO 轮询、/proxy 与 /app-proxy 的 WebSocket）：网关按 handler 完整生命周期记录，它们的时长是连接寿命不是接口延迟，而 Go 直方图最高有限桶只有 60s，混进来会让分位数直接顶在 60s。SSE 在 Go 侧归属各自的 API 族、route 粒度上分不出来，仍包含在内。下面「入口 QPS」「错误率」是全量口径，未做此排除。",
+      "title": "接口 p95（不含 Socket.IO 轮询）",
+      "description": "已排除 Socket.IO 轮询：网关按 handler 完整生命周期记录，它们的时长是连接寿命不是接口延迟，而 Go 直方图最高有限桶只有 60s，混进来会让分位数直接顶在 60s。SSE 与 /proxy、/app-proxy 的 WebSocket 在 route 粒度上分不出来，仍包含在内（见 #2893）。下面「入口 QPS」「错误率」是全量口径，未做此排除。",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -46,8 +46,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(blade_agent_go_http_request_duration_seconds_bucket{route!~\"socketio|sandbox-port-proxy|published-app-proxy\"}[5m])))",
-          "legendFormat": "接口 p95（不含长连接）",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(blade_agent_go_http_request_duration_seconds_bucket{route!~\"socketio\"}[5m])))",
+          "legendFormat": "接口 p95（不含 Socket.IO 轮询）",
           "refId": "A"
         }
       ],
@@ -75,8 +75,8 @@
     {
       "id": 3,
       "type": "stat",
-      "title": "接口 p99（不含长连接）",
-      "description": "已排除传输类长连接（Socket.IO 轮询、/proxy 与 /app-proxy 的 WebSocket）：网关按 handler 完整生命周期记录，它们的时长是连接寿命不是接口延迟，而 Go 直方图最高有限桶只有 60s，混进来会让分位数直接顶在 60s。SSE 在 Go 侧归属各自的 API 族、route 粒度上分不出来，仍包含在内。下面「入口 QPS」「错误率」是全量口径，未做此排除。",
+      "title": "接口 p99（不含 Socket.IO 轮询）",
+      "description": "已排除 Socket.IO 轮询：网关按 handler 完整生命周期记录，它们的时长是连接寿命不是接口延迟，而 Go 直方图最高有限桶只有 60s，混进来会让分位数直接顶在 60s。SSE 与 /proxy、/app-proxy 的 WebSocket 在 route 粒度上分不出来，仍包含在内（见 #2893）。下面「入口 QPS」「错误率」是全量口径，未做此排除。",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -93,8 +93,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(blade_agent_go_http_request_duration_seconds_bucket{route!~\"socketio|sandbox-port-proxy|published-app-proxy\"}[5m])))",
-          "legendFormat": "接口 p99（不含长连接）",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(blade_agent_go_http_request_duration_seconds_bucket{route!~\"socketio\"}[5m])))",
+          "legendFormat": "接口 p99（不含 Socket.IO 轮询）",
           "refId": "A"
         }
       ],
@@ -216,7 +216,7 @@
     {
       "id": 6,
       "type": "row",
-      "title": "按接口耗时（Go 网关，不含长连接）",
+      "title": "按接口耗时（Go 网关，不含 Socket.IO 轮询）",
       "collapsed": false,
       "gridPos": {
         "h": 1,
@@ -230,7 +230,7 @@
       "id": 7,
       "type": "timeseries",
       "title": "各接口平均耗时",
-      "description": "平均耗时看整体水位，被快请求拉平，要和右侧 p95 一起读。已排除传输类长连接，它们在下面的「长连接寿命」面板里单独看。",
+      "description": "平均耗时看整体水位，被快请求拉平，要和右侧 p95 一起读。已排除 Socket.IO 轮询，它在下面的「长连接寿命」面板里单独看。",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -247,7 +247,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (route) (rate(blade_agent_go_http_request_duration_seconds_sum{route!~\"socketio|sandbox-port-proxy|published-app-proxy\"}[5m])) / clamp_min(sum by (route) (rate(blade_agent_go_http_request_duration_seconds_count{route!~\"socketio|sandbox-port-proxy|published-app-proxy\"}[5m])), 0.001)",
+          "expr": "sum by (route) (rate(blade_agent_go_http_request_duration_seconds_sum{route!~\"socketio\"}[5m])) / clamp_min(sum by (route) (rate(blade_agent_go_http_request_duration_seconds_count{route!~\"socketio\"}[5m])), 0.001)",
           "legendFormat": "{{route}}",
           "refId": "A"
         }
@@ -279,7 +279,7 @@
       "id": 8,
       "type": "timeseries",
       "title": "各接口 p95",
-      "description": "p95 看长尾：avg 平稳而这里抬升，说明少数用户在被拖慢。已排除传输类长连接——否则它们会贴在直方图 60s 的最高有限桶上，让这句读法失效。",
+      "description": "p95 看长尾：avg 平稳而这里抬升，说明少数用户在被拖慢。已排除 Socket.IO 轮询——否则它会贴在直方图 60s 的最高有限桶上，让这句读法失效。",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -296,7 +296,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.95, sum by (le, route) (rate(blade_agent_go_http_request_duration_seconds_bucket{route!~\"socketio|sandbox-port-proxy|published-app-proxy\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le, route) (rate(blade_agent_go_http_request_duration_seconds_bucket{route!~\"socketio\"}[5m])))",
           "legendFormat": "{{route}}",
           "refId": "A"
         }
@@ -345,7 +345,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.5, sum by (le, route) (rate(blade_agent_go_http_request_duration_seconds_bucket{route!~\"socketio|sandbox-port-proxy|published-app-proxy\"}[5m])))",
+          "expr": "histogram_quantile(0.5, sum by (le, route) (rate(blade_agent_go_http_request_duration_seconds_bucket{route!~\"socketio\"}[5m])))",
           "legendFormat": "{{route}} p50",
           "refId": "A"
         },
@@ -354,7 +354,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.99, sum by (le, route) (rate(blade_agent_go_http_request_duration_seconds_bucket{route!~\"socketio|sandbox-port-proxy|published-app-proxy\"}[5m])))",
+          "expr": "histogram_quantile(0.99, sum by (le, route) (rate(blade_agent_go_http_request_duration_seconds_bucket{route!~\"socketio\"}[5m])))",
           "legendFormat": "{{route}} p99",
           "refId": "B"
         }
@@ -385,8 +385,8 @@
     {
       "id": 10,
       "type": "timeseries",
-      "title": "长连接寿命（Socket.IO / WebSocket 代理）",
-      "description": "上面各面板排除掉的三个族在这里单独看。**这些数字是连接寿命，不是接口延迟**：网关按 handler 完整生命周期记录，Socket.IO 轮询由服务端挂起到有数据可发（ping_interval 60s），/proxy 与 /app-proxy 是 WebSocket。曲线贴在 60s 是直方图最高有限桶的钳制效果，属预期，不代表接口变慢。用它看「谁占着连接」，不要用它判断接口性能。",
+      "title": "长连接寿命（Socket.IO 轮询）",
+      "description": "上面各面板排除掉的 socketio 族在这里单独看。**这些数字是连接寿命，不是接口延迟**：Socket.IO 的 HTTP 轮询由服务端挂起到有数据可发（ping_interval 60s），网关按 handler 完整生命周期记录。曲线贴在 60s 是直方图最高有限桶的钳制效果，属预期，不代表接口变慢。用它看「谁占着连接」，不要用它判断接口性能。注意这里**不含** /proxy 与 /app-proxy 的 WebSocket：那两族同时承载普通 HTTP，route 粒度上分不出升级请求，混进来会把普通代理请求也标成连接寿命（见 #2893）。",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -403,7 +403,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (route) (rate(blade_agent_go_http_request_duration_seconds_sum{route=~\"socketio|sandbox-port-proxy|published-app-proxy\"}[5m])) / clamp_min(sum by (route) (rate(blade_agent_go_http_request_duration_seconds_count{route=~\"socketio|sandbox-port-proxy|published-app-proxy\"}[5m])), 0.001)",
+          "expr": "sum by (route) (rate(blade_agent_go_http_request_duration_seconds_sum{route=~\"socketio\"}[5m])) / clamp_min(sum by (route) (rate(blade_agent_go_http_request_duration_seconds_count{route=~\"socketio\"}[5m])), 0.001)",
           "legendFormat": "{{route}} 平均",
           "refId": "A"
         },
@@ -412,7 +412,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.95, sum by (le, route) (rate(blade_agent_go_http_request_duration_seconds_bucket{route=~\"socketio|sandbox-port-proxy|published-app-proxy\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le, route) (rate(blade_agent_go_http_request_duration_seconds_bucket{route=~\"socketio\"}[5m])))",
           "legendFormat": "{{route}} p95",
           "refId": "B"
         }

@@ -233,11 +233,11 @@ def test_status_label_is_bounded_for_proxied_applications():
     assert status_label(599) == "5xx"
     assert status_label(299) == "2xx"
 
-    # 被代理的响应一律只留分级：状态码由用户发布的应用决定，保留精确码会让一个
-    # 应用就能遍历整张注册表，把逐接口直方图的 bucket 组数撑爆。
+    # 上游产生的响应一律只留分级：状态码由对方决定，保留精确码会让一个上游就能
+    # 遍历整张注册表，把逐接口直方图的 bucket 组数撑爆。
     for code in (200, 404, 415, 501):
-        assert status_label(code, proxied=True) == f"{code // 100}xx", code
-    assert status_label(999, proxied=True) == "other"
+        assert status_label(code, upstream=True) == f"{code // 100}xx", code
+    assert status_label(999, upstream=True) == "other"
 
     # 超出 HTTP 状态码范围的一律归一。
     assert status_label(0) == "other"
@@ -265,6 +265,56 @@ def test_proxy_method_count_matches_the_proxy_routes():
     from blade_agent.server.routes.session_port_proxy import _PROXY_METHODS
 
     assert _PROXY_METHOD_COUNT == len(_PROXY_METHODS)
+
+
+def test_frontend_config_is_a_real_endpoint_not_a_catch_all():
+    """固定前缀下的真实接口不能被当成兜底，否则它拿不到任何逐接口可见性。
+
+    `/frontend_config/{file_path:path}` 长得像兜底，其实是四个真实 handler
+    （OPTIONS/GET/PUT/DELETE）共用的模板，只匹配该前缀内的路径。归到 catch-all
+    会让它的请求全部变成 `unrouted:`，再被面板的 EP_REAL 过滤掉。
+    """
+    from blade_agent.server.http_metrics import _CATCH_ALL_PATHS, endpoint_label
+
+    class _Route:
+        def __init__(self, path):
+            self.path = path
+
+    template = "/frontend_config/{file_path:path}"
+    assert template not in _CATCH_ALL_PATHS
+    assert endpoint_label({"route": _Route(template)}, "other") == template
+
+
+def test_upstream_owned_covers_every_status_forwarding_route():
+    """所有透传上游状态码的路由都要被识别出来，漏一个就是一处不受控的基数。"""
+    from blade_agent.server.http_metrics import is_upstream_owned
+
+    # 路径就能认出来的几族。
+    assert is_upstream_owned("/app-proxy/myapp/x", None)
+    assert is_upstream_owned("/api-registry/kb/k1/documents", None)
+
+    # registry.py 每个 handler 都注册了两种前缀，而 /api-registry 是 legacy：
+    # 生产 nginx 只转 /api/，Web 与 blade-cli 用的都是 /api/registry。只认
+    # legacy 那种等于在生产上一个都没认出来。
+    assert is_upstream_owned("/api/registry/kb/k1/documents", None)
+    assert is_upstream_owned("/api/registry/resources", None)
+    # resources.py 的 installed 两条同样走 registry.py 的 _proxy，原样抛上游码。
+    assert is_upstream_owned("/api/registry/installed", None)
+    assert is_upstream_owned("/api/registry/installed/skills", None)
+    # Hub 工作流代理：GET 走 _proxy，POST 直接把上游码抛出来。
+    assert is_upstream_owned("/api/workflows", None)
+    assert is_upstream_owned("/api/workflows:publish", None)
+
+    # Hub 的路径带 session id，只有路由模板有稳定前缀。
+    assert is_upstream_owned(
+        "/api/sessions/s1/hub/kb", "/api/sessions/{session_id}/hub/kb"
+    )
+
+    # 平台自己的接口不受影响。
+    assert not is_upstream_owned("/api/search", "/api/search")
+    assert not is_upstream_owned(
+        "/api/sessions/s1/messages", "/api/sessions/{session_id}/messages"
+    )
 
 
 async def test_proxied_status_does_not_mint_a_series_per_code():
@@ -577,7 +627,7 @@ def test_endpoint_label_excludes_every_catch_all_route():
         def __init__(self, path):
             self.path = path
 
-    assert len(_CATCH_ALL_PATHS) >= 4
+    assert len(_CATCH_ALL_PATHS) >= 3
     for path in _CATCH_ALL_PATHS:
         assert endpoint_label({"route": _Route(path)}, "other") == "unrouted:other", (
             path

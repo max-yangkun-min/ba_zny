@@ -39,9 +39,12 @@ _CATCH_ALL_PATHS = frozenset(
         "/api/{full_path:path}",
         "/{full_path:path}",
         "/app-proxy/{label}/{path:path}",
-        "/frontend_config/{file_path:path}",
     }
 )
+# 注意 `/frontend_config/{file_path:path}` 不在上面：它看着像兜底，其实是固定前缀
+# 下四个真实 handler（OPTIONS/GET/PUT/DELETE）共用的模板，只匹配该前缀内的路径。
+# 归到 catch-all 会让它的请求全部变成 `unrouted:`，被面板的 EP_REAL 过滤掉，这个
+# 接口就再也拿不到逐接口可见性了。它的模板和其它保留的 `{...:path}` 路由一样有界。
 
 # Prefix for requests that never reached the router (Socket.IO polling,
 # admission rejections, unmatched paths), so they are never mistaken for a real
@@ -108,28 +111,53 @@ def method_label(method: str) -> str:
 # the redirects). So platform statuses keep the registered set verbatim -- fixed
 # and enumerable, and every real status stays distinct.
 #
-# Proxied responses are not ours. `/app-proxy/{label}` and
-# `/app-proxy/{label}/{path:path}` return whatever a user's published
-# application produced (see session_port_proxy), across seven methods. Applying
-# the registry there would let one application cycle roughly 63 labels and mint
-# a full set of histogram buckets for each: about 1.1 MiB on top of the ~5.2 MiB
-# the platform routes already use, which overruns the 6 MiB the scrape-budget
-# test reserves and moves the exposition toward the gateway's 8 MiB cutoff --
-# where the whole worker's Python metrics disappear, silently.
+# Forwarded responses are not ours. The app-proxy, skill-registry and Hub routes
+# all return an upstream status verbatim, across many methods and templates.
+# Applying the registry there would let one upstream cycle roughly 63 labels and
+# mint a full set of histogram buckets for each, on top of the ~5.2 MiB the
+# platform routes already use -- overrunning the 6 MiB the scrape-budget test
+# reserves and moving the exposition toward the gateway's 8 MiB cutoff, where
+# the whole worker's Python metrics disappear, silently.
 #
-# The exact code of someone else's application is not something this dashboard
+# The exact code someone else's service returned is not something this dashboard
 # can interpret anyway; the class already answers the only question we ask of it
-# ("is the proxied app failing"). So proxied statuses collapse to their class,
-# which bounds that side to six values no matter what the application does.
+# ("is the upstream failing"). So forwarded statuses collapse to their class,
+# which bounds that side to six values no matter what the upstream does.
 # 499 is nginx's "client closed request": not registered with IANA, but this
 # server returns it (see session_route_proxy), so it belongs in the platform set.
 _KNOWN_STATUSES = frozenset(int(code) for code in HTTPStatus) | {499}
 
-# Requests whose status comes from a user's published application rather than
-# from this server. Matched by path prefix for the same reason
-# `_LONG_LIVED_PATH_PREFIXES` is: it is the one thing known before routing, and
-# both the routed and the catch-all app-proxy templates share it.
-_PROXIED_PATH_PREFIXES = ("/app-proxy",)
+# Requests whose status is produced upstream rather than by this server. Four
+# families forward an upstream code verbatim:
+#
+#   /app-proxy/...        a user's published application (session_port_proxy)
+#   /api/registry/...     the skill registry (routes/registry.py, and the
+#   /api-registry/...     `installed` pair in routes/resources.py)
+#   /api/workflows...     the Hub workflow proxy (routes/resources.py)
+#   .../hub/kb...         the Hub knowledge base (routes/hub_kb.py)
+#
+# registry.py registers every handler under BOTH registry prefixes, and
+# `/api-registry` is the legacy one: no production nginx forwards it (see
+# `ba/internal/server/frontend_test.go` and `agent/api/resources/registry.ts`),
+# so requests that actually reach this server use `/api/registry`. Listing only
+# the legacy form classified nothing in production -- the exact defect this
+# family was added to prevent.
+#
+# Everything but the Hub KB routes is recognisable from the request path, which
+# is what we have before routing. The Hub KB routes are not: their path carries
+# a session id, so only the route template has a stable prefix. Both are checked
+# -- whichever is available identifies the same thing.
+#
+# **Adding a route that forwards an upstream status means adding it here.**
+# Nothing fails if you forget: the exposition just grows quietly until the
+# gateway drops the worker.
+_UPSTREAM_PATH_PREFIXES = (
+    "/app-proxy",
+    "/api-registry",
+    "/api/registry",
+    "/api/workflows",
+)
+_UPSTREAM_TEMPLATE_PREFIXES = ("/api/sessions/{session_id}/hub/",)
 
 
 # The complete set a collapsed status can take. Named so the scrape-budget test
@@ -148,18 +176,22 @@ def _status_class(status: int) -> str:
     return "other"
 
 
-def is_proxied_path(path: str) -> bool:
-    """True if the response status is produced by a proxied user application."""
-    return path.startswith(_PROXIED_PATH_PREFIXES)
+def is_upstream_owned(path: str, route_template: str | None) -> bool:
+    """True if the response status was produced upstream, not by this server."""
+    if path.startswith(_UPSTREAM_PATH_PREFIXES):
+        return True
+    return bool(route_template) and route_template.startswith(
+        _UPSTREAM_TEMPLATE_PREFIXES
+    )
 
 
-def status_label(status: int, *, proxied: bool = False) -> str:
+def status_label(status: int, *, upstream: bool = False) -> str:
     """Reduce a response status to a bounded label value.
 
-    ``proxied`` marks a status that came from a user's published application,
+    ``upstream`` marks a status this server forwarded rather than produced,
     which bounds it to its class. Platform statuses keep every registered code.
     """
-    if proxied:
+    if upstream:
         return _status_class(status)
     if status in _KNOWN_STATUSES:
         return str(status)
@@ -220,7 +252,6 @@ class HTTPMetrics:
         response_started = False
         path = scope.get("path", "")
         long_lived = _is_long_lived_path(path)
-        proxied = is_proxied_path(path)
         observe_http_in_flight(1)
 
         async def send_with_status(message: Message) -> None:
@@ -261,7 +292,12 @@ class HTTPMetrics:
                     endpoint_label(scope, route),
                     method,
                     # 逐接口直方图每个组合占一整组 bucket 行，所以它才是承受不起
-                    # 不受控状态码的那一个；被代理的状态码进一步只留分级。
-                    status_label(status, proxied=proxied),
+                    # 不受控状态码的那一个；上游产生的状态码进一步只留分级。
+                    status_label(
+                        status,
+                        upstream=is_upstream_owned(
+                            path, getattr(scope.get("route"), "path", None)
+                        ),
+                    ),
                     duration,
                 )

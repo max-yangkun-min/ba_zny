@@ -158,16 +158,21 @@ _SHARED_ROUTE_FAMILIES = (
 )
 SHARED_ROUTE = 'route=~"{}"'.format("|".join(_SHARED_ROUTE_FAMILIES))
 
-# Go 网关的直方图按 handler 的完整生命周期记录，所以长连接的「耗时」是连接寿命：
-# socketio 是 HTTP 长轮询，sandbox-port-proxy（/proxy/...）与 published-app-proxy
-# （/app-proxy/...）都含 WebSocket 升级。Go 直方图最高有限桶是 60s
-# （ba/internal/metrics/metrics.go），超出的样本全落 +Inf，histogram_quantile 会
-# 直接报 60s。把这些族混进「全量分位数」里，算出来的就不是接口延迟而是连接寿命。
+# Go 网关的直方图按 handler 的完整生命周期记录，所以长连接的「耗时」是连接寿命。
+# Go 直方图最高有限桶是 60s（ba/internal/metrics/metrics.go），超出的样本全落
+# +Inf，histogram_quantile 会直接报 60s；混进分位数算出来的就不是接口延迟。
 #
-# 按 route 族只能排掉传输类的长连接。SSE 在 Go 侧归属它自己的 API 族
-# （agent-board、api-other …），route 粒度上与普通 JSON 接口无法区分，要彻底分开
-# 需要 Go 侧也按响应 content-type 排除，属独立改动。
-_LONG_LIVED_FAMILIES = ("socketio", "sandbox-port-proxy", "published-app-proxy")
+# 只排掉 socketio。它整族都是 HTTP 长轮询，没有别的东西走这个前缀，排掉是干净的。
+#
+# **不排 sandbox-port-proxy（/proxy/...）与 published-app-proxy（/app-proxy/...）**：
+# 这两族同时承载普通 HTTP —— 用户应用的页面、静态资源、七种方法的普通请求，
+# WebSocket 只是其中一部分（两者的 WS 是独立路由）。整族排掉会把真实的代理接口延迟
+# 一起删掉，而 route 粒度上分不出哪次请求是升级。要正确处理需要 Go 侧在指标上区分
+# upgrade 请求，属独立改动，由 #2893 跟踪。
+#
+# SSE 同理排不掉：它在 Go 侧归属各自的 API 族（agent-board、api-other …），
+# route 粒度与普通 JSON 接口无法区分。
+_LONG_LIVED_FAMILIES = ("socketio",)
 GO_LATENCY_ONLY = 'route!~"{}"'.format("|".join(_LONG_LIVED_FAMILIES))
 
 
@@ -212,16 +217,16 @@ def build() -> dict[str, Any]:
     # --- 概览 ---------------------------------------------------------------
     panels.append(row(nid(), "概览（Go 网关入口口径）", 0))
     _percentile_note = (
-        "已排除传输类长连接（Socket.IO 轮询、/proxy 与 /app-proxy 的 WebSocket）："
+        "已排除 Socket.IO 轮询："
         "网关按 handler 完整生命周期记录，它们的时长是连接寿命不是接口延迟，"
         "而 Go 直方图最高有限桶只有 60s，混进来会让分位数直接顶在 60s。"
-        "SSE 在 Go 侧归属各自的 API 族、route 粒度上分不出来，仍包含在内。"
+        "SSE 与 /proxy、/app-proxy 的 WebSocket 在 route 粒度上分不出来，仍包含在内（见 #2893）。"
         "下面「入口 QPS」「错误率」是全量口径，未做此排除。"
     )
     panels.append(
         stat(
             nid(),
-            "接口 p95（不含长连接）",
+            "接口 p95（不含 Socket.IO 轮询）",
             q(GO, 0.95, None, GO_LATENCY_ONLY),
             y=1,
             x=0,
@@ -231,7 +236,7 @@ def build() -> dict[str, Any]:
     panels.append(
         stat(
             nid(),
-            "接口 p99（不含长连接）",
+            "接口 p99（不含 Socket.IO 轮询）",
             q(GO, 0.99, None, GO_LATENCY_ONLY),
             y=1,
             x=6,
@@ -269,7 +274,7 @@ def build() -> dict[str, Any]:
     # 别的族，但它贴在 60s 的样子和上面那句「少数用户被拖慢」的读法直接冲突，看板
     # 上没法要求每个人记住哪几条曲线要换一种读法。连接寿命本身有价值，所以单独给
     # 它一个面板，而不是丢掉。
-    panels.append(row(nid(), "按接口耗时（Go 网关，不含长连接）", 5))
+    panels.append(row(nid(), "按接口耗时（Go 网关，不含 Socket.IO 轮询）", 5))
     panels.append(
         timeseries(
             nid(),
@@ -278,7 +283,7 @@ def build() -> dict[str, Any]:
             y=6,
             x=0,
             description="平均耗时看整体水位，被快请求拉平，要和右侧 p95 一起读。"
-            "已排除传输类长连接，它们在下面的「长连接寿命」面板里单独看。",
+            "已排除 Socket.IO 轮询，它在下面的「长连接寿命」面板里单独看。",
         )
     )
     panels.append(
@@ -289,7 +294,7 @@ def build() -> dict[str, Any]:
             y=6,
             x=12,
             description="p95 看长尾：avg 平稳而这里抬升，说明少数用户在被拖慢。"
-            "已排除传输类长连接——否则它们会贴在直方图 60s 的最高有限桶上，"
+            "已排除 Socket.IO 轮询——否则它会贴在直方图 60s 的最高有限桶上，"
             "让这句读法失效。",
         )
     )
@@ -308,7 +313,7 @@ def build() -> dict[str, Any]:
     panels.append(
         timeseries(
             nid(),
-            "长连接寿命（Socket.IO / WebSocket 代理）",
+            "长连接寿命（Socket.IO 轮询）",
             [
                 _target(
                     avg(GO, "route", f'route=~"{"|".join(_LONG_LIVED_FAMILIES)}"'),
@@ -323,11 +328,13 @@ def build() -> dict[str, Any]:
             ],
             y=24,
             x=12,
-            description="上面各面板排除掉的三个族在这里单独看。**这些数字是连接寿命，"
-            "不是接口延迟**：网关按 handler 完整生命周期记录，Socket.IO 轮询由服务端"
-            "挂起到有数据可发（ping_interval 60s），/proxy 与 /app-proxy 是 WebSocket。"
-            "曲线贴在 60s 是直方图最高有限桶的钳制效果，属预期，不代表接口变慢。"
-            "用它看「谁占着连接」，不要用它判断接口性能。",
+            description="上面各面板排除掉的 socketio 族在这里单独看。**这些数字是连接"
+            "寿命，不是接口延迟**：Socket.IO 的 HTTP 轮询由服务端挂起到有数据可发"
+            "（ping_interval 60s），网关按 handler 完整生命周期记录。曲线贴在 60s 是"
+            "直方图最高有限桶的钳制效果，属预期，不代表接口变慢。用它看「谁占着连接」，"
+            "不要用它判断接口性能。注意这里**不含** /proxy 与 /app-proxy 的 WebSocket："
+            "那两族同时承载普通 HTTP，route 粒度上分不出升级请求，混进来会把普通代理"
+            "请求也标成连接寿命（见 #2893）。",
         )
     )
     panels.append(
