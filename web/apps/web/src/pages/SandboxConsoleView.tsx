@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query"
 import { ChevronLeft, ChevronRight, Monitor, Moon } from "lucide-react"
 import { useEffect, useState } from "react"
 import { useAuthStore } from "@/agent"
+import { ConsoleCollectionStatus } from "./ConsoleCollectionStatus"
 import {
   fetchSandboxes,
   fetchConsoleUsers,
@@ -194,16 +195,10 @@ export function SandboxConsoleView({
           匿名展示
         </label>
         <span className="console-fresh">
+          <ConsoleCollectionStatus status={data?.status} failed={query.isError} />
           包含休眠沙盒 · {clock(data?.sampled_at)}
         </span>
       </div>
-      {data && data.status !== "ready" && (
-        <p className="console-warning">
-          {data.status === "starting"
-            ? "正在读取首份沙盒清单…"
-            : "沙盒采集暂不可用或已过期，当前展示上次清单；资源合计仅包含有效样本。"}
-        </p>
-      )}
       {query.isError ? (
         <div className="console-empty" role="alert">
           沙盒数据暂不可用，请刷新重试。

@@ -33,6 +33,7 @@ import {
   clock,
 } from "./console-visuals"
 import { SandboxConsoleView } from "./SandboxConsoleView"
+import { ConsoleCollectionStatus } from "./ConsoleCollectionStatus"
 
 const labels: Record<string, string> = {
   live: "运行中",
@@ -380,19 +381,17 @@ export function SessionsConsolePage() {
               </label>
             )}
             <span className="console-fresh">
+              <ConsoleCollectionStatus
+                status={data?.status}
+                pending={data?.backfilling_sessions}
+                failed={query.isError}
+              />
               {effectiveMode === "cards"
                 ? "本节点全部沙盒会话"
                 : "本节点沙盒会话"}{" "}
               · {clock(data?.sampled_at)}
             </span>
           </div>
-          {data && data.status !== "ready" && (
-            <p className="console-warning">
-              {data.status === "resources_unavailable"
-                ? "沙盒资源采集暂不可用，业务指标仍按已采集记录展示。"
-                : "采集尚未完整，当前数字仅代表已采集记录。"}
-            </p>
-          )}
           {query.isError ? (
             <div className="console-empty" role="alert">
               会话数据暂时不可用，请刷新重试。
@@ -544,19 +543,6 @@ function Summary({ data }: { data: ConsoleSnapshot }) {
           </div>
         ))}
       </div>
-      {data.status !== "ready" && (
-        <output className="console-warning">
-          {data.status === "resources_unavailable"
-            ? "沙盒资源采集暂不可用。"
-            : data.status === "starting"
-              ? "正在准备首份统计…"
-              : data.status !== "catching_up"
-                ? "部分采集数据不可用或已过期，资源数值仅供参考。"
-                : ""}
-          {backfilling &&
-            `历史补采中${data.backfilling_sessions ? ` · 还有 ${data.backfilling_sessions} 个会话` : ""}，累计数暂不完整。`}
-        </output>
-      )}
     </>
   )
 }

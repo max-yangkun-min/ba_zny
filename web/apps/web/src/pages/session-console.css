@@ -146,17 +146,23 @@
   align-items: center;
 }
 .console-fresh {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   margin-left: auto;
   color: var(--console-muted);
   font-size: 11px;
 }
-.console-warning {
-  font-size: 12px;
-  padding: 10px 12px;
-  background: #b5882415;
-  border-left: 2px solid #b58824;
-  margin-bottom: 18px;
+.console-collection-status {
+  display: inline-block;
+  flex: 0 0 7px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
 }
+.console-collection-status.is-green { background: #28936b; }
+.console-collection-status.is-yellow { background: #c79525; }
+.console-collection-status.is-red { background: #d55454; }
 .console-grid {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
@@ -381,9 +387,6 @@
   }
 }
 
-.console-warning {
-  display: block;
-}
 /* Animate only real sampled digits and the running status indicator. */
 .console-number { display: inline-block; font: inherit; color: inherit; white-space: nowrap; }
 .console-digit-slot { display: inline-block; overflow: hidden; vertical-align: bottom; line-height: 1.25; }
