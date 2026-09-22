@@ -1,12 +1,10 @@
 import { Check, ChevronRight, Loader2, MessageSquareMore, PanelRightOpen, X } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
 import {
-  buildToolUiCardKey,
   isInternalStatusToolUiCard,
-  resolveToolUiCardContent,
 } from "@blade-hq/agent-client"
 import { resolveSessionFilePreviewTarget } from "../../lib/session-file-preview"
-import { isAppDevApplicationPreview, isUiMeta } from "../../lib/ui-meta"
+import { buildToolUiPreviewTarget, isAppDevApplicationPreview, isUiMeta } from "../../lib/ui-meta"
 import { cn } from "@/lib/utils"
 import type { ToolCallInfo } from "../../schemas/message"
 import type { ContentBlock } from "../../schemas/projection"
@@ -147,18 +145,8 @@ export function ToolPreviewAction({
           useUiStore.getState().setActiveRightTab("vibe-preview")
           return
         }
-        const resolved = resolveToolUiCardContent(uiMeta)
-        if (!resolved) return
-        pushArtifact(
-          {
-            type: resolved.type,
-            content: resolved.content,
-            title: label,
-            key: buildToolUiCardKey(toolCall.id, resolved.type, resolved.content),
-            bridgeSessionId: resolvedSessionId,
-          },
-          "user",
-        )
+        const target = buildToolUiPreviewTarget({ ...uiMeta, title: label }, toolCall.id, resolvedSessionId)
+        if (target) pushArtifact(target, "user")
       }}
       className={cn(
         "inline-flex shrink-0 cursor-pointer items-center gap-1 text-[hsl(var(--swf-link-text))] hover:underline",

@@ -717,11 +717,14 @@ const previewCards = collectPreviewToolUiCards(messages) // [{ key, toolCall, ca
 
 // 渲染前解析实际内容；archived 留档卡片只用留档 HTML，绝不回退 resourceUri
 // （历史恢复/刷新不会因此重放一次 MCP 资源读取）
-const resolved = resolveToolUiCardContent(card) // { type: "resource-html" | "resource-uri", content } | null
+const resolved = resolveToolUiCardContent(card) // { type: "resource-html" | "resource-uri" | "resource-file", content } | null
 
-// 实例去重键：uri 卡片按内容、html 卡片按 toolCallId，与 toolPreview 事件、内置侧栏一致
-const key = buildToolUiCardKey(toolCallId, resolved.type, resolved.content)
+// 文件卡片按 sourcePath、URI 按地址、无来源 HTML 按 toolCallId 去重。
+// 宿主可先按会话 workspace 将 sourcePath 归一，和文件树中的身份对齐。
+const key = buildToolUiCardKey(toolCallId, resolved.type, resolved.content, card.sourcePath)
 ```
+
+`resource-file` 来自 `blade ui --html 文件 --preview`：`content`/`sourcePath` 是文件路径，不是 HTML。打开时通过带鉴权的会话文件接口读取当前文件；历史引用也读取最新文件。每次新工具调用都会发 `toolPreview` 通知文件有更新，宿主仍按路径复用一个页签；同次调用的重复事件不重复发送。已打开的 HTML 应保留当前页面和交互状态，提供醒目的“刷新”按钮，让用户决定何时读取最新内容。内联卡片继续使用 HTML 快照。
 
 单个 block 判有效用 `isToolUiCard`（严格守卫：`target`/`height` 缺失、archived 无留档
 HTML 一律判无效）；`isInternalStatusToolUiCard` 识别内部「阶段进度」卡片（不对用户展示），

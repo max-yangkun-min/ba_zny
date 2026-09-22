@@ -1,6 +1,5 @@
 import { useSessionStore, useUiStore } from "@/agent"
 import { ChunkErrorBoundary } from "@/components/common/ChunkErrorBoundary"
-import { HtmlPreview } from "@/components/preview/HtmlPreview"
 import { PreviewLoading } from "@/components/preview/PreviewLoading"
 import { LazyMonacoCodeView } from "@/components/preview/preview-loaders"
 import { ReadOnlyPreview } from "@/components/preview/ReadOnlyPreview"
@@ -75,17 +74,6 @@ export function MobileFilePreview({ onClose }: MobileFilePreviewProps = {}) {
                   filePath={active.title || active.key || "file.txt"}
                   placeholder="文件为空"
                 />
-              ) : active.type === "html" ? (
-                // 只有带显式 servePath 的会话 HTML 才通过 /serve/ 解析同级资源；
-                // 流式项目预览没有落盘路径，继续使用 srcDoc 中的内存内容。
-                <div className="h-full overflow-auto">
-                  <HtmlPreview
-                    content={active.content}
-                    filePath={active.servePath}
-                    fileKey={active.key}
-                    title={active.title}
-                  />
-                </div>
               ) : (
                 <ReadOnlyPreview target={active} sessionId={activeSessionId ?? undefined} />
               )}

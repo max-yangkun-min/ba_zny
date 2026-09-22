@@ -1,8 +1,9 @@
-import { render } from "@testing-library/react"
-import type { ChatMessage } from "@blade-hq/agent-client"
-import { describe, expect, it } from "vitest"
+import { fireEvent, render, waitFor } from "@testing-library/react"
+import { BladeClient, type ChatMessage } from "@blade-hq/agent-client"
+import { describe, expect, it, vi } from "vitest"
 import { AssistantTurnBlock } from "../src/components/AssistantTurnBlock"
 import { ToolUiCardView } from "../src/components/ToolUiCardView"
+import { BladeProvider } from "../src/context"
 
 function inlineCardMessage(overrides: {
   entryId: string
@@ -30,6 +31,48 @@ function inlineCardMessage(overrides: {
 }
 
 describe("ToolUiCardView", () => {
+  it("文件引用只在父页面发送鉴权，执行中的 HTML 拿不到令牌或父页面 origin", async () => {
+    const fetchImpl = vi.fn(async () => new Response("<p>current file</p>"))
+    const client = new BladeClient({ baseUrl: "https://blade.example", token: "test-token", fetchImpl })
+    const { container } = render(
+      <BladeProvider client={client}>
+        <ToolUiCardView sessionId="s1" card={{ target: "preview", height: 240, sourcePath: "/root/output/报告.html" }} />
+      </BladeProvider>,
+    )
+    await waitFor(() => expect(container.querySelector("iframe")).toBeTruthy())
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit]
+    expect(url).not.toContain("test-token")
+    expect(new Headers(init.headers).get("Authorization")).toBe("Bearer test-token")
+    const iframe = container.querySelector("iframe")
+    expect(iframe?.getAttribute("src")).toBeNull()
+    expect(iframe?.getAttribute("srcdoc")).toContain("current file")
+    expect(iframe?.getAttribute("srcdoc")).toContain("/api/sessions/s1/serve/%2Froot/output/%E6%8A%A5%E5%91%8A.html")
+    expect(iframe?.getAttribute("srcdoc")).not.toContain("test-token")
+    expect(iframe?.getAttribute("sandbox")).toBe("allow-scripts")
+  })
+  it("同路径新卡片保持当前页面，用户点击刷新才读取最新内容", async () => {
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(new Response("<p>first version</p>"))
+      .mockResolvedValueOnce(new Response("<p>updated version</p>"))
+    const client = new BladeClient({ baseUrl: "https://blade.example", fetchImpl })
+    const card = { target: "preview" as const, height: 240, sourcePath: "/root/report.html" }
+    const view = (current: typeof card) => <BladeProvider client={client}>
+      <ToolUiCardView sessionId="s1" card={current} />
+    </BladeProvider>
+    const { container, rerender, getByRole } = render(view(card))
+    await waitFor(() => expect(container.querySelector("iframe")?.getAttribute("srcdoc")).toContain("first version"))
+    rerender(view(card))
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    const originalFrame = container.querySelector("iframe")
+    rerender(view({ ...card }))
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(container.querySelector("iframe")).toBe(originalFrame)
+    expect(originalFrame?.getAttribute("srcdoc")).toContain("first version")
+    fireEvent.click(getByRole("button", { name: "刷新" }))
+    await waitFor(() => expect(container.querySelector("iframe")?.getAttribute("srcdoc")).toContain("updated version"))
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
+  })
+
   it("resource-html 卡片经 srcDoc 渲染并注入 base 标签", () => {
     const { container } = render(
       <ToolUiCardView

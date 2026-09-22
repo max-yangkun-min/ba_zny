@@ -13,6 +13,8 @@ export interface ToolUiCard {
   resourceUri?: string
   resourceURI?: string
   resourceHTML?: string
+  /** Local HTML source file; hosts can normalize it against the session workspace. */
+  sourcePath?: string
   /** 历史投影标记：绝不重新解析 resourceUri（刷新不重放 MCP/资源读取）。 */
   archived?: boolean
   target: "inline" | "preview"
@@ -50,20 +52,22 @@ export function isToolUiCard(value: unknown): value is ToolUiCard {
   if (
     !isNonEmptyString(raw.resourceHTML) &&
     !isNonEmptyString(raw.resourceUri) &&
-    !isNonEmptyString(raw.resourceURI)
+    !isNonEmptyString(raw.resourceURI) &&
+    !(raw.target === "preview" && isNonEmptyString(raw.sourcePath))
   ) {
     return false
   }
   if (raw.title != null && !isNonEmptyString(raw.title)) {
     return false
   }
+  if (raw.sourcePath != null && !isNonEmptyString(raw.sourcePath)) return false
   if (raw.mcpApp !== undefined && !isMcpAppData(raw.mcpApp)) {
     return false
   }
   return true
 }
 
-export type ToolUiCardContentType = "resource-html" | "resource-uri"
+export type ToolUiCardContentType = "resource-html" | "resource-uri" | "resource-file"
 
 /** 解析卡片实际要渲染的内容。archived 卡片只认留档 HTML，绝不回退到
  * resourceUri——历史恢复/浏览器刷新不得因此重新发起 MCP 资源读取。 */
@@ -75,19 +79,25 @@ export function resolveToolUiCardContent(
   }
   if (card.archived) return null
   const uri = isNonEmptyString(card.resourceUri) ? card.resourceUri : card.resourceURI
-  return isNonEmptyString(uri) ? { type: "resource-uri", content: uri } : null
+  if (isNonEmptyString(uri)) return { type: "resource-uri", content: uri }
+  return card.target === "preview" && isNonEmptyString(card.sourcePath)
+    ? { type: "resource-file", content: card.sourcePath }
+    : null
 }
 
 /** 卡片实例身份/去重键：uri 卡片按内容去重（同一 URI 多次产出只留一份），
- * html 卡片按 toolCallId 去重（同一调用的新 HTML 覆盖旧内容）。 */
+ * 文件 HTML 按来源路径，无来源的 HTML 按 toolCallId 去重。 */
 export function buildToolUiCardKey(
   toolCallId: string,
   type: ToolUiCardContentType,
   content: string,
+  sourcePath?: string,
 ): string {
   if (type === "resource-uri") {
     return `tool-preview-uri:${content}`
   }
+  if (sourcePath?.trim()) return sourcePath.trim()
+  if (type === "resource-file") return content
   return `tool-preview:${toolCallId}`
 }
 

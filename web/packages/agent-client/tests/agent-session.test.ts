@@ -1472,6 +1472,29 @@ describe("AgentSession + SessionHub", () => {
     expect(block.content).toEqual(turn.blocks[0].content)
   })
 
+  it("文件 UI 引用每次调用可刷新，同次事件去重，历史保留引用", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    const onPreview = vi.fn()
+    session.on("toolPreview", onPreview)
+    const content = {
+      target: "preview", height: 240, sourcePath: "/work/report.html",
+    }
+    const turns = [1, 2].map((id) => makeTurn({
+      turn_id: `file-${id}`, sequence: id,
+      blocks: [{ type: "tool_ui", tool_call_id: `call-${id}`, content }],
+    }))
+    for (const turn of turns) {
+      socket.fire("turn:start", { ...turn, session_id: "s1" })
+      socket.fire("turn:end", { ...turn, session_id: "s1" })
+    }
+    expect(onPreview).toHaveBeenCalledTimes(2)
+    expect(onPreview.mock.calls[0][0].type).toBe("resource-file")
+    expect(onPreview.mock.calls[0][0].sourcePath).toBe(content.sourcePath)
+    const historical = await new SessionHub(makeClient(new FakeSocket(), { s1: turns })).connect("s1")
+    expect(historical.getState().turns[0].blocks[0].content).toEqual(content)
+  })
+
   it("畸形 tool_ui 卡片不发 toolPreview，与界面可见性一致降级", async () => {
     const socket = new FakeSocket()
     const session = await new SessionHub(makeClient(socket)).connect("s1")

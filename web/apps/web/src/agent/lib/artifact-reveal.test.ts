@@ -36,6 +36,7 @@ function resetStore() {
     activeRightTab: "preview",
     filePreviewVisible: true,
     activeArtifactIndex: -1,
+    filePreviewMode: "preview",
     previewUnreadArtifactKeys: [],
     rightPanelUnreadTabs: [],
     rightPanelCollapsed: false,
@@ -111,5 +112,67 @@ describe("文件自动打开的范围", () => {
     revealWorkspaceArtifact(makeTarget("new"), FILE_KEY)
     expect(useUiStore.getState().activeArtifactIndex).toBe(0)
     expect(useUiStore.getState().rightTabActivationId).toBe(activation)
+  })
+})
+
+describe("文件预览模式不会沿用其他文件的源码选择", () => {
+  beforeEach(resetStore)
+
+  it("清空文件后首个静默插入也回到预览", () => {
+    const store = useUiStore.getState()
+    store.pushArtifact(makeTarget("old"), "user")
+    store.setFilePreviewMode("source")
+    store.clearArtifacts()
+    useUiStore.setState({ rightPanelCollapsed: true })
+    revealWorkspaceArtifact(makeTarget("new"), FILE_KEY)
+    store.activateLatestUnreadArtifact()
+    expect(useUiStore.getState().filePreviewMode).toBe("preview")
+  })
+
+  it.each(["html", "markdown"] as const)("主动打开 %s（包括当前文件）回到渲染预览", (type) => {
+    const target = { ...makeTarget("content"), type, key: type === "html" ? "index.html" : FILE_KEY }
+    useUiStore.getState().pushArtifact(makeTarget("old"), "user")
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      useUiStore.getState().setFilePreviewMode("source")
+      useUiStore.getState().pushArtifact(target, "user")
+      expect(useUiStore.getState().filePreviewMode).toBe("preview")
+    }
+  })
+
+  it("自动激活另一份文档时预览，同一文件的流式更新与保存保留源码模式", () => {
+    const store = useUiStore.getState()
+    store.pushArtifact({ ...makeTarget("old"), key: "other.md" }, "user")
+    store.setFilePreviewMode("source")
+    revealWorkspaceArtifact(makeTarget("v1"), FILE_KEY)
+    expect(useUiStore.getState().filePreviewMode).toBe("preview")
+
+    store.setFilePreviewMode("source")
+    revealWorkspaceArtifact(makeTarget("v2"), FILE_KEY)
+    revealWorkspaceArtifact(makeTarget("v3"), FILE_KEY, { silentUpdate: true })
+    store.upsertArtifact(makeTarget("saved"), { reveal: false, activate: false })
+    expect(useUiStore.getState().filePreviewMode).toBe("source")
+    expect(useUiStore.getState().artifacts[1].content).toBe("saved")
+  })
+
+  it("静默更新其他文档不改变当前模式；切换、关闭与激活未读文件时默认预览", () => {
+    const store = useUiStore.getState()
+    store.pushArtifact(makeTarget("v1"), "user")
+    store.setFilePreviewMode("source")
+    store.upsertArtifact({ ...makeTarget("other"), key: "other.md" }, { reveal: false, activate: false })
+    expect(useUiStore.getState().activeArtifactIndex).toBe(0)
+    expect(useUiStore.getState().filePreviewMode).toBe("source")
+    store.setActiveArtifact(0)
+    expect(useUiStore.getState().filePreviewMode).toBe("source")
+    store.setActiveArtifact(1)
+    expect(useUiStore.getState().filePreviewMode).toBe("preview")
+    store.setFilePreviewMode("source")
+    store.markPreviewArtifactUnread(FILE_KEY)
+    store.activateLatestUnreadArtifact()
+    expect(useUiStore.getState().activeArtifactIndex).toBe(0)
+    expect(useUiStore.getState().filePreviewMode).toBe("preview")
+    store.setFilePreviewMode("source")
+    store.closeArtifact(0)
+    expect(useUiStore.getState().artifacts[0].key).toBe("other.md")
+    expect(useUiStore.getState().filePreviewMode).toBe("preview")
   })
 })

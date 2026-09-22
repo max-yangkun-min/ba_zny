@@ -1,6 +1,6 @@
 import { cn } from "@/lib/utils"
 import {
-  File,
+  Code2,
   Database,
   Globe,
   Kanban,
@@ -28,7 +28,7 @@ export type FileAreaTab =
 const TAB_META: Record<FileAreaTab, { label: string; icon: LucideIcon }> = {
   plan: { label: "规划", icon: ListChecks },
   preview: { label: "预览", icon: MonitorPlay },
-  code: { label: "文件", icon: File },
+  code: { label: "原文", icon: Code2 },
   browser: { label: "浏览器", icon: Globe },
   "app-mirror": { label: "电脑镜像", icon: Monitor },
   // 文案和 /p/ 页那个页签保持一致，同一块面板不该有两个名字。

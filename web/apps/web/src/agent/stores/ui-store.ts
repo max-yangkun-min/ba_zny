@@ -94,6 +94,7 @@ export interface PreviewTarget {
     | "html"
     | "resource-html"
     | "resource-uri"
+    | "resource-file"
     | "diff"
     | "pdf"
     | "docx"
@@ -333,6 +334,7 @@ function removeArtifactAtIndex(state: UiState, index: number) {
     return {
       artifacts: [],
       activeArtifactIndex: -1,
+      filePreviewMode: "preview" as const,
       previewUnreadArtifactKeys: [],
       rightPanelUnreadTabs: state.rightPanelUnreadTabs.filter((tab) => tab !== "files"),
       // 关掉最后一个预览页签是"没内容可看了"，不是用户主动折叠面板——只是
@@ -355,6 +357,7 @@ function removeArtifactAtIndex(state: UiState, index: number) {
   return {
     artifacts: next,
     activeArtifactIndex: nextActive,
+    filePreviewMode: getSelectedFilePreviewMode(state, next[nextActive]),
     previewUnreadArtifactKeys,
     rightPanelUnreadTabs: previewUnreadArtifactKeys.length === 0
       ? state.rightPanelUnreadTabs.filter((tab) => tab !== "files")
@@ -364,6 +367,14 @@ function removeArtifactAtIndex(state: UiState, index: number) {
 
 function getPreviewTargetKey(target: PreviewTarget) {
   return target.key ?? target.title ?? target.type
+}
+
+// 源码模式只沿用到当前文件的更新，不能泄漏给下一份网页或文档。
+function getSelectedFilePreviewMode(state: UiState, target: PreviewTarget): FilePreviewMode {
+  const current = state.artifacts[state.activeArtifactIndex]
+  return current && getPreviewTargetKey(current) === getPreviewTargetKey(target)
+    ? state.filePreviewMode
+    : "preview"
 }
 
 function addUnique(values: string[], value: string) {
@@ -383,8 +394,12 @@ function upsertArtifactState(state: UiState, target: PreviewTarget, options?: Up
     const nextUnread = clearsUnread
       ? state.previewUnreadArtifactKeys.filter((key) => key !== targetKey)
       : state.previewUnreadArtifactKeys
+    const selected = partial.artifacts[partial.activeArtifactIndex ?? state.activeArtifactIndex]
     return {
       ...partial,
+      filePreviewMode: selected && !(activate && options?.source === "user")
+        ? getSelectedFilePreviewMode(state, selected)
+        : "preview" as const,
       ...(clearsUnread
         ? {
             previewUnreadArtifactKeys: nextUnread,
@@ -519,6 +534,7 @@ export const useUiStore = create<UiState>()((set) => ({
           const previewUnreadArtifactKeys = state.previewUnreadArtifactKeys.filter((item) => item !== key)
           return {
             activeArtifactIndex: index,
+            filePreviewMode: getSelectedFilePreviewMode(state, state.artifacts[index]),
             previewUnreadArtifactKeys,
             rightPanelUnreadTabs: previewUnreadArtifactKeys.length === 0
               ? state.rightPanelUnreadTabs.filter((tab) => tab !== "files")
@@ -537,11 +553,12 @@ export const useUiStore = create<UiState>()((set) => ({
   setActiveArtifact: (index) =>
     set((state) => {
       const artifact = state.artifacts[index]
-      const key = artifact ? getPreviewTargetKey(artifact) : null
-      if (!key) return { activeArtifactIndex: index }
+      if (!artifact) return { activeArtifactIndex: index }
+      const key = getPreviewTargetKey(artifact)
       const previewUnreadArtifactKeys = state.previewUnreadArtifactKeys.filter((item) => item !== key)
       return {
         activeArtifactIndex: index,
+        filePreviewMode: getSelectedFilePreviewMode(state, artifact),
         previewUnreadArtifactKeys,
         rightPanelUnreadTabs: previewUnreadArtifactKeys.length === 0
           ? state.rightPanelUnreadTabs.filter((tab) => tab !== "files")

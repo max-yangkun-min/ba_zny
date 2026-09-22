@@ -65,8 +65,10 @@ export interface AgentSessionEvents {
   }
   /** 工具返回值带 _meta.ui 的可视化预览（resource HTML / URI）。 */
   toolPreview: {
+    /** Source file identity when the preview comes from a local HTML file. */
+    sourcePath?: string
     toolCallId: string
-    type: "resource-html" | "resource-uri"
+    type: "resource-html" | "resource-uri" | "resource-file"
     content: string
     title: string
     mcpApp?: McpAppData

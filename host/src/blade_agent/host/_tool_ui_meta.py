@@ -61,7 +61,9 @@ def extract_tool_ui_payload(output: str) -> tuple[str, dict[str, Any] | None]:
 
             resource_html = _non_empty_string(raw_ui.get("resourceHTML"))
             resource_uri = _non_empty_string(raw_ui.get("resourceUri")) or _non_empty_string(raw_ui.get("resourceURI"))
-            if not resource_html and not resource_uri:
+            source_path = _non_empty_string(raw_ui.get("sourcePath"))
+            file_preview = raw_ui.get("target") == "preview" and source_path
+            if not resource_html and not resource_uri and not file_preview:
                 continue
 
             ui: dict[str, Any] = {
@@ -75,8 +77,10 @@ def extract_tool_ui_payload(output: str) -> tuple[str, dict[str, Any] | None]:
                 ui["mcpApp"] = raw_ui["mcpApp"]
             if resource_html:
                 ui["resourceHTML"] = resource_html
-            else:
+            elif resource_uri:
                 ui["resourceUri"] = resource_uri
+            if source_path and (resource_html or file_preview):
+                ui["sourcePath"] = source_path
 
             raw_meta.pop("ui", None)
             if not raw_meta:

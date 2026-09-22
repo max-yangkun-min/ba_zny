@@ -5,20 +5,18 @@ import { isAppMirrorPopupOpen } from "../../components/app-mirror/popup-registry
 import { contentPreview } from "../lib/chat"
 import { dispatchBladeBridge, postToParent } from "../lib/parent-bridge"
 import { revealWorkspaceArtifact } from "../lib/artifact-reveal"
-import { toSessionRelativeFilePath } from "../lib/session-file-preview"
-import { isAppDevApplicationPreview, isUiMeta } from "../lib/ui-meta"
+import { resolveTextPreviewType, toSessionRelativeFilePath } from "../lib/session-file-preview"
+import { buildToolUiPreviewTarget, isAppDevApplicationPreview, isUiMeta } from "../lib/ui-meta"
 import {
   acceptedPostChatFollowupCompletesLatestRun,
   acknowledgeTurnEvents,
   AuthBusyReconnect,
-  buildToolUiCardKey,
   ClientProjectionBuilder,
   hasChatRunEvent,
   isSessionQueueSnapshot,
   parseQueueAck,
   type QueueOperationResult,
   type RawEvent,
-  resolveToolUiCardContent,
 } from "@blade-hq/agent-client"
 import type { MessageContent, ToolBridgeContent } from "../schemas/message"
 import type { ContentBlock, PatchEnvelope, TurnProjection } from "../schemas/projection"
@@ -1352,6 +1350,15 @@ export class AgentSocket {
       if (sessionId !== this.subscribedSession) return
       if (data.old_string != null && data.new_string != null) {
         const relPath = toSessionRelativeFilePath(sessionId, data.file_path)
+        if (resolveTextPreviewType(relPath) === "html") {
+          // An edit contains fragments, not a renderable document. Reload the file
+          // only when the user accepts the update through the shared preview.
+          const target = buildToolUiPreviewTarget({
+            target: "preview", height: 240, sourcePath: relPath, title: data.title,
+          }, "", sessionId)
+          if (target) revealWorkspaceArtifact(target, relPath)
+          return
+        }
         revealWorkspaceArtifact(
           {
             type: "diff",
@@ -1539,14 +1546,13 @@ export class AgentSocket {
       if (ui.target !== "preview") {
         continue
       }
-      const resolved = resolveToolUiCardContent(ui)
-      if (!resolved) {
+      const target = buildToolUiPreviewTarget(ui, block.tool_call_id, sessionId)
+      if (!target) {
         continue
       }
-      const previewType: PreviewTarget["type"] = resolved.type
-      const previewContent = resolved.content
-      const previewKey = buildToolUiCardKey(block.tool_call_id, resolved.type, resolved.content)
-      const signature = buildToolPreviewSignature(previewContent, previewType)
+      const previewKey = target.key
+      const signature = buildToolPreviewSignature(target.content, target.type)
+        + (target.type === "resource-file" ? `:${block.tool_call_id}` : "")
       if (this.previewArtifactsByToolCall.get(previewKey) === signature) {
         continue
       }
@@ -1560,16 +1566,7 @@ export class AgentSocket {
         invalidateAppDevPreview(sessionId)
         continue
       }
-      useUiStore.getState().pushArtifact(
-        {
-          type: previewType,
-          content: previewContent,
-          title: ui.title ?? "工具预览",
-          key: previewKey,
-          bridgeSessionId: sessionId,
-        },
-        "system",
-      )
+      useUiStore.getState().pushArtifact(target, "system")
     }
 
     for (const block of turn.blocks) {

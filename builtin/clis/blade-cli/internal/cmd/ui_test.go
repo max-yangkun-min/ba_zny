@@ -89,6 +89,37 @@ func TestUiHTMLOutputsInlineMetaJSON(t *testing.T) {
 	}
 }
 
+func TestUiHTMLSourcePathUsesResolvedFileIdentity(t *testing.T) {
+	workspace := t.TempDir()
+	for _, dir := range []string{".agent", "output"} {
+		if err := os.Mkdir(filepath.Join(workspace, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(workspace, "output", "report.html")
+	if err := os.WriteFile(path, []byte("<p>report</p>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chdirForTest(t, filepath.Join(workspace, "output"))
+	for _, input := range []string{path, "report.html", "../output/./report.html"} {
+		out, err := runRootForTest(t, "", "ui", "--html", input, "--preview")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var payload uiPayload
+		if err := json.Unmarshal([]byte(out), &payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload.Meta.UI.SourcePath != resolved {
+			t.Fatalf("sourcePath = %q, want %q", payload.Meta.UI.SourcePath, resolved)
+		}
+	}
+}
+
 func TestUiRejectsURLAndHTMLTogether(t *testing.T) {
 	dir := t.TempDir()
 	chdirForTest(t, dir)
@@ -123,20 +154,23 @@ func TestUiRejectsLargeHTML(t *testing.T) {
 	}
 }
 
-func TestUiRejectsLargePreviewHTML(t *testing.T) {
+func TestUiPreviewReferencesLargeHTMLWithoutSendingContent(t *testing.T) {
 	dir := t.TempDir()
 	chdirForTest(t, dir)
 	path := "large.html"
-	if err := os.WriteFile(path, []byte(strings.Repeat("x", maxUIPreviewHTMLBytes+1)), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(strings.Repeat("x", maxUIHTMLBytes+1)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-
-	_, err := runRootForTest(t, "", "ui", "--html", path, "--preview")
-	if err == nil {
-		t.Fatal("expected error")
+	out, err := runRootForTest(t, "", "ui", "--html", path, "--preview")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(err.Error(), "10KB") {
-		t.Fatalf("error = %v", err)
+	var payload uiPayload
+	if err := json.Unmarshal([]byte(out), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Meta.UI.SourcePath == "" || payload.Meta.UI.ResourceHTML != "" || len(out) > 1024 {
+		t.Fatalf("preview must only reference the file: %s", out)
 	}
 }
 

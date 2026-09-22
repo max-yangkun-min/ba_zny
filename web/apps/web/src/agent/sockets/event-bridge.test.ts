@@ -119,6 +119,36 @@ function fakeClient(
   } as unknown as BladeClient
 }
 
+describe("HTML 文件局部编辑预览", () => {
+  it("局部编辑保留文件引用，刷新读取完整 HTML 而不是差异片段", () => {
+    const sessionId = "session-html-edit-preview"
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    const socket = new AgentSocket(fakeClient(async () => [], false, undefined, handlers))
+    socket.subscribe(sessionId)
+    useUiStore.getState().clearArtifacts()
+    useUiStore.getState().upsertArtifact({ type: "html", key: "report.html", content: "<p>old</p>" })
+    try {
+      handlers.get("artifact:updated")?.({
+        session_id: sessionId, file_path: "report.html", title: "report.html",
+        content_type: "html", content: "", old_string: "old", new_string: "new",
+      })
+      expect(useUiStore.getState().artifacts).toHaveLength(1)
+      expect(useUiStore.getState().artifacts[0]).toMatchObject({
+        type: "resource-file", key: "report.html", content: "report.html", bridgeSessionId: sessionId,
+      })
+      handlers.get("artifact:updated")?.({
+        session_id: sessionId, file_path: "notes.md", title: "notes.md",
+        content_type: "markdown", content: "", old_string: "old", new_string: "new",
+      })
+      expect(useUiStore.getState().artifacts.find((target) => target.key === "notes.md"))
+        .toMatchObject({ type: "diff", content: "new", oldContent: "old" })
+    } finally {
+      socket.unsubscribe()
+      useUiStore.getState().clearArtifacts()
+    }
+  })
+})
+
 describe("实时任务进度信号", () => {
   it("收到 turn 事件后立即确认客户端已接收", async () => {
     const sessionId = "session-delivery-ack"

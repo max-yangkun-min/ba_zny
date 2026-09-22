@@ -98,20 +98,35 @@ function expandHomeAlias(filePath: string): string {
  * （`$HOME/…`、`~/…`），以及后端事件里的工作区相对路径（`output/a.md`）。
  * 文件页签用路径做身份，不归一就会为同一个文件开好几个页签。
  */
-export function toSessionRelativeFilePath(sessionId: string, filePath: string): string {
-  const trimmed = expandHomeAlias(filePath.trim())
-  if (!trimmed.startsWith("/")) {
-    return trimmed.replace(/^\.\//, "")
+function normalizeFilePath(path: string): string {
+  const absolute = path.startsWith("/")
+  const parts: string[] = []
+  for (const part of path.split("/")) {
+    if (!part || part === ".") continue
+    if (part === "..") {
+      if (parts.length && parts[parts.length - 1] !== "..") parts.pop()
+      else if (!absolute) parts.push(part)
+    } else parts.push(part)
   }
+  return `${absolute ? "/" : ""}${parts.join("/")}`
+}
+
+export function toSessionRelativeFilePath(sessionId: string, filePath: string): string {
+  let trimmed = normalizeFilePath(expandHomeAlias(filePath.trim()))
   // 优先用后端给的真实工作目录做锚点。daemon 会话的目录由用户自己选、项目会话的
   // 目录用业务名称，这两种路径里根本没有 session id，靠猜是对不上的。
   const workspaceRoot = getSessionWorkspaceRoot(sessionId)
   if (workspaceRoot) {
-    const root = expandHomeAlias(workspaceRoot.trim()).replace(/\/+$/, "")
+    const root = normalizeFilePath(expandHomeAlias(workspaceRoot.trim())).replace(/\/+$/, "")
+    if (root.startsWith("/") && !trimmed.startsWith("/")) {
+      trimmed = normalizeFilePath(`${root}/${trimmed}`)
+    }
     if (root && trimmed.startsWith(`${root}/`)) {
       return trimmed.slice(root.length + 1)
     }
+    if (root.startsWith("/")) return trimmed
   }
+  if (!trimmed.startsWith("/")) return trimmed
   if (!sessionId) return trimmed
   // 工作目录还没同步到前端时的退路：默认工作区固定以 session id 结尾。
   const marker = `/${sessionId}/`

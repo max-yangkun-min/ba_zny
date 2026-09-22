@@ -1621,8 +1621,11 @@ export class AgentSession {
         if (ui.target !== "preview") continue
         const resolved = resolveToolUiCardContent(ui)
         if (!resolved) continue
-        const key = buildToolUiCardKey(block.tool_call_id, resolved.type, resolved.content)
-        const fingerprint = JSON.stringify([resolved.content, ui.mcpApp?.sourceId])
+        const key = buildToolUiCardKey(block.tool_call_id, resolved.type, resolved.content, ui.sourcePath)
+        const fingerprint = JSON.stringify([
+          resolved.content, ui.mcpApp?.sourceId,
+          resolved.type === "resource-file" ? block.tool_call_id : undefined,
+        ])
         if (this.deliveredToolPreviews.get(key) === fingerprint) continue
         this.deliveredToolPreviews.set(key, fingerprint)
         this.emitter.emit("toolPreview", {
@@ -1630,6 +1633,7 @@ export class AgentSession {
           type: resolved.type,
           content: resolved.content,
           title: ui.title ?? "工具预览",
+          ...(ui.sourcePath ? { sourcePath: ui.sourcePath } : {}),
           ...(ui.mcpApp ? { mcpApp: ui.mcpApp } : {}),
         })
       }

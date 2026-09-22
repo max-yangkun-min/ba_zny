@@ -816,6 +816,23 @@ describe("双通道等价性", () => {
     })
   })
 
+  it("历史文件引用保留当前文件语义，不被转换成没有正文的归档卡片", async () => {
+    const { projectHistory } = await import("../src/shared/projection/history")
+    const { isToolUiCard, resolveToolUiCardContent } = await import("../src/shared/tool-ui-card")
+    const ui = { target: "preview", height: 240, sourcePath: "/work/report.html" }
+    const [historical] = projectHistory([
+      { id: "assistant-file", kind: "message", loop_name: "root", message: {
+        role: "assistant", content: "",
+        tool_calls: [{ id: "call-file", function: { name: "Bash", arguments: "{}" } }],
+      } },
+      { id: "file-ui", kind: "tool_ui", loop_name: "root", data: { tool_call_id: "call-file", ui } },
+    ])
+    const card = historical.blocks.find((block) => block.type === "tool_ui")?.content
+    expect(card).toEqual(ui)
+    expect(isToolUiCard(card)).toBe(true)
+    if (isToolUiCard(card)) expect(resolveToolUiCardContent(card)?.type).toBe("resource-file")
+  })
+
   it("response done 清除已被响应修正移除的流式文本", () => {
     const updates = new ClientProjectionBuilder().processBatch([
       { type: "loop:turn", payload: { loop_name: "root", turn_id: "patched-turn" } },

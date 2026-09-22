@@ -10,7 +10,7 @@ import {
   useState,
 } from "react"
 import { listDir as listSessionDir, uploadFiles } from "../../api/sessions"
-import { isUiMeta } from "../../lib/ui-meta"
+import { buildToolUiPreviewTarget, isUiMeta } from "../../lib/ui-meta"
 import { cn } from "@/lib/utils"
 import type { PreviewTarget } from "../../stores/ui-store"
 import { useSessionStore } from "../../stores/session-store"
@@ -119,28 +119,20 @@ export function WorkspaceFilesPanel({
         }
 
         const ui = block.content
-        const type = ui.resourceHTML ? "resource-html" : "resource-uri"
-        const content = ui.resourceHTML ?? ui.resourceUri ?? ui.resourceURI ?? ""
-        if (!content) return []
-
         const title =
           ui.title ??
           (typeof block.display_name === "string" && block.display_name.trim().length > 0
             ? block.display_name
             : "可视化产物")
         const key = `${message.entry_id ?? message.timestamp ?? messageIndex}-${block.tool_call_id ?? "ui"}-${blockIndex}`
+        const target = buildToolUiPreviewTarget({ ...ui, title }, block.tool_call_id ?? key, sessionId)
+        if (!target) return []
 
         return [
           {
             key,
             title,
-            target: {
-              type,
-              content,
-              title,
-              key,
-              bridgeSessionId: sessionId,
-            },
+            target,
           },
         ]
       }),

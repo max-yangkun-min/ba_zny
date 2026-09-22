@@ -7,6 +7,7 @@ import type {
 import { inferToolStatus } from "../../schemas/message"
 import { buildContextTurn } from "./context"
 import { isRecord } from "../type-guards"
+import { isToolUiCard, resolveToolUiCardContent } from "../tool-ui-card"
 import {
   applyAskUserPauseToTurn,
   applyChildPauseToParent,
@@ -318,8 +319,11 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
       const rawContent = kind === "tool_ui" ? data.ui : data.bridge
       // History is a pure replay: archived HTML may be rendered again, but a
       // resource URI must never trigger a fresh MCP/resource fetch on refresh.
+      // Explicit local file references instead point to the current file.
+      const fileReference = isToolUiCard(rawContent)
+        && resolveToolUiCardContent(rawContent)?.type === "resource-file"
       const content = kind === "tool_ui" && isRecord(rawContent)
-        ? { ...rawContent, archived: true }
+        ? { ...rawContent, ...(!fileReference ? { archived: true } : {}) }
         : rawContent
       if (owner && content !== undefined) {
         owner.blocks.push({

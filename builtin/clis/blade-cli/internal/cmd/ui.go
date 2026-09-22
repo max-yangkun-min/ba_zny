@@ -13,7 +13,6 @@ import (
 )
 
 const maxUIHTMLBytes = 200 * 1024
-const maxUIPreviewHTMLBytes = 10 * 1024
 
 type uiPayload struct {
 	Meta uiMeta `json:"_meta"`
@@ -26,6 +25,7 @@ type uiMeta struct {
 type uiSpec struct {
 	ResourceURI  string `json:"resourceUri,omitempty"`
 	ResourceHTML string `json:"resourceHTML,omitempty"`
+	SourcePath   string `json:"sourcePath,omitempty"`
 	Target       string `json:"target"`
 	Height       int    `json:"height"`
 	Title        string `json:"title,omitempty"`
@@ -84,11 +84,26 @@ func newUiCmd() *cobra.Command {
 					}
 				}
 			} else {
-				html, err := readUIHTML(htmlPath, preview)
+				sourcePath, err := resolveWorkspaceFile(htmlPath)
 				if err != nil {
 					return err
 				}
-				spec.ResourceHTML = html
+				if target == "preview" {
+					info, err := os.Stat(sourcePath)
+					if err != nil {
+						return fmt.Errorf("读取 HTML 文件信息失败: %w", err)
+					}
+					if !info.Mode().IsRegular() {
+						return client.NewInputError("--html 必须指向普通文件")
+					}
+				} else {
+					html, err := readUIHTML(sourcePath)
+					if err != nil {
+						return err
+					}
+					spec.ResourceHTML = html
+				}
+				spec.SourcePath = sourcePath
 			}
 
 			enc := json.NewEncoder(os.Stdout)
@@ -135,11 +150,7 @@ func normalizeUIURL(raw string) (string, error) {
 	return value, nil
 }
 
-func readUIHTML(path string, preview bool) (string, error) {
-	safePath, err := resolveWorkspaceFile(path)
-	if err != nil {
-		return "", err
-	}
+func readUIHTML(safePath string) (string, error) {
 	info, err := os.Stat(safePath)
 	if err != nil {
 		return "", fmt.Errorf("读取 HTML 文件失败: %w", err)
@@ -149,10 +160,6 @@ func readUIHTML(path string, preview bool) (string, error) {
 	}
 	maxBytes := int64(maxUIHTMLBytes)
 	limitLabel := "200KB"
-	if preview {
-		maxBytes = maxUIPreviewHTMLBytes
-		limitLabel = "10KB"
-	}
 	if info.Size() > maxBytes {
 		return "", client.NewInputError(fmt.Sprintf("--html 文件不能超过 %s", limitLabel))
 	}

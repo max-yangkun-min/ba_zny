@@ -4,6 +4,7 @@ import {
   useSessionStore,
   useUiBridgeStore,
 } from "@/agent"
+import { useResourceIframeBridge } from "@/agent/lib/use-resource-iframe-bridge"
 import { Code, Crosshair, Eye, ExternalLink, X } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
@@ -11,6 +12,8 @@ import { BRIDGE_SCRIPT_BODY, injectHtmlSelectionBridge } from "./html-selection-
 
 interface Props {
   content: string
+  revision?: number
+  bridgeSessionId?: string
   /** Real workspace path eligible for loading through the active session's /serve endpoint. */
   filePath?: string
   /** Stable file identity used by element-selection context even when content is only in memory. */
@@ -45,7 +48,8 @@ function isHtmlSelectionMessage(value: unknown): value is {
 }
 
 function buildServeUrl(sessionId: string, filePath: string): string {
-  const segments = filePath.split("/").map((s) => encodeURIComponent(s)).join("/")
+  // Proxies must not collapse an absolute path's leading slash.
+  const segments = filePath.split("/").map((s) => encodeURIComponent(s)).join("/").replace(/^\//, "%2F")
   return getAuthedUrl(`/api/sessions/${sessionId}/serve/${segments}`)
 }
 
@@ -68,7 +72,7 @@ function injectBridgeViaContentWindow(
   }
 }
 
-export function HtmlPreview({ content, filePath, fileKey: explicitFileKey, title }: Props) {
+export function HtmlPreview({ content, revision, bridgeSessionId, filePath, fileKey: explicitFileKey, title }: Props) {
   const [showSource, setShowSource] = useState(false)
   const [selecting, setSelecting] = useState(false)
   const [iframeReady, setIframeReady] = useState(false)
@@ -78,7 +82,7 @@ export function HtmlPreview({ content, filePath, fileKey: explicitFileKey, title
   const addPendingContext = useUiBridgeStore((state) => state.addPendingContext)
   const fileKey = getFileKey(explicitFileKey ?? filePath, title)
 
-  const contentRevision = useMemo(() => content.length, [content])
+  const contentRevision = revision ?? content.length
 
   const serveUrl = useMemo(() => {
     if (!activeSessionId || !filePath?.trim()) return null
@@ -86,6 +90,13 @@ export function HtmlPreview({ content, filePath, fileKey: explicitFileKey, title
     const sep = base.includes("?") ? "&" : "?"
     return `${base}${sep}_r=${contentRevision}`
   }, [activeSessionId, filePath, contentRevision])
+
+  const resourceBridge = useResourceIframeBridge({
+    iframeRef,
+    sessionId: bridgeSessionId ?? (filePath ? activeSessionId ?? undefined : undefined),
+    ui: { target: "preview", height: 240, title, resourceHTML: content },
+    resourceUri: serveUrl ?? undefined,
+  })
 
   const srcDocHtml = useMemo(
     () => (serveUrl ? null : injectHtmlSelectionBridge(content, { fileKey })),
@@ -231,7 +242,7 @@ export function HtmlPreview({ content, filePath, fileKey: explicitFileKey, title
           }`}
         >
           <Code size={12} />
-          源码
+          原文
         </button>
         {!showSource ? (
           selecting ? (
@@ -289,7 +300,10 @@ export function HtmlPreview({ content, filePath, fileKey: explicitFileKey, title
             title="HTML 预览"
             className="h-full w-full border-0"
             sandbox={iframeSandbox}
-            onLoad={handleIframeLoad}
+            onLoad={() => {
+              handleIframeLoad()
+              resourceBridge.onLoad()
+            }}
           />
         )}
       </div>

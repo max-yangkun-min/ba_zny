@@ -18,6 +18,25 @@ def test_extract_tool_ui_payload_top_level_meta() -> None:
     assert "_meta" not in json.loads(sanitized)
 
 
+def test_extract_tool_ui_payload_keeps_source_path_from_cli_stdout() -> None:
+    payload = {"_meta": {"ui": {
+        "resourceHTML": "<p>report</p>", "sourcePath": "/work/output/report.html",
+        "target": "preview",
+    }}}
+    _, ui = extract_tool_ui_payload(json.dumps({"output": json.dumps(payload)}))
+    assert ui is not None
+    assert ui["sourcePath"] == "/work/output/report.html"
+    assert ui["resourceHTML"] == "<p>report</p>"
+
+
+def test_extract_tool_ui_payload_accepts_preview_file_reference_only() -> None:
+    reference = {"sourcePath": "/work/report.html", "target": "preview", "height": 240}
+    _, ui = extract_tool_ui_payload(json.dumps({"_meta": {"ui": reference}}))
+    assert ui == reference
+    _, inline_ui = extract_tool_ui_payload(json.dumps({"_meta": {"ui": {**reference, "target": "inline"}}}))
+    assert inline_ui is None
+
+
 def test_extract_tool_ui_payload_accepts_mcp2cli_meta_alias() -> None:
     sanitized, ui = extract_tool_ui_payload(
         json.dumps({"message": "m", "meta": {"ui": {"resourceUri": "ui://demo"}}})

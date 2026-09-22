@@ -62,6 +62,13 @@ describe("isToolUiCard", () => {
 })
 
 describe("resolveToolUiCardContent", () => {
+  it("preview 文件引用无需 HTML 正文，inline 与 archived 仍要求快照", () => {
+    const card: ToolUiCard = { target: "preview", height: 240, sourcePath: "/work/report.html" }
+    expect(isToolUiCard(card)).toBe(true)
+    expect(resolveToolUiCardContent(card)).toEqual({ type: "resource-file", content: card.sourcePath })
+    expect(isToolUiCard({ ...card, target: "inline" })).toBe(false)
+    expect(isToolUiCard({ ...card, archived: true })).toBe(false)
+  })
   it("优先 resourceHTML", () => {
     expect(resolveToolUiCardContent({ ...htmlCard, resourceUri: "ui://server/card" })).toEqual({
       type: "resource-html",
@@ -89,6 +96,14 @@ describe("resolveToolUiCardContent", () => {
 })
 
 describe("buildToolUiCardKey", () => {
+  it("deduplicates file-backed HTML across tool calls without merging other files", () => {
+    expect(buildToolUiCardKey("call-1", "resource-html", "v1", "/work/report.html")).toBe(
+      buildToolUiCardKey("call-2", "resource-html", "v2", "/work/report.html"),
+    )
+    expect(buildToolUiCardKey("call-1", "resource-html", "v1", "/other/report.html")).not.toBe(
+      buildToolUiCardKey("call-1", "resource-html", "v1", "/work/report.html"),
+    )
+  })
   it("uri 卡片按内容去重，html 卡片按 toolCallId 去重", () => {
     expect(buildToolUiCardKey("call-1", "resource-uri", "ui://server/card")).toBe(
       "tool-preview-uri:ui://server/card",

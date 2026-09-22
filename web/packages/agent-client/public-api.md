@@ -138,7 +138,7 @@ sandboxOom: { toolCallId: string; }
 sessionUpdated: { workspacePath?: string; chatGroupId?: string | null; intent?: string; status?: SessionStatus; model?: string | null; boundSkillId?: string | null; replayState?: Record<string, unknown> | null; }
 taskListUpdated: { tasks: unknown[]; }
 toolCall: { toolCall: ToolCallInfo; turn: TurnProjection; }
-toolPreview: { toolCallId: string; type: "resource-html" | "resource-uri"; content: string; title: string; mcpApp?: McpAppData; }
+toolPreview: { sourcePath?: string; toolCallId: string; type: "resource-html" | "resource-uri" | "resource-file"; content: string; title: string; mcpApp?: McpAppData; }
 toolResult: { toolCall: ToolCallInfo; turn: TurnProjection; source: "live" | "bootstrap_replay" | "reconnect_replay"; }
 workspaceChanged: { filePath?: string; }
 ```
@@ -330,7 +330,7 @@ buildMessageContent: (text: string, attachments: Array<{ kind: "file"; name: str
 ## `buildToolUiCardKey` (function)
 
 ```ts
-buildToolUiCardKey: (toolCallId: string, type: ToolUiCardContentType, content: string) => string
+buildToolUiCardKey: (toolCallId: string, type: ToolUiCardContentType, content: string, sourcePath?: string) => string
 ```
 
 ## `canCancelQueuedMessage` (function)
@@ -2233,6 +2233,7 @@ mcpApp: McpAppData | undefined
 resourceHTML: string | undefined
 resourceUri: string | undefined
 resourceURI: string | undefined
+sourcePath: string | undefined
 target: "inline" | "preview"
 title: string | undefined
 ```
@@ -2240,7 +2241,7 @@ title: string | undefined
 ## `ToolUiCardContentType` (type)
 
 ```ts
-export type ToolUiCardContentType = "resource-html" | "resource-uri"
+export type ToolUiCardContentType = "resource-html" | "resource-uri" | "resource-file"
 ```
 
 ## `toReplaySnapshot` (function)

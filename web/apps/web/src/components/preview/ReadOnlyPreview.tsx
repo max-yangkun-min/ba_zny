@@ -16,6 +16,8 @@ import { PreviewLoading } from "./PreviewLoading"
 import { LazyDocxPreview, LazyExcelPreview, LazyPptPreview } from "./preview-loaders"
 import { ResourceHtmlPreview } from "./ResourceHtmlPreview"
 import { ResourceUriPreview } from "./ResourceUriPreview"
+import { isHtmlFilePreview, ManualHtmlPreview } from "./ManualHtmlPreview"
+import { SessionFilePreview } from "./SessionFilePreview"
 import { SqlitePreview } from "./SqlitePreview"
 import { VideoPreview } from "./VideoPreview"
 
@@ -25,9 +27,13 @@ interface Props {
   sessionId?: string
 }
 
-export function ReadOnlyPreview({ target, className, sessionId }: Props) {
+function ReadOnlyPreviewBody({ target, className, sessionId }: Props) {
   const content = (() => {
     switch (target.type) {
+      case "resource-file":
+        return <SessionFilePreview target={target}>
+          {(file) => <ReadOnlyPreviewBody target={file} sessionId={sessionId} />}
+        </SessionFilePreview>
       case "file":
         return <FilePreview content={target.content} title={target.title} />
       case "markdown":
@@ -39,7 +45,7 @@ export function ReadOnlyPreview({ target, className, sessionId }: Props) {
       case "download":
         return <DownloadPreview url={target.content} title={target.title} />
       case "html":
-        return <HtmlPreview content={target.content} title={target.title} />
+        return <HtmlPreview content={target.content} bridgeSessionId={target.bridgeSessionId} revision={target.revision} title={target.title} filePath={target.servePath} fileKey={target.key} />
       case "resource-html":
         return <ResourceHtmlPreview target={target} />
       case "resource-uri":
@@ -97,4 +103,13 @@ export function ReadOnlyPreview({ target, className, sessionId }: Props) {
       </ChunkErrorBoundary>
     </div>
   )
+}
+
+export function ReadOnlyPreview(props: Props) {
+  if (isHtmlFilePreview(props.target)) {
+    return <ManualHtmlPreview target={props.target}>
+      {(target) => <ReadOnlyPreviewBody {...props} target={target} />}
+    </ManualHtmlPreview>
+  }
+  return <ReadOnlyPreviewBody {...props} />
 }

@@ -19,6 +19,8 @@ import { PreviewLoading } from "./PreviewLoading"
 import { LazyDocxPreview, LazyExcelPreview, LazyPptPreview } from "./preview-loaders"
 import { ResourceHtmlPreview } from "./ResourceHtmlPreview"
 import { ResourceUriPreview } from "./ResourceUriPreview"
+import { isHtmlFilePreview, ManualHtmlPreview } from "./ManualHtmlPreview"
+import { SessionFilePreview } from "./SessionFilePreview"
 import { SqlitePreview } from "./SqlitePreview"
 import { TextArtifactView } from "./TextArtifactView"
 import type { TextArtifactDraftState } from "./TextArtifactView"
@@ -27,7 +29,7 @@ import { VideoPreview } from "./VideoPreview"
 function isTextArtifact(target: PreviewTarget) {
   // html 也算文本产物：代码页签下它走 TextArtifactView 可编辑，
   // 草稿保留、关闭清理、页签脏标记都需要覆盖它，否则未保存的编辑会被静默丢弃。
-  return target.type === "file" || target.type === "markdown" || target.type === "html"
+  return target.type === "file" || target.type === "markdown" || target.type === "html" || target.type === "resource-file"
 }
 
 function getArtifactId(target: PreviewTarget) {
@@ -84,7 +86,7 @@ function resolveTextArtifactState(
  * 编辑后往会话的文件接口存盘。不属于任何会话的内容（比如群文件）不要走这两个
  * 类型，改用 MarkdownPreview / FilePreview。
  */
-export function PreviewContent({
+function PreviewContentBody({
   target,
   textState,
   onTextStateChange,
@@ -117,10 +119,24 @@ export function PreviewContent({
       )
     }
     switch (target.type) {
+      case "resource-file":
+        return (
+          <SessionFilePreview target={target}>
+            {(file) => <PreviewContentBody
+              target={file}
+              textState={textState}
+              onTextStateChange={onTextStateChange}
+              modeControlledByTabBar={modeControlledByTabBar}
+              compactLayout={compactLayout}
+            />}
+          </SessionFilePreview>
+        )
       case "html":
         return (
           <HtmlPreview
             content={target.content}
+            revision={target.revision}
+            bridgeSessionId={target.bridgeSessionId}
             filePath={getHtmlServePath(target)}
             fileKey={target.key}
             title={target.title}
@@ -193,6 +209,17 @@ export function PreviewContent({
       <Suspense fallback={<PreviewLoading />}>{content}</Suspense>
     </ChunkErrorBoundary>
   )
+}
+
+export function PreviewContent(props: Parameters<typeof PreviewContentBody>[0]) {
+  const mode = useUiStore((state) => state.filePreviewMode)
+  if (isHtmlFilePreview(props.target)
+    && !(props.modeControlledByTabBar && mode === "source")) {
+    return <ManualHtmlPreview target={props.target}>
+      {(target) => <PreviewContentBody {...props} target={target} />}
+    </ManualHtmlPreview>
+  }
+  return <PreviewContentBody {...props} />
 }
 
 interface Props {

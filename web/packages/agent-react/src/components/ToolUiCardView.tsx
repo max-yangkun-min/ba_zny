@@ -1,5 +1,7 @@
 import { resolveToolUiCardContent, type ToolUiCard } from "@blade-hq/agent-client"
 import { McpAppCard } from "./McpAppCard"
+import { useBladeClient } from "../context"
+import { useEffect, useState } from "react"
 
 /**
  * MCP Apps 使用 SDK/Web 共享的 AppBridge；恢复只消费留档，不重读资源。
@@ -9,6 +11,9 @@ export function ToolUiCardView({ card, sessionId }: { card: ToolUiCard; sessionI
   if (card.mcpApp) return sessionId ? <McpAppCard sessionId={sessionId} sourceId={card.mcpApp.sourceId} /> : null
   const resolved = resolveToolUiCardContent(card)
   if (!resolved) return null
+  if (resolved.type === "resource-file") {
+    return sessionId ? <FileCard key={`${sessionId}:${resolved.content}`} card={card} sessionId={sessionId} path={resolved.content} /> : null
+  }
 
   const sandbox =
     resolved.type === "resource-uri" ? "allow-scripts allow-same-origin" : "allow-scripts"
@@ -28,10 +33,56 @@ export function ToolUiCardView({ card, sessionId }: { card: ToolUiCard; sessionI
   )
 }
 
-// 与 apps/web ResourceIframe 的同名函数保持一致：让 srcDoc 里的相对地址
-// 解析到宿主页面源，而不是 about:srcdoc。
-function injectBaseTag(html: string): string {
-  const base = `<base href="${window.location.origin}/">`
+function FileCard({ card, sessionId, path }: { card: ToolUiCard; sessionId: string; path: string }) {
+  const client = useBladeClient()
+  const [html, setHtml] = useState<string | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [refreshVersion, setRefreshVersion] = useState(0)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: manual refresh is an explicit reload trigger
+  useEffect(() => {
+    const abort = new AbortController()
+    setHtml(null)
+    setFailed(false)
+    void client.textFromInit(
+      `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(path)}`,
+      { signal: abort.signal },
+    ).then((content) => {
+      if (!abort.signal.aborted) setHtml(content)
+    }).catch(() => {
+      if (!abort.signal.aborted) setFailed(true)
+    })
+    return () => abort.abort()
+  }, [client, sessionId, path, refreshVersion])
+  // Only the parent performs authenticated reads. Never give executable HTML
+  // a token URL or the parent origin. Relative assets get a token-free base.
+  const filePath = path.split("/").map(encodeURIComponent).join("/").replace(/^\//, "%2F")
+  const baseUrl = new URL(
+    `api/sessions/${encodeURIComponent(sessionId)}/serve/${filePath}`,
+    `${client.options.baseUrl.replace(/\/$/, "")}/`,
+  ).href
+  return <div>
+    <div className="flex justify-end py-2">
+      <button type="button" disabled={html === null && !failed} onClick={() => setRefreshVersion((value) => value + 1)}
+        className="rounded-md bg-[hsl(var(--primary))] px-3 py-1 text-sm text-[hsl(var(--primary-foreground))]">
+        刷新
+      </button>
+    </div>
+    {failed ? <p role="alert">无法打开文件，文件可能已移动或删除。</p>
+      : html === null ? <p>正在打开文件…</p> : <iframe
+    title={card.title ?? "文件预览"}
+    srcDoc={injectBaseTag(html, baseUrl)}
+    sandbox="allow-scripts"
+    loading="lazy"
+    referrerPolicy="no-referrer"
+    className="w-full rounded-xl border border-[hsl(var(--border))] bg-white"
+    style={{ height: card.height }}
+  />}
+  </div>
+}
+
+// 默认 base 与 apps/web ResourceIframe 一致；文件引用使用不含令牌的文件目录。
+function injectBaseTag(html: string, baseUrl = `${window.location.origin}/`): string {
+  const base = `<base href="${baseUrl.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}">`
   const headIdx = html.toLowerCase().indexOf("<head")
   if (headIdx >= 0) {
     const closeIdx = html.indexOf(">", headIdx)

@@ -4,6 +4,7 @@ import {
   toSessionRelativeFilePath,
 } from "../src/agent/lib/session-file-preview"
 import { setSessionWorkspaceRootAccessor } from "../src/agent/lib/session-workspace-root"
+import { buildToolUiPreviewTarget } from "../src/agent/lib/ui-meta"
 import { useUiStore } from "../src/agent/stores/ui-store"
 import { beforeEach, describe, expect, it } from "vitest"
 
@@ -43,6 +44,16 @@ describe("workspace file path normalization", () => {
   it("leaves relative paths untouched and strips the ./ prefix", () => {
     expect(toSessionRelativeFilePath(SESSION_ID, "output/report.md")).toBe("output/report.md")
     expect(toSessionRelativeFilePath(SESSION_ID, "./output/report.md")).toBe("output/report.md")
+  })
+
+  it("normalizes dot segments before checking workspace boundaries", () => {
+    withWorkspaceRoot(WORKSPACE_ROOT)
+    for (const path of ["./output//draft/../report.md", `${WORKSPACE_ROOT}/output/./report.md`]) {
+      expect(toSessionRelativeFilePath(SESSION_ID, path)).toBe("output/report.md")
+    }
+    expect(toSessionRelativeFilePath(SESSION_ID, "../other/report.md")).toBe(
+      "/root/智能助手工作空间/other/report.md",
+    )
   })
 
   it("keeps paths outside the workspace absolute", () => {
@@ -97,6 +108,32 @@ describe("workspace file path normalization", () => {
 
     expect(useUiStore.getState().artifacts).toHaveLength(1)
     expect(useUiStore.getState().artifacts[0].content).toBe(`第 ${forms.length} 版`)
+  })
+})
+
+describe("Blade UI and file artifacts share file identity", () => {
+  it.each([true, false])("keeps one tab whether UI arrives first: %s", (uiFirst) => {
+    withWorkspaceRoot(WORKSPACE_ROOT)
+    const path = "output/report.html"
+    const file = { type: "html" as const, key: path, title: "report.html", content: "<p>file</p>" }
+    const showUi = (sourcePath: string, call: string) => {
+      const target = buildToolUiPreviewTarget({
+        target: "preview", height: 240, sourcePath,
+      }, call, SESSION_ID)
+      expect(target).not.toBeNull()
+      if (target) useUiStore.getState().pushArtifact(target, "system")
+    }
+    if (!uiFirst) revealWorkspaceArtifact(file, path)
+    showUi(`${WORKSPACE_ROOT}/${path}`, "call-1")
+    if (uiFirst) revealWorkspaceArtifact(file, path)
+    for (const form of [path, `./${path}`, "output/draft/../report.html", `~/智能助手工作空间/${SESSION_ID}/${path}`]) {
+      showUi(form, `call-${form}`)
+    }
+    expect(useUiStore.getState().artifacts).toHaveLength(1)
+    expect(useUiStore.getState().artifacts[0].key).toBe(path)
+
+    showUi(`${WORKSPACE_ROOT}/other/report.html`, "other")
+    expect(useUiStore.getState().artifacts).toHaveLength(2)
   })
 })
 
