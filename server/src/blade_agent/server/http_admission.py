@@ -92,8 +92,34 @@ def worker_count() -> int:
     return value if value > 0 else 1
 
 
+#: 不按 worker 数均分的池。见 ``scaled_limits`` 的说明：这些池的流量按来源
+#: 钉在单个 worker 上，"负载会摊到 N 个 worker"这个均分前提不成立。
+_UNSCALED_POOLS = frozenset({"control"})
+
+
+def _scaled_total(name: str, limit: Limits, count: int) -> int:
+    """单个池在一个 worker 上的实际总量。"""
+    total = limit.total
+    if count > 1 and name not in _UNSCALED_POOLS:
+        total = max(1, total // count)
+    if limit.per_user is not None and total <= limit.per_user:
+        # 闸门不宽于单用户配额时，单个用户凭自己的配额就能占满它，把包括他
+        # 自己在内的请求全部 429（#2719）。抬到刚好宽一格，并说清楚，免得
+        # 运维按自己填的数字去推算实际容量。
+        logger.warning(
+            "admission pool %r total %d is not above its per-user cap %d; "
+            "raising to %d",
+            name,
+            total,
+            limit.per_user,
+            limit.per_user + 1,
+        )
+        total = limit.per_user + 1
+    return total
+
+
 def scaled_limits(workers: int | None = None) -> dict[str, Limits]:
-    """把池总量按 worker 数均分；每用户上限原样保留。
+    """把池总量按 worker 数均分；每用户上限与 ``control`` 池原样保留。
 
     ``HTTPBudgets`` 的计数器在进程内。``total`` 是部署级容量，多 worker 下
     每个进程各有一份，不均分实际容量就会静默放大到 N 倍，限流形同失效。
@@ -107,9 +133,29 @@ def scaled_limits(workers: int | None = None) -> dict[str, Limits]:
     均分的前提是负载会摊到 N 个 worker，而 hash 分流恰恰保证了单个用户不会
     被摊开。``total`` 满足这个前提，``per_user`` 不满足。
 
+    ``control`` 同样不满足。它的流量不带 ``blade_token``，走的是
+    ``nginx.conf.template`` 里 ``map`` 的空值分支 ``"" $remote_addr``——**按
+    来源 IP 钉死**。所以一个来源的并发探测全部落在同一个 worker 上，而这正是
+    这个池的真实流量形态：
+
+    - 容器自己的 docker healthcheck 打 ``127.0.0.1``（``healthcheck.sh``），
+      **整个容器的健康检查恒定同一个 worker**；
+    - 一个 SDK 接入方一次页面加载的多个 ``OPTIONS`` 预检同来源同 worker；
+    - 反向代理 / NAT 后面的一批真实用户共用一个 ``$remote_addr``，同样同 worker。
+
+    把部署级的 8 除成每进程 1，就是让这些成串到达的请求去抢 1 个名额——实测
+    8 worker 下并发 5 个 ``/api/version`` 有 4 个 429，容器自己的 healthcheck
+    被自己的流量挤成 ``curl: (22) ... 429``，进而被判 unhealthy（#2933）。
+
+    代价是部署级实际容量变成 ``8 × worker 数``。这个池装的是健康探测、版本探测、
+    预检和停止端点，都很便宜，且 ``per_user`` 仍然把单个用户摁在 2；Go 网关的
+    ``controlTotal`` 本来也不缩放，不除正好让两侧对齐，单 worker 部署行为不变。
+
     每个池至少留 1，否则 worker 数超过该池容量时会把该池降到 0，导致所有
-    请求被拒而不是均分。``per_user`` 超过所在池的 ``total`` 时自然被它封顶，
-    不需要额外裁剪。
+    请求被拒而不是均分。除此之外还要守住「全局闸门宽于单用户配额」：两者反过来
+    时，单个用户仅凭自己的配额就能占满整个闸门，把包括他自己在内的请求全部
+    429（#2719 线上就是这个形态）。默认值本身满足，这条兜住 env 覆盖写小的
+    情况，并且会记一条 warning——静默抬高运维填的数字会让人查不出实际容量。
     """
     count = workers if workers is not None else worker_count()
     overrides = _env_limit_overrides()
@@ -117,10 +163,8 @@ def scaled_limits(workers: int | None = None) -> dict[str, Limits]:
         name: Limits(overrides.get(name, limit.total), limit.per_user)
         for name, limit in _DEFAULT_LIMITS.items()
     }
-    if count <= 1:
-        return base
     return {
-        name: Limits(total=max(1, limit.total // count), per_user=limit.per_user)
+        name: Limits(total=_scaled_total(name, limit, count), per_user=limit.per_user)
         for name, limit in base.items()
     }
 

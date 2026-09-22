@@ -55,9 +55,10 @@ def test_pool_totals_are_divided_across_workers(monkeypatch: pytest.MonkeyPatch)
     # 池总量是部署级容量，每个进程各持一份，必须均分才不会放大 N 倍。
     # ordinary 是部署级总量 512，同样按 worker 数均分（4 worker 下每进程 128）。
     assert limits["ordinary"].total == 128
-    assert limits["control"].total == 2
     assert limits["auth"].total == 5
     assert limits["transport"].total == 16
+    # control 不均分，理由见 test_control_pool_is_not_divided_across_workers。
+    assert limits["control"].total == 8
 
 
 def test_per_user_limits_survive_the_split(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -77,13 +78,12 @@ def test_per_user_limits_survive_the_split(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_pool_totals_never_scale_to_zero(monkeypatch: pytest.MonkeyPatch) -> None:
-    # worker 数超过 control 池的容量时，整除会得到 0，那样所有请求都会被拒，
+    # worker 数超过某个池的容量时，整除会得到 0，那样所有请求都会被拒，
     # 而不是被均分。每个池至少留 1。
     monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "32")
     limits = scaled_limits()
-    assert limits["control"].total == 1
+    assert limits["auth"].total == 1
     assert all(limit.total >= 1 for limit in limits.values())
-    # per_user 超过所在池的 total 时由 total 封顶，不需要额外裁剪。
     assert limits["control"].per_user == 2
 
 
@@ -131,28 +131,119 @@ def test_admission_limits_env_ignores_unusable_entries(
     assert limits["transport"].total == 64
 
 
+@pytest.mark.parametrize(
+    "pool", sorted(n for n, lim in _DEFAULT_LIMITS.items() if lim.per_user is not None)
+)
 def test_admission_limits_keep_room_above_the_per_user_cap(
+    monkeypatch: pytest.MonkeyPatch, pool: str
+) -> None:
+    """任何 worker 数下，全局闸门都必须比单用户配额宽。
+
+    线上实测就是这个关系反了：ordinary 总量被均分成 16、per_user 是 20，
+    单个用户能占满整个部署的闸门，把自己和所有人的请求都变成 429（#2719）。
+    control 也踩过同一个形态：8 worker 下被除成 1，低于自己的 per_user 2，
+    容器 healthcheck 被匿名探测挤成 429（#2933）。
+
+    所以这里按池参数化，覆盖每一个设了 per_user 的池——上一版只断言了
+    ordinary，control 的同款缺陷才会在生产上待到 #2933 才被发现。worker 数
+    也取到 32：均分后低于 per_user 时由下限兜住，不再有"已知边界"。
+    """
+    limit = _DEFAULT_LIMITS[pool]
+    assert limit.per_user is not None
+    for workers in (1, 2, 4, 8, 16, 32):
+        monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", str(workers))
+        scaled = scaled_limits()[pool]
+        assert scaled.per_user == limit.per_user
+        assert scaled.total > scaled.per_user, (pool, workers, scaled)
+
+
+def test_control_pool_is_not_divided_across_workers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """在支持的 worker 范围内，全局闸门必须比单用户配额宽。
+    """control 池不随 worker 数缩小。
 
-    线上实测就是这个关系反了：ordinary 总量被均分成 16，而 per_user 是 20，
-    于是单个用户能占满整个部署的闸门，把自己和所有人的请求都变成 429。
-
-    边界：ordinary 部署级总量 512、per_user 32，所以 16 worker 时两者相等
-    （512/16 = 32），17 worker 起 total 会小于 per_user。超过 16 worker 必须
-    同步调大 BLADE_AGENT_HTTP_ADMISSION_LIMITS 的 ordinary，否则旧缺陷重现。
+    健康探测和匿名探测都不带 blade_token，nginx 一致性 hash 的 key 为空，
+    整个部署的这类请求恒定落在同一个 worker 上——均分的前提不成立。线上
+    8 worker 下 control 被除成 1，容器自己的 docker healthcheck 被并发的
+    /api/version 挤成 429（#2933）。Go 网关的 controlTotal 本来就不缩放。
     """
-    ordinary = _DEFAULT_LIMITS["ordinary"]
-    assert ordinary.per_user is not None
-    for workers in (1, 2, 4, 8):
+    for workers in (1, 2, 4, 8, 16, 32):
         monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", str(workers))
-        scaled = scaled_limits()["ordinary"]
-        assert scaled.per_user == ordinary.per_user
-        assert scaled.total > scaled.per_user, (workers, scaled)
-    # 已知边界：16 worker 时相等，此时仍能拦住单用户占满全局。
-    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "16")
-    assert scaled_limits()["ordinary"].total == ordinary.per_user
+        assert scaled_limits()["control"].total == _DEFAULT_LIMITS["control"].total
+
+
+def test_health_probe_survives_a_burst_of_anonymous_probes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """并发的匿名探测不能把容器自己的健康检查挤掉。
+
+    healthcheck.sh 打的 /api/health、/api/version、/healthz 同属 control 池，
+    而它们都不带 blade_token，nginx 一致性 hash 会把整个部署的这类请求送到
+    同一个 worker。生产 8 worker 下 control 被除成 1，于是并发 5 个
+    /api/version 就有 4 个 429，healthcheck.sh 退出码 22，容器被判 unhealthy
+    （#2933）。这里按同样的形态压：先占满一批名额，healthcheck 那一个仍要拿到。
+    """
+    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "8")
+    pools = HTTPBudgets()
+    probes = [pools.begin("control", "other") for _ in range(4)]
+    try:
+        assert all(probes), "并发匿名探测本身就不该被拒"
+        healthcheck = pools.begin("control", "other")
+        assert healthcheck is not None, "健康检查被匿名探测挤掉了"
+        healthcheck.close()
+    finally:
+        for lease in probes:
+            if lease is not None:
+                lease.close()
+        pools.flush_rejections()
+
+
+def test_env_override_cannot_push_a_pool_below_its_per_user_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """部署级覆盖写太小时，下限仍要守住闸门宽于单用户配额。
+
+    覆盖是运维动作，填错一个数不应该让单用户重新能占满全局闸门。
+    """
+    monkeypatch.delenv("BLADE_AGENT_PYTHON_WORKERS", raising=False)
+    monkeypatch.setenv("BLADE_AGENT_HTTP_ADMISSION_LIMITS", "ordinary=4,control=1")
+
+    limits = scaled_limits()
+
+    assert limits["ordinary"].total == 33  # per_user 32
+    assert limits["control"].total == 3  # per_user 2
+
+
+def test_raising_a_too_small_override_is_logged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """抬高运维填小的数字必须留痕。
+
+    静默抬高会让人按自己填的数字去推算实际容量，查起来对不上。
+    """
+    monkeypatch.delenv("BLADE_AGENT_PYTHON_WORKERS", raising=False)
+    monkeypatch.setenv("BLADE_AGENT_HTTP_ADMISSION_LIMITS", "control=1")
+
+    with caplog.at_level("WARNING", logger="blade_agent.server.http_admission"):
+        assert scaled_limits()["control"].total == 3
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert any(
+        "'control'" in message and "per-user cap" in message for message in messages
+    ), messages
+
+
+def test_no_warning_when_defaults_already_satisfy_the_invariant(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """默认值本来就满足，不该每次取限额都刷一条 warning。"""
+    monkeypatch.delenv("BLADE_AGENT_HTTP_ADMISSION_LIMITS", raising=False)
+    monkeypatch.setenv("BLADE_AGENT_PYTHON_WORKERS", "8")
+
+    with caplog.at_level("WARNING", logger="blade_agent.server.http_admission"):
+        scaled_limits()
+
+    assert not caplog.records
 
 
 # --------------------------------------------------------------------------
