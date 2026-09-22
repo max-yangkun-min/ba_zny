@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useChatStore, useSessionStore } from "#blade-agent-ui"
 import { ChatInput, ChatView, type ChatViewProps } from "#blade-agent-ui/components/chat"
 import {
@@ -14,7 +14,6 @@ import {
   sendBrowserExtensionMessage,
   setExtensionServerUrl,
   subscribeExtensionStateChanged,
-  updateCurrentGroupAssistantSession,
   type BrowserExtensionSession,
   type BrowserMessageOptions,
   type BrowserPageContext,
@@ -39,6 +38,7 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
   const [notice, setNotice] = useState<string | null>(null)
   const [isSendingFirstMessage, setIsSendingFirstMessage] = useState(false)
   const [isAuthBusy, setIsAuthBusy] = useState(false)
+  const refreshSequence = useRef(0)
   const registerCreatedSession = useSessionStore((state) => state.registerCreatedSession)
   const upsertSession = useSessionStore((state) => state.upsertSession)
   const setActiveSession = useSessionStore((state) => state.setActiveSession)
@@ -48,11 +48,13 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
   const setStreaming = useChatStore((state) => state.setStreaming)
 
   const refreshShellState = useCallback(async () => {
-    const [state, page, context] = await Promise.all([
+    const sequence = ++refreshSequence.current
+    const [state, page] = await Promise.all([
       getExtensionState(),
       getCurrentPageContext(),
-      getCurrentGroupAssistantContext(),
     ])
+    const context = await getCurrentGroupAssistantContext(page)
+    if (sequence !== refreshSequence.current) return { state, page, context }
     setExtensionState(state)
     setCurrentPage(page)
     setGroupContext(context)
@@ -67,6 +69,7 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
       }
       setSessionId(context.sessionId)
     } else {
+      // An unrelated page has no group context. Never retain another page's conversation.
       setSessionId(null)
     }
     return { state, page, context }
@@ -81,6 +84,7 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
       void refreshShellState().catch(() => {})
     }, 1500)
     return () => {
+      ++refreshSequence.current
       unsubscribe()
       window.clearInterval(timer)
     }
@@ -92,7 +96,9 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
     setIsSendingFirstMessage(true)
     let optimisticSessionId: string | null = null
     try {
-      const context = groupContext || (await getCurrentGroupAssistantContext())
+      const current = await getCurrentPageContext()
+      if (current.tabId !== currentPage?.tabId) throw new Error("网页已切换，请在当前网页重新操作")
+      const context = await getCurrentGroupAssistantContext(current)
       if (!context?.groupId || !context.activeTabId) {
         throw new Error("请先在当前网页点击 Blade Agent 图标打开助手")
       }
@@ -124,8 +130,7 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
       setGroupContext((current) =>
         current?.groupId === context.groupId ? { ...current, sessionId: session.id } : current,
       )
-      await updateCurrentGroupAssistantSession(context.groupId, session.id)
-      await bindCurrentTab(session.id)
+      await bindCurrentTab(session.id, context.activeTabId)
       const taskText = typeof message === "string" ? message : Array.isArray(message) ? message.map((part) => "text" in part ? part.text : "").join(" ") : ""
       await nameTaskGroup(taskText)
       await sendBrowserExtensionMessage(session.id, message, { model: options.model })
@@ -152,20 +157,20 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
     registerCreatedSession,
     setActiveSession,
     setStreaming,
-    groupContext,
+    currentPage?.tabId,
   ])
 
   const beforeSend = useCallback(
     async (content: Parameters<NonNullable<ChatViewProps["onBeforeSend"]>>[0]) => {
-      const context = await getCurrentGroupAssistantContext()
+      const context = await getCurrentGroupAssistantContext(await getCurrentPageContext())
       if (!context?.sessionId || context.sessionId !== sessionId) throw new Error("当前标签已离开此任务，请在所属任务组内继续")
       if (context?.controlPaused) throw new Error("你正在操作网页，请先点击「助手继续」")
       if (sessionId) {
-        await bindCurrentTab(sessionId)
+        await bindCurrentTab(sessionId, currentPage?.tabId)
       }
       return content
     },
-    [sessionId],
+    [sessionId, currentPage?.tabId],
   )
 
   const login = useCallback(async () => {
@@ -181,7 +186,7 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
         restored.context?.tabIds.includes(restored.page.tabId) &&
         restored.state.bindings?.[String(restored.page.tabId)] !== restoredSessionId
       ) {
-        await bindCurrentTab(restoredSessionId)
+        await bindCurrentTab(restoredSessionId, restored.page.tabId)
         setExtensionState((state) =>
           state
             ? {
@@ -237,10 +242,14 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
 
   const continueOnCurrentPage = useCallback(async () => {
     if (!sessionId) return
-    await bindCurrentTab(sessionId)
-    await refreshShellState()
-    setNotice("已切换到当前页面继续")
-  }, [refreshShellState, sessionId])
+    try {
+      await bindCurrentTab(sessionId, currentPage?.tabId)
+      await refreshShellState()
+      setNotice("已切换到当前页面继续")
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "切换网页失败")
+    }
+  }, [refreshShellState, sessionId, currentPage?.tabId])
 
   const changeControl = async (action: "pauseControl" | "resumeControl" | "endConversation") => {
     setIsControlBusy(true)
@@ -355,7 +364,7 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
           <main className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 bg-muted/15 px-5 text-center text-sm text-muted-foreground">
             <div className="grid max-w-[280px] gap-2 rounded-lg border bg-card px-4 py-4 shadow-sm">
               <div className="text-sm font-semibold text-foreground">
-                {boundTabIds.length > 0 ? "这个对话正在另一页继续" : "当前网页还没有连接到这个对话"}
+                {boundTabIds.length > 0 ? "这个对话关联的是其他网页" : "当前网页还没有连接到这个对话"}
               </div>
               <div className="text-xs leading-5">为避免操作到错误网页，请确认后再在当前网页继续。</div>
               <button

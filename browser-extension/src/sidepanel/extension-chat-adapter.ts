@@ -24,6 +24,7 @@ export interface BrowserExtensionSession {
 
 export interface BrowserPageContext {
   tabId?: number
+  windowId?: number
   groupId?: string | number
   title?: string
   url?: string
@@ -114,13 +115,22 @@ export async function setExtensionServerUrl(serverUrl: string): Promise<void> {
   await sendToBackground({ type: "sidepanel:setServerUrl", serverUrl })
 }
 
-export async function bindCurrentTab(sessionId: string): Promise<BindCurrentTabResult> {
-  return sendToBackground<BindCurrentTabResult>({ type: "sidepanel:bindCurrentTab", sessionId })
+export async function bindCurrentTab(sessionId: string, expectedTabId?: number): Promise<BindCurrentTabResult> {
+  const page = await getCurrentPageContext()
+  if (page.tabId === undefined || (expectedTabId !== undefined && page.tabId !== expectedTabId)) {
+    throw new Error("网页已切换，请在当前网页重新操作")
+  }
+  return sendToBackground<BindCurrentTabResult>({
+    type: "sidepanel:bindCurrentTab", sessionId, tabId: page.tabId, windowId: page.windowId,
+  })
 }
 
-export async function getCurrentGroupAssistantContext(): Promise<GroupAssistantContext | null> {
+export async function getCurrentGroupAssistantContext(page: BrowserPageContext): Promise<GroupAssistantContext | null> {
+  if (page.tabId === undefined) return null
   const response = await sendToBackground<{ context?: GroupAssistantContext | null }>({
     type: "sidepanel:getGroupAssistantContext",
+    tabId: page.tabId,
+    windowId: page.windowId,
   })
   return response.context || null
 }
@@ -138,7 +148,7 @@ export async function updateCurrentGroupAssistantSession(
 }
 
 export async function changeBrowserControl(action: "pauseControl" | "resumeControl" | "endConversation"): Promise<void> {
-  await sendToBackground({ type: `browser:${action}` })
+  await sendToBackground({ type: `browser:${action}`, ...await getCurrentPageContext() })
 }
 
 export async function unbindSession(sessionId: string): Promise<void> {
@@ -146,7 +156,9 @@ export async function unbindSession(sessionId: string): Promise<void> {
 }
 
 export async function getCurrentPageContext(): Promise<BrowserPageContext> {
-  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true })
+  // In a side-panel document currentWindow is its owner, even while another window is focused.
+  // The service worker cannot infer this window, so carry the resolved IDs in its messages.
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
   let domain = ""
   if (tab?.url) {
     try {
@@ -157,6 +169,7 @@ export async function getCurrentPageContext(): Promise<BrowserPageContext> {
   }
   return {
     tabId: tab?.id,
+    windowId: tab?.windowId,
     title: tab?.title || "",
     url: tab?.url || "",
     domain,
@@ -220,6 +233,7 @@ export async function sendBrowserExtensionMessage(
 ): Promise<void> {
   await sendToBackground({
     type: "sidepanel:sendMessage",
+    ...await getCurrentPageContext(),
     sessionId,
     message,
     model: cleanModelOption(options.model),
@@ -255,14 +269,14 @@ async function extensionFetch<T = unknown>(path: string, init: RequestInit = {})
 }
 
 export async function nameTaskGroup(title: string): Promise<void> {
-  await sendToBackground({ type: "browser:nameTaskGroup", title })
+  await sendToBackground({ type: "browser:nameTaskGroup", ...await getCurrentPageContext(), title })
 }
 
 export async function sendBrowserCommand(event: string, payload: Record<string, unknown>, send: () => Promise<Record<string, unknown>>): Promise<Record<string, unknown>> {
   if (event === "chat:queue:list") return send()
   if (event !== "chat:send" && event !== "chat:append" && !event.startsWith("chat:queue:")) return send()
   const response = await sendToBackground<{ ack: Record<string, unknown> }>({
-    type: "sidepanel:command", event, payload,
+    type: "sidepanel:command", event, payload, ...await getCurrentPageContext(),
   })
   return response.ack
 }

@@ -45,7 +45,7 @@ test('background pause/resume retains session, reloads page and fails closed', a
   let sessionStatus = "interrupted";
   let activeTabId = 1;
   const groupIds = new Map([[1, 7], [2, 7]]);
-  const tab = (id) => ({ id, groupId: groupIds.get(id) ?? -1, windowId: 1, title: '表单', url: 'http://page.test/' });
+  const tab = (id) => ({ id, active: id === activeTabId, groupId: groupIds.get(id) ?? -1, windowId: 1, title: '表单', url: 'http://page.test/' });
   const runtime = { onMessage: event(), sendMessage: async () => {}, getPlatformInfo: async () => ({ os: 'mac' }) };
   globalThis.chrome = {
     storage: { local, session }, runtime,
@@ -95,7 +95,7 @@ test('background pause/resume retains session, reloads page and fails closed', a
     }
   };
   await import('../background.js');
-  const call = (message, tabId = activeTabId) => new Promise((resolve) => runtime.onMessage.listeners[0](message, { tab: tab(tabId) }, resolve));
+  const call = (message, tabId = activeTabId) => new Promise((resolve) => runtime.onMessage.listeners[0]({ tabId, windowId: 1, ...message }, { tab: tab(tabId) }, resolve));
   const execute = (tabId, action = 'scroll') => socket.onmessage({ data: JSON.stringify({ type: 'execute', id: 'cmd', action, tab_id: tabId, args: { y: 300 } }) });
   await new Promise((resolve) => setImmediate(resolve));
   // Native new-tab events may carry an opener even though no page initiated

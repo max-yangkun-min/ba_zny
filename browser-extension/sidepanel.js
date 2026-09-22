@@ -59,7 +59,7 @@ function configureBaClient(serverUrl) {
 }
 
 async function getCurrentTab() {
-  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   return tab;
 }
 
@@ -180,7 +180,8 @@ function startMessagePolling(sessionId) {
 }
 
 async function bindCurrentTab(sessionId) {
-  const result = await sendToBackground({ type: "sidepanel:bindCurrentTab", sessionId });
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const result = await sendToBackground({ type: "sidepanel:bindCurrentTab", sessionId, tabId: tab?.id, windowId: tab?.windowId });
   boundTabId = result?.tabId || null;
   continueOnPageButton.hidden = true;
   stopControlButton.hidden = !boundTabId;

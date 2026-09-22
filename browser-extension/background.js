@@ -489,10 +489,18 @@ async function ensureGroupAssistantContext(tab) {
   return context;
 }
 
-async function getCurrentGroupAssistantContext() {
-  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-  if (!tab?.id) return null;
+async function getSidePanelTab(tabId, windowId) {
+  if (!Number.isInteger(tabId) || !Number.isInteger(windowId)) throw new Error("无法确定助手所在的网页，请重新打开助手");
+  const tab = await chrome.tabs.get(tabId);
+  if (!tab.active || tab.windowId !== windowId) throw new Error("网页已切换，请在当前网页重新操作");
+  return tab;
+}
+
+async function getCurrentGroupAssistantContext(tabId, windowId) {
   await scopeChanges;
+  // Closing/moving a page during refresh is normal; explicit actions still report an error.
+  const tab = await getSidePanelTab(tabId, windowId).catch(() => null);
+  if (!tab) return null;
   await syncTabMembership(tab.id);
   await loadGroupAssistantContexts();
   const groupId = tabToAssistantGroup[tab.id];
@@ -1423,7 +1431,9 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     if (["STOP_AGENT", "HUMAN_TAKEOVER", "browser:pauseControl", "browser:resumeControl", "browser:endConversation"].includes(msg.type)) {
-      const tab = sender.tab || (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
+      const tab = sender.tab || (msg.type.startsWith("browser:")
+        ? await getSidePanelTab(msg.tabId, msg.windowId)
+        : (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]);
       if (!tab?.id) throw new Error("无法识别当前页面");
       if (msg.type === "browser:resumeControl") {
         await resumeBrowserControl(tab.id);
@@ -1568,7 +1578,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       sendResponse({ success: true, sessionId });
     } else if (msg.type === "sidepanel:sendMessage" || msg.type === "sidepanel:command") {
       await scopeChanges;
-      const context = await getCurrentGroupAssistantContext();
+      const context = await getCurrentGroupAssistantContext(msg.tabId, msg.windowId);
       const sessionId = msg.type === "sidepanel:command" ? msg.payload?.session_id : msg.sessionId;
       if (!context?.sessionId || context.sessionId !== sessionId) throw new Error("当前页面已不属于此任务");
       const tabId = context.activeTabId;
@@ -1590,24 +1600,24 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       });
       sendResponse({ success: true, ack });
     } else if (msg.type === "sidepanel:bindCurrentTab") {
-      const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      const tab = await getSidePanelTab(msg.tabId, msg.windowId);
       if (!tab?.id || !msg.sessionId) throw new Error("无法绑定当前页面");
       await loadGroupAssistantContexts();
       assertControlAllowed(tab.id);
       await bindSessionToTab(tab.id, msg.sessionId, tab);
       sendResponse({ success: true, tabId: tab.id, title: tab.title, url: tab.url, connected: wsState === "connected" });
     } else if (msg.type === "browser:nameTaskGroup") {
-      const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      const tab = await getSidePanelTab(msg.tabId, msg.windowId);
       await nameTaskGroup(tab?.id, msg.title);
       sendResponse({ success: true });
     } else if (msg.type === "sidepanel:getGroupAssistantContext") {
-      const context = await getCurrentGroupAssistantContext();
+      const context = await getCurrentGroupAssistantContext(msg.tabId, msg.windowId);
       sendResponse({ success: true, context });
     } else if (msg.type === "sidepanel:updateGroupAssistantSession") {
       const context = await updateGroupAssistantSession(msg.groupId, msg.sessionId);
       sendResponse({ success: true, context });
     } else if (msg.type === "sidepanel:getTabAssistantContext") {
-      const context = await getCurrentGroupAssistantContext();
+      const context = await getCurrentGroupAssistantContext(msg.tabId, msg.windowId);
       sendResponse({ success: true, context });
     } else if (msg.type === "sidepanel:updateTabAssistantSession") {
       const current = await getGroupAssistantContextForTab(msg.tabId);

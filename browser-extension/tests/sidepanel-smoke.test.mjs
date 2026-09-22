@@ -469,7 +469,7 @@ assert.match(
 );
 assert.match(
   sidepanelReactTsx,
-  /sendFirstMessage[\s\S]*createBrowserExtensionSession[\s\S]*updateCurrentGroupAssistantSession[\s\S]*bindCurrentTab[\s\S]*sendBrowserExtensionMessage/s,
+  /sendFirstMessage[\s\S]*createBrowserExtensionSession[\s\S]*bindCurrentTab[\s\S]*sendBrowserExtensionMessage/s,
   "React sidepanel should create the BA session only when the first message is sent, then bind and send",
 );
 assert.match(
@@ -514,7 +514,7 @@ assert.doesNotMatch(
 );
 assert.match(
   sidepanelReactTsx,
-  /login[\s\S]*bindCurrentTab\(restoredSessionId\)[\s\S]*setSessionId\(restoredSessionId\)/,
+  /login[\s\S]*bindCurrentTab\(restoredSessionId, restored.page.tabId\)[\s\S]*setSessionId\(restoredSessionId\)/,
   "React sidepanel login should restore the current page conversation instead of showing a continue interstitial",
 );
 assert.match(
@@ -544,7 +544,7 @@ assert.doesNotMatch(
 );
 assert.match(
   sidepanelReactTsx,
-  /这个对话正在另一页继续[\s\S]*在当前网页继续/,
+  /这个对话关联的是其他网页[\s\S]*在当前网页继续/,
   "React sidepanel should hide the active chat on unrelated pages and require explicit continue with product-language copy",
 );
 assert.doesNotMatch(

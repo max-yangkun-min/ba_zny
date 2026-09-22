@@ -237,7 +237,7 @@ test("unpacked extension preserves conversation through native takeover and resu
     await panel.goto(`chrome-extension://${new URL(worker.url()).host}/popup.html`);
     await page.bringToFront();
     const stopsBeforePanel = requests.filter((r) => r.path.endsWith("/stop")).length;
-    const panelSend = panel.evaluate(() => chrome.runtime.sendMessage({ type: "sidepanel:command", event: "chat:send", payload: { session_id: "original", message: "继续核对", queue_when_running: true } })).catch(() => null);
+    const panelSend = panel.evaluate(async () => { const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }); return chrome.runtime.sendMessage({ tabId: tab.id, windowId: tab.windowId, type: "sidepanel:command", event: "chat:send", payload: { session_id: "original", message: "继续核对", queue_when_running: true } }); }).catch(() => null);
     await expect.poll(() => Boolean(acknowledgePanelSend)).toBe(true);
     await panel.close();
     await panelSend;
