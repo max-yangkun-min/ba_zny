@@ -1884,22 +1884,38 @@ class RegisterSessionRequest(BaseModel):
 async def list_project_sessions(
     project_id: int, user_id: str = Depends(get_current_user_id)
 ):
+    # 整段搬进线程：成员校验、会话列表、每条会话的运行态查询和 owner 名字全是
+    # 同步查库，留在事件循环上会把该 worker 的并发度压成 1——实测生产上串行
+    # 47ms 的请求，6 个并发（侧栏按项目数扇出就是这个形态）各自涨到 300ms+，
+    # 期间该 worker 的其他请求、WebSocket 推送和 agent 调度一起停摆。
+    return await asyncio.to_thread(_collect_project_sessions, project_id, user_id)
+
+
+def _collect_project_sessions(project_id: int, user_id: str) -> list[dict]:
     project = _get_project_or_404(project_id, user_id)
     store = get_agent_board_store()
     engine = get_engine()
     user_db = get_user_db()
-    name_cache: dict[str, tuple[str | None, str | None]] = {}
 
-    def names(uid: str) -> tuple[str | None, str | None]:
-        if uid not in name_cache:
-            u = user_db.get_by_id(uid)
-            name_cache[uid] = (u.username, u.display_name) if u else (None, None)
-        return name_cache[uid]
+    sessions = store.list_sessions(project_id)
+    linked_by_id = {
+        session.session_id: engine.session_manager.index.get(session.session_id)
+        for session in sessions
+    }
+    # owner 名字一次查完，和同文件的 list_projects 保持同一种写法。逐个
+    # get_by_id 在多人协作项目里是 N+1，而 get_by_ids 本来就有。
+    owners_by_id = user_db.get_by_ids(
+        {
+            linked.user_id
+            for linked in linked_by_id.values()
+            if linked is not None and linked.user_id is not None
+        }
+    )
 
     result = []
-    for session in store.list_sessions(project_id):
+    for session in sessions:
         data = asdict(session)
-        linked_session = engine.session_manager.index.get(session.session_id)
+        linked_session = linked_by_id[session.session_id]
         intent = (linked_session.intent or "").strip() if linked_session else ""
         if intent:
             data["label"] = intent
@@ -1933,9 +1949,9 @@ async def list_project_sessions(
         # origin_session_id 会在改派给人时被清空，两者都会让历史会话掉出这棵树。
         owner_id = linked_session.user_id if linked_session else None
         data["owner_user_id"] = owner_id
-        username, display_name = names(owner_id) if owner_id is not None else (None, None)
-        data["owner_username"] = username
-        data["owner_display_name"] = display_name
+        owner = owners_by_id.get(owner_id) if owner_id is not None else None
+        data["owner_username"] = owner.username if owner else None
+        data["owner_display_name"] = owner.display_name if owner else None
         result.append(data)
     return result
 
