@@ -21,6 +21,7 @@ import (
 
 	bladeauth "github.com/blade-hq/blade-oauth/sdk/go"
 
+	"github.com/blade-hq/blade-agent/ba/internal/accesslog"
 	"github.com/blade-hq/blade-agent/ba/internal/admission"
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/config"
@@ -529,6 +530,7 @@ func goHandlerIn(table []route, r *http.Request) http.Handler {
 				for name, value := range values {
 					r.SetPathValue(name, value)
 				}
+				accesslog.SetRoute(r.Context(), candidate.path)
 				return candidate.handler
 			}
 		}
@@ -1202,12 +1204,12 @@ func Run(args []string) error {
 		// Python fallback, so every request is counted exactly once no matter
 		// which layer answers it. Placing it inside the router would leave
 		// forwarded requests invisible on the Go side.
-		Handler: metrics.Middleware(markBackend(gatewayCORS(
+		Handler: accesslog.Middleware(metrics.Middleware(markBackend(gatewayCORS(
 			visits.Gateway(
 				visitsService,
 				routerWithOwner(activeRoutes, fallback, !publicSharingEnabled, sessionOwnerProxy),
 			),
-		))),
+		)))),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errCh := make(chan error, 1)

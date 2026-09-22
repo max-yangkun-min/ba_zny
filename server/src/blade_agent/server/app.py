@@ -18,6 +18,7 @@ from typing import Any, TypedDict
 import socketio
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import Headers
@@ -41,6 +42,7 @@ from blade_agent.services.license_client import close_license_client
 
 from .admin_dashboard import rollup as admin_trends_rollup
 from .api_key_middleware import ApiKeyAuthMiddleware, run_flush_loop
+from .http_access import HTTPAccessLog
 from .backend_marker import BackendMarker
 from .auth_bridge_admission import AuthBridgeAdmission
 from .http_admission import HTTPAdmission, HTTPBudgets, overload_response
@@ -1024,7 +1026,7 @@ def create_app(
         "allow_credentials": True,
         "allow_methods": ["*"],
         "allow_headers": ["*"],
-        "expose_headers": ["Retry-After", "X-Blade-Appmirrord-Recovery"],
+        "expose_headers": ["Retry-After", "X-Blade-Appmirrord-Recovery", "X-Request-ID"],
     }
     app.add_middleware(CORSMiddleware, **cors_options)
     http_budgets = HTTPBudgets()
@@ -1343,6 +1345,6 @@ def create_app(
     # HTTPMetrics 也放在这一层,而不是 FastAPI 的 add_middleware:Socket.IO 的 HTTP
     # 轮询由上面的 asgi_app 直接分发、根本不进 FastAPI 中间件链,注册在里层会把最繁忙的
     # 一类长轮询流量整类漏掉,而接口本身不报错、只是数字偏小。放在最外层每种请求恰好记一次。
-    return BackendMarker(HTTPMetrics(AppDomainOriginGuard(HTTPAdmission(
+    return BackendMarker(HTTPAccessLog(HTTPMetrics(AppDomainOriginGuard(HTTPAdmission(
         asgi_app, budgets=http_budgets, rejection_app=admission_rejection, socketio_only=True,
-    ))))  # type: ignore[return-value]
+    )))))  # type: ignore[return-value]

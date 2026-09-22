@@ -45,7 +45,7 @@ async def exchange_code(
         response = await client.post(
             "/api/auth/sdk/token",
             json={"code": code, "state": state, "client_origin": client_origin},
-            headers={"Origin": client_origin},
+            headers={"Origin": client_origin, "X-Blade-Client": "agent-kit-python"},
         )
     try:
         payload = response.json()

@@ -21,6 +21,7 @@ class RestClient:
                 timeout=self._timeout,
                 headers={
                     "Accept": "application/json",
+                    "X-Blade-Client": "agent-kit-python",
                     "Authorization": f"Bearer {self._token}",
                 },
             )

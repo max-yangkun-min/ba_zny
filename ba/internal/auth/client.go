@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/blade-hq/blade-agent/ba/internal/accesslog"
 	"github.com/blade-hq/blade-agent/ba/internal/admission"
 )
 
@@ -122,6 +123,7 @@ func (c *Client) userID(ctx context.Context, r *http.Request, allowQueryToken bo
 	if origin := r.Header.Get("Origin"); origin != "" {
 		req.Header.Set("Origin", origin)
 	}
+	req.Header.Set("X-Request-ID", r.Header.Get("X-Request-ID"))
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return "", &UpstreamError{Status: http.StatusBadGateway}
@@ -145,6 +147,7 @@ func (c *Client) userID(ctx context.Context, r *http.Request, allowQueryToken bo
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil || payload.UserID == "" {
 		return "", &UpstreamError{Status: http.StatusBadGateway}
 	}
+	accesslog.SetIdentity(r.Context(), payload.UserID, "bridge")
 	if !admission.AdmitVerifiedUser(r.Context(), payload.UserID) {
 		return "", &UpstreamError{
 			Status: http.StatusTooManyRequests,

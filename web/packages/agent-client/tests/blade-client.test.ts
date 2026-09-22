@@ -21,6 +21,7 @@ describe("BladeClient 鉴权通道", () => {
   it("通过会话资源搜索自己拥有的对话和文件", async () => {
     const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
       expect(new Headers(init?.headers).get("authorization")).toBe("Bearer pat-test")
+      expect(new Headers(init?.headers).get("x-blade-client")).toMatch(/^agent-client\//)
       return Response.json({ items: [], truncated: false, indexing: true })
     })
     const client = new BladeClient({
@@ -42,7 +43,11 @@ describe("BladeClient 鉴权通道", () => {
     let apiAttempts = 0
     const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
-      if (url.endsWith("/api/auth/refresh")) return new Response(null, { status: 204 })
+      if (url.endsWith("/api/auth/refresh")) {
+        expect(new Headers(init?.headers).get("x-blade-client")).toMatch(/^agent-client\//)
+        expect(new Headers(init?.headers).has("authorization")).toBe(false)
+        return new Response(null, { status: 204 })
+      }
       apiAttempts += 1
       const headers = new Headers(init?.headers)
       expect(headers.has("authorization")).toBe(false)
@@ -161,3 +166,12 @@ describe("host command transport", () => {
     expect(socket).not.toHaveBeenCalled()
   })
 })
+
+ it("不会向外部地址发送平台客户端标识", async () => {
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      expect(new Headers(init?.headers).has("x-blade-client")).toBe(false)
+      return new Response(null, { status: 204 })
+    })
+    const client = new BladeClient({ baseUrl: "https://blade.example.com", fetchImpl })
+    await client.fetch("GET", "https://external.example.com/public")
+  })

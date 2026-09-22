@@ -90,6 +90,7 @@ func New() (*Client, error) {
 		SetBaseURL(url).
 		SetHeader("Authorization", "Bearer "+token).
 		SetHeader("Accept", "application/json").
+		SetHeader("X-Blade-Client", "blade-cli").
 		SetTimeout(30 * time.Second)
 	return &Client{URL: url, Token: token, rest: r}, nil
 }
@@ -104,6 +105,7 @@ func NewWith(url, token string) (*Client, error) {
 		SetBaseURL(url).
 		SetHeader("Authorization", "Bearer "+token).
 		SetHeader("Accept", "application/json").
+		SetHeader("X-Blade-Client", "blade-cli").
 		SetTimeout(30 * time.Second)
 	return &Client{URL: url, Token: token, rest: r}, nil
 }
@@ -204,6 +206,7 @@ func (c *Client) getToWriterWithTimeout(
 			SetBaseURL(c.URL).
 			SetHeader("Authorization", "Bearer "+c.Token).
 			SetHeader("Accept", "application/json").
+			SetHeader("X-Blade-Client", "blade-cli").
 			SetTimeout(timeout)
 	}
 	req := rest.R().SetDoNotParseResponse(true)
@@ -262,6 +265,7 @@ func (c *Client) PostWithTimeoutHeaders(path string, body any, out any, timeout 
 		SetBaseURL(c.URL).
 		SetHeader("Authorization", "Bearer "+c.Token).
 		SetHeader("Accept", "application/json").
+		SetHeader("X-Blade-Client", "blade-cli").
 		SetTimeout(timeout)
 	req := rest.R().SetBody(body).SetHeader("Content-Type", "application/json")
 	for k, v := range headers {
@@ -281,6 +285,7 @@ func (c *Client) PutRaw(path string, body []byte, out any) error {
 		SetBaseURL(c.URL).
 		SetHeader("Authorization", "Bearer "+c.Token).
 		SetHeader("Accept", "application/json").
+		SetHeader("X-Blade-Client", "blade-cli").
 		SetTimeout(10 * time.Minute)
 	req := rest.R().
 		SetBody(body).
@@ -301,6 +306,7 @@ func (c *Client) PostWithTimeout(path string, body any, out any, timeout time.Du
 		SetBaseURL(c.URL).
 		SetHeader("Authorization", "Bearer "+c.Token).
 		SetHeader("Accept", "application/json").
+		SetHeader("X-Blade-Client", "blade-cli").
 		SetTimeout(timeout)
 	req := rest.R().SetBody(body).SetHeader("Content-Type", "application/json")
 	if out != nil {
@@ -324,6 +330,7 @@ func (c *Client) PostMultipart(
 		SetBaseURL(c.URL).
 		SetHeader("Authorization", "Bearer "+c.Token).
 		SetHeader("Accept", "application/json").
+		SetHeader("X-Blade-Client", "blade-cli").
 		SetTimeout(timeout)
 	req := rest.R().SetFileReader(fieldName, fileName, bytes.NewReader(data))
 	for k, v := range query {
@@ -369,6 +376,7 @@ func (c *Client) PostMultipartFiles(
 		SetBaseURL(c.URL).
 		SetHeader("Authorization", "Bearer "+c.Token).
 		SetHeader("Accept", "application/json").
+		SetHeader("X-Blade-Client", "blade-cli").
 		SetTimeout(timeout)
 	req := rest.R().SetBody(bodyReader).SetHeader("Content-Type", contentType)
 	for key, value := range query {

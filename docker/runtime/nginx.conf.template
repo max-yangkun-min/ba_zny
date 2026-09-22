@@ -10,10 +10,53 @@ http {
     include /etc/nginx/mime.types;
     default_type application/octet-stream;
 
-    log_format blade_agent '$remote_addr - $remote_user [$time_local] "$request" '
-                           '$status $body_bytes_sent "$http_referer" '
-                           '"$http_user_agent" rt=$request_time urt=$upstream_response_time';
+    # Source headers are unverified claims. Never log query strings or full Referer.
+    map $http_x_request_id $access_parent_id {
+        default "";
+        "~^[0-9a-f]{32}$" $http_x_request_id;
+    }
+    map $http_x_forwarded_for $access_forwarded {
+        default "";
+        "~^[0-9a-fA-F:., ]{1,256}$" $http_x_forwarded_for;
+    }
+    map $http_origin $access_origin {
+        default "";
+        "~^(?<safe_origin>https?://[a-zA-Z0-9.\\[\\]:-]{1,253})(?:[/?#]|$)" $safe_origin;
+    }
+    map $http_referer $access_referer {
+        default "";
+        "~^(?<safe_referer>https?://[a-zA-Z0-9.\\[\\]:-]{1,253})(?:[/?#]|$)" $safe_referer;
+    }
+    map $http_x_blade_client $access_client {
+        default "";
+        "~^[a-zA-Z0-9._/+:-]{1,128}$" $http_x_blade_client;
+    }
+    map $http_user_agent $access_user_agent {
+        default "";
+        "~^.{1,256}$" $http_user_agent;
+    }
+    map "$status:$upstream_http_content_type:$uri" $access_transport {
+        default false;
+        ~^101: true;
+        ~^[^:]+:text/event-stream true;
+        ~^[^:]+:[^:]*:/socket.io true;
+    }
+    map $uri $access_path {
+        default $uri;
+        ~^(?<private_path_prefix>.*?(/share/|/projects/export/download/)) "${private_path_prefix}[redacted]";
+    }
+    log_format blade_agent escape=json
+        '{"event":"http_access","component":"edge","timestamp":$msec,'
+        '"request_id":"$request_id","parent_request_id":"$access_parent_id",'
+        '"peer_ip":"$remote_addr","forwarded_for_claim":"$access_forwarded",'
+        '"origin_claim":"$access_origin","referer_origin_claim":"$access_referer",'
+        '"user_agent_claim":"$access_user_agent","transport":$access_transport,'
+        '"client_claim":"$access_client","method":"$request_method","path":"$access_path",'
+        '"status":$status,"duration_s":$request_time,"upstream_duration_s":"$upstream_response_time",'
+        '"upstream":"$upstream_addr","backend":"$upstream_http_x_blade_backend"}';
     access_log /dev/stdout blade_agent;
+    proxy_hide_header X-Request-ID;
+    add_header X-Request-ID $request_id always;
 
     sendfile on;
     tcp_nopush on;
@@ -124,16 +167,19 @@ ${BLADE_AGENT_HTTP_WORKER_UPSTREAMS}
 
         location = / {
             try_files /index.html =404;
+            add_header X-Request-ID $request_id always;
             add_header Cache-Control "no-store" always;
         }
 
         location = /index.html {
             try_files /index.html =404;
+            add_header X-Request-ID $request_id always;
             add_header Cache-Control "no-store" always;
         }
 
         location /assets/ {
             try_files $uri =404;
+            add_header X-Request-ID $request_id always;
             add_header Cache-Control "public, max-age=31536000, immutable";
         }
 
@@ -227,6 +273,7 @@ ${BLADE_AGENT_HTTP_WORKER_UPSTREAMS}
         # which is exactly the boundary intended here.
         location / {
             try_files $uri @blade_agent_spa;
+            add_header X-Request-ID $request_id always;
             add_header Cache-Control "public, max-age=3600" always;
         }
 

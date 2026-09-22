@@ -1,3 +1,4 @@
+import { SDK_NAME, SDK_VERSION } from "./version"
 import {
   loginWithPopup,
   readStoredToken,
@@ -311,8 +312,8 @@ export class BladeClient {
     if (!this.isSameBackendUrl(url)) {
       return result
     }
-    // REST 不做版本校验：SDK 身份只在 Socket.IO 握手声明（见 socket.ts）。
-    // 长尾接口设计上就让第三方用原生 fetch 直接调，这里不该塞额外标头。
+    // Diagnostic only: the server does not validate SDK identity or version.
+    result.set("X-Blade-Client", `${SDK_NAME}/${SDK_VERSION}`)
     const token = this.resolveRestToken()
     if (token) {
       result.set("Authorization", `Bearer ${token}`)
@@ -387,6 +388,8 @@ export class BladeClient {
           {
             method: "POST",
             credentials: "include",
+            // Refresh remains cookie-only; do not attach the REST bearer.
+            headers: { "X-Blade-Client": `${SDK_NAME}/${SDK_VERSION}` },
           },
         )
         if (!response.ok) {

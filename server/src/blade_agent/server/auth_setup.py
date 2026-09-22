@@ -703,6 +703,7 @@ async def authenticate_request(
     request.state.blade_auth_token = token
     request.state.blade_auth_claims = claims
     request.state.blade_auth_user = user
+    request.state.blade_auth_source = source
     require_http_user_capacity(request, user.id)
     # 整机 license 门：证书无效即拦（cookie / header / query-token 全路径）。
     await enforce_license(token)

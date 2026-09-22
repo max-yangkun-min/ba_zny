@@ -2,6 +2,9 @@ package cmd
 
 import (
 	"bytes"
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"strings"
 	"testing"
@@ -51,5 +54,22 @@ func TestRootHelpMarksDaemonAsPlatformInternal(t *testing.T) {
 	// 这里只校验 daemon 命令带上了「平台内部」的描述，不锁死对齐空格。
 	if !regexp.MustCompile(`daemon\s+平台内部运行时（不供智能体调用）`).MatchString(help) {
 		t.Fatalf("daemon command is still ambiguous: %q", help)
+	}
+}
+
+func TestMCPRequestDeclaresClient(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Blade-Client") != "blade-cli" || r.Header.Get("Authorization") != "Bearer test-token" {
+			t.Errorf("MCP request lost client attribution or authentication")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer server.Close()
+	originalURL, originalToken := flagAPIURL, flagAPITok
+	t.Cleanup(func() { flagAPIURL, flagAPITok = originalURL, originalToken })
+	flagAPIURL, flagAPITok = server.URL, "test-token"
+	if _, err := bladeRequest(context.Background(), "/api/skills/invoke", map[string]string{}); err != nil {
+		t.Fatal(err)
 	}
 }

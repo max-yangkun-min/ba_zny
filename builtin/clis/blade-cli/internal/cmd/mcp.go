@@ -56,6 +56,7 @@ func bladeRequest(ctx context.Context, path string, body any) (map[string]any, e
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Blade-Client", "blade-cli")
 	client := &http.Client{Timeout: 10 * time.Minute}
 	resp, err := client.Do(req)
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 
 	bladeauth "github.com/blade-hq/blade-oauth/sdk/go"
 
+	"github.com/blade-hq/blade-agent/ba/internal/accesslog"
 	"github.com/blade-hq/blade-agent/ba/internal/admission"
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
@@ -135,6 +136,7 @@ func (c *localAuthChain) resolveVerified(
 	// call here is required, not incidental. AdmitVerifiedUser succeeds when no
 	// lease is present, so this must run while the router's admission wrapper
 	// still holds the request.
+	accesslog.SetIdentity(r.Context(), user.ID, string(credential.Source))
 	if !admission.AdmitVerifiedUser(r.Context(), user.ID) {
 		return "", credential, nil, &auth.UpstreamError{
 			Status: http.StatusTooManyRequests,
@@ -170,6 +172,9 @@ func (c *localAuthChain) checkLocalRevocation(ctx context.Context, token string)
 			Detail: "key status is unavailable",
 			Cause:  err,
 		}
+	}
+	if status != nil && !status.Revoked {
+		accesslog.SetKeyID(ctx, status.ID)
 	}
 	if status != nil && status.Revoked {
 		return &auth.UpstreamError{Status: http.StatusUnauthorized, Detail: "Unauthorized"}

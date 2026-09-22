@@ -51,6 +51,7 @@ async def test_exchange_code_sends_origin_and_snake_case_fields(monkeypatch) -> 
     assert str(request.url) == "http://blade.test:8020/api/auth/sdk/token"
     # 浏览器会自动带 Origin，服务端不会；缺了后端报 missing_request_origin
     assert request.headers["origin"] == "http://192.168.1.9:5173"
+    assert request.headers["x-blade-client"] == "agent-kit-python"
     import json
 
     assert json.loads(request.content) == {
