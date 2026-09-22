@@ -17,6 +17,8 @@ import { useSettingsDialog } from "../settings/settings-dialog-store"
 import { CreateChatGroupDialog } from "../chat-groups/create-chat-group"
 import { createSessionInGroupAndEnter } from "../home/use-create-session"
 
+import { getSidebarView, useSidebarViewStore } from "@/stores/sidebar-view-store"
+
 const DRAWER_SESSION_PAGE_SIZE = 30
 
 interface MobileSessionDrawerProps {
@@ -26,6 +28,8 @@ interface MobileSessionDrawerProps {
 
 export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerProps) {
   const user = useAuthStore((state) => state.user)
+  const savedView = useSidebarViewStore((state) => state.views[user?.id ?? "anonymous"])
+  const showSdk = (savedView ?? getSidebarView(user?.id ?? "anonymous")).showSdk
   const navEntries = useNavEntries()
   const [, navigate] = useLocation()
   const queryClient = useQueryClient()
@@ -34,11 +38,12 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
   const [creatingGroupId, setCreatingGroupId] = useState<string | null>(null)
   const [createGroupOpen, setCreateGroupOpen] = useState(false)
   const [movingSessionIds, setMovingSessionIds] = useState<Set<string>>(new Set())
-  const { data: chatGroups = [], isPending: groupsPending, isError: groupsError, refetch: refetchGroups } = useQuery({
+  const { data: chatGroupsData = [], isPending: groupsPending, isError: groupsError, refetch: refetchGroups } = useQuery({
     queryKey: ["chat-groups"],
     queryFn: chatGroupsApi.listChatGroups,
     enabled: Boolean(user) && open,
   })
+  const chatGroups = chatGroupsData.filter((group) => showSdk || group.initiator !== "sdk")
   const { ref: loadMoreRef, inView } = useInView({ root: scrollRoot, rootMargin: "120px 0px" })
 
   const { data, isPending, isError, refetch, hasNextPage, isFetchingNextPage, fetchNextPage } =
@@ -67,10 +72,10 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
 
   const groups = useMemo(() => {
     const items = data?.pages.flatMap((page) => page.items) ?? []
-    return groupSessionsByTime(filterSessionsBySelectedSolution(items, null), {
+    return groupSessionsByTime(filterSessionsBySelectedSolution(items, null).filter((session) => showSdk || session.initiator !== "sdk"), {
       includePinned: true,
     })
-  }, [data?.pages])
+  }, [data?.pages, showSdk])
 
   const go = (path: string) => {
     onOpenChange(false)

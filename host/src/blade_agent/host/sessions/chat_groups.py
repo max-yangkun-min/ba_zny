@@ -14,8 +14,8 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 def _group(row: Sequence[object], count: int = 0) -> ChatGroup:
-    group_id, user_id, name, instructions, created_at, updated_at = row
-    return ChatGroup(id=str(group_id), user_id=str(user_id), name=str(name), instructions=str(instructions or ""), created_at=datetime.fromisoformat(str(created_at).replace("Z", "+00:00")), updated_at=datetime.fromisoformat(str(updated_at).replace("Z", "+00:00")), session_count=count)
+    group_id, user_id, name, instructions, created_at, updated_at, initiator = row
+    return ChatGroup(id=str(group_id), user_id=str(user_id), name=str(name), instructions=str(instructions or ""), created_at=datetime.fromisoformat(str(created_at).replace("Z", "+00:00")), updated_at=datetime.fromisoformat(str(updated_at).replace("Z", "+00:00")), session_count=count, initiator=initiator)
 
 def validate_group_session(group_id: str | None, solution_id: str | None, template_id: str | None) -> None:
     if group_id is not None and (
@@ -41,24 +41,24 @@ class ChatGroupStore:
 
     def list(self, user_id: str) -> list[ChatGroup]:
         with self._sessionmaker() as session:
-            rows = session.execute(sa.select(ChatGroupRow.id, ChatGroupRow.user_id, ChatGroupRow.name, ChatGroupRow.instructions, ChatGroupRow.created_at, ChatGroupRow.updated_at, sa.func.count(SessionRow.id)).outerjoin(SessionRow, SessionRow.chat_group_id == ChatGroupRow.id).where(ChatGroupRow.user_id == user_id).group_by(ChatGroupRow.id).order_by(ChatGroupRow.updated_at.desc())).all()
-        return [_group(row[:6], int(row[6])) for row in rows]
+            rows = session.execute(sa.select(ChatGroupRow.id, ChatGroupRow.user_id, ChatGroupRow.name, ChatGroupRow.instructions, ChatGroupRow.created_at, ChatGroupRow.updated_at, ChatGroupRow.initiator, sa.func.count(SessionRow.id)).outerjoin(SessionRow, SessionRow.chat_group_id == ChatGroupRow.id).where(ChatGroupRow.user_id == user_id).group_by(ChatGroupRow.id).order_by(ChatGroupRow.updated_at.desc())).all()
+        return [_group(row[:7], int(row[7])) for row in rows]
 
     def get(self, group_id: str, user_id: str | None = None) -> ChatGroup | None:
         conditions = [ChatGroupRow.id == group_id]
         if user_id is not None:
             conditions.append(ChatGroupRow.user_id == user_id)
         with self._sessionmaker() as session:
-            row = session.execute(sa.select(ChatGroupRow.id, ChatGroupRow.user_id, ChatGroupRow.name, ChatGroupRow.instructions, ChatGroupRow.created_at, ChatGroupRow.updated_at).where(*conditions)).first()
+            row = session.execute(sa.select(ChatGroupRow.id, ChatGroupRow.user_id, ChatGroupRow.name, ChatGroupRow.instructions, ChatGroupRow.created_at, ChatGroupRow.updated_at, ChatGroupRow.initiator).where(*conditions)).first()
             if row is None:
                 return None
             count = session.execute(sa.select(sa.func.count()).select_from(SessionRow).where(SessionRow.chat_group_id == group_id)).scalar_one()
         return _group(row, int(count))
 
-    def create(self, user_id: str, name: str, instructions: str = "") -> ChatGroup:
+    def create(self, user_id: str, name: str, instructions: str = "", *, initiator: str | None = None) -> ChatGroup:
         group_id, now = str(uuid4()), _now()
         with self._sessionmaker() as session:
-            session.execute(sa.insert(ChatGroupRow).values(id=group_id, user_id=user_id, name=name, instructions=instructions, created_at=now, updated_at=now))
+            session.execute(sa.insert(ChatGroupRow).values(id=group_id, user_id=user_id, name=name, instructions=instructions, initiator=initiator, created_at=now, updated_at=now))
             session.commit()
         return self.get(group_id, user_id)  # type: ignore[return-value]
 

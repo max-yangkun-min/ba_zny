@@ -79,6 +79,7 @@ class ChatGroupRow(Base):
 
     id = sa.Column(sa.Text, primary_key=True)
     user_id = sa.Column(sa.Text, nullable=False)
+    initiator = sa.Column(sa.Text, nullable=True)
     name = sa.Column(sa.Text, nullable=False)
     instructions = sa.Column(sa.Text, nullable=False, server_default="")
     created_at = sa.Column(sa.Text, nullable=False)

@@ -7,6 +7,7 @@ export interface ChatGroup {
   created_at: string
   updated_at: string
   session_count: number
+  initiator: "ui" | "sdk" | null
   workspace_path: string
 }
 
@@ -17,7 +18,7 @@ export class ChatGroupsResource {
     return this.client.json("GET", "/api/chat-groups")
   }
 
-  create(payload: { name: string; instructions?: string }): Promise<ChatGroup> {
+  create(payload: { name: string; instructions?: string; initiator?: "ui" | "sdk" }): Promise<ChatGroup> {
     return this.client.json("POST", "/api/chat-groups", payload)
   }
 

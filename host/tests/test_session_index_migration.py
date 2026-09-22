@@ -572,3 +572,145 @@ def test_session_index_persists_and_filters_structured_hub_refs(tmp_path: Path) 
             '{"name":"shared-name","org":"org-b","source":"hub"}}',
         ),
     ]
+
+
+def test_chat_group_initiator_column_preserves_existing_groups(tmp_path: Path) -> None:
+    from blade_agent.host.sessions.chat_groups import ChatGroupStore
+
+    raw = _create_legacy_sessions_table(tmp_path / ".sessions.db")
+    raw.execute(
+        "CREATE TABLE chat_groups (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, "
+        "name TEXT NOT NULL, instructions TEXT NOT NULL DEFAULT '', "
+        "created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
+    )
+    raw.execute(
+        "INSERT INTO chat_groups VALUES "
+        "('old', 'user', '已有文件夹', '', '2026-09-22T00:00:00Z', '2026-09-22T00:00:00Z')"
+    )
+    raw.commit()
+    raw.close()
+    SessionIndex(tmp_path)
+    store = ChatGroupStore(tmp_path)
+    assert store.get("old", "user").initiator is None
+    created = store.create("user", "SDK 文件夹", initiator="sdk")
+    SessionIndex(tmp_path)
+    assert store.get(created.id, "user").initiator == "sdk"
+    assert store.get("old", "user").name == "已有文件夹"
+
+
+def test_sqlite_group_upgrade_has_one_owner_with_stale_marker(tmp_path: Path, monkeypatch) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    from blade_agent.host import worker_roles
+
+    original = SessionIndex(tmp_path)
+    with sqlite3.connect(tmp_path / ".sessions.db") as conn:
+        conn.execute("ALTER TABLE chat_groups DROP COLUMN initiator")
+    outdated = original._sqlite_schema_fingerprint()
+    owner_thread = threading.get_ident()
+    peer_waiting = threading.Event()
+    prepared_by = []
+    prepare = SessionIndex._ensure_sqlite_legacy_columns
+    read_marker = worker_roles._read_marker
+
+    def tracked_prepare(self):
+        prepared_by.append(threading.get_ident())
+        prepare(self)
+
+    def tracked_marker(path):
+        peer_waiting.set()
+        return read_marker(path)
+
+    monkeypatch.setattr(worker_roles, "is_multi_worker", lambda: True)
+    monkeypatch.setattr(worker_roles, "is_daemon_worker", lambda: threading.get_ident() == owner_thread)
+    monkeypatch.setattr(worker_roles, "_POLL_SECONDS", 0.001)
+    monkeypatch.setattr(worker_roles, "_read_marker", tracked_marker)
+    monkeypatch.setattr(SessionIndex, "_ensure_sqlite_legacy_columns", tracked_prepare)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        peers = [pool.submit(SessionIndex, tmp_path) for _ in range(3)]
+        assert peer_waiting.wait(timeout=2)
+        owner = SessionIndex(tmp_path)
+        for peer in peers:
+            assert peer.result(timeout=2)._sqlite_schema_fingerprint() == owner._sqlite_schema_fingerprint()
+    assert prepared_by == [owner_thread]
+    assert owner._sqlite_schema_fingerprint() != outdated
+
+
+def test_sqlite_group_upgrade_serializes_concurrent_fallbacks(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    index = SessionIndex(tmp_path)
+    with sqlite3.connect(tmp_path / ".sessions.db") as conn:
+        conn.execute("ALTER TABLE chat_groups DROP COLUMN initiator")
+    ready = threading.Barrier(3)
+
+    def prepare():
+        ready.wait(timeout=2)
+        index._ensure_sqlite_legacy_columns()
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futures = [pool.submit(prepare) for _ in range(3)]
+        for future in futures:
+            future.result(timeout=5)
+    with sqlite3.connect(tmp_path / ".sessions.db") as conn:
+        assert "initiator" in {row[1] for row in conn.execute("PRAGMA table_info(chat_groups)")}
+
+
+@pytest.mark.parametrize("migration", ["sqlite", "sqlite-legacy-sources", "sqlite-legacy-groups", "alembic"])
+def test_existing_groups_are_classified_once_from_all_members(tmp_path: Path, migration: str) -> None:
+    import runpy
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from blade_agent.host.sessions.chat_groups import ChatGroupStore
+
+    index = SessionIndex(tmp_path)
+    store = ChatGroupStore(tmp_path)
+    members = {
+        "sdk": ["sdk", "sdk"],
+        "mixed": ["sdk", "ui"],
+        "unknown": ["sdk", "unknown"],
+        "unset": ["sdk", None],
+        "empty": [],
+    }
+    groups = {name: store.create("user", name) for name in members}
+    for name, sources in members.items():
+        for i, source in enumerate(sources):
+            sid = f"{name}-{i}"
+            index.create(sid, sid, user_id="user", chat_group_id=groups[name].id)
+            with sqlite3.connect(tmp_path / ".sessions.db") as conn:
+                conn.execute("UPDATE sessions SET initiator = ? WHERE id = ?", (source, sid))
+    with index._sessionmaker.kw["bind"].begin() as conn:
+        conn.exec_driver_sql("ALTER TABLE chat_groups DROP COLUMN initiator")
+        if migration in {"sqlite-legacy-sources", "sqlite-legacy-groups"}:
+            conn.exec_driver_sql("""INSERT INTO llm_call_metrics
+                (id, session_id, loop_name, model, source, finished_at)
+                SELECT id, id, 'root', 'model', initiator, updated_at FROM sessions
+                WHERE initiator IN ('sdk', 'ui')""")
+            conn.exec_driver_sql("ALTER TABLE sessions DROP COLUMN initiator")
+        if migration == "sqlite-legacy-groups":
+            from blade_agent.host.db_models import ChatGroupRow
+
+            conn.exec_driver_sql("ALTER TABLE chat_groups RENAME TO chat_projects")
+            conn.exec_driver_sql("DROP INDEX idx_chat_groups_user_updated")
+            conn.exec_driver_sql("ALTER TABLE sessions RENAME COLUMN chat_group_id TO chat_project_id")
+            # Startup create_all creates the destination before copying old rows.
+            ChatGroupRow.__table__.create(conn)
+    if migration.startswith("sqlite"):
+        SessionIndex(tmp_path)
+    else:
+        path = Path(__file__).parents[2] / "server/alembic/versions/a2c5e8f1b403_chat_group_initiator.py"
+        upgrade = runpy.run_path(str(path))["upgrade"]
+        with index._sessionmaker.kw["bind"].begin() as conn:
+            with Operations.context(MigrationContext.configure(conn)):
+                upgrade()
+    assert {g.name: g.initiator for g in store.list("user")} == {
+        "sdk": "sdk", "mixed": None, "unknown": None, "unset": None, "empty": None,
+    }
+    # Restart must neither reclassify an ambiguous group nor clear an SDK mark.
+    with sqlite3.connect(tmp_path / ".sessions.db") as conn:
+        conn.execute("UPDATE sessions SET initiator = 'sdk' WHERE chat_group_id = ?", (groups["mixed"].id,))
+        conn.execute("UPDATE sessions SET initiator = 'ui' WHERE chat_group_id = ?", (groups["sdk"].id,))
+    SessionIndex(tmp_path)
+    assert store.get(groups["mixed"].id, "user").initiator is None
+    assert store.get(groups["sdk"].id, "user").initiator == "sdk"

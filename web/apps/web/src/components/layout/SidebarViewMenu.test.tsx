@@ -19,7 +19,7 @@ it("滑杆菜单通过子菜单切换 SDK 筛选和显示方式", async () => {
     const trigger = host.querySelector("button")!
     await key(trigger, "ArrowDown")
     await key(text("会话筛选"), "ArrowRight")
-    const sdk = text("显示 SDK 发起的会话") as HTMLElement
+    const sdk = text("显示 SDK 会话和文件夹") as HTMLElement
     expect(sdk.getAttribute("aria-checked")).toBe("false")
     await act(async () => sdk.click())
     expect(onChange).toHaveBeenCalledWith({ showSdk: true })

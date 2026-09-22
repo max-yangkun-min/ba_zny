@@ -39,7 +39,8 @@ vi.mock("wouter", () => ({ useLocation: () => ["/chat", navigate] }))
 
 const groups = [
   { id: "g1", name: "BA 开发", session_count: 4, instructions: "" },
-  { id: "g2", name: "营销推广", session_count: 1, instructions: "" },
+  { id: "g2", name: "营销推广", session_count: 1, instructions: "", initiator: "ui" },
+  { id: "sdk-folder", name: "SDK 文件夹", session_count: 0, instructions: "", initiator: "sdk" },
 ]
 
 vi.mock("@/agent", () => ({
@@ -60,6 +61,8 @@ vi.mock("react-intersection-observer", () => ({
 vi.mock("../settings/settings-dialog-store", () => ({ useSettingsDialog: () => ({ openSettings: vi.fn() }) }))
 vi.mock("../chat-groups/create-chat-group", () => ({ CreateChatGroupDialog: () => null }))
 
+import { useSidebarViewStore } from "@/stores/sidebar-view-store"
+
 import { MobileSessionDrawer } from "./MobileSessionDrawer"
 
 let root: Root | null = null
@@ -69,6 +72,7 @@ const queuedFrames: FrameRequestCallback[] = []
 
 beforeEach(() => {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+  useSidebarViewStore.setState({ views: {} })
   navigate.mockClear()
   onOpenChange.mockClear()
   createSessionInGroupAndEnter.mockReset()
@@ -167,4 +171,15 @@ describe("移动端抽屉的分组行", () => {
     expect(onOpenChange).not.toHaveBeenCalled()
     expect(button("在分组 BA 开发 中新建会话")?.hasAttribute("disabled")).toBe(false)
   })
+})
+
+
+it("移动端文件夹沿用桌面的 SDK 显示偏好", async () => {
+  await renderDrawer()
+  expect(button("在分组 SDK 文件夹 中新建会话")).toBeUndefined()
+  expect(button("在分组 BA 开发 中新建会话")).toBeDefined()
+  act(() => useSidebarViewStore.getState().update("user-1", { showSdk: true }))
+  expect(button("在分组 SDK 文件夹 中新建会话")).toBeDefined()
+  act(() => useSidebarViewStore.getState().update("user-1", { showSdk: false }))
+  expect(button("在分组 SDK 文件夹 中新建会话")).toBeUndefined()
 })

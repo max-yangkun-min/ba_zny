@@ -225,7 +225,7 @@ export function UnifiedSidebar({
     queryFn: chatGroupsApi.listChatGroups,
     enabled: Boolean(user),
   })
-  const chatGroups = chatGroupsData ?? []
+  const chatGroups = (chatGroupsData ?? []).filter((group) => view.showSdk || group.initiator !== "sdk")
   const [internalExpandedGroupIds, setInternalExpandedGroupIds] = useState<Set<string>>(() =>
     readExpandedGroupIds(getBrowserLocalStorage()),
   )

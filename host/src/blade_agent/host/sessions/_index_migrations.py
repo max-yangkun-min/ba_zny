@@ -39,7 +39,7 @@ def _sqlite_schema_objects(conn: sa.Connection) -> dict[str, str]:
 
 def _ensure_sqlite_chat_groups(
     conn: sa.Connection, columns: set[str]
-) -> set[str]:
+) -> tuple[set[str], bool]:
     """把旧 SQLite 库的 ``chat_projects``/``chat_project_id`` 改成分组命名。
 
     分组和分组指令是用户数据，这里只改名或搬行，不重建、不丢弃：
@@ -78,13 +78,13 @@ def _ensure_sqlite_chat_groups(
             "ALTER TABLE sessions RENAME COLUMN chat_project_id TO chat_group_id"
         )
         columns = (columns - {"chat_project_id"}) | {"chat_group_id"}
-    return columns
+    return columns, objects.get("chat_projects") == "table"
 
 
 def ensure_sqlite_legacy_columns(conn: sa.Connection) -> None:
     """Add columns missing from old SQLite databases without deleting data."""
     columns = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(sessions)")}
-    columns = _ensure_sqlite_chat_groups(conn, columns)
+    columns, migrated_legacy_groups = _ensure_sqlite_chat_groups(conn, columns)
     needs_workspace_path_backfill = "workspace_path" not in columns
     for name, declaration in (
         ("user_id", "TEXT"),
@@ -137,6 +137,26 @@ def ensure_sqlite_legacy_columns(conn: sa.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_sessions_chat_group ON sessions (chat_group_id)"
     )
     conn.exec_driver_sql("DROP INDEX IF EXISTS idx_sessions_chat_project")
+
+    # Infer existing groups only when adding the column, after session sources
+    # have been recovered. Later membership changes must not reclassify groups.
+    group_columns = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(chat_groups)")}
+    if "initiator" not in group_columns:
+        conn.exec_driver_sql("ALTER TABLE chat_groups ADD COLUMN initiator TEXT")
+    # create_all may have already created the destination with the new column
+    # before legacy chat_projects rows were copied into it.
+    if "initiator" not in group_columns or migrated_legacy_groups:
+        conn.exec_driver_sql("""
+        UPDATE chat_groups SET initiator = 'sdk'
+        WHERE initiator IS NULL
+          AND EXISTS (
+              SELECT 1 FROM sessions WHERE chat_group_id = chat_groups.id
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM sessions WHERE chat_group_id = chat_groups.id
+                AND (initiator IS NULL OR initiator <> 'sdk')
+          )
+        """)
 
     if needs_workspace_path_backfill:
         conn.exec_driver_sql(

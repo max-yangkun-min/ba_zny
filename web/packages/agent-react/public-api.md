@@ -486,6 +486,7 @@ chatErrorForDisplay: (message: string, developer?: boolean) => string
 ```ts
 created_at: string
 id: string
+initiator: "ui" | "sdk" | null
 instructions: string
 name: string
 session_count: number
@@ -496,7 +497,7 @@ workspace_path: string
 ## `ChatGroupsResource` (class)
 
 ```ts
-create: (payload: { name: string; instructions?: string; }) => Promise<ChatGroup>
+create: (payload: { name: string; instructions?: string; initiator?: "ui" | "sdk"; }) => Promise<ChatGroup>
 delete: (groupId: string, options?: { deleteWorkspace?: boolean; }) => Promise<{ deleted: boolean; deleted_sessions: number; }>
 list: () => Promise<ChatGroup[]>
 update: (groupId: string, payload: { name?: string; instructions?: string; }) => Promise<ChatGroup>

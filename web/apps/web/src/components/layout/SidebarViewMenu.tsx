@@ -39,7 +39,7 @@ export function SidebarViewMenu({ view, onChange, allExpanded, onToggleGroups, o
         <DropdownMenuSubTrigger><Filter />会话筛选</DropdownMenuSubTrigger>
         <DropdownMenuPortal container={portalContainer}>
           <DropdownMenuSubContent collisionPadding={8}>
-            <DropdownMenuCheckboxItem checked={view.showSdk} onCheckedChange={(showSdk) => onChange({ showSdk })}>显示 SDK 发起的会话</DropdownMenuCheckboxItem>
+            <DropdownMenuCheckboxItem checked={view.showSdk} onCheckedChange={(showSdk) => onChange({ showSdk })}>显示 SDK 会话和文件夹</DropdownMenuCheckboxItem>
           </DropdownMenuSubContent>
         </DropdownMenuPortal>
       </DropdownMenuSub>

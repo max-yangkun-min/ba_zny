@@ -46,7 +46,8 @@ const sidebarSessions = vi.hoisted(() => ({ items: [] as import("@/agent").Sessi
 
 const groups = [
   { id: "g1", name: "BA 开发", session_count: 4 },
-  { id: "g2", name: "营销推广", session_count: 1 },
+  { id: "g2", name: "营销推广", session_count: 1, initiator: "ui" },
+  { id: "sdk-folder", name: "SDK 文件夹", session_count: 0, initiator: "sdk" },
 ]
 
 vi.mock("@/agent", () => ({
@@ -258,4 +259,16 @@ it("悬浮侧栏收回时关闭列表菜单和子菜单，重新展开不恢复�
   await render(true)
   expect(document.querySelector('[role="menu"]')).toBeNull()
   expect(host!.querySelector('[aria-label="对话列表设置"]')).not.toBeNull()
+})
+
+
+it("SDK 空文件夹沿用会话开关，普通与未知来源文件夹保持显示", async () => {
+  await renderSidebar()
+  expect(groupTitleButton("SDK 文件夹")).toBeUndefined()
+  expect(groupTitleButton("BA 开发")).toBeDefined()
+  expect(groupTitleButton("营销推广")).toBeDefined()
+  act(() => useSidebarViewStore.getState().update("user-1", { showSdk: true }))
+  expect(groupTitleButton("SDK 文件夹")).toBeDefined()
+  act(() => useSidebarViewStore.getState().update("user-1", { showSdk: false }))
+  expect(groupTitleButton("SDK 文件夹")).toBeUndefined()
 })

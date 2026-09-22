@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 import asyncio
 
 from ._group_workspace_files import remove_group_workspace
@@ -39,6 +39,7 @@ class ChatGroupCreate(BaseModel):
     model_config = {"extra": "forbid"}
     name: str
     instructions: str = ""
+    initiator: Literal["ui", "sdk"] = "sdk"
 
     @field_validator("name")
     @classmethod
@@ -91,6 +92,7 @@ def _serialize(group: Any) -> dict[str, Any]:
         "created_at": group.created_at,
         "updated_at": group.updated_at,
         "session_count": group.session_count,
+        "initiator": group.initiator,
         "workspace_path": container_group_workspace_path(group.id),
     }
 
@@ -109,7 +111,7 @@ async def create_chat_group(
 
     def create():
         store = _store(engine)
-        group = store.create(user_id, body.name, body.instructions)
+        group = store.create(user_id, body.name, body.instructions, initiator=body.initiator)
         try:
             engine.session_manager.group_workspace(user_id, group.id).mkdir(
                 parents=True, exist_ok=True

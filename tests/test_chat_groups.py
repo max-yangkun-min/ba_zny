@@ -140,3 +140,20 @@ async def test_group_delete_finishes_cleanup_after_request_cancellation(monkeypa
         await pending
     assert cleaned == ["group"]
     assert not chat_groups._GROUP_DELETE_LOCKS
+
+
+@pytest.mark.parametrize("initiator", [None, "ui", "sdk"])
+def test_chat_group_creation_source_survives_rename(tmp_path: Path, initiator):
+    client = _make_client(tmp_path)
+    headers = _auth()
+    payload = {"name": "来源测试"}
+    if initiator is not None:
+        payload["initiator"] = initiator
+    created = client.post("/api/chat-groups", headers=headers, json=payload)
+    assert created.status_code == 200
+    expected = initiator or "sdk"
+    assert created.json()["initiator"] == expected
+    group_id = created.json()["id"]
+    renamed = client.patch(f"/api/chat-groups/{group_id}", headers=headers, json={"name": "改名"})
+    assert renamed.json()["initiator"] == expected
+    assert client.get("/api/chat-groups", headers=headers).json()[0]["initiator"] == expected
