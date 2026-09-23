@@ -232,6 +232,92 @@ def test_download_rejects_manifest_id_different_from_hub_package_name(
     assert not (tmp_path / "fpv-mission-planner").exists()
 
 
+def test_invalid_solution_update_keeps_installed_package(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    installed = tmp_path / "fpv-mission-planner"
+    installed.mkdir()
+    (installed / "solution.yaml").write_text("previous version", encoding="utf-8")
+    monkeypatch.setattr(
+        "blade_agent.host.solutions.remote_sync.fetch_solution_archive",
+        lambda *args, **kwargs: _solution_zip(_SOLUTION_YAML),
+    )
+
+    with pytest.raises(RemoteSolutionManifestError):
+        download_and_unpack(
+            "yanbingzheng/fpv-mission-planner",
+            user_solutions_root=tmp_path,
+            registry_url="https://hub.example.com",
+            service_token="token",
+        )
+
+    assert (installed / "solution.yaml").read_text(encoding="utf-8") == "previous version"
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["fpv-mission-planner"]
+
+
+def test_valid_solution_update_replaces_installed_package(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    installed = tmp_path / "fpv-mission-planner"
+    installed.mkdir()
+    (installed / "old.txt").write_text("previous version", encoding="utf-8")
+    manifest = _SOLUTION_YAML.replace("initial_mode: chatting\n", "").replace(
+        "id: fpv-mission-planner", "id: yanbingzheng/fpv-mission-planner"
+    )
+    monkeypatch.setattr(
+        "blade_agent.host.solutions.remote_sync.fetch_solution_archive",
+        lambda *args, **kwargs: _solution_zip(manifest),
+    )
+
+    assert download_and_unpack(
+        "yanbingzheng/fpv-mission-planner",
+        user_solutions_root=tmp_path,
+        registry_url="https://hub.example.com",
+        service_token="token",
+    ) == "fpv-mission-planner"
+
+    assert not (installed / "old.txt").exists()
+    assert (installed / "solution.yaml").read_text(encoding="utf-8") == manifest
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["fpv-mission-planner"]
+
+
+def test_solution_update_restores_old_package_when_swap_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    installed = tmp_path / "fpv-mission-planner"
+    installed.mkdir()
+    (installed / "old.txt").write_text("previous version", encoding="utf-8")
+    manifest = _SOLUTION_YAML.replace("initial_mode: chatting\n", "").replace(
+        "id: fpv-mission-planner", "id: yanbingzheng/fpv-mission-planner"
+    )
+    monkeypatch.setattr(
+        "blade_agent.host.solutions.remote_sync.fetch_solution_archive",
+        lambda *args, **kwargs: _solution_zip(manifest),
+    )
+    original_rename = Path.rename
+
+    def _rename(self: Path, target: Path) -> Path:
+        if self.name.startswith(".fpv-mission-planner.incoming-"):
+            raise OSError("simulated swap failure")
+        return original_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", _rename)
+
+    with pytest.raises(OSError, match="simulated swap failure"):
+        download_and_unpack(
+            "yanbingzheng/fpv-mission-planner",
+            user_solutions_root=tmp_path,
+            registry_url="https://hub.example.com",
+            service_token="token",
+        )
+
+    assert (installed / "old.txt").read_text(encoding="utf-8") == "previous version"
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["fpv-mission-planner"]
+
+
 def test_manifest_user_message_leads_with_business_wording() -> None:
     """打开方案的多数是非技术用户：先说清楚现象和该找谁，字段名放到作者排查信息里。"""
     error = RemoteSolutionManifestError(

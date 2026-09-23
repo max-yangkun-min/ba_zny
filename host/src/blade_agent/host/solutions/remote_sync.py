@@ -14,6 +14,7 @@ from __future__ import annotations
 import io
 import os
 import shutil
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -191,39 +192,48 @@ def download_and_unpack(
     dest = (root / name).resolve()
     if dest.parent != root.resolve():
         raise RemoteSolutionError(f"非法 solution name: {name!r}")
-    if dest.exists():
-        shutil.rmtree(dest)
-    dest.mkdir(parents=True)
+    with tempfile.TemporaryDirectory(prefix=f".{name}.incoming-", dir=root) as tmp:
+        incoming = Path(tmp)
+        _unpack_zip(data, incoming)
+        if not (incoming / "solution.yaml").is_file():
+            raise RemoteSolutionManifestError(
+                "下载包缺 solution.yaml",
+                registry_id=canonical_id,
+                field="solution.yaml",
+            )
+        try:
+            manifest = load_manifest(incoming)
+        except SolutionLoadError as exc:
+            raise RemoteSolutionManifestError(
+                strip_package_path(str(exc), incoming),
+                registry_id=canonical_id,
+                field=exc.field,
+                value=exc.value,
+                allowed=exc.allowed,
+            ) from exc
+        if manifest.id != canonical_id:
+            raise RemoteSolutionManifestError(
+                "solution.yaml 的 id 必须与完整 Hub 坐标一致: "
+                f"期望 {canonical_id!r}, 实际 {manifest.id!r}",
+                registry_id=canonical_id,
+                field="id",
+                value=manifest.id,
+                allowed=(canonical_id,),
+            )
 
-    _unpack_zip(data, dest)
-    if not (dest / "solution.yaml").is_file():
-        shutil.rmtree(dest, ignore_errors=True)
-        raise RemoteSolutionManifestError(
-            "下载包缺 solution.yaml",
-            registry_id=canonical_id,
-            field="solution.yaml",
-        )
-    try:
-        manifest = load_manifest(dest)
-    except SolutionLoadError as exc:
-        shutil.rmtree(dest, ignore_errors=True)
-        raise RemoteSolutionManifestError(
-            strip_package_path(str(exc), dest),
-            registry_id=canonical_id,
-            field=exc.field,
-            value=exc.value,
-            allowed=exc.allowed,
-        ) from exc
-    if manifest.id != canonical_id:
-        shutil.rmtree(dest, ignore_errors=True)
-        raise RemoteSolutionManifestError(
-            "solution.yaml 的 id 必须与完整 Hub 坐标一致: "
-            f"期望 {canonical_id!r}, 实际 {manifest.id!r}",
-            registry_id=canonical_id,
-            field="id",
-            value=manifest.id,
-            allowed=(canonical_id,),
-        )
+        backup: Path | None = None
+        if dest.exists():
+            backup = Path(tempfile.mkdtemp(prefix=f".{name}.backup-", dir=root))
+            backup.rmdir()
+            dest.rename(backup)
+        try:
+            incoming.rename(dest)
+        except OSError:
+            if backup is not None:
+                backup.rename(dest)
+            raise
+        if backup is not None:
+            shutil.rmtree(backup, ignore_errors=True)
     return name
 
 
