@@ -83,11 +83,8 @@ def register_queue_handlers(
     async def _guard(sid: str, session_id: str) -> dict[str, Any] | None:
         """返回错误 ack 表示拒绝；None 表示可以继续。"""
         if not await socketio_handlers._require_session_owner(sio, sid, session_id):
-            await sio.emit(
-                "system:error",
-                {"message": "Access denied", "session_id": session_id},
-                to=sid,
-            )
+            # 共享查看者订阅时也会自动请求队列快照。拒绝只走 ack：额外的
+            # system:error 会把正常的只读会话误标为失败。
             return _error_ack("Access denied")
         if not await socketio_handlers._license_ok(sio, sid):
             await sio.emit(

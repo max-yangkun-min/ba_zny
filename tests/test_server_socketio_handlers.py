@@ -1631,6 +1631,32 @@ async def test_chat_append_when_idle_starts_the_queued_message(
 
 
 @pytest.mark.asyncio
+async def test_queue_commands_deny_viewer_without_failing_shared_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+    emitted: list[str] = []
+
+    async def deny_owner(*_args: object) -> bool:
+        return False
+
+    async def fake_emit(event: str, *_args: object, **_kwargs: object) -> None:
+        emitted.append(event)
+
+    monkeypatch.setattr(socketio_handlers, "_require_session_owner", deny_owner)
+    sio.emit = fake_emit  # type: ignore[method-assign]
+
+    for event, payload in (
+        ("chat:queue:list", {"session_id": "session01"}),
+        ("chat:append", {"session_id": "session01", "message": "不能修改"}),
+    ):
+        ack = await sio.handlers["/"][event]("viewer-sid", payload)
+        assert ack == {"status": "error", "message": "Access denied"}
+    assert "system:error" not in emitted
+
+
+@pytest.mark.asyncio
 async def test_chat_append_with_active_chat_queues_pending_message(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
