@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from .sessions import SessionStatus
 from .skills import canonical_to_disk
 from .skills.builtin_source import builtin_skill_content
+from .skills.path_display import session_skill_display_path
 from .skills.registry import _matches_query
 
 if TYPE_CHECKING:
@@ -244,11 +245,21 @@ class EngineSkillMixin:
 
     async def list_session_skills(self, session_id: str) -> list[dict[str, Any]]:
         session_dir = self._session_manager.sandbox_skill_root(session_id)
+        resolved_session_dir = session_dir.resolve()
+        display_root = self._session_skill_display_root(session_id)
         session_skills = self._skill_registry.get_session_skills(session_dir)
-        summaries = [self._container_skill_summary(meta) for meta in self._builtin_skills]
-        seen = {meta.skill_id for meta in self._builtin_skills}
+        builtin_skills = self._prompt_builtin_skills_for_session(session_id)
+        summaries = [self._container_skill_summary(meta) for meta in builtin_skills]
+        seen = {meta.skill_id for meta in builtin_skills}
         summaries.extend(
-            self._skill_summary(meta)
+            self._skill_summary(
+                meta,
+                path=session_skill_display_path(
+                    meta.md_path,
+                    session_skill_root=resolved_session_dir,
+                    session_skill_display_root=display_root,
+                ),
+            )
             for meta in session_skills
             if meta.skill_id not in seen
         )
@@ -324,7 +335,9 @@ class EngineSkillMixin:
             "installed": True if meta.local else bool(meta.installed),
         }
 
-    def _skill_summary(self, meta: SkillMeta) -> dict[str, Any]:
+    def _skill_summary(
+        self, meta: SkillMeta, *, path: str | None = None
+    ) -> dict[str, Any]:
         """Return API skill metadata.
 
         ``dir_name`` is display-only directory text such as ``org/skill``. It is
@@ -338,7 +351,8 @@ class EngineSkillMixin:
             "display_name": meta.display_name or meta._parsed_name or "",
             "dir_name": meta.dir_name,
             "description": meta.description,
-            "path": meta.md_path,
+            # Global catalog entries have no session runtime path yet.
+            "path": path or "",
             "references": self._extract_skill_references(content),
             "local": meta.local,
             "builtin": meta.source_kind == "container",

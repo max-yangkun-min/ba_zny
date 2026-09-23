@@ -452,6 +452,45 @@ async def test_hub_use_returns_registered_daemon_skill_path(tmp_path: Path) -> N
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "runtime_root",
+    [
+        "/root/.blade/runtime/s1/skills",
+        "/home/user/.blade/runtime/s1/skills",
+    ],
+)
+async def test_skill_use_returns_runtime_path_for_separate_session_skill_root(
+    tmp_path: Path, runtime_root: str
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    skill_root = tmp_path / "host-home" / ".blade" / "runtime" / "s1" / "skills"
+    skill_dir = skill_root / "zwn" / "shu-ju"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: zwn/shu-ju\ndescription: 数据处理\n---\n",
+        encoding="utf-8",
+    )
+    (skill_dir / "scripts").mkdir()
+    (skill_dir / "scripts" / "run.py").write_text("print('ok')\n", encoding="utf-8")
+    service = SkillUseService(
+        SkillRegistry((), registry_url=""),
+        _FakeSkillRunner(),
+        session_workspace_resolver=lambda _sid: workspace,
+        session_skill_root_resolver=lambda _sid: skill_root,
+        session_skill_display_root_resolver=lambda _sid: runtime_root,
+    )
+
+    for payload in (
+        await service.use_skill("s1", "zwn/shu-ju"),
+        await service.use_hub_skill("s1", "zwn/shu-ju"),
+    ):
+        assert payload["path"] == f"{runtime_root}/zwn/shu-ju/SKILL.md"
+        assert str(skill_root) not in payload["path"]
+    assert (skill_dir / "scripts" / "run.py").is_file()
+
+
+@pytest.mark.asyncio
 async def test_hub_use_prepares_native_mcp_dependencies(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

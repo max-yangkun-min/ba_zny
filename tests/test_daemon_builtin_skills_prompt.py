@@ -40,10 +40,13 @@ class _EngineStub:
     )
     _builtin_skills_for_session = Engine._builtin_skills_for_session
     _daemon_blade_home = Engine._daemon_blade_home
+    _session_skill_display_root = Engine._session_skill_display_root
 
 
 def _make_stub(
-    *, runtime_type: str, blade_home: str | None, include_browser: bool = False
+    *, runtime_type: str, blade_home: str | None, include_browser: bool = False,
+    stored_blade_home: str | None = None,
+    initial_workspace: str | None = None,
 ) -> _EngineStub:
     stub = _EngineStub()
     stub._builtin_skills = [
@@ -63,12 +66,19 @@ def _make_stub(
                 source_kind="container",
             )
         )
-    binding = SimpleNamespace(runtime_type=runtime_type, daemon_id="dmi_x")
+    binding = SimpleNamespace(
+        runtime_type=runtime_type,
+        daemon_id="dmi_x",
+        blade_home=initial_workspace,
+    )
     stub._session_runtime_index = SimpleNamespace(get=lambda _sid: binding)
     connection = (
         SimpleNamespace(blade_home=blade_home) if blade_home is not None else None
     )
     stub._daemon_registry = SimpleNamespace(get=lambda _did: connection)
+    stub._daemon_store = SimpleNamespace(
+        get_instance=lambda _did: SimpleNamespace(blade_home=stored_blade_home)
+    )
     return stub
 
 
@@ -94,12 +104,48 @@ def test_daemon_session_windows_path() -> None:
     assert metas[0].md_path == r"C:\Users\bob\.blade\.agents\skills\mcp2cli\SKILL.md"
 
 
+def test_daemon_paths_use_persisted_home_on_http_worker() -> None:
+    stub = _make_stub(
+        runtime_type="daemon",
+        blade_home=None,
+        stored_blade_home="/home/alice/.blade",
+    )
+
+    assert stub._prompt_builtin_skills_for_session("s1")[0].md_path == (
+        "/home/alice/.blade/.agents/skills/mcp2cli/SKILL.md"
+    )
+    assert stub._session_skill_display_root("s1") == (
+        "/home/alice/.blade/runtime/s1/skills"
+    )
+
+
+def test_daemon_paths_use_session_binding_without_another_database_read() -> None:
+    stub = _make_stub(
+        runtime_type="daemon",
+        blade_home=None,
+        initial_workspace="/home/alice/智能助手工作空间/s1",
+    )
+
+    def no_extra_query(_did: str) -> None:
+        raise AssertionError("extra query")
+
+    stub._daemon_store = SimpleNamespace(get_instance=no_extra_query)
+
+    assert stub._prompt_builtin_skills_for_session("s1")[0].md_path == (
+        "/home/alice/.blade/.agents/skills/mcp2cli/SKILL.md"
+    )
+    assert stub._session_skill_display_root("s1") == (
+        "/home/alice/.blade/runtime/s1/skills"
+    )
+
+
 def test_daemon_offline_degrades_to_empty() -> None:
     # 拿不到 blade_home（离线）→ 返回空，不抛异常
     stub = _make_stub(runtime_type="daemon", blade_home=None)
     assert stub._prompt_builtin_skills_for_session("s1") == []
     stub_blank = _make_stub(runtime_type="daemon", blade_home="")
     assert stub_blank._prompt_builtin_skills_for_session("s1") == []
+    assert stub._session_skill_display_root("s1") == ""
 
 
 def test_daemon_session_drops_browser_skill() -> None:

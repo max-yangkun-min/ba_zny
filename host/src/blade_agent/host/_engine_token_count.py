@@ -212,9 +212,7 @@ class EngineTokenCountMixin:
             path_namespace=workspace_context.path_namespace,
             user_workspace=Path(session_dir),
             session_skill_root=session_skill_root,
-            session_skill_display_root=(
-                self._session_manager.runtime_state_display_path(session_id) / "skills"
-            ),
+            session_skill_display_root=self._session_skill_display_root(session_id),
             compaction_enabled=self._config.compaction_ratio > 0,
             sandbox_ports=sandbox_ports,
             request_origin=build_access_origin(access_host),

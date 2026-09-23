@@ -8,7 +8,7 @@ import logging
 import shlex
 from collections.abc import Mapping, Sequence
 from html import escape
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath
 
 from blade_agent.host.paths import to_display_cwd
 from blade_agent.host.prompting.registry import PromptRegistry
@@ -25,6 +25,7 @@ from blade_agent.host.prompting.types import (
 )
 
 from blade_agent.host.skills.mcp_runtime import native_mcp2cli_command
+from blade_agent.host.skills.path_display import session_skill_display_path
 from blade_agent.host.skills.registry import SkillMeta
 from blade_agent.host.solutions.skill_sync import session_solution_prefill_paths
 
@@ -45,17 +46,7 @@ def build_skills_prompt(
     if not skills:
         return ""
     workspace_root = user_workspace.resolve() if user_workspace is not None else None
-    skill_root = (
-        session_skill_root.resolve() if session_skill_root is not None else None
-    )
-    display_root_text = str(session_skill_display_root or "")
-    skill_display_root = None
-    if display_root_text:
-        skill_display_root = (
-            PureWindowsPath(display_root_text)
-            if PureWindowsPath(display_root_text).drive or "\\" in display_root_text
-            else PurePosixPath(display_root_text)
-        )
+    skill_root = session_skill_root.resolve() if session_skill_root is not None else None
     lines = [
         "<available_skills>",
         "These Skills are already local. Read the path directly; do not search or load them with Blade CLI.",
@@ -84,21 +75,14 @@ def build_skills_prompt(
                         tool_attr = f' tool_command="{escape(command, quote=True)}"'
         elif raw_md_path:
             raw_path = Path(raw_md_path)
-            if (
-                skill_root is not None
-                and skill_display_root is not None
-                and raw_path.is_absolute()
-            ):
-                try:
-                    rel_path = raw_path.resolve().relative_to(skill_root)
-                except (OSError, RuntimeError, ValueError):
-                    pass
-                else:
-                    sandbox_path = skill_display_root / PurePosixPath(
-                        rel_path.as_posix()
-                    )
-                    sandbox_md_path = sandbox_path
-                    path_attr = f' path="{escape(str(sandbox_path), quote=True)}"'
+            runtime_path = session_skill_display_path(
+                raw_md_path,
+                session_skill_root=skill_root,
+                session_skill_display_root=session_skill_display_root,
+            )
+            if runtime_path is not None:
+                sandbox_md_path = PurePosixPath(runtime_path)
+                path_attr = f' path="{escape(runtime_path, quote=True)}"'
             if (
                 not path_attr
                 and workspace_root is not None

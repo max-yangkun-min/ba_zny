@@ -2564,10 +2564,18 @@ async def test_engine_skill_stats_and_session_skills_use_skill_id(
         "finance/close",
         *builtin_ids,
     }
+    assert next(
+        item for item in session_skills if item["skill_id"] == "finance/close"
+    )["path"] == (
+        f"/root/.blade/runtime/{session_id}/skills/finance/close/SKILL.md"
+    )
     assert {item["skill_id"] for item in engine.list_skills()} == {
         "finance/close",
         *builtin_ids,
     }
+    assert next(
+        item for item in engine.list_skills() if item["skill_id"] == "finance/close"
+    )["path"] == ""
     assert engine.search_skills("月结")[0]["skill_id"] == "finance/close"
     for items in (session_skills, engine.list_skills()):
         assert all(item["builtin"] == (item["skill_id"] in builtin_ids) for item in items)
@@ -2576,3 +2584,24 @@ async def test_engine_skill_stats_and_session_skills_use_skill_id(
     assert next(
         item for item in engine.search_skills(builtin_id) if item["skill_id"] == builtin_id
     )["builtin"] is True
+
+    # HTTP workers do not own the daemon WebSocket; their paths come from the
+    # persisted daemon record instead of a process-local connection.
+    engine._session_runtime_index = SimpleNamespace(
+        get=lambda _sid: SimpleNamespace(runtime_type="daemon", daemon_id="daemon-1")
+    )
+    engine._daemon_registry = SimpleNamespace(get=lambda _did: None)
+    engine._daemon_store = SimpleNamespace(
+        get_instance=lambda _did: SimpleNamespace(blade_home="/home/alice/.blade")
+    )
+    daemon_skills = await engine.list_session_skills(session_id)
+    assert next(
+        item for item in daemon_skills if item["skill_id"] == "finance/close"
+    )["path"] == (
+        f"/home/alice/.blade/runtime/{session_id}/skills/finance/close/SKILL.md"
+    )
+    assert any(
+        item["builtin"]
+        and item["path"].startswith("/home/alice/.blade/.agents/skills/")
+        for item in daemon_skills
+    )

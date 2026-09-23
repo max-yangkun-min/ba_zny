@@ -30,6 +30,7 @@ from ..tool_host.skill import (
 from . import SkillMeta, SkillRegistry
 from ..paths import session_workspace_display_path
 from .mcp_runtime import build_mcp_runtime
+from .path_display import session_skill_display_path
 from .registry import _matches_query
 from .tools_ast import summarize_skill_tools, summarize_tools_entry
 
@@ -157,6 +158,7 @@ class SkillUseService:
         runtime_resolver: RuntimeResolver | None = None,
         session_workspace_resolver: PathResolver | None = None,
         session_skill_root_resolver: PathResolver | None = None,
+        session_skill_display_root_resolver: Callable[[str], str] | None = None,
         adapter_cls: type[LangChainToolAdapter] = LangChainToolAdapter,
         memory_store: MemoryStore | None = None,
         user_id_resolver: Callable[[str], str | None] | None = None,
@@ -197,6 +199,7 @@ class SkillUseService:
         self._event_handler_resolver = event_handler_resolver
         self._session_skill_sync = session_skill_sync
         self._session_skill_mutation = session_skill_mutation
+        self._session_skill_display_root_resolver = session_skill_display_root_resolver
 
     def _builtin_skills_for(self, session_id: str) -> list[SkillMeta]:
         """该会话实际可用的 builtin skill 集合。
@@ -686,18 +689,37 @@ class SkillUseService:
     ) -> dict[str, Any]:
         skill_dir = Path(meta.md_path).parent
         runtime = self._kernel._resolve_runtime(session_id)
-        display_path = meta.md_path
-        try:
-            relative_md = Path(meta.md_path).resolve().relative_to(workspace.resolve())
-        except (OSError, RuntimeError, ValueError):
-            pass
-        else:
-            workspace_path = session_workspace_display_path(session_id, workspace)
-            display_path = f"{workspace_path}/{relative_md.as_posix()}"
+        source_kind = getattr(meta, "source_kind", "host")
+        display_path = meta.md_path if source_kind == "container" else ""
+        if source_kind == "host":
+            session_root = self._kernel._session_skill_root(
+                self._context(session_id), workspace
+            )
+            display_root = (
+                self._session_skill_display_root_resolver(session_id)
+                if self._session_skill_display_root_resolver is not None
+                else None
+            )
+            display_path = session_skill_display_path(
+                meta.md_path,
+                session_skill_root=session_root.resolve(),
+                session_skill_display_root=display_root,
+            ) or ""
+            if not display_path:
+                try:
+                    relative_md = Path(meta.md_path).resolve().relative_to(
+                        workspace.resolve()
+                    )
+                except (OSError, RuntimeError, ValueError):
+                    pass
+                else:
+                    workspace_path = session_workspace_display_path(session_id, workspace)
+                    display_path = f"{workspace_path}/{relative_md.as_posix()}"
         runtime_skill_dir = None
-        if runtime is not None and self._plugin_mcp_supported(session_id) and getattr(meta, "source_kind", "host") == "host":
+        if runtime is not None and self._plugin_mcp_supported(session_id) and source_kind == "host":
             _, runtime_skill_dir = runtime.container_skill_location(skill_dir)
-            display_path = f"{runtime_skill_dir}/SKILL.md"
+            if not display_path:
+                display_path = f"{runtime_skill_dir}/{Path(meta.md_path).name}"
         payload: dict[str, Any] = {
             "skill_id": meta.skill_id,
             "description": meta.description,

@@ -397,6 +397,7 @@ class Engine(
                 ),
                 session_workspace_resolver=self._session_manager.sandbox_workspace_for_session,
                 session_skill_root_resolver=self._session_manager.sandbox_skill_root,
+                session_skill_display_root_resolver=self._session_skill_display_root,
                 memory_store=self._memory_store,
                 user_id_resolver=self._resolve_session_user_id,
                 memory_enabled_resolver=self._is_session_memory_enabled,
@@ -844,7 +845,10 @@ class Engine(
         if binding is not None and is_daemon_backed(binding.runtime_type):
             # builtin 已由 provisioning 铺到 daemon 的 <blade_home>/.agents/skills；
             # 提示词需给出 daemon 原生路径。拿不到 blade_home（离线）时安全降级为空。
-            blade_home = self._daemon_blade_home(binding.daemon_id)
+            blade_home = self._daemon_blade_home(
+                binding.daemon_id,
+                initial_workspace=getattr(binding, "blade_home", None),
+            )
             if not blade_home:
                 return []
             from dataclasses import replace
@@ -862,34 +866,42 @@ class Engine(
             ]
         return self._builtin_skills_for_session(session_id)
 
-    def _daemon_blade_home(self, daemon_id: str | None) -> str:
+    def _daemon_blade_home(
+        self, daemon_id: str | None, *, initial_workspace: str | None = None
+    ) -> str:
         registry = getattr(self, "_daemon_registry", None)
         connection = (
             registry.get(daemon_id) if registry is not None and daemon_id else None
         )
-        return (getattr(connection, "blade_home", None) or "").strip()
+        blade_home = (getattr(connection, "blade_home", None) or "").strip()
+        if blade_home:
+            return blade_home
+        if initial_workspace:
+            from .sandbox.daemon_provider import daemon_native_path, daemon_session_home
+
+            return daemon_native_path(daemon_session_home(initial_workspace), ".blade")
+        store = getattr(self, "_daemon_store", None)
+        instance = store.get_instance(daemon_id) if store is not None and daemon_id else None
+        return (getattr(instance, "blade_home", None) or "").strip()
 
     def _session_skill_display_root(self, session_id: str) -> str:
         sri = getattr(self, "_session_runtime_index", None)
         binding = sri.get(session_id) if sri is not None else None
         if binding is not None and is_daemon_backed(binding.runtime_type):
-            registry = getattr(self, "_daemon_registry", None)
-            connection = (
-                registry.get(binding.daemon_id)
-                if registry is not None and binding.daemon_id
-                else None
+            blade_home = self._daemon_blade_home(
+                binding.daemon_id,
+                initial_workspace=getattr(binding, "blade_home", None),
             )
-            user_home = (getattr(connection, "user_home", None) or "").strip()
-            if user_home:
+            if blade_home:
                 from .sandbox.daemon_provider import daemon_native_path
 
                 return daemon_native_path(
-                    user_home,
-                    ".blade",
+                    blade_home,
                     "runtime",
                     session_id,
                     "skills",
                 )
+            return ""
         return str(
             self._session_manager.runtime_state_display_path(session_id) / "skills"
         )
