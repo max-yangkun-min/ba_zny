@@ -24,8 +24,8 @@ var (
 
 	// socket 就绪等待预算：默认 50×100ms=5s，测试用桩 Xvnc（永远不建 socket，
 	// 模拟启动卡住）时调小，不必真等 5s，见 xvnc_test.go。
-	xvncReadyMaxAttempts = 50
-	xvncReadyPollDelay   = 100 * time.Millisecond
+	xvncReadyMaxAttempts atomic.Int32
+	xvncReadyPollDelayNs atomic.Int64
 
 	// 杀掉旧 Xvnc 进程之后，等它真正从进程表消失的预算：默认 10×100ms=1s，
 	// 测试用桩进程验证时调小。见 killXvncProcessAndWaitForExit 头注释。
@@ -44,6 +44,8 @@ var (
 )
 
 func init() {
+	xvncReadyMaxAttempts.Store(50)
+	xvncReadyPollDelayNs.Store(int64(100 * time.Millisecond))
 	xvncShutdownWaitMaxAttempts.Store(10)
 	xvncShutdownWaitPollDelayNs.Store(int64(100 * time.Millisecond))
 }
@@ -144,14 +146,16 @@ func startXvncProcess(displayNum string, width, height int) (cmd *exec.Cmd, exit
 // 收尸 goroutine（见 startXvncProcess）会正常收掉，不会有僵尸进程。
 func waitXvncReady(cmd *exec.Cmd, displayNum string) error {
 	socketPath := x11SocketPath(displayNum)
-	for i := 0; i < xvncReadyMaxAttempts; i++ {
+	maxAttempts := xvncReadyMaxAttempts.Load()
+	pollDelay := time.Duration(xvncReadyPollDelayNs.Load())
+	for i := int32(0); i < maxAttempts; i++ {
 		if _, statErr := os.Stat(socketPath); statErr == nil {
 			return nil
 		}
 		if cmd.Process == nil || !processAlive(cmd.Process.Pid) {
 			return fmt.Errorf("虚拟显示器 :%s 的进程已经退出，等不到 socket 就绪", displayNum)
 		}
-		time.Sleep(xvncReadyPollDelay)
+		time.Sleep(pollDelay)
 	}
 	killXvncProcessAndWaitForExit(cmd)
 	return fmt.Errorf("虚拟显示器 :%s 启动后 socket 未就绪", displayNum)

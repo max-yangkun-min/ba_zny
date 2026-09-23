@@ -1124,12 +1124,12 @@ sleep 300
 func TestActorShutdownKillsXvncEvenWhileStillWaitingForItsSocketToBeReady(t *testing.T) {
 	root := setupStubEnv(t)
 	actor := newTestActor(t, 4, 201, 16501)
-	origMax, origDelay := xvncReadyMaxAttempts, xvncReadyPollDelay
-	xvncReadyMaxAttempts = 100 // 给足轮询预算，保证 shutdown 会撞在这个窗口内
-	xvncReadyPollDelay = 20 * time.Millisecond
+	origMax, origDelay := xvncReadyMaxAttempts.Load(), xvncReadyPollDelayNs.Load()
+	xvncReadyMaxAttempts.Store(100) // 给足轮询预算，保证 shutdown 会撞在这个窗口内
+	xvncReadyPollDelayNs.Store(int64(20 * time.Millisecond))
 	t.Cleanup(func() {
-		xvncReadyMaxAttempts = origMax
-		xvncReadyPollDelay = origDelay
+		xvncReadyMaxAttempts.Store(origMax)
+		xvncReadyPollDelayNs.Store(origDelay)
 	})
 
 	xvncPidFile := filepath.Join(root, "xvnc.pid")

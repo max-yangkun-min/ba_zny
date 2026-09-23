@@ -100,12 +100,12 @@ func itoa(n int) string {
 // 调用方以为拿到了一个可用实例），且这个卡住的进程要被杀掉，不能留成孤儿。
 func TestStartXvncClearsStaleHandleAfterReadyTimeout(t *testing.T) {
 	setupStubEnv(t)
-	origMax, origDelay := xvncReadyMaxAttempts, xvncReadyPollDelay
-	xvncReadyMaxAttempts = 3
-	xvncReadyPollDelay = 10 * time.Millisecond
+	origMax, origDelay := xvncReadyMaxAttempts.Load(), xvncReadyPollDelayNs.Load()
+	xvncReadyMaxAttempts.Store(3)
+	xvncReadyPollDelayNs.Store(int64(10 * time.Millisecond))
 	t.Cleanup(func() {
-		xvncReadyMaxAttempts = origMax
-		xvncReadyPollDelay = origDelay
+		xvncReadyMaxAttempts.Store(origMax)
+		xvncReadyPollDelayNs.Store(origDelay)
 	})
 
 	root := t.TempDir()
@@ -127,6 +127,7 @@ func TestStartXvncClearsStaleHandleAfterReadyTimeout(t *testing.T) {
 	workingXvnc := filepath.Join(root, "stub-xvnc-working.sh")
 	writeExecutable(t, workingXvnc, "#!/bin/sh\nmkdir -p \"$STUB_X11_DIR\"\ntouch \"$STUB_X11_DIR/X${1#:}\"\nsleep 300\n")
 	xvncBin = workingXvnc
+	xvncReadyMaxAttempts.Store(100) // -race 下进程启动可能超过前一场景的 30ms 超时
 
 	if _, _, err := startXvnc("199", 800, 600); err != nil {
 		t.Fatalf("换成正常的桩之后，startXvnc 应该能重新拉起成功: %v", err)
@@ -145,12 +146,12 @@ func TestStartXvncClearsStaleHandleAfterReadyTimeout(t *testing.T) {
 // 检查时就发现进程已经不在了并立刻返回错误，不需要等满整个超时预算。
 func TestWaitXvncReadyReturnsPromptlyWhenProcessDiesInsteadOfWaitingFullTimeout(t *testing.T) {
 	setupStubEnv(t)
-	origMax, origDelay := xvncReadyMaxAttempts, xvncReadyPollDelay
-	xvncReadyMaxAttempts = 100 // 给足轮询次数
-	xvncReadyPollDelay = 10 * time.Millisecond
+	origMax, origDelay := xvncReadyMaxAttempts.Load(), xvncReadyPollDelayNs.Load()
+	xvncReadyMaxAttempts.Store(100) // 给足轮询次数
+	xvncReadyPollDelayNs.Store(int64(10 * time.Millisecond))
 	t.Cleanup(func() {
-		xvncReadyMaxAttempts = origMax
-		xvncReadyPollDelay = origDelay
+		xvncReadyMaxAttempts.Store(origMax)
+		xvncReadyPollDelayNs.Store(origDelay)
 	})
 
 	root := t.TempDir()
@@ -217,12 +218,12 @@ sleep 300
 // 被上一个已死进程留下的陈旧路径骗过去。
 func TestStartXvncIgnoresStaleSocketFileFromPreviousProcess(t *testing.T) {
 	root := setupStubEnv(t)
-	origMax, origDelay := xvncReadyMaxAttempts, xvncReadyPollDelay
-	xvncReadyMaxAttempts = 3
-	xvncReadyPollDelay = 10 * time.Millisecond
+	origMax, origDelay := xvncReadyMaxAttempts.Load(), xvncReadyPollDelayNs.Load()
+	xvncReadyMaxAttempts.Store(3)
+	xvncReadyPollDelayNs.Store(int64(10 * time.Millisecond))
 	t.Cleanup(func() {
-		xvncReadyMaxAttempts = origMax
-		xvncReadyPollDelay = origDelay
+		xvncReadyMaxAttempts.Store(origMax)
+		xvncReadyPollDelayNs.Store(origDelay)
 	})
 	_ = root
 
