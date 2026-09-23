@@ -132,10 +132,9 @@ static / health / 404），Python 侧只覆盖转发给 uvicorn 的那部分；�
 记录它们，所以「谁占着连接」依旧看得到。没有路由模板的请求在逐接口指标里带 `unrouted:`
 前缀，面板用 `endpoint!~"^unrouted:"` 过滤。
 
-Go 网关侧同理但只能做到 route 粒度：网关直方图按 handler 完整生命周期记录，
-`socketio`、`sandbox-port-proxy`（`/proxy/...`）、`published-app-proxy`（`/app-proxy/...`）
-都是长连接，而 Go 直方图最高有限桶只有 60s（`ba/internal/metrics/metrics.go`），混进去会让
-分位数直接顶在 60s。
+Go 网关的 `socketio` 轮询仍按 handler 完整生命周期计时，最高有限桶 60s。
+成功升级的 WebSocket 则单独计入 `blade_agent_go_websocket_connection_duration_seconds`，
+不再混入 HTTP 延迟直方图；普通代理请求仍保留在 HTTP 延迟里。
 
 **面板里任何读作「延迟」的数字都不含 `socketio`**，`GO_LATENCY_ONLY` 统一负责：概览的
 p95 / p99、按 route 分组的平均耗时 / p95 / p50 / p99 全部带上它。按 route 分组时它本来是
@@ -144,11 +143,9 @@ p95 / p99、按 route 分组的平均耗时 / p95 / p50 / p99 全部带上它。
 寿命（Socket.IO 轮询）」一个面板，而不是丢掉。
 
 **只排 `socketio`，不排两个代理族。** `sandbox-port-proxy`（`/proxy/...`）与
-`published-app-proxy`（`/app-proxy/...`）同时承载普通 HTTP——用户应用的页面、静态资源、
-七种方法的普通请求，WebSocket 只是其中一部分（两者的 WS 是独立路由）。整族排掉会把真实的
-代理接口延迟一起删掉，而「连接寿命」面板又会把普通 HTTP 请求标成 WebSocket 寿命，两头都
-不对。route 粒度上分不出哪次请求是升级，要正确处理需要网关侧在指标上区分，由 #2893 跟踪。
-SSE 同理排不掉（在 Go 侧归属各自的 API 族）。
+`published-app-proxy`（`/app-proxy/...`）同时承载普通 HTTP 与 WebSocket。网关按成功升级的
+状态分开记录，因此代理族留在延迟面板里只展示普通 HTTP，WebSocket 在「长连接寿命」面板
+里展示。SSE 仍按所属 API 族计时，未在本次改动中分离。
 
 计数口径（「入口 QPS」「错误率」「各接口 QPS」「各接口错误 QPS」）保持全量，长连接本来就该
 计入。「各接口错误 QPS」是每秒失败请求数、不是失败占比；占比看概览的「错误率」。

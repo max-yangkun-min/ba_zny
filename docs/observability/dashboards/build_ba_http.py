@@ -119,6 +119,7 @@ def stat(
 # ---- 表达式 ----------------------------------------------------------------
 
 GO = "blade_agent_go_http_request_duration_seconds"
+WS = "blade_agent_go_websocket_connection_duration_seconds"
 PY = "blade_agent_http_request_duration_seconds"
 EP = "blade_agent_http_endpoint_duration_seconds"
 
@@ -164,11 +165,8 @@ SHARED_ROUTE = 'route=~"{}"'.format("|".join(_SHARED_ROUTE_FAMILIES))
 #
 # 只排掉 socketio。它整族都是 HTTP 长轮询，没有别的东西走这个前缀，排掉是干净的。
 #
-# **不排 sandbox-port-proxy（/proxy/...）与 published-app-proxy（/app-proxy/...）**：
-# 这两族同时承载普通 HTTP —— 用户应用的页面、静态资源、七种方法的普通请求，
-# WebSocket 只是其中一部分（两者的 WS 是独立路由）。整族排掉会把真实的代理接口延迟
-# 一起删掉，而 route 粒度上分不出哪次请求是升级。要正确处理需要 Go 侧在指标上区分
-# upgrade 请求，属独立改动，由 #2893 跟踪。
+# 代理族同时承载普通 HTTP 与 WebSocket；网关将成功升级的 WebSocket 寿命单独
+# 记录在 WS 指标中，因此这里保留代理族的普通 HTTP 延迟。
 #
 # SSE 同理排不掉：它在 Go 侧归属各自的 API 族（agent-board、api-other …），
 # route 粒度与普通 JSON 接口无法区分。
@@ -220,7 +218,7 @@ def build() -> dict[str, Any]:
         "已排除 Socket.IO 轮询："
         "网关按 handler 完整生命周期记录，它们的时长是连接寿命不是接口延迟，"
         "而 Go 直方图最高有限桶只有 60s，混进来会让分位数直接顶在 60s。"
-        "SSE 与 /proxy、/app-proxy 的 WebSocket 在 route 粒度上分不出来，仍包含在内（见 #2893）。"
+        "SSE 仍计入所属 API 族；成功升级的 WebSocket 已从 HTTP 延迟中分离。"
         "下面「入口 QPS」「错误率」是全量口径，未做此排除。"
     )
     panels.append(
@@ -313,7 +311,7 @@ def build() -> dict[str, Any]:
     panels.append(
         timeseries(
             nid(),
-            "长连接寿命（Socket.IO 轮询）",
+            "长连接寿命（轮询与 WebSocket）",
             [
                 _target(
                     avg(GO, "route", f'route=~"{"|".join(_LONG_LIVED_FAMILIES)}"'),
@@ -325,16 +323,14 @@ def build() -> dict[str, Any]:
                     "{{route}} p95",
                     "B",
                 ),
+                _target(avg(WS, "route"), "{{route}} WebSocket 平均", "C"),
+                _target(q(WS, 0.95, "route"), "{{route}} WebSocket p95", "D"),
             ],
             y=24,
             x=12,
-            description="上面各面板排除掉的 socketio 族在这里单独看。**这些数字是连接"
-            "寿命，不是接口延迟**：Socket.IO 的 HTTP 轮询由服务端挂起到有数据可发"
-            "（ping_interval 60s），网关按 handler 完整生命周期记录。曲线贴在 60s 是"
-            "直方图最高有限桶的钳制效果，属预期，不代表接口变慢。用它看「谁占着连接」，"
-            "不要用它判断接口性能。注意这里**不含** /proxy 与 /app-proxy 的 WebSocket："
-            "那两族同时承载普通 HTTP，route 粒度上分不出升级请求，混进来会把普通代理"
-            "请求也标成连接寿命（见 #2893）。",
+            description="这里展示 Socket.IO 轮询与成功升级的 WebSocket 连接寿命，"
+            "不表示接口延迟。Socket.IO 轮询仍来自 HTTP 耗时直方图，超过 60s 的分位数"
+            "会钳制在 60s；WebSocket 来自独立直方图，保留代理族的普通 HTTP 延迟。",
         )
     )
     panels.append(

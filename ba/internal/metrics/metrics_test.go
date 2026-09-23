@@ -30,6 +30,55 @@ func requestFor(path string) *http.Request {
 	return httptest.NewRequest(http.MethodGet, path, nil)
 }
 
+func histogramCount(t *testing.T, name, route string) uint64 {
+	t.Helper()
+	families, err := registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, family := range families {
+		if family.GetName() != name {
+			continue
+		}
+		for _, metric := range family.Metric {
+			for _, label := range metric.Label {
+				if label.GetName() == "route" && label.GetValue() == route {
+					return metric.GetHistogram().GetSampleCount()
+				}
+			}
+		}
+	}
+	return 0
+}
+
+func TestWebSocketLifetimeDoesNotDistortProxyLatency(t *testing.T) {
+	const route = "sandbox-port-proxy"
+	const httpMetric = "blade_agent_go_http_request_duration_seconds"
+	const wsMetric = "blade_agent_go_websocket_connection_duration_seconds"
+	beforeHTTP := histogramCount(t, httpMetric, route)
+	beforeWS := histogramCount(t, wsMetric, route)
+	handler := Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Upgrade") == "websocket" {
+			w.WriteHeader(http.StatusSwitchingProtocols)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	upgrade := requestFor("/proxy/test/5173/")
+	upgrade.Header.Set("Upgrade", "websocket")
+	handler.ServeHTTP(httptest.NewRecorder(), upgrade)
+	if got := histogramCount(t, wsMetric, route); got != beforeWS+1 {
+		t.Fatalf("WebSocket lifetime count = %d, want %d", got, beforeWS+1)
+	}
+	if got := histogramCount(t, httpMetric, route); got != beforeHTTP {
+		t.Fatalf("HTTP latency count after upgrade = %d, want %d", got, beforeHTTP)
+	}
+	handler.ServeHTTP(httptest.NewRecorder(), requestFor("/proxy/test/5173/"))
+	if got := histogramCount(t, httpMetric, route); got != beforeHTTP+1 {
+		t.Fatalf("HTTP latency count = %d, want %d", got, beforeHTTP+1)
+	}
+}
+
 // TestHandlerMergesGoAndPythonExposition checks the property the deployment
 // depends on: one scrape returns two valid families, the gateway's first and
 // Python's behind it, so a single Prometheus job sees both processes.

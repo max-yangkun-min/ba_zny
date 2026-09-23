@@ -1,6 +1,8 @@
 package metrics
 
 import (
+	"bufio"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -21,12 +23,17 @@ func Middleware(next http.Handler) http.Handler {
 		method := MethodLabel(r.Method)
 		httpInFlight.Inc()
 		started := time.Now()
-		recorder := &statusRecorder{ResponseWriter: w}
+		webSocketUpgrade := strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
+		recorder := &statusRecorder{ResponseWriter: w, webSocketUpgrade: webSocketUpgrade}
 		defer func() {
 			httpInFlight.Dec()
 			status := recorder.statusOrOK()
 			httpRequestsTotal.WithLabelValues(route, method, strconv.Itoa(status)).Inc()
-			httpRequestDuration.WithLabelValues(route, method).Observe(time.Since(started).Seconds())
+			if webSocketUpgrade && status == http.StatusSwitchingProtocols {
+				webSocketConnectionDuration.WithLabelValues(route).Observe(time.Since(started).Seconds())
+			} else {
+				httpRequestDuration.WithLabelValues(route, method).Observe(time.Since(started).Seconds())
+			}
 			if size := RequestSizeBytes(r); size > 0 {
 				httpRequestSize.WithLabelValues(route, method).Observe(float64(size))
 			}
@@ -140,8 +147,9 @@ func RouteLabel(r *http.Request) string {
 // by status without changing every handler's signature.
 type statusRecorder struct {
 	http.ResponseWriter
-	status  int
-	written int
+	status           int
+	written          int
+	webSocketUpgrade bool
 }
 
 func (r *statusRecorder) WriteHeader(status int) {
@@ -174,6 +182,14 @@ func (r *statusRecorder) Flush() {
 	if flusher, ok := r.ResponseWriter.(http.Flusher); ok {
 		flusher.Flush()
 	}
+}
+
+func (r *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := http.NewResponseController(r.ResponseWriter).Hijack()
+	if err == nil && r.status == 0 && r.webSocketUpgrade {
+		r.status = http.StatusSwitchingProtocols
+	}
+	return conn, rw, err
 }
 
 func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }

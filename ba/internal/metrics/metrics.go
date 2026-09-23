@@ -46,6 +46,14 @@ var (
 		Buckets:   []float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60},
 	}, []string{"route", "method"})
 
+	webSocketConnectionDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Namespace: namespace,
+		Subsystem: subsystemGo,
+		Name:      "websocket_connection_duration_seconds",
+		Help:      "Lifetime of successfully upgraded WebSocket connections handled by the Go gateway.",
+		Buckets:   []float64{1, 5, 10, 30, 60, 120, 300, 600, 1800, 3600},
+	}, []string{"route"})
+
 	httpRequestSize = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Namespace: namespace,
 		Subsystem: subsystemGo,
@@ -140,6 +148,7 @@ func init() {
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		httpRequestsTotal,
 		httpRequestDuration,
+		webSocketConnectionDuration,
 		httpRequestSize,
 		httpResponseSize,
 		httpInFlight,
