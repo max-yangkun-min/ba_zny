@@ -350,13 +350,20 @@ function SectionContent({ section, category }: { section: SkillSection; category
   // If section contains a fenced mermaid code block, render diagram alongside surrounding text
   if (/^```mermaid\s*$/m.test(rawContent)) {
     const parts = rawContent.split(/```mermaid\s*\n([\s\S]*?)```/)
+    // Keep paragraphs, links and inline formatting around the diagram intact.
+    // ContentLines drops non-list lines whenever the same block has a list.
     return (
       <div className="space-y-2">
         {parts.map((part, i) =>
           i % 2 === 1 ? (
             <MermaidDiagram key={i} code={part.trim()} />
           ) : part.trim() ? (
-            <ContentLines key={i} lines={part.trim().split("\n")} category={category} />
+            <MarkdownContent
+              key={i}
+              className="prose prose-sm prose-invert max-w-none text-xs text-[hsl(var(--muted-foreground))]"
+            >
+              {part.trim()}
+            </MarkdownContent>
           ) : null,
         )}
       </div>
