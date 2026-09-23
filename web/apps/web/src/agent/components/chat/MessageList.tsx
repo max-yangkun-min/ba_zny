@@ -1302,9 +1302,40 @@ export function MessageList({
     scheduleNewTurnSpacerUpdate()
   }, [contentReveal.displayedText, reasoningReveal.displayedText])
 
+  // 只在卸载时清理定位任务。依赖变化时若 key 已登记，重新执行的 effect
+  // 会直接返回；此时取消上一轮 rAF 会让定位永久丢失。StrictMode 的模拟
+  // 卸载还需重置 key，让下一轮挂载重新安排定位。
+  useEffect(() => () => {
+    if (startScrollFrameRef.current != null) {
+      window.cancelAnimationFrame(startScrollFrameRef.current)
+      startScrollFrameRef.current = null
+    }
+    if (startScrollTimeoutRef.current != null) {
+      window.clearTimeout(startScrollTimeoutRef.current)
+      startScrollTimeoutRef.current = null
+    }
+    if (entryScrollFrameRef.current != null) {
+      window.cancelAnimationFrame(entryScrollFrameRef.current)
+      entryScrollFrameRef.current = null
+    }
+    for (const timeoutId of entryScrollTimeoutRefs.current) {
+      window.clearTimeout(timeoutId)
+    }
+    entryScrollTimeoutRefs.current = []
+    appliedStartScrollKeyRef.current = null
+    appliedEntryScrollKeyRef.current = null
+  }, [])
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: scrollToSessionStart 是 Effect Event，React 要求不放进依赖数组。
   useEffect(() => {
-    if (!scrollToStartKey || !hasMessages) return
+    if (!scrollToStartKey || !hasMessages) {
+      if (startScrollFrameRef.current != null) window.cancelAnimationFrame(startScrollFrameRef.current)
+      if (startScrollTimeoutRef.current != null) window.clearTimeout(startScrollTimeoutRef.current)
+      startScrollFrameRef.current = null
+      startScrollTimeoutRef.current = null
+      appliedStartScrollKeyRef.current = null
+      return
+    }
     const applyKey = scrollToStartKey
     if (appliedStartScrollKeyRef.current === applyKey) return
     appliedStartScrollKeyRef.current = applyKey
@@ -1322,16 +1353,6 @@ export function MessageList({
         scrollToSessionStart()
       }, 80)
     })
-    return () => {
-      if (startScrollFrameRef.current != null) {
-        window.cancelAnimationFrame(startScrollFrameRef.current)
-        startScrollFrameRef.current = null
-      }
-      if (startScrollTimeoutRef.current != null) {
-        window.clearTimeout(startScrollTimeoutRef.current)
-        startScrollTimeoutRef.current = null
-      }
-    }
   }, [hasMessages, scrollToStartKey])
 
   const scrollToEntry = useEffectEvent((entryId: string) => {
@@ -1387,6 +1408,13 @@ export function MessageList({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: scrollToEntry 和 scrollToSessionStart 是 Effect Event，React 要求不放进依赖数组。
   useEffect(() => {
+    if (appliedEntryScrollKeyRef.current !== scrollEntryId) {
+      if (entryScrollFrameRef.current != null) window.cancelAnimationFrame(entryScrollFrameRef.current)
+      for (const timeoutId of entryScrollTimeoutRefs.current) window.clearTimeout(timeoutId)
+      entryScrollFrameRef.current = null
+      entryScrollTimeoutRefs.current = []
+      appliedEntryScrollKeyRef.current = null
+    }
     if (!scrollEntryId || !hasMessages) return
     const entryId = scrollEntryId
     const blockIndex = entryIdToBlockIndex.get(entryId)
@@ -1427,16 +1455,6 @@ export function MessageList({
       }, 1400)
       entryScrollTimeoutRefs.current.push(fallbackId)
     })
-    return () => {
-      if (entryScrollFrameRef.current != null) {
-        window.cancelAnimationFrame(entryScrollFrameRef.current)
-        entryScrollFrameRef.current = null
-      }
-      for (const timeoutId of entryScrollTimeoutRefs.current) {
-        window.clearTimeout(timeoutId)
-      }
-      entryScrollTimeoutRefs.current = []
-    }
   }, [
     entryIdToBlockIndex,
     hasMessages,

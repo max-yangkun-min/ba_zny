@@ -604,6 +604,37 @@ describe("MessageList hybrid rendering", () => {
     expect(virtualState.scrollToIndex).toHaveBeenCalledWith(1, { align: "start" })
   })
 
+  it("StrictMode 挂载后仍执行跳到会话开头", () => {
+    const view = renderMessageList(completeTurns(2), { scrollToStartKey: "start-1" }, { strict: true })
+    mountedRoots.push(view)
+    const scrollContainer = view.container.querySelector<HTMLElement>("[data-test-scroll-container]")!
+    scrollContainer.scrollTop = 200
+
+    act(() => vi.advanceTimersByTime(100))
+
+    expect(scrollContainer.scrollTop).toBe(0)
+  })
+
+  it("StrictMode 挂载后仍定位历史 entry", () => {
+    const view = renderMessageList(
+      completeTurns(2),
+      { scrollToEntryKey: "assistant-1" },
+      { strict: true },
+    )
+    mountedRoots.push(view)
+    const scrollContainer = view.container.querySelector<HTMLElement>("[data-test-scroll-container]")!
+    const target = view.container.querySelector<HTMLElement>("[data-entry-id='assistant-1']")!
+    scrollContainer.scrollTop = 100
+    vi.spyOn(target, "getBoundingClientRect").mockImplementation(() => ({
+      top: 400 - scrollContainer.scrollTop,
+      bottom: 500 - scrollContainer.scrollTop,
+    } as DOMRect))
+
+    act(() => vi.advanceTimersByTime(1500))
+
+    expect(scrollContainer.scrollTop).toBe(376)
+  })
+
   it("父级自定义 gap 不与行间距叠加，虚拟行继承同一 gap", () => {
     virtualState.indexes = [0]
     const view = renderMessageList(completeTurns(10), {
