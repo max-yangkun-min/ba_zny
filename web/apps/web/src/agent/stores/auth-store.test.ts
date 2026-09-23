@@ -4,13 +4,14 @@ import { QueryClient, QueryObserver } from "@tanstack/react-query"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { getActiveQueryClient } from "../lib/auth-query-cache"
 
-const { logoutApi, resetSessions } = vi.hoisted(() => ({
+const { getMeApi, logoutApi, resetSessions } = vi.hoisted(() => ({
+  getMeApi: vi.fn(),
   logoutApi: vi.fn(),
   resetSessions: vi.fn(),
 }))
 
 vi.mock("../api/auth", () => ({
-  getMe: vi.fn(),
+  getMe: getMeApi,
   logout: logoutApi,
 }))
 
@@ -34,6 +35,7 @@ describe("logout", () => {
     })
     ;(globalThis as { __agentQueryClient?: QueryClient }).__agentQueryClient = queryClient
     logoutApi.mockReset()
+    getMeApi.mockReset()
     logoutApi.mockImplementation(
       () =>
         new Promise((resolve) => {
@@ -53,13 +55,18 @@ describe("logout", () => {
     queryClient.setQueryData(preferenceKey, "user-a-model")
     queryClient.setQueryData(runtimeConfigKey, { gisMapUrl: "/map" })
 
+    const previousEpoch = useAuthStore.getState().authEpoch
     useAuthStore.getState().logout()
+
+    expect(useAuthStore.getState().loggingOut).toBe(true)
+    expect(useAuthStore.getState().authEpoch).toBe(previousEpoch + 1)
 
     expect(queryClient.getQueryData(preferenceKey)).toBeUndefined()
     expect(queryClient.getQueryData(runtimeConfigKey)).toEqual({ gisMapUrl: "/map" })
 
     resolveLogout({ logout_url: "" })
     await vi.waitFor(() => expect(useAuthStore.getState().user).toBeNull())
+    expect(useAuthStore.getState().loggingOut).toBe(false)
 
     const userBQueryClient = getActiveQueryClient()
     expect(userBQueryClient).not.toBe(queryClient)
@@ -83,5 +90,45 @@ describe("logout", () => {
     expect(fetchUserBPreference).toHaveBeenCalledOnce()
     expect(seenValues).not.toContain("user-a-model")
     unsubscribe()
+  })
+
+  it("登出后迟到的身份检查不能恢复旧账号", async () => {
+    let resolveMe: (value: unknown) => void
+    getMeApi.mockImplementation(() => new Promise((resolve) => { resolveMe = resolve }))
+    const checking = useAuthStore.getState().checkAuth()
+
+    useAuthStore.getState().logout()
+    resolveMe!({ token: "user-a-token", id: "user-a", username: "user-a", avatar_url: null })
+    await checking
+
+    expect(useAuthStore.getState().loggingOut).toBe(true)
+    resolveLogout({ logout_url: "" })
+    await vi.waitFor(() => expect(useAuthStore.getState().user).toBeNull())
+    expect(useAuthStore.getState().token).toBeNull()
+  })
+
+  it("账号变化时递增身份世代", async () => {
+    const previousEpoch = useAuthStore.getState().authEpoch
+    getMeApi.mockResolvedValue({
+      token: "user-b-token", id: "user-b", username: "user-b", avatar_url: null,
+    })
+
+    await useAuthStore.getState().checkAuth()
+
+    expect(useAuthStore.getState().user?.id).toBe("user-b")
+    expect(useAuthStore.getState().authEpoch).toBe(previousEpoch + 1)
+  })
+
+  it("旧 token 失效后仍能用当前 cookie 恢复身份", async () => {
+    getMeApi.mockRejectedValueOnce(new Error("old token expired"))
+    getMeApi.mockResolvedValueOnce({
+      token: "cookie-token", id: "user-b", username: "user-b", avatar_url: null,
+    })
+
+    await useAuthStore.getState().hydrateFromCookie()
+
+    expect(useAuthStore.getState().user?.id).toBe("user-b")
+    expect(useAuthStore.getState().socketAuthToken).toBe("cookie-token")
+    expect(useAuthStore.getState().loading).toBe(false)
   })
 })

@@ -8,6 +8,7 @@ import {
   useSessionStore,
 } from "@/agent"
 import { invalidateChatGroupQueries } from "../../agent/stores/session-store"
+import { useAuthStore } from "../../agent/stores/auth-store"
 import { useCallback, useRef } from "react"
 import { useLocation } from "wouter"
 import { GENERAL_CHAT_SOLUTION_ID } from "../session/session-list-utils"
@@ -55,6 +56,30 @@ export interface CreateSessionParams {
 export type CreateSessionOutcome =
   | { status: "sent"; sessionId: string }
   | { status: "deferred"; sessionId: string }
+  | { status: "discarded" }
+
+interface CreateIdentity {
+  userId: string
+  epoch: number
+}
+
+class CreateIdentityChanged extends Error {}
+
+function captureCreateIdentity(): CreateIdentity | null {
+  const { user, token, socketAuthToken, authEpoch, loggingOut } = useAuthStore.getState()
+  return user && (token || socketAuthToken) && !loggingOut
+    ? { userId: user.id, epoch: authEpoch }
+    : null
+}
+
+function isCurrentCreateIdentity(identity: CreateIdentity): boolean {
+  const { user, token, socketAuthToken, authEpoch, loggingOut } = useAuthStore.getState()
+  return !loggingOut && Boolean(token || socketAuthToken) && user?.id === identity.userId && authEpoch === identity.epoch
+}
+
+function ensureCreateIdentity(identity: CreateIdentity): void {
+  if (!isCurrentCreateIdentity(identity)) throw new CreateIdentityChanged()
+}
 
 /** 暂存一次已经建好的会话与上传结果，重试时不重复建会话、不重复上传。 */
 interface StagedSend {
@@ -62,6 +87,7 @@ interface StagedSend {
   sessionId: string
   sessionPath: string
   uploadedFilePaths: Map<string, string>
+  identity: CreateIdentity
 }
 
 function draftKey(text: string, attachments: HomeAttachment[]): string {
@@ -82,7 +108,9 @@ function createBladeFrontendSession(request: InternalCreateSessionRequest) {
  * 请求字段跟发送那条路共用 `createBladeFrontendSession`，两处不会在 Solution、
  * 分组归属上分叉。
  */
-export async function createSessionInGroup(groupId: string): Promise<string> {
+export async function createSessionInGroup(groupId: string): Promise<string | null> {
+  const identity = captureCreateIdentity()
+  if (!identity) return null
   const { session_id: sessionId } = await createBladeFrontendSession({
     intent: "",
     model: null,
@@ -90,6 +118,7 @@ export async function createSessionInGroup(groupId: string): Promise<string> {
     chat_group_id: groupId,
     runtime_type: "sandbox",
   })
+  if (!isCurrentCreateIdentity(identity)) return null
   const now = new Date().toISOString()
   useSessionStore.getState().registerCreatedSession({
     id: sessionId,
@@ -119,6 +148,7 @@ export async function createSessionInGroupAndEnter(
 ): Promise<void> {
   const startedPath = window.location.pathname
   const sessionId = await createSessionInGroup(groupId)
+  if (!sessionId) return
   if (window.location.pathname !== startedPath) return
   enter(sessionId)
 }
@@ -177,10 +207,18 @@ export function useCreateSession() {
       kbIds,
       chatGroupId,
     }: CreateSessionParams) => {
+      const identity = captureCreateIdentity()
+      if (!identity) return { status: "discarded" as const }
       const intent = ""
       const mode = isPlanningMode ? "planning" : "executing"
       const key = draftKey(text, attachments)
-      const reusable = staged.current?.key === key ? staged.current : null
+      const reusable =
+        staged.current?.key === key &&
+        staged.current.identity.userId === identity.userId &&
+        staged.current.identity.epoch === identity.epoch
+          ? staged.current
+          : null
+      if (staged.current && !reusable) staged.current = null
 
       try {
         let sessionId: string
@@ -206,6 +244,7 @@ export function useCreateSession() {
             method: "POST",
             body: form,
           })
+          ensureCreateIdentity(identity)
           if (attachments.length > 0) onUploadProgress?.(100)
           sessionId = response.initialization_session_id
           bootstrapStarted = true
@@ -232,6 +271,7 @@ export function useCreateSession() {
           chat_group_id: chatGroupId,
           ...(chatGroupId ? { runtime_type: "sandbox" } : {}),
           })
+          ensureCreateIdentity(identity)
           sessionId = result.session_id
           invalidateChatGroupQueries(chatGroupId)
           sessionPath = `/chat/${sessionId}`
@@ -267,6 +307,7 @@ export function useCreateSession() {
               },
             },
           )
+          ensureCreateIdentity(identity)
           const failedCounts = new Map<string, number>()
           for (const failedName of result.failed) {
             failedCounts.set(failedName, (failedCounts.get(failedName) ?? 0) + 1)
@@ -287,6 +328,7 @@ export function useCreateSession() {
 
         if (!reusable && selectedScenario) {
           await writeSupportedSkillsFile(sessionId, selectedScenario)
+          ensureCreateIdentity(identity)
         }
 
         const finalText = renderScenarioPrompt(selectedScenario, text)
@@ -303,8 +345,9 @@ export function useCreateSession() {
         setMode(sessionId, mode)
 
         if (!reusable) {
-          staged.current = { key, sessionId, sessionPath, uploadedFilePaths }
+          staged.current = { key, sessionId, sessionPath, uploadedFilePaths, identity }
           await usePendingConnectorsStore.getState().applyPendingComputers(sessionId)
+          ensureCreateIdentity(identity)
         }
 
         // 首条消息前的最后一道关卡：待选插件先把配置准备好。缺必填项时这里会停下
@@ -316,6 +359,7 @@ export function useCreateSession() {
         const pendingPluginsToApply = bootstrapStarted ? [] : connectors.pendingPlugins
         if (pendingPluginsToApply.length > 0) {
           const ready = await connectors.prepareForFirstMessage(sessionId, pendingPluginsToApply)
+          ensureCreateIdentity(identity)
           if (!ready) {
             // 保留草稿与已建好的会话，不发送首条消息；用户可以在连接器里移除待选项
             // 后直接再点发送，那时不会重复建会话。
@@ -323,11 +367,11 @@ export function useCreateSession() {
           }
         }
 
-        navigate(sessionPath)
         if (bootstrapStarted) {
           // 软件工厂入口会在建项目时就把任务启动起来，没有"配置完再发首条消息"的位置。
           // 待选项在那边一律不可选（面板给出说明），所以这里不会静默丢东西。
           staged.current = null
+          navigate(sessionPath)
           return { status: "sent" as const, sessionId }
         }
         if (pendingPluginsToApply.length > 0) {
@@ -335,9 +379,12 @@ export function useCreateSession() {
             sessionId,
             pendingPluginsToApply.map((entry) => entry.name),
           )
+          ensureCreateIdentity(identity)
           connectors.setPendingPlugins([])
         }
+        ensureCreateIdentity(identity)
         staged.current = null
+        navigate(sessionPath)
         getSocket().send(sessionId, message, mode, undefined, {
           model: model || undefined,
           thinkingOverride: thinkingEnabled,
@@ -346,6 +393,10 @@ export function useCreateSession() {
         })
         return { status: "sent" as const, sessionId }
       } catch (error) {
+        if (error instanceof CreateIdentityChanged) {
+          staged.current = null
+          return { status: "discarded" as const }
+        }
         console.error("[home] failed to create session", error)
         throw error
       }

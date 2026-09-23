@@ -36,6 +36,17 @@ const sessionStore = vi.hoisted(() => ({
   updateSessionIntent: vi.fn(),
   setMode: vi.fn(),
 }))
+const authState = vi.hoisted(() => ({
+  user: { id: "user-a" },
+  token: "user-a-token",
+  socketAuthToken: null,
+  authEpoch: 1,
+  loggingOut: false,
+}))
+
+vi.mock("../../agent/stores/auth-store", () => ({
+  useAuthStore: { getState: () => authState },
+}))
 
 vi.mock("@/agent", () => ({
   apiFetch,
@@ -83,6 +94,10 @@ function Harness() {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  authState.user = { id: "user-a" }
+  authState.token = "user-a-token"
+  authState.authEpoch = 1
+  authState.loggingOut = false
   // 进入前会比对路径，用例之间必须从同一个位置开始。
   window.history.replaceState({}, "", "/chat")
   usePendingConnectorsStore.setState({
@@ -104,6 +119,87 @@ beforeEach(() => {
   root = createRoot(container)
   act(() => {
     root.render(<Harness />)
+  })
+})
+
+describe("建会话时的身份变化", () => {
+  it("登出已开始时不发送建会话请求", async () => {
+    authState.loggingOut = true
+    const enter = vi.fn()
+    await act(async () => {
+      expect(await createSession(baseParams())).toEqual({ status: "discarded" })
+      await createSessionInGroupAndEnter("g1", enter)
+    })
+    expect(apiFetch).not.toHaveBeenCalled()
+    expect(enter).not.toHaveBeenCalled()
+  })
+
+  it.each(["send", "group"])("%s 请求挂起后登出时丢弃旧身份会话", async (route) => {
+    let resolveCreate: ((value: { session_id: string }) => void) | undefined
+    apiFetch.mockImplementation(
+      () => new Promise<{ session_id: string }>((resolve) => { resolveCreate = resolve }),
+    )
+    const enter = vi.fn()
+    let pending: Promise<unknown> | undefined
+    await act(async () => {
+      pending = route === "send"
+        ? createSession(baseParams())
+        : createSessionInGroupAndEnter("g1", enter)
+      await Promise.resolve()
+    })
+
+    authState.loggingOut = true
+    authState.authEpoch += 1
+    await act(async () => {
+      resolveCreate?.({ session_id: "old-user-session" })
+      expect(await pending).toEqual(route === "send" ? { status: "discarded" } : undefined)
+    })
+
+    expect(sessionStore.registerCreatedSession).not.toHaveBeenCalled()
+    expect(navigate).not.toHaveBeenCalled()
+    expect(enter).not.toHaveBeenCalled()
+    expect(socketSend).not.toHaveBeenCalled()
+  })
+
+  it("请求期间账号切换时丢弃旧会话", async () => {
+    let resolveCreate: ((value: { session_id: string }) => void) | undefined
+    apiFetch.mockImplementation(
+      () => new Promise<{ session_id: string }>((resolve) => { resolveCreate = resolve }),
+    )
+    let pending: Promise<unknown> | undefined
+    await act(async () => {
+      pending = createSession(baseParams())
+      await Promise.resolve()
+    })
+    authState.user = { id: "user-b" }
+    authState.authEpoch += 1
+    await act(async () => {
+      resolveCreate?.({ session_id: "old-user-session" })
+      expect(await pending).toEqual({ status: "discarded" })
+    })
+    expect(sessionStore.registerCreatedSession).not.toHaveBeenCalled()
+    expect(navigate).not.toHaveBeenCalled()
+    expect(socketSend).not.toHaveBeenCalled()
+  })
+
+  it("软件工厂建项目返回前换账号时不登记初始化会话", async () => {
+    let resolveCreate: ((value: { initialization_session_id: string }) => void) | undefined
+    apiFetch.mockImplementation(
+      () => new Promise<{ initialization_session_id: string }>((resolve) => { resolveCreate = resolve }),
+    )
+    let pending: Promise<unknown> | undefined
+    await act(async () => {
+      pending = createSession({ ...baseParams(), isAppDevMode: true })
+      await Promise.resolve()
+    })
+    authState.user = { id: "user-b" }
+    authState.authEpoch += 1
+    await act(async () => {
+      resolveCreate?.({ initialization_session_id: "old-user-session" })
+      expect(await pending).toEqual({ status: "discarded" })
+    })
+    expect(sessionStore.registerCreatedSession).not.toHaveBeenCalled()
+    expect(navigate).not.toHaveBeenCalled()
   })
 })
 
@@ -279,7 +375,7 @@ describe("首页待选插件在首条消息前落地", () => {
  */
 describe("分组下开新会话", () => {
   it("建会话时带上分组归属，并登记进本地会话列表、刷新分组缓存", async () => {
-    let sessionId: string | undefined
+    let sessionId: string | null | undefined
     await act(async () => {
       sessionId = await createSessionInGroup("g1")
     })

@@ -23,6 +23,8 @@ interface AuthState extends ClientAwareState {
   user: User | null
   loading: boolean
   error: string | null
+  authEpoch: number
+  loggingOut: boolean
 
   logout: () => void
   checkAuth: () => Promise<void>
@@ -67,27 +69,36 @@ const authStorage = createJSONStorage<PersistedAuthState>(() => {
   }
 })
 
-function finishAuth(set: (partial: Partial<AuthState>) => void, payload: { token: string; user: User }) {
+function finishAuth(
+  set: (partial: Partial<AuthState>) => void,
+  get: () => AuthState,
+  payload: { token: string; user: User },
+) {
+  if (get().loggingOut) return
   set({
     token: payload.token,
     socketAuthToken: null,
     user: payload.user,
     loading: false,
     error: null,
+    authEpoch: get().authEpoch + (get().user?.id === payload.user.id ? 0 : 1),
   })
   agentSocket?.reconnect()
 }
 
 function finishCookieHydration(
   set: (partial: Partial<AuthState>) => void,
+  get: () => AuthState,
   payload: { token: string; user: User },
 ) {
+  if (get().loggingOut) return
   set({
     token: null,
     socketAuthToken: payload.token,
     user: payload.user,
     loading: false,
     error: null,
+    authEpoch: get().authEpoch + (get().user?.id === payload.user.id ? 0 : 1),
   })
   agentSocket?.reconnect()
 }
@@ -103,7 +114,7 @@ function toUser(info: authApi.UserInfo): User {
 }
 
 function finishLocalLogout(set: (partial: Partial<AuthState>) => void) {
-  set({ token: null, socketAuthToken: null, user: null, error: null })
+  set({ token: null, socketAuthToken: null, user: null, loading: false, error: null, loggingOut: false })
   // 旧 mutation 无法取消；更换 client 后，它们的回调只能写入已脱离 Provider 的旧缓存。
   replaceAuthenticatedQueryClient()
 }
@@ -117,8 +128,12 @@ export const useAuthStore = create<AuthState>()(
       user: null,
       loading: false,
       error: null,
+      authEpoch: 0,
+      loggingOut: false,
 
       logout: () => {
+        if (get().loggingOut) return
+        set({ loggingOut: true, authEpoch: get().authEpoch + 1 })
         agentSocket?.disconnect()
         useSessionStore.getState().reset()
         clearAuthenticatedQueryCache()
@@ -142,12 +157,15 @@ export const useAuthStore = create<AuthState>()(
 
       checkAuth: async () => {
         const token = get().token
+        const epoch = get().authEpoch
         if (!token) return
         try {
           const auth = await authApi.getMe()
-          finishAuth(set, { token: auth.token, user: toUser(auth) })
+          if (get().authEpoch !== epoch) return
+          finishAuth(set, get, { token: auth.token, user: toUser(auth) })
         } catch {
-          set({ token: null, socketAuthToken: null, user: null, error: null })
+          if (get().loggingOut || get().authEpoch !== epoch) return
+          set({ token: null, socketAuthToken: null, user: null, error: null, authEpoch: get().authEpoch + 1 })
           useSessionStore.getState().reset()
         }
       },
@@ -155,28 +173,35 @@ export const useAuthStore = create<AuthState>()(
       hydrateFromCookie: async () => {
         set({ loading: true, error: null })
         const previousToken = get().token
+        let epoch = get().authEpoch
 
         if (previousToken) {
           try {
             const auth = await authApi.getMe()
-            finishAuth(set, { token: auth.token, user: toUser(auth) })
+            if (get().authEpoch !== epoch) return
+            finishAuth(set, get, { token: auth.token, user: toUser(auth) })
             return
           } catch {
-            set({ token: null, socketAuthToken: null, user: null, error: null })
+            if (get().loggingOut || get().authEpoch !== epoch) return
+            set({ token: null, socketAuthToken: null, user: null, error: null, authEpoch: get().authEpoch + 1 })
             useSessionStore.getState().reset()
+            epoch = get().authEpoch
           }
         }
 
         try {
           const auth = await authApi.getMe()
-          finishCookieHydration(set, { token: auth.token, user: toUser(auth) })
+          if (get().authEpoch !== epoch) return
+          finishCookieHydration(set, get, { token: auth.token, user: toUser(auth) })
         } catch {
+          if (get().loggingOut || get().authEpoch !== epoch) return
           set({
             token: null,
             socketAuthToken: null,
             user: null,
             loading: false,
             error: null,
+            authEpoch: get().authEpoch + 1,
           })
           useSessionStore.getState().reset()
         }

@@ -807,6 +807,7 @@ export function HomeInput({
         (progress) => setUploadProgress(progress),
         kbIds.length > 0 ? { kbIds } : undefined,
       )
+      if (outcome?.status === "discarded") return
       if (outcome?.status === "deferred") {
         // 缺必填配置、用户还没填完：首条消息没有发出。输入、附件、已建好的会话都留着，
         // 用户处理完待选项可以直接再点发送，不会再建一个会话。
