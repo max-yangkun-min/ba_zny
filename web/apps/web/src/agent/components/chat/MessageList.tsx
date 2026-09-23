@@ -30,7 +30,7 @@ import { useSessionStore } from "../../stores/session-store"
 import * as sessionsApi from "../../api/sessions"
 import { useChatStore } from "../../stores/chat-store"
 import { PlanSummaryCard } from "../plan/PlanSummaryCard"
-import { extractLatestPlanMessages } from "../plan/extract-plan-messages"
+import { extractPlanMessagesForTurn } from "../plan/extract-plan-messages"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
 import { AssistantTurnBlock } from "./AssistantTurnBlock"
 import { CompactionCard } from "./CompactionCard"
@@ -1585,6 +1585,21 @@ function MessageListContent({
   ) => (element: HTMLDivElement | null) => void
   getTurnElementRef: (turnId: string) => (element: HTMLDivElement | null) => void
 }) {
+  const latestPlanCardBlockIndex = useMemo(() => {
+    for (let index = renderBlocks.length - 1; index >= 0; index -= 1) {
+      const block = renderBlocks[index]
+      if (block.type !== "assistant_turn") continue
+      const hasExitPlan = block.messages.some((message) => message.tool_calls?.some(
+        (toolCall) => formatToolName(toolCall.name) === "ExitPlanMode" &&
+          toolCall.status !== "error" && toolCall.status !== "cancelled",
+      ))
+      const nextBlock = renderBlocks[index + 1]
+      if (hasExitPlan || (nextBlock?.type === "planning_divider" && nextBlock.kind === "exit")) {
+        return index
+      }
+    }
+    return -1
+  }, [renderBlocks])
   // 只对"打字机节流当前目标"这一条消息现套显示文字，O(这一个 turn 里的
   // 消息数)，不碰其余历史——真正的性能修复点在调用方（renderBlocks 不再
   // 依赖每帧变化的显示文字），这里只是把套用逻辑从"喂给 buildMessageListBlocks
@@ -1665,6 +1680,7 @@ function MessageListContent({
         (hasExitPlan || isFollowedByPlanningExit) &&
         onConfirmPlan &&
         sessionStatus === "waiting_for_input"
+      const isHistoricalPlan = globalBlockIndex !== latestPlanCardBlockIndex
       const blockFeedback = displayMessages
         .map((message) => message.entry_id && resultFeedbackByEntry.get(message.entry_id))
         .find((feedback): feedback is ResultFeedback => feedback != null)
@@ -1717,9 +1733,10 @@ function MessageListContent({
               resetKey={`${sessionStatus ?? ""}:${layoutSignature}`}
             >
               <PlanSummaryCard
-                messages={extractLatestPlanMessages(messages)}
-                sessionStatus={sessionStatus}
-                onConfirmPlan={onConfirmPlan}
+                messages={extractPlanMessagesForTurn(messages, block.messages.at(-1)!)}
+                sessionStatus={isHistoricalPlan ? undefined : sessionStatus}
+                onConfirmPlan={isHistoricalPlan ? undefined : onConfirmPlan}
+                isHistorical={isHistoricalPlan}
               />
             </RenderErrorBoundary>
           ) : null}

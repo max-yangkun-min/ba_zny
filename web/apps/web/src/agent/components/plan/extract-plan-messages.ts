@@ -57,3 +57,23 @@ export function extractLatestPlanMessages(messages: ChatMessage[]): ChatMessage[
       return true
     })
 }
+
+/** Keep each card within its submission while retaining the phase's skill context. */
+export function extractPlanMessagesForTurn(messages: ChatMessage[], turnLastMessage: ChatMessage): ChatMessage[] {
+  const turnIndex = messages.indexOf(turnLastMessage)
+  if (turnIndex === -1) return []
+  let enterIndex = -1
+  for (let index = turnIndex; index >= 0; index -= 1) {
+    if (isPlanningEnter(messages[index])) {
+      enterIndex = index
+      break
+    }
+  }
+  if (enterIndex === -1) return []
+
+  const nextBoundaryIndex = messages.findIndex((message, index) =>
+    index > turnIndex && (isPlanningEnter(message) || message.role === "user"),
+  )
+  const endIndex = nextBoundaryIndex === -1 ? messages.length : nextBoundaryIndex
+  return extractLatestPlanMessages(messages.slice(enterIndex, endIndex))
+}

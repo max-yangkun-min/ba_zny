@@ -9,6 +9,7 @@ interface Props {
   messages: ChatMessage[]
   sessionStatus?: string
   onConfirmPlan?: (action: "execute" | "revise", text?: string) => void
+  isHistorical?: boolean
 }
 
 type SummaryState =
@@ -21,6 +22,7 @@ export function PlanSummaryCard({
   messages,
   sessionStatus,
   onConfirmPlan,
+  isHistorical = false,
 }: Props) {
   const data = useMemo(() => parsePlanMessages(messages), [messages])
   const revealRightPanelFromUser = useUiStore((state) => state.revealRightPanelFromUser)
@@ -42,7 +44,8 @@ export function PlanSummaryCard({
     <div className="flex w-full flex-col gap-4 rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card)/0.55)] p-4">
       <button
         type="button"
-        onClick={openPlanPanel}
+        onClick={isHistorical ? undefined : openPlanPanel}
+        disabled={isHistorical}
         className="flex w-full flex-col gap-4 text-left transition-colors hover:text-[hsl(var(--foreground))]"
       >
         <div className="flex items-start justify-between gap-3">
@@ -81,11 +84,11 @@ export function PlanSummaryCard({
               )}
             </div>
           </div>
-          <ChevronRight
+          {!isHistorical && <ChevronRight
             size={16}
             className="mt-1 shrink-0 text-[hsl(var(--muted-foreground))]"
             aria-hidden="true"
-          />
+          />}
         </div>
 
         {summaryState.kind === "complete" && (
@@ -96,10 +99,10 @@ export function PlanSummaryCard({
             <span className="rounded-full border border-[hsl(var(--border))] px-2.5 py-1">
               {stepCount} 个步骤
             </span>
-            <span className="inline-flex items-center gap-1 text-[hsl(var(--muted-foreground))]">
+            {!isHistorical && <span className="inline-flex items-center gap-1 text-[hsl(var(--muted-foreground))]">
               <CheckCircle2 size={12} />
               右侧查看详情
-            </span>
+            </span>}
           </div>
         )}
       </button>

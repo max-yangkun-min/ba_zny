@@ -155,7 +155,16 @@ vi.mock("use-stick-to-bottom", () => {
 })
 
 vi.mock("../plan/PlanSummaryCard", () => ({
-  PlanSummaryCard: () => <div data-plan-card="true">规划摘要</div>,
+  PlanSummaryCard: ({ messages, onConfirmPlan, isHistorical }: {
+    messages: ChatMessage[]
+    onConfirmPlan?: unknown
+    isHistorical?: boolean
+  }) => <div
+    data-plan-card="true"
+    data-plan-message-ids={messages.map((item) => item.entry_id).join(",")}
+    data-confirmable={Boolean(onConfirmPlan)}
+    data-historical={Boolean(isHistorical)}
+  >规划摘要</div>,
 }))
 
 import { MessageList } from "./MessageList"
@@ -512,6 +521,66 @@ describe("MessageList hybrid rendering", () => {
     expect(assistantViews).toHaveLength(10)
     expect(assistantViews[0].tagName).toBe(assistantViews[2].tagName)
     expect(view.container.querySelectorAll("[data-plan-card='true']")).toHaveLength(2)
+  })
+
+  it("多轮规划的历史摘要保留原计划，且只有最新计划可确认", () => {
+    const modeChange = (entryId: string, from: string, to: string) => message("tool", entryId, {
+      kind: "mode_change",
+      content: JSON.stringify({ from, to }),
+    })
+    const view = renderMessageList([
+      modeChange("enter-1", "executing", "planning"),
+      message("assistant", "plan-1"),
+      modeChange("exit-1", "planning", "executing"),
+      message("user", "revise"),
+      modeChange("enter-2", "executing", "planning"),
+      message("assistant", "plan-2"),
+      modeChange("exit-2", "planning", "executing"),
+    ], {
+      sessionStatus: "waiting_for_input",
+      onConfirmPlan: vi.fn(),
+    })
+    mountedRoots.push(view)
+
+    const cards = view.container.querySelectorAll<HTMLElement>("[data-plan-card='true']")
+    expect(cards).toHaveLength(2)
+    expect(cards[0].dataset.planMessageIds).toContain("plan-1")
+    expect(cards[0].dataset.planMessageIds).not.toContain("plan-2")
+    expect(cards[0].dataset.historical).toBe("true")
+    expect(cards[0].dataset.confirmable).toBe("false")
+    expect(cards[1].dataset.planMessageIds).toContain("plan-2")
+    expect(cards[1].dataset.confirmable).toBe("true")
+  })
+
+  it("同一规划模式内再次提交时也隔离前后两版计划", () => {
+    const exitPlan = (entryId: string) => message("assistant", entryId, {
+      tool_calls: [{ id: `${entryId}-tool`, name: "ExitPlanMode", arguments: "{}", status: "done" }],
+    })
+    const view = renderMessageList([
+      message("tool", "enter", {
+        kind: "mode_change",
+        content: JSON.stringify({ from: "executing", to: "planning" }),
+      }),
+      message("assistant", "skill-context", {
+        tool_calls: [{ id: "skill-tool", name: "ReadSkill", arguments: '{"skill":"设计"}', status: "done" }],
+      }),
+      exitPlan("plan-original"),
+      message("user", "revision-request"),
+      exitPlan("plan-revised"),
+    ], {
+      sessionStatus: "waiting_for_input",
+      onConfirmPlan: vi.fn(),
+    })
+    mountedRoots.push(view)
+
+    const cards = view.container.querySelectorAll<HTMLElement>("[data-plan-card='true']")
+    expect(cards).toHaveLength(2)
+    expect(cards[0].dataset.planMessageIds).toContain("plan-original")
+    expect(cards[0].dataset.planMessageIds).not.toContain("plan-revised")
+    expect(cards[1].dataset.planMessageIds).toContain("plan-revised")
+    expect(cards[1].dataset.planMessageIds).toContain("skill-context")
+    expect(cards[0].dataset.confirmable).toBe("false")
+    expect(cards[1].dataset.confirmable).toBe("true")
   })
 
   it("深链 ?turn= 指向后续 assistant entry 时先按全局 blockIndex 粗定位", () => {
