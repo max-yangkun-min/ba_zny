@@ -133,11 +133,24 @@ def _remote_path(
     return str(candidate), candidate.name
 
 
-def _git_shell_command(runtime: ProjectRuntime, *args: str) -> str:
+def _git_shell_command(
+    runtime: ProjectRuntime, *args: str, env: dict[str, str] | None = None
+) -> str:
     if (runtime.daemon_os or "").lower().startswith("windows"):
         quoted = ["'" + arg.replace("'", "''") + "'" for arg in args]
-        return "git " + " ".join(quoted)
-    return shlex.join(["git", *args])
+        command = "git " + " ".join(quoted)
+        if env:
+            assignments = "; ".join(
+                "$env:" + key + " = '" + value.replace("'", "''") + "'"
+                for key, value in env.items()
+            )
+            return f"{assignments}; {command}"
+        return command
+    command = shlex.join(["git", *args])
+    if env:
+        assignments = " ".join(f"{key}={shlex.quote(value)}" for key, value in env.items())
+        return f"{assignments} {command}"
+    return command
 
 
 async def _daemon_git(
@@ -147,16 +160,17 @@ async def _daemon_git(
     timeout: float = 20,
     check: bool = True,
     max_output_bytes: int | None = None,
+    env: dict[str, str] | None = None,
 ) -> tuple[int, str]:
-    command = _git_shell_command(runtime, *args)
-    if max_output_bytes is None:
+    command = _git_shell_command(runtime, *args, env=env)
+    if max_output_bytes is not None:
         result = await daemon_execute_command(
             runtime, command=command, cwd=project_path, timeout=timeout,
+            max_output_bytes=max_output_bytes,
         )
     else:
         result = await daemon_execute_command(
             runtime, command=command, cwd=project_path, timeout=timeout,
-            max_output_bytes=max_output_bytes,
         )
     if isinstance(result, dict) and result.get("truncated"):
         raise HTTPException(413, "这个版本的内容过大，超出可展示范围")
@@ -169,6 +183,32 @@ async def _daemon_git(
     if check and code != 0:
         raise HTTPException(400, output or f"Git 命令失败: {code}")
     return code, output
+
+
+async def _daemon_has_complete_git_identity_env(
+    runtime: ProjectRuntime, project_path: str
+) -> bool:
+    keys = (
+        "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL",
+        "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL",
+    )
+    if (runtime.daemon_os or "").lower().startswith("windows"):
+        checks = " -and ".join(f"$env:{key}" for key in keys)
+        command = f"if ({checks}) {{ exit 0 }} else {{ exit 3 }}"
+    else:
+        # printenv runs as a child, so shell-local but unexported assignments
+        # in bash startup files cannot masquerade as Git's inherited env.
+        checks = " && ".join(f'test -n "$(printenv {key} 2>/dev/null)"' for key in keys)
+        command = f"if {checks}; then exit 0; else exit 3; fi"
+    result = await daemon_execute_command(
+        runtime, command=command, cwd=project_path, timeout=5,
+    )
+    if not isinstance(result, dict):
+        raise HTTPException(400, "无法核对 daemon 的 Git 提交身份")
+    code = int(result.get("exit_code", 1))
+    if code not in (0, 3):
+        raise HTTPException(400, "无法核对 daemon 的 Git 提交身份")
+    return code == 0
 
 
 async def _daemon_project(project_id: int, user_id: str):
@@ -1670,30 +1710,30 @@ async def commit_and_push_project(
                 check=False,
                 timeout=5,
             )
-            identity: tuple[str, ...] = ()
-            if not _has_full_identity(_parse_identity_config(config_output)):
-                # 注入四个角色键而不是 user.*：机器上残留的半套 author.*/
-                # committer.* 比 user.* 更具体、会压过它，只有角色键能保证
-                # 兜底身份整对生效
-                name, email = _commit_identity(user_id)
-                identity = (
-                    "-c",
-                    f"author.name={name}",
-                    "-c",
-                    f"author.email={email}",
-                    "-c",
-                    f"committer.name={name}",
-                    "-c",
-                    f"committer.email={email}",
+            identity_env: dict[str, str] | None = None
+            if (
+                not _has_full_identity(_parse_identity_config(config_output))
+                and not await _daemon_has_complete_git_identity_env(
+                    runtime, project.workspace_path
                 )
+            ):
+                # daemon 环境可能残留半套 GIT_AUTHOR_*/GIT_COMMITTER_*；
+                # -c 无法覆盖环境变量，单命令环境覆盖才能保证身份完整。
+                name, email = _commit_identity(user_id)
+                identity_env = {
+                    "GIT_AUTHOR_NAME": name,
+                    "GIT_AUTHOR_EMAIL": email,
+                    "GIT_COMMITTER_NAME": name,
+                    "GIT_COMMITTER_EMAIL": email,
+                }
             await _daemon_git(
                 runtime,
                 project.workspace_path,
-                *identity,
                 "commit",
                 "-m",
                 message,
                 timeout=30,
+                env=identity_env,
             )
             _, branch = await _daemon_git(
                 runtime,
