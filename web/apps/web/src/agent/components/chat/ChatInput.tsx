@@ -1783,6 +1783,7 @@ export function ChatInput({
     onError: showVoiceInputErrorToast,
   })
   const { isRecording, level: voiceLevel } = voice
+  const isVoiceStarting = voice.status === "starting"
   // session 切换时强制停录音，避免回调打到错会话。
   // 流式生成期间允许继续录音，语音结果会照常写入当前输入框。
   const voiceStopRef = useRef(voice.stop)
@@ -2643,19 +2644,21 @@ export function ChatInput({
                     语音未配置时这里什么都不渲染：不给禁用图标、不给斜线、不留空位。
                     一个永远点不动的按钮只是噪音，点一下还弹"请联系管理员"，那是把
                     配置问题丢给用户。 */}
-                {!isStreaming && !isCompacting && asrEnabled && (isRecording || !hasComposerContent) ? (
+                {!isStreaming && !isCompacting && asrEnabled && (isRecording || isVoiceStarting || !hasComposerContent) ? (
                   <button
                     type="button"
                     onClick={voice.toggle}
-                    aria-label={isRecording ? "停止语音输入" : "开始语音输入"}
-                    title={isRecording ? "停止语音输入" : "语音输入"}
+                    aria-label={isRecording || isVoiceStarting ? "停止语音输入" : "开始语音输入"}
+                    title={isVoiceStarting ? "正在连接语音输入，点击取消" : isRecording ? "停止语音输入" : "语音输入"}
                     className={`flex items-center justify-center rounded-full transition-[width,height,background-color,color,box-shadow] duration-300 disabled:opacity-40 ${
                       isRecording
                         ? "h-10 w-10 bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
                         : "h-10 w-10 bg-[hsl(213_94%_60%/0.10)] text-[hsl(213_94%_45%)] hover:bg-[hsl(213_94%_60%/0.18)]"
                     }`}
                   >
-                    {isRecording ? (
+                    {isVoiceStarting ? (
+                      <Loader2 size={20} className="animate-spin" />
+                    ) : isRecording ? (
                       <VoiceWaveform level={voiceLevel} size={20} />
                     ) : (
                       <Mic size={20} />

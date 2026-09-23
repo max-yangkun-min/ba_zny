@@ -108,7 +108,7 @@ export function useTiptapVoiceInput(
   }, [voice.status])
 
   const toggle = useCallback(() => {
-    if (voice.status === "recording") {
+    if (voice.status === "recording" || voice.status === "starting") {
       void voice.stop()
     } else {
       void voice.start()

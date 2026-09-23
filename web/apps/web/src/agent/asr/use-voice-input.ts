@@ -55,9 +55,8 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
   const [error, setError] = useState<string | null>(null)
   const [level, setLevel] = useState(0)
   const sessionRef = useRef<Session | null>(null)
-  const startingRef = useRef(false)
   const stoppingRef = useRef(false)
-  const unmountedRef = useRef(false)
+  const startAbortRef = useRef<AbortController | null>(null)
   const optionsRef = useRef(options)
   optionsRef.current = options
 
@@ -92,6 +91,7 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
   }, [])
 
   const stop = useCallback(async () => {
+    startAbortRef.current?.abort()
     const s = sessionRef.current
     if (!s || stoppingRef.current) {
       setStatus((prev) => (prev === "error" ? "error" : "idle"))
@@ -147,18 +147,18 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
   const start = useCallback(async () => {
     if (
       sessionRef.current ||
-      startingRef.current ||
-      stoppingRef.current ||
-      unmountedRef.current
+      (startAbortRef.current && !startAbortRef.current.signal.aborted) ||
+      stoppingRef.current
     ) {
       return
     }
-    startingRef.current = true
+    const abort = new AbortController()
+    startAbortRef.current = abort
     setError(null)
     setStatus("starting")
 
     if (typeof window === "undefined" || !navigator.mediaDevices?.getUserMedia) {
-      startingRef.current = false
+      if (startAbortRef.current === abort) startAbortRef.current = null
       reportError(buildVoiceInputUnavailableError())
       return
     }
@@ -172,6 +172,15 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
       typeof crypto !== "undefined" && crypto.randomUUID
         ? crypto.randomUUID()
         : `asr-${Date.now()}-${Math.random().toString(36).slice(2)}`
+    let backendStarted = false
+    let backendStopped = false
+    const stopBackend = () => {
+      if (!backendStarted || backendStopped) return
+      backendStopped = true
+      try {
+        socket.emit("asr:stop", { request_id: requestId })
+      } catch {}
+    }
 
     const cleanupPartial = () => {
       if (workletNode) {
@@ -198,12 +207,9 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
     }
 
     const checkCancelled = (): boolean => {
-      if (unmountedRef.current) {
+      if (abort.signal.aborted) {
         cleanupPartial()
-        // 若已经对后端发过 asr:start，补发 asr:stop 让服务端释放 bridge
-        try {
-          getSocket().emit("asr:stop", { request_id: requestId })
-        } catch {}
+        stopBackend()
         return true
       }
       return false
@@ -238,6 +244,7 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
           clearTimeout(timer)
           socket.off("asr:ready", onReady)
           socket.off("asr:error", onEarlyError)
+          abort.signal.removeEventListener("abort", onAbort)
           if (ok) resolve()
           else reject(new Error(err ?? "unknown"))
         }
@@ -248,9 +255,16 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
           if (!matchesRequest(data, requestId)) return
           finish(false, (data as { message?: string })?.message ?? "后端语音识别启动失败")
         }
+        const onAbort = () => finish(false, "语音识别启动已取消")
         const timer = setTimeout(() => finish(false, "语音识别连接超时"), STARTUP_TIMEOUT_MS)
         socket.on("asr:ready", onReady)
         socket.on("asr:error", onEarlyError)
+        abort.signal.addEventListener("abort", onAbort, { once: true })
+        if (abort.signal.aborted) {
+          onAbort()
+          return
+        }
+        backendStarted = true
         socket.emit("asr:start", { request_id: requestId })
       })
       if (checkCancelled()) return
@@ -314,19 +328,22 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
       setStatus("recording")
     } catch (err) {
       cleanupPartial()
+      if (abort.signal.aborted) {
+        stopBackend()
+        return
+      }
       const msg = err instanceof Error ? err.message : String(err)
       reportError(msg)
     } finally {
-      startingRef.current = false
+      if (startAbortRef.current === abort) startAbortRef.current = null
     }
   }, [reportError, disposeSession])
 
   // 组件卸载时停止录音与正在进行的 start 流程，避免 MediaStream / AudioContext /
   // socket listener / 后端 bridge 泄漏
   useEffect(() => {
-    unmountedRef.current = false
     return () => {
-      unmountedRef.current = true
+      startAbortRef.current?.abort()
       const s = sessionRef.current
       if (s) {
         sessionRef.current = null

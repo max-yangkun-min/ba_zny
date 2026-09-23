@@ -322,6 +322,9 @@ async def _ensure_scenario_init_script(session_id: str, workspace: Path) -> bool
 
 # sid -> (request_id, 当前语音识别会话)
 _asr_bridges: dict[str, tuple[str, AsrBridge]] = {}
+# sid -> request_id whose bridge.start() is still in progress. A stop can
+# cancel registration before the bridge enters _asr_bridges.
+_asr_pending: dict[str, str] = {}
 _active_socket_bridges: dict[str, SocketBridge] = {}
 _warmup_tasks: dict[str, asyncio.Task[Any]] = {}
 _recent_raw_terminal_events: OrderedDict[str, dict[str, Any]] = OrderedDict()
@@ -836,6 +839,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                         exc_info=True,
                     )
         entry = _asr_bridges.pop(sid, None)
+        _asr_pending.pop(sid, None)
         if entry is not None:
             try:
                 await entry[1].stop()
@@ -1388,9 +1392,12 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             )
             return
 
+        _asr_pending[sid] = request_id
         try:
             await bridge.start()
         except Exception as exc:
+            if _asr_pending.get(sid) == request_id:
+                _asr_pending.pop(sid, None)
             log.warning("asr start failed sid=%s provider=%s: %s", sid, provider, exc)
             await sio.emit(
                 "asr:error",
@@ -1398,6 +1405,10 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 to=sid,
             )
             return
+        if _asr_pending.get(sid) != request_id:
+            await bridge.stop()
+            return
+        _asr_pending.pop(sid, None)
         _asr_bridges[sid] = (request_id, bridge)
         await sio.emit(
             "asr:ready",
@@ -1440,6 +1451,9 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             candidate = data.get("request_id")
             if isinstance(candidate, str) and candidate.strip():
                 incoming_request_id = candidate.strip()
+        pending = _asr_pending.get(sid)
+        if pending is not None and (incoming_request_id is None or incoming_request_id == pending):
+            _asr_pending.pop(sid, None)
         entry = _asr_bridges.get(sid)
         if entry is None:
             return
