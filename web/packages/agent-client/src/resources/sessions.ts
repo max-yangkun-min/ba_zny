@@ -1029,7 +1029,11 @@ export class SessionsResource {
     dirPath: string,
     files: FileList | File[] | UploadFileEntry[],
     options: UploadFilesOptions = {},
-  ): Promise<{ uploaded: string[]; failed: string[] }> {
+  ): Promise<{
+    uploaded: string[]
+    failed: string[]
+    results: Array<{ index: number; path?: string; error?: string }>
+  }> {
     const formData = new FormData()
     const entries = Array.from(files).map((f) =>
       f instanceof File ? { file: f, name: f.name } : (f as { file: File; name: string }),

@@ -8,6 +8,7 @@ import {
   useSessionStore,
 } from "@/agent"
 import { invalidateChatGroupQueries } from "../../agent/stores/session-store"
+import { uploadedPathsById } from "../../agent/lib/upload-results"
 import { useAuthStore } from "../../agent/stores/auth-store"
 import { useCallback, useRef } from "react"
 import { useLocation } from "wouter"
@@ -308,22 +309,7 @@ export function useCreateSession() {
             },
           )
           ensureCreateIdentity(identity)
-          const failedCounts = new Map<string, number>()
-          for (const failedName of result.failed) {
-            failedCounts.set(failedName, (failedCounts.get(failedName) ?? 0) + 1)
-          }
-          const uploadedQueue = [...result.uploaded]
-          uploadedFilePaths = new Map(
-            attachments.flatMap((attachment) => {
-              const failedCount = failedCounts.get(attachment.name) ?? 0
-              if (failedCount > 0) {
-                failedCounts.set(attachment.name, failedCount - 1)
-                return []
-              }
-              const uploadedPath = uploadedQueue.shift()
-              return uploadedPath ? [[attachment.id, uploadedPath] as const] : []
-            }),
-          )
+          uploadedFilePaths = uploadedPathsById(attachments, result.results)
         }
 
         if (!reusable && selectedScenario) {

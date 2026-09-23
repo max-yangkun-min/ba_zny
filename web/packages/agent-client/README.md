@@ -320,7 +320,8 @@ session.on("replayMismatch", ({ expectedMessage, actualMessage, respond }) => {
 
 ```ts
 await client.sessions.listDir(id, "")                        // 列目录
-await client.sessions.uploadFiles(id, "", fileInput.files)   // 上传（支持进度回调）
+const upload = await client.sessions.uploadFiles(id, "", fileInput.files) // 支持进度回调
+upload.results[0] // { index: 0, path: "..." }，失败时为 { index: 0, error: "..." }
 await client.sessions.writeFile(id, "notes.md", "# 内容")
 await client.sessions.deleteFile(id, "notes.md")
 client.buildAuthedUrl(`/api/sessions/${id}/files/report.pdf`) // 带鉴权的下载/预览地址

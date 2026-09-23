@@ -2,6 +2,8 @@ package server
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"mime/multipart"
@@ -16,6 +18,44 @@ import (
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
 )
+
+type indexedUploadDelegate struct {
+	DaemonMutationDelegate
+}
+
+func (indexedUploadDelegate) Upload(_ context.Context, _ string, files []DaemonUpload) (DaemonUploadResult, error) {
+	if len(files) != 1 {
+		return DaemonUploadResult{}, errors.New("expected one file")
+	}
+	return DaemonUploadResult{Uploaded: []string{"report_1.txt"}}, nil
+}
+
+func TestDaemonUploadResultsKeepIndexesForDuplicateNames(t *testing.T) {
+	filePath := filepath.Join(t.TempDir(), "report.txt")
+	if err := os.WriteFile(filePath, []byte("valid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	files := []*uploadPart{
+		{Filename: "report.txt", Oversized: true},
+		{Filename: "report.txt", Size: 5, Path: filePath},
+	}
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/upload", nil)
+	(&WorkspaceWriteHandlers{}).uploadToDaemon(recorder, request, indexedUploadDelegate{}, ".", files, nil)
+
+	var body struct {
+		Results []uploadFileResult `json:"results"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if recorder.Code != http.StatusRequestEntityTooLarge || len(body.Results) != 2 {
+		t.Fatalf("status=%d results=%v", recorder.Code, body.Results)
+	}
+	if body.Results[0].Index != 0 || body.Results[0].Error != "too_large" || body.Results[1].Index != 1 || body.Results[1].Path != "report_1.txt" {
+		t.Fatalf("indexed results = %v", body.Results)
+	}
+}
 
 func TestReadUploadMultipartStreamsFilesAndAcceptsTrailingPaths(t *testing.T) {
 	var body bytes.Buffer

@@ -1883,7 +1883,7 @@ updateSession: (sessionId: string, payload: { intent?: string; chat_group_id?: s
 updateSessionMemory: (sessionId: string, memoryEnabled: boolean) => Promise<{ memory_enabled: boolean; }>
 updateSessionPluginConfig: (sessionId: string, name: string, update: SessionPluginConfigUpdate, init?: RequestInit) => Promise<{ plugin: string; config: SessionPluginConfigState; }>
 updateSharing: (sessionId: string, shared: boolean) => Promise<{ shared: boolean; }>
-uploadFiles: (sessionId: string, dirPath: string, files: FileList | File[] | UploadFileEntry[], options?: UploadFilesOptions) => Promise<{ uploaded: string[]; failed: string[]; }>
+uploadFiles: (sessionId: string, dirPath: string, files: FileList | File[] | UploadFileEntry[], options?: UploadFilesOptions) => Promise<{ uploaded: string[]; failed: string[]; results: Array<{ index: number; path?: string; error?: string; }>; }>
 writeFile: (sessionId: string, filePath: string, content: string) => Promise<{ success: boolean; }>
 ```
 

@@ -42,6 +42,14 @@ type uploadPart struct {
 	Oversized bool
 }
 
+// Index refers to the file's position in the multipart request, so duplicate
+// filenames can still be matched to the right attachment by the caller.
+type uploadFileResult struct {
+	Index int    `json:"index"`
+	Path  string `json:"path,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+
 // uploadSpool is private to one request. Keeping only path names in
 // uploadPart avoids retaining one descriptor per accepted multipart file while
 // a trailing paths field is still being parsed. The directory is removed once
@@ -845,21 +853,25 @@ func (h *WorkspaceWriteHandlers) upload(w http.ResponseWriter, r *http.Request) 
 	}
 	uploaded := []string{}
 	failed := []string{}
+	results := make([]uploadFileResult, 0, len(files))
 	hasOversized := false
 	for i, fh := range files {
 		name, nameOK := uploadRelativeName(fh, uploadPaths, i)
 		if !nameOK {
 			failed = append(failed, uploadFailureName(fh, uploadPaths, i))
+			results = append(results, uploadFileResult{Index: i, Error: "invalid_path"})
 			continue
 		}
 		if fh.Oversized {
 			hasOversized = true
 			failed = append(failed, name)
+			results = append(results, uploadFileResult{Index: i, Error: "too_large"})
 			continue
 		}
 		f, e := fh.Open()
 		if e != nil {
 			failed = append(failed, name)
+			results = append(results, uploadFileResult{Index: i, Error: "read_failed"})
 			continue
 		}
 		candidate := uploadTargetPath(path, name)
@@ -871,6 +883,7 @@ func (h *WorkspaceWriteHandlers) upload(w http.ResponseWriter, r *http.Request) 
 				return
 			}
 			failed = append(failed, name)
+			results = append(results, uploadFileResult{Index: i, Error: "write_failed"})
 		} else {
 			// Python reports the normalized path relative to the requested upload
 			// directory for a fresh name. Once de-duplication chooses another
@@ -881,35 +894,41 @@ func (h *WorkspaceWriteHandlers) upload(w http.ResponseWriter, r *http.Request) 
 			if deduplicated {
 				responsePath = selected
 			}
-			uploaded = append(uploaded, filepath.ToSlash(responsePath))
+			responsePath = filepath.ToSlash(responsePath)
+			uploaded = append(uploaded, responsePath)
+			results = append(results, uploadFileResult{Index: i, Path: responsePath})
 		}
 	}
 	status := 200
 	if hasOversized {
 		status = 413
 	}
-	writeJSON(w, status, map[string]any{"uploaded": uploaded, "failed": failed})
+	writeJSON(w, status, map[string]any{"uploaded": uploaded, "failed": failed, "results": results})
 }
 
 func (h *WorkspaceWriteHandlers) uploadToDaemon(w http.ResponseWriter, r *http.Request, delegate DaemonMutationDelegate, path string, files []*uploadPart, uploadPaths []string) {
 	const maxDaemonUpload = 32 * 1024 * 1024
 	failed := make([]string, 0)
 	uploaded := make([]string, 0)
+	results := make([]uploadFileResult, 0, len(files))
 	hasOversized := false
 	for i, header := range files {
 		name, ok := uploadRelativeName(header, uploadPaths, i)
 		if !ok || name == "" || name == "." || name == ".." {
 			failed = append(failed, uploadFailureName(header, uploadPaths, i))
+			results = append(results, uploadFileResult{Index: i, Error: "invalid_path"})
 			continue
 		}
 		if header.Oversized || header.Size > maxDaemonUpload {
 			hasOversized = true
 			failed = append(failed, name)
+			results = append(results, uploadFileResult{Index: i, Error: "too_large"})
 			continue
 		}
 		file, err := header.Open()
 		if err != nil {
 			failed = append(failed, name)
+			results = append(results, uploadFileResult{Index: i, Error: "read_failed"})
 			continue
 		}
 		// Process one daemon upload at a time. Keeping a single spool and
@@ -924,10 +943,23 @@ func (h *WorkspaceWriteHandlers) uploadToDaemon(w http.ResponseWriter, r *http.R
 		_ = file.Close()
 		if uploadErr != nil {
 			failed = append(failed, name)
+			results = append(results, uploadFileResult{Index: i, Error: "upload_failed"})
 			continue
 		}
-		uploaded = append(uploaded, result.Uploaded...)
 		failed = append(failed, result.Failed...)
+		if result.Oversize || len(result.Failed) > 0 || len(result.Uploaded) == 0 {
+			if len(result.Failed) == 0 {
+				failed = append(failed, name)
+			}
+			errorCode := "upload_failed"
+			if result.Oversize {
+				errorCode = "too_large"
+			}
+			results = append(results, uploadFileResult{Index: i, Error: errorCode})
+		} else {
+			uploaded = append(uploaded, result.Uploaded...)
+			results = append(results, uploadFileResult{Index: i, Path: result.Uploaded[0]})
+		}
 		if result.Oversize {
 			hasOversized = true
 		}
@@ -936,5 +968,5 @@ func (h *WorkspaceWriteHandlers) uploadToDaemon(w http.ResponseWriter, r *http.R
 	if hasOversized {
 		status = http.StatusRequestEntityTooLarge
 	}
-	writeJSON(w, status, map[string]any{"uploaded": uploaded, "failed": failed})
+	writeJSON(w, status, map[string]any{"uploaded": uploaded, "failed": failed, "results": results})
 }

@@ -84,6 +84,7 @@ import {
   type OversizedFileInfo,
 } from "../../lib/attachment-upload"
 import { buildMessageContent, transformSlashCommand } from "../../lib/chat"
+import { uploadedPathsById } from "../../lib/upload-results"
 import { estimateTokenCount } from "../../../lib/token-speed"
 import { isImageFile } from "../../lib/image-input-availability"
 import type { MessageContent, MessageContentPart } from "../../schemas/message"
@@ -1954,19 +1955,9 @@ export function ChatInput({
               )
               // Map pending file id → server result synchronously,
               // so buildSubmitPayload sees the correct server-deduped names.
-              const uploadResultById = new Map<string, string | null>()
-              const failedSet = new Set(result.failed)
-              let uploadIdx = 0
-              for (const pf of pendingFiles) {
-                if (failedSet.has(pf.name)) {
-                  failedSet.delete(pf.name)
-                  uploadResultById.set(pf.id, null)
-                } else {
-                  uploadResultById.set(pf.id, result.uploaded[uploadIdx++] ?? null)
-                }
-              }
+              const uploadResultById = uploadedPathsById(pendingFiles, result.results)
               updatedAttachments = composerAttachments.map((a) => {
-                if (!uploadResultById.has(a.id)) return a
+                if (!pendingFiles.some((pending) => pending.id === a.id)) return a
                 const uploadedPath = uploadResultById.get(a.id)
                 if (!uploadedPath) return { ...a, status: "failed" as const, uploadProgress: null }
                 const actualName = uploadedPath.split("/").pop() || a.name
