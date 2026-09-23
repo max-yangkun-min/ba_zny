@@ -222,16 +222,17 @@ class WorkspaceToolProvider:
                 (
                     "Get-ChildItem -Force | ForEach-Object { $_.Name }"
                     if windows
-                    else "find . -mindepth 1 -maxdepth 1 -printf '%P\\n'"
+                    else "find . -mindepth 1 -maxdepth 1 -print"
                 ),
                 cwd=context.cwd,
                 timeout=30,
             )
             if scan.exit_code != 0:
                 return _error("无法读取当前工作目录，未切换")
-            copied_names = [
-                name for name in scan.output.splitlines() if name and name != ".blade"
-            ]
+            for raw in scan.output.splitlines():
+                name = raw if windows else raw.removeprefix("./")
+                if name and name != ".blade":
+                    copied_names.append(name)
             for name in copied_names:
                 destination = (
                     ntpath.join(target, name) if windows else f"{target}/{name}"
