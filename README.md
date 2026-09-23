@@ -187,7 +187,7 @@ docker run --rm --network none blade-sandbox:default bash -lc 'cargo new --bin /
 - 功能和常规修复通过 PR 进入 `main`。
 - alpha、beta、正式版都从明确 commit 分别重新构建镜像并发布同版本 SDK。
 - alpha、beta 通过 GitHub Pre-release 创建对应 tag，正式版通过 GitHub Release 创建 `vX.Y.Z`。
-- 旧版本确需 hotfix 时，才从该版本线最新正式 tag 创建 `release/X.Y`。
+- 旧版本确需 hotfix 时，LTS 转正后从正式版 tag 创建常驻分支 `release/vYYMM`（如 `release/v2610`），之后只收 fix。
 - 主应用镜像不提供 `latest`、`stable`、`beta` 等浮动分发 tag。
 
 完整规则见 [release Skill](.claude/skills/release/SKILL.md)。智能体处理任何发版、版本或 tag 请求时必须使用该 Skill；每次发版前都必须给出建议的完整 tag 和理由，并要求用户明确确认，确认前不得进行远端操作。

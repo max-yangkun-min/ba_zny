@@ -41,7 +41,7 @@ beta 不限于 `.0.0`：LTS fix 在发正式版之前也先打 `vYYMM.M.N-beta.X
 
 - **`main`**：功能开发。研发自测直接在 main 上打 `vYYMM.0.0-beta.N`。
 - **`rc/YYMM.N`**：每两周从 main 切一条，短生命周期，在这个点发 `vYYMM.0.0-rc.N`。**它存在的唯一目的是给 hotfix 一个落脚点**——rc 上公网后出问题，在这条分支上 cherry-pick 修复、发下一个 rc，不带 main 这两周的新功能。直接在 main 上打 rc 就没有这个能力。发完不删也不维护。
-- **`YYMM`**：LTS 转正后从正式版 tag 建的常驻分支，分支名就是 major。之后这条线只收 fix，递增 patch（`v2608.0.1`、`v2608.0.2`）。确有一个不得不加的小功能时递增 minor（`v2608.1.0`），但这是例外不是常态。
+- **`release/vYYMM`**：LTS 转正后从正式版 tag 建的常驻分支（如 `release/v2610`）。之后这条线只收 fix，递增 patch（`v2608.0.1`、`v2608.0.2`）。确有一个不得不加的小功能时递增 minor（`v2608.1.0`），但这是例外不是常态。2610 之前的 `2608` 分支沿用旧命名，不改名。
 - 交付线分支只接受正确性、崩溃、数据损坏、安全和严重性能问题的必要修复，不接重构或无关依赖升级。
 
 ### 两周周期
@@ -55,7 +55,7 @@ beta 不限于 `.0.0`：LTS fix 在发正式版之前也先打 `vYYMM.M.N-beta.X
 ### 两月转正
 
 - 第四个 rc 在公网跑满两周且没有未决问题后**原地转正**：用**它那个已经在公网跑过的 SHA** 发 `vYYMM.0.0`，**不从 main 重新取**。否则 LTS 的内容是转正当天从 main 抓的一把，没有被真实用户验证过。
-- 转正后建常驻分支：`git branch YYMM vYYMM.0.0 && git push origin YYMM`。
+- 转正后建常驻分支：`git push origin 'refs/tags/vYYMM.0.0^{commit}:refs/heads/release/vYYMM'`。
 - LTS 内容由两周节奏决定，不接受「再多稳一周」。想多稳一周通常说明这个版本本来就不该转正。
 
 ### LTS 指针
@@ -78,7 +78,7 @@ beta 不限于 `.0.0`：LTS fix 在发正式版之前也先打 `vYYMM.M.N-beta.X
 
 ### 回流
 
-- **所有修复先进 main**，通过 PR。禁止在 `rc/*` 或 `YYMM` 分支上原创修复。
+- **所有修复先进 main**，通过 PR。禁止在 `rc/*` 或 `release/v*` 分支上原创修复。
 - 要进短期线：从 main cherry-pick 到当前 `rc/*`。
 - 要进 LTS：**必须先确认它已经在当前短期版里**，或显式说明为什么对短期线不适用。
 
@@ -89,10 +89,10 @@ beta 不限于 `.0.0`：LTS fix 在发正式版之前也先打 `vYYMM.M.N-beta.X
 | 阶段 | GitHub | tag | 发布分支 | npm dist-tag | 完整产物 |
 |---|---|---|---|---|---|
 | 研发自测 | Pre-release | `vYYMM.0.0-beta.N` | main | `beta` | GHCR、ACR、JavaScript SDK、Python SDK |
-| LTS fix 验证 | Pre-release | `vYYMM.M.N-beta.X` | `YYMM` | `beta` | GHCR、ACR、JavaScript SDK、Python SDK |
+| LTS fix 验证 | Pre-release | `vYYMM.M.N-beta.X` | `release/vYYMM` | `beta` | GHCR、ACR、JavaScript SDK、Python SDK |
 | 短期版 | Pre-release | `vYYMM.0.0-rc.N` | `rc/YYMM.N` | `next` | GHCR、ACR、JavaScript SDK、Python SDK |
 | LTS 首发 | Release | `vYYMM.0.0` | 最后一个 rc 的 SHA | `latest` | GHCR、ACR、JavaScript SDK、Python SDK |
-| LTS fix | Release | `vYYMM.M.N` | `YYMM` | `latest` 或 `maintenance` | GHCR、ACR、JavaScript SDK、Python SDK |
+| LTS fix | Release | `vYYMM.M.N` | `release/vYYMM` | `latest` 或 `maintenance` | GHCR、ACR、JavaScript SDK、Python SDK |
 
 - 每个阶段都从各自明确的 commit 重新构建，不提升或复用上一阶段镜像。唯一例外是 LTS 首发必须用最后一个 rc 的同一 SHA（重新构建，但 source 相同）。
 - 镜像和 SDK 使用同一版本号。**npm dist-tag 由 CI 自动决定**，发布命令写死在 workflow 里。不要手工 `npm publish` 或 `npm dist-tag add`。PyPI 的 beta/rc 是 prerelease 版本，pip 默认跳过，无需额外渠道。
@@ -122,7 +122,7 @@ beta 不限于 `.0.0`：LTS fix 在发正式版之前也先打 `vYYMM.M.N-beta.X
 ```bash
 git fetch origin --prune --tags
 git status --short --branch
-git branch -r --list 'origin/[0-9][0-9][0-9][0-9]'
+git branch -r --list 'origin/release/v*' 'origin/[0-9][0-9][0-9][0-9]'
 git branch -r --list 'origin/rc/*'
 gh release list --limit 100 --json tagName,isPrerelease,isDraft,publishedAt
 gh run list --workflow app-image-release.yml --limit 50 \
@@ -134,7 +134,7 @@ gh run list --workflow app-image-release.yml --limit 50 \
 - 用户给出合法的完整 tag 时，将它作为建议 tag；仍须说明校验理由并要求用户确认。
 - 用户说「发送下一个 beta 版本」时，读取真实已发布 tag，直接在当前目标序列的最大 `beta.N` 后递增 1 并执行，不再要求重复确认完整 beta tag。若目标序列、source SHA 或分支不唯一，或会影响正式版/交付线，才暂停请求确认。
 - LTS 首发建议使用最后一个 rc 的同一 source SHA，并去掉 `-rc.N`。
-- LTS fix 建议从用户指定的受支持 `YYMM` 分支最新正式版递增 patch，target 用该分支。
+- LTS fix 建议从用户指定的受支持 `release/vYYMM` 分支最新正式版递增 patch，target 用该分支。
 - 用户已指出误发的 Release、tag 或 workflow 结果时，排除它，不得作为建议基准。
 - 不根据改动规模擅自改变用户已经使用的目标版本主体。
 
@@ -146,7 +146,7 @@ gh run list --workflow app-image-release.yml --limit 50 \
 建议 tag：vYYMM.MINOR.PATCH[-beta.N|-rc.N]
 理由：<交付线与版本序列依据，以及关键假设>
 source SHA：<40 位 commit SHA>
-发布分支：<main、rc/YYMM.N 或 YYMM>
+发布分支：<main、rc/YYMM.N 或 release/vYYMM>
 npm dist-tag：<beta、next、latest 或 maintenance>
 产物：GHCR、ACR、JavaScript SDK、Python SDK
 
@@ -204,7 +204,7 @@ gh release create vYYMM.0.0 \
 发布成功后从该 tag 创建常驻交付线分支：
 
 ```bash
-git branch YYMM vYYMM.0.0 && git push origin YYMM
+git push origin 'refs/tags/vYYMM.0.0^{commit}:refs/heads/release/vYYMM'
 ```
 
 新 LTS 转正当天，上一条线自动退成 `maintenance`（CI 按 major 判定，无需人工干预）。但仍要确认一次 npm dist-tag 的实际结果符合预期。
@@ -213,7 +213,7 @@ git branch YYMM vYYMM.0.0 && git push origin YYMM
 
 ```bash
 gh release create vYYMM.M.N \
-  --target YYMM \
+  --target release/vYYMM \
   --title "vYYMM.M.N" \
   --notes-file <release-notes-file>
 ```
