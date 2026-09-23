@@ -27,6 +27,7 @@ from blade_agent.server.api_keys import KEY_PREFIX
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.auth_setup import authenticate_request, extract_bearer_credential, get_auth
 from blade_agent.server.deps import get_publish_service
+from blade_agent.server.http_metrics import mark_upstream_status
 from blade_agent.server.internal_http import (
     internal_async_client,
     internal_websocket,
@@ -460,6 +461,7 @@ async def _forward_http(
             "应用暂时无法访问",
             "可能是服务未启动或异常退出。请让智能体进行排查或重启后再访问。",
         )
+    mark_upstream_status()
     response = StreamingResponse(
         resp.aiter_raw(),
         status_code=resp.status_code,

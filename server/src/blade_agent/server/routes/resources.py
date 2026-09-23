@@ -36,6 +36,7 @@ from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import get_current_auth, get_engine, get_registry_pat_for_user_async, get_socketio_server
 
 from .registry import _proxy, _registry_token
+from blade_agent.server.http_metrics import mark_upstream_status
 from .sessions_helpers import _get_owned_session
 
 router = APIRouter(tags=["resources"])
@@ -397,6 +398,7 @@ async def publish_workflow(body: WorkflowPublishRequest, auth: AuthenticatedUser
     except httpx.RequestError as exc:
         raise HTTPException(502, f"Hub 不可达: {exc}") from exc
     if resp.status_code != 200:
+        mark_upstream_status()
         detail = resp.text
         try:
             detail = resp.json().get("detail", detail)

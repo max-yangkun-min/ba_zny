@@ -15,6 +15,7 @@ routing, which is exactly the failure an operator needs to see.
 from __future__ import annotations
 
 import time
+from contextvars import ContextVar
 from http import HTTPStatus
 from typing import Any
 
@@ -127,37 +128,19 @@ def method_label(method: str) -> str:
 # server returns it (see session_route_proxy), so it belongs in the platform set.
 _KNOWN_STATUSES = frozenset(int(code) for code in HTTPStatus) | {499}
 
-# Requests whose status is produced upstream rather than by this server. Four
-# families forward an upstream code verbatim:
-#
-#   /app-proxy/...        a user's published application (session_port_proxy)
-#   /api/registry/...     the skill registry (routes/registry.py, and the
-#   /api-registry/...     `installed` pair in routes/resources.py)
-#   /api/workflows...     the Hub workflow proxy (routes/resources.py)
-#   .../hub/kb...         the Hub knowledge base (routes/hub_kb.py)
-#
-# registry.py registers every handler under BOTH registry prefixes, and
-# `/api-registry` is the legacy one: no production nginx forwards it (see
-# `ba/internal/server/frontend_test.go` and `agent/api/resources/registry.ts`),
-# so requests that actually reach this server use `/api/registry`. Listing only
-# the legacy form classified nothing in production -- the exact defect this
-# family was added to prevent.
-#
-# Everything but the Hub KB routes is recognisable from the request path, which
-# is what we have before routing. The Hub KB routes are not: their path carries
-# a session id, so only the route template has a stable prefix. Both are checked
-# -- whichever is available identifies the same thing.
-#
-# **Adding a route that forwards an upstream status means adding it here.**
-# Nothing fails if you forget: the exposition just grows quietly until the
-# gateway drops the worker.
-_UPSTREAM_PATH_PREFIXES = (
-    "/app-proxy",
-    "/api-registry",
-    "/api/registry",
-    "/api/workflows",
+# The outer ASGI middleware and route handler may run in separate tasks. A
+# mutable marker is shared across copied contexts without changing response
+# bodies or headers. Only a response that actually forwards an upstream status
+# calls mark_upstream_status(); local errors on the same route stay exact.
+_upstream_status: ContextVar[list[bool] | None] = ContextVar(
+    "http_upstream_status", default=None
 )
-_UPSTREAM_TEMPLATE_PREFIXES = ("/api/sessions/{session_id}/hub/",)
+
+
+def mark_upstream_status() -> None:
+    marker = _upstream_status.get()
+    if marker is not None:
+        marker[0] = True
 
 
 # The complete set a collapsed status can take. Named so the scrape-budget test
@@ -174,15 +157,6 @@ def _status_class(status: int) -> str:
     if 100 <= status <= 599:
         return f"{status // 100}xx"
     return "other"
-
-
-def is_upstream_owned(path: str, route_template: str | None) -> bool:
-    """True if the response status was produced upstream, not by this server."""
-    if path.startswith(_UPSTREAM_PATH_PREFIXES):
-        return True
-    return bool(route_template) and route_template.startswith(
-        _UPSTREAM_TEMPLATE_PREFIXES
-    )
 
 
 def status_label(status: int, *, upstream: bool = False) -> str:
@@ -252,6 +226,8 @@ class HTTPMetrics:
         response_started = False
         path = scope.get("path", "")
         long_lived = _is_long_lived_path(path)
+        upstream_status = [False]
+        marker_token = _upstream_status.set(upstream_status)
         observe_http_in_flight(1)
 
         async def send_with_status(message: Message) -> None:
@@ -273,6 +249,7 @@ class HTTPMetrics:
                 status = 500
             raise
         finally:
+            _upstream_status.reset(marker_token)
             observe_http_in_flight(-1)
             duration = time.monotonic() - started
             # 旧的 route 族计数器保持原始状态码：它的标签契约先于本 PR 存在，既有
@@ -293,11 +270,6 @@ class HTTPMetrics:
                     method,
                     # 逐接口直方图每个组合占一整组 bucket 行，所以它才是承受不起
                     # 不受控状态码的那一个；上游产生的状态码进一步只留分级。
-                    status_label(
-                        status,
-                        upstream=is_upstream_owned(
-                            path, getattr(scope.get("route"), "path", None)
-                        ),
-                    ),
+                    status_label(status, upstream=upstream_status[0]),
                     duration,
                 )

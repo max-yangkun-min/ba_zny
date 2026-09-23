@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -172,29 +173,41 @@ async def test_endpoint_metric_stays_within_the_gateway_scrape_cap():
     # 5.2 MiB，两者都反推回 ~150 字节/行。改成 61 会让用例失去拦截能力（加回
     # 14 bucket 也能通过），所以不要把它改小。
     bytes_per_line = 150
-    # 平台自己的接口：每个实际观察到的状态码是个位数（成功 + 它自己会返回的几种
-    # 失败）。平台状态码保留注册表精确值，但单个接口不会遍历注册表。
+    # 从实际注册路由推导，不让新加的 Registry/Hub 透传点悄悄逃过预算。
+    from blade_agent.server.app import create_app
+    from blade_agent.server.http_metrics import _STATUS_CLASSES
+
+    app = create_app()
+    while not hasattr(app, "routes"):
+        app = getattr(app, "app", None) or getattr(app, "other_asgi_app", None)
+        assert app is not None
+    route_methods = {
+        (route.path, method)
+        for route in app.routes
+        for method in (getattr(route, "methods", None) or ())
+    }
+    forwarding = {
+        (path, method)
+        for path, method in route_methods
+        if path.startswith(("/app-proxy", "/api-registry", "/api/registry", "/api/workflows"))
+        or "/hub/kb" in path
+    }
+    # 平台自己的每条接口通常只产生少数固定状态码。
     statuses_per_endpoint = 6
-    platform_combinations = 601 * statuses_per_endpoint
+    platform_combinations = (len(route_methods) - len(forwarding)) * statuses_per_endpoint
+    # 透传接口同时可能产生平台本地错误和任意上游状态分级，两边分别预算。
+    proxy_combinations = len(forwarding) * len(_STATUS_CLASSES)
+    proxy_local_combinations = len(forwarding) * statuses_per_endpoint
 
-    # 被代理的接口必须按最坏情况算，不能按「观察到几个」算：状态码由用户发布的
-    # 应用决定，不是我们的输入。status_label(proxied=True) 把它压到分级，所以上界
-    # 是 endpoint 数 × 方法数 × 分级数，与应用行为无关。
-    from blade_agent.server.http_metrics import _PROXY_METHOD_COUNT, _STATUS_CLASSES
-
-    proxied_endpoints = 2  # /app-proxy/{label} 与落到 unrouted 的 catch-all
-    proxy_combinations = (
-        proxied_endpoints * _PROXY_METHOD_COUNT * len(_STATUS_CLASSES)
-    )
-
-    combinations = platform_combinations + proxy_combinations
+    combinations = platform_combinations + proxy_combinations + proxy_local_combinations
     estimated_mib = combinations * lines_per_combination * bytes_per_line / 1024 / 1024
 
     assert estimated_mib < budget_mib, (
         f"估算暴露体积 {estimated_mib:.2f} MiB 超过预算 {budget_mib} MiB"
         f"（网关上限 {cap_mib} MiB 且超限会丢弃整个 worker 的指标）。"
         f"当前 bucket 数 {buckets}、每组合 {lines_per_combination} 行，"
-        f"平台侧 {platform_combinations} 组合 + 代理侧最坏 {proxy_combinations} 组合。"
+        f"平台侧 {platform_combinations} 组合 + 代理上游 {proxy_combinations} 组合"
+        f" + 代理本地 {proxy_local_combinations} 组合。"
     )
 
     # 反向断言：若代理侧改回保留注册表精确码，这个预算会被击穿。这条是上面那个
@@ -203,7 +216,8 @@ async def test_endpoint_metric_stays_within_the_gateway_scrape_cap():
 
     if_registry_applied = (
         platform_combinations
-        + proxied_endpoints * _PROXY_METHOD_COUNT * len(_KNOWN_STATUSES)
+        + proxy_local_combinations
+        + len(forwarding) * len(_KNOWN_STATUSES)
     ) * lines_per_combination * bytes_per_line / 1024 / 1024
     assert if_registry_applied > budget_mib, (
         "代理侧若保留注册表精确码本应超预算；这条断言失效说明上面的上界推导需要重算"
@@ -285,43 +299,20 @@ def test_frontend_config_is_a_real_endpoint_not_a_catch_all():
     assert endpoint_label({"route": _Route(template)}, "other") == template
 
 
-def test_upstream_owned_covers_every_status_forwarding_route():
-    """所有透传上游状态码的路由都要被识别出来，漏一个就是一处不受控的基数。"""
-    from blade_agent.server.http_metrics import is_upstream_owned
+async def test_only_forwarded_status_is_collapsed_on_the_same_route(monkeypatch):
+    """同一路由的本地拒绝保留精确码，透传状态码才折叠。"""
+    from blade_agent.server import http_metrics
 
-    # 路径就能认出来的几族。
-    assert is_upstream_owned("/app-proxy/myapp/x", None)
-    assert is_upstream_owned("/api-registry/kb/k1/documents", None)
-
-    # registry.py 每个 handler 都注册了两种前缀，而 /api-registry 是 legacy：
-    # 生产 nginx 只转 /api/，Web 与 blade-cli 用的都是 /api/registry。只认
-    # legacy 那种等于在生产上一个都没认出来。
-    assert is_upstream_owned("/api/registry/kb/k1/documents", None)
-    assert is_upstream_owned("/api/registry/resources", None)
-    # resources.py 的 installed 两条同样走 registry.py 的 _proxy，原样抛上游码。
-    assert is_upstream_owned("/api/registry/installed", None)
-    assert is_upstream_owned("/api/registry/installed/skills", None)
-    # Hub 工作流代理：GET 走 _proxy，POST 直接把上游码抛出来。
-    assert is_upstream_owned("/api/workflows", None)
-    assert is_upstream_owned("/api/workflows:publish", None)
-
-    # Hub 的路径带 session id，只有路由模板有稳定前缀。
-    assert is_upstream_owned(
-        "/api/sessions/s1/hub/kb", "/api/sessions/{session_id}/hub/kb"
+    seen: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        http_metrics, "observe_http_endpoint",
+        lambda endpoint, method, status, duration: seen.append((endpoint, status)),
     )
 
-    # 平台自己的接口不受影响。
-    assert not is_upstream_owned("/api/search", "/api/search")
-    assert not is_upstream_owned(
-        "/api/sessions/s1/messages", "/api/sessions/{session_id}/messages"
-    )
-
-
-async def test_proxied_status_does_not_mint_a_series_per_code():
-    """端到端：透传状态码只落到分级标签上，不会每个码一条 series。"""
-
-    def _app_with_status(code: int):
+    def _app_with_status(code: int, *, forwarded: bool):
         async def app(scope, receive, send):
+            if forwarded:
+                http_metrics.mark_upstream_status()
             await send(
                 {
                     "type": "http.response.start",
@@ -333,31 +324,61 @@ async def test_proxied_status_does_not_mint_a_series_per_code():
 
         return app
 
-    # 451 是注册表里的码，别的用例不会产生它，所以可以直接在全局指标文本里对照。
-    # 对照的两侧只差路径：来源决定是否收敛，不是状态码本身决定。
-    await invoke(_app_with_status(451), path="/app-proxy/myapp/x")
+    path = "/app-proxy/myapp/x"
+    await invoke(_app_with_status(503, forwarded=False), path=path)
+    await invoke(_app_with_status(503, forwarded=True), path=path)
+    await invoke(_app_with_status(401, forwarded=False), path=path)
+    await invoke(_app_with_status(451, forwarded=True), path=path)
+    await invoke(_app_with_status(413, forwarded=False), path=path)
 
-    endpoint_lines = [
-        line
-        for line in metrics_text().splitlines()
-        if line.startswith("blade_agent_http_endpoint_duration_seconds_count")
-    ]
-    assert not any('status="451"' in line for line in endpoint_lines), (
-        "451 来自被代理的应用，不该在逐接口指标里成为独立标签值"
+    assert [status for _, status in seen] == ["503", "5xx", "401", "4xx", "413"]
+
+
+async def test_hub_passthrough_marks_the_response_status(monkeypatch):
+    import httpx
+    from fastapi import HTTPException
+
+    from blade_agent.server import http_metrics
+    from blade_agent.server.routes.hub_kb import _passthrough
+
+    seen: list[str] = []
+    monkeypatch.setattr(
+        http_metrics, "observe_http_endpoint",
+        lambda endpoint, method, status, duration: seen.append(status),
     )
-    assert any('status="4xx"' in line for line in endpoint_lines)
 
-    # 同一个码走平台自己的路径时必须保留精确值，否则这条收敛就把需求也收敛没了。
-    await invoke(_app_with_status(451), path="/api/search")
+    async def app(scope, receive, send):
+        try:
+            _passthrough(httpx.Response(503, text="Hub unavailable"))
+        except HTTPException as exc:
+            await send({"type": "http.response.start", "status": exc.status_code, "headers": []})
+            await send({"type": "http.response.body", "body": b""})
 
-    endpoint_lines = [
-        line
-        for line in metrics_text().splitlines()
-        if line.startswith("blade_agent_http_endpoint_duration_seconds_count")
-    ]
-    assert any('status="451"' in line for line in endpoint_lines), (
-        "平台自己返回的 451 必须保留精确码"
+    await invoke(app, path="/api/sessions/s1/hub/kb")
+
+    assert seen == ["5xx"]
+
+
+async def test_upstream_marker_survives_a_child_handler_task(monkeypatch):
+    from blade_agent.server import http_metrics
+
+    seen: list[str] = []
+    monkeypatch.setattr(
+        http_metrics, "observe_http_endpoint",
+        lambda endpoint, method, status, duration: seen.append(status),
     )
+
+    async def app(scope, receive, send):
+        async def handler():
+            http_metrics.mark_upstream_status()
+            await send({"type": "http.response.start", "status": 451, "headers": []})
+            await send({"type": "http.response.body", "body": b""})
+
+        await asyncio.create_task(handler())
+
+    await invoke(app, path="/api/registry/resources")
+
+    assert seen == ["4xx"]
 
 
 def test_endpoint_metric_keeps_a_bucket_for_slow_but_finite_requests():

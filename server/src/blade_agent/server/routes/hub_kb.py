@@ -23,6 +23,7 @@ from blade_agent.host.skills.registry_url import (
 )
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import get_current_auth, get_engine
+from blade_agent.server.http_metrics import mark_upstream_status
 
 from .skills import _get_owned_session_for_skills, _registry_token_async
 
@@ -71,6 +72,7 @@ async def _auth_token(
 def _passthrough(resp: httpx.Response) -> Response:
     """Hub 的状态码原样透传——成功的也是：202（已排队）和 200（已完成）对调用方语义不同，
     不能被路由默认的 status_code 盖掉，所以永远返回带 Hub 状态码的 Response。"""
+    mark_upstream_status()
     if resp.status_code >= 400:
         detail: Any = resp.text[:500]
         try:

@@ -166,7 +166,10 @@ _http_endpoint_duration = Histogram(
     "blade_agent_http_endpoint_duration_seconds",
     "HTTP request duration in seconds by matched route template.",
     ["endpoint", "method", "status"],
-    buckets=(0.005, 0.025, 0.1, 0.5, 2, 10, 30),
+    # Local and upstream statuses on proxy routes each need their own series.
+    # Five finite bounds retain useful latency detail while keeping the full
+    # exposition below the gateway's scrape cap (see test_http_metrics).
+    buckets=(0.025, 0.1, 0.5, 2, 10),
     registry=_registry,
 )
 

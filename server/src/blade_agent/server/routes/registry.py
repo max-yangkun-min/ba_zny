@@ -13,6 +13,7 @@ from fastapi import File as FormFile
 from blade_agent.host.skills.registry_url import normalized_registry_url, registry_enabled
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import get_current_auth, get_registry_pat_for_user_async
+from blade_agent.server.http_metrics import mark_upstream_status
 
 router = APIRouter(tags=["registry"])
 
@@ -49,6 +50,7 @@ async def _proxy(target: str, *, registry_token: str | None = None) -> Any:
             try:
                 resp.raise_for_status()
             except httpx.HTTPStatusError as exc:
+                mark_upstream_status()
                 raise HTTPException(exc.response.status_code, exc.response.text or "Upstream registry error") from exc
 
             data: Any
@@ -211,11 +213,13 @@ async def upload_knowledge_base_files(
             try:
                 resp.raise_for_status()
             except httpx.HTTPStatusError as exc:
+                mark_upstream_status()
                 raise HTTPException(
                     exc.response.status_code,
                     exc.response.text or "Upstream registry error",
                 ) from exc
             # 202（已入队）与 200 语义不同，原样保留（同 hub_kb 上传契约）。
+            mark_upstream_status()
             return Response(
                 content=resp.content,
                 status_code=resp.status_code,
@@ -496,6 +500,7 @@ async def upload_solution(
             try:
                 resp.raise_for_status()
             except httpx.HTTPStatusError as exc:
+                mark_upstream_status()
                 raise HTTPException(
                     exc.response.status_code, exc.response.text or "Upstream registry error"
                 ) from exc
@@ -565,11 +570,13 @@ async def _proxy_json_write(
             try:
                 resp.raise_for_status()
             except httpx.HTTPStatusError as exc:
+                mark_upstream_status()
                 raise HTTPException(
                     exc.response.status_code,
                     _upstream_detail(exc.response),
                 ) from exc
             # 与 hub_kb._forward 同约定：204/空体也是成功，不能当解析失败 502。
+            mark_upstream_status()
             if resp.status_code == 204 or not resp.content:
                 return Response(status_code=resp.status_code)
             return Response(
@@ -605,6 +612,7 @@ async def _proxy_write(
             try:
                 resp.raise_for_status()
             except httpx.HTTPStatusError as exc:
+                mark_upstream_status()
                 raise HTTPException(
                     exc.response.status_code,
                     _upstream_detail(exc.response),
