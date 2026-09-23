@@ -10,6 +10,7 @@ import type { Task } from "../schemas/task"
 import { setChatStoreSessionAccessor, useChatStore } from "./chat-store"
 import { createClientActions, type ClientAwareState } from "./client-aware"
 import { useTaskStore } from "./task-store"
+import { useUiStore } from "./ui-store"
 
 export type SessionMode = ModeId
 const DEFAULT_SESSION_MODE: SessionMode = "executing"
@@ -904,6 +905,11 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   setActiveSession: (id) => {
     const switching = get().activeSessionId !== id
     if (switching) {
+      // 路由指定浏览器页签时，子组件可能先为目标会话记录选择，随后才到这里
+      // 切换全局 activeSessionId；只清掉旧会话的选择。
+      if (useUiStore.getState().browserSelectedSessionId !== id) {
+        useUiStore.getState().clearBrowserSelection()
+      }
       // 上一个会话的在途定位要当场中止：它的请求还占着那个会话的替换队列，
       // 切回去时初始历史加载会排在它后面，看起来就是"一直加载不出来"。
       const previous = get().activeSessionId
@@ -1072,6 +1078,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   },
 
   clearActiveSession: () => {
+    useUiStore.getState().clearBrowserSelection()
     set({ activeSessionId: null })
     onSessionChange?.(null)
   },
@@ -1206,6 +1213,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   },
 
   reset: () => {
+    useUiStore.getState().clearBrowserSelection()
     sessionListGeneration += 1
     committedSessionListGeneration = sessionListGeneration
     const sessionIds = new Set([

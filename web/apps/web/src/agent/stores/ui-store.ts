@@ -182,6 +182,8 @@ interface UiState extends ClientAwareState {
   rightPanelCollapsed: boolean
   activeRightTab: ActiveRightTab
   rightTabActivationId: number
+  /** 当前会话明确打开过浏览器页签；只在内存中保留，切会话时清除。 */
+  browserSelectedSessionId: string | null
   /** Only follows file updates while the file panel is visible. */
   rightPanelAutoJump: boolean
   filePreviewVisible: boolean
@@ -243,7 +245,8 @@ interface UiState extends ClientAwareState {
   setRightPanelCollapsed: (collapsed: boolean) => void
   toggleLeftPanel: () => void
   toggleRightPanel: () => void
-  setActiveRightTab: (tab: ActiveRightTab) => void
+  setActiveRightTab: (tab: ActiveRightTab, sessionId?: string | null) => void
+  clearBrowserSelection: () => void
   setRightPanelAutoJump: (enabled: boolean) => void
   setSidebarMode: (mode: SidebarModeValue) => void
   setUserAdjustedSidebar: (adjusted: boolean) => void
@@ -445,6 +448,7 @@ export const useUiStore = create<UiState>()((set) => ({
   rightPanelCollapsed: false,
   activeRightTab: "situation",
   rightTabActivationId: 0,
+  browserSelectedSessionId: null,
   rightPanelAutoJump: true,
   filePreviewVisible: false,
   sidebarMode: storedSidebarPref?.sidebarMode ?? "expanded",
@@ -469,11 +473,13 @@ export const useUiStore = create<UiState>()((set) => ({
   setRightPanelCollapsed: (collapsed) => set({ rightPanelCollapsed: collapsed }),
   toggleLeftPanel: () => set((s) => ({ leftPanelCollapsed: !s.leftPanelCollapsed })),
   toggleRightPanel: () => set((s) => ({ rightPanelCollapsed: !s.rightPanelCollapsed })),
-  setActiveRightTab: (tab) =>
+  setActiveRightTab: (tab, sessionId) =>
     set((state) => ({
       activeRightTab: tab,
       rightTabActivationId: state.rightTabActivationId + 1,
+      ...(tab === "browser" && sessionId ? { browserSelectedSessionId: sessionId } : {}),
     })),
+  clearBrowserSelection: () => set({ browserSelectedSessionId: null }),
   // 显式选择文件自动打开后，不再用折叠前的暂存值覆盖它。
   setRightPanelAutoJump: (enabled) => set({ rightPanelAutoJump: enabled, autoJumpForcedOff: false }),
   setSidebarMode: (mode) => set({ sidebarMode: mode }),

@@ -66,10 +66,13 @@ vi.mock("@/agent", async () => {
 vi.mock("../app-mirror/AppMirrorViewer", () => ({
   AppMirrorViewer: () => null,
 }))
+vi.mock("../browser/BrowserMirror", () => ({
+  BrowserMirror: ({ sessionId }: { sessionId: string }) => <div data-testid="browser-mirror">{sessionId}</div>,
+}))
 
 const { useChatStore } = await import("@/agent/stores/chat-store")
 const { useSessionStore } = await import("@/agent/stores/session-store")
-const { useUiStore } = await import("@/agent/stores/ui-store")
+const { useUiStore, rememberRightTab } = await import("@/agent/stores/ui-store")
 const { apiFetch } = await import("@/agent")
 const {
   RightPanel,
@@ -84,6 +87,9 @@ let root: Root
 let queryClient: QueryClient
 
 function seedSession(sessionId: string | null) {
+  if (useSessionStore.getState().activeSessionId !== sessionId) {
+    useUiStore.getState().clearBrowserSelection()
+  }
   useSessionStore.setState({
     activeSessionId: sessionId,
     sessions: sessionId
@@ -118,12 +124,12 @@ function seedMessagesWithToolCommands(sessionId: string, commands: string[]) {
   useChatStore.getState().setTurns(sessionId, [turn])
 }
 
-async function renderPanel(workspace = false) {
+async function renderPanel(workspace = false, workspaceInitialTab: string | null = workspace ? "files" : null) {
   const content = (
     <QueryClientProvider client={queryClient}>
       <RightPanel
         workspaceMode={workspace}
-        workspaceInitialTab={workspace ? "files" : undefined}
+        workspaceInitialTab={workspaceInitialTab ?? undefined}
         extraTabs={workspace ? [{ id: "git", label: "版本记录", render: () => null }] : undefined}
       />
     </QueryClientProvider>
@@ -158,9 +164,68 @@ beforeEach(() => {
   root = createRoot(container)
   useSessionStore.setState({ activeSessionId: null, sessions: [] })
   useChatStore.setState({ messages: {}, isStreaming: {} })
-  useUiStore.setState({ activeRightTab: "preview", rightPanelUnreadTabs: [] })
+  useUiStore.setState({ activeRightTab: "preview", browserSelectedSessionId: null, rightPanelUnreadTabs: [] })
+  localStorageMemory.clear()
   vi.mocked(apiFetch).mockReset()
   vi.mocked(apiFetch).mockRejectedValue(new Error("not mocked in RightPanel.test.tsx"))
+})
+
+describe("浏览器镜像按需连接", () => {
+  it("旧会话的浏览器选择和跨刷新记忆不会在新会话挂载镜像", async () => {
+    rememberRightTab("browser")
+    seedSession("session-a")
+    vi.mocked(apiFetch).mockImplementation(async (path: unknown) => {
+      if (typeof path === "string" && path.includes("/browser/health")) return { data: { alive: false } }
+      throw new Error("not mocked in RightPanel.test.tsx")
+    })
+
+    await renderPanel()
+    expect(container.querySelector('[data-testid="browser-mirror"]')).toBeNull()
+
+    const browserButton = container.querySelector<HTMLButtonElement>('button[aria-label="浏览器"]')
+    expect(browserButton).not.toBeNull()
+    await act(async () => browserButton?.click())
+    expect(container.querySelector('[data-testid="browser-mirror"]')?.textContent).toBe("session-a")
+
+    act(() => seedSession("session-b"))
+    await renderPanel()
+    expect(container.querySelector('[data-testid="browser-mirror"]')).toBeNull()
+
+    act(() => seedSession("session-a"))
+    await renderPanel()
+    expect(container.querySelector('[data-testid="browser-mirror"]')).toBeNull()
+
+    act(() => useUiStore.getState().setActiveRightTab("browser", "session-a"))
+    expect(container.querySelector('[data-testid="browser-mirror"]')?.textContent).toBe("session-a")
+
+    act(() => root.unmount())
+    root = createRoot(container)
+    await renderPanel()
+    expect(container.querySelector('[data-testid="browser-mirror"]')?.textContent).toBe("session-a")
+  })
+
+  it("工作区重挂载保留本会话选择，切会话时不重放旧浏览器页签", async () => {
+    seedSession("session-a")
+    vi.mocked(apiFetch).mockImplementation(async (path: unknown) => {
+      if (typeof path === "string" && path.includes("/browser/health")) return { data: { alive: false } }
+      throw new Error("not mocked in RightPanel.test.tsx")
+    })
+
+    await renderPanel(true, null)
+    const browserButton = container.querySelector<HTMLButtonElement>('button[aria-label="浏览器"]')
+    expect(browserButton).toBeTruthy()
+    await act(async () => browserButton?.click())
+    expect(container.querySelector('[data-testid="browser-mirror"]')?.textContent).toBe("session-a")
+
+    act(() => root.unmount())
+    root = createRoot(container)
+    await renderPanel(true, null)
+    expect(container.querySelector('[data-testid="browser-mirror"]')?.textContent).toBe("session-a")
+
+    act(() => seedSession("session-b"))
+    await renderPanel(true, null)
+    expect(container.querySelector('[data-testid="browser-mirror"]')).toBeNull()
+  })
 })
 
 afterEach(() => {

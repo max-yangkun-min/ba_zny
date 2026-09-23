@@ -318,6 +318,7 @@ export function buildPlainFileAreaTabs({
 export function resolveActivePlainFileAreaTab({
   storeTab,
   hasBrowserMirror,
+  browserSelectedInSession = false,
   hasComputerMirror,
   hasPlan,
   planTabActive,
@@ -326,6 +327,7 @@ export function resolveActivePlainFileAreaTab({
 }: {
   storeTab: string
   hasBrowserMirror: boolean
+  browserSelectedInSession?: boolean
   hasComputerMirror: boolean
   hasPlan: boolean
   planTabActive: boolean
@@ -333,7 +335,7 @@ export function resolveActivePlainFileAreaTab({
   hasTaskBoard?: boolean
 }): FileAreaTab {
   if ((storeTab === "board" || storeTab === "vibe-board") && hasTaskBoard) return "board"
-  if (storeTab === "browser" && hasBrowserMirror) return "browser"
+  if (storeTab === "browser" && hasBrowserMirror && browserSelectedInSession) return "browser"
   if (storeTab === "app-mirror" && hasComputerMirror) return "app-mirror"
   if (hasPlan && planTabActive) return "plan"
   return filePreviewMode === "source" ? "code" : "preview"
@@ -377,21 +379,27 @@ export function RightPanel({
 
   const storeTab = useUiStore((state) => state.activeRightTab)
   const rightTabActivationId = useUiStore((state) => state.rightTabActivationId)
+  const browserSelectedSessionId = useUiStore((state) => state.browserSelectedSessionId)
   const unreadTabs = useUiStore((state) => state.rightPanelUnreadTabs)
   const setStoreTab = useUiStore((state) => state.setActiveRightTab)
   const clearRightPanelTabUnread = useUiStore((state) => state.clearRightPanelTabUnread)
   const [localTab, setLocalTab] = useState<string | null>(null)
   const activationRef = useRef(rightTabActivationId)
+  const activeSessionIdRef = useRef(activeSessionId)
+  activeSessionIdRef.current = activeSessionId
   const projectFileContentsRef = useRef<Map<string, string>>(new Map())
   const projectFileLastOpRef = useRef<Map<string, string>>(new Map())
   const routedStoreTab = storeTab === "preview" && activeSessionId ? "files" : storeTab
-  const tab = localTab ?? routedStoreTab
+  // 右侧页签状态跨会话保留，但镜像连接不能跟着旧会话的选择进入新会话。
+  const browserSelectedInSession = Boolean(activeSessionId && browserSelectedSessionId === activeSessionId)
+  const requestedTab = localTab ?? routedStoreTab
+  const tab = requestedTab === "browser" && !browserSelectedInSession ? "files" : requestedTab
   const setTabState = useCallback(
     (next: string) => {
       const knownTabs: string[] = ["situation", "preview", "browser", "app-mirror", "skill-test", "vibe-service", "vibe-preview", "vibe-board"]
       if (knownTabs.includes(next)) {
         setLocalTab(null)
-        setStoreTab(next as ActiveRightTab)
+        setStoreTab(next as ActiveRightTab, activeSessionIdRef.current)
       } else {
         setLocalTab(next)
       }
@@ -837,7 +845,8 @@ export function RightPanel({
     if (restoredRightTabRef.current || workspaceInitialTab) return
     restoredRightTabRef.current = true
     const remembered = readStoredRightTab()
-    if (remembered) setTabState(remembered)
+    // 浏览器是实时连接，跨会话/刷新恢复旧页签会无意唤醒 Chrome。
+    if (remembered && remembered !== "browser") setTabState(remembered)
   }, [setTabState, workspaceInitialTab])
 
   // 普通聊天会话用图标页签顶栏；软件工厂 / 技能测试保留原有动态页签。
@@ -863,6 +872,7 @@ export function RightPanel({
   const activePlainTab = resolveActivePlainFileAreaTab({
     storeTab,
     hasBrowserMirror,
+    browserSelectedInSession,
     hasComputerMirror: agentUsedComputerMirror,
     hasPlan,
     hasTaskBoard: Boolean(appDevBoardProject),
@@ -886,7 +896,7 @@ export function RightPanel({
       if (next === "browser" || next === "app-mirror") {
         // 手动点浏览器/电脑镜像 = 想查看对应实时面板，与 store 同步；清掉未读徽标。
         clearRightPanelTabUnread(next)
-        setStoreTab(next)
+        setStoreTab(next, activeSessionId)
       } else if (
         useUiStore.getState().activeRightTab === "browser" ||
         useUiStore.getState().activeRightTab === "app-mirror" ||
@@ -909,6 +919,7 @@ export function RightPanel({
     },
     [
       clearRightPanelTabUnread,
+      activeSessionId,
       onManualTabChange,
       setFilePreviewMode,
       setStoreTab,

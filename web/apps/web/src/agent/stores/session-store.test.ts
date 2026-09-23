@@ -9,6 +9,7 @@ import type { SessionInfo } from "../schemas/session"
 import type { Task } from "../schemas/task"
 import { useTaskStore } from "./task-store"
 import { useChatStore } from "./chat-store"
+import { useUiStore } from "./ui-store"
 
 vi.hoisted(() => {
   // session-store 间接拉到 ui-store 的系统主题监听，jsdom 默认没有
@@ -1059,6 +1060,25 @@ describe("cancelPendingLocate", () => {
 })
 
 describe("切换会话", () => {
+  it("保留路由先行指定给目标会话的浏览器选择", async () => {
+    useSessionStore.setState({ activeSessionId: "switch-old" })
+    useUiStore.setState({ browserSelectedSessionId: "switch-new" })
+    vi.spyOn(sessionsApi, "getSessionTasks").mockResolvedValue([])
+    vi.spyOn(sessionsApi, "getSessionTurnsPage").mockResolvedValue({
+      turns: [],
+      nextBefore: null,
+      currentMode: "executing",
+    } as never)
+    vi.spyOn(sessionsApi, "getSession").mockResolvedValue(session({ id: "switch-new" }))
+
+    useSessionStore.getState().setActiveSession("switch-new")
+    expect(useUiStore.getState().browserSelectedSessionId).toBe("switch-new")
+    await vi.waitFor(() => {
+      expect(useSessionStore.getState().sessions.some((item) => item.id === "switch-new")).toBe(true)
+    })
+    vi.restoreAllMocks()
+  })
+
   it("切走时会中止上一个会话在途的定位，切回来不必排在它后面", async () => {
     useChatStore.getState().setTurns("switch-a", [userTurn("u1", 1), turn("a1", 2)])
     useChatStore.getState().setTurns("switch-b", [userTurn("u2", 3), turn("a2", 4)])
@@ -1083,7 +1103,9 @@ describe("切换会话", () => {
     const pending = useSessionStore.getState().locateHistoryWindow("switch-a", "u1")
     const signal = (getTurns.mock.calls[0]?.[2] as RequestInit | undefined)?.signal
     expect(signal?.aborted).toBe(false)
+    useUiStore.setState({ browserSelectedSessionId: "switch-a" })
     useSessionStore.getState().setActiveSession("switch-b")
+    expect(useUiStore.getState().browserSelectedSessionId).toBeNull()
     // 不中的话，这条定位还占着 switch-a 的替换队列：切回去时初始历史排在它后面，
     // 用户看到的就是"一直加载不出来"。
     expect(signal?.aborted).toBe(true)
