@@ -106,14 +106,11 @@ beta 不限于 `.0.0`：LTS fix 在发正式版之前也先打 `vYYMM.M.N-beta.X
 
 ### 沙盒镜像跟发
 
-`sandbox-followup` 判断 `docker/sandbox-images/` 有没有变更，有就自动 bump patch 并跟发。
+`sandbox-followup` 判断 `docker/sandbox-images/` 有没有变更，有就用本次应用正式版号打 `sandbox-vYYMM.M.N` tag 并跟发。
 
-它取两个**不同**的 sandbox tag，不要合并成一个——合并的那一刻就会静默出错：
+变更检测基准用从本次发布 commit 可达的最新 sandbox tag（`git tag --merged HEAD`）。用全局最高的那个，会把「本条线还没有另一条线的沙盒改动」也算成变更，于是拿本条线的旧沙盒内容打出更高的版本号——版本号前进、内容回退，不报错。
 
-- **变更检测基准**用从本次发布 commit 可达的最新 sandbox tag（`git tag --merged HEAD`）。用全局最高的那个，会把「本条线还没有另一条线的沙盒改动」也算成变更，于是拿本条线的旧沙盒内容打出更高的版本号——版本号前进、内容回退，不报错。
-- **版本号分配基准**用全局最高的 sandbox tag。用可达的那个，会在另一条线已经占住更高版本号时重复分配，或者让版本号倒退。
-
-交付线自己改了沙盒也会正常跟发，版本号从全局最高递增，不会跟别的线撞号。
+版本号直接取本次应用 Release 的完整版本号，不再从全局最高沙盒 tag 推导。历史 `sandbox-v0.0.x` tag 保留；沙盒未变更时不创建新 tag。当前 workflow 仅为非 maintenance 的正式版跟发，预发布和旧交付线 fix 不触发。
 
 ## 建议并确认 tag
 

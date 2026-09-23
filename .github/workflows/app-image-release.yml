@@ -690,8 +690,8 @@ jobs:
           skip-existing: true
 
   # 沙盒镜像内容更新较频繁。每次主 app release 时,若 docker/sandbox-images/
-  # 自上个 sandbox-v* tag 以来有改动,就自动 bump patch
-  # 版本、打 sandbox-v* tag 并触发 sandbox-image workflow 跟随发布新沙盒镜像。
+  # 自本次发布 commit 可达的最新 sandbox-v* tag 以来有改动,就用本次应用版本
+  # 打 sandbox-v* tag 并触发 sandbox-image workflow 跟随发布新沙盒镜像。
   # 不 needs 主镜像构建:沙盒跟发独立判断,不受主镜像成败牵连。
   sandbox-followup:
     needs: prepare
@@ -710,25 +710,28 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
         run: |
           set -euo pipefail
 
-          # 沙盒 tag 有两个互不相同的用途,必须分开取,用同一个会静默出错:
-          #
-          # 变更检测基准 base_tag —— 必须是从本次发布 commit 可达的那个。用全局最高的会把
+          # 变更检测基准 base_tag 必须从本次发布 commit 可达。用全局最高的会把
           # 「本条线还没有另一条线的沙盒改动」也算成变更,于是用本条线的旧沙盒内容打出一个
           # 更高的版本号:版本号前进、内容回退,而且不报错。
-          #
-          # 版本号分配基准 latest_tag —— 必须是全局最高的那个。用可达的那个会在另一条线已经
-          # 占用了更高版本号时重复分配,或者让版本号倒退。
-          base_tag="$(git tag -l 'sandbox-v*' --merged HEAD | sort -V | tail -1)"
-          latest_tag="$(git tag -l 'sandbox-v*' | sort -V | tail -1)"
-          if [ -z "${base_tag}" ] || [ -z "${latest_tag}" ]; then
+          # 同一版本的正式 tag 要排在 beta/rc 后面；sort -V 单独使用会把
+          # v2610.0.0-beta.49 排在 v2610.0.0 后面，导致下次重复构建。
+          base_tag="$(git tag -l 'sandbox-v*' --merged HEAD |
+            while IFS= read -r tag; do
+              version="${tag#sandbox-v}"
+              core="${version%%-*}"
+              stable=0
+              if [ "${version}" = "${core}" ]; then stable=1; fi
+              printf '%s\t%s\t%s\t%s\n' "${core}" "${stable}" "${version}" "${tag}"
+            done | sort -t $'\t' -k1,1V -k2,2n -k3,3V | tail -1 | cut -f4)"
+          if [ -z "${base_tag}" ]; then
             echo "::error::找不到可用的 sandbox-v* tag,无法确定变更基准。"
             exit 1
           fi
           echo "变更检测基准: ${base_tag}"
-          echo "版本号分配基准: ${latest_tag}"
 
           if git diff --quiet "${base_tag}" HEAD -- docker/sandbox-images/; then
             echo "docker/sandbox-images/ 自 ${base_tag} 以来无变更,跳过沙盒发版。"
@@ -738,12 +741,7 @@ jobs:
           echo "检测到沙盒相关变更:"
           git diff --stat "${base_tag}" HEAD -- docker/sandbox-images/
 
-          base="${latest_tag#sandbox-v}"
-          major="${base%%.*}"
-          rest="${base#*.}"
-          minor="${rest%%.*}"
-          patch="${rest##*.}"
-          new_tag="sandbox-v${major}.${minor}.$((patch + 1))"
+          new_tag="sandbox-${APP_RELEASE_TAG}"
           echo "新沙盒版本: ${new_tag}"
 
           git tag "${new_tag}"

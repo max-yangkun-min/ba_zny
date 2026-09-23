@@ -97,12 +97,11 @@ def test_old_version_hotfix_also_publishes_sdk_packages() -> None:
     assert "needs.prepare.outputs.is_maintenance != 'true'" in release_workflow
     assert "publish_packages" not in release_workflow
     assert "-hotfix[.]" not in release_workflow
-    # 沙盒跟发的两个基准必须分开取：变更检测用可达的最新 tag，版本号分配用全局最高。
-    # 合并成一个会让交付线用旧沙盒内容打出更高版本号，或者让 main 的跟发永久停摆，
-    # 两种都不报错
+    # 沙盒内容变更仍以当前提交可达的 tag 为基准；版本号直接跟随本次应用 Release。
     assert "git tag -l 'sandbox-v*' --merged HEAD" in release_workflow
     assert 'git diff --quiet "${base_tag}" HEAD' in release_workflow
-    assert 'base="${latest_tag#sandbox-v}"' in release_workflow
+    assert 'APP_RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}' in release_workflow
+    assert 'new_tag="sandbox-${APP_RELEASE_TAG}"' in release_workflow
 
 
 def test_beta_rc_and_stable_use_the_same_release_pipeline() -> None:
