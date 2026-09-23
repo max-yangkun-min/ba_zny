@@ -122,13 +122,20 @@ async def _daemon_git(
     *args: str,
     timeout: float = 20,
     check: bool = True,
+    max_output_bytes: int | None = None,
 ) -> tuple[int, str]:
-    result = await daemon_execute_command(
-        runtime,
-        command=_git_shell_command(runtime, *args),
-        cwd=project_path,
-        timeout=timeout,
-    )
+    command = _git_shell_command(runtime, *args)
+    if max_output_bytes is None:
+        result = await daemon_execute_command(
+            runtime, command=command, cwd=project_path, timeout=timeout,
+        )
+    else:
+        result = await daemon_execute_command(
+            runtime, command=command, cwd=project_path, timeout=timeout,
+            max_output_bytes=max_output_bytes,
+        )
+    if isinstance(result, dict) and result.get("truncated"):
+        raise HTTPException(413, "这个版本的内容过大，超出可展示范围")
     code = int(result.get("exit_code", 1)) if isinstance(result, dict) else 1
     output = (
         str(result.get("output") or "").rstrip("\r\n")
@@ -319,11 +326,12 @@ async def _project_git_runner(project_id: int, user_id: str) -> GitRunner:
 
         async def run_daemon(*args: str, timeout: float = 10, check: bool = True):
             code, output = await _daemon_git(
-                runtime, project.workspace_path, *args, timeout=timeout, check=check
+                runtime, project.workspace_path, *args, timeout=timeout, check=check,
+                max_output_bytes=_GIT_OUTPUT_MAX_BYTES,
             )
             # daemon 进程在用户自己的机器上，其内存不是多租户边界；
             # 这里保证回传内容进入服务进程前有同一道预算
-            if len(output) > _GIT_OUTPUT_MAX_BYTES:
+            if len(output.encode("utf-8")) > _GIT_OUTPUT_MAX_BYTES:
                 raise HTTPException(413, "这个版本的内容过大，超出可展示范围")
             return code, output
 

@@ -242,6 +242,7 @@ async def daemon_execute_command(
     cwd: str,
     timeout: float,
     env: dict[str, str] | None = None,
+    max_output_bytes: int | None = None,
 ) -> Any:
     """Execute one daemon command through the cancellable execution protocol."""
     execution_id = uuid.uuid4().hex
@@ -263,6 +264,7 @@ async def daemon_execute_command(
                 "cwd": cwd,
                 "timeout_sec": int(timeout),
                 "env": env,
+                **({"max_output_bytes": max_output_bytes} if max_output_bytes is not None else {}),
             },
             timeout=timeout + 10,
         )

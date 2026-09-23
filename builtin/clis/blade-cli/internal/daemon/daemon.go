@@ -140,13 +140,37 @@ type pathOperationParams struct {
 
 type executeCommandParams struct {
 	runtimeScope
-	ExecutionID string            `json:"execution_id"`
-	Command     string            `json:"command"`
-	Argv        []string          `json:"argv,omitempty"`
-	Cwd         string            `json:"cwd"`
-	AgentAccess bool              `json:"agent_access,omitempty"`
-	TimeoutSec  float64           `json:"timeout_sec"`
-	Env         map[string]string `json:"env"`
+	ExecutionID    string            `json:"execution_id"`
+	Command        string            `json:"command"`
+	Argv           []string          `json:"argv,omitempty"`
+	Cwd            string            `json:"cwd"`
+	AgentAccess    bool              `json:"agent_access,omitempty"`
+	TimeoutSec     float64           `json:"timeout_sec"`
+	Env            map[string]string `json:"env"`
+	MaxOutputBytes int               `json:"max_output_bytes,omitempty"`
+}
+
+// boundedCommandOutput keeps draining stdout/stderr after the limit so the
+// child cannot block on a full pipe, without retaining more output in memory.
+type boundedCommandOutput struct {
+	buffer    bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (b *boundedCommandOutput) Write(p []byte) (int, error) {
+	if b.limit <= 0 {
+		return b.buffer.Write(p)
+	}
+	remaining := b.limit - b.buffer.Len()
+	if remaining < len(p) {
+		b.truncated = true
+		if remaining > 0 {
+			_, _ = b.buffer.Write(p[:remaining])
+		}
+		return len(p), nil
+	}
+	return b.buffer.Write(p)
 }
 
 type cancelExecutionParams struct {
@@ -1118,6 +1142,9 @@ func (s *Server) copyPath(params pathOperationParams) error {
 }
 
 func (s *Server) executeCommand(params executeCommandParams) (map[string]any, error) {
+	if params.MaxOutputBytes < 0 {
+		return nil, errors.New("max_output_bytes must not be negative")
+	}
 	executionID := strings.TrimSpace(params.ExecutionID)
 	if executionID == "" {
 		return nil, errors.New("execution_id is required")
@@ -1166,7 +1193,7 @@ func (s *Server) executeCommand(params executeCommandParams) (map[string]any, er
 	}
 	cmd.Dir = dir
 	cmd.Env = mergeEnvironment(os.Environ(), params.Env)
-	var output bytes.Buffer
+	output := boundedCommandOutput{limit: params.MaxOutputBytes}
 	cmd.Stdout = &output
 	cmd.Stderr = &output
 	running, err := s.startPreparedExecution(params, cmd)
@@ -1208,9 +1235,10 @@ func (s *Server) executeCommand(params executeCommandParams) (map[string]any, er
 		}
 	}
 	return map[string]any{
-		"output":    output.String(),
+		"output":    output.buffer.String(),
 		"exit_code": exitCode,
 		"timed_out": timedOut,
+		"truncated": output.truncated,
 	}, nil
 }
 

@@ -1112,6 +1112,35 @@ async def test_commit_strips_service_git_env(
 
 
 @pytest.mark.asyncio
+async def test_daemon_history_passes_output_budget_and_rejects_truncation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    observed: list[int | None] = []
+
+    async def fake_exec(_runtime, *, command, cwd, timeout, max_output_bytes=None):
+        observed.append(max_output_bytes)
+        return {"exit_code": 0, "output": "partial", "truncated": True}
+
+    monkeypatch.setattr(git_routes, "daemon_execute_command", fake_exec)
+    runtime = ProjectRuntime(
+        runtime_type="daemon", home_path="/home/u", daemon_id="dmi_1"
+    )
+    project = SimpleNamespace(workspace_path="/home/u/proj")
+    monkeypatch.setattr(
+        git_routes,
+        "_daemon_project",
+        lambda *_args: _async_project_runtime(project, runtime),
+    )
+
+    run = await git_routes._project_git_runner(1, "u1")
+    with pytest.raises(HTTPException) as exc:
+        await run("log", "-1")
+
+    assert exc.value.status_code == 413
+    assert observed == [git_routes._GIT_OUTPUT_MAX_BYTES]
+
+
+@pytest.mark.asyncio
 async def test_daemon_commit_injects_identity_when_missing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

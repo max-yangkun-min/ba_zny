@@ -369,6 +369,33 @@ func TestExecuteCommandAcceptsCwdOutsideAllowedRoots(t *testing.T) {
 	}
 }
 
+func TestExecuteCommandCapsOutputBeforeRPCResponse(t *testing.T) {
+	direct := boundedCommandOutput{limit: 5}
+	_, _ = direct.Write([]byte("abcdefghij"))
+	if direct.buffer.String() != "abcde" || !direct.truncated {
+		t.Fatalf("bounded writer = %q truncated=%v", direct.buffer.String(), direct.truncated)
+	}
+	workspace := t.TempDir()
+	server := &Server{workspace: workspace, home: filepath.Join(workspace, "home")}
+	const executionID = "exec-output-cap"
+	if err := server.prepareExecution(executionID); err != nil {
+		t.Fatal(err)
+	}
+	result, err := server.executeCommand(executeCommandParams{
+		ExecutionID:    executionID,
+		Command:        "echo abcdefghij",
+		Cwd:            workspace,
+		AgentAccess:    true,
+		MaxOutputBytes: 5,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result["output"] != "abcde" || result["truncated"] != true || result["exit_code"] != 0 {
+		t.Fatalf("bounded result = %#v", result)
+	}
+}
+
 func TestCancelExecutionBeforePrepareRejectsLatePreparation(t *testing.T) {
 	server := &Server{}
 	executionID := "exec-cancel-before-prepare"
