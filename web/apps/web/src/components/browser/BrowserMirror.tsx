@@ -61,6 +61,14 @@ const DESKTOP_VIEWPORT = { w: 1280, h: 800 }
 export const BROWSER_TAKEOVER_TAB_SWITCH_MESSAGE =
   '当前浏览器由AI操作，请先点右下角的"接管"按钮，中断AI的操作，再切换标签页'
 
+export function isTerminalBrowserStreamError(message: { type?: string; code?: string }): boolean {
+  return message.type === "error" && message.code === "first_frame_timeout"
+}
+
+export function isRetryableBrowserStreamError(message: { type?: string; code?: string }): boolean {
+  return message.type === "error" && message.code === "recording_front_busy"
+}
+
 // 接管心跳间隔：必须明显小于 browserd 那边的租约 TTL（human_control.go 的
 // manualControlLeaseTTL=90s），留够容忍一到两次心跳因网络抖动没送到的余量，
 // TTL 本身还要再兜住浏览器后台标签页节流把这个间隔拖成约 60s 一次的最坏情况
@@ -226,6 +234,8 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
   const [pollStopped, setPollStopped] = useState(false)
   const pollStoppedRef = useRef(false)
   const pollFailuresRef = useRef(0)
+  const [wakePending, setWakePending] = useState(false)
+  const [wakeError, setWakeError] = useState("")
   const [url, setUrl] = useState("")
   const addrFocused = useRef(false)
   const [tabs, setTabs] = useState<TabInfo[]>([])
@@ -535,6 +545,7 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
     pollStoppedRef.current = false
     pollFailuresRef.current = 0
     reconnectAttemptsRef.current = 0
+    setWakeError("")
     setBrowserDormant(false)
     setPollStopped(false)
     setHealthMsg("")
@@ -552,12 +563,18 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
   // 后 onclose 里的健康检查会立刻把状态标回休眠、顺带取消掉退避重试定时器，
   // 跟没点一样。
   const wakeBrowser = async () => {
+    setWakePending(true)
+    setWakeError("")
     try {
       await browserApi(sessionId, "POST", "/wake")
-    } catch {
-      // 唤醒尽力而为，失败也继续走下面的重连——原有的休眠/不可用探测会收尾
+      // 后端只有在持久容器恢复、browserd 端点可解析且健康检查通过后才返回
+      // 204。到这里再重连，避免恢复失败时马上发一条注定得到 410 的 WS。
+      reconnectBrowser()
+    } catch (error) {
+      setWakeError((error as Error).message || "浏览器恢复失败，请稍后重试")
+    } finally {
+      setWakePending(false)
     }
-    reconnectBrowser()
   }
 
   // 休眠期间 /tabs 轮询和 WS 重连两个 effect 都按住不跑（避免对着真死掉的浏览器
@@ -846,6 +863,8 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
     const authed = getAuthedUrl(`/api/sessions/${sessionId}/browser/stream?${params}`)
     const wsUrl = authed.replace(/^http/, "ws")
     const ws = new WebSocket(wsUrl)
+    let streamFailure = false
+    let streamRetry = false
     ws.binaryType = "arraybuffer"
     wsRef.current = ws
     lastEmuRef.current = ""
@@ -896,6 +915,11 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
           }
         })
       if (browserDormantRef.current) return
+      if (streamFailure) return
+      if (streamRetry) {
+        reconnectTimerRef.current = setTimeout(() => setReconnectGen((g) => g + 1), 10_000)
+        return
+      }
       // 后端自愈超时但仍在后台跑（不是真失败）时用 1013（Try Again Later）关闭
       // 这条连接——browserd 二进制变化且旧进程正在录屏这条自愈可达的路径最长
       // 要等 10 分钟，远超下面 8 次指数退避约 55 秒的封顶，不特殊处理的话会在
@@ -939,6 +963,18 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
       }
       const msg = JSON.parse(e.data)
       if (msg.type === "error") {
+        // browserd 的通用 error 还包括 Chrome 冷却、建页、激活和 CDP 连接等
+        // 临时失败，它们必须沿用既有退避重连。只有已等待完整首帧窗口仍失败时，
+        // 才停下自动重试并让用户显式重新连接。
+        if (isTerminalBrowserStreamError(msg)) {
+          streamFailure = true
+          markBrowserUnavailable(msg.msg || "浏览器画面加载失败")
+        }
+        if (isRetryableBrowserStreamError(msg)) {
+          streamRetry = true
+          setHealthMsg(msg.msg || "浏览器画面暂时不可用，正在重试")
+          return
+        }
         toast.error(msg.msg)
         return
       }
@@ -1609,14 +1645,22 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
           >
             <strong style={{ fontSize: 14 }}>浏览器已休眠</strong>
             <span>长时间未使用的浏览器已自动关闭。智能体再次使用后，可以重新连接。</span>
+            {wakeError ? <span style={{ color: "#ffb4a8" }}>{wakeError}</span> : null}
             <button
               type="button"
+              disabled={wakePending}
               onClick={() => {
                 void wakeBrowser()
               }}
-              style={{ ...toolBtn, borderColor: "#6e7681", color: "#f0f3f6" }}
+              style={{
+                ...toolBtn,
+                borderColor: "#6e7681",
+                color: "#f0f3f6",
+                opacity: wakePending ? 0.65 : 1,
+                cursor: wakePending ? "wait" : "pointer",
+              }}
             >
-              重新连接
+              {wakePending ? "正在恢复…" : "重新连接"}
             </button>
           </div>
         ) : null}
@@ -1691,14 +1735,29 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
               浏览器启动失败
               <br />
               {healthMsg}
+              {wakeError ? (
+                <>
+                  <br />
+                  {wakeError}
+                </>
+              ) : null}
               {pollStopped ? (
                 <div style={{ marginTop: 10 }}>
                   <button
                     type="button"
-                    onClick={reconnectBrowser}
-                    style={{ ...toolBtn, borderColor: "#6e7681", color: "#f0f3f6" }}
+                    disabled={wakePending}
+                    onClick={() => {
+                      void wakeBrowser()
+                    }}
+                    style={{
+                      ...toolBtn,
+                      borderColor: "#6e7681",
+                      color: "#f0f3f6",
+                      opacity: wakePending ? 0.65 : 1,
+                      cursor: wakePending ? "wait" : "pointer",
+                    }}
                   >
-                    重新连接
+                    {wakePending ? "正在恢复…" : "重新连接"}
                   </button>
                 </div>
               ) : null}

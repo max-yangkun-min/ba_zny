@@ -34,7 +34,13 @@ class ProbeError(Exception):
         self.detail = detail
 
     def to_response(self) -> JSONResponse:
-        return JSONResponse(status_code=self.status_code, content={"detail": self.detail})
+        # Probe results describe live runtime state. In particular, 410 responses are
+        # cacheable by default and must not survive after a dormant sandbox wakes up.
+        return JSONResponse(
+            status_code=self.status_code,
+            content={"detail": self.detail},
+            headers={"Cache-Control": "no-store"},
+        )
 
 
 async def pump_bidirectional(client: WebSocket, upstream) -> None:

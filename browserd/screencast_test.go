@@ -12,13 +12,24 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// newFakeCDPPage 起一个假 Chrome（httptest：/json/version、/json、/devtools/page/{id}
-// 的 WS stub），供 StreamHandler 测试驱动完整的镜像连接。返回 CDP 端连接的 channel，
-// 每次有新的 CDP WS 连接建立都会塞进去。
-func newFakeCDPPage(t *testing.T, pageID string) chan *websocket.Conn {
+type fakeCDPPage struct {
+	connections  chan *websocket.Conn
+	activations  chan string
+	disconnected chan struct{}
+	methods      chan string
+}
+
+// newFakeCDPPage 起一个假 Chrome（httptest：/json/version、/json、activate 与 page WS），
+// 供 StreamHandler 测试驱动完整的镜像连接。
+func newFakeCDPPage(t *testing.T, pageID string) *fakeCDPPage {
 	t.Helper()
 	up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-	cdpConns := make(chan *websocket.Conn, 1)
+	page := &fakeCDPPage{
+		connections:  make(chan *websocket.Conn, 2),
+		activations:  make(chan string, 2),
+		disconnected: make(chan struct{}, 2),
+		methods:      make(chan string, 32),
+	}
 
 	mux := http.NewServeMux()
 	fake := httptest.NewServer(mux)
@@ -35,6 +46,10 @@ func newFakeCDPPage(t *testing.T, pageID string) chan *websocket.Conn {
 			WebSocketDebuggerURL: wsBase + "/devtools/page/" + pageID,
 		}})
 	})
+	mux.HandleFunc("/json/activate/"+pageID, func(w http.ResponseWriter, _ *http.Request) {
+		page.activations <- pageID
+		w.WriteHeader(http.StatusOK)
+	})
 	// 假 CDP 端点：收下 StreamHandler 发来的命令（Page.enable / startScreencast 等）
 	// 直到测试主动掐断连接。
 	mux.HandleFunc("/devtools/page/"+pageID, func(w http.ResponseWriter, r *http.Request) {
@@ -42,14 +57,29 @@ func newFakeCDPPage(t *testing.T, pageID string) chan *websocket.Conn {
 		if err != nil {
 			return
 		}
-		cdpConns <- c
+		page.connections <- c
 		for {
-			if _, _, err := c.ReadMessage(); err != nil {
+			_, data, err := c.ReadMessage()
+			if err != nil {
+				page.disconnected <- struct{}{}
 				return
+			}
+			var request struct {
+				ID     int    `json:"id"`
+				Method string `json:"method"`
+			}
+			if json.Unmarshal(data, &request) != nil {
+				continue
+			}
+			if request.Method != "" {
+				page.methods <- request.Method
+			}
+			if request.ID != 0 {
+				_ = c.WriteJSON(map[string]any{"id": request.ID, "result": map[string]any{}})
 			}
 		}
 	})
-	return cdpConns
+	return page
 }
 
 // TestStreamClosesFrontOnCDPDisconnect 回归测试 issue #1274：
@@ -67,7 +97,7 @@ func TestStreamClosesFrontOnCDPDisconnect(t *testing.T) {
 	ownersFile = filepath.Join(t.TempDir(), "owners.json")
 	tabOwners = loadOwners()
 
-	cdpConns := newFakeCDPPage(t, "T1")
+	page := newFakeCDPPage(t, "T1")
 
 	stream := httptest.NewServer(http.HandlerFunc(StreamHandler))
 	defer stream.Close()
@@ -82,7 +112,7 @@ func TestStreamClosesFrontOnCDPDisconnect(t *testing.T) {
 	// 等 StreamHandler 完成 CDP 拨号，并收到首条下行消息（level 档位标签）确认桥已建好。
 	var cdp *websocket.Conn
 	select {
-	case cdp = <-cdpConns:
+	case cdp = <-page.connections:
 	case <-time.After(5 * time.Second):
 		t.Fatal("StreamHandler 未在限时内连上假 CDP")
 	}
@@ -111,6 +141,264 @@ func TestStreamClosesFrontOnCDPDisconnect(t *testing.T) {
 			t.Fatal("CDP 断开后前端 WS 未被服务端关闭（画面冻结假活，issue #1274）")
 		}
 		return
+	}
+}
+
+// 后台标签仅从 frozen 切回 lifecycle active 仍可能保持 hidden，不产 screencast
+// 帧。StreamHandler 必须在连接 page CDP 之前先把选定目标真正前置。
+func TestStreamActivatesTargetBeforeScreencast(t *testing.T) {
+	oldBase, oldOwnersFile := CDPBase, ownersFile
+	defer func() { CDPBase, ownersFile = oldBase, oldOwnersFile }()
+	ownersFile = filepath.Join(t.TempDir(), "owners.json")
+	isolateTabOwnersForTest(t)
+
+	page := newFakeCDPPage(t, "T1")
+	tabOwners.claim("T1", "S1")
+	stream := httptest.NewServer(http.HandlerFunc(StreamHandler))
+	defer stream.Close()
+
+	front, _, err := websocket.DefaultDialer.Dial(
+		"ws"+strings.TrimPrefix(stream.URL, "http")+"/stream?session=S1&target=T1", nil)
+	if err != nil {
+		t.Fatalf("连接 /stream 失败: %v", err)
+	}
+	defer front.Close()
+
+	select {
+	case got := <-page.activations:
+		if got != "T1" {
+			t.Fatalf("激活了错误标签: got=%q want=T1", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("StreamHandler 开始 screencast 前没有激活目标标签")
+	}
+	select {
+	case <-page.connections:
+	case <-time.After(2 * time.Second):
+		t.Fatal("激活目标后没有连接 page CDP")
+	}
+	_ = front.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, _, err := front.ReadMessage(); err != nil {
+		t.Fatalf("镜像初始化未完成: %v", err)
+	}
+	_ = front.Close()
+	select {
+	case <-page.disconnected:
+	case <-time.After(2 * time.Second):
+		t.Fatal("关闭前端连接后 StreamHandler 没有释放 page CDP")
+	}
+}
+
+func TestStreamDoesNotStealFrontTabDuringRecording(t *testing.T) {
+	oldBase, oldOwnersFile := CDPBase, ownersFile
+	defer func() { CDPBase, ownersFile = oldBase, oldOwnersFile }()
+	ownersFile = filepath.Join(t.TempDir(), "owners.json")
+	isolateTabOwnersForTest(t)
+
+	recorder := &recorder{session: "S2", capturing: true}
+	recMu.Lock()
+	recActive[recordSessionKey(recorder.session)] = recorder
+	recMu.Unlock()
+	t.Cleanup(func() {
+		recMu.Lock()
+		delete(recActive, recordSessionKey(recorder.session))
+		recMu.Unlock()
+	})
+
+	page := newFakeCDPPage(t, "T1")
+	tabOwners.claim("T1", "S1")
+	markFront("recording-tab")
+	stream := httptest.NewServer(http.HandlerFunc(StreamHandler))
+	defer stream.Close()
+
+	front, _, err := websocket.DefaultDialer.Dial(
+		"ws"+strings.TrimPrefix(stream.URL, "http")+"/stream?session=S1&target=T1", nil)
+	if err != nil {
+		t.Fatalf("连接 /stream 失败: %v", err)
+	}
+	defer front.Close()
+
+	_ = front.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, data, err := front.ReadMessage()
+	if err != nil {
+		t.Fatalf("录屏占用前台时没有返回可重试错误: %v", err)
+	}
+	var msg map[string]any
+	if json.Unmarshal(data, &msg) != nil || msg["code"] != "recording_front_busy" {
+		t.Fatalf("录屏占用前台时错误不正确: %s", data)
+	}
+	select {
+	case got := <-page.activations:
+		t.Fatalf("录屏期间不应前置被动镜像标签，意外激活 %q", got)
+	default:
+	}
+	select {
+	case <-page.connections:
+		t.Fatal("录屏占用前台时不应启动注定无首帧的 screencast")
+	default:
+	}
+}
+
+func TestStreamClaimsAndNavigatesStartupPage(t *testing.T) {
+	oldBase, oldOwnersFile := CDPBase, ownersFile
+	defer func() { CDPBase, ownersFile = oldBase, oldOwnersFile }()
+	ownersFile = filepath.Join(t.TempDir(), "owners.json")
+	isolateTabOwnersForTest(t)
+	setStartupPage("T1")
+	t.Cleanup(func() { setStartupPage("") })
+
+	page := newFakeCDPPage(t, "T1")
+	stream := httptest.NewServer(http.HandlerFunc(StreamHandler))
+	defer stream.Close()
+
+	front, _, err := websocket.DefaultDialer.Dial(
+		"ws"+strings.TrimPrefix(stream.URL, "http")+"/stream?session=S1", nil)
+	if err != nil {
+		t.Fatalf("连接 /stream 失败: %v", err)
+	}
+	defer front.Close()
+
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case method := <-page.methods:
+			if method == "Page.navigate" {
+				goto navigated
+			}
+		case <-deadline:
+			t.Fatal("首次使用没有把 Chrome 启动占位页导航到 Blade 主页")
+		}
+	}
+
+navigated:
+	claimDeadline := time.Now().Add(2 * time.Second)
+	for tabOwners.ownerOf("T1") != "S1" {
+		if time.Now().After(claimDeadline) {
+			t.Fatalf("启动占位页没有归属首次使用的 session: got=%q want=S1", tabOwners.ownerOf("T1"))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	select {
+	case got := <-page.activations:
+		if got != "T1" {
+			t.Fatalf("激活了错误标签: got=%q want=T1", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("认领启动占位页后没有将它前置")
+	}
+	_ = front.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, _, err := front.ReadMessage(); err != nil {
+		t.Fatalf("镜像初始化未完成: %v", err)
+	}
+	_ = front.Close()
+	for i := 0; i < 2; i++ { // Page.navigate 的临时 CDP + 镜像长连接
+		select {
+		case <-page.disconnected:
+		case <-time.After(2 * time.Second):
+			t.Fatal("关闭前端连接后 StreamHandler 没有释放全部 page CDP")
+		}
+	}
+}
+
+func TestStandaloneStreamNavigatesStartupPageWithoutClaimingIt(t *testing.T) {
+	oldBase, oldOwnersFile := CDPBase, ownersFile
+	defer func() { CDPBase, ownersFile = oldBase, oldOwnersFile }()
+	ownersFile = filepath.Join(t.TempDir(), "owners.json")
+	isolateTabOwnersForTest(t)
+	setStartupPage("T1")
+	t.Cleanup(func() { setStartupPage("") })
+
+	page := newFakeCDPPage(t, "T1")
+	stream := httptest.NewServer(http.HandlerFunc(StreamHandler))
+	defer stream.Close()
+
+	front, _, err := websocket.DefaultDialer.Dial(
+		"ws"+strings.TrimPrefix(stream.URL, "http")+"/stream", nil)
+	if err != nil {
+		t.Fatalf("连接独立 /stream 失败: %v", err)
+	}
+	defer front.Close()
+
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case method := <-page.methods:
+			if method == "Page.navigate" {
+				goto navigated
+			}
+		case <-deadline:
+			t.Fatal("独立 viewer 没有把 Chrome 启动占位页导航到 Blade 主页")
+		}
+	}
+
+navigated:
+	if owner := tabOwners.ownerOf("T1"); owner != "" {
+		t.Fatalf("独立 viewer 不应登记会话归属: got=%q", owner)
+	}
+	for i := 0; i < 2; i++ { // Page.navigate 的临时 CDP + 镜像长连接
+		select {
+		case <-page.connections:
+		case <-time.After(2 * time.Second):
+			t.Fatal("独立 viewer 没有建立完整的 CDP 连接")
+		}
+	}
+	_ = front.Close()
+	for i := 0; i < 2; i++ { // Page.navigate 的临时 CDP + 镜像长连接
+		select {
+		case <-page.disconnected:
+		case <-time.After(2 * time.Second):
+			t.Fatal("关闭独立 viewer 后 StreamHandler 没有释放全部 page CDP")
+		}
+	}
+}
+
+func TestStreamClosesWhenFirstFrameTimesOut(t *testing.T) {
+	oldBase, oldOwnersFile, oldTimeout := CDPBase, ownersFile, screencastFirstFrameTimeout
+	defer func() {
+		CDPBase, ownersFile, screencastFirstFrameTimeout = oldBase, oldOwnersFile, oldTimeout
+	}()
+	ownersFile = filepath.Join(t.TempDir(), "owners.json")
+	screencastFirstFrameTimeout = 50 * time.Millisecond
+	isolateTabOwnersForTest(t)
+
+	page := newFakeCDPPage(t, "T1")
+	tabOwners.claim("T1", "S1")
+	stream := httptest.NewServer(http.HandlerFunc(StreamHandler))
+	defer stream.Close()
+
+	front, _, err := websocket.DefaultDialer.Dial(
+		"ws"+strings.TrimPrefix(stream.URL, "http")+"/stream?session=S1&target=T1", nil)
+	if err != nil {
+		t.Fatalf("连接 /stream 失败: %v", err)
+	}
+	defer front.Close()
+
+	deadline := time.Now().Add(2 * time.Second)
+	seenError := false
+	for {
+		_ = front.SetReadDeadline(deadline)
+		_, data, readErr := front.ReadMessage()
+		if readErr != nil {
+			if !seenError {
+				t.Fatalf("首帧超时关闭前没有返回明确错误: %v", readErr)
+			}
+			select {
+			case <-page.disconnected:
+			case <-time.After(2 * time.Second):
+				t.Fatal("首帧超时后 StreamHandler 没有释放 page CDP")
+			}
+			return
+		}
+		var msg map[string]any
+		if json.Unmarshal(data, &msg) == nil && msg["type"] == "error" {
+			seenError = true
+			if msg["code"] != "first_frame_timeout" {
+				t.Fatalf("首帧超时缺少稳定错误码: %v", msg)
+			}
+			if msg["msg"] != "浏览器画面加载超时，请重新连接" {
+				t.Fatalf("首帧超时错误不正确: %v", msg)
+			}
+		}
 	}
 }
 

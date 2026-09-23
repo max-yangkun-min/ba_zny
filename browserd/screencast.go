@@ -82,6 +82,10 @@ func fail(front *websocket.Conn, msg string) {
 	_ = front.WriteJSON(map[string]any{"type": "error", "msg": msg})
 }
 
+func failWithCode(front *websocket.Conn, code, msg string) {
+	_ = front.WriteJSON(map[string]any{"type": "error", "code": code, "msg": msg})
+}
+
 func atoiDefault(s string, d int) int {
 	if n, err := strconv.Atoi(s); err == nil {
 		return n
@@ -210,6 +214,8 @@ const cursorScript = `(() => {
   }, { capture: true, passive: true });
 })()`
 
+var screencastFirstFrameTimeout = 8 * time.Second
+
 func StreamHandler(w http.ResponseWriter, r *http.Request) {
 	front, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -237,19 +243,45 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 	if targetID != "" && !targetExists(targetID) {
 		targetID = ""
 	}
+	// browserd 自带的 /viewer 是不带 session 的独立调试入口。Chrome 改用中性
+	// 占位页启动后，这条路径也要把占位页导航到主页，但保持无会话归属。
+	if session == "" && targetID == "" {
+		id := takeStartupPage()
+		if id != "" && targetExists(id) {
+			if err := tabNavigate(id, homeURL()); err != nil {
+				_ = closeTab(id)
+				fail(front, "初始化浏览器标签页失败: "+err.Error())
+				return
+			}
+			targetID = id
+		}
+	}
 	if session != "" {
 		if targetID == "" {
 			if owned := sessionPages(session); len(owned) > 0 {
 				targetID = owned[0].ID
 			} else {
-				enforceTabCaps(session, "")
-				id, err := newTab(homeURL())
-				if err != nil {
-					fail(front, "新建会话标签页失败: "+err.Error())
-					return
+				id := takeStartupPage()
+				if id != "" && targetExists(id) {
+					if err := tabNavigate(id, homeURL()); err != nil {
+						_ = closeTab(id)
+						fail(front, "初始化会话标签页失败: "+err.Error())
+						return
+					}
+					tabOwners.claim(id, session)
+					enforceTabCaps(session, id)
+					targetID = id
+				} else {
+					enforceTabCaps(session, "")
+					var err error
+					id, err = newTab(homeURL())
+					if err != nil {
+						fail(front, "新建会话标签页失败: "+err.Error())
+						return
+					}
+					tabOwners.claim(id, session)
+					targetID = id
 				}
-				tabOwners.claim(id, session)
-				targetID = id
 			}
 		} else if owner := tabOwners.ownerOf(targetID); owner != "" && owner != session {
 			fail(front, "该标签页归属其他会话")
@@ -263,13 +295,35 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 			// 着、用户正在看的标签晾在一边，堆出重复的死/空标签。
 			tabOwners.claim(targetID, session)
 		}
+		// 当前会话已有可用目标时，本次 Chrome 启动产生的占位页不再需要。
+		if placeholder := takeStartupPage(); placeholder != "" && placeholder != targetID {
+			_ = closeTab(placeholder)
+		}
 	}
 	wsURL, err := targetWS(targetID) // 空 = 第一个标签页（无会话维度的旧行为）
 	if err != nil {
 		fail(front, err.Error())
 		return
 	}
-	touchTab(targetID, 0) // 被镜像观看即"最近使用"，顺带唤醒（冻结的标签不能拿来看画面）；watched 状态另外单独豁免
+	// lifecycle active 只代表页面不再冻结，不会把 hidden 的后台标签真正前置。
+	// 没有录屏占用 Chrome 全局前台时，先唤醒再 activate，保证 startScreencast
+	// 连接的是 Chrome 正在渲染的目标。录屏期间被动打开另一个 session 的镜像
+	// 不能抢前台：record.go 跟随全局前台采集，抢走会造成录屏缺帧或提前结束。
+	// 用户显式接管后的标签切换仍通过 /tabs/{id}/activate 前置。
+	touchTab(targetID, 0)
+	if targetID != "" {
+		currentFront, _ := frontSnapshot()
+		if targetID != currentFront && hasActiveRecording() {
+			failWithCode(front, "recording_front_busy", "另一个浏览器任务正在录制，结束后将自动恢复画面")
+			return
+		}
+		if targetID != currentFront {
+			if err := activateTab(targetID); err != nil {
+				fail(front, "激活镜像标签页失败: "+err.Error())
+				return
+			}
+		}
+	}
 	markWatched(targetID)
 	defer unmarkWatched(targetID)
 	back, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
@@ -329,10 +383,13 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 		// 视口自愈：CDP device metrics 覆盖是「最后写入者赢」，chrome-cli 截图等外部会话会把本会话
 		// 的覆盖踩掉且退出后仍卡在渲染器上 → 布局重排、用户看到内容突然变大/变小。流帧 metadata
 		// 偏离期望视口时防抖重设抢回。详见 ttmux docs/development/browser-mirror.md。
-		expW, expH   int    // 本会话期望的视口 CSS 宽高（0 = 无覆盖，不自愈）
-		reassert     func() // 重发本会话 device metrics 覆盖
-		lastReassert int64  // 上次自愈时刻(ms)；600ms 防抖，避免与另一活跃会话打乒乓
-		lastStreamMs int64  // 最近一帧正常 screencast 到达时间；流仍活跃时无需额外请求补帧
+		expW, expH        int    // 本会话期望的视口 CSS 宽高（0 = 无覆盖，不自愈）
+		reassert          func() // 重发本会话 device metrics 覆盖
+		lastReassert      int64  // 上次自愈时刻(ms)；600ms 防抖，避免与另一活跃会话打乒乓
+		lastStreamMs      int64  // 最近一帧正常 screencast 到达时间；流仍活跃时无需额外请求补帧
+		firstFrame        = make(chan struct{})
+		firstOnce         sync.Once
+		firstFrameTimeout = screencastFirstFrameTimeout
 	)
 
 	// 初始档：auto 用阶梯，手动用前端给的 q，分辨率跟自适应"超清"挡对齐（2560x1600，
@@ -593,6 +650,21 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 			time.Now().Add(time.Second))
 		_ = front.Close()
 	}
+	go func() {
+		select {
+		case <-firstFrame:
+			return
+		case <-closedCh:
+			return
+		case <-time.After(firstFrameTimeout):
+			_ = writeJSON(map[string]any{
+				"type": "error",
+				"code": "first_frame_timeout",
+				"msg":  "浏览器画面加载超时，请重新连接",
+			})
+			shutdown()
+		}
+	}()
 
 	// CDP → 服务端：收帧即 ack Chrome（保持产帧、画面最新），最新帧塞进单槽（丢旧帧）
 	go func() {
@@ -648,6 +720,7 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 				}
 				continue
 			}
+			firstOnce.Do(func() { close(firstFrame) })
 			conn.send("Page.screencastFrameAck", map[string]any{"sessionId": msg.Params.SessionID})
 			var heal func()
 			mu.Lock()

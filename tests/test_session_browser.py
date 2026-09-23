@@ -58,6 +58,15 @@ def test_browserd_base_reports_stopped_container_as_dormant(monkeypatch) -> None
     assert caught.value.detail == "浏览器已休眠"
 
 
+def test_probe_error_response_is_not_cacheable() -> None:
+    """休眠 410 是瞬时状态，浏览器不能在恢复后继续从磁盘缓存复用它。"""
+    from blade_agent.server.routes.session_browser import ProbeError
+
+    response = ProbeError(410, "浏览器已休眠").to_response()
+
+    assert response.headers["cache-control"] == "no-store"
+
+
 def test_browserd_base_reports_docker_failure_as_503(monkeypatch) -> None:
     """docker daemon 连不上 / 查询抛异常：按未就绪 503 报，不进 Sentry 也不 500。"""
     from blade_agent.server.routes.session_browser import ProbeError, _browserd_base
@@ -162,84 +171,148 @@ async def test_reaper_stops_idle_default_persistent_container_without_side_files
 
 
 @pytest.mark.asyncio
-async def test_wake_browser_triggers_warmup_with_reconnect_source() -> None:
-    """休眠状态下唯一能拉起容器的路径：直接调用跟 socket connect / chat 发送
-    同一套 warmup_user_sandbox（见 _engine_runtime.py），而不是像本模块其余
-    端点那样只读端口文件转发——那些端点从不触碰容器生命周期，休眠标记不会
-    因为用户点"重新连接"而被清掉。"""
+async def test_wake_browser_heals_and_verifies_browserd(monkeypatch) -> None:
+    """显式重连复用强制自愈，并在 204 前确认 browserd 真实可达。"""
     from types import SimpleNamespace
 
-    import blade_agent.server.deps as deps
     import blade_agent.server.routes.session_browser as mod
 
-    captured: dict[str, object] = {}
-
-    class _Pool:
-        def ensure_user_block(self, user_id):
-            captured["ensure_user_block"] = user_id
-            return ["binding-a"]
+    calls: list[object] = []
 
     class _Engine:
         def get_session(self, session_id):
             del session_id
             return SimpleNamespace(user_id="user-1")
 
-        async def warmup_user_sandbox(self, user_id, *, source, port_bindings=None):
-            captured["user_id"] = user_id
-            captured["source"] = source
-            captured["port_bindings"] = port_bindings
+    async def fake_heal(session_id, user_id):
+        calls.append(("heal", session_id, user_id))
+        return mod._HealOutcome(healed=True, timed_out=False)
 
-    original_get_engine = mod.get_engine
-    original_get_pool = deps.get_sandbox_port_pool
-    mod.get_engine = lambda: _Engine()
-    deps.get_sandbox_port_pool = lambda: _Pool()
-    try:
-        response = await mod.wake_browser("sess-a", user_id="user-1")
-    finally:
-        mod.get_engine = original_get_engine
-        deps.get_sandbox_port_pool = original_get_pool
+    async def fake_base(engine, session_id, user_id):
+        calls.append(("base", engine, session_id, user_id))
+        return "http://127.0.0.1:1234", {"X-Browserd-Token": "fresh"}
+
+    async def fake_passthrough(method, url, request, headers):
+        calls.append(("health", method, url, request, headers))
+        return mod.Response(status_code=200)
+
+    engine = _Engine()
+    monkeypatch.setattr(mod, "get_engine", lambda: engine)
+    monkeypatch.setattr(mod, "_self_heal_browserd", fake_heal)
+    monkeypatch.setattr(mod, "_browserd_base", fake_base)
+    monkeypatch.setattr(mod, "_passthrough", fake_passthrough)
+
+    response = await mod.wake_browser("sess-a", user_id="user-1")
 
     assert response.status_code == 204
-    assert captured["source"] == "browser:reconnect"
-    assert captured["user_id"] == "user-1"
-    assert captured["port_bindings"] == ["binding-a"]
-    assert captured["ensure_user_block"] == "user-1"
+    assert calls == [
+        ("heal", "sess-a", "user-1"),
+        ("base", engine, "sess-a", "user-1"),
+        (
+            "health",
+            "GET",
+            "http://127.0.0.1:1234/health",
+            None,
+            {"X-Browserd-Token": "fresh"},
+        ),
+    ]
 
 
 @pytest.mark.asyncio
-async def test_wake_browser_is_best_effort_on_warmup_failure() -> None:
-    """warmup 本身抛异常（比如 docker 层出错）不该让这个端点跟着报错——前端
-    靠后续的 health/WS 探测结果收尾,不依赖这里的返回码。"""
+async def test_wake_browser_returns_503_when_heal_fails(monkeypatch) -> None:
+    """恢复失败不能伪装成 204，让前端继续撞同一个 410。"""
     from types import SimpleNamespace
 
-    import blade_agent.server.deps as deps
     import blade_agent.server.routes.session_browser as mod
-
-    class _Pool:
-        def ensure_user_block(self, user_id):
-            del user_id
-            return []
 
     class _Engine:
         def get_session(self, session_id):
             del session_id
             return SimpleNamespace(user_id="user-1")
 
-        async def warmup_user_sandbox(self, user_id, *, source, port_bindings=None):
-            del user_id, source, port_bindings
-            raise RuntimeError("docker boom")
+    async def fake_heal(session_id, user_id):
+        del session_id, user_id
+        return mod._HealOutcome(healed=False, timed_out=False)
 
-    original_get_engine = mod.get_engine
-    original_get_pool = deps.get_sandbox_port_pool
-    mod.get_engine = lambda: _Engine()
-    deps.get_sandbox_port_pool = lambda: _Pool()
-    try:
-        response = await mod.wake_browser("sess-a", user_id="user-1")
-    finally:
-        mod.get_engine = original_get_engine
-        deps.get_sandbox_port_pool = original_get_pool
+    monkeypatch.setattr(mod, "get_engine", lambda: _Engine())
+    monkeypatch.setattr(mod, "_self_heal_browserd", fake_heal)
 
-    assert response.status_code == 204
+    response = await mod.wake_browser("sess-a", user_id="user-1")
+
+    assert response.status_code == 503
+    assert b"\xe6\xb5\x8f\xe8\xa7\x88\xe5\x99\xa8\xe6\x9c\xaa\xe8\x83\xbd\xe6\x81\xa2\xe5\xa4\x8d" in response.body
+
+
+@pytest.mark.asyncio
+async def test_wake_browser_returns_503_while_heal_is_still_running(monkeypatch) -> None:
+    import blade_agent.server.routes.session_browser as mod
+
+    monkeypatch.setattr(mod, "get_engine", lambda: object())
+    monkeypatch.setattr(mod, "_get_owned_session", lambda *_args: object())
+
+    async def fake_heal(session_id, user_id):
+        del session_id, user_id
+        return mod._HealOutcome(healed=False, timed_out=True)
+
+    monkeypatch.setattr(mod, "_self_heal_browserd", fake_heal)
+
+    response = await mod.wake_browser("sess-a", user_id="user-1")
+
+    assert response.status_code == 503
+    assert b"\xe6\xad\xa3\xe5\x9c\xa8\xe6\x81\xa2\xe5\xa4\x8d" in response.body
+
+
+@pytest.mark.asyncio
+async def test_wake_browser_returns_503_when_browserd_is_still_dormant(monkeypatch) -> None:
+    import blade_agent.server.routes.session_browser as mod
+
+    monkeypatch.setattr(mod, "get_engine", lambda: object())
+    monkeypatch.setattr(mod, "_get_owned_session", lambda *_args: object())
+
+    async def fake_heal(session_id, user_id):
+        del session_id, user_id
+        return mod._HealOutcome(healed=True, timed_out=False)
+
+    async def fake_base(engine, session_id, user_id):
+        del engine, session_id, user_id
+        raise mod.ProbeError(410, "浏览器已休眠")
+
+    monkeypatch.setattr(mod, "_self_heal_browserd", fake_heal)
+    monkeypatch.setattr(mod, "_browserd_base", fake_base)
+
+    response = await mod.wake_browser("sess-a", user_id="user-1")
+
+    assert response.status_code == 503
+    assert b"\xe4\xbb\x8d\xe6\x9c\xaa\xe5\xb0\xb1\xe7\xbb\xaa" in response.body
+
+
+@pytest.mark.asyncio
+async def test_wake_browser_returns_503_when_browserd_health_fails(monkeypatch) -> None:
+    import blade_agent.server.routes.session_browser as mod
+
+    monkeypatch.setattr(mod, "get_engine", lambda: object())
+    monkeypatch.setattr(mod, "_get_owned_session", lambda *_args: object())
+
+    async def fake_heal(session_id, user_id):
+        del session_id, user_id
+        return mod._HealOutcome(healed=True, timed_out=False)
+
+    async def fake_base(engine, session_id, user_id):
+        del engine, session_id, user_id
+        return "http://127.0.0.1:1234", {}
+
+    async def fake_passthrough(method, url, request, headers):
+        del method, url, request, headers
+        return mod.Response(status_code=502)
+
+    monkeypatch.setattr(mod, "_self_heal_browserd", fake_heal)
+    monkeypatch.setattr(mod, "_browserd_base", fake_base)
+    monkeypatch.setattr(mod, "_passthrough", fake_passthrough)
+
+    response = await mod.wake_browser("sess-a", user_id="user-1")
+
+    assert response.status_code == 503
+    assert b"\xe6\x9c\x8d\xe5\x8a\xa1\xe5\xb0\x9a\xe6\x9c\xaa\xe5\xb0\xb1\xe7\xbb\xaa" in response.body
 
 
 @pytest.mark.asyncio
@@ -1150,3 +1223,36 @@ async def test_passthrough_returns_502_without_http_exception(monkeypatch) -> No
     response = await _passthrough("GET", "http://127.0.0.1:9/health", None, {})
     assert response.status_code == 502
     assert "browserd 不可达" in response.body.decode()
+    assert response.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.asyncio
+async def test_passthrough_success_is_not_cacheable(monkeypatch) -> None:
+    """browserd 已恢复后的 200 同样是实时状态，不能留下新的陈旧缓存。"""
+    import httpx
+
+    from blade_agent.server.routes.session_browser import _passthrough
+
+    class _Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def request(self, *args, **kwargs):
+            return httpx.Response(
+                200,
+                content=b'{"data":{"alive":true}}',
+                headers={"Content-Type": "application/json"},
+            )
+
+    monkeypatch.setattr(
+        "blade_agent.server.routes.session_browser.httpx.AsyncClient",
+        lambda **_kwargs: _Client(),
+    )
+
+    response = await _passthrough("GET", "http://127.0.0.1:9/health", None, {})
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"

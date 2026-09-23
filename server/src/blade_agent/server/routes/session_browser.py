@@ -153,7 +153,12 @@ async def _passthrough(
         return ProbeError(502, f"browserd 不可达: {exc}").to_response()
     media = resp.headers.get("content-type", "application/json")
     return Response(
-        content=resp.content, status_code=resp.status_code, media_type=media
+        content=resp.content,
+        status_code=resp.status_code,
+        media_type=media,
+        # /health and /tabs expose live browser state. A cached dormant 410 can
+        # otherwise overwrite a successful reconnect without reaching the server.
+        headers={"Cache-Control": "no-store"},
     )
 
 
@@ -364,18 +369,39 @@ async def wake_browser(
     """
     engine = get_engine()
     _get_owned_session(engine, session_id, user_id)
-    if user_id:
-        from blade_agent.server.deps import get_sandbox_port_pool
 
-        try:
-            bindings = await asyncio.to_thread(
-                get_sandbox_port_pool().ensure_user_block, user_id
-            )
-            await engine.warmup_user_sandbox(
-                user_id, source="browser:reconnect", port_bindings=bindings
-            )
-        except Exception:
-            logger.warning("浏览器唤醒失败 session=%s user=%s", session_id, user_id, exc_info=True)
+    # 显式重连与 WS、/tabs 的自动恢复必须走同一条强制自愈路径。旧实现单独调用
+    # 普通 warmup，失败后还固定返回 204：容器根本没启动，前端却被告知“成功”，
+    # 随后只能再次撞上 410，用户点多少次都看不出失败发生在哪里。
+    heal = await _self_heal_browserd(session_id, user_id)
+    if heal.timed_out:
+        return ProbeError(503, "浏览器正在恢复，请稍后重试").to_response()
+    if not heal.healed:
+        return ProbeError(503, "浏览器未能恢复，请稍后重试").to_response()
+
+    # warmup 成功只说明 provider 的准备流程返回了，不代表 browserd 一定可达：
+    # browserd 是增值能力，注入/启动失败会在 host 层降级为 warning。这里是用户
+    # 明确要求恢复浏览器，必须在返回成功前重新解析真实容器端点并探测服务。
+    try:
+        base, headers = await _browserd_base(engine, session_id, user_id)
+    except ProbeError as exc:
+        logger.warning(
+            "浏览器 warmup 完成后仍不可用 session=%s user=%s: %s",
+            session_id,
+            user_id,
+            exc.detail,
+        )
+        return ProbeError(503, "浏览器恢复后仍未就绪，请稍后重试").to_response()
+
+    health = await _passthrough("GET", f"{base}/health", None, headers)
+    if health.status_code != 200:
+        logger.warning(
+            "浏览器 warmup 完成后健康检查失败 session=%s user=%s status=%s",
+            session_id,
+            user_id,
+            health.status_code,
+        )
+        return ProbeError(503, "浏览器服务尚未就绪，请稍后重试").to_response()
     return Response(status_code=204)
 
 

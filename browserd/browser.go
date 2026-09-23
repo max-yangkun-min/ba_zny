@@ -326,7 +326,8 @@ func normalizeBrowserAuthURL(raw string) (*url.URL, error) {
 
 // launchArgs 组装启动参数：M0 实测定稿的裁剪集（见仓库 docs 浏览器接入方案 §2.1）。
 // profile 由调用方经 preparedProfileDir 整备（TTL 判定 + 清 Singleton 锁，见 profile.go）。
-func launchArgs(exe, profile string) []string {
+// startupURL 是本轮 launch 唯一的中性占位页，供端口就绪后精确识别新建 target。
+func launchArgs(exe, profile, startupURL string) []string {
 	args := []string{
 		"--remote-debugging-port=" + strconv.Itoa(cdpPort()),
 		"--remote-debugging-address=127.0.0.1",
@@ -371,8 +372,53 @@ func launchArgs(exe, profile string) []string {
 	} else {
 		args = append(args, "--headless=new")
 	}
-	// 初始页开导航主页（browserd 自带），替代空白页
-	return append(args, homeURL())
+	// Chrome 必须有一个 page 才会持续运行并开放 CDP；这里用无业务含义的占位页，
+	// /stream 知道 session 后再认领并导航到主页，避免启动阶段产生无主 Blade 导航页。
+	return append(args, startupURL)
+}
+
+var startupPageSequence atomic.Uint64
+
+func newStartupPageURL() string {
+	return fmt.Sprintf(
+		"about:blank#blade-startup-%d-%d",
+		time.Now().UnixNano(),
+		startupPageSequence.Add(1),
+	)
+}
+
+var startupPage struct {
+	sync.Mutex
+	id string
+}
+
+func setStartupPage(id string) {
+	startupPage.Lock()
+	startupPage.id = id
+	startupPage.Unlock()
+}
+
+func takeStartupPage() string {
+	startupPage.Lock()
+	defer startupPage.Unlock()
+	id := startupPage.id
+	startupPage.id = ""
+	return id
+}
+
+// rememberStartupPage 按本次 launch 的唯一 URL 记录 Chrome 启动占位页。
+// Chrome 的 /json/version 可能比初始 page 稍早就绪，短暂轮询避免漏记后又新建一页。
+func rememberStartupPage(startupURL string) {
+	setStartupPage("")
+	for i := 0; i < 10; i++ {
+		for _, page := range listPages() {
+			if page.URL == startupURL {
+				setStartupPage(page.ID)
+				return
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 // wasOOMKilled 启发式判断进程是否疑似被系统 OOM killer 杀死（收到 SIGKILL）。
@@ -510,7 +556,8 @@ func ensureChrome() error {
 // （随即退出多半是 profile/seccomp/参数问题，调用方据此决定是否换 profile 重试）。
 func launchChrome(exe, profile string) (exited bool, err error) {
 	resetBrowserAuthSync()
-	cmd := exec.Command(exe, launchArgs(exe, profile)...)
+	startupURL := newStartupPageURL()
+	cmd := exec.Command(exe, launchArgs(exe, profile, startupURL)...)
 	cmd.Stdout = nil
 	cmd.Stderr = nil
 	// 自成进程组：回收时可整组 kill（含 renderer/network service 等子进程）
@@ -534,6 +581,7 @@ func launchChrome(exe, profile string) (exited bool, err error) {
 			statusMu.Lock()
 			profileUsed = profile
 			statusMu.Unlock()
+			rememberStartupPage(startupURL)
 			return false, nil
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -647,6 +695,7 @@ func Shutdown() bool {
 	}
 
 	resetBrowserAuthSync()
+	setStartupPage("")
 	if !closeBrowserGracefully(pid) {
 		killChromeGroup(pid)
 	}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -88,7 +89,7 @@ func TestLaunchArgsIgnoresCertificateErrors(t *testing.T) {
 		"/opt/blade/playwright/chromium-1228/chrome-linux64/chrome",
 	} {
 		t.Run(filepath.Base(filepath.Dir(exe))+"/"+filepath.Base(exe), func(t *testing.T) {
-			args := launchArgs(exe, t.TempDir())
+			args := launchArgs(exe, t.TempDir(), "about:blank#startup-test")
 			found := false
 			for _, arg := range args {
 				if arg == "--ignore-certificate-errors" {
@@ -103,6 +104,53 @@ func TestLaunchArgsIgnoresCertificateErrors(t *testing.T) {
 	}
 }
 
+func TestLaunchArgsUsesNeutralStartupPage(t *testing.T) {
+	startupURL := "about:blank#startup-test"
+	args := launchArgs("/opt/chrome", t.TempDir(), startupURL)
+	for _, arg := range args {
+		if arg == homeURL() {
+			t.Fatalf("Chrome 启动阶段不该创建无会话归属的导航页: %v", args)
+		}
+	}
+	if args[len(args)-1] != startupURL {
+		t.Fatalf("Chrome 应使用待 session 认领的中性占位页: %v", args)
+	}
+}
+
+func TestRememberStartupPageMatchesThisLaunchURL(t *testing.T) {
+	oldBase := CDPBase
+	t.Cleanup(func() {
+		CDPBase = oldBase
+		setStartupPage("")
+	})
+	startupURL := "about:blank#blade-startup-current"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode([]target{
+			{ID: "restored-blank", Type: "page", URL: "about:blank"},
+			{ID: "current-launch", Type: "page", URL: startupURL},
+		})
+	}))
+	t.Cleanup(srv.Close)
+	CDPBase = srv.URL
+
+	rememberStartupPage(startupURL)
+
+	if got := takeStartupPage(); got != "current-launch" {
+		t.Fatalf("记录了错误的启动占位页: got=%q want=current-launch", got)
+	}
+}
+
+func TestStartupPageCanOnlyBeTakenOnce(t *testing.T) {
+	setStartupPage("T1")
+	t.Cleanup(func() { setStartupPage("") })
+	if got := takeStartupPage(); got != "T1" {
+		t.Fatalf("takeStartupPage() = %q, want T1", got)
+	}
+	if got := takeStartupPage(); got != "" {
+		t.Fatalf("占位页只能被一个 session 认领，第二次 got=%q", got)
+	}
+}
+
 func TestLaunchArgsUsesHeadlessShellModeForBothPlaywrightNames(t *testing.T) {
 	for _, tt := range []struct {
 		exe  string
@@ -113,7 +161,7 @@ func TestLaunchArgsUsesHeadlessShellModeForBothPlaywrightNames(t *testing.T) {
 		{"/playwright/chromium-1228/chrome-linux/chrome", "--headless=new"},
 	} {
 		t.Run(filepath.Base(tt.exe), func(t *testing.T) {
-			args := launchArgs(tt.exe, t.TempDir())
+			args := launchArgs(tt.exe, t.TempDir(), "about:blank#startup-test")
 			if !slices.Contains(args, tt.want) {
 				t.Fatalf("launchArgs(%q) missing %q: %v", tt.exe, tt.want, args)
 			}
