@@ -435,8 +435,13 @@ select:not(:disabled) {
 }
 
 
+@layer base {
+  * {
+    border-color: hsl(var(--border));
+  }
+}
+
 * {
-  border-color: hsl(var(--border));
   box-sizing: border-box;
   scrollbar-width: thin;
   /* 滑块用正文色的半透明版：浅色下是暖黑、深色下是浅灰，一条规则两个主题都成立。 */

@@ -133,8 +133,7 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
               </span>
               {isAdmin ? (
                 // 底色用半透明填充令牌：侧栏底在浅色下跟 --muted/--accent 几乎同值，
-                // 用实色令牌徽标会看不出来。描边不加：`* { border-color: var(--border) }`
-                // 是无层级规则，会盖掉所有 Tailwind 的 border-[color]，写了也不生效。
+                // 用实色令牌徽标会看不出来，这里用半透明填充保持对比度。
                 // 文字色比 muted-foreground 深一档：10px 小字在填充底上要过 AA，
                 // muted-foreground 实测只有 4.0:1。
                 <span className="shrink-0 rounded-full bg-[hsl(var(--swf-fill-dark))] px-1.5 py-0.5 text-[10px] font-medium leading-none text-[hsl(var(--secondary-foreground))]">
