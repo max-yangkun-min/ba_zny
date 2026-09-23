@@ -800,8 +800,10 @@ class EngineConfig(BaseSettings):
             extra_headers=dict(base_profile.extra_headers),
             drop_params=base_profile.drop_params,
             provider_order=list(base_profile.provider_order),
-            enable_thinking=False,
-            thinking_request_format=base_profile.thinking_request_format,
+            enable_thinking=base_profile.enable_thinking if same_target else True,
+            thinking_request_format=(
+                base_profile.thinking_request_format if same_target else "auto"
+            ),
             backend=backend,
             context_window=context_window,
             context_window_source=context_window_source,

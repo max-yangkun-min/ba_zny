@@ -76,7 +76,6 @@ async def _check_llm(engine: Any) -> str:
         [{"role": "user", "content": "请只回复 OK"}],
         config=LLMRequestConfig(
             model=model,
-            enable_thinking=False,
             context_window=int(getattr(profile, "context_window", 0) or 0),
         ),
     )

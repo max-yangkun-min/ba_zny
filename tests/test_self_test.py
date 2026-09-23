@@ -12,9 +12,11 @@ class _FakeLLM:
     def __init__(self, response: dict[str, Any] | Exception) -> None:
         self.response = response
         self.calls = 0
+        self.last_config: Any = None
 
     async def complete(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
-        del args, kwargs
+        del args
+        self.last_config = kwargs.get("config")
         self.calls += 1
         if isinstance(self.response, Exception):
             raise self.response
@@ -86,3 +88,13 @@ async def test_self_test_skips_anonymous_probe_for_current_user_auth() -> None:
 
     assert "跳过匿名大模型探测" in detail
     assert engine._llm.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_self_test_uses_model_thinking_setting() -> None:
+    engine = _engine({"content": "OK"})
+    engine._profile.enable_thinking = True
+
+    await _check_llm(engine)
+
+    assert engine._llm.last_config.enable_thinking is None

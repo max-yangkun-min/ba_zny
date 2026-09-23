@@ -2229,6 +2229,39 @@ def test_fast_profile_with_its_own_key_uses_fixed_key_auth() -> None:
     assert profile.model_auth_mode == "fixed_key"
 
 
+def test_fast_profile_does_not_force_unsupported_thinking_off() -> None:
+    config = EngineConfig(
+        model="gpt-6-astra",
+        fast_model="gpt-6-astra",
+        enable_thinking=True,
+        thinking_request_format="openai_reasoning_effort",
+    )
+    profile = config.fast_profile()
+
+    assert profile.enable_thinking is True
+    compat = resolve_compat(
+        profile.model,
+        profile.api_base,
+        profile.backend,
+        thinking_request_format=profile.thinking_request_format,
+    )
+    kwargs, _ = _build_request_kwargs(profile, [{"role": "user", "content": "hi"}], None, compat)
+    assert kwargs.get("reasoning_effort") != "none"
+
+
+def test_fast_profile_does_not_inherit_another_models_thinking_format() -> None:
+    config = EngineConfig(
+        model="gpt-6-astra",
+        fast_model="qwen3-fast",
+        thinking_request_format="openai_reasoning_effort",
+    )
+
+    profile = config.fast_profile()
+
+    assert profile.enable_thinking is True
+    assert profile.thinking_request_format == "auto"
+
+
 def test_app_identity_headers_are_ascii_safe(monkeypatch: pytest.MonkeyPatch) -> None:
     from blade_agent.host.llm import app_identity
 
