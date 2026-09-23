@@ -2,9 +2,20 @@ from __future__ import annotations
 
 import pytest
 
+from blade_agent.core.events import Event
 from blade_agent.host.projections import PatchEnvelope, ProjectionBuilder, TurnKind, TurnProjection
 
 from tests.projection_fixtures import FakeHistoryStore, event, strip_turn
+
+
+def test_live_turn_started_at_has_utc_timezone() -> None:
+    turn = ProjectionBuilder().on_event(
+        Event(type="loop:turn", payload={"loop_name": "root", "model": "test"})
+    )
+
+    assert isinstance(turn, TurnProjection)
+    assert turn.started_at is not None
+    assert turn.started_at.endswith("+00:00")
 
 
 def test_projection_builder_emits_identified_ask_answer_marker() -> None:
