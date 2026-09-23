@@ -1,4 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import type { BladeClient } from "@blade-hq/agent-client"
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it, vi } from "vitest"
 
@@ -7,26 +8,31 @@ vi.mock("../src/agent/api/client", () => ({
 }))
 
 import { PostChatFollowupBlock } from "../src/agent/components/chat/PostChatFollowupBlock"
+import { BladeClientProvider } from "../src/agent/provider"
+
+const client = {} as BladeClient
 
 describe("会话结束总结", () => {
   it("把成果、小结和下一步按顺序放入同一个容器，并区分成果图标", () => {
     const queryClient = new QueryClient()
     const html = renderToStaticMarkup(
       <QueryClientProvider client={queryClient}>
-        <PostChatFollowupBlock
-          sessionId="session-1"
-          isViewer={false}
-          followup={{
-            assistant_entry_id: "assistant-1",
-            recaption: "本轮已完成。",
-            suggestions: ["继续优化"],
-            final_artifacts: [
-              { kind: "file", target: "输出/报告.pdf", label: "分析报告" },
-              { kind: "file", target: "输出/演示.mp4", label: "演示视频" },
-              { kind: "link", target: "https://example.com", label: "成果网站" },
-            ],
-          }}
-        />
+        <BladeClientProvider client={client}>
+          <PostChatFollowupBlock
+            sessionId="session-1"
+            isViewer={false}
+            followup={{
+              assistant_entry_id: "assistant-1",
+              recaption: "本轮已完成。",
+              suggestions: ["继续优化"],
+              final_artifacts: [
+                { kind: "file", target: "输出/报告.pdf", label: "分析报告" },
+                { kind: "file", target: "输出/演示.mp4", label: "演示视频" },
+                { kind: "link", target: "https://example.com", label: "成果网站" },
+              ],
+            }}
+          />
+        </BladeClientProvider>
       </QueryClientProvider>,
     )
 
@@ -44,18 +50,20 @@ describe("会话结束总结", () => {
     const queryClient = new QueryClient()
     const html = renderToStaticMarkup(
       <QueryClientProvider client={queryClient}>
-        <PostChatFollowupBlock
-          sessionId="session-1"
-          isViewer={false}
-          followup={{
-            assistant_entry_id: "assistant-1",
-            recaption: "应用已生成。",
-            suggestions: [],
-            final_artifacts: [
-              { kind: "link", target: "http://localhost:5173", label: "本地应用" },
-            ],
-          }}
-        />
+        <BladeClientProvider client={client}>
+          <PostChatFollowupBlock
+            sessionId="session-1"
+            isViewer={false}
+            followup={{
+              assistant_entry_id: "assistant-1",
+              recaption: "应用已生成。",
+              suggestions: [],
+              final_artifacts: [
+                { kind: "link", target: "http://localhost:5173", label: "本地应用" },
+              ],
+            }}
+          />
+        </BladeClientProvider>
       </QueryClientProvider>,
     )
 

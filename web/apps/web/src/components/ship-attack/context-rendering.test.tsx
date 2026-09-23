@@ -1,7 +1,12 @@
 import type { ChatMessage } from "@/agent"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { renderToStaticMarkup } from "react-dom/server"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
+
+vi.mock("@/stores/render-mode-store", () => ({
+  useRenderModeStore: (selector: (state: { renderMode: string }) => unknown) =>
+    selector({ renderMode: "developer" }),
+}))
 import { SteppedMessageView } from "./center/SteppedMessageView"
 import { FullscreenSteppedView } from "./fullscreen/FullscreenSteppedView"
 
