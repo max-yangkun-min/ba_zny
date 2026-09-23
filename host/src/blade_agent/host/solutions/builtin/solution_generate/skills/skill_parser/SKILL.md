@@ -55,7 +55,7 @@ skills/<skill_id>/
 └── scripts/          # 有可执行脚本时
 ```
 
-生成的 `SKILL.md` 须符合项目规范（`name` 与目录名 `skill_id` 一致；`description` 单行；`## 工作流程` 含 Mermaid flowchart）。
+生成的 `SKILL.md` 须符合项目规范（`name` 是人类可读的技能标题；`description` 单行；`## 工作流程` 含 Mermaid flowchart）。
 
 **skill_id**（文件夹名）：英文、数字、连字符，不含空格。
 
