@@ -271,6 +271,7 @@ export function SettingsDialog({
     setResettingComputer(true)
     try {
       await userPreferencesApi.resetComputer()
+      await queryClient.invalidateQueries({ queryKey: ["computer-upgrade-status"] })
       toast.success("持久环境已重置")
       setResetConfirmOpen(false)
     } catch (error) {

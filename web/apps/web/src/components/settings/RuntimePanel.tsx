@@ -129,6 +129,20 @@ export function RuntimePanel({ children }: { children?: ReactNode }) {
     staleTime: 5 * 60 * 1000,
   })
 
+  const sandboxVersionQuery = useQuery({
+    queryKey: ["computer-upgrade-status"],
+    queryFn: () => userPreferencesApi.getComputerUpgradeStatus(),
+  })
+  const sandboxVersionLabel = sandboxVersionQuery.isError
+    ? "沙盒版本：暂不可用"
+    : sandboxVersionQuery.data?.current_version
+      ? `沙盒版本：${sandboxVersionQuery.data.current_version}`
+      : sandboxVersionQuery.isPending
+        ? "沙盒版本：查询中…"
+        : sandboxVersionQuery.data?.reason === "no_container"
+          ? "沙盒版本：尚未创建"
+          : "沙盒版本：暂不可用"
+
   const defaultRuntime = defaultQuery.data ?? (defaultQuery.isFetched ? "sandbox" : undefined)
   const platformVersion = platformVersionQuery.data?.version ?? "平台版本"
   const daemonKey = listQuery.data?.key ?? null
@@ -269,6 +283,11 @@ export function RuntimePanel({ children }: { children?: ReactNode }) {
                 ? `设备签名:${currentDaemon.machine_id}`
                 : currentComputerDescription}
             </div>
+            {defaultRuntime === "sandbox" ? (
+              <div className="mt-0.5 text-[11px] text-[hsl(var(--muted-foreground))]">
+                {sandboxVersionLabel}
+              </div>
+            ) : null}
             {currentDaemonVersion ? (
               <div className="mt-0.5 flex min-w-0 items-center gap-3 text-[11px] text-[hsl(var(--muted-foreground))]">
                 <span className="shrink-0">连接程序版本：{currentDaemonVersion}</span>
@@ -338,6 +357,7 @@ export function RuntimePanel({ children }: { children?: ReactNode }) {
           {selectedComputerId === "sandbox" ? (
             <SandboxCard
               description="默认的云端 Blade Agent 沙盒运行环境"
+              versionLabel={sandboxVersionLabel}
               selected={defaultRuntime === "sandbox"}
               currentAgent={defaultRuntime === "sandbox" ? "BladeAgent" : null}
             />
@@ -1076,10 +1096,12 @@ function SandboxCard({
   selected,
   currentAgent,
   description,
+  versionLabel,
 }: {
   selected: boolean
   currentAgent: string | null
   description: string
+  versionLabel: string
 }) {
   return (
     <div
@@ -1110,6 +1132,7 @@ function SandboxCard({
           ) : null}
         </div>
         <div className="mt-0.5 text-xs text-[hsl(var(--muted-foreground))]">{description}</div>
+        <div className="mt-0.5 text-[11px] text-[hsl(var(--muted-foreground))]">{versionLabel}</div>
       </div>
     </div>
   )
