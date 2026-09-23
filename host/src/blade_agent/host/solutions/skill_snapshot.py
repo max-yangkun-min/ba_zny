@@ -29,27 +29,26 @@ def builtin_solution_skill_generation(
 def copy_session_skill_snapshot(*, source_root: Path, target_root: Path) -> None:
     """Copy the exact Skill tree already frozen for another session."""
     if not source_root.is_dir():
-        raise SolutionLoadError(f"session skill snapshot not found: {source_root}")
+        raise SolutionLoadError(f"找不到会话技能快照：{source_root}")
     if source_root.resolve() == target_root.resolve():
-        raise SolutionLoadError("source and target session skill snapshots are the same")
+        raise SolutionLoadError(
+            "来源会话与目标会话的技能快照路径相同"
+        )
     if target_root.exists():
         shutil.rmtree(target_root)
     target_root.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(source_root, target_root, ignore=_skip_symlinks)
 
 
-def sync_solution_skills(
+def materialize_solution_skills(
     *,
-    workspace_root: Path | None = None,
-    target_root: Path | None = None,
+    target_root: Path,
     solution: Solution,
     skill_registry: Any,
+    registry_token: str | None = None,
     biz_role_id: str | None = None,
 ) -> None:
-    if target_root is None:
-        if workspace_root is None:
-            raise ValueError("workspace_root or target_root is required")
-        target_root = workspace_root / ".agents" / "skills"
+    """Prepare one session snapshot from the selected Solution package and Hub."""
     target_root.mkdir(parents=True, exist_ok=True)
 
     seen: set[str] = set()
@@ -72,11 +71,12 @@ def sync_solution_skills(
 
     solution_imported: set[str] = set()
     for imported_id in solution.imported_skills:
-        _copy_imported_skill(
+        _download_imported_skill(
             skill_registry=skill_registry,
             imported_id=imported_id,
             target_root=target_root,
             seen=seen,
+            registry_token=registry_token,
         )
         solution_imported.add(canonical_to_disk(imported_id))
 
@@ -84,11 +84,12 @@ def sync_solution_skills(
         dir_name = canonical_to_disk(imported_id)
         if dir_name in solution_imported:
             continue
-        _copy_imported_skill(
+        _download_imported_skill(
             skill_registry=skill_registry,
             imported_id=imported_id,
             target_root=target_root,
             seen=seen,
+            registry_token=registry_token,
         )
 
 
@@ -165,7 +166,7 @@ def remove_session_managed_skills(
             parent /= part
             if parent.is_symlink():
                 raise SolutionLoadError(
-                    "managed skill path has a symlinked parent in session snapshot: "
+                    "会话快照中的 Solution 技能路径包含符号链接上级目录："
                     f"{relative_path!r}"
                 )
         target = target_root.joinpath(*parts)
@@ -181,8 +182,7 @@ def preserved_session_skill_symlinks(
 ) -> tuple[str, ...]:
     """List symlinks that an upgrade would have to preserve."""
     managed_parts = tuple(
-        _validate_managed_skill_path(relative_path)
-        for relative_path in managed_paths
+        _validate_managed_skill_path(relative_path) for relative_path in managed_paths
     )
     if target_root.is_symlink():
         return (".",)
@@ -219,7 +219,7 @@ def _validate_managed_skill_path(relative_path: str) -> tuple[str, ...]:
         or any(part in {"", ".", ".."} for part in posix_path.parts)
     ):
         raise SolutionLoadError(
-            f"invalid managed skill path in session snapshot: {relative_path!r}"
+            f"会话快照中的 Solution 技能路径不合法：{relative_path!r}"
         )
     return posix_path.parts
 
@@ -263,20 +263,27 @@ def _required_session_solution_skills(
     return required_paths
 
 
-def _copy_imported_skill(
+def _download_imported_skill(
     *,
     skill_registry: Any,
     imported_id: str,
     target_root: Path,
     seen: set[str],
+    registry_token: str | None,
 ) -> None:
-    meta = _resolve_imported_skill(skill_registry, imported_id, target_root)
-    source_dir = getattr(meta, "source_dir", None)
-    if source_dir is None:
-        raise SolutionLoadError(f"imported_skills: {imported_id} has no source_dir")
     dir_name = canonical_to_disk(imported_id)
     _check_collision(dir_name, seen, source="imported")
-    _copy_skill_dir(Path(source_dir), target_root / dir_name, target_root, dir_name)
+    if not registry_token:
+        raise SolutionLoadError("导入 Blade Hub Skill 需要当前用户的 Hub 凭证")
+    meta = skill_registry.download_skill(
+        imported_id, target_root, registry_token=registry_token
+    )
+    if (
+        meta is None
+        or meta.skill_id != imported_id
+        or not (target_root / dir_name / "SKILL.md").is_file()
+    ):
+        raise SolutionLoadError(f"无法读取 Solution 引用的 Skill：{imported_id}")
     seen.add(dir_name)
 
 
@@ -290,24 +297,6 @@ def _iter_skill_dirs(root: Path) -> list[Path]:
             continue
         skill_dirs.append(skill_dir)
     return skill_dirs
-
-
-def _resolve_imported_skill(
-    skill_registry: Any, imported_id: str, target_root: Path
-) -> Any:
-    if hasattr(skill_registry, "get"):
-        try:
-            return skill_registry.get(imported_id)
-        except KeyError:
-            pass
-    if hasattr(skill_registry, "resolve_skill"):
-        try:
-            meta = skill_registry.resolve_skill(imported_id, target_root)
-        except TypeError:
-            meta = skill_registry.resolve_skill(imported_id)
-        if meta is not None:
-            return meta
-    raise SolutionLoadError(f"imported_skills: {imported_id} not in registry")
 
 
 def resolve_local_skill_dir(skills_root: Path, local_id: str) -> Path:
@@ -335,9 +324,8 @@ def _local_skill_snapshot_id(solution_id: str, local_id: str) -> str:
 
 def _check_collision(name: str, seen: set[str], *, source: str) -> None:
     if name in seen:
-        raise SolutionLoadError(
-            f"skill path conflict for {name!r} from {source} skills"
-        )
+        source_name = {"private": "私有", "local": "本地", "imported": "导入"}[source]
+        raise SolutionLoadError(f"{source_name}技能的路径 {name!r} 与其他技能冲突")
 
 
 def _skip_symlinks(dir_path: str, names: list[str]) -> list[str]:
@@ -347,7 +335,7 @@ def _skip_symlinks(dir_path: str, names: list[str]) -> list[str]:
 
 def _copy_skill_dir(source: Path, dest: Path, target_root: Path, dir_name: str) -> None:
     if not source.is_dir():
-        raise SolutionLoadError(f"skill source directory not found: {source}")
+        raise SolutionLoadError(f"找不到技能来源目录：{source}")
     if dest.exists():
         shutil.rmtree(dest)
     copy_skill_common(source, target_root, dir_name)

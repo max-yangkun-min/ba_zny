@@ -27,7 +27,7 @@ from blade_agent.host.prompting.types import (
 from blade_agent.host.skills.mcp_runtime import native_mcp2cli_command
 from blade_agent.host.skills.path_display import session_skill_display_path
 from blade_agent.host.skills.registry import SkillMeta
-from blade_agent.host.solutions.skill_sync import session_solution_prefill_paths
+from blade_agent.host.solutions.skill_snapshot import session_solution_prefill_paths
 
 logger = logging.getLogger(__name__)
 

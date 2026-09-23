@@ -79,7 +79,8 @@ async def start_project_bootstrap(
 ) -> str:
     engine = get_engine()
     store = get_agent_board_store()
-    session_id = engine.create_session(
+    session_id = await asyncio.to_thread(
+        engine.create_session,
         intent="",
         user_id=user_id,
         solution_id=solution_id,

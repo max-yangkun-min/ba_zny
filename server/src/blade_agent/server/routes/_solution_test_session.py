@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import yaml
 
@@ -20,8 +20,20 @@ from blade_agent.host.solutions.user_solution import load_user_solution_lenient
 log = logging.getLogger(__name__)
 
 
-def reset_solution_test_state(engine: Any, session_id: str) -> bool:
-    """重置 SOLUTION test session 的本地状态(清空 history + skills + 写新 header)。
+def solution_imports_skills(solution: Any, biz_role_id: str | None) -> bool:
+    if getattr(solution, "imported_skills", ()):
+        return True
+    role_id = biz_role_id or "default"
+    return any(
+        role.id == role_id and getattr(role, "imported_skills", ())
+        for role in solution.roles
+    )
+
+
+def reset_solution_test_state(
+    engine: Any, session_id: str, *, clear_skills: bool = True
+) -> bool:
+    """重置 SOLUTION test session 的 history 与可选的 Skill 目录。
 
     不能复用 ``engine.reset_skill_test``——后者会去读 source 的 ``skill_data/SKILL.md``,
     SOLUTION test 的源是 ``solution_name/``,那里没有 ``SKILL.md``,
@@ -47,9 +59,10 @@ def reset_solution_test_state(engine: Any, session_id: str) -> bool:
         shutil.rmtree(history_dir)
     history_dir.mkdir(parents=True, exist_ok=True)
 
-    if skills_dir.exists():
-        shutil.rmtree(skills_dir)
-    skills_dir.mkdir(parents=True, exist_ok=True)
+    if clear_skills:
+        if skills_dir.exists():
+            shutil.rmtree(skills_dir)
+        skills_dir.mkdir(parents=True, exist_ok=True)
 
     config = engine._session_manager.get_session_config(session_id)
     history = engine._session_manager.history_store(session_id)
@@ -174,6 +187,7 @@ def resync_test_session_solution(
     engine: Any,
     test_session_id: str,
     source_sandbox: Path,
+    registry_token_resolver: Callable[[], str | None] | None = None,
 ) -> bool:
     """Reset 时把编辑会话最新改动的 solution 重新挂到测试会话上。
 
@@ -230,11 +244,17 @@ def resync_test_session_solution(
 
     solution_identity = SessionSolutionIdentity.from_snapshot(solution.id)
     try:
+        registry_kwargs = (
+            {"registry_token": registry_token_resolver() if registry_token_resolver else None}
+            if solution_imports_skills(solution, biz_role_id)
+            else {}
+        )
         engine.replace_session_solution_snapshot(
             test_session_id,
             solution,
             solution_identity=solution_identity,
             biz_role_id=biz_role_id,
+            **registry_kwargs,
         )
     except Exception as exc:
         log.warning(

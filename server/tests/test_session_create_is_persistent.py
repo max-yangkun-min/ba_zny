@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
@@ -55,6 +57,9 @@ def _client(
     app = FastAPI()
     app.include_router(sessions.router)
     app.dependency_overrides[deps.get_current_user_id] = lambda: "user-1"
+    app.dependency_overrides[deps.get_current_auth] = lambda: SimpleNamespace(
+        user_id="user-1", token="user-token"
+    )
     monkeypatch.setattr(sessions, "get_engine", lambda: engine)
     monkeypatch.setattr(sessions, "get_user_db", lambda: user_db or DummyUserDB())
     monkeypatch.setattr(sessions, "get_sandbox_port_pool", lambda: DummySandboxPortPool())

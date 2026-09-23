@@ -124,7 +124,7 @@ async def test_uploaded_solution_rejects_invisible_prefill_skill(
         ],
     )
 
-    with pytest.raises(SolutionLoadError, match="not visible to the role"):
+    with pytest.raises(SolutionLoadError, match="该角色不可见"):
         store.load_solution(USER_ID, metadata.asset_id)
 
 

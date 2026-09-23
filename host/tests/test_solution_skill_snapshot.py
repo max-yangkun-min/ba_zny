@@ -7,18 +7,30 @@ import pytest
 from blade_agent.host.skills.registry import SkillMeta, SkillRegistry
 from blade_agent.host.solutions import SolutionLoadError, compile_template
 from blade_agent.host.solutions.model import Solution
-from blade_agent.host.solutions.skill_sync import sync_solution_skills
+from blade_agent.host.solutions.skill_snapshot import materialize_solution_skills
 
 
 class FakeSkillRegistry:
     def __init__(self, metas: dict[str, SkillMeta]) -> None:
         self._metas = metas
 
-    def get(self, name: str) -> SkillMeta:
-        try:
-            return self._metas[name]
-        except KeyError:
-            raise KeyError(name) from None
+    def download_skill(
+        self,
+        name: str,
+        target_root: Path,
+        *,
+        registry_token: str | None,
+    ) -> SkillMeta | None:
+        assert registry_token == "user-token"
+        meta = self._metas.get(name)
+        if meta is None or meta.source_dir is None:
+            return None
+        import shutil
+
+        target = target_root / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(meta.source_dir, target)
+        return meta
 
 
 def _solution(source_dir: Path, imported_skills: tuple[str, ...] = ()) -> Solution:
@@ -33,7 +45,7 @@ def _solution(source_dir: Path, imported_skills: tuple[str, ...] = ()) -> Soluti
     )
 
 
-def test_sync_solution_skills_copies_private_and_imported_skills(tmp_path: Path) -> None:
+def test_materialize_solution_skills_downloads_imported_skill(tmp_path: Path) -> None:
     solution_dir = tmp_path / "solution"
     private_skill = solution_dir / "skills" / "private"
     private_skill.mkdir(parents=True)
@@ -53,15 +65,22 @@ def test_sync_solution_skills_copies_private_and_imported_skills(tmp_path: Path)
     )
     workspace = tmp_path / "workspace"
 
-    sync_solution_skills(
-        workspace_root=workspace,
+    target_root = workspace / ".agents" / "skills"
+    materialize_solution_skills(
+        target_root=target_root,
         solution=_solution(solution_dir, ("org/imported",)),
         skill_registry=registry,
+        registry_token="user-token",
     )
 
-    target_root = workspace / ".agents" / "skills"
-    assert target_root.joinpath("private", "SKILL.md").read_text(encoding="utf-8") == "# Private\n"
-    assert target_root.joinpath("org", "imported", "SKILL.md").read_text(encoding="utf-8") == "# Imported\n"
+    assert (
+        target_root.joinpath("private", "SKILL.md").read_text(encoding="utf-8")
+        == "# Private\n"
+    )
+    assert (
+        target_root.joinpath("org", "imported", "SKILL.md").read_text(encoding="utf-8")
+        == "# Imported\n"
+    )
 
 
 def test_synced_solution_private_skill_is_discoverable(tmp_path: Path) -> None:
@@ -73,10 +92,12 @@ def test_synced_solution_private_skill_is_discoverable(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     workspace = tmp_path / "workspace"
-    registry = SkillRegistry([], registry_url=None, download_cache_path=tmp_path / "cache")
+    registry = SkillRegistry(
+        [], registry_url=None, download_cache_path=tmp_path / "cache"
+    )
 
-    sync_solution_skills(
-        workspace_root=workspace,
+    materialize_solution_skills(
+        target_root=workspace,
         solution=_solution(solution_dir),
         skill_registry=FakeSkillRegistry({}),
     )
@@ -87,7 +108,9 @@ def test_synced_solution_private_skill_is_discoverable(tmp_path: Path) -> None:
     assert metas[0].dir_name == "builtin/demo_guide"
 
 
-def test_sync_solution_skills_detects_private_import_collision(tmp_path: Path) -> None:
+def test_materialize_solution_skills_detects_private_import_collision(
+    tmp_path: Path,
+) -> None:
     solution_dir = tmp_path / "solution"
     private_skill = solution_dir / "skills" / "org" / "same"
     private_skill.mkdir(parents=True)
@@ -107,17 +130,19 @@ def test_sync_solution_skills_detects_private_import_collision(tmp_path: Path) -
     )
 
     with pytest.raises(SolutionLoadError, match="same"):
-        sync_solution_skills(
-            workspace_root=tmp_path / "workspace",
+        materialize_solution_skills(
+            target_root=tmp_path / "workspace",
             solution=_solution(solution_dir, ("org/same",)),
             skill_registry=registry,
+            registry_token="user-token",
         )
 
 
-def test_sync_solution_skills_rejects_missing_import(tmp_path: Path) -> None:
+def test_materialize_solution_skills_rejects_missing_import(tmp_path: Path) -> None:
     with pytest.raises(SolutionLoadError, match="missing"):
-        sync_solution_skills(
-            workspace_root=tmp_path / "workspace",
+        materialize_solution_skills(
+            target_root=tmp_path / "workspace",
             solution=_solution(tmp_path / "solution", ("org/missing",)),
             skill_registry=FakeSkillRegistry({}),
+            registry_token="user-token",
         )

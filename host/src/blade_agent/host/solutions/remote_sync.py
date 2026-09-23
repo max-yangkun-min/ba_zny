@@ -128,13 +128,13 @@ def fetch_solution_archive(
             follow_redirects=True,
         )
     except httpx.HTTPError as exc:
-        raise RemoteSolutionError(f"blade_hub 不可达: {exc}") from exc
+        raise RemoteSolutionError("无法连接 Blade Hub") from exc
     if resp.status_code == 403:
         raise RemoteSolutionError("下载被拒(X-Service-Token 无效或缺失)")
     if resp.status_code == 404:
-        raise RemoteSolutionError(f"solution 不存在: {org}/{name}")
+        raise RemoteSolutionError(f"找不到 Solution：{org}/{name}")
     if resp.status_code != 200:
-        raise RemoteSolutionError(f"下载失败 {resp.status_code}: {resp.text[:200]}")
+        raise RemoteSolutionError(f"下载 Solution 失败（HTTP {resp.status_code}）")
     return resp.content
 
 
@@ -183,7 +183,7 @@ def download_and_unpack(
     canonical_id = solution_ref_manifest_id(ref)
     url = (registry_url or normalized_registry_url()).rstrip("/")
     if not url:
-        raise RemoteSolutionError("Blade Hub 服务地址未配置,无法下载 solution")
+        raise RemoteSolutionError("未配置 Blade Hub 服务地址，无法下载 Solution")
     token = service_token if service_token is not None else _service_token()
     data = fetch_solution_archive(url, org, name, service_token=token)
 
@@ -191,7 +191,7 @@ def download_and_unpack(
     root.mkdir(parents=True, exist_ok=True)
     dest = (root / name).resolve()
     if dest.parent != root.resolve():
-        raise RemoteSolutionError(f"非法 solution name: {name!r}")
+        raise RemoteSolutionError(f"Solution 名称不合法：{name!r}")
     with tempfile.TemporaryDirectory(prefix=f".{name}.incoming-", dir=root) as tmp:
         incoming = Path(tmp)
         _unpack_zip(data, incoming)

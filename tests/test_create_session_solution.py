@@ -142,6 +142,9 @@ def _client(
     app = FastAPI()
     app.include_router(sessions.router)
     app.dependency_overrides[deps.get_current_user_id] = lambda: "user-1"
+    app.dependency_overrides[deps.get_current_auth] = lambda: SimpleNamespace(
+        user_id="user-1", token="user-token"
+    )
     monkeypatch.setattr(sessions, "get_engine", lambda: engine)
     monkeypatch.setattr(
         sessions,
@@ -502,6 +505,66 @@ def test_create_session_accepts_structured_hub_ref(monkeypatch) -> None:
     assert solution_input.solution_identity.source_ref == HubSolutionRef(
         org="blade", name="remote-demo"
     )
+
+
+def test_create_session_passes_user_hub_token_for_imports(monkeypatch) -> None:
+    engine = _FakeEngine()
+    resolve = engine.solution_for_new_session
+
+    def with_imported_skill(ref):
+        solution, builtin = resolve(ref)
+        solution.imported_skills = ("org/ppt",)
+        return solution, builtin
+
+    async def user_token(_auth):
+        return "user-hub-token"
+
+    monkeypatch.setattr(engine, "solution_for_new_session", with_imported_skill)
+    monkeypatch.setattr(sessions, "_registry_token", user_token)
+
+    with _client(engine, monkeypatch) as client:
+        response = client.post(
+            "/api/sessions",
+            json={"solution_ref": {"source": "hub", "org": "blade", "name": "remote-demo"}},
+        )
+
+    assert response.status_code == 200
+    assert engine.create_kwargs[0]["registry_token"] == "user-hub-token"
+
+
+def test_create_session_skips_token_when_only_other_role_imports(monkeypatch) -> None:
+    engine = _FakeEngine()
+    resolve = engine.solution_for_new_session
+
+    def with_other_role_import(ref):
+        solution, builtin = resolve(ref)
+        solution.roles = (
+            SimpleNamespace(id="default", imported_skills=()),
+            SimpleNamespace(id="other", imported_skills=("org/ppt",)),
+        )
+        return solution, builtin
+
+    async def unexpected_token(_auth):
+        pytest.fail("selected role has no imported Skill")
+
+    monkeypatch.setattr(engine, "solution_for_new_session", with_other_role_import)
+    monkeypatch.setattr(sessions, "_registry_token", unexpected_token)
+
+    with _client(engine, monkeypatch) as client:
+        response = client.post(
+            "/api/sessions",
+            json={
+                "solution_ref": {
+                    "source": "hub",
+                    "org": "blade",
+                    "name": "remote-demo",
+                },
+                "biz_role_id": "default",
+            },
+        )
+
+    assert response.status_code == 200
+    assert "registry_token" not in engine.create_kwargs[0]
 
 
 def test_create_session_uses_hub_coordinate_for_biz_role_whitelist(monkeypatch) -> None:

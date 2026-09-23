@@ -89,7 +89,7 @@ def compile_template(source: str, *, name: str) -> jinja2.Template:
         from .manifest import SolutionLoadError
 
         raise SolutionLoadError(
-            f"failed to parse template {name}: line {exc.lineno}: {exc.message}"
+            f"方案模板 {name} 的第 {exc.lineno} 行语法有误"
         ) from exc
     template.name = name
     return template

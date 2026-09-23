@@ -28,6 +28,7 @@ from blade_agent.host.solutions import (
     CreateWithLatestSolution,
     HubSolutionRef,
     SessionSolutionIdentity,
+    SolutionLoadError,
     SolutionManifestIdFilter,
     SolutionSourceFilter,
 )
@@ -623,7 +624,7 @@ def test_engine_create_session_rejects_solution_and_non_default_template(
 ) -> None:
     engine = _make_engine(tmp_path)
 
-    with pytest.raises(ValueError, match="mutually exclusive"):
+    with pytest.raises(ValueError, match="不能同时填写"):
         engine.create_session(
             "skill editor",
             solution_id=TemplateId.SKILL_EDITOR.value,
@@ -924,6 +925,19 @@ def test_session_solution_restore_does_not_require_live_imported_skill(
         solution_dir,
         skill_registry=engine._skill_registry,
     )
+
+    def download_imported(skill_id, target_root, *, registry_token):
+        assert skill_id == "partner/review"
+        assert registry_token == "user-token"
+        target = target_root / make_skill_disk_path("partner", "review")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(skills_path / make_skill_disk_path("partner", "review"), target)
+        from blade_agent.host.skills import SkillMeta
+
+        return SkillMeta(skill_id=skill_id)
+
+    monkeypatch.setattr(engine._skill_registry, "download_skill", download_imported)
+    engine.set_solution_import_token_resolver(lambda _user_id: "user-token")
     session_id = engine.create_session(
         "resume",
         user_id="user-1",
@@ -936,8 +950,26 @@ def test_session_solution_restore_does_not_require_live_imported_skill(
     )
     assert session_skill.is_file()
 
+    before = engine.session_manager.index.count(user_id="user-1")
+    monkeypatch.setattr(
+        engine._skill_registry, "download_skill", lambda *_args, **_kwargs: None
+    )
+    with pytest.raises(SolutionLoadError, match="partner/review"):
+        engine.create_session(
+            "denied",
+            user_id="user-1",
+            registry_token="denied-token",
+            session_solution=solution,
+        )
+    assert engine.session_manager.index.count(user_id="user-1") == before
+
     engine._session_local_solutions.pop(session_id, None)
     monkeypatch.setattr(engine._skill_registry, "has", lambda _skill_id: False)
+    monkeypatch.setattr(
+        engine._skill_registry,
+        "download_skill",
+        lambda *_args, **_kwargs: pytest.fail("replay must use the Skill snapshot"),
+    )
 
     restored = engine.get_session_solution(session_id)
 
@@ -1166,9 +1198,9 @@ def test_builtin_solution_resume_upgrades_managed_runtime_snapshot(
     managed_manifest = json.loads(
         (skill_root / ".sources.json").read_text(encoding="utf-8")
     )
-    assert "builtin/solution_generate_guide" in managed_manifest[
-        "solution_managed_skills"
-    ]
+    assert (
+        "builtin/solution_generate_guide" in managed_manifest["solution_managed_skills"]
+    )
     assert managed_manifest["synced_from_sources"] == ["external/managed"]
 
     obsolete_skill = skill_root / "obsolete-managed" / "SKILL.md"
@@ -1265,7 +1297,9 @@ def test_builtin_solution_upgrade_rolls_back_skills_when_setup_write_fails(
         engine.get_session_solution(session_id)
 
     assert not required_skill.exists()
-    assert engine.session_manager.read_session_setup_snapshot(session_id) == setup_before
+    assert (
+        engine.session_manager.read_session_setup_snapshot(session_id) == setup_before
+    )
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="requires directory symlinks")
@@ -1320,8 +1354,7 @@ def test_builtin_solution_upgrade_recovers_when_original_root_did_not_exist(
     state_path, backup_root = _builtin_upgrade_recovery_paths(skill_root)
     shutil.rmtree(skill_root)
     state_path.write_text(
-        '{"version":2,"phase":"replacing","root_existed":false,'
-        '"setup_existed":true}',
+        '{"version":2,"phase":"replacing","root_existed":false,"setup_existed":true}',
         encoding="utf-8",
     )
     engine._session_local_solutions.pop(session_id, None)
@@ -1329,9 +1362,7 @@ def test_builtin_solution_upgrade_recovers_when_original_root_did_not_exist(
     solution = engine.get_session_solution(session_id)
 
     assert solution is not None
-    assert (
-        skill_root / "builtin" / "solution_generate_guide" / "SKILL.md"
-    ).is_file()
+    assert (skill_root / "builtin" / "solution_generate_guide" / "SKILL.md").is_file()
     assert not backup_root.exists()
     assert not state_path.exists()
 
@@ -1350,10 +1381,10 @@ def test_builtin_solution_upgrade_recovery_restores_setup_before_retry(
     )
     skill_root = engine.session_manager.sandbox_skill_root(session_id)
     state_path, backup_root = _builtin_upgrade_recovery_paths(skill_root)
-    setup_path = engine.session_manager.blade_meta_dir(session_id) / "session-setup.json"
-    setup_backup = setup_path.with_name(
-        f".{setup_path.name}.builtin-upgrade-backup"
+    setup_path = (
+        engine.session_manager.blade_meta_dir(session_id) / "session-setup.json"
     )
+    setup_backup = setup_path.with_name(f".{setup_path.name}.builtin-upgrade-backup")
     old_setup = setup_path.read_bytes()
     setup_backup.write_bytes(old_setup)
     shutil.copytree(skill_root, backup_root)
@@ -1366,8 +1397,7 @@ def test_builtin_solution_upgrade_recovery_restores_setup_before_retry(
         session_id, {"version": 1, "prompt_source": "new prompt"}
     )
     state_path.write_text(
-        '{"version":2,"phase":"replacing","root_existed":true,'
-        '"setup_existed":true}',
+        '{"version":2,"phase":"replacing","root_existed":true,"setup_existed":true}',
         encoding="utf-8",
     )
     engine._session_local_solutions.pop(session_id, None)
@@ -1423,7 +1453,9 @@ def test_builtin_solution_generation_skips_copy_in_new_engine_process_model(
 
     real_copytree = session_state.shutil.copytree
 
-    def reject_full_tree_copy(src: object, dst: object, *args: object, **kwargs: object):
+    def reject_full_tree_copy(
+        src: object, dst: object, *args: object, **kwargs: object
+    ):
         if Path(src) == skill_root:
             raise AssertionError("same generation must not stage the full Skill tree")
         return real_copytree(src, dst, *args, **kwargs)

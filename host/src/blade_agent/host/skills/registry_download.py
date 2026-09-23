@@ -42,13 +42,15 @@ def download_skill_impl(
     target_dir = Path(dest_dir).resolve() if dest_dir is not None else registry._download_cache_path
     if target_dir is None:
         raise RuntimeError(
-            "no writable skill source; configure a writable BLADE_SKILL_PATHS entry "
-            "or set BLADE_SKILL_DOWNLOAD_CACHE"
+            "没有可写的技能目录；请配置可写的 BLADE_SKILL_PATHS 路径，"
+            "或设置 BLADE_SKILL_DOWNLOAD_CACHE"
         )
     try:
         response = None
         resolved_skill_id = skill_name
-        for candidate in registry._id_candidates(skill_name):
+        for candidate in (
+            [skill_name] if "/" in skill_name else registry._id_candidates(skill_name)
+        ):
             try:
                 encoded_path = quote(candidate, safe="/")
                 response = httpx.get(
@@ -70,7 +72,7 @@ def download_skill_impl(
             except Exception:
                 response = None
         if response is None:
-            raise RuntimeError(f"Download failed for all candidates of '{skill_name}'")
+            raise RuntimeError(f"无法下载技能 {skill_name!r}")
 
         # 未安装占位：解压/写盘前短路，不污染缓存、不触发绑定。
         if response.headers.get("X-Skill-Installed") == "false":
@@ -91,30 +93,23 @@ def download_skill_impl(
             if "_common" in top_level_dirs:
                 source_common = extract_dir / "_common"
                 if not source_common.is_dir():
-                    raise ValueError("Downloaded _common entry must be a directory")
+                    raise ValueError("下载包中的 _common 必须是目录")
                 dest_common = target_dir / org / "_common"
                 if dest_common.exists():
                     if not directories_match(source_common, dest_common):
-                        raise ValueError(f"Conflicting _common content for organization '{org}'")
+                        raise ValueError(f"组织 {org!r} 的 _common 内容冲突")
                 else:
                     dest_common.parent.mkdir(parents=True, exist_ok=True)
                     shutil.move(str(source_common), str(dest_common))
 
-            skill_dirs = sorted(
-                name
-                for name in top_level_dirs
-                if name != "_common" and (extract_dir / name).is_dir()
-            )
-            if skill_basename not in skill_dirs:
-                raise ValueError(f"Downloaded skill zip does not contain '{skill_basename}/'")
-
-            for basename in skill_dirs:
-                source_skill_dir = extract_dir / basename
-                dest_skill_dir = target_dir / org / basename
-                if dest_skill_dir.exists():
-                    shutil.rmtree(dest_skill_dir)
-                dest_skill_dir.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(source_skill_dir), str(dest_skill_dir))
+            source_skill_dir = extract_dir / skill_basename
+            if skill_basename not in top_level_dirs or not source_skill_dir.is_dir():
+                raise ValueError(f"技能下载包缺少目录 {skill_basename!r}")
+            dest_skill_dir = target_dir / org / skill_basename
+            if dest_skill_dir.exists():
+                shutil.rmtree(dest_skill_dir)
+            dest_skill_dir.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(source_skill_dir), str(dest_skill_dir))
         finally:
             shutil.rmtree(extract_dir, ignore_errors=True)
 
@@ -128,7 +123,7 @@ def download_skill_impl(
             None,
         )
         if final_md is None:
-            logger.warning("Downloaded skill '%s' has no SKILL.md/COMMAND.md", skill_name)
+            logger.warning("下载的技能 %r 缺少 SKILL.md 或 COMMAND.md", skill_name)
             return None
 
         content = final_md.read_text(encoding="utf-8")
@@ -155,5 +150,5 @@ def download_skill_impl(
     except SkillNotInstalledError:
         raise  # 未安装是预期信号，别被下面的兜底吞成 None
     except Exception as exc:
-        logger.warning("Failed to download skill '%s': %s", skill_name, exc)
+        logger.warning("下载技能 %r 失败：%s", skill_name, exc)
         return None

@@ -167,7 +167,7 @@ def test_solution_validate_rejects_invalid_role_manifest(tmp_path: Path) -> None
         )
 
     assert response.status_code == 422
-    assert "missing required field(s): version" in response.json()["detail"]
+    assert "缺少必需字段：version" in response.json()["detail"]
 
 
 def test_solution_validate_checks_local_skill_workflow_contract(tmp_path: Path) -> None:
@@ -194,7 +194,7 @@ def test_solution_validate_checks_local_skill_workflow_contract(tmp_path: Path) 
     assert "缺少必选章节：## 工作流程" in response.json()["detail"]
 
 
-def test_solution_validate_checks_imported_skill_references(tmp_path: Path) -> None:
+def test_solution_validate_allows_bh_skill_not_in_local_registry(tmp_path: Path) -> None:
     solution = tmp_path / "solution_name"
     _write_solution(solution)
     manifest = solution / "solution.yaml"
@@ -210,8 +210,7 @@ def test_solution_validate_checks_imported_skill_references(tmp_path: Path) -> N
             json={"path": "solution_name"},
         )
 
-    assert response.status_code == 422
-    assert "imported_skills: org/missing not in registry" in response.json()["detail"]
+    assert response.status_code == 200
 
 
 def test_authoring_validate_rejects_workspace_escape(tmp_path: Path) -> None:

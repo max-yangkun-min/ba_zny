@@ -36,7 +36,7 @@ from .solutions import (
     session_solution_managed_skill_paths,
     run as run_solution_init,
     session_solution_identity_to_dict,
-    sync_solution_skills,
+    materialize_solution_skills,
     validate_session_solution_skills,
 )
 
@@ -107,6 +107,7 @@ class EngineSessionCreateMixin:
         *,
         session_id: str | None = None,
         user_id: str | None = None,
+        registry_token: str | None = None,
         model: str | None = None,
         enable_thinking: bool | None = None,
         template_id: TemplateId | str | None = None,
@@ -134,7 +135,7 @@ class EngineSessionCreateMixin:
         )
         if solution_input is not None and legacy_solution_inputs:
             raise ValueError(
-                "solution_input cannot be combined with legacy Solution arguments"
+                "solution_input 不能与其他 Solution 参数同时使用"
             )
         if solution_input is not None and template_id not in (
             None,
@@ -142,9 +143,9 @@ class EngineSessionCreateMixin:
             TemplateId.DEFAULT.value,
             "",
         ):
-            raise ValueError("solution_input and template_id are mutually exclusive")
+            raise ValueError("solution_input 和 template_id 不能同时填写")
         if solution_ref is not None and solution_id is not None:
-            raise ValueError("solution_ref and solution_id are mutually exclusive")
+            raise ValueError("solution_ref 和 solution_id 不能同时填写")
         if user_id and callable(getattr(self, "_todo_preference_resolver", None)):
             if self._todo_preference_resolver(user_id):
                 configured = list(disable_tools or ())
@@ -159,12 +160,12 @@ class EngineSessionCreateMixin:
             TemplateId.DEFAULT.value,
             "",
         ):
-            raise ValueError("solution_ref and template_id are mutually exclusive")
+            raise ValueError("solution_ref 和 template_id 不能同时填写")
         if session_solution is not None and (
             solution_ref is not None or solution_id is not None
         ):
             raise ValueError(
-                "session_solution cannot be combined with solution_ref or solution_id"
+                "session_solution 不能与 solution_ref 或 solution_id 同时填写"
             )
         if solution_input is None:
             if solution_ref is not None:
@@ -263,7 +264,7 @@ class EngineSessionCreateMixin:
                 and primary_skill_id is not None
             ):
                 raise ValueError(
-                    "solution_id and primary_skill_id are mutually exclusive"
+                    "solution_id 和 primary_skill_id 不能同时填写"
                 )
             # v2 预校验：主 skill 必须在 registry 中存在，不存在立刻抛错而不是
             # 创建半途再回滚（失败时调用方拿到的错误更清晰）。
@@ -271,7 +272,7 @@ class EngineSessionCreateMixin:
                 primary_skill_id
             ):
                 raise ValueError(
-                    f"Primary skill '{primary_skill_id}' not found in registry"
+                    f"技能目录中找不到主技能 {primary_skill_id!r}"
                 )
             if materialize_workspace and user_id:
                 # Select the authoritative home before SessionManager can
@@ -325,7 +326,7 @@ class EngineSessionCreateMixin:
                     # 直接当唯一冲突重试即可。
                     if session_id is not None or attempt == attempts - 1:
                         raise RuntimeError(
-                            "failed to allocate a unique session id"
+                            "无法分配唯一的会话 ID"
                         ) from exc
                     continue
                 created_session_id = candidate_session_id
@@ -335,7 +336,7 @@ class EngineSessionCreateMixin:
                 self.release_staged_solution(solution)
             raise
         if created_session_id is None:
-            raise RuntimeError("failed to create session")
+            raise RuntimeError("创建会话失败")
         session_id = created_session_id
         # 草稿 solution 挂到 session-local 字典,后续 _run_chat /
         # _is_registry_allowed / fork 等路径都从 get_session_solution() 优先
@@ -400,10 +401,20 @@ class EngineSessionCreateMixin:
                     resolved_biz_role_id,
                 )
                 if not isinstance(solution_input, CreateFromSessionSnapshot):
-                    sync_solution_skills(
+                    if registry_token is None and (
+                        solution.imported_skills
+                        or solution.role(resolved_biz_role_id).imported_skills
+                    ):
+                        token_resolver = getattr(
+                            self, "_solution_import_token_resolver", None
+                        )
+                        if token_resolver is not None:
+                            registry_token = token_resolver(user_id)
+                    materialize_solution_skills(
                         target_root=skill_root,
                         solution=solution,
                         skill_registry=self._skill_registry,
+                        registry_token=registry_token,
                         biz_role_id=resolved_biz_role_id,
                     )
                     write_session_skill_sources_manifest(
@@ -521,10 +532,11 @@ class EngineSessionCreateMixin:
         *,
         solution_identity: SessionSolutionIdentity,
         biz_role_id: str | None,
+        registry_token: str | None = None,
     ) -> None:
         """Atomically replace one session's durable Solution and Skill snapshot."""
         if self._session_manager.index.get(session_id) is None:
-            raise ValueError(f"Session {session_id!r} not found")
+            raise ValueError(f"找不到会话 {session_id!r}")
         validated_package = CreateWithSolutionPackage(
             solution=solution,
             solution_identity=solution_identity,
@@ -558,7 +570,9 @@ class EngineSessionCreateMixin:
             f".{solution_target.name}.{token}.old"
         )
         skill_backup = skill_target.with_name(f".{skill_target.name}.{token}.old")
-        setup_path = self._session_manager.blade_meta_dir(session_id) / "session-setup.json"
+        setup_path = (
+            self._session_manager.blade_meta_dir(session_id) / "session-setup.json"
+        )
         previous_setup = setup_path.read_bytes() if setup_path.is_file() else None
         solution_replaced = False
         skills_replaced = False
@@ -578,10 +592,11 @@ class EngineSessionCreateMixin:
                 validate_imported_skills=False,
             )
             write_session_skill_sources_manifest(staged_skills, [])
-            sync_solution_skills(
+            materialize_solution_skills(
                 target_root=staged_skills,
                 solution=staged_solution_model,
                 skill_registry=self._skill_registry,
+                registry_token=registry_token,
                 biz_role_id=resolved_biz_role_id,
             )
             validate_session_solution_skills(
@@ -650,7 +665,7 @@ class EngineSessionCreateMixin:
                 return solution.role(biz_role_id).id
             except KeyError as exc:
                 raise ValueError(
-                    f"unknown biz_role_id {biz_role_id!r} for solution {solution.id!r}"
+                    f"Solution {solution.id!r} 中不存在角色 {biz_role_id!r}"
                 ) from exc
         roles = tuple(getattr(solution, "roles", ()) or ())
         if len(roles) == 1:
@@ -658,8 +673,8 @@ class EngineSessionCreateMixin:
         if not roles:
             return "default"
         raise ValueError(
-            f"biz_role_id is required for solution {solution.id!r}; "
-            f"available roles: {', '.join(role.id for role in roles)}"
+            f"Solution {solution.id!r} 必须指定 biz_role_id；"
+            f"可用角色：{', '.join(role.id for role in roles)}"
         )
 
     def _write_session_setup_snapshot(
@@ -751,7 +766,9 @@ class EngineSessionCreateMixin:
         async with self._workspace_leases.hold_movable(
             workspace_context.host_path,
             runtime_binding=workspace_context.lease_binding,
-            shared=await asyncio.to_thread(self._session_manager.uses_group_workspace, session_id),
+            shared=await asyncio.to_thread(
+                self._session_manager.uses_group_workspace, session_id
+            ),
         ):
             await self._run_solution_init_async(
                 session_id,

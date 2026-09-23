@@ -40,7 +40,7 @@ from .solutions import (
     session_solution_managed_skill_paths,
     solution_ref_from_external_id,
     solution_ref_manifest_id,
-    sync_solution_skills,
+    materialize_solution_skills,
     validate_session_solution_skills,
 )
 from .solutions.manifest import SolutionLoadError
@@ -670,7 +670,7 @@ class EngineSessionStateMixin:
             if previous_managed is not None
             else read_session_solution_managed_skills(target_root),
         )
-        sync_solution_skills(
+        materialize_solution_skills(
             target_root=target_root,
             solution=solution,
             skill_registry=self._skill_registry,

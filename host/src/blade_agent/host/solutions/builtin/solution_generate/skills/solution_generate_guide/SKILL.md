@@ -80,7 +80,7 @@ flowchart TD
 
 - `local_skills`：指向本 Solution 内 `solution_name/skills/<skill_id>/` 的技能（通常写 skill_id）
 - `prefill_skills`：从该角色已经可用的 Skill 中选择少量关键项，在首次运行时直接提供正文；普通 Skill 不会自动预加载
-- `imported_skills`：指向从 BladeHub 导入的技能（通常写其 skill_id；如果你有全局命名规范，也可写 org/skill_id）
+- `imported_skills`：指向从 Blade Hub 导入的技能，必须写完整 ID，如 `org/skill_id`
 
 ```yaml
 id: default

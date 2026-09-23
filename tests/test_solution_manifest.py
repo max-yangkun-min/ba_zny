@@ -11,7 +11,7 @@ from blade_agent.host.solutions import (
     SolutionRegistry,
     load_manifest,
     remove_session_managed_skills,
-    sync_solution_skills,
+    materialize_solution_skills,
     validate_session_solution_skills,
 )
 from blade_agent.host.solutions.manifest import load_role_manifest
@@ -30,7 +30,7 @@ def test_remove_session_managed_skills_rejects_symlinked_parent(
     skill_root.mkdir()
     (skill_root / "builtin").symlink_to(external, target_is_directory=True)
 
-    with pytest.raises(SolutionLoadError, match="symlinked parent"):
+    with pytest.raises(SolutionLoadError, match="符号链接上级目录"):
         remove_session_managed_skills(skill_root, {"builtin/guide"})
 
     assert (external_skill / "SKILL.md").is_file()
@@ -56,7 +56,7 @@ def test_remove_session_managed_skills_rejects_windows_path_forms(
     sentinel.mkdir(parents=True)
     (sentinel / "SKILL.md").write_text("# keep", encoding="utf-8")
 
-    with pytest.raises(SolutionLoadError, match="invalid managed skill path"):
+    with pytest.raises(SolutionLoadError, match="技能路径不合法"):
         remove_session_managed_skills(skill_root, {managed_path})
 
     assert (sentinel / "SKILL.md").is_file()
@@ -149,7 +149,7 @@ def test_solution_manifest_rejects_non_boolean_skill_tools_enabled(tmp_path: Pat
     solution_dir = tmp_path / "demo"
     _write_manifest(solution_dir, "skill_tools_enabled: disabled")
 
-    with pytest.raises(SolutionLoadError, match="skill_tools_enabled must be a boolean"):
+    with pytest.raises(SolutionLoadError, match="skill_tools_enabled 必须是布尔值"):
         load_manifest(solution_dir)
 
 
@@ -157,7 +157,7 @@ def test_solution_manifest_v3_requires_role_refs(tmp_path: Path) -> None:
     solution_dir = tmp_path / "demo"
     _write_manifest(solution_dir, "\n".join(["manifest_version: 3", "roles: []"]))
 
-    with pytest.raises(SolutionLoadError, match="roles is required"):
+    with pytest.raises(SolutionLoadError, match="必须填写 roles"):
         load_manifest(solution_dir)
 
 
@@ -247,7 +247,7 @@ def test_solution_rejects_prefill_skill_not_visible_to_role(tmp_path: Path) -> N
     registry.scan(tmp_path, skill_registry=None)
 
     assert "demo" not in registry
-    assert "not visible to the role" in registry.list_invalid()["demo"]
+    assert "该角色不可见" in registry.list_invalid()["demo"]
 
 
 def test_lenient_solution_ignores_malformed_prefill_items(tmp_path: Path) -> None:
@@ -285,7 +285,7 @@ def test_lenient_solution_can_validate_prefill_visibility(tmp_path: Path) -> Non
         encoding="utf-8",
     )
 
-    with pytest.raises(SolutionLoadError, match="not visible to the role"):
+    with pytest.raises(SolutionLoadError, match="该角色不可见"):
         load_user_solution_lenient(solution_dir, validate_prefills=True)
 
 
@@ -299,7 +299,7 @@ def test_solution_rejects_too_many_prefill_skills(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    with pytest.raises(SolutionLoadError, match="supports at most 16 skills"):
+    with pytest.raises(SolutionLoadError, match="最多包含 16 个技能"):
         load_role_manifest(solution_dir / "roles" / "default")
 
 
@@ -346,8 +346,8 @@ def test_solution_skill_sync_only_copies_role_declared_local_skills(tmp_path: Pa
     solution = registry.get("demo")
     workspace_root = tmp_path / "session"
 
-    sync_solution_skills(
-        workspace_root=workspace_root,
+    materialize_solution_skills(
+        target_root=workspace_root / ".agents" / "skills",
         solution=solution,
         skill_registry=None,
         biz_role_id="writer",
@@ -441,5 +441,5 @@ def test_solution_registry_rejects_v3_role_private_skills(tmp_path: Path) -> Non
     registry = SolutionRegistry()
     registry.scan(tmp_path, skill_registry=None)
 
-    with pytest.raises(KeyError, match="not supported in manifest_version 3"):
+    with pytest.raises(KeyError, match="manifest_version 为 3 时不支持"):
         registry.get("demo")

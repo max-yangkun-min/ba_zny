@@ -32,7 +32,7 @@ from blade_agent.host.agent_board.task_workspace import (
     TaskWorkspace,
     cleanup_task_workspace,
 )
-from blade_agent.host.solutions import BuiltinSolutionRef, SolutionSourceFilter
+from blade_agent.host.solutions import BuiltinSolutionRef, SolutionNotFound, SolutionSourceFilter
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.bridge import (
     broadcast_session_created,
@@ -120,6 +120,7 @@ from ..deps import (
     get_socketio_server,
     get_user_db,
     get_registry_pat_for_user,
+    get_registry_pat_for_user_async,
     validate_model_selection,
 )
 
@@ -2372,9 +2373,10 @@ async def request_board_task_rework(
     task_id: int,
     req: AddBoardTaskCommentRequest,
     request: Request,
-    user_id: str = Depends(get_current_user_id),
+    auth: AuthenticatedUser = Depends(get_current_auth),
 ):
-    _get_project_or_404(project_id, user_id)
+    user_id = auth.user_id
+    project = _get_project_or_404(project_id, user_id)
     comment = req.message.strip()
     if not comment:
         raise HTTPException(400, "返工说明不能为空")
@@ -2394,6 +2396,9 @@ async def request_board_task_rework(
         )
         if proxied is not None:
             return proxied
+    await _ensure_board_task_skill_credentials(
+        project, auth, task.solution_id, task.biz_role_id
+    )
     try:
         updated_task, run = enqueue_task_run(
             task,
@@ -2504,11 +2509,49 @@ def _task_execution_solution(task: AgentBoardTask) -> tuple[str | None, str | No
     return solution_id, (task.biz_role_id or "").strip() or None
 
 
+async def _ensure_board_task_skill_credentials(
+    project: AgentBoardProject,
+    auth: AuthenticatedUser,
+    solution_id: str | None,
+    biz_role_id: str | None,
+) -> None:
+    if not solution_id:
+        return
+    engine = get_engine()
+    staged_solution = None
+    try:
+        solution = engine.solution_registry.get(solution_id)
+    except SolutionNotFound:
+        if "/" not in solution_id:
+            return
+        # 与创建会话使用同一解析入口，远端 Solution 不进入全局注册表。
+        staged_solution, _ = await asyncio.to_thread(
+            engine.solution_for_new_session, solution_id
+        )
+        solution = staged_solution
+    try:
+        if not solution.imported_skills and not any(
+            role.imported_skills
+            for role in solution.roles
+            if not biz_role_id or role.id == biz_role_id
+        ):
+            return
+    finally:
+        if staged_solution is not None:
+            await asyncio.to_thread(engine.release_staged_solution, staged_solution)
+    owner_token = auth.token if auth.user_id == project.user_id else None
+    pat = await get_registry_pat_for_user_async(
+        project.user_id, bearer_token=owner_token
+    )
+    if not pat:
+        raise HTTPException(403, "项目所有者尚未授权 Blade Hub，无法导入任务所需技能")
+
+
 @router.post("/projects/{project_id}/board-tasks/{task_id}/start")
 async def start_board_task(
     project_id: int,
     task_id: int,
-    user_id: str = Depends(get_current_user_id),
+    auth_user: AuthenticatedUser = Depends(get_current_auth),
 ):
     """Any member starts (or takes over) a user-assigned task.
 
@@ -2518,6 +2561,7 @@ async def start_board_task(
     and moves the task to running. User tasks have no agent task_run; the
     session pointer alone drives the session↔task link.
     """
+    user_id = auth_user.user_id
     project = _get_project_or_404(project_id, user_id)  # member gate only
     store = get_agent_board_store()
     task = store.get_task(task_id, project_id)
@@ -2530,6 +2574,13 @@ async def start_board_task(
 
     engine = get_engine()
     solution_id, biz_role_id = _task_execution_solution(task)
+    registry_token = None
+    if solution_id:
+        registry_token = await asyncio.to_thread(
+            get_registry_pat_for_user,
+            user_id,
+            bearer_token=auth_user.token,
+        ) or auth_user.token
     solution_id = solution_id or APP_DEV_SOLUTION_ID
     biz_role_id = biz_role_id or APP_DEV_DEFAULT_ROLE_ID
     binding = store.get_runtime(project_id)
@@ -2542,13 +2593,15 @@ async def start_board_task(
         bind_session_runtime_record(session_id, runtime)
 
     try:
-        session_id = engine.create_session(
+        session_id = await asyncio.to_thread(
+            engine.create_session,
             # 人认领的会话默认标题直接用任务标题（不加"看板任务 -"前缀）；
             # 侧栏已有 #任务id 的 label 标识它来自看板。
             intent=task.title,
             user_id=user_id,
             solution_id=solution_id,
             biz_role_id=biz_role_id,
+            registry_token=registry_token,
             model=resolve_bootstrap_model(user_id),
             is_headless=False,
             pre_init_hook=_ensure_user_sandbox_ports,
@@ -2606,8 +2659,9 @@ async def create_board_task(
     project_id: int,
     req: CreateBoardTaskRequest,
     request: Request,
-    user_id: str = Depends(get_current_user_id),
+    auth: AuthenticatedUser = Depends(get_current_auth),
 ):
+    user_id = auth.user_id
     project = _get_project_or_404(project_id, user_id)
     title = req.title.strip()
     if not title:
@@ -2651,6 +2705,9 @@ async def create_board_task(
         biz_role_id = (
             req.biz_role_id if req.biz_role_id is not None else config_biz_role_id
         )
+        await _ensure_board_task_skill_credentials(
+            project, auth, solution_id, biz_role_id
+        )
     task = store.create_task(
         project_id,
         title=title,
@@ -2681,8 +2738,9 @@ async def update_board_task(
     task_id: int,
     req: UpdateBoardTaskRequest,
     request: Request,
-    user_id: str = Depends(get_current_user_id),
+    auth: AuthenticatedUser = Depends(get_current_auth),
 ):
+    user_id = auth.user_id
     project = _get_project_or_404(project_id, user_id)
     store = get_agent_board_store()
     current_task = store.get_task(task_id, project_id)
@@ -2901,6 +2959,13 @@ async def update_board_task(
             updates["biz_role_id"] = None
         elif "biz_role_id" in payload:
             updates["biz_role_id"] = req.biz_role_id
+    if assignment_changed and target_assignee_type == "agent":
+        await _ensure_board_task_skill_credentials(
+            project,
+            auth,
+            str(updates.get("solution_id", current_task.solution_id) or ""),
+            str(updates.get("biz_role_id", current_task.biz_role_id) or ""),
+        )
     task = store.update_task(
         task_id,
         project_id,

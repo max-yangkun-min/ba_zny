@@ -58,22 +58,22 @@ def load_manifest(solution_dir: Path) -> SolutionManifest:
     manifest_path = solution_dir / "solution.yaml"
     if not manifest_path.is_file():
         raise SolutionLoadError(
-            f"solution directory {solution_dir} is missing required file(s): solution.yaml"
+            f"Solution 目录 {solution_dir} 缺少必需文件 solution.yaml"
         )
 
     try:
         raw = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
     except yaml.YAMLError as exc:
-        raise SolutionLoadError(f"failed to parse {manifest_path}: {exc}") from exc
+        raise SolutionLoadError(f"无法解析 {manifest_path}") from exc
 
     if not isinstance(raw, Mapping):
-        raise SolutionLoadError(f"{manifest_path} must contain a mapping")
+        raise SolutionLoadError(f"{manifest_path} 的内容必须是映射对象")
     if "system_prompt" in raw:
         raise SolutionLoadError(
-            f"{manifest_path} must not inline system_prompt; use AGENTS.md.j2"
+            f"{manifest_path} 不能直接写入 system_prompt，请使用 AGENTS.md.j2"
         )
     if "path" in raw:
-        raise SolutionLoadError(f"{manifest_path} must not use path; role directories are convention-based")
+        raise SolutionLoadError(f"{manifest_path} 不能使用 path；角色目录按约定路径查找")
 
     ui_config = _load_ui_config(solution_dir)
     return _parse_manifest(raw, manifest_path, ui_config=ui_config)
@@ -89,11 +89,11 @@ def _load_ui_config(solution_dir: Path) -> dict[str, Any] | None:
     try:
         data = json.loads(source)
     except json.JSONDecodeError as exc:
-        raise SolutionLoadError(f"failed to parse {ui_json_path}: {exc}") from exc
+        raise SolutionLoadError(f"无法解析 {ui_json_path}") from exc
     if not isinstance(data, dict):
-        raise SolutionLoadError(f"{ui_json_path} must contain a JSON object")
+        raise SolutionLoadError(f"{ui_json_path} 的内容必须是 JSON 对象")
     if "branding" not in data:
-        raise SolutionLoadError(f"{ui_json_path} missing required field: branding")
+        raise SolutionLoadError(f"{ui_json_path} 缺少必需字段 branding")
     return data
 
 
@@ -107,7 +107,7 @@ def _parse_manifest(
     missing = [key for key in required if not _non_empty_str(raw.get(key))]
     if missing:
         raise SolutionLoadError(
-            f"{manifest_path} missing required field(s): {', '.join(missing)}",
+            f"{manifest_path} 缺少必需字段：{', '.join(missing)}",
             field=", ".join(missing),
         )
 
@@ -115,8 +115,8 @@ def _parse_manifest(
     layout_type = str(raw["layout_type"]).strip()
     if layout_type not in ALLOWED_LAYOUT_TYPES:
         raise SolutionLoadError(
-            f"{manifest_path} has unsupported layout_type={layout_type!r}; "
-            f"expected one of {sorted(ALLOWED_LAYOUT_TYPES)}",
+            f"{manifest_path} 的 layout_type={layout_type!r} 不受支持；"
+            f"可选值：{sorted(ALLOWED_LAYOUT_TYPES)}",
             field="layout_type",
             value=layout_type,
             allowed=tuple(sorted(ALLOWED_LAYOUT_TYPES)),
@@ -124,7 +124,7 @@ def _parse_manifest(
 
     if ui_config is not None and layout_type != "solution-app":
         logger.warning(
-            "%s has ui.json but layout_type=%r (expected 'solution-app')",
+            "%s 包含 ui.json，但 layout_type=%r（应为 'solution-app'）",
             manifest_path,
             layout_type,
         )
@@ -132,8 +132,8 @@ def _parse_manifest(
     initial_mode = _optional_str(raw.get("initial_mode"), "initial_mode", manifest_path)
     if initial_mode is not None and initial_mode not in ALLOWED_INITIAL_MODES:
         raise SolutionLoadError(
-            f"{manifest_path} has unsupported initial_mode={initial_mode!r}; "
-            f"expected one of {sorted(ALLOWED_INITIAL_MODES)}",
+            f"{manifest_path} 的 initial_mode={initial_mode!r} 不受支持；"
+            f"可选值：{sorted(ALLOWED_INITIAL_MODES)}",
             field="initial_mode",
             value=initial_mode,
             allowed=tuple(sorted(ALLOWED_INITIAL_MODES)),
@@ -154,7 +154,7 @@ def _parse_manifest(
     )
     roles = _parse_roles(raw.get("roles"), manifest_path)
     if not roles:
-        raise SolutionLoadError(f"{manifest_path} field roles is required for manifest_version 3")
+        raise SolutionLoadError(f"{manifest_path} 在 manifest_version 为 3 时必须填写 roles")
     data = _optional_mapping(raw.get("data"), "data", manifest_path)
     preview = _optional_preview(raw.get("preview"), manifest_path)
     return SolutionManifest(
@@ -178,10 +178,10 @@ def _parse_manifest(
 
 def _manifest_version(value: object, manifest_path: Path) -> int:
     if not isinstance(value, int) or isinstance(value, bool):
-        raise SolutionLoadError(f"{manifest_path} field manifest_version must be an integer")
+        raise SolutionLoadError(f"{manifest_path} 的 manifest_version 必须是整数")
     if value != 3:
         raise SolutionLoadError(
-            f"{manifest_path} has unsupported manifest_version={value!r}; expected 3"
+            f"{manifest_path} 的 manifest_version={value!r} 不受支持；必须是 3"
         )
     return value
 
@@ -193,20 +193,20 @@ def _parse_roles(
     if value is None:
         return ()
     if not isinstance(value, list):
-        raise SolutionLoadError(f"{manifest_path} field roles must be a list")
+        raise SolutionLoadError(f"{manifest_path} 的 roles 必须是列表")
     return _parse_v3_role_refs(value, manifest_path)
 
 
 def load_role_manifest(role_dir: Path) -> BizRoleManifest:
     manifest_path = role_dir / "role.yaml"
     if not manifest_path.is_file():
-        raise SolutionLoadError(f"role directory {role_dir} is missing required file: role.yaml")
+        raise SolutionLoadError(f"角色目录 {role_dir} 缺少必需文件 role.yaml")
     try:
         raw = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
     except yaml.YAMLError as exc:
-        raise SolutionLoadError(f"failed to parse {manifest_path}: {exc}") from exc
+        raise SolutionLoadError(f"无法解析 {manifest_path}") from exc
     if not isinstance(raw, Mapping):
-        raise SolutionLoadError(f"{manifest_path} must contain a mapping")
+        raise SolutionLoadError(f"{manifest_path} 的内容必须是映射对象")
     return _parse_role_manifest(raw, manifest_path)
 
 
@@ -219,11 +219,11 @@ def _parse_v3_role_refs(
     for index, item in enumerate(value):
         if not isinstance(item, str) or not item.strip():
             raise SolutionLoadError(
-                f"{manifest_path} roles[{index}] must be a role id string for manifest_version 3"
+                f"{manifest_path} 在 manifest_version 为 3 时，roles[{index}] 必须是角色 ID 字符串"
             )
         role_id = item.strip()
         if role_id in seen:
-            raise SolutionLoadError(f"{manifest_path} has duplicate role id {role_id!r}")
+            raise SolutionLoadError(f"{manifest_path} 中的角色 ID {role_id!r} 重复")
         seen.add(role_id)
         roles.append(BizRoleManifest(id=role_id, name="", private_skills_enabled=False))
     return tuple(roles)
@@ -233,15 +233,15 @@ def _parse_role_manifest(raw: Mapping[str, Any], manifest_path: Path) -> BizRole
     missing = [key for key in ("id", "name", "version") if not _non_empty_str(raw.get(key))]
     if missing:
         raise SolutionLoadError(
-            f"{manifest_path} missing required field(s): {', '.join(missing)}"
+            f"{manifest_path} 缺少必需字段：{', '.join(missing)}"
         )
     if "skills" in raw:
-        raise SolutionLoadError(f"{manifest_path} must use local_skills, not skills")
+        raise SolutionLoadError(f"{manifest_path} 请使用 local_skills，不能使用 skills")
     layout_type = _optional_str(raw.get("layout_type"), "layout_type", manifest_path)
     if layout_type is not None and layout_type not in ALLOWED_LAYOUT_TYPES:
         raise SolutionLoadError(
-            f"{manifest_path} has unsupported layout_type={layout_type!r}; "
-            f"expected one of {sorted(ALLOWED_LAYOUT_TYPES)}",
+            f"{manifest_path} 的 layout_type={layout_type!r} 不受支持；"
+            f"可选值：{sorted(ALLOWED_LAYOUT_TYPES)}",
             field="layout_type",
             value=layout_type,
             allowed=tuple(sorted(ALLOWED_LAYOUT_TYPES)),
@@ -249,8 +249,8 @@ def _parse_role_manifest(raw: Mapping[str, Any], manifest_path: Path) -> BizRole
     initial_mode = _optional_str(raw.get("initial_mode"), "initial_mode", manifest_path)
     if initial_mode is not None and initial_mode not in ALLOWED_INITIAL_MODES:
         raise SolutionLoadError(
-            f"{manifest_path} has unsupported initial_mode={initial_mode!r}; "
-            f"expected one of {sorted(ALLOWED_INITIAL_MODES)}",
+            f"{manifest_path} 的 initial_mode={initial_mode!r} 不受支持；"
+            f"可选值：{sorted(ALLOWED_INITIAL_MODES)}",
             field="initial_mode",
             value=initial_mode,
             allowed=tuple(sorted(ALLOWED_INITIAL_MODES)),
@@ -281,7 +281,7 @@ def _optional_str(value: object, field: str, manifest_path: Path) -> str | None:
     if value is None:
         return None
     if not isinstance(value, str):
-        raise SolutionLoadError(f"{manifest_path} field {field} must be a string")
+        raise SolutionLoadError(f"{manifest_path} 的 {field} 必须是字符串")
     text = value.strip()
     return text or None
 
@@ -290,11 +290,11 @@ def _string_tuple(value: object, field: str, manifest_path: Path) -> tuple[str, 
     if value is None:
         return ()
     if not isinstance(value, list):
-        raise SolutionLoadError(f"{manifest_path} field {field} must be a list of strings")
+        raise SolutionLoadError(f"{manifest_path} 的 {field} 必须是字符串列表")
     result: list[str] = []
     for item in value:
         if not isinstance(item, str) or not item.strip():
-            raise SolutionLoadError(f"{manifest_path} field {field} must be a list of strings")
+            raise SolutionLoadError(f"{manifest_path} 的 {field} 必须是字符串列表")
         result.append(item.strip())
     return tuple(result)
 
@@ -303,7 +303,7 @@ def _unique_string_tuple(value: object, field: str, manifest_path: Path) -> tupl
     result = tuple(dict.fromkeys(_string_tuple(value, field, manifest_path)))
     if len(result) > MAX_PREFILL_SKILLS:
         raise SolutionLoadError(
-            f"{manifest_path} field {field} supports at most {MAX_PREFILL_SKILLS} skills"
+            f"{manifest_path} 的 {field} 最多包含 {MAX_PREFILL_SKILLS} 个技能"
         )
     return result
 
@@ -312,7 +312,7 @@ def _optional_mapping(value: object, field: str, manifest_path: Path) -> dict[st
     if value is None:
         return None
     if not isinstance(value, Mapping):
-        raise SolutionLoadError(f"{manifest_path} field {field} must be a mapping")
+        raise SolutionLoadError(f"{manifest_path} 的 {field} 必须是映射对象")
     return dict(value)
 
 
@@ -320,10 +320,10 @@ def _optional_preview(value: object, manifest_path: Path) -> dict[str, str] | No
     if value is None:
         return None
     if not isinstance(value, Mapping):
-        raise SolutionLoadError(f"{manifest_path} field preview must be a mapping")
+        raise SolutionLoadError(f"{manifest_path} 的 preview 必须是映射对象")
     url = _optional_str(value.get("url"), "preview.url", manifest_path)
     if url is None:
-        raise SolutionLoadError(f"{manifest_path} field preview.url is required")
+        raise SolutionLoadError(f"{manifest_path} 必须填写 preview.url")
     preview: dict[str, str] = {"url": os.path.expandvars(url)}
     title = _optional_str(value.get("title"), "preview.title", manifest_path)
     if title is not None:
@@ -335,7 +335,7 @@ def _optional_bool(value: object, field: str, manifest_path: Path, *, default: b
     if value is None:
         return default
     if not isinstance(value, bool):
-        raise SolutionLoadError(f"{manifest_path} field {field} must be a boolean")
+        raise SolutionLoadError(f"{manifest_path} 的 {field} 必须是布尔值")
     return value
 
 

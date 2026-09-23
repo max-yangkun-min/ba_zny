@@ -481,7 +481,7 @@ def stub_agent_session(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     created: list[str] = []
 
-    async def fake(*, engine, record, user_id, intent=None):  # noqa: ANN001, ANN202
+    async def fake(*, engine, record, user_id, bearer_token, intent=None):  # noqa: ANN001, ANN202
         # 每次调用都是一个新会话——同一款智能体拉多个时，每个实例有自己的运行
         # 现场，不共用。按 record.id 生成会造出"两个实例共用一个会话"的假象。
         session_id = f"sess_{record.id}_{len(created)}"

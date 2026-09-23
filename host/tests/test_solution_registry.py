@@ -3,7 +3,11 @@ from pathlib import Path
 
 import pytest
 
-from blade_agent.host.solutions import SolutionLoadError, SolutionNotFound, SolutionRegistry
+from blade_agent.host.solutions import (
+    SolutionLoadError,
+    SolutionNotFound,
+    SolutionRegistry,
+)
 from blade_agent.host.solutions.prompt_renderer import SolutionRenderContext, render
 
 
@@ -60,7 +64,9 @@ def test_scan_builtin_registers_skill_editor_without_default() -> None:
     with pytest.raises(SolutionNotFound):
         registry.get("default")
     assert registry.get("skill_editor").layout_type == "skill-editor"
-    assert registry.get("skill_editor").initial_message == "请开始引导我创建一个 skill。"
+    assert (
+        registry.get("skill_editor").initial_message == "请开始引导我创建一个 skill。"
+    )
     assert registry.get("general_chat").discoverable is False
     assert registry.get("general_chat").skill_tools_enabled is True
     assert registry.list_invalid() == {}
@@ -71,12 +77,16 @@ def test_scan_builtin_registers_skill_editor_without_default() -> None:
 def test_missing_required_builtin_solution_fails_startup(monkeypatch) -> None:
     monkeypatch.setattr(SolutionRegistry, "scan", lambda *args, **kwargs: None)
 
-    with pytest.raises(SolutionLoadError, match="required builtin solution 'general_chat'"):
+    with pytest.raises(
+        SolutionLoadError, match="内置 Solution 'general_chat' 加载失败"
+    ):
         SolutionRegistry.scan_builtin(skill_registry=FakeSkillRegistry())
 
 
 def test_builtin_skill_editor_prompt_guides_skill_creation() -> None:
-    solution = SolutionRegistry.scan_builtin(skill_registry=FakeSkillRegistry()).get("skill_editor")
+    solution = SolutionRegistry.scan_builtin(skill_registry=FakeSkillRegistry()).get(
+        "skill_editor"
+    )
 
     prompt = render(
         solution.compiled_template,
@@ -98,7 +108,6 @@ def test_builtin_skill_editor_prompt_guides_skill_creation() -> None:
     assert "develop-skill" in prompt
     assert "skill_data/SKILL.md" in prompt
     assert "`SKILL.md` 必须严格遵循格式规范" in prompt
-
 
 
 def test_missing_manifest_reports_path_and_filename(tmp_path: Path) -> None:
@@ -198,10 +207,12 @@ def test_agents_prompt_file_is_optional(tmp_path: Path) -> None:
     assert prompt == ""
 
 
-def test_imported_skills_must_exist(tmp_path: Path) -> None:
-    _write_solution(tmp_path, "broken", manifest_extra="imported_skills:\n  - org/missing")
+def test_imported_skills_are_resolved_when_session_is_created(tmp_path: Path) -> None:
+    _write_solution(
+        tmp_path, "remote", manifest_extra="imported_skills:\n  - org/remote"
+    )
     registry = SolutionRegistry()
 
     registry.scan(tmp_path, skill_registry=FakeSkillRegistry())
 
-    assert "org/missing" in registry.list_invalid()["broken"]
+    assert registry.get("remote").imported_skills == ("org/remote",)

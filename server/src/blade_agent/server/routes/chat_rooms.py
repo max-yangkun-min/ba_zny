@@ -376,13 +376,14 @@ def list_agent_candidates(
 async def add_agent_member(
     room_id: str,
     payload: AddAgentMemberRequest,
-    user_id: str = Depends(get_current_user_id),
+    auth: AuthenticatedUser = Depends(get_current_auth),
 ) -> dict[str, Any]:
     """把自己的一个 blade-agent 拉进房间，并为它在这个房间开一个会话。
 
     会话是它的运行现场，**不通过房间暴露**（成员视图里没有 session_id）。房间只
     记录谁说了什么。
     """
+    user_id = auth.user_id
     _require_member(room_id, user_id)
     if payload.agent_ref == GENERAL_BLADEAI_AGENT_ID:
         # 通用助手没有数据库记录，用一条等价的合成记录走完全相同的建会话路径。
@@ -410,7 +411,7 @@ async def add_agent_member(
     # （例如"用户文件目录尚未就绪"→503）。裹一层笼统的 500 只会把可诊断的信息
     # 吞掉，让人对着"建立运行现场失败"猜半天。
     session_id, _ = await create_agent_record_session(
-        engine=get_engine(), record=record, user_id=user_id
+        engine=get_engine(), record=record, user_id=user_id, bearer_token=auth.token
     )
 
     try:

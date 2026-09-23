@@ -18,7 +18,6 @@ from blade_agent.server.deps import (
     get_agent_biz_role_store,
     get_agent_platform_service,
     get_current_auth,
-    get_current_user_id,
     get_engine,
     get_socketio_server,
 )
@@ -845,8 +844,9 @@ def delete_prod_agent(
 async def start_prod_agent_session(
     record_id: str,
     background_tasks: BackgroundTasks,
-    user_id: str = Depends(get_current_user_id),
+    auth: AuthenticatedUser = Depends(get_current_auth),
 ) -> dict[str, Any]:
+    user_id = auth.user_id
     if record_id == GENERAL_BLADEAI_AGENT_ID:
         raise HTTPException(422, "bladeai通用助手不支持从此处发起会话")
     engine = get_engine()
@@ -856,7 +856,7 @@ async def start_prod_agent_session(
         raise HTTPException(404, f"prod agent not found: {record_id}") from exc
 
     session_id, route_solution_id = await create_agent_record_session(
-        engine=engine, record=record, user_id=user_id
+        engine=engine, record=record, user_id=user_id, bearer_token=auth.token
     )
     background_tasks.add_task(
         broadcast_session_created,

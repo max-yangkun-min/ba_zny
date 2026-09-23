@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -571,6 +572,94 @@ def test_agent_task_create_returns_todo_and_queues_run(
     assert payload["active_run_id"] == scheduled[0].id
 
 
+@pytest.mark.parametrize(
+    ("solution_id", "imported_skills"),
+    [
+        ("chat", ("org/skill",)),
+        ("org/chat", ("org/skill",)),
+        ("org/plain", ()),
+    ],
+)
+def test_agent_task_saves_owner_credential_before_queuing_imported_skill(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    solution_id: str,
+    imported_skills: tuple[str, ...],
+) -> None:
+    client = _make_client(tmp_path)
+    project_id = client.post(
+        "/api/agent-board/projects",
+        headers=_auth(),
+        json={
+            "name": "Imported Skill Task",
+            "description": "",
+            "workspace_path": "/root/imported-skill-task",
+            "create_mode": "blank",
+        },
+    ).json()["id"]
+    events: list[str] = []
+    solution = SimpleNamespace(imported_skills=imported_skills, roles=())
+
+    def get_solution(_id: str) -> SimpleNamespace:
+        if solution_id.startswith("org/"):
+            raise agent_board_routes.SolutionNotFound(_id)
+        return solution
+
+    def resolve_solution(_id: str) -> tuple[SimpleNamespace, bool]:
+        assert _id == solution_id
+        return solution, False
+
+    def release_solution(staged: SimpleNamespace) -> None:
+        assert staged is solution
+        events.append("release")
+
+    monkeypatch.setattr(
+        agent_board_routes,
+        "get_engine",
+        lambda: SimpleNamespace(
+            solution_registry=SimpleNamespace(get=get_solution),
+            solution_for_new_session=resolve_solution,
+            release_staged_solution=release_solution,
+        ),
+    )
+
+    async def resolve_pat(user_id: str, *, bearer_token: str | None) -> str:
+        assert user_id == "u1"
+        assert bearer_token == token
+        events.append("pat")
+        return "hub-pat"
+
+    monkeypatch.setattr(
+        agent_board_routes, "get_registry_pat_for_user_async", resolve_pat
+    )
+    monkeypatch.setattr(
+        task_run_routes,
+        "schedule_task_run",
+        lambda _run: events.append("dispatch"),
+    )
+    headers = _auth()
+    token = headers["Authorization"].removeprefix("Bearer ")
+
+    response = client.post(
+        f"/api/agent-board/projects/{project_id}/board-tasks",
+        headers=headers,
+        json={
+            "title": "生成报告",
+            "assignee_type": "agent",
+            "assignee_name": "default",
+            "solution_id": solution_id,
+            "biz_role_id": "default",
+        },
+    )
+
+    assert response.status_code == 200
+    assert events == (
+        (["release"] if solution_id.startswith("org/") else [])
+        + (["pat"] if imported_skills else [])
+        + ["dispatch"]
+    )
+
+
 def test_human_task_does_not_create_execution_run(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -670,6 +759,8 @@ def test_human_task_uses_project_runtime_binding(
         assignee_type="user",
         assignee_name="user-u1",
         assignee_user_id="u1",
+        solution_id="customer/chat",
+        biz_role_id="default",
     )
     project_runtime = ProjectRuntime(
         runtime_type="sandbox",
@@ -699,12 +790,18 @@ def test_human_task_uses_project_runtime_binding(
         def create_session(self, **kwargs: object) -> str:
             assert kwargs["workspace_path"] == project.workspace_path
             assert kwargs["materialize_workspace"] is True
+            assert kwargs["registry_token"] == "user-hub-token"
             hook = kwargs["pre_workspace_hook"]
             assert callable(hook)
             hook("human-session", tmp_path)
             return "human-session"
 
     monkeypatch.setattr(agent_board_routes, "project_runtime", fake_project_runtime)
+    monkeypatch.setattr(
+        agent_board_routes,
+        "get_registry_pat_for_user",
+        lambda _user_id, *, bearer_token: "user-hub-token" if bearer_token else None,
+    )
     monkeypatch.setattr(
         agent_board_routes,
         "default_project_runtime",

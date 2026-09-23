@@ -54,6 +54,7 @@ from blade_agent.host.sandbox.listener_probe import (
 from blade_agent.host.solutions import (
     BuiltinSolutionRef,
     CorruptedSessionError,
+    CreateFromSessionSnapshot,
     CreateWithLatestSolution,
     CreateWithSolutionPackage,
     HubSolutionRef,
@@ -292,18 +293,18 @@ class CreateSessionRequest(BaseModel):
     @model_validator(mode="after")
     def validate_top_level_ids(self) -> CreateSessionRequest:
         if self.solution_ref and self.solution_id:
-            raise ValueError("solution_ref and solution_id are mutually exclusive")
+            raise ValueError("solution_ref 和 solution_id 不能同时填写")
         if self.solution_id and self.template_id:
-            raise ValueError("solution_id and template_id are mutually exclusive")
+            raise ValueError("solution_id 和 template_id 不能同时填写")
         if self.solution_ref and self.template_id:
-            raise ValueError("solution_ref and template_id are mutually exclusive")
+            raise ValueError("solution_ref 和 template_id 不能同时填写")
         if (
             self.solution_id
             and self.solution_id
             not in (GENERAL_CHAT_SOLUTION_ID, TemplateId.DEFAULT.value)
             and self.primary_skill_id
         ):
-            raise ValueError("solution_id and primary_skill_id are mutually exclusive")
+            raise ValueError("solution_id 和 primary_skill_id 不能同时填写")
         if self.session_solution_asset_id:
             if (
                 self.solution_id
@@ -311,28 +312,28 @@ class CreateSessionRequest(BaseModel):
                 or self.solution_snapshot_session_id
             ):
                 raise ValueError(
-                    "session_solution_asset_id and other Solution inputs are mutually exclusive"
+                    "session_solution_asset_id 不能与其他 Solution 参数同时填写"
                 )
             if self.template_id:
                 raise ValueError(
-                    "session_solution_asset_id and template_id are mutually exclusive"
+                    "session_solution_asset_id 和 template_id 不能同时填写"
                 )
             if self.primary_skill_id:
                 raise ValueError(
-                    "session_solution_asset_id and primary_skill_id are mutually exclusive"
+                    "session_solution_asset_id 和 primary_skill_id 不能同时填写"
                 )
         if self.solution_snapshot_session_id:
             if self.solution_id or self.solution_ref:
                 raise ValueError(
-                    "solution_snapshot_session_id and Solution reference are mutually exclusive"
+                    "solution_snapshot_session_id 不能与其他 Solution 引用同时填写"
                 )
             if self.template_id:
                 raise ValueError(
-                    "solution_snapshot_session_id and template_id are mutually exclusive"
+                    "solution_snapshot_session_id 和 template_id 不能同时填写"
                 )
             if self.primary_skill_id:
                 raise ValueError(
-                    "solution_snapshot_session_id and primary_skill_id are mutually exclusive"
+                    "solution_snapshot_session_id 和 primary_skill_id 不能同时填写"
                 )
         if self.biz_role_id and not (
             self.solution_id
@@ -341,7 +342,7 @@ class CreateSessionRequest(BaseModel):
             or self.solution_snapshot_session_id
         ):
             raise ValueError(
-                "biz_role_id requires a Solution reference or temporary upload"
+                "填写 biz_role_id 时，必须提供 Solution 引用或临时上传的 Solution"
             )
         return self
 
@@ -947,6 +948,25 @@ class _ResolvedSessionSolution:
     staged_solution: Solution | None = None
 
 
+def _session_solution_imports_skills(resolved: _ResolvedSessionSolution) -> bool:
+    if resolved.session_input is None or isinstance(
+        resolved.session_input, CreateFromSessionSnapshot
+    ):
+        return False
+    package = resolved.staged_solution or getattr(
+        resolved.session_input, "solution", None
+    )
+    if package is None:
+        return False
+    if getattr(package, "imported_skills", ()):
+        return True
+    role_id = resolved.biz_role_id or "default"
+    return any(
+        role.id == role_id and getattr(role, "imported_skills", ())
+        for role in package.roles
+    )
+
+
 async def _release_staged_solution(engine: Any, solution: Solution | None) -> None:
     if solution is None:
         return
@@ -963,13 +983,13 @@ def _validate_formal_solution_role(
 ) -> str | None:
     available_roles = _available_solution_roles(engine, user_id, solution)
     if not available_roles:
-        raise HTTPException(403, "No available BizRole for this solution")
+        raise HTTPException(403, "当前 Solution 没有可用角色")
     if requested_role_id is None and len(available_roles) == 1:
         return available_roles[0].id
     if requested_role_id is None:
-        raise HTTPException(422, "biz_role_id is required for this solution")
+        raise HTTPException(422, "当前 Solution 必须填写 biz_role_id")
     if requested_role_id not in {role.id for role in available_roles}:
-        raise HTTPException(403, "BizRole is not available for this user")
+        raise HTTPException(403, "当前用户无权使用该角色")
     return requested_role_id
 
 
@@ -982,13 +1002,13 @@ def _validate_snapshot_solution_role(
     if roles and requested_role_id is None and len(roles) == 1:
         return roles[0].id
     if roles and requested_role_id is None:
-        raise HTTPException(422, "biz_role_id is required for this solution")
+        raise HTTPException(422, "当前 Solution 必须填写 biz_role_id")
     if (
         requested_role_id is not None
         and available_role_ids
         and requested_role_id not in available_role_ids
     ):
-        raise HTTPException(422, "BizRole does not exist in this solution")
+        raise HTTPException(422, "当前 Solution 中不存在该角色")
     return requested_role_id
 
 
@@ -1087,8 +1107,10 @@ def _validate_group_runtime(group_id: str | None, runtime_type: str) -> None:
 
 @router.post("")
 async def create_session(
-    body: CreateSessionRequest, user_id: str = Depends(get_current_user_id)
+    body: CreateSessionRequest,
+    auth: AuthenticatedUser = Depends(get_current_auth),
 ):
+    user_id = auth.user_id
     engine = get_engine()
     if body.chat_group_id is not None:
         group_store = getattr(engine, "_chat_group_store", None)
@@ -1140,6 +1162,8 @@ async def create_session(
         }
         if resolved_solution.session_input is not None:
             create_kwargs["solution_input"] = resolved_solution.session_input
+        if _session_solution_imports_skills(resolved_solution):
+            create_kwargs["registry_token"] = await _registry_token(auth)
         memory_enabled = body.memory_enabled
         if memory_enabled is None:
             pref = get_user_db().get_preference(user_id, "memory.enabled")
@@ -1346,16 +1370,16 @@ def get_session_solution_file(
     session = _get_readable_session(engine, session_id, user_id)
     solution = engine.get_session_solution(session_id)
     if solution is None:
-        raise HTTPException(404, "session solution not found")
+        raise HTTPException(404, "找不到会话的 Solution")
     candidate = Path(file_path)
     if candidate.is_absolute():
-        raise HTTPException(422, "solution file path must be relative")
+        raise HTTPException(422, "Solution 文件路径必须是相对路径")
     resolved = (solution.source_dir / candidate).resolve()
     try:
         relative_path = resolved.relative_to(solution.source_dir.resolve()).as_posix()
     except ValueError as exc:
         raise HTTPException(
-            422, "solution file path must stay within the solution"
+            422, "Solution 文件路径不能超出 Solution 目录"
         ) from exc
     if getattr(session, "user_id", None) != user_id:
         navigation_path = "workspace-nav.json"
@@ -1378,9 +1402,9 @@ def get_session_solution_file(
         except ValueError:
             pass
         if relative_path not in public_paths:
-            raise HTTPException(403, "Access denied")
+            raise HTTPException(403, "无权访问该文件")
     if not resolved.is_file():
-        raise HTTPException(404, f"solution file not found: {file_path}")
+        raise HTTPException(404, f"找不到 Solution 文件：{file_path}")
     media_type = "application/json" if resolved.suffix == ".json" else "text/plain"
     return PlainTextResponse(
         resolved.read_text(encoding="utf-8"), media_type=media_type

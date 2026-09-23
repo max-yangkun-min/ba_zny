@@ -241,7 +241,8 @@ async def _dispatch_task_run(run_id: int) -> None:
     # 继续跟设计智能体聊。所以它建的是一条前台会话，标题也直接用任务标题——
     # 「看板任务 - 」那个前缀是给围观后台执行用的（同 start_board_task 的人工接管）。
     foreground = _is_elite_design_run(run)
-    session_id = engine.create_session(
+    session_id = await asyncio.to_thread(
+        engine.create_session,
         intent=task.title if foreground else f"看板任务 - {task.title}",
         user_id=project.user_id,
         solution_id=run.solution_id or None,

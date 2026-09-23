@@ -732,6 +732,12 @@ class Engine(
         """Server 组合层注入:按 user_id 解析持久 PAT(Host 不得反向依赖 Server)。"""
         self._account_pat_resolver = resolver
 
+    def set_solution_import_token_resolver(
+        self, resolver: Callable[[str], str | None] | None
+    ) -> None:
+        """Resolve a user's saved Hub token for session creation without a request."""
+        self._solution_import_token_resolver = resolver
+
     def set_connected_computers_resolver(
         self, resolver: Callable[[str], str | None] | None
     ) -> None:

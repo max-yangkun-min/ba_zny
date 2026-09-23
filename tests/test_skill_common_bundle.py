@@ -6,6 +6,8 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from blade_agent.host.skills import SkillRegistry
 from blade_agent.host.skills.loader import find_tools_py, load_langchain_tools
 from tests._helpers import make_skill_disk_path
@@ -105,6 +107,7 @@ def test_download_skill_extracts_new_zip_format_with_common(
             "zip_skill/SKILL.md",
             "---\nname: orgZ/zip_skill\ndescription: zip 技能\n---\nbody\n",
         )
+        zf.writestr("other_skill/SKILL.md", "---\nname: orgZ/other_skill\n---\n")
 
     class FakeResponse:
         content = buffer.getvalue()
@@ -129,6 +132,34 @@ def test_download_skill_extracts_new_zip_format_with_common(
         "VALUE = 'zip-common'\n"
     )
     assert (cache_root / make_skill_disk_path("orgZ", "zip_skill") / "SKILL.md").is_file()
+    assert not (cache_root / make_skill_disk_path("orgZ", "other_skill")).exists()
+
+
+def test_download_skill_does_not_fall_back_from_full_id_to_short_name(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source_root = tmp_path / "empty-source"
+    source_root.mkdir()
+    requested_urls: list[str] = []
+
+    class MissingResponse:
+        def raise_for_status(self) -> None:
+            raise RuntimeError("Skill not found")
+
+    def fake_httpx_get(url: str, *args: Any, **kwargs: Any) -> MissingResponse:
+        del args, kwargs
+        requested_urls.append(url)
+        return MissingResponse()
+
+    monkeypatch.setattr("blade_agent.host.skills.registry.httpx.get", fake_httpx_get)
+    registry = SkillRegistry(source_root, registry_url="https://skills.example")
+
+    assert registry.download_skill("orgZ/zip_skill", tmp_path / "downloaded") is None
+
+    assert requested_urls == [
+        "https://skills.example/api/skills/orgZ/zip_skill/download"
+    ]
 
 
 def test_common_python_imports_are_isolated_between_orgs(tmp_path: Path) -> None:

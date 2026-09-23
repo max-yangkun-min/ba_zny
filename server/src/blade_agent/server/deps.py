@@ -514,6 +514,7 @@ def init_deps(
     engine.set_account_pat_resolver(
         lambda user_id: get_registry_pat_for_user_async(user_id)
     )
+    engine.set_solution_import_token_resolver(get_registry_pat_for_user)
     mark_stage("engine_construct")
     engine._pending_user_message_drainer = lambda sid: (
         lambda: drain_pending_user_messages(sid)

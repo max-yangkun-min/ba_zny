@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.resources as resources
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +17,7 @@ from .ref import (
     SolutionRef,
     solution_ref_manifest_id,
 )
-from .skill_sync import _iter_skill_dirs, resolve_local_skill_dir
+from .skill_snapshot import _iter_skill_dirs, resolve_local_skill_dir
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +56,7 @@ class SolutionRegistry:
                 reason = registry.list_invalid().get(solution_id)
                 suffix = f": {reason}" if reason else ""
                 raise SolutionLoadError(
-                    f"required builtin solution {solution_id!r} failed to load{suffix}"
+                    f"必需的内置 Solution {solution_id!r} 加载失败{suffix}"
                 ) from exc
         return registry
 
@@ -109,10 +110,10 @@ class SolutionRegistry:
         except KeyError as exc:
             if solution_id in self._invalid_solutions:
                 raise SolutionNotFound(
-                    f"solution {solution_id!r} is invalid: "
+                    f"Solution {solution_id!r} 无效："
                     f"{self._invalid_solutions[solution_id]}"
                 ) from exc
-            raise SolutionNotFound(f"solution {solution_id!r} not found") from exc
+            raise SolutionNotFound(f"找不到 Solution {solution_id!r}") from exc
 
     def list_all(self) -> list[Solution]:
         return sorted(self._solutions.values(), key=lambda solution: solution.id)
@@ -163,7 +164,7 @@ class SolutionRegistry:
     ) -> Solution:
         """严格加载会话快照，同时以显式 ID 代替目录名校验。"""
         if not snapshot_dir.is_dir():
-            raise SolutionNotFound(f"solution {solution_id!r} not found")
+            raise SolutionNotFound(f"找不到 Solution {solution_id!r}")
         try:
             solution = self._load_solution(
                 snapshot_dir,
@@ -174,11 +175,11 @@ class SolutionRegistry:
             )
         except Exception as exc:
             raise SolutionNotFound(
-                f"solution {solution_id!r} snapshot is invalid: {exc}"
+                f"Solution {solution_id!r} 的快照无效：{exc}"
             ) from exc
         if solution.id != solution_id:
             raise SolutionNotFound(
-                f"solution {solution_id!r} snapshot contains {solution.id!r}"
+                f"Solution {solution_id!r} 的快照包含不匹配的 ID {solution.id!r}"
             )
         return solution
 
@@ -202,26 +203,26 @@ class SolutionRegistry:
         expected_dir_name = resolved_ref.name if resolved_ref is not None else manifest.id
         if require_matching_dir_name and solution_dir.name != expected_dir_name:
             raise SolutionLoadError(
-                f"{solution_dir / 'solution.yaml'} id {manifest.id!r} must match "
-                f"package name {expected_dir_name!r}"
+                f"{solution_dir / 'solution.yaml'} 的 id {manifest.id!r} "
+                f"必须与包名称 {expected_dir_name!r} 一致"
             )
         if (
             resolved_ref is not None
             and manifest.id != solution_ref_manifest_id(resolved_ref)
         ):
             raise SolutionLoadError(
-                f"{solution_dir / 'solution.yaml'} id {manifest.id!r} must equal "
+                f"{solution_dir / 'solution.yaml'} 的 id {manifest.id!r} 必须等于 "
                 f"{solution_ref_manifest_id(resolved_ref)!r}",
                 field="id",
                 value=manifest.id,
                 allowed=(solution_ref_manifest_id(resolved_ref),),
             )
         if validate_imported_skills:
-            _validate_imported_skills(manifest.imported_skills, skill_registry)
+            _validate_imported_skills(manifest.imported_skills)
         roles = _load_roles(solution_dir, manifest.roles)
         if validate_imported_skills:
             for role in roles:
-                _validate_imported_skills(role.imported_skills, skill_registry)
+                _validate_imported_skills(role.imported_skills)
         _validate_local_skill_refs(solution_dir, roles, manifest_version=manifest.manifest_version)
         validate_prefill_skills(manifest.imported_skills, roles)
         _validate_skill_collisions(solution_dir, manifest.imported_skills, roles)
@@ -288,14 +289,14 @@ def _load_roles(
         setup_dir = (solution_dir / "roles" / role_manifest.id).resolve()
         if not setup_dir.is_dir():
             raise SolutionLoadError(
-                f"{solution_dir / 'solution.yaml'} role {role_manifest.id!r} "
-                f"requires directory roles/{role_manifest.id}"
+                f"{solution_dir / 'solution.yaml'} 的角色 {role_manifest.id!r} "
+                f"缺少目录 roles/{role_manifest.id}"
             )
         loaded_manifest = load_role_manifest(setup_dir)
         if loaded_manifest.id != role_manifest.id:
             raise SolutionLoadError(
-                f"{setup_dir / 'role.yaml'} id {loaded_manifest.id!r} "
-                f"must match roles entry {role_manifest.id!r}"
+                f"{setup_dir / 'role.yaml'} 的 id {loaded_manifest.id!r} "
+                f"必须与 roles 中的 {role_manifest.id!r} 一致"
             )
         role_manifest = loaded_manifest
         prompt_path = setup_dir / "AGENTS.md.j2"
@@ -329,28 +330,18 @@ def validate_prefill_skills(
         unknown = [skill_id for skill_id in role.prefill_skills if skill_id not in visible]
         if unknown:
             raise SolutionLoadError(
-                f"role {role.id!r} prefill_skills contains skills not visible to the role: "
+                f"角色 {role.id!r} 的 prefill_skills 包含该角色不可见的技能："
                 f"{', '.join(unknown)}"
             )
 
 
-def _validate_imported_skills(imported_skills: tuple[str, ...], skill_registry: Any | None) -> None:
-    if not imported_skills:
-        return
-    if skill_registry is None:
-        raise SolutionLoadError("imported_skills requires a SkillRegistry")
+def _validate_imported_skills(imported_skills: tuple[str, ...]) -> None:
     for skill_id in imported_skills:
-        if hasattr(skill_registry, "has"):
-            if skill_registry.has(skill_id):
-                continue
-            raise SolutionLoadError(f"imported_skills: {skill_id} not in registry")
-        if hasattr(skill_registry, "get"):
-            try:
-                skill_registry.get(skill_id)
-                continue
-            except KeyError:
-                raise SolutionLoadError(f"imported_skills: {skill_id} not in registry") from None
-        raise SolutionLoadError("skill_registry must provide has() or get()")
+        parts = skill_id.split("/")
+        if len(parts) != 2 or any(
+            re.fullmatch(r"[A-Za-z0-9][\w.-]*", part) is None for part in parts
+        ):
+            raise SolutionLoadError(f"Blade Hub Skill ID 不合法：{skill_id!r}")
 
 
 def _validate_local_skill_refs(
@@ -362,8 +353,8 @@ def _validate_local_skill_refs(
     for role in roles:
         if manifest_version >= 3 and (role.setup_dir / "skills").exists():
             raise SolutionLoadError(
-                f"{role.setup_dir / 'skills'} is not supported in manifest_version 3; "
-                "move skills to solution/skills and reference them with local_skills"
+                f"manifest_version 为 3 时不支持 {role.setup_dir / 'skills'}；"
+                "请将技能移到 solution/skills，并通过 local_skills 引用"
             )
         for skill_id in role.local_skills:
             _validate_relative_skill_id(skill_id, solution_dir / "roles" / role.id / "role.yaml")
@@ -371,14 +362,14 @@ def _validate_local_skill_refs(
             if not (resolve_local_skill_dir(solution_dir / "skills", skill_id) / "SKILL.md").is_file():
                 raise SolutionLoadError(
                     f"{solution_dir / 'roles' / role.id / 'role.yaml'} local_skills: "
-                    f"{skill_id} not found in solution skills"
+                    f"在 Solution 技能目录中找不到 {skill_id}"
                 )
 
 
 def _validate_relative_skill_id(skill_id: str, source: Path) -> None:
     path = Path(skill_id)
     if path.is_absolute() or ".." in path.parts:
-        raise SolutionLoadError(f"{source} local_skills contains invalid skill id {skill_id!r}")
+        raise SolutionLoadError(f"{source} 的 local_skills 包含不合法的技能 ID {skill_id!r}")
 
 
 def _validate_skill_collisions(
@@ -403,5 +394,5 @@ def _validate_skill_collisions(
 
 def _add_skill_name(name: str, seen: set[str], solution_dir: Path) -> None:
     if name in seen:
-        raise SolutionLoadError(f"{solution_dir} has skill path conflict for {name!r}")
+        raise SolutionLoadError(f"{solution_dir} 中的技能路径 {name!r} 冲突")
     seen.add(name)

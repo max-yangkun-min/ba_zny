@@ -60,6 +60,7 @@ from ._solution_test_session import (
     reset_solution_test_state,
     resolve_test_biz_role_id,
     resync_test_session_solution,
+    solution_imports_skills,
 )
 from ._solution_skill_import import (
     _register_bladehub_skill,
@@ -73,6 +74,12 @@ from ._solution_graph import (
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 
 log = logging.getLogger(__name__)
+
+
+def _user_hub_token(auth: AuthenticatedUser) -> str | None:
+    return get_registry_pat_for_user(
+        auth.user_id, bearer_token=auth.token
+    ) or auth.token
 
 
 # ---------------------------------------------------------------------------
@@ -397,7 +404,7 @@ def create_solution_test_session(
     session_id: str,
     body: dict,
     background_tasks: BackgroundTasks,
-    user_id: str = Depends(get_current_user_id),
+    auth: AuthenticatedUser = Depends(get_current_auth),
 ) -> dict:
     """创建一个跟正常 solution 完全等价的"临时"测试会话。
 
@@ -421,6 +428,7 @@ def create_solution_test_session(
     body 字段:
     - ``biz_role_id``: 可选;未传时默认取第一个角色。多角色 solution 建议显式传。
     """
+    user_id = auth.user_id
     requested_biz_role_id = body.get("biz_role_id") if isinstance(body, dict) else None
     if isinstance(requested_biz_role_id, str):
         requested_biz_role_id = requested_biz_role_id.strip() or None
@@ -461,15 +469,21 @@ def create_solution_test_session(
 
         # 3. 直接走 engine 的标准 solution-bound 流程:
         # - 写 session-setup snapshot(里面装 AGENTS.md.j2 的 prompt)
-        # - sync_solution_skills 把 Solution 的 skill 复制到 test session
+        # - materialize_solution_skills 把 Solution 的 skill 准备到 test session
         # - _run_solution_init 跑 Solution 的 init 脚本
         # session_solution 走 session-local lookup,reload 不会丢。
+        registry_kwargs = (
+            {"registry_token": _user_hub_token(auth)}
+            if solution_imports_skills(solution, biz_role_id)
+            else {}
+        )
         test_session_id = engine.create_session(
             intent=f"Solution Test for {source_session_id}",
             user_id=user_id,
             biz_role_id=biz_role_id,
             pre_workspace_hook=copy_solution_name_before_setup,
             session_solution=solution,
+            **registry_kwargs,
         )
 
         # 重要：engine.create_session() 内部会执行 Solution 的 init/run.sh，
@@ -514,8 +528,9 @@ def create_solution_test_session(
 def reset_solution_test(
     session_id: str,
     body: dict,
-    user_id: str = Depends(get_current_user_id),
+    auth: AuthenticatedUser = Depends(get_current_auth),
 ) -> dict[str, bool]:
+    user_id = auth.user_id
     engine = get_engine()
     _get_owned_session(engine, session_id, user_id)
     source_session_id = body.get("source_session_id")
@@ -532,8 +547,7 @@ def reset_solution_test(
             new_role_id.strip(), encoding="utf-8"
         )
 
-    success = reset_solution_test_state(engine, session_id)
-    if success and source_session_id:
+    if source_session_id:
         source_sandbox = engine.get_session_sandbox(source_session_id).resolve()
         test_sandbox = engine.get_session_sandbox(session_id).resolve()
         success = copy_solution_name_to_test_session(
@@ -545,16 +559,23 @@ def reset_solution_test(
                 engine=engine,
                 test_session_id=session_id,
                 source_sandbox=source_sandbox,
+                registry_token_resolver=lambda: _user_hub_token(auth),
             )
-    return {"success": success}
+        if not success:
+            return {"success": False}
+        # The replacement swaps the Skill snapshot after every download succeeds.
+        # Reset only history so a failed download leaves the old session usable.
+        return {"success": reset_solution_test_state(engine, session_id, clear_skills=False)}
+    return {"success": reset_solution_test_state(engine, session_id)}
 
 
 @router.post("/{session_id}/init-solution-test")
 def init_solution_test(
     session_id: str,
     body: dict,
-    user_id: str = Depends(get_current_user_id),
+    auth: AuthenticatedUser = Depends(get_current_auth),
 ) -> dict[str, bool]:
+    user_id = auth.user_id
     source_session_id = body.get("source_session_id")
     if not source_session_id:
         raise HTTPException(400, "source_session_id required")
@@ -584,6 +605,7 @@ def init_solution_test(
                 engine=engine,
                 test_session_id=session_id,
                 source_sandbox=source_sandbox,
+                registry_token_resolver=lambda: _user_hub_token(auth),
             )
         return {"success": success}
     except Exception as exc:

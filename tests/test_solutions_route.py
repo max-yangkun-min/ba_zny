@@ -4,7 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI, HTTPException
+from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
@@ -14,7 +14,13 @@ from blade_agent.host.solutions import (
     SessionSolutionIdentity,
 )
 from blade_agent.server.auth import AuthenticatedUser
-from blade_agent.server.routes import sessions, sessions_files, solution_layouts, solutions
+from blade_agent.server.routes import (
+    sessions,
+    sessions_files,
+    solution_layouts,
+    solution_name,
+    solutions,
+)
 from blade_agent.server.routes._solution_test_session import (
     resync_test_session_solution,
 )
@@ -76,6 +82,7 @@ def test_resync_solution_test_session_uses_durable_engine_rebind(
     (source_sandbox / "solution_name").mkdir(parents=True)
     solution = SimpleNamespace(
         id="draft-demo",
+        imported_skills=("org/ppt",),
         roles=(SimpleNamespace(id="default"),),
     )
     replacement: dict[str, object] = {}
@@ -96,18 +103,21 @@ def test_resync_solution_test_session_uses_durable_engine_rebind(
             *,
             solution_identity,
             biz_role_id: str | None,
+            registry_token: str | None,
         ) -> None:
             replacement.update(
                 session_id=session_id,
                 solution=replacement_solution,
                 solution_identity=solution_identity,
                 biz_role_id=biz_role_id,
+                registry_token=registry_token,
             )
 
     assert resync_test_session_solution(
         engine=_Engine(),
         test_session_id="test-session",
         source_sandbox=source_sandbox,
+        registry_token_resolver=lambda: "user-hub-token",
     )
     assert replacement["session_id"] == "test-session"
     assert replacement["solution"] is solution
@@ -115,6 +125,87 @@ def test_resync_solution_test_session_uses_durable_engine_rebind(
     assert isinstance(identity, SessionSolutionIdentity)
     assert identity.source_ref is None
     assert replacement["biz_role_id"] == "default"
+    assert replacement["registry_token"] == "user-hub-token"
+
+
+def test_create_solution_test_session_passes_import_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source_sandbox = tmp_path / "source"
+    test_sandbox = tmp_path / "test"
+    (source_sandbox / "solution_name").mkdir(parents=True)
+    test_sandbox.mkdir()
+    solution = SimpleNamespace(
+        id="draft-demo",
+        imported_skills=("org/ppt",),
+        roles=(SimpleNamespace(id="default", imported_skills=()),),
+    )
+    received: dict[str, object] = {}
+
+    class _Engine:
+        def get_session_sandbox(self, session_id: str) -> Path:
+            return source_sandbox if session_id == "source" else test_sandbox
+
+        def create_session(self, **kwargs: object) -> str:
+            received.update(kwargs)
+            return "test"
+
+    monkeypatch.setattr(solution_name, "get_engine", _Engine)
+    monkeypatch.setattr(solution_name, "_get_owned_session", lambda *_args: None)
+    monkeypatch.setattr(
+        solution_name, "load_test_session_solution_only", lambda **_kwargs: solution
+    )
+    monkeypatch.setattr(
+        solution_name, "resolve_test_biz_role_id", lambda *_args: "default"
+    )
+    monkeypatch.setattr(
+        solution_name, "copy_solution_name_to_test_session", lambda **_kwargs: True
+    )
+    monkeypatch.setattr(
+        solution_name, "_user_hub_token", lambda _auth: "user-hub-token"
+    )
+
+    result = solution_name.create_solution_test_session(
+        "source", {}, BackgroundTasks(), auth=_auth()
+    )
+
+    assert result == {"test_session_id": "test"}
+    assert received["registry_token"] == "user-hub-token"
+
+
+def test_reset_solution_test_keeps_snapshot_when_import_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source_sandbox = tmp_path / "source"
+    test_sandbox = tmp_path / "test"
+    source_sandbox.mkdir()
+    test_sandbox.mkdir()
+    resets: list[bool] = []
+
+    class _Engine:
+        def get_session_sandbox(self, session_id: str) -> Path:
+            return source_sandbox if session_id == "source" else test_sandbox
+
+    monkeypatch.setattr(solution_name, "get_engine", _Engine)
+    monkeypatch.setattr(solution_name, "_get_owned_session", lambda *_args: None)
+    monkeypatch.setattr(
+        solution_name, "copy_solution_name_to_test_session", lambda **_kwargs: True
+    )
+    monkeypatch.setattr(
+        solution_name, "resync_test_session_solution", lambda **_kwargs: False
+    )
+    monkeypatch.setattr(
+        solution_name,
+        "reset_solution_test_state",
+        lambda _engine, _session_id, *, clear_skills=True: resets.append(clear_skills),
+    )
+
+    result = solution_name.reset_solution_test(
+        "test", {"source_session_id": "source"}, auth=_auth()
+    )
+
+    assert result == {"success": False}
+    assert resets == []
 
 
 def test_create_session_snapshot_source_is_explicit_and_exclusive() -> None:
@@ -129,7 +220,7 @@ def test_create_session_snapshot_source_is_explicit_and_exclusive() -> None:
         {"template_id": "ship_attack"},
         {"primary_skill_id": "org/skill"},
     ):
-        with pytest.raises(ValidationError, match="mutually exclusive"):
+        with pytest.raises(ValidationError, match="同时填写"):
             sessions.CreateSessionRequest(
                 solution_snapshot_session_id="source-session",
                 **conflicting,
@@ -210,7 +301,7 @@ async def test_create_session_uses_owned_session_runtime_snapshot(
             intent="new project",
             solution_snapshot_session_id="source-session",
         ),
-        user_id="user-1",
+        auth=_auth(),
     )
 
     assert result == {"session_id": "copied-session"}
@@ -240,7 +331,7 @@ async def test_rejected_hub_role_releases_staged_solution(
         lambda: SimpleNamespace(get_biz_role_whitelist=lambda *_args: None),
     )
 
-    with pytest.raises(HTTPException, match="biz_role_id is required"):
+    with pytest.raises(HTTPException, match="必须填写 biz_role_id"):
         await sessions._resolve_session_solution_input(
             engine,
             sessions.CreateSessionRequest(

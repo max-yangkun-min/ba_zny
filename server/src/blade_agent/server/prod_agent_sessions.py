@@ -9,6 +9,7 @@ biz_role 建会话、落技能、写 setup 快照、跑 init script、应用初�
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import shlex
 from dataclasses import dataclass, field
@@ -20,6 +21,7 @@ from fastapi import HTTPException
 from blade_agent.host.skills import canonical_to_disk
 from blade_agent.host.solutions import SolutionNotFound
 from blade_agent.host.solutions.constants import GENERAL_CHAT_SOLUTION_ID
+from blade_agent.server.deps import get_registry_pat_for_user_async
 
 
 def _tail_text(text: str, limit: int = 2000) -> str:
@@ -82,7 +84,7 @@ async def _run_prod_agent_init_script_impl(
         return
     runtime = getattr(engine, "_execution_runtime", None)
     if runtime is None:
-        raise HTTPException(500, "execution runtime unavailable")
+        raise HTTPException(500, "执行环境不可用")
     workspace = engine._session_manager.user_workspace(session_id)
     activate = getattr(runtime, "activate_session", None)
     ctx = (
@@ -144,6 +146,7 @@ async def create_agent_record_session(
     engine: Any,
     record: Any,
     user_id: str,
+    bearer_token: str,
     intent: str | None = None,
 ) -> tuple[str, str]:
     """按一个 AgentBizRole 建会话，返回 ``(session_id, route_solution_id)``。
@@ -159,17 +162,29 @@ async def create_agent_record_session(
     route_solution_id = solution_id or "prod_agent"
     if solution_id:
         try:
-            _ = engine.solution_registry.get(solution_id)
+            solution = engine.solution_registry.get(solution_id)
             create_kwargs["solution_id"] = solution_id
             if biz_role_id:
                 create_kwargs["biz_role_id"] = biz_role_id
+            if solution.imported_skills or any(
+                role.id == (biz_role_id or "default") and role.imported_skills
+                for role in solution.roles
+            ):
+                create_kwargs["registry_token"] = (
+                    await get_registry_pat_for_user_async(
+                        user_id, bearer_token=bearer_token
+                    )
+                    or bearer_token
+                )
         except SolutionNotFound:
             # 旁路：solution 不在本地目录时回落 general_chat，仍用 prod_agent 数据。
             create_kwargs["solution_id"] = GENERAL_CHAT_SOLUTION_ID
     else:
         create_kwargs["solution_id"] = GENERAL_CHAT_SOLUTION_ID
 
-    session_id = engine.create_session(session_intent, **create_kwargs)
+    session_id = await asyncio.to_thread(
+        engine.create_session, session_intent, **create_kwargs
+    )
     _materialize_prod_agent_skills(engine=engine, session_id=session_id, record=record)
     template_source = record.agent_template.strip()
     if template_source:

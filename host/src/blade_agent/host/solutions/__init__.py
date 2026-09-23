@@ -54,13 +54,13 @@ from .session_input import (
     CreateWithSolutionPackage,
     SessionSolutionInput,
 )
-from .skill_sync import (
+from .skill_snapshot import (
     builtin_solution_skill_generation,
     copy_session_skill_snapshot,
     preserved_session_skill_symlinks,
     remove_session_managed_skills,
     session_solution_managed_skill_paths,
-    sync_solution_skills,
+    materialize_solution_skills,
     validate_session_solution_skills,
 )
 
@@ -112,7 +112,7 @@ __all__ = [
     "solution_ref_scope_key",
     "solution_ref_to_dict",
     "solution_ref_to_json",
-    "sync_solution_skills",
+    "materialize_solution_skills",
     "builtin_solution_skill_generation",
     "validate_session_solution_skills",
     "session_solution_identity_from_dict",
