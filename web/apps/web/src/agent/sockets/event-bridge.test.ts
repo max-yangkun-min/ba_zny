@@ -474,14 +474,14 @@ describe("AgentSocket session list sync", () => {
     }
   })
 
-  it("首页连接只失效分页缓存，不额外拉取全量会话", async () => {
+  it("聊天会话页连接只失效分页缓存，不额外拉取全量会话", async () => {
     const handlers = new Map<string, (...args: unknown[]) => void>()
     const fetchAllSessions = vi.fn().mockResolvedValue(undefined)
     const invalidateQueries = vi.fn().mockResolvedValue(undefined)
     const originalFetchAllSessions = useSessionStore.getState().fetchAllSessions
     const originalQueryClient = (globalThis as { __agentQueryClient?: unknown }).__agentQueryClient
     const originalLocation = (globalThis as { location?: unknown }).location
-    ;(globalThis as { location?: unknown }).location = { pathname: "/chat" }
+    ;(globalThis as { location?: unknown }).location = { pathname: "/chat/session-1" }
     useSessionStore.setState({ fetchAllSessions })
     ;(globalThis as { __agentQueryClient?: unknown }).__agentQueryClient = { invalidateQueries, getQueriesData: vi.fn().mockReturnValue([]), setQueriesData: vi.fn() }
 
@@ -500,6 +500,52 @@ describe("AgentSocket session list sync", () => {
     } finally {
       ;(globalThis as { location?: unknown }).location = originalLocation
       useSessionStore.setState({ fetchAllSessions: originalFetchAllSessions })
+      ;(globalThis as { __agentQueryClient?: unknown }).__agentQueryClient = originalQueryClient
+    }
+  })
+
+  it("聊天页创建广播在 POST 响应前后都不会重复刷新，远端新会话只刷新分页列表", async () => {
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    const fetchAllSessions = vi.fn().mockResolvedValue(undefined)
+    const invalidateQueries = vi.fn().mockResolvedValue(undefined)
+    const originalFetchAllSessions = useSessionStore.getState().fetchAllSessions
+    const originalSessions = useSessionStore.getState().sessions
+    const originalQueryClient = (globalThis as { __agentQueryClient?: unknown }).__agentQueryClient
+    const originalLocation = (globalThis as { location?: unknown }).location
+    ;(globalThis as { location?: unknown }).location = { pathname: "/chat/session-local" }
+    useSessionStore.setState({
+      fetchAllSessions,
+      sessions: [{ id: "session-local" } as (typeof originalSessions)[number]],
+    })
+    ;(globalThis as { __agentQueryClient?: unknown }).__agentQueryClient = {
+      invalidateQueries, getQueriesData: vi.fn().mockReturnValue([]), setQueriesData: vi.fn(),
+    }
+
+    try {
+      new AgentSocket(fakeClient(async () => [], false, undefined, handlers))
+      handlers.get("session:created")?.({ session_id: "session-local" })
+      expect(fetchAllSessions).not.toHaveBeenCalled()
+      expect(invalidateQueries).not.toHaveBeenCalled()
+
+      handlers.get("session:created")?.({ session_id: "session-remote" })
+      await vi.waitFor(() => expect(invalidateQueries).toHaveBeenCalledWith({
+        queryKey: ["sessions", "home-sidebar"],
+      }))
+      expect(fetchAllSessions).not.toHaveBeenCalled()
+
+      await vi.waitFor(() => expect(invalidateQueries).toHaveBeenCalledTimes(3))
+      invalidateQueries.mockClear()
+      useSessionStore.getState().registerCreatedSession({
+        id: "session-remote",
+        intent: "",
+        status: "created",
+        created_at: "2026-09-23T00:00:00Z",
+        updated_at: "2026-09-23T00:00:00Z",
+      })
+      expect(invalidateQueries).not.toHaveBeenCalled()
+    } finally {
+      ;(globalThis as { location?: unknown }).location = originalLocation
+      useSessionStore.setState({ fetchAllSessions: originalFetchAllSessions, sessions: originalSessions })
       ;(globalThis as { __agentQueryClient?: unknown }).__agentQueryClient = originalQueryClient
     }
   })

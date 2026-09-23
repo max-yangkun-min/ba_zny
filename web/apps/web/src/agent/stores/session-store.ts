@@ -132,6 +132,15 @@ function invalidateSessionSidebarQueries() {
   invalidateChatGroupSidebarSessions()
 }
 
+/** 创建广播可能先于 POST 响应；同一会话的本地注册不应再失效一次侧栏。 */
+const createdSessionsRefreshedByEvent = new Set<string>()
+export function rememberCreatedSessionListRefresh(sessionId: string) {
+  createdSessionsRefreshedByEvent.add(sessionId)
+  if (createdSessionsRefreshedByEvent.size > 64) {
+    createdSessionsRefreshedByEvent.delete(createdSessionsRefreshedByEvent.values().next().value!)
+  }
+}
+
 /** Update loaded rows without changing the server's created_at pagination order. */
 function patchSessionSidebarQueries(sessionId: string, patch: Partial<SessionInfo>) {
   const queryClient = getQueryClient()
@@ -781,6 +790,7 @@ function registerCreatedSessionState(
   options: { fresh?: boolean } = {},
 ) {
   const fresh = options.fresh ?? true
+  const refreshedByEvent = createdSessionsRefreshedByEvent.delete(session.id)
   useChatStore.getState().setTurns(session.id, [])
   useTaskStore.getState().setTasks(session.id, [])
   set((state) => ({
@@ -795,7 +805,7 @@ function registerCreatedSessionState(
   // 集中在这里失效，而不是让每个创建会话的入口各自记得调用——新入口忘记调用
   // 就会重演"新会话不实时出现在侧栏"这个问题（PR #1769 review 意见）。
   // fresh=false 是恢复已存在的会话，服务端列表里本来就有，不需要刷新。
-  if (fresh) {
+  if (fresh && !refreshedByEvent) {
     invalidateHomeSidebarSessions()
   }
 }

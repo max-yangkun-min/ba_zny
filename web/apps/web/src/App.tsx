@@ -18,6 +18,7 @@ import { BrandingThemeProvider } from "./components/layout/BrandingThemeProvider
 import { RouteTransition } from "./components/layout/RouteTransition"
 import { UserProfileGate } from "./components/profile/UserProfileOnboarding"
 import { useAgentAppearance, usePublicConfigAutoRefresh } from "./agent/api/public-config"
+import { shouldReconcileSessions } from "./agent/lib/session-list-route"
 import { getSolutionSessionRoute } from "./components/session/session-list-utils"
 import { SettingsDialogHost } from "./components/settings/SettingsDialogHost"
 import {
@@ -266,16 +267,10 @@ function MainApp() {
 
   useEffect(() => {
     const previousPath = previousPathRef.current
-    const wasHome = previousPath === "/" || previousPath === "/chat"
-    const wasAdminPage = previousPath === "/admin" || previousPath.startsWith("/admin/")
-    const isHome = path === "/" || path === "/chat"
-    const isAdminPage = path === "/admin" || path.startsWith("/admin/")
     previousPathRef.current = path
-    const shouldReconcileSessions =
-      (wasHome && !isHome && !isAdminPage) || (wasAdminPage && !isHome && !isAdminPage)
-    if (user && shouldReconcileSessions) {
-      // 首页连接时由侧栏负责分页读取；离开首页后，依赖完整 Zustand
-      // session store 的页面需要补一次全量对账。管理页只消费自己的
+    if (user && shouldReconcileSessions(previousPath, path)) {
+      // 聊天页由侧栏负责分页读取；进入依赖完整 Zustand
+      // session store 的页面才补一次全量对账。管理页只消费自己的
       // 聚合接口，不额外触发聊天会话列表请求。
       void useSessionStore.getState().fetchAllSessions().catch(() => undefined)
     }

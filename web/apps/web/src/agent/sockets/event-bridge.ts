@@ -6,6 +6,7 @@ import { contentPreview } from "../lib/chat"
 import { dispatchBladeBridge, postToParent } from "../lib/parent-bridge"
 import { revealWorkspaceArtifact } from "../lib/artifact-reveal"
 import { resolveTextPreviewType, toSessionRelativeFilePath } from "../lib/session-file-preview"
+import { usesPagedSessionList } from "../lib/session-list-route"
 import { buildToolUiPreviewTarget, isAppDevApplicationPreview, isUiMeta } from "../lib/ui-meta"
 import {
   acceptedPostChatFollowupCompletesLatestRun,
@@ -27,6 +28,7 @@ import { useChatStore } from "../stores/chat-store"
 import { useConnectionStore } from "../stores/connection-store"
 import { useRuntimeStore } from "../stores/runtime-store"
 import {
+  rememberCreatedSessionListRefresh,
   recordLiveTurnRevision,
   setOnSessionChange,
   useSessionStore,
@@ -191,9 +193,9 @@ let sessionListRefreshPromise: Promise<void> | null = null
 let sessionListRefreshQueued = false
 let sessionListRefreshQueuedIncludeStore = false
 
-function isHomeSessionListRoute() {
+function isPagedSessionListRoute() {
   const pathname = (globalThis as { location?: { pathname?: string } }).location?.pathname
-  return pathname === "/" || pathname === "/chat"
+  return usesPagedSessionList(pathname)
 }
 
 async function refreshSessionListsOnce(includeStore = true) {
@@ -1178,7 +1180,10 @@ export class AgentSocket {
       if (!data.session_id) return
       // This user-scoped event may come from another browser or device. REST
       // remains authoritative for list fields and filters.
-      refreshSessionLists()
+      const isPagedRoute = isPagedSessionListRoute()
+      if (isPagedRoute && useSessionStore.getState().sessions.some((session) => session.id === data.session_id)) return
+      if (isPagedRoute) rememberCreatedSessionListRefresh(data.session_id)
+      refreshSessionLists(!isPagedRoute)
     })
 
     // 派看板任务会连带建一条会话，而卡片变化事件是这条会话出现的唯一实时信号：
@@ -1365,9 +1370,9 @@ export class AgentSocket {
       this.joinedSessions.clear()
       this.requestedJoins.clear()
       this.pendingJoins.clear()
-      // 首页侧栏通过 React Query 分页读取会话；避免连接时再发起一次全量
-      // listSessions 请求。非首页仍需刷新 Zustand store，供其它页面使用。
-      refreshSessionLists(!isHomeSessionListRoute())
+      // 聊天页侧栏通过 React Query 分页读取会话；避免连接时再发起一次全量
+      // listSessions 请求。其它页面仍需刷新 Zustand store。
+      refreshSessionLists(!isPagedSessionListRoute())
       const sessionId = this.subscribedSession
       if (sessionId) {
         useSessionStore.getState().setActiveSession(sessionId)
