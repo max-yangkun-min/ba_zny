@@ -6,6 +6,7 @@ layout_type: default
 initial_mode: executing
 local_skills:
   - start-app
+  - fix-existing-app
   - project-management
   - agent_board
   - product-design
