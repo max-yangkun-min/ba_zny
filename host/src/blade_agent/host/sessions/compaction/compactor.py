@@ -18,7 +18,14 @@ from .archive import ARCHIVE_THRESHOLD_BYTES, Archiver
 from .cut_point import find_cut_point
 from .summarizer import Summarizer
 from .token_budget import MessageTokenCounter, RoughMessageTokenCounter, should_compact
-from .types import ArchivedToolCall, CompactionConfig, CompactionResult, CompactionSkipped
+from .types import (
+    ArchivedFile,
+    ArchivedToolCall,
+    ArchiveTransaction,
+    CompactionConfig,
+    CompactionResult,
+    CompactionSkipped,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -216,6 +223,8 @@ class Compactor:
         )
         txn = None
         history_written = False
+        summary_failed = False
+        archived_files: list[ArchivedFile] = []
         emit(
             self._event_handler,
             "compaction:start",
@@ -236,11 +245,15 @@ class Compactor:
             to_summarize = _with_serialize_indexes(summary_messages)
             archived_files = self._archiver.plan(to_summarize, compaction_id)
             txn = self._archiver.write(archived_files, to_summarize, compaction_id)
-            summary = await self._summarizer.summarize(
-                to_summarize,
-                archived_files,
-                cancel_event=cancel_event,
-            )
+            try:
+                summary = await self._summarizer.summarize(
+                    to_summarize,
+                    archived_files,
+                    cancel_event=cancel_event,
+                )
+            except Exception:
+                summary_failed = True
+                raise
             content = _wrap_summary(summary)
             post_history = _with_rehydrated_context(
                 [*({"role": "user", "content": content},), *messages[cut.keep_from_index:]],
@@ -283,6 +296,7 @@ class Compactor:
                 tokens_after=tokens_after,
                 saved_ratio=0.0 if tokens_before <= 0 else 1 - (tokens_after / tokens_before),
                 archived_count=len(archived_files),
+                archived_files=[asdict(item) for item in archived_files],
                 trigger=trigger,
                 content=content,
                 started_at=compaction_started_at,
@@ -311,9 +325,12 @@ class Compactor:
             )
             raise
         except Exception:
-            if txn is not None and not history_written:
-                self._archiver.rollback(txn)
-            state = self._load_state()
+            try:
+                state = self._load_state()
+            except Exception:
+                if txn is not None and not history_written:
+                    self._archiver.rollback(txn)
+                raise
             next_failures = state["consecutive_failures"] + 1
             if next_failures >= 3 and trigger == "forced_retry":
                 # 降级为截断前必须把真实异常落日志：这是唯一能看到"成功"响应
@@ -328,6 +345,10 @@ class Compactor:
                     session_id,
                     compaction_id,
                 )
+                # Only an archive fully written before a summary failure can be reused.
+                keep_archive = summary_failed and txn is not None
+                if txn is not None and not keep_archive and not history_written:
+                    self._archiver.rollback(txn)
                 return await self._truncation_fallback(
                     session_id=session_id,
                     branch_tip=branch_tip,
@@ -336,7 +357,11 @@ class Compactor:
                     tokens_before=tokens_before,
                     trigger=trigger,
                     reason=f"摘要连续 {next_failures} 次生成失败",
+                    prepared_txn=txn if keep_archive else None,
+                    archived_files=archived_files if keep_archive else None,
                 )
+            if txn is not None and not history_written:
+                self._archiver.rollback(txn)
             self._save_state(next_failures)
             # 同上：异常原文只进日志。这条事件会广播给共享观看者，
             # 前端也会把 reason 当"失败原因"展示给业务用户
@@ -418,18 +443,26 @@ class Compactor:
         tokens_before: int,
         trigger: str,
         reason: str,
+        prepared_txn: ArchiveTransaction | None = None,
+        archived_files: list[ArchivedFile] | None = None,
     ) -> CompactionResult:
         # summary_text 会写进会话历史并进入后续每次 LLM 请求，只放稳定的中文
         # 说明：异常原文可能含凭据、内部地址或用户数据，只走日志和实时事件；
-        # 也不提归档目录——截断路径没有摘要输入可归档，那个目录是空的，
-        # 指过去只会让智能体白跑一轮。被移除的原始 entry 仍在会话历史文件里，
+        # 只有摘要阶段失败且已完整准备归档时才列出归档路径；其他截断路径的
+        # 归档目录是空的。被移除的原始 entry 仍在会话历史文件里，
         # 只是 build_llm_context 不再把它们放进上下文。
+        retained_files = archived_files or []
         summary_text = (
             f"早期对话未能生成摘要（{reason}），已从当前上下文移除；"
             "原始记录仍保留在会话历史中"
         )
+        if retained_files:
+            summary_text += (
+                "。已准备的工具结果可按路径读取：\n"
+                + self._archiver.build_archive_listing(retained_files)
+            )
         placeholder = f"<compaction-summary>\n{summary_text}\n</compaction-summary>"
-        txn = self._archiver.write([], [], compaction_id)
+        txn = prepared_txn or self._archiver.write([], [], compaction_id)
         try:
             tokens_after = await self._count_tokens_async(
                 [{"role": "user", "content": placeholder}]
@@ -447,7 +480,7 @@ class Compactor:
                     "data": {
                         "compaction_id": compaction_id,
                         "archive_dir": self._archiver.archive_dir(compaction_id),
-                        "archived_files": [],
+                        "archived_files": [asdict(item) for item in retained_files],
                         "summary_range": dict(summary_range),
                         "tokens_before": tokens_before,
                         "tokens_after": tokens_after,
@@ -464,6 +497,19 @@ class Compactor:
                 },
                 branch_tip=branch_tip,
             )
+        except asyncio.CancelledError:
+            self._archiver.rollback(txn)
+            abort_started_at, abort_duration_ms = self._run_timing(compaction_id)
+            emit(
+                self._event_handler,
+                "compaction:abort",
+                session_id=session_id,
+                compaction_id=compaction_id,
+                reason="user_cancel",
+                started_at=abort_started_at,
+                duration_ms=abort_duration_ms,
+            )
+            raise
         except Exception:
             self._archiver.rollback(txn)
             self._save_state(3)
@@ -486,7 +532,8 @@ class Compactor:
             tokens_before=tokens_before,
             tokens_after=tokens_after,
             saved_ratio=0.0 if tokens_before <= 0 else 1 - (tokens_after / tokens_before),
-            archived_count=0,
+            archived_count=len(retained_files),
+            archived_files=[asdict(item) for item in retained_files],
             trigger=trigger,
             content=placeholder,
             started_at=compaction_started_at,
@@ -496,7 +543,7 @@ class Compactor:
             compaction_id=compaction_id,
             new_branch_tip=new_branch_tip,
             summary_text=summary_text,
-            archived_files=[],
+            archived_files=retained_files,
             tokens_before=tokens_before,
             tokens_after=tokens_after,
         )
@@ -547,6 +594,7 @@ class Compactor:
                 tokens_after=tokens_after,
                 saved_ratio=0.0 if tokens_before <= 0 else 1 - (tokens_after / tokens_before),
                 archived_count=len(inline_result.archived_files),
+                archived_files=[asdict(item) for item in inline_result.archived_files],
                 trigger=trigger,
                 content=content,
                 started_at=inline_started_at,

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -110,11 +111,22 @@ def _build_compactor(
     tmp_path: Path,
     *,
     responses: list[Any],
+    archive_tool: bool = False,
 ) -> tuple[Compactor, _InMemoryHistoryStore, Path]:
     session_dir = tmp_path / "session"
     session_dir.mkdir(parents=True, exist_ok=True)
     history_store = _InMemoryHistoryStore()
-    for entry in _history_entries():
+    entries = _history_entries()
+    if archive_tool:
+        entries[1]["message"]["tool_calls"] = [
+            {"id": "skill-1", "function": {"name": "RunSkillTool", "arguments": "{}"}}
+        ]
+        entries[2]["message"] = {
+            "role": "tool",
+            "tool_call_id": "skill-1",
+            "content": "不可重复的工具结果" * 2_000,
+        }
+    for entry in entries:
         history_store.append(entry)
     compactor = Compactor(
         history_store=history_store,
@@ -228,6 +240,115 @@ async def test_third_forced_retry_failure_uses_fallback_and_resets_counter(
     assert "<compaction-summary>" in final_entry["message"]["content"]
     assert "早期对话未能生成摘要" in final_entry["message"]["content"]
     assert state["consecutive_failures"] == 0
+
+
+@pytest.mark.asyncio
+async def test_failed_summary_fallback_preserves_prepared_archive(tmp_path: Path) -> None:
+    compactor, history_store, session_dir = _build_compactor(
+        tmp_path,
+        responses=[RuntimeError("boom")] * 3,
+        archive_tool=True,
+    )
+    events: list[Any] = []
+    compactor._event_handler = SimpleNamespace(on_event=events.append)
+
+    for _ in range(2):
+        with pytest.raises(SummarizerError):
+            await compactor.run(
+                session_id="session-1",
+                branch_tip=history_store.active_branch,
+                cancel_event=asyncio.Event(),
+                trigger="forced_retry",
+            )
+        assert not list((session_dir / "archive").iterdir())
+    result = await compactor.run(
+        session_id="session-1",
+        branch_tip=history_store.active_branch,
+        cancel_event=asyncio.Event(),
+        trigger="forced_retry",
+    )
+
+    assert len(result.archived_files) == 1
+    archived_file = result.archived_files[0]
+    archive_path = session_dir / archived_file.relative_path
+    assert "不可重复的工具结果" in archive_path.read_text(encoding="utf-8")
+    entry = history_store.entries(branch_tip=result.new_branch_tip)[-1]
+    assert entry["data"]["archived_files"][0]["relative_path"] == archived_file.relative_path
+    assert archived_file.relative_path in entry["message"]["content"]
+    end_event = next(event for event in reversed(events) if event.type == "compaction:end")
+    assert end_event.payload["archived_files"] == entry["data"]["archived_files"]
+    assert end_event.payload["archived_count"] == len(result.archived_files)
+    assert not list((session_dir / "archive").glob(".tmp-*"))
+
+
+@pytest.mark.asyncio
+async def test_failed_summary_fallback_rolls_back_if_history_append_fails(tmp_path: Path) -> None:
+    compactor, history_store, session_dir = _build_compactor(
+        tmp_path,
+        responses=[RuntimeError("boom")],
+        archive_tool=True,
+    )
+    compactor._save_state(2)
+
+    def fail_append(entry: dict[str, Any], *, branch_tip: str | None = None) -> str:
+        raise RuntimeError("history append failed")
+
+    history_store.append = fail_append  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="history append failed"):
+        await compactor.run(
+            session_id="session-1",
+            branch_tip=history_store.active_branch,
+            cancel_event=asyncio.Event(),
+            trigger="forced_retry",
+        )
+    assert not list((session_dir / "archive").iterdir())
+
+
+@pytest.mark.asyncio
+async def test_cancelled_summary_fallback_discards_prepared_archive(tmp_path: Path) -> None:
+    compactor, history_store, session_dir = _build_compactor(
+        tmp_path,
+        responses=[RuntimeError("boom")] * 3,
+        archive_tool=True,
+    )
+    events: list[Any] = []
+    compactor._event_handler = SimpleNamespace(on_event=events.append)
+    for _ in range(2):
+        with pytest.raises(SummarizerError):
+            await compactor.run(
+                session_id="session-1",
+                branch_tip=history_store.active_branch,
+                cancel_event=asyncio.Event(),
+                trigger="forced_retry",
+            )
+
+    original_count = compactor._count_tokens_async
+    fallback_count_started = asyncio.Event()
+
+    async def pause_fallback_count(messages: list[dict[str, Any]]) -> int:
+        if messages[0]["content"].startswith("<compaction-summary>"):
+            fallback_count_started.set()
+            await asyncio.Future()
+        return await original_count(messages)
+
+    compactor._count_tokens_async = pause_fallback_count  # type: ignore[method-assign]
+    task = asyncio.create_task(
+        compactor.run(
+            session_id="session-1",
+            branch_tip=history_store.active_branch,
+            cancel_event=asyncio.Event(),
+            trigger="forced_retry",
+        )
+    )
+    await asyncio.wait_for(fallback_count_started.wait(), timeout=5)
+    assert list((session_dir / "archive").glob(".tmp-*"))
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert not list((session_dir / "archive").iterdir())
+    assert all(entry.get("kind") != "compaction" for entry in history_store.entries())
+    assert events[-1].type == "compaction:abort"
 
 
 @pytest.mark.asyncio
