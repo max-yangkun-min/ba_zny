@@ -37,7 +37,7 @@ function ReadOnlyPreviewBody({ target, className, sessionId }: Props) {
       case "file":
         return <FilePreview content={target.content} title={target.title} />
       case "markdown":
-        return <MarkdownPreview content={target.content} sessionId={sessionId} />
+        return <MarkdownPreview content={target.content} sessionId={sessionId} filePath={target.key} />
       case "image":
         return <ImagePreview src={target.content} />
       case "url":

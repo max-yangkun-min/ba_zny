@@ -11,7 +11,7 @@ import {
 import { Check, Copy, Download, X } from "lucide-react"
 import { type ComponentPropsWithRef, isValidElement, useMemo, useRef, useState } from "react"
 import { Tooltip as TooltipPrimitive } from "radix-ui"
-import { getAuthedUrl } from "../../api/client"
+import { resolveSessionMarkdownAssetUrl } from "../../lib/markdown-asset-url"
 import { MermaidDiagram } from "@/components/MermaidDiagram"
 import type { CitationEntry } from "../../lib/citations"
 import { cn, copyToClipboard } from "@/lib/utils"
@@ -288,37 +288,18 @@ function CodeBlockPre({ children, ...props }: PreProps) {
   )
 }
 
-function isExternalImageSrc(src: string): boolean {
-  if (!src) return false
-  if (src.startsWith("data:") || src.startsWith("blob:")) return true
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(src)) return true
-  if (src.startsWith("/")) return true
-  return false
-}
-
-function decodeMarkdownPath(src: string): string {
-  try {
-    return decodeURIComponent(src)
-  } catch {
-    return src
-  }
-}
-
+// Chat messages have no file directory. Keep their established workspace-root
+// image behavior; file previews resolve the parsed image node below instead.
 const MARKDOWN_IMAGE_PATTERN =
   /!\[((?:\\.|[^\]\\])*)\]\(\s*(?:<([^>\n]+)>|([^\s)]+))(\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)/g
-function resolveSessionImageMarkdown(children: string, sessionId: string): string {
+function resolveChatImages(children: string, sessionId: string): string {
   return children.replace(
     MARKDOWN_IMAGE_PATTERN,
     (match, alt: string, angleSrc: string | undefined, plainSrc: string | undefined, title = "") => {
       const src = angleSrc ?? plainSrc
-      if (!src || isExternalImageSrc(src)) {
-        return match
-      }
-
-      const resolved = getAuthedUrl(
-        `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(decodeMarkdownPath(src))}`,
-      )
-      return `![${alt}](<${resolved}>${title})`
+      if (!src) return match
+      const resolved = resolveSessionMarkdownAssetUrl(src, sessionId)
+      return resolved === src ? match : `![${alt}](<${resolved}>${title})`
     },
   )
 }
@@ -479,6 +460,8 @@ function decodeCollapsedContent(value: string | undefined): string {
 type MarkdownContentProps = MarkdownRendererProps & {
   /** 当提供时，markdown 中相对路径的 <img> src 会解析为 session 工作区文件 URL */
   sessionId?: string
+  /** 文件预览传入工作区相对路径；聊天消息不传时仍按工作区根目录解析。 */
+  baseFilePath?: string
   /** 本轮里真实检索到的引用证据（见 `lib/citations.ts`）。提供时，文本里能对上号的
    * `[n]` 会渲染成可 hover 预览/点击跳转原文的角标；查不到证据的 `[n]` 原样是纯文本。 */
   citations?: Record<number, CitationEntry> | null
@@ -491,6 +474,7 @@ type MarkdownContentProps = MarkdownRendererProps & {
 
 export function MarkdownContent({
   allowedTags,
+  baseFilePath,
   children,
   citations,
   components,
@@ -503,13 +487,13 @@ export function MarkdownContent({
     () => {
       if (typeof children !== "string") return children
       const withoutReminders = stripSystemReminders(children)
-      const withResolvedImages = sessionId
-        ? resolveSessionImageMarkdown(withoutReminders, sessionId)
+      const withChatImages = sessionId && !baseFilePath
+        ? resolveChatImages(withoutReminders, sessionId)
         : withoutReminders
-      const normalized = normalizeAdjacentUrlFormatting(withResolvedImages)
+      const normalized = normalizeAdjacentUrlFormatting(withChatImages)
       return collapseInlineToolCalls(injectCitationRefs(normalized, citations))
     },
-    [children, citations, sessionId],
+    [baseFilePath, children, citations, sessionId],
   )
   const resolvedAllowedTags = useMemo(
     () => ({
@@ -524,13 +508,22 @@ export function MarkdownContent({
       pre: CodeBlockPre,
       a: ExternalAnchor,
       ...(components ?? {}),
+      img: (imageProps: ComponentPropsWithRef<"img">) => (
+        <img
+          {...imageProps}
+          alt={imageProps.alt ?? ""}
+          src={baseFilePath
+            ? resolveSessionMarkdownAssetUrl(imageProps.src ?? "", sessionId, baseFilePath)
+            : imageProps.src}
+        />
+      ),
       ...HIDDEN_SYSTEM_REMINDER_COMPONENTS,
       [TOOL_CALL_TAG]: InlineToolCallBlock,
       [CITATION_TAG]: (props: CitationRefProps) => (
         <CitationRefBlock {...props} citations={citations} />
       ),
     }),
-    [citations, components],
+    [baseFilePath, citations, components, sessionId],
   )
   return (
     <MarkdownRenderer

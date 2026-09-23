@@ -36,7 +36,7 @@ function ExplanationContent({ file, sessionId }: { file: { path: string }; sessi
     return <span className="text-xs text-[hsl(var(--muted-foreground))]">加载中...</span>
   }
   return (
-    <MarkdownContent sessionId={sessionId} className="prose prose-sm prose-invert max-w-none">
+    <MarkdownContent sessionId={sessionId} baseFilePath={file.path} className="prose prose-sm prose-invert max-w-none">
       {content}
     </MarkdownContent>
   )

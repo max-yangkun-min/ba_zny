@@ -22,11 +22,12 @@ function PreviewCodeBlock({ className, children, ...props }: CodeProps) {
 
 const MARKDOWN_PREVIEW_COMPONENTS = { code: PreviewCodeBlock }
 
-export function MarkdownPreview({ content, sessionId }: { content: string; sessionId?: string }) {
+export function MarkdownPreview({ content, sessionId, filePath }: { content: string; sessionId?: string; filePath?: string }) {
   return (
     <div className="p-4">
       <MarkdownContent
         sessionId={sessionId}
+        baseFilePath={filePath}
         className="prose prose-sm prose-invert max-w-none"
         components={MARKDOWN_PREVIEW_COMPONENTS}
       >

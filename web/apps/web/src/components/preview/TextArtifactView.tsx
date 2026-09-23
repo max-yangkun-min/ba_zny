@@ -1,7 +1,6 @@
 import { CollabEditor, SelectionQuoteButton, type QuotePayload } from "@agent/collab-editor"
 import {
   apiFetch,
-  getAuthedUrl,
   type PreviewTarget,
   useSessionStore,
   useUiBridgeStore,
@@ -10,6 +9,7 @@ import {
 import { Loader2, MessageSquareQuote, Pencil, Save } from "lucide-react"
 import { Suspense, useEffect, useEffectEvent, useRef } from "react"
 import { toast } from "sonner"
+import { resolveSessionMarkdownAssetUrl } from "../../agent/lib/markdown-asset-url"
 import { LazyMonacoCodeView } from "./preview-loaders"
 
 export interface TextArtifactDraftState {
@@ -27,85 +27,6 @@ interface TextArtifactViewProps {
   /** 预览/代码切换由文件区顶栏接管（普通聊天）；其余场景保留编辑器内置切换器。 */
   modeControlledByTabBar?: boolean
   compactLayout?: boolean
-}
-
-function isAbsoluteAssetUrl(rawSrc: string): boolean {
-  const lower = rawSrc.toLowerCase()
-  return (
-    lower.startsWith("http://") ||
-    lower.startsWith("https://") ||
-    lower.startsWith("//") ||
-    lower.startsWith("data:") ||
-    lower.startsWith("blob:") ||
-    lower.startsWith("mailto:") ||
-    lower.startsWith("tel:") ||
-    lower.startsWith("#")
-  )
-}
-
-function splitSuffix(rawPath: string): { path: string; suffix: string } {
-  const queryIndex = rawPath.indexOf("?")
-  const hashIndex = rawPath.indexOf("#")
-  const splitAt =
-    queryIndex === -1
-      ? hashIndex
-      : hashIndex === -1
-        ? queryIndex
-        : Math.min(queryIndex, hashIndex)
-  if (splitAt === -1) {
-    return { path: rawPath, suffix: "" }
-  }
-  return { path: rawPath.slice(0, splitAt), suffix: rawPath.slice(splitAt) }
-}
-
-function normalizeWorkspacePath(path: string): string {
-  const segments = path.split("/")
-  const stack: string[] = []
-  for (const segment of segments) {
-    if (!segment || segment === ".") {
-      continue
-    }
-    if (segment === "..") {
-      stack.pop()
-      continue
-    }
-    stack.push(segment)
-  }
-  return stack.join("/")
-}
-
-function resolveMarkdownAssetUrl(rawSrc: string, filePath: string, sessionId: string | null): string {
-  const trimmed = rawSrc.trim()
-  if (!trimmed || isAbsoluteAssetUrl(trimmed) || trimmed.startsWith("/api/")) {
-    return rawSrc
-  }
-  if (!sessionId) {
-    return rawSrc
-  }
-
-  const { path: rawPath, suffix } = splitSuffix(trimmed)
-  let decodedPath = rawPath
-  try {
-    decodedPath = decodeURIComponent(rawPath)
-  } catch {
-    decodedPath = rawPath
-  }
-
-  const baseDirIndex = filePath.lastIndexOf("/")
-  const baseDir = baseDirIndex >= 0 ? filePath.slice(0, baseDirIndex + 1) : ""
-  const joinedPath = decodedPath.startsWith("/") ? decodedPath.slice(1) : `${baseDir}${decodedPath}`
-  const normalizedPath = normalizeWorkspacePath(joinedPath)
-  if (!normalizedPath) {
-    return rawSrc
-  }
-
-  const hashIndex = suffix.indexOf("#")
-  const querySuffix = hashIndex === -1 ? suffix : suffix.slice(0, hashIndex)
-  const hashSuffix = hashIndex === -1 ? "" : suffix.slice(hashIndex)
-  const authedUrl = getAuthedUrl(
-    `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(normalizedPath)}${querySuffix}`,
-  )
-  return `${authedUrl}${hashSuffix}`
 }
 
 function getFileName(target: PreviewTarget, filePath: string) {
@@ -429,7 +350,7 @@ export function TextArtifactView({
         readOnly={!state.isEditing}
         placeholder="文件内容为空"
         resolvePreviewAssetUrl={(assetUrl, previewFilePath) =>
-          resolveMarkdownAssetUrl(assetUrl, previewFilePath, activeSessionId)
+          resolveSessionMarkdownAssetUrl(assetUrl, activeSessionId, previewFilePath)
         }
         renderCodePreview={(input) => <CodeArtifactPreview {...input} compact={compactLayout} />}
         onQuote={handleQuoteSelection}

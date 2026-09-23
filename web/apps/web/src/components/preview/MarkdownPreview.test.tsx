@@ -5,6 +5,11 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { MarkdownPreview } from "./MarkdownPreview"
 
+vi.mock("../../agent/api/client", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../agent/api/client")>(),
+  getAuthedUrl: (path: string) => path,
+}))
+
 vi.hoisted(() => {
   window.matchMedia = vi.fn().mockImplementation((query: string) => ({
     matches: false,
@@ -97,5 +102,53 @@ broken diagram
     expect(container.querySelector("code.language-mermaid")?.textContent).toBe("broken diagram")
     expect(container.textContent).toContain("前文")
     expect(container.textContent).toContain("后文")
+  })
+})
+
+describe("MarkdownPreview image paths", () => {
+  it("resolves relative images beside the markdown file", async () => {
+    await act(async () => root.render(
+      <MarkdownPreview
+        content="![图](../images/figure.png)"
+        sessionId="session-1"
+        filePath="reports/steps/explanation.md"
+      />,
+    ))
+
+    expect(container.querySelector("img")?.getAttribute("src"))
+      .toContain("/api/sessions/session-1/files/reports%2Fimages%2Ffigure.png")
+  })
+
+  it("keeps chat images relative to the workspace root", async () => {
+    await render("![图](figure.png)")
+
+    expect(container.querySelector("img")?.getAttribute("src"))
+      .toContain("/api/sessions/session-1/files/figure.png")
+  })
+
+  it("resolves a file's workspace-root image path without its directory", async () => {
+    await act(async () => root.render(
+      <MarkdownPreview
+        content="![图](/assets/figure.png)"
+        sessionId="session-1"
+        filePath="reports/explanation.md"
+      />,
+    ))
+
+    expect(container.querySelector("img")?.getAttribute("src"))
+      .toContain("/api/sessions/session-1/files/assets%2Ffigure.png")
+  })
+
+  it("resolves reference-style images beside the markdown file", async () => {
+    await act(async () => root.render(
+      <MarkdownPreview
+        content={"![图][figure]\n\n[figure]: ../images/figure.png"}
+        sessionId="session-1"
+        filePath="reports/steps/explanation.md"
+      />,
+    ))
+
+    expect(container.querySelector("img")?.getAttribute("src"))
+      .toContain("/api/sessions/session-1/files/reports%2Fimages%2Ffigure.png")
   })
 })

@@ -347,6 +347,7 @@ function MarkdownCard({
           ) : (
             <MarkdownContent
               sessionId={sessionId}
+              baseFilePath={file.path}
               className="prose prose-sm prose-invert max-w-none"
             >
               {content}
@@ -633,6 +634,7 @@ export function FigurePairCarousel({
                     <MarkdownContent
                       key={explanationPath}
                       sessionId={sessionId}
+                      baseFilePath={explanationPath}
                       className="prose prose-sm prose-invert max-w-none"
                     >
                       {explanationQuery.data}
