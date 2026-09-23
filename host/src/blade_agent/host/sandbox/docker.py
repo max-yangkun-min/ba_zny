@@ -9,12 +9,13 @@ import tempfile
 import time  # noqa: F401 - compatibility surface for tests monkeypatching docker.time
 import uuid
 from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping
 
 from ._docker_assets import SandboxAsset, put_assets_if_changed
-from ._docker_threads import docker_to_thread
+from ._docker_threads import docker_to_thread, sandbox_support_to_thread
 from ._docker_file_daemon import (
     BAKED_AGENTS_MD_PATH,
     DAEMON_LOG_FILENAME,
@@ -282,12 +283,16 @@ class DockerSandboxProvider(
         is_persistent: bool = True,
         port_bindings: Sequence[Any] | Mapping[int, int] | None = None,
         user_home_host_path: Path | None = None,
+        home_mount_policy_check: Callable[[], None] | None = None,
+        home_mount_policy_guard: Callable[[], AbstractContextManager[None]] | None = None,
         browser_auth_resolver: Callable[[], Mapping[str, Any]] | None = None,
         extra_app_mounts: Sequence[tuple[str, str]] | None = None,
         session_version_recorder: Callable[[str], None] | None = None,
     ) -> None:
         self._root = root.resolve()
         self._user_home_host_path = user_home_host_path
+        self._home_mount_policy_check = home_mount_policy_check
+        self._home_mount_policy_guard = home_mount_policy_guard
         self._validate_workspace_root(self._root)
         self._root.mkdir(parents=True, exist_ok=True)
         self._session_id = session_id or f"session-{uuid.uuid4().hex[:12]}"
@@ -648,6 +653,8 @@ class DockerSandboxProvider(
         name = self._build_container_name(sandbox_type)
         lock = persistent_container_lock(self._user_id, sandbox_type)
         async with lock:
+            if self._home_mount_policy_check is not None:
+                await sandbox_support_to_thread(self._home_mount_policy_check)
             created_and_initialized = False
             container = self._containers.get(sandbox_type)
             if container is not None and await self._is_healthy(container):

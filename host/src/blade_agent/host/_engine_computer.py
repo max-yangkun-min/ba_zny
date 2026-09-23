@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, AsyncIterator
 
 from ._engine_helpers import build_sandbox_config
 from .sandbox import DockerSandboxProvider
 from .sandbox._docker_client import get_process_docker_client
+from .sandbox._docker_persistent import read_persistent_home_mount_mode
 from .sandbox._docker_threads import docker_to_thread
 from .sandbox.docker import (
     ResetResult,
@@ -56,6 +59,22 @@ def _image_repository_from_reference(image: str | None) -> str | None:
 
 
 class EngineComputerMixin:
+    @asynccontextmanager
+    async def _home_mount_reset_guard(self, user_id: str) -> AsyncIterator[None]:
+        guard = self._home_mount_guard(user_id)
+        entering = asyncio.create_task(asyncio.to_thread(guard.__enter__))
+        try:
+            await asyncio.shield(entering)
+        except asyncio.CancelledError:
+            # to_thread keeps waiting after cancellation; release its eventual lock.
+            await entering
+            await asyncio.to_thread(guard.__exit__, None, None, None)
+            raise
+        try:
+            yield
+        finally:
+            await asyncio.to_thread(guard.__exit__, None, None, None)
+
     async def _validate_persistent_user_home_mount(
         self,
         user_id: str,
@@ -98,20 +117,24 @@ class EngineComputerMixin:
             self._session_manager.index.update_status(session.id, SessionStatus.INTERRUPTED)
 
         client = await docker_to_thread(get_process_docker_client)
-        result = await reset_docker_user_computer(user_id, client)
-        if result.success:
-            try:
-                self._session_manager.purge_persistent_user_workspace(user_id)
-                user_home.mkdir(parents=True, exist_ok=True)
-            except OSError as exc:
-                return ResetResult(
-                    success=False,
-                    removed_containers=result.removed_containers,
-                    removed_volume=result.removed_volume,
-                    cleared_memo=result.cleared_memo,
-                    error_msg=f"Failed to remove persistent workspace dir for {user_id}: {exc}",
-                )
-        return result
+        async with self._home_mount_reset_guard(user_id):
+            result = await reset_docker_user_computer(user_id, client)
+            if result.success:
+                try:
+                    await asyncio.to_thread(
+                        self._home_volume_marker(user_id).unlink, missing_ok=True
+                    )
+                    await asyncio.to_thread(self._session_manager.purge_persistent_user_workspace, user_id)
+                    await asyncio.to_thread(user_home.mkdir, parents=True, exist_ok=True)
+                except OSError as exc:
+                    return ResetResult(
+                        success=False,
+                        removed_containers=result.removed_containers,
+                        removed_volume=result.removed_volume,
+                        cleared_memo=result.cleared_memo,
+                        error_msg=f"Failed to remove persistent workspace dir for {user_id}: {exc}",
+                    )
+            return result
 
     async def restart_user_sandbox(self, user_id: str) -> RestartResult:
         """Restart only the user's persistent sandbox and preserve its home volume."""
@@ -208,18 +231,26 @@ class EngineComputerMixin:
             return UpgradeResult(success=False, error_msg="无可升级的版本")
         target_version = _version_str(target[1])
         try:
-            current_semver = _parse_version(
-                await docker_to_thread(
-                    read_persistent_container_version, user_id, client
-                )
+            current_version = await docker_to_thread(
+                read_persistent_container_version, user_id, client, None
             )
         except docker.errors.NotFound:
-            current_semver = None
+            current_version = None
+        if current_version is None:
+            return UpgradeResult(success=False, error_msg="没有可升级的持久沙盒")
+        current_semver = _parse_version(current_version)
         if current_semver is not None and current_semver >= target[1]:
             return UpgradeResult(success=False, error_msg="已是最新版本")
         user_home = await self.ensure_user_home_async(user_id)
         lifecycle_lock = persistent_container_lock(user_id)
         async with lifecycle_lock:
+            home_mount_mode = await read_persistent_home_mount_mode(user_id, client)
+            if home_mount_mode == "volume":
+                if self._session_manager.user_home_for_user(user_id) is not None:
+                    raise RuntimeError("持久沙盒 HOME 使用用户卷，与 Blade OS 用户目录不一致")
+                await asyncio.to_thread(self._preserve_home_volume, user_id)
+            elif home_mount_mode == "bind" and self._uses_home_volume(user_id):
+                raise RuntimeError("持久沙盒 HOME 挂载方式与已保存的用户卷记录不一致")
             await self._validate_persistent_user_home_mount(user_id, user_home)
             for session in self._session_manager.index.list_active_persistent(user_id):
                 self.stop(session.id)
@@ -228,7 +259,7 @@ class EngineComputerMixin:
                     session.id, SessionStatus.INTERRUPTED
                 )
             return await upgrade_docker_user_computer(
-                user_id, client, target_version
+                user_id, client, target_version, lock=lifecycle_lock
             )
 
     async def get_computer_upgrade_status(self, user_id: str) -> dict[str, Any]:
@@ -238,9 +269,16 @@ class EngineComputerMixin:
         client = await docker_to_thread(get_process_docker_client)
         try:
             current_version = await docker_to_thread(
-                read_persistent_container_version, user_id, client
+                read_persistent_container_version, user_id, client, None
             )
         except docker.errors.NotFound:
+            return {
+                "upgrade_available": False,
+                "reason": "no_container",
+                "current_version": None,
+                "target_version": None,
+            }
+        if current_version is None:
             return {
                 "upgrade_available": False,
                 "reason": "no_container",

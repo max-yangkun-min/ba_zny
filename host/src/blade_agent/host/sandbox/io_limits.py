@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from contextlib import nullcontext
 from pathlib import PurePosixPath
 from typing import Any
 from urllib.parse import urlparse
@@ -122,8 +123,16 @@ class DockerIOLimitsMixin:
             return {}
 
     def _run_container_with_io_fallback(self, client: Any, kwargs: dict) -> Any:
+        guard = getattr(self, "_home_mount_policy_guard", None)
+        with guard() if guard is not None else nullcontext():
+            return self._run_container_with_io_fallback_guarded(client, kwargs)
+
+    def _run_container_with_io_fallback_guarded(self, client: Any, kwargs: dict) -> Any:
         import docker.errors
 
+        policy_check = getattr(self, "_home_mount_policy_check", None)
+        if policy_check is not None:
+            policy_check()
         try:
             return client.containers.run(**kwargs)
         except docker.errors.APIError as exc:
@@ -160,6 +169,8 @@ class DockerIOLimitsMixin:
             )
             for key in io_keys:
                 kwargs.pop(key)
+            if policy_check is not None:
+                policy_check()
             return client.containers.run(**kwargs)
 
     def _record_io_status(self, container: Any, status: str) -> None:

@@ -222,18 +222,25 @@ def _select_oldest_container_image_tag(containers: list[Any]) -> str | None:
     return fallback_tags[0] if fallback_tags else None
 
 
-def read_persistent_container_version(user_id: str, client: Any, sandbox_type: str = "default") -> str | None:
-    name = _build_persistent_container_name(user_id, sandbox_type)
+def read_persistent_container_version(
+    user_id: str, client: Any, sandbox_type: str | None = "default"
+) -> str | None:
     containers: list[Any] = []
     get_error: Exception | None = None
-    try:
-        containers.append(client.containers.get(name))
-    except Exception as exc:
-        get_error = exc
+    if sandbox_type is not None:
+        name = _build_persistent_container_name(user_id, sandbox_type)
+        try:
+            containers.append(client.containers.get(name))
+        except Exception as exc:
+            get_error = exc
 
     try:
         for container in _locate_persistent_containers_sync(user_id, client):
-            if _container_labels(container).get(LABEL_TYPE, sandbox_type) == sandbox_type:
+            if (
+                sandbox_type is None
+                or _container_labels(container).get(LABEL_TYPE, sandbox_type)
+                == sandbox_type
+            ):
                 containers.append(container)
     except Exception:
         if not containers:
@@ -249,6 +256,29 @@ def read_persistent_container_version(user_id: str, client: Any, sandbox_type: s
             raise get_error
         return None
     return _select_oldest_container_image_tag(list(targets.values()))
+
+
+async def read_persistent_home_mount_mode(user_id: str, client: Any) -> str | None:
+    """Return the existing HOME mount mode, rejecting mixed or unknown layouts."""
+    containers, error = await _locate_persistent_containers(user_id, client)
+    if error is not None:
+        raise RuntimeError(error)
+    modes: set[str] = set()
+    volume_name = _build_user_home_volume_name(user_id)
+    for container in containers or []:
+        mounts = (getattr(container, "attrs", None) or {}).get("Mounts") or []
+        home = next((mount for mount in mounts if mount.get("Destination") == "/root"), None)
+        if home is None:
+            raise RuntimeError(f"持久沙盒 {_container_name(container)} 缺少 HOME 挂载")
+        if home.get("Type") == "volume" and home.get("Name") == volume_name:
+            modes.add("volume")
+        elif home.get("Type") == "bind":
+            modes.add("bind")
+        else:
+            raise RuntimeError(f"持久沙盒 {_container_name(container)} 的 HOME 挂载来源无法确认")
+    if len(modes) > 1:
+        raise RuntimeError("持久沙盒的 HOME 挂载方式不一致，请先检查用户文件")
+    return next(iter(modes), None)
 
 
 def read_persistent_container_image(
@@ -341,9 +371,10 @@ async def restart_user_computer(
     client: Any,
     *,
     recreate: bool = True,
+    sandbox_type: str | None = "default",
     lock: asyncio.Lock | None = None,
 ) -> RestartResult:
-    """Restart the user's persistent container without touching its home volume."""
+    """Restart persistent containers without touching the user's home volume."""
     if lock is None:
         lifecycle_lock = persistent_container_lock(user_id)
         async with lifecycle_lock:
@@ -351,13 +382,14 @@ async def restart_user_computer(
                 user_id,
                 client,
                 recreate=recreate,
+                sandbox_type=sandbox_type,
                 lock=lifecycle_lock,
             )
 
     containers, error_msg = await _locate_persistent_containers(
         user_id,
         client,
-        sandbox_type="default",
+        sandbox_type=sandbox_type,
     )
     if error_msg is not None:
         return RestartResult(success=False, error_msg=error_msg)
@@ -401,23 +433,35 @@ async def restart_user_computer(
     )
 
 
-async def upgrade_user_computer(user_id: str, client: Any, target_version: str | None = None) -> UpgradeResult:
+async def upgrade_user_computer(
+    user_id: str,
+    client: Any,
+    target_version: str | None = None,
+    *,
+    lock: asyncio.Lock | None = None,
+) -> UpgradeResult:
     previous_version: str | None = None
     try:
-        previous_version = read_persistent_container_version(user_id, client)
+        previous_version = await docker_to_thread(
+            read_persistent_container_version, user_id, client
+        )
     except RuntimeError as exc:
         return UpgradeResult(success=False, target_version=target_version, error_msg=str(exc))
     except Exception:
         previous_version = None
 
-    reset_result = await reset_user_computer(user_id, client)
+    # Upgrade replaces the container system layer; HOME belongs to the user.
+    # Explicit reset is the only operation allowed to remove its named volume.
+    restart_result = await restart_user_computer(
+        user_id, client, sandbox_type=None, lock=lock
+    )
     return UpgradeResult(
-        success=reset_result.success,
+        success=restart_result.success,
         target_version=target_version,
         previous_version=previous_version,
-        removed_containers=reset_result.removed_containers,
-        removed_volume=reset_result.removed_volume,
-        cleared_memo=reset_result.cleared_memo,
-        error_msg=reset_result.error_msg,
-        failed_container=reset_result.failed_container,
+        removed_containers=restart_result.removed_containers,
+        removed_volume=False,
+        cleared_memo=restart_result.cleared_memo,
+        error_msg=restart_result.error_msg,
+        failed_container=restart_result.failed_container,
     )

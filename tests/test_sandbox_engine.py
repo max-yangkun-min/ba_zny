@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import fcntl
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -14,6 +16,7 @@ from blade_agent.host.llm import EngineConfig
 from blade_agent.host.sandbox.docker import (
     ResetResult,
     RestartResult,
+    SandboxCreateError,
     UpgradeResult,
     persistent_container_lock,
 )
@@ -310,6 +313,110 @@ async def test_get_computer_upgrade_status_keeps_shared_docker_client_open(
 
 
 @pytest.mark.asyncio
+async def test_upgrade_status_sees_non_default_persistent_container(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = _make_engine(tmp_path)
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.get_process_docker_client", lambda: SimpleNamespace()
+    )
+    read_version = Mock(return_value="v1.0.0")
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.read_persistent_container_version", read_version
+    )
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.resolve_newest_local_sandbox_image",
+        Mock(return_value=("sandbox:v2.0.0", (2, 0, 0))),
+    )
+
+    status = await engine.get_computer_upgrade_status("user-1")
+
+    assert status["upgrade_available"] is True
+    assert read_version.call_args.args[2] is None
+
+
+@pytest.mark.asyncio
+async def test_manual_upgrade_keeps_named_volume_for_future_providers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = _make_engine(tmp_path)
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.get_process_docker_client", lambda: SimpleNamespace()
+    )
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.read_persistent_container_version",
+        Mock(return_value="v1.0.0"),
+    )
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.resolve_newest_local_sandbox_image",
+        Mock(return_value=("sandbox:v2.0.0", (2, 0, 0))),
+    )
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.read_persistent_home_mount_mode",
+        AsyncMock(return_value="volume"),
+    )
+    validate = AsyncMock()
+    monkeypatch.setattr(engine, "_validate_persistent_user_home_mount", validate)
+    upgrade = AsyncMock(return_value=UpgradeResult(success=True, target_version="v2.0.0"))
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.upgrade_docker_user_computer", upgrade
+    )
+
+    result = await engine.upgrade_user_computer("user-1")
+
+    assert result.success is True
+    assert engine._home_volume_marker("user-1").is_file()
+    user_home = await engine.ensure_user_home_async("user-1")
+    provider = engine._build_user_sandbox_provider("user-1", root=user_home, user_home=user_home)
+    assert provider._user_home_host_path is None
+    assert provider._root.parent == user_home / "智能助手工作空间"
+    assert provider._root.parent != user_home.parent
+    await provider.disconnect()
+    session_id = engine.create_session("after upgrade", user_id="user-1")
+    session_provider = engine._create_sandbox_provider(session_id=session_id)
+    assert session_provider._user_home_host_path is None
+    await session_provider.disconnect()
+    validate.assert_awaited_once()
+    upgrade.assert_awaited_once()
+
+
+def test_preserved_volume_conflicts_with_registered_home(tmp_path: Path) -> None:
+    engine = _make_engine(tmp_path)
+    engine._preserve_home_volume("user-1")
+    user_home = tmp_path / "blade-os-users" / "42"
+    user_home.mkdir(parents=True)
+    engine.session_manager.register_user_home("user-1", user_home)
+
+    with pytest.raises(SandboxCreateError, match="HOME 卷与已登记的用户主目录冲突"):
+        engine._build_user_sandbox_provider(
+            "user-1", root=user_home, user_home=user_home
+        )
+    session_id = engine.create_session("after Blade OS home", user_id="user-1")
+    with pytest.raises(SandboxCreateError, match="HOME 卷与已登记的用户主目录冲突"):
+        engine._create_sandbox_provider(session_id=session_id)
+
+
+@pytest.mark.asyncio
+async def test_existing_provider_refuses_changed_home_mount_policy(tmp_path: Path) -> None:
+    engine = _make_engine(tmp_path)
+    user_home = await engine.ensure_user_home_async("user-1")
+    provider = engine._build_user_sandbox_provider(
+        "user-1", root=user_home, user_home=user_home
+    )
+    engine._preserve_home_volume("user-1")
+
+    with pytest.raises(SandboxCreateError, match="挂载方式已变化"):
+        await provider._ensure_persistent_container("default")
+    run = Mock()
+    with pytest.raises(SandboxCreateError, match="挂载方式已变化"):
+        provider._run_container_with_io_fallback(
+            SimpleNamespace(containers=SimpleNamespace(run=run)), {"name": "test"}
+        )
+    run.assert_not_called()
+    await provider.disconnect()
+
+
+@pytest.mark.asyncio
 async def test_upgrade_user_computer_keeps_shared_docker_client_open(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -390,6 +497,10 @@ async def test_upgrade_user_computer_rejects_home_drift_before_reset(
         Mock(return_value="v1.0.0"),
     )
     monkeypatch.setattr(
+        "blade_agent.host._engine_computer.read_persistent_home_mount_mode",
+        AsyncMock(return_value="bind"),
+    )
+    monkeypatch.setattr(
         engine,
         "_validate_persistent_user_home_mount",
         AsyncMock(side_effect=RuntimeError("mount drift")),
@@ -440,6 +551,7 @@ async def test_reset_user_computer_recreates_registered_home(
     user_home.mkdir(parents=True)
     (user_home / "old.txt").write_text("remove", encoding="utf-8")
     engine.session_manager.register_user_home("user-1", user_home)
+    engine._preserve_home_volume("user-1")
     client = SimpleNamespace(close=Mock())
     monkeypatch.setattr(
         "blade_agent.host._engine_computer.get_process_docker_client",
@@ -456,6 +568,48 @@ async def test_reset_user_computer_recreates_registered_home(
     assert user_home.is_dir()
     assert list(user_home.iterdir()) == []
     assert engine.session_manager.user_home_for_user("user-1") == user_home
+    assert not engine._home_volume_marker("user-1").exists()
+
+
+@pytest.mark.asyncio
+async def test_reset_holds_home_mount_lock_through_docker_cleanup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = _make_engine(tmp_path)
+    engine._preserve_home_volume("user-1")
+    client = SimpleNamespace(close=Mock())
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.get_process_docker_client",
+        lambda: client,
+    )
+
+    def can_acquire_mount_lock() -> bool:
+        fd = os.open(engine._home_volume_marker("user-1").with_suffix(".lock"), os.O_RDWR)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            return True
+        finally:
+            os.close(fd)
+
+    async def reset_docker(_user_id: str, _client: object) -> ResetResult:
+        assert engine._home_volume_marker("user-1").is_file()
+        assert not await asyncio.to_thread(can_acquire_mount_lock)
+        return ResetResult(success=True)
+
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.reset_docker_user_computer",
+        reset_docker,
+    )
+
+    result = await engine.reset_user_computer("user-1")
+
+    assert result.success
+    assert not engine._home_volume_marker("user-1").exists()
+    assert await asyncio.to_thread(can_acquire_mount_lock)
 
 
 @pytest.mark.asyncio

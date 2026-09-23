@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
 import threading
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from types import SimpleNamespace
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ from blade_agent.core.protocols.execution import (
     SkillRunner,
 )
 from blade_agent.core.runtime.types import ToolResult
+from .container_paths import AGENT_WORKSPACE_DIR_NAME
 from .execution.bg_state import WAKE_STATUSES
 from .sessions import is_daemon_backed
 from .paths import register_user_home_path
@@ -261,6 +263,44 @@ class EngineRuntimeMixin:
         """Resolve and cache a user's home without blocking the event loop."""
         return await asyncio.to_thread(self._ensure_user_home, user_id)
 
+    def _home_volume_marker(self, user_id: str) -> Path:
+        name = hashlib.sha256(user_id.encode("utf-8")).hexdigest()
+        return self._workspace / ".sandbox-home-volumes" / name
+
+    @contextmanager
+    def _home_mount_guard(self, user_id: str) -> Iterator[None]:
+        import fcntl
+
+        lock_path = self._home_volume_marker(user_id).with_suffix(".lock")
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+
+    def _uses_home_volume(self, user_id: str) -> bool:
+        if not self._home_volume_marker(user_id).is_file():
+            return False
+        if self._session_manager.user_home_for_user(user_id) is not None:
+            raise SandboxCreateError(
+                "沙盒 HOME 卷与已登记的用户主目录冲突，请先处理挂载来源"
+            )
+        return True
+
+    def _preserve_home_volume(self, user_id: str) -> None:
+        marker = self._home_volume_marker(user_id)
+        with self._home_mount_guard(user_id):
+            marker.touch(exist_ok=True)
+
+    def _check_home_mount_policy(self, user_id: str, expected_volume: bool) -> None:
+        if self._uses_home_volume(user_id) != expected_volume:
+            raise SandboxCreateError(
+                "用户主目录挂载方式已变化，请重新获取沙盒后重试"
+            )
+
     def _build_user_sandbox_provider(
         self,
         user_id: str,
@@ -270,8 +310,16 @@ class EngineRuntimeMixin:
         port_bindings: Sequence[Any] | None = None,
         image: str | None = None,
     ) -> DockerSandboxProvider:
+        using_volume = self._uses_home_volume(user_id)
+        # Named-volume HOME needs a separate host workspace mount. Keep its
+        # source below this user's home; root=user_home would mount users/.
+        provider_root = (
+            user_home / AGENT_WORKSPACE_DIR_NAME / _PLATFORM_SESSION_ID
+            if using_volume
+            else root
+        )
         return DockerSandboxProvider(
-            root,
+            provider_root,
             skills_root=self._sandbox_skills_root,
             builtin_skills_source_root=self._sandbox_builtin_skills_root,
             image=image or self._config.sandbox_image,
@@ -292,7 +340,11 @@ class EngineRuntimeMixin:
             ),
             user_id=user_id,
             git_user_name=self._resolve_git_user_name(user_id),
-            user_home_host_path=user_home,
+            user_home_host_path=None if using_volume else user_home,
+            home_mount_policy_check=lambda: self._check_home_mount_policy(
+                user_id, using_volume
+            ),
+            home_mount_policy_guard=lambda: self._home_mount_guard(user_id),
             port_bindings=port_bindings,
             extra_app_mounts=_dev_extra_app_mounts(),
         )
@@ -611,6 +663,11 @@ class EngineRuntimeMixin:
             if session_id
             else root or self._workspace
         )
+        using_volume = bool(
+            session is not None
+            and session.user_id
+            and self._uses_home_volume(session.user_id)
+        )
         return DockerSandboxProvider(
             effective_root,
             bg_logs_dir=self._session_manager.bg_logs_dir(session_id)
@@ -643,7 +700,21 @@ class EngineRuntimeMixin:
             ),
             is_persistent=True,
             port_bindings=sandbox_ports,
-            user_home_host_path=user_home_host_path,
+            user_home_host_path=(
+                None
+                if using_volume
+                else user_home_host_path
+            ),
+            home_mount_policy_check=(
+                lambda: self._check_home_mount_policy(session.user_id, using_volume)
+                if session is not None and session.user_id
+                else None
+            ),
+            home_mount_policy_guard=(
+                lambda: self._home_mount_guard(session.user_id)
+                if session is not None and session.user_id
+                else None
+            ),
             browser_auth_resolver=lambda: self._browser_auth_for_session(session_id),
             extra_app_mounts=_dev_extra_app_mounts(),
             session_version_recorder=lambda version: self._session_manager.index.update_sandbox_version(

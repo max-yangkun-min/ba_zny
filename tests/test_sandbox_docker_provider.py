@@ -5,11 +5,13 @@ import io
 import os
 import tarfile
 import threading
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
+import docker
 import pytest
 
 import blade_agent.host.sandbox.docker as docker_module
@@ -25,8 +27,11 @@ from blade_agent.host.sandbox._docker_mount_validation import (
     persistent_container_mount_mismatch,
 )
 from blade_agent.host.sandbox._docker_persistent import (
+    _build_user_home_volume_name,
+    read_persistent_home_mount_mode,
     restart_user_computer,
     resolve_newest_local_sandbox_image,
+    upgrade_user_computer,
 )
 from blade_agent.host.sandbox._docker_persistent import (
     read_persistent_container_version,
@@ -66,6 +71,112 @@ async def test_restart_user_computer_stops_and_removes_container_without_volume_
     assert result.removed_containers == 1
     container.stop.assert_called_once_with()
     container.remove.assert_called_once_with(force=True)
+
+
+@pytest.mark.asyncio
+async def test_manual_upgrade_removes_container_but_preserves_home_volume(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    container = SimpleNamespace(
+        name="blade-user-user-1-default",
+        id="container-1",
+        short_id="container-1",
+        status="running",
+        stop=Mock(),
+        remove=Mock(),
+    )
+    other_container = SimpleNamespace(
+        name="blade-user-user-1-python-data",
+        id="container-2",
+        short_id="container-2",
+        status="running",
+        stop=Mock(),
+        remove=Mock(),
+    )
+    volume = SimpleNamespace(remove=Mock())
+    client = SimpleNamespace(volumes=SimpleNamespace(get=Mock(return_value=volume)))
+    monkeypatch.setattr(
+        "blade_agent.host.sandbox._docker_persistent.read_persistent_container_version",
+        lambda _user_id, _client: "v1.0.0",
+    )
+    monkeypatch.setattr(
+        "blade_agent.host.sandbox._docker_persistent._locate_persistent_containers",
+        lambda _user_id, _client, **kwargs: asyncio.sleep(
+            0,
+            result=(
+                [container]
+                if kwargs.get("sandbox_type") == "default"
+                else [container, other_container],
+                None,
+            ),
+        ),
+    )
+
+    result = await upgrade_user_computer("user-1", client, "v2.0.0")
+
+    assert result.success is True
+    assert result.previous_version == "v1.0.0"
+    assert result.removed_containers == 2
+    assert result.removed_volume is False
+    container.remove.assert_called_once_with(force=True)
+    other_container.remove.assert_called_once_with(force=True)
+    client.volumes.get.assert_not_called()
+    volume.remove.assert_not_called()
+
+
+@pytest.mark.docker
+@pytest.mark.asyncio
+@pytest.mark.parametrize("home_kind", ["bind", "volume"])
+async def test_real_docker_manual_upgrade_keeps_home_files(tmp_path: Path, home_kind: str) -> None:
+    client = docker.from_env()
+    base = client.images.get("python:3.12-alpine")  # preloaded; never pull in a test
+    run_id = uuid.uuid4().hex[:12]
+    repo = f"blade-manual-upgrade-test-{run_id}"
+    user_id = f"manual-upgrade-{run_id}"
+    name = f"blade-user-{user_id}-default"
+    volume = (
+        client.volumes.create(name=_build_user_home_volume_name(user_id))
+        if home_kind == "volume"
+        else None
+    )
+    home = volume.name if volume is not None else str(tmp_path)
+    labels = {"blade.user_id": user_id, "blade.persistent": "true", "blade.sandbox_type": "default"}
+    base.tag(repo, "v1.0.0")
+    base.tag(repo, "v2.0.0")
+    try:
+        old = client.containers.run(
+            f"{repo}:v1.0.0", "sleep infinity", name=name, detach=True,
+            labels=labels, volumes={home: {"bind": "/root", "mode": "rw"}},
+        )
+        assert old.exec_run(["sh", "-c", "echo kept > /root/kept"]).exit_code == 0
+        client.containers.run(
+            f"{repo}:v1.0.0", "sleep infinity", name=f"blade-user-{user_id}-python-data", detach=True,
+            labels={**labels, "blade.sandbox_type": "python-data"},
+            volumes={home: {"bind": "/root", "mode": "rw"}},
+        )
+
+        result = await upgrade_user_computer(user_id, client, "v2.0.0")
+
+        assert result.success is True
+        assert result.removed_containers == 2
+        assert result.removed_volume is False
+        if volume is not None:
+            client.volumes.get(volume.name)
+        new = client.containers.run(
+            f"{repo}:v2.0.0", "sleep infinity", name=name, detach=True,
+            labels=labels, volumes={home: {"bind": "/root", "mode": "rw"}},
+        )
+        assert new.exec_run(["cat", "/root/kept"]).output.strip() == b"kept"
+    finally:
+        for container in client.containers.list(
+            all=True, filters={"label": f"blade.user_id={user_id}"}
+        ):
+            container.remove(force=True)
+        if volume is not None:
+            volume.remove()
+        for tag in ("v1.0.0", "v2.0.0"):
+            client.images.remove(f"{repo}:{tag}")
+        client.close()
 
 
 @pytest.mark.asyncio
@@ -853,6 +964,45 @@ def test_read_persistent_container_version_returns_oldest_session_scoped_version
     version = read_persistent_container_version("user-1", client)
 
     assert version == "v0.0.8"
+
+
+def test_read_persistent_container_version_includes_other_sandbox_types() -> None:
+    client = _FakeClient()
+    for sandbox_type, tag in [("default", "v2.0.0"), ("python-data", "v1.0.0")]:
+        container = _FakeContainer()
+        container.name = f"blade-user-user-1-{sandbox_type}"
+        container.labels = {
+            "blade.user_id": "user-1",
+            "blade.persistent": "true",
+            "blade.sandbox_type": sandbox_type,
+        }
+        container.attrs = {"Config": {"Image": f"sandbox:{tag}"}}
+        client.containers.created.append(container)
+
+    assert read_persistent_container_version("user-1", client, None) == "v1.0.0"
+    client.containers.created = [
+        container for container in client.containers.created
+        if container.labels["blade.sandbox_type"] == "python-data"
+    ]
+    assert read_persistent_container_version("user-1", client, None) == "v1.0.0"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("home_kind", ["bind", "volume"])
+async def test_read_persistent_home_mount_mode(home_kind: str) -> None:
+    mount = {
+        "Destination": "/root",
+        "Type": home_kind,
+        "Name": "blade-home-user-1" if home_kind == "volume" else None,
+        "Source": "/tmp/user-home",
+    }
+    container = SimpleNamespace(
+        name="blade-user-user-1-default",
+        attrs={"Mounts": [mount]},
+    )
+    client = SimpleNamespace(containers=SimpleNamespace(list=Mock(return_value=[container])))
+
+    assert await read_persistent_home_mount_mode("user-1", client) == home_kind
 
 
 @pytest.mark.asyncio

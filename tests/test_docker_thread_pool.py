@@ -99,11 +99,14 @@ _NON_DOCKER_TARGETS = {
     "_write_appmirrord_port_files": "support",
     # 在 server 里接 RuntimeSandboxLimitsStore，会同步查一次 UserDB。
     "self._current_io_policy": "support",
+    # 挂载策略只读宿主标记和用户目录，不访问 Docker daemon。
+    "self._home_mount_policy_check": "support",
     # 下面这些是某次 Docker 操作自身的步骤（读宿主产物、打包、解包、算参数），
     # 紧挨着它们的 Docker 调用跑，拆到别的池子只会多一次调度。
     # 构造/取回进程级 Docker 客户端：首次会向 daemon 发一次版本协商请求，本身
     # 就是一次 Docker 往返，归 Docker 池。
     "get_process_docker_client": "docker",
+    "read_persistent_container_version": "docker",  # inspects the user's container
     "resolve_newest_local_sandbox_image": "docker",
     "self._cache_image_digest": "docker",
     "_expected_states": "docker",
