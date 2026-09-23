@@ -4,13 +4,20 @@ import json
 import textwrap
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree
 
 import pytest
 
+from blade_agent.core.protocols.execution import ExecuteResult
 from blade_agent.core.runtime.types import ToolResult
 from blade_agent.host.skills import SkillMeta, SkillRegistry
 from blade_agent.host.skills.tools_ast import summarize_tools_source
-from blade_agent.host.skills.use_service import SkillArgumentError, SkillUseService
+from blade_agent.host.skills.use_service import (
+    SkillArgumentError,
+    SkillUseService,
+    _host_skill_directory_tree,
+    _skill_tree_xml,
+)
 from blade_agent.host.sandbox.daemon_provider import DaemonSandboxProvider
 from blade_agent.host.paths import register_daemon_session_path
 from tests._helpers import make_skill_disk_path
@@ -81,6 +88,152 @@ def _service(
         builtin_skills=builtin_skills,
         **kwargs,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tree_exit_code", [0, 127, 141, None])
+async def test_read_container_skill_lists_its_runtime_directory(
+    tmp_path: Path, tree_exit_code: int | None
+) -> None:
+    class Runtime:
+        def __init__(self) -> None:
+            self.commands: list[str] = []
+
+        async def run_command(self, command: str, *, timeout: float = 120) -> ExecuteResult:
+            self.commands.append(command)
+            if command.startswith("tree "):
+                if tree_exit_code is None:
+                    raise RuntimeError("sandbox disconnected")
+                if tree_exit_code == 127:
+                    return ExecuteResult(output="", exit_code=127)
+                if tree_exit_code == 141:
+                    return ExecuteResult(
+                        output="/root/.agents/skills/demo\n"
+                        + "\n".join(f"file-{index}.txt" for index in range(202)),
+                        exit_code=141,
+                    )
+                return ExecuteResult(
+                    output="/root/.agents/skills/demo\n├── SKILL.md\n└── scripts\n    └── run.py\n",
+                    exit_code=tree_exit_code,
+                )
+            return ExecuteResult(output="", exit_code=0)
+
+    runtime = Runtime()
+    service = SkillUseService(
+        SkillRegistry(tmp_path / "skills", registry_url=""),
+        _FakeSkillRunner(),
+        runtime_resolver=lambda _sid: runtime,
+        session_workspace_resolver=lambda _sid: tmp_path,
+        session_skill_root_resolver=lambda _sid: tmp_path / "skills",
+    )
+    payload = await service._use_payload(
+        session_id="s1",
+        requested="demo",
+        meta=SkillMeta(
+            skill_id="demo",
+            md_path="/root/.agents/skills/demo/SKILL.md",
+            source_kind="container",
+        ),
+        content="# Demo",
+        workspace=tmp_path,
+        include_mcp=False,
+    )
+
+    assert runtime.commands[-1] == (
+        "tree -L 2 --filelimit 200 /root/.agents/skills/demo | head -n 202"
+    )
+    if tree_exit_code == 0:
+        assert "└── run.py" in payload["directory_tree"]
+    elif tree_exit_code == 141:
+        assert "file-199.txt" in payload["directory_tree"]
+        assert "file-201.txt" not in payload["directory_tree"]
+        assert "目录树已截断" in payload["directory_tree"]
+    else:
+        assert "directory_tree" not in payload
+    assert payload["content"] == "# Demo"
+
+
+@pytest.mark.asyncio
+async def test_read_skill_skips_directory_tree_on_windows_daemon(tmp_path: Path) -> None:
+    class Runtime:
+        sandbox = type(
+            "Sandbox",
+            (),
+            {"provider": DaemonSandboxProvider.__new__(DaemonSandboxProvider)},
+        )()
+
+        async def run_command(self, command: str, *, timeout: float = 120) -> ExecuteResult:
+            raise AssertionError(f"unexpected directory listing: {command}")
+
+    runtime = Runtime()
+    service = SkillUseService(
+        SkillRegistry(tmp_path / "skills", registry_url=""),
+        _FakeSkillRunner(),
+        runtime_resolver=lambda _sid: runtime,
+        session_workspace_resolver=lambda _sid: tmp_path,
+        session_skill_root_resolver=lambda _sid: tmp_path / "skills",
+    )
+
+    async def no_tools(*_args):
+        return []
+
+    service._tool_summaries = no_tools
+    payload = await service._use_payload(
+        session_id="s1",
+        requested="demo",
+        meta=SkillMeta(
+            skill_id="demo",
+            md_path=r"C:\Users\bob\.blade\.agents\skills\demo\SKILL.md",
+            source_kind="container",
+        ),
+        content="# Demo",
+        workspace=tmp_path,
+        include_mcp=False,
+    )
+
+    assert payload["content"] == "# Demo"
+    assert "directory_tree" not in payload
+
+
+@pytest.mark.parametrize("hidden", [False, True])
+def test_skill_directory_tree_stops_scanning_after_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hidden: bool
+) -> None:
+    class Entry:
+        def __init__(self, index: int) -> None:
+            self.name = f"{'.' if hidden else ''}file-{index:04d}.txt"
+
+        def is_dir(self, *, follow_symlinks: bool) -> bool:
+            return False
+
+    class Entries:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def __iter__(self):
+            for index in range(201):
+                yield Entry(index)
+            raise AssertionError("directory enumeration exceeded the output limit")
+
+    monkeypatch.setattr("blade_agent.host.skills.use_service.os.scandir", lambda _: Entries())
+    tree = _host_skill_directory_tree(tmp_path, "/visible/skill")
+
+    if hidden:
+        assert "file-0199.txt" not in tree
+    else:
+        assert "file-0199.txt" in tree
+    assert "file-0200.txt" not in tree
+    assert "目录树已截断" in tree
+
+
+def test_skill_directory_tree_caps_escaped_xml() -> None:
+    result = _skill_tree_xml("/visible/skill", "&" * 20_000)
+
+    assert len(result) <= 20_000
+    assert "目录树已截断" in ElementTree.fromstring(result).text
 
 
 def test_tools_ast_extracts_tool_name_doc_and_signature() -> None:

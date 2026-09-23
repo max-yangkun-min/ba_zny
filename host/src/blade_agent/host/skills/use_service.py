@@ -5,12 +5,15 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import shlex
 import shutil
 import uuid
 from collections.abc import Awaitable, Callable
+from itertools import islice
 from pathlib import Path
 from typing import Any
+from xml.sax.saxutils import quoteattr
 
 from blade_agent.core.events import EventHandler, emit
 from blade_agent.core.protocols.execution import EnvResolver, SkillRunner
@@ -39,6 +42,10 @@ logger = logging.getLogger(__name__)
 _RESULT_INLINE_LIMIT = 10 * 1024
 _SKILL_RESULTS_CACHE_REL = ".blade/skill_results"
 _REGISTRY_TOKEN_UNSET = object()
+_SKILL_TREE_MAX_DEPTH = 2
+_SKILL_TREE_MAX_ENTRIES = 200
+_SKILL_TREE_MAX_CHARS = 20_000
+_XML_TEXT_ESCAPES = {"&": "&amp;", "<": "&lt;", ">": "&gt;"}
 
 # 容器技能读取 .py 时的文件分隔标记，几乎不会和真实源码冲突。
 _PYFILE_MARKER = "===BLADE_PYFILE:"
@@ -147,6 +154,63 @@ def _spill_skill_result(result_path: Path, encoded: str) -> None:
     """把超长技能结果写到会话缓存目录（同步，调用方负责开线程）。"""
     result_path.parent.mkdir(parents=True, exist_ok=True)
     result_path.write_text(encoded, encoding="utf-8")
+
+
+def _host_skill_directory_tree(skill_dir: Path, display_dir: str) -> str:
+    """Render the visible skill files without following links out of the skill."""
+    lines = [display_dir]
+    remaining = _SKILL_TREE_MAX_ENTRIES
+    truncated = False
+
+    def walk(directory: Path, prefix: str, depth: int) -> None:
+        nonlocal remaining, truncated
+        if depth >= _SKILL_TREE_MAX_DEPTH:
+            return
+        with os.scandir(directory) as entries:
+            sampled = list(islice(entries, remaining + 1))
+        children = sorted(
+            (entry for entry in sampled if not entry.name.startswith(".")),
+            key=lambda entry: entry.name.lower(),
+        )
+        if len(sampled) > remaining:
+            children = children[:remaining]
+            truncated = True
+        for index, entry in enumerate(children):
+            if remaining == 0:
+                truncated = True
+                return
+            remaining -= 1
+            last = index == len(children) - 1
+            lines.append(f"{prefix}{'└──' if last else '├──'} {entry.name}")
+            if entry.is_dir(follow_symlinks=False):
+                walk(Path(entry.path), prefix + ("    " if last else "│   "), depth + 1)
+            if remaining == 0:
+                if index < len(children) - 1:
+                    truncated = True
+                return
+
+    walk(skill_dir, "", 0)
+    if truncated:
+        lines.append("... (目录树已截断)")
+    return "\n".join(lines)
+
+
+def _skill_tree_xml(display_dir: str, output: str) -> str:
+    command = shlex.join(["tree", "-L", str(_SKILL_TREE_MAX_DEPTH), display_dir])
+    prefix = f"<command_result command={quoteattr(command)}>\n"
+    suffix = "\n</command_result>"
+    marker = "\n... (目录树已截断)"
+    budget = _SKILL_TREE_MAX_CHARS - len(prefix) - len(suffix) - len(marker)
+    escaped_output: list[str] = []
+    used = 0
+    for char in output:
+        escaped_char = _XML_TEXT_ESCAPES.get(char, char)
+        if used + len(escaped_char) > budget:
+            escaped_output.append(marker)
+            break
+        escaped_output.append(escaped_char)
+        used += len(escaped_char)
+    return prefix + "".join(escaped_output) + suffix
 
 
 class SkillUseService:
@@ -768,6 +832,35 @@ class SkillUseService:
 
         payload["content"] = content
         payload["tools"] = await self._tool_summaries(session_id, meta, skill_dir)
+        display_dir = str(Path(display_path or meta.md_path).parent)
+        try:
+            is_daemon = isinstance(
+                getattr(getattr(runtime, "sandbox", None), "provider", None),
+                DaemonSandboxProvider,
+            )
+            if not is_daemon and source_kind == "container":
+                exec_fn = self._kernel._container_exec_fn(session_id)
+                if exec_fn is not None:
+                    _, tree_output = await exec_fn(
+                        f"{shlex.join(['tree', '-L', str(_SKILL_TREE_MAX_DEPTH), '--filelimit', str(_SKILL_TREE_MAX_ENTRIES), str(skill_dir)])} "
+                        f"| head -n {_SKILL_TREE_MAX_ENTRIES + 2}"
+                    )
+                    if tree_output:
+                        tree_lines = tree_output.splitlines()
+                        if len(tree_lines) > _SKILL_TREE_MAX_ENTRIES + 1:
+                            tree_output = "\n".join(
+                                tree_lines[: _SKILL_TREE_MAX_ENTRIES + 1]
+                            ) + "\n... (目录树已截断)"
+                        payload["directory_tree"] = _skill_tree_xml(
+                            display_dir, tree_output.rstrip()
+                        )
+            elif not is_daemon:
+                tree_output = await asyncio.to_thread(
+                    _host_skill_directory_tree, skill_dir, display_dir
+                )
+                payload["directory_tree"] = _skill_tree_xml(display_dir, tree_output)
+        except Exception:
+            logger.debug("failed to list skill directory: %s", skill_dir, exc_info=True)
         skill_tree = self._skill_registry.build_skill_tree(meta.skill_id)
         if skill_tree:
             payload["skill_tree"] = skill_tree

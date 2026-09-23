@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from xml.etree import ElementTree
 
 import pytest
 
@@ -65,6 +66,13 @@ async def test_use_skill_reads_session_manager_skill_root(tmp_path: Path) -> Non
         '    """Return a fixed value."""\n'
         '    return "ok"\n',
     )
+    scripts_dir = skill_dir / "scripts"
+    scripts_dir.mkdir()
+    (scripts_dir / "build&check.py").write_text("print('ok')\n", encoding="utf-8")
+    (skill_dir / ".hidden.py").write_text("hidden\n", encoding="utf-8")
+    deep_dir = scripts_dir / "deep"
+    deep_dir.mkdir()
+    (deep_dir / "inner.py").write_text("deep\n", encoding="utf-8")
 
     service = _make_service(builtin_root, manager, session_id, user_workspace)
 
@@ -74,6 +82,14 @@ async def test_use_skill_reads_session_manager_skill_root(tmp_path: Path) -> Non
     assert "会话技能" in payload["description"]
     assert "name: custom/demo" in payload["content"]
     assert [tool["name"] for tool in payload["tools"]] == ["noop"]
+    tree = ElementTree.fromstring(payload["directory_tree"])
+    assert tree.tag == "command_result"
+    assert tree.attrib["command"] == f"tree -L 2 {skill_dir}"
+    assert "build&check.py" in (tree.text or "")
+    assert "SKILL.md" in (tree.text or "")
+    assert "deep" in (tree.text or "")
+    assert "inner.py" not in (tree.text or "")
+    assert ".hidden.py" not in (tree.text or "")
 
     assert skill_dir == skill_root / make_skill_disk_path("custom", "demo")
 

@@ -39,7 +39,7 @@ class SkillReadToolProvider:
                 name="ReadSkill",
                 display_name="读取技能",
                 description=(
-                    "读取当前会话中已有 Skill 的完整内容。传入准确的技能 ID；"
+                    "读取当前会话中已有 Skill 的完整内容和目录树。传入准确的技能 ID；"
                     "本地 Skill 已在系统提示词中列出，不通过该工具搜索 Blade Hub。"
                 ),
                 parameters={
