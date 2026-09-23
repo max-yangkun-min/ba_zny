@@ -825,3 +825,29 @@ def test_history_store_cache_invalidates_on_same_size_rewrite(tmp_path: Path) ->
 
     # 内容没变时必须继续命中缓存，不能每次都重建。
     assert manager.history_store(session_id) is store_after
+
+
+def test_history_store_cache_evicts_by_total_file_size(tmp_path: Path) -> None:
+    from blade_agent.host.sessions.manager import SessionManager
+
+    manager = SessionManager(tmp_path / "workspace")
+    content = '{"kind":"message","id":"a","message":{"role":"assistant","content":"hello"}}\n'
+    file_size = len(content.encode())
+    manager._history_cache_budget_bytes = file_size + 1
+
+    for session_id in ("s1", "s2"):
+        history_dir = manager.history_dir(session_id)
+        history_dir.mkdir(parents=True, exist_ok=True)
+        (history_dir / "session.jsonl").write_text(content, encoding="utf-8")
+
+    first = manager.history_store("s1")
+    assert manager.history_store("s1") is first
+    second = manager.history_store("s2")
+    assert manager.history_store("s2") is second
+    assert manager.history_store("s1") is not first
+
+    manager._history_cache_budget_bytes = file_size - 1
+    manager.invalidate_history_cache("s2")
+    oversized = manager.history_store("s2")
+    assert manager.history_store("s2") is oversized
+    assert list(manager._history_cache) == ["s2"]

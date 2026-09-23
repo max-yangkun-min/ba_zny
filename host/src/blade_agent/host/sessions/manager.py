@@ -106,13 +106,16 @@ class SessionManager:
         self._default_model = default_model
         # user_id → 用户文件目录的 host 路径（由 engine 注册，server 端路径解析使用）
         self._user_home_paths: dict[str, Path] = {}
-        # LRU cache: session_id → (store, stat 签名, 内容摘要)
+        # LRU cache: session_id → (store, stat 签名, 内容摘要, JSONL 字节数)
         self._history_cache: OrderedDict[
-            str, tuple[JsonlHistoryStore, str, str]
+            str, tuple[JsonlHistoryStore, str, str, int]
         ] = (
             OrderedDict()
         )
         self._history_cache_max = 32
+        # 线上历史反序列化后约占文件体积的 3.14 倍。限制文件总量至
+        # 80 MB，使缓存常驻内存通常落在约 250 MB 内；单个超大历史不缓存。
+        self._history_cache_budget_bytes = 80_000_000
         self._project_workspace_resolver: Callable[[str], str | None] | None = None
         self._port_inventory_resolver: (
             Callable[[str], dict[int, dict[str, str]] | None] | None
@@ -626,7 +629,7 @@ class SessionManager:
 
         cached = self._history_cache.get(session_id)
         if cached is not None:
-            store, cached_signature, cached_digest = cached
+            store, cached_signature, cached_digest, _cached_size = cached
             if (
                 cached_signature == current_signature
                 and history_content_digest(session_file) == cached_digest
@@ -642,10 +645,25 @@ class SessionManager:
             history_dir=self.history_dir(session_id),
         )
         loaded_signature = history_stat_signature(session_file)
-        self._history_cache[session_id] = (store, loaded_signature, loaded_digest)
+        loaded_size = (
+            int(loaded_signature.partition(":")[0])
+            if loaded_signature != "missing"
+            else 0
+        )
+        self._history_cache[session_id] = (
+            store, loaded_signature, loaded_digest, loaded_size
+        )
         self._history_cache.move_to_end(session_id)
-        while len(self._history_cache) > self._history_cache_max:
-            self._history_cache.popitem(last=False)
+        cached_bytes = sum(item[3] for item in self._history_cache.values())
+        while (
+            len(self._history_cache) > self._history_cache_max
+            or (
+                len(self._history_cache) > 1
+                and cached_bytes > self._history_cache_budget_bytes
+            )
+        ):
+            _, evicted = self._history_cache.popitem(last=False)
+            cached_bytes -= evicted[3]
         return store
 
     def invalidate_history_cache(self, session_id: str) -> None:
