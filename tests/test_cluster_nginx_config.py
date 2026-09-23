@@ -130,6 +130,14 @@ def test_runtime_nginx_offloads_static_files_and_proxies_all_dynamic_channels() 
     assert "location /api/ {" in template
     assert "include /etc/nginx/blade-agent-go-routes.conf;" in template
 
+    # The daemon install script and download are consumed as raw bytes. This
+    # narrow ^~ exception must never swallow a route migrated to Go.
+    daemon = _location_block(template, "location ^~ /api/daemon/ {")
+    assert "gzip off;" in daemon
+    assert 'proxy_set_header Accept-Encoding "";' in daemon
+    assert "proxy_pass ${BLADE_AGENT_API_UPSTREAM};" in daemon
+    assert "/api/daemon" not in RUNTIME_GO_ROUTES.read_text(encoding="utf-8")
+
     assert "proxy_set_header Host $http_host;" in proxy
     assert "proxy_set_header X-Forwarded-Proto $blade_agent_forwarded_proto;" in proxy
     assert "proxy_set_header Upgrade $http_upgrade;" in proxy

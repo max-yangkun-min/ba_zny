@@ -234,6 +234,16 @@ ${BLADE_AGENT_HTTP_WORKER_UPSTREAMS}
         # while no other regex claims /api/*. The hidden-file rule below
         # excludes /api(?:/|$) for exactly that reason, and
         # tests/test_cluster_nginx_config.py pins both properties.
+        # Install scripts are piped into a shell and downloads are executed as
+        # binaries. Their bytes must stay raw even when an outer proxy requests
+        # compression. Keep this exception ahead of the Go route regexes only
+        # while no /api/daemon route has been migrated to Go.
+        location ^~ /api/daemon/ {
+            gzip off;
+            proxy_set_header Accept-Encoding "";
+            proxy_pass ${BLADE_AGENT_API_UPSTREAM};
+            include /etc/nginx/blade-agent-proxy.conf;
+        }
         location /api/ { proxy_pass ${BLADE_AGENT_API_UPSTREAM}; include /etc/nginx/blade-agent-proxy.conf; }
         location ^~ /frontend_config/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
         location ^~ /socket.io/ {
