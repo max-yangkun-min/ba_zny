@@ -94,6 +94,46 @@ function Avatar({
   )
 }
 
+function useProjectMembers(projectId: number, currentUserId: string | undefined, query: string, searchEnabled: boolean) {
+  const queryClient = useQueryClient()
+  const [busy, setBusy] = useState(false)
+  const membersQuery = useQuery({
+    queryKey: ["agent-board", "members", projectId],
+    queryFn: () => fetchMembers(projectId),
+  })
+  const usersQuery = useQuery({
+    queryKey: ["agent-board", "assignable-users"],
+    queryFn: fetchAssignableUsers,
+    staleTime: 60_000,
+    enabled: searchEnabled,
+  })
+  const members = membersQuery.data ?? []
+  const memberIds = useMemo(() => new Set(members.map((member) => member.user_id)), [members])
+  const iAmOwner = members.some((member) => member.user_id === currentUserId && member.role === "owner")
+  const candidates = useMemo(() => {
+    const keyword = query.trim().toLowerCase()
+    return (usersQuery.data ?? []).filter(
+      (user) => !keyword || memberLabel(user).toLowerCase().includes(keyword) || user.username.toLowerCase().includes(keyword),
+    )
+  }, [usersQuery.data, query])
+
+  const onToggle = async (user: AssignableUser) => {
+    if (busy) return
+    setBusy(true)
+    try {
+      if (memberIds.has(user.id)) await removeMember(projectId, user.id)
+      else await addMember(projectId, user.id)
+      await queryClient.invalidateQueries({ queryKey: ["agent-board", "members", projectId] })
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "操作失败")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return { members, memberIds, iAmOwner, candidates, onToggle, busy }
+}
+
 /**
  * 项目内成员管理：头像组展示全部成员，点击打开管理弹层。任意成员可加人，
  * 仅创建者（owner）可移除其他成员，创建者本人不可移除。
@@ -105,57 +145,11 @@ export function ProjectMembers({
   projectId: number
   currentUserId?: string
 }) {
-  const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState("")
-  const [busy, setBusy] = useState(false)
-
-  const membersQuery = useQuery({
-    queryKey: ["agent-board", "members", projectId],
-    queryFn: () => fetchMembers(projectId),
-  })
-  const usersQuery = useQuery({
-    queryKey: ["agent-board", "assignable-users"],
-    queryFn: fetchAssignableUsers,
-    staleTime: 60_000,
-    enabled: open,
-  })
-
-  const members = membersQuery.data ?? []
-  const memberIds = useMemo(() => new Set(members.map((m) => m.user_id)), [members])
-  const iAmOwner = members.some(
-    (m) => m.user_id === currentUserId && m.role === "owner",
+  const { members, memberIds, iAmOwner, candidates, onToggle, busy } = useProjectMembers(
+    projectId, currentUserId, query, open,
   )
-
-  const candidates = useMemo(() => {
-    const users = usersQuery.data ?? []
-    const lc = query.trim().toLowerCase()
-    return users.filter(
-      (u) => !lc || memberLabel(u).toLowerCase().includes(lc) || u.username.toLowerCase().includes(lc),
-    )
-  }, [usersQuery.data, query])
-
-  const refresh = () =>
-    queryClient.invalidateQueries({
-      queryKey: ["agent-board", "members", projectId],
-    })
-
-  const onToggle = async (user: AssignableUser) => {
-    if (busy) return
-    setBusy(true)
-    try {
-      if (memberIds.has(user.id)) {
-        await removeMember(projectId, user.id)
-      } else {
-        await addMember(projectId, user.id)
-      }
-      await refresh()
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "操作失败")
-    } finally {
-      setBusy(false)
-    }
-  }
 
   const visible = members.slice(0, 5)
   const overflow = members.length - visible.length
@@ -262,52 +256,12 @@ export function ProjectMembersPanel({
   projectId: number
   currentUserId?: string
 }) {
-  const queryClient = useQueryClient()
   const [query, setQuery] = useState("")
   const [focused, setFocused] = useState(false)
-  const [busy, setBusy] = useState(false)
-
-  const membersQuery = useQuery({
-    queryKey: ["agent-board", "members", projectId],
-    queryFn: () => fetchMembers(projectId),
-  })
-  const usersQuery = useQuery({
-    queryKey: ["agent-board", "assignable-users"],
-    queryFn: fetchAssignableUsers,
-    staleTime: 60_000,
-    enabled: focused,
-  })
   const showSuggestions = focused && query.trim().length > 0
-
-  const members = membersQuery.data ?? []
-  const memberIds = useMemo(() => new Set(members.map((m) => m.user_id)), [members])
-  const iAmOwner = members.some(
-    (m) => m.user_id === currentUserId && m.role === "owner",
+  const { members, memberIds, iAmOwner, candidates, onToggle, busy } = useProjectMembers(
+    projectId, currentUserId, query, focused,
   )
-  const candidates = useMemo(() => {
-    const users = usersQuery.data ?? []
-    const lc = query.trim().toLowerCase()
-    return users.filter(
-      (u) => !lc || memberLabel(u).toLowerCase().includes(lc) || u.username.toLowerCase().includes(lc),
-    )
-  }, [usersQuery.data, query])
-
-  const refresh = () =>
-    queryClient.invalidateQueries({ queryKey: ["agent-board", "members", projectId] })
-
-  const onToggle = async (user: AssignableUser) => {
-    if (busy) return
-    setBusy(true)
-    try {
-      if (memberIds.has(user.id)) await removeMember(projectId, user.id)
-      else await addMember(projectId, user.id)
-      await refresh()
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "操作失败")
-    } finally {
-      setBusy(false)
-    }
-  }
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[hsl(var(--background))]">

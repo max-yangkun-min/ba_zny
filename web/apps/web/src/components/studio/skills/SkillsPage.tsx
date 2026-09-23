@@ -1,7 +1,6 @@
 import {
   apiFetch,
   formatFileSize,
-  skillDisplayName,
   type SessionInfo,
   sessionsApi,
   useSessionStore,
@@ -26,6 +25,7 @@ import {
 } from "lucide-react"
 import { type ChangeEvent, type DragEvent, useEffect, useMemo, useRef, useState } from "react"
 import { useLocation } from "wouter"
+import { loadDevelopingSessions, type DevelopingSkillItem } from "../developing-sessions"
 
 interface MaterialCard {
   title: string
@@ -36,14 +36,6 @@ interface MaterialCard {
   accentGlow: string
   imageRing: string
   tipBackground: string
-}
-
-interface DevelopingSkillItem {
-  id: string
-  title: string
-  status: SessionInfo["status"]
-  createdAt: string
-  updatedAt: string
 }
 
 const SESSION_STATUS_LABELS: Record<SessionInfo["status"], string> = {
@@ -88,10 +80,6 @@ const MATERIAL_CARDS: MaterialCard[] = [
   },
 ]
 
-function getSessionTitle(session: SessionInfo, fallbackSkillId?: string) {
-  return fallbackSkillId?.trim() || session.intent.trim() || "未命名技能"
-}
-
 function formatDateTime(value: string) {
   return new Intl.DateTimeFormat("zh-CN", {
     year: "numeric",
@@ -103,42 +91,7 @@ function formatDateTime(value: string) {
 }
 
 async function loadDevelopingSkills(): Promise<DevelopingSkillItem[]> {
-  const [skillEditorSessions, legacySkillSessions] = await Promise.all([
-    sessionsApi.listSessions("skill_editor"),
-    sessionsApi.listSessionsWithSkillData(),
-  ])
-
-  const merged = new Map<string, DevelopingSkillItem>()
-
-  for (const session of skillEditorSessions) {
-    merged.set(session.id, {
-      id: session.id,
-      title: getSessionTitle(session),
-      status: session.status,
-      createdAt: session.created_at,
-      updatedAt: session.updated_at,
-    })
-  }
-
-  for (const item of legacySkillSessions) {
-    const existing = merged.get(item.session.id)
-    merged.set(item.session.id, {
-      id: item.session.id,
-      title:
-        getSessionTitle(
-          item.session,
-          skillDisplayName({ skill_id: item.skill_id, display_name: item.display_name }) ||
-            existing?.title,
-        ),
-      status: item.session.status,
-      createdAt: item.session.created_at,
-      updatedAt: item.session.updated_at,
-    })
-  }
-
-  return Array.from(merged.values()).sort(
-    (left, right) => new Date(right.updatedAt).getTime() - new Date(left.updatedAt).getTime(),
-  )
+  return loadDevelopingSessions({ templatePrefix: "skill_editor", untitledLabel: "未命名技能" })
 }
 
 export function SkillEditorLanding() {

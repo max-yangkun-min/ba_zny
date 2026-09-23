@@ -1,6 +1,5 @@
 import {
   formatFileSize,
-  skillDisplayName,
   type SessionInfo,
   sessionsApi,
   useSessionStore,
@@ -22,6 +21,7 @@ import {
 } from "lucide-react"
 import { type ChangeEvent, type DragEvent, useMemo, useRef, useState } from "react"
 import { useLocation } from "wouter"
+import { loadDevelopingSessions, type DevelopingSkillItem } from "../developing-sessions"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 
 interface MaterialCard {
@@ -33,14 +33,6 @@ interface MaterialCard {
   accentGlow: string
   imageRing: string
   tipBackground: string
-}
-
-interface DevelopingSkillItem {
-  id: string
-  title: string
-  status: SessionInfo["status"]
-  createdAt: string
-  updatedAt: string
 }
 
 const SESSION_STATUS_LABELS: Record<SessionInfo["status"], string> = {
@@ -85,10 +77,6 @@ const MATERIAL_CARDS: MaterialCard[] = [
   },
 ]
 
-function getSessionTitle(session: SessionInfo, fallbackSkillId?: string) {
-  return fallbackSkillId?.trim() || session.intent.trim() || "未命名Solution"
-}
-
 function formatDateTime(value: string) {
   return new Intl.DateTimeFormat("zh-CN", {
     year: "numeric",
@@ -100,48 +88,7 @@ function formatDateTime(value: string) {
 }
 
 async function loadDevelopingSkills(): Promise<DevelopingSkillItem[]> {
-  const [skillEditorSessions, legacySkillSessions] = await Promise.all([
-    sessionsApi.listSessions(undefined, "solution_generate"),
-    sessionsApi.listSessionsWithSkillData(),
-  ])
-
-  const merged = new Map<string, DevelopingSkillItem>()
-
-  for (const session of skillEditorSessions) {
-    merged.set(session.id, {
-      id: session.id,
-      title: getSessionTitle(session),
-      status: session.status,
-      createdAt: session.created_at,
-      updatedAt: session.updated_at,
-    })
-  }
-
-  // listSessionsWithSkillData() 返回所有 skill_data session(包含
-  // Skill Editor 场景)。Solution 页面的删除按钮会调 deleteSession,
-  // 不能把无关的 Skill Editor session 误删/展示在这里 —— 只保留
-  // solution_id=solution_generate 的会话(兼容老数据未填 solution_id 的
-  // 历史 session 也能通过 listSessions 的 filter 被找回)。
-  for (const item of legacySkillSessions) {
-    if (item.session.solution_id !== "solution_generate") continue
-    const existing = merged.get(item.session.id)
-    merged.set(item.session.id, {
-      id: item.session.id,
-      title:
-        getSessionTitle(
-          item.session,
-          skillDisplayName({ skill_id: item.skill_id, display_name: item.display_name }) ||
-            existing?.title,
-        ),
-      status: item.session.status,
-      createdAt: item.session.created_at,
-      updatedAt: item.session.updated_at,
-    })
-  }
-
-  return Array.from(merged.values()).sort(
-    (left, right) => new Date(right.updatedAt).getTime() - new Date(left.updatedAt).getTime(),
-  )
+  return loadDevelopingSessions({ solutionId: "solution_generate", untitledLabel: "未命名Solution" })
 }
 
 export function SkillEditorLanding() {
