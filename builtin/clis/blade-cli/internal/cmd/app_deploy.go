@@ -605,5 +605,12 @@ func renderRawJSON(data any) string {
 	if err != nil {
 		return fmt.Sprintf("%v\n", data)
 	}
-	return string(raw) + "\n"
+	output := string(raw) + "\n"
+	if response, ok := data.(map[string]any); ok {
+		if externalURL, _ := response["external_url"].(string); externalURL != "" {
+			output += "用户访问的是域名入口：HTTP 请求带真实域名 Host，WebSocket 握手的 Host 是网关目标地址，浏览器域名保留在 Origin。按服务校验的字段放行对应来源，前端不要写死回环地址。\n"
+			output += "blade app deploy verify 不经过域名入口；verify 通过不代表用户浏览器能打开应用。\n"
+		}
+	}
+	return output
 }

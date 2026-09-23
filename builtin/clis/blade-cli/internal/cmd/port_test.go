@@ -141,3 +141,22 @@ func TestPortListRendersAllStates(t *testing.T) {
 		}
 	}
 }
+
+func TestPortGatewayHintsAppearOnlyForGatewayResponses(t *testing.T) {
+	acquired := acquiredPort{Port: 21003, AccessURL: "https://21003-s-test.example.com", ViaGateway: true}
+	if output := renderAcquiredPort(acquired); !strings.Contains(output, "WebSocket Origin") || !strings.Contains(output, "同源入口") {
+		t.Fatalf("acquire output = %s", output)
+	}
+	list := portInventory{Ports: []portStatus{{Port: 21003, State: "assigned", AccessURL: acquired.AccessURL, ViaGateway: true}}}
+	if output := renderPortInventory(list); !strings.Contains(output, acquired.AccessURL) || !strings.Contains(output, "WebSocket Origin") {
+		t.Fatalf("list output = %s", output)
+	}
+	acquired.ViaGateway = false
+	list.Ports[0].ViaGateway = false
+	if output := renderAcquiredPort(acquired); strings.Contains(output, "WebSocket Origin") {
+		t.Fatalf("non-gateway acquire output = %s", output)
+	}
+	if output := renderPortInventory(list); strings.Contains(output, "WebSocket Origin") {
+		t.Fatalf("non-gateway list output = %s", output)
+	}
+}

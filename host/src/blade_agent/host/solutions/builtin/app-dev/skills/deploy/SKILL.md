@@ -355,9 +355,9 @@ blade app deploy up --title "<展示名>" \
 `curl`**：`service_url`（比如 `http://127.0.0.1:<port>/`）是给宿主机浏览器用的，
 当前沙盒是另一个独立容器，`127.0.0.1` 在它自己的网络命名空间里指的是它自己，不是
 宿主机，自己拿这个地址 curl 必然 connection refused，跟部署是否成功毫无关系
-（`verify_url` 才是同一个地址换算成 `host.docker.internal` 之后、沙盒自己能连到
-的版本——`blade app deploy verify` 内部已经自动用了这个字段，不需要你自己从响应里挑
-该用哪个字段去连）。
+（`verify_url` 是替换成 `host.docker.internal` 的自测地址，`blade app deploy verify`
+会自动使用）。`verify` 不经过域名入口；`status=running` 时直接回执地址，用户若打不开
+再查域名 Host 与页面资源。
 
 **不要用 `blade ui --url <地址> --preview` 展示已部署应用的效果，会直接 403**：
 `--preview` 走的是 `/api/sessions/{id}/preview-url`，服务端只认"当前沙盒自己转发出来

@@ -42,6 +42,7 @@ def test_sandbox_port_url_uses_current_browser_hostname(
     assert len(first) == 10
     assert first[0].access_host == "box"
     assert first[0].access_url == "http://box:21000"
+    assert not first[0].via_gateway
     assert first[0].state == "assigned"
     assert first[0].command == "node vite dev"
     assert first[1].state == "occupied"
@@ -61,6 +62,7 @@ def test_daemon_runtime_hides_sandbox_port_block() -> None:
 
 def test_sandbox_port_mapping_uses_domain_access_url(monkeypatch) -> None:
     manager = _SessionManager()
+    monkeypatch.setenv("BLADE_APP_DOMAIN", "example.com")
     monkeypatch.setattr(
         app_domain,
         "sandbox_port_url",
@@ -76,6 +78,7 @@ def test_sandbox_port_mapping_uses_domain_access_url(monkeypatch) -> None:
     )
 
     assert ports[0].access_url == "https://21000-session-1-test.example.com"
+    assert ports[0].via_gateway
 
 
 def test_sandbox_port_mapping_preserves_registered_preview_path() -> None:

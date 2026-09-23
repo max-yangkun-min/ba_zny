@@ -70,22 +70,21 @@ def build_sandbox_port_mappings(
     inventory = inventory_reader(session_id) if callable(inventory_reader) else {}
     if inventory is None:
         return ()
-    return tuple(
-        PortMapping(
-            container_port=int(port["container_port"]),
-            host_port=int(port["host_port"]),
-            access_url=build_port_access_url(
-                access_host,
-                session_id,
-                int(port["host_port"]),
-                inventory.get(int(port["host_port"]), {}),
-            ),
-            access_scheme=access_scheme,
-            access_host=access_hostname,
-            state=str(
-                inventory.get(int(port["host_port"]), {}).get("state", "available")
-            ),
-            command=str(inventory.get(int(port["host_port"]), {}).get("command", "")),
+    mappings = []
+    for port in raw_sandbox_ports:
+        host_port = int(port["host_port"])
+        entry = inventory.get(host_port, {})
+        access_url = build_port_access_url(access_host, session_id, host_port, entry)
+        mappings.append(
+            PortMapping(
+                container_port=int(port["container_port"]),
+                host_port=host_port,
+                access_url=access_url,
+                via_gateway=app_domain.is_sandbox_port_gateway_url(access_url),
+                access_scheme=access_scheme,
+                access_host=access_hostname,
+                state=str(entry.get("state", "available")),
+                command=str(entry.get("command", "")),
+            )
         )
-        for port in raw_sandbox_ports
-    )
+    return tuple(mappings)

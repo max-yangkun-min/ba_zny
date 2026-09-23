@@ -533,6 +533,31 @@ async def test_list_session_ports_allocates_block_before_sandbox_probe(
     assert calls == ["ensure", "probe", "sync", "payload"]
 
 
+def test_session_port_payload_marks_actual_gateway_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    binding = SimpleNamespace(host_port=21000)
+    lease = SimpleNamespace(
+        host_port=21000,
+        scope_kind="session",
+        scope_id="session-1",
+        preview_path="/docs",
+        last_command="node vite dev",
+    )
+    monkeypatch.setattr(sessions_routes, "_app_dev_port_scope", lambda _sid: ("session", "session-1"))
+    monkeypatch.setattr(sessions_routes, "get_sandbox_port_pool", lambda: SimpleNamespace(list_user_block=lambda _uid: [binding]))
+    monkeypatch.setattr(sessions_routes, "get_agent_board_store", lambda: SimpleNamespace(list_port_leases=lambda **_kwargs: [lease]))
+    monkeypatch.setenv("BLADE_APP_DOMAIN", "app.example.com")
+
+    domain = sessions_routes._session_port_payload("session-1", "user-1", {21000})["ports"][0]
+    assert domain["access_url"] == "http://21000-session-1-test.app.example.com/docs"
+    assert domain["via_gateway"] is True
+
+    monkeypatch.delenv("BLADE_APP_DOMAIN")
+    local = sessions_routes._session_port_payload("session-1", "user-1", {21000})["ports"][0]
+    assert local["via_gateway"] is False
+
+
 @pytest.mark.asyncio
 async def test_register_session_preview_persists_allowed_port(
     monkeypatch: pytest.MonkeyPatch,

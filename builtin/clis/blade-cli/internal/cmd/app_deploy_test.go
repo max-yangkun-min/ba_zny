@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -170,5 +171,19 @@ func TestAppDeployUpPreservesExplicitEmptyBuildContext(t *testing.T) {
 	}
 	if value != "" {
 		t.Fatalf("build_context = %v, want empty string", value)
+	}
+}
+
+func TestAppDeployDomainHintFollowsExternalURL(t *testing.T) {
+	withURL := renderRawJSON(map[string]any{"external_url": "https://app.example.com"})
+	if !strings.Contains(withURL, "HTTP 请求带真实域名 Host") ||
+		!strings.Contains(withURL, "WebSocket 握手的 Host 是网关目标地址") ||
+		!strings.Contains(withURL, "浏览器域名保留在 Origin") ||
+		!strings.Contains(withURL, "verify 不经过域名入口") {
+		t.Fatalf("domain output = %s", withURL)
+	}
+	withoutURL := renderRawJSON(map[string]any{"external_url": ""})
+	if withoutURL != "{\n  \"external_url\": \"\"\n}\n" {
+		t.Fatalf("non-domain output = %s", withoutURL)
 	}
 }

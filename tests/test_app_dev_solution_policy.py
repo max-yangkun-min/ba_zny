@@ -5,8 +5,42 @@ from pathlib import Path
 
 import yaml
 
+from blade_agent.host.solutions.prompt_renderer import (
+    PortMapping,
+    SolutionRenderContext,
+    compile_template,
+    render,
+)
+
 
 APP_DEV = Path("host/src/blade_agent/host/solutions/builtin/app-dev")
+
+
+def test_app_dev_port_prompt_explains_gateway_only_for_domain_url() -> None:
+    path = APP_DEV / "roles/default/AGENTS.md.j2"
+    template = compile_template(path.read_text(encoding="utf-8"), name=str(path))
+
+    def rendered(via_gateway: bool) -> str:
+        ctx = SolutionRenderContext(
+            workspace_dir="/workspace",
+            current_date="2026-09-23",
+            sandbox_ports=(
+                PortMapping(
+                    container_port=21000,
+                    host_port=21000,
+                    access_url="https://21000-s-test.app.example.com",
+                    via_gateway=via_gateway,
+                    access_scheme="https",
+                    access_host="app.example.com",
+                    state="assigned",
+                ),
+            ),
+        )
+        return render(template, ctx)
+
+    assert "WebSocket Origin" in rendered(True)
+    assert "HMR/WebSocket 客户端连同源入口" in rendered(True)
+    assert "WebSocket Origin" not in rendered(False)
 
 
 def test_app_dev_has_no_unreferenced_local_skills() -> None:

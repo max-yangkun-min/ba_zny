@@ -56,7 +56,7 @@
 {% if sandbox.ports %}
 当前端口快照：
 {% for p in sandbox.ports %}
-- `{{ p.port }}`：{% if p.state == "assigned" %}属于当前应用{% if p.command %}，最近运行的是 `{{ p.command }}`{% endif %}{% if p.access_url %}，访问地址是 `{{ p.access_url }}`{% endif %}{% elif p.state == "occupied" %}已被其他应用占用{% else %}可申请{% endif %}
+- `{{ p.port }}`：{% if p.state == "assigned" %}属于当前应用{% if p.command %}，最近运行的是 `{{ p.command }}`{% endif %}{% if p.access_url %}，访问地址是 `{{ p.access_url }}`{% endif %}{% if p.via_gateway %}；这是平台网关的域名入口，开发服务器收到网关目标 Host（默认 `127.0.0.1:<端口>`），不是外部域名；如框架校验 WebSocket Origin，需允许浏览器的域名来源（Vite 的 `server.allowedHosts` 只校验 Host）；HMR/WebSocket 客户端连同源入口，不要直连开发端口{% endif %}{% elif p.state == "occupied" %}已被其他应用占用{% else %}可申请{% endif %}
 {% endfor %}
 
 **重启已有服务时直接使用它原来的端口**，不需要再申请——快照里“属于当前应用”的每个

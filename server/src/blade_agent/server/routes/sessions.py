@@ -606,6 +606,14 @@ def _session_port_payload(
             state = "unregistered_listener"
         else:
             state = "available"
+        preview_url = (
+            _port_lease_url(port, lease.preview_path, session_id)
+            if current_scope and lease
+            else None
+        )
+        access_url = None
+        if current_scope:
+            access_url = preview_url or app_domain.sandbox_port_url(port, session_id)
         ports.append(
             {
                 "port": port,
@@ -616,11 +624,9 @@ def _session_port_payload(
                 "command": (
                     (lease.last_command or "") if current_scope and lease else ""
                 ),
-                "preview_url": (
-                    _port_lease_url(port, lease.preview_path, session_id)
-                    if current_scope and lease
-                    else None
-                ),
+                "preview_url": preview_url,
+                "access_url": access_url,
+                "via_gateway": app_domain.is_sandbox_port_gateway_url(access_url),
             }
         )
     return {
@@ -1908,6 +1914,7 @@ async def acquire_session_port(
     return {
         "port": lease.host_port,
         "access_url": access_url,
+        "via_gateway": app_domain.is_sandbox_port_gateway_url(access_url),
         "local_url": local_url,
         "held_ports": held,
         "message": message,

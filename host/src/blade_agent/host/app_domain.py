@@ -215,6 +215,11 @@ def sandbox_port_from_host(hostname: str) -> int | None:
     return port if 1 <= port <= 65535 else None
 
 
+def is_sandbox_port_gateway_url(value: str | None) -> bool:
+    """实际访问 URL 是否经过沙盒端口的域名网关。"""
+    return bool(value) and sandbox_port_from_host(host_from_header(value)) is not None
+
+
 def published_app_url(product_name: str, short_id: str) -> str | None:
     """已发布应用的对外访问地址;未配置域名或缺 short_id 时返回 None。"""
     domain = published_app_domain()

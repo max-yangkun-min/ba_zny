@@ -46,6 +46,11 @@ def test_sandbox_port_url_uses_test_label(monkeypatch: pytest.MonkeyPatch) -> No
         app_domain.sandbox_port_preview_url(3000, "0312-0747-2vfg", "/docs/index.html?compact=1#top")
         == "http://3000-0312-0747-2vfg-test.app.localhost/docs/index.html?compact=1#top"
     )
+    assert app_domain.is_sandbox_port_gateway_url(
+        "http://3000-0312-0747-2vfg-test.app.localhost/docs/index.html"
+    )
+    assert not app_domain.is_sandbox_port_gateway_url("http://{HOST}:3000/docs")
+    assert not app_domain.is_sandbox_port_gateway_url("http://box:3000/docs")
 
 
 def test_sandbox_port_preview_url_without_domain(

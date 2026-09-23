@@ -18,6 +18,8 @@ type portStatus struct {
 	Listening  bool   `json:"listening"`
 	Command    string `json:"command,omitempty"`
 	PreviewURL string `json:"preview_url,omitempty"`
+	AccessURL  string `json:"access_url,omitempty"`
+	ViaGateway bool   `json:"via_gateway"`
 }
 
 type portInventory struct {
@@ -34,11 +36,12 @@ type heldPort struct {
 }
 
 type acquiredPort struct {
-	Port      int        `json:"port"`
-	AccessURL string     `json:"access_url,omitempty"`
-	LocalURL  string     `json:"local_url,omitempty"`
-	HeldPorts []heldPort `json:"held_ports,omitempty"`
-	Message   string     `json:"message"`
+	Port       int        `json:"port"`
+	AccessURL  string     `json:"access_url,omitempty"`
+	ViaGateway bool       `json:"via_gateway"`
+	LocalURL   string     `json:"local_url,omitempty"`
+	HeldPorts  []heldPort `json:"held_ports,omitempty"`
+	Message    string     `json:"message"`
 }
 
 type releasedPort struct {
@@ -162,6 +165,7 @@ func renderPortInventory(data any) string {
 		return fmt.Sprintf("%v\n", data)
 	}
 	var assigned, occupied, available []string
+	viaGateway := false
 	for _, item := range response.Ports {
 		switch item.State {
 		case "assigned":
@@ -171,6 +175,10 @@ func renderPortInventory(data any) string {
 			}
 			if item.Command != "" {
 				detail = fmt.Sprintf("%s：%s", detail, item.Command)
+			}
+			if item.ViaGateway && item.AccessURL != "" {
+				detail += fmt.Sprintf("；访问地址：%s", item.AccessURL)
+				viaGateway = true
 			}
 			assigned = append(
 				assigned,
@@ -193,8 +201,13 @@ func renderPortInventory(data any) string {
 	output.WriteString(
 		"重启已有服务直接用它原来的端口；要起新服务才执行 blade port acquire。\n",
 	)
+	if viaGateway {
+		output.WriteString(portGatewayHint)
+	}
 	return output.String()
 }
+
+const portGatewayHint = "这是平台网关按域名转发的入口。开发服务器收到的是网关目标 Host（默认 127.0.0.1:<端口>），不是外部域名；如框架校验 WebSocket Origin，需允许浏览器的域名来源。Vite 的 server.allowedHosts 只校验 Host，不能代替 Origin 配置；HMR 和 WebSocket 客户端应连同源入口，不要直连开发端口。\n"
 
 func renderAcquiredPort(data any) string {
 	response, ok := data.(acquiredPort)
@@ -218,6 +231,9 @@ func renderAcquiredPort(data any) string {
 				"它只在沙盒内可达；你自己用浏览器或 curl 验证时用它，不要发给用户。\n",
 			response.LocalURL,
 		)
+	}
+	if response.ViaGateway {
+		output += portGatewayHint
 	}
 	if len(response.HeldPorts) > 0 {
 		var held []string
