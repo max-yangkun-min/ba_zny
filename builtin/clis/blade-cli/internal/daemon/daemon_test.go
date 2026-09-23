@@ -759,6 +759,67 @@ func TestCopyDirectoryRejectsTargetInsideSource(t *testing.T) {
 	}
 }
 
+func TestCopyDirectoryRewritesInternalAbsoluteLinks(t *testing.T) {
+	workspace := t.TempDir()
+	source := filepath.Join(workspace, "source")
+	assets := filepath.Join(source, "z-assets")
+	if err := os.MkdirAll(assets, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(assets, "note.txt"), []byte("draft content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	external := filepath.Join(workspace, "external.txt")
+	if err := os.WriteFile(external, []byte("external content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, link := range map[string]string{
+		"internal.txt":   filepath.Join(assets, "note.txt"),
+		"a-internal-dir": assets,
+		"a-chain-dir":    filepath.Join(source, "z-chain-dir"),
+		"z-chain-dir":    assets,
+		"relative.txt":   filepath.Join("z-assets", "note.txt"),
+		"external.txt":   external,
+	} {
+		if err := os.Symlink(link, filepath.Join(source, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	target := filepath.Join(workspace, "target")
+	server := &Server{workspace: workspace, home: workspace}
+	generic := filepath.Join(workspace, "generic-copy")
+	if _, err := server.copyDirectory(source, generic); err != nil {
+		t.Fatal(err)
+	}
+	if link, err := os.Readlink(filepath.Join(generic, "internal.txt")); err != nil || link != filepath.Join(assets, "note.txt") {
+		t.Fatalf("generic copy changed the authored link: %q, %v", link, err)
+	}
+	if _, err := server.copyDirectoryWithOptions(source, target, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(source); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"internal.txt", filepath.Join("a-internal-dir", "note.txt"), filepath.Join("a-chain-dir", "note.txt")} {
+		content, err := os.ReadFile(filepath.Join(target, name))
+		if err != nil || string(content) != "draft content" {
+			t.Fatalf("copied link %s is broken: %q, %v", name, content, err)
+		}
+	}
+	for _, name := range []string{"internal.txt", "a-internal-dir", "a-chain-dir", "z-chain-dir"} {
+		link, err := os.Readlink(filepath.Join(target, name))
+		if err != nil || filepath.IsAbs(link) {
+			t.Fatalf("internal link %s was not rewritten: %q, %v", name, link, err)
+		}
+	}
+	if link, err := os.Readlink(filepath.Join(target, "relative.txt")); err != nil || link != filepath.Join("z-assets", "note.txt") {
+		t.Fatalf("relative link changed: %q, %v", link, err)
+	}
+	if link, err := os.Readlink(filepath.Join(target, "external.txt")); err != nil || link != external {
+		t.Fatalf("external link changed: %q, %v", link, err)
+	}
+}
+
 func TestPathInfoReturnsCanonicalDirectory(t *testing.T) {
 	workspace := t.TempDir()
 	target := filepath.Join(workspace, "target")

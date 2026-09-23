@@ -1629,6 +1629,7 @@ def test_agent_created_project_uses_daemon_native_path(
                 "source": source,
                 "target": target,
                 "ignore_names": [".pb", "pb_data"],
+                "relocate_internal_links": True,
             },
         ),
         ("remove_directory", {"path": rf"{target}\.pb"}),

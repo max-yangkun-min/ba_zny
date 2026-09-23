@@ -6,6 +6,7 @@ import asyncio
 import base64
 import json
 import logging
+import os
 import shlex
 import shutil
 import threading
@@ -1390,6 +1391,26 @@ def _copy_workspace_tree(source: Path, target: Path) -> int:
         symlinks=True,
         ignore=ignore_runtime_names,
     )
+    source_root = Path(os.path.abspath(source))
+    source_roots = (source_root, source_root.resolve())
+    target_root = Path(os.path.abspath(target))
+    for copied in target.rglob("*"):
+        if not copied.is_symlink():
+            continue
+        link = Path(os.readlink(copied))
+        if not link.is_absolute():
+            continue
+        link_target = Path(os.path.normpath(link))
+        relative = next(
+            (link_target.relative_to(root) for root in source_roots if link_target.is_relative_to(root)),
+            None,
+        )
+        if relative is None:
+            continue
+        rewritten = os.path.relpath(target_root / relative, copied.parent)
+        is_directory = copied.is_dir()
+        copied.unlink()
+        copied.symlink_to(rewritten, target_is_directory=is_directory)
     return sum(1 for item in target.rglob("*") if item.is_file())
 
 
@@ -1505,6 +1526,7 @@ async def create_project_from_session(
                         "source": from_path,
                         "target": normalized_target,
                         "ignore_names": sorted(PROJECT_RUNTIME_IGNORED_NAMES),
+                        "relocate_internal_links": True,
                     },
                 )
                 created_target = True

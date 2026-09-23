@@ -126,9 +126,10 @@ type initSessionParams struct {
 }
 
 type copyDirectoryParams struct {
-	Source      string   `json:"source"`
-	Target      string   `json:"target"`
-	IgnoreNames []string `json:"ignore_names,omitempty"`
+	Source                string   `json:"source"`
+	Target                string   `json:"target"`
+	IgnoreNames           []string `json:"ignore_names,omitempty"`
+	RelocateInternalLinks bool     `json:"relocate_internal_links,omitempty"`
 }
 
 type pathOperationParams struct {
@@ -472,7 +473,9 @@ func (s *Server) dispatchRuntime(req request) response {
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			return response{OK: false, Error: err.Error(), Code: "bad_params"}
 		}
-		count, err := s.copyDirectory(params.Source, params.Target, params.IgnoreNames...)
+		count, err := s.copyDirectoryWithOptions(
+			params.Source, params.Target, params.RelocateInternalLinks, params.IgnoreNames...,
+		)
 		if err != nil {
 			return errorResponse(err)
 		}
@@ -784,6 +787,10 @@ func runtimeNameKey(name string) string {
 }
 
 func (s *Server) copyDirectory(sourcePath, targetPath string, ignoreNames ...string) (int, error) {
+	return s.copyDirectoryWithOptions(sourcePath, targetPath, false, ignoreNames...)
+}
+
+func (s *Server) copyDirectoryWithOptions(sourcePath, targetPath string, relocateInternalLinks bool, ignoreNames ...string) (int, error) {
 	source, err := s.resolvePath(sourcePath, false)
 	if err != nil {
 		return 0, err
@@ -818,6 +825,10 @@ func (s *Server) copyDirectory(sourcePath, targetPath string, ignoreNames ...str
 		}
 		ignored[runtimeNameKey(name)] = struct{}{}
 	}
+	type pendingLink struct {
+		link, destination string
+	}
+	var pendingLinks []pendingLink
 	count := 0
 	err = filepath.WalkDir(source, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -844,6 +855,27 @@ func (s *Server) copyDirectory(sourcePath, targetPath string, ignoreNames ...str
 			link, err := os.Readlink(path)
 			if err != nil {
 				return err
+			}
+			if relocateInternalLinks && filepath.IsAbs(link) {
+				linkTarget := filepath.Clean(link)
+				linkSource := source
+				if !under(linkTarget, linkSource) {
+					linkSource = canonicalSource
+				}
+				if under(linkTarget, linkSource) {
+					linkRelative, err := filepath.Rel(linkSource, linkTarget)
+					if err != nil {
+						return err
+					}
+					link, err = filepath.Rel(filepath.Dir(destination), filepath.Join(target, linkRelative))
+					if err != nil {
+						return err
+					}
+					// Windows needs the directory target to exist before os.Symlink
+					// can choose the correct link type.
+					pendingLinks = append(pendingLinks, pendingLink{link, destination})
+					return nil
+				}
 			}
 			if err := os.Symlink(link, destination); err != nil {
 				return err
@@ -878,6 +910,35 @@ func (s *Server) copyDirectory(sourcePath, targetPath string, ignoreNames ...str
 	if err != nil {
 		_ = os.RemoveAll(target)
 		return 0, err
+	}
+	for len(pendingLinks) > 0 {
+		remaining := make([]pendingLink, 0, len(pendingLinks))
+		created := 0
+		for _, pending := range pendingLinks {
+			linkTarget := filepath.Join(filepath.Dir(pending.destination), pending.link)
+			if _, err := os.Stat(linkTarget); err != nil {
+				remaining = append(remaining, pending)
+				continue
+			}
+			if err := os.Symlink(pending.link, pending.destination); err != nil {
+				_ = os.RemoveAll(target)
+				return 0, err
+			}
+			created++
+			count++
+		}
+		if created == 0 {
+			// Keep dangling or cyclic source links even when their target cannot exist.
+			for _, pending := range remaining {
+				if err := os.Symlink(pending.link, pending.destination); err != nil {
+					_ = os.RemoveAll(target)
+					return 0, err
+				}
+				count++
+			}
+			break
+		}
+		pendingLinks = remaining
 	}
 	return count, nil
 }
