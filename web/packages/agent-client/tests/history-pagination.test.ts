@@ -122,6 +122,20 @@ describe("projected history page reducer", () => {
 })
 
 describe("AgentSession projected paging", () => {
+  it("never sends an optimistic user ID as an authoritative history anchor", async () => {
+    const fetch = vi.fn<SessionRuntime["fetchTurnsPage"]>(async () => projectedPage([]))
+    const dependencies = runtime(fetch)
+    dependencies.emitWithAck = vi.fn(async (event) =>
+      event === "chat:send" ? { status: "accepted" } : { ok: true, is_running: false },
+    )
+    const session = new AgentSession("s1", dependencies, "connected")
+    await session._bootstrap()
+    await expect(session.send("pwd")).resolves.toBe(true)
+    session._handleChatEnd("completed")
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+    expect(fetch).toHaveBeenNthCalledWith(2, "s1", undefined, undefined)
+  })
+
   it("loads recent first and prepends older exactly once", async () => {
     const fetch = vi.fn(async (_sessionId: string, query?: { before?: string }) =>
       query?.before === "t3"

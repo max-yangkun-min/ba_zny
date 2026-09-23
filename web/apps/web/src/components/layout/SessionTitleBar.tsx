@@ -111,6 +111,7 @@ export function SessionTitleBar() {
       daemon_id: detail.daemon_id,
       agent_runtime_id: detail.agent_runtime_id,
       workspace_path: detail.workspace_path,
+      updated_at: detail.updated_at,
     })
   }, [activeSessionId, patchSession, sessionDetailQuery.data])
 

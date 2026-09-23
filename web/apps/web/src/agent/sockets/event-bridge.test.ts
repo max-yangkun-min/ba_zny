@@ -1,4 +1,5 @@
 import { BladeClient } from "@blade-hq/agent-client"
+import { QueryClient } from "@tanstack/react-query"
 import { describe, expect, it, vi } from "vitest"
 import type { TurnProjection } from "../schemas/projection"
 import {
@@ -420,6 +421,59 @@ describe("实时任务进度信号", () => {
 })
 
 describe("AgentSocket session list sync", () => {
+  it("回放结束的元数据事件与 chat:end 只校准一次详情", async () => {
+    const sessionId = "session-replay-finish"
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    const oldDetail = { id: sessionId, intent: "回放", status: "running" as const, created_at: "2026-09-22T00:00:00Z", updated_at: "2026-09-22T00:00:00Z", replay_state: { status: "replay" as const } }
+    const getSession = vi.spyOn(sessionsApi, "getSession").mockResolvedValue({ ...oldDetail, status: "completed", updated_at: "2026-09-23T00:00:00Z" })
+    useSessionStore.setState({ sessions: [oldDetail] })
+    try {
+      new AgentSocket(fakeClient(async () => [], false, undefined, handlers))
+      handlers.get("session:updated")?.({ session_id: sessionId, replay_state: { status: "autonomous" }, followed_by_chat_end: true })
+      await Promise.resolve()
+      expect(getSession).not.toHaveBeenCalled()
+
+      handlers.get("chat:end")?.({ session_id: sessionId, status: "completed", replayed: true })
+      await vi.waitFor(() => expect(useSessionStore.getState().sessions.find((session) => session.id === sessionId)?.updated_at).toBe("2026-09-23T00:00:00Z"))
+      expect(getSession).toHaveBeenCalledOnce()
+    } finally {
+      getSession.mockRestore()
+    }
+  })
+
+  it("元数据事件用同一次详情响应更新已挂载的详情查询", async () => {
+    const sessionId = "session-detail-shared"
+    const handlers = new Map<string, (...args: unknown[]) => void>()
+    const queryClient = new QueryClient()
+    const global = globalThis as { __agentQueryClient?: QueryClient }
+    const previous = global.__agentQueryClient
+    const oldDetail = { id: sessionId, intent: "旧标题", status: "created", created_at: "2026-09-22T00:00:00Z", updated_at: "2026-09-22T00:00:00Z" } as Awaited<ReturnType<typeof sessionsApi.getSession>>
+    const newDetail = { ...oldDetail, intent: "新标题", updated_at: "2026-09-23T00:00:00Z" }
+    const getSession = vi.spyOn(sessionsApi, "getSession").mockResolvedValue(newDetail)
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries")
+    global.__agentQueryClient = queryClient
+    queryClient.setQueryData(["session-detail", sessionId], oldDetail)
+    let resolveOld!: (value: typeof oldDetail) => void
+    const olderQuery = queryClient.fetchQuery({
+      queryKey: ["session-detail", sessionId],
+      queryFn: () => new Promise<typeof oldDetail>((resolve) => { resolveOld = resolve }),
+    }).catch(() => undefined)
+    useSessionStore.setState({ sessions: [oldDetail] })
+    try {
+      new AgentSocket(fakeClient(async () => [], false, undefined, handlers))
+      handlers.get("session:updated")?.({ session_id: sessionId, intent: "新标题" })
+      await vi.waitFor(() => expect(queryClient.getQueryData(["session-detail", sessionId])).toEqual(newDetail))
+      resolveOld(oldDetail)
+      await olderQuery
+      expect(queryClient.getQueryData(["session-detail", sessionId])).toEqual(newDetail)
+      expect(getSession).toHaveBeenCalledOnce()
+      expect(invalidate).not.toHaveBeenCalledWith({ queryKey: ["session-detail", sessionId] })
+    } finally {
+      global.__agentQueryClient = previous
+      getSession.mockRestore()
+    }
+  })
+
   it("首页连接只失效分页缓存，不额外拉取全量会话", async () => {
     const handlers = new Map<string, (...args: unknown[]) => void>()
     const fetchAllSessions = vi.fn().mockResolvedValue(undefined)
@@ -429,7 +483,7 @@ describe("AgentSocket session list sync", () => {
     const originalLocation = (globalThis as { location?: unknown }).location
     ;(globalThis as { location?: unknown }).location = { pathname: "/chat" }
     useSessionStore.setState({ fetchAllSessions })
-    ;(globalThis as { __agentQueryClient?: unknown }).__agentQueryClient = { invalidateQueries }
+    ;(globalThis as { __agentQueryClient?: unknown }).__agentQueryClient = { invalidateQueries, getQueriesData: vi.fn().mockReturnValue([]), setQueriesData: vi.fn() }
 
     try {
       new AgentSocket(fakeClient(async () => [], false, undefined, handlers))
@@ -457,7 +511,7 @@ describe("AgentSocket session list sync", () => {
     const originalFetchAllSessions = useSessionStore.getState().fetchAllSessions
     const originalQueryClient = (globalThis as { __agentQueryClient?: unknown }).__agentQueryClient
     useSessionStore.setState({ fetchAllSessions })
-    ;(globalThis as { __agentQueryClient?: unknown }).__agentQueryClient = { invalidateQueries }
+    ;(globalThis as { __agentQueryClient?: unknown }).__agentQueryClient = { invalidateQueries, getQueriesData: vi.fn().mockReturnValue([]), setQueriesData: vi.fn() }
 
     try {
       new AgentSocket(fakeClient(async () => [], false, undefined, handlers))
@@ -485,7 +539,7 @@ describe("AgentSocket session list sync", () => {
     const originalLocation = (globalThis as { location?: unknown }).location
     ;(globalThis as { location?: unknown }).location = { pathname: "/ship-attack" }
     useSessionStore.setState({ fetchAllSessions })
-    ;(globalThis as { __agentQueryClient?: unknown }).__agentQueryClient = { invalidateQueries }
+    ;(globalThis as { __agentQueryClient?: unknown }).__agentQueryClient = { invalidateQueries, getQueriesData: vi.fn().mockReturnValue([]), setQueriesData: vi.fn() }
 
     try {
       new AgentSocket(fakeClient(async () => [], false, undefined, handlers))
@@ -521,7 +575,7 @@ describe("AgentSocket session list sync", () => {
     const originalFetchAllSessions = useSessionStore.getState().fetchAllSessions
     const originalQueryClient = (globalThis as { __agentQueryClient?: unknown }).__agentQueryClient
     useSessionStore.setState({ fetchAllSessions })
-    ;(globalThis as { __agentQueryClient?: unknown }).__agentQueryClient = { invalidateQueries }
+    ;(globalThis as { __agentQueryClient?: unknown }).__agentQueryClient = { invalidateQueries, getQueriesData: vi.fn().mockReturnValue([]), setQueriesData: vi.fn() }
 
     try {
       new AgentSocket(fakeClient(async () => [], false, undefined, handlers))
@@ -564,7 +618,7 @@ describe("AgentSocket reconnect recovery", () => {
 
     const invalidateQueries = vi.fn().mockResolvedValue(undefined)
     const originalQueryClient = (globalThis as { __agentQueryClient?: unknown }).__agentQueryClient
-    ;(globalThis as { __agentQueryClient?: unknown }).__agentQueryClient = { invalidateQueries }
+    ;(globalThis as { __agentQueryClient?: unknown }).__agentQueryClient = { invalidateQueries, getQueriesData: vi.fn().mockReturnValue([]), setQueriesData: vi.fn() }
     try {
       handlers.get("connect")?.()
       expect(emit.mock.calls.filter(([event]) => event === "agent-board:project:subscribe"))
@@ -873,6 +927,19 @@ describe("AgentSocket running state recovery", () => {
     finishCompaction?.(null, { status: "error", message: "会话正在执行回溯" })
     await expect(compaction).resolves.toMatchObject({ status: "error" })
     expect(useChatStore.getState().pendingCompactions[sessionId]).toBe(false)
+  })
+
+  it.each(["disabled", "skipped", "error"])("整理返回 %s 时释放待处理状态", async (status) => {
+    const sessionId = `session-compact-${status}`
+    const agentSocket = new AgentSocket(fakeClient(async () => [], false, (event, _payload, respond) => {
+      if (event !== "chat:compact") return
+      respond(null, { status })
+      return true
+    }))
+
+    await expect(agentSocket.compact(sessionId)).resolves.toMatchObject({ status })
+    expect(useChatStore.getState().pendingCompactions[sessionId]).toBe(false)
+    await expect(agentSocket.compact(sessionId)).resolves.toMatchObject({ status })
   })
 
   it("服务端确认用户消息时保留乐观消息的渲染 ID", async () => {
@@ -1957,7 +2024,7 @@ describe("生成速度只在请求完成后刷新", () => {
     const invalidateQueries = vi.fn().mockResolvedValue(undefined)
     const global = globalThis as { __agentQueryClient?: unknown }
     const previous = global.__agentQueryClient
-    global.__agentQueryClient = { invalidateQueries }
+    global.__agentQueryClient = { invalidateQueries, getQueriesData: vi.fn().mockReturnValue([]), setQueriesData: vi.fn() }
     const done = { type: "llm:response:done", payload: { loop_name: "root", usage: { completion_tokens: 100 } } }
     try {
       handlers.get("turn:events")?.({ session_id: sessionId, events: [

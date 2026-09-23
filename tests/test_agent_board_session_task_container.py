@@ -386,7 +386,8 @@ def test_probe_does_not_create_a_board(tmp_path: Path) -> None:
         headers=_auth(),
     )
 
-    assert probe.status_code == 404
+    assert probe.status_code == 200
+    assert probe.json() is None
     assert get_agent_board_store().get_by_owner_session("chat-14") is None
 
     # 智能体真的派了任务之后（CLI 走的是会创建的那条），探测就能看到它。

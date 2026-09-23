@@ -1009,6 +1009,7 @@ export class AgentSession {
       .emitWithAck("chat:compact", { session_id: this.sessionId }, 30_000)
       .then((response) => {
         const result = response ?? {}
+        // Only accepted promises a later compaction event.
         if (result.status !== "accepted") this.manualCompactionPending = false
         return result
       })
@@ -1759,7 +1760,10 @@ export class AgentSession {
     return this.replaceFromHistory({
       ...options,
       // 锚点在**这次操作真正开始**时采样：排队期间用户可能刚定位过，那时窗口首条才是他要的。
-      fromEntryId: () => this.state.turns[0]?.turn_id,
+      fromEntryId: () => {
+        const anchor = this.state.turns[0]?.turn_id
+        return anchor?.startsWith("local-user-") ? undefined : anchor
+      },
       onError: (error) => {
         entryGone = isEntryGoneError(error)
       },

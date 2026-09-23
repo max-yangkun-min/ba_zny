@@ -441,13 +441,14 @@ async def test_run_replay_slice_exits_when_replay_material_is_empty(tmp_path: Pa
         "next_source_entry_id": None,
     }
 
+    handler = _CollectingHandler()
     next_state = await run_replay_slice(
         session_manager=manager,
         tool_registry=ToolRegistry(),
         session_id="replay",
         user_message="现场提问",
         replay_state=state,
-        event_handler=None,
+        event_handler=handler,
     )
 
     assert next_state is None
@@ -460,6 +461,9 @@ async def test_run_replay_slice_exits_when_replay_material_is_empty(tmp_path: Pa
     assert stored_state["status"] == "autonomous"
     assert stored_state["autonomous_reason"] == "completed"
     assert manager.index.get("replay").status == SessionStatus.CREATED
+    updates = [event for event in handler.events if event.type == "session:updated"]
+    assert len(updates) == 1
+    assert not updates[0].payload.get("followed_by_chat_end")
 
 
 @pytest.mark.asyncio
@@ -497,6 +501,11 @@ async def test_run_replay_slice_marks_non_final_turn_completed(tmp_path: Path) -
     assert next_state["status"] == "replay"
     assert next_state["next_source_entry_id"] == second_id
     assert manager.index.get("replay").status == SessionStatus.COMPLETED
+    assert any(
+        event.payload.get("followed_by_chat_end") is True
+        for event in handler.events
+        if event.type == "session:updated"
+    )
 
 
     assert all(event.payload.get("replayed") is True for event in handler.events if event.type == "chat:end")

@@ -1005,7 +1005,7 @@ async def get_session_task_container(
     ``probe=true`` 是界面探测专用的纯读路径：界面靠轮询这个接口才知道看板第一
     次出现，而下面那条对齐链路每次都会解析运行时、必要时还会 UPDATE 工作区，把
     它整个跑在轮询上等于让"只是看一眼"持续产生写入和 daemon 往返。探测只需要
-    "有没有"，不需要"对齐好没有"——对齐留给真正要派任务的调用（`create=true`
+    "有没有"，不需要"对齐好没有"；尚无看板时返回 null。对齐留给真正要派任务的调用（`create=true`
     和 CLI 解析看板 ID）。
     """
     engine = get_engine()
@@ -1029,13 +1029,13 @@ async def get_session_task_container(
         # 区/运行时绑定在真正派任务前一定会被对齐一次，所以这里读到旧值也不会让
         # 任务跑错目录。
         if existing is None:
-            raise HTTPException(404, "当前对话还没有任务看板")
+            return None
         if _session_runtime_blocks_board_tasks(session_id):
             # 原生运行时不支持后台任务，页签必须和创建路径一样不出现。这里只查
             # 绑定表，不走 session_runtime——那正是探测要避开的重活。
             # session_runtime 只在绑定是 daemon-backed（daemon/native）时才带着
             # agent_runtime_id，所以两者判定的是同一件事。
-            raise HTTPException(409, "当前对话的运行环境暂不支持后台任务")
+            return None
         return asdict(existing)
     if existing is None and not create:
         # 界面用的只读探测：看板页签只该出现在真的派过任务的对话上，不能因为谁

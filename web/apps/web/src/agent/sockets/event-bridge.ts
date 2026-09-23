@@ -27,7 +27,6 @@ import { useChatStore } from "../stores/chat-store"
 import { useConnectionStore } from "../stores/connection-store"
 import { useRuntimeStore } from "../stores/runtime-store"
 import {
-  invalidateHomeSidebarSessions,
   recordLiveTurnRevision,
   setOnSessionChange,
   useSessionStore,
@@ -243,7 +242,8 @@ function refreshSessionLists(includeStore = true) {
  * 仅 patch sessions 列表（名字）而不失效 detail 缓存，前端会看到改名但
  * 阶段栏/骨架直到下一次 refetch 才出现。此 helper 触发 detail 重新获取。
  */
-function invalidateSessionDetail(sessionId: string) {
+function invalidateSessionDetail(sessionId: string, detailAlreadyRefreshing = false) {
+  if (detailAlreadyRefreshing) return
   const queryClient = (globalThis as { __agentQueryClient?: QueryClientLike }).__agentQueryClient
   if (!queryClient) return
   void queryClient.invalidateQueries({ queryKey: ["session-detail", sessionId] })
@@ -919,7 +919,6 @@ export class AgentSocket {
             useSessionStore.getState().patchSession(sessionId, {
               workspace_path: update.workspacePath,
             })
-            invalidateHomeSidebarSessions()
           }
         }
       }
@@ -1211,6 +1210,7 @@ export class AgentSocket {
         model?: string | null
         bound_skill_id?: string | null
         replay_state?: Record<string, unknown> | null
+        followed_by_chat_end?: boolean
         project_id?: number
         project_name?: string
         chat_group_id?: string | null
@@ -1236,19 +1236,16 @@ export class AgentSocket {
         if (typeof data.workspace_path === "string") {
           patch.workspace_path = data.workspace_path
         }
-        if (Object.keys(patch).length > 0) {
-          useSessionStore.getState().patchSession(sessionId, patch)
-        }
-        if (
-          typeof data.intent === "string" ||
-          typeof data.workspace_path === "string"
-        ) {
-          invalidateHomeSidebarSessions()
-        }
+        // A replay slice marks the update followed by chat:end; that event
+        // owns the one authoritative detail read for the completed run.
+        const detailOnChatEnd = data.followed_by_chat_end === true
+        const detailAlreadyRefreshing = Object.keys(patch).length > 0
+          ? useSessionStore.getState().patchSession(sessionId, patch, { detailOnChatEnd })
+          : false
         // 同步失效 session detail 缓存：绑定后 primary_skill_snapshot 从 null
         // 变为 skill 快照，useSessionSkillMeta 需重新拉取才能让中间栏阶段徽章
         // 和并行控件出现（见 PR #564 codex review P1）。
-        invalidateSessionDetail(sessionId)
+        invalidateSessionDetail(sessionId, detailAlreadyRefreshing)
       },
     )
 
@@ -2463,6 +2460,7 @@ export class AgentSocket {
             reject(err)
             return
           }
+          // Only accepted starts an asynchronous compaction with a later terminal event.
           const result = response ?? {}
           if (result.status !== "accepted") {
             useChatStore.getState().setCompactionPending(sessionId, false)

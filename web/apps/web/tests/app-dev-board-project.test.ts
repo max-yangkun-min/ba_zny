@@ -24,7 +24,7 @@ describe("fetchAppDevBoardProject", () => {
   })
 
   it("treats a missing project as an empty result", async () => {
-    apiFetch.mockRejectedValue({ status: 404 })
+    apiFetch.mockResolvedValue(null)
 
     await expect(fetchAppDevBoardProject("session-1")).resolves.toBeNull()
   })
@@ -41,10 +41,9 @@ describe("fetchAppDevBoardProject", () => {
     )
   })
 
-  it("accepts a 404 status carried by a response from another client bundle", async () => {
-    apiFetch.mockRejectedValue({ response: { status: 404 } })
-
-    await expect(fetchAppDevBoardProject("session-1")).resolves.toBeNull()
+  it("preserves a missing session failure", async () => {
+    apiFetch.mockRejectedValue({ status: 404 })
+    await expect(fetchAppDevBoardProject("session-1")).rejects.toEqual({ status: 404 })
   })
 
   it("preserves unexpected API failures", async () => {

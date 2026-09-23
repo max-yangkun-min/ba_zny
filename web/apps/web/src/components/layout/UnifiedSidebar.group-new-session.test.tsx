@@ -64,6 +64,7 @@ vi.mock("@/agent", () => ({
   },
   chatGroupsApi: { listChatGroups: async () => groups },
   chatGroupSidebarSessionsQueryKey: (groupId: string) => ["chat-group-sessions", groupId],
+  reconcileSidebarSessionPage: (page: unknown) => page,
 }))
 
 vi.mock("../home/use-create-session", () => ({ createSessionInGroupAndEnter }))
@@ -82,6 +83,7 @@ vi.mock("../chat-groups/create-chat-group", () => ({ CreateChatGroupDialog: () =
 vi.mock("../session/session-list-utils", () => ({
   filterSessionsBySelectedSolution: (sessions: unknown[]) => sessions,
   groupSessionsByTime: () => [],
+  withCurrentSession: (sessions: unknown[]) => sessions,
 }))
 
 import { UnifiedSidebar } from "./UnifiedSidebar"

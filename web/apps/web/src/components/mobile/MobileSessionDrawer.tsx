@@ -1,4 +1,4 @@
-import { chatGroupsApi, sessionsApi, useAuthStore, useSessionStore } from "@/agent"
+import { chatGroupsApi, reconcileSidebarSessionPage, sessionsApi, useAuthStore, useSessionStore } from "@/agent"
 import { useQueryClient } from "@tanstack/react-query"
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
 import { Folder, Loader2, MessageSquarePlus, Plus, Settings, ShieldCheck, X } from "lucide-react"
@@ -12,6 +12,7 @@ import {
   filterSessionsBySelectedSolution,
   getSessionRoute,
   groupSessionsByTime,
+  withCurrentSession,
 } from "../session/session-list-utils"
 import { useSettingsDialog } from "../settings/settings-dialog-store"
 import { CreateChatGroupDialog } from "../chat-groups/create-chat-group"
@@ -27,6 +28,7 @@ interface MobileSessionDrawerProps {
 }
 
 export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerProps) {
+  const currentSession = useSessionStore((state) => state.sessions.find((session) => session.id === state.activeSessionId))
   const user = useAuthStore((state) => state.user)
   const savedView = useSidebarViewStore((state) => state.views[user?.id ?? "anonymous"])
   const showSdk = (savedView ?? getSidebarView(user?.id ?? "anonymous")).showSdk
@@ -49,13 +51,13 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
   const { data, isPending, isError, refetch, hasNextPage, isFetchingNextPage, fetchNextPage } =
     useInfiniteQuery({
     queryKey: ["sessions", "mobile-drawer", user?.id ?? "anonymous"],
-    queryFn: ({ pageParam }) =>
-      sessionsApi.listSessionsPaginated({
+    queryFn: async ({ pageParam }) =>
+      reconcileSidebarSessionPage(sessionsApi.listSessionsPaginated({
         limit: DRAWER_SESSION_PAGE_SIZE,
         offset: pageParam,
         template_id_prefix: "default",
         chat_group_id: "none",
-      }),
+      })),
     initialPageParam: 0,
     getNextPageParam: (lastPage, allPages) => {
       const loaded = allPages.reduce((total, page) => total + page.items.length, 0)
@@ -71,11 +73,14 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
   }, [inView, hasNextPage, isFetchingNextPage, fetchNextPage])
 
   const groups = useMemo(() => {
-    const items = data?.pages.flatMap((page) => page.items) ?? []
+    const items = withCurrentSession(
+      data?.pages.flatMap((page) => page.items) ?? [],
+      currentSession?.chat_group_id ? undefined : currentSession,
+    )
     return groupSessionsByTime(filterSessionsBySelectedSolution(items, null).filter((session) => showSdk || session.initiator !== "sdk"), {
       includePinned: true,
     })
-  }, [data?.pages, showSdk])
+  }, [data?.pages, showSdk, currentSession])
 
   const go = (path: string) => {
     onOpenChange(false)

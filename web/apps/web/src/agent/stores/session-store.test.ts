@@ -29,7 +29,7 @@ vi.hoisted(() => {
   }
 })
 
-import { useSessionStore } from "./session-store"
+import { reconcileSidebarSessionPage, useSessionStore } from "./session-store"
 
 function session(overrides: Partial<SessionInfo>): SessionInfo {
   return {
@@ -580,42 +580,167 @@ describe("deleteSession", () => {
 
 describe("updateSessionStatus", () => {
   let queryClient: QueryClient
+  const listKey = ["sessions", "home-sidebar", "user-1"]
+  const groupKey = ["chat-groups", "sessions", "group-1", "sidebar"]
 
   beforeEach(() => {
     queryClient = new QueryClient()
     ;(globalThis as { __agentQueryClient?: QueryClient }).__agentQueryClient = queryClient
-    useSessionStore.setState({ sessions: [session({})] })
+    useSessionStore.setState({ sessions: [session({}), session({ id: "other" })] })
+    const page = (items: SessionInfo[], offset: number) => ({ items, total: 2, limit: 1, offset })
+    const data = {
+      pages: [page([session({ id: "other" })], 0), page([session({})], 1)],
+      pageParams: [0, 1],
+    }
+    queryClient.setQueryData(listKey, data)
+    queryClient.setQueryData(groupKey, data)
   })
 
-  it("状态变化时让侧栏的 React Query 缓存失效——否则 running/waiting_for_input/completed 图标要等到别的操作顺带刷新侧栏才会出现", () => {
+  it("运行状态更新已加载的分页行且不改变服务端分页顺序", () => {
     const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries")
 
     useSessionStore.getState().updateSessionStatus("sess-1", "running")
 
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["sessions", "home-sidebar"] })
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["sessions", "mobile-drawer"] })
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["chat-groups", "sessions"] })
+    expect(invalidateSpy).not.toHaveBeenCalled()
+    const data = queryClient.getQueryData<{ pages: Array<{ items: SessionInfo[] }>; pageParams: number[] }>(listKey)!
+    expect(data.pages.flatMap((page) => page.items).map((item) => item.id)).toEqual(["other", "sess-1"])
+    expect(data.pages[1].items[0].status).toBe("running")
+    expect(data.pageParams).toEqual([0, 1])
+    expect(queryClient.getQueryData<{ pages: Array<{ items: SessionInfo[] }> }>(groupKey)?.pages[1].items[0].status).toBe("running")
     expect(useSessionStore.getState().sessions[0].status).toBe("running")
   })
 
-  it("每次状态变化都失效，等待输入/结束态也不例外", () => {
+  it("等待输入和结束态也更新缓存，不发列表请求", () => {
     const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries")
 
     useSessionStore.getState().updateSessionStatus("sess-1", "waiting_for_input")
     useSessionStore.getState().updateSessionStatus("sess-1", "completed")
 
-    expect(invalidateSpy).toHaveBeenCalledTimes(6)
+    expect(invalidateSpy).not.toHaveBeenCalled()
+    expect(queryClient.getQueryData<{ pages: Array<{ items: SessionInfo[] }> }>(listKey)?.pages[1].items[0].status).toBe("completed")
   })
 
-  it("通过通用 patch 写入状态时也失效分组侧栏缓存", () => {
+  it("终态用单条会话详情同步服务端时间，不重拉分页", async () => {
+    const serverTime = "2026-08-19T01:00:00Z"
+    const detail = vi.spyOn(sessionsApi, "getSession").mockResolvedValue(session({ status: "completed", updated_at: serverTime }))
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries")
+
+    useSessionStore.getState().updateSessionStatus("sess-1", "completed")
+
+    await vi.waitFor(() => expect(useSessionStore.getState().sessions[0].updated_at).toBe(serverTime))
+    expect(queryClient.getQueryData<{ pages: Array<{ items: SessionInfo[] }> }>(listKey)?.pages[1].items[0].updated_at).toBe(serverTime)
+    expect(invalidateSpy).not.toHaveBeenCalled()
+    detail.mockRestore()
+  })
+
+  it("终态和紧随其后的历史对账复用同一次详情请求", async () => {
+    let resolveDetail!: (detail: SessionInfo) => void
+    const detail = vi.spyOn(sessionsApi, "getSession").mockReturnValue(new Promise((resolve) => { resolveDetail = resolve }))
+    useSessionStore.getState().updateSessionStatus("sess-1", "completed")
+    const history = useSessionStore.getState().refreshSessionHistory("sess-1", async () => ({
+      page: { turns: [], nextBefore: null, currentMode: "executing" }, tasks: null,
+    }))
+
+    await Promise.resolve()
+    expect(detail).toHaveBeenCalledOnce()
+    resolveDetail(session({ status: "completed", updated_at: "2026-08-19T01:00:00Z" }))
+    await history
+    await vi.waitFor(() => expect(useSessionStore.getState().sessions[0].updated_at).toBe("2026-08-19T01:00:00Z"))
+    detail.mockRestore()
+  })
+
+  it("首次分页请求晚于状态事件返回时保留新状态，不受浏览器与服务端时钟差影响", async () => {
+    queryClient.removeQueries({ queryKey: listKey })
+    const oldPage = { items: [session({ status: "created", updated_at: "2099-01-01T00:00:00Z" })], total: 1, limit: 1, offset: 0 }
+    let resolveOld!: (value: typeof oldPage) => void
+    const olderQuery = queryClient.fetchQuery({
+      queryKey: listKey,
+      queryFn: async () => ({
+        pages: [await reconcileSidebarSessionPage(new Promise<typeof oldPage>((resolve) => { resolveOld = resolve }))],
+        pageParams: [0],
+      }),
+    })
+
+    useSessionStore.getState().updateSessionStatus("sess-1", "running")
+    resolveOld(oldPage)
+    await olderQuery
+
+    const data = queryClient.getQueryData<{ pages: Array<{ items: SessionInfo[] }> }>(listKey)!
+    expect(data.pages[0].items[0].status).toBe("running")
+    expect((await reconcileSidebarSessionPage(Promise.resolve(oldPage))).items[0].status).toBe("created")
+  })
+
+  it("模型、回放、技能绑定和记忆变更校准服务端更新时间", async () => {
+    const detail = vi.spyOn(sessionsApi, "getSession")
+      .mockResolvedValueOnce(session({ updated_at: "2026-08-19T01:00:00Z" }))
+      .mockResolvedValueOnce(session({ updated_at: "2026-08-19T01:01:00Z" }))
+      .mockResolvedValueOnce(session({ updated_at: "2026-08-19T01:02:00Z" }))
+      .mockResolvedValueOnce(session({ updated_at: "2026-08-19T01:03:00Z" }))
+
+    for (const [patch, updatedAt] of [
+      [{ model: "new-model" }, "2026-08-19T01:00:00Z"],
+      [{ replay_state: { status: "replay" } }, "2026-08-19T01:01:00Z"],
+      [{ bound_skill_id: "skill-1" }, "2026-08-19T01:02:00Z"],
+      [{ memory_enabled: false }, "2026-08-19T01:03:00Z"],
+    ] as const) {
+      useSessionStore.getState().patchSession("sess-1", patch)
+      await vi.waitFor(() => expect(useSessionStore.getState().sessions[0].updated_at).toBe(updatedAt))
+    }
+
+    expect(detail).toHaveBeenCalledTimes(4)
+    expect(queryClient.getQueryData<{ pages: Array<{ items: SessionInfo[] }> }>(listKey)?.pages[1].items[0].updated_at).toBe("2026-08-19T01:03:00Z")
+    detail.mockRestore()
+  })
+
+  it("终态之后生成标题和变更工作目录仍校准服务端时间", async () => {
+    const detail = vi.spyOn(sessionsApi, "getSession")
+      .mockResolvedValueOnce(session({ status: "completed", updated_at: "2026-08-19T01:00:00Z" }))
+      .mockResolvedValueOnce(session({ status: "completed", intent: "新标题", updated_at: "2026-08-19T01:01:00Z" }))
+      .mockResolvedValueOnce(session({ status: "completed", workspace_path: "/work", updated_at: "2026-08-19T01:02:00Z" }))
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries")
+
+    useSessionStore.getState().updateSessionStatus("sess-1", "completed")
+    await vi.waitFor(() => expect(useSessionStore.getState().sessions[0].updated_at).toBe("2026-08-19T01:00:00Z"))
+    useSessionStore.getState().patchSession("sess-1", { intent: "新标题" })
+    await vi.waitFor(() => expect(useSessionStore.getState().sessions[0].updated_at).toBe("2026-08-19T01:01:00Z"))
+    useSessionStore.getState().patchSession("sess-1", { workspace_path: "/work" })
+    await vi.waitFor(() => expect(useSessionStore.getState().sessions[0].updated_at).toBe("2026-08-19T01:02:00Z"))
+
+    expect(queryClient.getQueryData<{ pages: Array<{ items: SessionInfo[] }> }>(listKey)?.pages[1].items[0].updated_at).toBe("2026-08-19T01:02:00Z")
+    expect(invalidateSpy).not.toHaveBeenCalled()
+    detail.mockRestore()
+  })
+
+  it("上一轮终态详情晚到时不覆盖下一轮运行", async () => {
+    let resolveDetail!: (detail: ReturnType<typeof session>) => void
+    const detail = vi.spyOn(sessionsApi, "getSession").mockReturnValue(new Promise((resolve) => { resolveDetail = resolve }))
+    useSessionStore.getState().updateSessionStatus("sess-1", "completed")
+    await vi.waitFor(() => expect(detail).toHaveBeenCalledOnce())
+    useSessionStore.getState().updateSessionStatus("sess-1", "running")
+
+    resolveDetail(session({ status: "completed", updated_at: "2020-01-01T00:00:00Z" }))
+    await Promise.resolve()
+    expect(useSessionStore.getState().sessions[0].status).toBe("running")
+    expect(useSessionStore.getState().sessions[0].updated_at).not.toBe("2020-01-01T00:00:00Z")
+    detail.mockRestore()
+  })
+
+  it("通过通用 patch 更新分组侧栏缓存", () => {
     const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries")
 
     useSessionStore.getState().patchSession("sess-1", { status: "completed" })
 
+    expect(invalidateSpy).not.toHaveBeenCalled()
+    expect(queryClient.getQueryData<{ pages: Array<{ items: SessionInfo[] }> }>(groupKey)?.pages[1].items[0].status).toBe("completed")
+    expect(useSessionStore.getState().sessions[0].status).toBe("completed")
+  })
+
+  it("会话移动分组时重新获取列表成员", () => {
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries")
+    useSessionStore.getState().patchSession("sess-1", { chat_group_id: "group-2" })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["sessions", "home-sidebar"] })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["sessions", "mobile-drawer"] })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["chat-groups", "sessions"] })
-    expect(useSessionStore.getState().sessions[0].status).toBe("completed")
   })
 })
 
@@ -875,6 +1000,17 @@ describe("locateHistoryWindow", () => {
 })
 
 describe("权威刷新取窗口", () => {
+  it("乐观用户消息不能作为服务端历史锚点", async () => {
+    useChatStore.getState().setTurns("optimistic-anchor", [userTurn("local-user-pwd")])
+    const getTasks = vi.spyOn(sessionsApi, "getSessionTasks").mockResolvedValue([])
+    const getTurns = vi.spyOn(sessionsApi, "getSessionTurnsPage").mockResolvedValue(projectedPageLike([]))
+
+    await useSessionStore.getState().refreshSessionHistory("optimistic-anchor")
+    expect(getTurns).toHaveBeenCalledWith("optimistic-anchor", undefined)
+    getTurns.mockRestore()
+    getTasks.mockRestore()
+  })
+
   it("按当前窗口第一条发言取窗口，不换成最新一页", async () => {
     useChatStore
       .getState()

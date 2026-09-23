@@ -1,5 +1,6 @@
-import type { QueryClient } from "@tanstack/react-query"
+import type { InfiniteData, QueryClient } from "@tanstack/react-query"
 import { BladeApiError, isEntryGoneError, prependOlder, replaceWindow } from "@blade-hq/agent-client"
+import type { PaginatedSessionsResult } from "@blade-hq/agent-client"
 import { create } from "zustand"
 import * as sessionsApi from "../api/sessions"
 import type { AskUserAnswerData } from "../components/chat/AskUserQuestionBlock"
@@ -86,7 +87,7 @@ interface SessionState extends ClientAwareState {
    * 广播"后端刚改了 session 元数据（intent / bound_skill_id / ...）"时，
    * 前端原地 patch sessions 缓存，而不需要重新拉整个列表。
    */
-  patchSession: (sessionId: string, patch: Partial<SessionInfo>) => void
+  patchSession: (sessionId: string, patch: Partial<SessionInfo>, options?: { detailOnChatEnd?: boolean }) => boolean
   pinSession: (sessionId: string, pinned: boolean) => Promise<void>
   setErrorMessage: (sessionId: string, message: string) => void
   clearErrorMessage: (sessionId: string) => void
@@ -129,6 +130,60 @@ function invalidateSessionSidebarQueries() {
   invalidateHomeSidebarSessions()
   invalidateMobileSidebarSessions()
   invalidateChatGroupSidebarSessions()
+}
+
+/** Update loaded rows without changing the server's created_at pagination order. */
+function patchSessionSidebarQueries(sessionId: string, patch: Partial<SessionInfo>) {
+  const queryClient = getQueryClient()
+  if (!queryClient) return
+  const update = (data: InfiniteData<PaginatedSessionsResult> | undefined) => {
+    if (!data) return data
+    const items = data.pages.flatMap((page) => page.items)
+    const index = items.findIndex((item) => item.id === sessionId)
+    if (index < 0) return data
+    const next = [...items]
+    next[index] = { ...next[index], ...patch }
+    let offset = 0
+    return {
+      ...data,
+      pages: data.pages.map((page) => {
+        const items = next.slice(offset, offset + page.items.length)
+        offset += page.items.length
+        return { ...page, items }
+      }),
+    }
+  }
+  for (const queryKey of [["sessions", "home-sidebar"], ["sessions", "mobile-drawer"], ["chat-groups", "sessions"]]) {
+    queryClient.setQueriesData<InfiniteData<PaginatedSessionsResult>>({ queryKey }, update)
+  }
+}
+
+let sidebarEventRevision = 0
+const sidebarSessionEventRevisions = new Map<string, number>()
+
+function markSidebarSessionEvent(sessionId: string) {
+  sidebarSessionEventRevisions.set(sessionId, ++sidebarEventRevision)
+}
+
+/** Keep socket updates when a page fetched before the event resolves afterward. */
+export async function reconcileSidebarSessionPage(pageRequest: Promise<PaginatedSessionsResult>): Promise<PaginatedSessionsResult> {
+  const startedAtRevision = sidebarEventRevision
+  const page = await pageRequest
+  const localSessions = new Map(useSessionStore.getState().sessions.map((session) => [session.id, session]))
+  return {
+    ...page,
+    items: page.items.map((item) => {
+      const local = localSessions.get(item.id)
+      if (!local || (sidebarSessionEventRevisions.get(item.id) ?? 0) <= startedAtRevision) return item
+      return {
+        ...item,
+        status: local.status,
+        intent: local.intent,
+        ...(local.workspace_path !== undefined ? { workspace_path: local.workspace_path } : {}),
+        updated_at: local.updated_at,
+      }
+    }),
+  }
 }
 
 export function chatGroupSidebarSessionsQueryKey(groupId: string) {
@@ -194,7 +249,11 @@ function rewriteRevisionPatch(
 }
 const historyReplaceQueues = new Map<string, Promise<void>>()
 // 详情请求按「会话 + 世代」复用：同一世代里重复的 setActiveSession 不该各发一次。
-const sessionDetailInFlight = new Map<string, { generation: number; task: Promise<void> }>()
+const sessionDetailInFlight = new Map<string, { generation: number; revision: number; task: Promise<void> }>()
+const sessionDetailRevisions = new Map<string, number>()
+function advanceSessionDetailRevision(sessionId: string) {
+  sessionDetailRevisions.set(sessionId, (sessionDetailRevisions.get(sessionId) ?? 0) + 1)
+}
 let sessionListGeneration = 0
 // 只有成功提交的更新世代才能淘汰更旧响应；后发请求失败时，旧成功结果仍可落地。
 let committedSessionListGeneration = 0
@@ -468,14 +527,24 @@ function refreshSessionDetail(
   set: SessionSet,
   sessionId: string,
   generation = currentHistoryGeneration(sessionId),
+  syncSidebar = false,
 ): void {
+  const revision = sessionDetailRevisions.get(sessionId) ?? 0
+  const detailQueryKey = ["session-detail", sessionId] as const
   const pending = sessionDetailInFlight.get(sessionId)
-  if (pending && pending.generation === generation) return
+  if (pending && pending.generation === generation && pending.revision === revision) return
 
   const task = Promise.resolve()
-    .then(() => sessionsApi.getSession(sessionId))
+    .then(async () => {
+      const queryClient = getQueryClient()
+      if (syncSidebar && queryClient?.getQueryState?.(detailQueryKey)) {
+        // An older mounted query must not overwrite this event's newer detail.
+        await queryClient.cancelQueries({ queryKey: detailQueryKey })
+      }
+      return sessionsApi.getSession(sessionId)
+    })
     .then((detail) => {
-      if (currentHistoryGeneration(sessionId) !== generation) return
+      if (currentHistoryGeneration(sessionId) !== generation || (sessionDetailRevisions.get(sessionId) ?? 0) !== revision) return
       set((state) => ({
         sessions: state.sessions.some((s) => s.id === sessionId)
           ? state.sessions.map((s) =>
@@ -494,8 +563,20 @@ function refreshSessionDetail(
             )
           : [detail, ...state.sessions],
       }))
+      if (syncSidebar) {
+        patchSessionSidebarQueries(sessionId, { updated_at: detail.updated_at })
+        // A mounted detail consumer gets the same response as the sidebar.
+        const queryClient = getQueryClient()
+        if (queryClient?.getQueryState?.(detailQueryKey)) queryClient.setQueryData(detailQueryKey, detail)
+      }
     })
-    .catch(() => {})
+    .catch(() => {
+      // If the shared request fails, let an active detail consumer retry.
+      const queryClient = getQueryClient()
+      if (syncSidebar && queryClient?.getQueryState?.(detailQueryKey)) {
+        void queryClient.invalidateQueries({ queryKey: detailQueryKey })
+      }
+    })
     .finally(() => {
       // 只有仍属于本次请求的条目才清理：并发的更新世代不能被旧请求摘掉。
       if (sessionDetailInFlight.get(sessionId)?.task === task) {
@@ -503,7 +584,7 @@ function refreshSessionDetail(
       }
     })
 
-  sessionDetailInFlight.set(sessionId, { generation, task })
+  sessionDetailInFlight.set(sessionId, { generation, revision, task })
 }
 
 function isSessionAccessRevoked(error: unknown) {
@@ -873,9 +954,6 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       updated_at: now,
     })
     get().setActiveSession(session_id)
-    get()
-      .fetchAllSessions()
-      .catch(() => {})
     return session_id
   },
 
@@ -948,7 +1026,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
     // 他要的位置；提前采样会把刚定位到的窗口换成旧的。
     const loader = () => {
       const anchor = useChatStore.getState().turns[id]?.[0]?.turn_id
-      if (!anchor) return load({})
+      if (!anchor || anchor.startsWith("local-user-")) return load({})
       return load({ fromEntryId: anchor }).catch((error) => {
         if (!isEntryGoneError(error)) throw error
         return load({})
@@ -1107,13 +1185,22 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   },
 
   updateSessionStatus: (sessionId, status) => {
-    set((state) => ({
-      sessions: state.sessions.map((s) => (s.id === sessionId ? { ...s, status } : s)),
-    }))
-    // 侧栏读的是独立的 React Query 缓存，不会因为这次 set() 自动刷新——不失效的话
-    // running/waiting_for_input/completed 的图标永远要等到别的操作顺带刷新侧栏
-    // （或者整页刷新）才会出现，见 #1747 后续反馈。
-    invalidateSessionSidebarQueries()
+    const current = get().sessions.find((session) => session.id === sessionId)
+    const changed = current?.status !== status
+    const updatedAt = changed ? new Date().toISOString() : undefined
+    if (changed) {
+      markSidebarSessionEvent(sessionId)
+      set((state) => ({
+        sessions: state.sessions.map((s) => (s.id === sessionId ? { ...s, status, ...(updatedAt ? { updated_at: updatedAt } : {}) } : s)),
+      }))
+    }
+    patchSessionSidebarQueries(sessionId, { status, ...(updatedAt ? { updated_at: updatedAt } : {}) })
+    if (changed) {
+      // Events have no timestamp. Reuse the same detail request that history
+      // refresh starts after chat:end; a new event discards older detail.
+      advanceSessionDetailRevision(sessionId)
+      if (status !== "running") refreshSessionDetail(set, sessionId, currentHistoryGeneration(sessionId), true)
+    }
     // Only reset streaming on terminal statuses to avoid race conditions
     // where a stale status update from a previous run could cancel streaming
     // for a new in-flight run. The primary streaming reset is via chat:end;
@@ -1134,17 +1221,41 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
     }))
   },
 
-  patchSession: (sessionId, patch) => {
+  patchSession: (sessionId, patch, options) => {
+    let refreshedDetail = false
+    const current = get().sessions.find((session) => session.id === sessionId)
+    const changesTime =
+      (patch.status !== undefined && patch.status !== current?.status) ||
+      (patch.intent !== undefined && patch.intent !== current?.intent) ||
+      (patch.workspace_path !== undefined && patch.workspace_path !== current?.workspace_path) ||
+      (patch.model !== undefined && patch.model !== current?.model) ||
+      (patch.replay_state !== undefined && patch.replay_state !== current?.replay_state) ||
+      (patch.bound_skill_id !== undefined && patch.bound_skill_id !== current?.bound_skill_id) ||
+      (patch.memory_enabled !== undefined && patch.memory_enabled !== current?.memory_enabled)
+    if (changesTime) markSidebarSessionEvent(sessionId)
+    const nextPatch = changesTime && !patch.updated_at && !("chat_group_id" in patch)
+      ? { ...patch, updated_at: new Date().toISOString() }
+      : patch
     set((state) => ({
       sessions: state.sessions.map((s) =>
-        s.id === sessionId ? { ...s, ...patch } : s,
+        s.id === sessionId ? { ...s, ...nextPatch } : s,
       ),
     }))
-    // session:updated 和断线后的状态修复都通过 patchSession 写入状态；
-    // 分组侧栏使用独立的 React Query 缓存，不能只更新 Zustand。
-    if (patch.status !== undefined) {
+    if ("chat_group_id" in patch) {
+      // Membership changed: rows must leave the old group and enter the new one.
+      advanceSessionDetailRevision(sessionId)
       invalidateSessionSidebarQueries()
+    } else {
+      patchSessionSidebarQueries(sessionId, nextPatch)
+      if (changesTime) {
+        advanceSessionDetailRevision(sessionId)
+        if (!patch.updated_at && !options?.detailOnChatEnd) {
+          refreshSessionDetail(set, sessionId, currentHistoryGeneration(sessionId), true)
+          refreshedDetail = true
+        }
+      }
     }
+    return refreshedDetail || Boolean(options?.detailOnChatEnd)
   },
 
   pinSession: async (sessionId, pinned) => {
@@ -1224,6 +1335,8 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       ...historyReplaceQueues.keys(),
     ])
     for (const sessionId of sessionIds) invalidateSessionHistory(sessionId)
+    sessionDetailRevisions.clear()
+    sidebarSessionEventRevisions.clear()
     set({
       sessions: [],
       activeSessionId: null,

@@ -88,6 +88,18 @@ export function filterSessionsBySelectedSolution(
     .filter((session) => sessionMatchesSelectedSolution(session, selectedSolution))
 }
 
+/** Show the current session even when it lies beyond the loaded created_at pages. */
+export function withCurrentSession(sessions: SessionInfo[], current: SessionInfo | undefined): SessionInfo[] {
+  if (!current || !shouldShowSessionInHistory(current)) return sessions
+  const index = sessions.findIndex((session) => session.id === current.id)
+  if (index < 0) return [...sessions, current]
+  const cached = sessions[index]
+  if (getSessionTimestamp(cached) > getSessionTimestamp(current)) return sessions
+  const next = [...sessions]
+  next[index] = current
+  return next
+}
+
 export function getSelectedSolutionFromSession(
   session: SessionInfo | null | undefined,
 ): SessionSolutionSelection | null {

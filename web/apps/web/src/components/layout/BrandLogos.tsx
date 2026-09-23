@@ -110,10 +110,10 @@ export function useBrandLogoState({ compact = false }: { compact?: boolean } = {
   }))
   const query = useQuery({
     queryKey: ["user-config", userId, "logos"],
-    queryFn: () => apiFetch<UserConfigValue>("/api/users/me/config/logos"),
+    queryFn: () => apiFetch<UserConfigValue>("/api/users/me/config/logos?optional=true"),
     enabled: Boolean(userId),
     // 取不到时先兜底默认 Logo（data 为空 → usesDefault）。瞬时故障（网络 / 5xx）
-    // 自动重试几次以便服务恢复后切回真 Logo；4xx（如未配置 Logo 的 404）立即回落，不空转。
+    // 自动重试几次以便服务恢复后切回真 Logo；权限等 4xx 立即回落，不空转。
     retry: (failureCount, error) => {
       const status = (error as { status?: number })?.status
       if (typeof status === "number" && status >= 400 && status < 500) return false

@@ -42,7 +42,15 @@ vi.mock("wouter", () => ({
   useLocation: () => [locationRef.value, navigate],
 }))
 
-const sidebarSessions = vi.hoisted(() => ({ items: [] as import("@/agent").SessionInfo[] }))
+const sidebarSessions = vi.hoisted(() => ({
+  items: [] as import("@/agent").SessionInfo[],
+  total: null as number | null,
+  calls: 0,
+}))
+const currentSessionState = vi.hoisted(() => ({
+  sessions: [] as import("@/agent").SessionInfo[],
+  activeSessionId: null as string | null,
+}))
 
 const groups = [
   { id: "g1", name: "BA 开发", session_count: 4 },
@@ -55,19 +63,21 @@ vi.mock("@/agent", () => ({
     selector({ user: { id: "user-1" } }),
   useSessionStore: (selector: (state: Record<string, unknown>) => unknown) =>
     selector({
-      sessions: [],
+      ...currentSessionState,
       patchSession: vi.fn(),
       pinSession: vi.fn(),
       deleteSession: vi.fn(),
     }),
   sessionsApi: {
     listSessionsPaginated: async (params: { chat_group_id?: string }) => {
+      sidebarSessions.calls += 1
       const items = sidebarSessions.items.filter((session) => !params.chat_group_id || session.chat_group_id === params.chat_group_id)
-      return { items, total: items.length }
+      return { items, total: sidebarSessions.total ?? items.length }
     },
   },
   chatGroupsApi: { listChatGroups: async () => groups },
   chatGroupSidebarSessionsQueryKey: (groupId: string) => ["chat-group-sessions", groupId],
+  reconcileSidebarSessionPage: (page: unknown) => page,
 }))
 
 vi.mock("@/lib/nav-tabs", () => ({ useNavEntries: () => [] }))
@@ -97,6 +107,10 @@ beforeEach(() => {
   // 展开过的分组会带进下一条，开局就不是"全部收起"。
   window.localStorage.clear()
   sidebarSessions.items = []
+  sidebarSessions.total = null
+  sidebarSessions.calls = 0
+  currentSessionState.sessions = []
+  currentSessionState.activeSessionId = null
   useSidebarViewStore.setState({ views: {} })
 })
 
@@ -205,6 +219,27 @@ describe("侧栏分组标题点击", () => {
     // 箭头只负责开合，不该顺手把用户带走
     expect(navigate).not.toHaveBeenCalled()
   })
+})
+
+it("直达旧会话时直接显示当前会话，不等侧栏翻到它所在的分页", async () => {
+  const base = { status: "completed" as const, template_id: "default" as const }
+  sidebarSessions.items = [{
+    ...base, id: "recent", intent: "最近会话",
+    created_at: "2026-09-22T00:00:00Z", updated_at: "2026-09-22T00:00:00Z",
+  }]
+  sidebarSessions.total = 3
+  currentSessionState.sessions = [{
+    ...base, id: "old", intent: "旧会话的新回复",
+    created_at: "2026-01-01T00:00:00Z", updated_at: "2026-09-23T00:00:00Z",
+  }]
+  currentSessionState.activeSessionId = "old"
+  locationRef.value = "/chat/old"
+
+  await renderSidebar()
+
+  const ids = [...host!.querySelectorAll("[data-session-id]")].map((node) => node.getAttribute("data-session-id"))
+  expect(ids).toEqual(["old", "recent"])
+  expect(sidebarSessions.calls).toBeLessThanOrEqual(2)
 })
 
 

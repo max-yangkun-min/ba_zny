@@ -121,6 +121,21 @@ func TestUserConfigReturnsOneKey(t *testing.T) {
 	}
 }
 
+func TestOptionalLogoConfigDoesNotReportMissingAsError(t *testing.T) {
+	resolver := &stubResolver{credential: auth.Credential{Token: "token", Source: auth.BearerSource}}
+	handler, _, _ := userConfigFixture(t, resolver, respondJSON(`{}`))
+	request := httptest.NewRequest(http.MethodGet, "/api/users/me/config/logos?optional=true", nil)
+	request.SetPathValue("key", "logos")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != `{"key":"logos","value":null}` {
+		t.Fatalf("optional logo response = %d %s", response.Code, response.Body.String())
+	}
+	if ordinary := getUserConfig(t, handler, "logos"); ordinary.Code != http.StatusNotFound {
+		t.Fatalf("ordinary missing key status = %d, want 404", ordinary.Code)
+	}
+}
+
 // Every upstream outcome keeps the status Python produces. A slow provider and
 // a broken one are deliberately different: 504 is retryable, 502 is not.
 func TestUserConfigUpstreamFailureMapping(t *testing.T) {

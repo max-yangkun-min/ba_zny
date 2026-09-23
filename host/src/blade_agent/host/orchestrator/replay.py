@@ -267,6 +267,7 @@ async def run_replay_slice(
             session_id,
             loop_name="root",
             replay_state=next_state,
+            followed_by_chat_end=True,
         )
         emit(
             event_handler, "chat:end", session_id, loop_name="root", status="completed", replayed=True

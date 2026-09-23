@@ -4,6 +4,7 @@ import {
   sessionsApi,
   chatGroupsApi,
   chatGroupSidebarSessionsQueryKey,
+  reconcileSidebarSessionPage,
   useAuthStore,
   useSessionStore,
 } from "@/agent"
@@ -29,6 +30,7 @@ import { SidebarBrandMark } from "../layout/SidebarBrandMark"
 import {
   filterSessionsBySelectedSolution,
   groupSessionsByTime,
+  withCurrentSession,
 } from "../session/session-list-utils"
 import { SessionSearchDialog } from "../session/SessionSearchDialog"
 import { useSessionImport } from "../session/useSessionImport"
@@ -70,6 +72,7 @@ interface GroupSidebarItemProps {
 }
 
 function GroupSidebarItem({ group, expanded, onToggle, onDropSession, creatingGroupId, onCreateSession, active, renderSession, showSdk }: GroupSidebarItemProps) {
+  const currentSession = useSessionStore((state) => state.sessions.find((session) => session.id === state.activeSessionId))
   const [draggingOver, setDraggingOver] = useState(false)
   const [loading, setLoading] = useState(false)
   const creating = creatingGroupId === group.id
@@ -79,7 +82,9 @@ function GroupSidebarItem({ group, expanded, onToggle, onDropSession, creatingGr
   const [, navigate] = useLocation()
   const sessionsQuery = useInfiniteQuery({
     queryKey: chatGroupSidebarSessionsQueryKey(group.id),
-    queryFn: ({ pageParam }) => sessionsApi.listSessionsPaginated({ limit: 20, offset: pageParam, chat_group_id: group.id }),
+    queryFn: async ({ pageParam }) => reconcileSidebarSessionPage(
+      sessionsApi.listSessionsPaginated({ limit: 20, offset: pageParam, chat_group_id: group.id }),
+    ),
     initialPageParam: 0,
     getNextPageParam: (lastPage, pages) => {
       const loaded = pages.reduce((total, page) => total + page.items.length, 0)
@@ -87,7 +92,10 @@ function GroupSidebarItem({ group, expanded, onToggle, onDropSession, creatingGr
     },
     enabled: expanded,
   })
-  const sessions = (sessionsQuery.data?.pages.flatMap((page) => page.items) ?? []).filter((session) => !session.is_pinned && (showSdk || session.initiator !== "sdk"))
+  const sessions = withCurrentSession(
+    sessionsQuery.data?.pages.flatMap((page) => page.items) ?? [],
+    currentSession?.chat_group_id === group.id ? currentSession : undefined,
+  ).filter((session) => !session.is_pinned && (showSdk || session.initiator !== "sdk"))
   return (
     <div>
       <div
@@ -245,12 +253,12 @@ export function UnifiedSidebar({
   const { data, isError, isFetchingNextPage, isPending, hasNextPage, fetchNextPage } =
     useInfiniteQuery({
       queryKey: ["sessions", "home-sidebar", user?.id ?? "anonymous", "default", "all-groups"],
-      queryFn: ({ pageParam }) =>
-        sessionsApi.listSessionsPaginated({
+      queryFn: async ({ pageParam }) =>
+        reconcileSidebarSessionPage(sessionsApi.listSessionsPaginated({
           limit: SESSION_PAGE_SIZE,
           offset: pageParam,
           template_id_prefix: "default",
-        }),
+        })),
       initialPageParam: 0,
       getNextPageParam: (lastPage, allPages) => {
         const loadedCount = allPages.reduce((total, page) => total + page.items.length, 0)
@@ -272,9 +280,14 @@ export function UnifiedSidebar({
     return () => window.removeEventListener("keydown", handleKeyDown)
   }, [navigate, installGlobalShortcuts])
 
+  const routedSessionId =
+    location.startsWith("/chat/") && !location.startsWith("/chat/groups/")
+      ? location.slice("/chat/".length)
+      : null
+  const routedSession = sessionStoreSessions.find((session) => session.id === routedSessionId)
   const allLoadedSessions = useMemo(
-    () => data?.pages.flatMap((page) => page.items) ?? [],
-    [data?.pages],
+    () => withCurrentSession(data?.pages.flatMap((page) => page.items) ?? [], routedSession),
+    [data?.pages, routedSession],
   )
   const sessions = useMemo(
     () => filterSessionsBySelectedSolution(allLoadedSessions, null).filter((session) => view.showSdk || session.initiator !== "sdk"),
@@ -292,27 +305,8 @@ export function UnifiedSidebar({
     [sessions, view.display],
   )
   const visibleSessionCount = groupedSessions.reduce((sum, group) => sum + group.sessions.length, 0)
-  // 直接从 URL 进来的会话如果老到超出首页大小，在它出现在 allLoadedSessions
-  // 之前不能等滚动触发懒加载，否则侧栏一直找不到当前会话。找到后就交还给正常
-  // 的滚动加载节奏；这个会话仍只出现在自己的时间分组里，不做摘取或置顶。
-  const routedSessionId =
-    location.startsWith("/chat/") && !location.startsWith("/chat/groups/")
-      ? location.slice("/chat/".length)
-      : null
-  const routedSessionMissing =
-    routedSessionId !== null && !allLoadedSessions.some((item) => item.id === routedSessionId)
   useEffect(() => {
-    // 拉页失败后 isFetchingNextPage 会回落到 false，hasNextPage 通常还是 true——
-    // 不挡住的话，失败一次就立刻重试，一直失败就一直重试。
     if (!hasNextPage || isFetchingNextPage || isError) return
-    // 直接从 URL 进来的会话还没加载到时不受 inView 限制——用户不是在滚动翻历史，
-    // 是被链接直接带到这个会话；找到之前都得继续拉页。
-    const routedSessionHasGroup = routedSessionId !== null && sessionStoreSessions.some((item) => item.id === routedSessionId && (item as SessionInfo & { chat_group_id?: string | null }).chat_group_id != null)
-    const hiddenSdk = !view.showSdk && sessionStoreSessions.some((item) => item.id === routedSessionId && item.initiator === "sdk")
-    if (routedSessionMissing && !routedSessionHasGroup && !hiddenSdk) {
-      void fetchNextPage()
-      return
-    }
     if (!inView) return
     void fetchNextPage()
   }, [
@@ -321,10 +315,6 @@ export function UnifiedSidebar({
     inView,
     isError,
     isFetchingNextPage,
-    routedSessionMissing,
-    routedSessionId,
-    sessionStoreSessions,
-    view.showSdk,
   ])
 
   function beginEditTitle(session: SessionInfo) {

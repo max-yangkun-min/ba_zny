@@ -50,6 +50,7 @@ vi.mock("@/agent", () => ({
     selector({ sessions: [], patchSession: vi.fn() }),
   sessionsApi: { listSessionsPaginated: async () => ({ items: [], total: 0 }) },
   chatGroupsApi: { listChatGroups: async () => groups },
+  reconcileSidebarSessionPage: (page: unknown) => page,
 }))
 
 vi.mock("../home/use-create-session", () => ({ createSessionInGroupAndEnter }))

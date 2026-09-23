@@ -1399,6 +1399,16 @@ describe("AgentSession + SessionHub", () => {
     expect(socket.emittedEvents("chat:send")).toHaveLength(1)
   })
 
+  it.each(["skipped", "disabled"])("手动整理收到 %s 后允许再次整理", async (status) => {
+    const socket = new FakeSocket()
+    socket.ackResponses["chat:compact"] = { status }
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+
+    await expect(session.compact()).resolves.toMatchObject({ status })
+    await expect(session.compact()).resolves.toMatchObject({ status })
+    expect(socket.emittedEvents("chat:compact")).toHaveLength(2)
+  })
+
   it("chat:end status=interrupted 时把 streaming turn 收尾为 interrupted", async () => {
     const socket = new FakeSocket()
     const client = makeClient(socket)

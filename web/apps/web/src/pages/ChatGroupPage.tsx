@@ -1,5 +1,6 @@
 import {
   chatGroupsApi,
+  reconcileSidebarSessionPage,
   sessionsApi,
   useSessionStore,
   type SessionInfo,
@@ -51,11 +52,11 @@ export function ChatGroupPage() {
   const sessionsQuery = useInfiniteQuery({
     queryKey: ["chat-groups", "sessions", groupId],
     queryFn: ({ pageParam }) =>
-      sessionsApi.listSessionsPaginated({
+      reconcileSidebarSessionPage(sessionsApi.listSessionsPaginated({
         limit: 50,
         offset: pageParam,
         chat_group_id: groupId,
-      }),
+      })),
     initialPageParam: 0,
     getNextPageParam: (lastPage, pages) => {
       const loaded = pages.reduce(

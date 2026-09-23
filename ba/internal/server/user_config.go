@@ -82,6 +82,12 @@ func (h *UserConfigHandler) Handler() http.Handler {
 		key := r.PathValue("key")
 		value, ok := config[key]
 		if !ok {
+			// The built Web probes optional co-branding on every page. An absent
+			// value is expected there; retain 404 for ordinary key reads.
+			if key == "logos" && r.URL.Query().Get("optional") == "true" {
+				writeUserJSON(w, http.StatusOK, userConfigValue{Key: key, Value: json.RawMessage("null")})
+				return
+			}
 			writeJSONError(w, http.StatusNotFound, "User configuration key not found")
 			return
 		}

@@ -389,6 +389,7 @@ export {
   invalidateChatGroupSidebarSessions,
   invalidateHomeSidebarSessions,
   invalidateMobileSidebarSessions,
+  reconcileSidebarSessionPage,
   useSessionStore,
 } from "./stores/session-store"
 export { useGisStore } from "./stores/gis-store"
