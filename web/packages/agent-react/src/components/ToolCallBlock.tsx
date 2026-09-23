@@ -1,6 +1,6 @@
 import type { AskUserAnswerData, ToolCallInfo } from "@blade-hq/agent-client"
-import { Check, ChevronRight, Loader2, MessageSquareMore, X } from "lucide-react"
-import { useState, type ReactNode } from "react"
+import { Loader2 } from "lucide-react"
+import type { ReactNode } from "react"
 import { cn } from "../lib/utils"
 import type { ChatViewClassNames, ChatViewRenderers } from "./ChatSurface"
 import {
@@ -8,15 +8,7 @@ import {
   parseAskUserQuestion,
   parseAskUserQuestionError,
 } from "./AskUserQuestionBlock"
-import {
-  formatToolArgs,
-  formatToolDuration,
-  formatToolName,
-  formatToolResult,
-  getToolDisplayLabel,
-  getToolStatusLabel,
-  getToolTone,
-} from "./display-utils"
+import { formatToolName } from "./display-utils"
 
 /** 接入方自定义渲染器：返回 null 时回落到默认渲染。 */
 export type ToolCallRenderer = (info: ToolCallInfo) => ReactNode | null
@@ -84,7 +76,6 @@ export function ToolCallBlock({
   classNames,
   renderers,
 }: Props) {
-  const [expanded, setExpanded] = useState(false)
   const normalizedName = formatToolName(toolCall.name)
 
   // 提问卡：专属渲染器优先。两个渲染器都配了时，通用的 toolCall 不能先把提问吞掉
@@ -173,96 +164,6 @@ export function ToolCallBlock({
       </div>
     )
   }
-
-  const tone = getToolTone(toolCall.status)
-  const displayName = getToolDisplayLabel(toolCall)
-  const toneClass =
-    tone === "red"
-      ? "border-l-[hsl(var(--muted-foreground)/0.5)]"
-      : tone === "amber"
-        ? "border-l-amber-400"
-        : tone === "blue"
-          ? "border-l-blue-500"
-          : "border-l-[hsl(var(--primary))]"
-
-  const statusIcon =
-    toolCall.status === "pending" ? (
-      <Loader2 size={11} className="animate-spin" />
-    ) : toolCall.status === "awaiting_answer" ? (
-      <MessageSquareMore size={11} />
-    ) : toolCall.status === "cancelled" || toolCall.status === "error" ? (
-      <X size={11} />
-    ) : (
-      <Check size={11} />
-    )
-
-  const statusTextClass =
-    tone === "red"
-      ? "text-[hsl(var(--muted-foreground))]"
-      : tone === "amber"
-        ? "text-amber-300"
-        : tone === "blue"
-          ? "text-blue-300"
-          : "text-[hsl(var(--primary))]"
-
-  return (
-    <div className="ml-4 text-xs">
-      <div className={cn("border-l-[3px] flex items-center gap-2 min-h-7 px-3 leading-5", toneClass)}>
-        <button
-          type="button"
-          onClick={() => setExpanded(!expanded)}
-          className="flex min-h-7 min-w-0 flex-1 items-center gap-2 text-left transition-colors hover:bg-white/3 focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
-          aria-expanded={expanded}
-        >
-          <ChevronRight
-            size={11}
-            className={cn(
-              "shrink-0 text-[hsl(var(--muted-foreground))] transition-transform",
-              expanded && "rotate-90",
-            )}
-          />
-          <span className={cn("flex shrink-0 items-center gap-1 text-[10px]", statusTextClass)}>
-            {statusIcon}
-            <span>{getToolStatusLabel(toolCall.status)}</span>
-          </span>
-          <span className="min-w-0 flex-1 truncate font-medium text-[hsl(var(--foreground))]">
-            {displayName}
-          </span>
-        </button>
-        {typeof toolCall.duration_ms === "number" && toolCall.duration_ms > 0 && (
-          <span className="shrink-0 font-mono text-[10px] text-[hsl(var(--muted-foreground))]">
-            {formatToolDuration(toolCall.duration_ms)}
-          </span>
-        )}
-      </div>
-      {expanded && (
-        <div className="ml-4 mt-1 rounded-xl bg-[hsl(var(--card))] px-3 py-3">
-          <div className="mb-1 text-[10px] uppercase tracking-wider text-[hsl(var(--muted-foreground))]">
-            工具
-          </div>
-          <div className="mb-3 font-mono text-[11px] text-[hsl(var(--foreground))]">
-            {normalizedName}
-          </div>
-          <div className="mb-1 text-[10px] uppercase tracking-wider text-[hsl(var(--muted-foreground))]">
-            参数
-          </div>
-          <pre className="overflow-auto whitespace-pre-wrap rounded-md bg-[hsl(var(--muted))] p-2 font-mono text-[11px] text-[hsl(var(--foreground))]">
-            {formatToolArgs(toolCall.arguments)}
-          </pre>
-          {toolCall.result != null && (
-            <>
-              <div className="mb-1 mt-3 text-[10px] uppercase tracking-wider text-[hsl(var(--muted-foreground))]">
-                结果
-              </div>
-              <pre className="max-h-[400px] overflow-auto whitespace-pre-wrap rounded-md bg-[hsl(var(--muted))] p-2 font-mono text-[11px] text-[hsl(var(--foreground))]">
-                {formatToolResult(toolCall.result)}
-              </pre>
-            </>
-          )}
-        </div>
-      )}
-    </div>
-  )
 }
 
 function buildAskUserPayload(argumentsJson: string): string | null {
