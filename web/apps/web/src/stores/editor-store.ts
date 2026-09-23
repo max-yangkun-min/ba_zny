@@ -26,7 +26,7 @@ interface EditorState {
   updateContent: (sessionId: string, filePath: string, content: string) => void
   setFileLoading: (sessionId: string, filePath: string, isLoading: boolean) => void
   clearDirty: (sessionId: string, filePath: string) => void
-  setBaseline: (sessionId: string, filePath: string, baseline: string) => void
+  applyNormalizedContent: (sessionId: string, filePath: string, source: string, content: string) => void
   completeSave: (sessionId: string, filePath: string, savedContent: string) => void
   getFile: (sessionId: string, filePath: string) => OpenedFile | null
   revertToBaseline: (sessionId: string, filePath: string) => void
@@ -240,19 +240,25 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     })
   },
 
-  setBaseline: (sessionId: string, filePath: string, baseline: string) => {
+  applyNormalizedContent: (sessionId: string, filePath: string, source: string, content: string) => {
     const key = `${sessionId}:${filePath}`
     set((state) => {
       const existingFile = state.openedFiles[key]
-      if (!existingFile) {
+      if (!existingFile || existingFile.content !== source) {
         return state
       }
+      // Rich text initialization can rewrite Markdown spacing. Keep the source
+      // text in sync; only normalize the baseline when there are no unsaved edits.
+      const baseline = existingFile.isDirty ? existingFile.baseline : content
+      const comparison = existingFile.conflictBaseline ?? baseline
       return {
         openedFiles: {
           ...state.openedFiles,
           [key]: {
             ...existingFile,
+            content,
             baseline,
+            isDirty: content !== (comparison ?? ""),
           },
         },
       }

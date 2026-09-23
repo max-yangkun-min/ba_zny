@@ -69,7 +69,7 @@ export function TextEditor({ sessionId, defaultFilePath }: TextEditorProps) {
   const closeFile = useEditorStore((state) => state.closeFile)
   const setActiveFile = useEditorStore((state) => state.setActiveFile)
   const completeSave = useEditorStore((state) => state.completeSave)
-  const setBaseline = useEditorStore((state) => state.setBaseline)
+  const applyNormalizedContent = useEditorStore((state) => state.applyNormalizedContent)
   const setFileLoading = useEditorStore((state) => state.setFileLoading)
   const syncFileContent = useEditorStore((state) => state.syncFileContent)
   const upsertDiff = useCoEditStore((state) => state.upsertDiff)
@@ -290,7 +290,7 @@ export function TextEditor({ sessionId, defaultFilePath }: TextEditorProps) {
           placeholder="等待内容加载..."
           renderCodePreview={(input) => <CodePreview {...input} />}
           onQuote={addQuote}
-          onBaselineNormalized={(normalized) => setBaseline(sessionId, currentFile.path, normalized)}
+          onBaselineNormalized={(normalized, source) => applyNormalizedContent(sessionId, currentFile.path, source, normalized)}
         />
         <SelectionQuoteButton
           containerRef={editorContainerRef}

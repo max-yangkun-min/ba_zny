@@ -245,16 +245,18 @@ function SourceEditorPane({
 
 interface RichTextEditorPaneProps {
   content: string
+  sourceContent: string
   frontmatter: string | null
   onChange: (text: string) => void
   placeholder: string
   readOnly: boolean
   isLoading: boolean
-  onBaselineNormalized?: (normalizedContent: string) => void
+  onBaselineNormalized?: (normalizedContent: string, sourceContent: string) => void
 }
 
 function RichTextEditorPane({
   content,
+  sourceContent,
   frontmatter,
   onChange,
   placeholder,
@@ -299,7 +301,10 @@ function RichTextEditorPane({
       // TipTap 序列化后的 markdown 可能与原始格式不同，通知外部更新 baseline
       const normalized = getMarkdown(editor)
       if (normalized !== content && onBaselineNormalized) {
-        onBaselineNormalized(mergeFrontmatter(frontmatter, normalized))
+        onBaselineNormalized(
+          mergeFrontmatter(frontmatter, normalized),
+          sourceContent,
+        )
       }
       finalizeInitialization()
     },
@@ -514,6 +519,7 @@ export function CollabEditor({
         <RichTextEditorPane
           key={richTextEditorKey}
           content={body}
+          sourceContent={content}
           frontmatter={frontmatter}
           onChange={handleChange}
           placeholder={placeholder}

@@ -131,18 +131,17 @@ export function TextArtifactView({
     })
   })
 
-  const handleBaselineNormalized = useEffectEvent((normalizedContent: string) => {
+  const handleBaselineNormalized = useEffectEvent((normalizedContent: string, sourceContent: string) => {
     const latestState = stateRef.current
-    if (latestState.isDirty) {
+    if (latestState.draftContent !== sourceContent) {
       return
     }
-
-    const shouldSyncDraft = latestState.draftContent === latestState.baselineContent
+    const baselineContent = latestState.isDirty ? latestState.baselineContent : normalizedContent
     onStateChange({
       ...latestState,
-      draftContent: shouldSyncDraft ? normalizedContent : latestState.draftContent,
-      baselineContent: normalizedContent,
-      isDirty: false,
+      draftContent: normalizedContent,
+      baselineContent,
+      isDirty: normalizedContent !== baselineContent,
     })
   })
 

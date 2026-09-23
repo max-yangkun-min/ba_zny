@@ -23,8 +23,8 @@ export interface CollabEditorProps {
   isLoading?: boolean
   placeholder?: string
   onQuote?: (payload: QuotePayload) => void
-  /** WYSIWYG 初始化完成后回调，传出 TipTap 序列化后的内容，用于更新 baseline */
-  onBaselineNormalized?: (normalizedContent: string) => void
+  /** WYSIWYG 初始化完成后回调，传出规范化内容和对应的原始内容。 */
+  onBaselineNormalized?: (normalizedContent: string, sourceContent: string) => void
   /** 受控的预览/源码模式；传入时由外部（如文件区顶栏）接管切换，内置切换器隐藏 */
   mode?: CollabEditorMode
   onModeChange?: (mode: CollabEditorMode) => void
