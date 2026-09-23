@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -97,6 +98,24 @@ func TestLaunchArgsIgnoresCertificateErrors(t *testing.T) {
 			}
 			if !found {
 				t.Fatalf("launchArgs(%q) 缺少 --ignore-certificate-errors: %v", exe, args)
+			}
+		})
+	}
+}
+
+func TestLaunchArgsUsesHeadlessShellModeForBothPlaywrightNames(t *testing.T) {
+	for _, tt := range []struct {
+		exe  string
+		want string
+	}{
+		{"/playwright/chromium_headless_shell-1228/chrome-linux/headless_shell", "--headless"},
+		{"/playwright/chromium_headless_shell-1228/chrome-headless-shell-linux64/chrome-headless-shell", "--headless"},
+		{"/playwright/chromium-1228/chrome-linux/chrome", "--headless=new"},
+	} {
+		t.Run(filepath.Base(tt.exe), func(t *testing.T) {
+			args := launchArgs(tt.exe, t.TempDir())
+			if !slices.Contains(args, tt.want) {
+				t.Fatalf("launchArgs(%q) missing %q: %v", tt.exe, tt.want, args)
 			}
 		})
 	}

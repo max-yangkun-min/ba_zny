@@ -365,7 +365,8 @@ func launchArgs(exe, profile string) []string {
 		"--ignore-certificate-errors",
 	}
 	// headless_shell 二进制本身即无头（--headless 兼容无害）；完整版 Chrome 需要 --headless=new
-	if strings.Contains(exe, "headless-shell") {
+	base := filepath.Base(exe)
+	if base == "headless_shell" || base == "chrome-headless-shell" {
 		args = append(args, "--headless")
 	} else {
 		args = append(args, "--headless=new")
