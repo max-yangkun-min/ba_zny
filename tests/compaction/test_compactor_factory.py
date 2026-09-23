@@ -13,6 +13,7 @@ from blade_agent.host._engine_compaction import build_compactor_factory
 from blade_agent.host.llm import LLMProfile, RuntimeLLMClient
 from blade_agent.host.sessions import SessionConfig
 from blade_agent.host.sessions.compaction.types import SummarizerError
+from blade_agent.host.sessions.compaction.token_budget import rough_estimate
 from blade_agent.host.tokenize.client import TokenizerClient
 
 from .conftest import CollectingEventHandler, InMemoryHistoryStore, MessageContextBuilder
@@ -74,6 +75,32 @@ def test_deepseek_model_ids_resolve_to_expected_tokenizer() -> None:
     assert TokenizerClient.supports_model("deepseek/deepseek-v4-pro") is True
     assert TokenizerClient.supports_model("DeepSeek-R1") is False
     assert TokenizerClient.supports_model("openai/gpt-4o") is False
+
+
+def test_resolved_deepseek_model_excludes_images_when_exact_count_unavailable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    route_id = "provider-abc123::deepseek-v4-flash"
+    profile = LLMProfile(model="deepseek-v4-flash", supports_vision=True, context_window=128_000)
+    monkeypatch.setattr(TokenizerClient, "supports_model", staticmethod(lambda _model: False))
+    factory = build_compactor_factory(
+        session_manager=FactorySessionManager(tmp_path, SessionConfig(model=route_id)),  # type: ignore[arg-type]
+        llm=SimpleNamespace(default_model="fake"),
+        profile=LLMProfile(model="fallback"),
+        compaction_ratio=0.75,
+        event_handler=None,
+        profile_resolver=lambda _route_id: profile,
+    )
+    compactor = factory("session-1")
+    messages = [{"role": "user", "content": [
+        {"type": "text", "text": "看图"},
+        {"type": "image_url", "image_url": {"url": "https://example.test/a.png"}},
+    ]}]
+
+    assert compactor._config.supports_vision is False  # noqa: SLF001
+    assert compactor._token_counter.count_messages(messages).tokens == rough_estimate(  # noqa: SLF001
+        messages, supports_vision=False
+    )
 
 
 def test_compactor_factory_uses_session_model_tokenizer(monkeypatch, tmp_path: Path) -> None:

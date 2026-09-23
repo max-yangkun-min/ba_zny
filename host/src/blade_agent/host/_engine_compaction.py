@@ -100,7 +100,9 @@ def build_compactor_factory(
             if session_config.enable_thinking is not None
             else profile.enable_thinking
         )
-        supports_vision = effective_profile.supports_vision and not is_known_text_only_model(model)
+        supports_vision = effective_profile.supports_vision and not is_known_text_only_model(
+            effective_profile.model
+        )
         rough_counter = RoughMessageTokenCounter(
             supports_vision=supports_vision,
             reason="exact token count unavailable",
