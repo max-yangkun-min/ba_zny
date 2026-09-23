@@ -358,17 +358,17 @@ async def test_session_execution_runtime_drop_session_stops_background_tasks(
         f'"{sys.executable}" -c "import time; time.sleep(10)"',
         cwd=str(session_dir),
     )
-    await asyncio.sleep(0.2)
+    try:
+        assert manager is not None
+        assert (await manager.get_status(task_id))["status"] in {"starting", "running"}
 
-    assert manager is not None
-    assert manager.get_status(task_id)["status"] == "running"
+        await runtime.drop_session_async("session-a")
 
-    runtime.drop_session("session-a")
-    await asyncio.sleep(0.2)
-
-    assert manager.get_status(task_id)["status"] == "cancelled"
-    assert manager.has_running() is False
-    assert runtime.background_manager_for_session("session-a") is not manager
+        assert (await manager.get_status(task_id))["status"] == "cancelled"
+        assert await manager.has_running() is False
+        assert runtime.background_manager_for_session("session-a") is not manager
+    finally:
+        await runtime.drop_session_async("session-a")
 
 
 @pytest.mark.asyncio
@@ -397,12 +397,13 @@ async def test_session_execution_runtime_uses_session_local_background_ids(
     )
 
     try:
-        assert task_a == "BG01"
-        assert task_b == "BG01"
+        assert task_a.startswith("bg-")
+        assert task_b.startswith("bg-")
+        assert task_a != task_b
         manager_a = runtime.background_manager_for_session("session-a")
         manager_b = runtime.background_manager_for_session("session-b")
-        status_a = manager_a.get_status(task_a)
-        status_b = manager_b.get_status(task_b)
+        status_a = await manager_a.get_status(task_a)
+        status_b = await manager_b.get_status(task_b)
         assert status_a is not None
         assert status_b is not None
         assert status_a["id"] == task_a
@@ -438,23 +439,25 @@ async def test_session_execution_runtime_scopes_background_lookup_to_active_sess
     )
 
     try:
-        assert task_a == "BG01"
-        assert task_b == "BG01"
+        assert task_a.startswith("bg-")
+        assert task_b.startswith("bg-")
+        assert task_a != task_b
 
         with runtime.activate_session("session-b"):
-            status_b = await runtime.get_background_status("BG01")
-            stop_result = await runtime.stop_background("BG01")
+            assert await runtime.get_background_status(task_a) is None
+            status_b = await runtime.get_background_status(task_b)
+            stop_result = await runtime.stop_background(task_b)
 
         manager_a = runtime.background_manager_for_session("session-a")
         manager_b = runtime.background_manager_for_session("session-b")
-        status_a_after_stop = manager_a.get_status("BG01")
-        status_b_after_stop = manager_b.get_status("BG01")
+        status_a_after_stop = await manager_a.get_status(task_a)
+        status_b_after_stop = await manager_b.get_status(task_b)
         assert status_b is not None
         assert (
             status_b["command"]
             == f'"{sys.executable}" -c "import time; time.sleep(10)"'
         )
-        assert "stopped" in stop_result
+        assert task_b in stop_result
         assert status_a_after_stop is not None
         assert status_b_after_stop is not None
         assert status_a_after_stop["status"] == "running"
@@ -481,9 +484,10 @@ async def test_local_execution_runtime_auto_id_skips_explicit_background_id(
 
     try:
         assert explicit_task == "BG01"
-        assert auto_task == "BG02"
-        assert runtime._background_manager.get_status("BG01") is not None
-        assert runtime._background_manager.get_status("BG02") is not None
+        assert auto_task.startswith("bg-")
+        assert auto_task != explicit_task
+        assert await runtime._background_manager.get_status(explicit_task) is not None
+        assert await runtime._background_manager.get_status(auto_task) is not None
     finally:
         await runtime.stop_all_backgrounds()
 

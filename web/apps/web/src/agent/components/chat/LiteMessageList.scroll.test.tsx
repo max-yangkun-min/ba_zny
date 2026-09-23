@@ -320,7 +320,8 @@ describe("LiteMessageList 新发言顶置", () => {
     })
 
     expect(scroller.scrollTop).toBe(800)
-    expect(Number.parseFloat(spacer.style.height)).toBe(400)
+    // useMessagePin 为避免底部 clamp 的 1px 抖动，额外留出 1px。
+    expect(Number.parseFloat(spacer.style.height)).toBe(401)
     expect(
       container.querySelector<HTMLElement>("[data-lite-row-key='local-user-request-2']")
         ?.getBoundingClientRect().top,
@@ -348,14 +349,14 @@ describe("LiteMessageList 新发言顶置", () => {
     act(() =>
       questionButton.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true })),
     )
-    expect(spacer.style.height).toBe("400px")
+    expect(spacer.style.height).toBe("401px")
 
     act(() =>
       scroller.dispatchEvent(
         new WheelEvent("wheel", { bubbles: true, deltaX: 40, deltaY: 0 }),
       ),
     )
-    expect(spacer.style.height).toBe("400px")
+    expect(spacer.style.height).toBe("401px")
 
     // 不猜滚轮、键盘或 overlay scrollbar；任何真实 scrollTop 偏移都释放顶置。
     scroller.scrollTop = 500
