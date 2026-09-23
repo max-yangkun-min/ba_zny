@@ -6,6 +6,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timezone
 
 from ._docker_client import get_process_docker_client
 from ._docker_threads import docker_to_thread
@@ -27,6 +28,23 @@ LABEL_TYPE = "blade.sandbox_type"
 # Published app containers intentionally reuse blade.session_id for ownership,
 # but their lifecycle is managed by DeployManager, not sandbox orphan reaping.
 LABEL_DEPLOY = "blade.deploy"
+_STOPPED_PERSISTENT_RETENTION_SEC = 24 * 60 * 60
+
+
+def _stopped_past_retention(container, now: float) -> bool:
+    """Only Docker's actual stop time can start the retention clock."""
+    finished_at = container.attrs.get("State", {}).get("FinishedAt", "")
+    if not finished_at:
+        return False
+    try:
+        stopped_at = datetime.fromisoformat(finished_at.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if stopped_at.year <= 1:
+        return False
+    if stopped_at.tzinfo is None:
+        stopped_at = stopped_at.replace(tzinfo=timezone.utc)
+    return now - stopped_at.timestamp() >= _STOPPED_PERSISTENT_RETENTION_SEC
 
 
 async def _call_on_reap(
@@ -57,7 +75,8 @@ async def reap_orphans(
     `last_active` 时间戳：idle > timeout_sec 即视为可回收。
 
     - 临时容器：直接 `remove(force=True)`
-    - 持久容器：空闲后 stop；本地存在更新镜像时替换休眠容器，保留挂载。
+    - 持久容器：空闲后 stop；停止超过 24 小时后删除。
+      保留期内本地存在更新镜像时替换休眠容器，保留挂载。
     """
 
     # 进程级共享客户端：每次扫描都 docker.from_env() 会向 daemon 发一次版本协商
@@ -159,10 +178,10 @@ async def _reap_containers(
             skipped += 1
             continue
 
-        # Already sleeping containers need no heartbeat expiry to upgrade.
+        # Sleeping containers use Docker's stop timestamp, not the last activity
+        # heartbeat: a sandbox may be stopped only moments after an old heartbeat.
         if (
-            upgrade_target is not None
-            and container.labels.get(LABEL_PERSISTENT) == "true"
+            container.labels.get(LABEL_PERSISTENT) == "true"
             and container.status in {"created", "exited"}
         ):
             user_id = container.labels.get(LABEL_USER_ID)
@@ -171,11 +190,23 @@ async def _reap_containers(
                 lock = _persistent_container_locks.setdefault(lock_key, asyncio.Lock())
                 try:
                     async with lock:
-                        await run_async_cancellation_safe(docker_to_thread(
-                            upgrade_sleeping_container, upgrade_client, container, upgrade_target,
-                        ))
+                        await docker_to_thread(container.reload)
+                        if container.status == "exited" and _stopped_past_retention(container, now):
+                            # No force: another worker may have woken the container
+                            # after reload. Docker then refuses removal.
+                            await docker_to_thread(container.remove)
+                            reaped += 1
+                            logger.info("已删除过期休眠持久容器: id=%s", container.short_id)
+                        elif upgrade_target is not None and container.status in {"created", "exited"}:
+                            await run_async_cancellation_safe(docker_to_thread(
+                                upgrade_sleeping_container, upgrade_client, container, upgrade_target,
+                            ))
+                        else:
+                            skipped += 1
+                except docker.errors.NotFound:
+                    skipped += 1
                 except Exception:
-                    logger.warning("休眠沙盒升级失败: id=%s", container.short_id)
+                    logger.warning("休眠沙盒维护失败: id=%s", container.short_id, exc_info=True)
             continue
 
         last_active = await read_last_active_func(
