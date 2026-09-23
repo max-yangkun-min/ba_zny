@@ -73,6 +73,49 @@ def _force_remove_session_containers(client, session_id: str) -> None:
 
 
 @pytest.mark.asyncio
+async def test_real_exec_recovers_after_container_is_stopped_outside_provider(
+    tmp_path: Path,
+) -> None:
+    client = _docker_client()
+    _require_images(client, "blade-sandbox:default")
+    session_id = f"stopped-exec-{uuid.uuid4().hex[:8]}"
+    workspace = tmp_path / "workspace" / session_id
+    skills_root = tmp_path / "skills"
+    workspace.mkdir(parents=True)
+    skills_root.mkdir()
+    provider = DockerSandboxProvider(
+        root=workspace,
+        image="blade-sandbox:default",
+        session_id=session_id,
+        skills_root=skills_root,
+    )
+
+    try:
+        first = [
+            chunk async for chunk in provider._execute_stream_with_docker(
+                "true", cwd=".", timeout=10,
+            )
+        ]
+        assert first[-1].exit_code == 0
+        container = provider._containers["default"]
+        await asyncio.to_thread(container.stop, timeout=0)
+        # Make the stale-health window deterministic even on slow CI hosts.
+        provider._health_cache[container.id] = (time.monotonic(), True)
+
+        recovered = [
+            chunk async for chunk in provider._execute_stream_with_docker(
+                "printf recovered", cwd=".", timeout=10,
+            )
+        ]
+
+        assert recovered[-1].exit_code == 0
+        assert "recovered" in "".join(chunk.data for chunk in recovered if chunk.data)
+    finally:
+        await provider.disconnect()
+        _force_remove_session_containers(client, session_id)
+
+
+@pytest.mark.asyncio
 async def test_real_runtime_file_tools_share_container_filesystem_and_root_home(
     tmp_path: Path,
 ) -> None:

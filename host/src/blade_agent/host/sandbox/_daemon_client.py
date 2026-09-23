@@ -22,6 +22,10 @@ class SandboxDaemonError(RuntimeError):
     pass
 
 
+class SandboxDaemonPrepareFailed(SandboxDaemonError):
+    """The daemon did not acknowledge preparation; the command was not sent."""
+
+
 @dataclass(slots=True)
 class SandboxDaemonClient:
     socket_path: Path
@@ -111,7 +115,7 @@ class SandboxDaemonClient:
                 },
             )
             return result if isinstance(result, dict) else {}
-        except (asyncio.CancelledError, SandboxDaemonError):
+        except (asyncio.CancelledError, SandboxDaemonError) as exc:
             control = SandboxDaemonClient(self.socket_path)
             try:
                 await asyncio.wait_for(
@@ -126,6 +130,8 @@ class SandboxDaemonClient:
             finally:
                 with contextlib.suppress(Exception):
                     await control.close()
+            if not prepared and isinstance(exc, SandboxDaemonError):
+                raise SandboxDaemonPrepareFailed(str(exc)) from exc
             raise
 
     async def cancel_execution(

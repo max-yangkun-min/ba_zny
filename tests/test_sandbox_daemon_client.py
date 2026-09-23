@@ -8,7 +8,18 @@ import uuid
 
 import pytest
 
-from blade_agent.host.sandbox._daemon_client import SandboxDaemonClient
+from blade_agent.host.sandbox._daemon_client import (
+    SandboxDaemonClient,
+    SandboxDaemonPrepareFailed,
+)
+
+
+@pytest.mark.asyncio
+async def test_prepare_connection_failure_marks_command_as_not_dispatched(tmp_path: Path) -> None:
+    client = SandboxDaemonClient(socket_path=tmp_path / "missing-daemon.sock")
+
+    with pytest.raises(SandboxDaemonPrepareFailed):
+        await client.execute_command("echo once", cwd=".", timeout=5)
 
 
 @pytest.mark.asyncio

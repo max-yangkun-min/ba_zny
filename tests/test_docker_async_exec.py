@@ -14,6 +14,7 @@ from blade_agent.host.sandbox import docker_exec as docker_exec_module
 
 from blade_agent.host.sandbox._docker_async_exec import (
     AsyncDockerExecUnavailable,
+    DockerExecContainerStopped,
     DockerExecOutput,
     decode_multiplexed_frames,
 )
@@ -47,6 +48,124 @@ def test_decode_multiplexed_frames_handles_empty_and_unknown_stream() -> None:
         DockerExecOutput(stream="stdout", data=b"data")
     ]
     assert buffer == bytearray()
+
+
+@pytest.mark.asyncio
+async def test_stopped_container_exec_create_rechecks_health_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    class Provider(docker_exec_module.DockerExecMixin):
+        CONTAINER_SESSION_DIR = "/workspace"
+        _bg_logs_root = tmp_path
+        _health_cache = {"stopped": (0.0, True)}
+        ensure_calls = 0
+
+        async def _ensure_container(self, _sandbox_type: str) -> object:
+            self.ensure_calls += 1
+            return stopped if "stopped" in self._health_cache else running
+
+        async def _persist_heartbeat(self, _container: object) -> None:
+            return None
+
+    class FakeAsyncExec:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+        async def create(self, container_id: str, **_kwargs: object) -> str:
+            if container_id == "stopped":
+                raise DockerExecContainerStopped("Container is not running")
+            return "exec-ok"
+
+        async def stream(self):
+            if False:
+                yield
+
+        async def inspect_exit_code(self) -> int:
+            return 0
+
+    class FakeApi:
+        def exec_create(self, *_args: object, **_kwargs: object) -> None:
+            raise AssertionError("确定未启动时不应先尝试 SDK fallback")
+
+    stopped = SimpleNamespace(id="stopped", short_id="stopped", client=SimpleNamespace(api=FakeApi()))
+    running = SimpleNamespace(id="running", short_id="running", client=SimpleNamespace(api=FakeApi()))
+    monkeypatch.setattr(docker_exec_module, "AsyncDockerExec", FakeAsyncExec)
+    provider = Provider()
+
+    chunks = [
+        chunk async for chunk in provider._execute_stream_with_docker(
+            "echo once", cwd=".", timeout=5,
+        )
+    ]
+
+    assert provider.ensure_calls == 2
+    assert "stopped" not in provider._health_cache
+    assert chunks[-1].kind == "end"
+    assert chunks[-1].exit_code == 0
+
+
+@pytest.mark.asyncio
+async def test_daemon_prepare_failure_recovers_stopped_container(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    class FailingDaemon:
+        async def execute_command(self, *_args: object, **_kwargs: object) -> None:
+            raise docker_exec_module.SandboxDaemonPrepareFailed("daemon socket closed")
+
+    class Provider(docker_exec_module.DockerExecMixin):
+        CONTAINER_SESSION_DIR = "/workspace"
+        _bg_logs_root = tmp_path
+        _max_output_bytes = 1024
+        _health_cache = {"stopped": (0.0, True)}
+        dropped: list[str] = []
+
+        async def _maybe_get_daemon_client(self) -> FailingDaemon:
+            return FailingDaemon()
+
+        async def _ensure_container(self, _sandbox_type: str) -> object:
+            return stopped if "stopped" in self._health_cache else running
+
+        async def _drop_daemon_client(self, container_id: str) -> None:
+            self.dropped.append(container_id)
+
+        async def _persist_heartbeat(self, _container: object) -> None:
+            return None
+
+    class FakeAsyncExec:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+        async def create(self, container_id: str, **_kwargs: object) -> str:
+            if container_id == "stopped":
+                raise AssertionError("健康缓存未失效")
+            return "exec-ok"
+
+        async def stream(self):
+            if False:
+                yield
+
+        async def inspect_exit_code(self) -> int:
+            return 0
+
+    class FakeApi:
+        pass
+
+    stopped = SimpleNamespace(id="stopped", client=SimpleNamespace(api=FakeApi()))
+    running = SimpleNamespace(id="running", client=SimpleNamespace(api=FakeApi()))
+    monkeypatch.setattr(docker_exec_module, "AsyncDockerExec", FakeAsyncExec)
+    provider = Provider()
+
+    result = await provider.execute_command("echo once", cwd=".", timeout=5)
+
+    assert result.exit_code == 0
+    assert provider.dropped == ["stopped"]
+    assert "stopped" not in provider._health_cache
 
 
 def test_foreground_control_line_is_captured_across_chunks(tmp_path: Path) -> None:

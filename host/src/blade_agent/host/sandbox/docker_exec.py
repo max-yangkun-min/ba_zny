@@ -18,11 +18,12 @@ from typing import TYPE_CHECKING, Any
 from blade_agent.core.protocols.execution import ExecuteResult
 
 from ._docker_threads import docker_to_thread, sandbox_support_to_thread
-from ._daemon_client import SandboxDaemonError
+from ._daemon_client import SandboxDaemonError, SandboxDaemonPrepareFailed
 from ._docker_async_exec import (
     AsyncDockerExec,
     AsyncDockerExecError,
     AsyncDockerExecUnavailable,
+    DockerExecContainerStopped,
 )
 from ._docker_stats import docker_operation_source, record_docker_client_call
 from .docker_bg import (
@@ -221,6 +222,21 @@ class DockerExecMixin:
                         truncated=False,
                         timed_out=bool(result.get("timed_out")),
                     )
+                except SandboxDaemonPrepareFailed:
+                    # prepare_execution has not acknowledged this execution ID,
+                    # so the user command has not been dispatched. A stopped
+                    # container can leave both the health and daemon-ready
+                    # caches stale; clear them before the Docker exec fallback.
+                    container = await self._ensure_container(sandbox_type)
+                    container_id = str(getattr(container, "id", None) or getattr(container, "short_id", ""))
+                    cache = getattr(self, "_health_cache", None)
+                    if cache is not None:
+                        cache.pop(container_id, None)
+                    drop_client = getattr(self, "_drop_daemon_client", None)
+                    if callable(drop_client):
+                        await drop_client(container_id)
+                    record_docker_client_call("daemon.execute_command.prepare_failed")
+                    return None
                 except Exception as exc:
                     # Once dispatch has started, replaying the same command through
                     # Docker exec can duplicate side effects.  The daemon error is
@@ -293,18 +309,30 @@ class DockerExecMixin:
         env: Mapping[str, str] | None = None,
         sandbox_type: str = "default",
     ) -> AsyncIterator[SandboxExecChunk]:
-        container = await self._ensure_container(sandbox_type)
-        env = await self._refresh_command_session_env(env, sandbox_type)
         container_session_dir = self.CONTAINER_SESSION_DIR
         if cwd and cwd != ".":
             workdir = cwd if cwd.startswith("/") else f"{container_session_dir}/{cwd}"
         else:
             workdir = container_session_dir
 
-        async for chunk in self._exec_stream_internal(
-            container, command, workdir=workdir, timeout=timeout, env=env,
-        ):
-            yield chunk
+        for attempt in range(2):
+            container = await self._ensure_container(sandbox_type)
+            exec_env = await self._refresh_command_session_env(env, sandbox_type)
+            try:
+                async for chunk in self._exec_stream_internal(
+                    container, command, workdir=workdir, timeout=timeout, env=exec_env,
+                ):
+                    yield chunk
+                return
+            except DockerExecContainerStopped as exc:
+                if attempt:
+                    raise self._comm_error(f"容器恢复后仍无法执行命令: {exc}") from exc
+                # Docker 明确拒绝 exec create：命令尚未启动，可以清掉过时的健康
+                # 缓存，让下一次 ensure 重新确认状态并启动这个容器。
+                key = str(getattr(container, "id", None) or getattr(container, "short_id", ""))
+                cache = getattr(self, "_health_cache", None)
+                if cache is not None:
+                    cache.pop(key, None)
 
     def _prepare_foreground_execution(
         self,
@@ -583,6 +611,8 @@ class DockerExecMixin:
                 kind="end", exit_code=exit_code, timed_out=timed_out
             )
             return
+        except DockerExecContainerStopped:
+            raise
         except AsyncDockerExecUnavailable as exc:
             if execution.start_may_have_succeeded:
                 raise self._comm_error(
@@ -612,6 +642,14 @@ class DockerExecMixin:
             exec_id = unwrap_exec_id(resp)
             execution.docker_exec_id = exec_id
         except Exception as exc:
+            import docker.errors
+
+            if (
+                isinstance(exc, docker.errors.APIError)
+                and exc.status_code == 409
+                and "is not running" in str(exc).lower()
+            ):
+                raise DockerExecContainerStopped(str(exc)) from exc
             raise self._comm_error(
                 f"与容器 {container.short_id} 通信失败: {exc}"
             ) from exc

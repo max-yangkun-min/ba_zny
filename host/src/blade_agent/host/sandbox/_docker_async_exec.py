@@ -20,6 +20,10 @@ class AsyncDockerExecUnavailable(RuntimeError):
     """The async transport could not start an exec and may safely fall back."""
 
 
+class DockerExecContainerStopped(AsyncDockerExecUnavailable):
+    """Docker rejected exec creation because its container is stopped."""
+
+
 class AsyncDockerExecError(RuntimeError):
     """An exec started but its stream or inspection failed."""
 
@@ -77,9 +81,12 @@ class AsyncDockerExec:
             ) as response:
                 body = await response.read()
                 if response.status not in {200, 201}:
+                    detail = body.decode("utf-8", errors="replace")
+                    if response.status == 409 and "is not running" in detail.lower():
+                        raise DockerExecContainerStopped(detail)
                     raise AsyncDockerExecUnavailable(
                         f"create exec returned HTTP {response.status}: "
-                        f"{body.decode('utf-8', errors='replace')}"
+                        f"{detail}"
                     )
                 data = await _decode_json(response, body)
         except AsyncDockerExecUnavailable:
