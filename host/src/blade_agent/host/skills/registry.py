@@ -197,6 +197,8 @@ class SkillRegistry:
             self._skills[alias] = meta
 
         for md_file in sorted(root.rglob("*.md")):
+            if md_file.name not in {"SKILL.md", "COMMAND.md"}:
+                continue
             rel = md_file.relative_to(root)
             parts = rel.parts
             if "_common" in parts:
@@ -213,26 +215,14 @@ class SkillRegistry:
             if not dir_name:
                 continue
             content = md_file.read_text(encoding="utf-8")
-            if md_file.name not in {"SKILL.md", "COMMAND.md"}:
-                (
-                    parsed_name,
-                    description,
-                    sandbox_type,
-                    agent,
-                    stages,
-                    parallel_modes,
-                ) = _extract_skill_attrs_from_content(content)
-                if not parsed_name:
-                    continue
-            else:
-                (
-                    parsed_name,
-                    description,
-                    sandbox_type,
-                    agent,
-                    stages,
-                    parallel_modes,
-                ) = _extract_skill_attrs_from_content(content, dir_name)
+            (
+                parsed_name,
+                description,
+                sandbox_type,
+                agent,
+                stages,
+                parallel_modes,
+            ) = _extract_skill_attrs_from_content(content, dir_name)
             skill_id = disk_to_canonical(dir_name)
             source_dir = (root / dir_name).resolve()
             if stages:

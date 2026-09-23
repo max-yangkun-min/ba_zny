@@ -28,6 +28,21 @@ def _write_skill_doc(
     )
 
 
+def test_source_scan_ignores_reference_markdown_with_skill_frontmatter(tmp_path: Path) -> None:
+    _write_skill_doc(tmp_path, "demo", "demo", "real skill")
+    docs = tmp_path / "demo" / "docs"
+    docs.mkdir()
+    (docs / "notes.md").write_text(
+        "---\nname: accidental-skill\ndescription: reference\n---\nbody\n",
+        encoding="utf-8",
+    )
+
+    registry = SkillRegistry(tmp_path, registry_url="")
+
+    assert registry.count == 1
+    assert registry.all_unique()[0].skill_id == "demo"
+
+
 def test_session_skill_catalog_is_cached_until_explicitly_invalidated(
     tmp_path: Path,
 ) -> None:
