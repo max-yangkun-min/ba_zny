@@ -81,8 +81,8 @@ resolve_head() {
 }
 resolve_invocation_boundary() {
     local latest_trigger_at
-    latest_trigger_at=$(gh api "repos/${REPO}/issues/${PR}/comments" --paginate --slurp 2>/dev/null \
-        | jq -r --arg bot "$CODEX_BOT" '
+    latest_trigger_at=$(gh api "repos/${REPO}/issues/${PR}/comments" --paginate 2>/dev/null \
+        | jq -sr --arg bot "$CODEX_BOT" '
             [.[][] | select((.user.login // "") != $bot and ((.body // "") | contains("@codex"))) | .created_at] | max // ""') || return 1
     INVOCATION_STARTED_AT="$HEAD_COMMITTED_AT"
     if [ -n "$latest_trigger_at" ] && [[ "$latest_trigger_at" > "$INVOCATION_STARTED_AT" ]]; then
@@ -243,8 +243,8 @@ while (( poll_count < MAX_POLLS )); do
         local issue_comment_reactions='[]'
         local review_comment_reactions='[]'
         local review_reactions='[]'
-        pr_reactions=$(gh api "repos/${REPO}/issues/${PR}/reactions" --paginate --slurp 2>/dev/null \
-            | jq --arg bot "${CODEX_BOT}[bot]" --arg after "$REACTION_STARTED_AT" \
+        pr_reactions=$(gh api "repos/${REPO}/issues/${PR}/reactions" --paginate 2>/dev/null \
+            | jq -s --arg bot "${CODEX_BOT}[bot]" --arg after "$REACTION_STARTED_AT" \
               '[.[][] | select((.user.login // "") == $bot and (.created_at // "") >= $after) | {content, created_at}]') || { pr_reactions='[]'; fetch_failed=1; }
 
         # Fetch comment reactions through one GraphQL traversal. REST comment
@@ -358,7 +358,7 @@ while (( poll_count < MAX_POLLS )); do
     # Codex sometimes posts reviews as issue-level comments instead of review threads.
     # Detect Codex issue comments that have no reply from the authenticated babysitter.
     issue_comments_ok="false"
-    if issue_comments=$(gh api "repos/${REPO}/issues/${PR}/comments" --paginate --slurp 2>&1 | jq -c '[.[][]]' ); then
+    if issue_comments=$(gh api "repos/${REPO}/issues/${PR}/comments" --paginate 2>&1 | jq -sc '[.[][]]' ); then
         issue_comments_ok="true"
     else
         echo "[babysit] WARNING: Failed to fetch issue comments: $issue_comments" >&2

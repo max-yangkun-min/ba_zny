@@ -12,6 +12,7 @@ cat >"$tmp/bin/gh" <<'GH'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$*" >>"$FAKE_CALLS"
+if [[ "$*" == *"--slurp"* ]]; then echo 'unknown flag: --slurp' >&2; exit 1; fi
 if [[ "${FAKE_SCENARIO:-}" == api-failure && "$*" == api* ]]; then exit 1; fi
 if [[ "${FAKE_SCENARIO:-}" == reaction-failure && "$*" == *reactions* ]]; then exit 1; fi
 if [[ "$*" == "api user"* ]]; then echo '{"login":"reviewer"}'; exit 0; fi
@@ -26,8 +27,6 @@ if [[ "$*" == "pr view"* && "$*" == *"mergeable"* ]]; then
 fi
 if [[ "$*" == *"commits/abcdef1"* || "$*" == *"commits/new-head"* ]]; then echo '2026-08-21T15:30:00Z'; exit 0; fi
 if [[ "$*" == *"issues/1831/comments"* ]]; then
-  wrapper=''
-  [[ "$*" == *"--paginate"* ]] && wrapper='[]'
   case "${FAKE_SCENARIO:-}" in
     invocation) payload='[{"body":"@codex","created_at":"2026-08-23T00:00:00Z","user":{"login":"reviewer"}}]';;
     summary) payload='[{"body":"<!-- codex-pull-request-review-summary -->\n| Review | Status | Commit |\n| --- | --- | --- |\n| Code Review | Completed | `abcdef1` |","created_at":"2026-08-23T00:00:01Z","user":{"login":"chatgpt-codex-connector[bot]"}}]';;
@@ -40,15 +39,17 @@ if [[ "$*" == *"issues/1831/comments"* ]]; then
     mixed-cn) payload='[{"body":"没有重大问题，但请修复竞态问题。","created_at":"2026-08-23T00:00:01Z","user":{"login":"chatgpt-codex-connector[bot]"}}]';;
     *) payload='[]';;
   esac
-  [[ -n "$wrapper" ]] && payload="[$payload]"
+  if [[ "${FAKE_SCENARIO:-}" == multi-page ]]; then echo '[]'; fi
   echo "$payload"
   exit 0
 fi
 if [[ "$*" == *"issues/1831/reactions"* ]]; then
   case "${FAKE_SCENARIO:-thumb}" in
-    thumb|head-update) echo '[[{"content":"+1","created_at":"2026-08-21T15:34:59Z","user":{"login":"chatgpt-codex-connector[bot]"}}]]';;
-    eyes-thumb) echo '[[{"content":"eyes","created_at":"2026-08-23T00:01:00Z","user":{"login":"chatgpt-codex-connector[bot]"}},{"content":"+1","created_at":"2026-08-23T00:02:00Z","user":{"login":"chatgpt-codex-connector[bot]"}}]]';;
-    *) echo '[[ ]]';;
+    thumb|head-update|multi-page)
+      [[ "${FAKE_SCENARIO:-}" == multi-page ]] && echo '[]'
+      echo '[{"content":"+1","created_at":"2026-08-21T15:34:59Z","user":{"login":"chatgpt-codex-connector[bot]"}}]';;
+    eyes-thumb) echo '[{"content":"eyes","created_at":"2026-08-23T00:01:00Z","user":{"login":"chatgpt-codex-connector[bot]"}},{"content":"+1","created_at":"2026-08-23T00:02:00Z","user":{"login":"chatgpt-codex-connector[bot]"}}]';;
+    *) echo '[]';;
   esac
   exit 0
 fi
@@ -88,6 +89,7 @@ run_case() {
 
 # A restarted watcher must accept a terminal reaction created on the current head.
 run_case thumb 1
+run_case multi-page 1
 # A new invocation makes the older terminal reaction invalid and, once the
 # bounded wait expires, reports that no new review was triggered.
 run_case invocation 6
