@@ -986,6 +986,7 @@ export function HomeInput({
                           level={selectedReasoningLevel}
                           levels={reasoningLevels}
                           disabled={isSubmitting}
+                          disabledReason="发送完成后可调整"
                           onChange={setReasoningLevelPreference}
                         />
                       ) : null}

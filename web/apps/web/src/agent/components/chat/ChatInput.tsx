@@ -2558,7 +2558,8 @@ export function ChatInput({
                       <ReasoningModeSelect
                         level={selectedReasoningLevel}
                         levels={reasoningLevels}
-                        disabled={isBusy}
+                        disabled={isCompacting}
+                        disabledReason="对话整理完成后可调整"
                         onChange={setReasoningLevelPreference}
                       />
                     ) : null}
