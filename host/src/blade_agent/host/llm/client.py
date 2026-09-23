@@ -51,6 +51,7 @@ from .messages import merge_reasoning_detail_fragments, prepare_messages_for_req
 from .repair import Repair
 from .model_capabilities import (
     fetch_model_capabilities,
+    is_known_text_only_model,
     is_model_marked_text_only,
 )
 
@@ -394,6 +395,8 @@ def _profile_supports_image_input(profile: LLMProfile) -> bool:
 
 def _profile_supports_image_input_fast(profile: LLMProfile) -> bool:
     if not profile.supports_vision:
+        return False
+    if is_known_text_only_model(profile.model):
         return False
     if is_model_marked_text_only(profile.api_base, profile.model):
         return False

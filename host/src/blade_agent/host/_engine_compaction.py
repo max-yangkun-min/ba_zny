@@ -11,6 +11,7 @@ from blade_agent.core.protocols.llm import LLMClient as LLMClientProtocol
 
 from .eval_headers import build_eval_headers
 from .llm import LLMProfile
+from .llm.model_capabilities import is_known_text_only_model
 from .sessions import SessionInfo, SessionManager
 from .sessions.compaction import (
     CompactionConfig,
@@ -99,8 +100,9 @@ def build_compactor_factory(
             if session_config.enable_thinking is not None
             else profile.enable_thinking
         )
+        supports_vision = effective_profile.supports_vision and not is_known_text_only_model(model)
         rough_counter = RoughMessageTokenCounter(
-            supports_vision=effective_profile.supports_vision,
+            supports_vision=supports_vision,
             reason="exact token count unavailable",
         )
         compaction_window = _resolve_compaction_context_window(
@@ -110,7 +112,7 @@ def build_compactor_factory(
         config = CompactionConfig(
             ratio=effective_compaction_ratio,
             context_window=compaction_window,
-            supports_vision=effective_profile.supports_vision,
+            supports_vision=supports_vision,
         )
         tokenizer_failure_key = model.lower()
         if (

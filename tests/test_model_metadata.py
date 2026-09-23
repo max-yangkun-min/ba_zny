@@ -1,7 +1,54 @@
 from __future__ import annotations
 
 from blade_agent.host.llm.config import EngineConfig
-from blade_agent.host.llm.model_capabilities import extract_model_capabilities
+from blade_agent.host.llm.client import OpenAICompatLLMClient
+from blade_agent.host.llm.config import LLMProfile
+from blade_agent.host.llm.model_capabilities import (
+    extract_model_capabilities,
+    is_known_text_only_model,
+)
+from blade_agent.host.sessions.compaction.token_budget import (
+    RoughMessageTokenCounter,
+    TokenizerMessageTokenCounter,
+)
+
+
+def test_deepseek_v4_compaction_uses_text_only_request_payload() -> None:
+    class RecordingTokenizer:
+        def count_tokens_from_messages(self, messages, **_kwargs):
+            self.messages = messages
+            return 123
+
+    profile = LLMProfile(
+        model="deepseek/deepseek-v4-pro",
+        api_base="https://example.test/v1",
+        supports_vision=True,
+    )
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "看图"},
+                {"type": "image_url", "image_url": {"url": "https://example.test/a.png"}},
+            ],
+        }
+    ]
+    tokenizer = RecordingTokenizer()
+    counter = TokenizerMessageTokenCounter(
+        tokenizer=tokenizer,
+        fallback=RoughMessageTokenCounter(supports_vision=False),
+        model=profile.model,
+        prepare_messages=OpenAICompatLLMClient(profile).prepare_history,
+    )
+
+    assert is_known_text_only_model(profile.model)
+    assert counter.count_messages(messages).tokens == 123
+    assert all(
+        part.get("type") != "image_url"
+        for message in tokenizer.messages
+        for part in message["content"]
+        if isinstance(part, dict)
+    )
 
 
 def test_extract_model_metadata_from_models_payload() -> None:

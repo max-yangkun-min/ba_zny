@@ -100,6 +100,12 @@ def is_model_marked_text_only(api_base: str, model: str) -> bool:
     return (api_base.rstrip("/"), model.strip()) in _text_only_overrides
 
 
+def is_known_text_only_model(model: str) -> bool:
+    """Known text-only model families before a provider catalog is available."""
+    name = model.strip().lower().rsplit("/", 1)[-1]
+    return name.startswith(("deepseek-v4", "deepseekv4"))
+
+
 def clear_model_text_only_override(api_base: str, model: str) -> None:
     _text_only_overrides.discard((api_base.rstrip("/"), model.strip()))
 
