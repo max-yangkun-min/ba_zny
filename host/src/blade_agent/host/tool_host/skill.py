@@ -345,31 +345,6 @@ class SkillKernel:
                 aliases.append(alias.split("/", 1)[1])
         return aliases
 
-    def _skill_not_found_error(
-        self,
-        skill_id: str,
-        session_skill_root: Path,
-        context: ToolCallContext,
-    ) -> ToolResult:
-        available_skills = self._available_local_skill_ids(
-            session_skill_root, context=context
-        )
-        payload: dict[str, Any] = {
-            "error": f"Skill '{skill_id}' not found",
-        }
-        if available_skills:
-            payload["available_skills"] = available_skills
-            payload["hint"] = (
-                "当前已加载的本地技能见 available_skills。"
-                "如果需要其它技能，请用 blade hub skill search 搜索。"
-            )
-        else:
-            payload["hint"] = (
-                "当前没有已加载的本地技能。"
-                "如果需要其它技能，请用 blade hub skill search 搜索。"
-            )
-        return ToolResult(output=json.dumps(payload, ensure_ascii=False), is_error=True)
-
     def _skill_ambiguous_error(self, exc: AmbiguousSkillNameError) -> ToolResult:
         payload = {
             "error": f"Skill '{exc.requested_name}' matches multiple local skills",
