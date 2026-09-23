@@ -36,6 +36,17 @@ def validate_linked_sessions(project_id: int, store, engine, user_id: str) -> No
             raise HTTPException(403, "关联会话不属于当前用户")
 
 
+async def reject_board_task_session_deletion(store, session_id: str) -> None:
+    """用户删除入口不得抹掉看板卡片当前的执行现场。"""
+    if store is None:
+        return
+    linked_to_task = await asyncio.to_thread(
+        store.is_board_task_execution_session, session_id
+    )
+    if linked_to_task:
+        raise HTTPException(409, "该会话是看板卡片的执行现场，请在看板中处理卡片")
+
+
 async def delete_linked_sessions(
     project_id: int,
     store,

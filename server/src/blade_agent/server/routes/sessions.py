@@ -2203,6 +2203,10 @@ async def delete_session_owned(
         raise HTTPException(403, "Access denied")
     if expected_chat_group_id is not None and session.chat_group_id != expected_chat_group_id:
         raise HTTPException(409, "会话已移出分组，请刷新后重试")
+    from ._agent_board_project_fs import reject_board_task_session_deletion
+
+    board_store = get_agent_board_store_optional()
+    await reject_board_task_session_deletion(board_store, session_id)
     workspace_to_delete: Path | None = None
     daemon_workspace_to_delete: tuple[str, str] | None = None
     if delete_workspace:
@@ -2249,7 +2253,6 @@ async def delete_session_owned(
     workspace_deleted = False
     # 这个对话如果有自己的任务看板，先把还在跑的智能体任务停掉。任务记录保留，
     # 但不能让它继续往一个主人已经没了、甚至马上要被删掉的工作目录里写。
-    board_store = get_agent_board_store_optional()
     container = (
         board_store.get_by_owner_session(session_id)
         if board_store is not None

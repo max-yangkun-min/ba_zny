@@ -718,6 +718,74 @@ def test_remove_project_session_deletes_conversation_and_keeps_files(
     assert (project_dir / "app.txt").read_text(encoding="utf-8") == "kept"
 
 
+@pytest.mark.parametrize("delete_route", ["project", "session"])
+@pytest.mark.parametrize("association", ["current", "run", "link"])
+def test_remove_project_session_refuses_board_task_execution_session(
+    tmp_path: Path, delete_route: str, association: str,
+) -> None:
+    client = _make_client(tmp_path)
+    engine = get_engine()
+    store = get_agent_board_store()
+    project = store.create(
+        user_id="u1",
+        name="Task Project",
+        description="",
+        workspace_path="/root/task-project",
+        create_mode="local",
+    )
+    session_id = engine.create_session("看板任务现场", user_id="u1")
+    workspace = engine.session_manager.sandbox_workspace_for_session(session_id)
+    (workspace / "result.txt").write_text("deliverable", encoding="utf-8")
+    store.add_session(
+        project_id=project.id,
+        session_id=session_id,
+        session_type="conversation",
+        label="任务现场",
+        solution_id="app-dev",
+        biz_role_id="default",
+        board_task_id=None,
+    )
+    task = store.create_task(
+        project.id,
+        title="设计交付",
+        status=AgentBoardTaskStatus.REVIEW,
+        assignee_type="agent",
+        assignee_name="设计智能体",
+        session_id=session_id if association == "current" else None,
+    )
+    if association == "run":
+        run = store.create_task_run(task.id, project.id)
+        assert run is not None
+        assert store.claim_task_run(run.id) is not None
+        assert store.bind_task_run_session(run.id, session_id=session_id) is not None
+        store.update_task(task.id, project.id, session_id=None)
+    if association == "link":
+        store.remove_session(project.id, session_id)
+        store.add_session(
+            project_id=project.id,
+            session_id=session_id,
+            session_type="agent_board_task",
+            label="任务现场",
+            solution_id="app-dev",
+            biz_role_id="default",
+            board_task_id=task.id,
+        )
+
+    path = (
+        f"/api/agent-board/projects/{project.id}/sessions/{session_id}"
+        if delete_route == "project"
+        else f"/api/sessions/{session_id}"
+    )
+    response = client.delete(path, headers=_auth())
+
+    assert response.status_code == 409
+    assert "看板卡片" in response.json()["detail"]
+    assert engine.session_manager.index.get(session_id) is not None
+    assert store.list_sessions(project.id)[0].session_id == session_id
+    assert store.get_task(task.id, project.id) is not None
+    assert (workspace / "result.txt").read_text(encoding="utf-8") == "deliverable"
+
+
 def test_remove_project_session_restores_link_when_deletion_fails(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

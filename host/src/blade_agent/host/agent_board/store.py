@@ -21,6 +21,7 @@ from ..db_models import AgentBoardProjectMember as AgentBoardProjectMemberRow
 from ..db_models import AgentBoardProjectRuntime as AgentBoardProjectRuntimeRow
 from ..db_models import AgentBoardSession as AgentBoardSessionRow
 from ..db_models import AgentBoardTask as AgentBoardTaskRow
+from ..db_models import AgentBoardTaskRun as AgentBoardTaskRunRow
 from ..db_models import AppDevPortLeaseRow
 from ..db_models import Base
 from ..db_models import SessionRuntimeRow
@@ -1164,6 +1165,26 @@ class AgentBoardStore(
                 .limit(1)
             ).first()
         return _row_to_task(row) if row else None
+
+    def is_board_task_execution_session(self, session_id: str) -> bool:
+        """Current pointer, historical run, or project link still owned by a card."""
+        current = sa.select(AgentBoardTaskRow.id).where(
+            AgentBoardTaskRow.session_id == session_id
+        ).exists()
+        historical_run = (
+            sa.select(AgentBoardTaskRunRow.id)
+            .join(AgentBoardTaskRow, AgentBoardTaskRow.id == AgentBoardTaskRunRow.task_id)
+            .where(AgentBoardTaskRunRow.session_id == session_id)
+            .exists()
+        )
+        linked = (
+            sa.select(AgentBoardSessionRow.id)
+            .join(AgentBoardTaskRow, AgentBoardTaskRow.id == AgentBoardSessionRow.board_task_id)
+            .where(AgentBoardSessionRow.session_id == session_id)
+            .exists()
+        )
+        with self._sessionmaker() as s:
+            return bool(s.scalar(sa.select(sa.or_(current, historical_run, linked))))
 
     def delete_task(self, task_id: int, project_id: int) -> bool:
         with self._lock, self._sessionmaker() as s:

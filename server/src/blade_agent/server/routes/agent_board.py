@@ -60,6 +60,7 @@ from ._agent_board_task_runs import (
 )
 from ._agent_board_project_fs import (
     delete_linked_sessions,
+    reject_board_task_session_deletion,
     validate_linked_session_id,
     validate_linked_sessions,
 )
@@ -2066,6 +2067,7 @@ async def remove_project_session(
     )
     if linked_record is None:
         raise HTTPException(404, "会话不存在")
+    await reject_board_task_session_deletion(store, session_id)
     _reject_busy_sessions([session_id])
     if not store.remove_session(project_id, session_id):
         raise HTTPException(404, "会话不存在")
