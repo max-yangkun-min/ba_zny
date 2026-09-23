@@ -343,7 +343,7 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
       }
       turns.push(
         buildCompactionTurn(++sequence, compactionId, loopId,
-          data.status === "failed" ? "failed" : "completed", {
+          data.status === "interrupted" ? "interrupted" : data.status === "failed" ? "failed" : "completed", {
           ...data,
           content,
         }),

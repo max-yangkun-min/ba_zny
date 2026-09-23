@@ -532,7 +532,17 @@ describe("AgentSocket session list sync", () => {
 
       resolveFirstRefresh()
       await vi.waitFor(() => expect(fetchAllSessions).toHaveBeenCalledTimes(2))
-      expect(invalidateQueries).toHaveBeenCalledTimes(4)
+      // Each of the two reconciliations invalidates all three list consumers.
+      expect(invalidateQueries).toHaveBeenCalledTimes(6)
+      for (const queryKey of [
+        ["sessions", "home-sidebar"],
+        ["sessions", "mobile-drawer"],
+        ["chat-groups"],
+      ]) {
+        expect(invalidateQueries.mock.calls.filter(([query]) =>
+          JSON.stringify(query.queryKey) === JSON.stringify(queryKey)
+        )).toHaveLength(2)
+      }
     } finally {
       useSessionStore.setState({ fetchAllSessions: originalFetchAllSessions })
       ;(globalThis as { __agentQueryClient?: unknown }).__agentQueryClient = originalQueryClient
@@ -822,18 +832,15 @@ describe("AgentSocket running state recovery", () => {
 
   it("点击整理后立即占位，并在服务端拒绝并发发送时保留消息", async () => {
     const sessionId = "session-pending-compaction"
+    const handlers = new Map<string, (...args: unknown[]) => void>()
     let finishCompaction:
       | ((error: Error | null, response: unknown) => void)
       | undefined
-    const client = fakeClient(
-      async () => [],
-      false,
-      (event, _payload, respond) => {
-        if (event !== "chat:compact") return
-        finishCompaction = respond
-        return true
-      },
-    )
+    const client = fakeClient(async () => [], false, (event, _payload, respond) => {
+      if (event !== "chat:compact") return
+      finishCompaction = respond
+      return true
+    }, handlers)
     const agentSocket = new AgentSocket(client)
 
     const compaction = agentSocket.compact(sessionId)
@@ -841,8 +848,30 @@ describe("AgentSocket running state recovery", () => {
     await expect(agentSocket.send(sessionId, "不能丢失的草稿")).resolves.toBe(false)
     expect(client.socket().emit).not.toHaveBeenCalledWith("chat:send", expect.anything())
 
-    finishCompaction?.(null, { status: "completed" })
-    await expect(compaction).resolves.toMatchObject({ status: "completed" })
+    finishCompaction?.(null, { status: "accepted" })
+    await expect(compaction).resolves.toMatchObject({ status: "accepted" })
+    expect(useChatStore.getState().pendingCompactions[sessionId]).toBe(true)
+    handlers.get("turn:events")?.({
+      session_id: sessionId,
+      events: [{ type: "compaction:end", payload: {} }],
+    })
+    expect(useChatStore.getState().pendingCompactions[sessionId]).toBe(false)
+  })
+
+  it("服务端拒绝整理时撤销占位，允许用户再次发送", async () => {
+    const sessionId = "session-rejected-compaction"
+    let finishCompaction: ((error: Error | null, response: unknown) => void) | undefined
+    const client = fakeClient(async () => [], false, (event, _payload, respond) => {
+      if (event !== "chat:compact") return
+      finishCompaction = respond
+      return true
+    })
+    const agentSocket = new AgentSocket(client)
+
+    const compaction = agentSocket.compact(sessionId)
+    expect(useChatStore.getState().pendingCompactions[sessionId]).toBe(true)
+    finishCompaction?.(null, { status: "error", message: "会话正在执行回溯" })
+    await expect(compaction).resolves.toMatchObject({ status: "error" })
     expect(useChatStore.getState().pendingCompactions[sessionId]).toBe(false)
   })
 

@@ -1007,7 +1007,11 @@ export class AgentSession {
     }))
     return this.runtime
       .emitWithAck("chat:compact", { session_id: this.sessionId }, 30_000)
-      .then((response) => response ?? {})
+      .then((response) => {
+        const result = response ?? {}
+        if (result.status !== "accepted") this.manualCompactionPending = false
+        return result
+      })
       .catch((error) => {
         this.manualCompactionPending = false
         throw error

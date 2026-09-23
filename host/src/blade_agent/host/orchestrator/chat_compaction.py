@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
 
-from blade_agent.core.events import emit
+from blade_agent.core.events import Event, EventHandler, emit
 from ..sessions.compaction import CompactionSkipped
 
 logger = logging.getLogger(__name__)
@@ -26,6 +26,20 @@ class ManualCompactionConflictError(ValueError):
 class CompactionTaskState:
     task: asyncio.Task[Any]
     cancel_event: asyncio.Event
+
+
+class _TerminalEventTracker:
+    def __init__(self, downstream: EventHandler) -> None:
+        self.downstream = downstream
+        self.started_id: str | None = None
+        self.terminal: Event | None = None
+
+    def on_event(self, event: Event) -> None:
+        self.downstream.on_event(event)
+        if event.type == "compaction:start":
+            self.started_id = event.payload.get("compaction_id")
+        if event.type in {"compaction:end", "compaction:error", "compaction:abort"}:
+            self.terminal = event
 
 
 def compaction_disabled_response() -> dict[str, str]:
@@ -105,7 +119,12 @@ async def run_manual_compaction(
     if compactor_factory is None:
         return compaction_disabled_response()
     compactor = compactor_factory(session_id)
-    _bind_event_handler(compactor, event_handler)
+    terminal_handler = (
+        _TerminalEventTracker(event_handler)
+        if not wait and event_handler is not None
+        else None
+    )
+    _bind_event_handler(compactor, terminal_handler or event_handler)
     if not getattr(compactor, "enabled", True):
         return compaction_disabled_response()
     if (chat_task := running_tasks.get(session_id)) is not None and not chat_task.done():
@@ -115,29 +134,28 @@ async def run_manual_compaction(
 
     cancel_event = asyncio.Event()
     async def _run() -> Any:
-        async def _publish_failure(reason: str) -> None:
-            compaction_id = f"manual-{uuid4().hex}"
-            history_store.append(
-                {
-                    "kind": "compaction",
-                    "loop_name": "root",
-                    "data": {
-                        "compaction_id": compaction_id,
-                        "trigger": "manual",
-                        "status": "failed",
-                        "failure_reason": reason,
-                    },
-                },
-                branch_tip=history_store.active_branch,
-            )
-            emit(
-                event_handler,
-                "compaction:error",
-                session_id=session_id,
-                compaction_id=compaction_id,
-                reason=reason,
-                fallback_applied=False,
-            )
+        async def _publish_failure(
+            reason: str, *, compaction_id: str | None = None, emit_event: bool = True
+        ) -> None:
+            compaction_id = compaction_id or f"manual-{uuid4().hex}"
+            try:
+                await asyncio.to_thread(
+                    _record_manual_failure,
+                    history_store,
+                    compaction_id,
+                    reason,
+                )
+            except Exception:
+                logger.exception("failed to record manual compaction failure for session %s", session_id)
+            if emit_event:
+                emit(
+                    terminal_handler or event_handler,
+                    "compaction:error",
+                    session_id=session_id,
+                    compaction_id=compaction_id,
+                    reason=reason,
+                    fallback_applied=False,
+                )
 
         try:
             return await compactor.run(
@@ -151,10 +169,49 @@ async def run_manual_compaction(
                 raise
             await _publish_failure(f"无需整理：{exc}")
             return {"status": "skipped", "message": f"无需整理：{exc}"}
+        except asyncio.CancelledError:
+            if not wait and terminal_handler is not None:
+                terminal = terminal_handler.terminal
+                if terminal is None or terminal.type == "compaction:abort":
+                    compaction_id = (
+                        terminal.payload.get("compaction_id") if terminal is not None else None
+                    ) or terminal_handler.started_id or f"manual-{uuid4().hex}"
+                    try:
+                        await asyncio.to_thread(
+                            _record_manual_abort, history_store, compaction_id
+                        )
+                    except Exception:
+                        logger.exception(
+                            "failed to record manual compaction cancellation for session %s",
+                            session_id,
+                        )
+                    if terminal is None:
+                        emit(
+                            terminal_handler,
+                            "compaction:abort",
+                            session_id=session_id,
+                            compaction_id=compaction_id,
+                            reason="user_cancel",
+                            trigger="manual",
+                        )
+            raise
         except Exception:
             if wait:
                 raise
-            logger.exception("manual compaction failed before terminal event for session %s", session_id)
+            if terminal_handler is not None:
+                terminal = terminal_handler.terminal
+                if terminal is not None and terminal.type == "compaction:error":
+                    await _publish_failure(
+                        terminal.payload.get("reason", "整理失败，请稍后重试"),
+                        compaction_id=terminal.payload.get("compaction_id"),
+                        emit_event=False,
+                    )
+                elif terminal is None:
+                    await _publish_failure(
+                        "整理失败，请稍后重试",
+                        compaction_id=terminal_handler.started_id,
+                    )
+            logger.exception("manual compaction failed for session %s", session_id)
             raise
 
     task = asyncio.create_task(_run(), name=f"compact:{session_id}")
@@ -180,6 +237,43 @@ async def run_manual_compaction(
         return await task
     finally:
         _cleanup(task)
+
+
+def _record_manual_failure(history_store: Any, compaction_id: str, reason: str) -> None:
+    """Persist one failure unless compaction already committed a valid result."""
+    entry: dict[str, Any] = {
+        "kind": "compaction",
+        "loop_name": "root",
+        "data": {
+            "compaction_id": compaction_id,
+            "trigger": "manual",
+            "status": "failed",
+            "failure_reason": reason,
+        },
+    }
+    for prior in reversed(history_store.entries(materialize_external=False)):
+        data = prior.get("data")
+        if not isinstance(data, dict) or data.get("compaction_id") != compaction_id:
+            continue
+        if prior.get("kind") in {"compaction", "tool_result_archive"}:
+            return
+    history_store.append(entry, branch_tip=history_store.active_branch)
+
+
+def _record_manual_abort(history_store: Any, compaction_id: str) -> None:
+    history_store.append(
+        {
+            "kind": "compaction",
+            "loop_name": "root",
+            "data": {
+                "compaction_id": compaction_id,
+                "trigger": "manual",
+                "status": "interrupted",
+                "failure_reason": "user_cancel",
+            },
+        },
+        branch_tip=history_store.active_branch,
+    )
 
 
 async def run_forced_retry_compaction(

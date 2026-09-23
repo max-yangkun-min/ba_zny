@@ -26,7 +26,7 @@ class FakeSocket {
     "session:subscribe": { ok: true, is_running: false },
     "chat:send": { status: "accepted" },
     "chat:stop": { status: "idle" },
-    "chat:compact": { status: "completed" },
+    "chat:compact": { status: "accepted" },
   }
   ackErrors: Record<string, Error | undefined> = {}
   beforeAck: ((event: string, data: unknown) => void) | null = null
@@ -1378,8 +1378,25 @@ describe("AgentSession + SessionHub", () => {
     await session.send("整理期间不能发送")
     expect(socket.emittedEvents("chat:send")).toHaveLength(0)
 
-    await expect(compacting).resolves.toMatchObject({ status: "completed" })
+    await expect(compacting).resolves.toMatchObject({ status: "accepted" })
     expect(session.getState().activeCompaction).toBeNull()
+    socket.fire("turn:events", {
+      session_id: "s1",
+      events: [{ type: "compaction:end", payload: { compaction_id: "cmp-1", trigger: "manual" } }],
+    })
+    await session.send("整理结束后可以发送")
+    expect(socket.emittedEvents("chat:send")).toHaveLength(1)
+  })
+
+  it("手动整理被服务端拒绝后清除占位", async () => {
+    const socket = new FakeSocket()
+    socket.ackResponses["chat:compact"] = { status: "error", message: "会话正在执行回溯" }
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+
+    await expect(session.compact()).resolves.toMatchObject({ status: "error" })
+    expect(session.getState().activeCompaction).toBeNull()
+    await session.send("拒绝后可以再次发送")
+    expect(socket.emittedEvents("chat:send")).toHaveLength(1)
   })
 
   it("chat:end status=interrupted 时把 streaming turn 收尾为 interrupted", async () => {

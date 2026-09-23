@@ -379,7 +379,8 @@ def build_turns_from_history(
             failed = (
                 data.get("status") == "failed" or data.get("fallback_applied") is True
             )
-            if not isinstance(message, dict) and not failed:
+            interrupted = data.get("status") == "interrupted"
+            if not isinstance(message, dict) and not (failed or interrupted):
                 continue
             compaction_id = str(
                 data.get("compaction_id")
@@ -399,9 +400,7 @@ def build_turns_from_history(
                     sequence=builder._next_sequence(),
                     compaction_id=compaction_id,
                     loop_id=str(entry.get("loop_name") or "root"),
-                    status="failed"
-                    if (fallback_applied or data.get("status") == "failed")
-                    else "completed",
+                    status="interrupted" if interrupted else "failed" if failed else "completed",
                     timestamp=None,
                     content=message.get("content")
                     if isinstance(message, dict)

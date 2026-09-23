@@ -5,6 +5,7 @@ import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -62,6 +63,17 @@ class _CancelDuringWriteArchiver(Archiver):
         txn = super().write(plan, messages, compaction_id)
         self.rollback(txn)
         raise asyncio.CancelledError
+
+
+class _FailCommitArchiver(Archiver):
+    def commit(self, txn):  # type: ignore[override]
+        raise RuntimeError("archive commit failed")
+
+
+class _SummaryLLM:
+    async def complete(self, messages, *, config=None, **kwargs):  # type: ignore[no-untyped-def]
+        del messages, config, kwargs
+        return {"content": "摘要"}
 
 
 class _CancelAwareLLM:
@@ -369,6 +381,57 @@ async def test_write_stage_cancel_rolls_back_temp_dir_and_preserves_history(tmp_
     assert store.entries(branch_tip=store.active_branch) == before_entries
     assert not list((session_dir / "archive").glob(".tmp-*"))
     assert not list((session_dir / "archive").glob("*/*.json"))
+
+
+@pytest.mark.asyncio
+async def test_commit_failure_never_writes_selectable_success_branch(tmp_path: Path) -> None:
+    compactor, store, _session_dir, handler = _build_real_compactor(
+        tmp_path,
+        llm=_SummaryLLM(),
+        archiver=_FailCommitArchiver(tmp_path / "session"),
+    )
+    before_branches = store.branches
+    before_entries = store.entries(materialize_external=False)
+
+    with pytest.raises(RuntimeError, match="archive commit failed"):
+        await compactor.run(
+            session_id="session-1",
+            branch_tip=store.active_branch,
+            cancel_event=asyncio.Event(),
+            trigger="manual",
+        )
+
+    assert store.branches == before_branches
+    assert store.entries(materialize_external=False) == before_entries
+    assert [event.type for event in handler.events if event.type == "compaction:error"] == [
+        "compaction:error"
+    ]
+
+
+def test_inline_archive_commit_failure_does_not_write_success_branch(tmp_path: Path) -> None:
+    compactor, store, _session_dir, _handler = _build_real_compactor(
+        tmp_path,
+        llm=_SummaryLLM(),
+        archiver=_FailCommitArchiver(tmp_path / "session"),
+    )
+    before_branches = store.branches
+    txn = compactor._archiver.write([], [], "cmp-inline")
+
+    with pytest.raises(RuntimeError, match="archive commit failed"):
+        compactor._commit_inline_archive_result(
+            session_id="session-1",
+            branch_tip=store.active_branch,
+            compaction_id="cmp-inline",
+            inline_result=SimpleNamespace(
+                txn=txn, archived_files=[], archived_tool_calls=[]
+            ),
+            tokens_before=100,
+            tokens_after=50,
+            trigger="manual",
+        )
+
+    assert store.branches == before_branches
+    assert all(entry.get("data", {}).get("compaction_id") != "cmp-inline" for entry in store.entries())
 
 
 @pytest.mark.asyncio

@@ -10,10 +10,15 @@ from typing import Any
 
 import pytest
 
+from blade_agent.core.events import Event, emit
 from blade_agent.host._checkpoint_helpers import CheckpointHelperMixin
 from blade_agent.host.orchestrator import ChatOrchestrator
-from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
+from blade_agent.host.orchestrator.chat_compaction import (
+    ManualCompactionConflictError,
+    _record_manual_failure,
+)
 from blade_agent.host.sessions import SessionStatus, TemplateId
+from blade_agent.host.sessions.history import JsonlHistoryStore
 from blade_agent.host.sessions.compaction.types import CompactionResult
 
 
@@ -32,6 +37,15 @@ class _SessionInfo:
 class _HistoryStore:
     def __init__(self) -> None:
         self.active_branch = "branch-root"
+        self.appended: list[dict[str, Any]] = []
+
+    def append(self, entry: dict[str, Any], *, branch_tip: str | None = None) -> str:
+        self.appended.append(entry)
+        return branch_tip or self.active_branch
+
+    def entries(self, *, materialize_external: bool = True) -> list[dict[str, Any]]:
+        del materialize_external
+        return list(self.appended)
 
 
 class _SessionManager:
@@ -167,6 +181,102 @@ async def test_run_manual_compaction_can_trigger_without_waiting(tmp_path: Path)
     gate.set()
     await asyncio.gather(task, return_exceptions=True)
     assert orchestrator._compaction_tasks == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("emitted", ["none", "start", "error"])
+async def test_manual_compaction_failure_after_ack_emits_one_terminal_event(
+    tmp_path: Path, emitted: str
+) -> None:
+    class FailingCompactor(_ManualCompactor):
+        async def run(self, **kwargs: Any) -> CompactionResult:
+            if emitted == "start":
+                emit(
+                    self._event_handler,
+                    "compaction:start",
+                    session_id=kwargs["session_id"],
+                    compaction_id="cmp-1",
+                    trigger="manual",
+                )
+            if emitted == "error":
+                emit(
+                    self._event_handler,
+                    "compaction:error",
+                    session_id=kwargs["session_id"],
+                    compaction_id="cmp-1",
+                    reason="整理失败，请稍后重试",
+                    fallback_applied=False,
+                )
+            raise RuntimeError("internal-secret")
+
+    class Recorder:
+        def __init__(self) -> None:
+            self.events: list[Event] = []
+
+        def on_event(self, event: Event) -> None:
+            self.events.append(event)
+
+    recorder = Recorder()
+    orchestrator = _build_orchestrator(tmp_path, compactor=FailingCompactor())
+
+    assert await orchestrator.run_manual_compaction(
+        "session-1", event_handler=recorder, wait=False
+    ) == {"status": "accepted"}
+    task = orchestrator._compaction_tasks["session-1"].task
+    assert isinstance((await asyncio.gather(task, return_exceptions=True))[0], RuntimeError)
+
+    terminal = [event for event in recorder.events if event.type == "compaction:error"]
+    assert len(terminal) == 1
+    assert "internal-secret" not in str(terminal[0].payload)
+    history = orchestrator._session_manager.history_store("session-1").appended
+    assert len(history) == 1
+    assert history[0]["data"]["compaction_id"] == terminal[0].payload["compaction_id"]
+
+
+@pytest.mark.asyncio
+async def test_manual_compaction_cancel_before_start_emits_abort(tmp_path: Path) -> None:
+    gate = asyncio.Event()
+    compactor = _ManualCompactor(gate=gate)
+
+    class Recorder:
+        def __init__(self) -> None:
+            self.events: list[Event] = []
+
+        def on_event(self, event: Event) -> None:
+            self.events.append(event)
+
+    recorder = Recorder()
+    orchestrator = _build_orchestrator(tmp_path, compactor=compactor)
+    assert await orchestrator.run_manual_compaction(
+        "session-1", event_handler=recorder, wait=False
+    ) == {"status": "accepted"}
+    await compactor.started.wait()
+    task = orchestrator._compaction_tasks["session-1"].task
+    task.cancel()
+    assert isinstance((await asyncio.gather(task, return_exceptions=True))[0], asyncio.CancelledError)
+    assert [event.type for event in recorder.events] == ["compaction:abort"]
+    history = orchestrator._session_manager.history_store("session-1").appended
+    assert len(history) == 1
+    assert history[0]["data"] == {
+        "compaction_id": recorder.events[0].payload["compaction_id"],
+        "trigger": "manual",
+        "status": "interrupted",
+        "failure_reason": "user_cancel",
+    }
+
+
+def test_manual_failure_does_not_create_branch_from_committed_success(tmp_path: Path) -> None:
+    store = JsonlHistoryStore(tmp_path)
+    parent = store.append({"kind": "message", "message": {"role": "user", "content": "hi"}})
+    success = store.append({"kind": "compaction", "data": {"compaction_id": "cmp-1"}})
+
+    _record_manual_failure(store, "cmp-1", "整理失败")
+
+    entries = store.entries(materialize_external=False)
+    assert [entry["kind"] for entry in entries] == ["message", "compaction"]
+    assert entries[-1]["parent_id"] == parent
+    assert entries[-1]["id"] == success
+    assert store.branches == [success]
 
 
 @pytest.mark.asyncio

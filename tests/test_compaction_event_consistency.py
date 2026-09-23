@@ -178,6 +178,38 @@ def test_compaction_stream_and_history_match_for_single_compaction() -> None:
     assert _normalize(streamed) == _normalize(history)
 
 
+def test_manual_abort_before_start_matches_history() -> None:
+    live = ProjectionBuilder().on_event(
+        _event(
+            "compaction:abort",
+            seconds=0,
+            payload={
+                "loop_name": "root",
+                "compaction_id": "cmp-cancelled",
+                "reason": "user_cancel",
+                "trigger": "manual",
+            },
+        )
+    )
+    assert isinstance(live, TurnProjection)
+    history = ProjectionBuilder().from_history(
+        _FakeHistoryStore(
+            [{
+                "id": "abort-entry",
+                "kind": "compaction",
+                "loop_name": "root",
+                "data": {
+                    "compaction_id": "cmp-cancelled",
+                    "trigger": "manual",
+                    "status": "interrupted",
+                    "failure_reason": "user_cancel",
+                },
+            }]
+        )
+    )
+    assert _normalize([live]) == _normalize(history)
+
+
 def test_compaction_stream_and_history_match_for_multiple_compactions() -> None:
     streamed = [
         _compaction_turn("cmp-1", tokens_before=100, tokens_after=40, archived_count=1, trigger="auto", seconds=0),

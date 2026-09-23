@@ -215,6 +215,7 @@ class Compactor:
             keep_from_index=context_keep_from_index,
         )
         txn = None
+        history_written = False
         emit(
             self._event_handler,
             "compaction:start",
@@ -269,9 +270,10 @@ class Compactor:
                     "duration_ms": compaction_duration_ms,
                 },
             }
-            new_branch_tip = self._history_store.append(entry, branch_tip=branch_tip)
             self._archiver.commit(txn)
             self._reset_failure_count()
+            new_branch_tip = self._history_store.append(entry, branch_tip=branch_tip)
+            history_written = True
             emit(
                 self._event_handler,
                 "compaction:end",
@@ -295,7 +297,7 @@ class Compactor:
                 tokens_after=tokens_after,
             )
         except asyncio.CancelledError:
-            if txn is not None:
+            if txn is not None and not history_written:
                 self._archiver.rollback(txn)
             abort_started_at, abort_duration_ms = self._run_timing(compaction_id)
             emit(
@@ -309,7 +311,7 @@ class Compactor:
             )
             raise
         except Exception:
-            if txn is not None:
+            if txn is not None and not history_written:
                 self._archiver.rollback(txn)
             state = self._load_state()
             next_failures = state["consecutive_failures"] + 1
@@ -435,6 +437,8 @@ class Compactor:
             compaction_started_at, compaction_duration_ms = self._run_timing(
                 compaction_id
             )
+            self._archiver.commit(txn)
+            self._reset_failure_count()
             new_branch_tip = self._history_store.append(
                 {
                     "kind": "compaction",
@@ -460,12 +464,10 @@ class Compactor:
                 },
                 branch_tip=branch_tip,
             )
-            self._archiver.commit(txn)
         except Exception:
             self._archiver.rollback(txn)
             self._save_state(3)
             raise
-        self._reset_failure_count()
         emit(
             self._event_handler,
             "compaction:error",
@@ -519,7 +521,11 @@ class Compactor:
             trigger=trigger,
             started_at=self._run_starts.get(compaction_id, (None, 0.0))[0],
         )
+        history_written = False
         try:
+            if inline_result.txn is not None:
+                self._archiver.commit(inline_result.txn)
+            self._reset_failure_count()
             new_branch_tip = self._append_tool_result_archive_entry(
                 branch_tip=branch_tip,
                 compaction_id=compaction_id,
@@ -529,9 +535,7 @@ class Compactor:
                 tokens_after=tokens_after,
                 trigger=trigger,
             )
-            if inline_result.txn is not None:
-                self._archiver.commit(inline_result.txn)
-            self._reset_failure_count()
+            history_written = True
             content = _inline_archive_summary(len(inline_result.archived_files))
             inline_started_at, inline_duration_ms = self._run_timing(compaction_id)
             emit(
@@ -557,7 +561,7 @@ class Compactor:
                 tokens_after=tokens_after,
             )
         except Exception:
-            if inline_result.txn is not None and not inline_result.txn.committed:
+            if inline_result.txn is not None and not history_written:
                 self._archiver.rollback(inline_result.txn)
             raise
 

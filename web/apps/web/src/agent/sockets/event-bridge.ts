@@ -2463,7 +2463,11 @@ export class AgentSocket {
             reject(err)
             return
           }
-          resolve(response ?? {})
+          const result = response ?? {}
+          if (result.status !== "accepted") {
+            useChatStore.getState().setCompactionPending(sessionId, false)
+          }
+          resolve(result)
         },
       )
     })
