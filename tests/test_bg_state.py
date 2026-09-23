@@ -22,6 +22,19 @@ from blade_agent.host.execution.bg_state import (
 NONCE = "a" * 32
 
 
+def test_prepare_task_dir_rejects_collision_without_deleting_state(tmp_path: Path) -> None:
+    task_dir = tmp_path / "bg-12345678"
+    bg.prepare_task_dir(task_dir, command="first", meta={"id": task_dir.name})
+    artifact = task_dir / "artifacts" / "saved.txt"
+    artifact.write_text("keep", encoding="utf-8")
+
+    with pytest.raises(FileExistsError):
+        bg.prepare_task_dir(task_dir, command="second", meta={"id": task_dir.name})
+
+    assert (task_dir / bg.CMD_FILE).read_text(encoding="utf-8") == "first"
+    assert artifact.read_text(encoding="utf-8") == "keep"
+
+
 def make_task(root: Path, task_id: str = "bg-1234", *, created_at: float = 1000.0) -> Path:
     task_dir = root / task_id
     task_dir.mkdir(parents=True, exist_ok=True)

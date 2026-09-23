@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import tempfile
 from dataclasses import dataclass
 from enum import StrEnum
@@ -178,9 +177,9 @@ def prepare_task_dir(task_dir: Path, *, command: str, meta: dict[str, Any]) -> N
     控制文件一律原子写：写了一半的 meta.json 对恢复扫描的破坏性和写了一半的
     result 一样大。
     """
-    if task_dir.exists():
-        shutil.rmtree(task_dir)
-    task_dir.mkdir(parents=True, exist_ok=True)
+    # mkdir must be exclusive: a generated ID can collide with an existing
+    # task, including one created by another process. Never remove its state.
+    task_dir.mkdir(parents=True, exist_ok=False)
     (task_dir / "artifacts").mkdir(exist_ok=True)
     atomic_write_text(task_dir / CMD_FILE, command)
     (task_dir / CMD_FILE).chmod(0o700)

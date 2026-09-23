@@ -493,6 +493,33 @@ async def test_local_execution_runtime_auto_id_skips_explicit_background_id(
 
 
 @pytest.mark.asyncio
+@pytest.mark.process
+async def test_background_id_collision_keeps_existing_task(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = fake_runtime_provider(tmp_path)
+    runtime = LocalExecutionRuntime(tmp_path, provider=provider)
+    task_id = "bg-12345678"
+    command = f'"{sys.executable}" -c "import time; time.sleep(10)"'
+    await runtime.run_background(command, task_id=task_id)
+    task_dir = provider._background_dir(task_id)
+    artifact = task_dir / "artifacts" / "saved.txt"
+    artifact.write_text("keep", encoding="utf-8")
+    old_meta = (task_dir / "meta.json").read_text(encoding="utf-8")
+    monkeypatch.setattr(runtime, "_next_bg_id", lambda: task_id)
+
+    try:
+        with pytest.raises(FileExistsError):
+            await runtime.run_background(command)
+        assert artifact.read_text(encoding="utf-8") == "keep"
+        assert (task_dir / "meta.json").read_text(encoding="utf-8") == old_meta
+        assert await runtime._background_manager.get_status(task_id) is not None
+    finally:
+        await runtime.stop_all_backgrounds()
+
+
+@pytest.mark.asyncio
 async def test_local_execution_runtime_random_bg_id(
     tmp_path: Path,
 ) -> None:
