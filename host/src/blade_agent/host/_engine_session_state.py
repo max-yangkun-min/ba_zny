@@ -786,6 +786,7 @@ class EngineSessionStateMixin:
         template_id_prefix: str | None = None,
         limit: int,
         offset: int = 0,
+        solution_filter: SessionSolutionFilter | None = None,
     ):
         from .sessions._session_search import search_sessions as _search
 
@@ -797,6 +798,7 @@ class EngineSessionStateMixin:
             q=q,
             limit=limit,
             offset=offset,
+            solution_filter=solution_filter,
         )
 
     def search_owned_content(self, *, user_id: str, q: str, limit: int = 50):

@@ -154,6 +154,31 @@ def test_search_sessions_q_matches_message_content(tmp_path: Path) -> None:
     assert "增值税" in match["snippet"]["text"]
 
 
+def test_search_sessions_q_respects_solution_id_for_title_and_content(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    client = _make_client(tmp_path)
+    index = get_engine()._session_manager.index
+    index.create("app-title", "关账流程", user_id="u1", solution_id="app-dev")
+    index.create("app-content", "其他流程", user_id="u1", solution_id="app-dev")
+    index.create("chat-title", "关账流程", user_id="u1", solution_id="general_chat")
+    index.create("chat-content", "其他流程", user_id="u1", solution_id="general_chat")
+    _write_history(workspace, "app-content", ("user", "请检查关账材料"))
+    _write_history(workspace, "chat-content", ("user", "请检查关账材料"))
+
+    response = client.get(
+        "/api/sessions",
+        params={"q": "关账", "solution_id": "app-dev", "limit": 10},
+        headers=_auth(),
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total"] == 2
+    assert {item["id"] for item in body["items"]} == {"app-title", "app-content"}
+
+
 def test_search_sessions_empty_q_falls_back_to_full_list(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     _create_session("a")

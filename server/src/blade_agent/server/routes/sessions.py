@@ -845,7 +845,10 @@ def list_sessions(
     hub_solution_id = (solution_registry_id or "").strip()
     if normalized_q and hub_solution_id:
         raise HTTPException(422, "q and solution_registry_id cannot be combined")
-    snapshot_solution_id = (solution_id or "").strip() if not normalized_q else ""
+    snapshot_solution_id = (solution_id or "").strip()
+    snapshot_filter = (
+        SolutionManifestIdFilter(snapshot_solution_id) if snapshot_solution_id else None
+    )
     formal_solution_ref = None
     if hub_solution_id:
         try:
@@ -885,6 +888,7 @@ def list_sessions(
             template_id_prefix=template_id_prefix or None,
             limit=limit,
             offset=offset,
+            solution_filter=snapshot_filter,
         )
         return {
             "items": [_search_hit_to_dict(hit, user_id) for hit in result.hits],
@@ -893,9 +897,6 @@ def list_sessions(
             "offset": offset,
             "content_match_truncated": result.content_match_truncated,
         }
-    snapshot_filter = (
-        SolutionManifestIdFilter(snapshot_solution_id) if snapshot_solution_id else None
-    )
     total = engine.count_sessions(
         user_id=user_id,
         template_id_prefix=template_id_prefix or None,

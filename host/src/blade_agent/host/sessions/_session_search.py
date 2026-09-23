@@ -21,6 +21,7 @@ from typing import Any, Literal
 import sqlalchemy as sa
 
 from ..db_models import SessionRow
+from ..solutions import SessionSolutionFilter
 from ._index_serialization import row_to_info as _row_to_info
 from .history import SEARCHABLE_MESSAGE_KINDS, _extract_text
 from .index import SessionIndex, SessionInfo, _escape_like_prefix
@@ -135,10 +136,11 @@ def _title_match_query(
     q_lower: str,
     limit: int | None,
     offset: int,
+    solution_filter: SessionSolutionFilter | None = None,
 ) -> list[SessionInfo]:
     """阶段 1：对 ``intent`` 做 LIKE 大小写不敏感匹配（廉价）。"""
     conditions = SessionIndex._build_filters(  # type: ignore[attr-defined]
-        user_id, template_id_prefix
+        user_id, template_id_prefix, solution_filter
     )
     like_pattern = f"%{_escape_like_prefix(q_lower)}%"
     conditions.append(sa.func.lower(SessionRow.intent).like(like_pattern, escape="\\"))
@@ -162,9 +164,10 @@ def _title_match_count(
     user_id: str | None,
     template_id_prefix: str | None,
     q_lower: str,
+    solution_filter: SessionSolutionFilter | None = None,
 ) -> int:
     conditions = SessionIndex._build_filters(  # type: ignore[attr-defined]
-        user_id, template_id_prefix
+        user_id, template_id_prefix, solution_filter
     )
     like_pattern = f"%{_escape_like_prefix(q_lower)}%"
     conditions.append(sa.func.lower(SessionRow.intent).like(like_pattern, escape="\\"))
@@ -180,10 +183,11 @@ def _content_scan_candidates(
     template_id_prefix: str | None,
     q_lower: str,
     cap: int,
+    solution_filter: SessionSolutionFilter | None = None,
 ) -> list[SessionInfo]:
     """阶段 2 候选：未在阶段 1 命中标题、按 updated_at DESC 取的最近若干会话。"""
     conditions = SessionIndex._build_filters(  # type: ignore[attr-defined]
-        user_id, template_id_prefix
+        user_id, template_id_prefix, solution_filter
     )
     like_pattern = f"%{_escape_like_prefix(q_lower)}%"
     conditions.append(~sa.func.lower(SessionRow.intent).like(like_pattern, escape="\\"))
@@ -258,6 +262,7 @@ def search_sessions(
     q: str,
     limit: int,
     offset: int,
+    solution_filter: SessionSolutionFilter | None = None,
 ) -> SessionSearchResult:
     """两阶段搜索入口。q 已经被调用方判定为非空。"""
     q_lower = q.lower()
@@ -270,6 +275,7 @@ def search_sessions(
         user_id=user_id,
         template_id_prefix=template_id_prefix,
         q_lower=q_lower,
+        solution_filter=solution_filter,
     )
     title_items = _title_match_query(
         index,
@@ -278,6 +284,7 @@ def search_sessions(
         q_lower=q_lower,
         limit=limit,
         offset=offset,
+        solution_filter=solution_filter,
     )
 
     # 阶段 2：扫描候选。
@@ -287,6 +294,7 @@ def search_sessions(
         template_id_prefix=template_id_prefix,
         q_lower=q_lower,
         cap=CONTENT_SCAN_CANDIDATE_CAP,
+        solution_filter=solution_filter,
     )
     truncated = len(candidates) > CONTENT_SCAN_CANDIDATE_CAP
     if truncated:
