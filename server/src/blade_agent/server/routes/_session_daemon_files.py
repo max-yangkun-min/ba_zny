@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import binascii
 from dataclasses import dataclass
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any
@@ -20,6 +22,24 @@ from ._agent_board_runtime_binding import (
 from .sessions_helpers import _get_readable_session
 
 MAX_DAEMON_RPC_FILE_SIZE = 32 * 1024 * 1024
+_BASE64_DECODE_CHUNK_SIZE = 256 * 1024  # Must be divisible by four.
+
+
+async def _decode_daemon_base64(encoded: str) -> bytes:
+    chunks: list[bytes] = []
+    for offset in range(0, len(encoded), _BASE64_DECODE_CHUNK_SIZE):
+        part = encoded[offset : offset + _BASE64_DECODE_CHUNK_SIZE]
+        if offset + _BASE64_DECODE_CHUNK_SIZE < len(encoded) and "=" in part:
+            raise binascii.Error("Excess data after padding")
+        chunks.append(
+            base64.b64decode(
+                part,
+                validate=True,
+            )
+        )
+        if offset + _BASE64_DECODE_CHUNK_SIZE < len(encoded):
+            await asyncio.sleep(0)
+    return b"".join(chunks)
 
 
 def daemon_rpc_file_size_limit() -> int:
@@ -50,6 +70,7 @@ async def read_daemon_file(
     *,
     root: str,
     path: str,
+    max_size: int | None = None,
 ) -> bytes:
     """Read one daemon file within the symmetric RPC size boundary."""
     info = await daemon_request(
@@ -62,11 +83,19 @@ async def read_daemon_file(
     if info.get("is_dir"):
         raise HTTPException(400, "目标路径不是文件")
     size = int(info.get("size") or 0)
-    limit = daemon_rpc_file_size_limit()
+    limit = (
+        daemon_rpc_file_size_limit()
+        if max_size is None
+        else min(max_size, daemon_rpc_file_size_limit())
+    )
     if size > limit:
         raise HTTPException(
             413,
-            f"文件超过 daemon 单文件 {limit // (1024 * 1024)} MB 限制",
+            (
+                f"文件超过 daemon 单文件 {limit // (1024 * 1024)} MB 限制"
+                if max_size is None
+                else f"文件超过 {limit // (1024 * 1024)} MB 展示限制"
+            ),
         )
     result = await daemon_request(
         runtime,
@@ -79,8 +108,8 @@ async def read_daemon_file(
         else ""
     )
     try:
-        return base64.b64decode(encoded, validate=True)
-    except ValueError as exc:
+        return await _decode_daemon_base64(encoded)
+    except (ValueError, binascii.Error) as exc:
         raise HTTPException(502, "daemon 返回了无效文件内容") from exc
 
 

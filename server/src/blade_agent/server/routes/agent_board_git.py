@@ -47,6 +47,30 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/agent-board", tags=["agent-board"])
 
+_PROJECT_TEXT_PREVIEW_MAX_BYTES = 2 * 1024 * 1024
+
+
+def _read_project_text(path: Path) -> str:
+    with path.open("rb") as file:
+        content = file.read(_PROJECT_TEXT_PREVIEW_MAX_BYTES + 1)
+    if len(content) > _PROJECT_TEXT_PREVIEW_MAX_BYTES:
+        raise HTTPException(413, "文件超过 2 MB 展示限制，请下载后查看")
+    return content.decode("utf-8")
+
+
+def _write_project_bytes(path: Path, content: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+
+
+async def _encode_project_text(content: str) -> bytes:
+    if len(content) > _PROJECT_TEXT_PREVIEW_MAX_BYTES:
+        raise HTTPException(413, "文件超过 2 MB 编辑限制，请使用文件上传")
+    encoded = await asyncio.to_thread(content.encode, "utf-8")
+    if len(encoded) > _PROJECT_TEXT_PREVIEW_MAX_BYTES:
+        raise HTTPException(413, "文件超过 2 MB 编辑限制，请使用文件上传")
+    return encoded
+
 
 class UpdateProjectFileRequest(BaseModel):
     content: str
@@ -906,9 +930,10 @@ async def read_project_file(
             runtime,
             root=project.workspace_path,
             path=path,
+            max_size=_PROJECT_TEXT_PREVIEW_MAX_BYTES,
         )
         try:
-            content = raw_content.decode("utf-8")
+            content = await asyncio.to_thread(raw_content.decode, "utf-8")
         except UnicodeDecodeError as exc:
             raise HTTPException(415, "仅支持 UTF-8 文本文件") from exc
         return {"path": path, "name": name, "content": content}
@@ -916,7 +941,7 @@ async def read_project_file(
     if not resolved.exists() or not resolved.is_file():
         raise HTTPException(404, "文件不存在")
     try:
-        content = resolved.read_text(encoding="utf-8")
+        content = await asyncio.to_thread(_read_project_text, resolved)
     except UnicodeDecodeError as exc:
         raise HTTPException(415, "仅支持 UTF-8 文本文件") from exc
     except OSError as exc:
@@ -936,9 +961,12 @@ async def write_project_file(
     user_id: str = Depends(get_current_user_id),
 ):
     project, runtime = await _daemon_project(project_id, user_id)
+    content_bytes = await _encode_project_text(req.content)
     if is_daemon_backed(runtime.runtime_type):
         path, name = _remote_path(runtime, project.workspace_path, file_path)
-        encoded = base64.b64encode(req.content.encode("utf-8")).decode("ascii")
+        encoded = await asyncio.to_thread(
+            lambda: base64.b64encode(content_bytes).decode("ascii")
+        )
         await daemon_request(
             runtime,
             "write_file",
@@ -951,18 +979,17 @@ async def write_project_file(
         return {
             "path": path,
             "name": name,
-            "bytes_written": len(req.content.encode("utf-8")),
+            "bytes_written": len(content_bytes),
         }
     _, user_home, resolved = _resolve_project_file_path(project_id, file_path, user_id)
     try:
-        resolved.parent.mkdir(parents=True, exist_ok=True)
-        resolved.write_text(req.content, encoding="utf-8")
+        await asyncio.to_thread(_write_project_bytes, resolved, content_bytes)
     except OSError as exc:
         raise HTTPException(500, f"保存文件失败: {exc}") from exc
     return {
         "path": _to_user_visible_path(resolved, user_home),
         "name": resolved.name,
-        "bytes_written": len(req.content.encode("utf-8")),
+        "bytes_written": len(content_bytes),
     }
 
 
@@ -1514,7 +1541,7 @@ async def get_project_git_diff(
                 "truncated": True,
             }
         try:
-            raw_bytes = file_path.read_bytes()
+            raw_bytes = await asyncio.to_thread(file_path.read_bytes)
         except Exception:
             raw_bytes = "(无法读取文件内容)".encode()
         if _looks_binary(raw_bytes):
