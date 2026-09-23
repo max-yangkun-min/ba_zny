@@ -150,6 +150,36 @@ async def test_identity_probe_reports_unknown_when_exec_fails(
 
 
 @pytest.mark.asyncio
+async def test_identity_probe_finishes_when_cached_container_stopped(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    provider = DockerSandboxProvider(
+        root=workspace,
+        image="blade-sandbox:default",
+        session_id="session-bg-stopped",
+    )
+    container = SimpleNamespace(status="running")
+
+    def exec_run(**kwargs):
+        del kwargs
+        raise RuntimeError("container is not running")
+
+    def reload():
+        container.status = "exited"
+
+    container.exec_run = exec_run
+    container.reload = reload
+    provider._containers["default"] = container
+
+    assert await provider.probe_background_identities({123: f"bg-1 {NONCE}"}) == {
+        123: Probe.MISMATCH
+    }
+    assert "default" not in provider._containers
+
+
+@pytest.mark.asyncio
 async def test_signal_group_uses_current_session_workdir(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()

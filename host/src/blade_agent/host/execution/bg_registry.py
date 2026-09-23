@@ -82,6 +82,7 @@ class _Entry:
     terminal: BgSnapshot | None = None
     last_probe: Probe = Probe.UNKNOWN
     last_probe_at: float = 0.0
+    unknown_probes: int = 0
     announced: bool = False
     on_complete: Callable[[dict[str, Any]], None] | None = None
 
@@ -461,7 +462,7 @@ class BgTaskRegistry:
         try:
             return await prober(specs)
         except Exception as exc:
-            logger.debug("identity probe failed: %s", exc)
+            logger.warning("identity probe failed: %s", exc)
             return dict.fromkeys(specs, Probe.UNKNOWN)
 
     async def _signal(self, pgid: int, sig: str) -> bool:
@@ -529,7 +530,8 @@ class BgTaskRegistry:
             if snapshot.is_terminal:
                 self._fix_terminal(task_id, snapshot)
                 continue
-            if now - entry.last_probe_at < self._probe_interval:
+            retry_interval = self._probe_interval * min(2 ** entry.unknown_probes, 16)
+            if now - entry.last_probe_at < retry_interval:
                 continue
             pgid = self._store.read_pgid(task_id)
             if pgid is not None:
@@ -544,6 +546,7 @@ class BgTaskRegistry:
                     continue
                 entry.last_probe = probe
                 entry.last_probe_at = now
+                entry.unknown_probes = min(entry.unknown_probes + 1, 4) if probe is Probe.UNKNOWN else 0
                 if probe is Probe.MISMATCH:
                     snapshot = self._store.snapshot(task_id, Probe.MISMATCH, now=now)
                     if snapshot is not None:

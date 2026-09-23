@@ -146,12 +146,36 @@ class DockerBackgroundMixin:
             container = await docker_to_thread(
                 get_client().containers.get, build_name(sandbox_type)
             )
-        except Exception:
+        except Exception as exc:
+            import docker.errors
+
+            if isinstance(exc, docker.errors.NotFound):
+                return Probe.MISMATCH
             return Probe.UNKNOWN
         if container.status != "running":
             return Probe.MISMATCH
         self._containers[sandbox_type] = container
         return container
+
+    async def _probe_after_exec_failure(
+        self, container: docker.models.containers.Container, sandbox_type: str
+    ) -> Probe:
+        """A failed exec is final only when Docker confirms the container stopped."""
+        import docker.errors
+
+        try:
+            await docker_to_thread(container.reload)
+        except docker.errors.NotFound:
+            self._containers.pop(sandbox_type, None)
+            return Probe.MISMATCH
+        except Exception:
+            logger.warning("无法确认后台任务容器状态，稍后重试", exc_info=True)
+            return Probe.UNKNOWN
+        if container.status != "running":
+            self._containers.pop(sandbox_type, None)
+            return Probe.MISMATCH
+        logger.warning("后台任务身份探测失败，但容器仍在运行，稍后重试")
+        return Probe.UNKNOWN
 
     # --- paths ---------------------------------------------------------------
 
@@ -471,11 +495,13 @@ class DockerBackgroundMixin:
                 )
             exit_code, output = result
         except Exception as exc:
-            logger.debug("后台任务身份探测失败: %s", exc)
-            return dict.fromkeys(specs, Probe.UNKNOWN)
+            logger.warning("后台任务身份探测失败: %s", exc)
+            verdict = await self._probe_after_exec_failure(container, sandbox_type)
+            return dict.fromkeys(specs, verdict)
 
         if exit_code != 0:
-            return dict.fromkeys(specs, Probe.UNKNOWN)
+            verdict = await self._probe_after_exec_failure(container, sandbox_type)
+            return dict.fromkeys(specs, verdict)
 
         text = output.decode("utf-8", errors="replace") if isinstance(output, bytes) else str(output)
         cmdlines = parse_probe_output(text, pids)

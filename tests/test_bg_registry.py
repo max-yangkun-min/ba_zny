@@ -283,6 +283,29 @@ async def test_running_task_is_not_notified(provider: FakeProvider) -> None:
     assert registry.take_agent_notifications() == []
 
 
+async def test_unknown_identity_probes_back_off_without_marking_task_lost(
+    provider: FakeProvider,
+) -> None:
+    seed(provider)
+    provider.probe_raises = True
+    now = [150.0]
+    registry = make_registry(
+        provider,
+        clock=lambda: now[0],
+        identity_probe_interval_seconds=15,
+    )
+
+    await registry.sweep()
+    assert provider.probe_calls == 1
+    now[0] = 165.0
+    await registry.sweep()
+    assert provider.probe_calls == 1
+    now[0] = 180.0
+    await registry.sweep()
+    assert provider.probe_calls == 2
+    assert not registry._entries["bg-1"].terminal
+
+
 # --- terminal fixation -------------------------------------------------------
 
 
