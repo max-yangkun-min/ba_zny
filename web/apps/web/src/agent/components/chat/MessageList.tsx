@@ -35,7 +35,7 @@ import type { AskUserAnswerData } from "./AskUserQuestionBlock"
 import { AssistantTurnBlock } from "./AssistantTurnBlock"
 import { CompactionCard } from "./CompactionCard"
 import { ContextGroupCard } from "./ContextCard"
-import { PostChatFollowupBlock, PostChatFollowupSkeleton } from "./PostChatFollowupBlock"
+import { PostChatFollowupBlock } from "./PostChatFollowupBlock"
 import { HistoricalResultFeedback } from "./ResultFeedback"
 import { RenderErrorBoundary } from "./RenderErrorBoundary"
 import { TurnNavRail, type TurnNavItem } from "./TurnNavRail"
@@ -208,7 +208,6 @@ export function MessageList({
   const agentLoops = useChatStore((state) => state.agentLoops[sessionId])
   const askAnswers = useChatStore((state) => state.askAnswers[sessionId])
   const sessionIsStreaming = useChatStore((state) => !!state.isStreaming[sessionId])
-  const awaitingFollowup = useChatStore((state) => !!state.awaitingFollowup[sessionId])
   const agentLoopNameSet = useMemo(() => new Set(Object.keys(agentLoops ?? {})), [agentLoops])
   const assistantMessagesCacheRef = useRef(new Map<string, ChatMessage[]>())
   const stickContextRef = useRef<StickToBottomContext | null>(null)
@@ -1496,7 +1495,6 @@ export function MessageList({
             revealedContentText={contentReveal.displayedText}
             revealedReasoningText={reasoningReveal.displayedText}
             isRevealingAny={isRevealingAny}
-            awaitingFollowup={awaitingFollowup}
             customization={customization}
             followupTurnId={followupTurnId}
             postChatFollowup={postChatFollowup}
@@ -1536,7 +1534,6 @@ function MessageListContent({
   revealedContentText,
   revealedReasoningText,
   isRevealingAny,
-  awaitingFollowup,
   customization,
   followupTurnId,
   postChatFollowup,
@@ -1569,7 +1566,6 @@ function MessageListContent({
   revealedContentText: string
   revealedReasoningText: string
   isRevealingAny: boolean
-  awaitingFollowup: boolean
   customization?: ChatViewCustomization
   followupTurnId: string | null
   postChatFollowup: PostChatFollowup | null
@@ -1673,16 +1669,6 @@ function MessageListContent({
         .map((message) => message.entry_id && resultFeedbackByEntry.get(message.entry_id))
         .find((feedback): feedback is ResultFeedback => feedback != null)
       const isActiveFollowup = block.anchorId === followupTurnId
-      // 追问建议数据还没到（后端另起的一次独立 LLM 调用，有真实耗时）、
-      // 正文/推理也已经追平了、这里确实是最后一轮——用骨架顶住位置，
-      // 不要让这段等待期界面毫无反应。isActiveFollowup 已经命中就不用再
-      // 显示骨架，两者互斥。
-      const showFollowupSkeleton =
-        !isActiveFollowup &&
-        !isRevealingAny &&
-        awaitingFollowup &&
-        block.anchorId === lastTurnId
-
       return (
         <div
           ref={getTurnElementRef(block.anchorId)}
@@ -1749,7 +1735,6 @@ function MessageListContent({
               onFeedbackSaved={onResultFeedbackSaved}
             />
           ) : null}
-          {showFollowupSkeleton ? <PostChatFollowupSkeleton /> : null}
         </div>
       )
     }

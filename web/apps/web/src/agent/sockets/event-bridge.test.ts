@@ -1920,55 +1920,6 @@ describe("会话消息队列命令", () => {
   })
 })
 
-describe("回放会话不亮追问等待骨架屏", () => {
-  it("回放会话 chat:end completed 不武装 awaitingFollowup——回归用例：run_replay_turn 不会真的另起追问建议调用，武装了也永远等不到清除信号，'正在生成追问建议…'会挂满 30 秒兜底超时", () => {
-    const sessionId = "session-replay-followup"
-    const handlers = new Map<string, (...args: unknown[]) => void>()
-    new AgentSocket(fakeClient(async () => [], false, undefined, handlers))
-
-    useSessionStore.setState({
-      sessions: [
-        {
-          id: sessionId,
-          intent: "",
-          status: "completed",
-          created_at: "2026-07-29T00:00:00Z",
-          updated_at: "2026-07-29T00:01:00Z",
-          viewer_role: "owner",
-          replay_state: { status: "replay", speed: 1, source_session_id: "source-session" },
-        },
-      ] as unknown as ReturnType<typeof useSessionStore.getState>["sessions"],
-    })
-
-    handlers.get("chat:end")?.({ session_id: sessionId, status: "completed" })
-
-    expect(useChatStore.getState().awaitingFollowup[sessionId]).toBeFalsy()
-  })
-
-  it("非回放会话 chat:end completed 正常武装 awaitingFollowup", () => {
-    const sessionId = "session-normal-followup"
-    const handlers = new Map<string, (...args: unknown[]) => void>()
-    new AgentSocket(fakeClient(async () => [], false, undefined, handlers))
-
-    useSessionStore.setState({
-      sessions: [
-        {
-          id: sessionId,
-          intent: "",
-          status: "completed",
-          created_at: "2026-07-29T00:00:00Z",
-          updated_at: "2026-07-29T00:01:00Z",
-          viewer_role: "owner",
-        },
-      ] as unknown as ReturnType<typeof useSessionStore.getState>["sessions"],
-    })
-
-    handlers.get("chat:end")?.({ session_id: sessionId, status: "completed" })
-
-    expect(useChatStore.getState().awaitingFollowup[sessionId]).toBe(true)
-  })
-})
-
 describe("生成速度只在请求完成后刷新", () => {
   it("delta 不取统计，完成批只失效一次，重放不触发", () => {
     const sessionId = "stats-settlement"

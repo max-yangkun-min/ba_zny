@@ -1,4 +1,4 @@
-import { toReplaySnapshot, type BladeClient } from "@blade-hq/agent-client"
+import type { BladeClient } from "@blade-hq/agent-client"
 import { isAgentBrowserShutdownToolCall, isAgentBrowserToolCall } from "../lib/agent-browser-command"
 import { classifyAgentComputerLaunchOutcome, isAgentComputerToolCall } from "../lib/agent-computer-command"
 import { isAppMirrorPopupOpen } from "../../components/app-mirror/popup-registry"
@@ -575,11 +575,6 @@ export class AgentSocket {
   /** 断线后等待重新订阅应答的会话；服务端在应答前发送的 replay 不算实时更新。 */
   private readonly reconnectingSessions = new Set<string>()
   private readonly recentChatEndAt = new Map<string, number>()
-  /** `awaitingFollowup` 的兜底超时——追问建议是后端另起的一次独立 LLM
-   * 调用，万一这一轮压根不会有追问（比如中途改了产品逻辑、或者那次调用
-   * 出错又没有对应的失败信号），不能让"正在生成追问建议"的提示永远挂着，
-   * 那样就从"看起来卡死"变成了真的卡死。 */
-  private readonly awaitingFollowupTimeouts = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly pendingChatRequestIds = new Map<string, string>()
   private readonly boardProjectRefCounts = new Map<number, number>()
   private readonly chatRoomRefCounts = new Map<string, number>()
@@ -872,12 +867,6 @@ export class AgentSocket {
       ) {
         useSessionStore.getState().updateSessionStatus(sessionId, "running")
         useChatStore.getState().setStreaming(sessionId, true)
-        // 新一轮真的开始了：上一轮还没等到的追问建议已经没有意义，撤掉
-        // 等待提示，不要让它跟新一轮的生成状态叠在一起显示。
-        this._clearAwaitingFollowup(sessionId)
-      }
-      if (data.events.some((event) => event.type === "session:post_chat_followup")) {
-        this._clearAwaitingFollowup(sessionId)
       }
       const existingTurns = useChatStore.getState().turns[sessionId]
       if (existingTurns?.length) {
@@ -967,7 +956,6 @@ export class AgentSocket {
       useSessionStore.getState().updateSessionStatus(sessionId, "running")
       useSessionStore.getState().clearErrorMessage(sessionId)
       useChatStore.getState().setStreaming(sessionId, true)
-      this._clearAwaitingFollowup(sessionId)
     })
 
     s.on("chat:end", (data?: {
@@ -1013,12 +1001,9 @@ export class AgentSocket {
           useChatStore.getState().markInterrupted(sessionId)
         } else if (status === "failed") {
           useChatStore.getState().markFailed(sessionId)
-        } else if (status === "completed" && !data?.queued) {
-          // 只有正常走完、不是排队态的这一轮才会真的去生成追问建议——
-          // 中断/失败/排队态都不会有 session:post_chat_followup 事件，
-          // 亮了等待提示也永远等不到清除信号。
-          this._armAwaitingFollowup(sessionId)
         }
+        // 追问建议由后端在主回复结束后异步生成；这里故意不显示 loading，
+        // 等结果真正到达时再直接显示建议卡片。
         useChatStore.getState().setStreaming(sessionId, false)
         this._applyDesiredStreamTokens(sessionId)
         this.recentChatEndAt.set(sessionId, Date.now())
@@ -2134,34 +2119,6 @@ export class AgentSocket {
       if (this.subscribedSession !== sessionId) return
       void this._ensureJoined(sessionId)
     })
-  }
-
-  /** 主回复正常结束、且不是排队态：追问建议大概率会来，先亮出"正在生成"
-   * 提示，超时兜底见字段注释。 */
-  private _armAwaitingFollowup(sessionId: string) {
-    // 回放会话按录制内容重放历史，`run_replay_turn` 也会发一次
-    // `status: "completed"` 的 chat:end，但不会真的另起一次追问建议的
-    // LLM 调用——不排掉的话每重放完一轮都会亮起"正在生成追问建议…"，
-    // 而且永远等不到 session:post_chat_followup 去清除它，一直挂到
-    // 30 秒兜底超时，重放几轮就重复出现一次。
-    const session = useSessionStore.getState().sessions.find((item) => item.id === sessionId)
-    if (toReplaySnapshot(session?.replay_state)?.isReplay) return
-    this.awaitingFollowupTimeouts.get(sessionId) && clearTimeout(this.awaitingFollowupTimeouts.get(sessionId))
-    useChatStore.getState().setAwaitingFollowup(sessionId, true)
-    const timeout = setTimeout(() => {
-      this.awaitingFollowupTimeouts.delete(sessionId)
-      useChatStore.getState().setAwaitingFollowup(sessionId, false)
-    }, 30_000)
-    this.awaitingFollowupTimeouts.set(sessionId, timeout)
-  }
-
-  private _clearAwaitingFollowup(sessionId: string) {
-    const timeout = this.awaitingFollowupTimeouts.get(sessionId)
-    if (timeout) {
-      clearTimeout(timeout)
-      this.awaitingFollowupTimeouts.delete(sessionId)
-    }
-    useChatStore.getState().setAwaitingFollowup(sessionId, false)
   }
 
   private _shouldWaitForJoinBeforeSend(sessionId: string): boolean {
