@@ -344,9 +344,8 @@ def observe_http_request(
 ) -> None:
     """记录一次已完成的 HTTP 请求。
 
-    ``status`` 是原始状态码：这个指标的标签契约先于逐接口指标存在，既有面板和告警
-    按精确码选择。它按 route 族聚合、每个组合只占一行，基数压力远小于逐接口直方图
-    （后者每个组合占一整组 bucket 行，因此那边的 status 必须收敛）。
+    ``status`` 已由 HTTPMetrics 归一为有界标签：平台注册状态码保持精确值，
+    上游透传状态只保留分级，避免用户应用生成无界 series。
     """
     _http_requests_total.labels(route=route, method=method, status=status).inc()
     _http_request_duration.labels(route=route, method=method).observe(

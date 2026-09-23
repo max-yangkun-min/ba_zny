@@ -79,6 +79,23 @@ async def test_records_status_and_route_family():
     )
 
 
+async def test_forwarded_status_is_bounded_in_route_counter():
+    from blade_agent.server.http_metrics import mark_upstream_status
+
+    async def app(scope, receive, send):
+        mark_upstream_status()
+        await send({"type": "http.response.start", "status": 451, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    sample = (
+        'blade_agent_http_requests_total{method="GET",'
+        'route="other",status="4xx"}'
+    )
+    before = sample_value(metrics_text(), sample) or 0
+    await invoke(app, path="/app-proxy/myapp/x")
+    assert sample_value(metrics_text(), sample) == before + 1
+
+
 async def test_index_and_document_have_distinct_families():
     """逐字路径不能各自成表：标签基数必须只跟路由族数量走。"""
 
@@ -264,10 +281,7 @@ def test_status_label_is_bounded_for_proxied_applications():
     }
     assert len(reachable) <= len(_KNOWN_STATUSES) + 6
 
-    # 旧的 route 族计数器不做收敛：它的标签契约先于本 PR 存在。
-    from blade_agent.server.observability import _http_requests_total
-
-    assert "status" in _http_requests_total._labelnames
+    # route 族计数器与逐接口直方图共用这个有界标签规则。
 
 
 def test_proxy_method_count_matches_the_proxy_routes():

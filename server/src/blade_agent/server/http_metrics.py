@@ -252,10 +252,10 @@ class HTTPMetrics:
             _upstream_status.reset(marker_token)
             observe_http_in_flight(-1)
             duration = time.monotonic() - started
-            # 旧的 route 族计数器保持原始状态码：它的标签契约先于本 PR 存在，既有
-            # 面板和告警按精确码选择，改了会静默失配。它按 route 族聚合、每个组合只
-            # 占一行，所以基数压力远小于逐接口直方图；那一侧的既有暴露另行跟踪。
-            observe_http_request(route, method, str(status), duration)
+            # route 族计数器和逐接口直方图共用有界状态标签；上游透传状态只留
+            # 分级，平台自己的注册状态码仍保持精确值。
+            bounded_status = status_label(status, upstream=upstream_status[0])
+            observe_http_request(route, method, bounded_status, duration)
             # 长连接（Socket.IO 轮询、SSE 流）不进逐接口指标：它们的"耗时"是
             # 连接寿命而不是接口延迟，混进来会同时拉偏平均值和分位数。
             #
@@ -270,6 +270,6 @@ class HTTPMetrics:
                     method,
                     # 逐接口直方图每个组合占一整组 bucket 行，所以它才是承受不起
                     # 不受控状态码的那一个；上游产生的状态码进一步只留分级。
-                    status_label(status, upstream=upstream_status[0]),
+                    bounded_status,
                     duration,
                 )
