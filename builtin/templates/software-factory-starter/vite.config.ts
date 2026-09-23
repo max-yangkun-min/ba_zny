@@ -30,6 +30,11 @@ export default defineConfig({
   },
   server: {
     host: "0.0.0.0",
+    // 开发端口由 `blade port acquire` 分配后填入 server.port；被占用时不要换号。
+    strictPort: true,
+    // 仅在沙盒内监听，平台网关转发前已校验端口归属。允许网关域名的 Host 与 HMR Origin。
+    // 同样的配置需同步 app-dev/pocketbase SKILL.md 的 Vite 示例。
+    allowedHosts: true,
     proxy: {
       "/api": { target: resolvePocketBaseTarget(), changeOrigin: true, ws: true },
       "/_": { target: resolvePocketBaseTarget(), changeOrigin: true },

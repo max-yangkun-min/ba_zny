@@ -109,6 +109,12 @@ metadata:
      ? JSON.parse(readFileSync(".pb/instance.json", "utf8")).port : 8090
    export default defineConfig({
      server: {
+       host: "0.0.0.0",
+       // 先用 `blade port acquire` 申请开发端口，再填入 server.port；被占用时不要换号。
+       strictPort: true,
+       // 沙盒端口只经平台鉴权网关访问，允许网关域名的 Host 与 HMR Origin。
+       // 同样的配置需同步起步骨架 vite.config.ts。
+       allowedHosts: true,
        proxy: {
          // 同时接了 intelligent-app/connect-blade-agent-frontend skill 的 SDK 登录
          // 跳转时必须加这条、且排在下面通用 "/api" 规则前面：SDK 弹窗打开的是
