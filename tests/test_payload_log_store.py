@@ -867,6 +867,38 @@ def test_cache_stats_are_scoped_to_session_owner(tmp_path: Path) -> None:
     assert stats["summary"]["total_requests"] == 1
 
 
+def test_cache_stats_include_empty_intervals_without_inventing_cache_rates(tmp_path: Path) -> None:
+    store = PayloadLogStore.for_workspace(tmp_path)
+    summary = PayloadResponseSummary(
+        finish_reason="stop",
+        usage={"prompt_tokens": 10, "completion_tokens": 2},
+        cached_tokens=4,
+    )
+    store._upsert_completed(_record("s1", "first"), summary, 1, None)  # noqa: SLF001
+    store._upsert_completed(_record("s2", "last"), summary, 1, None)  # noqa: SLF001
+    with sqlite3.connect(tmp_path / ".sessions.db") as conn:
+        conn.execute(
+            "UPDATE llm_call_metrics SET finished_at=? WHERE id=?",
+            ("2026-09-23T00:30:00+00:00", "id-s1-first"),
+        )
+        conn.execute(
+            "UPDATE llm_call_metrics SET finished_at=? WHERE id=?",
+            ("2026-09-23T03:30:00+00:00", "id-s2-last"),
+        )
+
+    stats = store.query_cache_stats(
+        "2026-09-23T00:00:00+00:00",
+        "2026-09-23T04:00:00+00:00",
+        interval="1h",
+    )
+
+    assert [bucket["total_requests"] for bucket in stats["timeseries"]] == [1, 0, 0, 1]
+    assert [bucket["cache_hit_rate"] for bucket in stats["timeseries"]] == [
+        40.0, None, None, 40.0,
+    ]
+    assert stats["summary"]["total_requests"] == 2
+
+
 @pytest.mark.asyncio
 async def test_snapshot_cleanup_keeps_call_metrics(tmp_path: Path) -> None:
     store = PayloadLogStore.for_workspace(tmp_path)

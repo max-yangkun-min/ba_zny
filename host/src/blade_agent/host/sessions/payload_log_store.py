@@ -9,6 +9,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -893,7 +894,12 @@ class PayloadLogStore:
                 query = query.join(SessionRow, SessionRow.id == LlmCallMetric.session_id)
             rows = s.execute(query.where(*conditions)).all()
 
-        base_time = datetime.fromisoformat(start).replace(tzinfo=timezone.utc)
+        base_time = datetime.fromisoformat(start)
+        base_time = (
+            base_time.replace(tzinfo=timezone.utc)
+            if base_time.tzinfo is None
+            else base_time.astimezone(timezone.utc)
+        )
         buckets: dict[int, dict[str, int]] = {}
         for finished_at, prompt_tokens, completion_tokens, cached_tokens in rows:
             finished_dt = datetime.fromisoformat(str(finished_at))
@@ -925,8 +931,27 @@ class PayloadLogStore:
         total_completion = 0
         total_cached = 0
         total_prompt_with_cache = 0
-        for bucket_idx in sorted(buckets):
-            b = buckets[bucket_idx]
+        # Include empty chart intervals without creating unbounded responses for
+        # unusually large API ranges. The UI's widest range has 2016 intervals.
+        end_time = datetime.fromisoformat(end)
+        end_time = (
+            end_time.replace(tzinfo=timezone.utc)
+            if end_time.tzinfo is None
+            else end_time.astimezone(timezone.utc)
+        )
+        bucket_count = max(0, math.ceil((end_time - base_time).total_seconds() / interval_seconds))
+        bucket_indices = (
+            range(bucket_count) if buckets and bucket_count <= 2016 else sorted(buckets)
+        )
+        for bucket_idx in bucket_indices:
+            b = buckets.get(bucket_idx) or {
+                "total_requests": 0,
+                "total_prompt_tokens": 0,
+                "total_completion_tokens": 0,
+                "total_cached_tokens": 0,
+                "requests_with_cache": 0,
+                "prompt_tokens_with_cache": 0,
+            }
             bucket_time = base_time + timedelta(seconds=bucket_idx * interval_seconds)
             cache_rate = (
                 b["total_cached_tokens"] / b["prompt_tokens_with_cache"] * 100

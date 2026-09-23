@@ -230,8 +230,7 @@ export function LLMObservationPage() {
                     name="缓存命中率"
                     stroke="hsl(var(--primary))"
                     strokeWidth={2}
-                    dot={false}
-                    connectNulls
+                    dot={{ r: 2 }}
                   />
                 </LineChart>
               </ResponsiveContainer>
