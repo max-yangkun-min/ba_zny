@@ -533,15 +533,18 @@ define(
   (s) => {
     askRun(s)
     s.mark("disconnect")
-    // fork_resume.py：根回路作答先落 ask_user_answer 条目并发 loop:ask_user_answer（不带 entry_id），
+    // fork_resume.py：根回路作答先落 ask_user_answer 条目并发带条目 id 和作答数据的事件，
     // 再按普通发言跑下一轮。
     const answer = "关于需要确认的问题，用户的回答如下：\n- 汇总口径用哪一种？ -> 按财务月"
-    s.persist({
+    const answerData = { tool_call_id: "call_ask_1", selections: { 0: [1] }, custom: {}, answer }
+    const entryId = s.persist({
       kind: "ask_user_answer",
       loop_name: "root",
-      data: { tool_call_id: "call_ask_1", selections: { 0: [1] }, custom: {}, answer },
+      data: answerData,
     })
-    s.emit("loop:ask_user_answer", { loop_name: "root", tool_call_id: "call_ask_1" })
+    s.emit("loop:ask_user_answer", {
+      loop_name: "root", tool_call_id: "call_ask_1", entry_id: entryId, answer_data: answerData,
+    })
     s.flush()
     startRun(s, answer)
     s.flush()

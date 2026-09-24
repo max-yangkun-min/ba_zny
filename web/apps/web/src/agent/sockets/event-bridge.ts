@@ -28,6 +28,7 @@ import { useChatStore } from "../stores/chat-store"
 import { useConnectionStore } from "../stores/connection-store"
 import { useRuntimeStore } from "../stores/runtime-store"
 import {
+  extractAskAnswers,
   rememberCreatedSessionListRefresh,
   recordLiveTurnRevision,
   setOnSessionChange,
@@ -906,6 +907,13 @@ export class AgentSocket {
           }
           recordLiveTurnRevision(sessionId, update.turn.turn_id)
           useChatStore.getState().upsertTurn(sessionId, update.turn)
+          if (turn.blocks.some((block) => block.type === "ask_user_answer")) {
+            const chatStore = useChatStore.getState()
+            chatStore.setAskAnswers(sessionId, {
+              ...chatStore.askAnswers[sessionId],
+              ...extractAskAnswers([turn]),
+            })
+          }
           const mode = extractModeFromBlocks(update.turn.blocks)
           if (mode === "planning" || mode === "executing") {
             useSessionStore.getState().setMode(sessionId, mode)

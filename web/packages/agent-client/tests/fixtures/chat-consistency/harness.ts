@@ -923,25 +923,6 @@ export const ASK_PAUSE_OVERWRITE: KnownDefect = {
 }
 
 /**
- * #3071：根回路作答的 loop:ask_user_answer 不带 entry_id / answer_data，一直在线的客户端在本轮
- * 结束前拿不到所选选项。只在一侧缺少某个提问的作答、另一侧有时补上；两侧都有作答时照常比较选项。
- */
-export const ROOT_ANSWER_WITHOUT_DATA: KnownDefect = {
-  issue: "#3071",
-  reason: "根回路作答事件不带 answer_data，实时路径的 askAnswers 与从 REST 进入的客户端不同。",
-  normalizePair: (actual, expected) =>
-    pairField(actual, expected, "askAnswers", (left, right) => {
-      const leftAnswers = asView(left) ?? {}
-      const rightAnswers = asView(right) ?? {}
-      const nextLeft = { ...leftAnswers }
-      const nextRight = { ...rightAnswers }
-      for (const id of Object.keys(rightAnswers)) if (!(id in leftAnswers)) nextLeft[id] = rightAnswers[id]
-      for (const id of Object.keys(leftAnswers)) if (!(id in rightAnswers)) nextRight[id] = leftAnswers[id]
-      return [nextLeft, nextRight]
-    }),
-}
-
-/**
  * #3072：AgentSession._handleSystemError 把 system:error 物化成 role=error 消息，只存在于收到
  * 这条事件的路径。只在一侧某个回路有 role=error 消息、另一侧该回路一条都没有时去掉；两侧都有时照常比较。
  */

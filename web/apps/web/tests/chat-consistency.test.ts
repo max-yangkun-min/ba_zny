@@ -33,7 +33,6 @@ import {
   reconnectsAfterRunEnded,
   SESSION_STATUS_NOT_FROM_HISTORY,
   SESSION_STATUS_STALE_AFTER_RECONNECT,
-  ROOT_ANSWER_WITHOUT_DATA,
   type QueueView,
   type RuntimeAdapter,
   runPath,
@@ -292,13 +291,10 @@ const KNOWN_DEFECTS: Record<string, Partial<Record<Check, KnownDefect[]>>> = {
   // 与 AgentSession 同源（共用 ClientProjectionBuilder）。
   "ask-unanswered": { "stream-only": [ASK_PAUSE_OVERWRITE] },
   "ask-answered": {
-    // 收尾批次之前：从 REST 进入的客户端（重连/回放）有 askAnswers，一直在线的没有（#3071）。
-    "checkpoint-before-end": [ASK_PAUSE_OVERWRITE, ROOT_ANSWER_WITHOUT_DATA],
-    // 根回路作答事件不带 answer_data（#3071）：纯流式拿不到 askAnswers。
-    "stream-only": [ASK_PAUSE_OVERWRITE, ROOT_ANSWER_WITHOUT_DATA],
+    "checkpoint-before-end": [ASK_PAUSE_OVERWRITE],
+    "stream-only": [ASK_PAUSE_OVERWRITE],
     // 历史接口在作答前后给出的提问参数书写格式不同，一直在线的客户端拿着上一轮结束时的快照（#3070）；
-    // 从 REST 进入的客户端（重连）有 askAnswers，一直在线的没有（#3071）。
-    checkpoint: [ASK_PAUSE_OVERWRITE, ROOT_ANSWER_WITHOUT_DATA],
+    checkpoint: [ASK_PAUSE_OVERWRITE],
   },
   "tool-error": { "stream-only": [TOOL_IS_ERROR_IGNORED] },
   "workflow-run": { "stream-only": [WORKFLOW_STEP_LOOP_DESCRIPTION] },

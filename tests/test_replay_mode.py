@@ -1141,3 +1141,48 @@ async def test_run_replay_slice_carries_mode_across_turns(tmp_path: Path) -> Non
     assert state["mode"] == "planning"
     assert state["next_source_entry_id"] == second_id
     assert provider.modes == ["planning"]
+
+
+@pytest.mark.asyncio
+async def test_run_replay_slice_ask_user_answer_event_carries_entry_and_answer(tmp_path: Path) -> None:
+    """回放重发的作答事件与实时一致：带回放写入的条目 id 和作答数据（#3071）。"""
+    manager = SessionManager(tmp_path)
+    _create_session(manager, "source")
+    _create_session(manager, "replay")
+    source_history = manager.history_store("source")
+    first_id = source_history.append(
+        {"kind": "message", "loop_name": "root", "message": {"role": "user", "content": "历史提问"}}
+    )
+    source_history.append(
+        {"kind": "message", "loop_name": "root", "message": {"role": "assistant", "content": "请选一个方案"}}
+    )
+    answer = {"tool_call_id": "call_ask", "answers": {"0": {"selected": [1]}}}
+    source_history.append({"kind": "ask_user_answer", "loop_name": "root", "data": answer})
+    state = {
+        "source_session_id": "source",
+        "status": "replay",
+        "speed": 5,
+        "next_source_entry_id": first_id,
+    }
+
+    handler = _CollectingHandler()
+    await run_replay_slice(
+        session_manager=manager,
+        tool_registry=ToolRegistry(),
+        session_id="replay",
+        user_message="现场提问",
+        replay_state=state,
+        event_handler=handler,
+    )
+
+    replayed_answer_ids = [
+        entry["id"]
+        for entry in manager.history_store("replay").entries()
+        if entry.get("kind") == "ask_user_answer"
+    ]
+    assert len(replayed_answer_ids) == 1
+    events = [event for event in handler.events if event.type == "loop:ask_user_answer"]
+    assert len(events) == 1
+    assert events[0].payload["tool_call_id"] == "call_ask"
+    assert events[0].payload["entry_id"] == replayed_answer_ids[0]
+    assert events[0].payload["answer_data"] == answer

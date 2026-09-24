@@ -94,7 +94,6 @@ chat-consistency/
 | --- | --- |
 | `#3069` `TOOL_IS_ERROR_IGNORED` | 同一工具调用、同一段纯文本结果，一侧 done 一侧 error |
 | `#3070` `ASK_PAUSE_OVERWRITE` | 同一提问工具调用一侧名字 / 显示名是覆盖形态 `builtin:AskUserQuestion`；回合一侧 paused 一侧 completed；参数 / 结果的 JSON 书写格式两侧按解析值重写（保值） |
-| `#3071` `ROOT_ANSWER_WITHOUT_DATA` | 一侧缺某个提问的作答、另一侧有 |
 | `#3072` `SESSION_ERROR_MESSAGE` | 某回路一侧有 role=error 消息、另一侧一条都没有 |
 | `#3072` `ERROR_TEXT_LIVE_ONLY` | errorMessage 一侧为空、另一侧有文案 |
 | `#3074` `WORKFLOW_STEP_LOOP_DESCRIPTION`（Web 测试内） | 同一工作流步骤子回路一侧是回退标题「工作流步骤」 |

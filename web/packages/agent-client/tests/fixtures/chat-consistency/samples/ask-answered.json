@@ -220,7 +220,18 @@
             "type": "loop:ask_user_answer",
             "payload": {
               "loop_name": "root",
-              "tool_call_id": "call_ask_1"
+              "tool_call_id": "call_ask_1",
+              "entry_id": "e0000003",
+              "answer_data": {
+                "tool_call_id": "call_ask_1",
+                "selections": {
+                  "0": [
+                    1
+                  ]
+                },
+                "custom": {},
+                "answer": "关于需要确认的问题，用户的回答如下：\n- 汇总口径用哪一种？ -> 按财务月"
+              }
             }
           }
         ]

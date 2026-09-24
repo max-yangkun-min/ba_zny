@@ -225,6 +225,8 @@ class ForkResumeMixin:
                     session_id,
                     loop_name=loop_name,
                     tool_call_id=str(normalized_askuser_answer.get("tool_call_id") or ""),
+                    entry_id=next_branch_tip,
+                    answer_data=dict(normalized_askuser_answer),
                 )
 
             if pre_chat_history is None:

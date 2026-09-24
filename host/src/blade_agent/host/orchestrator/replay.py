@@ -241,8 +241,8 @@ async def run_replay_slice(
                 "plan_status",
                 "ask_user_answer",
             }:
-                history.append(_copy_history_entry(entry))
-                _emit_replayed_entry(session_id, entry, event_handler)
+                appended_entry_id = history.append(_copy_history_entry(entry))
+                _emit_replayed_entry(session_id, entry, event_handler, entry_id=appended_entry_id)
 
         next_state = {
             **replay_state,
@@ -289,6 +289,8 @@ def _emit_replayed_entry(
     session_id: str,
     entry: dict[str, Any],
     event_handler: EventHandler | None,
+    *,
+    entry_id: str = "",
 ) -> None:
     if event_handler is None:
         return
@@ -350,6 +352,10 @@ def _emit_replayed_entry(
             session_id,
             loop_name=loop_name,
             tool_call_id=str(data.get("tool_call_id") or ""),
+            # 与实时作答事件一致：带上回放写入的条目 id 和作答数据，
+            # 一直在线的回放观看者据此物化作答，不必等本轮结束对账
+            entry_id=entry_id,
+            answer_data=dict(data),
         )
 
 

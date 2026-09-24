@@ -33,7 +33,6 @@ import {
   loadSamples,
   pathApplies,
   reconnectsAfterRunEnded,
-  ROOT_ANSWER_WITHOUT_DATA,
   runPath,
   SESSION_ERROR_MESSAGE,
   SESSION_STATUS_NOT_FROM_HISTORY,
@@ -59,12 +58,11 @@ const KNOWN_DEFECTS: Record<string, Partial<Record<Check, KnownDefect[]>>> = {
   "s4-plan-tool-ask": { "stream-only": [ASK_PAUSE_OVERWRITE] },
   "ask-unanswered": { "stream-only": [ASK_PAUSE_OVERWRITE] },
   "ask-answered": {
-    // 收尾批次之前：从 REST 进入的客户端（重连/回放）有 askAnswers，一直在线的没有（#3071）；
     // 历史接口在作答前后给出的提问参数书写格式不同（#3070 的参数格式归一化）。
-    "checkpoint-before-end": [ASK_PAUSE_OVERWRITE, ROOT_ANSWER_WITHOUT_DATA],
-    "stream-only": [ASK_PAUSE_OVERWRITE, ROOT_ANSWER_WITHOUT_DATA],
+    "checkpoint-before-end": [ASK_PAUSE_OVERWRITE],
+    "stream-only": [ASK_PAUSE_OVERWRITE],
     // 运行中对照停在最后一轮收尾批次之后、外层 chat:end 之前：此时各路径已经历同一次暂停覆盖与作答，
-    // #3070、#3071 在这一项都不再产生差异（两者仍由上面的 stream-only 登记覆盖）。
+    // #3070 在这一项不再产生差异（仍由上面的 stream-only 登记覆盖）。
   },
   "error-turn": {
     converged: [SESSION_ERROR_MESSAGE, ERROR_TEXT_LIVE_ONLY],

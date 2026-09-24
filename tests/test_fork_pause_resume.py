@@ -228,6 +228,53 @@ def _bind_native_workspace(
 
 
 @pytest.mark.asyncio
+async def test_root_ask_answer_event_contains_persisted_id_and_normalized_data(
+    tmp_path: Path,
+) -> None:
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_QueuedLLM([
+            _ask_call("ask-root-1"),
+            {"role": "assistant", "content": "已收到"},
+        ]),
+        execution_runtime=_FileOnlyRuntime(),
+    )
+    session_id = engine.create_session("intent")
+    handler = _RecordingEventHandler()
+    answer = "关于需要确认的问题，用户的回答如下：\n- 订单编号是什么？ -> A-001"
+
+    paused = await engine.chat(session_id, "开始处理", event_handler=handler)
+    resumed = await engine.chat(
+        session_id,
+        answer,
+        askuser_answer={
+            "tool_call_id": "ask-root-1",
+            "selections": {"0": [0]},
+            "custom": {},
+        },
+        event_handler=handler,
+    )
+
+    assert paused.status == "paused"
+    assert resumed.status == "completed"
+    answer_entry = next(
+        entry for entry in engine.session_manager.history_store(session_id).all_entries()
+        if entry.get("kind") == "ask_user_answer" and entry.get("loop_name") == "root"
+    )
+    answer_events = [event for event in handler.events if event.type == "loop:ask_user_answer"]
+    assert len(answer_events) == 1
+    assert answer_events[0].payload == {
+        "loop_name": "root",
+        "tool_call_id": "ask-root-1",
+        "entry_id": answer_entry["id"],
+        "answer_data": answer_entry["data"],
+    }
+    assert answer_entry["data"]["answer"] == answer
+
+
+@pytest.mark.asyncio
 async def test_root_tool_round_keeps_profile_frozen_within_run(
     tmp_path: Path,
 ) -> None:

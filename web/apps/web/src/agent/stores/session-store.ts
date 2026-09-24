@@ -691,7 +691,7 @@ function toCustomMap(value: unknown): Record<number, string> {
   return Object.fromEntries(entries) as Record<number, string>
 }
 
-function extractAskAnswers(turns: TurnProjection[]): Record<string, AskUserAnswerData> {
+export function extractAskAnswers(turns: TurnProjection[]): Record<string, AskUserAnswerData> {
   const answers: Record<string, AskUserAnswerData> = {}
 
   for (const turn of turns) {
