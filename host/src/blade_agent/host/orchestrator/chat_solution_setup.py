@@ -16,6 +16,7 @@ from ..solutions import (
     session_solution_identity_from_dict,
     solution_ref_from_dict,
 )
+from ..solutions.manifest import fallback_removed_layout_type
 
 
 def build_virtual_solution_from_session_setup_snapshot(
@@ -99,7 +100,7 @@ def apply_session_setup_snapshot(
         name=str(snapshot.get("biz_role_name") or biz_role_id),
         version=str(snapshot.get("biz_role_version") or ""),
         setup_dir=setup_dir,
-        layout_type=str(snapshot.get("layout_type"))
+        layout_type=fallback_removed_layout_type(snapshot["layout_type"], "session solution snapshot")
         if isinstance(snapshot.get("layout_type"), str)
         else None,
         initial_mode=str(snapshot.get("initial_mode"))

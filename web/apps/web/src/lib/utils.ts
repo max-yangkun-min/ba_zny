@@ -1,9 +1,5 @@
-import { type ClassValue, clsx } from "clsx"
-import { twMerge } from "tailwind-merge"
-
-export function cn(...inputs: ClassValue[]) {
-  return twMerge(clsx(inputs))
-}
+/** 与 @blade-hq/ui 组件共用同一个 cn（shadcn 官方 cn 包：clsx + tailwind-merge 语义）。 */
+export { cn } from "@blade-hq/ui/lib/utils"
 
 /** 用来决定快捷键提示显示 ⌘ 还是 Ctrl。SSR/无 navigator 环境下按非 Mac 处理。 */
 export function isMacPlatform(): boolean {

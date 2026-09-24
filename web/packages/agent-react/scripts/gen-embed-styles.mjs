@@ -36,8 +36,39 @@ function compile(entry, outName) {
   return readFileSync(out, "utf8")
 }
 
-const embedTailwind = compile("tailwind.entry.css", "embed.css")
+const embedTailwind = replayPropertiesForShadowDom(compile("tailwind.entry.css", "embed.css"))
 const reactTailwind = compile("tailwind.react.entry.css", "react.css")
+
+/**
+ * Shadow DOM 里 `@property` 不生效（CSS Properties and Values API 只认文档级样式表）。
+ * Tailwind 的 border / ring / shadow / translate 等工具类都靠 `@property` 给 `--tw-*` 变量
+ * 注册初始值；注册失效后变量缺省，`border-style: var(--tw-border-style)` 算出来是 none，
+ * <blade-chat> 里所有 Tailwind 边框都不显示（#3080），而且不会有任何报错。
+ *
+ * 这里把产物里每条 `@property` 改写成 `properties` 层里的普通声明：不继承的挂到每个元素，
+ * 继承的挂到 :host 由子树继承，没有初始值的写 initial（等价于“未注册时不继承”）。
+ * 这就是 Tailwind 给旧浏览器的兜底，只是去掉了 @supports 条件——Chromium 支持 @property，
+ * 那段兜底在 Shadow DOM 里反而不生效。properties 层排在最前，工具类照常覆盖。
+ */
+function replayPropertiesForShadowDom(css) {
+  const perElement = []
+  const inherited = []
+  for (const [, name, body] of css.matchAll(/@property\s+(--[\w-]+)\s*\{([^}]*)\}/g)) {
+    let initial = body.match(/initial-value\s*:\s*([^;]+?)\s*(?:;|$)/)?.[1] ?? "initial"
+    // 压缩器会把 `0px` 写成 `0`：注册成 <length> 时两者等价，当普通变量用时 `0` 是数字，
+    // `calc(1px + var(--tw-ring-offset-width))` 这类表达式就整条失效（ring 与阴影一起消失）。
+    if (initial === "0" && /<length/.test(body)) initial = "0px"
+    const inherits = /inherits\s*:\s*true/.test(body)
+    ;(inherits ? inherited : perElement).push(`${name}:${initial}`)
+  }
+  if (perElement.length === 0 && inherited.length === 0) {
+    throw new Error("[agent-react] embed 产物里找不到 @property，Shadow DOM 兜底无从生成")
+  }
+  const rules = []
+  if (perElement.length > 0) rules.push(`*,::before,::after,::backdrop{${perElement.join(";")}}`)
+  if (inherited.length > 0) rules.push(`:host{${inherited.join(";")}}`)
+  return `${css}\n/* Shadow DOM 里 @property 不生效，改写成普通声明（见 gen-embed-styles.mjs） */\n@layer properties{${rules.join("")}}\n`
+}
 
 const base = readFileSync(join(pkgDir, "src", "style.css"), "utf8")
 // scoped reset 必须排在 style.css 前面，否则会盖掉同优先级的 blade-chat-* 兜底样式。

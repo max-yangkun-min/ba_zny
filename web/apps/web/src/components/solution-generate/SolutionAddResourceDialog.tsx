@@ -1,6 +1,6 @@
 import { ChevronDown, ChevronRight, Plus, X } from "lucide-react"
 import { useState } from "react"
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
 import type { ResourceCategoryConfig, ResourceItem } from "./solution-utils"
 import { getResourceConfigPreview, resolveDialogBadgeClass, RESOURCE_TYPE_LABELS } from "./solution-utils"
 

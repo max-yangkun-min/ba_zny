@@ -1,6 +1,7 @@
 import { apiFetch, useSessionStore } from "@/agent"
 import { useQueryClient } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
+import { queryKeys } from "@/lib/query-keys"
 
 export function SkillTestPanel() {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
@@ -46,7 +47,7 @@ export function SkillTestPanel() {
         // 复用现有 session 时左面板的 skill-info 查询已经包含它。
         if (wasJustCreated) {
           queryClient.invalidateQueries({
-            queryKey: ["sessions", activeSessionId, "skill-info"],
+            queryKey: queryKeys.sessions.skillInfo(activeSessionId),
           })
         }
       } catch (err) {

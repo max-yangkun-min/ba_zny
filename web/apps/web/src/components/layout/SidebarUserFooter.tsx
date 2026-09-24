@@ -1,5 +1,5 @@
 import { useSettingsDialog } from "@/components/settings/settings-dialog-store"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Popover, PopoverContent, PopoverTrigger } from "@blade-hq/ui/composites/popover"
 import {
   resolveEffectiveTheme,
   useAuthStore,

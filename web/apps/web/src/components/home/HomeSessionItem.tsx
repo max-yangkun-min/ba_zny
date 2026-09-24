@@ -16,7 +16,7 @@ import {
   Popover,
   PopoverContent,
   PopoverTrigger,
-} from "@/components/ui/popover"
+} from "@blade-hq/ui/composites/popover"
 import {
   formatRelativeTime,
   getSessionLabel,

@@ -6,7 +6,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog"
+} from "@blade-hq/ui/composites/dialog"
 import { Loader2 } from "lucide-react"
 import { useState, type FormEvent } from "react"
 import { toast } from "sonner"

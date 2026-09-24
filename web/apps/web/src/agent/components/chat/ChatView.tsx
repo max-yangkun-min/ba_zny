@@ -302,7 +302,7 @@ export function ChatView({
       )}
       {!isViewer && <ConnectionBanner />}
       {/* 放在 ChatView 而不是各个布局里：所有会话界面（AppShell、软件工厂、
-          方案草稿、BladeCoaLayout）都经过这里，逐个布局挂会漏。
+          方案草稿、Solution 布局）都经过这里，逐个布局挂会漏。
           只读身份也要显示——"这是一场回放"是会话事实，藏起来会让分享出去的
           回放看着像真实运行；控件由 canControl 禁用。 */}
       <SessionReplayBar sessionId={sessionId} />

@@ -7,10 +7,8 @@ import type { AskUserAnswerData } from "../components/chat/AskUserQuestionBlock"
 import { setSessionWorkspaceRootAccessor } from "../lib/session-workspace-root"
 import type { TurnProjection } from "../schemas/projection"
 import type { ModeId, SessionInfo, SessionStatus } from "../schemas/session"
-import type { Task } from "../schemas/task"
 import { setChatStoreSessionAccessor, useChatStore } from "./chat-store"
 import { createClientActions, type ClientAwareState } from "./client-aware"
-import { useTaskStore } from "./task-store"
 import { useUiStore } from "./ui-store"
 
 export type SessionMode = ModeId
@@ -309,17 +307,7 @@ function invalidateLocate(sessionId: string) {
   historyLocateRequests.delete(sessionId)
 }
 
-/**
- * 每个会话最近一次任务请求的序号：只让最新的那次写进任务 store。
- *
- * 任务不在替换屏障里（它可能慢、还可能挂住），所以两次刷新可能同时在路上；不判序号的话，
- * 先发的那次晚回来会把新的快照盖成旧的。会话被清理时**递增**这条（不是删掉）：删掉会让下一次
- * 请求重新从 1 开始，在途的那次恰好也是 1，两道检查都过，旧快照照样写得进去。
- */
-const taskRequestSeqs = new Map<string, number>()
-
 function invalidateSessionHistory(sessionId: string) {
-  taskRequestSeqs.set(sessionId, (taskRequestSeqs.get(sessionId) ?? 0) + 1)
   advanceHistoryGeneration(sessionId)
   invalidateLocate(sessionId)
   // 重写后的 timeline 上，锚点那条发言可能已经不存在了。
@@ -346,37 +334,21 @@ interface HistoryLoadContext {
   fromEntryId?: string
 }
 
-/**
- * 默认取数：一次历史窗口。
- *
- * 任务列表**不在**这次替换的等待里：它可能慢、还可能一直挂住（没有取消），并进 `Promise.all` 会让
- * 排队在后面的定位跟着卡住——用户点了没反应。它单独拉、拿到就写进任务 store；失败不影响消息展示。
- */
+/** 默认取数：一次历史窗口。 */
 function defaultHistoryLoader(
   sessionId: string,
   context: HistoryLoadContext = {},
 ): Promise<SessionHistoryData> {
-  const seq = (taskRequestSeqs.get(sessionId) ?? 0) + 1
-  taskRequestSeqs.set(sessionId, seq)
-  void sessionsApi
-    .getSessionTasks(sessionId)
-    .then((tasks) => {
-      if (taskRequestSeqs.get(sessionId) !== seq) return
-      useTaskStore.getState().setTasks(sessionId, tasks)
-    })
-    .catch(() => undefined)
   return sessionsApi
     .getSessionTurnsPage(
       sessionId,
       context.fromEntryId ? { fromEntryId: context.fromEntryId } : undefined,
     )
-    .then((page) => ({ page, tasks: null }))
+    .then((page) => ({ page }))
 }
 
 interface SessionHistoryData {
   page: Awaited<ReturnType<typeof sessionsApi.getSessionTurnsPage>>
-  /** 任务是附带拉的，失败不影响消息展示。 */
-  tasks: Task[] | null
 }
 
 type SessionSet = (
@@ -384,7 +356,7 @@ type SessionSet = (
 ) => void
 
 /**
- * 拉一个会话的历史并灌进 chat-store / task-store，之后完全由 WebSocket 增量维护。
+ * 拉一个会话的历史并灌进 chat-store，之后完全由 WebSocket 增量维护。
  *
  * 走 React Query 是为了把加载态放进 query cache（UI 侧不用再维护一份布尔状态），
  * 顺带合并并发的重复请求。历史一落库就归 chat-store 管，所以 query cache 用完即
@@ -407,6 +379,9 @@ async function loadSessionHistory(
         queryKey: [...sessionHistoryQueryKey(sessionId), generation],
         queryFn: load,
         gcTime: 0,
+        // 只合并在途的重复请求，结果不当缓存用：每次调用都要拿服务端当前的历史，
+        // 不能吃 QueryClient 默认的 staleTime。
+        staleTime: 0,
       })
     : await load()
   // 历史在加载期间被改写（rewind / checkout）：什么都没提交，交给改写那条路径收尾。
@@ -609,7 +584,6 @@ function isSessionAccessRevoked(error: unknown) {
 
 function removeSessionArtifacts(sessionId: string) {
   useChatStore.getState().clearMessages(sessionId)
-  useTaskStore.getState().setTasks(sessionId, [])
 }
 
 function pruneSessionState(state: SessionState, sessionId: string) {
@@ -719,7 +693,7 @@ function applySessionHistory(
   ) => void,
   get: () => SessionState,
   sessionId: string,
-  { page, tasks }: SessionHistoryData,
+  { page }: SessionHistoryData,
   liveRevisionAtStart: number,
   modeRevisionAtStart: number,
 ) {
@@ -736,7 +710,6 @@ function applySessionHistory(
       byTurnId: historyLiveRevisions.get(sessionId) ?? new Map(),
     },
   )
-  if (tasks) useTaskStore.getState().setTasks(sessionId, tasks)
   useChatStore.getState().setAskAnswers(sessionId, extractAskAnswers(turns))
 
   set((state) => {
@@ -806,7 +779,6 @@ function registerCreatedSessionState(
   const fresh = options.fresh ?? true
   const refreshedByEvent = createdSessionsRefreshedByEvent.delete(session.id)
   useChatStore.getState().setTurns(session.id, [])
-  useTaskStore.getState().setTasks(session.id, [])
   set((state) => ({
     sessions: [session, ...state.sessions.filter((item) => item.id !== session.id)],
     modes: { ...state.modes, [session.id]: state.modes[session.id] ?? mode },
@@ -1101,7 +1073,6 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
         page: await sessionsApi.getSessionTurnsPage(id, { fromEntryId: entryId }, {
           signal: controller.signal,
         }),
-        tasks: null,
       }),
       isStale,
     )

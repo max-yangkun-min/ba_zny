@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react"
 import { Link, useLocation } from "wouter"
 import { cn } from "@/lib/utils"
 import type { NavStoreGroup, ResolvedNavTab } from "@/lib/nav-tabs"
-import { Popover, PopoverAnchor, PopoverContent } from "../ui/popover"
+import { Popover, PopoverAnchor, PopoverContent } from "@blade-hq/ui/composites/popover"
 
 /**
  * 侧栏里的「商店」分组行：弹出二级菜单，里面是收进这个分组的几个页签。展开态

@@ -9,7 +9,7 @@ import {
   DialogDescription,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog"
+} from "@blade-hq/ui/composites/dialog"
 import { cn } from "@/lib/utils"
 
 /** bh from-bos 单次导入上限（FromBosIn.paths max_length），超选直接禁掉勾选框。 */

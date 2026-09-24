@@ -104,6 +104,7 @@ import {
   requireProjectHomeResponse,
 } from "./project-home-model"
 import { eliteDesignStudioPath, isEliteDesignSession } from "@/lib/design-sessions"
+import { queryKeys } from "@/lib/query-keys"
 
 // ── Types & API ────────────────────────────────────────────────────────────
 
@@ -299,7 +300,7 @@ interface AgentBoardAgentConfig {
 }
 
 async function fetchAgentConfigs(projectId: string): Promise<AgentBoardAgentConfig[]> {
-  const resp = await fetch(`${API}/projects/${projectId}/agent-configs`)
+  const resp = await apiFetchResponse(`${API}/projects/${projectId}/agent-configs`)
   if (!resp.ok) return []
   return resp.json()
 }
@@ -648,7 +649,7 @@ function ChatPanel({
   const upsertSession = useSessionStore((s) => s.upsertSession)
 
   const sessionsQuery = useQuery({
-    queryKey: ["agent-board", "sessions", projectId],
+    queryKey: queryKeys.agentBoard.projectSessions(projectId),
     queryFn: () => fetchProjectSessions(projectId),
     enabled: !!projectId,
   })
@@ -663,7 +664,7 @@ function ChatPanel({
     if (!opened) navigate(target, { replace: true })
   }, [navigate, projectId, sessionsQuery.data, urlSessionId])
   const boardTasksQuery = useQuery({
-    queryKey: ["agent-board", "board-tasks", projectId],
+    queryKey: queryKeys.agentBoard.boardTasks(projectId),
     queryFn: () => fetchBoardTasks(projectId),
     enabled: !!projectId,
     refetchInterval: 10_000,
@@ -678,7 +679,7 @@ function ChatPanel({
     if (!projectId) return
     const socket = getSocket()
     const projectIdNumber = Number(projectId)
-    const queryKey = ["agent-board", "board-tasks", projectId] as const
+    const queryKey = queryKeys.agentBoard.boardTasks(projectId)
     const applyTaskChange = (event: AgentBoardBoardTaskChangedEvent) => {
       if (event.project_id !== projectIdNumber || !event.task) return
       const changedTask = event.task
@@ -927,7 +928,7 @@ function ChatPanel({
               queryKey: ["agent-board", "project", targetProjectId],
               queryFn: () => fetchProject(String(targetProjectId)),
             }).catch(() => null)
-        queryClient.setQueryData<AgentBoardSession[]>(["agent-board", "sessions", targetProjectId], (prev) => {
+        queryClient.setQueryData<AgentBoardSession[]>(queryKeys.agentBoard.projectSessions(targetProjectId), (prev) => {
           const current = prev ?? []
           const newItem: AgentBoardSession = {
             id: 0,
@@ -944,7 +945,7 @@ function ChatPanel({
         })
         stashBridgePayload(sessionId, {})
         setActiveSession(sessionId)
-        void queryClient.invalidateQueries({ queryKey: ["agent-board", "sessions", targetProjectId] })
+        void queryClient.invalidateQueries({ queryKey: queryKeys.agentBoard.projectSessions(targetProjectId) })
         if (targetProjectId === projectId) {
           setActiveSessionId(sessionId)
         } else {
@@ -973,7 +974,7 @@ function ChatPanel({
         toast.error(error instanceof Error ? error.message : "删除对话失败")
         return
       }
-      void queryClient.invalidateQueries({ queryKey: ["agent-board", "sessions", targetProjectId] })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.agentBoard.projectSessions(targetProjectId) })
       if (targetProjectId === projectId && activeSessionId === sessionId) {
         setActiveSessionId(null)
       }
@@ -1146,7 +1147,7 @@ function ChatPanel({
         const updated = await sessionsApi.updateSession(sessionId, { intent: title })
         patchSession(sessionId, { intent: updated.intent, updated_at: updated.updated_at })
         queryClient.setQueryData<AgentBoardSession[]>(
-          ["agent-board", "sessions", String(targetProjectId)],
+          queryKeys.agentBoard.projectSessions(targetProjectId),
           (sessions) =>
             sessions?.map((session) =>
               session.session_id === sessionId ? { ...session, label: title } : session,
@@ -1302,7 +1303,7 @@ function ChatPanel({
                 taskProgressBanner={taskProgressBanner}
                 onTaskTitleChange={async (taskId, nextTitle) => {
                   await updateBoardTask(projectId, taskId, { title: nextTitle })
-                  void queryClient.invalidateQueries({ queryKey: ["agent-board", "board-tasks", projectId] })
+                  void queryClient.invalidateQueries({ queryKey: queryKeys.agentBoard.boardTasks(projectId) })
                 }}
                 scrollToStartKey={focus === "start" ? `${activeSession.session_id}:start` : null}
                 scrollToEntryKey={targetTurnId}
@@ -1310,7 +1311,7 @@ function ChatPanel({
                 initialDraftKey={initialChatDraftKey}
                 onTaskDescriptionChange={async (taskId, nextDescription) => {
                   await updateBoardTask(projectId, taskId, { description: nextDescription })
-                  void queryClient.invalidateQueries({ queryKey: ["agent-board", "board-tasks", projectId] })
+                  void queryClient.invalidateQueries({ queryKey: queryKeys.agentBoard.boardTasks(projectId) })
                 }}
                 surface="embedded"
                 leadingControls={leadingLayoutControls}
@@ -2887,7 +2888,7 @@ export function PublishPanel({ projectId }: { projectId: string }) {
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null)
 
   const sessionsQuery = useQuery({
-    queryKey: ["agent-board", "sessions", projectId],
+    queryKey: queryKeys.agentBoard.projectSessions(projectId),
     queryFn: () => fetchProjectSessions(projectId),
     enabled: !!projectId,
   })
@@ -3221,7 +3222,7 @@ export function ServicePanel({ projectId }: { projectId: string }) {
   )
 
   const sessionsQuery = useQuery({
-    queryKey: ["agent-board", "sessions", projectId],
+    queryKey: queryKeys.agentBoard.projectSessions(projectId),
     queryFn: () => fetchProjectSessions(projectId),
     enabled: !!projectId,
   })

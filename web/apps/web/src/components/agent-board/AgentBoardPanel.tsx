@@ -7,7 +7,7 @@ import {
   useChatStore,
   useSessionStore,
 } from "@/agent"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Popover, PopoverContent, PopoverTrigger } from "@blade-hq/ui/composites/popover"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   Archive,
@@ -31,6 +31,7 @@ import {
 import { eliteDesignStudioPath, isEliteDesignSession } from "@/lib/design-sessions"
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Link, useLocation } from "wouter"
+import { queryKeys } from "@/lib/query-keys"
 
 const API = "/api/agent-board"
 
@@ -716,7 +717,7 @@ export function AgentBoardPanel({
   const [dragOverColumnKey, setDragOverColumnKey] = useState<string | null>(null)
 
   const tasksQuery = useQuery({
-    queryKey: ["agent-board", "board-tasks", projectId],
+    queryKey: queryKeys.agentBoard.boardTasks(projectId),
     queryFn: () => fetchBoardTasks(projectId),
     enabled: !!projectId,
   })
@@ -943,7 +944,7 @@ export function AgentBoardPanel({
       agent_config_id?: number | null
     }) => createBoardTask(projectId, payload),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["agent-board", "board-tasks", projectId] })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.agentBoard.boardTasks(projectId) })
     },
   })
 
@@ -951,7 +952,7 @@ export function AgentBoardPanel({
     mutationFn: ({ taskId, payload }: { taskId: number; payload: Record<string, unknown> }) =>
       updateBoardTask(projectId, taskId, payload),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["agent-board", "board-tasks", projectId] })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.agentBoard.boardTasks(projectId) })
     },
   })
 
@@ -960,7 +961,7 @@ export function AgentBoardPanel({
       addBoardTaskComment(projectId, taskId, message),
     onSuccess: (_, variables) => {
       setCommentInput("")
-      void queryClient.invalidateQueries({ queryKey: ["agent-board", "board-tasks", projectId] })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.agentBoard.boardTasks(projectId) })
       void queryClient.invalidateQueries({
         queryKey: ["agent-board", "board-task-events", projectId, variables.taskId],
       })
@@ -971,7 +972,7 @@ export function AgentBoardPanel({
     if (!projectId) return
     const socket = getSocket()
     const projectIdNumber = Number(projectId)
-    const queryKey = ["agent-board", "board-tasks", projectId] as const
+    const queryKey = queryKeys.agentBoard.boardTasks(projectId)
     const applyTaskChange = (event: AgentBoardBoardTaskChangedEvent) => {
       if (event.project_id !== projectIdNumber || !event.task) return
       const changedTask = event.task
@@ -1231,7 +1232,7 @@ export function AgentBoardPanel({
         agent_config_id: assigneeType === "agent" && typeof selectedAgentId === "number" ? selectedAgentId : null,
       })
       closeTaskDetail()
-      void queryClient.invalidateQueries({ queryKey: ["agent-board", "board-tasks", projectId] })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.agentBoard.boardTasks(projectId) })
       return
     }
 
@@ -1256,7 +1257,7 @@ export function AgentBoardPanel({
       },
     })
     closeTaskDetail()
-    void queryClient.invalidateQueries({ queryKey: ["agent-board", "board-tasks", projectId] })
+    void queryClient.invalidateQueries({ queryKey: queryKeys.agentBoard.boardTasks(projectId) })
   }, [
     activeTaskCurrent,
     agentConfigs,

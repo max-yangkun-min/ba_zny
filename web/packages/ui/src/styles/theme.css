@@ -1,0 +1,68 @@
+/* Tailwind 主题映射：把 tokens.css 的变量注册成 Tailwind 主题值，并补上 shadcn 组件
+   依赖的变体。三个 Tailwind 入口（内置 Web、<blade-chat> 的 Shadow DOM、npm 包）都引这一份。
+
+   components.json 的 tailwind.css 指向本文件：shadcn CLI 以后装到带 cssVars 的组件时，
+   注入的内容会出现在这里的 diff 里。本项目的 token 是 HSL 三元组（hsl(var(--x)) 引用），
+   CLI 默认注入的 oklch 整色值与之冲突，出现时要改写进 tokens.css，不能原样留下。 */
+
+/* CLI 生成的组件用 data-open: / data-closed: 等变体，这些变体定义在 shadcn 包的这份样式里；
+   不引它，Radix 弹层的开合动效与选中态样式会静默失效。 */
+@import "shadcn/tailwind.css";
+
+/* dark: 跟 data-theme 走，不跟系统偏好：用户在产品里选的主题才算数。 */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+/* Register CSS variables as Tailwind theme values (v4)
+   so classes like bg-background, text-muted-foreground work
+   in streamdown, ai-elements, and other third-party components */
+@theme inline {
+  /* 本地字体（见 public/fonts/fonts.css）。DM Sans 无中文字形，西文用它；
+     中文优先用系统原生字体（Windows 雅黑 / macOS 苹方，带平台级 hinting，小字号更清晰），
+     系统缺失时再回退到本地 Noto Sans SC（离线兜底）。 */
+  --font-sans: "DM Sans", "PingFang SC", "Microsoft YaHei", "Hiragino Sans GB", "Noto Sans SC", system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, monospace;
+
+  /* 字号尺度整体上调一档：对齐参考项目 skill_registry 的视觉密度
+     （该项目 text-sm 主导 = 14px）。blade-agent 原本大量使用 text-xs，
+     对财务/法务/产品经理等非技术用户偏小。
+     xs: 12→14 / sm: 14→16 / base: 16→18 / lg: 18→20。text-xl 及以上保留 Tailwind 默认。 */
+  --text-xs: 0.875rem;
+  --text-xs--line-height: 1.25rem;
+  --text-sm: 1rem;
+  --text-sm--line-height: 1.5rem;
+  --text-base: 1.125rem;
+  --text-base--line-height: 1.75rem;
+  --text-lg: 1.25rem;
+  --text-lg--line-height: 1.875rem;
+
+  --color-background: hsl(var(--background));
+  --color-foreground: hsl(var(--foreground));
+  --color-card: hsl(var(--card));
+  --color-card-foreground: hsl(var(--card-foreground));
+  --color-popover: hsl(var(--popover));
+  --color-popover-foreground: hsl(var(--popover-foreground));
+  --color-primary: hsl(var(--primary));
+  --color-primary-foreground: hsl(var(--primary-foreground));
+  --color-secondary: hsl(var(--secondary));
+  --color-secondary-foreground: hsl(var(--secondary-foreground));
+  --color-muted: hsl(var(--muted));
+  --color-muted-foreground: hsl(var(--muted-foreground));
+  --color-accent: hsl(var(--accent));
+  --color-accent-foreground: hsl(var(--accent-foreground));
+  --color-destructive: hsl(var(--destructive));
+  --color-destructive-foreground: hsl(var(--destructive-foreground));
+  --color-border: hsl(var(--border));
+  --color-input: hsl(var(--input));
+  --color-ring: hsl(var(--ring));
+  --color-sidebar: hsl(var(--sidebar));
+  --color-sidebar-foreground: hsl(var(--sidebar-foreground));
+  --color-sidebar-bg: hsl(var(--sidebar-bg));
+  --color-sidebar-border: hsl(var(--sidebar-border));
+  --color-sidebar-item-hover: hsl(var(--sidebar-item-hover));
+  --color-sidebar-item-active: hsl(var(--sidebar-item-active));
+  --color-header-bg: hsl(var(--header-bg));
+  --radius-sm: calc(var(--radius) - 0.125rem);
+  --radius-md: var(--radius);
+  --radius-lg: calc(var(--radius) + 0.125rem);
+  --radius-xl: calc(var(--radius) + 0.25rem);
+}

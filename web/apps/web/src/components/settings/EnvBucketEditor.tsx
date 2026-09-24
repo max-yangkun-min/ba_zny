@@ -1,4 +1,4 @@
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@blade-hq/ui/composites/tooltip"
 import { Eye, EyeOff, HelpCircle, Loader2, Plus, Trash2 } from "lucide-react"
 import { useCallback, useMemo, useState } from "react"
 

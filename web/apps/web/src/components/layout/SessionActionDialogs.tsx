@@ -9,7 +9,7 @@ import { DEFAULT_REPLAY_SPEED } from "@blade-hq/agent-client"
 import { Check, Copy, Link2, Loader2, Play, Rocket, Star } from "lucide-react"
 import { useCallback, useEffect, useState } from "react"
 import { toast } from "sonner"
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
 import { createSkillExtractionSession } from "./session-action-requests"
 
 const CONTEXT_INLINE_THRESHOLD = 200

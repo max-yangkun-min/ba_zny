@@ -2,12 +2,9 @@ import * as Sentry from "@sentry/react"
 import { LayoutType, type SessionInfo } from "@/agent"
 import { useOpenSessionFileQuery } from "@/components/session/use-open-session-file-query"
 import { CenterPanel } from "../components/layout/CenterPanel"
-import { ChatOnlyLayout } from "./ChatOnlyLayout"
-import { ChatPreviewLayout } from "./ChatPreviewLayout"
 import { DefaultLayout } from "./DefaultLayout"
 import { SkillEditorLayout } from "./SkillEditorLayout"
 import { SolutionGenerateLayout } from "./SolutionGenerateLayout"
-import { BladeCoaLayout } from "./blade-coa-layout/BladeCoaLayout"
 import { DynamicSolutionLayout } from "./dynamic-solution-layout/DynamicSolutionLayout"
 import { SolutionAppWorkspace } from "./solution-app/SolutionAppWorkspace"
 
@@ -40,22 +37,6 @@ export function SolutionRuntimeLayout({
   }
   if (layoutType === LayoutType.SkillEditor) {
     return <SkillEditorLayout sessionId={sessionId} initialMessage={session.solution?.initial_message} />
-  }
-  if (layoutType === LayoutType.BladeCoa && session.solution) {
-    return (
-      <BladeCoaLayout
-        sessionId={sessionId}
-        solution={session.solution}
-        solutionRef={session.solution_ref}
-        canonicalSolutionId={solutionId}
-      />
-    )
-  }
-  if (layoutType === LayoutType.ChatPreview && session.solution) {
-    return <ChatPreviewLayout session={session} sessionId={sessionId} solution={session.solution} />
-  }
-  if (layoutType === LayoutType.ChatOnly) {
-    return <ChatOnlyLayout session={session} sessionId={sessionId} />
   }
   if (layoutType === LayoutType.SolutionApp && session.solution) {
     return <SolutionAppWorkspace sessionId={sessionId} session={session} solution={session.solution} />

@@ -3,6 +3,7 @@ import { eliteDesignStudioPath, isEliteDesignSession } from "@/lib/design-sessio
 import { useQuery } from "@tanstack/react-query"
 import { ArrowUpRight, CheckCircle2, Loader2, MessageSquare, User } from "lucide-react"
 import { useLocation } from "wouter"
+import { queryKeys } from "@/lib/query-keys"
 
 const API = "/api/agent-board"
 
@@ -53,7 +54,7 @@ export function MyTodosView({
 }) {
   const [, navigate] = useLocation()
   const tasksQuery = useQuery({
-    queryKey: ["agent-board", "board-tasks", projectId],
+    queryKey: queryKeys.agentBoard.boardTasks(projectId),
     queryFn: () => fetchTasks(projectId),
     enabled: Boolean(projectId),
   })

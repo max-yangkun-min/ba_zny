@@ -1,5 +1,5 @@
 import { sessionsApi, useAuthStore } from "@/agent"
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
 import type {
   GlobalSearchFileResult,
   GlobalSearchResultItem,

@@ -26,7 +26,6 @@ function LayoutBadge({ layout }: { layout: string }) {
   const colors: Record<string, string> = {
     default: "bg-blue-500/15 text-blue-400 border-blue-500/25",
     "solution-editor": "bg-purple-500/15 text-purple-400 border-purple-500/25",
-    "blade-coa": "bg-orange-500/15 text-orange-400 border-orange-500/25",
   }
   const cls = colors[layout] || "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))] border-[hsl(var(--border))]"
   return (

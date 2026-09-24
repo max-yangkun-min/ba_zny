@@ -17,6 +17,7 @@ import {
   type ResourceItem,
   type SkillInfoResources,
 } from "./solution-utils"
+import { queryKeys } from "@/lib/query-keys"
 
 type SolutionLeftPanelProps = {
   sessionId: string
@@ -32,7 +33,7 @@ export function SolutionLeftPanel({ sessionId }: SolutionLeftPanelProps) {
 
   // Fetch skill-info to check which resources are already added
   const { data: skillInfo } = useQuery({
-    queryKey: ["sessions", sessionId, "skill-info"],
+    queryKey: queryKeys.sessions.skillInfo(sessionId),
     queryFn: async () => {
       const response = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/skill-info`)
       return response as {
@@ -115,7 +116,7 @@ export function SolutionLeftPanel({ sessionId }: SolutionLeftPanelProps) {
         body: JSON.stringify(resourceData),
       })
 
-      queryClient.invalidateQueries({ queryKey: ["sessions", sessionId, "skill-info"] })
+      queryClient.invalidateQueries({ queryKey: queryKeys.sessions.skillInfo(sessionId) })
       setSelectedResource(null)
     } catch (error) {
       console.error("Failed to add resource:", error)

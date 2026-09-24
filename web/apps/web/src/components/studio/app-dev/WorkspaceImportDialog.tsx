@@ -1,5 +1,5 @@
 import { apiFetchResponse } from "@/agent"
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
 import { useQuery } from "@tanstack/react-query"
 import { ChevronRight, Folder, FolderOpen, GitBranch, Loader2, Upload, X } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"

@@ -9,7 +9,8 @@
  *   - 布局变量：按 README 说明的写法（内嵌 <style> 对 .blade-chat / 对应锚点写规则）覆盖，
  *     对应区块的尺寸随之改变。
  *
- * 只在浅色主题下验证：深色主题下元素上的覆盖不生效，是已登记的待修问题（#3059）。
+ * 「每个颜色变量都有消费者」在浅色主题下逐个验证；深色主题另有一条用例，验证元素上的
+ * 覆盖在深色下同样生效（#3059 之前深色 token 声明在 Shadow DOM 内部元素上，会盖掉覆盖）。
  *
  * README 里另外提到的 `--radius`、`--input`、`--destructive-foreground` 不在冻结范围：
  * README 明确写了 SDK 自带界面不消费它们，改动不影响 SDK 外观，只是随主题一起声明、
@@ -368,9 +369,100 @@ test("契约·CSS 变量：--blade-chat-pin-spacer 覆盖后，消息区底部�
     .toBe(53)
 })
 
-// --blade-chat-input-top-border 目前没有可观察的消费者，暂不断言（清单同步断言仍包含它）：
-// 它唯一的消费点 `.blade-chat-input { border-top: var(--blade-chat-input-top-border, …) }`
-// 被同一元素上 Tailwind 的 `border-t` 工具类覆盖；而 `border-t` 的线型取自
-// `--tw-border-style`，这个变量靠 @property 注册，@property 在 Shadow DOM 里不生效，
-// 结果 <blade-chat> 里输入区上边框（以及其他 Tailwind border 工具类的边框）线型为 none、
-// 宽度为 0，覆盖这个变量看不到任何变化。修好后应在这里补上对应用例。
+/** 某个 part 的边框计算样式（上边）。 */
+function partBorder(page: Page, id: string, part: string) {
+  return page.evaluate(
+    ([elementId, name]) => {
+      const node = document.getElementById(elementId)?.shadowRoot?.querySelector(`[part~="${name}"]`)
+      if (!node) return null
+      const style = getComputedStyle(node)
+      return { width: style.borderTopWidth, style: style.borderTopStyle, color: style.borderTopColor }
+    },
+    [id, part] as const,
+  )
+}
+
+test("契约·CSS 变量：Tailwind 边框与阴影在 Shadow DOM 里可见（输入区上边框、输入框卡片、用户气泡、弹出层）", async ({ page }) => {
+  // #3080：Tailwind 的 border / shadow / ring 工具类都靠 @property 注册的 --tw-* 变量，
+  // @property 在 Shadow DOM 里不生效，曾导致 <blade-chat> 里所有 Tailwind 边框线型为 none、阴影消失。
+  await openPage(page)
+  await mount(page, "borders")
+  await sendAndSettle(page, "borders", "边框", "echo: 边框")
+
+  for (const part of ["input", "input-inner", "user-bubble"]) {
+    const border = await partBorder(page, "borders", part)
+    expect(border?.style, part).toBe("solid")
+    expect(Number.parseFloat(border?.width ?? "0"), part).toBeGreaterThan(0)
+  }
+  // 会话插件列表是带 shadow-lg 的弹出层
+  await page.locator("#borders").getByRole("button", { name: /插件/ }).first().click()
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        Array.from(document.getElementById("borders")?.shadowRoot?.querySelectorAll("*") ?? []).some(
+          (node) => getComputedStyle(node).boxShadow !== "none",
+        ),
+      ),
+    )
+    .toBe(true)
+})
+
+test("契约·CSS 变量：--blade-chat-input-top-border 在元素上覆盖后，输入区上边框随之改变", async ({ page }) => {
+  await openPage(page)
+  await mount(page, "custom")
+  await mount(page, "plain")
+  await page.addStyleTag({ content: "#custom { --blade-chat-input-top-border: 3px dashed rgb(1, 2, 3); }" })
+
+  await expect.poll(() => partBorder(page, "custom", "input")).toEqual({
+    width: "3px",
+    style: "dashed",
+    color: "rgb(1, 2, 3)",
+  })
+  const plain = await partBorder(page, "plain", "input")
+  expect(plain?.style).toBe("solid")
+  expect(plain?.width).toBe("1px")
+})
+
+test("契约·CSS 变量：深色主题下在元素上覆盖颜色变量，Shadow DOM 内同样随之变色", async ({ page }) => {
+  await openPage(page)
+  await mount(page, "dark", { theme: "dark" })
+  await sendAndSettle(page, "dark", "深色", "echo: 深色")
+
+  const override = await page.evaluate((value) => {
+    const probe = document.createElement("div")
+    probe.style.color = `hsl(${value})`
+    document.body.appendChild(probe)
+    const resolved = getComputedStyle(probe).color
+    probe.remove()
+    return resolved
+  }, OVERRIDE_HSL)
+  const pick = () =>
+    page.evaluate(() => {
+      const root = document.getElementById("dark")?.shadowRoot
+      const style = (part: string) => {
+        const node = root?.querySelector(`[part~="${part}"]`)
+        return node ? getComputedStyle(node) : null
+      }
+      return {
+        background: style("root")?.backgroundColor,
+        foreground: style("root")?.color,
+        userBubble: style("user-bubble")?.backgroundColor,
+        inputBorder: style("input")?.borderTopColor,
+      }
+    })
+
+  const before = await pick()
+  // 前提：确实是深色主题，且各区块本来不是覆盖色
+  expect(Object.values(before)).not.toContain(override)
+  const tag = await page.addStyleTag({
+    content: `#dark { --background: ${OVERRIDE_HSL}; --foreground: ${OVERRIDE_HSL}; --user-msg-bg: ${OVERRIDE_HSL}; --border: ${OVERRIDE_HSL}; }`,
+  })
+  await expect.poll(pick).toEqual({
+    background: override,
+    foreground: override,
+    userBubble: override,
+    inputBorder: override,
+  })
+  await tag.evaluate((node) => node.remove())
+  await expect.poll(pick).toEqual(before)
+})

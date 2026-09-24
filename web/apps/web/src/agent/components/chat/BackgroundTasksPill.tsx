@@ -1,6 +1,6 @@
 import { ChevronDown, EyeOff, FileText, Square, Terminal } from "lucide-react"
 import { useMemo, useState } from "react"
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
 import { getBackgroundTask } from "../../api/sessions"
 import { useBackgroundTasks } from "../../hooks/use-background-tasks"
 import { cn } from "@/lib/utils"

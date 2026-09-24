@@ -1,0 +1,31 @@
+/* 普通文档（内置 Web、浏览器插件侧栏）的 token 挂载点。取值见 tokens.css。 */
+@import "./tokens.css";
+
+:root,
+[data-theme="light"] {
+  @apply blade-theme-light;
+}
+
+[data-theme="dark"] {
+  @apply blade-theme-dark;
+}
+
+:root {
+  @apply blade-motion;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    @apply blade-motion-reduced;
+  }
+}
+
+/* 原生表单控件的选中色。不设的话 accent-color 走浏览器默认蓝，在整套中性
+   配色里就成了全站唯一一处对不上的颜色——复选框、单选框、range 都会中招，
+   而且不会有任何报错。 */
+input[type="checkbox"],
+input[type="radio"],
+input[type="range"],
+progress {
+  accent-color: hsl(var(--primary));
+}

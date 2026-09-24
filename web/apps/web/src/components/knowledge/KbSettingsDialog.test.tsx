@@ -9,7 +9,7 @@ vi.mock("@/agent/api/registry", () => ({
 }))
 // Radix 的 Dialog 走 portal，renderToStaticMarkup 拿不到里面的内容（会静默渲染成空串）。
 // 换成直通的壳，被测的仍是弹窗自己的条件渲染。
-vi.mock("@/components/ui/dialog", () => {
+vi.mock("@blade-hq/ui/composites/dialog", () => {
   const Passthrough = ({ children }: { children?: React.ReactNode }) => <div>{children}</div>
   return {
     Dialog: Passthrough,

@@ -12,7 +12,7 @@ import {
   type NavTabDef,
   type NavTabOpenMode,
 } from "@/lib/nav-tabs"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Popover, PopoverContent, PopoverTrigger } from "@blade-hq/ui/composites/popover"
 import { cn } from "@/lib/utils"
 
 interface NavConfigResponse {

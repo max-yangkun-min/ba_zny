@@ -5,7 +5,7 @@ import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
-} from "@/components/ui/collapsible"
+} from "@blade-hq/ui/components/collapsible"
 import { cn } from "@/lib/utils"
 import { cjk } from "@streamdown/cjk"
 import { math } from "@streamdown/math"
@@ -27,7 +27,7 @@ import { Streamdown } from "streamdown"
 
 import { Shimmer } from "./shimmer"
 import { CardCodeBlock } from "../card/CardCodeBlock"
-import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { Dialog, DialogClose, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
 
 interface ReasoningContextValue {
   isStreaming: boolean

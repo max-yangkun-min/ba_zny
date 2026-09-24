@@ -14,7 +14,7 @@ import {
   DialogContent,
   DialogDescription,
   DialogTitle,
-} from "@/components/ui/dialog"
+} from "@blade-hq/ui/composites/dialog"
 import type {
   SessionStats,
   SessionStatsGroup,

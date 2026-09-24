@@ -10,18 +10,60 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"gopkg.in/yaml.v3"
 )
 
 var exportSolutionLayoutTypes = map[string]struct{}{
-	"default": {}, "skill-editor": {}, "blade-coa": {}, "chat-preview": {},
-	"chat-only": {}, "solution-app": {}, "custom": {},
+	"default": {}, "skill-editor": {}, "solution-app": {}, "custom": {},
 	"solution-editor": {}, "solution-editor2": {},
+}
+
+// removedSolutionLayoutTypes are layouts whose frontend was removed (#3059).
+// Existing Solutions may still declare them; they are treated as "default"
+// with a warning instead of being rejected, matching REMOVED_LAYOUT_TYPES in
+// host/src/blade_agent/host/solutions/manifest.py.
+var removedSolutionLayoutTypes = map[string]struct{}{
+	"blade-coa": {}, "chat-preview": {}, "chat-only": {},
+}
+
+// warnedRemovedLayouts keeps the session-detail projection from logging the
+// same removed layout on every request: one warning per value per process.
+var warnedRemovedLayouts sync.Map
+
+// fallbackRemovedLayout maps a removed layout to "default". Both the export
+// validation and the session-detail projection (normalizedLayout) use it, so
+// every Go path that reads a manifest layout_type falls back the same way.
+func fallbackRemovedLayout(layout string) (string, bool) {
+	if _, removed := removedSolutionLayoutTypes[layout]; removed {
+		return "default", true
+	}
+	return layout, false
+}
+
+func warnRemovedLayoutOnce(layout string) {
+	if _, seen := warnedRemovedLayouts.LoadOrStore(layout, struct{}{}); !seen {
+		log.Printf("solution manifest: layout_type %q is removed, treated as default", layout)
+	}
+}
+
+// normalizeSnapshotLayoutType is the single place that decides whether a
+// manifest layout_type is accepted for export. Removed layouts fall back to "default".
+func normalizeSnapshotLayoutType(layout, label string) (string, error) {
+	if fallback, removed := fallbackRemovedLayout(layout); removed {
+		log.Printf("solution snapshot: %s layout_type %q is removed, treated as default", label, layout)
+		return fallback, nil
+	}
+	if _, ok := exportSolutionLayoutTypes[layout]; !ok {
+		return "", fmt.Errorf("%s has unsupported layout_type %q", label, layout)
+	}
+	return layout, nil
 }
 
 // validateExportSolutionSnapshot verifies the files that the import path uses
@@ -97,8 +139,8 @@ func validateExportSolutionSnapshot(source ExportSource, session sessions.Sessio
 	if err != nil {
 		return err
 	}
-	if _, ok := exportSolutionLayoutTypes[layout]; !ok {
-		return fmt.Errorf("solution.yaml has unsupported layout_type %q", layout)
+	if _, err := normalizeSnapshotLayoutType(layout, "solution.yaml"); err != nil {
+		return err
 	}
 	if mode, ok := optionalSnapshotString(manifest, "initial_mode"); ok && mode != "planning" && mode != "executing" {
 		return fmt.Errorf("solution.yaml has unsupported initial_mode %q", mode)
@@ -464,8 +506,8 @@ func validateSnapshotOptionalFields(value map[string]any, label string, solution
 		}
 		layout = strings.TrimSpace(layout)
 		if layout != "" {
-			if _, allowed := exportSolutionLayoutTypes[layout]; !allowed {
-				return fmt.Errorf("%s has unsupported layout_type %q", label, layout)
+			if _, err := normalizeSnapshotLayoutType(layout, label); err != nil {
+				return err
 			}
 		}
 	}

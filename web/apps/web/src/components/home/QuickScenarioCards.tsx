@@ -46,7 +46,7 @@ import {
 } from "lucide-react"
 import type { CSSProperties } from "react"
 import { useEffect, useMemo, useRef, useState } from "react"
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
 
 interface QuickScenarioCardsProps {
   onSelectScenarioPrompt: (prompt: string) => void

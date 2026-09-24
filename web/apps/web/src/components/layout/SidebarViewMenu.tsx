@@ -1,11 +1,11 @@
 import { Filter, Folder, FolderClosed, ListFilter, Plus, SlidersHorizontal } from "lucide-react"
-import { usePortalContainer } from "@/lib/portal-container"
+import { usePortalContainer } from "@blade-hq/ui/lib/overlay-container"
 import type { SidebarDisplay, SidebarView } from "@/stores/sidebar-view-store"
 import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuSub, DropdownMenuPortal,
   DropdownMenuSubTrigger, DropdownMenuSubContent, DropdownMenuCheckboxItem,
   DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuItem,
-} from "../ui/dropdown-menu"
+} from "@blade-hq/ui/composites/dropdown-menu"
 
 export function SidebarViewMenu({ view, onChange, allExpanded, onToggleGroups, onCreateGroup }: {
   view: SidebarView

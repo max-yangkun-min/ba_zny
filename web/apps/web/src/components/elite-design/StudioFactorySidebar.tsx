@@ -14,6 +14,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
 import { toast } from "sonner"
 import { useLocation } from "wouter"
+import { queryKeys } from "@/lib/query-keys"
 
 /**
  * 专业设计工作台左侧的软件工厂侧栏。
@@ -64,7 +65,7 @@ export function StudioFactorySidebar({
       : (projects ?? []).find((item) => item.id === candidateProjectId)
   const projectId = project?.id
   const { data: sessions, isPending: sessionsPending } = useQuery({
-    queryKey: ["agent-board", "sessions", String(projectId)],
+    queryKey: queryKeys.agentBoard.projectSessions(projectId),
     queryFn: () => fetchProjectSessions(projectId as number),
     enabled: projectId !== undefined,
   })
@@ -106,7 +107,7 @@ export function StudioFactorySidebar({
         void deleteProjectSession(targetProjectId, targetSessionId)
           .then(() =>
             queryClient.invalidateQueries({
-              queryKey: ["agent-board", "sessions", String(targetProjectId)],
+              queryKey: queryKeys.agentBoard.projectSessions(targetProjectId),
             }),
           )
           .catch((error) => {

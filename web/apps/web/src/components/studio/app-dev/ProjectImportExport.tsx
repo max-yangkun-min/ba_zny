@@ -1,7 +1,7 @@
 import { Check, ChevronRight, Download, Folder, FolderOpen, Loader2, Upload, X } from "lucide-react"
 import { useCallback, useEffect, useState } from "react"
 import { apiFetchResponse, getBaseUrl } from "@/agent"
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
 
 const API = "/api/agent-board"
 

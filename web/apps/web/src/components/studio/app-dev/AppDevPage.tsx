@@ -12,9 +12,9 @@ import {
   type ComposerAttachment,
 } from "@/agent/components/chat"
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@blade-hq/ui/composites/dropdown-menu"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@blade-hq/ui/composites/select"
 import { FactoryWorkspaceSidebar } from "@/components/agent-board/FactoryWorkspaceSidebar"
 import { MobileFactoryPanelDrawer } from "@/components/mobile/factory/MobileFactoryPanelDrawer"
 import {
@@ -81,6 +81,7 @@ import { type FormEvent, type ReactNode, useCallback, useEffect, useMemo, useRef
 import { flushSync } from "react-dom"
 import { toast } from "sonner"
 import { useLocation, useRoute } from "wouter"
+import { queryKeys } from "@/lib/query-keys"
 
 const APP_DEV_SOLUTION_ID = "app-dev"
 const API = "/api/agent-board"
@@ -166,11 +167,16 @@ function toTask(raw: unknown): AppDevTask | null {
   }
 }
 
-async function fetchProjectTasks(projectId: number): Promise<AppDevTask[]> {
+/** 与看板页共用 board-tasks 缓存：缓存里存接口原样返回的数组，这里的精简形状由 select 派生。 */
+async function fetchProjectTasks(projectId: number): Promise<unknown[]> {
   const resp = await apiFetchResponse(`${API}/projects/${projectId}/board-tasks`)
   if (!resp.ok) return []
   const data: unknown = await resp.json()
-  return Array.isArray(data) ? data.map(toTask).filter((item): item is AppDevTask => Boolean(item)) : []
+  return Array.isArray(data) ? data : []
+}
+
+function selectProjectTasks(data: unknown[]): AppDevTask[] {
+  return data.map(toTask).filter((item): item is AppDevTask => Boolean(item))
 }
 
 async function fetchProjectSessions(projectId: number): Promise<AppDevProjectSession[]> {
@@ -822,8 +828,9 @@ export function AppDevPage() {
   )
   const taskQueries = useQueries({
     queries: projects.map((project) => ({
-      queryKey: ["agent-board", "tasks", project.id],
+      queryKey: queryKeys.agentBoard.boardTasks(project.id),
       queryFn: () => fetchProjectTasks(project.id),
+      select: selectProjectTasks,
       enabled: projects.length > 0,
     })),
   })
@@ -1130,7 +1137,7 @@ export function AppDevPage() {
                   "executing",
                 )
                 queryClient.setQueryData<AppDevProjectSession[]>(
-                  ["agent-board", "sessions", String(projectId)],
+                  queryKeys.agentBoard.projectSessions(projectId),
                   (current) => [
                     {
                       id: 0,
@@ -1147,7 +1154,7 @@ export function AppDevPage() {
                 )
                 navigate(`/p/${projectId}/chat/${sessionId}?focus=start`)
                 void queryClient.invalidateQueries({
-                  queryKey: ["agent-board", "sessions", String(projectId)],
+                  queryKey: queryKeys.agentBoard.projectSessions(projectId),
                 })
               } catch (error) {
                 toast.error(error instanceof Error ? error.message : "创建项目对话失败")
@@ -1162,7 +1169,7 @@ export function AppDevPage() {
                 updated_at: updated.updated_at,
               })
               queryClient.setQueryData<AppDevProjectSession[]>(
-                ["agent-board", "sessions", String(projectId)],
+                queryKeys.agentBoard.projectSessions(projectId),
                 (sessions) =>
                   sessions?.map((session) =>
                     session.session_id === sessionId ? { ...session, label: title } : session,
@@ -1177,7 +1184,7 @@ export function AppDevPage() {
                 return
               }
               await queryClient.invalidateQueries({
-                queryKey: ["agent-board", "sessions", String(projectId)],
+                queryKey: queryKeys.agentBoard.projectSessions(projectId),
               })
             }}
           >
@@ -3238,7 +3245,7 @@ function ProjectInfoDialog({ project, onClose }: { project: AppDevProject; onClo
   const [showBoardSessions, setShowBoardSessions] = useState(false)
 
   const sessionsQuery = useQuery({
-    queryKey: ["agent-board", "sessions", project.id],
+    queryKey: queryKeys.agentBoard.projectSessions(project.id),
     queryFn: () => fetchProjectSessions(project.id),
   })
 

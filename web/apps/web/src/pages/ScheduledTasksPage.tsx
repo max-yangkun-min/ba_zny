@@ -25,8 +25,8 @@ import {
 import { Fragment, useMemo, useState } from "react"
 import { toast } from "sonner"
 import { useLocation } from "wouter"
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../components/ui/collapsible"
-import { Dialog, DialogContent, DialogTitle } from "../components/ui/dialog"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@blade-hq/ui/components/collapsible"
+import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
 import { UnifiedShell } from "../components/layout/UnifiedShell"
 import { useSidebarPreference } from "../components/layout/use-sidebar-preference"
 

@@ -16,6 +16,9 @@ import { makeFakeClient, makeTurn } from "./helpers"
  * 已核可的改动（issue #2739，样式契约）：元素上多了 `blade-chat-*` 语义锚点与同名的
  * `part` 属性，输入框的发送/停止按钮外面套了一层 `.blade-chat-input-toolbar`
  * 容器——这些都不改元素层级与布局，只让接入方能选中它们。
+ *
+ * 已核可的改动（#3080）：`.blade-chat-input` 去掉 `border-t` 工具类，上边框改由 style.css
+ * 读 `--blade-chat-input-top-border` 的那条规则给（外观不变，接入方覆盖这个变量才看得见）。
  */
 describe("智能体模式的 DOM 兼容基线", () => {
   const turns = [

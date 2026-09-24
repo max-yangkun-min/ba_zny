@@ -2,7 +2,7 @@ import { userProfileApi, type UserProfile } from "@/agent"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Loader2, RefreshCw } from "lucide-react"
 import { type ReactNode, useState } from "react"
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
 import {
   createUserProfileFormValue,
   serializeUserProfileForm,

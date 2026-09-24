@@ -15,7 +15,7 @@ import {
   isBrowserUnavailableError,
   nextBrowserPollDelayMs,
 } from "@/components/browser/browser-probe"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Popover, PopoverContent, PopoverTrigger } from "@blade-hq/ui/composites/popover"
 import * as AlertDialog from "@radix-ui/react-alert-dialog"
 import { ArrowRight, ChevronDown, Loader2 } from "lucide-react"
 import { useEffect, useRef, useState } from "react"

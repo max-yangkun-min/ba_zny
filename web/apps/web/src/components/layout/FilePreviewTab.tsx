@@ -3,7 +3,7 @@ import { FolderTree, Monitor, Pin } from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { Panel, PanelGroup } from "react-resizable-panels"
 import { ResizeHandle } from "./ResizeHandle"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Popover, PopoverContent, PopoverTrigger } from "@blade-hq/ui/composites/popover"
 import { PreviewPanel } from "../preview/PreviewPanel"
 import { WorkspaceFilesPanel } from "../workspace/WorkspaceFilesPanel"
 

@@ -19,6 +19,7 @@ import { FlowView as SkillVisualization } from "../skill-editor/FlowView"
 import { TextEditor } from "../editor/TextEditor"
 import { SkillTestPanel } from "./SkillTestPanel"
 import { useSkillCreatorStore } from "../../stores/skill-creator-store"
+import { queryKeys } from "@/lib/query-keys"
 
 const EMPTY_MESSAGES: never[] = []
 
@@ -85,7 +86,7 @@ export function SkillCreatorPanel() {
   // 当左面板切到 "SKILL 测试" tab 时，TextEditor 也跟着切到测试 session
   // 的工作区，文件点击预览才能正确显示。
   const { data: skillInfo } = useQuery({
-    queryKey: ["sessions", activeSessionId, "skill-info"],
+    queryKey: queryKeys.sessions.skillInfo(activeSessionId),
     queryFn: async () => {
       const response = await apiFetch(
         `/api/sessions/${encodeURIComponent(activeSessionId!)}/skill-info`,

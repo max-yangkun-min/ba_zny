@@ -136,13 +136,32 @@ def test_solution_manifest_loads_preview(tmp_path: Path) -> None:
     assert manifest.preview == {"url": "https://example.com/app", "title": "业务看板"}
 
 
-def test_solution_manifest_allows_chat_only_layout(tmp_path: Path) -> None:
+@pytest.mark.parametrize("removed", ["blade-coa", "chat-preview", "chat-only"])
+def test_removed_layout_falls_back_to_default_with_warning(
+    tmp_path: Path, removed: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    # 已下线的布局不能让已有 Solution 打不开：Solution 与角色两级都回落 default 并记警告。
     solution_dir = tmp_path / "demo"
-    _write_manifest(solution_dir, "layout_type: chat-only")
+    _write_manifest(solution_dir, f"layout_type: {removed}")
+    role_yaml = solution_dir / "roles" / "default" / "role.yaml"
+    role_yaml.write_text(
+        f"id: default\nname: Default\nversion: 0.1.0\nlayout_type: {removed}\n",
+        encoding="utf-8",
+    )
 
-    manifest = load_manifest(solution_dir)
+    with caplog.at_level("WARNING", logger="blade_agent.host.solutions.manifest"):
+        manifest = load_manifest(solution_dir)
+        role = load_role_manifest(solution_dir / "roles" / "default")
 
-    assert manifest.layout_type == "chat-only"
+    assert manifest.layout_type == "default"
+    assert role.layout_type == "default"
+    assert sum(removed in record.getMessage() for record in caplog.records) == 2
+
+    # 宽松读取（用户 Solution）走同一个回落
+    lenient = load_user_solution_lenient(solution_dir)
+    assert lenient is not None
+    assert lenient.layout_type == "default"
+    assert all(role.layout_type in (None, "default") for role in lenient.roles)
 
 
 def test_solution_manifest_rejects_non_boolean_skill_tools_enabled(tmp_path: Path) -> None:

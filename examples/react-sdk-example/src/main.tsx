@@ -2,7 +2,7 @@ import { BladeClient } from "@blade-hq/agent-client"
 import { BladeProvider } from "@blade-hq/agent-react"
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
-import "@blade-hq/agent-react/style.css"
+import "@blade-hq/agent-react/style.full.css"
 import "./app.css"
 import { App } from "./App"
 

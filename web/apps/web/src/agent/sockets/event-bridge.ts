@@ -2,7 +2,6 @@ import type { BladeClient } from "@blade-hq/agent-client"
 import { isAgentBrowserShutdownToolCall, isAgentBrowserToolCall } from "../lib/agent-browser-command"
 import { classifyAgentComputerLaunchOutcome, isAgentComputerToolCall } from "../lib/agent-computer-command"
 import { isAppMirrorPopupOpen } from "../../components/app-mirror/popup-registry"
-import { contentPreview } from "../lib/chat"
 import { dispatchBladeBridge, postToParent } from "../lib/parent-bridge"
 import { revealWorkspaceArtifact } from "../lib/artifact-reveal"
 import { resolveTextPreviewType, toSessionRelativeFilePath } from "../lib/session-file-preview"
@@ -29,7 +28,6 @@ import { useAuthStore } from "../stores/auth-store"
 import { useCardStateStore } from "../stores/card-state-store"
 import { useChatStore } from "../stores/chat-store"
 import { useConnectionStore } from "../stores/connection-store"
-import { useRuntimeStore } from "../stores/runtime-store"
 import {
   extractAskAnswers,
   rememberCreatedSessionListRefresh,
@@ -38,7 +36,6 @@ import {
   useSessionStore,
 } from "../stores/session-store"
 import { useGisStore } from "../stores/gis-store"
-import { useTaskStore } from "../stores/task-store"
 import { useUiBridgeStore } from "../stores/ui-bridge-store"
 import { type PreviewTarget, useUiStore } from "../stores/ui-store"
 import {
@@ -53,6 +50,7 @@ import {
   type TaskNotifyKind,
 } from "./task-notification"
 import { isPlanUpdateTool, parsePlanUpdate } from "../components/chat/PlanUpdateBlock"
+import { queryKeys } from "@/lib/query-keys"
 
 type QueryClientLike = {
   invalidateQueries: (
@@ -1011,6 +1009,9 @@ export class AgentSocket {
         this._applyDesiredStreamTokens(sessionId)
         this.recentChatEndAt.set(sessionId, Date.now())
         invalidateContextStats(sessionId)
+        // 每轮结束都可能多出一个检查点；回溯 / 分支弹层可能刚关，查询没有观察者，
+        // 只靠 staleTime 判断新鲜会在 30 秒内拿到旧树。这里标记失效，下次打开时重拉。
+        invalidateSessionCheckpoints(sessionId)
         if (!data?.queued) {
           const session = useSessionStore
             .getState()
@@ -1042,31 +1043,6 @@ export class AgentSocket {
             void this._syncSessionTurnsFromHistory(sessionId)
           }
         }
-        useRuntimeStore.getState().addEvent(sessionId, {
-          type: "chat:end",
-          title:
-            status === "paused"
-              ? "Waiting for input"
-              : status === "interrupted"
-              ? "运行已中断"
-              : status === "failed"
-                ? "Run failed"
-                : "Run completed",
-          status:
-            status === "paused"
-              ? "info"
-              : status === "interrupted" || status === "failed"
-                ? "error"
-                : "done",
-          detail:
-            status === "paused"
-              ? "Paused for user input"
-              : status === "interrupted"
-              ? "用户已中断"
-              : status === "failed"
-                ? "Streaming failed"
-                : "Streaming finished",
-        })
 
         // Only the main chat run's two actionable terminal states notify users.
         // Queue acknowledgements and replayed terminal events are not new completions.
@@ -1090,13 +1066,6 @@ export class AgentSocket {
       this._handleCaptureStopped(data)
     })
 
-    s.on("task:updated", (data: { tasks: unknown[]; session_id?: string }) => {
-      const sessionId = this._resolveSessionId(data)
-      if (sessionId) {
-        useTaskStore.getState().setTasks(sessionId, data.tasks as never[])
-      }
-    })
-
     s.on("system:error", (data: { message: string; session_id?: string }) => {
       const sessionId = this._resolveSessionId(data)
       if (sessionId) {
@@ -1110,12 +1079,6 @@ export class AgentSocket {
         useChatStore.getState().setStreaming(sessionId, false)
         this._applyDesiredStreamTokens(sessionId)
         this.recentChatEndAt.set(sessionId, Date.now())
-        useRuntimeStore.getState().addEvent(sessionId, {
-          type: "system:error",
-          title: "Runtime error",
-          status: "error",
-          detail: message,
-        })
       }
     })
 
@@ -1159,16 +1122,9 @@ export class AgentSocket {
       }) => {
         const sessionId = this._resolveSessionId(data)
         if (!sessionId) return
-        this._applySystemNotification(sessionId, "root", data)
+        this._applySystemNotification(sessionId, data)
       },
     )
-
-    s.on("task:synced", (data: { tasks: unknown[]; session_id?: string }) => {
-      const sessionId = this._resolveSessionId(data)
-      if (sessionId) {
-        useTaskStore.getState().setTasks(sessionId, data.tasks as never[])
-      }
-    })
 
     // 后端编排层直接变更 workspace 文件（例如 whatif rerun rename step 目录）
     // 时发出，不依赖 agent tool 的 turn:patch.workspace_changed 通道。
@@ -1203,7 +1159,7 @@ export class AgentSocket {
       const queryClient = (globalThis as { __agentQueryClient?: QueryClientLike })
         .__agentQueryClient
       void queryClient
-        ?.invalidateQueries({ queryKey: ["agent-board", "sessions", String(projectId)] })
+        ?.invalidateQueries({ queryKey: queryKeys.agentBoard.projectSessions(projectId) })
         .catch(() => undefined)
     })
 
@@ -1257,7 +1213,7 @@ export class AgentSocket {
       },
     )
 
-    s.on("session:rewind", (data: { checkpoint_id: string }) => {
+    s.on("session:rewind", () => {
       if (!this.subscribedSession) return
       const sessionId = this.subscribedSession
       // Clear mode and error so history reload can re-infer them
@@ -1267,12 +1223,6 @@ export class AgentSocket {
       useSessionStore.getState().clearErrorMessage(sessionId)
       // 历史已被改写：作废在途的旧加载并重新拉一次
       useSessionStore.getState().reloadSessionHistory(sessionId)
-      useRuntimeStore.getState().addEvent(sessionId, {
-        type: "session:rewind",
-        title: "Conversation rewound",
-        status: "info",
-        detail: data.checkpoint_id,
-      })
       invalidateSessionCheckpoints(sessionId)
     })
 
@@ -1563,7 +1513,7 @@ export class AgentSocket {
       if (block.type !== "system_notification" || !isRecord(block.content)) {
         continue
       }
-      this._applySystemNotification(sessionId, turn.loop_id, block.content as SystemNotification)
+      this._applySystemNotification(sessionId, block.content as SystemNotification)
     }
 
     for (const toolCall of turn.tool_calls) {
@@ -1695,12 +1645,6 @@ export class AgentSocket {
     if (this.oomNotifiedKeys.has(dedupeKey)) return
     this.oomNotifiedKeys.add(dedupeKey)
     useChatStore.getState().addErrorMessage(sessionId, OOM_MESSAGE)
-    useRuntimeStore.getState().addEvent(sessionId, {
-      type: "sandbox:oom",
-      title: "沙盒内存超限",
-      status: "error",
-      detail: OOM_MESSAGE,
-    })
   }
 
   private async _syncSessionTurnsFromHistory(sessionId: string) {
@@ -1713,7 +1657,6 @@ export class AgentSocket {
           sessionId,
           fromEntryId ? { fromEntryId } : undefined,
         ),
-        tasks: null,
       }))
     } catch {
       // Best-effort history repair for missed early realtime events.
@@ -1748,33 +1691,8 @@ export class AgentSocket {
     }
   }
 
-  private _applySystemNotification(
-    sessionId: string,
-    loopId: string,
-    notification: SystemNotification,
-  ) {
+  private _applySystemNotification(sessionId: string, notification: SystemNotification) {
     const notificationType = notification.notification_type ?? "system_notification"
-    const title = notification.title ?? notificationType
-    const detail =
-      typeof notification.detail === "string"
-        ? notification.detail
-        : notification.detail == null
-          ? undefined
-          : JSON.stringify(notification.detail)
-    const status =
-      notification.status === "running" ||
-      notification.status === "done" ||
-      notification.status === "error"
-        ? notification.status
-        : "info"
-
-    useRuntimeStore.getState().addEvent(sessionId, {
-      type: notificationType,
-      title,
-      status,
-      detail,
-      loopName: loopId,
-    })
 
     if (notificationType !== "bg:started" || !isRecord(notification.metadata)) {
       return
@@ -2194,12 +2112,6 @@ export class AgentSocket {
         [tool_call_id]: rest as { selections: Record<number, number[]>; custom: Record<number, string>; note?: string },
       })
     }
-    useRuntimeStore.getState().addEvent(sessionId, {
-      type: "chat:start",
-      title: "User prompt sent",
-      status: "running",
-      detail: contentPreview(message),
-    })
     if (!extras?.replay_decision) {
       this.pendingReplayMessages.set(sessionId, message)
       this.pendingReplayModes.set(sessionId, mode)

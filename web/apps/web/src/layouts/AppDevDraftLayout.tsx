@@ -19,6 +19,7 @@ import { type ImperativePanelHandle, Panel, PanelGroup } from "react-resizable-p
 import { ResizeHandle } from "@/components/layout/ResizeHandle"
 import { toast } from "sonner"
 import { useLocation } from "wouter"
+import { queryKeys } from "@/lib/query-keys"
 
 const APP_DEV_SOLUTION_ID = "app-dev"
 
@@ -144,7 +145,7 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
         void deleteProjectSession(targetProjectId, targetSessionId)
           .then(() =>
             queryClient.invalidateQueries({
-              queryKey: ["agent-board", "sessions", String(targetProjectId)],
+              queryKey: queryKeys.agentBoard.projectSessions(targetProjectId),
             }),
           )
           .catch((error) => {

@@ -234,7 +234,7 @@ test("unpacked extension preserves conversation through native takeover and resu
     // Side-panel follow-ups use the same background gate, even if the panel
     // closes before the Socket.IO acknowledgement arrives.
     const panel = await context.newPage();
-    await panel.goto(`chrome-extension://${new URL(worker.url()).host}/popup.html`);
+    await panel.goto(`chrome-extension://${new URL(worker.url()).host}/dist/sidepanel.react.html`);
     await page.bringToFront();
     const stopsBeforePanel = requests.filter((r) => r.path.endsWith("/stop")).length;
     const panelSend = panel.evaluate(async () => { const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }); return chrome.runtime.sendMessage({ tabId: tab.id, windowId: tab.windowId, type: "sidepanel:command", event: "chat:send", payload: { session_id: "original", message: "继续核对", queue_when_running: true } }); }).catch(() => null);

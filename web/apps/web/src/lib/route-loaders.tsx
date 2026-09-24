@@ -169,9 +169,6 @@ export const publishedAppsPageRoute = createRouteLoader(["/apps"], () => import(
 export const skillEditorPageRoute = createRouteLoader(["/studio/skill-editor"], () => import("@/components/studio/skills/SkillsPage"), "SkillsPage",
 )
 
-export const solutionsGeneratePageRoute = createRouteLoader(["/studio/solution-generate"], () => import("@/components/studio/solutions/SolutionsGeneratePage"), "SkillEditorLanding",
-)
-
 export const prodAgentPageRoute = createRouteLoader(
   ["/studio/prod_agents/:agentId", "/studio/prod_agents"],
   () => import("@/components/studio/prod-agent/ProdAgentPage"), "ProdAgentPage",
@@ -211,13 +208,7 @@ export const agentCliPageRoute = createRouteLoader(
 export const roamPageRoute = createRouteLoader(["/roam/:daemonId"], () => import("@/pages/RoamPage"), "RoamPage",
 )
 
-export const shipAttackPageRoute = createRouteLoader(["/ship-attack"], () => import("@/pages/ShipAttackPage"), "ShipAttackPage",
-)
-
 export const skillTestPageRoute = createRouteLoader(["/skill_test"], () => import("@/pages/SkillTestPage"), "SkillTestPage",
-)
-
-export const envPageRoute = createRouteLoader(["/env"], () => import("@/pages/EnvPage"), "EnvPage",
 )
 
 export const agentBoardProjectPageRoute = createRouteLoader(
@@ -234,12 +225,6 @@ export const agentBoardProjectPageRoute = createRouteLoader(
     "/p/:projectId",
   ],
   () => import("@/pages/AgentBoardProjectPage"), "AgentBoardProjectPage",
-)
-
-export const agentMonitorPageRoute = createRouteLoader(["/p/:projectId/agent_monitor"], () => import("@/pages/AgentMonitorPage"), "AgentMonitorPage",
-)
-
-export const agentBoardPageRoute = createRouteLoader(["/agent-board"], () => import("@/pages/AgentBoardPage"), "AgentBoardPage",
 )
 
 export const historyPageRoute = createRouteLoader(["/history/:sessionId"], () => import("@/pages/HistoryPage"), "HistoryPage",

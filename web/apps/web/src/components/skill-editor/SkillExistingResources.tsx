@@ -2,7 +2,8 @@ import { apiFetch } from "@/agent"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { BookOpen, ChevronDown, ChevronUp, Database, Send, Trash2, Wrench, X } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
+import { queryKeys } from "@/lib/query-keys"
 
 type SkillInfoResourceItem = {
   id?: string | number
@@ -82,7 +83,7 @@ export function SkillExistingResources({ sessionId }: { sessionId: string }) {
   const [deleting, setDeleting] = useState(false)
   const queryClient = useQueryClient()
   const { data: skillInfo, isLoading } = useQuery({
-    queryKey: ["sessions", sessionId, "skill-info"],
+    queryKey: queryKeys.sessions.skillInfo(sessionId),
     queryFn: async () => {
       const response = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/skill-info`)
       return response as SkillInfoResponse
@@ -158,7 +159,7 @@ export function SkillExistingResources({ sessionId }: { sessionId: string }) {
         }),
       })
 
-      await queryClient.invalidateQueries({ queryKey: ["sessions", sessionId, "skill-info"] })
+      await queryClient.invalidateQueries({ queryKey: queryKeys.sessions.skillInfo(sessionId) })
       setResourceToDelete(null)
       setSelectedResource(null)
     } catch (error) {

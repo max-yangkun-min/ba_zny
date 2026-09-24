@@ -11,15 +11,15 @@ import { SidebarUserFooter } from "@/components/layout/SidebarUserFooter"
 import { VersionBadge } from "@/components/layout/VersionBadge"
 import { cn } from "@/lib/utils"
 import { fetchFactoryProjects } from "@/lib/factory-projects"
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
-import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover"
-import { PortalContainerProvider } from "@/lib/portal-container"
+} from "@blade-hq/ui/composites/dropdown-menu"
+import { Popover, PopoverAnchor, PopoverContent } from "@blade-hq/ui/composites/popover"
+import { PortalContainerProvider } from "@blade-hq/ui/lib/overlay-container"
 import { useMediaQuery } from "@/hooks/use-media-query"
 import { SOFTWARE_FACTORY_SCENE } from "@/lib/app-scene"
 import {
@@ -55,6 +55,7 @@ import type { FocusEvent } from "react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
 import { useLocation } from "wouter"
+import { queryKeys } from "@/lib/query-keys"
 
 const API = "/api/agent-board"
 const FACTORY_SIDEBAR_WIDTH_KEY = "factory-sidebar-width"
@@ -582,7 +583,7 @@ function FactoryWorkspaceSidebarImpl({
 
   const sessionQueries = useQueries({
     queries: projects.map((project) => ({
-      queryKey: ["agent-board", "sessions", String(project.id)],
+      queryKey: queryKeys.agentBoard.projectSessions(project.id),
       queryFn: () => fetchProjectSessions(project.id),
       staleTime: 30_000,
       // 主列表默认只有当前项目展开，其余项目收起时不用拉会话列表——展开了

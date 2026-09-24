@@ -118,12 +118,10 @@ export function ChatInput({
 
   return (
     <div
-      // 占位时收起全宽上边框走内联 CSS 变量，不是 Tailwind 的 `border-t-0`：
-      // 生成的 style.full.css 里 Tailwind 工具类在 `@layer utilities`，而
-      // style.css 的 `.blade-chat-input { border-top }` 没有 layer——无 layer 的
-      // 作者规则无条件赢过分层规则，`border-t-0` 在 SDK 接入方那里根本不生效
-      // （内置 Web 自己编译 Tailwind，与 style.css 同层，所以看不出问题）。
-      // 内联变量优先级最高，两种加载方式下都对。
+      // 上边框只由 style.css 的 `.blade-chat-input { border-top: var(--blade-chat-input-top-border, …) }`
+      // 给，元素上不能再挂 `border-t` 这类工具类：工具类在 utilities 层，会压过那条规则，
+      // 接入方覆盖 --blade-chat-input-top-border 就看不到效果（#3080）。占位时收起上边框
+      // 也走同一个变量（内联声明优先级最高）。
       style={
         mergesWithPanelAbove
           ? ({ "--blade-chat-input-top-border": "0" } as CSSProperties)
@@ -131,7 +129,7 @@ export function ChatInput({
       }
       part="input"
       className={cn(
-        "blade-chat-input border-t border-[hsl(var(--border))] py-3",
+        "blade-chat-input py-3",
         // 上留白没有这个问题：它是 Tailwind 的 `py-3`，与 `pt-0` 同在 utilities 层，
         // 按源码顺序后者胜。
         mergesWithPanelAbove && "pt-0",

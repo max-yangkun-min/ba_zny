@@ -42,7 +42,7 @@ import { getSidebarView, useSidebarViewStore } from "@/stores/sidebar-view-store
 import { StoreNavGroup } from "./StoreNavGroup"
 import { BrandLogos } from "./BrandLogos"
 import type { SidebarMode } from "./UnifiedShell"
-import { Popover, PopoverAnchor, PopoverContent } from "../ui/popover"
+import { Popover, PopoverAnchor, PopoverContent } from "@blade-hq/ui/composites/popover"
 import { CreateChatGroupDialog } from "../chat-groups/create-chat-group"
 import {
   readExpandedGroupIds,

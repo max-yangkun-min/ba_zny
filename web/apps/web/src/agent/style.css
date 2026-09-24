@@ -4,18 +4,17 @@
    这份 SDK 侧样式入口没装，Tailwind 不认识这些类名——同样的 ConnectButton 弹层，在
    apps/web 里能看到开合动画，在只消费这份 style.css 的 browser-extension 里却是瞬时的。 */
 @import "tw-animate-css";
-/* 全站设计令牌的唯一来源，宿主应用的 src/app.css 也 import 同一份。 */
-@import "../design-tokens.css";
+/* 全站设计令牌与 Tailwind 主题映射的唯一来源在 @blade-hq/ui，宿主应用的 src/app.css 也引同一份。 */
+@import "@blade-hq/ui/styles/document.css";
+@import "@blade-hq/ui/styles/theme.css";
 @import "../hover-row.css";
 @plugin "@tailwindcss/typography";
 @source "./**/*.{ts,tsx}";
-/* agent/ 树的 shadcn 原语已改用 @/components/ui（#2734）。消费这份样式入口的宿主
-   （browser-extension）只显式扫描 agent/ 与 agent-react，这里不带上就会静默丢掉
-   dialog 的动效与阴影类——CSS 类名生成不出来时不会报错，只是弹层变成瞬时。 */
-@source "../components/ui";
+/* agent/ 树的 shadcn 组件来自 @blade-hq/ui。消费这份样式入口的宿主（browser-extension）
+   只扫描这里列出的目录，不带上就会静默丢掉弹层的动效与阴影类——CSS 类名生成不出来时
+   不会报错，只是弹层变成瞬时。 */
+@source "../../../../packages/ui/src";
 @source "../../../../packages/agent-react/src";
-
-@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 [data-theme="light"] .prose-invert {
   --tw-prose-body: hsl(var(--foreground));
@@ -544,16 +543,6 @@ body {
   }
 }
 
-/* Shimmer text effect */
-@keyframes shimmer-slide {
-  0% {
-    background-position: -200% center;
-  }
-  100% {
-    background-position: 200% center;
-  }
-}
-
 /* Global focus-visible ring for keyboard navigation */
 @layer base {
   :focus-visible {
@@ -582,18 +571,4 @@ body {
 .docx-wrapper > section {
   width: 100% !important;
   max-width: 100% !important;
-}
-
-.shimmer-text {
-  background: linear-gradient(
-    90deg,
-    hsl(var(--muted-foreground)) 25%,
-    hsl(var(--foreground)) 50%,
-    hsl(var(--muted-foreground)) 75%
-  );
-  background-size: 200% auto;
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  animation: shimmer-slide 2s linear infinite;
 }

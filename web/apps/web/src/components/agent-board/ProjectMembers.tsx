@@ -1,5 +1,5 @@
 import { apiFetchResponse } from "@/agent"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Popover, PopoverContent, PopoverTrigger } from "@blade-hq/ui/composites/popover"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Check, Search, UserPlus, X } from "lucide-react"
 import { useMemo, useState } from "react"

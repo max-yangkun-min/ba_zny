@@ -5,5 +5,9 @@
  * Tailwind 认不出，静默生成不出 CSS——SDK 侧任何用了这些类名的 Popover/Tooltip 组件，
  * 接入方拿到手都会是瞬时开合，没有过渡效果。 */
 @import "tw-animate-css";
+/* 主题 token 只挂 :host（见 packages/ui/src/styles/shadow.css），语义色与字号映射见 theme.css。 */
+@import "@blade-hq/ui/styles/shadow.css";
+@import "@blade-hq/ui/styles/theme.css";
 @source "./components";
 @source "./context.tsx";
+@source "../../ui/src";

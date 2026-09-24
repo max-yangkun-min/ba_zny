@@ -27,12 +27,12 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
+} from "@blade-hq/ui/composites/dropdown-menu"
 import { useChatStore } from "../../stores/chat-store"
 import { useSessionStore } from "../../stores/session-store"
 import { useUiStore } from "../../stores/ui-store"
 import { FileTree as AIFileTree, FileTreeActions, FileTreeIcon, FileTreeName } from "../ai-elements/file-tree"
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@blade-hq/ui/components/collapsible"
 
 type FileEntry = Awaited<ReturnType<typeof sessionsApi.listDir>>[number]
 type ListDirFn = (sessionId: string, dirPath: string) => Promise<FileEntry[]>

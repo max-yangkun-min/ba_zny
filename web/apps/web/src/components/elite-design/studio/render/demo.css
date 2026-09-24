@@ -1,7 +1,7 @@
 /* 演示层样式：三视角共用（React 应用与导出原型都用同一套类名）。
    自带主题 tokens，便于导出后独立运行。
 
-   这里的默认值是全站设计令牌（web/apps/web/src/design-tokens.css）的字面量快照，
+   这里的默认值是全站设计令牌（web/packages/ui/src/styles/tokens.css）的字面量快照，
    导出的独立 HTML 没有那套令牌，只能写死。应用内由 studio.css 在
    .elite-studio-root 上改写成 hsl(var(--primary)) 这类引用，跟着主题和
    OAuth branding 实时走——所以改色时两处要一起改，不要只改一边。 */

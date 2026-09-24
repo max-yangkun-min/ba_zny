@@ -1,4 +1,5 @@
 import { BladeClient, type AgentSession } from "@blade-hq/agent-client"
+import { OverlayRootProvider } from "@blade-hq/ui/lib/overlay-container"
 import { createElement, type FunctionComponent } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { ChatView } from "../components/ChatView"
@@ -38,6 +39,8 @@ export class BladeChatElement extends HTMLElement {
   private root: Root | null = null
   private shadow: ShadowRoot | null = null
   private mountPoint: HTMLDivElement | null = null
+  /** 弹层根：Shadow DOM 里 Radix 弹层默认挂的 document.body 够不着内置样式，统一挂到这里。 */
+  private overlayRoot: HTMLDivElement | null = null
 
   /** 当前会话（连接完成后可用）；BladeAgent.getChat() 依赖它。 */
   session: AgentSession | null = null
@@ -54,6 +57,11 @@ export class BladeChatElement extends HTMLElement {
       this.mountPoint = document.createElement("div")
       this.mountPoint.className = "blade-chat-host"
       this.shadow.appendChild(this.mountPoint)
+      // 放在 shadow root 顶层、聊天根节点之外：模态弹层用 position: fixed，祖先带 transform
+      // 就会改变定位参照，这里不挂任何样式，保证它没有 transform。
+      this.overlayRoot = document.createElement("div")
+      this.overlayRoot.setAttribute("data-blade-overlay-root", "")
+      this.shadow.appendChild(this.overlayRoot)
     }
     this.adoptUserStyles()
     this.render()
@@ -117,19 +125,23 @@ export class BladeChatElement extends HTMLElement {
     this.root ??= createRoot(this.mountPoint)
     this.root.render(
       createElement(
-        // createElement 的 props 参数不含 children，这里以窄化后的组件类型走"第三参传 children"
-        BladeProvider as FunctionComponent<{ client: BladeClient }>,
-        { client: clientFor(baseUrl) },
-        createElement(ChatView, {
-          sessionId,
-          theme,
-          createOptions: model ? { model } : undefined,
-          onSessionCreated: (id: string) => {
-            this.autoCreatedSessionId = id
-            this.dispatchEvent(new CustomEvent("blade-session-created", { detail: { sessionId: id } }))
-          },
-          onSessionReady: this.handleSessionReady,
-        }),
+        OverlayRootProvider,
+        { value: this.overlayRoot },
+        createElement(
+          // createElement 的 props 参数不含 children，这里以窄化后的组件类型走"第三参传 children"
+          BladeProvider as FunctionComponent<{ client: BladeClient }>,
+          { client: clientFor(baseUrl) },
+          createElement(ChatView, {
+            sessionId,
+            theme,
+            createOptions: model ? { model } : undefined,
+            onSessionCreated: (id: string) => {
+              this.autoCreatedSessionId = id
+              this.dispatchEvent(new CustomEvent("blade-session-created", { detail: { sessionId: id } }))
+            },
+            onSessionReady: this.handleSessionReady,
+          }),
+        ),
       ),
     )
   }

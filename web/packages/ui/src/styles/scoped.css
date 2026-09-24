@@ -1,0 +1,34 @@
+/* npm 包（React 直接渲染 ChatView）的 token 挂载点。取值见 tokens.css。
+ *
+ * 挂在聊天根节点 .blade-chat 上，不覆盖宿主的 :root——宿主页面多半有自己的同名变量
+ * （shadcn 项目的 --primary 等），用普通优先级挂 :root 会把宿主整页一起换掉。祖先元素上写了
+ * data-theme="dark" 时聊天区跟着变深，与 ChatView 的 theme prop 效果相同。 */
+@import "./tokens.css";
+
+/* 兜底：渲染在 .blade-chat 之外的 SDK 内容（Portal 到 body 的浮层、单独使用的组件）也要有
+ * 默认 token。:where() 优先级为 0，宿主自己在 :root / [data-theme] 上声明的同名变量总是赢，
+ * 不会被这里改掉。 */
+:where(:root) {
+  @apply blade-theme-light;
+  @apply blade-motion;
+}
+
+:where([data-theme="dark"]) {
+  @apply blade-theme-dark;
+}
+
+.blade-chat {
+  @apply blade-theme-light;
+  @apply blade-motion;
+}
+
+[data-theme="dark"] .blade-chat,
+.blade-chat[data-theme="dark"] {
+  @apply blade-theme-dark;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .blade-chat {
+    @apply blade-motion-reduced;
+  }
+}

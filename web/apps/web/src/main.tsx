@@ -27,6 +27,7 @@ import { registerStaleChunkReload } from "./lib/stale-chunk-reload"
 import { APP_VERSION } from "./lib/app-version"
 import { setupNativeShell } from "./lib/native-shell"
 import { initializePlatformEndpoints } from "./lib/platform-endpoints"
+import { queryKeys } from "./lib/query-keys"
 import { useRenderModeStore } from "./stores/render-mode-store"
 
 // 发版后旧标签页导航到新 chunk 会 404，静默刷新一次拿到新版本
@@ -42,8 +43,10 @@ setupNativeShell()
 // 避免用 localStorage 里的旧 token 连一次、认证完成又重连一次。
 holdSocketConnection()
 
+// staleTime 30 秒：同一份数据在 30 秒内重新挂载不再重拉。由 socket 事件维护新鲜度的查询
+// 不靠这个默认值，见 lib/query-keys.ts 的 SOCKET_MAINTAINED。
 const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
+  defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false, staleTime: 30_000 } },
 })
 
 ;(globalThis as { __agentQueryClient?: QueryClient }).__agentQueryClient = queryClient
@@ -73,10 +76,7 @@ window.addEventListener("blade:workspace-files-changed", (event) => {
   if (!filePath || filePath === "skill_data/SKILL.md") {
     const activeQueryClient = getActiveQueryClient()
     void activeQueryClient.invalidateQueries({ queryKey: ["skill-content", sessionId] })
-    void activeQueryClient.invalidateQueries({ queryKey: ["skill-info", sessionId] })
-    void activeQueryClient.invalidateQueries({
-      queryKey: ["sessions", sessionId, "skill-info"],
-    })
+    void activeQueryClient.invalidateQueries({ queryKey: queryKeys.sessions.skillInfo(sessionId) })
   }
 })
 

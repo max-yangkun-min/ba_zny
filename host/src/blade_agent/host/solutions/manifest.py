@@ -19,9 +19,6 @@ ALLOWED_LAYOUT_TYPES = frozenset(
     {
         "default",
         "skill-editor",
-        "blade-coa",
-        "chat-preview",
-        "chat-only",
         "solution-app",
         "custom",
         # Legacy / internal editor layouts.
@@ -29,6 +26,10 @@ ALLOWED_LAYOUT_TYPES = frozenset(
         "solution-editor2",
     }
 )
+# 已下线的布局（#3059）：前端不再有对应界面。已有 Solution 仍可能声明它们，
+# 解析时按 default 处理并记警告，不报错——报错会让用户生成的 Solution 打不开。
+# Go 侧 ba/internal/server/solution_snapshot.go 的 removedSolutionLayoutTypes 与此保持一致。
+REMOVED_LAYOUT_TYPES = frozenset({"blade-coa", "chat-preview", "chat-only"})
 ALLOWED_INITIAL_MODES = frozenset({"planning", "executing"})
 
 
@@ -112,15 +113,7 @@ def _parse_manifest(
         )
 
     manifest_version = _manifest_version(raw.get("manifest_version"), manifest_path)
-    layout_type = str(raw["layout_type"]).strip()
-    if layout_type not in ALLOWED_LAYOUT_TYPES:
-        raise SolutionLoadError(
-            f"{manifest_path} 的 layout_type={layout_type!r} 不受支持；"
-            f"可选值：{sorted(ALLOWED_LAYOUT_TYPES)}",
-            field="layout_type",
-            value=layout_type,
-            allowed=tuple(sorted(ALLOWED_LAYOUT_TYPES)),
-        )
+    layout_type = _checked_layout_type(str(raw["layout_type"]).strip(), manifest_path)
 
     if ui_config is not None and layout_type != "solution-app":
         logger.warning(
@@ -238,14 +231,8 @@ def _parse_role_manifest(raw: Mapping[str, Any], manifest_path: Path) -> BizRole
     if "skills" in raw:
         raise SolutionLoadError(f"{manifest_path} 请使用 local_skills，不能使用 skills")
     layout_type = _optional_str(raw.get("layout_type"), "layout_type", manifest_path)
-    if layout_type is not None and layout_type not in ALLOWED_LAYOUT_TYPES:
-        raise SolutionLoadError(
-            f"{manifest_path} 的 layout_type={layout_type!r} 不受支持；"
-            f"可选值：{sorted(ALLOWED_LAYOUT_TYPES)}",
-            field="layout_type",
-            value=layout_type,
-            allowed=tuple(sorted(ALLOWED_LAYOUT_TYPES)),
-        )
+    if layout_type is not None:
+        layout_type = _checked_layout_type(layout_type, manifest_path)
     initial_mode = _optional_str(raw.get("initial_mode"), "initial_mode", manifest_path)
     if initial_mode is not None and initial_mode not in ALLOWED_INITIAL_MODES:
         raise SolutionLoadError(
@@ -275,6 +262,31 @@ def _parse_role_manifest(raw: Mapping[str, Any], manifest_path: Path) -> BizRole
 
 def _non_empty_str(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip())
+
+
+def fallback_removed_layout_type(layout_type: str, source: object) -> str:
+    """已下线的布局按 default 处理并记警告；其余值原样返回。
+
+    严格解析（``_checked_layout_type``）与宽松读取（用户 Solution、会话快照）共用这一处，
+    保证任何路径读到的 layout_type 回落结果一致。
+    """
+    if layout_type in REMOVED_LAYOUT_TYPES:
+        logger.warning("%s 的 layout_type=%r 已下线，按 'default' 处理", source, layout_type)
+        return "default"
+    return layout_type
+
+
+def _checked_layout_type(layout_type: str, manifest_path: Path) -> str:
+    layout_type = fallback_removed_layout_type(layout_type, manifest_path)
+    if layout_type not in ALLOWED_LAYOUT_TYPES:
+        raise SolutionLoadError(
+            f"{manifest_path} 的 layout_type={layout_type!r} 不受支持；"
+            f"可选值：{sorted(ALLOWED_LAYOUT_TYPES)}",
+            field="layout_type",
+            value=layout_type,
+            allowed=tuple(sorted(ALLOWED_LAYOUT_TYPES)),
+        )
+    return layout_type
 
 
 def _optional_str(value: object, field: str, manifest_path: Path) -> str | None:

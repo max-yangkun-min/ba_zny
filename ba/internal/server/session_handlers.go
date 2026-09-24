@@ -987,7 +987,12 @@ func stringOr(value any, fallback string) string {
 
 func normalizedLayout(value any) any {
 	if s, ok := value.(string); ok {
-		return strings.TrimSpace(s)
+		layout := strings.TrimSpace(s)
+		if fallback, removed := fallbackRemovedLayout(layout); removed {
+			warnRemovedLayoutOnce(layout)
+			return fallback
+		}
+		return layout
 	}
 	return value
 }

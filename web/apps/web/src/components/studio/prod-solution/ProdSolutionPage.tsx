@@ -9,7 +9,7 @@ import {
   prodSolutionApi,
   sessionsApi,
 } from "@/agent"
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { CheckCheck, Clock3, GitBranch, Pencil, Play, Plus, Rows3, Trash2, Undo2, X } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"

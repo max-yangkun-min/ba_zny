@@ -17,7 +17,7 @@ summary: "制作 Solution"
 
 - **Solution**：可复用的业务解决方案包，包含 AI 角色定义、内置技能和配置
 - **BizRole**：业务角色，定义 AI 的身份、提示词和初始行为
-- **LayoutType**：布局类型，决定 Solution 的界面形态（default/skill-editor/blade-coa）
+- **LayoutType**：布局类型，决定 Solution 的界面形态（default/solution-app/custom/skill-editor）
 - **Role ↔ Skill 约束**：`roles/<role_id>/role.yaml` 的 `local_skills` / `imported_skills` 决定该角色可用的角色级技能；未声明的本地技能不会自动对该角色可用，关系图谱也按声明展示。
 
 ## 工作流程
@@ -41,7 +41,7 @@ flowchart TD
 2. **梳理 Solution 架构**
    - 明确目标用户：这个 Solution 给谁用。
    - 识别核心场景：用户主要用这个 Solution 做什么。
-   - 决定布局类型：default（通用）、chat-preview（对话+预览）、chat-only（纯对话）、solution-app（任务应用）、custom（专属动态界面）、skill-editor（技能编辑）、blade-coa（COA）
+   - 决定布局类型：default（通用）、solution-app（任务应用）、custom（专属动态界面）、skill-editor（技能编辑）
    - 确定初始模式：planning（先规划）或 executing（直接执行）
 
 3. **编写 `solution_name/solution.yaml`**
@@ -161,7 +161,7 @@ id: my-solution
 name: 我的解决方案
 version: 0.1.0
 description: 用一句话说明这个 Solution 解决什么业务问题
-layout_type: default  # default | chat-preview | chat-only | solution-app | custom | skill-editor | blade-coa
+layout_type: default  # default | solution-app | custom | skill-editor
 initial_mode: executing  # planning | executing
 skill_tools_enabled: true  # 是否启用技能工具
 roles:                    # 至少一个角色
@@ -198,7 +198,7 @@ data:  # 可选的业务数据
 - `solution.yaml` 必须能被 YAML 解析。
 - `id` 使用英文字母、数字和连字符，不能包含空格。
 - `name` 使用中文名称，清晰表达解决方案内容。
-- `layout_type` 必须为合法值：default、chat-preview、chat-only、solution-app、custom、skill-editor、blade-coa。
+- `layout_type` 必须为合法值：default、solution-app、custom、skill-editor。
 - `initial_mode` 必须为合法值：planning、executing。
 
 ## Jinja2 模板变量

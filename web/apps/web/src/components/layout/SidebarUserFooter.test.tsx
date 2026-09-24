@@ -23,7 +23,7 @@ vi.mock("@/components/settings/settings-dialog-store", () => ({
   useSettingsDialog: () => ({ openSettings: vi.fn() }),
 }))
 // 账号菜单本身不是这条用例的对象，去掉 Radix 才不用为静态渲染铺 jsdom。
-vi.mock("@/components/ui/popover", () => ({
+vi.mock("@blade-hq/ui/composites/popover", () => ({
   Popover: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   PopoverTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   PopoverContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,

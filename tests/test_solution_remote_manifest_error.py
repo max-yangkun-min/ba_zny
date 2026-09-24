@@ -39,7 +39,7 @@ _SOLUTION_YAML = "\n".join(
         "name: 单兵FPV任务规划",
         "manifest_version: 3",
         "version: 0.1.0",
-        "layout_type: chat-preview",
+        "layout_type: default",
         "initial_mode: chatting",
         "roles:",
         "  - default",

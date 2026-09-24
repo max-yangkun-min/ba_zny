@@ -1463,29 +1463,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         groupAssistantContexts,
         tabToAssistantGroup,
       });
-    } else if (msg.type === "popup:setConfig") {
-      authRefreshCoordinator.invalidate();
-      const saved = await chrome.storage.local.get(["serverUrl", "apiKey"]);
-      const serverChanged =
-        normServerUrl(saved.serverUrl || DEFAULT_BA_URL) !== normServerUrl(msg.serverUrl);
-      const apiKeyChanged = Boolean(msg.apiKey) && msg.apiKey !== saved.apiKey;
-      const affectedTabIds = serverChanged
-        ? await clearServerScopedSessionState()
-        : new Set();
-      await chrome.storage.local.set({ serverUrl: msg.serverUrl });
-      if (serverChanged && !apiKeyChanged) {
-        await chrome.storage.local.remove(["apiKey", "auth", "authServerUrl"]);
-      } else {
-        await chrome.storage.local.set({ apiKey: msg.apiKey });
-        if (apiKeyChanged) {
-          await chrome.storage.local.remove(["auth", "authServerUrl"]);
-        }
-      }
-      disconnect();
-      reconnectDelay = RECONNECT_MIN_MS;
-      await connect();
-      await syncBotOverlaysForTabs(affectedTabIds);
-      sendResponse({ success: true });
     } else if (msg.type === "sidepanel:login") {
       const auth = await loginWithBA();
       await syncBotOverlayForActiveTab();
@@ -1660,18 +1637,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       disconnect();
       reconnectDelay = RECONNECT_MIN_MS;
       await syncBotOverlaysForTabs(affectedTabIds);
-      sendResponse({ success: true });
-    } else if (msg.type === "popup:bindTab") {
-      let tab = null;
-      try {
-        tab = await chrome.tabs.get(msg.tabId);
-      } catch {}
-      await loadGroupAssistantContexts();
-      assertControlAllowed(msg.tabId);
-      await bindSessionToTab(msg.tabId, msg.sessionId, tab);
-      sendResponse({ success: true });
-    } else if (msg.type === "popup:unbindTab") {
-      await endBrowserConversation(msg.tabId);
       sendResponse({ success: true });
     }
   })().catch((error) => {

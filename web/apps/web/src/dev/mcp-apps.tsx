@@ -1,6 +1,6 @@
 import { BladeClient } from "@blade-hq/agent-client"
 import { BladeProvider, ChatView } from "@blade-hq/agent-react"
-import "@blade-hq/agent-react/style.css"
+import "../app.css"
 import { useEffect, useMemo, useState } from "react"
 import { createRoot } from "react-dom/client"
 

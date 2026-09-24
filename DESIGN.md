@@ -15,7 +15,7 @@
 ### 本规范明确不做
 
 1. **不改 `web/apps/web/src/components/ui/`**（shadcn 复制来的代码）。
-2. **不改字号尺度**。`design-tokens.css` 里 `--text-xs: 0.875rem` 等上调过的一档是为非技术用户定的，保留。
+2. **不改字号尺度**。`web/packages/ui/src/styles/theme.css` 里 `--text-xs: 0.875rem` 等上调过的一档是为非技术用户定的，保留。
 3. **不改任何组件的 DOM 结构、交互逻辑、接口**。这是纯视觉规范。
 4. **不引入新依赖**、不引入外部 CDN 字体或图标。
 5. **不新增环境变量**、不加主题相关的后端配置。
@@ -64,15 +64,16 @@
 
 ### 单一来源
 
-全部令牌定义在 `web/apps/web/src/design-tokens.css`：
+全部令牌定义在 `web/packages/ui/src/styles/`：
 
-| 段落 | 作用 |
+| 文件 | 作用 |
 | --- | --- |
-| `:root, [data-theme="light"]` | 浅色令牌 |
-| `[data-theme="dark"]` | 深色令牌 |
-| `@theme inline` | 把令牌注册成 Tailwind 色板与字号尺度 |
+| `tokens.css` | 浅色 / 深色令牌与动效令牌的取值（写成 `@utility blade-theme-*`，不直接挂选择器） |
+| `theme.css` | `@theme inline`：把令牌注册成 Tailwind 色板与字号尺度 |
+| `document.css` | 普通文档的挂载点：`:root, [data-theme="light"]` / `[data-theme="dark"]` |
+| `shadow.css` / `scoped.css` | `<blade-chat>` Shadow DOM（`:host`）与 npm 包（`.blade-chat`）的挂载点 |
 
-两个入口都 import 同一份：`src/app.css`（宿主应用）和 `src/agent/style.css`（SDK 外部接入方）。**不要在这两个文件里另抄一份令牌**——抄过一次，改完一边另一边就对不上，规范上写的值和实际生效的值不同，比没有规范更糟。同理，**这份文档里不再抄 CSS**，下面的速查表只讲语义和用法，具体数值一律以 `design-tokens.css` 为准。
+内置 Web 的 `src/app.css`、插件侧栏用的 `src/agent/style.css`、`agent-react` 的两个 Tailwind 入口都引这一份。**不要在任何入口里另抄一份令牌**——抄过一次，改完一边另一边就对不上，规范上写的值和实际生效的值不同，比没有规范更糟。同理，**这份文档里不再抄 CSS**，下面的速查表只讲语义和用法，具体数值一律以 `tokens.css` 为准。
 
 `@theme inline` 把 Tailwind 色板定义成 `--color-background: hsl(var(--background))` 这种**运行时引用**，不是构建期常量。所以改令牌就能让 `bg-background`、`text-foreground`、`border-border` 这些工具类自动跟着变，不需要改任何组件的 class。这也是为什么改造的重点是"删掉硬编码色"而不是"替换成新色"。
 
@@ -386,7 +387,7 @@ rg -o "class[^\"]*\"[^\"]*\"" -r '$0' src --glob '*.tsx' --glob '!**/ui/**' \
   | sort -u
 
 # 7. 令牌只应有一份定义
-rg -c "^  --background:" src/app.css src/agent/style.css src/design-tokens.css
+rg -c "^  --background:" src/app.css src/agent/style.css ../../packages/ui/src/styles/tokens.css
 ```
 
 > 第 5、6 条是这套改造里返工最多的一类：**底色和文字撞在一起不会报错，只是那块文字消失了**，而且往往只在一个主题下出现。批量把调色板类换成令牌时最容易踩——原来 `bg-violet-600 text-white` 是深底白字，底色一旦被映射成中性浅底，白字就没了。

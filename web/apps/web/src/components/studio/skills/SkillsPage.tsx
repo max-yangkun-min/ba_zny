@@ -6,7 +6,7 @@ import {
   useSessionStore,
 } from "@/agent"
 import { SceneBrand } from "@/components/layout/SceneBrand"
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
 import { SKILL_EDITOR_SCENE } from "@/lib/app-scene"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {

@@ -23,8 +23,8 @@ uv run python examples/python/scripts/quickstart.py
 ## Create Token
 
 1. Start Blade Agent Server and Web.
-2. Open the web app `/env` page.
-3. Create an API token. The token starts with `sk-blade-`.
+2. In the web app, open Settings → API Keys.
+3. Create an API key. The key starts with `sk-blade-`.
 4. Export the token before running examples:
 
 ```bash

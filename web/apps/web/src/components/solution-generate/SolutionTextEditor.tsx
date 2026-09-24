@@ -14,6 +14,7 @@ import { AlertCircle, Check, FileCode, FileJson, FileText, Loader2, RotateCcw, S
 import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { useEditorStore } from "@/stores/editor-store"
 import { useQueryClient } from "@tanstack/react-query"
+import { queryKeys } from "@/lib/query-keys"
 
 interface SolutionTextEditorProps {
   sessionId: string
@@ -249,8 +250,7 @@ export function SolutionTextEditor({ sessionId, defaultFilePath }: SolutionTextE
       if (filePath === "skill_data/SKILL.md") {
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: ["skill-content", sessionId] }),
-          queryClient.invalidateQueries({ queryKey: ["skill-info", sessionId] }),
-          queryClient.invalidateQueries({ queryKey: ["sessions", sessionId, "skill-info"] }),
+          queryClient.invalidateQueries({ queryKey: queryKeys.sessions.skillInfo(sessionId) }),
         ])
       }
       const latestFile = useEditorStore.getState().getFile(sessionId, filePath)

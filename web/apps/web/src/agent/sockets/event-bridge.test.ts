@@ -583,7 +583,7 @@ describe("AgentSocket session list sync", () => {
     const originalFetchAllSessions = useSessionStore.getState().fetchAllSessions
     const originalQueryClient = (globalThis as { __agentQueryClient?: unknown }).__agentQueryClient
     const originalLocation = (globalThis as { location?: unknown }).location
-    ;(globalThis as { location?: unknown }).location = { pathname: "/ship-attack" }
+    ;(globalThis as { location?: unknown }).location = { pathname: "/memories" }
     useSessionStore.setState({ fetchAllSessions })
     ;(globalThis as { __agentQueryClient?: unknown }).__agentQueryClient = { invalidateQueries, getQueriesData: vi.fn().mockReturnValue([]), setQueriesData: vi.fn() }
 

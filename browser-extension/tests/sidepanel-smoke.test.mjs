@@ -24,9 +24,6 @@ if (existsSync(bgDir)) {
 const accessibilityTree = await readFile(path.join(extensionDir, "accessibility-tree.js"), "utf8");
 const logoutFromBABody = background.match(/async function logoutFromBA\(\) \{[\s\S]*?\n\}/)?.[0] ?? "";
 const configJs = await readFile(path.join(extensionDir, "config.js"), "utf8");
-const sidepanelHtml = await readFile(path.join(extensionDir, "sidepanel.html"), "utf8");
-const sidepanelJs = await readFile(path.join(extensionDir, "sidepanel.js"), "utf8");
-const sidepanelCss = await readFile(path.join(extensionDir, "sidepanel.css"), "utf8");
 const sidepanelReactTsx = existsSync(path.join(extensionDir, "src/sidepanel/SidePanelApp.tsx"))
   ? await readFile(path.join(extensionDir, "src/sidepanel/SidePanelApp.tsx"), "utf8")
   : "";
@@ -102,18 +99,6 @@ assert.equal(
   "aefdpgacpebhgpiblmojjimekgfhajdg",
   "manifest key should produce the same stable Chrome extension id as the server default",
 );
-assert.ok(
-  existsSync(path.join(extensionDir, "sidepanel.html")),
-  "sidepanel.html should exist",
-);
-assert.ok(
-  existsSync(path.join(extensionDir, "sidepanel.js")),
-  "sidepanel.js should exist",
-);
-assert.ok(
-  existsSync(path.join(extensionDir, "sidepanel.css")),
-  "sidepanel.css should exist",
-);
 assert.match(
   background,
   /chrome\.sidePanel\.setPanelBehavior/,
@@ -168,45 +153,10 @@ assert.match(
   /DEFAULT_BA_URL/,
   "background should use DEFAULT_BA_URL when the user has not configured a server URL",
 );
-assert.match(
-  sidepanelHtml,
-  /id="server-url-input"/,
-  "sidepanel should expose a server URL setting input",
-);
-assert.match(
-  sidepanelJs,
-  /sidepanel:setServerUrl/,
-  "sidepanel should save server URL changes through the background",
-);
 assert.doesNotMatch(
-  sidepanelCss,
-  /\.composer button\s*{\s*\.settings-row button/s,
-  "sidepanel CSS should not contain nested selector fragments",
-);
-assert.match(
-  sidepanelHtml,
-  /id="login-button"/,
-  "sidepanel should expose a BA login button",
-);
-assert.doesNotMatch(
-  `${sidepanelHtml}\n${sidepanelJs}\n${baClientJs}\n${background}\n${sidepanelChatAdapterTs}`,
+  `${baClientJs}\n${background}\n${sidepanelChatAdapterTs}`,
   /登录 BA|已登录 BA|BA 地址|请先登录 BA|告诉 BA|让 BA|BA 授权|BA 请求|BA 使用|BA 对话|BA session/,
   "browser extension user-facing copy should say Blade Agent instead of BA",
-);
-assert.match(
-  sidepanelHtml,
-  /id="logout-button"/,
-  "sidepanel should expose a logout button",
-);
-assert.match(
-  sidepanelJs,
-  /sidepanel:login/,
-  "sidepanel should request login through the background",
-);
-assert.match(
-  sidepanelJs,
-  /sidepanel:logout/,
-  "sidepanel should request logout through the background",
 );
 assert.match(
   backgroundModules,
@@ -278,11 +228,6 @@ assert.ok(
   "browser extension should include an extension-safe BA client",
 );
 assert.match(
-  sidepanelHtml,
-  /<script type="module" src="sidepanel\.js"><\/script>/,
-  "sidepanel should load as a module so it can use the extension-safe BA client",
-);
-assert.match(
   baClientJs,
   /TokenProvider/,
   "extension-safe BA client should define a TokenProvider boundary",
@@ -336,21 +281,6 @@ assert.match(
   baClientJs,
   /upset_extra_info/,
   "extension-safe BA client should persist browser extension session metadata for history listing",
-);
-assert.match(
-  sidepanelJs,
-  /baClient\.chat\.send/,
-  "sidepanel should send messages through the BA client",
-);
-assert.doesNotMatch(
-  sidepanelJs,
-  /Boolean\(state\?\.hasAuth \|\| state\?\.hasApiKey\)/,
-  "sidepanel login state should not treat legacy apiKey as OAuth login",
-);
-assert.match(
-  sidepanelJs,
-  /renderToolSummary/,
-  "sidepanel should render compact tool summaries instead of raw tool JSON",
 );
 assert.match(
   sidepanelReactTsx,
@@ -572,26 +502,6 @@ assert.match(
   /sidepanel:stateChanged/,
   "extension chat adapter should refresh UI state when background connection/auth state changes",
 );
-assert.doesNotMatch(
-  sidepanelHtml,
-  /class="auth-strip"/,
-  "account and logout controls should live inside settings, not as a permanent chat strip",
-);
-assert.doesNotMatch(
-  sidepanelHtml,
-  /登录后可在当前页面直接发起 BA 对话。/,
-  "post-login instructional empty state should not be permanently rendered in the chat body",
-);
-assert.match(
-  sidepanelHtml,
-  /id="continue-on-page-button"/,
-  "sidepanel should expose an explicit continue-on-current-page action",
-);
-assert.match(
-  sidepanelJs,
-  /sidepanel:bindCurrentTab/,
-  "sidepanel should explicitly bind the current tab through the background",
-);
 assert.match(
   background,
   /pendingBindAcks[\s\S]*waitForServerBinding[\s\S]*resolveServerBinding/s,
@@ -607,18 +517,8 @@ assert.match(
   /sidepanel:unbindSession/,
   "background should support unbinding all tabs for a sidepanel session",
 );
-assert.doesNotMatch(
-  sidepanelJs,
-  /chrome\.(debugger|scripting|webNavigation)|captureVisibleTab|executeScript/,
-  "sidepanel must not directly read pages, capture screenshots, attach debugger, or inject scripts",
-);
 // Unbound tabs, including late open commands, are exercised by bg-control.test.mjs.
 
-assert.doesNotMatch(
-  sidepanelHtml,
-  /id="session-list"/,
-  "legacy sidepanel should not expose a browser extension session list in MVP",
-);
 assert.match(
   baClientJs,
   /\/api\/browser-extension\/sessions/,
@@ -676,13 +576,8 @@ assert.doesNotMatch(
 );
 assert.match(
   background,
-  /popup:setConfig[\s\S]*serverChanged[\s\S]*clearServerScopedSessionState[\s\S]*syncBotOverlaysForTabs/,
-  "legacy popup server changes should clear stale bindings and refresh affected overlays",
-);
-assert.match(
-  background,
   /sidepanel:setServerUrl[\s\S]*clearServerScopedSessionState[\s\S]*syncBotOverlaysForTabs/,
-  "sidepanel and popup server changes should share the same session-state cleanup",
+  "sidepanel server changes should clear stale bindings and refresh affected overlays",
 );
 
 assert.ok(
@@ -830,16 +725,6 @@ assert.match(
   await readFile(path.join(extensionDir, "src/sidepanel/sidepanel-app.css"), "utf8"),
   /\.blade-sidepanel-chat[\s\S]*overflow-anchor:\s*none[\s\S]*overscroll-behavior:\s*contain/s,
   "sidepanel chat container should stabilize scroll anchoring to prevent jumping while waiting for user input",
-);
-assert.match(
-  sidepanelHtml,
-  /id="security-warning"/,
-  "sidepanel should expose a sensitive-page warning",
-);
-assert.match(
-  sidepanelJs,
-  /网页内容是不可信输入/,
-  "sidepanel should add an untrusted-page-content boundary to browser tasks",
 );
 assert.match(
   baClientJs,

@@ -239,10 +239,8 @@ describe("队列面板占位时输入框与它拼成一条轮廓", () => {
         queuePanelVisible
       />,
     )
-    // 走内联 CSS 变量而不是 `border-t-0`：style.full.css 里 Tailwind 工具类在
-    // `@layer utilities`，而 style.css 的 `.blade-chat-input { border-top }` 没有
-    // layer，无 layer 的作者规则无条件赢过分层规则——用工具类在 SDK 接入方那里
-    // 压不住这条边。
+    // 走内联 CSS 变量而不是 `border-t-0`：上边框只由 style.css 读这个变量的那条规则给，
+    // 元素上不挂边框工具类（见 ChatInput 里的说明）。
     const input = document.querySelector(".blade-chat-input") as HTMLElement | null
     expect(input?.style.getPropertyValue("--blade-chat-input-top-border")).toBe("0")
   })

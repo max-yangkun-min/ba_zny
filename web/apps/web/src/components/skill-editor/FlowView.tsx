@@ -17,6 +17,7 @@ import {
   type XYPosition,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
+import { queryKeys } from "@/lib/query-keys"
 
 type SkillInfoResourceItem = {
   id?: string | number
@@ -169,7 +170,7 @@ type DraggedResourcePayload = {
 
 export function FlowView({ sessionId, onSelectResource }: FlowViewProps) {
   const { data: skillInfo, isLoading, error } = useQuery({
-    queryKey: ["sessions", sessionId, "skill-info"],
+    queryKey: queryKeys.sessions.skillInfo(sessionId),
     queryFn: async () => {
       const response = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/skill-info`)
       return response as SkillInfoResponse

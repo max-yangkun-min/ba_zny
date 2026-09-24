@@ -29,6 +29,7 @@ COPY web/packages/agent-client/package.json packages/agent-client/package.json
 COPY web/packages/agent-react/package.json packages/agent-react/package.json
 COPY web/packages/app-preview/package.json packages/app-preview/package.json
 COPY web/packages/collab-editor/package.json packages/collab-editor/package.json
+COPY web/packages/ui/package.json packages/ui/package.json
 # 手机壳工程不参与镜像构建，但 --frozen-lockfile 要求 workspace 内每个包的
 # manifest 都在场，否则 lockfile 对不上。原生工程目录由 .dockerignore 排除。
 COPY web/apps/mobile/package.json apps/mobile/package.json

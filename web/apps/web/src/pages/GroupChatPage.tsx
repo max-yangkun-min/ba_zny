@@ -24,9 +24,9 @@ import {
   openTab,
   type TabState,
 } from "@/lib/chat-room-tabs"
-import { Button } from "@/components/ui/button"
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Button } from "@blade-hq/ui/components/button"
+import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
+import { Popover, PopoverContent, PopoverTrigger } from "@blade-hq/ui/composites/popover"
 import {
   findMentionQuery,
   matchesMentionQuery,

@@ -2,7 +2,7 @@ import { Upload, X } from "lucide-react"
 import { useEffect, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { apiFetchResponse, listSkillOrgs, solutionsApi } from "@/agent"
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
 
 type SolutionPublishDialogProps = {
   sessionId: string

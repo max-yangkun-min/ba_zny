@@ -7,7 +7,7 @@ import {
   DialogContent,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog"
+} from "@blade-hq/ui/composites/dialog"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ArrowLeft, BarChart3, ExternalLink, Loader2, RefreshCw, Rocket, Trash2 } from "lucide-react"
 import { useMemo, useState } from "react"

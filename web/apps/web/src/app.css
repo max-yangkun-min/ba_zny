@@ -5,14 +5,15 @@
    Tailwind 不认识这些类名，全部静默生成不出任何 CSS——写了等于没写，这些弹层这么久以来
    开合其实都是瞬时的。见 docs/specs/260815-motion-design-unification/design.html。 */
 @import "tw-animate-css";
-/* 全站设计令牌的唯一来源，SDK 侧的 src/agent/style.css 也 import 同一份。 */
-@import "./design-tokens.css";
+/* 全站设计令牌与 Tailwind 主题映射的唯一来源在 @blade-hq/ui（packages/ui/src/styles/），
+   插件侧栏的 src/agent/style.css 也引同一份。 */
+@import "@blade-hq/ui/styles/document.css";
+@import "@blade-hq/ui/styles/theme.css";
 @import "./hover-row.css";
 @plugin "@tailwindcss/typography";
 @source "./agent";
 @source "../../../packages/agent-react/src";
-
-@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+@source "../../../packages/ui/src";
 
 @layer base {
   /* Tailwind 4 preflight 将按钮光标重置为 default，这里恢复可点击控件的手型。 */
@@ -892,7 +893,7 @@ html[data-panel-resize-active] body::before {
    width/flex-basis 从不变化——只挂 width 会导致 Panel 折叠时过渡完全不生效）。
    拖拽调整宽度时必须去掉过渡（加 [data-resizing="true"] 或直接切成
    transition-none），否则拖拽会有拖影延迟。用 --motion-ease-reflow（见
-   design-tokens.css 里的说明），不用 --motion-ease-enter。 */
+   packages/ui/src/styles/tokens.css 里的说明），不用 --motion-ease-enter。 */
 .motion-panel {
   transition-property: width, flex-basis, flex-grow;
   transition-duration: var(--motion-duration-base);
@@ -950,16 +951,6 @@ html[data-panel-resize-active] body::before {
   }
 }
 
-/* Shimmer text effect */
-@keyframes shimmer-slide {
-  0% {
-    background-position: -200% center;
-  }
-  100% {
-    background-position: 200% center;
-  }
-}
-
 /* Global focus-visible ring for keyboard navigation */
 @layer base {
   :focus-visible {
@@ -988,20 +979,6 @@ html[data-panel-resize-active] body::before {
 .docx-wrapper > section {
   width: 100% !important;
   max-width: 100% !important;
-}
-
-.shimmer-text {
-  background: linear-gradient(
-    90deg,
-    hsl(var(--muted-foreground)) 25%,
-    hsl(var(--foreground)) 50%,
-    hsl(var(--muted-foreground)) 75%
-  );
-  background-size: 200% auto;
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  animation: shimmer-slide 2s linear infinite;
 }
 
 /* Mobile chat uses the visual viewport as its single flex boundary. This avoids

@@ -9,9 +9,7 @@ import { useChatStore } from "./stores/chat-store"
 import { useConnectionStore } from "./stores/connection-store"
 import { useGisStore } from "./stores/gis-store"
 import { useRuntimeFeaturesStore } from "./stores/runtime-features-store"
-import { useRuntimeStore } from "./stores/runtime-store"
 import { useSessionStore } from "./stores/session-store"
-import { useTaskStore } from "./stores/task-store"
 import { useUiBridgeStore } from "./stores/ui-bridge-store"
 import { useUiStore } from "./stores/ui-store"
 
@@ -31,10 +29,8 @@ const stores = {
   chat: useChatStore,
   connection: useConnectionStore,
   gis: useGisStore,
-  runtime: useRuntimeStore,
   runtimeFeatures: useRuntimeFeaturesStore,
   session: useSessionStore,
-  task: useTaskStore,
   ui: useUiStore,
   uiBridge: useUiBridgeStore,
 }

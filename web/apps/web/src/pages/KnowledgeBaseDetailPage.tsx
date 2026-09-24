@@ -27,7 +27,7 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
+} from "@blade-hq/ui/composites/dropdown-menu"
 import { cn } from "@/lib/utils"
 import { KbSettingsDialog } from "../components/knowledge/KbSettingsDialog"
 import { NetdiskFilePicker } from "../components/knowledge/NetdiskFilePicker"

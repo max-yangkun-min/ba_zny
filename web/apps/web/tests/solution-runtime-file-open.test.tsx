@@ -21,11 +21,8 @@ function setActiveSession(sessionId: string) {
 vi.mock("@/agent", () => ({
   LayoutType: {
     Default: "default",
-    ChatOnly: "chat-only",
     SolutionEditor: "solution-editor",
     SkillEditor: "skill-editor",
-    BladeCoa: "blade-coa",
-    ChatPreview: "chat-preview",
     SolutionApp: "solution-app",
     Custom: "custom",
   },
@@ -44,17 +41,14 @@ vi.mock("@/agent/lib/open-session-file", () => ({
   openSessionFileInPreview: mocks.openSessionFileInPreview,
 }))
 vi.mock("sonner", () => ({ toast: { error: mocks.toastError } }))
-vi.mock("../src/layouts/ChatOnlyLayout", () => ({
-  ChatOnlyLayout: ({ sessionId }: { sessionId: string }) => {
+vi.mock("../src/layouts/DefaultLayout", () => ({
+  DefaultLayout: ({ sessionId }: { sessionId: string }) => {
     useEffect(() => setActiveSession(sessionId), [sessionId])
     return null
   },
 }))
-vi.mock("../src/layouts/ChatPreviewLayout", () => ({ ChatPreviewLayout: () => null }))
-vi.mock("../src/layouts/DefaultLayout", () => ({ DefaultLayout: () => null }))
 vi.mock("../src/layouts/SkillEditorLayout", () => ({ SkillEditorLayout: () => null }))
 vi.mock("../src/layouts/SolutionGenerateLayout", () => ({ SolutionGenerateLayout: () => null }))
-vi.mock("../src/layouts/blade-coa-layout/BladeCoaLayout", () => ({ BladeCoaLayout: () => null }))
 vi.mock("../src/layouts/dynamic-solution-layout/DynamicSolutionLayout", () => ({
   DynamicSolutionLayout: () => null,
 }))
@@ -102,7 +96,7 @@ describe("SolutionRuntimeLayout global-search file hand-off", () => {
           session={{
             id: "session-1",
             solution_id: "custom",
-            solution: { layout_type: "chat-only" },
+            solution: { layout_type: "default" },
           } as never}
           sessionId="session-1"
           routeSolutionId="custom"

@@ -5,7 +5,7 @@ import {
   DialogDescription,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog"
+} from "@blade-hq/ui/composites/dialog"
 import { getSessionCheckpoints } from "../../api/sessions"
 import { SessionDetail } from "./SessionDetail"
 import { useChatStore } from "../../stores/chat-store"

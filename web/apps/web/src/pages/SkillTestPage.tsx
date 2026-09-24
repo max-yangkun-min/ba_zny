@@ -17,6 +17,7 @@ import { ResizeHandle } from "@/components/layout/ResizeHandle"
 import { FileTree } from "../components/workspace/FileTree"
 import { RightPanel } from "../components/layout/RightPanel"
 import { CenterPanel } from "../components/layout/CenterPanel"
+import { queryKeys } from "@/lib/query-keys"
 
 export function SkillTestPage() {
   const [, setLocation] = useLocation()
@@ -46,7 +47,7 @@ export function SkillTestPage() {
 
   // Get skill info from source session
   const { data: skillInfo } = useQuery({
-    queryKey: ["sessions", sourceSessionId, "skill-info"],
+    queryKey: queryKeys.sessions.skillInfo(sourceSessionId),
     queryFn: async () => {
       const response = await apiFetch(`/api/sessions/${encodeURIComponent(sourceSessionId)}/skill-info`)
       return response as { skill_id?: string; display_name?: string; description?: string } | null

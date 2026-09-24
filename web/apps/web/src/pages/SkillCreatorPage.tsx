@@ -26,7 +26,7 @@ import {
   DialogContent,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog"
+} from "@blade-hq/ui/composites/dialog"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { ChevronDown, ChevronRight, Search, Database, Wrench, Bot, Check, Plus, Minus, Upload, FlaskConical, Hammer } from "lucide-react"
 import {
@@ -52,6 +52,7 @@ import { CenterPanel } from "../components/layout/CenterPanel"
 import { SkillRewindPicker } from "../components/skill-editor/SkillRewindPicker"
 import { WorkspaceFilesPanel } from "../components/workspace/WorkspaceFilesPanel"
 import { useSkillCreatorStore } from "../stores/skill-creator-store"
+import { queryKeys } from "@/lib/query-keys"
 
 type ResourceCategoryKey = "database" | "knowledge" | "tools" | "agent" | "env"
 
@@ -138,7 +139,7 @@ export function SkillCreatorWorkspace({
 
   // Get skill info from session
   const { data: skillInfo, isLoading: skillInfoLoading } = useQuery({
-    queryKey: ["sessions", sessionId, "skill-info"],
+    queryKey: queryKeys.sessions.skillInfo(sessionId),
     queryFn: async () => {
       const response = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId!)}/skill-info`)
       return response as {
@@ -527,7 +528,7 @@ function SkillCreatorLeftPanel({
 
   // Fetch skill-info to check which resources are already added
   const { data: skillInfo } = useQuery({
-    queryKey: ["sessions", sessionId, "skill-info"],
+    queryKey: queryKeys.sessions.skillInfo(sessionId),
     queryFn: async () => {
       const response = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/skill-info`)
       return response as {
@@ -675,7 +676,7 @@ function SkillCreatorLeftPanel({
           name: item.name,
         }),
       })
-      queryClient.invalidateQueries({ queryKey: ["sessions", sessionId, "skill-info"] })
+      queryClient.invalidateQueries({ queryKey: queryKeys.sessions.skillInfo(sessionId) })
     } catch (error) {
       console.error("Failed to remove resource:", error)
       alert(error instanceof Error ? error.message : "移除资源失败")

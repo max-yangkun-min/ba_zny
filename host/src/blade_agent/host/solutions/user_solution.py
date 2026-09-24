@@ -21,6 +21,7 @@ from typing import Any
 
 import yaml
 
+from .manifest import fallback_removed_layout_type
 from .model import MAX_PREFILL_SKILLS, BizRole, Solution
 from .prompt_renderer import compile_template
 from .registry import validate_prefill_skills
@@ -55,7 +56,7 @@ def load_user_solution_lenient(
     solution_id = str(raw.get("id") or solution_dir.name or "user-solution")
     solution_name = str(raw.get("name") or solution_id)
     solution_version = str(raw.get("version") or "0.1.0")
-    layout_type = str(raw.get("layout_type") or "default")
+    layout_type = fallback_removed_layout_type(str(raw.get("layout_type") or "default"), manifest_path)
     description = str(raw.get("description") or "")
     initial_mode = (
         raw.get("initial_mode") if isinstance(raw.get("initial_mode"), str) else None
@@ -152,7 +153,7 @@ def load_user_solution_lenient(
                 version=str(role_dict.get("version") or ""),
                 description=str(role_dict.get("description") or ""),
                 layout_type=(
-                    role_dict.get("layout_type")
+                    fallback_removed_layout_type(role_dict["layout_type"], manifest_path)
                     if isinstance(role_dict.get("layout_type"), str)
                     else None
                 ),

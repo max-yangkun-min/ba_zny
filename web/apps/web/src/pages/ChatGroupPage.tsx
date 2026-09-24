@@ -24,8 +24,8 @@ import { useCreateSession } from "../components/home/use-create-session";
 import { PendingConnectorConfigHost } from "../components/home/PendingConnectorConfigHost";
 import { UnifiedShell } from "../components/layout/UnifiedShell";
 import { useSidebarPreference } from "../components/layout/use-sidebar-preference";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
-import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@blade-hq/ui/composites/dialog";
+import { Button } from "@blade-hq/ui/components/button";
 import type { QuickScenario } from "@/agent";
 
 export function ChatGroupPage() {

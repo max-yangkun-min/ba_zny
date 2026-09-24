@@ -9,7 +9,7 @@ import {
   DialogContent,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog"
+} from "@blade-hq/ui/composites/dialog"
 import { useQuery } from "@tanstack/react-query"
 import { useMemo, useState, useCallback } from "react"
 import { useLocation, useRoute } from "wouter"

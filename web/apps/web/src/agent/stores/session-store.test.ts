@@ -6,8 +6,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import * as sessionsApi from "../api/sessions"
 import type { TurnProjection } from "../schemas/projection"
 import type { SessionInfo } from "../schemas/session"
-import type { Task } from "../schemas/task"
-import { useTaskStore } from "./task-store"
 import { useChatStore } from "./chat-store"
 import { useUiStore } from "./ui-store"
 
@@ -235,7 +233,6 @@ describe("reloadSessionHistory", () => {
     const getSession = vi
       .spyOn(sessionsApi, "getSession")
       .mockRejectedValue(failure)
-    const getTasks = vi.spyOn(sessionsApi, "getSessionTasks").mockResolvedValue([])
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined)
 
     await expect(
@@ -249,7 +246,6 @@ describe("reloadSessionHistory", () => {
     )
     getTurns.mockRestore()
     getSession.mockRestore()
-    getTasks.mockRestore()
     consoleError.mockRestore()
   })
 
@@ -267,7 +263,6 @@ describe("reloadSessionHistory", () => {
     const getTurns = vi
       .spyOn(sessionsApi, "getSessionTurnsPage")
       .mockRejectedValue(revoked)
-    const getTasks = vi.spyOn(sessionsApi, "getSessionTasks").mockResolvedValue([])
     useSessionStore.setState({
       sessions: [session({ id: "revoked-session", viewer_role: "viewer" })],
       activeSessionId: "revoked-session",
@@ -285,7 +280,6 @@ describe("reloadSessionHistory", () => {
     expect(useSessionStore.getState().sessions).toEqual([])
 
     getTurns.mockRestore()
-    getTasks.mockRestore()
     detail.mockRestore()
   })
 })
@@ -295,11 +289,9 @@ describe("refreshSessionHistory pagination handoff", () => {
     const sessionId = "history-with-optimistic"
     let resolveHistory: (history: {
       page: Awaited<ReturnType<typeof sessionsApi.getSessionTurnsPage>>
-      tasks: null
     }) => void = () => undefined
     const history = new Promise<{
       page: Awaited<ReturnType<typeof sessionsApi.getSessionTurnsPage>>
-      tasks: null
     }>((resolve) => {
       resolveHistory = resolve
     })
@@ -317,7 +309,6 @@ describe("refreshSessionHistory pagination handoff", () => {
         nextBefore: null,
         currentMode: "executing",
       },
-      tasks: null,
     })
     await refresh
 
@@ -436,11 +427,9 @@ describe("refreshSessionHistory pagination handoff", () => {
     const sessionId = "queued-repair-failure"
     let resolveFirst: (history: {
       page: Awaited<ReturnType<typeof sessionsApi.getSessionTurnsPage>>
-      tasks: null
     }) => void = () => undefined
     const firstPage = new Promise<{
       page: Awaited<ReturnType<typeof sessionsApi.getSessionTurnsPage>>
-      tasks: null
     }>((resolve) => {
       resolveFirst = resolve
     })
@@ -463,7 +452,6 @@ describe("refreshSessionHistory pagination handoff", () => {
         nextBefore: "cursor-new",
         currentMode: "executing",
       },
-      tasks: null,
     })
 
     await expect(first).resolves.toBeUndefined()
@@ -510,7 +498,6 @@ describe("refreshSessionHistory pagination handoff", () => {
         nextBefore: "cursor-b",
         currentMode: "executing",
       },
-      tasks: null,
     }))
 
     expect(useSessionStore.getState().historyWindowRevision[sessionId]).toBe(1)
@@ -638,7 +625,7 @@ describe("updateSessionStatus", () => {
     const detail = vi.spyOn(sessionsApi, "getSession").mockReturnValue(new Promise((resolve) => { resolveDetail = resolve }))
     useSessionStore.getState().updateSessionStatus("sess-1", "completed")
     const history = useSessionStore.getState().refreshSessionHistory("sess-1", async () => ({
-      page: { turns: [], nextBefore: null, currentMode: "executing" }, tasks: null,
+      page: { turns: [], nextBefore: null, currentMode: "executing" },
     }))
 
     await Promise.resolve()
@@ -754,7 +741,6 @@ describe("setActiveSession", () => {
       }),
     )
     vi.spyOn(sessionsApi, "getSessionTurns").mockResolvedValue([])
-    vi.spyOn(sessionsApi, "getSessionTasks").mockResolvedValue([])
     useSessionStore.setState({
       sessions: [
         session({
@@ -786,7 +772,6 @@ describe("setActiveSession", () => {
       }),
     )
     vi.spyOn(sessionsApi, "getSessionTurns").mockResolvedValue([])
-    vi.spyOn(sessionsApi, "getSessionTasks").mockResolvedValue([])
     useSessionStore.setState({
       sessions: [session({ id: "sess-race", intent: "旧标题", memory_enabled: true })],
     })
@@ -814,7 +799,6 @@ describe("setActiveSession", () => {
       }),
     )
     vi.spyOn(sessionsApi, "getSessionTurns").mockResolvedValue([])
-    vi.spyOn(sessionsApi, "getSessionTasks").mockResolvedValue([])
     useSessionStore.setState({ sessions: [session({ id: "sess-dedupe" })] })
 
     // 进入一个会话时页面级 effect 和会话级 effect 会各调一次，两次都想要
@@ -1002,20 +986,17 @@ describe("locateHistoryWindow", () => {
 describe("权威刷新取窗口", () => {
   it("乐观用户消息不能作为服务端历史锚点", async () => {
     useChatStore.getState().setTurns("optimistic-anchor", [userTurn("local-user-pwd")])
-    const getTasks = vi.spyOn(sessionsApi, "getSessionTasks").mockResolvedValue([])
     const getTurns = vi.spyOn(sessionsApi, "getSessionTurnsPage").mockResolvedValue(projectedPageLike([]))
 
     await useSessionStore.getState().refreshSessionHistory("optimistic-anchor")
     expect(getTurns).toHaveBeenCalledWith("optimistic-anchor", undefined)
     getTurns.mockRestore()
-    getTasks.mockRestore()
   })
 
   it("按当前窗口第一条发言取窗口，不换成最新一页", async () => {
     useChatStore
       .getState()
       .setTurns("window-anchor", [userTurn("u-old", 1), turn("a1", 2), turn("a2", 3)])
-    const getTasks = vi.spyOn(sessionsApi, "getSessionTasks").mockResolvedValue([])
     const getTurns = vi.spyOn(sessionsApi, "getSessionTurnsPage").mockResolvedValue({
       turns: [userTurn("u-old", 1), turn("a1", 2), turn("a2", 3)],
       nextBefore: "u-old",
@@ -1026,7 +1007,6 @@ describe("权威刷新取窗口", () => {
     await useSessionStore.getState().refreshSessionHistory("window-anchor")
     expect(getTurns).toHaveBeenCalledWith("window-anchor", { fromEntryId: "u-old" })
     getTurns.mockRestore()
-    getTasks.mockRestore()
   })
 
   it("排队的对账在真正开始时才取锚点", async () => {
@@ -1036,7 +1016,6 @@ describe("权威刷新取窗口", () => {
       nextBefore: string | null
       currentMode: "executing"
     }) => void
-    const getTasks = vi.spyOn(sessionsApi, "getSessionTasks").mockResolvedValue([])
     const getTurns = vi
       .spyOn(sessionsApi, "getSessionTurnsPage")
       .mockReturnValueOnce(
@@ -1057,12 +1036,10 @@ describe("权威刷新取窗口", () => {
     await vi.waitFor(() => expect(getTurns).toHaveBeenCalledTimes(2))
     expect(getTurns).toHaveBeenNthCalledWith(2, "window-late", { fromEntryId: "target" })
     getTurns.mockRestore()
-    getTasks.mockRestore()
   })
 
   it("窗口首条已经不在分支上（404）时回落最新一页", async () => {
     useChatStore.getState().setTurns("window-gone", [userTurn("u-old", 1), turn("a1", 2)])
-    const getTasks = vi.spyOn(sessionsApi, "getSessionTasks").mockResolvedValue([])
     const getTurns = vi
       .spyOn(sessionsApi, "getSessionTurnsPage")
       .mockRejectedValueOnce(Object.assign(new Error("entry not found"), { status: 404 }))
@@ -1072,85 +1049,6 @@ describe("权威刷新取窗口", () => {
     expect(getTurns).toHaveBeenNthCalledWith(2, "window-gone", undefined)
     expect(useChatStore.getState().turns["window-gone"]?.map((item) => item.turn_id)).toEqual(["a2"])
     getTurns.mockRestore()
-    getTasks.mockRestore()
-  })
-})
-
-describe("任务列表不挡历史", () => {
-  it("先发的任务请求晚回来时，不覆盖后发的快照", async () => {
-    useChatStore.getState().setTurns("tasks-order", [userTurn("u1", 1)])
-    let resolveFirst!: (tasks: Task[]) => void
-    const first = new Promise<Task[]>((resolve) => {
-      resolveFirst = resolve
-    })
-    const getTasks = vi
-      .spyOn(sessionsApi, "getSessionTasks")
-      .mockReturnValueOnce(first)
-      .mockResolvedValueOnce([{ id: "new", status: "pending" } as Task])
-    const getTurns = vi.spyOn(sessionsApi, "getSessionTurnsPage").mockResolvedValue({
-      turns: [userTurn("u1", 1), turn("a1", 2)],
-      nextBefore: "u1",
-      currentMode: "executing",
-    })
-
-    await useSessionStore.getState().refreshSessionHistory("tasks-order")
-    await useSessionStore.getState().refreshSessionHistory("tasks-order")
-    // 第二次已经写进 new 了，第一次这才回来：不能把任务 store 改回旧快照
-    resolveFirst([{ id: "old", status: "pending" } as Task])
-    await new Promise((resolve) => setTimeout(resolve, 10))
-
-    expect(useTaskStore.getState().tasks["tasks-order"]?.map((item) => item.id)).toEqual(["new"])
-    getTurns.mockRestore()
-    getTasks.mockRestore()
-  })
-
-  it("重载之后，旧的任务响应仍然写不进去", async () => {
-    useChatStore.getState().setTurns("tasks-reload", [userTurn("u1", 1)])
-    let resolveFirst!: (tasks: Task[]) => void
-    const first = new Promise<Task[]>((resolve) => {
-      resolveFirst = resolve
-    })
-    const getTasks = vi
-      .spyOn(sessionsApi, "getSessionTasks")
-      .mockReturnValueOnce(first)
-      .mockResolvedValueOnce([{ id: "new", status: "pending" } as Task])
-    const getTurns = vi.spyOn(sessionsApi, "getSessionTurnsPage").mockResolvedValue({
-      turns: [userTurn("u1", 1), turn("a1", 2)],
-      nextBefore: "u1",
-      currentMode: "executing",
-    })
-
-    await useSessionStore.getState().refreshSessionHistory("tasks-reload")
-    // 重载：序号必须往前走，不能让下一次请求又拿到 1（在途那次就是 1）
-    await useSessionStore.getState().reloadSessionHistory("tasks-reload")
-    resolveFirst([{ id: "old", status: "pending" } as Task])
-    await new Promise((resolve) => setTimeout(resolve, 10))
-
-    expect(useTaskStore.getState().tasks["tasks-reload"]?.map((item) => item.id)).toEqual(["new"])
-    getTurns.mockRestore()
-    getTasks.mockRestore()
-  })
-
-  it("任务接口挂着时，历史窗口照样提交", async () => {
-    useChatStore.getState().setTurns("tasks-hang", [userTurn("u1", 1)])
-    const getTasks = vi
-      .spyOn(sessionsApi, "getSessionTasks")
-      .mockReturnValue(new Promise(() => {}) as never)
-    const getTurns = vi.spyOn(sessionsApi, "getSessionTurnsPage").mockResolvedValue({
-      turns: [userTurn("u1", 1), turn("a1", 2)],
-      nextBefore: "u1",
-      currentMode: "executing",
-    })
-
-    // 任务接口一直不返回也不该挡住窗口：它只是附带的，并进等待会让排队在后面的定位一起卡住。
-    await useSessionStore.getState().refreshSessionHistory("tasks-hang")
-
-    expect(useChatStore.getState().turns["tasks-hang"]?.map((item) => item.turn_id)).toEqual([
-      "u1",
-      "a1",
-    ])
-    getTurns.mockRestore()
-    getTasks.mockRestore()
   })
 })
 
@@ -1199,7 +1097,6 @@ describe("切换会话", () => {
   it("保留路由先行指定给目标会话的浏览器选择", async () => {
     useSessionStore.setState({ activeSessionId: "switch-old" })
     useUiStore.setState({ browserSelectedSessionId: "switch-new" })
-    vi.spyOn(sessionsApi, "getSessionTasks").mockResolvedValue([])
     vi.spyOn(sessionsApi, "getSessionTurnsPage").mockResolvedValue({
       turns: [],
       nextBefore: null,
@@ -1234,7 +1131,6 @@ describe("切换会话", () => {
           resolvePending = resolve
         }),
       )
-    const getTasks = vi.spyOn(sessionsApi, "getSessionTasks").mockResolvedValue([])
 
     const pending = useSessionStore.getState().locateHistoryWindow("switch-a", "u1")
     const signal = (getTurns.mock.calls[0]?.[2] as RequestInit | undefined)?.signal
@@ -1253,6 +1149,5 @@ describe("切换会话", () => {
     await expect(pending).resolves.toBe(false)
 
     getTurns.mockRestore()
-    getTasks.mockRestore()
   })
 })

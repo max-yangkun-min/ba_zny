@@ -9,7 +9,7 @@ import { ResizeHandle } from "./ResizeHandle"
 import { PanelLeft } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { useMediaQuery } from "@/hooks/use-media-query"
-import { PortalContainerProvider } from "@/lib/portal-container"
+import { PortalContainerProvider } from "@blade-hq/ui/lib/overlay-container"
 import { UnifiedHeader } from "./UnifiedHeader"
 import { UnifiedSidebar } from "./UnifiedSidebar"
 import {

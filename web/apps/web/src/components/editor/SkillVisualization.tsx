@@ -16,6 +16,7 @@ import {
   ChevronRight,
 } from "lucide-react"
 import { MermaidDiagram } from "../MermaidDiagram"
+import { queryKeys } from "@/lib/query-keys"
 
 interface SkillVisualizationProps {
   sessionId: string
@@ -564,7 +565,7 @@ export function SkillVisualization({
 
   // Fetch skill info (resources)
   const { data: skillInfo, isLoading: infoLoading } = useQuery({
-    queryKey: ["skill-info", sessionId],
+    queryKey: queryKeys.sessions.skillInfo(sessionId),
     queryFn: async () => {
       return apiFetch<SkillInfo>(
         `/api/sessions/${encodeURIComponent(sessionId)}/skill-info`,

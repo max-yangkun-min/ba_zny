@@ -19,6 +19,7 @@ import { eliteDesignStudioPath, isEliteDesignSession } from "@/lib/design-sessio
 import type { CSSProperties } from "react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useLocation, useRoute } from "wouter"
+import { queryKeys } from "@/lib/query-keys"
 
 const API = "/api/agent-board"
 
@@ -761,11 +762,11 @@ function TaskTreeInner({
     queryFn: () => fetchJson<ProjectMeta | null>(`${API}/projects/${projectId}`, null),
   })
   const tasksQuery = useQuery({
-    queryKey: ["agent-board", "board-tasks", projectId],
+    queryKey: queryKeys.agentBoard.boardTasks(projectId),
     queryFn: () => fetchJson<TreeTask[]>(`${API}/projects/${projectId}/board-tasks`, []),
   })
   const sessionsQuery = useQuery({
-    queryKey: ["agent-board", "sessions", projectId],
+    queryKey: queryKeys.agentBoard.projectSessions(projectId),
     queryFn: () => fetchJson<TreeSession[]>(`${API}/projects/${projectId}/sessions`, []),
   })
 

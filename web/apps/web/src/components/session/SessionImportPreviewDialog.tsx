@@ -1,6 +1,6 @@
 import { cn } from "@/lib/utils"
 import type { sessionsApi } from "@/agent"
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
 import { FileText, Layout, Loader2, PenTool, Search, Wrench } from "lucide-react"
 import { useState } from "react"
 

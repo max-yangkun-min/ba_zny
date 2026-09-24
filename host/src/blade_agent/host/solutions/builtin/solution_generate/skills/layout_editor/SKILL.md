@@ -19,8 +19,6 @@ summary: "精细设计 Solution 界面"
 如果用户只是需要选择界面形态，优先推荐默认布局或现有布局类型：
 
 - `default`：通用对话式工作区，适合大多数 Solution。
-- `chat-preview`：左侧对话、右侧预览，适合报告、网页、文件预览。
-- `chat-only`：纯对话，适合轻量问答和咨询。
 - `solution-app`：带列表、创建页和工作流入口，适合任务型业务应用。
 - `custom`：使用 `solution_name/layout/` 的专属业务界面；只有精细设计时才使用。
 - `skill-editor`：技能编辑场景专用，普通业务 Solution 不优先推荐。

@@ -1,11 +1,7 @@
 export enum LayoutType {
   Default = "default",
   SkillEditor = "skill-editor",
-  BladeCoa = "blade-coa",
   SolutionEditor = "solution-editor",
-  SolutionEditor2 = "solution-editor2",
-  ChatPreview = "chat-preview",
-  ChatOnly = "chat-only",
   SolutionApp = "solution-app",
   Custom = "custom",
 }

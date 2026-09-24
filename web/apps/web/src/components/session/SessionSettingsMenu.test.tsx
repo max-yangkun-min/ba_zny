@@ -23,7 +23,7 @@ vi.mock("@/agent", () => ({
   useSessionStore: (selector: (state: Record<string, unknown>) => unknown) =>
     selector({ patchSession: mocks.patchSession }),
 }))
-vi.mock("@/components/ui/popover", () => ({
+vi.mock("@blade-hq/ui/composites/popover", () => ({
   Popover: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   PopoverTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   PopoverContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,

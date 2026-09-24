@@ -1,4 +1,4 @@
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Popover, PopoverContent, PopoverTrigger } from "@blade-hq/ui/composites/popover"
 import { sessionsApi, useBladeClient, useSessionStore } from "@/agent"
 import type { SessionInfo } from "@/agent"
 import { SessionMemoryToggle } from "@blade-hq/agent-react"

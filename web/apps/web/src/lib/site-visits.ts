@@ -19,7 +19,6 @@ const COUNTED_PAGES: readonly string[] = [
   "/sessions",
   "/memories",
   "/history/:sessionId",
-  "/agent-board",
   // 项目与软件工厂
   "/projects",
   "/projects/new",
@@ -27,7 +26,6 @@ const COUNTED_PAGES: readonly string[] = [
   "/projects/templates",
   "/projects/templates/:owner/:slug",
   "/p/:projectId",
-  "/p/:projectId/agent_monitor",
   "/p/:projectId/chat",
   "/p/:projectId/chat/:sessionId",
   "/p/:projectId/files",
@@ -45,7 +43,6 @@ const COUNTED_PAGES: readonly string[] = [
   "/studio/prod_solution/:prodSolutionId",
   "/studio/prod_users",
   "/studio/skill-editor",
-  "/studio/solution-generate",
   // 技能、知识库与应用
   "/skills",
   "/knowledge",
@@ -71,10 +68,8 @@ const COUNTED_PAGES: readonly string[] = [
   "/roam/:daemonId",
   "/admin",
   "/settings/llm-obs",
-  "/env",
   "/gis",
   "/gis/:sessionId",
-  "/ship-attack",
   "/skill_test",
   // 分享页
   "/share/:token",

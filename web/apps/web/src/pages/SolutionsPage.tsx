@@ -22,7 +22,7 @@ import {
 } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Link, useLocation } from "wouter"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Popover, PopoverContent, PopoverTrigger } from "@blade-hq/ui/composites/popover"
 import { cn } from "@/lib/utils"
 import { isDefaultSessionWorkspace } from "@/components/session/session-utils"
 import { solutionRouteSegment } from "@/lib/solution-route"

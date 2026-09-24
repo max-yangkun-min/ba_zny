@@ -5,7 +5,7 @@ from pathlib import Path
 from blade_agent.host.solutions import SolutionRegistry
 
 
-def test_solution_manifest_accepts_blade_coa_layout_and_data(tmp_path: Path) -> None:
+def test_solution_manifest_accepts_data(tmp_path: Path) -> None:
     solution_dir = tmp_path / "blade_coa"
     solution_dir.mkdir()
     solution_dir.joinpath("solution.yaml").write_text(
@@ -15,7 +15,7 @@ def test_solution_manifest_accepts_blade_coa_layout_and_data(tmp_path: Path) -> 
                 "name: Blade COA",
                 "manifest_version: 3",
                 "version: 0.1.0",
-                "layout_type: blade-coa",
+                "layout_type: default",
                 "roles:",
                 "  - default",
                 "data:",
@@ -40,6 +40,5 @@ def test_solution_manifest_accepts_blade_coa_layout_and_data(tmp_path: Path) -> 
     registry.scan(tmp_path)
     solution = registry.get("blade_coa")
 
-    assert solution.layout_type == "blade-coa"
     assert solution.data is not None
     assert solution.data["navigation"]["path"] == "workspace-nav.json"

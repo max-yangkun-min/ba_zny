@@ -6,7 +6,7 @@ import { REPLAY_SPEED_OPTIONS, useSessionReplay } from "../../hooks/use-session-
 /**
  * 回放会话的状态条：说明"现在是在重现之前的对话"，并给出倍速和退出。
  *
- * 没有它的话，带方案的回放会话（软件工厂、Solution 会话都走 BladeCoaLayout）
+ * 没有它的话，带方案的回放会话（软件工厂、Solution 会话）
  * 看起来和普通对话一模一样——既不知道自己在回放，也退不出来。
  *
  * SDK 侧的同名组件是 `@blade-hq/agent-react` 的 `ReplayBar`；状态判定共用

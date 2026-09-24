@@ -16,7 +16,7 @@ import { MermaidDiagram } from "@/components/MermaidDiagram"
 import type { CitationEntry } from "../../lib/citations"
 import { cn, copyToClipboard } from "@/lib/utils"
 import { CardCodeBlock } from "../card/CardCodeBlock"
-import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { Dialog, DialogClose, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
 
 export { normalizeAdjacentUrlFormatting }
 

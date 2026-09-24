@@ -60,7 +60,7 @@ set `BROWSER_EXTENSION_OAUTH_REDIRECT_URI` only when distributing a different si
 
 3. Click the extension icon to open the side panel and sign in to BA.
 
-`manifest.json` points to `dist/sidepanel.react.html`, so the build step is required before manual loading. The legacy `sidepanel.html` remains in the directory only as a fallback/debug surface.
+`manifest.json` points to `dist/sidepanel.react.html`, so the build step is required before manual loading.
 
 ### Release package
 

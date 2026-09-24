@@ -1,6 +1,6 @@
 import { memoriesApi } from "@/agent"
 import { MEMORY_CONTENT_MAX_LENGTH } from "@/components/memory/constants"
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
 import { useMutation } from "@tanstack/react-query"
 import { Loader2, X } from "lucide-react"
 import { useState } from "react"
