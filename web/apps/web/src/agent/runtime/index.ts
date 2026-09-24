@@ -28,6 +28,7 @@ export {
 } from "./session-actions"
 export { notifyWorkspaceFilesChanged, setOnWorkspaceFilesChanged } from "./session-effects"
 export { sessionRegistry } from "./session-registry"
+export { useChat } from "./use-chat"
 export { useChatActions } from "./use-chat-actions"
 export {
   getAgentSession,

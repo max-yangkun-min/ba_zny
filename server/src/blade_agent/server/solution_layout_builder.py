@@ -414,7 +414,6 @@ export const VoiceWaveform = kit.VoiceWaveform
 
 // ── Hooks ──
 export const useChat = kit.useChat
-export const useSession = kit.useSession
 export const useSkills = kit.useSkills
 export const useBackgroundTasks = kit.useBackgroundTasks
 export const useCheckSolutionFile = kit.useCheckSolutionFile
@@ -434,12 +433,9 @@ export const useVoiceInput = kit.useVoiceInput
 
 // ── Stores ──
 export const useAuthStore = kit.useAuthStore
-export const useChatStore = kit.useChatStore
 export const useSessionStore = kit.useSessionStore
 export const useConnectionStore = kit.useConnectionStore
-export const useRuntimeStore = kit.useRuntimeStore
 export const useRuntimeFeaturesStore = kit.useRuntimeFeaturesStore
-export const useTaskStore = kit.useTaskStore
 export const useUiStore = kit.useUiStore
 export const useUiBridgeStore = kit.useUiBridgeStore
 export const useBackgroundStore = kit.useBackgroundStore
