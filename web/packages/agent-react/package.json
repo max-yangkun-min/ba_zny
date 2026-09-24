@@ -13,6 +13,16 @@
       "types": "./src/index.ts",
       "import": "./src/index.ts"
     },
+    "./internal": {
+      "source": "./src/internal.ts",
+      "types": "./src/internal.ts",
+      "import": "./src/internal.ts"
+    },
+    "./rich-input": {
+      "source": "./src/rich-input/index.ts",
+      "types": "./src/rich-input/index.ts",
+      "import": "./src/rich-input/index.ts"
+    },
     "./style.css": "./src/style.css",
     "./style.full.css": "./src/style.full.css"
   },
@@ -21,6 +31,14 @@
       ".": {
         "types": "./dist/index.d.ts",
         "import": "./dist/index.js"
+      },
+      "./internal": {
+        "types": "./dist/internal.d.ts",
+        "import": "./dist/internal.js"
+      },
+      "./rich-input": {
+        "types": "./dist/rich-input/index.d.ts",
+        "import": "./dist/rich-input.js"
       },
       "./style.css": "./dist/style.css",
       "./style.full.css": "./dist/style.full.css"
@@ -33,7 +51,7 @@
   ],
   "scripts": {
     "build": "tsup && pnpm run build:dts && pnpm run build:embed && node scripts/copy-styles.mjs",
-    "build:embed": "node scripts/gen-embed-styles.mjs && tsup --config tsup.embed.config.ts && node scripts/copy-embed.mjs",
+    "build:embed": "node scripts/gen-embed-styles.mjs && tsup --config tsup.embed.config.ts && node scripts/check-embed-deps.mjs && node scripts/copy-embed.mjs",
     "build:dts": "node node_modules/typescript-native/bin/tsc --project tsconfig.build.json",
     "typecheck": "node node_modules/typescript-native/bin/tsc --noEmit",
     "test": "vitest run"

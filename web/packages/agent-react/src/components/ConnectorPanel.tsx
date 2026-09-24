@@ -1,4 +1,4 @@
-import type { BladeClient, PluginCatalogEntry, SessionPluginActivation } from "@blade-hq/agent-client"
+import type { BladeClient, PluginCatalogEntry, SessionPluginActivation } from "@blade-hq/agent-client/internal"
 import { Loader2, Search } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { PluginConnectorList } from "./PluginConnectorList"

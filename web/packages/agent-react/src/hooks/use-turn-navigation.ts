@@ -5,7 +5,7 @@ import {
   type ChatMessage,
   type SessionTurnIndexItem,
   type TurnProjection,
-} from "@blade-hq/agent-client"
+} from "@blade-hq/agent-client/internal"
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 
 /** 高亮停留时长；到点自动褪掉，不改变滚动位置。 */

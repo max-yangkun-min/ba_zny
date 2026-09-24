@@ -5,13 +5,13 @@ import type {
   QueuedMessage,
   QueueOperationResult,
   ResultFeedback,
-} from "@blade-hq/agent-client"
+} from "@blade-hq/agent-client/internal"
 import {
   BladeApiError,
   canEditQueuedMessage,
   EMPTY_SESSION_QUEUE,
   latestPostChatFollowup,
-} from "@blade-hq/agent-client"
+} from "@blade-hq/agent-client/internal"
 import { LockKeyhole } from "lucide-react"
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useBladeClient } from "../context"

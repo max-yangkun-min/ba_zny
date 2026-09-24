@@ -6,7 +6,7 @@ import {
   getImageParts,
   getTextContent,
   normalizeMessageContent,
-} from "@blade-hq/agent-client"
+} from "@blade-hq/agent-client/internal"
 import {
   BookOpen,
   Bot,

@@ -5,7 +5,7 @@ import type {
   SessionSkillUploadResult,
 } from "../../schemas/partner-skill"
 import type { SkillDetail, SkillSearchResult, SkillStats, SkillSummary } from "../../schemas/skill"
-import type { BladeClient, SessionPlugin, SessionPluginActivation } from "@blade-hq/agent-client"
+import type { BladeClient, SessionPlugin, SessionPluginActivation } from "@blade-hq/agent-client/internal"
 
 export interface GlobalSkillStats {
   remote_configured: boolean

@@ -1,5 +1,5 @@
 import { getClient } from "@/agent/api/client"
-import { SessionPluginConfigDialog } from "@blade-hq/agent-react"
+import { SessionPluginConfigDialog } from "@blade-hq/agent-react/internal"
 import { finishPluginConfig, useConfiguringPlugin } from "./pending-connectors"
 
 /**

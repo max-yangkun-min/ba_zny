@@ -1,4 +1,4 @@
-import { type BladeClient, SessionHub } from "@blade-hq/agent-client"
+import { type BladeClient, SessionHub } from "@blade-hq/agent-client/internal"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { AppEventRouter } from "./event-bridge"
 import { notifyTaskEvent } from "./task-notification"

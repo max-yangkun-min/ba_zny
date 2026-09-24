@@ -1,4 +1,4 @@
-import type { BladeClient, PluginCatalogEntry, SessionPlugin } from "@blade-hq/agent-client"
+import type { BladeClient, PluginCatalogEntry, SessionPlugin } from "@blade-hq/agent-client/internal"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import { ConnectorPanel } from "../src/components/ConnectorPanel"

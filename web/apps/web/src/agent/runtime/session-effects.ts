@@ -5,7 +5,7 @@
  * 只订阅 AgentSession 的事件，不碰 socket：会话事件只由 SessionHub 消费一次（#3060 I5）。
  * 历史加载（REST）不触发这里的任何副作用；`turnUpdated.source` 区分实时更新与订阅时的服务端重发。
  */
-import type { AgentSession, AgentSessionEvents, TurnProjection } from "@blade-hq/agent-client"
+import type { AgentSession, AgentSessionEvents, TurnProjection } from "@blade-hq/agent-client/internal"
 import { isAppMirrorPopupOpen } from "../../components/app-mirror/popup-registry"
 import { isPlanUpdateTool, parsePlanUpdate } from "../components/chat/PlanUpdateBlock"
 import { isAgentBrowserShutdownToolCall, isAgentBrowserToolCall } from "../lib/agent-browser-command"

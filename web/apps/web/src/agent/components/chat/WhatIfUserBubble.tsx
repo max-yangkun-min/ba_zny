@@ -1,7 +1,7 @@
 import {
   WhatIfUserBubble as AgentReactWhatIfUserBubble,
   type ParsedWhatIfPrompt,
-} from "@blade-hq/agent-react"
+} from "@blade-hq/agent-react/internal"
 import { useWhatIfQuoteContext } from "./whatif-quote-context"
 
 interface Props {

@@ -14,7 +14,7 @@ import type { ReactNode } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { ChatMessage } from "../../schemas/message"
-import type { ResultFeedback } from "@blade-hq/agent-client"
+import type { ResultFeedback } from "@blade-hq/agent-client/internal"
 import type { ChatViewCustomization } from "./customization"
 
 // MessageList 挂载时会拉一次消息导航目录（右侧刻度轨的条目就是它）。测试里换成桩：

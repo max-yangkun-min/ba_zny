@@ -1,7 +1,7 @@
 import { Popover, PopoverContent, PopoverTrigger } from "@blade-hq/ui/composites/popover"
 import { patchSessionCaches, sessionsApi, useBladeClient } from "@/agent"
 import type { SessionInfo } from "@/agent"
-import { SessionMemoryToggle } from "@blade-hq/agent-react"
+import { SessionMemoryToggle } from "@blade-hq/agent-react/internal"
 import { useQueryClient } from "@tanstack/react-query"
 import { Check, Download, Loader2, Settings } from "lucide-react"
 import { useEffect, useState } from "react"

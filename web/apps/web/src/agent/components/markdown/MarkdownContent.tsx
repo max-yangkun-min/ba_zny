@@ -7,7 +7,7 @@ import {
   type MarkdownRendererProps,
   normalizeAdjacentUrlFormatting,
   stripSystemReminders,
-} from "@blade-hq/agent-react"
+} from "@blade-hq/agent-react/internal"
 import { Check, Copy, Download, X } from "lucide-react"
 import { type ComponentPropsWithRef, isValidElement, useMemo, useRef, useState } from "react"
 import { Tooltip as TooltipPrimitive } from "radix-ui"

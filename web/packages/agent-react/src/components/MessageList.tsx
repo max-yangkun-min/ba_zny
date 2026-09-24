@@ -4,8 +4,8 @@ import type {
   ChatMessage,
   PostChatFollowup,
   ResultFeedback,
-} from "@blade-hq/agent-client"
-import { isBackgroundWakeMessage, isHiddenInternalMessage } from "@blade-hq/agent-client"
+} from "@blade-hq/agent-client/internal"
+import { isBackgroundWakeMessage, isHiddenInternalMessage } from "@blade-hq/agent-client/internal"
 import { ChevronDown, Layers, Lightbulb, MessageSquare } from "lucide-react"
 import {
   useCallback,

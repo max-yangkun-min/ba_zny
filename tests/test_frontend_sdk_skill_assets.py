@@ -40,9 +40,10 @@ def test_vue_example_embeds_and_uses_resume_solution() -> None:
     assert "config: { model:" in app
     assert '"输出/简历.md"' in app
     assert 'session.value.downloadFile("输出/简历.md", "简历.md")' in app
-    assert 'script.src = `${baUrl}/sdk/blade-agent.js`' in blade
-    assert "script.remove()" in blade
-    assert "loading = undefined" in blade
+    # 聊天组件由 agent-vue 的 <BladeChat> 按 baseUrl 懒加载 /sdk/blade-agent.js
+    assert 'from "@blade-hq/agent-vue"' in app
+    assert "<BladeChat" in app
+    assert "export const baUrl" in blade
     assert "5927/sdk/blade-agent.js" not in index
 
 
@@ -52,6 +53,7 @@ def test_docker_context_keeps_sdk_api_references() -> None:
     )
     assert "!web/packages/agent-client/public-api.md" in dockerignore
     assert "!web/packages/agent-react/public-api.md" in dockerignore
+    assert "!web/packages/agent-vue/public-api.md" in dockerignore
 
 
 def test_standard_image_and_release_build_offline_sdk_packages() -> None:
@@ -79,7 +81,7 @@ def test_release_only_publishes_public_npm_sdk_packages() -> None:
         1
     ]
 
-    assert "for pkg in agent-client agent-react; do" in publish_step
+    assert "for pkg in agent-client agent-react agent-vue; do" in publish_step
     assert "for pkg in agent-client agent-react app-preview; do" not in publish_step
     assert 'name="@blade-hq/app-preview"' not in publish_step
     assert "@blade-hq/app-preview" not in notification_step

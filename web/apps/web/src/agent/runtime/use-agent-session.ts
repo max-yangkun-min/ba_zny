@@ -11,7 +11,7 @@ import {
   type AgentSession,
   createInitialSessionState,
   type SessionState,
-} from "@blade-hq/agent-client"
+} from "@blade-hq/agent-client/internal"
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react"
 import { type SessionEntrySnapshot, sessionRegistry } from "./session-registry"
 

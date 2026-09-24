@@ -5,7 +5,7 @@ import type {
   PreparedSolution,
   PublishedSolutionRef,
   TextFile,
-} from "@blade-hq/agent-client"
+} from "@blade-hq/agent-client/internal"
 
 export type ExportedSolutionFile = {
   blob: Blob

@@ -1,4 +1,4 @@
-import type { BladeClient, SessionPluginConfigState } from "@blade-hq/agent-client"
+import type { BladeClient, SessionPluginConfigState } from "@blade-hq/agent-client/internal"
 import { Loader2 } from "lucide-react"
 import { SessionPluginConfigDialog } from "./SessionPluginConfigDialog"
 import { SessionPluginIcon, sessionPluginLabel } from "./SessionPluginIcon"

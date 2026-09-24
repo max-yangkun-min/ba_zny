@@ -1,6 +1,6 @@
 import { getClient } from "@/agent/api/client"
-import type { SessionPluginConfigState } from "@blade-hq/agent-client"
-import type { PluginConnectorSelection } from "@blade-hq/agent-react"
+import type { SessionPluginConfigState } from "@blade-hq/agent-client/internal"
+import type { PluginConnectorSelection } from "@blade-hq/agent-react/internal"
 import { create } from "zustand"
 import { createJSONStorage, persist } from "zustand/middleware"
 import { toast } from "sonner"

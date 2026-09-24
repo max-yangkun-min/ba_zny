@@ -4,8 +4,8 @@ import {
   startReplaySessionOnce,
   copyToClipboard,
 } from "@/agent"
-import type { ReplaySpeed } from "@blade-hq/agent-client"
-import { DEFAULT_REPLAY_SPEED } from "@blade-hq/agent-client"
+import type { ReplaySpeed } from "@blade-hq/agent-client/internal"
+import { DEFAULT_REPLAY_SPEED } from "@blade-hq/agent-client/internal"
 import { Check, Copy, Link2, Loader2, Play, Rocket, Star } from "lucide-react"
 import { useCallback, useEffect, useState } from "react"
 import { toast } from "sonner"

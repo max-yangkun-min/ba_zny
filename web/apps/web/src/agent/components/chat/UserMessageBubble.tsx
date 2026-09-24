@@ -1,5 +1,5 @@
 import { getClient } from "../../api/client"
-import { MessageImage } from "@blade-hq/agent-react"
+import { MessageImage } from "@blade-hq/agent-react/internal"
 import { useQueries } from "@tanstack/react-query"
 import { chatErrorForDisplay } from "@blade-hq/agent-client"
 import { Loader2 } from "lucide-react"

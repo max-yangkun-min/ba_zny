@@ -1,4 +1,4 @@
-import { type AgentSession, createInitialSessionState, type TurnProjection } from "@blade-hq/agent-client"
+import { type AgentSession, createInitialSessionState, type TurnProjection } from "@blade-hq/agent-client/internal"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { buildPendingAskUserAnswer, sendSessionMessage } from "./session-actions"
 import { sessionRegistry } from "./session-registry"

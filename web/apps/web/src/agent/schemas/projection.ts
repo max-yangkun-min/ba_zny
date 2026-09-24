@@ -13,4 +13,4 @@ export type {
   ToolBridgeContent,
   ToolCallProjection,
   TurnProjection,
-} from "@blade-hq/agent-client"
+} from "@blade-hq/agent-client/internal"

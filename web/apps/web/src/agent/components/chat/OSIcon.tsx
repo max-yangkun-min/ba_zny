@@ -1,4 +1,4 @@
-import type { ComputerOS } from "@blade-hq/agent-client"
+import type { ComputerOS } from "@blade-hq/agent-client/internal"
 
 /**
  * 系统标识图标：一台显示器，屏幕里嵌着那个系统的标志。

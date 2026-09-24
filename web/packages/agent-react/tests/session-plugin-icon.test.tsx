@@ -1,4 +1,4 @@
-import type { BladeClient, SessionPlugin } from "@blade-hq/agent-client"
+import type { BladeClient, SessionPlugin } from "@blade-hq/agent-client/internal"
 import { fireEvent, render, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { SessionPluginIcon, sessionPluginLabel } from "../src/components/SessionPluginIcon"

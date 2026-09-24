@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { type BladeClient, SessionHub } from "@blade-hq/agent-client"
+import { type BladeClient, SessionHub } from "@blade-hq/agent-client/internal"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, describe, expect, it, vi } from "vitest"

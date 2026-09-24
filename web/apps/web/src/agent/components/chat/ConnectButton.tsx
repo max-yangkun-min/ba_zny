@@ -9,7 +9,7 @@ import {
   triggerSummary,
   type PluginConnectorItem,
   type PluginConnectorSelection,
-} from "@blade-hq/agent-react"
+} from "@blade-hq/agent-react/internal"
 import type { ConnectionProvider } from "../../lib/connection-prompts"
 import { getClient } from "../../api/client"
 import { ComputerPickerPanel } from "./ComputerPickerPanel"

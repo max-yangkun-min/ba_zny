@@ -2,7 +2,7 @@
  * 测试专用：把一份手写的会话状态登记成静态会话。叶子组件经 `useSessionState` / `useSessionHandle`
  * 读到的就是它，不需要真的连 socket、拉历史。只给单元测试用，产品代码不要引用。
  */
-import { type AgentSession, createInitialSessionState, type SessionState } from "@blade-hq/agent-client"
+import { type AgentSession, createInitialSessionState, type SessionState } from "@blade-hq/agent-client/internal"
 import { sessionRegistry } from "../../runtime/session-registry"
 
 export interface FakeSession {

@@ -3,7 +3,7 @@ import type {
   ChatMessage,
   ConnectionStatus,
   PostChatFollowup,
-} from "@blade-hq/agent-client"
+} from "@blade-hq/agent-client/internal"
 import { chatErrorForDisplay } from "@blade-hq/agent-client"
 import { CircleAlert } from "lucide-react"
 import { useMemo, useState, type ReactNode } from "react"
@@ -18,7 +18,7 @@ import { MessageList } from "./MessageList"
 import type { TurnNavigationSource } from "../hooks/use-turn-navigation"
 import type { ToolCallRenderer } from "./ToolCallBlock"
 import type { FollowupInteractionEvent } from "./PostChatFollowupBlock"
-import type { ResultFeedback } from "@blade-hq/agent-client"
+import type { ResultFeedback } from "@blade-hq/agent-client/internal"
 import {
   CurrentPlanPanel,
   getPlanUpdateDisplayState,

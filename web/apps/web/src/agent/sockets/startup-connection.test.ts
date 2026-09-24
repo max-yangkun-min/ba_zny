@@ -1,4 +1,4 @@
-import { type BladeClient, SessionHub } from "@blade-hq/agent-client"
+import { type BladeClient, SessionHub } from "@blade-hq/agent-client/internal"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { useAuthStore } from "../stores/auth-store"
 import { useConnectionStore } from "../stores/connection-store"

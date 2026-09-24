@@ -2,7 +2,7 @@ import type {
   PostChatFollowup,
   ResultFeedback as SavedResultFeedback,
   ResultFeedbackReason,
-} from "@blade-hq/agent-client"
+} from "@blade-hq/agent-client/internal"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useBladeClient } from "../../provider"
 

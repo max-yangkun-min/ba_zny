@@ -3,7 +3,7 @@
  * 经 socket 事件驱动，断言内置 Web 自己的界面动作（预览面板、面板未读、计划揭示、统计失效）。
  * 用例从旧 event-bridge.test.ts 的会话部分移过来。
  */
-import { BladeClient, SessionHub, type AgentSession, type TurnProjection } from "@blade-hq/agent-client"
+import { BladeClient, SessionHub, type AgentSession, type TurnProjection } from "@blade-hq/agent-client/internal"
 import { QueryClient } from "@tanstack/react-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { registerAppMirrorPopup } from "../../components/app-mirror/popup-registry"

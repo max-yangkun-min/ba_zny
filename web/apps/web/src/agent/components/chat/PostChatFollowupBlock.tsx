@@ -1,5 +1,5 @@
 import { ArrowRight, Sparkles } from "lucide-react"
-import type { ResultFeedback as SavedResultFeedback } from "@blade-hq/agent-client"
+import type { ResultFeedback as SavedResultFeedback } from "@blade-hq/agent-client/internal"
 import type { PostChatFollowup } from "../../schemas/projection"
 import { useUiBridgeStore } from "../../stores/ui-bridge-store"
 import { FinalArtifactCards } from "./FinalArtifactCards"

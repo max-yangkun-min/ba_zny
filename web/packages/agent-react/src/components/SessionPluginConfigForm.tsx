@@ -2,7 +2,7 @@ import type {
   SessionPluginConfigError,
   SessionPluginConfigSet,
   SessionPluginConfigState,
-} from "@blade-hq/agent-client"
+} from "@blade-hq/agent-client/internal"
 import { Validator as JsonSchemaValidator, type Schema } from "@cfworker/json-schema"
 // The root barrel also loads RJSF's AJV-based test registry; use the exported runtime entries.
 import Form from "@rjsf/core/lib/components/Form.js"

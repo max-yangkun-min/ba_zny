@@ -1,9 +1,11 @@
-import { BladeClient, type AgentSession } from "@blade-hq/agent-client"
+import { BladeClient, type AgentSession, type BladeChatMountRenderers } from "@blade-hq/agent-client"
 import { OverlayRootProvider } from "@blade-hq/ui/lib/overlay-container"
 import { createElement, type FunctionComponent } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { ChatView } from "../components/ChatView"
 import { BladeProvider } from "../context"
+import { MountHostContext, mountRenderersToReact } from "../lib/mount-renderers"
+import type { ChatViewRenderers } from "../components/ChatSurface"
 
 // IIFE 构建时由 tsup 以文本形式内联（见 tsup.embed.config.ts）。
 // embed-styles.css 由 gen-embed-styles.mjs 生成：手写基础样式 + Tailwind
@@ -47,8 +49,49 @@ export class BladeChatElement extends HTMLElement {
   private sessionWaiters: SessionWaiter[] = []
   /** 自动创建的会话 id：attribute 变化触发的重渲染要继续用它，避免重复建会话。 */
   private autoCreatedSessionId: string | null = null
+  private mountRenderers: BladeChatMountRenderers | null = null
+  /** 转换后的 React 渲染器按渲染器对象缓存，避免每次渲染重建挂载内容。 */
+  private reactRenderers: { source: BladeChatMountRenderers | null; value?: ChatViewRenderers } = {
+    source: null,
+  }
+
+  /**
+   * 挂载式渲染器（JS 属性，不是 HTML 属性）：为工具卡片、用户消息、助手正文提供
+   * DOM 节点与数据，由宿主自己挂载内容（Vue 组件、原生 DOM 都行）。
+   * 挂载节点是本元素的 light DOM 子节点，经 `<slot>` 显示在对应位置。
+   */
+  get renderers(): BladeChatMountRenderers | null {
+    return this.mountRenderers
+  }
+
+  set renderers(value: BladeChatMountRenderers | null) {
+    this.mountRenderers = value ?? null
+    if (this.isConnected && this.shadow) this.render()
+  }
+
+  private currentReactRenderers(): ChatViewRenderers | undefined {
+    if (this.reactRenderers.source !== this.mountRenderers) {
+      const element = this
+      this.reactRenderers = {
+        source: this.mountRenderers,
+        // 会话 id 在调用时读：自动建出的会话不会触发重渲染
+        value: mountRenderersToReact(this.mountRenderers, {
+          get sessionId() {
+            return element.session?.sessionId ?? element.getAttribute("session-id") ?? undefined
+          },
+        }),
+      }
+    }
+    return this.reactRenderers.value
+  }
 
   connectedCallback(): void {
+    // 元素升级前就被赋过值的 renderers 会成为实例自有属性、挡住上面的 setter，这里接管过来
+    if (Object.prototype.hasOwnProperty.call(this, "renderers")) {
+      const value = (this as { renderers?: BladeChatMountRenderers | null }).renderers
+      Reflect.deleteProperty(this, "renderers")
+      this.mountRenderers = value ?? null
+    }
     if (!this.shadow) {
       this.shadow = this.attachShadow({ mode: "open" })
       const style = document.createElement("style")
@@ -128,6 +171,9 @@ export class BladeChatElement extends HTMLElement {
         OverlayRootProvider,
         { value: this.overlayRoot },
         createElement(
+          MountHostContext.Provider,
+          { value: this },
+          createElement(
           // createElement 的 props 参数不含 children，这里以窄化后的组件类型走"第三参传 children"
           BladeProvider as FunctionComponent<{ client: BladeClient }>,
           { client: clientFor(baseUrl) },
@@ -140,7 +186,9 @@ export class BladeChatElement extends HTMLElement {
               this.dispatchEvent(new CustomEvent("blade-session-created", { detail: { sessionId: id } }))
             },
             onSessionReady: this.handleSessionReady,
+            renderers: this.currentReactRenderers(),
           }),
+          ),
         ),
       ),
     )

@@ -1,4 +1,4 @@
-import type { ChatGroup } from "@blade-hq/agent-client"
+import type { ChatGroup } from "@blade-hq/agent-client/internal"
 import { getClient } from "./client"
 
 const resource = () => getClient().chatGroups

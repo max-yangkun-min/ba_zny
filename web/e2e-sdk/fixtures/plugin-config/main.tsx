@@ -1,5 +1,5 @@
 import { BladeClient } from "@blade-hq/agent-client"
-import { SessionPluginSelector } from "@blade-hq/agent-react"
+import { SessionPluginSelector } from "@blade-hq/agent-react/internal"
 import { StrictMode, useState } from "react"
 import { createRoot } from "react-dom/client"
 

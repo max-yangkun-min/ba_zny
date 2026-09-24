@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react"
 import { describe, expect, it } from "vitest"
-import type { ContextProjectionData } from "@blade-hq/agent-client"
+import type { ContextProjectionData } from "@blade-hq/agent-client/internal"
 import { ContextCard, ContextGroupCard } from "../src/components/ContextCard"
 
 function contextFixture(kind: string, key: string): ContextProjectionData {

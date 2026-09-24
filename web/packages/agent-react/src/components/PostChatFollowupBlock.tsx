@@ -1,4 +1,4 @@
-import type { FinalArtifact, PostChatFollowup, ResultFeedback as SavedResultFeedback, ResultFeedbackReason } from "@blade-hq/agent-client"
+import type { FinalArtifact, PostChatFollowup, ResultFeedback as SavedResultFeedback, ResultFeedbackReason } from "@blade-hq/agent-client/internal"
 import { ArrowRight, ArrowUpRight, ChevronDown, Globe, Sparkles } from "lucide-react"
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react"
 import { cn } from "../lib/utils"

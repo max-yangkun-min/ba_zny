@@ -41,6 +41,7 @@ tests/
 !docs/specs/260901-operations-analytics/analyst-prompt.txt
 !web/packages/agent-client/public-api.md
 !web/packages/agent-react/public-api.md
+!web/packages/agent-vue/public-api.md
 !cli/internal/cmd/skill_header.md
 !builtin/**/*.md
 

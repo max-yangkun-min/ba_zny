@@ -5,8 +5,8 @@ import {
   latestPostChatFollowup,
   type QueuedMessage,
   type ResultFeedback,
-} from "@blade-hq/agent-client"
-import { SessionQueuePanel } from "@blade-hq/agent-react"
+} from "@blade-hq/agent-client/internal"
+import { SessionQueuePanel } from "@blade-hq/agent-react/internal"
 import { useSessionReplay } from "../../hooks/use-session-replay"
 import { useSessionDetail } from "../../runtime/session-cache"
 import { useAgentSession, useIsSessionHistoryLoading } from "../../runtime/use-agent-session"

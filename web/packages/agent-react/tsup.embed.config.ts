@@ -22,6 +22,8 @@ export default defineConfig({
   target: "es2020",
   minify: true,
   sourcemap: false,
+  // 产物依赖门禁用：scripts/check-embed-deps.mjs 读它检查 IIFE 内联了哪些模块
+  metafile: true,
   loader: { ".css": "text" },
   define: {
     "process.env.NODE_ENV": '"production"',

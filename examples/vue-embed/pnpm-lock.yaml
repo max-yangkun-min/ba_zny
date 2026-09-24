@@ -11,6 +11,9 @@ importers:
       '@blade-hq/agent-client':
         specifier: link:../../web/packages/agent-client
         version: link:../../web/packages/agent-client
+      '@blade-hq/agent-vue':
+        specifier: link:../../web/packages/agent-vue
+        version: link:../../web/packages/agent-vue
       vue:
         specifier: ^3.5.13
         version: 3.5.40(typescript@5.9.3)

@@ -1,10 +1,10 @@
 # Blade Agent · Vue 简历助手示例
 
-演示 Vue 3 项目通过 `<blade-chat>` 接入 Blade Agent，并把开发者内置的 Solution 与 Skill 文本文件作为应用资产装载。页面不会先创建普通会话，而是声明完整简历助手后使用 `resume-writer` 角色创建会话。
+演示 Vue 3 项目通过 `@blade-hq/agent-vue` 的 `<BladeChat>` 接入 Blade Agent，并把开发者内置的 Solution 与 Skill 文本文件作为应用资产装载。页面不会先创建普通会话，而是声明完整简历助手后使用 `resume-writer` 角色创建会话。
 
 ## 运行
 
-1. 启动 Blade 后端（默认 8020）。页面会从 `VITE_BA_URL` 指向的同一后端加载 `/sdk/blade-agent.js`。
+1. 启动 Blade 后端（默认 8020）。`<BladeChat>` 会从 `VITE_BA_URL` 指向的同一后端懒加载 `/sdk/blade-agent.js`。
 2. 在本目录运行：
 
 ```bash
@@ -33,5 +33,7 @@ pnpm dev
 - 页面递归统计工作区文件数
 - 智能体生成 `输出/简历.md` 后，“下载简历”按钮可把文件保存到浏览器本地
 - 切换模型时使用同一份 Solution 声明创建新的简历会话
+- 顶部状态用 `useAgentSession` 读会话快照，助手回复时显示「助手正在回复…」
+- 写简历文件的工具卡换成自定义 Vue 组件 `ResumeFileCard.vue`（`defineMountRenderer`），组件的 scoped 样式直接生效；其余工具卡保持默认
 
-Vue 需要在 Vite 中把 `blade-chat` 声明为自定义元素；`src/blade.ts` 会从 BA 后端加载 SDK 单文件。
+`@blade-hq/agent-vue` 以源码链接进来，`vite.config.ts` 用 `resolve.dedupe` 保证只有一份 Vue 运行时。

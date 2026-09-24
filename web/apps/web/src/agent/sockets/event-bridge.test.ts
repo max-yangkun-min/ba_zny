@@ -1,4 +1,4 @@
-import { type BladeClient, type PaginatedSessionsResult, SessionHub } from "@blade-hq/agent-client"
+import { type BladeClient, type PaginatedSessionsResult, SessionHub } from "@blade-hq/agent-client/internal"
 import { type InfiniteData, QueryClient } from "@tanstack/react-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import * as sessionsApi from "../api/sessions"

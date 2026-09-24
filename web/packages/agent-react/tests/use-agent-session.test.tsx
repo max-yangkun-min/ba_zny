@@ -1,4 +1,4 @@
-import { AgentSession, type BladeClient, type TurnProjection } from "@blade-hq/agent-client"
+import { AgentSession, type BladeClient, type TurnProjection } from "@blade-hq/agent-client/internal"
 import { act, renderHook, waitFor } from "@testing-library/react"
 import type { ReactNode } from "react"
 import { describe, expect, it, vi } from "vitest"

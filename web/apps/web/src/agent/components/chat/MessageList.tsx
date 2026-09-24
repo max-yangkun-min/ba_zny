@@ -1,4 +1,4 @@
-import { isBackgroundWakeMessage } from "@blade-hq/agent-client"
+import { isBackgroundWakeMessage } from "@blade-hq/agent-client/internal"
 import { ChevronDown, Lightbulb, MessageSquare } from "lucide-react"
 import { type VirtualItem, useVirtualizer } from "@tanstack/react-virtual"
 import {
@@ -19,13 +19,13 @@ import {
 } from "use-stick-to-bottom"
 import type { ChatMessage } from "../../schemas/message"
 import type { PostChatFollowup } from "../../schemas/projection"
-import type { ResultFeedback } from "@blade-hq/agent-client"
+import type { ResultFeedback } from "@blade-hq/agent-client/internal"
 import {
   BackgroundWakeNotice,
   turnNavItemsFromMessages,
   useTurnNavigation,
   useTypewriterReveal,
-} from "@blade-hq/agent-react"
+} from "@blade-hq/agent-react/internal"
 import * as sessionsApi from "../../api/sessions"
 import { useSessionHandle, useSessionState } from "../../runtime/use-agent-session"
 import { PlanSummaryCard } from "../plan/PlanSummaryCard"

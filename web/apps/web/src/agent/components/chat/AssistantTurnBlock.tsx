@@ -1,5 +1,5 @@
 import { getClient } from "../../api/client"
-import { MessageImage } from "@blade-hq/agent-react"
+import { MessageImage } from "@blade-hq/agent-react/internal"
 import {
   ArrowUpRight,
   BookOpen,
@@ -14,7 +14,7 @@ import {
   collectInlineToolUiCards,
   collectPreviewToolUiCards,
   isWorkflowRunToolName,
-} from "@blade-hq/agent-client"
+} from "@blade-hq/agent-client/internal"
 import { cn } from "@/lib/utils"
 import { MEMORIES_ROUTE } from "../../routes"
 import type { ChatMessage, MemoryRefInfo, ToolCallInfo } from "../../schemas/message"
@@ -37,7 +37,7 @@ import { ResourceIframe } from "./ResourceIframe"
 import { ToolCallBlock, ToolFilePreviewAction, ToolPreviewAction } from "./ToolCallBlock"
 import { WorkflowRunBlock } from "./WorkflowRunBlock"
 import type { ChatViewCustomization } from "./customization"
-import { collectMemoryRefs } from "@blade-hq/agent-react"
+import { collectMemoryRefs } from "@blade-hq/agent-react/internal"
 import { findLatestReasoningMessageIndex } from "./reasoning-visibility"
 import {
   extractToolFilePath,

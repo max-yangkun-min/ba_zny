@@ -4,7 +4,7 @@ import type {
   SessionPlugin,
   SessionPluginActivation,
   SessionPluginConfigState,
-} from "@blade-hq/agent-client"
+} from "@blade-hq/agent-client/internal"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { ConfiguringPlugin } from "./PluginConnectorList"
 import {

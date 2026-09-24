@@ -1,4 +1,4 @@
-import { AgentSession, type BladeClient, type ResultFeedback, type TurnProjection } from "@blade-hq/agent-client"
+import { AgentSession, type BladeClient, type ResultFeedback, type TurnProjection } from "@blade-hq/agent-client/internal"
 import { render } from "@testing-library/react"
 import type { ReactNode } from "react"
 import { BladeProvider } from "../src/context"

@@ -1,4 +1,4 @@
-import type { SessionPluginConfigState } from "@blade-hq/agent-client"
+import type { SessionPluginConfigState } from "@blade-hq/agent-client/internal"
 
 export type JsonSchema = Record<string, unknown>
 

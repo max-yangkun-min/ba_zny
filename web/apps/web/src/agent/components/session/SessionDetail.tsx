@@ -1,4 +1,4 @@
-import { SessionBranchPicker } from "@blade-hq/agent-react"
+import { SessionBranchPicker } from "@blade-hq/agent-react/internal"
 import * as sessionsApi from "../../api/sessions"
 import { reloadSessionHistory } from "../../runtime/session-actions"
 import { useSessionState } from "../../runtime/use-agent-session"

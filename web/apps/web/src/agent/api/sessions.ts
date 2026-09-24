@@ -16,7 +16,7 @@ export type {
   ShareLinkResult,
   UploadFileEntry,
   UploadFilesOptions,
-} from "@blade-hq/agent-client"
+} from "@blade-hq/agent-client/internal"
 
 // 以下类型未从 @blade-hq/agent-client 公共面导出，在此按新包 SessionsResource 的
 // 接口定义本地保留一份，供 apps/web 内部消费。

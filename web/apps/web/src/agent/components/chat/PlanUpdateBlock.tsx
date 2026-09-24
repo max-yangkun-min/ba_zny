@@ -7,9 +7,9 @@ export {
   parsePlanUpdate,
   pickCurrentPlanStep,
   PlanUpdateBlock,
-} from "@blade-hq/agent-react"
+} from "@blade-hq/agent-react/internal"
 export type {
   PlanStepStatus,
   PlanUpdateData,
   PlanUpdateDisplayState,
-} from "@blade-hq/agent-react"
+} from "@blade-hq/agent-react/internal"

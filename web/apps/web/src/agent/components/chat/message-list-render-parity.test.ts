@@ -4,7 +4,7 @@ import {
   type TurnProjection,
   upsertTurn,
   withTurns,
-} from "@blade-hq/agent-client"
+} from "@blade-hq/agent-client/internal"
 import { describe, expect, it } from "vitest"
 import { buildMessageListBlocks, snapshotMessageListRenderPlan } from "./message-list-blocks"
 

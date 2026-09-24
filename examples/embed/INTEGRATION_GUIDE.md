@@ -71,10 +71,6 @@
 
 会话对象的完整能力（状态订阅、事件、stop/compact 等）与 `@blade-hq/agent-client` 的 `AgentSession` 一致，文档见 `web/packages/agent-client/README.md`（随 SDK 交付）。
 
-## 三、整页 iframe 嵌入（另一种形态）
-
-如果你不想嵌组件，而是把 Blade 的聊天页面整个用 iframe 嵌进自己的系统，宿主页面可用 npm 包 `@blade-hq/agent-client` 的 `connectEmbedded()` 获得同构的协作 API（`onCommand` / `attach` / `send` 等原样复用）。详见 agent-client README 的「iframe 嵌入形态」章节。
-
 ## 常见问题
 
 | 现象 | 原因与解法 |

@@ -1,5 +1,5 @@
 import { getClient } from "../../api/client"
-import { MessageImage } from "@blade-hq/agent-react"
+import { MessageImage } from "@blade-hq/agent-react/internal"
 import { ChevronLeft, ChevronRight, Download, ExternalLink, Minus, Plus, RotateCcw, X } from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom"

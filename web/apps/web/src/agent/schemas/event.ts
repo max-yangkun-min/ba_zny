@@ -10,4 +10,4 @@ export type {
   ToolCallCreated,
   ToolResultDelta,
   ToolResultDone,
-} from "@blade-hq/agent-client"
+} from "@blade-hq/agent-client/internal"

@@ -56,7 +56,7 @@ import {
 import type { ComponentType, ReactNode } from "react"
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { BladeApiError, PollingBackoff } from "@blade-hq/agent-client"
+import { BladeApiError, PollingBackoff } from "@blade-hq/agent-client/internal"
 import {
   appDevBoardProjectQueryKey,
   fetchAppDevBoardProject,

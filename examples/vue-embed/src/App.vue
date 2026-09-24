@@ -1,11 +1,21 @@
 <script setup lang="ts">
-import type { AgentSession, ModelOption } from "@blade-hq/agent-client"
-import { onBeforeUnmount, ref } from "vue"
-import { baUrl, client, getBladeChat, loadBladeChat } from "./blade"
+import type { AgentSession, ModelOption, ToolCallInfo } from "@blade-hq/agent-client"
+import { BladeChat, defineMountRenderer, useAgentSession } from "@blade-hq/agent-vue"
+import { computed, onBeforeUnmount, ref, shallowRef } from "vue"
+import { baUrl, client } from "./blade"
+import ResumeFileCard from "./ResumeFileCard.vue"
 import { skillFiles, solutionFiles } from "./resume-assets"
 
-const chatEl = ref<HTMLElement | null>(null)
-const session = ref<AgentSession | null>(null)
+const session = shallowRef<AgentSession | null>(null)
+// 会话状态快照：驱动顶部状态提示
+const sessionState = useAgentSession(session)
+const replying = computed(() => sessionState.value?.isStreaming ?? false)
+// 写简历文件的工具卡换成自己的 Vue 组件，其余工具卡照旧
+const renderers = {
+  toolCall: defineMountRenderer<{ toolCall: ToolCallInfo }>(ResumeFileCard, {
+    match: ({ toolCall }) => toolCall.name === "Write",
+  }),
+}
 const sessionId = ref("")
 const selectedModel = ref("")
 const models = ref<ModelOption[]>([])
@@ -34,7 +44,6 @@ async function startResumeAssistant() {
   status.value = "正在登录并装载简历助手…"
   try {
     await ensureLogin()
-    await loadBladeChat()
     await loadModels()
     status.value = "正在创建简历制作会话…"
     const next = await client.sessions.create({
@@ -68,8 +77,8 @@ async function switchModel() {
   await startResumeAssistant()
 }
 
-async function onSessionReady(event: Event) {
-  session.value = await getBladeChat(event.currentTarget as Element)
+async function onSessionReady(ready: AgentSession) {
+  session.value = ready
   status.value = "简历制作助手已就绪"
   await refreshFiles()
   clearInterval(fileTimer)
@@ -127,7 +136,9 @@ onBeforeUnmount(() => {
         <h1>简历制作助手</h1>
         <p class="subtitle">梳理真实经历，面向目标岗位生成清晰可信的中文简历。</p>
       </div>
-      <div class="status" :class="{ error: errorMessage }">{{ errorMessage || status }}</div>
+      <div class="status" :class="{ error: errorMessage }">
+        {{ errorMessage || (replying ? "助手正在回复…" : status) }}
+      </div>
     </header>
 
     <section class="toolbar">
@@ -152,15 +163,16 @@ onBeforeUnmount(() => {
       </template>
     </section>
 
-    <blade-chat
+    <BladeChat
       v-if="sessionId"
       :key="sessionId"
-      ref="chatEl"
       :base-url="baUrl"
       :session-id="sessionId"
+      :renderers="renderers"
       class="chat"
-      @blade-session-ready="onSessionReady"
-    ></blade-chat>
+      @session-ready="onSessionReady"
+      @error="(error) => (errorMessage = error.message)"
+    />
 
     <section v-else class="empty">
       <h2>从目标岗位开始</h2>

@@ -1,5 +1,5 @@
 import { BladeApiError } from "@blade-hq/agent-client"
-import type { BladeClient, McpAppArchive } from "@blade-hq/agent-client"
+import type { BladeClient, McpAppArchive } from "@blade-hq/agent-client/internal"
 import { AppBridge, PostMessageTransport } from "@modelcontextprotocol/ext-apps/app-bridge"
 import { Maximize2, Minimize2 } from "lucide-react"
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react"

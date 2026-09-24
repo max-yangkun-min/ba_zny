@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@blade-hq/agent-client": "link:../../web/packages/agent-client",
+    "@blade-hq/agent-vue": "link:../../web/packages/agent-vue",
     "vue": "^3.5.13"
   },
   "devDependencies": {

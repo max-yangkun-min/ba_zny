@@ -43,6 +43,23 @@ export function App() {
 
 Props 见 `BladeProviderProps`；在 Provider 外调用本包任何 hook 都会抛错。
 
+### 宿主动作（host）
+
+聊天界面里有些动作只有宿主知道怎么做：在工作区打开文件、打开预览、跳到另一个会话或项目、上传附件、列出可提及的技能和知识库。把它们作为 `host` 传进来（类型 `BladeHost`，附件与清单条目见 `HostAttachment`、`HostCatalogItem`）：
+
+```tsx
+const host: BladeHost = {
+  openSession: (sessionId) => navigate(`/chat/${sessionId}`),
+  openWorkspaceFile: ({ sessionId, path }) => openFile(sessionId, path),
+}
+
+<BladeProvider client={client} host={host}>{children}</BladeProvider>
+```
+
+每个动作都可选：**没提供的动作，对应的按钮和菜单项不显示**。`host` 请传稳定引用（模块常量或 `useMemo`）。
+
+> 当前版本的 `ChatView` 还没有调用这些动作，传入后界面暂时没有变化；聊天组件与内置 Web 统一后（#3061）会接入。
+
 ## useBladeClient
 
 ```tsx
@@ -73,26 +90,6 @@ await session?.send("你好")
 - 自动创建只发生一次（含 React StrictMode 双跑）；创建出的 id 通过 `onSessionCreated` 交还，重挂载时把它作为 `sessionId` 传回即可复用会话。
 - 必须覆盖连接窗口内事件时，用 `onSessionConnected` 在历史加载和房间订阅开始前完成订阅，并返回取消订阅函数。
 - 同一 `sessionId` 的多次调用复用同一 `AgentSession` 实例（引用计数）；卸载后延迟释放，路由抖动不会断连。
-
-## SessionMemoryToggle
-
-把当前会话是否使用记忆放进宿主自己的会话设置面板：
-
-```tsx
-const [memoryEnabled, setMemoryEnabled] = useState(session.memory_enabled !== false)
-
-<SessionMemoryToggle
-  sessionId={session.id}
-  enabled={memoryEnabled}
-  onSaved={(_sessionId, enabled) => setMemoryEnabled(enabled)}
-  onError={(error) => toast.error(String(error))}
-/>
-```
-
-组件默认使用 `BladeProvider` 的 client；已有独立 client 装配层的宿主也可以显式传
-`client={client}`。同一 client、同一会话的多个开关共享保存锁，即使切换会话或同时存在多个
-设置入口，也不会并发提交相互覆盖。服务端确认后的权威值通过 `onSaved` 返回。
-全部属性见 `SessionMemoryToggleProps`。
 
 ## useReplay
 
@@ -179,17 +176,7 @@ await replay.exitToAutonomous()                // 退出回放，之后真的运
 全部 props 见 `ChatViewProps`。样式说明：
 
 智能体调用 `update_plan` 新增或更新任务时，`ChatView` 会在输入框上方自动展开最新任务进度，
-5 秒后平滑收起；连续更新会重新计时，用户手动展开或收起后以用户选择为准。自建聊天布局可直接
-使用 `CurrentPlanPanel` / `PlanUpdateBlock`，或用 `getPlanUpdateDisplayState`、
-`parsePlanUpdate` 和 `pickCurrentPlanStep` 复用同一套判定。
-
-后台任务自动唤醒会话时，`ChatView` 显示简短的 `BackgroundWakeNotice`，说明助手为何继续处理。卡片由明确的后台来源标记生成，流式和历史加载一致；自定义消息列表可以复用该组件及 agent-client 的 `isBackgroundWakeMessage`，无需解析内部提示文本。
-
-`ChatView` 的普通展示模式不显示只供诊断的项目说明、可用能力和当前工作环境。需要自建诊断界面时，可直接使用独立的 `ContextCard`，属性见 `ContextCardProps`；状态到文案的映射来自 agent-client 的 `getContextDisplayState`，不需要接入方重复判断。一次输入通常会同时注入十几项上下文，把渲染序列里连续的几项用 `ContextGroupCard`（属性见 `ContextGroupCardProps`）折成一行更合适；哪几项算一组由 agent-client 的 `groupAdjacentContextRuns` 判定，折叠行文案来自 `getContextGroupDisplayState` / `ContextGroupDisplayState`。底层数据类型为 `ContextProjectionData` / `ContextProjectionFields`，展示结果为 `ContextDisplayState`，并保留 `ContextAction`、`ContextSourceInfo` 和 `contextProjectionData` 给 headless 消费方。
-
-记忆引用提示可通过 `MemoryRefsHint` 展示，`collectMemoryRefs` 用于从一轮消息中聚合引用，保证宿主自定义消息布局与 SDK 默认界面保持一致。
-
-MCP App 卡片（`tool_ui` block）在默认消息流里自动渲染，无需配置；自建消息布局时可用 `ToolUiCardView` 渲染单个卡片，并传入 `sessionId` 启用共享 AppBridge。卡片的实例、内容解析与终态（archived 留档不重放）判定来自 agent-client 的共享层（`collectInlineToolUiCards` / `resolveToolUiCardContent` 等）。preview 卡片不进消息流，由 `toolPreview` 事件推给宿主自建面板。 文件引用卡片（`resource-file`）只带 `sourcePath`，`ToolUiCardView` 在 `BladeProvider` 下由父页面带鉴权读取当前文件，再放入无令牌、无同源权限的 iframe 渲染；同一路径的新卡片不会自动重载当前页面，用户点击卡片上方的“刷新”按钮才重新读取。自建面板也应按路径去重、首次打开时读取，并保留用户操作中的页面直到手动刷新。
+5 秒后平滑收起；连续更新会重新计时，用户手动展开或收起后以用户选择为准。
 
 `onFollowupInteraction` 使用 `FollowupInteractionEvent`，覆盖下一步建议展示/采纳、成果展示/打开/下载以及结果评分。SDK 不内置分析服务；宿主回调抛错也不会中断用户点击或下载。
 文件成果以文件名为文本的标准下载链接展示；Vue / 纯 HTML 使用的 `<blade-chat>` 与 `ChatView` 行为一致。
@@ -206,16 +193,11 @@ MCP App 卡片（`tool_ui` block）在默认消息流里自动渲染，无需配
 ## 纯 LLM 模式（不建会话）
 
 有些应用只要「一问一答」——分类、改写、总结，不需要智能体、不需要会话、也不需要用户登录
-Blade。这时把 `ChatView` 切到 `mode="llm"`，或者直接用下层的 `LlmChat`，界面完全一样：
+Blade。这时把 `ChatView` 切到 `mode="llm"`，界面完全一样：
 
 ```tsx
 <ChatView />                                                  // 默认：智能体模式，行为不变
 <ChatView mode="llm" llm={{ baseURL: "/api/llm", model }} />   // 切成纯 LLM
-<LlmChat baseURL="/api/llm" model={model} />                   // 或者直接用（LlmChatProps）
-<AgentChat sessionId={id} />                                   // 智能体那侧同样可以直接用（AgentChatProps）
-
-`AgentChat` 还支持 `sessionPluginControls(sessionId)` 插槽，宿主可复用
-`@blade-hq/agent-client` 的会话插件状态与激活控制。
 ```
 
 **协议就是 OpenAI 的**：`POST {baseURL}/chat/completions`，`stream: true`，读
@@ -252,23 +234,26 @@ models.filter((m) => m.serviceModelId)
 每一轮工具调用都会渲染成和智能体模式一样的工具卡片。
 
 ```tsx
-<LlmChat
-  baseURL="/api/llm"
-  model={model}
-  system="你是订单助手"
-  tools={[{ type: "function", function: { name: "query_orders", parameters: schema } }]}  // ChatCompletionTool
-  onToolCall={async ({ name, arguments: args }) => {
-    if (name !== "query_orders") throw new Error(`没有这个函数：${name}`)
-    // 参数是模型生成的不可信输入：先校验类型，再用 URLSearchParams 拼，
-    // 直接塞进查询串的话，一个 `李航&limit=all` 就能多带出参数
-    const { owner } = JSON.parse(args || "{}")
-    if (typeof owner !== "string") throw new Error("owner 必须是字符串")
-    const query = new URLSearchParams({ owner })
-    const resp = await fetch(`/api/orders?${query}`)
-    if (!resp.ok) throw new Error(`订单接口返回 ${resp.status}`)
-    return resp.json()
+<ChatView
+  mode="llm"
+  llm={{
+    baseURL: "/api/llm",
+    model,
+    system: "你是订单助手",
+    tools: [{ type: "function", function: { name: "query_orders", parameters: schema } }], // ChatCompletionTool
+    onToolCall: async ({ name, arguments: args }) => {
+      if (name !== "query_orders") throw new Error(`没有这个函数：${name}`)
+      // 参数是模型生成的不可信输入：先校验类型，再用 URLSearchParams 拼，
+      // 直接塞进查询串的话，一个 `李航&limit=all` 就能多带出参数
+      const { owner } = JSON.parse(args || "{}")
+      if (typeof owner !== "string") throw new Error("owner 必须是字符串")
+      const query = new URLSearchParams({ owner })
+      const resp = await fetch(`/api/orders?${query}`)
+      if (!resp.ok) throw new Error(`订单接口返回 ${resp.status}`)
+      return resp.json()
+    },
   }}
-  onReady={(handle) => setChat(handle)}   // LlmChatHandle：insertText / send / reset
+  onLlmReady={(handle) => setChat(handle)}   // LlmChatHandle：insertText / send / reset
 />
 ```
 
@@ -278,19 +263,17 @@ models.filter((m) => m.serviceModelId)
 改过之后会显示「已自定义」，也能一键恢复默认。不传就一个节点都不渲染。
 
 ```tsx
-<LlmChat baseURL="/api/llm" model={model} advanced />
-<LlmChat baseURL="/api/llm" model={model} advanced={{ apiKey: true, storage: "memory" }} />
 <ChatView mode="llm" llm={{ baseURL: "/api/llm", model, advanced: true }} />
+<ChatView mode="llm" llm={{ baseURL: "/api/llm", model, advanced: { apiKey: true, storage: "memory" } }} />
 ```
 
-`LlmAdvancedSettings` 可细调：`baseURL` / `model` 各自能不能改（默认都能）、`apiKey` 要不要
+`advanced` 对象可细调：`baseURL` / `model` 各自能不能改（默认都能）、`apiKey` 要不要
 出现（**默认不出现**，打开意味着密钥存在浏览器里，只适合受控场景）、`storage` 是记住选择
 （`local`，默认）还是只在本次有效（`memory`）、`storageKey` 自定义存储键。用户改了会回调
-`onOverrideChange`（`LlmOverride`），宿主想自己也记一份时用。
+`llm.onOverrideChange`，宿主想自己也记一份时用。
 
 其余可选项见 `LlmChatOptions`：`headers`、`historyTurns`（默认 12 轮）、`temperature`、
-`extraBody`、`fetchImpl`。只要状态机、界面自己写的，用 `useLlmChat`（返回
-`UseLlmChatResult`：`messages` / `isStreaming` / `error` / `send` / `stop` / `reset`）。
+`extraBody`、`fetchImpl`。
 
 纯 LLM 模式不做会话持久化、文件上传、提问卡片、记忆和检查点——那些是智能体协议的能力，
 需要就用默认模式。
@@ -305,43 +288,6 @@ models.filter((m) => m.serviceModelId)
 
 ```tsx
 <MarkdownContent sessionId={sessionId}>{markdownText}</MarkdownContent>
-```
-
-`normalizeAdjacentUrlFormatting` 可在复用其他 Markdown 渲染器前，保护紧贴行内格式标记的 URL。
-
-## Canonical 引用消息
-
-`ChatView` 会自动识别 ship-attack 会话中的 `[引用]` / `[用户输入]` canonical
-消息，并按原顺序展示引用来源、快照和用户输入。自建消息列表时可用
-`parseWhatIfPrompt` 解析同一格式，再交给 `WhatIfUserBubble` 渲染；
-`onQuoteClick` 可接入宿主的步骤跳转。
-
-```tsx
-const parsed = parseWhatIfPrompt(messageText)
-return parsed ? (
-  <WhatIfUserBubble parsed={parsed} onQuoteClick={jumpToStep} />
-) : null
-```
-
-## isAgentComputerCommand / isAgentComputerToolCall / classifyAgentComputerLaunchOutcome
-
-判断智能体是否在沙盒里启动了通用 GUI 应用镜像（`computer launch`）——后端 blade-agent 通过 `computer` CLI 驱动一块虚拟屏幕运行任意 GUI 软件，这些函数用于自行接入方判断要不要展示对应的实时画面入口（比如自建一个类似「电脑镜像」的标签页）。当前 SDK 侧还没有内置这块 UI，只导出判定规则，避免各接入方重新猜一遍匹配逻辑。
-
-`isAgentComputerCommand`/`isAgentComputerToolCall` 只回答"这条命令是不是一次 launch 尝试"，不回答"这次 launch 最终成不成功"——待处理、已失败的 launch 也会命中。要判断真实结果（比如决定要不要展示画面入口），用 `classifyAgentComputerLaunchOutcome`：它会解析工具调用的 `status`/`result`，返回 `"pending" | "succeeded" | "failed" | "unknown"`。`"unknown"` 表示 `status` 已经是终态但 `result` 字段本身缺失（常见于会话整理/compaction 之后的历史投影，归档时不会重新序列化完整 result），跟"result 回来了、里面确实没有成功标记"的 `"failed"` 是两种不同性质的证据——接入方要按自己的场景决定怎么处理（展示类场景可以偏宽松，当作足够展示；自动跳转/替用户做决定的场景应该偏保守，当作跟 `"failed"` 一样处理）。
-
-```ts
-import {
-  isAgentComputerCommand,
-  isAgentComputerToolCall,
-  classifyAgentComputerLaunchOutcome,
-} from "@blade-hq/agent-react"
-
-isAgentComputerCommand("computer launch --exec /opt/apps/foo/bar") // true
-isAgentComputerCommand("computer status") // false（只认 launch，不认查询类子命令）
-
-isAgentComputerToolCall(toolCall.arguments) // 工具调用的 JSON 参数版本
-
-classifyAgentComputerLaunchOutcome(toolCall) // "pending" | "succeeded" | "failed" | "unknown"
 ```
 
 ## 选择模型
@@ -517,127 +463,19 @@ blade-chat::part(input-toolbar) { gap: 12px; }
 - `askUserQuestion`：`AskUserQuestionRendererProps`——`data` 是 `AskUserQuestionData`，`onAnswer` 与默认卡片同一个回调契约；照常作答才算完成这次提问。**提问工具优先走这个渲染器**，只有没配它时才回落到 `toolCall`（避免 `toolCall` 先拿到提问、而它没有作答回调）。
 - `planUpdate`：`PlanUpdateRendererProps`——`plan` 是最近一次成功 `update_plan` 的解析结果；还没有解析出计划时渲染器不会被调用，回落到默认面板的「正在更新任务进度…」。
 
-## 自定义消息列表滚动
-
-`ChatView`、`AgentChat` 和 `LlmChat` 已经处理好用户发言顶置，不用额外配置。自建消息列表时可用 `useMessagePin` 复用同一套触发、补白、视口 resize 和手动滚动接管逻辑；调用方只需提供滚动容器、目标消息与 spacer 的读写函数。完整参数见 [public-api.md](./public-api.md#usemessagepin-function)。
-
-## 打字机式显示节流
-
-`ChatView`、`AgentChat` 和 `LlmChat` 已经内置这套节流，不用额外配置。服务端到达速率天然不均匀（一次推 5 个字、一次推 20 个字），直接原样渲染会显得忽快忽慢；`useTypewriterReveal(targetText, isLive, resetKey)` 按估算到达速度、留一个很小的固定滞后量匀速播放，返回 `{ displayedText, isRevealing, flushNow }`——自建消息列表时可以直接复用。`isLive` 传 `false`（历史加载 / 回放）时永远整段直接显示；`resetKey`（比如消息的 `entry_id`）变化时播放状态从头开始；`flushNow()` 用于用户点了停止时立即整段显示已到达内容。完整参数见 [public-api.md](./public-api.md#usetypewriterreveal-function)。
-
-## 长会话历史导航（useTurnNavigation / TurnNavRail）
-
-`AgentChat` 已经内置这条轨道，不用额外配置：右侧刻度轨列出**整条会话**的用户发言（目录来自服务端
-`/turn-index`，所以窗口外的旧发言也点得到），点已加载的发言直接滚动并短暂高亮，点窗口外的发言发
-一次定位请求（服务端返回「从它到最新」的窗口）后滚动到目标。
-
-自建聊天界面时用 `useTurnNavigation` 复用同一套时序（滚动 / 加载态 / 高亮）：宿主提供
-`TurnNavigationSource`（目录怎么来、定位怎么发、刷新信号）与 `getLoadedEntryElement` /
-`revealEntry` / `beforeSeek` 三个列表侧回调（合起来就是 `TurnNavigationOptions`），返回
-`TurnNavigationResult`（`items`、`loadingEntryId`、
-`error`、`failedEntryId`、`activeEntryId`、`selectEntry`）。`TurnNavRail` 是配套的刻度轨组件
-（`TurnNavRailProps`），样式与交互可直接用或照抄；定位高亮的类名是 `TURN_NAV_HIGHLIGHT_CLASS`。
-目录刷新信号用 `latestUserSpeechEntryId(turns)` 计算——只认最新一条用户发言，往前翻页补进的更早
-发言不该作废正在进行的定位；没有目录接口的会话（静态历史 / 分享页）用 `turnNavItemsFromMessages`
-把已加载的窗口转成兜底条目。
-
 ## 纯静态 HTML / Vue？
 
-不需要本包——用后端托管的单文件产物 `<script src=".../sdk/blade-agent.js">` + `<blade-chat>` 自定义元素，行为与 `ChatView` 一致；详见 agent-client README 与接入文档。
+不需要本包——用后端托管的单文件产物 `<script src=".../sdk/blade-agent.js">` + `<blade-chat>` 自定义元素，行为与 `ChatView` 一致。Vue 项目用 `@blade-hq/agent-vue` 的 `<BladeChat>` 组件；区块定制用挂载式渲染器（`<blade-chat>` 元素的 `renderers` 属性），详见 agent-client README「`<blade-chat>` 的挂载式渲染器」。
 
-## 附录：连接器与插件选择
+## 第一方内部入口
 
-- **连接器面板**：`ConnectorPanel`、`ConnectorPanelProps`、`PluginConnectorList`、`PluginConnectorListProps`、`ConfiguringPlugin`
-- **插件行与触发器**：`PluginConnectorItem`、`PluginConnectorSelection`、`selectionFromItem`、`triggerSummary`、`TriggerSummary`、`TRIGGER_ICON_LIMIT`、`mergeConnectorItems`、`catalogToConnectorItems`、`filterConnectorItems`
-- **触发器上的头像堆叠**：`PluginTriggerStack`、`PluginTriggerStackProps`（前三枚插件头像 + `+N`，宿主自己画触发器时用它，不要另写一份折叠）
-- **启用时序**：`useSessionPluginActivation`、`UseSessionPluginActivationResult`
+- `@blade-hq/agent-react/internal`：内置 Web 与浏览器插件用的聊天内部块、判定逻辑和连接器组件。
+- `@blade-hq/agent-react/rich-input`：富输入（Tiptap 编辑器、提及、`/` 菜单、语音、模型选择）。
 
-## 附录：re-export 自 @blade-hq/agent-client
+两者都随包发布，但**不属于公开面**：不写进本文档与 `public-api.md`，版本之间可以随时改动或删除。
 
-为方便单包引入，本包 re-export 了 agent-client 的全部公开声明（`BladeClient`、`AgentSession`、`SessionState`、协议类型等），文档一律见 [agent-client 的 README](../agent-client/README.md)。完整签名见 [public-api.md](./public-api.md)。
+## 附录：公开声明
 
-本包自有声明：`BladeProvider`、`BladeProviderProps`、`useBladeClient`、`useAgentSession`、`UseAgentSessionOptions`、`UseAgentSessionResult`、`useMessagePin`、`UseMessagePinOptions`、`useTypewriterReveal`、`UseTypewriterRevealResult`、`useReplay`、`UseReplayResult`、`ReplayMismatch`、`ReplayBar`、`ReplayBarProps`、`ReplayMismatchPrompt`、`ReplayMismatchPromptProps`、`ChatView`、`ChatViewProps`、`ChatViewClassNames`、`ChatViewRenderers`、`ChatViewSlots`、`FollowupInteractionEvent`、`ToolCallRenderer`、`CurrentPlanPanel`、`PlanUpdateBlock`、`PlanUpdateData`、`PlanUpdateDisplayState`、`PlanStepStatus`、`getPlanUpdateDisplayState`、`isPlanUpdateTool`、`parsePlanUpdate`、`pickCurrentPlanStep`、`PLAN_AUTO_COLLAPSE_MS`、`MarkdownContent`、`MarkdownContentProps`、`MarkdownRenderer`、`MarkdownRendererProps`、`MarkdownComponents`、`AllowedTags`、`DEFAULT_ALLOWED_TAGS`、`CodeBlockOverrides`、`LinkSafetyConfig`、`RawHtmlPlugin`、`parseWhatIfPrompt`、`ParsedWhatIfPrompt`、`WhatIfQuote`、`WhatIfUserBubble`、`WhatIfUserBubbleProps`、`SessionQueuePanel`、`SessionQueuePanelProps`、`isQueuePanelVisible`、`ExternalAnchor`、`stripSystemReminders`。
+完整签名见 [public-api.md](./public-api.md)。本包公开声明：`BladeProvider`、`BladeProviderProps`、`BladeHost`、`HostAttachment`、`HostCatalogItem`、`useBladeClient`、`useAgentSession`、`UseAgentSessionOptions`、`UseAgentSessionResult`、`useReplay`、`UseReplayResult`、`ReplayMismatch`、`ReplayBar`、`ReplayBarProps`、`ReplayMismatchPrompt`、`ReplayMismatchPromptProps`、`ChatView`、`ChatViewProps`、`ChatViewClassNames`、`ChatViewRenderers`、`ChatViewSlots`、`UserMessageRendererProps`、`AssistantTextRendererProps`、`AskUserQuestionRendererProps`、`AskUserQuestionData`、`PlanUpdateRendererProps`、`PlanUpdateData`、`PlanStepStatus`、`ToolCallRenderer`、`FollowupInteractionEvent`、`LlmChatHandle`、`LlmChatOptions`、`ChatCompletionTool`、`LlmToolCall`、`MarkdownContent`、`MarkdownContentProps`。
 
-## 会话消息队列
-
-智能体会话的等待消息由服务端持久化，`ChatView` / `AgentChat` 已在输入框上方渲染队列区域（空队列不占位，条目数超过三条可折叠）。输入框不再有「直接插入 / 排队执行」开关：会话空闲时提交直接开始处理，运行中提交默认入队；暂停时在面板上显示原因和「继续执行」。面板数据来自 `useAgentSession` 状态里的 `queue`（`SessionQueueSnapshot`），可编辑/删除/立即补充的判定来自 agent-client 的 `canEditQueuedMessage` / `canCancelQueuedMessage` / `canDeliverQueuedMessage`，文案用 `queuedMessageStatusLabel` / `queuePauseReasonLabel`。
-
-自建布局可直接使用 `<SessionQueuePanel>`，属性类型为 `SessionQueuePanelProps`：传 `snapshot`、`canDeliver`、可选的 `pendingItemId`（提交中的条目禁用操作）与 `notice`（冲突/失败说明），以及 `onResume` / `onCancel` / `onEdit` / `onMove` / `onReorder` / `onDeliver` 回调。上移/下移与拖动排序最终都提交当前 pending 条目的完整 id 顺序。冲突时队列由服务端快照刷新，`ChatView` 会把未保存的正文放回输入框，不会静默丢掉用户编辑的内容。
-
-面板比输入框窄一圈、贴在它上方，所以宽度必须跟输入框一致：用可选属性 `contentWidthClassName` 传入输入框内层的宽度类（不传则按本包输入框的 `max-w-[748px]`）。左右内边距同理——默认值对应本包输入框的 `--blade-chat-gutter`；如果你给输入框根节点换了左右 padding（例如改成 `px-10`），必须用 `rootClassName` 在面板根节点重设 `--blade-chat-queue-gutter` 成同一个值，否则面板会跟输入框错开一圈、在两者相接的缝上露出来。
-
-输入框的 `mergesWithPanelAbove` 为 true 时上两角改直角，跟面板拼成一条完整轮廓；否则输入框的上角圆弧会从较窄的面板两侧露出来，形成两个尖角。**这个值要取面板上报的状态，不要在宿主侧用 `isQueuePanelVisible` 复算**：面板有本地编辑态（编辑到一半、那条等待消息被服务端拿走时仍要留在原地保住草稿，见 `detachedEdit`），这时 snapshot 里没有条目、宿主复算会得到 false，输入框就会在面板还显示着的时候把上角恢复成圆角。用 `onVisibleChange` 拿到面板的真实占位状态，再传给输入框或 `ChatSurface` 的 `queuePanelVisible`。本包的 `AgentChat` 已按这条接好，自建布局照做即可。
-
-拼轮廓的前提是两者**真的相邻**。中间夹着别的内容时（本包的 MCP 暂存内容、内置 Web 的 `composerBanner`），面板下两角与输入框上两角都要圆起来——直角是"被对方接住"的表示，露出直角却中间空着一块，看起来像被削掉一角。面板的 `mergesWithInputBelow` 与输入框的 `mergesWithPanelAbove` 要取同一个判据；`ChatSurface` 会用 context 把这一位传给面板，自建布局直接传即可。
-
-`PollingBackoff` 从 agent-client 重导出，供自定义只读轮询计算退避时间；它不发送或重放请求。用法见 [agent-client 轮询说明](../agent-client/README.md#只读轮询退避)。
-
-### 会话插件
-
-默认 `AgentChat` / 智能体模式 `ChatView` 自带会话插件选择器，展开时查询 BH，选择按当前会话保存。准备失败会保留勾选并提供重试。独立嵌入可使用 `<SessionPluginSelector client={client} sessionId={id} />`；`sessionPluginControls` 可覆盖默认控件。组件参数类型为 `SessionPluginSelectorProps`。
-
-列表项用插件声明的业务名称与随包本地图标展示（`sessionPluginLabel(plugin)` 与 `<SessionPluginIcon client={client} sessionId={id} plugin={plugin} />`，两者都可单独复用，参数类型为 `SessionPluginLabelProps` / `SessionPluginIconProps`）；没有声明或图标不可用时回退技术 ID 与通用占位。授权、缓存、调用一律仍用 `plugin.name`。
-
-插件的账号、token 等配置由包内 JSON Schema 声明，选择器就地提供填写入口：首次激活缺配置的插件会直接弹出表单（`<SessionPluginConfigDialog client={client} sessionId={id} plugin={plugin} />`），已配置的插件在行内提供「配置」按钮。表单本体是 `<SessionPluginConfigForm>`，参数与提交类型为 `SessionPluginConfigFormProps` / `SessionPluginConfigDraft`，也可单独嵌入；`SessionPluginConfigDialogProps` 是对话框的参数类型。
-
-表单只呈现它确定能呈现的 JSON Schema 构造（字符串/数值/布尔/null、对象与数组、枚举、`properties` 内的 `writeOnly`，以及用同一字段的 `const` 固定的 `oneOf` 分支）；遇到无法安全呈现的写法直接说明原因，不降级成手写 JSON、不静默丢字段。`writeOnly` 字段永不回显：留空表示保持不变，输入表示修改，显式「清除」才会删除。
-### 连接器面板
-
-首页与对话输入框共用同一个连接器面板：`<ConnectorPanel client={client} sessionId={id} />`，
-参数类型为 `ConnectorPanelProps`。面板本身只管插件分区，电脑与外部账号由宿主通过
-`renderComputerSection` / `renderExternalAccounts` / `renderFooterActions` 注入——那些入口
-要跳宿主自己的路由，SDK 不硬编码内部路径。`sessionId` 传 `null` 表示"首页"：此时开关只记录
-本次输入的待选（`PluginConnectorSelection`、`onPendingPluginsChange`），不激活任何东西、
-不建会话、不启沙盒；`pendingDisabledReason` 用于说明该模式下为什么用不了待选。
-
-插件行的渲染交给 `<PluginConnectorList>`（`PluginConnectorListProps`），它只负责样式与排版：
-"该显示成什么"全部来自 `PluginConnectorItem`、`mergeConnectorItems`、`catalogToConnectorItems`、
-`filterConnectorItems`，判定不各写一份。`sessionPluginLabel` 决定
-一行读起来是什么名字。
-
-启用时序由 `useSessionPluginActivation` 收口（返回值类型 `UseSessionPluginActivationResult`）：
-**先准备配置、再提交激活**。缺必填配置时开关不落到已启用、立刻弹表单，保存由服务端确认配置
-完整才提交；取消、校验失败、读取失败都保持关闭，不会先写 `active=true` 再补偿。慢准备/慢激活
-期间开关仍可点，语义是取消这次意图而不是再排一次队。配置弹窗由 `ConfiguringPlugin` 描述。
-
-触发器要在不打开面板时就能显示"选了哪几个、几个"：用 `selectionFromItem` 把一行转成
-`PluginConnectorSelection`，再用 `triggerSummary` 折成 `TriggerSummary`（最多 `TRIGGER_ICON_LIMIT`
-个图标，其余折成数量；没有图标 token 的项不占图标位但仍计数）。
-
-### MCP Apps
-
-`McpAppCard` 使用官方 AppBridge 渲染归档卡片，内置 Web 消费同一组件。在 `BladeProvider` 下传入会话 ID 与来源 ID，也可直接提供 `BladeClient`。`McpAppMessage` 表示 App 提供的文本；`McpAppMessageContext` 将其交给当前对话的待发送区。用户可在 `ChatView` 查看、移除并确认发送。`update-model-context` 会把 App 提交的当前状态经 `sessions.updateMcpAppContext` 存为会话上下文：只落库、不追加聊天、不启动 agent turn，正在运行的一轮保持启动时版本，下一个新的运行才读取；冲突（409）时重读最新 revision 后重提同一份状态一次。
-
-
-### 子智能体卡片
-
-`AgentTaskCard` 提供共享的可折叠子智能体卡片，`AgentTaskCardProps` 接受任务 `title`、`status`、最新动作 `activity` 和详情 `children`。`AgentTaskStatus` 包含 `running`、`waiting_input`、`completed`、`failed`、`cancelled`；进入 `waiting_input` 时自动展开，提示图标持续轻缓闪动，并遵守系统减少动态效果设置。回答表单由宿主通过 `children` 提供，回答后应更新状态以停止提示。
-
-### 对话分支选择器
-
-`SessionBranchPicker`（属性类型 `SessionBranchPickerProps`）提供与内置 Web 共用的 Git 风格对话树、消息预览、切换中禁用和错误提示，可放进宿主的弹窗或侧栏。`tree` 使用 `client.sessions.getSessionCheckpoints(sessionId)` 的返回值；`disabled` 应来自该会话的运行状态或只读权限，不能仅依据当前标签页是否收到流式消息。
-
-```tsx
-<SessionBranchPicker
-  tree={checkpoints}
-  disabled={isRunning || readOnly}
-  onCheckout={async (checkpointId, position) => {
-    const result = await client.sessions.checkoutSession(
-      sessionId, checkpointId, position, "conversation",
-    )
-    await refreshConversation()
-    setDraft(result.position === "before" ? result.content : "")
-    setCheckpoints(await client.sessions.getSessionCheckpoints(sessionId))
-  }}
-/>
-```
-
-示例中的刷新消息、设置草稿与保存检查点状态由宿主实现。消息圆点回到发送前（`before`），虚线圆点切到分支末尾（`turn_end`）。宿主弹窗应明确说明：这些操作只修改对话记录，不修改、删除或恢复工作目录中的文件；请求使用 `conversation` 模式，不使用文件恢复模式。
-
-### 会话图片
-
-`MessageImage` 是聊天组件共用的图片组件，属性类型为 `MessageImageProps`。它支持原生 `<img>` 属性，并从 `BladeProvider` 获取客户端；也可显式传入 `client`。会话资源使用带鉴权的独立请求，公开分享图片使用分享令牌授权，在接近可视区域时加载预览，卸载后回收对象 URL。传入 `original` 可用于原图预览。普通外部图片 URL 仍直接由浏览器加载。
-
-```tsx
-<MessageImage src={imageUrl} alt="附件图片" width={width} height={height} />
-```
+`@blade-hq/agent-client` 不再从本包转出，`BladeClient`、`AgentSession` 等直接从 `@blade-hq/agent-client` import。

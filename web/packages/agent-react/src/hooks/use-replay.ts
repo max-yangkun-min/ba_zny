@@ -1,5 +1,5 @@
-import { DEFAULT_REPLAY_SPEED } from "@blade-hq/agent-client"
-import type { AgentSession, ReplaySpeed, SessionState } from "@blade-hq/agent-client"
+import { DEFAULT_REPLAY_SPEED } from "@blade-hq/agent-client/internal"
+import type { AgentSession, ReplaySpeed, SessionState } from "@blade-hq/agent-client/internal"
 import { useCallback, useEffect, useState } from "react"
 import { useBladeClient } from "../context"
 

@@ -2,7 +2,7 @@ import {
   EMPTY_SESSION_QUEUE,
   type QueuedMessage,
   type SessionQueueSnapshot,
-} from "@blade-hq/agent-client"
+} from "@blade-hq/agent-client/internal"
 import { fireEvent, render, screen, within, waitFor } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import {

@@ -7,7 +7,7 @@ const packageVersion = JSON.parse(
 const sdkVersion = process.env.BLADE_SDK_VERSION || packageVersion
 
 export default defineConfig({
-  entry: { index: "src/index.ts" },
+  entry: { index: "src/index.ts", internal: "src/internal.ts" },
   clean: true,
   dts: false,
   define: { __BLADE_SDK_VERSION__: JSON.stringify(sdkVersion) },

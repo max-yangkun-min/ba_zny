@@ -35,6 +35,8 @@ execFileSync(process.execPath, [join(toolingRoot, "scripts", "prepare-sdk-publis
 
 const packages = {}
 const packageNames = ["agent-client", "agent-react"]
+// agent-vue 从 #3061 起才有；本脚本也用于更早的维护线
+if (existsSync(join(webRoot, "packages", "agent-vue"))) packageNames.push("agent-vue")
 if (existsSync(join(webRoot, "packages", "app-preview"))) packageNames.push("app-preview")
 for (const pkgName of packageNames) {
   const publishDir = join(webRoot, "packages", pkgName, "publish")
@@ -56,7 +58,7 @@ writeFileSync(
       version: packageVersion,
       packages,
       install: `npm install ${packageNames.map((name) => `<本目录>/${name}.tgz`).join(" ")}`,
-      offline: "tgz 已内置 SDK 的全部非 peer 运行时依赖；React 与 React DOM 由宿主项目提供",
+      offline: "tgz 已内置 SDK 的全部非 peer 运行时依赖；React、React DOM（agent-react）与 Vue（agent-vue）由宿主项目提供",
     },
     null,
     2,

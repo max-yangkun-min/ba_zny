@@ -6,7 +6,7 @@ import {
   queuePauseReasonLabel,
   queuedMessageStatusLabel,
   type SessionQueueSnapshot,
-} from "@blade-hq/agent-client"
+} from "@blade-hq/agent-client/internal"
 import { ChevronDown, CircleAlert, Loader2, Menu, PauseCircle, Pencil, Send, Trash2 } from "lucide-react"
 import { useContext, useLayoutEffect, useRef, useState, type JSX } from "react"
 import { cn } from "../lib/utils"

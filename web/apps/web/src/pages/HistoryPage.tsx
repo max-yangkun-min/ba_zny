@@ -1,6 +1,6 @@
 import { sessionsApi } from "@/agent"
 import { getClient } from "@/agent/api/client"
-import { MessageImage } from "@blade-hq/agent-react"
+import { MessageImage } from "@blade-hq/agent-react/internal"
 
 type HistoryNode = sessionsApi.HistoryNode
 type ContentPart = sessionsApi.ContentPart

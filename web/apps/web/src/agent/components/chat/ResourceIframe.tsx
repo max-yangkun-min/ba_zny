@@ -1,6 +1,6 @@
 import { useRef } from "react"
 import { useResourceIframeBridge } from "../../lib/use-resource-iframe-bridge"
-import { McpAppCard } from "@blade-hq/agent-react"
+import { McpAppCard } from "@blade-hq/agent-react/internal"
 import { getBootstrappedClient } from "../../bootstrap"
 import { useUiBridgeStore } from "../../stores/ui-bridge-store"
 import { resolveBrowserResourceUri, type UiMeta } from "../../lib/ui-meta"

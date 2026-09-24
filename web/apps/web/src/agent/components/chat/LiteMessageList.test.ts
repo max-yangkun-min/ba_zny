@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import { parseRenderMode } from "../../../stores/render-mode-store"
 import type { ChatMessage } from "../../schemas/message"
 import type { PostChatFollowup } from "../../schemas/projection"
-import type { ResultFeedback } from "@blade-hq/agent-client"
+import type { ResultFeedback } from "@blade-hq/agent-client/internal"
 import { buildLiteRows } from "./LiteMessageList"
 
 function message(

@@ -1,4 +1,4 @@
-import type { BladeClient, SessionPluginActivation } from "@blade-hq/agent-client"
+import type { BladeClient, SessionPluginActivation } from "@blade-hq/agent-client/internal"
 import { useEffect, useState } from "react"
 import { PluginConnectorList } from "./PluginConnectorList"
 import { useSessionPluginActivation } from "./use-session-plugin-activation"

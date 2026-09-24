@@ -1,4 +1,4 @@
-import type { PluginCatalogEntry, SessionPlugin, SessionPluginConfigSummary } from "@blade-hq/agent-client"
+import type { PluginCatalogEntry, SessionPlugin, SessionPluginConfigSummary } from "@blade-hq/agent-client/internal"
 
 /**
  * 连接器面板里的一行插件。

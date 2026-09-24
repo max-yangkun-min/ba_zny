@@ -3,7 +3,7 @@ import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dial
 import type {
   GlobalSearchFileResult,
   GlobalSearchResultItem,
-} from "@blade-hq/agent-client"
+} from "@blade-hq/agent-client/internal"
 import { useQuery } from "@tanstack/react-query"
 import { FileText, Loader2, MessageSquarePlus, MessagesSquare, Search, X } from "lucide-react"
 import { type ReactNode, useDeferredValue, useEffect, useRef, useState } from "react"

@@ -3,7 +3,7 @@ import type {
   SessionPlugin,
   SessionPluginConfigError,
   SessionPluginConfigState,
-} from "@blade-hq/agent-client"
+} from "@blade-hq/agent-client/internal"
 import { useEffect, useRef, useState } from "react"
 import { SessionPluginConfigForm, type SessionPluginConfigDraft } from "./SessionPluginConfigForm"
 import { SessionPluginIcon, sessionPluginLabel } from "./SessionPluginIcon"

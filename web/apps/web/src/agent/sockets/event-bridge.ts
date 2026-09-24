@@ -13,7 +13,7 @@ import {
   type PaginatedSessionsResult,
   sessionStatusFromChatEnd,
   type SessionHubEvents,
-} from "@blade-hq/agent-client"
+} from "@blade-hq/agent-client/internal"
 import type { InfiniteData } from "@tanstack/react-query"
 import { queryKeys } from "@/lib/query-keys"
 import {

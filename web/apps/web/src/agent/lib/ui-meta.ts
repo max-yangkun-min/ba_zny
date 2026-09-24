@@ -4,7 +4,7 @@ import {
   isAppDevToolUiCard,
   isToolUiCard,
   type ToolUiCard,
-} from "@blade-hq/agent-client"
+} from "@blade-hq/agent-client/internal"
 import type { PreviewTarget } from "../stores/ui-store"
 import { toSessionRelativeFilePath } from "./session-file-preview"
 

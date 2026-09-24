@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
-import { AgentSession, type ResultFeedbackReason } from "@blade-hq/agent-client"
+import { AgentSession, type ResultFeedbackReason } from "@blade-hq/agent-client/internal"
 import { ChatView } from "../src/components/ChatView"
 import { BladeProvider } from "../src/context"
 import { resolveAskQuestionState, ToolCallBlock } from "../src/components/ToolCallBlock"

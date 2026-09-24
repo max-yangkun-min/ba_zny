@@ -2,7 +2,7 @@ import {
   getContextDisplayState,
   getContextGroupDisplayState,
   type ContextProjectionData,
-} from "@blade-hq/agent-client"
+} from "@blade-hq/agent-client/internal"
 import { ChevronDown, Layers3 } from "lucide-react"
 
 export interface ContextCardProps {

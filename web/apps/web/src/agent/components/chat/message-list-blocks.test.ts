@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest"
 import { renderToStaticMarkup } from "react-dom/server"
 import { createElement } from "react"
-import { getContextDisplayState } from "@blade-hq/agent-client"
-import { ContextCard as AgentReactContextCard } from "@blade-hq/agent-react"
+import { getContextDisplayState } from "@blade-hq/agent-client/internal"
+import { ContextCard as AgentReactContextCard } from "@blade-hq/agent-react/internal"
 import type { ChatMessage } from "../../schemas/message"
 import {
   RECENT_RESIDENT_TURNS,

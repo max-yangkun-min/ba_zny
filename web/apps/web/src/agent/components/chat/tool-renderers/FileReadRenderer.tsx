@@ -1,5 +1,5 @@
 import { getClient } from "../../../api/client"
-import { MessageImage } from "@blade-hq/agent-react"
+import { MessageImage } from "@blade-hq/agent-react/internal"
 import { useState } from "react"
 import { ImageLightbox } from "../ImageLightbox"
 import { extractToolFilePath, formatToolFileName } from "../display-utils"

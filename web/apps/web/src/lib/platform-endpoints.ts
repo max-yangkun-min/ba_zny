@@ -4,7 +4,7 @@ import {
   resolveServiceUrl,
   type PlatformEndpoints,
   type PlatformServiceName,
-} from "@blade-hq/agent-client"
+} from "@blade-hq/agent-client/internal"
 import { useSyncExternalStore } from "react"
 
 /**

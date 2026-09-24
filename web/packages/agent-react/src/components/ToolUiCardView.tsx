@@ -1,4 +1,4 @@
-import { resolveToolUiCardContent, type ToolUiCard } from "@blade-hq/agent-client"
+import { resolveToolUiCardContent, type ToolUiCard } from "@blade-hq/agent-client/internal"
 import { McpAppCard } from "./McpAppCard"
 import { useBladeClient } from "../context"
 import { useEffect, useState } from "react"

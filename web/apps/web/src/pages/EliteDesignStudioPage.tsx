@@ -13,7 +13,7 @@ import {
   useSessionStore,
 } from "@/agent"
 import { useConnectionStore } from "@/agent/stores/connection-store"
-import { type SessionInfo, sessionStatusFromChatEnd } from "@blade-hq/agent-client"
+import { type SessionInfo, sessionStatusFromChatEnd } from "@blade-hq/agent-client/internal"
 import { Chevron } from "@/components/elite-design/studio/components/Chevron"
 import { StudioFactorySidebar } from "@/components/elite-design/StudioFactorySidebar"
 import { isSpecComplete, loadSpecFromSession } from "@/components/elite-design/studio/data/load-spec"

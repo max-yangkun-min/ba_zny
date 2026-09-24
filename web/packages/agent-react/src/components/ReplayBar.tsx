@@ -1,4 +1,4 @@
-import type { ReplaySpeed } from "@blade-hq/agent-client"
+import type { ReplaySpeed } from "@blade-hq/agent-client/internal"
 import { Play } from "lucide-react"
 import { cn } from "../lib/utils"
 

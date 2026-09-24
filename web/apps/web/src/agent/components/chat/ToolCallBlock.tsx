@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from "react"
 import {
   isInternalStatusToolUiCard,
   isWorkflowRunToolName,
-} from "@blade-hq/agent-client"
+} from "@blade-hq/agent-client/internal"
 import { resolveSessionFilePreviewTarget } from "../../lib/session-file-preview"
 import { buildToolUiPreviewTarget, isAppDevApplicationPreview, isUiMeta } from "../../lib/ui-meta"
 import { cn } from "@/lib/utils"

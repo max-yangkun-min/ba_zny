@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { ChatMessage, MemoryRefInfo } from "../../schemas/message"
-import { collectMemoryRefs } from "@blade-hq/agent-react"
+import { collectMemoryRefs } from "@blade-hq/agent-react/internal"
 
 const firstRef: MemoryRefInfo = {
   id: 1,

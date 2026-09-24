@@ -192,6 +192,10 @@ jobs:
           if [ "${HAS_JS_SDK}" = "true" ]; then
             pnpm --filter @blade-hq/agent-client build
             pnpm --filter @blade-hq/agent-react build
+            # agent-vue 从 #3061 起才有；更早的维护线没有这个包
+            if [ -d packages/agent-vue ]; then
+              pnpm --filter @blade-hq/agent-vue build
+            fi
             if [ -d packages/app-preview ]; then
               pnpm --filter @blade-hq/app-preview build
             fi
@@ -251,6 +255,7 @@ jobs:
           path: |
             web/packages/agent-client/dist
             web/packages/agent-react/dist
+            web/packages/agent-vue/dist
             web/packages/app-preview/dist
           retention-days: 1
           if-no-files-found: error
@@ -666,7 +671,11 @@ jobs:
           NPM_DIST_TAG: ${{ needs.prepare.outputs.npm_dist_tag }}
         run: |
           # app-preview 是主应用的内部离线包，只随镜像提供 tgz，不发布到公共 npm。
-          for pkg in agent-client agent-react; do
+          for pkg in agent-client agent-react agent-vue; do
+            # agent-vue 从 #3061 起才有；更早的维护线没有这个包
+            if [ ! -d "packages/${pkg}" ]; then
+              continue
+            fi
             name="@blade-hq/${pkg}"
             if npm view "${name}@${PACKAGE_VERSION}" version >/dev/null 2>&1; then
               echo "${name}@${PACKAGE_VERSION} already exists; skipping npm publish."
@@ -837,11 +846,16 @@ jobs:
           raw_changelog="$(bash cicd/release_changelog.sh "${RELEASE_TAG}" "${SOURCE_REF}")"
           trigger_time="$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')"
           commit_sha="$(git rev-parse --short "${SOURCE_REF}")"
-          package_details="$(cat <<EOF
-          - NPM: @blade-hq/agent-client@${RELEASE_TAG#v}
-          - NPM: @blade-hq/agent-react@${RELEASE_TAG#v}
-          - PyPI: blade-agent-kit==${RELEASE_TAG#v}
-          EOF
+          # 与发布步骤同样按源码里有没有这个包判断：早于 #3061 的维护线没有 agent-vue
+          npm_packages="agent-client agent-react"
+          if git cat-file -e "${SOURCE_REF}:web/packages/agent-vue/package.json" 2>/dev/null; then
+            npm_packages="${npm_packages} agent-vue"
+          fi
+          package_details="$(
+            for pkg in ${npm_packages}; do
+              echo "- NPM: @blade-hq/${pkg}@${RELEASE_TAG#v}"
+            done
+            echo "- PyPI: blade-agent-kit==${RELEASE_TAG#v}"
           )"
 
           if [ "${BUILD_STATUS}" = "success" ] && [ "${MANIFEST_STATUS}" = "success" ] && [ "${PACKAGE_STATUS}" = "success" ]; then

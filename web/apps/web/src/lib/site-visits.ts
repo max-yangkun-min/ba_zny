@@ -1,5 +1,5 @@
 import { getBootstrappedClient } from "@/agent"
-import type { SiteVisitsSummary } from "@blade-hq/agent-client"
+import type { SiteVisitsSummary } from "@blade-hq/agent-client/internal"
 import { create } from "zustand"
 
 /**

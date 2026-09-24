@@ -1,4 +1,4 @@
-import type { BladeClient, SessionPlugin } from "@blade-hq/agent-client"
+import type { BladeClient, SessionPlugin } from "@blade-hq/agent-client/internal"
 import { Puzzle } from "lucide-react"
 import { useEffect, useState } from "react"
 

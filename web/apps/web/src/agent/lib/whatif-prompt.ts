@@ -23,8 +23,8 @@
  * 被误吃的风险可接受——总比让用户完全看不到自己的输入好。
  */
 
-export { parseWhatIfPrompt } from "@blade-hq/agent-react"
-export type { ParsedWhatIfPrompt, WhatIfQuote } from "@blade-hq/agent-react"
+export { parseWhatIfPrompt } from "@blade-hq/agent-react/internal"
+export type { ParsedWhatIfPrompt, WhatIfQuote } from "@blade-hq/agent-react/internal"
 
 export interface BuildWhatIfPromptInput {
   fromStep: number

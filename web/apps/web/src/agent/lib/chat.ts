@@ -6,7 +6,7 @@ import type {
   MessageContentPart,
 } from "../schemas/message"
 
-export { isHiddenInternalMessage } from "@blade-hq/agent-client"
+export { isHiddenInternalMessage } from "@blade-hq/agent-client/internal"
 // 技能提示词的生成规则只有 SDK 一份，内置 Web 直接消费，不另写一套。
 export { transformSlashCommand } from "@blade-hq/agent-client"
 export type { SkillMentionAvailability } from "@blade-hq/agent-client"

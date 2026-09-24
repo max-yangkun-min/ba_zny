@@ -1,6 +1,6 @@
 import { Ban, Bot, Check, ChevronRight, FileText, Loader2, MessageSquareMore, X } from "lucide-react"
 import { useEffect, useMemo, useState, type ReactNode } from "react"
-import { collectInlineToolUiCards } from "@blade-hq/agent-client"
+import { collectInlineToolUiCards } from "@blade-hq/agent-client/internal"
 import { isUiMeta } from "../../lib/ui-meta"
 import { cn } from "@/lib/utils"
 import type { ChatMessage, ToolCallInfo } from "../../schemas/message"

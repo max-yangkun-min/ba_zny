@@ -84,6 +84,10 @@ function collectDependencyTree(source, collected = new Map()) {
   return collected
 }
 const packageNames = ["agent-client", "agent-react"]
+// agent-vue 从 #3061 起才有；本脚本也用于更早的维护线
+if (existsSync(join(repoRoot, "web", "packages", "agent-vue"))) {
+  packageNames.push("agent-vue")
+}
 if (existsSync(join(repoRoot, "web", "packages", "app-preview"))) {
   packageNames.push("app-preview")
 }

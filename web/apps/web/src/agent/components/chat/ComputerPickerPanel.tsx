@@ -8,7 +8,7 @@ import {
   type AccountComputer,
   type ComputerState,
   type SessionComputer,
-} from "@blade-hq/agent-client"
+} from "@blade-hq/agent-client/internal"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useMemo } from "react"
 import { Loader2, Plus } from "lucide-react"

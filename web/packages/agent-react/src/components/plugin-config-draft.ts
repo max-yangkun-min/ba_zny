@@ -1,4 +1,4 @@
-import type { SessionPluginConfigSet, SessionPluginConfigState } from "@blade-hq/agent-client"
+import type { SessionPluginConfigSet, SessionPluginConfigState } from "@blade-hq/agent-client/internal"
 import { pointerOf, pointerParts } from "./plugin-config-schema"
 
 export type ConfigPath = (string | number)[]

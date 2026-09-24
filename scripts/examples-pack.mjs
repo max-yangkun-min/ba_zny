@@ -21,7 +21,8 @@ for (const old of readdirSync(vendorDir).filter((f) => f.endsWith(".tgz"))) {
 }
 
 console.log("\n=== 构建 SDK 包 ===")
-execSync("pnpm --filter @blade-hq/agent-client --filter @blade-hq/agent-react build", {
+// prepare-sdk-publish 会为每个存在的前端包生成发布目录，agent-vue 也要先有 dist
+execSync("pnpm --filter @blade-hq/agent-client --filter @blade-hq/agent-react --filter @blade-hq/agent-vue build", {
   cwd: webDir,
   stdio: "inherit",
 })

@@ -1,5 +1,5 @@
-import { BackgroundWakeNotice } from "@blade-hq/agent-react"
-import { isBackgroundWakeMessage, parentForkToolCallIdFromTurn } from "@blade-hq/agent-client"
+import { BackgroundWakeNotice } from "@blade-hq/agent-react/internal"
+import { isBackgroundWakeMessage, parentForkToolCallIdFromTurn } from "@blade-hq/agent-client/internal"
 import {
   Bot,
   Brain,
@@ -18,8 +18,8 @@ import {
   HelpCircle,
 } from "lucide-react"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
-import { AgentTaskCard, type AgentTaskStatus, useTypewriterReveal } from "@blade-hq/agent-react"
-import { contextProjectionData, getContextDisplayState, getContextGroupDisplayState, groupAdjacentContextRuns, isHiddenInternalMessage, type ResultFeedback as SavedResultFeedback } from "@blade-hq/agent-client"
+import { AgentTaskCard, type AgentTaskStatus, useTypewriterReveal } from "@blade-hq/agent-react/internal"
+import { contextProjectionData, getContextDisplayState, getContextGroupDisplayState, groupAdjacentContextRuns, isHiddenInternalMessage, type ResultFeedback as SavedResultFeedback } from "@blade-hq/agent-client/internal"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
 import { AskUserQuestionBlock, parseAskUserQuestion } from "./AskUserQuestionBlock"
 import { MarkdownContent } from "../markdown/MarkdownContent"

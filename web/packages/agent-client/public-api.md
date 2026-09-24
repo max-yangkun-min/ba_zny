@@ -3,13 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 264 个公开声明。
-
-## `acceptedPostChatFollowupCompletesLatestRun` (function)
-
-```ts
-acceptedPostChatFollowupCompletesLatestRun: (events: RawEvent[], updates: ProjectionUpdate[]) => boolean
-```
+共 89 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -25,18 +19,6 @@ last_seen_at: string | null | undefined
 online: boolean
 os: string | null | undefined
 workspace: string | null | undefined
-```
-
-## `AccountComputerList` (interface)
-
-```ts
-computers: AccountComputer[]
-```
-
-## `acknowledgeTurnEvents` (function)
-
-```ts
-acknowledgeTurnEvents: (acknowledge?: () => void) => void
 ```
 
 ## `ActiveCompactionState` (interface)
@@ -164,31 +146,6 @@ runtime: "python" | "executable"
 source: string | Blob | URL
 ```
 
-## `applyTurnPatch` (function)
-
-```ts
-applyTurnPatch: (state: SessionState, patch: PatchEnvelope) => SessionState
-```
-
-## `ArchivedFileInfo` (interface)
-
-```ts
-filename: string | null | undefined
-relative_path: string | null | undefined
-size_bytes: number | null | undefined
-tool_name: string | null | undefined
-```
-
-## `ArchivedToolCallInfo` (interface)
-
-```ts
-archive_path: string | null | undefined
-entry_id: string | null | undefined
-replacement_content: string | null | undefined
-tool_call_id: string | null | undefined
-tool_name: string | null | undefined
-```
-
 ## `AskUserAnswerData` (interface)
 
 ```ts
@@ -197,34 +154,11 @@ note: string | undefined
 selections: Record<number, number[]>
 ```
 
-## `AsrAudioPayload` (type)
-
-```ts
-export type AsrAudioPayload =
-  | ArrayBuffer
-  | Uint8Array
-  | { pcm: ArrayBuffer | Uint8Array; request_id?: string }
-```
-
 ## `AttachAppOptions` (interface)
 
 ```ts
 cli: AppCliDefinition | undefined
 getContext: () => Record<string, unknown> | Promise<Record<string, unknown>>
-```
-
-## `AuthBusyReconnect` (class)
-
-```ts
-cancel: () => void
-pending: boolean
-schedule: (error: unknown, reconnect: () => void) => boolean
-```
-
-## `authBusyRetryDelayMs` (function)
-
-```ts
-authBusyRetryDelayMs: (error: unknown) => number | null
 ```
 
 ## `AuthResource` (class)
@@ -238,42 +172,6 @@ logout: () => Promise<{ logout_url: string; }>
 logoutToken: () => void
 ```
 
-## `BackgroundTask` (interface)
-
-```ts
-command: string
-description: string | undefined
-elapsed_seconds: number
-exit_code: number | null | undefined
-failure_reason: string | null | undefined
-finished_at: number | null | undefined
-id: string
-log_path: string | null | undefined
-output: string | undefined
-output_lines_count: number | undefined
-output_preview: string[] | undefined
-started_at: number | null | undefined
-status: "failed" | "running" | "cancelled" | "starting" | "cancelling" | "succeeded" | "lost"
-```
-
-## `BackgroundTaskStopResult` (interface)
-
-```ts
-message: string
-ok: boolean
-reason: string | null | undefined
-task: BackgroundTask | null | undefined
-```
-
-## `BizRole` (interface)
-
-```ts
-description: string | null | undefined
-id: string
-name: string
-preview: { url: string; title?: string | null; } | null | undefined
-```
-
 ## `BladeApiError` (class)
 
 ```ts
@@ -284,6 +182,14 @@ response: Response
 stack: string | undefined
 status: number
 statusText: string
+```
+
+## `BladeChatMountRenderers` (interface)
+
+```ts
+assistantText: MountRenderer<{ message: ChatMessage; streaming: boolean; compact: boolean; sessionId?: string; }> | undefined
+toolCall: MountRenderer<{ toolCall: ToolCallInfo; sessionId?: string; }> | undefined
+userMessage: MountRenderer<{ message: ChatMessage; }> | undefined
 ```
 
 ## `BladeClient` (class)
@@ -331,84 +237,10 @@ token: string | (() => string | null | undefined) | undefined
 tokenStorage: TokenStorageMode | undefined
 ```
 
-## `buildMessageContent` (function)
-
-```ts
-buildMessageContent: (text: string, attachments: Array<{ kind: "file"; name: string; uploadedPath?: string; textContent?: string | null; mimeType?: string; }>) => MessageContent
-```
-
-## `buildToolUiCardKey` (function)
-
-```ts
-buildToolUiCardKey: (toolCallId: string, type: ToolUiCardContentType, content: string, sourcePath?: string) => string
-```
-
-## `canCancelQueuedMessage` (function)
-
-```ts
-canCancelQueuedMessage: (item: QueuedMessage) => boolean
-```
-
-## `canDeliverQueuedMessage` (function)
-
-```ts
-canDeliverQueuedMessage: (item: QueuedMessage) => boolean
-```
-
-## `canEditQueuedMessage` (function)
-
-```ts
-canEditQueuedMessage: (item: QueuedMessage) => boolean
-```
-
-## `canToggleComputer` (function)
-
-```ts
-canToggleComputer: (computer: SessionComputer) => boolean
-```
-
-## `ChatEnd` (interface)
-
-```ts
-duration_ms: number
-status: string
-```
-
-## `ChatEndPayload` (interface)
-
-```ts
-cancelled_client_request_ids: unknown
-pause_tool_data: Record<string, unknown> | undefined
-queued: boolean | undefined
-status: string | undefined
-```
-
 ## `chatErrorForDisplay` (function)
 
 ```ts
 chatErrorForDisplay: (message: string, developer?: boolean) => string
-```
-
-## `ChatGroup` (interface)
-
-```ts
-created_at: string
-id: string
-initiator: "ui" | "sdk" | null
-instructions: string
-name: string
-session_count: number
-updated_at: string
-workspace_path: string
-```
-
-## `ChatGroupsResource` (class)
-
-```ts
-create: (payload: { name: string; instructions?: string; initiator?: "ui" | "sdk"; }) => Promise<ChatGroup>
-delete: (groupId: string, options?: { deleteWorkspace?: boolean; }) => Promise<{ deleted: boolean; deleted_sessions: number; }>
-list: () => Promise<ChatGroup[]>
-update: (groupId: string, payload: { name?: string; instructions?: string; }) => Promise<ChatGroup>
 ```
 
 ## `ChatMessage` (interface)
@@ -432,81 +264,10 @@ timestamp: string | undefined
 tool_calls: ToolCallInfo[] | undefined
 ```
 
-## `ClientProjectionBuilder` (class)
-
-```ts
-processBatch: (events: RawEvent[]) => ProjectionUpdate[]
-processEvent: (event: RawEvent) => ProjectionUpdate[] | null
-reset: () => void
-seedSequence: (maxSeq: number) => void
-```
-
-## `collectInlineToolUiCards` (function)
-
-```ts
-collectInlineToolUiCards: (messages: ChatMessage[]) => InlineToolUiCardEntry[]
-```
-
-## `collectPreviewToolUiCards` (function)
-
-```ts
-collectPreviewToolUiCards: (messages: ChatMessage[]) => PreviewToolUiCardEntry[]
-```
-
-## `CommandEnvelope` (interface)
-
-```ts
-action: string
-direction: "agent-to-host"
-meta: { sessionId: string; toolCallId?: string; timestamp: number; }
-payload: unknown
-```
-
 ## `CommandHandler` (type)
 
 ```ts
 export type CommandHandler = (payload: unknown, meta: { toolCallId?: string }) => void
-```
-
-## `CompactionInfo` (interface)
-
-```ts
-archived_count: number | null | undefined
-archived_files: ArchivedFileInfo[] | null | undefined
-archived_tool_calls: ArchivedToolCallInfo[] | null | undefined
-compaction_id: string
-failure_reason: string | null | undefined
-fallback_applied: boolean | null | undefined
-saved_ratio: number | null | undefined
-summary_full: string | null | undefined
-summary_preview: string | null | undefined
-tokens_after: number | null | undefined
-tokens_before: number | null | undefined
-trigger: "auto" | "manual" | "forced_retry" | null | undefined
-```
-
-## `computerDaemonVersion` (function)
-
-```ts
-computerDaemonVersion: (computer: SessionComputer) => string
-```
-
-## `computerOS` (function)
-
-```ts
-computerOS: (computer: SessionComputer) => ComputerOS
-```
-
-## `ComputerOS` (type)
-
-```ts
-export type ComputerOS = "macos" | "windows" | "linux" | "unknown"
-```
-
-## `computerPlatformLabel` (function)
-
-```ts
-computerPlatformLabel: (computer: SessionComputer) => string
 ```
 
 ## `ComputersResource` (class)
@@ -517,121 +278,16 @@ listAccount: () => Promise<AccountComputerList>
 setEnabled: (sessionId: string, computer: string, enabled: boolean) => Promise<SessionComputer>
 ```
 
-## `computerState` (function)
-
-```ts
-computerState: (computer: SessionComputer) => ComputerState
-```
-
-## `ComputerState` (type)
-
-```ts
-export type ComputerState = "primary" | "enabled" | "offline" | "idle"
-```
-
-## `connectEmbedded` (function)
-
-```ts
-connectEmbedded: (options: EmbeddedChatOptions) => EmbeddedChat
-```
-
 ## `ConnectionStatus` (type)
 
 ```ts
 export type ConnectionStatus = "connecting" | "connected" | "reconnecting" | "disconnected"
 ```
 
-## `ContentBlock` (interface)
-
-```ts
-content: unknown
-delivery_id: string | null | undefined
-display_name: string | null | undefined
-tool_call_id: string | null | undefined
-tool_name: string | null | undefined
-type: "text" | "thinking" | "tool_use" | "tool_result" | "tool_ui" | "tool_bridge" | "system_notification" | "mode_change" | "plan_status" | "ask_user_answer"
-```
-
-## `ContentDelta` (interface)
-
-```ts
-content: string
-loop_name: string | undefined
-```
-
 ## `contentPreview` (function)
 
 ```ts
 contentPreview: (content: MessageContent, maxLen?: number) => string
-```
-
-## `ContextAction` (type)
-
-```ts
-export type ContextAction = "published" | "retained" | "removed"
-```
-
-## `ContextDisplayState` (interface)
-
-```ts
-detail: string
-isRemoved: boolean
-summary: string
-title: string
-```
-
-## `ContextGroupDisplayState` (interface)
-
-```ts
-count: number
-summary: string
-title: string
-```
-
-## `contextProjectionData` (function)
-
-```ts
-contextProjectionData: (fields: ContextProjectionFields) => ContextProjectionData | null
-```
-
-## `ContextProjectionData` (interface)
-
-```ts
-context_action: ContextAction
-context_key: string
-context_kind: string
-context_name: string
-context_order: number
-context_revision: string
-display_summary: string | null | undefined
-display_title: string | null | undefined
-sources: ContextSourceInfo[]
-```
-
-## `ContextProjectionFields` (interface)
-
-```ts
-context_action: ContextAction | null | undefined
-context_key: string | null | undefined
-context_kind: string | null | undefined
-context_name: string | null | undefined
-context_order: number | null | undefined
-context_revision: string | null | undefined
-display_summary: string | null | undefined
-display_title: string | null | undefined
-sources: ContextSourceInfo[] | null | undefined
-```
-
-## `ContextSourceInfo` (type)
-
-```ts
-export type ContextSourceInfo = Record<string, unknown>
-```
-
-## `createInitialSessionState` (function)
-
-```ts
-createInitialSessionState: (sessionId: string) => SessionState
 ```
 
 ## `CreateSessionRequest` (interface)
@@ -657,54 +313,10 @@ solution_snapshot_session_id: string | undefined
 template_id: TemplateId | undefined
 ```
 
-## `createSocket` (function)
-
-```ts
-createSocket: (options: CreateSocketOptions) => TypedSocket
-```
-
-## `CreateSocketOptions` (interface)
-
-```ts
-baseUrl: string
-path: string | undefined
-token: string | (() => string | null | undefined) | undefined
-transports: ("polling" | "websocket")[] | undefined
-```
-
 ## `DEFAULT_REPLAY_SPEED` (const)
 
 ```ts
 DEFAULT_REPLAY_SPEED: ReplaySpeed
-```
-
-## `EmbeddedChat` (interface)
-
-```ts
-attach: (label: string, data: unknown) => void
-dispose: () => void
-insertText: (text: string) => void
-onCommand: (action: string, handler: CommandHandler) => () => void
-send: (text: string) => void
-```
-
-## `EmbeddedChatOptions` (interface)
-
-```ts
-allowedOrigins: string[]
-iframe: HTMLIFrameElement | undefined
-```
-
-## `EMPTY_PLATFORM_ENDPOINTS` (const)
-
-```ts
-EMPTY_PLATFORM_ENDPOINTS: PlatformEndpoints
-```
-
-## `EMPTY_SESSION_QUEUE` (const)
-
-```ts
-EMPTY_SESSION_QUEUE: SessionQueueSnapshot
 ```
 
 ## `ExchangeCodeParams` (interface)
@@ -721,20 +333,6 @@ state: string
 access_token: string
 token_type: string
 user: { id: string; username: string; display_name: string; avatar_url: string | null; }
-```
-
-## `ExistingSolutionRef` (interface)
-
-```ts
-bizRoleId: string | undefined
-kind: "existing"
-solutionId: string
-```
-
-## `extractTextAttachments` (function)
-
-```ts
-extractTextAttachments: (content: MessageContent) => { cleanText: string; attachments: ParsedTextAttachment[]; contexts: ParsedTextContext[]; }
 ```
 
 ## `FileContentPart` (interface)
@@ -755,26 +353,6 @@ path: string
 tags: string[] | undefined
 ```
 
-## `FinalArtifact` (interface)
-
-```ts
-kind: "link" | "file"
-label: string
-target: string
-```
-
-## `getContextDisplayState` (function)
-
-```ts
-getContextDisplayState: (context: ContextProjectionData) => ContextDisplayState
-```
-
-## `getContextGroupDisplayState` (function)
-
-```ts
-getContextGroupDisplayState: (contexts: readonly ContextProjectionData[]) => ContextGroupDisplayState
-```
-
 ## `getFileParts` (function)
 
 ```ts
@@ -793,58 +371,10 @@ getImageParts: (content: MessageContent) => ImageUrlContentPart[]
 getTextContent: (content: MessageContent) => string
 ```
 
-## `GlobalSearchConversationResult` (interface)
-
-```ts
-matched: "title" | "content"
-session: SessionInfo
-snippet: string
-type: "conversation"
-```
-
-## `GlobalSearchFileResult` (interface)
-
-```ts
-matched: "name" | "path"
-name: string
-path: string
-session: SessionInfo
-snippet: string
-type: "file"
-```
-
-## `GlobalSearchResult` (interface)
-
-```ts
-indexing: boolean
-items: GlobalSearchResultItem[]
-truncated: boolean
-```
-
-## `GlobalSearchResultItem` (type)
-
-```ts
-export type GlobalSearchResultItem =
-  | GlobalSearchConversationResult
-  | GlobalSearchFileResult
-```
-
-## `groupAdjacentContextRuns` (function)
-
-```ts
-groupAdjacentContextRuns: (kinds: readonly (string | null)[]) => readonly (readonly number[])[]
-```
-
 ## `groupMessagesByLoop` (function)
 
 ```ts
 groupMessagesByLoop: (messages: ChatMessage[]) => MessageGroup[]
-```
-
-## `hasChatRunEvent` (function)
-
-```ts
-hasChatRunEvent: (events: RawEvent[]) => boolean
 ```
 
 ## `HeadlessResource` (class)
@@ -855,176 +385,11 @@ runInSession: { <T = unknown>(sessionId: string, prompt: string, options: Headle
 runWithSession: { <T = unknown>(prompt: string, options: HeadlessRunOptions & { schema: JsonSchemaObject; }): Promise<HeadlessRunInSessionResult<T>>; (prompt: string, options?: HeadlessRunOptions): Promise<HeadlessRunInSessionResult<string>>; }
 ```
 
-## `HistoricalCommand` (interface)
-
-```ts
-action: string
-deliveryId: string
-payload: unknown
-toolCallId: string | undefined
-```
-
 ## `ImageUrlContentPart` (interface)
 
 ```ts
 image_url: { url: string; source_path?: string; width?: number; height?: number; }
 type: "image_url"
-```
-
-## `ImportSessionOptions` (interface)
-
-```ts
-solution_ref: PublishedSolutionRef | undefined
-solution_snapshot_session_id: string | undefined
-```
-
-## `InboundAction` (type)
-
-```ts
-export type InboundAction = "addContext" | "appendInput" | "sendMessage"
-```
-
-## `InboundEnvelope` (interface)
-
-```ts
-action: InboundAction
-direction: "host-to-agent"
-payload: unknown
-```
-
-## `inferToolStatus` (function)
-
-```ts
-inferToolStatus: (resultStr: string) => "done" | "error" | "cancelled"
-```
-
-## `InlineToolUiCardEntry` (interface)
-
-```ts
-card: ToolUiCard
-key: string
-toolCallId: string
-```
-
-## `isAppDevToolUiCard` (function)
-
-```ts
-isAppDevToolUiCard: (card: ToolUiCard, isAppDev: boolean) => boolean
-```
-
-## `isBackgroundWakeMessage` (function)
-
-```ts
-isBackgroundWakeMessage: (message: Pick<ChatMessage, "blocks">) => boolean
-```
-
-## `isCommandEnvelope` (function)
-
-```ts
-isCommandEnvelope: (value: unknown) => value is CommandEnvelope
-```
-
-## `isEntryGoneError` (function)
-
-```ts
-isEntryGoneError: (error: unknown) => boolean
-```
-
-## `isHiddenInternalMessage` (function)
-
-```ts
-isHiddenInternalMessage: (message: Pick<ChatMessage, "role" | "content">, options?: { includeLegacyForkContext?: boolean; }) => boolean
-```
-
-## `isInboundEnvelope` (function)
-
-```ts
-isInboundEnvelope: (value: unknown) => value is InboundEnvelope
-```
-
-## `isInternalStatusToolUiCard` (function)
-
-```ts
-isInternalStatusToolUiCard: (card: { title?: string | null; } | null) => boolean
-```
-
-## `isMcpAppData` (function)
-
-```ts
-isMcpAppData: (value: unknown) => value is McpAppData
-```
-
-## `isOomText` (function)
-
-```ts
-isOomText: (value: unknown) => boolean
-```
-
-## `isSessionQueueSnapshot` (function)
-
-```ts
-isSessionQueueSnapshot: (value: unknown) => value is SessionQueueSnapshot
-```
-
-## `isToolUiCard` (function)
-
-```ts
-isToolUiCard: (value: unknown) => value is ToolUiCard
-```
-
-## `isWorkflowRunToolName` (function)
-
-```ts
-isWorkflowRunToolName: (name: string) => boolean
-```
-
-## `latestPostChatFollowup` (function)
-
-```ts
-latestPostChatFollowup: (turns: TurnProjection[]) => PostChatFollowup | null
-```
-
-## `LayoutType` (enum)
-
-```ts
-export enum LayoutType {
-  Default = "default",
-  SkillEditor = "skill-editor",
-  SolutionEditor = "solution-editor",
-  SolutionApp = "solution-app",
-  Custom = "custom",
-}
-```
-
-## `LiveRevisionState` (interface)
-
-```ts
-byTurnId: ReadonlyMap<string, number>
-current: number
-```
-
-## `LlmResponseDone` (interface)
-
-```ts
-content: string | null | undefined
-loop_name: string | undefined
-reasoning: string | null | undefined
-role: string
-tool_calls: { id: string; function: { name: string; arguments: string; }; }[] | undefined
-```
-
-## `loadPlatformEndpoints` (function)
-
-```ts
-loadPlatformEndpoints: (options?: LoadPlatformEndpointsOptions) => Promise<PlatformEndpoints>
-```
-
-## `LoadPlatformEndpointsOptions` (interface)
-
-```ts
-baseUrl: string | undefined
-fetchImpl: { (input: RequestInfo | URL, init?: RequestInit): Promise<Response>; (input: string | URL | Request, init?: RequestInit): Promise<Response>; } | undefined
-timeoutMs: number | undefined
 ```
 
 ## `LoginOptions` (interface)
@@ -1040,57 +405,6 @@ width: number | undefined
 ```ts
 token: string
 user: { id?: string; username?: string; display_name?: string; } | undefined
-```
-
-## `McpAppArchive` (interface)
-
-```ts
-html: string
-mimeType: string
-plugin: string
-previousToolInput: Record<string, unknown> | undefined
-previousToolResult: Record<string, unknown> | undefined
-resourceMeta: Record<string, unknown>
-resourceUri: string
-sourceId: string
-toolInput: Record<string, unknown>
-toolResult: Record<string, unknown>
-```
-
-## `McpAppContextState` (interface)
-
-```ts
-content: string
-plugin: string | null
-revision: string
-server_alias: string | null
-```
-
-## `McpAppContextUpdate` (interface)
-
-```ts
-content: string
-expected_revision: string | null
-request_id: string
-```
-
-## `McpAppData` (interface)
-
-```ts
-mimeType: string
-resourceMeta: Record<string, unknown>
-resourceUri: string
-sourceId: string
-toolInput: Record<string, unknown>
-toolResult: Record<string, unknown>
-```
-
-## `MemoryRef` (interface)
-
-```ts
-content_preview: string
-id: number
-skill_name: string | null | undefined
 ```
 
 ## `MemoryRefInfo` (interface)
@@ -1111,12 +425,6 @@ export type MessageContent = string | MessageContentPart[]
 
 ```ts
 export type MessageContentPart = TextContentPart | ImageUrlContentPart | FileContentPart
-```
-
-## `ModeId` (type)
-
-```ts
-export type ModeId = "planning" | "executing"
 ```
 
 ## `ModelCatalog` (interface)
@@ -1144,16 +452,30 @@ serviceModelId: string | undefined
 list: () => Promise<ModelCatalog>
 ```
 
-## `normalizeMessageContent` (function)
+## `MountHandle` (interface)
 
 ```ts
-normalizeMessageContent: (content: unknown) => MessageContent
+destroy: () => void
+update: ((data: T) => void) | undefined
 ```
 
-## `OOM_MESSAGE` (const)
+## `MountRenderer` (type)
 
 ```ts
-OOM_MESSAGE: "沙盒内存使用超出限制，已自动重启。如果经常触发，可以联系管理员调整额度。"
+export type MountRenderer<T> = MountRendererObject<T> | ((target: HTMLElement, data: T) => MountResult<T>)
+```
+
+## `MountRendererObject` (interface)
+
+```ts
+match: ((data: T) => boolean) | undefined
+mount: (target: HTMLElement, data: T) => MountResult<T>
+```
+
+## `MountResult` (type)
+
+```ts
+export type MountResult<T> = undefined | (() => void) | MountHandle<T>
 ```
 
 ## `PaginatedSessionsResult` (interface)
@@ -1166,193 +488,11 @@ offset: number
 total: number
 ```
 
-## `parentForkToolCallIdFromTurn` (function)
-
-```ts
-parentForkToolCallIdFromTurn: (turn: TurnProjection) => string | null
-```
-
-## `ParsedTextAttachment` (interface)
-
-```ts
-name: string
-uploadedPath: string | undefined
-```
-
-## `ParsedTextContext` (interface)
-
-```ts
-content: string
-label: string
-```
-
-## `parseQueueAck` (function)
-
-```ts
-parseQueueAck: (response: unknown, fallbackSessionId: string) => QueueOperationResult
-```
-
-## `PatchEnvelope` (interface)
-
-```ts
-data: { turn?: TurnProjection; workspace_changed?: { tool_call_id?: string; tool_name?: string; workspace_path?: string; paths?: string[]; }; }
-loop_id: string
-patch_type: string
-sequence: number
-turn_id: string
-```
-
-## `PendingQuestionRef` (interface)
-
-```ts
-child_loop_name: string
-child_tool_call_id: string
-description: string | null | undefined
-```
-
-## `PlatformEndpoints` (interface)
-
-```ts
-services: Partial<Record<"os" | "hub" | "agent" | "oauth" | "llmGateway" | "gitea" | "tile", string>>
-```
-
-## `PlatformServiceName` (type)
-
-```ts
-export type PlatformServiceName = (typeof PLATFORM_SERVICE_NAMES)[number]
-```
-
-## `PluginCatalogEntry` (interface)
-
-```ts
-display_name: string | null
-icon: string | null
-installed: boolean
-name: string
-```
-
-## `PluginsResource` (class)
-
-```ts
-catalog: (init?: RequestInit) => Promise<{ plugins: PluginCatalogEntry[]; }>
-fetchIcon: (name: string) => Promise<Blob>
-iconUrl: (name: string) => string
-```
-
-## `PollingBackoff` (class)
-
-```ts
-failed: (error: unknown) => void
-reset: () => void
-waitMs: () => number | false
-```
-
-## `PostChatFollowup` (interface)
-
-```ts
-assistant_entry_id: string
-feedback_eligible: boolean
-feedback_scope: "latest_result"
-final_artifacts: FinalArtifact[] | undefined
-recaption: string | undefined
-suggestions: string[]
-```
-
-## `PreparedSolution` (interface)
-
-```ts
-assetId: string
-bizRoleId: string | undefined
-expiresAt: string
-kind: "prepared"
-roles: string[]
-solutionId: string
-```
-
-## `PreparedSolutionAsset` (interface)
-
-```ts
-assetId: string
-bizRoleId: string | undefined
-kind: "prepared"
-```
-
-## `prependOlder` (function)
-
-```ts
-prependOlder: (current: TurnProjection[], page: TurnProjection[]) => TurnProjection[]
-```
-
-## `PreviewToolUiCardEntry` (interface)
-
-```ts
-blocks: ContentBlock[]
-card: ToolUiCard
-key: string
-toolCall: ToolCallInfo
-```
-
-## `PrimarySkillParallelMode` (interface)
-
-```ts
-id: string
-name: string
-prompt_hint: string
-```
-
-## `PrimarySkillSnapshot` (interface)
-
-```ts
-captured_at: string
-description: string
-parallel_modes: PrimarySkillParallelMode[]
-skill_id: string
-stages: PrimarySkillStageSpec[]
-title: string
-version: number
-```
-
-## `PrimarySkillStageSpec` (interface)
-
-```ts
-id: string
-name: string
-steps: PrimarySkillStepSpec[]
-```
-
-## `PrimarySkillStepSpec` (interface)
-
-```ts
-label: string
-n: number
-```
-
 ## `ProvidersResponse` (interface)
 
 ```ts
 password_enabled: boolean
 providers: { name: string; authorize_url: string; }[]
-```
-
-## `PublishedSolutionRef` (type)
-
-```ts
-export type PublishedSolutionRef =
-  | { source: "builtin"; name: string }
-  | { source: "hub"; org: string; name: string }
-```
-
-## `QueueAck` (interface)
-
-```ts
-items: QueuedMessage[] | undefined
-message: string | null | undefined
-pause_reason: string | null | undefined
-paused: boolean | undefined
-revision: number | undefined
-running: boolean | undefined
-session_id: string | undefined
-status: "error" | "ok" | "conflict" | "queued"
 ```
 
 ## `QueuedMessage` (interface)
@@ -1375,12 +515,6 @@ version: number
 export type QueuedMessageStatus = "pending" | "delivering" | "claimed" | "consumed" | "cancelled"
 ```
 
-## `queuedMessageStatusLabel` (function)
-
-```ts
-queuedMessageStatusLabel: (status: QueuedMessageStatus) => string
-```
-
 ## `QueueOperationResult` (interface)
 
 ```ts
@@ -1389,46 +523,6 @@ conflict: boolean
 message: string | null
 ok: boolean
 snapshot: SessionQueueSnapshot | null
-```
-
-## `queuePauseReasonLabel` (function)
-
-```ts
-queuePauseReasonLabel: (reason: string | null | undefined) => string | null
-```
-
-## `RawEvent` (interface)
-
-```ts
-payload: Record<string, unknown>
-type: string
-```
-
-## `reconcileHistoricalUserTurns` (function)
-
-```ts
-reconcileHistoricalUserTurns: (currentTurns: TurnProjection[], incomingTurns: TurnProjection[]) => TurnProjection[]
-```
-
-## `reconcileOptimisticUserTurns` (function)
-
-```ts
-reconcileOptimisticUserTurns: (currentTurns: TurnProjection[], incomingTurns: TurnProjection[]) => TurnProjection[]
-```
-
-## `replaceWindow` (function)
-
-```ts
-replaceWindow: (current: TurnProjection[], page: TurnProjection[], liveRevisionAtStart: number, liveRevisions: LiveRevisionState) => TurnProjection[]
-```
-
-## `ReplayPreview` (interface)
-
-```ts
-intent: string | null | undefined
-reason: string | null | undefined
-session_id: string
-supported: boolean
 ```
 
 ## `ReplaySnapshot` (interface)
@@ -1456,43 +550,6 @@ speed: ReplaySpeed | undefined
 status: "replay" | "autonomous" | undefined
 ```
 
-## `resolveServiceUrl` (function)
-
-```ts
-resolveServiceUrl: (endpoints: PlatformEndpoints, name: PlatformServiceName, path?: string) => string | null
-```
-
-## `resolveToolUiCardContent` (function)
-
-```ts
-resolveToolUiCardContent: (card: ToolUiCard) => { type: ToolUiCardContentType; content: string; } | null
-```
-
-## `ResultFeedback` (interface)
-
-```ts
-assistant_entry_id: string
-created_at: string
-helpful: boolean
-project_id: string | null
-reason: ResultFeedbackReason | null
-session_id: string
-surface: "unknown" | "chat" | "software_factory"
-updated_at: string
-```
-
-## `ResultFeedbackReason` (type)
-
-```ts
-export type ResultFeedbackReason =
-  | "not_solved"
-  | "inaccurate"
-  | "incomplete"
-  | "needs_major_changes"
-  | "too_slow"
-  | "other"
-```
-
 ## `RunOptions` (interface)
 
 ```ts
@@ -1512,17 +569,6 @@ chatRunId: string | undefined
 events: unknown[]
 result: unknown
 sessionId: string
-```
-
-## `RunTiming` (interface)
-
-```ts
-duration_ms: number | null | undefined
-loop_id: string
-run_id: string
-scope: "chat" | "subagent"
-started_at: string | null | undefined
-status: "completed" | "paused" | "failed" | "cancelled" | "incomplete"
 ```
 
 ## `RunTrace` (interface)
@@ -1581,12 +627,6 @@ os: string | null | undefined
 workspace: string | null | undefined
 ```
 
-## `SessionComputerList` (interface)
-
-```ts
-computers: SessionComputer[]
-```
-
 ## `SessionConfig` (interface)
 
 ```ts
@@ -1596,20 +636,6 @@ enableThinking: boolean | undefined
 env: Record<string, string> | undefined
 memoryEnabled: boolean | undefined
 model: string | undefined
-```
-
-## `SessionConnectOptions` (interface)
-
-```ts
-setup: ((session: AgentSession) => void) | undefined
-```
-
-## `SessionContextStats` (interface)
-
-```ts
-compaction_ratio: number
-context_window: number
-tokens_used: number
 ```
 
 ## `SessionDefinition` (interface)
@@ -1664,61 +690,6 @@ viewer_role: "owner" | "viewer" | undefined
 workspace_path: string | null | undefined
 ```
 
-## `SessionDetailSnapshot` (interface)
-
-```ts
-replay_state: ReplayState | null | undefined
-runtime_type: string | null | undefined
-status: "completed" | "failed" | "interrupted" | "running" | "created" | "waiting_for_input" | undefined
-viewer_role: "owner" | "viewer" | undefined
-```
-
-## `SessionHistory` (interface)
-
-```ts
-active_branch: string | null
-branches: string[]
-nodes: HistoryNode[]
-system_prompt_tokens: number | null | undefined
-tokenizer_model: string | null | undefined
-tools_tokens: number | null | undefined
-```
-
-## `SessionHub` (class)
-
-```ts
-configure: (options: Partial<SessionHubOptions>) => void
-connect: (sessionId: string, options?: SessionConnectOptions) => Promise<AgentSession>
-disconnect: () => void
-disposeAll: () => void
-ensureConnected: () => void
-getConnection: () => ConnectionStatus
-holdConnection: () => void
-on: <K extends keyof SessionHubEvents>(name: K, handler: (event: SessionHubEvents[K]) => void) => () => void
-onConnectionChange: (listener: (status: ConnectionStatus) => void) => () => void
-peek: (sessionId: string) => AgentSession | undefined
-reconnect: () => void
-releaseConnection: (options?: { connect?: boolean; }) => void
-setStreamTokens: (enabled: boolean) => void
-watchStatus: (sessionId: string) => () => void
-```
-
-## `SessionHubEvents` (interface)
-
-```ts
-runEnded: { sessionId: string; status?: string; queued: boolean; replayed: boolean; chatRunId?: string; }
-runError: { sessionId: string; message: string; code?: string; }
-runStarted: { sessionId: string; }
-sessionUpdated: { sessionId: string; data: Record<string, unknown>; }
-```
-
-## `SessionHubOptions` (interface)
-
-```ts
-fetchSessionInfo: ((sessionId: string, options: { fresh: boolean; }) => Promise<SessionDetailSnapshot>) | undefined
-restoreHistoricalCommands: boolean
-```
-
 ## `SessionInfo` (type)
 
 ```ts
@@ -1763,94 +734,6 @@ SessionInfo = type({
 })
 ```
 
-## `SessionPlugin` (interface)
-
-```ts
-active: boolean
-config: SessionPluginConfigSummary | undefined
-display_name: string | null | undefined
-icon: string | null | undefined
-installed: boolean | null
-name: string
-projected: boolean
-projection_source: string | null | undefined
-reason: string | null | undefined
-status: string
-```
-
-## `SessionPluginActivation` (type)
-
-```ts
-export type SessionPluginActivation = Pick<SessionPlugin, "name" | "active" | "status" | "reason">
-```
-
-## `SessionPluginConfigError` (interface)
-
-```ts
-message: string
-path: string
-```
-
-## `SessionPluginConfigSet` (interface)
-
-```ts
-path: string
-value: unknown
-```
-
-## `SessionPluginConfigState` (interface)
-
-```ts
-errors: SessionPluginConfigError[]
-reason: string | null
-revision: string | null
-schema: Record<string, unknown> | null
-state: SessionPluginConfigStateName
-values: Record<string, unknown>
-write_only: string[]
-```
-
-## `SessionPluginConfigStateName` (type)
-
-```ts
-export type SessionPluginConfigStateName = "not_required" | "required" | "configured" | "error"
-```
-
-## `SessionPluginConfigSummary` (type)
-
-```ts
-export type SessionPluginConfigSummary =
-  | SessionPluginConfigStateName
-  | "unchecked"
-```
-
-## `SessionPluginConfigUpdate` (interface)
-
-```ts
-expected_revision: string | null | undefined
-remove: string[] | undefined
-set: SessionPluginConfigSet[] | undefined
-```
-
-## `SessionPortMapping` (interface)
-
-```ts
-container_port: number
-host_port: number
-```
-
-## `SessionProfile` (interface)
-
-```ts
-compactionRatio: number | undefined
-disableTools: string[] | undefined
-enableThinking: boolean | undefined
-env: Record<string, string> | undefined
-memoryEnabled: boolean | undefined
-model: string | undefined
-solution: SolutionRef | undefined
-```
-
 ## `SessionQueueSnapshot` (interface)
 
 ```ts
@@ -1859,13 +742,6 @@ pause_reason: string | null
 paused: boolean
 revision: number
 session_id: string
-```
-
-## `SessionSearchMatch` (interface)
-
-```ts
-field: "title" | "content"
-snippet: { role: string; text: string; } | null
 ```
 
 ## `SessionSetupError` (class)
@@ -1992,34 +868,6 @@ SessionStatus = type(
 )
 ```
 
-## `SessionStatusEvent` (interface)
-
-```ts
-session_id: string
-status: string
-```
-
-## `sessionStatusFromChatEnd` (function)
-
-```ts
-sessionStatusFromChatEnd: (status: string | undefined) => SessionStatus
-```
-
-## `SessionTurnIndex` (interface)
-
-```ts
-items: SessionTurnIndexItem[]
-sessionId: string
-```
-
-## `SessionTurnIndexItem` (interface)
-
-```ts
-createdAt: string | null
-entryId: string
-preview: string
-```
-
 ## `SessionTurnsPage` (interface)
 
 ```ts
@@ -2036,49 +884,11 @@ fromEntryId: string | undefined
 limit: number | undefined
 ```
 
-## `ShareLinkResult` (interface)
-
-```ts
-expires_at: string | null
-token: string
-url: string
-```
-
-## `shouldApplySnapshot` (function)
-
-```ts
-shouldApplySnapshot: (current: SessionQueueSnapshot | undefined, next: SessionQueueSnapshot) => boolean
-```
-
-## `SiteVisitsResource` (class)
-
-```ts
-record: () => Promise<SiteVisitsSummary>
-summary: () => Promise<SiteVisitsSummary>
-```
-
-## `SiteVisitsSummary` (interface)
-
-```ts
-as_of: string
-date: string
-timezone: string
-today_pv: number
-today_uv: number
-total_pv: number
-```
-
 ## `SkillDefinition` (interface)
 
 ```ts
 files: SkillFile[]
 name: string
-```
-
-## `SkillEditorTemplateId` (type)
-
-```ts
-export type SkillEditorTemplateId = "skill_editor"
 ```
 
 ## `SkillFile` (type)
@@ -2098,61 +908,6 @@ installed: boolean | undefined
 local: boolean | undefined
 ```
 
-## `Solution` (interface)
-
-```ts
-data: Record<string, unknown> | null | undefined
-description: string | null | undefined
-id: string
-initial_message: string | null | undefined
-initial_mode: string | null | undefined
-layout: { available?: boolean; source_dir?: string; entry?: string; export?: string; } | null | undefined
-layout_type: string
-name: string
-preview: { url: string; title?: string | null; } | null | undefined
-roles: BizRole[] | null | undefined
-source: string | null | undefined
-ui_config: SolutionAppUiConfig | null | undefined
-version: string
-```
-
-## `SolutionAppField` (type)
-
-```ts
-export type SolutionAppField =
-  | {
-      id: string
-      kind: "textarea"
-      label: string
-      placeholder?: string
-    }
-  | {
-      id: string
-      kind: "file-upload"
-      accept?: string[]
-      categories?: Array<{
-        label: string
-        description: string
-        color: string
-      }>
-    }
-```
-
-## `SolutionAppState` (interface)
-
-```ts
-meta: Record<string, { label: string; value: string; color?: string; }>
-pipeline: { id: string; label: string; status: "done" | "active" | "pending" | "error"; }[]
-```
-
-## `SolutionAppUiConfig` (interface)
-
-```ts
-branding: { name: string; subtitle?: string; icon_text: string; icon_gradient?: string; }
-create: { title: string; description?: string; submit_button: string; sections: Array<{ id: string; title: string; description?: string; fields: Array<SolutionAppField>; }>; }
-list: { title: string; create_button: string; card?: { subtitle?: string; stats?: Array<{ label: string; value: string; color?: string; }>; }; }
-```
-
 ## `SolutionDefinition` (type)
 
 ```ts
@@ -2160,55 +915,6 @@ export type SolutionDefinition =
   | { id: string; role?: string }
   /** 自定义 Solution：文本文件路径均相对于 Solution 根目录。 */
   | { files: TextFile[]; role?: string }
-```
-
-## `SolutionRef` (type)
-
-```ts
-export type SolutionRef = ExistingSolutionRef | PreparedSolutionAsset
-```
-
-## `sortComputers` (function)
-
-```ts
-sortComputers: (computers: SessionComputer[]) => SessionComputer[]
-```
-
-## `SystemError` (interface)
-
-```ts
-message: string
-```
-
-## `Task` (type)
-
-```ts
-Task = type({
-  id: "string",
-  goal: "string",
-  skills: "string[]",
-  depends_on: "string[]",
-  status: TaskStatus,
-  result_summary: "string",
-  number: "string",
-})
-```
-
-## `TaskStatus` (type)
-
-```ts
-TaskStatus = type("'pending' | 'in_progress' | 'done' | 'failed' | 'skipped'")
-```
-
-## `TemplateId` (type)
-
-```ts
-export type TemplateId =
-  | "default"
-  | "skill_editor"
-  // ship-attack v2：用户从 ship-attack 页面点"新建 session"创建的会话。
-  // 后端 _maybe_bind_first_skill 只对此模板触发首次绑定。
-  | "ship_attack"
 ```
 
 ## `TextContentPart` (interface)
@@ -2233,32 +939,6 @@ export type TextFile = {
 export type TokenStorageMode = "local" | "memory"
 ```
 
-## `ToolBridgeContent` (interface)
-
-```ts
-action: string
-payload: unknown
-```
-
-## `ToolCallArgumentsDelta` (interface)
-
-```ts
-arguments_delta: string
-function: { name: string; }
-id: string
-index: number
-loop_name: string | undefined
-```
-
-## `ToolCallCreated` (interface)
-
-```ts
-function: { name: string; arguments: string; }
-id: string
-index: number
-loop_name: string | undefined
-```
-
 ## `ToolCallInfo` (interface)
 
 ```ts
@@ -2272,127 +952,10 @@ result: unknown
 status: "done" | "error" | "cancelled" | "awaiting_answer" | "pending" | undefined
 ```
 
-## `ToolCallProjection` (interface)
-
-```ts
-arguments: string
-display_name: string
-duration_ms: number | null | undefined
-id: string
-pending_question_ref: PendingQuestionRef | null | undefined
-ran_in_parallel: boolean | undefined
-result: unknown
-started_at: string | null | undefined
-status: string
-subagent_runs: RunTiming[] | undefined
-tool_name: string
-```
-
-## `ToolResultDelta` (interface)
-
-```ts
-content: string
-loop_name: string | undefined
-stream: "stdout" | "stderr" | undefined
-tool_call_id: string
-```
-
-## `ToolResultDone` (interface)
-
-```ts
-content: string
-function: { name: string; }
-loop_name: string | undefined
-tool_call_id: string
-```
-
-## `ToolUiCard` (interface)
-
-```ts
-archived: boolean | undefined
-height: number
-mcpApp: McpAppData | undefined
-resourceHTML: string | undefined
-resourceUri: string | undefined
-resourceURI: string | undefined
-sourcePath: string | undefined
-target: "inline" | "preview"
-title: string | undefined
-```
-
-## `ToolUiCardContentType` (type)
-
-```ts
-export type ToolUiCardContentType = "resource-html" | "resource-uri" | "resource-file"
-```
-
-## `toReplaySnapshot` (function)
-
-```ts
-toReplaySnapshot: (raw: ReplayState | null | undefined) => ReplaySnapshot | null
-```
-
 ## `transformSlashCommand` (function)
 
 ```ts
 transformSlashCommand: (skillName: string, rawInput: string, { local, installed }?: SkillMentionAvailability) => string
-```
-
-## `TurnProjection` (interface)
-
-```ts
-archived_count: number | null | undefined
-archived_files: ArchivedFileInfo[] | null | undefined
-archived_tool_calls: ArchivedToolCallInfo[] | null | undefined
-blocks: ContentBlock[]
-client_render_id: string | null | undefined
-client_request_id: string | null | undefined
-compaction_id: string | null | undefined
-context_action: ContextAction | null | undefined
-context_content: unknown
-context_key: string | null | undefined
-context_kind: string | null | undefined
-context_name: string | null | undefined
-context_order: number | null | undefined
-context_revision: string | null | undefined
-context_window: number | undefined
-display_summary: string | null | undefined
-display_title: string | null | undefined
-duration_ms: number | null | undefined
-error_message: string | null | undefined
-failure_reason: string | null | undefined
-fallback_applied: boolean | null | undefined
-first_token_delivery_ms: number | null | undefined
-first_token_ms: number | null | undefined
-has_reported_timing: boolean | undefined
-id: string
-kind: "message" | "context" | "compaction" | undefined
-loop_id: string
-memory_refs: MemoryRef[] | null | undefined
-model: string | null | undefined
-parent_fork_tool_call_id: string | null | undefined
-post_chat_followup: PostChatFollowup | null | undefined
-role: "user" | "assistant" | "system"
-saved_ratio: number | null | undefined
-sequence: number
-sources: ContextSourceInfo[] | null | undefined
-started_at: string | null | undefined
-status: "streaming" | "completed" | "paused" | "failed" | "interrupted"
-stream_duration_ms: number | null | undefined
-summary_full: string | null | undefined
-summary_preview: string | null | undefined
-tokens_after: number | null | undefined
-tokens_before: number | null | undefined
-tool_calls: ToolCallProjection[]
-trigger: "auto" | "manual" | "forced_retry" | null | undefined
-turn_id: string
-usage: Record<string, unknown> | null | undefined
-```
-
-## `TypedSocket` (type)
-
-```ts
-export type TypedSocket = Socket<ServerToClientEvents, ClientToServerEvents>
 ```
 
 ## `UploadFileEntry` (type)
@@ -2415,12 +978,6 @@ percent: number | undefined
 total: number | undefined
 ```
 
-## `upsertTurn` (function)
-
-```ts
-upsertTurn: (state: SessionState, turn: TurnProjection) => SessionState
-```
-
 ## `userFacingErrorText` (function)
 
 ```ts
@@ -2437,24 +994,6 @@ id: string
 is_admin: boolean | undefined
 token: string
 username: string
-```
-
-## `withTurns` (function)
-
-```ts
-withTurns: (state: SessionState, turns: TurnProjection[]) => SessionState
-```
-
-## `workflowEntriesFromOutput` (function)
-
-```ts
-workflowEntriesFromOutput: (output: string) => WorkflowRunEntry[]
-```
-
-## `workflowNameFromArguments` (function)
-
-```ts
-workflowNameFromArguments: (argumentsJson: string) => string
 ```
 
 ## `WorkflowRunEntry` (type)

@@ -1,4 +1,4 @@
-import { groupAdjacentContextRuns, isBackgroundWakeMessage } from "@blade-hq/agent-client"
+import { groupAdjacentContextRuns, isBackgroundWakeMessage } from "@blade-hq/agent-client/internal"
 import { contentPreview, isHiddenInternalMessage } from "../../lib/chat"
 import type { ChatMessage } from "../../schemas/message"
 
