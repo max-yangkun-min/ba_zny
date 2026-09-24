@@ -90,8 +90,14 @@ def apply_ask_user_pause_to_turn(
         return
 
     source_loop = {"loop_name": child_loop_name, "description": description} if child_loop_name else None
-    tool_name = str(pause_tool_data.get("name") or "AskUserQuestion")
-    arguments = json.dumps(pause_tool_data.get("arguments") or {}, ensure_ascii=False)
+    existing = next((call for call in turn.tool_calls if call.id == tool_call_id), None)
+    pause_name = str(pause_tool_data.get("name") or "AskUserQuestion")
+    tool_name = (existing.tool_name if existing else "") or pause_name.rsplit(":", 1)[-1]
+    display_name = (existing.display_name if existing else "") or display_name_resolver(tool_name)
+    raw_arguments = (existing.arguments if existing else "") or json.dumps(
+        pause_tool_data.get("arguments") or {}, ensure_ascii=False
+    )
+    arguments = _spaced_json(raw_arguments)
     result = ask_user_result_from_pause_payload(pause_tool_data, source_loop)
     _upsert_tool_call(
         turn,
@@ -99,6 +105,7 @@ def apply_ask_user_pause_to_turn(
         tool_name=tool_name,
         arguments=arguments,
         display_name_resolver=display_name_resolver,
+        display_name=display_name,
     )
     _set_tool_call_status(
         turn,
@@ -112,7 +119,7 @@ def apply_ask_user_pause_to_turn(
         tool_call_id=tool_call_id,
         result=result,
         tool_name=tool_name,
-        display_name=display_name_resolver(tool_name),
+        display_name=display_name,
     )
 
 
@@ -161,6 +168,7 @@ def clear_child_pause(
         return
 
     child_turn = child_turn_lookup(pending["child_loop_name"])
+    restore_answered_ask_user_json(child_turn, pending["child_tool_call_id"])
     _set_tool_call_status(
         child_turn,
         tool_call_id=pending["child_tool_call_id"],
@@ -183,6 +191,7 @@ def clear_ask_user_pause(
     turn: Any,
     tool_call_id: str,
 ) -> None:
+    restore_answered_ask_user_json(turn, tool_call_id)
     _set_tool_call_status(
         turn,
         tool_call_id=tool_call_id,
@@ -190,6 +199,35 @@ def clear_ask_user_pause(
         result=None,
         pending_question_ref=None,
     )
+
+
+def restore_answered_ask_user_json(turn: Any, tool_call_id: str) -> None:
+    if turn is None or not tool_call_id:
+        return
+    for index, call in enumerate(turn.tool_calls):
+        if call.id == tool_call_id:
+            turn.tool_calls[index] = call.model_copy(
+                update={"arguments": _compact_json(call.arguments)}
+            )
+    for index, block in enumerate(turn.blocks):
+        if block.tool_call_id == tool_call_id and block.type in {"tool_use", "tool_result"}:
+            turn.blocks[index] = block.model_copy(update={"content": _compact_json(block.content)})
+
+
+def _compact_json(value: Any) -> Any:
+    if not isinstance(value, str):
+        return value
+    try:
+        return json.dumps(json.loads(value), ensure_ascii=False, separators=(",", ":"))
+    except (TypeError, ValueError):
+        return value
+
+
+def _spaced_json(value: str) -> str:
+    try:
+        return json.dumps(json.loads(value), ensure_ascii=False)
+    except (TypeError, ValueError):
+        return value
 
 
 def parse_child_pause_entry(
@@ -285,10 +323,12 @@ def _upsert_tool_call(
     tool_name: str,
     arguments: str,
     display_name_resolver: Callable[[str], str],
+    display_name: str | None = None,
 ) -> None:
     if turn is None or not tool_call_id:
         return
-    display_name = display_name_resolver(tool_name) if tool_name else tool_name
+    if display_name is None:
+        display_name = display_name_resolver(tool_name) if tool_name else tool_name
     for index, tool_call in enumerate(turn.tool_calls):
         if tool_call.id != tool_call_id:
             continue

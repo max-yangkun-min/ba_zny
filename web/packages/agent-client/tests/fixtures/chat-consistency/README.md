@@ -92,14 +92,10 @@ chat-consistency/
 
 | 缺陷 | 只放宽的情形 |
 | --- | --- |
-| `#3069` `TOOL_IS_ERROR_IGNORED` | 同一工具调用、同一段纯文本结果，一侧 done 一侧 error |
-| `#3070` `ASK_PAUSE_OVERWRITE` | 同一提问工具调用一侧名字 / 显示名是覆盖形态 `builtin:AskUserQuestion`；回合一侧 paused 一侧 completed；参数 / 结果的 JSON 书写格式两侧按解析值重写（保值） |
 | `#3072` `SESSION_ERROR_MESSAGE` | 某回路一侧有 role=error 消息、另一侧一条都没有 |
 | `#3072` `ERROR_TEXT_LIVE_ONLY` | errorMessage 一侧为空、另一侧有文案 |
 | `#3074` `WORKFLOW_STEP_LOOP_DESCRIPTION`（Web 测试内） | 同一工作流步骤子回路一侧是回退标题「工作流步骤」 |
 | `#3060` `WORKFLOW_RUNS_LIVE_ONLY`（Web 测试内） | 仅「历史 vs 实时」一组，一侧 workflowRuns 为空 |
-| `#3077` `MODE_CHANGE_MARKER_ID` | 同一位置两侧都是模式切换标记且至少一侧为流式合成 id |
-| `#3078` `MODE_CHANGE_DUPLICATED_ON_JOIN` | 一侧模式切换标记比另一侧多，只去掉多出的、与上一条标记内容相同的重复项（Web 另有连带的「正在生成」占位块：一侧有一侧没有） |
 
 `expectConsistent` 同时逐条确认每项登记仍然必要（去掉它之后至少一组结果不一致）。缺陷修好时测试会失败并提示删掉登记，登记不会变成永久豁免；登记之外的任何新差异照常失败。**不要为了过测试改样本或放宽归一化。**
 

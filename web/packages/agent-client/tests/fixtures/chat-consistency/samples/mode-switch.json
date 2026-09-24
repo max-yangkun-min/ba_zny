@@ -116,7 +116,8 @@
             "payload": {
               "loop_name": "root",
               "from": "executing",
-              "to": "planning"
+              "to": "planning",
+              "entry_id": "e0000002"
             }
           }
         ]

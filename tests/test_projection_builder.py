@@ -45,6 +45,37 @@ def test_projection_builder_emits_identified_ask_answer_marker() -> None:
     assert result.blocks[0].content["answer"] == "选择 A"
 
 
+def test_mode_change_event_uses_history_entry_id() -> None:
+    builder = ProjectionBuilder()
+    marker = builder.on_event(
+        event(
+            "mode:change",
+            seconds=1,
+            payload={
+                "loop_name": "root",
+                "from": "executing",
+                "to": "planning",
+                "entry_id": "mode-1",
+            },
+        )
+    )
+    assert isinstance(marker, TurnProjection)
+    assert marker.id == marker.turn_id == "mode-1"
+    history = builder.from_history(
+        FakeHistoryStore(
+            [
+                {
+                    "id": "mode-1",
+                    "kind": "mode_change",
+                    "loop_name": "root",
+                    "data": {"from": "executing", "to": "planning"},
+                }
+            ]
+        )
+    )
+    assert history[0].id == marker.id
+
+
 def test_projection_builder_marks_failed_partial_history_turn() -> None:
     turns = ProjectionBuilder().from_history(
         FakeHistoryStore(

@@ -99,6 +99,94 @@ func TestChildPauseUpdatesBothSidesAndClearsByID(t *testing.T) {
 	}
 }
 
+func TestChildPauseKeepsModelCallAndRestoresJSONAfterAnswer(t *testing.T) {
+	const original = `{"questions":[{"question":"订单编号是什么？","options":[{"label":"确认"}]}]}`
+	parent := &TurnProjection{LoopID: "root", ToolCalls: []ToolCallProjection{}, Blocks: []ContentBlock{}}
+	child := &TurnProjection{
+		LoopID:    "agent:child",
+		ToolCalls: []ToolCallProjection{{ID: "ask-1", ToolName: "AskUserQuestion", DisplayName: "向用户提问", Arguments: original, Status: ToolDone}},
+		Blocks: []ContentBlock{
+			pauseNewToolBlock(ContentToolUse, original, "ask-1", "AskUserQuestion", "向用户提问"),
+			pauseNewToolBlock(ContentToolResult, original, "ask-1", "AskUserQuestion", "向用户提问"),
+		},
+	}
+	pending := PendingChildPauseMap{}
+	ApplyChildPause(parent, child, "root", "fork-1", map[string]any{
+		"name": "builtin:AskUserQuestion", "tool_call_id": "ask-1",
+		"arguments":   map[string]any{"questions": []any{map[string]any{"question": "暂停数据不应覆盖模型参数"}}},
+		"source_loop": map[string]any{"name": "agent:child", "description": "检查订单"},
+	}, func(name string) string { return "解析:" + name }, pending)
+	call := child.ToolCalls[0]
+	if call.ToolName != "AskUserQuestion" || call.DisplayName != "向用户提问" || call.Status != ToolAwaitingAnswer {
+		t.Fatalf("paused call=%+v", call)
+	}
+	if call.Arguments != `{"questions": [{"question": "订单编号是什么？", "options": [{"label": "确认"}]}]}` {
+		t.Fatalf("paused arguments=%q", call.Arguments)
+	}
+	if child.Blocks[0].Content != call.Arguments || *child.Blocks[0].ToolName != call.ToolName || *child.Blocks[0].DisplayName != call.DisplayName {
+		t.Fatalf("paused tool_use=%+v", child.Blocks[0])
+	}
+	ClearChildPause("ask-1", pending, func(string) any { return parent }, func(string) any { return child })
+	if parent.ToolCalls[0].Status != ToolDone || child.ToolCalls[0].Status != ToolDone || child.ToolCalls[0].Result != nil {
+		t.Fatalf("answered parent=%+v child=%+v", parent.ToolCalls, child.ToolCalls)
+	}
+	if child.ToolCalls[0].Arguments != original || child.Blocks[0].Content != original {
+		t.Fatalf("answered arguments=%q tool_use=%v", child.ToolCalls[0].Arguments, child.Blocks[0].Content)
+	}
+	if child.Blocks[1].Content != `{"questions":[{"question":"暂停数据不应覆盖模型参数"}],"source_loop":{"loop_name":"agent:child","description":"检查订单"}}` {
+		t.Fatalf("answered tool_result=%v", child.Blocks[1].Content)
+	}
+}
+
+func TestRootAskPauseCompletesTurnAndRestoresJSONAfterAnswer(t *testing.T) {
+	b := NewBuilder(BuilderOptions{})
+	at := time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC)
+	b.OnEvent(testEvent("loop:turn", at, map[string]any{"loop_name": "root", "turn_id": "root-1"}))
+	b.OnEvent(testEvent("llm:response:done", at, map[string]any{
+		"loop_name": "root",
+		"tool_calls": []any{map[string]any{"id": "ask-1", "function": map[string]any{
+			"name": "AskUserQuestion", "arguments": `{"questions":[{"question":"确认？"}]}`,
+		}}},
+	}))
+	paused := b.OnEvent(testEvent("chat:end", at, map[string]any{
+		"loop_name": "root", "status": "paused", "pause_tool_data": map[string]any{
+			"name": "builtin:AskUserQuestion", "tool_call_id": "ask-1",
+			"arguments": map[string]any{"questions": []any{map[string]any{"question": "确认？"}}},
+		},
+	}))
+	turn, ok := paused.(TurnProjection)
+	if !ok || turn.Status != StatusCompleted || turn.ToolCalls[0].Status != ToolAwaitingAnswer || turn.ToolCalls[0].ToolName != "AskUserQuestion" || turn.ToolCalls[0].Arguments != `{"questions": [{"question": "确认？"}]}` {
+		t.Fatalf("root pause=%#v", paused)
+	}
+	b.OnEvent(testEvent("loop:ask_user_answer", at, map[string]any{"loop_name": "root", "tool_call_id": "ask-1"}))
+	latest := b.LatestTurns["root"]
+	if latest == nil || latest.ToolCalls[0].Status != ToolDone || latest.ToolCalls[0].Arguments != `{"questions":[{"question":"确认？"}]}` {
+		t.Fatalf("root answer=%#v", latest)
+	}
+}
+
+func TestChildAskPauseCompletesParentTurn(t *testing.T) {
+	b := NewBuilder(BuilderOptions{})
+	at := time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC)
+	b.OnEvent(testEvent("loop:turn", at, map[string]any{"loop_name": "root", "turn_id": "root-1"}))
+	b.OnEvent(testEvent("llm:response:done", at, map[string]any{
+		"loop_name": "root", "tool_calls": []any{map[string]any{
+			"id": "fork-1", "function": map[string]any{"name": "Agent", "arguments": `{}`},
+		}},
+	}))
+	result := b.OnEvent(testEvent("chat:end", at, map[string]any{
+		"loop_name": "root", "status": "paused", "pause_tool_data": map[string]any{
+			"name": "builtin:AskUserQuestion", "tool_call_id": "ask-1", "parent_fork_tool_call_id": "fork-1",
+			"source_loop": map[string]any{"name": "agent:child", "description": "检查订单"},
+			"arguments":   map[string]any{"questions": []any{}},
+		},
+	}))
+	turn, ok := result.(TurnProjection)
+	if !ok || turn.Status != StatusCompleted || turn.ToolCalls[0].Status != ToolAwaitingAnswer {
+		t.Fatalf("parent pause=%#v", result)
+	}
+}
+
 func TestChildPausePreservesPythonJSONTextAndFloatForms(t *testing.T) {
 	turn := &TurnProjection{ID: "child", TurnID: "child", LoopID: "agent:child", Role: RoleAssistant, Status: StatusStreaming, Blocks: []ContentBlock{}, ToolCalls: []ToolCallProjection{}}
 	ApplyAskUserPauseToTurn(turn, map[string]any{
@@ -254,8 +342,9 @@ func TestBuilderRoutesChildPauseOnLiveTurns(t *testing.T) {
 func TestBuilderHistoryRoutesSpecialEntries(t *testing.T) {
 	entries := []map[string]any{
 		{"id": "root", "kind": "message", "loop_name": "root", "message": map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"id": "fork", "function": map[string]any{"name": "fork:Agent", "arguments": "{}"}}}}},
-		{"id": "child", "kind": "message", "loop_name": "agent:c", "message": map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"id": "ask", "function": map[string]any{"name": "AskUserQuestion", "arguments": "{}"}}}}},
-		{"id": "pause", "kind": "child_pause", "loop_name": "root", "data": map[string]any{"child_loop_name": "agent:c", "child_pause_tool_call_id": "ask", "parent_fork_tool_call_id": "fork", "pause_tool_data": map[string]any{"name": "AskUserQuestion", "tool_call_id": "ask", "arguments": map[string]any{"questions": []any{map[string]any{"question": "Q"}}}, "source_loop": map[string]any{"name": "agent:c", "description": "检查"}}}},
+		{"id": "child", "kind": "message", "loop_name": "agent:c", "message": map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"id": "ask", "function": map[string]any{"name": "AskUserQuestion", "arguments": `{"questions":[{"question":"Q"}]}`}}}}},
+		{"id": "pause", "kind": "child_pause", "loop_name": "root", "data": map[string]any{"child_loop_name": "agent:c", "child_pause_tool_call_id": "ask", "parent_fork_tool_call_id": "fork", "pause_tool_data": map[string]any{"name": "builtin:AskUserQuestion", "tool_call_id": "ask", "arguments": map[string]any{"questions": []any{map[string]any{"question": "Q"}}}, "source_loop": map[string]any{"name": "agent:c", "description": "检查"}}}},
+		{"id": "parent-result", "kind": "message", "loop_name": "root", "message": map[string]any{"role": "tool", "tool_call_id": "fork", "content": "等待回答"}},
 		{"id": "cmp", "kind": "compaction", "loop_name": "root", "message": map[string]any{"content": "<compaction-summary>摘要</compaction-summary>"}, "data": map[string]any{"compaction_id": "cmp", "tokens_before": 10, "tokens_after": 5}},
 	}
 	turns, err := NewBuilder(BuilderOptions{}).FromHistory(entries)
@@ -264,6 +353,9 @@ func TestBuilderHistoryRoutesSpecialEntries(t *testing.T) {
 	}
 	if turns[0].ToolCalls[0].Status != ToolAwaitingAnswer || turns[1].ToolCalls[0].Status != ToolAwaitingAnswer || turns[2].Kind != KindCompaction {
 		t.Fatalf("special history turns=%#v", turns)
+	}
+	if call := turns[1].ToolCalls[0]; call.ToolName != "AskUserQuestion" || call.Arguments != `{"questions": [{"question": "Q"}]}` {
+		t.Fatalf("paused child call=%+v", call)
 	}
 }
 
@@ -905,6 +997,8 @@ func TestHistoryAnsweredChildPauseClearsDeferredChildTurn(t *testing.T) {
 		t.Fatalf("deferred child answer state=%#v", child)
 	} else if !hasToolResultBlock(child, "ask-1") {
 		t.Fatalf("deferred child answer lost live result shape: %#v", child)
+	} else if child.ToolCalls[0].ToolName != "AskUserQuestion" || child.ToolCalls[0].Arguments != `{"questions":[{"question":"确认？"}]}` {
+		t.Fatalf("deferred child answer arguments=%#v", child.ToolCalls[0])
 	}
 }
 

@@ -711,7 +711,7 @@ async def test_run_replay_slice_emits_replayed_marker_events(tmp_path: Path) -> 
             "data": {"tool_call_id": "call_1", "bridge": {"action": "preview.open"}},
         }
     )
-    source_history.append(
+    source_mode_entry_id = source_history.append(
         {
             "kind": "mode_change",
             "loop_name": "root",
@@ -752,6 +752,14 @@ async def test_run_replay_slice_emits_replayed_marker_events(tmp_path: Path) -> 
     assert "loop:tool_ui" in event_types
     assert "loop:tool_bridge" in event_types
     assert "mode:change" in event_types
+    replay_mode_entry = next(
+        entry
+        for entry in manager.history_store("replay").entries()
+        if entry.get("kind") == "mode_change"
+    )
+    mode_event = next(event for event in handler.events if event.type == "mode:change")
+    assert mode_event.payload["entry_id"] == replay_mode_entry["id"]
+    assert mode_event.payload["entry_id"] != source_mode_entry_id
     assert "plan:status:update" in event_types
     assert "loop:ask_user_answer" in event_types
     response_done = next(

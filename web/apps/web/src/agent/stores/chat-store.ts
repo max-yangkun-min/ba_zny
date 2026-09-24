@@ -114,6 +114,8 @@ function inferLoopStatusFromMessages(messages: ChatMessage[]): AgentLoopInfo["st
 }
 
 function inferLoopStatusFromTurns(turns: TurnProjection[], messages: ChatMessage[]): AgentLoopInfo["status"] {
+  const messageStatus = inferLoopStatusFromMessages(messages)
+  if (messageStatus === "awaiting_answer") return messageStatus
   const latestAgentNotification = [...turns]
     .reverse()
     .flatMap((turn) => turn.blocks)
@@ -131,7 +133,7 @@ function inferLoopStatusFromTurns(turns: TurnProjection[], messages: ChatMessage
     if (status === "error") return "error"
     if (status === "cancelled") return "cancelled"
   }
-  return inferLoopStatusFromMessages(messages)
+  return messageStatus
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

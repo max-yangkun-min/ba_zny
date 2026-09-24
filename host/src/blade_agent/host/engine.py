@@ -1034,7 +1034,7 @@ class Engine(
         if current_mode == ModeId.PLANNING:
             result = await self.finalize_planning(session_id, history, event_handler)
 
-        history.append(
+        entry_id = history.append(
             {
                 "kind": "mode_change",
                 "loop_name": "root",
@@ -1049,6 +1049,7 @@ class Engine(
             "mode:change",
             session_id,
             loop_name="root",
+            entry_id=entry_id,
             **{"from": current_mode, "to": resolved_target},
         )
         return {
@@ -1069,7 +1070,7 @@ class Engine(
             return
         self._remember_session_event_handler(session_id, event_handler)
         history = self._session_manager.history_store(session_id)
-        history.append(
+        entry_id = history.append(
             {
                 "kind": "mode_change",
                 "loop_name": "root",
@@ -1084,6 +1085,7 @@ class Engine(
             "mode:change",
             session_id,
             loop_name="root",
+            entry_id=entry_id,
             **{"from": current_mode, "to": ModeId.PLANNING},
         )
         emit(

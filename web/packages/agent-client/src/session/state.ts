@@ -129,6 +129,8 @@ function inferLoopStatusFromTurns(
   turns: TurnProjection[],
   messages: ChatMessage[],
 ): AgentLoopInfo["status"] {
+  const messageStatus = inferLoopStatusFromMessages(messages)
+  if (messageStatus === "awaiting_answer") return messageStatus
   const latestAgentNotification = [...turns]
     .reverse()
     .flatMap((turn) => turn.blocks)
@@ -149,7 +151,7 @@ function inferLoopStatusFromTurns(
     if (status === "error") return "error"
     if (status === "cancelled") return "cancelled"
   }
-  return inferLoopStatusFromMessages(messages)
+  return messageStatus
 }
 
 function toSelectionMap(value: unknown): Record<number, number[]> {

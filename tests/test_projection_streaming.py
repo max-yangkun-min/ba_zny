@@ -120,8 +120,10 @@ def test_streaming_root_ask_user_pause_sets_awaiting_answer() -> None:
     )
 
     assert isinstance(paused, TurnProjection)
-    assert paused.status == "paused"
+    assert paused.status == "completed"
     assert paused.tool_calls[0].status == "awaiting_answer"
+    assert paused.tool_calls[0].tool_name == "AskUserQuestion"
+    assert paused.tool_calls[0].arguments == '{"questions": [{"question": "订单编号是什么？"}]}'
     assert paused.tool_calls[0].result == '{"questions": [{"question": "订单编号是什么？"}]}'
 
 
@@ -167,6 +169,9 @@ def test_root_ask_user_answer_clears_awaiting_answer() -> None:
     assert isinstance(answered, TurnProjection)
     assert answered.tool_calls[0].status == "done"
     assert answered.tool_calls[0].result is None
+    assert answered.tool_calls[0].arguments == '{"questions":[{"question":"订单编号是什么？"}]}'
+    assert next(block for block in answered.blocks if block.type == "tool_use").content == answered.tool_calls[0].arguments
+    assert next(block for block in answered.blocks if block.type == "tool_result").content == answered.tool_calls[0].arguments
 
 
 def test_projection_builder_streaming_child_pause_matches_history() -> None:
@@ -221,6 +226,7 @@ def test_projection_builder_streaming_child_pause_matches_history() -> None:
     streamed_root = streamed[7]
     assert isinstance(streamed_child, TurnProjection)
     assert isinstance(streamed_root, TurnProjection)
+    assert streamed_root.status == "completed"
     assert streamed_child.tool_calls[0].status == "awaiting_answer"
     assert streamed_root.tool_calls[0].status == "awaiting_answer"
 

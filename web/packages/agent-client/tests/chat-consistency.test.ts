@@ -12,10 +12,10 @@
  * 样本、假服务端与编排见 tests/fixtures/chat-consistency/。
  */
 import { describe, expect, it } from "vitest"
-import { createInitialSessionState } from "../src/session/state"
+import { createInitialSessionState, upsertTurn } from "../src/session/state"
+import type { TurnProjection } from "../src/schemas/projection"
 import { createAgentSessionAdapter } from "./fixtures/chat-consistency/agent-session-adapter"
 import {
-  ASK_PAUSE_OVERWRITE,
   type ComparedPair,
   type ConsistencySample,
   compactDiff,
@@ -25,8 +25,6 @@ import {
   ERROR_TEXT_LIVE_ONLY,
   expectConsistent,
   injectPhantomTurnBefore,
-  MODE_CHANGE_DUPLICATED_ON_JOIN,
-  MODE_CHANGE_MARKER_ID,
   type KnownDefect,
   lastRunCheckpoint,
   loadSamples,
@@ -37,10 +35,32 @@ import {
   SESSION_STATE_EXCLUDED,
   semanticView,
   supportsCheckpoint,
-  TOOL_IS_ERROR_IGNORED,
 } from "./fixtures/chat-consistency/harness"
 
 const samples = loadSamples()
+
+it("模式标记按条目 id 合并重放，同内容的不同条目仍保留", () => {
+  const marker = (id: string, sequence: number, from: string, to: string): TurnProjection => ({
+    id,
+    turn_id: id,
+    sequence,
+    loop_id: "root",
+    kind: "message",
+    role: "system",
+    status: "completed",
+    blocks: [{ type: "mode_change", content: { from, to } }],
+    tool_calls: [],
+    model: null,
+    usage: null,
+    duration_ms: 0,
+  })
+  let state = createInitialSessionState("mode-id")
+  state = upsertTurn(state, marker("e0000001", 1, "executing", "planning"))
+  state = upsertTurn(state, marker("e0000001", 2, "executing", "planning"))
+  expect(state.turns.map((turn) => turn.turn_id)).toEqual(["e0000001"])
+  state = upsertTurn(state, marker("e0000002", 3, "executing", "planning"))
+  expect(state.turns.map((turn) => turn.turn_id)).toEqual(["e0000001", "e0000002"])
+})
 
 type Check = "converged" | "checkpoint" | "checkpoint-before-end" | "stream-only"
 
@@ -50,27 +70,9 @@ type Check = "converged" | "checkpoint" | "checkpoint-before-end" | "stream-only
  * 缺陷修好时测试会失败并提示删掉登记。键：样本名 → 检查项 → 登记的缺陷。
  */
 const KNOWN_DEFECTS: Record<string, Partial<Record<Check, KnownDefect[]>>> = {
-  // 真实录制样本（box 2610.0.1）：流式里提问参数为紧凑 JSON，历史为带空格的格式。
-  "s4-plan-tool-ask": { "stream-only": [ASK_PAUSE_OVERWRITE] },
-  "ask-unanswered": { "stream-only": [ASK_PAUSE_OVERWRITE] },
-  "ask-answered": {
-    // 历史接口在作答前后给出的提问参数书写格式不同（#3070 的参数格式归一化）。
-    "checkpoint-before-end": [ASK_PAUSE_OVERWRITE],
-    "stream-only": [ASK_PAUSE_OVERWRITE],
-    // 运行中对照停在最后一轮收尾批次之后、外层 chat:end 之前：此时各路径已经历同一次暂停覆盖与作答，
-    // #3070 在这一项不再产生差异（仍由上面的 stream-only 登记覆盖）。
-  },
   "error-turn": {
     converged: [SESSION_ERROR_MESSAGE, ERROR_TEXT_LIVE_ONLY],
     "stream-only": [SESSION_ERROR_MESSAGE, ERROR_TEXT_LIVE_ONLY],
-  },
-  "tool-error": { "stream-only": [TOOL_IS_ERROR_IGNORED] },
-  "mode-switch": {
-    // 模式切换标记流式为随机合成 id，历史为条目 id。
-    "stream-only": [MODE_CHANGE_MARKER_ID],
-    // 运行中进入会话 / 重连：REST 标记 + 回放重发的 mode:change，分隔线重复。
-    // 先对齐条数（去重复），再按位置对齐 id。
-    "checkpoint-before-end": [MODE_CHANGE_DUPLICATED_ON_JOIN, MODE_CHANGE_MARKER_ID],
   },
 }
 
@@ -235,8 +237,7 @@ describe("夹具能抓住差异（对样本做破坏）", () => {
     const toolError = samples.find((sample) => sample.name === "tool-error")
     if (!toolError) throw new Error("缺少 tool-error 样本")
     const defects = defectsFor("tool-error", "stream-only")
-    expect(defects).toContain(TOOL_IS_ERROR_IGNORED)
-    // 原样本：只有登记的 #3069 差异，收窄后通过。
+    // 原样本已经严格一致；丢掉用户发言后仍须报错。
     expectConsistent([await streamOnlyPair(toolError)], defects)
     // 再丢一条 user:message：纯流式少了用户发言，这不是登记过的差异，必须失败。
     const broken = dropRawEvent(toolError, (event) => event.type === "user:message")
@@ -246,8 +247,14 @@ describe("夹具能抓住差异（对样本做破坏）", () => {
 
   it("登记的缺陷不再出现时提示删除登记（不会变成永久豁免）", async () => {
     const pair = await streamOnlyPair(toolSuccess)
-    const defects = [...defectsFor("tool-success", "stream-only"), TOOL_IS_ERROR_IGNORED]
-    expect(() => expectConsistent([pair], defects)).toThrow(/#3069.*请删除对应登记/)
+    // 用测试内的假登记，不依赖任何真实缺陷：真实缺陷修好、登记删掉后这条用例照样成立
+    const unused: KnownDefect = {
+      issue: "#0 测试用假登记",
+      reason: "tool-success 样本本来就一致，这项登记不可能是必要的。",
+      normalizePair: (actual, expected) => [actual, expected],
+    }
+    const defects = [...defectsFor("tool-success", "stream-only"), unused]
+    expect(() => expectConsistent([pair], defects)).toThrow(/#0 测试用假登记.*请删除对应登记/)
   })
 
   it("终态被改成另一种终态或停留在 running 时，一致性比对失败", async () => {

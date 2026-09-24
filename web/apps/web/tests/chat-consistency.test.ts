@@ -12,7 +12,6 @@ import { BladeClient, toReplaySnapshot } from "@blade-hq/agent-client"
 import { beforeAll, describe, expect, it, vi } from "vitest"
 import { createAgentSessionAdapter } from "../../../packages/agent-client/tests/fixtures/chat-consistency/agent-session-adapter"
 import {
-  ASK_PAUSE_OVERWRITE,
   type ComparedPair,
   type ConsistencySample,
   canonical,
@@ -23,8 +22,6 @@ import {
   type FakeServer,
   type KnownDefect,
   lastRunCheckpoint,
-  MODE_CHANGE_DUPLICATED_ON_JOIN,
-  MODE_CHANGE_MARKER_ID,
   loadSamples,
   normalizeMessages,
   normalizeQueue,
@@ -37,7 +34,6 @@ import {
   type SemanticView,
   semanticView,
   supportsCheckpoint,
-  TOOL_IS_ERROR_IGNORED,
 } from "../../../packages/agent-client/tests/fixtures/chat-consistency/harness"
 import {
   buildMessageListBlocks,
@@ -247,66 +243,12 @@ const WORKFLOW_STEP_LOOP_DESCRIPTION: KnownDefect = {
 }
 
 /**
- * 模式切换分隔线重复（MODE_CHANGE_DUPLICATED_ON_JOIN）的连带后果，只在内置 Web 渲染计划里可见：
- * 重连路径的重复分隔线排在用户发言之后，buildMessageListBlocks 看到最后一条不是用户发言，
- * 不补「正在生成」占位块。只去掉 pending-assistant- 占位块并重排序号，只登记在 mode-switch 的
- * 收尾批次前对照。
- */
-const PENDING_PLACEHOLDER_HIDDEN_BY_DUPLICATE: KnownDefect = {
-  issue: MODE_CHANGE_DUPLICATED_ON_JOIN.issue,
-  reason: "重复分隔线排在用户发言之后，运行中的「正在生成」占位块不出现。",
-  // 只在一侧有「正在生成」占位块、另一侧没有时，从有的一侧去掉并重排序号；两侧都有照常比较。
-  normalizePair: (actual, expected) => {
-    const planOf = (view: unknown) => (view as Record<string, unknown> | null)?.renderPlan
-    const left = planOf(actual)
-    const right = planOf(expected)
-    if (!Array.isArray(left) || !Array.isArray(right)) return [actual, expected]
-    const isPending = (block: unknown) =>
-      String((block as { messages?: Array<{ entry_id?: unknown }> }).messages?.[0]?.entry_id ?? "").startsWith(
-        "pending-assistant-",
-      )
-    const strip = (blocks: unknown[]) =>
-      blocks.filter((block) => !isPending(block)).map((block, globalIndex) => ({ ...(block as object), globalIndex }))
-    const leftHas = left.some(isPending)
-    const rightHas = right.some(isPending)
-    if (leftHas === rightHas) return [actual, expected]
-    return leftHas
-      ? [{ ...(actual as object), renderPlan: strip(left) }, expected]
-      : [actual, { ...(expected as object), renderPlan: strip(right) }]
-  },
-}
-
-/**
  * 已知不一致：夹具如实暴露、本 PR 不修产品代码的差异。每项登记是一个只抹掉那一处差异的归一化
  * （见 harness.ts 的 KnownDefect），其余字段照常用 it 严格比对；同时断言这处差异仍然存在，
  * 缺陷修好时测试会失败并提示删掉登记。键：样本名 → 检查项 → 登记的缺陷。
  */
 const KNOWN_DEFECTS: Record<string, Partial<Record<Check, KnownDefect[]>>> = {
-  // 真实录制样本（box 2610.0.1）：流式里提问参数为紧凑 JSON，历史为带空格的格式（#3070）。
-  "s4-plan-tool-ask": { "stream-only": [ASK_PAUSE_OVERWRITE] },
-  // 与 AgentSession 同源（共用 ClientProjectionBuilder）。
-  "ask-unanswered": { "stream-only": [ASK_PAUSE_OVERWRITE] },
-  "ask-answered": {
-    "checkpoint-before-end": [ASK_PAUSE_OVERWRITE],
-    "stream-only": [ASK_PAUSE_OVERWRITE],
-    // 历史接口在作答前后给出的提问参数书写格式不同，一直在线的客户端拿着上一轮结束时的快照（#3070）；
-    checkpoint: [ASK_PAUSE_OVERWRITE],
-  },
-  "tool-error": { "stream-only": [TOOL_IS_ERROR_IGNORED] },
   "workflow-run": { "stream-only": [WORKFLOW_STEP_LOOP_DESCRIPTION] },
-  "mode-switch": {
-    // 模式切换标记流式为随机合成 id，历史为条目 id（与 AgentSession 同源）。
-    "stream-only": [MODE_CHANGE_MARKER_ID],
-    // 运行中进入会话 / 重连：REST 标记 + 回放重发的 mode:change，分隔线重复。
-    // 先对齐条数（去重复），再按位置对齐 id。
-    checkpoint: [MODE_CHANGE_DUPLICATED_ON_JOIN, MODE_CHANGE_MARKER_ID],
-    // 重连路径的重复分隔线排在用户发言之后，最后一条不再是用户发言，「正在生成」占位块随之不出现。
-    "checkpoint-before-end": [
-      MODE_CHANGE_DUPLICATED_ON_JOIN,
-      PENDING_PLACEHOLDER_HIDDEN_BY_DUPLICATE,
-      MODE_CHANGE_MARKER_ID,
-    ],
-  },
   // 错误横幅（session-store.errorMessages）只由 system:error 写入，历史路径没有。
   "error-turn": {
     converged: [ERROR_TEXT_LIVE_ONLY],

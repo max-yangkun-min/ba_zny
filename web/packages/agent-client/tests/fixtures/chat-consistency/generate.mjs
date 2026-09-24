@@ -756,8 +756,8 @@ define(
     s.mark("disconnect")
     // engine.switch_mode（executing → planning，不需要 finalize_planning）：先落 mode_change 条目，
     // 再发 mode:change（loop_name=root，from/to 为 ModeId 字符串）。运行之外发生，照常经 bridge 攒批下发。
-    s.persist({ kind: "mode_change", loop_name: "root", data: { from: "executing", to: "planning" } })
-    s.emit("mode:change", { loop_name: "root", from: "executing", to: "planning" })
+    const entryId = s.persist({ kind: "mode_change", loop_name: "root", data: { from: "executing", to: "planning" } })
+    s.emit("mode:change", { loop_name: "root", from: "executing", to: "planning", entry_id: entryId })
     s.flush()
     startRun(s, "帮我规划一下上线步骤")
     s.flush()
@@ -826,6 +826,106 @@ define(
     s.flush()
     toolResult(s, { id: "call_agent_1", name: "Agent", content: "两份合同只有付款期限不同：30 天 vs 45 天。" })
     modelTurn(s, { text: "核对完成：唯一差异是付款期限（A 为 30 天，B 为 45 天）。" })
+    s.mark("reconnect")
+    endRun(s, "completed")
+  },
+)
+
+function childAskRun(s) {
+  const loop = "agent:child-ask"
+  const description = "核对订单"
+  const parentToolCallId = "call_agent_ask"
+  const childToolCallId = "call_child_ask"
+  const child = { turnNumber: 0, firstTurnId: null }
+  const argumentsJson = '{"questions":[{"question":"订单编号是什么？","options":[{"label":"A-001","description":"使用测试订单"}],"multiSelect":false}]}'
+  const resultJson = JSON.stringify({ questions: JSON.parse(argumentsJson).questions })
+  const sourceLoop = { name: loop, description }
+  const pauseToolData = {
+    name: "builtin:AskUserQuestion",
+    arguments: JSON.parse(argumentsJson),
+    tool_call_id: childToolCallId,
+  }
+  const eventPauseData = { ...pauseToolData, parent_fork_tool_call_id: parentToolCallId, source_loop: sourceLoop }
+
+  startRun(s, "派一个助手核对订单")
+  modelTurn(s, {
+    text: "我请助手核对订单信息。",
+    toolCalls: [{ id: parentToolCallId, name: "Agent", arguments: '{"description":"核对订单","prompt":"确认订单编号"}' }],
+  })
+  s.flush()
+  s.emit("agent:start", {
+    loop_name: loop, skill_id: null, description, prompt: "确认订单编号",
+    parent_fork_tool_call_id: parentToolCallId, started_at: "2026-09-24T02:00:20+00:00", run_id: "subrun-child-ask",
+  })
+  modelTurn(s, {
+    loop, loopState: child, parentFork: parentToolCallId,
+    toolCalls: [{ id: childToolCallId, name: "AskUserQuestion", arguments: argumentsJson }],
+  })
+  s.flush()
+  toolResult(s, { loop, parentFork: parentToolCallId, id: childToolCallId, name: "AskUserQuestion", content: resultJson, durationMs: 0 })
+  s.persist({
+    kind: "child_pause", loop_name: "root",
+    data: {
+      child_loop_name: loop, child_pause_tool_call_id: childToolCallId,
+      parent_fork_tool_call_id: parentToolCallId, source_loop: sourceLoop,
+      pause_tool_data: { ...pauseToolData, source_loop: sourceLoop },
+    },
+  })
+  s.emit("loop:child_pause", {
+    loop_name: loop, child_loop_name: loop, child_pause_tool_call_id: childToolCallId,
+    parent_loop_name: "root", parent_fork_tool_call_id: parentToolCallId,
+    description, pause_tool_data: eventPauseData,
+  })
+  s.emit("agent:end", {
+    loop_name: loop, skill_id: null, description, parent_fork_tool_call_id: parentToolCallId,
+    ok: true, error: null, run_status: "paused", run_started_at: "2026-09-24T02:00:20+00:00", run_duration_ms: 1200,
+  })
+  s.flush()
+  s.mark("replay_join")
+  toolResult(s, { id: parentToolCallId, name: "Agent", content: "" })
+  endRun(s, "paused", {
+    finish_reason: "paused", pause_tool: "builtin:AskUserQuestion", pause_tool_data: eventPauseData,
+  })
+  return { loop, child, parentToolCallId, childToolCallId, description }
+}
+
+define(
+  "child-ask-unanswered",
+  { title: "子智能体提问未答", categories: ["subagent", "child_ask_unanswered"] },
+  (s) => {
+    s.mark("disconnect")
+    childAskRun(s)
+    s.mark("reconnect")
+  },
+)
+
+define(
+  "child-ask-answered",
+  { title: "子智能体提问已答", categories: ["subagent", "child_ask_answered"] },
+  (s) => {
+    const { loop, child, parentToolCallId, childToolCallId, description } = childAskRun(s)
+    s.mark("disconnect")
+    const answer = "订单编号为 A-001"
+    const answerData = { tool_call_id: childToolCallId, selections: { 0: [0] }, custom: {}, answer }
+    const entryId = s.persist({ kind: "ask_user_answer", loop_name: loop, data: answerData })
+    s.emit("loop:ask_user_answer", { loop_name: loop, tool_call_id: childToolCallId, entry_id: entryId, answer_data: answerData })
+    s.flush()
+    modelTurn(s, { loop, loopState: child, parentFork: parentToolCallId, text: "订单编号已确认：A-001。" })
+    s.emit("agent:end", {
+      loop_name: loop, skill_id: null, description, parent_fork_tool_call_id: parentToolCallId,
+      ok: true, error: null, run_status: "completed", run_started_at: "2026-09-24T02:00:20+00:00", run_duration_ms: 2100,
+    })
+    s.persist({
+      kind: "tool_result", loop_name: "root",
+      data: { tool_call_id: parentToolCallId, function: { name: "fork:Agent" }, content: "订单编号已确认：A-001。", is_error: false },
+    })
+    s.flush()
+    const chatRunId = s.chatRunId()
+    s.run = { chatRunId, turnNumber: 0, firstTurnId: s.turnId("root", 1) }
+    s.control("chat:start", { message: "", chat_run_id: chatRunId })
+    s.emit("memory:inject:none", { chat_run_id: chatRunId, turn_id: s.run.firstTurnId })
+    s.mark("replay_join")
+    modelTurn(s, { text: "助手已核对，订单编号为 A-001。" })
     s.mark("reconnect")
     endRun(s, "completed")
   },

@@ -331,6 +331,7 @@ def _emit_replayed_entry(
             "mode:change",
             session_id,
             loop_name=loop_name,
+            entry_id=entry_id,
             **{"from": data.get("from"), "to": data.get("to")},
         )
         return

@@ -284,9 +284,12 @@ func (b *ProjectionBuilder) OnEventWithError(event Event) (ProjectionEventResult
 	// the same event sequence.
 	switch event.Type {
 	case "mode:change":
-		return b.emitMarker(
-			ContentModeChange,
-			loopID,
+		turnID := asString(event.Payload["entry_id"])
+		if turnID == "" {
+			turnID = b.nextTurnID("mode_change")
+		}
+		return EmitMarker(
+			turnID, b.nextSequence(), loopID, ContentModeChange,
 			b.modeChangeContent(event.Payload["from"], event.Payload["to"]),
 		), nil
 	case "plan:status:update":
@@ -981,6 +984,7 @@ func (b *ProjectionBuilder) collectLoopUpdates(loopIDs ...string) ProjectionEven
 
 func (b *ProjectionBuilder) handleChatEnd(loopID string, state *TurnState, event Event) (ProjectionEventResult, error) {
 	status := stringOrDefault(event.Payload["status"], "completed")
+	askPause := false
 	if pauseToolData := mapValue(event.Payload["pause_tool_data"]); pauseToolData != nil {
 		pauseName := asString(pauseToolData["name"])
 		sourceLoop := mapValue(pauseToolData["source_loop"])
@@ -991,6 +995,7 @@ func (b *ProjectionBuilder) handleChatEnd(loopID string, state *TurnState, event
 				b.LoopDescriptions[childLoopName] = description
 			}
 			if status == "paused" && childLoopName != "" {
+				askPause = true
 				ApplyChildPause(
 					state,
 					b.ActiveTurns[childLoopName],
@@ -1002,6 +1007,7 @@ func (b *ProjectionBuilder) handleChatEnd(loopID string, state *TurnState, event
 				)
 			}
 		} else if status == "paused" && lastComponent(pauseName, ":") == "AskUserQuestion" {
+			askPause = true
 			ApplyAskUserPauseToTurn(
 				state,
 				pauseToolData,
@@ -1024,6 +1030,9 @@ func (b *ProjectionBuilder) handleChatEnd(loopID string, state *TurnState, event
 		final = StatusInterrupted
 	default:
 		return nil, nil
+	}
+	if askPause {
+		final = StatusCompleted
 	}
 	if final == StatusFailed && !state.ResponseDone {
 		b.dropIncompleteToolCalls(state)

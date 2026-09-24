@@ -455,24 +455,29 @@ export function applyAskUserPauseToTurn(
   const sourceLoop = childLoopName
     ? { loop_name: childLoopName, description }
     : null
-  const toolName = String(pauseToolData.name ?? "AskUserQuestion")
-  const args = JSON.stringify(pauseToolData.arguments ?? {})
-  const result = askUserResultFromPausePayload(pauseToolData, sourceLoop)
+  const pauseName = String(pauseToolData.name ?? "AskUserQuestion")
+  const result = spacedJson(askUserResultFromPausePayload(pauseToolData, sourceLoop))
 
   const isTurnState = "toolCalls" in turn
   const toolCalls = isTurnState ? turn.toolCalls : turn.tool_calls
   const blocks = turn.blocks
 
   // upsert tool call
-  const displayName = displayNameResolver(toolName)
+  const existingCall = toolCalls.find((call) => call.id === toolCallId)
+  // Pause data describes the question, but the model's tool call is the source
+  // of truth for its name, display name and original arguments.
+  const toolName = existingCall?.tool_name || pauseName.split(":").pop() || pauseName
+  const displayName = existingCall?.display_name || displayNameResolver(toolName)
+  const rawArgs = existingCall?.arguments || JSON.stringify(pauseToolData.arguments ?? {})
+  const args = spacedJson(rawArgs)
   let found = false
   for (let i = 0; i < toolCalls.length; i++) {
     if (toolCalls[i].id !== toolCallId) continue
     toolCalls[i] = {
       ...toolCalls[i],
-      tool_name: toolName || toolCalls[i].tool_name,
-      display_name: displayName || toolCalls[i].display_name,
-      arguments: args || toolCalls[i].arguments,
+      tool_name: toolName,
+      display_name: displayName,
+      arguments: args,
     }
     found = true
     break
@@ -527,6 +532,43 @@ export function applyAskUserPauseToTurn(
   }
 }
 
+/** Match the persisted pause projection's JSON spelling while the question is open. */
+function spacedJson(value: string): string {
+  try {
+    const encode = (item: unknown): string => {
+      if (Array.isArray(item)) return `[${item.map(encode).join(", ")}]`
+      if (item && typeof item === "object") {
+        return `{${Object.entries(item).map(([key, part]) => `${JSON.stringify(key)}: ${encode(part)}`).join(", ")}}`
+      }
+      return JSON.stringify(item) ?? "null"
+    }
+    return encode(JSON.parse(value))
+  } catch {
+    return value
+  }
+}
+
+/** Answered questions use the model's compact JSON again in persisted history. */
+export function restoreAnsweredAskUserJson(
+  turn: TurnState | TurnProjection | null | undefined,
+  toolCallId: string,
+): void {
+  if (!turn || !toolCallId) return
+  const compact = (value: unknown): unknown => {
+    if (typeof value !== "string") return value
+    try { return JSON.stringify(JSON.parse(value)) } catch { return value }
+  }
+  const calls = "toolCalls" in turn ? turn.toolCalls : turn.tool_calls
+  for (const call of calls) {
+    if (call.id === toolCallId) call.arguments = compact(call.arguments) as string
+  }
+  for (const block of turn.blocks) {
+    if (block.tool_call_id === toolCallId && (block.type === "tool_use" || block.type === "tool_result")) {
+      block.content = compact(block.content)
+    }
+  }
+}
+
 export function applyChildPauseToParent(
   parentTurn: TurnState | TurnProjection | null | undefined,
   parentToolCallId: string,
@@ -540,7 +582,9 @@ export function applyChildPauseToParent(
   const toolCalls = "toolCalls" in parentTurn ? parentTurn.toolCalls : parentTurn.tool_calls
   const blocks = parentTurn.blocks
 
-  const displayName = displayNameResolver("Agent")
+  const displayName =
+    toolCalls.find((call) => call.id === parentToolCallId)?.display_name ||
+    displayNameResolver("Agent")
   let found = false
   for (let i = 0; i < toolCalls.length; i++) {
     if (toolCalls[i].id !== parentToolCallId) continue
@@ -584,6 +628,32 @@ export function applyChildPauseToParent(
     child_tool_call_id: childToolCallId,
     description: description || null,
   })
+}
+
+export function applyChildResultToParent(
+  parentTurn: TurnState | TurnProjection | null | undefined,
+  parentToolCallId: string,
+  result: string,
+): void {
+  if (!parentTurn || !parentToolCallId) return
+  const toolCalls = "toolCalls" in parentTurn ? parentTurn.toolCalls : parentTurn.tool_calls
+  const call = toolCalls.find((item) => item.id === parentToolCallId)
+  if (!call) return
+  setToolCallStatus(parentTurn, parentToolCallId, "done", result, null)
+  const block = parentTurn.blocks.find(
+    (item) => item.type === "tool_result" && item.tool_call_id === parentToolCallId,
+  )
+  if (block) {
+    block.content = result
+  } else {
+    parentTurn.blocks.push({
+      type: "tool_result",
+      content: result,
+      tool_call_id: parentToolCallId,
+      tool_name: call.tool_name,
+      display_name: call.display_name,
+    })
+  }
 }
 
 function askUserResultFromPausePayload(

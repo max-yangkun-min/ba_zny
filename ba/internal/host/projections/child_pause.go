@@ -180,40 +180,35 @@ func ApplyAskUserPauseToTurn(turn any, pauseToolData map[string]any, toolCallID,
 	if displayNameResolver == nil {
 		displayNameResolver = func(name string) string { return name }
 	}
-	// A pause payload can be the only persisted representation of a synthetic
-	// tool call (for example when a child log is compacted).  Prefer its label
-	// for this one call, but keep the resolver untouched so a later call with
-	// the same runtime name cannot overwrite historical labels globally.
-	displayNameResolver = resolverWithPauseDisplayName(displayNameResolver, pauseToolData)
-	toolName, _ := pauseToolData["name"].(string)
-	if toolName == "" {
-		toolName = "AskUserQuestion"
+	pauseName := asString(pauseToolData["name"])
+	if pauseName == "" {
+		pauseName = "AskUserQuestion"
 	}
-	arguments := pausePythonJSON(pauseArgumentsValue(pauseToolData["arguments"]))
-	result := askUserResultFromPausePayload(pauseToolData, childLoopName, description)
-	pauseUpsertToolCall(turn, toolCallID, toolName, arguments, displayNameResolver)
-	pauseSetToolCallStatus(turn, toolCallID, ToolAwaitingAnswer, result, nil)
-	pauseUpsertToolResultBlock(turn, toolCallID, result, toolName, displayNameResolver(toolName))
-}
-
-func resolverWithPauseDisplayName(base func(string) string, payload map[string]any) func(string) string {
-	if base == nil {
-		base = func(name string) string { return name }
-	}
-	if nested := mapValue(payload["pause_tool_data"]); nested != nil {
-		payload = nested
-	}
-	name := asString(payload["name"])
-	label := asString(payload["display_name"])
-	if name == "" || label == "" {
-		return base
-	}
-	return func(candidate string) string {
-		if candidate == name {
-			return label
+	toolName := lastComponent(pauseName, ":")
+	displayName := ""
+	arguments := ""
+	_, calls, _ := pauseTurnSlices(turn)
+	for _, call := range *calls {
+		if call.ID == toolCallID {
+			if call.ToolName != "" {
+				toolName = call.ToolName
+			}
+			displayName = call.DisplayName
+			arguments = call.Arguments
+			break
 		}
-		return base(candidate)
 	}
+	if displayName == "" {
+		displayName = displayNameResolver(toolName)
+	}
+	if arguments == "" {
+		arguments = pausePythonJSON(pauseArgumentsValue(pauseToolData["arguments"]))
+	}
+	arguments = pauseSpacedJSON(arguments)
+	result := askUserResultFromPausePayload(pauseToolData, childLoopName, description)
+	pauseUpsertToolCall(turn, toolCallID, toolName, arguments, displayName)
+	pauseSetToolCallStatus(turn, toolCallID, ToolAwaitingAnswer, result, nil)
+	pauseUpsertToolResultBlock(turn, toolCallID, result, toolName, displayName)
 }
 
 func ApplyChildPauseToParent(parentTurn any, parentToolCallID, childLoopName, childToolCallID, description string, displayNameResolver func(string) string) {
@@ -223,7 +218,7 @@ func ApplyChildPauseToParent(parentTurn any, parentToolCallID, childLoopName, ch
 	if displayNameResolver == nil {
 		displayNameResolver = func(name string) string { return name }
 	}
-	pauseUpsertToolCall(parentTurn, parentToolCallID, "Agent", "", displayNameResolver)
+	pauseUpsertToolCall(parentTurn, parentToolCallID, "Agent", "", displayNameResolver("Agent"))
 	ref := &PendingQuestionRef{ChildLoopName: childLoopName, ChildToolCallID: childToolCallID}
 	if description != "" {
 		ref.Description = &description
@@ -244,7 +239,7 @@ func ClearChildPause(answerToolCallID string, pending PendingChildPauseMap, pare
 	}
 	delete(pending, answerToolCallID)
 	if childTurnLookup != nil {
-		pauseSetToolCallStatus(childTurnLookup(value["child_loop_name"]), value["child_tool_call_id"], ToolDone, nil, nil)
+		ClearAskUserPause(childTurnLookup(value["child_loop_name"]), value["child_tool_call_id"])
 	}
 	if parentTurnLookup != nil {
 		pauseSetToolCallStatus(parentTurnLookup(value["parent_loop_name"]), value["parent_tool_call_id"], ToolDone, nil, nil)
@@ -252,7 +247,66 @@ func ClearChildPause(answerToolCallID string, pending PendingChildPauseMap, pare
 }
 
 func ClearAskUserPause(turn any, toolCallID string) {
+	restoreAnsweredAskUserJSON(turn, toolCallID)
 	pauseSetToolCallStatus(turn, toolCallID, ToolDone, nil, nil)
+}
+
+func restoreAnsweredAskUserJSON(turn any, toolCallID string) {
+	blocks, calls, ok := pauseTurnSlices(turn)
+	if !ok || toolCallID == "" {
+		return
+	}
+	for i := range *calls {
+		if (*calls)[i].ID == toolCallID {
+			(*calls)[i].Arguments = pauseCompactJSON((*calls)[i].Arguments)
+		}
+	}
+	for i := range *blocks {
+		block := &(*blocks)[i]
+		if block.ToolCallID == nil || *block.ToolCallID != toolCallID || (block.Type != ContentToolUse && block.Type != ContentToolResult) {
+			continue
+		}
+		if content, ok := block.Content.(string); ok {
+			block.Content = pauseCompactJSON(content)
+		}
+	}
+}
+
+func pauseCompactJSON(value string) string {
+	var out bytes.Buffer
+	if json.Compact(&out, []byte(value)) != nil {
+		return value
+	}
+	return out.String()
+}
+
+func pauseSpacedJSON(value string) string {
+	compact := pauseCompactJSON(value)
+	if !json.Valid([]byte(compact)) {
+		return value
+	}
+	var out strings.Builder
+	inString, escaped := false, false
+	for _, char := range compact {
+		if inString {
+			out.WriteRune(char)
+			if escaped {
+				escaped = false
+			} else if char == '\\' {
+				escaped = true
+			} else if char == '"' {
+				inString = false
+			}
+			continue
+		}
+		out.WriteRune(char)
+		if char == '"' {
+			inString = true
+		} else if char == ',' || char == ':' {
+			out.WriteByte(' ')
+		}
+	}
+	return out.String()
 }
 
 func askUserResultFromPausePayload(pauseToolData map[string]any, childLoopName, description string) string {
@@ -372,14 +426,10 @@ func pauseTurnSlices(turn any) (*[]ContentBlock, *[]ToolCallProjection, bool) {
 	}
 }
 
-func pauseUpsertToolCall(turn any, toolCallID, toolName, arguments string, resolver func(string) string) {
+func pauseUpsertToolCall(turn any, toolCallID, toolName, arguments, displayName string) {
 	blocks, calls, ok := pauseTurnSlices(turn)
 	if !ok || toolCallID == "" {
 		return
-	}
-	displayName := ""
-	if toolName != "" {
-		displayName = resolver(toolName)
 	}
 	for i := range *calls {
 		if (*calls)[i].ID != toolCallID {

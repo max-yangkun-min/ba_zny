@@ -1189,7 +1189,12 @@ export class AgentSession {
         replay,
         viewerRole,
         // 请求期间 status 变过（哪怕又变回原值）就说明实时事件比这份详情更新，不覆盖。
-        status: this.statusRevision === statusRevisionAtRequest ? (info.status ?? s.status) : s.status,
+        // child_pause 已让提问进入等待态，而稍旧的详情仍可能写着 running。
+        status: this.statusRevision === statusRevisionAtRequest &&
+          !(s.status === "waiting_for_input" && info.status === "running" &&
+            s.turns.some((turn) => turn.tool_calls.some((call) => call.status === "awaiting_answer")))
+          ? (info.status ?? s.status)
+          : s.status,
       }))
     } catch {
       // 会话详情拿不到不影响对话本身，回放控件不显示即可。
@@ -1282,6 +1287,12 @@ export class AgentSession {
       } else if (update.kind === "workspace_changed") {
         this.emitter.emit("workspaceChanged", update.paths ? { paths: update.paths } : {})
       }
+    }
+    if (events.some((event) => event.type === "loop:child_pause")) {
+      this.noteLiveStatus()
+      this.finishStreaming("paused")
+    } else if (events.some((event) => event.type === "loop:ask_user_answer")) {
+      this.markRunningIfIdle()
     }
     if (
       terminalChatEndStatus ||
@@ -1499,7 +1510,11 @@ export class AgentSession {
 
   /** @internal 加入房间的应答里带 is_running，据此校准流式状态。 */
   _applyRunningState(isRunning: boolean, liveRevisionAtJoin = this.liveRevision): void {
-    if (isRunning) {
+    // 回放事件先于订阅应答到达；应答里的 is_running 可能早于 child_pause 收尾。
+    const hasPendingQuestion = this.state.turns.some((turn) =>
+      turn.tool_calls.some((call) => call.status === "awaiting_answer"),
+    )
+    if (isRunning && !hasPendingQuestion) {
       this.noteLiveStatus()
       this.update((s) => ({ ...s, status: "running", isStreaming: true }))
     } else if (this.state.isStreaming) {

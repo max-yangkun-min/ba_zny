@@ -83,6 +83,7 @@ def build_turns_from_history(
     projections: list[TurnProjection] = []
     last_assistant_by_loop: dict[str, TurnProjection] = {}
     pending_child_pauses: dict[str, dict[str, str]] = {}
+    child_pause_entries: list[tuple[str, str, dict[str, Any]]] = []
     pending_memory_inject: dict[str, tuple[str, list[MemoryRef]]] = {}
     answered_tool_call_ids: set[str] = set()
     native_tool_turn_ids: set[str] = set()
@@ -301,6 +302,7 @@ def build_turns_from_history(
             if parsed is None:
                 continue
             parent_loop_name, parent_tool_call_id, pause_payload = parsed
+            child_pause_entries.append((parent_loop_name, parent_tool_call_id, pause_payload))
             source_loop = pause_payload.get("source_loop")
             if isinstance(source_loop, dict):
                 source_loop_name = str(source_loop.get("name") or "")
@@ -613,6 +615,23 @@ def build_turns_from_history(
             native_tool_turn_ids.add(projection.turn_id)
         if loop_id == "root":
             latest_root_message = projection
+
+    # A parent tool result is persisted after child_pause. Reapply unanswered
+    # pauses so that result cannot turn the parent Agent call back to done.
+    for parent_loop_name, parent_tool_call_id, pause_payload in child_pause_entries:
+        child_tool_call_id = str(pause_payload.get("tool_call_id") or "")
+        pending = pending_child_pauses.get(child_tool_call_id)
+        if pending is None:
+            continue
+        _apply_child_pause(
+            parent_turn=last_assistant_by_loop.get(parent_loop_name),
+            child_turn=last_assistant_by_loop.get(pending["child_loop_name"]),
+            parent_loop_name=parent_loop_name,
+            parent_tool_call_id=parent_tool_call_id,
+            pause_payload=pause_payload,
+            display_name_resolver=builder._display_name,
+            pending_child_pauses=pending_child_pauses,
+        )
 
     root_turn = last_assistant_by_loop.get("root")
     if root_turn is not None:

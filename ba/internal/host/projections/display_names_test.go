@@ -79,7 +79,7 @@ func TestHistoryPreservesDisplayNamesPerToolCall(t *testing.T) {
 	}
 }
 
-func TestChildPauseUsesPersistedDisplayNameLocally(t *testing.T) {
+func TestChildPauseKeepsModelDisplayName(t *testing.T) {
 	entries := []map[string]any{
 		{
 			"id":        "child-assistant",
@@ -88,8 +88,9 @@ func TestChildPauseUsesPersistedDisplayNameLocally(t *testing.T) {
 			"message": map[string]any{
 				"role": "assistant",
 				"tool_calls": []any{map[string]any{
-					"id":       "pause-call",
-					"function": map[string]any{"name": "dynamic:run", "arguments": "{}"},
+					"id":           "pause-call",
+					"display_name": "模型标签",
+					"function":     map[string]any{"name": "dynamic:run", "arguments": "{}"},
 				}},
 			},
 		},
@@ -120,13 +121,13 @@ func TestChildPauseUsesPersistedDisplayNameLocally(t *testing.T) {
 	if len(turns) != 1 {
 		t.Fatalf("turn count=%d, want 1", len(turns))
 	}
-	if got := turns[0].ToolCalls[0].DisplayName; got != "暂停标签" {
-		t.Fatalf("tool call label=%q, want persisted pause label", got)
+	if got := turns[0].ToolCalls[0].DisplayName; got != "模型标签" {
+		t.Fatalf("tool call label=%q, want model label", got)
 	}
-	if got := turns[0].Blocks[0].DisplayName; got == nil || *got != "暂停标签" {
+	if got := turns[0].Blocks[0].DisplayName; got == nil || *got != "模型标签" {
 		if got == nil {
-			t.Fatalf("tool block label is nil, want persisted pause label")
+			t.Fatalf("tool block label is nil, want model label")
 		}
-		t.Fatalf("tool block label=%q, want persisted pause label", *got)
+		t.Fatalf("tool block label=%q, want model label", *got)
 	}
 }

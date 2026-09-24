@@ -225,6 +225,7 @@ class ProjectionBuilder:
                 "mode_change",
                 loop_id,
                 event.timestamp,
+                turn_id=str(payload.get("entry_id") or ""),
                 content=self._mode_change_content(
                     payload.get("from"), payload.get("to")
                 ),
@@ -667,6 +668,7 @@ class ProjectionBuilder:
 
         if event_type == "chat:end":
             status = str(payload.get("status") or "completed")
+            ask_pause = False
             pause_tool_data = payload.get("pause_tool_data")
             if isinstance(pause_tool_data, dict):
                 pause_tool_name = str(pause_tool_data.get("name") or "")
@@ -682,6 +684,7 @@ class ProjectionBuilder:
                             source_loop_description
                         )
                     if status == "paused" and source_loop_name:
+                        ask_pause = True
                         _apply_child_pause(
                             parent_turn=state,
                             child_turn=self._active_turns.get(source_loop_name),
@@ -697,6 +700,7 @@ class ProjectionBuilder:
                     status == "paused"
                     and normalized_pause_tool_name == "AskUserQuestion"
                 ):
+                    ask_pause = True
                     _apply_ask_user_pause_to_turn(
                         turn=state,
                         pause_tool_data=pause_tool_data,
@@ -713,6 +717,8 @@ class ProjectionBuilder:
             }.get(status)
             if final_status is None:
                 return None
+            if ask_pause:
+                final_status = "completed"
             if final_status == "failed":
                 self._drop_incomplete_tool_calls(state)
             if loop_id not in self._active_turns:
@@ -1130,9 +1136,10 @@ class ProjectionBuilder:
         timestamp: datetime,
         *,
         content: Any = "",
+        turn_id: str = "",
     ) -> TurnProjection:
         del timestamp
-        turn_id = self._next_turn_id(block_type)
+        turn_id = turn_id or self._next_turn_id(block_type)
         return _emit_marker_helper(
             turn_id=turn_id,
             sequence=self._next_sequence(),

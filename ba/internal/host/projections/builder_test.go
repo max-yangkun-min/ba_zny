@@ -81,6 +81,24 @@ func TestProjectionBuilderOrdinaryStreamAndToolResult(t *testing.T) {
 	}
 }
 
+func TestModeChangeMarkerUsesPersistedEntryID(t *testing.T) {
+	b := NewBuilder(BuilderOptions{})
+	result := b.OnEvent(testEvent("mode:change", time.Time{}, map[string]any{
+		"loop_name": "root", "from": "executing", "to": "planning", "entry_id": "mode-1",
+	}))
+	marker, ok := result.(TurnProjection)
+	if !ok || marker.ID != "mode-1" || marker.TurnID != "mode-1" {
+		t.Fatalf("live marker id=%#v", result)
+	}
+	turns, err := NewBuilder(BuilderOptions{}).FromHistory([]map[string]any{{
+		"id": "mode-1", "kind": "mode_change", "loop_name": "root",
+		"data": map[string]any{"from": "executing", "to": "planning"},
+	}})
+	if err != nil || len(turns) != 1 || turns[0].TurnID != marker.TurnID {
+		t.Fatalf("history marker=%#v err=%v", turns, err)
+	}
+}
+
 func TestAskUserAnswerMarkerKeepsTimestamp(t *testing.T) {
 	// 这条标记在消息列表里是一条用户发言：历史与实时两条投影路径都要带上时间，
 	// 否则同一条回答在不同渲染路径下时间时有时无（长会话目录也跟着丢）。

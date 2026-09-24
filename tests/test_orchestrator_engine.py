@@ -2282,6 +2282,11 @@ async def test_engine_exit_planning_mode_emits_task_sync_and_persists_plan_statu
         "mode_change",
     ]
     assert entries[-1]["data"] == {"from": "planning", "to": "executing"}
+    mode_events = [event for event in handler.events if event.type == "mode:change"]
+    mode_entries = [entry for entry in entries if entry.get("kind") == "mode_change"]
+    assert [event.payload["entry_id"] for event in mode_events] == [
+        entry["id"] for entry in mode_entries
+    ]
     task_event = next(event for event in handler.events if event.type == "task:synced")
     assert task_event.payload["tasks"] == [
         {

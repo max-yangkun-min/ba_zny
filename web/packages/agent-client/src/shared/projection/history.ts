@@ -14,6 +14,7 @@ import {
   buildCompactionTurn,
   buildSystemNotificationTurn,
   normalizePostChatFollowup,
+  restoreAnsweredAskUserJson,
   setToolCallStatus,
 } from "./helpers"
 
@@ -39,6 +40,11 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
     string,
     { childLoopId: string; parentLoopId: string; parentToolCallId: string }
   >()
+  const childPauseEntries: Array<{
+    childToolCallId: string
+    pauseToolData: Record<string, unknown>
+    description: string
+  }> = []
   const answeredToolCallIds = new Set<string>()
   // Native daemon providers persist their tool item and final assistant text
   // as separate history entries. Keep track of those tool-item turns so the
@@ -378,6 +384,7 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
           parentLoopId: loopId,
           parentToolCallId,
         })
+        childPauseEntries.push({ childToolCallId, pauseToolData, description })
       }
     } else if (kind === "ask_user_answer") {
       const data = entry.data ?? {}
@@ -385,6 +392,8 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
       if (toolCallId) answeredToolCallIds.add(toolCallId)
       const pending = pendingChildPauses.get(toolCallId)
       if (pending) {
+        // 与实时投影 onAskUserAnswer 一致：作答后子回路提问的参数恢复成模型原始的紧凑 JSON
+        restoreAnsweredAskUserJson(latestAssistantByLoop.get(pending.childLoopId), toolCallId)
         setToolCallStatus(latestAssistantByLoop.get(pending.childLoopId), toolCallId, "done", null, null)
         setToolCallStatus(
           latestAssistantByLoop.get(pending.parentLoopId),
@@ -408,6 +417,29 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
         ),
       )
     }
+  }
+
+  // The parent Agent result is persisted after child_pause. Its done status
+  // must not replace an unanswered child's awaiting_answer state.
+  for (const { childToolCallId, pauseToolData, description } of childPauseEntries) {
+    const pending = pendingChildPauses.get(childToolCallId)
+    if (!pending) continue
+    applyAskUserPauseToTurn(
+      latestAssistantByLoop.get(pending.childLoopId),
+      pauseToolData,
+      childToolCallId,
+      pending.childLoopId,
+      description,
+      (name) => name,
+    )
+    applyChildPauseToParent(
+      latestAssistantByLoop.get(pending.parentLoopId),
+      pending.parentToolCallId,
+      pending.childLoopId,
+      childToolCallId,
+      description,
+      (name) => name,
+    )
   }
 
   // AskUserQuestion 暂停时历史里会留下一条 tool 结果消息，重建时被 inferToolStatus 判成 done。
