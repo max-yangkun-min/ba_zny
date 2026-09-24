@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 247 个公开声明。
+共 250 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -935,6 +935,12 @@ isInternalStatusToolUiCard: (card: { title?: string | null; } | null) => boolean
 isMcpAppData: (value: unknown) => value is McpAppData
 ```
 
+## `isOomText` (function)
+
+```ts
+isOomText: (value: unknown) => boolean
+```
+
 ## `isSessionQueueSnapshot` (function)
 
 ```ts
@@ -1121,6 +1127,12 @@ list: () => Promise<ModelCatalog>
 
 ```ts
 normalizeMessageContent: (content: unknown) => MessageContent
+```
+
+## `OOM_MESSAGE` (const)
+
+```ts
+OOM_MESSAGE: "沙盒内存使用超出限制，已自动重启。如果经常触发，可以联系管理员调整额度。"
 ```
 
 ## `PaginatedSessionsResult` (interface)
@@ -2277,6 +2289,7 @@ context_window: number | undefined
 display_summary: string | null | undefined
 display_title: string | null | undefined
 duration_ms: number | null | undefined
+error_message: string | null | undefined
 failure_reason: string | null | undefined
 fallback_applied: boolean | null | undefined
 first_token_delivery_ms: number | null | undefined
@@ -2330,6 +2343,12 @@ onProgress: ((progress: UploadProgress) => void) | undefined
 loaded: number
 percent: number | undefined
 total: number | undefined
+```
+
+## `userFacingErrorText` (function)
+
+```ts
+userFacingErrorText: (message: string) => string
 ```
 
 ## `UserInfo` (interface)

@@ -732,6 +732,16 @@ HTML 一律判无效）；`isInternalStatusToolUiCard` 识别内部「阶段进�
 `isAppDevToolUiCard` 识别应用开发会话的预览卡。相关类型：`ToolUiCard`、
 `ToolUiCardContentType`、`InlineToolUiCardEntry`、`PreviewToolUiCardEntry`。
 
+## 运行错误说明：userFacingErrorText
+
+运行失败时，服务端通过 `system:error` 推送错误说明，同一段说明也会随失败回合写进历史（回合上的 `error_message`）。自己渲染消息时，实时与历史两条路径都应经过 `userFacingErrorText(message)`：沙盒内存超限（退出码 137）的原始报错会换成统一的友好说明 `OOM_MESSAGE`，其余原样返回。`isOomText(text)` 判断一段文字是否属于内存超限。`AgentSession` 自带的状态已经做了这一转换，只用 `getState()` 时不需要再调用。
+
+```ts
+import { userFacingErrorText } from "@blade-hq/agent-client"
+
+const text = userFacingErrorText(turn.error_message ?? "")
+```
+
 ## 常见问题
 
 | 现象 | 原因与解法 |

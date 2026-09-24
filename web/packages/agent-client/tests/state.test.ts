@@ -12,6 +12,7 @@ import {
   withTurns,
   type SessionState,
 } from "../src/session/state"
+import { OOM_MESSAGE } from "../src/shared/oom"
 import { makePatch, makeToolCall, makeTurn, textBlock, thinkingBlock } from "./factories"
 
 function stateWith(turns: Parameters<typeof withTurns>[1]): SessionState {
@@ -803,5 +804,35 @@ describe("markInterrupted / markFailed", () => {
     expect(turn?.status).toBe("failed")
     expect(turn?.tool_calls.map((tc) => tc.status)).toEqual(["error", "error", "done"])
     expect(state.messages.find((m) => m.entry_id === "a1")?.status).toBe("failed")
+  })
+})
+
+describe("失败回合的错误说明从历史恢复", () => {
+  it("内存超限的原始报错与实时 system:error 一样换成友好说明", () => {
+    const state = withTurns(createInitialSessionState("s-oom"), [
+      makeTurn({ turn_id: "u1", role: "user", sequence: 1, blocks: [textBlock("跑一下")] }),
+      makeTurn({
+        turn_id: "a1",
+        sequence: 2,
+        status: "failed",
+        blocks: [],
+        error_message: "sandbox command failed: exit_code 137",
+      }),
+    ])
+    const errors = state.messages.filter((message) => message.role === "error")
+    expect(errors.map((message) => message.content)).toEqual([OOM_MESSAGE])
+  })
+})
+
+describe("同一锚点的错误消息", () => {
+  it("连续两条不同错误只保留最新一条，渲染 key 不重复", () => {
+    let state = withTurns(createInitialSessionState("s-err"), [
+      makeTurn({ turn_id: "u1", role: "user", sequence: 1, blocks: [textBlock("发送")] }),
+    ])
+    state = addErrorMessage(state, "运行环境变量格式不正确")
+    state = addErrorMessage(state, "应用上下文格式不正确")
+    const errors = state.messages.filter((message) => message.role === "error")
+    expect(errors.map((message) => message.content)).toEqual(["应用上下文格式不正确"])
+    expect(new Set(state.messages.map((message) => message.entry_id)).size).toBe(state.messages.length)
   })
 })

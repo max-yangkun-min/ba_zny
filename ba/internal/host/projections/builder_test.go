@@ -36,6 +36,26 @@ func testSequenceBuilder() *ProjectionBuilder {
 	)
 }
 
+func TestFailedTurnRestoresPersistedErrorText(t *testing.T) {
+	entries := []map[string]any{{
+		"id": "failed-turn", "kind": "message", "loop_name": "root",
+		"message": map[string]any{"role": "assistant", "content": "半截回复", "_error": true},
+	}}
+	annotations := []map[string]any{{
+		"kind": "turn_error",
+		"data": map[string]any{"turn_id": "failed-turn", "error_message": "模型服务暂时不可用"},
+	}}
+	turns, err := NewBuilder(BuilderOptions{}).buildTurnsFromEntries(entries, annotations)
+	if err != nil || len(turns) != 1 || turns[0].Status != StatusFailed || turns[0].ErrorMessage == nil || *turns[0].ErrorMessage != "模型服务暂时不可用" {
+		t.Fatalf("failed turn=%#v err=%v", turns, err)
+	}
+	entries[0]["message"].(map[string]any)["_error_message"] = "沙盒运行环境暂时不可用"
+	turns, err = NewBuilder(BuilderOptions{}).buildTurnsFromEntries(entries)
+	if err != nil || len(turns) != 1 || turns[0].ErrorMessage == nil || *turns[0].ErrorMessage != "沙盒运行环境暂时不可用" {
+		t.Fatalf("direct failed turn=%#v err=%v", turns, err)
+	}
+}
+
 func TestProjectionBuilderOrdinaryStreamAndToolResult(t *testing.T) {
 	start := time.Date(2026, 9, 5, 10, 0, 0, 0, time.UTC)
 	interval := time.Duration(0)

@@ -1801,6 +1801,7 @@ func (b *ProjectionBuilder) buildTurnsFromEntries(entries []map[string]any, deta
 				merged.Blocks = append(merged.Blocks, turn.Blocks...)
 				merged.ToolCalls = append(merged.ToolCalls, turn.ToolCalls...)
 				merged.Status = turn.Status
+				merged.ErrorMessage = turn.ErrorMessage
 				// Python folds with `projection.duration_ms or previous`, so a
 				// nil (unknown) or zero value never replaces the earlier span.
 				if turn.DurationMS != nil && *turn.DurationMS != 0 {
@@ -1904,6 +1905,11 @@ func (b *ProjectionBuilder) buildTurnsFromEntries(entries []map[string]any, deta
 			continue
 		}
 		switch kind {
+		case "turn_error":
+			index, ok := aliases[asString(data["turn_id"])]
+			if ok && index >= 0 && index < len(projections) && projections[index].Status == StatusFailed {
+				projections[index].ErrorMessage = optionalStringValue(data["error_message"])
+			}
 		case "run_timing":
 			run, parentToolCallID, ok := runTimingFromAnnotation(annotation, data)
 			if !ok || run.Scope != "subagent" {
@@ -2411,7 +2417,7 @@ func detachedAnnotations(entries []map[string]any) []map[string]any {
 	result := make([]map[string]any, 0)
 	for _, entry := range entries {
 		kind := stringOrDefault(entry["kind"], "")
-		if kind == "turn_timing" || kind == "post_chat_followup" || kind == "run_timing" {
+		if kind == "turn_timing" || kind == "post_chat_followup" || kind == "run_timing" || kind == "turn_error" {
 			result = append(result, cloneMapDeep(entry))
 		}
 	}

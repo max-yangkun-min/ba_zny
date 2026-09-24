@@ -93,7 +93,9 @@ class _RecordingHistoryStore:
         self._entries.append(entry)
         return str(len(self._entries))
 
-    def entries(self, *, branch_tip: str | None = None) -> list[dict[str, Any]]:
+    def entries(
+        self, *, branch_tip: str | None = None, materialize_external: bool = True
+    ) -> list[dict[str, Any]]:
         del branch_tip
         return list(self._entries)
 
@@ -1563,6 +1565,139 @@ async def test_chat_orchestrator_emits_chat_run_id_on_failed_chat_end(
     chat_end = next(event for event in handler.events if event.type == "chat:end")
     assert chat_end.payload["status"] == "failed"
     assert chat_end.payload["chat_run_id"]
+    error = next(event for event in handler.events if event.type == "system:error")
+    failed = session_manager.history_store("session-1").entries()[-1]["message"]
+    assert failed["_error_message"] == error.payload["message"] == "provider failed"
+    assert any(event.type == "loop:turn" for event in handler.events)
+    assert any(event.type == "llm:response:done" for event in handler.events)
+
+
+@pytest.mark.asyncio
+async def test_chat_orchestrator_persists_error_for_partial_failed_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    async def fail_after_partial(**kwargs: Any) -> AgentLoopResult:
+        kwargs["on_entry"]({"role": "assistant", "content": "半截回复", "_error": True})
+        raise RuntimeError("模型连接已断开 /tmp/private-key sk-test-secret")
+
+    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fail_after_partial)
+    manager = _RecordingSessionManager(tmp_path)
+    annotations: list[dict[str, Any]] = []
+    def append_with_id(entry: dict[str, Any], *, branch_tip: str | None = None) -> str:
+        entry_id = str(len(manager._history_store._entries) + 1)
+        manager._history_store.append_calls.append((entry, branch_tip))
+        manager._history_store._entries.append({**entry, "id": entry_id})
+        return entry_id
+
+    manager._history_store.append = append_with_id  # type: ignore[method-assign]
+    manager._history_store.append_annotation = lambda entry: annotations.append(entry) or "annotation-1"  # type: ignore[attr-defined, method-assign]
+    orchestrator = ChatOrchestrator(
+        llm=_StubLLM(), session_manager=manager,
+        tool_registry=_RecordingToolRegistry(),
+        prompt_builder=_RecordingPromptBuilder(),
+        skill_registry=_RecordingSkillRegistry(),
+    )
+    handler = _RecordingEventHandler()
+
+    with pytest.raises(RuntimeError, match="模型连接已断开"):
+        await orchestrator.chat(
+            ChatRequest(session_id="session-1", message="hello"),
+            event_handler=handler,
+        )
+
+    error = next(event for event in handler.events if event.type == "system:error")
+    turn_error = next(entry for entry in annotations if entry["kind"] == "turn_error")
+    assert turn_error["data"]["error_message"] == error.payload["message"]
+    assert "sk-test-secret" not in error.payload["message"]
+
+
+@pytest.mark.asyncio
+async def test_chat_orchestrator_empty_output_persists_failed_turn_before_system_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """模型空响应：先落盘本轮失败回合（发出 loop:turn），再发 system:error，错误气泡才锚在本轮。"""
+    async def empty_output(**kwargs: Any) -> AgentLoopResult:
+        return AgentLoopResult(output="", turns_used=1)
+
+    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", empty_output)
+    manager = _RecordingSessionManager(tmp_path)
+    store = manager._history_store
+
+    def append_with_id(entry: dict[str, Any], *, branch_tip: str | None = None) -> str:
+        entry_id = str(len(store._entries) + 1)
+        store.append_calls.append((entry, branch_tip))
+        store._entries.append({**entry, "id": entry_id})
+        return entry_id
+
+    store.append = append_with_id  # type: ignore[method-assign]
+    orchestrator = ChatOrchestrator(
+        llm=_StubLLM(), session_manager=manager,
+        tool_registry=_RecordingToolRegistry(),
+        prompt_builder=_RecordingPromptBuilder(),
+        skill_registry=_RecordingSkillRegistry(),
+    )
+    handler = _RecordingEventHandler()
+
+    await orchestrator.chat(ChatRequest(session_id="session-1", message="hello"), event_handler=handler)
+
+    types = [event.type for event in handler.events]
+    error_index = types.index("system:error")
+    failed_turn_index = max(i for i, t in enumerate(types[:error_index]) if t == "loop:turn")
+    assert types[failed_turn_index + 1:error_index].count("llm:response:done") == 1
+    error = handler.events[error_index]
+    failed = [
+        entry for entry in store._entries
+        if entry.get("kind") == "message" and entry["message"].get("_error") is True
+    ]
+    assert [entry["message"]["_error_message"] for entry in failed] == [error.payload["message"]]
+
+
+@pytest.mark.asyncio
+async def test_chat_orchestrator_continuation_failure_does_not_annotate_earlier_failed_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """续跑（message=None）在写入任何条目前就失败：错误说明写成本轮新的失败回合，
+    不能挂到分支里更早的失败回合上。"""
+    async def fail_immediately(**kwargs: Any) -> AgentLoopResult:
+        raise RuntimeError("续跑时模型连接失败")
+
+    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fail_immediately)
+    manager = _RecordingSessionManager(tmp_path)
+    store = manager._history_store
+    store._entries = [
+        {"id": "1", "kind": "message", "loop_name": "root", "message": {"role": "user", "content": "上一轮"}},
+        {"id": "2", "kind": "message", "loop_name": "root",
+         "message": {"role": "assistant", "content": "", "_error": True, "_error_message": "旧的失败"}},
+    ]
+    annotations: list[dict[str, Any]] = []
+
+    def append_with_id(entry: dict[str, Any], *, branch_tip: str | None = None) -> str:
+        entry_id = str(len(store._entries) + 1)
+        store.append_calls.append((entry, branch_tip))
+        store._entries.append({**entry, "id": entry_id})
+        return entry_id
+
+    store.append = append_with_id  # type: ignore[method-assign]
+    store.append_annotation = lambda entry: annotations.append(entry) or "annotation-1"  # type: ignore[attr-defined, method-assign]
+    orchestrator = ChatOrchestrator(
+        llm=_StubLLM(), session_manager=manager,
+        tool_registry=_RecordingToolRegistry(),
+        prompt_builder=_RecordingPromptBuilder(),
+        skill_registry=_RecordingSkillRegistry(),
+    )
+
+    with pytest.raises(RuntimeError, match="续跑时模型连接失败"):
+        await orchestrator.chat(
+            ChatRequest(session_id="session-1", message=None),
+            event_handler=_RecordingEventHandler(),
+        )
+
+    assert not any(entry["kind"] == "turn_error" for entry in annotations)
+    new_failed = [
+        entry for entry in store._entries[2:]
+        if entry.get("kind") == "message" and entry["message"].get("_error") is True
+    ]
+    assert [entry["message"]["_error_message"] for entry in new_failed] == ["续跑时模型连接失败"]
 
 
 @pytest.mark.asyncio

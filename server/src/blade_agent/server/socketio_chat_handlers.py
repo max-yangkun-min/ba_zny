@@ -68,6 +68,7 @@ from blade_agent.server.socketio_handlers import (
     _active_socket_bridges,
     _coerce_runtime_env,
     _emit_chat_failure_turn,
+    _safe_error_message,
     _ensure_scenario_init_script,
     _extract_text_from_message,
     _extract_whatif_user_text,
@@ -1423,7 +1424,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                 )
                 await _reply(sio,
                     "system:error",
-                    {"message": str(e), "session_id": session_id},
+                    {"message": _safe_error_message(e), "session_id": session_id},
                     room=session_id,
                 )
                 chat_end_payload = {"session_id": session_id, "status": "failed"}

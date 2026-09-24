@@ -69,6 +69,11 @@ def projection_from_assistant_message(
             if message.get("_error")
             else "completed"
         ),
+        error_message=(
+            message.get("_error_message")
+            if message.get("_error") and isinstance(message.get("_error_message"), str)
+            else None
+        ),
         blocks=blocks,
         tool_calls=tool_calls,
         model=as_optional_str(message.get("_model") or message.get("model")),

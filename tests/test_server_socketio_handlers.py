@@ -2422,11 +2422,10 @@ async def test_chat_send_engine_error_emits_failed_assistant_turn(
 
     raw_batches = [data for event, data, _room in emitted if event == "turn:events"]
     raw_events = [item for batch in raw_batches for item in batch["events"]]
-    content_event = next(item for item in raw_events if item["type"] == "llm:content:delta")
-    assert content_event["payload"]["content"].startswith("模型服务暂时不可用")
-    assert "sk-test-secret" not in content_event["payload"]["content"]
+    # 失败回合正文留空，错误只以 system:error / 错误说明出现一次，不在助手正文里重复
+    assert not any(item["type"] == "llm:content:delta" for item in raw_events)
     response_done = next(item for item in raw_events if item["type"] == "llm:response:done")
-    assert response_done["payload"]["content"] == content_event["payload"]["content"]
+    assert response_done["payload"]["content"] == ""
     assert response_done["payload"]["tool_calls"] == []
     assert not any(event in {"turn:start", "turn:patch", "turn:end"} for event, _, _ in emitted)
     assert any(event == "system:error" for event, _data, _room in emitted)
@@ -2434,7 +2433,11 @@ async def test_chat_send_engine_error_emits_failed_assistant_turn(
     stored_message = engine.history_store.entries()[-1]["message"]
     assert stored_message["role"] == "assistant"
     assert stored_message["_error"] is True
-    assert "sk-test-secret" not in stored_message["content"]
+    error_text = next(data["message"] for event, data, _room in emitted if event == "system:error")
+    assert error_text.startswith("模型服务暂时不可用")
+    assert "sk-test-secret" not in error_text
+    assert stored_message["_error_message"] == error_text
+    assert stored_message["content"] == ""
 
 
 @pytest.mark.asyncio

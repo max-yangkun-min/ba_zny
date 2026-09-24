@@ -1,5 +1,5 @@
 import type { InfiniteData, QueryClient } from "@tanstack/react-query"
-import { BladeApiError, isEntryGoneError, prependOlder, replaceWindow } from "@blade-hq/agent-client"
+import { BladeApiError, isEntryGoneError, prependOlder, replaceWindow, userFacingErrorText } from "@blade-hq/agent-client"
 import type { PaginatedSessionsResult } from "@blade-hq/agent-client"
 import { create } from "zustand"
 import * as sessionsApi from "../api/sessions"
@@ -765,6 +765,7 @@ function applySessionHistory(
   const isFresh = get()._freshSessions.has(sessionId)
   if (!isFresh) {
     useChatStore.getState().setTurns(sessionId, turns)
+    syncErrorFromHistory(sessionId)
     return
   }
   set((state) => {
@@ -774,6 +775,19 @@ function applySessionHistory(
   })
   if (turns.length > 0) {
     useChatStore.getState().setTurns(sessionId, turns)
+    syncErrorFromHistory(sessionId)
+  }
+}
+
+function syncErrorFromHistory(sessionId: string): void {
+  const turns = useChatStore.getState().turns[sessionId] ?? []
+  const latest = turns[turns.length - 1]
+  // 横幅只反映最新回合自己的错误说明：失败但没有落盘说明（例如回退到字段出现之前的旧失败）也要清掉，
+  // 不能沿用后来那次失败的文案
+  if (latest?.status === "failed" && latest.error_message) {
+    useSessionStore.getState().setErrorMessage(sessionId, userFacingErrorText(latest.error_message))
+  } else {
+    useSessionStore.getState().clearErrorMessage(sessionId)
   }
 }
 
@@ -1130,6 +1144,8 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
         options.beforeCommit?.()
         const turns = prependOlder(useChatStore.getState().turns[id] ?? [], page.turns)
         useChatStore.getState().setTurns(id, turns)
+        // 只往前补更早的回合，最新回合不变（可能是还没有 error_message 的实时失败回合）：不重新同步横幅，
+        // 与 agent-client withTurns「最新回合未变就保留 errorMessage」一致
         useChatStore.getState().setAskAnswers(id, extractAskAnswers(turns))
         set((state) => ({
           historyNextBefore: { ...state.historyNextBefore, [id]: page.nextBefore },

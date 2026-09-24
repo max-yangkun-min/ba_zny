@@ -83,7 +83,7 @@ chat-consistency/
 
 - 去掉 `null` / `undefined` 字段（REST 把缺省字段写成 `null`，流式投影直接省略）；
 - 去掉时间与耗时类字段：`timestamp`、`started_at`、`duration_ms`、`first_token_ms`、`stream_duration_ms`、`first_token_delivery_ms`，以及客户端自赋的 `render_id`；
-- 错误气泡锚点 `error-anchor:<turn>:<Date.now()>` 去掉末尾时间；
+- 错误气泡锚点 `error-anchor:<turn>:0` 去掉末尾固定序号；
 - 消息按 `loop_name` 分组、组内保持顺序。实时投影里父回路的回合会在子回路结束后重新编号，历史按落盘顺序排；两侧渲染层都只在主列表展示 root 回路，所以回路之间的交错顺序不影响用户看到的内容。
 
 ## 已知不一致怎么登记
@@ -92,8 +92,6 @@ chat-consistency/
 
 | 缺陷 | 只放宽的情形 |
 | --- | --- |
-| `#3072` `SESSION_ERROR_MESSAGE` | 某回路一侧有 role=error 消息、另一侧一条都没有 |
-| `#3072` `ERROR_TEXT_LIVE_ONLY` | errorMessage 一侧为空、另一侧有文案 |
 | `#3074` `WORKFLOW_STEP_LOOP_DESCRIPTION`（Web 测试内） | 同一工作流步骤子回路一侧是回退标题「工作流步骤」 |
 | `#3060` `WORKFLOW_RUNS_LIVE_ONLY`（Web 测试内） | 仅「历史 vs 实时」一组，一侧 workflowRuns 为空 |
 

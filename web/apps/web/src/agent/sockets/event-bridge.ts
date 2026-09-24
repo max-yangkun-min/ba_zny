@@ -18,6 +18,9 @@ import {
   parseQueueAck,
   type QueueOperationResult,
   type RawEvent,
+  isOomText,
+  OOM_MESSAGE,
+  userFacingErrorText,
 } from "@blade-hq/agent-client"
 import type { MessageContent, ToolBridgeContent } from "../schemas/message"
 import type { ContentBlock, PatchEnvelope, TurnProjection } from "../schemas/projection"
@@ -157,7 +160,6 @@ type AgentBoardFileOpEvent = {
   created_at: string
 }
 
-const OOM_MESSAGE = "沙盒内存使用超出限制，已自动重启。如果经常触发，可以联系管理员调整额度。"
 
 function invalidateSessionCheckpoints(sessionId: string) {
   const queryClient = (globalThis as { __agentQueryClient?: QueryClientLike }).__agentQueryClient
@@ -375,14 +377,6 @@ function parseJsonRecord(value: unknown): Record<string, unknown> | null {
   }
 }
 
-// ASCII keywords use \b; the Chinese keyword 退出码 cannot rely on \b (CJK
-// chars are non-word in the JS regex engine), so 137 is anchored with (?!\d)
-// on both ends to avoid false positives on numbers like 1370.
-const OOM_KEYWORDS_RE = /(?:\b(?:exit_code|ExitedWith|exited with)|退出码)\D*(?<!\d)137(?!\d)/i
-
-function isOomText(value: unknown): boolean {
-  return typeof value === "string" && OOM_KEYWORDS_RE.test(value)
-}
 
 function isOomResult(value: unknown): boolean {
   if (Array.isArray(value)) {
@@ -1108,10 +1102,11 @@ export class AgentSocket {
       if (sessionId) {
         this.pendingChatRequestIds.delete(sessionId)
         this._flushPendingTurnPatches(sessionId)
-        const message = isOomText(data.message) ? OOM_MESSAGE : data.message
+        const message = userFacingErrorText(data.message)
         useSessionStore.getState().updateSessionStatus(sessionId, "failed")
         useSessionStore.getState().setErrorMessage(sessionId, message)
         useChatStore.getState().markFailed(sessionId)
+        useChatStore.getState().addErrorMessage(sessionId, message)
         useChatStore.getState().setStreaming(sessionId, false)
         this._applyDesiredStreamTokens(sessionId)
         this.recentChatEndAt.set(sessionId, Date.now())

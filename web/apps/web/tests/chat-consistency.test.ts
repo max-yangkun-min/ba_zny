@@ -17,7 +17,6 @@ import {
   canonical,
   CONVERGED_PATHS,
   dropRawEvent,
-  ERROR_TEXT_LIVE_ONLY,
   expectConsistent,
   type FakeServer,
   type KnownDefect,
@@ -249,11 +248,6 @@ const WORKFLOW_STEP_LOOP_DESCRIPTION: KnownDefect = {
  */
 const KNOWN_DEFECTS: Record<string, Partial<Record<Check, KnownDefect[]>>> = {
   "workflow-run": { "stream-only": [WORKFLOW_STEP_LOOP_DESCRIPTION] },
-  // 错误横幅（session-store.errorMessages）只由 system:error 写入，历史路径没有。
-  "error-turn": {
-    converged: [ERROR_TEXT_LIVE_ONLY],
-    "stream-only": [ERROR_TEXT_LIVE_ONLY],
-  },
 }
 
 /**

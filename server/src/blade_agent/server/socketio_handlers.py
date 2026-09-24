@@ -183,12 +183,13 @@ def _extract_error_output(stdout: bytes, stderr: bytes) -> str:
 
 def _safe_error_message(error: Exception) -> str:
     if isinstance(error, ProviderLLMError):
-        return error.user_message
+        return _SECRET_VALUE_RE.sub("[redacted]", error.user_message)
     detail = str(error).strip() or error.__class__.__name__
-    detail = _SECRET_VALUE_RE.sub("[redacted]", detail)
-    if isinstance(error, SandboxError | SandboxDaemonError) or (
+    sandbox_failure = isinstance(error, SandboxError | SandboxDaemonError) or (
         isinstance(error, PermissionError) and "blade-agent-daemon" in detail
-    ):
+    )
+    detail = _SECRET_VALUE_RE.sub("[redacted]", detail)
+    if sandbox_failure:
         return f"沙盒运行环境暂时不可用，请稍后重试。\n\n错误详情：{detail}"
     return f"模型服务暂时不可用，请检查模型配置后重试。\n\n错误详情：{detail}"
 
@@ -215,10 +216,13 @@ async def _emit_chat_failure_turn(
                         {
                             "kind": "message",
                             "loop_name": "root",
+                            # 正文留空、说明放 _error_message，与主流程的失败回合一致：错误只以
+                            # 错误气泡出现一次（随后的 system:error 也是同一段文字），不再在助手正文里重复
                             "message": {
                                 "role": "assistant",
-                                "content": message,
+                                "content": "",
                                 "_error": True,
+                                "_error_message": message,
                             },
                         }
                     )
@@ -235,18 +239,11 @@ async def _emit_chat_failure_turn(
     )
     bridge.on_event(
         Event(
-            type="llm:content:delta",
-            session_id=session_id,
-            payload={"loop_name": "root", "content": message},
-        )
-    )
-    bridge.on_event(
-        Event(
             type="llm:response:done",
             session_id=session_id,
             payload={
                 "loop_name": "root",
-                "content": message,
+                "content": "",
                 "tool_calls": [],
                 "status": "failed",
                 "error": True,

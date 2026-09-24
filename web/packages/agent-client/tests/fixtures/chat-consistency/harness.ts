@@ -507,7 +507,7 @@ const ERROR_ANCHOR = /^(error-anchor:.*):\d+$/
 
 /**
  * 聊天消息的语义形态：按所属回路（loop_name）分组，组内保持顺序；去掉时间戳类字段，
- * 错误气泡锚点里的 Date.now() 也去掉。
+ * 错误气泡锚点固定到失败回合。
  *
  * 为什么按回路分组：实时投影里父回路的回合会在子回路结束后重新编号，排到子回路消息之后，
  * 历史投影则按落盘顺序排在前面。两侧渲染层（内置 Web MessageList、agent-react MessageList）
@@ -758,84 +758,5 @@ export function expectConsistent(
       `已知缺陷 ${defect.issue} 在这项比对里已不再出现，像是修好了：请删除对应登记。\n${defect.reason}`,
     ).toBe(true)
   }
-}
-
-type MessageLike = Record<string, unknown>
-type ViewLike = Record<string, unknown>
-
-function asView(value: unknown): ViewLike | null {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as ViewLike) : null
-}
-
-/** 对一个字段做成对变换（两侧都是对象时才处理）。 */
-function pairField(
-  actual: unknown,
-  expected: unknown,
-  field: string,
-  transform: (left: unknown, right: unknown) => [unknown, unknown],
-): [unknown, unknown] {
-  const left = asView(actual)
-  const right = asView(expected)
-  if (!left || !right) return [actual, expected]
-  const [nextLeft, nextRight] = transform(left[field], right[field])
-  return [{ ...left, [field]: nextLeft }, { ...right, [field]: nextRight }]
-}
-
-/** 缺陷一侧呈现 isWrong 形态、另一侧是正确形态（isRight）时，把缺陷一侧改成另一侧的值。 */
-function fillKnownGap<T>(
-  left: T,
-  right: T,
-  isWrong: (value: T, other: T) => boolean,
-  isRight: (value: T, other: T) => boolean,
-): [T, T] {
-  if (isWrong(left, right) && isRight(right, left)) return [right, right]
-  if (isWrong(right, left) && isRight(left, right)) return [left, left]
-  return [left, right]
-}
-
-/**
- * #3072：AgentSession._handleSystemError 把 system:error 物化成 role=error 消息，只存在于收到
- * 这条事件的路径。只在一侧某个回路有 role=error 消息、另一侧该回路一条都没有时去掉；两侧都有时照常比较。
- */
-export const SESSION_ERROR_MESSAGE: KnownDefect = {
-  issue: "#3072",
-  reason: "system:error 物化的 role=error 消息只在实时/回放路径存在，历史与运行结束后才重连的客户端没有。",
-  normalizePair: (actual, expected) =>
-    pairField(actual, expected, "messages", (left, right) => {
-      const leftGroups = asView(left)
-      const rightGroups = asView(right)
-      if (!leftGroups || !rightGroups) return [left, right]
-      const nextLeft: ViewLike = { ...leftGroups }
-      const nextRight: ViewLike = { ...rightGroups }
-      const isError = (message: unknown) => (message as MessageLike).role === "error"
-      for (const loop of new Set([...Object.keys(leftGroups), ...Object.keys(rightGroups)])) {
-        const leftList = (leftGroups[loop] as unknown[] | undefined) ?? []
-        const rightList = (rightGroups[loop] as unknown[] | undefined) ?? []
-        const leftHas = leftList.some(isError)
-        const rightHas = rightList.some(isError)
-        if (leftHas && !rightHas) nextLeft[loop] = leftList.filter((message) => !isError(message))
-        if (rightHas && !leftHas) nextRight[loop] = rightList.filter((message) => !isError(message))
-      }
-      return [nextLeft, nextRight]
-    }),
-}
-
-/**
- * #3072：运行错误文案字段 errorMessage 只由 system:error 写入（AgentSession 的
- * SessionState.errorMessage、内置 Web 的 session-store.errorMessages 横幅），历史里没有对应记录。
- * 只在一侧为空、另一侧有文案时补上；两侧文案不同照常失败。
- */
-export const ERROR_TEXT_LIVE_ONLY: KnownDefect = {
-  issue: "#3072 运行错误文案只在实时路径",
-  reason: "errorMessage 只来自 system:error，历史路径与运行结束后才重连的客户端为空。",
-  normalizePair: (actual, expected) =>
-    pairField(actual, expected, "errorMessage", (left, right) =>
-      fillKnownGap(
-        left,
-        right,
-        (value) => value === null || value === undefined,
-        (value) => typeof value === "string",
-      ),
-    ),
 }
 

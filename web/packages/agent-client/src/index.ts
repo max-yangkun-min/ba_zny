@@ -285,6 +285,7 @@ export {
 } from "./shared/projection"
 export type { RawEvent } from "./shared/projection"
 export { AuthBusyReconnect, authBusyRetryDelayMs } from "./shared/auth-busy"
+export { isOomText, OOM_MESSAGE, userFacingErrorText } from "./shared/oom"
 export { createSocket } from "./socket"
 export type { CreateSocketOptions, TypedSocket } from "./socket"
 export type { AsrAudioPayload } from "./types/socket-events"

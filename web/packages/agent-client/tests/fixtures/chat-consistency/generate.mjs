@@ -106,6 +106,11 @@ class Scenario {
     return id
   }
 
+  persistAnnotation(entry) {
+    const record = { ...entry, id: this.entryId(), timestamp: this.now() }
+    this.steps.push({ persist: record })
+  }
+
   /** 原始事件进入待发批次（bridge.py 按 200ms 攒批）。 */
   emit(type, payload) {
     this.pending.push({ type, payload })
@@ -1050,13 +1055,19 @@ define(
     startRun(s, "把报告翻译成英文")
     s.flush()
     s.mark("disconnect")
-    modelTurn(s, {
+    const failedTurnId = modelTurn(s, {
       text: "Quarterly report: revenue",
       flushAfterText: true,
       failStreaming: true,
       afterStream: () => s.mark("replay_join"),
     })
-    s.control("system:error", { message: "模型服务暂时不可用，请稍后重试" })
+    const errorMessage = "模型服务暂时不可用，请稍后重试"
+    s.persistAnnotation({
+      kind: "turn_error",
+      loop_name: "root",
+      data: { turn_id: failedTurnId, error_message: errorMessage },
+    })
+    s.control("system:error", { message: errorMessage })
     endRun(s, "failed")
     s.mark("reconnect")
   },

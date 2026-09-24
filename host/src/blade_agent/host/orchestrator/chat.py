@@ -7,6 +7,7 @@ import contextlib
 from dataclasses import dataclass
 import inspect
 import logging
+import re
 import threading
 import time
 import uuid
@@ -194,6 +195,13 @@ def _resolve_session_solution(
 
 
 logger = logging.getLogger(__name__)
+_ERROR_SECRET_RE = re.compile(r"\b(?:sk|pk)-[A-Za-z0-9_-]{8,}\b")
+
+
+def _user_visible_error(error: Exception) -> str:
+    """实时 system:error 与落盘的错误说明用同一段文字，并去掉密钥样式的值。"""
+    detail = str(error).strip() or "运行出错，请稍后重试。"
+    return _ERROR_SECRET_RE.sub("[redacted]", detail)
 
 
 async def _rehydrate_after_forced_compaction(
@@ -1350,6 +1358,10 @@ class ChatOrchestrator:
         current_branch_tip = opened_step.branch_tip
         current_branch_tip_ref[0] = current_branch_tip
         current_turn_start_entry_id = opened_step.user_entry_id
+        # 本轮运行写入的条目都在这个边界之后：有用户消息时是用户消息条目；续跑（父回路继续、
+        # 作答恢复等 message=None）没有用户消息，用本轮开始时的分支末端。失败时只在边界之后找失败条目，
+        # 不能把错误说明挂到更早的失败回合上。
+        failure_search_after_id = current_turn_start_entry_id or current_branch_tip
         llm_history = opened_step.history
         if request.message is not None:
             if not request.headless:
@@ -1729,6 +1741,45 @@ class ChatOrchestrator:
                     exc_info=True,
                 )
 
+        async def _persist_error_text(message: str) -> None:
+            # agent_loop 可能已经落盘了一条失败的助手消息：用独立注记补上错误说明，不改写 JSONL。
+            # 读取整段历史是同步文件 IO，放到线程里，避免在失败路径上卡住事件循环；
+            # 只找 _error 标记，不需要外置的正文与工具结果，materialize_external=False 不读那些文件。
+            entries = await asyncio.to_thread(
+                history_store.entries,
+                branch_tip=current_branch_tip_ref[0],
+                materialize_external=False,
+            )
+            # 边界在当前分支里找不到时，视为本轮还没有失败条目（宁可新建失败回合，也不挂到旧回合上）
+            start = next(
+                (i + 1 for i, entry in enumerate(entries)
+                 if entry.get("id") == failure_search_after_id),
+                0 if failure_search_after_id is None else len(entries),
+            )
+            failed = next(
+                (entry for entry in reversed(entries[start:])
+                 if entry.get("kind") == "message"
+                 and entry.get("loop_name", "root") == "root"
+                 and isinstance(entry.get("message"), dict)
+                 and entry["message"].get("_error") is True),
+                None,
+            )
+            if failed is None:
+                turn_id = _record_interaction_message({
+                    "role": "assistant", "content": "", "_error": True,
+                    "_error_message": message,
+                })
+                emit(handler, "loop:turn", request.session_id,
+                     loop_name="root", turn_id=turn_id)
+                emit(handler, "llm:response:done", request.session_id,
+                     loop_name="root", content="", tool_calls=[],
+                     status="failed", error=True)
+            else:
+                history_store.append_annotation({
+                    "kind": "turn_error", "loop_name": "root",
+                    "data": {"turn_id": failed["id"], "error_message": message},
+                })
+
         def _finish_interrupted() -> None:
             duration_ms = int((time.monotonic() - started) * 1000)
             _record_chat_run_timing("cancelled")
@@ -1800,7 +1851,12 @@ class ChatOrchestrator:
             self._session_manager.index.update_status(
                 request.session_id, SessionStatus.FAILED
             )
-            emit(handler, "system:error", request.session_id, message=str(exc))
+            error_message = _user_visible_error(exc)
+            try:
+                await _persist_error_text(error_message)
+            except Exception:
+                logger.exception("failed to persist chat error text for session %s", request.session_id)
+            emit(handler, "system:error", request.session_id, message=error_message)
             failed_end_payload: dict[str, Any] = {
                 "status": "failed",
                 "duration_ms": duration_ms,
@@ -1853,11 +1909,17 @@ class ChatOrchestrator:
                 "LLM 返回空响应（无文本、无工具调用）。请检查 LLM 服务是否可用、"
                 f"模型 {llm_config.model} 是否正确，或查看服务端日志。"
             )
+            diagnostic = _user_visible_error(RuntimeError(diagnostic))
             logger.error(
                 "agent_loop returned empty output for session %s: %s",
                 request.session_id,
                 diagnostic,
             )
+            # 与异常路径同样先落盘失败回合、再发 system:error：错误气泡要锚在本轮失败回合上
+            try:
+                await _persist_error_text(diagnostic)
+            except Exception:
+                logger.exception("failed to persist chat error text for session %s", request.session_id)
             emit(handler, "system:error", request.session_id, message=diagnostic)
             self._session_manager.index.update_status(
                 request.session_id, SessionStatus.FAILED

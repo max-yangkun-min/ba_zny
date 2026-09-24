@@ -106,6 +106,7 @@ class TurnProjection(BaseModel):
     kind: TurnKind = TurnKind.MESSAGE
     role: TurnRole
     status: TurnStatus
+    error_message: str | None = None
     blocks: list[ContentBlock] = Field(default_factory=list)
     tool_calls: list[ToolCallProjection] = Field(default_factory=list)
     model: str | None = None

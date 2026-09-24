@@ -48,7 +48,7 @@ type History struct {
 // IsDetachedAnnotation reports metadata that must never advance a conversation branch.
 func IsDetachedAnnotation(kind string) bool {
 	switch kind {
-	case "post_chat_followup", "turn_timing", "run_timing", "console_selection":
+	case "post_chat_followup", "turn_timing", "run_timing", "turn_error", "console_selection":
 		return true
 	default:
 		return false

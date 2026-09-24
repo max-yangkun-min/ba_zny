@@ -4,6 +4,7 @@ import type { ContentBlock, PatchEnvelope, TurnProjection } from "../schemas/pro
 import { contextProjectionData } from "../schemas/context"
 import type { ReplaySpeed, ReplayState, SessionStatus } from "../schemas/session"
 import { isRecord } from "../shared/type-guards"
+import { userFacingErrorText } from "../shared/oom"
 import { EMPTY_SESSION_QUEUE, shouldApplySnapshot, type SessionQueueSnapshot } from "./queue"
 
 /** 一次 AskUserQuestion 的用户作答（选项选择 + 自定义输入 + 可选补充）。 */
@@ -673,10 +674,16 @@ export function withTurns(state: SessionState, turns: TurnProjection[]): Session
     const renderId = turnById.get(message.entry_id)?.client_render_id
     return renderId ? { ...message, render_id: renderId } : message
   })
-  const mergedMessages =
-    preservedErrors.length > 0
-      ? [...messagesWithRenderIds, ...preservedErrors]
-      : messagesWithRenderIds
+  const latestTurn = orderedTurns[orderedTurns.length - 1]
+  // 与实时 system:error 同一转换（内存超限换成友好说明），否则刷新后文案不同、对账还会多出一条
+  const historyError =
+    latestTurn?.status === "failed" && latestTurn.error_message ? userFacingErrorText(latestTurn.error_message) : null
+  const errorMessages = historyError
+    ? preservedErrors.some((message) => message.content === historyError)
+      ? preservedErrors
+      : [{ role: "error" as const, content: historyError, loop_name: "root", entry_id: `${ERROR_ANCHOR_PREFIX}${lastTurnId}:0` }]
+    : preservedErrors
+  const mergedMessages = [...messagesWithRenderIds, ...errorMessages]
   const latestMode = [...orderedTurns]
     .reverse()
     .map((turn) => extractModeFromBlocks(turn.blocks))
@@ -695,6 +702,11 @@ export function withTurns(state: SessionState, turns: TurnProjection[]): Session
     ...state,
     turns: orderedTurns,
     messages: mergedMessages,
+    errorMessage: historyError ?? (
+      lastTurnId === (state.turns[state.turns.length - 1]?.turn_id ?? null)
+        ? state.errorMessage
+        : null
+    ),
     agentLoops: stableAgentLoops,
     activeCompaction,
     askAnswers,
@@ -783,11 +795,18 @@ export function applyTurnPatch(state: SessionState, patch: PatchEnvelope): Sessi
 export function addErrorMessage(state: SessionState, content: string): SessionState {
   const anchorTurnId = state.turns[state.turns.length - 1]?.turn_id ?? null
   const entry_id = anchorTurnId
-    ? `${ERROR_ANCHOR_PREFIX}${anchorTurnId}:${Date.now()}`
+    ? `${ERROR_ANCHOR_PREFIX}${anchorTurnId}:0`
     : undefined
+  if (state.messages.some((message) =>
+    message.role === "error" && message.entry_id === entry_id && message.content === content
+  )) return state
+  // 同一锚点只保留最新一条错误：与历史一致（每个失败回合只有一条说明），也避免重复的渲染 key
+  const others = entry_id
+    ? state.messages.filter((message) => !(message.role === "error" && message.entry_id === entry_id))
+    : state.messages
   return {
     ...state,
-    messages: [...state.messages, { role: "error", content, loop_name: "root", entry_id }],
+    messages: [...others, { role: "error", content, loop_name: "root", entry_id }],
   }
 }
 

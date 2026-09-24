@@ -97,10 +97,18 @@ def build_turns_from_history(
             for entry in annotations()
             if isinstance(entry, dict)
             and entry.get("kind")
-            in {"turn_timing", "post_chat_followup", "run_timing"}
+            in {"turn_timing", "post_chat_followup", "run_timing", "turn_error"}
         )
     for entry in entries:
         kind = str(entry.get("kind") or "message")
+        if kind == "turn_error":
+            data = entry.get("data")
+            if isinstance(data, dict):
+                target = turn_entry_aliases.get(str(data.get("turn_id") or ""))
+                message = data.get("error_message")
+                if target is not None and target.status == "failed" and isinstance(message, str):
+                    target.error_message = message
+            continue
         if kind == "run_timing":
             data = entry.get("data")
             if not isinstance(data, dict):
@@ -580,6 +588,7 @@ def build_turns_from_history(
             previous.blocks.extend(projection.blocks)
             previous.tool_calls.extend(projection.tool_calls)
             previous.status = projection.status
+            previous.error_message = projection.error_message
             previous.model = projection.model or previous.model
             previous.usage = projection.usage or previous.usage
             previous.duration_ms = projection.duration_ms or previous.duration_ms

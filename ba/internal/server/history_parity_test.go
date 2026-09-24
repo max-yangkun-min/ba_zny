@@ -3,10 +3,12 @@ package server
 import (
 	"database/sql"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +16,12 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
 	_ "modernc.org/sqlite"
 )
+
+type fixtureRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f fixtureRoundTrip) RoundTrip(request *http.Request) (*http.Response, error) {
+	return f(request)
+}
 
 // TestHistoryMessagesFixtureEndpoint and TestHistoryTurnsFixtureEndpoint are a
 // deliberately small seam for the Python/SDK context-parity test. The Python
@@ -58,24 +66,27 @@ func runHistoryFixtureEndpoint(t *testing.T, endpoint string) {
 		t.Fatal(err)
 	}
 
-	// The fixture does not depend on an OAuth deployment. This local upstream
+	// The fixture does not depend on an OAuth deployment. This in-memory upstream
 	// returns the same identity that the Python test assigned to the session,
 	// allowing the production auth middleware to establish owner context and
-	// preserve private Context content in the response.
-	authUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// preserve private Context content in the response without opening a port.
+	identity, err := json.Marshal(map[string]string{"user_id": userID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	authHTTP := &http.Client{Transport: fixtureRoundTrip(func(r *http.Request) (*http.Response, error) {
+		status := http.StatusOK
 		if r.URL.Path != "/api/internal/whoami" {
-			http.NotFound(w, r)
-			return
+			status = http.StatusNotFound
 		}
-		w.Header().Set("Content-Type", "application/json")
-		body, marshalErr := json.Marshal(map[string]string{"user_id": userID})
-		if marshalErr != nil {
-			t.Fatalf("marshal fixture identity: %v", marshalErr)
-		}
-		_, _ = w.Write(body)
-	}))
-	defer authUpstream.Close()
-	authClient, err := auth.NewClient(authUpstream.URL, authUpstream.Client(), time.Second)
+		return &http.Response{
+			StatusCode: status,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(string(identity))),
+			Request:    r,
+		}, nil
+	})}
+	authClient, err := auth.NewClient("http://fixture.invalid", authHTTP, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}

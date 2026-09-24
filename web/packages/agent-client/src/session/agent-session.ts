@@ -27,6 +27,7 @@ import {
   type QueueOperationResult,
 } from "./queue"
 import { isEntryGoneError } from "../resources/sessions"
+import { isOomText, OOM_MESSAGE, userFacingErrorText } from "../shared/oom"
 import { isRecord } from "../shared/type-guards"
 import {
   buildToolUiCardKey,
@@ -117,7 +118,6 @@ export interface SendOptions {
   queueWhenRunning?: boolean
 }
 
-const OOM_MESSAGE = "沙盒内存使用超出限制，已自动重启。如果经常触发，可以联系管理员调整额度。"
 const COMMAND_RESTORE_RETRY_BASE_MS = 1_000
 const COMMAND_RESTORE_RETRY_MAX_MS = 30_000
 /** 队列命令的 ack 超时：操作会改变服务端状态，等太久不如尽早把"结果未知"交给 UI。 */
@@ -132,13 +132,6 @@ function createClientRequestId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2)}-${fallbackRequestCounter}`
 }
 
-// ASCII 关键词用 \b；中文"退出码"不能依赖 \b（CJK 在 JS 正则里不算 word），
-// 137 两端用 (?<!\d)(?!\d) 锚定，避免 1370 之类误判。
-const OOM_KEYWORDS_RE = /(?:\b(?:exit_code|ExitedWith|exited with)|退出码)\D*(?<!\d)137(?!\d)/i
-
-function isOomText(value: unknown): boolean {
-  return typeof value === "string" && OOM_KEYWORDS_RE.test(value)
-}
 
 /** 从抛出的错误里取出可展示文案与机器可读原因；认不出的用兜底文案。 */
 function describeSessionError(
@@ -1324,7 +1317,7 @@ export class AgentSession {
   _handleSystemError(message: string, code?: string): void {
     this.noteLiveStatus()
     this.flushPatches()
-    const finalMessage = isOomText(message) ? OOM_MESSAGE : message
+    const finalMessage = userFacingErrorText(message)
     this.update((s) =>
       addErrorMessage(
         markFailed({

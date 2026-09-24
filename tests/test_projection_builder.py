@@ -99,6 +99,31 @@ def test_projection_builder_marks_failed_partial_history_turn() -> None:
     assert turns[0].blocks[0].content == "已经处理了一半"
 
 
+def test_failed_turn_restores_its_persisted_error_text() -> None:
+    class Store(FakeHistoryStore):
+        def annotations(self) -> list[dict]:
+            return [{
+                "kind": "turn_error",
+                "data": {"turn_id": "failed-turn", "error_message": "模型服务暂时不可用"},
+            }]
+
+    turns = ProjectionBuilder().from_history(Store([{
+        "id": "failed-turn", "kind": "message", "loop_name": "root",
+        "message": {"role": "assistant", "content": "半截回复", "_error": True},
+    }]))
+
+    assert turns[0].status == "failed"
+    assert turns[0].error_message == "模型服务暂时不可用"
+    direct = ProjectionBuilder().from_history(FakeHistoryStore([{
+        "id": "failed-direct", "kind": "message", "loop_name": "root",
+        "message": {
+            "role": "assistant", "content": "", "_error": True,
+            "_error_message": "沙盒运行环境暂时不可用",
+        },
+    }]))
+    assert direct[0].error_message == "沙盒运行环境暂时不可用"
+
+
 def test_projection_builder_drops_partial_tool_call_from_failed_history_turn() -> None:
     turns = ProjectionBuilder().from_history(
         FakeHistoryStore(

@@ -271,6 +271,10 @@ func ProjectionFromAssistantMessage(options ProjectionFromAssistantMessageOption
 	} else if truthyValue(message["_error"]) {
 		status = StatusFailed
 	}
+	var errorMessage *string
+	if status == StatusFailed {
+		errorMessage = asOptional(message["_error_message"])
+	}
 	model := asOptional(message["_model"])
 	if model == nil {
 		model = asOptional(message["model"])
@@ -296,6 +300,7 @@ func ProjectionFromAssistantMessage(options ProjectionFromAssistantMessageOption
 		Kind:                 KindMessage,
 		Role:                 RoleAssistant,
 		Status:               status,
+		ErrorMessage:         errorMessage,
 		Blocks:               blocks,
 		ToolCalls:            toolCalls,
 		Model:                model,

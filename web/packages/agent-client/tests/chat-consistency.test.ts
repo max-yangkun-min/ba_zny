@@ -22,7 +22,6 @@ import {
   CONVERGED_PATHS,
   corruptFinalHistoryToolStatus,
   dropRawEvent,
-  ERROR_TEXT_LIVE_ONLY,
   expectConsistent,
   injectPhantomTurnBefore,
   type KnownDefect,
@@ -30,7 +29,6 @@ import {
   loadSamples,
   pathApplies,
   runPath,
-  SESSION_ERROR_MESSAGE,
   SEMANTIC_FIELDS,
   SESSION_STATE_EXCLUDED,
   semanticView,
@@ -70,10 +68,6 @@ type Check = "converged" | "checkpoint" | "checkpoint-before-end" | "stream-only
  * 缺陷修好时测试会失败并提示删掉登记。键：样本名 → 检查项 → 登记的缺陷。
  */
 const KNOWN_DEFECTS: Record<string, Partial<Record<Check, KnownDefect[]>>> = {
-  "error-turn": {
-    converged: [SESSION_ERROR_MESSAGE, ERROR_TEXT_LIVE_ONLY],
-    "stream-only": [SESSION_ERROR_MESSAGE, ERROR_TEXT_LIVE_ONLY],
-  },
 }
 
 function defectsFor(sampleName: string, kind: Check): KnownDefect[] {

@@ -6,6 +6,7 @@ import {
   reconcileOptimisticUserTurns,
   shouldApplySnapshot,
   type SessionQueueSnapshot,
+  userFacingErrorText,
 } from "@blade-hq/agent-client"
 import type { AskUserAnswerData } from "../components/chat/AskUserQuestionBlock"
 import { formatToolName } from "../components/chat/display-utils"
@@ -552,10 +553,15 @@ function updateSessionState(state: ChatState, sessionId: string, turns: TurnProj
     const renderId = turnById.get(message.entry_id)?.client_render_id
     return renderId ? { ...message, render_id: renderId } : message
   })
-  const mergedMessages =
-    preservedErrors.length > 0
-      ? [...messagesWithRenderIds, ...preservedErrors]
-      : messagesWithRenderIds
+  const latestTurn = orderedTurns[orderedTurns.length - 1]
+  const historyError =
+    latestTurn?.status === "failed" && latestTurn.error_message ? userFacingErrorText(latestTurn.error_message) : null
+  const errorMessages = historyError
+    ? preservedErrors.some((message) => message.content === historyError)
+      ? preservedErrors
+      : [{ role: "error" as const, content: historyError, loop_name: "root", entry_id: `${ERROR_ANCHOR_PREFIX}${lastTurnId}:0` }]
+    : preservedErrors
+  const mergedMessages = [...messagesWithRenderIds, ...errorMessages]
   return {
     turns: { ...state.turns, [sessionId]: orderedTurns },
     messages: { ...state.messages, [sessionId]: mergedMessages },
@@ -728,15 +734,20 @@ export const useChatStore = create<ChatState>()((set) => ({
       const anchorTurnId = turns[turns.length - 1]?.turn_id ?? null
       // 用 entry_id 携带 turn_id 锚点，updateSessionState 据此决定错误气泡去留
       const entry_id = anchorTurnId
-        ? `${ERROR_ANCHOR_PREFIX}${anchorTurnId}:${Date.now()}`
+        ? `${ERROR_ANCHOR_PREFIX}${anchorTurnId}:0`
         : undefined
+      const current = state.messages[sessionId] ?? []
+      if (current.some((message) =>
+        message.role === "error" && message.entry_id === entry_id && message.content === content
+      )) return state
+      // 同一锚点只保留最新一条错误（与 agent-client addErrorMessage 一致）
+      const others = entry_id
+        ? current.filter((message) => !(message.role === "error" && message.entry_id === entry_id))
+        : current
       return {
         messages: {
           ...state.messages,
-          [sessionId]: [
-            ...(state.messages[sessionId] ?? []),
-            { role: "error", content, loop_name: "root", entry_id },
-          ],
+          [sessionId]: [...others, { role: "error", content, loop_name: "root", entry_id }],
         },
       }
     })

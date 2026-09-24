@@ -84,6 +84,7 @@ export interface TurnProjection {
   kind?: "message" | "context" | "compaction"
   role: "user" | "assistant" | "system"
   status: "streaming" | "completed" | "paused" | "failed" | "interrupted"
+  error_message?: string | null
   blocks: ContentBlock[]
   tool_calls: ToolCallProjection[]
   model?: string | null
