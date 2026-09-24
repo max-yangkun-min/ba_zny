@@ -4,6 +4,9 @@ import { requireChunkModule, withChunkLoadTimeout } from "@/lib/stale-chunk-relo
 import { ShieldCheck, Users, Bot, Variable, Server, Globe, Activity, ArrowLeft, PanelLeft, LayoutDashboard, TrendingUp } from "lucide-react"
 import { lazy, Suspense, useEffect, useState, type ComponentType } from "react"
 import { useQuery } from "@tanstack/react-query"
+import { Button } from "@blade-hq/ui/composites/button"
+import { OptionSelect } from "@/components/settings/OptionSelect"
+import { queryKeys } from "@/lib/query-keys"
 import { useLocation, useSearch } from "wouter"
 
 type Section = "overview" | "trends" | "models" | "env" | "runtime" | "capabilities" | "nav" | "sessions" | "admins" | "ops" | "insights"
@@ -33,24 +36,24 @@ export function AdminPage() {
   const visibleSections = isAdmin ? sections : sections.filter((item) => item.id === "sessions")
 
   return (
-    <div className="flex min-h-screen bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
-      <aside className="hidden w-60 shrink-0 border-r border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 sm:block">
+    <div className="flex min-h-screen bg-background text-foreground">
+      <aside className="hidden w-60 shrink-0 border-r border-border bg-card p-4 sm:block">
         <div className="mb-6 flex items-center gap-2 px-2 text-sm font-semibold"><ShieldCheck size={18} />{isAdmin ? "运营中心" : "会话控制台"}</div>
         <nav className="space-y-1">
           {visibleSections.map(({ id, label, icon: Icon }) => (
-            <button key={id} type="button" onClick={() => navigate(`/admin?tab=${id}`)} className={`flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm ${section === id ? "bg-[hsl(var(--accent))]" : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent)/0.6)]"}`}>
+            <Button key={id} type="button" onClick={() => navigate(`/admin?tab=${id}`)} className={`flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm ${section === id ? "bg-accent" : "text-muted-foreground hover:bg-accent/60"}`}>
               <Icon size={15} />{label}
-            </button>
+            </Button>
           ))}
         </nav>
       </aside>
       <main className="min-w-0 flex-1">
-        <header className="sticky top-0 z-20 flex h-12 items-center gap-3 border-b border-[hsl(var(--border))] bg-[hsl(var(--background)/0.96)] px-4 backdrop-blur">
-          <button type="button" onClick={() => navigate("/chat")} className="inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 text-sm text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"><ArrowLeft size={16} aria-hidden="true" />返回首页</button>
+        <header className="sticky top-0 z-20 flex h-12 items-center gap-3 border-b border-border bg-background/96 px-4 backdrop-blur">
+          <Button type="button" onClick={() => navigate("/chat")} className="inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 text-sm text-muted-foreground hover:bg-accent hover:text-foreground"><ArrowLeft size={16} aria-hidden="true" />返回首页</Button>
           <h1 className="text-base font-semibold">{sections.find((item) => item.id === section)?.label}</h1>
-          {isAdmin ? <span className="ml-auto flex items-center gap-1 text-xs text-[hsl(var(--muted-foreground))]"><ShieldCheck size={14} />仅管理员可见</span> : null}
+          {isAdmin ? <span className="ml-auto flex items-center gap-1 text-xs text-muted-foreground"><ShieldCheck size={14} />仅管理员可见</span> : null}
         </header>
-        <div className="border-b border-[hsl(var(--border))] p-2 sm:hidden"><select value={section} onChange={(event) => navigate(`/admin?tab=${event.target.value}`)} className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-sm">{visibleSections.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></div>
+        <div className="border-b border-border p-2 sm:hidden"><OptionSelect aria-label="切换页面" value={section} onValueChange={(value) => navigate(`/admin?tab=${value}`)} options={visibleSections.map((item) => ({ value: item.id, label: item.label }))} className="w-full rounded-md border border-border bg-card px-3 py-2 text-sm dark:bg-card dark:hover:bg-card" itemClassName="text-sm" /></div>
         <SectionContent section={section} />
       </main>
     </div>
@@ -106,10 +109,10 @@ function sectionPanel(section: Section) {
   return <AdminsPanel />
 }
 
-function SectionSkeleton() { return <div className="p-4 sm:p-6 lg:p-8"><div className="h-72 animate-pulse rounded-xl bg-[hsl(var(--muted)/0.45)]" /></div> }
+function SectionSkeleton() { return <div className="p-4 sm:p-6 lg:p-8"><div className="h-72 animate-pulse rounded-xl bg-muted/45" /></div> }
 
 function AdminsPanel() {
-  const query = useQuery({ queryKey: ["admin-list"], queryFn: () => apiFetch<{ items: Array<{ user_id: string; username: string | null; display_name: string | null; source: string; created_at: string }> }>("/api/admin/admins") })
+  const query = useQuery({ queryKey: queryKeys.admin.admins, queryFn: () => apiFetch<{ items: Array<{ user_id: string; username: string | null; display_name: string | null; source: string; created_at: string }> }>("/api/admin/admins") })
   const sourceLabels: Record<string, string> = { bootstrap: "首次管理员", oauth: "组织管理员", env: "环境配置", manual: "手动授予" }
-  return <div className="mx-auto max-w-3xl space-y-4 p-6"><div><h2 className="text-lg font-semibold">管理员权限</h2><p className="mt-1 text-sm text-[hsl(var(--muted-foreground))]">拥有平台配置和运行会话管理权限的账号。</p></div>{query.isPending ? <p className="text-sm text-muted-foreground">加载中…</p> : <div className="divide-y rounded-lg border border-[hsl(var(--border))]">{query.data?.items.map((item) => <div key={item.user_id} className="flex items-center justify-between px-4 py-3 text-sm"><span>{item.display_name || item.username || "管理员账号"}</span><span className="text-xs text-[hsl(var(--muted-foreground))]">{sourceLabels[item.source] ?? "管理员权限"}</span></div>)}</div>}</div>
+  return <div className="mx-auto max-w-3xl space-y-4 p-6"><div><h2 className="text-lg font-semibold">管理员权限</h2><p className="mt-1 text-sm text-muted-foreground">拥有平台配置和运行会话管理权限的账号。</p></div>{query.isPending ? <p className="text-sm text-muted-foreground">加载中…</p> : <div className="divide-y rounded-lg border border-border">{query.data?.items.map((item) => <div key={item.user_id} className="flex items-center justify-between px-4 py-3 text-sm"><span>{item.display_name || item.username || "管理员账号"}</span><span className="text-xs text-muted-foreground">{sourceLabels[item.source] ?? "管理员权限"}</span></div>)}</div>}</div>
 }

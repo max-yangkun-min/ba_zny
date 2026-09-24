@@ -19,17 +19,15 @@ import {
 import {
   profileActionError,
   userProfileQueryKey,
+  userProfileQueryOptions,
 } from "@/components/profile/user-profile-query"
+import { Button } from "@blade-hq/ui/composites/button"
 
 export function UserProfileSettingsPanel({ userId }: { userId: string }) {
   const { productName } = useAgentAppearance()
   const queryClient = useQueryClient()
   const queryKey = userProfileQueryKey(userId)
-  const profileQuery = useQuery({
-    queryKey,
-    queryFn: userProfileApi.getUserProfile,
-    staleTime: 30_000,
-  })
+  const profileQuery = useQuery(userProfileQueryOptions(userId))
   const [formValue, setFormValue] = useState<UserProfileFormValue | null>(() =>
     profileQuery.data ? createUserProfileFormValue(profileQuery.data) : null,
   )
@@ -79,7 +77,7 @@ export function UserProfileSettingsPanel({ userId }: { userId: string }) {
 
   if (profileQuery.isPending || (!formValue && profileQuery.isFetching)) {
     return (
-      <div className="flex flex-1 items-center justify-center text-sm text-[hsl(var(--muted-foreground))]">
+      <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
         正在读取资料...
       </div>
     )
@@ -88,17 +86,17 @@ export function UserProfileSettingsPanel({ userId }: { userId: string }) {
   if (profileQuery.isError || !profileQuery.data || !formValue) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 px-5 text-center">
-        <p className="text-sm text-[hsl(var(--foreground))]">暂时无法读取“我的资料”</p>
-        <p className="text-xs text-[hsl(var(--muted-foreground))]">请检查网络后重试。</p>
-        <button
+        <p className="text-sm text-foreground">暂时无法读取“我的资料”</p>
+        <p className="text-xs text-muted-foreground">请检查网络后重试。</p>
+        <Button
           type="button"
           onClick={() => void profileQuery.refetch()}
           disabled={profileQuery.isFetching}
-          className="inline-flex items-center gap-1.5 rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-50"
         >
           <RefreshCw size={12} className={profileQuery.isFetching ? "animate-spin" : ""} />
           重试
-        </button>
+        </Button>
       </div>
     )
   }
@@ -126,16 +124,16 @@ export function UserProfileSettingsPanel({ userId }: { userId: string }) {
           disabled={busy}
         />
 
-        <dl className="mt-6 grid gap-2 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-3 text-xs sm:grid-cols-2">
+        <dl className="mt-6 grid gap-2 rounded-lg border border-border bg-card px-3 py-3 text-xs sm:grid-cols-2">
           <div className="flex gap-2">
-            <dt className="text-[hsl(var(--muted-foreground))]">首次引导</dt>
-            <dd className="text-[hsl(var(--foreground))]">
+            <dt className="text-muted-foreground">首次引导</dt>
+            <dd className="text-foreground">
               {profileQuery.data.onboarding_handled ? "已处理" : "尚未处理"}
             </dd>
           </div>
           <div className="flex gap-2 sm:justify-end">
-            <dt className="text-[hsl(var(--muted-foreground))]">最近更新</dt>
-            <dd className="text-[hsl(var(--foreground))]">
+            <dt className="text-muted-foreground">最近更新</dt>
+            <dd className="text-foreground">
               {formatUpdatedAt(profileQuery.data.updated_at)}
             </dd>
           </div>
@@ -144,31 +142,31 @@ export function UserProfileSettingsPanel({ userId }: { userId: string }) {
         {error ? (
           <p
             role="alert"
-            className="mt-4 rounded-lg border border-[hsl(var(--destructive))/0.25] bg-[hsl(var(--destructive))/0.08] px-3 py-2 text-sm text-[hsl(var(--destructive))]"
+            className="mt-4 rounded-lg border border-current px-3 py-2 text-sm text-destructive"
           >
             {error}
           </p>
         ) : null}
         {success ? (
           <output
-            className="mt-4 block rounded-lg border border-[hsl(var(--primary))/0.25] bg-[hsl(var(--primary))/0.08] px-3 py-2 text-sm text-[hsl(var(--foreground))]"
+            className="mt-4 block rounded-lg border border-current px-3 py-2 text-sm text-foreground"
           >
             {success}
           </output>
         ) : null}
       </div>
 
-      <div className="flex shrink-0 flex-col-reverse gap-2 border-t border-[hsl(var(--border))] px-5 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-        <button
+      <div className="flex shrink-0 flex-col-reverse gap-2 border-t border-border px-5 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+        <Button
           type="button"
           onClick={() => setClearConfirmOpen(true)}
           disabled={busy || !hasProfile}
-          className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-md border border-[hsl(var(--destructive))/0.4] px-3 text-xs font-medium text-[hsl(var(--destructive))] transition-colors hover:bg-[hsl(var(--destructive))/0.08] disabled:cursor-not-allowed disabled:opacity-40"
+          className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-md border border-current px-3 text-xs font-medium text-destructive transition-colors disabled:cursor-not-allowed disabled:opacity-40"
         >
           <Trash2 size={13} />
           清除全部资料
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
           onClick={() => {
             setError(null)
@@ -176,11 +174,11 @@ export function UserProfileSettingsPanel({ userId }: { userId: string }) {
             saveMutation.mutate()
           }}
           disabled={busy}
-          className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-md bg-[hsl(var(--primary))] px-4 text-xs font-medium text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90 disabled:opacity-50"
+          className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-md bg-primary px-4 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
         >
           {saveMutation.isPending ? <Loader2 size={13} className="animate-spin" /> : null}
           保存资料
-        </button>
+        </Button>
       </div>
 
       <ProfileClearConfirmDialog
@@ -221,35 +219,35 @@ function ProfileClearConfirmDialog({
         showCloseButton={false}
         className="max-w-md gap-0 p-0"
       >
-        <DialogHeader className="border-b border-[hsl(var(--border))] px-5 py-4">
-          <DialogTitle className="text-sm font-semibold text-[hsl(var(--foreground))]">
+        <DialogHeader className="border-b border-border px-5 py-4">
+          <DialogTitle className="text-sm font-semibold text-foreground">
             清除全部资料
           </DialogTitle>
         </DialogHeader>
         <p
           id="clear-profile-description"
-          className="px-5 py-4 text-sm leading-6 text-[hsl(var(--foreground))]"
+          className="px-5 py-4 text-sm leading-6 text-foreground"
         >
           工作类型、主要工作、代码经验和结果偏好会被清空，回答速度与质量会恢复为 5。首次引导状态不会重置，确定清除吗？
         </p>
-        <DialogFooter className="border-t border-[hsl(var(--border))] px-5 py-4 sm:justify-end">
-          <button
+        <DialogFooter className="border-t border-border px-5 py-4 sm:justify-end">
+          <Button
             type="button"
             onClick={() => onOpenChange(false)}
             disabled={clearing}
-            className="rounded-md px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:opacity-50"
+            className="rounded-md px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent disabled:opacity-50"
           >
             取消
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
             onClick={onConfirm}
             disabled={clearing}
-            className="inline-flex items-center gap-1.5 rounded-md bg-[hsl(var(--destructive))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--destructive-foreground))] transition-opacity hover:opacity-90 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-md bg-destructive px-3 py-1.5 text-xs font-medium text-destructive-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
           >
             {clearing ? <Loader2 size={13} className="animate-spin" /> : null}
             确认清除
-          </button>
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

@@ -10,7 +10,12 @@ const mocks = vi.hoisted(() => ({
   saveConfig: vi.fn(),
   setUserPreference: vi.fn(),
   apiFetch: vi.fn(() => new Promise(() => {})),
-  getUserPreference: vi.fn(() => new Promise(() => {})),
+  getUserPreference: vi.fn((_key: string): Promise<string | null> => new Promise(() => {})),
+  getStartupPreferences: vi.fn(async () => {
+    const keys = ["ui.hide_todo", "ui.nav_store_group", "ui.notify_task_done", "ui.notify_task_done.system"]
+    const values = await Promise.all(keys.map((key) => mocks.getUserPreference(key)))
+    return Object.fromEntries(keys.map((key, index) => [key, values[index]]))
+  }),
   isAdmin: true,
 }))
 
@@ -47,7 +52,16 @@ vi.mock("@/agent", () => {
   return {
     apiFetch: mocks.apiFetch,
     sessionsApi: { updateSessionMemory: vi.fn() },
-    startupPreferencesApi: { startupPreferencesQueryKey: ["user-preferences", "startup"] },
+    startupPreferencesApi: {
+      startupPreferencesQueryKey: ["user-preferences", "startup"],
+      // 与真实实现同形：一次批量请求取回启动偏好。这里逐个转给 getUserPreference 的 mock，
+      // 任一项读失败就整批失败（批量接口的真实行为）。
+      startupPreferencesQueryOptions: {
+        queryKey: ["user-preferences", "startup"],
+        queryFn: () => mocks.getStartupPreferences(),
+        staleTime: 60_000,
+      },
+    },
     userPreferencesApi: {
       getUserPreference: mocks.getUserPreference,
       setUserPreference: mocks.setUserPreference,
@@ -86,12 +100,19 @@ let container: HTMLDivElement
 let root: Root
 let queryClient: QueryClient
 
-function clickTab(label: string) {
-  const button = Array.from(document.body.querySelectorAll("button")).find(
+function findTab(label: string) {
+  return Array.from(document.body.querySelectorAll<HTMLElement>('[role="tab"]')).find(
     (item) => item.textContent?.trim() === label,
   )
-  if (!button) throw new Error(`tab not found: ${label}`)
-  act(() => button.click())
+}
+
+// Radix 页签在 mousedown 时切换（真实点击会先触发它），element.click() 不会。
+function clickTab(label: string) {
+  const tab = findTab(label)
+  if (!tab) throw new Error(`tab not found: ${label}`)
+  act(() => {
+    tab.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }))
+  })
 }
 
 beforeEach(() => {
@@ -120,9 +141,7 @@ afterEach(() => {
 describe("普通设置的配置归属", () => {
   it("按普通用户能理解的归属展示设置目录", () => {
     for (const label of ["偏好", "我的资料", "设备与连接", "环境变量", "API Keys", "关于"]) {
-      expect(Array.from(document.body.querySelectorAll("button")).some(
-        (button) => button.textContent?.trim() === label,
-      )).toBe(true)
+      expect(findTab(label)).toBeDefined()
     }
 
     expect(document.body.textContent).toContain("浏览器固定网址")

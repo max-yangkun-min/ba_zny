@@ -16,6 +16,27 @@ vi.mock("@/agent/stores/runtime-features-store", () => ({
   useRuntimeFeaturesStore: { getState: () => runtimeFeatures },
 }))
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+// Radix Select 在 jsdom 里点不开（依赖指针捕获与布局），这里换成原生 select 驱动同一个
+// onValueChange，测的是卡片自己的表单逻辑。
+vi.mock("./OptionSelect", () => ({
+  OptionSelect: ({
+    value,
+    options,
+    onValueChange,
+  }: {
+    value: string
+    options: Array<{ value: string; label: string }>
+    onValueChange: (value: string) => void
+  }) => (
+    <select value={value} onChange={(event) => onValueChange(event.target.value)}>
+      {options.map((option) => (
+        <option key={option.value} value={option.value}>
+          {option.label}
+        </option>
+      ))}
+    </select>
+  ),
+}))
 
 import { AsrCard } from "./AsrCard"
 

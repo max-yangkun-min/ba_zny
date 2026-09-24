@@ -14,6 +14,10 @@ import {
 } from "@/lib/nav-tabs"
 import { Popover, PopoverContent, PopoverTrigger } from "@blade-hq/ui/composites/popover"
 import { cn } from "@/lib/utils"
+import { queryKeys } from "@/lib/query-keys"
+import { Button } from "@blade-hq/ui/composites/button"
+import { Switch } from "@blade-hq/ui/composites/switch"
+import { ToggleGroup, ToggleGroupItem } from "@blade-hq/ui/composites/toggle-group"
 
 interface NavConfigResponse {
   tabs: NavTabSetting[]
@@ -78,7 +82,7 @@ function buildDraft(configured: NavTabSetting[]): DraftTab[] {
 export function NavConfigPanel() {
   const queryClient = useQueryClient()
   const query = useQuery({
-    queryKey: ["admin-nav"],
+    queryKey: queryKeys.admin.nav,
     queryFn: () => apiFetch<NavConfigResponse>("/api/admin/nav"),
   })
   const hubEnabled = useRuntimeFeaturesStore((state) => state.hubEnabled)
@@ -98,7 +102,7 @@ export function NavConfigPanel() {
         body: JSON.stringify({ tabs }),
       }),
     onSuccess: (data) => {
-      queryClient.setQueryData(["admin-nav"], data)
+      queryClient.setQueryData(queryKeys.admin.nav, data)
       // 侧栏经 useNavEntries 读 runtime store（平时由 /api/config 启动时填充），
       // 这里同步一份，管理员自己的导航立即生效；其他用户刷新后生效。
       useRuntimeFeaturesStore.getState().setFeatures({ navTabs: data.tabs })
@@ -125,20 +129,20 @@ export function NavConfigPanel() {
 
   if (query.isError) {
     return (
-      <div className="space-y-2 text-sm text-[hsl(var(--muted-foreground))]">
+      <div className="space-y-2 text-sm text-muted-foreground">
         <p>导航配置暂时无法读取</p>
-        <button
+        <Button
           type="button"
           onClick={() => void query.refetch()}
-          className="rounded-md border border-[hsl(var(--border))] px-3 py-1 text-[hsl(var(--foreground))]"
+          className="rounded-md border border-border px-3 py-1 text-foreground"
         >
           重试
-        </button>
+        </Button>
       </div>
     )
   }
   if (query.isPending || !draft) {
-    return <p className="text-sm text-[hsl(var(--muted-foreground))]">加载中…</p>
+    return <p className="text-sm text-muted-foreground">加载中…</p>
   }
 
   const patchRow = (index: number, patch: Partial<Omit<DraftTab, "def">>) => {
@@ -161,18 +165,18 @@ export function NavConfigPanel() {
     <div className="space-y-4">
       <div>
         <h2 className="text-lg font-semibold">导航配置</h2>
-        <p className="mt-1 text-sm text-[hsl(var(--muted-foreground))]">
+        <p className="mt-1 text-sm text-muted-foreground">
           配置左侧导航向用户展示哪些页面。对话是产品入口，始终展示；隐藏的页面只是不出现在导航里，功能本身不受影响。
         </p>
       </div>
 
-      <div className="overflow-hidden rounded-lg border border-[hsl(var(--border))]">
-        <div className="flex items-center gap-3 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4 py-3">
-          <span className="grid h-8 w-8 place-items-center rounded-md bg-[hsl(var(--muted))]">
+      <div className="overflow-hidden rounded-lg border border-border">
+        <div className="flex items-center gap-3 border-b border-border bg-card px-4 py-3">
+          <span className="grid h-8 w-8 place-items-center rounded-md bg-muted">
             <MessageSquarePlus size={15} />
           </span>
           <span className="text-sm font-medium">对话</span>
-          <span className="flex items-center gap-1 rounded bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
+          <span className="flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
             <Lock size={10} />
             必选
           </span>
@@ -197,7 +201,7 @@ export function NavConfigPanel() {
             }
           />
         ))}
-        <button
+        <Button
           type="button"
           disabled={atTabLimit}
           onClick={() =>
@@ -218,17 +222,17 @@ export function NavConfigPanel() {
                 : rows,
             )
           }
-          className="flex w-full items-center gap-2 px-4 py-3 text-sm text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent)/0.5)] hover:text-[hsl(var(--foreground))] disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent"
+          className="flex w-full items-center gap-2 px-4 py-3 text-sm text-muted-foreground hover:bg-accent/50 hover:text-foreground disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent"
         >
           <Plus size={14} aria-hidden="true" />
           {atTabLimit
             ? `页签数已达上限（${MAX_NAV_TABS} 个），删除一些后再添加`
             : "添加链接页签（把一个网址挂进导航，比如已上线的应用）"}
-        </button>
+        </Button>
       </div>
 
       <div className="flex items-center gap-3">
-        <button
+        <Button
           type="button"
           disabled={!dirty || invalidLink || saveMutation.isPending}
           onClick={() =>
@@ -244,23 +248,23 @@ export function NavConfigPanel() {
               })),
             )
           }
-          className="rounded-md bg-[hsl(var(--primary))] px-4 py-2 text-sm text-[hsl(var(--primary-foreground))] disabled:opacity-50"
+          className="rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground disabled:opacity-50"
         >
           {saveMutation.isPending ? "保存中…" : "保存"}
-        </button>
+        </Button>
         {invalidLink ? (
-          <span className="text-sm text-[hsl(var(--swf-warning))]">
+          <span className="text-sm text-swf-warning">
             链接页签需要名称和合法的 http(s) 地址，且不能与本站同源
           </span>
         ) : saveMutation.isError ? (
-          <span className="text-sm text-[hsl(var(--destructive))]">保存失败，请重试</span>
+          <span className="text-sm text-destructive">保存失败，请重试</span>
         ) : null}
         {!dirty && saveMutation.isSuccess ? (
-          <span className="text-sm text-[hsl(var(--muted-foreground))]">已保存，其他用户刷新页面后生效</span>
+          <span className="text-sm text-muted-foreground">已保存，其他用户刷新页面后生效</span>
         ) : null}
       </div>
 
-      <p className="flex items-center gap-2 rounded-md bg-[hsl(var(--muted))] px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">
+      <p className="flex items-center gap-2 rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
         <Info size={13} className="shrink-0" />
         全部隐藏后，导航只保留对话。用户刷新页面后看到新配置。链接页签总是新开标签打开，
         地址支持 {"{HOST}"} 占位符（替换为访问者的地址，内网部署推荐写 http://{"{HOST}"}:端口/）。
@@ -292,44 +296,44 @@ function NavTabRow({
 }) {
   const Icon = (row.icon && NAV_TAB_ICONS[row.icon]) || row.def?.defaultIcon || Link2
   const arrowClass =
-    "grid h-6 w-6 place-items-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] disabled:opacity-30"
+    "grid h-6 w-6 place-items-center rounded text-muted-foreground hover:bg-accent disabled:opacity-30"
   const renamed = Boolean(row.def && row.name.trim() && row.name.trim() !== row.def.defaultName)
   return (
-    <div className="border-b border-[hsl(var(--border))] px-4 py-3 last:border-b-0">
+    <div className="border-b border-border px-4 py-3 last:border-b-0">
     <div className="flex items-center gap-3">
       <div className="flex flex-col">
-        <button type="button" aria-label="上移" disabled={isFirst} onClick={() => onMove(-1)} className={arrowClass}>
+        <Button type="button" aria-label="上移" disabled={isFirst} onClick={() => onMove(-1)} className={arrowClass}>
           <ArrowUp size={12} />
-        </button>
-        <button type="button" aria-label="下移" disabled={isLast} onClick={() => onMove(1)} className={arrowClass}>
+        </Button>
+        <Button type="button" aria-label="下移" disabled={isLast} onClick={() => onMove(1)} className={arrowClass}>
           <ArrowDown size={12} />
-        </button>
+        </Button>
       </div>
       <Popover>
         <PopoverTrigger asChild>
-          <button
+          <Button
             type="button"
             title="更换图标"
-            className="grid h-8 w-8 place-items-center rounded-md bg-[hsl(var(--muted))] hover:bg-[hsl(var(--accent))]"
+            className="grid h-8 w-8 place-items-center rounded-md bg-muted hover:bg-accent"
           >
             <Icon size={15} />
-          </button>
+          </Button>
         </PopoverTrigger>
         <PopoverContent align="start" className="w-auto p-2">
           <div className="grid grid-cols-5 gap-1">
             {Object.entries(NAV_TAB_ICONS).map(([iconId, IconOption]) => (
-              <button
+              <Button
                 key={iconId}
                 type="button"
                 aria-label={iconId}
                 onClick={() => onPatch({ icon: iconId })}
                 className={cn(
-                  "grid h-8 w-8 place-items-center rounded-md hover:bg-[hsl(var(--accent))]",
-                  iconId === row.icon && "bg-[hsl(var(--accent))]",
+                  "grid h-8 w-8 place-items-center rounded-md hover:bg-accent",
+                  iconId === row.icon && "bg-accent",
                 )}
               >
                 <IconOption size={15} />
-              </button>
+              </Button>
             ))}
           </div>
         </PopoverContent>
@@ -339,7 +343,7 @@ function NavTabRow({
         onChange={(event) => onPatch({ name: event.target.value })}
         placeholder={row.def ? row.def.defaultName : "名称（必填）"}
         maxLength={12}
-        className="w-40 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--input))] px-2.5 py-1.5 text-sm"
+        className="w-40 rounded-md border border-border bg-input px-2.5 py-1.5 text-sm"
       />
       {!row.def ? (
         <input
@@ -348,74 +352,69 @@ function NavTabRow({
           placeholder="https://… 或 http://{HOST}:端口/"
           maxLength={2048}
           className={cn(
-            "min-w-0 flex-1 rounded-md border bg-[hsl(var(--input))] px-2.5 py-1.5 font-mono text-xs",
+            "min-w-0 flex-1 rounded-md border bg-input px-2.5 py-1.5 font-mono text-xs",
             row.url.trim() && (!isValidLinkTabUrl(row.url) || isSameOriginLinkUrl(row.url))
-              ? "border-[hsl(var(--destructive))]"
-              : "border-[hsl(var(--border))]",
+              ? "border-destructive"
+              : "border-border",
           )}
         />
       ) : null}
       {row.def ? <div className="flex-1" /> : null}
       {row.def ? (
-      <div className="flex shrink-0 items-center rounded-md bg-[hsl(var(--muted))] p-0.5">
+      <ToggleGroup
+        type="single"
+        aria-label="打开方式"
+        value={row.openMode}
+        // 单选再点一次会变成空串：打开方式不存在「都不选」，忽略它
+        onValueChange={(value) => value && onPatch({ openMode: value as NavTabOpenMode })}
+        className="flex shrink-0 items-center rounded-md bg-muted p-0.5"
+      >
         {(
           [
             { id: "panel", label: "右侧打开" },
             { id: "window", label: "新开标签" },
           ] as const
         ).map((mode) => (
-          <button
+          <ToggleGroupItem
             key={mode.id}
-            type="button"
-            onClick={() => onPatch({ openMode: mode.id })}
+            value={mode.id}
             className={cn(
               "rounded px-2 py-1 text-[11px] transition-colors",
               row.openMode === mode.id
-                ? "bg-[hsl(var(--card))] font-medium text-[hsl(var(--foreground))] shadow-[var(--swf-shadow-raised)]"
-                : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]",
+                ? "bg-card font-medium text-foreground shadow-[var(--swf-shadow-raised)]"
+                : "text-muted-foreground hover:text-foreground",
             )}
           >
             {mode.label}
-          </button>
+          </ToggleGroupItem>
         ))}
-      </div>
+      </ToggleGroup>
       ) : (
-        <span className="shrink-0 rounded bg-[hsl(var(--muted))] px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))]">
+        <span className="shrink-0 rounded bg-muted px-2 py-1 text-[11px] text-muted-foreground">
           新开标签
         </span>
       )}
-      <span className="text-xs text-[hsl(var(--muted-foreground))]">{row.visible ? "展示" : "隐藏"}</span>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={row.visible}
+      <span className="text-xs text-muted-foreground">{row.visible ? "展示" : "隐藏"}</span>
+      <Switch
+        checked={row.visible}
         aria-label={`${row.name.trim() || row.def?.defaultName || "链接页签"}显隐`}
-        onClick={() => onPatch({ visible: !row.visible })}
-        className={cn(
-          "relative h-5 w-9 rounded-full transition-colors",
-          row.visible ? "bg-[hsl(var(--primary))]" : "bg-[hsl(var(--swf-border-strong))]",
-        )}
-      >
-        <span
-          className={cn(
-            "absolute top-0.5 h-4 w-4 rounded-full bg-white transition-[left]",
-            row.visible ? "left-[18px]" : "left-0.5",
-          )}
-        />
-      </button>
+        onCheckedChange={(visible) => onPatch({ visible })}
+        className="relative h-5 w-9 rounded-full bg-swf-border-strong transition-colors data-[state=checked]:bg-primary"
+        thumbClassName="absolute left-0.5 top-0.5 block h-4 w-4 rounded-full bg-white transition-[left] data-[state=checked]:left-[18px]"
+      />
       {onDelete ? (
-        <button
+        <Button
           type="button"
           aria-label="删除链接页签"
           title="删除链接页签"
           onClick={onDelete}
-          className="grid h-7 w-7 place-items-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--swf-danger-soft))] hover:text-[hsl(var(--swf-danger))]"
+          className="grid h-7 w-7 place-items-center rounded text-muted-foreground hover:bg-swf-danger-soft hover:text-swf-danger"
         >
           <Trash2 size={13} />
-        </button>
+        </Button>
       ) : null}
     </div>
-    <p className="mt-1.5 pl-[52px] text-[11.5px] text-[hsl(var(--muted-foreground))]">
+    <p className="mt-1.5 pl-[52px] text-[11.5px] text-muted-foreground">
       {row.def ? (
         <>
           {renamed ? `原名「${row.def.defaultName}」 · ` : ""}
@@ -424,7 +423,7 @@ function NavTabRow({
       ) : (
         "管理员添加的链接页签（新开标签打开）"
       )}
-      {note ? <span className="text-[hsl(var(--swf-warning))]"> · {note}</span> : null}
+      {note ? <span className="text-swf-warning"> · {note}</span> : null}
     </p>
     </div>
   )

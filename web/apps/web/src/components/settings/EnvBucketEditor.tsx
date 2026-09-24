@@ -1,3 +1,4 @@
+import { Button } from "@blade-hq/ui/composites/button"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@blade-hq/ui/composites/tooltip"
 import { Eye, EyeOff, HelpCircle, Loader2, Plus, Trash2 } from "lucide-react"
 import { useCallback, useMemo, useState } from "react"
@@ -148,7 +149,7 @@ function EditorBody({
 
   if (isLoading) {
     return (
-      <div className="flex items-center justify-center gap-2 py-12 text-xs text-[hsl(var(--muted-foreground))]">
+      <div className="flex items-center justify-center gap-2 py-12 text-xs text-muted-foreground">
         <Loader2 className="h-3 w-3 animate-spin" />
         加载中…
       </div>
@@ -159,13 +160,13 @@ function EditorBody({
     <div className="space-y-3">
       <div className="space-y-2">
         {rows.length === 0 ? (
-          <div className="rounded-md border border-dashed border-[hsl(var(--border))] px-4 py-8 text-center text-xs text-[hsl(var(--muted-foreground))]">
+          <div className="rounded-md border border-dashed border-border px-4 py-8 text-center text-xs text-muted-foreground">
             {emptyHint ?? "还没有变量，点下方「添加」开始"}
           </div>
         ) : (
           <table className="w-full text-sm">
             <thead>
-              <tr className="text-[10px] uppercase tracking-wide text-[hsl(var(--muted-foreground))]">
+              <tr className="text-[10px] uppercase tracking-wide text-muted-foreground">
                 <th className="w-1/3 pb-2 text-left font-medium">变量名</th>
                 <th className="pb-2 text-left font-medium">值</th>
                 <th className="w-10 pb-2" />
@@ -187,12 +188,12 @@ function EditorBody({
                 const isPreset = presetKeys.has(keyTrim)
                 const preset = presetMap.get(keyTrim)
                 const keyClass = [
-                  "w-full rounded-md border bg-[hsl(var(--background))] px-2 py-1.5 font-mono text-xs outline-none focus:border-[hsl(var(--ring))]",
-                  error ? "border-[hsl(var(--swf-danger)/0.3)]" : "border-[hsl(var(--border))]",
-                  isPreset ? "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]" :
+                  "w-full rounded-md border bg-background px-2 py-1.5 font-mono text-xs outline-none focus:border-ring",
+                  error ? "border-swf-danger/30" : "border-border",
+                  isPreset ? "bg-muted text-muted-foreground" :
                   overrideHint
-                    ? "text-[hsl(var(--swf-warning))] underline decoration-[hsl(var(--swf-warning))] decoration-dotted underline-offset-2"
-                    : "text-[hsl(var(--foreground))]",
+                    ? "text-swf-warning underline decoration-swf-warning decoration-dotted underline-offset-2"
+                    : "text-foreground",
                 ].join(" ")
                 return (
                   <tr key={row.uid} className="align-top">
@@ -213,7 +214,7 @@ function EditorBody({
                           <TooltipProvider>
                             <Tooltip>
                               <TooltipTrigger asChild>
-                                <HelpCircle size={13} className="shrink-0 text-[hsl(var(--muted-foreground))] cursor-help" />
+                                <HelpCircle size={13} className="shrink-0 text-muted-foreground cursor-help" />
                               </TooltipTrigger>
                               <TooltipContent side="top" className="max-w-xs text-xs">
                                 <p>{preset.helpText}</p>
@@ -222,7 +223,7 @@ function EditorBody({
                                     href={preset.helpUrl}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    className="mt-1 block text-[hsl(var(--muted-foreground))] underline"
+                                    className="mt-1 block text-muted-foreground underline"
                                   >
                                     前往生成
                                   </a>
@@ -244,33 +245,33 @@ function EditorBody({
                           readOnly={readonly}
                           onChange={(e) => updateRow(row.uid, { value: e.target.value })}
                           title={overrideHint}
-                          className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1.5 pr-8 font-mono text-xs text-[hsl(var(--foreground))] outline-none focus:border-[hsl(var(--ring))]"
+                          className="w-full rounded-md border border-border bg-background px-2 py-1.5 pr-8 font-mono text-xs text-foreground outline-none focus:border-ring"
                         />
                         {isMaskedByName(row.key) && (
-                          <button
+                          <Button
                             type="button"
                             onClick={() => updateRow(row.uid, { revealed: !row.revealed })}
-                            className="absolute right-1 top-1/2 -translate-y-1/2 rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+                            className="absolute right-1 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
                             aria-label={row.revealed ? "隐藏值" : "显示值"}
                             title={row.revealed ? "隐藏值" : "显示值"}
                           >
                             {row.revealed ? <EyeOff size={12} /> : <Eye size={12} />}
-                          </button>
+                          </Button>
                         )}
                       </div>
-                      {error && <div className="mt-1 text-[10px] text-[hsl(var(--swf-danger))]">{error}</div>}
+                      {error && <div className="mt-1 text-[10px] text-swf-danger">{error}</div>}
                     </td>
                     <td className="pb-2">
                       {!readonly && !isPreset && (
-                        <button
+                        <Button
                           type="button"
                           onClick={() => removeRow(row.uid)}
-                          className="rounded-md p-1.5 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--swf-danger))]"
+                          className="rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-swf-danger"
                           aria-label="删除这一行"
                           title="删除"
                         >
                           <Trash2 size={12} />
-                        </button>
+                        </Button>
                       )}
                     </td>
                   </tr>
@@ -281,36 +282,36 @@ function EditorBody({
         )}
 
         {!readonly && (
-          <button
+          <Button
             type="button"
             onClick={addRow}
-            className="inline-flex items-center gap-1.5 rounded-md border border-dashed border-[hsl(var(--border))] px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))]"
+            className="inline-flex items-center gap-1.5 rounded-md border border-dashed border-border px-3 py-1.5 text-xs text-muted-foreground hover:border-ring hover:text-foreground"
           >
             <Plus size={12} />
             添加变量
-          </button>
+          </Button>
         )}
       </div>
 
       {!readonly && (
         <div className="flex items-center justify-end gap-2">
-          <button
+          <Button
             type="button"
             onClick={reset}
             disabled={isSaving || !dirty}
-            className="rounded-md px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
+            className="rounded-md px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
           >
             重置
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
             onClick={submit}
             disabled={isSaving || hasError || !dirty}
-            className="inline-flex items-center gap-1.5 rounded-md bg-[hsl(var(--primary))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {isSaving && <Loader2 className="h-3 w-3 animate-spin" />}
             保存
-          </button>
+          </Button>
         </div>
       )}
     </div>

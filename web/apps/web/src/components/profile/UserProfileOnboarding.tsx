@@ -1,7 +1,9 @@
 import { userProfileApi, type UserProfile } from "@/agent"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Loader2, RefreshCw } from "lucide-react"
-import { type ReactNode, useState } from "react"
+import { Loader2 } from "lucide-react"
+import { type ReactNode, useCallback, useEffect, useState } from "react"
+import { toast } from "sonner"
+import { Button } from "@blade-hq/ui/composites/button"
 import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
 import {
   createUserProfileFormValue,
@@ -20,10 +22,13 @@ export function UserProfileGate({
   children: ReactNode
 }) {
   const profileQuery = useQuery(userProfileQueryOptions(userId))
+  // 失败提示在 effect 里按回调更新通知，回调要稳定；react-query 的 refetch 本身是稳定引用。
+  const { refetch } = profileQuery
+  const retryProfile = useCallback(() => void refetch(), [refetch])
 
   if (profileQuery.isPending) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[hsl(var(--background))] px-6 text-sm text-[hsl(var(--muted-foreground))]">
+      <div className="flex min-h-screen items-center justify-center bg-background px-6 text-sm text-muted-foreground">
         正在准备你的工作区...
       </div>
     )
@@ -35,7 +40,7 @@ export function UserProfileGate({
         {children}
         <ProfileLoadFailureNotice
           retrying={profileQuery.isFetching}
-          onRetry={() => void profileQuery.refetch()}
+          onRetry={retryProfile}
         />
       </>
     )
@@ -59,6 +64,12 @@ export function UserProfileGate({
   )
 }
 
+const PROFILE_LOAD_FAILURE_TOAST_ID = "user-profile-load-failure"
+
+/**
+ * 资料读取失败时的提示：不挡住主应用，右上角常驻一条带「重试」的通知，
+ * 读取成功（本组件卸载）时收起。重试中同一条通知改成「正在重试…」，不叠加新通知。
+ */
 function ProfileLoadFailureNotice({
   retrying,
   onRetry,
@@ -66,22 +77,26 @@ function ProfileLoadFailureNotice({
   retrying: boolean
   onRetry: () => void
 }) {
-  return (
-    <output
-      className="fixed inset-x-3 bottom-3 z-[70] mx-auto flex max-w-lg items-center justify-between gap-3 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] px-4 py-3 text-sm text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)] sm:inset-x-auto sm:right-4"
-    >
-      <span className="leading-5">暂时无法读取“我的资料”，不影响继续使用。</span>
-      <button
-        type="button"
-        onClick={onRetry}
-        disabled={retrying}
-        className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[hsl(var(--border))] px-2.5 py-1.5 text-xs font-medium transition-colors hover:bg-[hsl(var(--accent))] disabled:opacity-50"
-      >
-        <RefreshCw size={12} className={retrying ? "animate-spin" : ""} />
-        重试
-      </button>
-    </output>
-  )
+  // 通知是 sonner 在组件树外维护的，只能在 effect 里同步显示与收起。
+  useEffect(() => {
+    toast("暂时无法读取“我的资料”，不影响继续使用。", {
+      id: PROFILE_LOAD_FAILURE_TOAST_ID,
+      duration: Number.POSITIVE_INFINITY,
+      // 原来的浮条关不掉；这条提示是失败时唯一的重试入口，关掉了就再也找不回来。
+      dismissible: false,
+      closeButton: false,
+      action: {
+        label: retrying ? "正在重试…" : "重试",
+        onClick: (event) => {
+          // 阻止 sonner 点完动作就收起：重试失败时这条提示还要留着。
+          event.preventDefault()
+          if (!retrying) onRetry()
+        },
+      },
+    })
+  }, [retrying, onRetry])
+  useEffect(() => () => void toast.dismiss(PROFILE_LOAD_FAILURE_TOAST_ID), [])
+  return null
 }
 
 function UserProfileOnboarding({
@@ -122,7 +137,7 @@ function UserProfileOnboarding({
     <Dialog open>
       <DialogContent
         showCloseButton={false}
-        className="flex h-[min(620px,calc(100dvh-1rem))] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-[hsl(var(--background))] p-0 sm:h-[min(620px,calc(100dvh-2rem))]"
+        className="flex h-[min(620px,calc(100dvh-1rem))] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-background p-0 sm:h-[min(620px,calc(100dvh-2rem))]"
       >
       <DialogTitle className="sr-only">完善我的资料</DialogTitle>
       <form
@@ -144,32 +159,32 @@ function UserProfileOnboarding({
           {error ? (
             <p
               role="alert"
-              className="mt-5 rounded-lg border border-[hsl(var(--destructive))/0.25] bg-[hsl(var(--destructive))/0.08] px-3 py-2 text-sm text-[hsl(var(--destructive))]"
+              className="mt-5 rounded-lg border border-current px-3 py-2 text-sm text-destructive"
             >
               {error}
             </p>
           ) : null}
         </div>
-        <div className="flex shrink-0 flex-col-reverse gap-2 border-t border-[hsl(var(--border))] bg-[hsl(var(--card))] px-5 py-4 sm:flex-row sm:justify-end sm:px-8">
-          <button
+        <div className="flex shrink-0 flex-col-reverse gap-2 border-t border-border bg-card px-5 py-4 sm:flex-row sm:justify-end sm:px-8">
+          <Button
             type="button"
             onClick={() => {
               setError(null)
               skipMutation.mutate()
             }}
             disabled={submitting}
-            className="min-h-10 rounded-lg px-4 text-sm text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:opacity-50"
+            className="min-h-10 rounded-lg px-4 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
           >
             {skipMutation.isPending ? "正在处理..." : "稍后再说"}
-          </button>
-          <button
+          </Button>
+          <Button
             type="submit"
             disabled={submitting}
-            className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-[hsl(var(--primary))] px-5 text-sm font-medium text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90 disabled:opacity-50"
+            className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-primary px-5 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
           >
             {saveMutation.isPending ? <Loader2 size={14} className="animate-spin" /> : null}
             保存并开始使用
-          </button>
+          </Button>
         </div>
       </form>
       </DialogContent>

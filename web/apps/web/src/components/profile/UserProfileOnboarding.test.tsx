@@ -13,6 +13,8 @@ const profileApi = vi.hoisted(() => ({
 }))
 
 vi.mock("@/agent", () => ({ userProfileApi: profileApi }))
+const toastApi = vi.hoisted(() => Object.assign(vi.fn(), { dismiss: vi.fn() }))
+vi.mock("sonner", () => ({ toast: toastApi }))
 
 import { UserProfileGate } from "./UserProfileOnboarding"
 
@@ -121,8 +123,21 @@ describe("首次认证后的资料引导", () => {
     await renderGate()
 
     expect(document.body.textContent).toContain("普通 Web 主应用")
-    expect(document.body.textContent).toContain("不影响继续使用")
-    expect(document.body.textContent).toContain("重试")
+    const [message, options] = toastApi.mock.lastCall ?? []
+    expect(message).toContain("不影响继续使用")
+    expect(options?.action?.label).toBe("重试")
+    // 它是失败时唯一的重试入口，不能被用户关掉
+    expect(options?.dismissible).toBe(false)
+
+    // 点「重试」重新读取资料，且提示不随点击收起（失败时还要留着）
+    const preventDefault = vi.fn()
+    profileApi.getUserProfile.mockClear()
+    await act(async () => {
+      options?.action?.onClick({ preventDefault })
+    })
+    await settle()
+    expect(preventDefault).toHaveBeenCalled()
+    expect(profileApi.getUserProfile).toHaveBeenCalledTimes(1)
   })
 
   it("四项全空也可以保存并进入主应用", async () => {

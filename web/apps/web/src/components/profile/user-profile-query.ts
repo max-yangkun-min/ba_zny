@@ -1,7 +1,8 @@
 import { userProfileApi } from "@/agent"
+import { queryKeys } from "@/lib/query-keys"
 
 export function userProfileQueryKey(userId: string) {
-  return ["user-profile", userId] as const
+  return queryKeys.settings.userProfile(userId)
 }
 
 /**

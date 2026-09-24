@@ -10,6 +10,9 @@ import {
   Users,
 } from "lucide-react"
 import { useState } from "react"
+import { Button } from "@blade-hq/ui/composites/button"
+import { ToggleGroup, ToggleGroupItem } from "@blade-hq/ui/composites/toggle-group"
+import { queryKeys } from "@/lib/query-keys"
 
 type OverviewRange = "today" | "7d" | "30d"
 
@@ -84,7 +87,7 @@ export function fetchAdminOverview(range: OverviewRange): Promise<AdminOverviewR
 export function AdminOverviewPage() {
   const [range, setRange] = useState<OverviewRange>("7d")
   const query = useQuery({
-    queryKey: ["admin-dashboard-summary", range],
+    queryKey: queryKeys.admin.dashboardSummary(range),
     queryFn: () => fetchAdminOverview(range),
     refetchInterval: 60_000,
     refetchIntervalInBackground: false,
@@ -92,35 +95,41 @@ export function AdminOverviewPage() {
 
   return (
     <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6 lg:p-8">
-      <div className="flex flex-col gap-4 border-b border-[hsl(var(--border))] pb-5 sm:flex-row sm:items-end sm:justify-between">
+      <div className="flex flex-col gap-4 border-b border-border pb-5 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h2 className="text-2xl font-semibold tracking-tight">系统总览</h2>
-          <p className="mt-1 text-sm text-[hsl(var(--muted-foreground))]">
+          <p className="mt-1 text-sm text-muted-foreground">
             快速了解平台当前状态和所选时间范围内的使用情况。
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex rounded-lg bg-[hsl(var(--muted))] p-1">
+          <ToggleGroup
+            type="single"
+            aria-label="时间范围"
+            value={range}
+            // 单选再点一次会变成空串：范围不存在「都不选」，忽略它
+            onValueChange={(value) => value && setRange(value as OverviewRange)}
+            className="flex rounded-lg bg-muted p-1"
+          >
             {RANGE_OPTIONS.map((option) => (
-              <button
+              <ToggleGroupItem
                 key={option.value}
-                type="button"
-                onClick={() => setRange(option.value)}
+                value={option.value}
                 className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${
                   range === option.value
-                    ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-sm"
-                    : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+                    ? "bg-card text-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
                 }`}
               >
                 {option.label}
-              </button>
+              </ToggleGroupItem>
             ))}
-          </div>
-          <button
+          </ToggleGroup>
+          <Button
             type="button"
             onClick={() => void query.refetch()}
             disabled={query.isFetching}
-            className="inline-flex items-center gap-2 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-xs font-medium transition hover:bg-[hsl(var(--accent))] disabled:opacity-60"
+            className="inline-flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs font-medium transition hover:bg-accent disabled:opacity-60"
           >
             {query.isFetching ? (
               <Loader2 className="size-4 animate-spin" />
@@ -128,7 +137,7 @@ export function AdminOverviewPage() {
               <RefreshCw className="size-4" />
             )}
             刷新
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -177,9 +186,9 @@ export function OverviewContent({
           <h3 id="overview-metrics-title" className="text-sm font-semibold">
             关键指标
           </h3>
-          <div className="text-right text-xs text-[hsl(var(--muted-foreground))]">
+          <div className="text-right text-xs text-muted-foreground">
             {refreshError ? (
-              <p className="text-[hsl(var(--swf-warning))]">刷新失败，仍显示上次成功数据</p>
+              <p className="text-swf-warning">刷新失败，仍显示上次成功数据</p>
             ) : null}
             <p>数据截至 {formatTime(response.generated_at)} · 每 60 秒自动刷新</p>
           </div>
@@ -226,31 +235,31 @@ export function OverviewContent({
       </section>
 
       {isEmpty && !response.degraded ? (
-        <section className="rounded-xl border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.35)] px-6 py-8 text-center">
-          <CheckCircle2 className="mx-auto size-7 text-[hsl(var(--muted-foreground))]" />
+        <section className="rounded-xl border border-dashed border-border bg-muted/35 px-6 py-8 text-center">
+          <CheckCircle2 className="mx-auto size-7 text-muted-foreground" />
           <h3 className="mt-3 text-sm font-medium">所选范围内暂无活动数据</h3>
-          <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
+          <p className="mt-1 text-xs text-muted-foreground">
             新的会话和 LLM 调用出现后，这里会自动更新。
           </p>
         </section>
       ) : null}
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <section className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5">
+        <section className="rounded-xl border border-border bg-card p-5">
           <div className="flex items-start gap-3">
             {response.degraded ? (
-              <AlertTriangle className="mt-0.5 size-5 shrink-0 text-[hsl(var(--swf-warning))]" />
+              <AlertTriangle className="mt-0.5 size-5 shrink-0 text-swf-warning" />
             ) : (
-              <CheckCircle2 className="mt-0.5 size-5 shrink-0 text-[hsl(var(--swf-success))]" />
+              <CheckCircle2 className="mt-0.5 size-5 shrink-0 text-swf-success" />
             )}
             <div className="min-w-0">
               <h3 className="font-medium">数据健康</h3>
-              <p className="mt-1 text-sm text-[hsl(var(--muted-foreground))]">
+              <p className="mt-1 text-sm text-muted-foreground">
                 {response.degraded
                   ? `部分指标暂不可用：${unavailableLabels.join("、") || "未知指标"}`
                   : "总览数据采集正常，所有指标均可用。"}
               </p>
-              <p className="mt-3 text-xs text-[hsl(var(--muted-foreground))]">
+              <p className="mt-3 text-xs text-muted-foreground">
                 数据更新时间以页面顶部时间为准
                 {response.data_delay_s > 0 ? ` · 延迟 ${response.data_delay_s} 秒` : ""}
               </p>
@@ -258,21 +267,21 @@ export function OverviewContent({
           </div>
         </section>
 
-        <section className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5">
+        <section className="rounded-xl border border-border bg-card p-5">
           <div className="flex items-start gap-3">
             {anomalyTotal === 0 && !anomalyUnknown ? (
-              <CheckCircle2 className="mt-0.5 size-5 shrink-0 text-[hsl(var(--swf-success))]" />
+              <CheckCircle2 className="mt-0.5 size-5 shrink-0 text-swf-success" />
             ) : (
-              <AlertTriangle className="mt-0.5 size-5 shrink-0 text-[hsl(var(--swf-warning))]" />
+              <AlertTriangle className="mt-0.5 size-5 shrink-0 text-swf-warning" />
             )}
             <div className="min-w-0 flex-1">
               <h3 className="font-medium">异常摘要</h3>
               {anomalyUnknown ? (
-                <p className="mt-1 text-sm text-[hsl(var(--muted-foreground))]">
+                <p className="mt-1 text-sm text-muted-foreground">
                   部分异常指标暂不可用，当前无法确认是否存在失败或中断记录。
                 </p>
               ) : anomalyTotal === 0 ? (
-                <p className="mt-1 text-sm text-[hsl(var(--muted-foreground))]">
+                <p className="mt-1 text-sm text-muted-foreground">
                   所选范围内没有失败、中断或 LLM 错误记录。
                 </p>
               ) : (
@@ -304,14 +313,14 @@ function MetricCard({
   tone?: "default" | "warning"
 }) {
   return (
-    <div className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 shadow-sm">
-      <div className="flex items-center justify-between gap-2 text-xs text-[hsl(var(--muted-foreground))]">
+    <div className="rounded-xl border border-border bg-card p-4 shadow-sm">
+      <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
         <span title={definition}>{label}</span>
         {Icon ? <Icon className="size-4" /> : null}
       </div>
       <div
         className={`mt-3 font-mono text-2xl font-semibold tabular-nums ${
-          tone === "warning" ? "text-[hsl(var(--swf-warning))]" : ""
+          tone === "warning" ? "text-swf-warning" : ""
         }`}
       >
         {value}
@@ -323,7 +332,7 @@ function MetricCard({
 function SummaryItem({ label, value }: { label: string; value: number | null }) {
   return (
     <div>
-      <dt className="text-xs text-[hsl(var(--muted-foreground))]">{label}</dt>
+      <dt className="text-xs text-muted-foreground">{label}</dt>
       <dd className="mt-1 font-mono text-lg font-semibold tabular-nums">{formatNumber(value)}</dd>
     </div>
   )
@@ -336,13 +345,13 @@ function OverviewLoading() {
         {Array.from({ length: 8 }, (_, index) => (
           <div
             key={index}
-            className="h-28 animate-pulse rounded-xl bg-[hsl(var(--muted))]"
+            className="h-28 animate-pulse rounded-xl bg-muted"
           />
         ))}
       </div>
       <div className="grid gap-4 lg:grid-cols-2">
-        <div className="h-32 animate-pulse rounded-xl bg-[hsl(var(--muted))]" />
-        <div className="h-32 animate-pulse rounded-xl bg-[hsl(var(--muted))]" />
+        <div className="h-32 animate-pulse rounded-xl bg-muted" />
+        <div className="h-32 animate-pulse rounded-xl bg-muted" />
       </div>
     </div>
   )
@@ -350,20 +359,20 @@ function OverviewLoading() {
 
 function OverviewError({ onRetry }: { onRetry: () => void }) {
   return (
-    <div className="flex min-h-64 flex-col items-center justify-center rounded-xl border border-dashed border-[hsl(var(--border))] px-6 text-center">
-      <AlertTriangle className="size-7 text-[hsl(var(--swf-warning))]" />
+    <div className="flex min-h-64 flex-col items-center justify-center rounded-xl border border-dashed border-border px-6 text-center">
+      <AlertTriangle className="size-7 text-swf-warning" />
       <h3 className="mt-3 font-medium">总览数据加载失败</h3>
-      <p className="mt-1 text-sm text-[hsl(var(--muted-foreground))]">
+      <p className="mt-1 text-sm text-muted-foreground">
         请稍后重试，现有管理员配置不受影响。
       </p>
-      <button
+      <Button
         type="button"
         onClick={onRetry}
-        className="mt-4 inline-flex items-center gap-2 rounded-lg border border-[hsl(var(--border))] px-3 py-2 text-sm hover:bg-[hsl(var(--accent))]"
+        className="mt-4 inline-flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm hover:bg-accent"
       >
         <RefreshCw className="size-4" />
         重新加载
-      </button>
+      </Button>
     </div>
   )
 }

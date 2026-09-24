@@ -12,6 +12,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useMemo } from "react"
 import { Loader2, Plus } from "lucide-react"
+import { queryKeys } from "@/lib/query-keys"
 import { OSIcon } from "./OSIcon"
 import { apiFetch, getClient } from "../../api/client"
 
@@ -30,7 +31,7 @@ import { apiFetch, getClient } from "../../api/client"
  * 判定各写一份必然分叉，然后一边的兜底会把另一边的错误盖住（#1597）。
  */
 
-export const ACCOUNT_COMPUTERS_QUERY_KEY = ["account-computers"] as const
+export const ACCOUNT_COMPUTERS_QUERY_KEY = queryKeys.computers.accountComputers
 
 function sessionComputersKey(sessionId: string) {
   return ["session-computers", sessionId] as const

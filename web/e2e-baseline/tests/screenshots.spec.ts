@@ -124,7 +124,7 @@ for (const variant of VARIANTS) {
       const dialog = page.getByRole("dialog", { name: "设置", exact: true })
       await expect(dialog).toBeVisible()
       // 页签按钮渲染出来再数，count() 不会等待
-      await expect(dialog.getByRole("button", { name: "偏好", exact: true })).toBeVisible()
+      await expect(dialog.getByRole("tab", { name: "偏好", exact: true })).toBeVisible()
       // 页签随权限增减：已提交基线图片的页签就是录制账号应当看到的页签，缺了直接失败
       // （删掉一个页签属于回归，不能静默跳过）；没有基线图片的页签按当前账号实际看到的截。
       // 普通比对时 updateSnapshots 默认是 "missing"；只有显式更新基线（all / changed）才不做必需校验
@@ -140,7 +140,7 @@ for (const variant of VARIANTS) {
       ]
       const seen: string[] = []
       for (const [tab, key] of tabs) {
-        const button = dialog.getByRole("button", { name: tab, exact: true })
+        const button = dialog.getByRole("tab", { name: tab, exact: true })
         const required = !updating && hasBaseline(`settings-${key}-${variant}`)
         if (!(await button.count())) {
           // soft：记下失败但继续比对后面的页签，一次运行看到全部差异

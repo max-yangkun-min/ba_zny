@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 
 const { apiFetch } = vi.hoisted(() => ({ apiFetch: vi.fn() }))
 vi.mock("@/agent/api/client", () => ({ apiFetch }))
+import { queryKeys } from "@/lib/query-keys"
 import { OpsDashboard } from "./OpsDashboard"
 let root: Root
 let container: HTMLDivElement
@@ -16,7 +17,9 @@ async function flush() {
 async function click(label: string) {
   const button = Array.from(container.querySelectorAll("button")).find((node) => node.textContent === label)
   if (!button) throw new Error(`Missing button: ${label}`)
-  await act(async () => button.click())
+  await act(async () => {
+    button.click()
+  })
   await flush()
 }
 beforeEach(() => {
@@ -68,7 +71,7 @@ it("分类排序变化后按分类地址读取详情，不沿用同一行的旧�
   await flush()
   await click("查看会话")
   expect(apiFetch).toHaveBeenCalledWith(`/api/admin/ops/tasks/${encodeURIComponent("分类0")}/sessions`)
-  await act(async () => { client.setQueryData(["ops-tasks", ""], { items: [{ name: "新分类" }] }) })
+  await act(async () => { client.setQueryData(queryKeys.admin.ops.list("tasks", ""), { items: [{ name: "新分类" }] }) })
   await flush()
   await click("查看会话")
   expect(apiFetch).toHaveBeenCalledWith(`/api/admin/ops/tasks/${encodeURIComponent("新分类")}/sessions`)

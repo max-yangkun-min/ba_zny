@@ -11,7 +11,7 @@ import {
   shouldRecordReasoningCapability,
   shouldShowProbeProgress,
   shouldPersistProbeImmediately,
-} from "./ModelProbeReport"
+} from "./model-probe-logic"
 
 const report = { model: "model-a" } as ProbeReport
 

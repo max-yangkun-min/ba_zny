@@ -11,7 +11,7 @@ import {
   serializeReasoningEffortMap,
   toggleProviderExpanded,
   withOptimisticDefaultModel,
-} from "./ModelConfigPanel"
+} from "./model-config-logic"
 
 describe("clampModelPanelWidth", () => {
   it("keeps both resizable panels within usable desktop limits", () => {

@@ -3,6 +3,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { AlertTriangle, Check, Copy, KeyRound, Loader2, Pencil, Plus, Trash2, X } from "lucide-react"
 import { useState } from "react"
 import { toast } from "sonner"
+import { queryKeys } from "@/lib/query-keys"
+import { Button } from "@blade-hq/ui/composites/button"
 
 interface ApiKeysPanelProps {
   active: boolean
@@ -14,7 +16,7 @@ interface RevealedKey {
   plaintext: string
 }
 
-const API_KEYS_QUERY_KEY = ["api-keys"] as const
+const API_KEYS_QUERY_KEY = queryKeys.settings.apiKeys
 
 function formatRelative(iso: string | null): string {
   if (!iso) return "从未使用"
@@ -141,87 +143,87 @@ export function ApiKeysPanel({ active }: ApiKeysPanelProps) {
   return (
     <div className="flex h-full flex-col">
       {/* 顶部说明 + 创建按钮 */}
-      <div className="flex items-start justify-between gap-4 border-b border-[hsl(var(--border))] px-5 py-4">
+      <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-4">
         <div className="space-y-1">
-          <div className="text-sm font-semibold text-[hsl(var(--foreground))]">API Keys</div>
-          <div className="text-xs leading-relaxed text-[hsl(var(--muted-foreground))]">
+          <div className="text-sm font-semibold text-foreground">API Keys</div>
+          <div className="text-xs leading-relaxed text-muted-foreground">
             用于以{" "}
-            <code className="rounded bg-[hsl(var(--accent))] px-1 py-0.5 font-mono text-[10px]">
+            <code className="rounded bg-accent px-1 py-0.5 font-mono text-[10px]">
               Authorization: Bearer …
             </code>{" "}
             调用 Blade Agent API。Key 等同你的身份，请妥善保管。
           </div>
         </div>
         {!creating && !revealed && (
-          <button
+          <Button
             type="button"
             onClick={() => {
               setCreating(true)
               setNewKeyName("")
               setSubmitError(null)
             }}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-[hsl(var(--primary))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
           >
             <Plus size={12} />
             创建新 key
-          </button>
+          </Button>
         )}
       </div>
 
       <div className="flex-1 overflow-y-auto">
         {/* 一次性密钥展示横幅（创建成功后） */}
         {revealed && (
-          <div className="border-b border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] px-5 py-4">
+          <div className="border-b border-swf-warning/30 bg-swf-warning-soft px-5 py-4">
             <div className="mb-2 flex items-start justify-between gap-2">
               <div className="flex items-start gap-2">
                 <AlertTriangle
                   size={14}
-                  className="mt-0.5 shrink-0 text-[hsl(var(--swf-warning))]"
+                  className="mt-0.5 shrink-0 text-swf-warning"
                 />
                 <div className="space-y-0.5">
-                  <div className="text-xs font-semibold text-[hsl(var(--foreground))]">
+                  <div className="text-xs font-semibold text-foreground">
                     已创建「{revealed.name}」
                   </div>
-                  <div className="text-[11px] text-[hsl(var(--foreground))/0.75]">
+                  <div className="text-[11px]">
                     完整 key 可在列表中再次查看，请妥善保管。
                   </div>
                 </div>
               </div>
-              <button
+              <Button
                 type="button"
                 onClick={() => {
                   setRevealed(null)
                   setCopied(false)
                 }}
-                className="rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+                className="rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
                 aria-label="关闭密钥展示"
               >
                 <X size={13} />
-              </button>
+              </Button>
             </div>
-            <div className="flex items-center gap-2 rounded-lg border border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--background))] px-3 py-2">
-              <code className="flex-1 select-all break-all font-mono text-xs text-[hsl(var(--foreground))]">
+            <div className="flex items-center gap-2 rounded-lg border border-swf-warning/30 bg-background px-3 py-2">
+              <code className="flex-1 select-all break-all font-mono text-xs text-foreground">
                 {revealed.plaintext}
               </code>
-              <button
+              <Button
                 type="button"
                 onClick={handleCopy}
-                className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[hsl(var(--primary))] px-2.5 py-1.5 text-xs font-medium text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90"
+                className="inline-flex shrink-0 items-center gap-1 rounded-md bg-primary px-2.5 py-1.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
               >
                 {copied ? <Check size={12} /> : <Copy size={12} />}
                 {copied ? "已复制" : "复制"}
-              </button>
+              </Button>
             </div>
           </div>
         )}
 
         {/* 创建表单（inline，列表保持可见） */}
         {creating && (
-          <div className="border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-5 py-4">
+          <div className="border-b border-border bg-card px-5 py-4">
             <div className="space-y-2">
               <label
                 htmlFor="api-key-name-input"
-                className="block text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]"
+                className="block text-[11px] font-medium tracking-wide text-muted-foreground"
               >
                 名称
               </label>
@@ -246,58 +248,58 @@ export function ApiKeysPanel({ active }: ApiKeysPanelProps) {
                   ref={(el) => el?.focus()}
                   placeholder="例如：本地脚本、CI 自动化"
                   disabled={isCreating}
-                  className="flex-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm text-[hsl(var(--foreground))] placeholder:text-[hsl(var(--muted-foreground))] outline-none focus:border-[hsl(var(--ring))]"
+                  className="flex-1 rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground outline-none focus:border-ring"
                 />
-                <button
+                <Button
                   type="button"
                   onClick={() => {
                     setCreating(false)
                     setSubmitError(null)
                   }}
                   disabled={isCreating}
-                  className="rounded-md px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] disabled:opacity-50"
+                  className="rounded-md px-3 py-1.5 text-xs text-muted-foreground hover:bg-accent disabled:opacity-50"
                 >
                   取消
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
                   onClick={submitCreate}
                   disabled={isCreating || !newKeyName.trim()}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-[hsl(var(--primary))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {isCreating && <Loader2 className="h-3 w-3 animate-spin" />}
                   创建
-                </button>
+                </Button>
               </div>
-              {submitError && <p className="text-xs text-[hsl(var(--swf-danger))]">{submitError}</p>}
+              {submitError && <p className="text-xs text-swf-danger">{submitError}</p>}
             </div>
           </div>
         )}
 
         {/* 列表 / 空状态 */}
         {listQuery.isLoading ? (
-          <div className="flex items-center justify-center gap-2 py-12 text-xs text-[hsl(var(--muted-foreground))]">
+          <div className="flex items-center justify-center gap-2 py-12 text-xs text-muted-foreground">
             <Loader2 className="h-3 w-3 animate-spin" />
             加载中…
           </div>
         ) : keys.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
-            <KeyRound size={22} className="text-[hsl(var(--muted-foreground))]" />
-            <div className="text-sm text-[hsl(var(--foreground))]">还没有 API key</div>
-            <div className="text-xs text-[hsl(var(--muted-foreground))]">
+            <KeyRound size={22} className="text-muted-foreground" />
+            <div className="text-sm text-foreground">还没有 API key</div>
+            <div className="text-xs text-muted-foreground">
               点击右上角「创建新 key」开始
             </div>
           </div>
         ) : (
           <>
             {isLastKey && (
-              <div className="border-b border-[hsl(var(--border))] bg-[hsl(var(--accent))/0.35] px-5 py-2 text-xs text-[hsl(var(--muted-foreground))]">
+              <div className="border-b border-border px-5 py-2 text-xs text-muted-foreground">
                 这是当前唯一的 API key，系统需要保留至少一个 key 用于技能和沙箱访问。
               </div>
             )}
             <table className="w-full text-sm">
               <thead>
-                <tr className="border-b border-[hsl(var(--border))] text-[10px] uppercase tracking-wide text-[hsl(var(--muted-foreground))]">
+                <tr className="border-b border-border text-[10px] uppercase tracking-wide text-muted-foreground">
                   <th className="px-5 py-2 text-left font-medium">名称</th>
                   <th className="px-2 py-2 text-left font-medium">Key</th>
                   <th className="px-2 py-2 text-left font-medium">创建</th>
@@ -313,7 +315,7 @@ export function ApiKeysPanel({ active }: ApiKeysPanelProps) {
                   return (
                     <tr
                       key={key.id}
-                      className="group border-b border-[hsl(var(--border))] last:border-b-0 hover:bg-[hsl(var(--accent))/0.3]"
+                      className="group border-b border-border last:border-b-0"
                     >
                     {isEditing ? (
                       <td colSpan={5} className="px-5 py-3">
@@ -335,83 +337,83 @@ export function ApiKeysPanel({ active }: ApiKeysPanelProps) {
                             }}
                             maxLength={50}
                             ref={(el) => el?.focus()}
-                            className="min-w-0 flex-1 rounded-md border border-[hsl(var(--ring))] bg-[hsl(var(--background))] px-2 py-1.5 text-sm text-[hsl(var(--foreground))] outline-none"
+                            className="min-w-0 flex-1 rounded-md border border-ring bg-background px-2 py-1.5 text-sm text-foreground outline-none"
                           />
-                          <button
+                          <Button
                             type="button"
                             onClick={() => submitRename(key.id)}
                             disabled={renameMutation.isPending}
-                            className="shrink-0 whitespace-nowrap rounded-md bg-[hsl(var(--primary))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--primary-foreground))] hover:opacity-90 disabled:opacity-50"
+                            className="shrink-0 whitespace-nowrap rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
                           >
                             保存
-                          </button>
-                          <button
+                          </Button>
+                          <Button
                             type="button"
                             onClick={() => {
                               setEditingId(null)
                               setEditingDraft("")
                             }}
-                            className="shrink-0 whitespace-nowrap rounded-md px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]"
+                            className="shrink-0 whitespace-nowrap rounded-md px-3 py-1.5 text-xs text-muted-foreground hover:bg-accent"
                           >
                             取消
-                          </button>
+                          </Button>
                         </div>
                       </td>
                     ) : isConfirming ? (
-                      <td colSpan={5} className="bg-[hsl(var(--swf-danger-soft))] px-5 py-3">
+                      <td colSpan={5} className="bg-swf-danger-soft px-5 py-3">
                         <div className="flex items-center gap-3">
                           <div className="min-w-0 flex-1">
-                            <div className="truncate text-sm text-[hsl(var(--foreground))]">
+                            <div className="truncate text-sm text-foreground">
                               确认撤销「{key.name}」？
                             </div>
-                            <div className="truncate font-mono text-[11px] text-[hsl(var(--muted-foreground))]">
+                            <div className="truncate font-mono text-[11px] text-muted-foreground">
                               {key.masked}
                             </div>
                           </div>
                           {canDelete ? (
-                            <button
+                            <Button
                               type="button"
                               onClick={() => deleteMutation.mutate(key.id)}
                               disabled={deleteMutation.isPending}
-                              className="shrink-0 whitespace-nowrap rounded-md bg-[hsl(var(--swf-danger))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--swf-on-semantic))] hover:opacity-90 disabled:opacity-50"
+                              className="shrink-0 whitespace-nowrap rounded-md bg-swf-danger px-3 py-1.5 text-xs font-medium text-swf-on-semantic hover:opacity-90 disabled:opacity-50"
                             >
                               确认撤销
-                            </button>
+                            </Button>
                           ) : (
-                            <div className="shrink-0 text-xs text-[hsl(var(--swf-danger))]">
+                            <div className="shrink-0 text-xs text-swf-danger">
                               至少需要保留一个 API key
                             </div>
                           )}
-                          <button
+                          <Button
                             type="button"
                             onClick={() => setConfirmDeleteId(null)}
-                            className="shrink-0 whitespace-nowrap rounded-md px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]"
+                            className="shrink-0 whitespace-nowrap rounded-md px-3 py-1.5 text-xs text-muted-foreground hover:bg-accent"
                           >
                             取消
-                          </button>
+                          </Button>
                         </div>
                       </td>
                     ) : (
                       <>
                         <td className="px-5 py-3">
-                          <div className="text-[hsl(var(--foreground))]">{key.name}</div>
+                          <div className="text-foreground">{key.name}</div>
                         </td>
-                        <td className="px-2 py-3 font-mono text-[11px] text-[hsl(var(--muted-foreground))]">
+                        <td className="px-2 py-3 font-mono text-[11px] text-muted-foreground">
                           {key.masked}
                         </td>
-                        <td className="px-2 py-3 text-xs text-[hsl(var(--muted-foreground))]">
+                        <td className="px-2 py-3 text-xs text-muted-foreground">
                           {formatRelative(key.created_at)}
                         </td>
-                        <td className="px-2 py-3 text-xs text-[hsl(var(--muted-foreground))]">
+                        <td className="px-2 py-3 text-xs text-muted-foreground">
                           {formatRelative(key.last_used_at)}
                         </td>
                         <td className="px-5 py-3">
                           <div className="flex items-center justify-end gap-1 opacity-0 transition-opacity group-hover:opacity-100">
-                            <button
+                            <Button
                               type="button"
                               onClick={() => void handleRowCopy(key)}
                               disabled={!key.plaintext}
-                              className="rounded-md p-1.5 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-40"
+                              className="rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
                               aria-label={`复制 ${key.name} 的完整 key`}
                               title={
                                 key.plaintext
@@ -420,23 +422,23 @@ export function ApiKeysPanel({ active }: ApiKeysPanelProps) {
                               }
                             >
                               {rowCopiedId === key.id ? <Check size={12} /> : <Copy size={12} />}
-                            </button>
+                            </Button>
                             {/* 只读行（GIT_ACCESS_TOKEN，由 bo 经纪人管理）不给改名/撤销 */}
                             {!key.readonly && (
                               <>
-                                <button
+                                <Button
                                   type="button"
                                   onClick={() => {
                                     setEditingId(key.id)
                                     setEditingDraft(key.name)
                                   }}
-                                  className="rounded-md p-1.5 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+                                  className="rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
                                   aria-label={`重命名 ${key.name}`}
                                   title="重命名"
                                 >
                                   <Pencil size={12} />
-                                </button>
-                                <button
+                                </Button>
+                                <Button
                                   type="button"
                                   onClick={() => {
                                     if (canDelete) {
@@ -446,12 +448,12 @@ export function ApiKeysPanel({ active }: ApiKeysPanelProps) {
                                     }
                                   }}
                                   disabled={!canDelete}
-                                  className="rounded-md p-1.5 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--swf-danger))] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[hsl(var(--muted-foreground))]"
+                                  className="rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-swf-danger disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-muted-foreground"
                                   aria-label={`撤销 ${key.name}`}
                                   title={canDelete ? "撤销" : "至少需要保留一个 API key"}
                                 >
                                   <Trash2 size={12} />
-                                </button>
+                                </Button>
                               </>
                             )}
                           </div>

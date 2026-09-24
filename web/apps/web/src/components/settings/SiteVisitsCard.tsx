@@ -7,6 +7,8 @@ import { useRuntimeFeaturesStore } from "@/agent/stores/runtime-features-store"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Eye, Loader2 } from "lucide-react"
 import { toast } from "sonner"
+import { queryKeys } from "@/lib/query-keys"
+import { Button } from "@blade-hq/ui/composites/button"
 
 /**
  * Chat 顶部统计条的展示开关。
@@ -19,7 +21,7 @@ export function SiteVisitsCard() {
   const queryClient = useQueryClient()
 
   const settingsQuery = useQuery({
-    queryKey: ["site-visits-settings"],
+    queryKey: queryKeys.admin.siteVisitsSettings,
     queryFn: getSiteVisitsSettings,
   })
 
@@ -28,7 +30,7 @@ export function SiteVisitsCard() {
   const saveMutation = useMutation({
     mutationFn: (input: SiteVisitsSettings) => updateSiteVisitsSettings(input),
     onSuccess: (data) => {
-      queryClient.setQueryData(["site-visits-settings"], data)
+      queryClient.setQueryData(queryKeys.admin.siteVisitsSettings, data)
       useRuntimeFeaturesStore.getState().setFeatures({ siteVisitsVisible: data.visible })
       toast.success(data.visible ? "已开启：Chat 顶部显示访问统计" : "已关闭：只记录，不展示")
     },
@@ -38,50 +40,50 @@ export function SiteVisitsCard() {
   const busy = saveMutation.isPending
 
   return (
-    <div className="space-y-3 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4">
+    <div className="space-y-3 rounded-xl border border-border bg-card p-4">
       <div>
         <div className="flex items-center gap-2">
-          <Eye size={14} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
-          <div className="text-xs font-medium text-[hsl(var(--foreground))]">访问统计展示</div>
-          <span className="rounded bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
+          <Eye size={14} className="shrink-0 text-muted-foreground" />
+          <div className="text-xs font-medium text-foreground">访问统计展示</div>
+          <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
             仅管理员可见
           </span>
           {settings ? (
             <span
               className={`rounded px-1.5 py-0.5 text-[10px] ${
                 settings.visible
-                  ? "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
-                  : "bg-slate-500/10 text-slate-600"
+                  ? "bg-swf-success-soft text-swf-success"
+                  : "bg-muted text-muted-foreground"
               }`}
             >
               {settings.visible ? "展示中" : "已隐藏"}
             </span>
           ) : null}
         </div>
-        <div className="mt-1 text-[11px] leading-4 text-[hsl(var(--muted-foreground))]">
+        <div className="mt-1 text-[11px] leading-4 text-muted-foreground">
           Chat 右上角那行「当前在线 · 今日访问 · 总访问」。默认隐藏，只记录不展示；
           打开后所有用户都能看到这行数字。开关只影响展示，访问量照常累计。
         </div>
       </div>
 
       {settingsQuery.isLoading ? (
-        <div className="flex items-center gap-2 py-2 text-[11px] text-[hsl(var(--muted-foreground))]">
+        <div className="flex items-center gap-2 py-2 text-[11px] text-muted-foreground">
           <Loader2 size={12} className="animate-spin" /> 加载访问统计配置
         </div>
       ) : settingsQuery.isError ? (
-        <div className="flex items-center gap-2 py-2 text-[11px] text-[hsl(var(--muted-foreground))]">
+        <div className="flex items-center gap-2 py-2 text-[11px] text-muted-foreground">
           读取失败，请稍后重试。
         </div>
       ) : (
-        <button
+        <Button
           type="button"
           disabled={busy}
           onClick={() => saveMutation.mutate({ visible: !settings?.visible })}
-          className="inline-flex items-center gap-2 rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-xs hover:bg-[hsl(var(--accent))] disabled:opacity-50"
+          className="inline-flex items-center gap-2 rounded-md border border-border px-3 py-1.5 text-xs hover:bg-accent disabled:opacity-50"
         >
           {busy ? <Loader2 size={12} className="animate-spin" /> : null}
           {settings?.visible ? "关闭展示" : "开启展示"}
-        </button>
+        </Button>
       )}
     </div>
   )

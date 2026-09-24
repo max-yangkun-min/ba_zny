@@ -54,10 +54,13 @@ afterEach(() => {
 describe("环境变量配置归属", () => {
   it("普通设置通过只读接口展示平台默认值", () => {
     renderPanel(<EnvBucketsPanel active />)
-    const platformTab = Array.from(container.querySelectorAll("button")).find(
-      (button) => button.textContent === "平台默认值",
+    const platformTab = Array.from(container.querySelectorAll('[role="tab"]')).find(
+      (tab) => tab.textContent === "平台默认值",
     )
-    act(() => platformTab?.click())
+    // Radix 页签在 mousedown 时切换（真实点击先触发 mousedown）
+    act(() => {
+      platformTab?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+    })
 
     expect(container.textContent).toContain("只读环境变量")
     expect(envApi.getPlatformEnvReadonly).toHaveBeenCalledOnce()

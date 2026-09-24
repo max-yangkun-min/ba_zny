@@ -13,7 +13,12 @@ const mocks = vi.hoisted(() => ({
   saveConfig: vi.fn(),
   setUserPreference: vi.fn(),
   apiFetch: vi.fn(() => new Promise(() => {})),
-  getUserPreference: vi.fn(() => new Promise(() => {})),
+  getUserPreference: vi.fn((_key: string): Promise<string | null> => new Promise(() => {})),
+  getStartupPreferences: vi.fn(async () => {
+    const keys = ["ui.hide_todo", "ui.nav_store_group", "ui.notify_task_done", "ui.notify_task_done.system"]
+    const values = await Promise.all(keys.map((key) => mocks.getUserPreference(key)))
+    return Object.fromEntries(keys.map((key, index) => [key, values[index]]))
+  }),
 }))
 
 vi.mock("@/stores/config-store", () => ({
@@ -49,7 +54,16 @@ vi.mock("@/agent", () => {
   return {
     apiFetch: mocks.apiFetch,
     sessionsApi: { updateSessionMemory: vi.fn() },
-    startupPreferencesApi: { startupPreferencesQueryKey: ["user-preferences", "startup"] },
+    startupPreferencesApi: {
+      startupPreferencesQueryKey: ["user-preferences", "startup"],
+      // 与真实实现同形：一次批量请求取回启动偏好。这里逐个转给 getUserPreference 的 mock，
+      // 任一项读失败就整批失败（批量接口的真实行为）。
+      startupPreferencesQueryOptions: {
+        queryKey: ["user-preferences", "startup"],
+        queryFn: () => mocks.getStartupPreferences(),
+        staleTime: 60_000,
+      },
+    },
     userPreferencesApi: {
       getUserPreference: mocks.getUserPreference,
       setUserPreference: mocks.setUserPreference,
@@ -88,6 +102,21 @@ let queryClient: QueryClient
 // 等一帧：SettingsDialog 用 requestAnimationFrame 抢回被 Popover 自动焦点恢复拿走的焦点。
 async function nextFrame() {
   await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+}
+
+function findTab(label: string): HTMLElement {
+  const tab = Array.from(document.body.querySelectorAll<HTMLElement>('[role="tab"]')).find(
+    (item) => item.textContent?.trim() === label,
+  )
+  if (!tab) throw new Error(`tab not found: ${label}`)
+  return tab
+}
+
+// Radix 页签在 mousedown 时切换（真实点击会先触发它），element.click() 不会。
+function selectTab(label: string) {
+  findTab(label).dispatchEvent(
+    new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }),
+  )
 }
 
 function findButton(label: string): HTMLButtonElement {
@@ -146,7 +175,7 @@ describe("设置弹窗定位", () => {
     })
 
     expect(document.body.textContent).toContain("个人电脑配置")
-    expect(document.activeElement).toBe(findButton("设备与连接"))
+    expect(document.activeElement).toBe(findTab("设备与连接"))
   })
 
   it("弹窗已开着停在别的 tab 时，openSettings('runtime') 仍然切过去并聚焦", async () => {
@@ -158,7 +187,7 @@ describe("设置弹窗定位", () => {
     })
     expect(document.body.textContent).toContain("浏览器固定网址")
 
-    act(() => findButton("我的资料").click())
+    act(() => selectTab("我的资料"))
     expect(document.body.textContent).toContain("个人资料")
 
     act(() => {
@@ -169,7 +198,7 @@ describe("设置弹窗定位", () => {
     })
 
     expect(document.body.textContent).toContain("个人电脑配置")
-    expect(document.activeElement).toBe(findButton("设备与连接"))
+    expect(document.activeElement).toBe(findTab("设备与连接"))
   })
 
   // 偏好那一栏的三个开关都走服务端偏好。读不到就不能写：界面上显示的是默认值，
@@ -263,6 +292,22 @@ describe("设置弹窗定位", () => {
 
     // 服务端存的是 false：重新打开就该显示 false，而不是上次没保存的那次勾选。
     expect(preferenceCheckboxes()[2].checked).toBe(false)
+  })
+
+  it("启动偏好缓存还新鲜时，再次打开设置不重复请求", async () => {
+    mocks.getUserPreference.mockImplementation(() => Promise.resolve("true"))
+    for (let round = 0; round < 2; round += 1) {
+      act(() => useSettingsDialogStore.getState().openSettings())
+      await act(async () => {
+        await nextFrame()
+      })
+      act(() => useSettingsDialogStore.getState().setOpen(false))
+      await act(async () => {
+        await nextFrame()
+      })
+    }
+
+    expect(mocks.getStartupPreferences).toHaveBeenCalledTimes(1)
   })
 
   it("每次 openSettings 都递增 nonce：即使在同一个 tab 上也能重新聚焦", () => {

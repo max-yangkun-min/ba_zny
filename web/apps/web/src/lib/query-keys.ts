@@ -116,6 +116,76 @@ export const queryKeys = {
     /** `GET /api/agent-board/projects/:id/sessions`，缓存里是接口原样返回的数组。 */
     projectSessions: (projectId: Id) => ["agent-board", "sessions", id(projectId)] as const,
   },
+  /** 电脑与设备。形状沿用迁移前的手写 key：会话顶栏、聊天侧的连接器菜单也在读这两份缓存。 */
+  computers: {
+    /** `GET /api/daemon/instances`：设置「设备与连接」与会话顶栏共用。 */
+    daemonList: ["daemon-list"] as const,
+    /** 账号电脑清单：首页与对话详情的连接器菜单共用，设备增删后由设置页失效。 */
+    accountComputers: ["account-computers"] as const,
+    /** `GET /api/users/me/computer-upgrade`：云电脑（持久沙盒）版本与可升级状态。 */
+    upgradeStatus: ["computer-upgrade-status"] as const,
+    /** `GET /api/admin/sandbox-limits` */
+    sandboxLimits: ["sandbox-limits"] as const,
+  },
+  /** 设置弹窗里的个人设置。 */
+  settings: {
+    /** 用户偏好 `runtime.default`：默认电脑与智能体。 */
+    runtimeDefault: ["runtime-default"] as const,
+    /** 用户偏好 `memory.enabled`：不在启动偏好批量读取里，设置弹窗单独读。 */
+    memoryPreference: ["user-preferences", "memory.enabled"] as const,
+    /** `GET /api/version` */
+    platformVersion: ["platform-version"] as const,
+    /** `GET /api/daemon/install-script/version`：服务端提供的连接程序版本。 */
+    daemonInstallVersion: ["platform-version", "daemon-upgrade"] as const,
+    /** `GET /api/system-info` */
+    systemInfo: ["system-info"] as const,
+    apiKeys: ["api-keys"] as const,
+    envBuckets: ["env-buckets"] as const,
+    platformEnv: ["platform-env"] as const,
+    platformEnvReadonly: ["platform-env-readonly"] as const,
+    /** 环境变量页选技能用的技能清单。 */
+    skillsList: ["skills-list"] as const,
+    userProfile: (userId: Id) => ["user-profile", id(userId)] as const,
+  },
+  /** 模型配置（管理员）。 */
+  models: {
+    /** 管理员视角的模型与 Provider 配置。 */
+    adminConfig: ["admin-model-config"] as const,
+    /** 聊天侧的模型目录（`use-model-preferences`），保存模型配置后要刷新。 */
+    catalog: ["model-config"] as const,
+    dryRunAll: ["model-dryrun"] as const,
+    dryRunSaved: (modelId: Id) => ["model-dryrun", id(modelId), "saved"] as const,
+    dryRunDraft: (modelId: Id, params: unknown) =>
+      ["model-dryrun", id(modelId), "draft", params] as const,
+    probeRun: (runId: Id) => ["model-probe-run", id(runId)] as const,
+  },
+  /** 管理页（运营中心）。 */
+  admin: {
+    nav: ["admin-nav"] as const,
+    admins: ["admin-list"] as const,
+    dashboardSummary: (range: string) => ["admin-dashboard-summary", range] as const,
+    dashboardTrends: (range: string, bucket: string) =>
+      ["admin-dashboard-trends", range, bucket] as const,
+    llmCacheStats: (range: string, interval: string, source: string) =>
+      ["cache-stats", range, interval, source] as const,
+    asrSettings: ["asr-settings"] as const,
+    sentrySettings: ["sentry-settings"] as const,
+    siteVisitsSettings: ["site-visits-settings"] as const,
+    webAccess: ["web-access"] as const,
+    ops: {
+      /** 一轮分析跑完后整体失效的结果数据（不含分析设置：失效它会把正在编辑的设置表单冲掉）。 */
+      results: ["admin-ops", "results"] as const,
+      /** 所有时间范围的概况（按前缀失效用）。 */
+      overviewAll: ["admin-ops", "results", "overview"] as const,
+      overview: (suffix: string) => ["admin-ops", "results", "overview", suffix] as const,
+      /** tasks / capabilities / issues / detours / compare 五个列表。 */
+      list: (kind: string, suffix: string) => ["admin-ops", "results", kind, suffix] as const,
+      tags: ["admin-ops", "results", "tags"] as const,
+      batches: ["admin-ops", "results", "batches"] as const,
+      sessionDetails: (url: string | null) => ["admin-ops", "results", "session-details", url] as const,
+      settings: ["admin-ops", "settings"] as const,
+    },
+  },
 }
 
 /**

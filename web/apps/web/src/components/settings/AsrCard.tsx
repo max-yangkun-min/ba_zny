@@ -7,8 +7,24 @@ import {
 import { useRuntimeFeaturesStore } from "@/agent/stores/runtime-features-store"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Loader2, Mic } from "lucide-react"
-import { useEffect, useRef, useState } from "react"
+import { queryKeys } from "@/lib/query-keys"
+import { Button } from "@blade-hq/ui/composites/button"
+import { useEffect, useId, useRef, useState } from "react"
 import { toast } from "sonner"
+import { OptionSelect, type SelectOption } from "./OptionSelect"
+
+const PROVIDER_OPTIONS: SelectOption<NonNullable<AsrInput["provider"]>>[] = [
+  { value: "volcengine", label: "豆包 Seed-ASR" },
+  { value: "qwen", label: "Qwen ASR" },
+]
+
+const API_MODE_OPTIONS: SelectOption<NonNullable<AsrInput["api_mode"]>>[] = [
+  { value: "audio_transcriptions", label: "文件转写" },
+  { value: "chat_completions", label: "对话音频" },
+]
+
+const SELECT_CLASS =
+  "h-auto w-full rounded-md border border-border bg-background px-2 py-1.5 text-xs text-foreground dark:bg-background"
 
 const INITIAL_FORM: AsrInput = {
   provider: "volcengine",
@@ -26,8 +42,10 @@ export function AsrCard() {
   const [baseUrlDirty, setBaseUrlDirty] = useState(false)
   const [form, setForm] = useState<AsrInput>(INITIAL_FORM)
   const initializedRef = useRef(false)
+  const providerSelectId = useId()
+  const apiModeSelectId = useId()
   const settingsQuery = useQuery({
-    queryKey: ["asr-settings"],
+    queryKey: queryKeys.admin.asrSettings,
     queryFn: getAsrSettings,
   })
   const settings = settingsQuery.data
@@ -61,7 +79,7 @@ export function AsrCard() {
         stream: data.stream,
         resource_id: data.resource_id,
       })
-      queryClient.setQueryData(["asr-settings"], data)
+      queryClient.setQueryData(queryKeys.admin.asrSettings, data)
       useRuntimeFeaturesStore.getState().setFeatures({
         asrEnabled: data.enabled,
         asrProvider: data.provider,
@@ -111,73 +129,72 @@ export function AsrCard() {
   }
 
   return (
-    <div className="space-y-3 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4">
+    <div className="space-y-3 rounded-xl border border-border bg-card p-4">
       <div>
         <div className="flex items-center gap-2">
-          <Mic size={14} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
-          <div className="text-xs font-medium text-[hsl(var(--foreground))]">语音输入</div>
-          <span className="rounded bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
+          <Mic size={14} className="shrink-0 text-muted-foreground" />
+          <div className="text-xs font-medium text-foreground">语音输入</div>
+          <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
             仅管理员可见
           </span>
           {settings ? (
             <span
               className={`rounded px-1.5 py-0.5 text-[10px] ${
                 settings.enabled
-                  ? "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))]"
-                  : "bg-slate-500/10 text-slate-600"
+                  ? "bg-swf-success-soft text-swf-success"
+                  : "bg-muted text-muted-foreground"
               }`}
             >
               {settings.enabled ? "已开启" : "未开启"}
             </span>
           ) : null}
         </div>
-        <div className="mt-1 text-[11px] leading-4 text-[hsl(var(--muted-foreground))]">
+        <div className="mt-1 text-[11px] leading-4 text-muted-foreground">
           配置语音服务和识别方式。保存后新录音立即生效，无需重启服务。
         </div>
       </div>
 
       {settingsQuery.isLoading ? (
-        <div className="flex items-center gap-2 py-2 text-[11px] text-[hsl(var(--muted-foreground))]">
+        <div className="flex items-center gap-2 py-2 text-[11px] text-muted-foreground">
           <Loader2 size={12} className="animate-spin" /> 加载语音输入配置
         </div>
       ) : settingsQuery.isError ? (
-        <div className="space-y-2 py-2 text-[11px] text-[hsl(var(--muted-foreground))]">
+        <div className="space-y-2 py-2 text-[11px] text-muted-foreground">
           <div>语音输入配置加载失败，请重试。</div>
-          <button
+          <Button
             type="button"
             onClick={() => settingsQuery.refetch()}
-            className="rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))]"
+            className="rounded-md border border-border px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted"
           >
             重新加载
-          </button>
+          </Button>
         </div>
       ) : (
         <>
-          <label className="block space-y-1">
-            <div className="text-[11px] text-[hsl(var(--foreground))]">语音服务</div>
-            <select
-              value={form.provider}
-              onChange={(event) => changeProvider(event.target.value as AsrInput["provider"])}
-              className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1.5 text-xs text-[hsl(var(--foreground))]"
-            >
-              <option value="volcengine">豆包 Seed-ASR</option>
-              <option value="qwen">Qwen ASR</option>
-            </select>
+          <label htmlFor={providerSelectId} className="block space-y-1">
+            <div className="text-[11px] text-foreground">语音服务</div>
+            <OptionSelect
+              id={providerSelectId}
+              value={form.provider ?? "volcengine"}
+              options={PROVIDER_OPTIONS}
+              onValueChange={changeProvider}
+              className={SELECT_CLASS}
+            />
           </label>
 
           <label className="block space-y-1">
-            <div className="text-[11px] text-[hsl(var(--foreground))]">服务密钥</div>
+            <div className="text-[11px] text-foreground">服务密钥</div>
             <input
               type="password"
               value={apiKey ?? ""}
               placeholder={settings?.api_key_preview || "输入服务密钥（不修改请留空）"}
               onChange={(event) => setApiKey(event.target.value)}
-              className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1.5 text-xs text-[hsl(var(--foreground))] outline-none focus:border-[hsl(var(--ring))]"
+              className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-xs text-foreground outline-none focus:border-ring"
             />
           </label>
 
           <label className="block space-y-1">
-            <div className="text-[11px] text-[hsl(var(--foreground))]">服务地址</div>
+            <div className="text-[11px] text-foreground">服务地址</div>
             <input
               type="text"
               value={form.base_url ?? ""}
@@ -186,7 +203,7 @@ export function AsrCard() {
                 updateField("base_url", event.target.value)
               }}
               placeholder="填写服务地址（如需自定义）"
-              className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1.5 text-xs text-[hsl(var(--foreground))] outline-none focus:border-[hsl(var(--ring))]"
+              className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-xs text-foreground outline-none focus:border-ring"
             />
           </label>
 
@@ -194,38 +211,35 @@ export function AsrCard() {
             <>
               <div className="grid grid-cols-2 gap-2">
                 <label className="block space-y-1">
-                  <div className="text-[11px] text-[hsl(var(--foreground))]">识别模型</div>
+                  <div className="text-[11px] text-foreground">识别模型</div>
                   <input
                     type="text"
                     value={form.model ?? ""}
                     onChange={(event) => updateField("model", event.target.value)}
-                    className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1.5 text-xs text-[hsl(var(--foreground))]"
+                    className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-xs text-foreground"
                   />
                 </label>
                 <label className="block space-y-1">
-                  <div className="text-[11px] text-[hsl(var(--foreground))]">识别语言</div>
+                  <div className="text-[11px] text-foreground">识别语言</div>
                   <input
                     type="text"
                     value={form.language ?? ""}
                     onChange={(event) => updateField("language", event.target.value)}
-                    className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1.5 text-xs text-[hsl(var(--foreground))]"
+                    className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-xs text-foreground"
                   />
                 </label>
               </div>
-              <label className="block space-y-1">
-                <div className="text-[11px] text-[hsl(var(--foreground))]">提交方式</div>
-                <select
-                  value={form.api_mode}
-                  onChange={(event) =>
-                    updateField("api_mode", event.target.value as AsrInput["api_mode"])
-                  }
-                  className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1.5 text-xs text-[hsl(var(--foreground))]"
-                >
-                  <option value="audio_transcriptions">文件转写</option>
-                  <option value="chat_completions">对话音频</option>
-                </select>
+              <label htmlFor={apiModeSelectId} className="block space-y-1">
+                <div className="text-[11px] text-foreground">提交方式</div>
+                <OptionSelect
+                  id={apiModeSelectId}
+                  value={form.api_mode ?? "audio_transcriptions"}
+                  options={API_MODE_OPTIONS}
+                  onValueChange={(value) => updateField("api_mode", value)}
+                  className={SELECT_CLASS}
+                />
               </label>
-              <label className="flex items-center gap-2 text-[11px] text-[hsl(var(--foreground))]">
+              <label className="flex items-center gap-2 text-[11px] text-foreground">
                 <input
                   type="checkbox"
                   checked={form.stream ?? true}
@@ -236,36 +250,36 @@ export function AsrCard() {
             </>
           ) : (
             <label className="block space-y-1">
-              <div className="text-[11px] text-[hsl(var(--foreground))]">服务方案</div>
+              <div className="text-[11px] text-foreground">服务方案</div>
               <input
                 type="text"
                 value={form.resource_id ?? ""}
                 onChange={(event) => updateField("resource_id", event.target.value)}
-                className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1.5 text-xs text-[hsl(var(--foreground))]"
+                className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-xs text-foreground"
               />
             </label>
           )}
 
           <div className="flex items-center justify-end gap-2">
             {settings?.enabled ? (
-              <button
+              <Button
                 type="button"
                 disabled={busy}
                 onClick={disable}
-                className="inline-flex items-center gap-1.5 rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--swf-danger))] transition-colors hover:bg-[hsl(var(--swf-danger-soft))] disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-medium text-swf-danger transition-colors hover:bg-swf-danger-soft disabled:opacity-50"
               >
                 关闭语音输入
-              </button>
+              </Button>
             ) : null}
-            <button
+            <Button
               type="button"
               disabled={busy}
               onClick={submit}
-              className="inline-flex items-center gap-1.5 rounded-md bg-[hsl(var(--primary))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--primary-foreground))] transition-colors hover:bg-[hsl(var(--swf-primary-hover))] disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-swf-primary-hover disabled:opacity-50"
             >
               {busy ? <Loader2 size={12} className="animate-spin" /> : null}
               保存
-            </button>
+            </Button>
           </div>
         </>
       )}

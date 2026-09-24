@@ -1,4 +1,5 @@
 import type { SaveUserProfile, UserProfile } from "@/agent"
+import { Button } from "@blade-hq/ui/composites/button"
 import { useId } from "react"
 
 export const PROFILE_FIELD_MAX_LENGTH = 200
@@ -105,10 +106,10 @@ export function UserProfileForm({
   return (
     <div className="space-y-6">
       <header className="space-y-1.5">
-        <h2 className="text-lg font-semibold text-[hsl(var(--foreground))]">
+        <h2 className="text-lg font-semibold text-foreground">
           先让 {productName} 更懂你
         </h2>
-        <p className="text-sm leading-6 text-[hsl(var(--muted-foreground))]">
+        <p className="text-sm leading-6 text-muted-foreground">
           告诉我们你的工作方式，{productName} 会更懂你的需求，回复也会更贴合你。
           <br />
           之后可以在“设置 → 我的资料”中修改。
@@ -178,20 +179,20 @@ function ResponseEffortQuestion({
 
   return (
     <fieldset className="space-y-3" disabled={disabled}>
-      <legend className="text-sm font-medium text-[hsl(var(--foreground))]">
+      <legend className="text-sm font-medium text-foreground">
         你希望回答有多快、多深入？
       </legend>
-      <div className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4 py-4">
+      <div className="rounded-xl border border-border bg-card px-4 py-4">
         <div className="flex items-center justify-between gap-3">
-          <span className="text-xs font-medium text-[hsl(var(--foreground))]">最快回答</span>
+          <span className="text-xs font-medium text-foreground">最快回答</span>
           <output
             htmlFor={name}
             aria-live="polite"
-            className="rounded-full bg-[hsl(var(--primary)/0.1)] px-2.5 py-1 text-xs font-semibold text-[hsl(var(--primary))]"
+            className="rounded-full bg-primary/10 px-2.5 py-1 text-xs font-semibold text-primary"
           >
             {value}/10
           </output>
-          <span className="text-right text-xs font-medium text-[hsl(var(--foreground))]">
+          <span className="text-right text-xs font-medium text-foreground">
             最高质量
           </span>
         </div>
@@ -206,19 +207,19 @@ function ResponseEffortQuestion({
           aria-label="回答速度与质量偏好"
           aria-valuetext={`${value}/10，${valueDescription}`}
           onChange={(event) => onChange(Number(event.target.value))}
-          className="mt-3 h-2 w-full cursor-pointer accent-[hsl(var(--primary))] disabled:cursor-not-allowed"
+          className="mt-3 h-2 w-full cursor-pointer accent-primary disabled:cursor-not-allowed"
         />
-        <div className="mt-1 flex justify-between text-[10px] text-[hsl(var(--muted-foreground))]">
+        <div className="mt-1 flex justify-between text-[10px] text-muted-foreground">
           <span>0</span>
           <span>5</span>
           <span>10</span>
         </div>
-        <p className="mt-2 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+        <p className="mt-2 text-xs leading-5 text-muted-foreground">
           当前偏好：{valueDescription}
         </p>
       </div>
-      <div className="rounded-lg border border-[hsl(var(--primary))/0.2] bg-[hsl(var(--primary))/0.06] px-3 py-3 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
-        <p className="font-medium text-[hsl(var(--foreground))]">选择“最高质量”时会发生什么？</p>
+      <div className="rounded-lg border border-current px-3 py-3 text-xs leading-5 text-muted-foreground">
+        <p className="font-medium text-foreground">选择“最高质量”时会发生什么？</p>
         <ul className="mt-1.5 list-disc space-y-1 pl-4">
           <li>复杂任务可能同时安排最多约 10 个智能体探索不同方向，再筛选和综合结果。</li>
           <li>
@@ -316,9 +317,9 @@ function MultiChoiceQuestion({
             placeholder={customPlaceholder}
             disabled={disabled}
             aria-label={customPlaceholder}
-            className="w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none transition-colors placeholder:text-[hsl(var(--muted-foreground))] focus:border-[hsl(var(--ring))] disabled:opacity-60"
+            className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground focus:border-ring disabled:opacity-60"
           />
-          <p className="text-right text-[10px] text-[hsl(var(--muted-foreground))]">
+          <p className="text-right text-[10px] text-muted-foreground">
             {customValue.length}/{PROFILE_FIELD_MAX_LENGTH}
           </p>
         </div>
@@ -353,7 +354,7 @@ function SimpleChoiceQuestion({
         onClear={() => onChange("")}
       />
       {value && !hasKnownValue ? (
-        <p className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-sm text-[hsl(var(--foreground))]">
+        <p className="rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground">
           当前值：{value}
         </p>
       ) : null}
@@ -386,19 +387,19 @@ function QuestionHeading({
   onClear: () => void
 }) {
   return (
-    <legend className="flex w-full items-baseline justify-between gap-3 text-sm font-medium text-[hsl(var(--foreground))]">
+    <legend className="flex w-full items-baseline justify-between gap-3 text-sm font-medium text-foreground">
       <span>
         {legend}{" "}
-        <span className="font-normal text-[hsl(var(--muted-foreground))]">（{hint}）</span>
+        <span className="font-normal text-muted-foreground">（{hint}）</span>
       </span>
       {selected ? (
-        <button
+        <Button
           type="button"
           onClick={onClear}
-          className="shrink-0 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
+          className="shrink-0 text-xs text-muted-foreground transition-colors hover:text-foreground"
         >
           清除此项
-        </button>
+        </Button>
       ) : null}
     </legend>
   )
@@ -423,8 +424,9 @@ function ChoiceOption({
     <label
       className={`flex min-h-10 cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-2 text-sm transition-colors disabled:cursor-not-allowed ${
         checked
-          ? "border-[hsl(var(--primary))/0.55] bg-[hsl(var(--primary))/0.08] text-[hsl(var(--foreground))]"
-          : "border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))/0.55]"
+          ? "border-current text-foreground"
+          // 原来的 hover:bg-[hsl(var(--accent))/0.55] 是无效声明，悬停时背景被置空（透明），这里写成等价形式
+          : "border-border bg-card text-foreground hover:bg-transparent"
       } ${disabled ? "cursor-not-allowed opacity-60" : ""}`}
     >
       <input
@@ -433,7 +435,7 @@ function ChoiceOption({
         checked={checked}
         disabled={disabled}
         onChange={onChange}
-        className="h-4 w-4 shrink-0 accent-[hsl(var(--primary))]"
+        className="h-4 w-4 shrink-0 accent-primary"
       />
       <span>{label}</span>
     </label>

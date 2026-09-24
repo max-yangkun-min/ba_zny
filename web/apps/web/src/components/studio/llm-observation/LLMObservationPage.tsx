@@ -16,6 +16,9 @@ import {
 
 import type { CacheStatsResponse } from "@/lib/stats-api"
 import { fetchCacheStats } from "@/lib/stats-api"
+import { queryKeys } from "@/lib/query-keys"
+import { Button } from "@blade-hq/ui/composites/button"
+import { ToggleGroup, ToggleGroupItem } from "@blade-hq/ui/composites/toggle-group"
 type Interval = "5m" | "1h" | "1d"
 type Source = "ui" | "sdk" | "all"
 
@@ -54,12 +57,12 @@ function StatCard({
   icon: React.ComponentType<{ className?: string }>
 }) {
   return (
-    <div className="flex items-center gap-3 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4">
-      <div className="rounded-md bg-[hsl(var(--muted))] p-2">
-        <Icon className="h-5 w-5 text-[hsl(var(--muted-foreground))]" />
+    <div className="flex items-center gap-3 rounded-lg border border-border bg-card p-4">
+      <div className="rounded-md bg-muted p-2">
+        <Icon className="h-5 w-5 text-muted-foreground" />
       </div>
       <div>
-        <div className="text-sm text-[hsl(var(--muted-foreground))]">{label}</div>
+        <div className="text-sm text-muted-foreground">{label}</div>
         <div className="text-xl font-semibold">{value}</div>
       </div>
     </div>
@@ -75,7 +78,7 @@ export function LLMObservationPage() {
   const rangeHours = (RANGE_OPTIONS.find((r) => r.value === range) ?? RANGE_OPTIONS[2]).hours
 
   const query = useQuery({
-    queryKey: ["cache-stats", range, interval, source],
+    queryKey: queryKeys.admin.llmCacheStats(range, interval, source),
     queryFn: () => {
       const now = new Date()
       const start = new Date(now.getTime() - rangeHours * 3600_000).toISOString()
@@ -85,8 +88,6 @@ export function LLMObservationPage() {
     refetchInterval: 60_000,
     enabled: isAdmin,
   })
-
-  if (!isAdmin) return <Redirect to="/chat" />
 
   const data: CacheStatsResponse | undefined = query.data
 
@@ -106,36 +107,47 @@ export function LLMObservationPage() {
     }))
   }, [data])
 
+  // hooks 必须在提前返回之前调用完，否则权限变化时 hook 数量不一致会让组件崩溃
+  if (!isAdmin) return <Redirect to="/chat" />
+
   const summary = data?.summary
 
   return (
-    <div className="flex h-screen bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
+    <div className="flex h-screen bg-background text-foreground">
       <main className="flex flex-1 flex-col overflow-hidden">
-      <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-6 py-4">
+      <div className="flex items-center justify-between border-b border-border px-6 py-4">
         <h1 className="text-lg font-semibold">LLM 观测</h1>
         <div className="flex items-center gap-2">
+          {/* 单选再点一次会变成空串：这里不存在「都不选」，忽略它 */}
+          <ToggleGroup
+            type="single"
+            aria-label="时间范围"
+            value={range}
+            onValueChange={(value) => value && setRange(value)}
+            className="flex items-center gap-2"
+          >
           {RANGE_OPTIONS.map((opt) => (
-            <button
+            <ToggleGroupItem
               key={opt.value}
-              type="button"
+              value={opt.value}
               className={`rounded px-2.5 py-1 text-xs font-medium transition ${
                 range === opt.value
-                  ? "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]"
-                  : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted)/0.8)]"
+                  ? "bg-primary text-primary-foreground"
+                  : "bg-muted text-muted-foreground hover:bg-muted/80"
               }`}
-              onClick={() => setRange(opt.value)}
             >
               {opt.label}
-            </button>
+            </ToggleGroupItem>
           ))}
-          <button
+          </ToggleGroup>
+          <Button
             type="button"
-            className="ml-2 rounded p-1.5 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+            className="ml-2 rounded p-1.5 text-muted-foreground hover:bg-muted"
             onClick={() => query.refetch()}
             title="刷新"
           >
             <RefreshCw className={`h-4 w-4 ${query.isFetching ? "animate-spin" : ""}`} />
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -171,52 +183,66 @@ export function LLMObservationPage() {
 
         <div className="mb-4 flex items-center gap-4">
           <div className="flex items-center gap-1.5">
-            <span className="text-xs text-[hsl(var(--muted-foreground))]">粒度</span>
+            <span className="text-xs text-muted-foreground">粒度</span>
+            <ToggleGroup
+              type="single"
+              aria-label="粒度"
+              value={interval}
+              onValueChange={(value) => value && setInterval_(value as Interval)}
+              className="flex items-center gap-1.5"
+            >
             {INTERVAL_OPTIONS.map((opt) => (
-              <button
+              <ToggleGroupItem
                 key={opt.value}
-                type="button"
+                value={opt.value}
                 className={`rounded px-2 py-0.5 text-xs transition ${
                   interval === opt.value
-                    ? "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]"
-                    : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
+                    ? "bg-primary text-primary-foreground"
+                    : "bg-muted text-muted-foreground"
                 }`}
-                onClick={() => setInterval_(opt.value)}
               >
                 {opt.label}
-              </button>
+              </ToggleGroupItem>
             ))}
+            </ToggleGroup>
           </div>
           <div className="flex items-center gap-1.5">
-            <span className="text-xs text-[hsl(var(--muted-foreground))]">来源</span>
+            <span className="text-xs text-muted-foreground">来源</span>
+            <ToggleGroup
+              type="single"
+              aria-label="来源"
+              value={source}
+              onValueChange={(value) => value && setSource(value as Source)}
+              className="flex items-center gap-1.5"
+            >
             {SOURCE_OPTIONS.map((opt) => (
-              <button
+              <ToggleGroupItem
                 key={opt.value}
-                type="button"
+                value={opt.value}
                 className={`rounded px-2 py-0.5 text-xs transition ${
                   source === opt.value
-                    ? "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]"
-                    : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
+                    ? "bg-primary text-primary-foreground"
+                    : "bg-muted text-muted-foreground"
                 }`}
-                onClick={() => setSource(opt.value)}
               >
                 {opt.label}
-              </button>
+              </ToggleGroupItem>
             ))}
+            </ToggleGroup>
           </div>
         </div>
 
         {query.isError ? (
-          <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+          <div className="rounded-lg border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive">
             加载统计数据失败，请稍后重试
           </div>
         ) : chartData.length === 0 && !query.isLoading ? (
-          <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.3)] p-8 text-center text-sm text-[hsl(var(--muted-foreground))]">
+          <div className="rounded-lg border border-border bg-muted/30 p-8 text-center text-sm text-muted-foreground">
             所选时间范围内无数据
           </div>
         ) : (
           <div className="space-y-6">
-            <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4">
+            <div className="rounded-lg border border-border bg-card p-4">
               <h3 className="mb-3 text-sm font-medium">缓存命中率 (%)</h3>
               <ResponsiveContainer width="100%" height={300}>
                 <LineChart data={chartData}>
@@ -236,7 +262,7 @@ export function LLMObservationPage() {
               </ResponsiveContainer>
             </div>
 
-            <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4">
+            <div className="rounded-lg border border-border bg-card p-4">
               <h3 className="mb-3 text-sm font-medium">Token 消耗</h3>
               <ResponsiveContainer width="100%" height={300}>
                 <LineChart data={chartData}>

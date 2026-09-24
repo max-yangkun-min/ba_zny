@@ -61,6 +61,19 @@
   --color-sidebar-item-hover: hsl(var(--sidebar-item-hover));
   --color-sidebar-item-active: hsl(var(--sidebar-item-active));
   --color-header-bg: hsl(var(--header-bg));
+  /* 状态语义色与两个交互色（取值见 tokens.css 的 --swf-*）。-soft 自带透明度，
+     是给状态标签、提示条当底色用的，不要再叠 /alpha 修饰。 */
+  --color-swf-success: hsl(var(--swf-success));
+  --color-swf-success-soft: hsl(var(--swf-success-soft));
+  --color-swf-warning: hsl(var(--swf-warning));
+  --color-swf-warning-soft: hsl(var(--swf-warning-soft));
+  --color-swf-danger: hsl(var(--swf-danger));
+  --color-swf-danger-soft: hsl(var(--swf-danger-soft));
+  --color-swf-info: hsl(var(--swf-info));
+  --color-swf-info-soft: hsl(var(--swf-info-soft));
+  --color-swf-on-semantic: hsl(var(--swf-on-semantic));
+  --color-swf-primary-hover: hsl(var(--swf-primary-hover));
+  --color-swf-border-strong: hsl(var(--swf-border-strong));
   --radius-sm: calc(var(--radius) - 0.125rem);
   --radius-md: var(--radius);
   --radius-lg: calc(var(--radius) + 0.125rem);
