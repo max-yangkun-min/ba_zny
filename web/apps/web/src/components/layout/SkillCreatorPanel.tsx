@@ -1,6 +1,5 @@
 import {
   type ActiveRightTab,
-  apiFetch,
   getSocket,
   type ResourceBase,
   useCheckSkillFile,
@@ -10,7 +9,6 @@ import {
 } from "@/agent"
 import { extractLatestPlanMessages, PlanVisualization, type SkillCatalogItem } from "@/agent/components/plan"
 import type { AskUserAnswerData } from "@/agent/components/chat/AskUserQuestionBlock"
-import { useQuery } from "@tanstack/react-query"
 import { FileText, GitBranch, PanelRightOpen, TestTube2 } from "lucide-react"
 import { useCallback, useEffect, useMemo } from "react"
 import { SkillExistingResources } from "../skill-editor/SkillExistingResources"
@@ -18,8 +16,8 @@ import { DetailPanel } from "../skill-editor/DetailPanel"
 import { FlowView as SkillVisualization } from "../skill-editor/FlowView"
 import { TextEditor } from "../editor/TextEditor"
 import { SkillTestPanel } from "./SkillTestPanel"
-import { useSkillCreatorStore } from "../../stores/skill-creator-store"
-import { queryKeys } from "@/lib/query-keys"
+import { useSkillCreatorStore } from "@/stores/workbench-store"
+import { useSkillInfo } from "../skill-editor/skill-info-query"
 
 const EMPTY_MESSAGES: never[] = []
 
@@ -85,16 +83,7 @@ export function SkillCreatorPanel() {
   // 复用左面板的 skill-info 查询缓存，拿到 SKILL 测试 session id。
   // 当左面板切到 "SKILL 测试" tab 时，TextEditor 也跟着切到测试 session
   // 的工作区，文件点击预览才能正确显示。
-  const { data: skillInfo } = useQuery({
-    queryKey: queryKeys.sessions.skillInfo(activeSessionId),
-    queryFn: async () => {
-      const response = await apiFetch(
-        `/api/sessions/${encodeURIComponent(activeSessionId!)}/skill-info`,
-      )
-      return response as { skill_test_session_id?: string | null } | null
-    },
-    enabled: !!activeSessionId,
-  })
+  const { data: skillInfo } = useSkillInfo(activeSessionId)
   const skillTestSessionId = skillInfo?.skill_test_session_id ?? null
   const workspaceSessionId =
     activeWorkspaceTab === "test" && skillTestSessionId ? skillTestSessionId : activeSessionId

@@ -4,6 +4,7 @@ import { ChevronDown, FileText, Folder, FolderTree, Layout, Loader2, Play, Users
 import { useState } from "react"
 import yaml from "js-yaml"
 import { parseSkillFrontmatter } from "./solution-utils"
+import { queryKeys } from "@/lib/query-keys"
 
 interface SolutionYaml {
   id?: string
@@ -27,7 +28,7 @@ function LayoutBadge({ layout }: { layout: string }) {
     default: "bg-blue-500/15 text-blue-400 border-blue-500/25",
     "solution-editor": "bg-purple-500/15 text-purple-400 border-purple-500/25",
   }
-  const cls = colors[layout] || "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))] border-[hsl(var(--border))]"
+  const cls = colors[layout] || "bg-muted text-muted-foreground border-border"
   return (
     <span className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs ${cls}`}>
       <Layout size={10} />
@@ -41,7 +42,7 @@ function ModeBadge({ mode }: { mode: string }) {
     executing: "bg-emerald-500/15 text-emerald-400 border-emerald-500/25",
     planning: "bg-amber-500/15 text-amber-400 border-amber-500/25",
   }
-  const cls = colors[mode] || "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))] border-[hsl(var(--border))]"
+  const cls = colors[mode] || "bg-muted text-muted-foreground border-border"
   return (
     <span className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs ${cls}`}>
       <Play size={10} />
@@ -57,7 +58,7 @@ function SectionCard({ title, icon: Icon, color, children }: {
   children: React.ReactNode
 }) {
   return (
-    <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4">
+    <div className="rounded-lg border border-border bg-card p-4">
       <h3 className={`mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.12em] ${color}`}>
         <Icon size={13} />
         {title}
@@ -79,7 +80,7 @@ type SolutionTreeNode = {
 
 function useSolutionTree(sessionId: string | undefined, rootDir = "solution_name") {
   const rootQuery = useQuery({
-    queryKey: ["solution-tree", sessionId, rootDir],
+    queryKey: queryKeys.solutionEditor.tree(sessionId, rootDir),
     queryFn: async () => {
       if (!sessionId) return [] as LsEntry[]
       return await apiFetch<LsEntry[]>(
@@ -91,7 +92,7 @@ function useSolutionTree(sessionId: string | undefined, rootDir = "solution_name
 
   const subDirs = (rootQuery.data ?? []).filter((e) => e.is_dir).map((e) => e.name)
   const skillsQuery = useQuery({
-    queryKey: ["solution-tree", sessionId, rootDir, "skills"],
+    queryKey: queryKeys.solutionEditor.tree(sessionId, rootDir, "skills"),
     queryFn: async () => {
       if (!sessionId) return [] as LsEntry[]
       return await apiFetch<LsEntry[]>(
@@ -101,7 +102,7 @@ function useSolutionTree(sessionId: string | undefined, rootDir = "solution_name
     enabled: !!sessionId && subDirs.includes("skills"),
   })
   const rolesQuery = useQuery({
-    queryKey: ["solution-tree", sessionId, rootDir, "roles"],
+    queryKey: queryKeys.solutionEditor.tree(sessionId, rootDir, "roles"),
     queryFn: async () => {
       if (!sessionId) return [] as LsEntry[]
       return await apiFetch<LsEntry[]>(
@@ -160,7 +161,7 @@ function TreeNodeView({ node, depth = 0 }: { node: SolutionTreeNode; depth?: num
     if (n.endsWith(".md") || n.endsWith(".md.j2") || n.endsWith(".j2")) return "text-cyan-400"
     if (n.endsWith(".json")) return "text-amber-400"
     if (n.endsWith(".sh")) return "text-pink-400"
-    return "text-[hsl(var(--muted-foreground))]"
+    return "text-muted-foreground"
   }
 
   const displayName = node.name.replace(/\/$/, "")
@@ -168,7 +169,7 @@ function TreeNodeView({ node, depth = 0 }: { node: SolutionTreeNode; depth?: num
   return (
     <>
       <div
-        className="flex items-center gap-1 cursor-pointer hover:bg-[hsl(var(--muted))]/50 rounded px-1 py-0.5"
+        className="flex items-center gap-1 cursor-pointer hover:bg-muted/50 rounded px-1 py-0.5"
         style={{ paddingLeft: `${depth * 24}px` }}
         onClick={() => { if (hasChildren) setCollapsed((v) => !v) }}
         onKeyDown={(e) => { if (e.key === "Enter" && hasChildren) setCollapsed((v) => !v) }}
@@ -178,7 +179,7 @@ function TreeNodeView({ node, depth = 0 }: { node: SolutionTreeNode; depth?: num
         {hasChildren ? (
           <ChevronDown
             size={11}
-            className={`shrink-0 text-[hsl(var(--muted-foreground))] transition-transform ${collapsed ? "-rotate-90" : ""}`}
+            className={`shrink-0 text-muted-foreground transition-transform ${collapsed ? "-rotate-90" : ""}`}
           />
         ) : (
           <span className="inline-block w-[11px]" />
@@ -208,7 +209,7 @@ export function SolutionVisualization({ sessionId }: SolutionVisualizationProps)
   const [expandedRoles, setExpandedRoles] = useState<Set<string>>(new Set())
 
   const { data: solutionYamlContent, isLoading: yamlLoading } = useQuery({
-    queryKey: ["solution-visualization", sessionId, "solution-yaml"],
+    queryKey: queryKeys.solutionEditor.visualization(sessionId, "solution-yaml"),
     queryFn: async () => {
       try {
         return await apiFetchText(
@@ -237,7 +238,7 @@ export function SolutionVisualization({ sessionId }: SolutionVisualizationProps)
   // 即使 Solution 没在 solution.yaml 显式声明 roles，也要探测磁盘上有没有 roles/default/AGENTS.md.j2
   // （兼容"老 Solution"或单角色 default 场景，不在角色定义里漏掉）
   const { data: rolesData, isLoading: rolesLoading } = useQuery({
-    queryKey: ["solution-visualization", sessionId, "roles-agents"],
+    queryKey: queryKeys.solutionEditor.visualization(sessionId, "roles-agents"),
     queryFn: async () => {
       const declaredRoles =
         parsedYaml?.roles && Array.isArray(parsedYaml.roles) && parsedYaml.roles.length > 0
@@ -270,7 +271,7 @@ export function SolutionVisualization({ sessionId }: SolutionVisualizationProps)
   // 技能概览数据：列出 solution_name/skills/ 下每个 skill 的目录 + frontmatter
   // 用于在角色定义和 solution.yaml 之间展示「这个 Solution 提供了哪些能力」
   const { data: skillsOverview, isLoading: skillsLoading } = useQuery({
-    queryKey: ["solution-visualization", sessionId, "skills-overview"],
+    queryKey: queryKeys.solutionEditor.visualization(sessionId, "skills-overview"),
     queryFn: async () => {
       const entries = await apiFetch<Array<{ name: string; is_dir: boolean }>>(
         `/api/sessions/${encodeURIComponent(sessionId)}/ls/solution_name/skills`,
@@ -317,7 +318,7 @@ export function SolutionVisualization({ sessionId }: SolutionVisualizationProps)
   if (isLoading) {
     return (
       <div className="flex h-full items-center justify-center p-8">
-        <Loader2 className="animate-spin text-[hsl(var(--muted-foreground))]" size={20} />
+        <Loader2 className="animate-spin text-muted-foreground" size={20} />
       </div>
     )
   }
@@ -325,12 +326,12 @@ export function SolutionVisualization({ sessionId }: SolutionVisualizationProps)
   if (!parsedYaml) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
-        <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]">
+        <div className="flex h-10 w-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
           <FileText size={18} />
         </div>
         <div>
-          <p className="text-sm font-medium text-[hsl(var(--foreground))]">solution.yaml 还未创建</p>
-          <p className="mt-1 max-w-xs text-xs text-[hsl(var(--muted-foreground))]">
+          <p className="text-sm font-medium text-foreground">solution.yaml 还未创建</p>
+          <p className="mt-1 max-w-xs text-xs text-muted-foreground">
             在对话里告诉助手你的需求创建 Solution
           </p>
         </div>
@@ -344,26 +345,26 @@ export function SolutionVisualization({ sessionId }: SolutionVisualizationProps)
     <div className="h-full min-h-0 overflow-y-auto p-4">
       <div className="mx-auto max-w-2xl space-y-4">
         {/* Header card */}
-        <div className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 shadow-sm">
+        <div className="rounded-xl border border-border bg-card p-5 shadow-sm">
           <div className="flex items-start gap-4">
             <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-purple-500/15 text-purple-400">
               <Layout size={22} />
             </div>
             <div className="min-w-0 flex-1">
-              <h1 className="text-lg font-semibold text-[hsl(var(--foreground))]">
+              <h1 className="text-lg font-semibold text-foreground">
                 {parsedYaml.name || parsedYaml.id || "未命名 Solution"}
               </h1>
               {parsedYaml.description && (
-                <p className="mt-1 text-sm text-[hsl(var(--muted-foreground))]">{parsedYaml.description}</p>
+                <p className="mt-1 text-sm text-muted-foreground">{parsedYaml.description}</p>
               )}
               <div className="mt-3 flex flex-wrap gap-2">
                 {parsedYaml.id && (
-                  <span className="rounded-md bg-[hsl(var(--muted))] px-2 py-0.5 text-xs text-[hsl(var(--muted-foreground))]">
+                  <span className="rounded-md bg-muted px-2 py-0.5 text-xs text-muted-foreground">
                     {parsedYaml.id}
                   </span>
                 )}
                 {parsedYaml.version && (
-                  <span className="rounded-md bg-[hsl(var(--muted))] px-2 py-0.5 text-xs text-[hsl(var(--muted-foreground))]">
+                  <span className="rounded-md bg-muted px-2 py-0.5 text-xs text-muted-foreground">
                     v{parsedYaml.version}
                   </span>
                 )}
@@ -376,7 +377,7 @@ export function SolutionVisualization({ sessionId }: SolutionVisualizationProps)
 
         {/* 1. solution.yaml */}
         <SectionCard title="solution.yaml" icon={FileText} color="text-purple-400">
-          <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded-lg bg-[hsl(var(--muted))] p-3 font-mono text-xs leading-5 text-[hsl(var(--foreground))]">
+          <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded-lg bg-muted p-3 font-mono text-xs leading-5 text-foreground">
             {solutionYamlContent}
           </pre>
         </SectionCard>
@@ -398,7 +399,7 @@ export function SolutionVisualization({ sessionId }: SolutionVisualizationProps)
                       <Users size={13} />
                     </div>
                     <div className="min-w-0 flex-1">
-                      <span className="text-sm font-medium text-[hsl(var(--foreground))]">{role}</span>
+                      <span className="text-sm font-medium text-foreground">{role}</span>
                       {roleAgents?.content ? (
                         <span className="ml-2 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-400">
                           已配置提示词
@@ -411,17 +412,17 @@ export function SolutionVisualization({ sessionId }: SolutionVisualizationProps)
                     </div>
                     <ChevronDown
                       size={14}
-                      className={`shrink-0 text-[hsl(var(--muted-foreground))] transition-transform ${isExpanded ? "rotate-180" : ""}`}
+                      className={`shrink-0 text-muted-foreground transition-transform ${isExpanded ? "rotate-180" : ""}`}
                     />
                   </button>
                   {isExpanded && (
                     <div className="border-t border-blue-500/10 px-3 pb-3 pt-2">
                       {roleAgents?.content ? (
-                        <pre className="max-h-96 overflow-auto whitespace-pre-wrap rounded-lg bg-[hsl(var(--muted))] p-3 font-mono text-xs leading-5 text-[hsl(var(--foreground))]">
+                        <pre className="max-h-96 overflow-auto whitespace-pre-wrap rounded-lg bg-muted p-3 font-mono text-xs leading-5 text-foreground">
                           {roleAgents.content}
                         </pre>
                       ) : (
-                        <p className="text-xs text-[hsl(var(--muted-foreground))]">
+                        <p className="text-xs text-muted-foreground">
                           该角色暂无 AGENTS.md 提示词配置
                         </p>
                       )}
@@ -451,7 +452,7 @@ export function SolutionVisualization({ sessionId }: SolutionVisualizationProps)
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
-                      <span className="truncate text-xs font-medium text-[hsl(var(--foreground))]">
+                      <span className="truncate text-xs font-medium text-foreground">
                         {s.name}
                       </span>
                       {s.source === "imported" && (
@@ -466,11 +467,11 @@ export function SolutionVisualization({ sessionId }: SolutionVisualizationProps)
                       )}
                     </div>
                     {s.description ? (
-                      <p className="mt-0.5 line-clamp-2 text-[11px] leading-relaxed text-[hsl(var(--muted-foreground))]">
+                      <p className="mt-0.5 line-clamp-2 text-[11px] leading-relaxed text-muted-foreground">
                         {s.description}
                       </p>
                     ) : (
-                      <p className="mt-0.5 text-[11px] italic text-[hsl(var(--muted-foreground))]/60">
+                      <p className="mt-0.5 text-[11px] italic text-muted-foreground/60">
                         暂无 description
                       </p>
                     )}
@@ -479,7 +480,7 @@ export function SolutionVisualization({ sessionId }: SolutionVisualizationProps)
               ))}
             </div>
           ) : (
-            <p className="text-xs text-[hsl(var(--muted-foreground))]">
+            <p className="text-xs text-muted-foreground">
               当前 Solution 没有内置 skill（写到 <code className="text-amber-400">solution_name/skills/&lt;id&gt;/SKILL.md</code> 后会自动出现）
             </p>
           )}
@@ -487,14 +488,14 @@ export function SolutionVisualization({ sessionId }: SolutionVisualizationProps)
 
         {/* 4. 目录结构 */}
         <SectionCard title="目录结构" icon={FolderTree} color="text-emerald-400">
-          <div className="rounded-lg bg-[hsl(var(--muted))] p-3 font-mono text-xs leading-6">
+          <div className="rounded-lg bg-muted p-3 font-mono text-xs leading-6">
             {solutionTree.isLoading ? (
-              <div className="flex items-center gap-2 text-[hsl(var(--muted-foreground))]">
+              <div className="flex items-center gap-2 text-muted-foreground">
                 <Loader2 className="animate-spin" size={12} />
                 加载目录结构…
               </div>
             ) : solutionTree.isEmpty ? (
-              <p className="text-[hsl(var(--muted-foreground))]">solution_name 目录为空</p>
+              <p className="text-muted-foreground">solution_name 目录为空</p>
             ) : (
               <TreeNodeView node={solutionTree.node} />
             )}

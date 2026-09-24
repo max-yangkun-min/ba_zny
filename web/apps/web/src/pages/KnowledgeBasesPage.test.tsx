@@ -55,7 +55,7 @@ describe("知识库页", () => {
     expect(html).toContain("私有")
     expect(html).toContain("暂无描述")
     expect(html).toContain("18/18 份文档已索引")
-    expect(html).toContain("公开")
+    expect(html).toContain("已上架")
     expect(html).toContain("4 份文档")
   })
 

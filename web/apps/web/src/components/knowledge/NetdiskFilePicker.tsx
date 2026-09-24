@@ -11,6 +11,7 @@ import {
   DialogTitle,
 } from "@blade-hq/ui/composites/dialog"
 import { cn } from "@/lib/utils"
+import { queryKeys } from "@/lib/query-keys"
 
 /** bh from-bos 单次导入上限（FromBosIn.paths max_length），超选直接禁掉勾选框。 */
 const MAX_PICK = 50
@@ -65,7 +66,7 @@ export function NetdiskFilePicker({
   }, [open])
 
   const listing = useQuery({
-    queryKey: ["registry", "kb-netdisk", path],
+    queryKey: queryKeys.knowledge.netdisk(path),
     queryFn: () => knowledgeApi.listNetdiskFiles(path),
     enabled: open,
     staleTime: 30_000,
@@ -102,18 +103,18 @@ export function NetdiskFilePicker({
       }}
     >
       <DialogContent className="max-w-lg gap-0 p-0">
-        <DialogHeader className="border-b border-[hsl(var(--border))] px-6 py-4">
+        <DialogHeader className="border-b border-border px-6 py-4">
           <DialogTitle className="text-[15px]">从网盘选择</DialogTitle>
           <DialogDescription className="text-[12px]">
             勾选文件或整个文件夹加入知识库；导入的是当前内容的副本，网盘里后续的修改要在详情页点「从网盘刷新」才会同步
           </DialogDescription>
         </DialogHeader>
 
-        <div className="flex flex-wrap items-center gap-0.5 border-b border-[hsl(var(--border))] px-6 py-2 text-[12px]">
+        <div className="flex flex-wrap items-center gap-0.5 border-b border-border px-6 py-2 text-[12px]">
           {crumbs(path).map((crumb, index, all) => (
             <span key={crumb.path || "root"} className="flex items-center gap-0.5">
               {index > 0 ? (
-                <ChevronRight size={11} className="text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
+                <ChevronRight size={11} className="text-muted-foreground" aria-hidden="true" />
               ) : null}
               <button
                 type="button"
@@ -121,8 +122,8 @@ export function NetdiskFilePicker({
                 className={cn(
                   "rounded px-1 py-0.5",
                   index === all.length - 1
-                    ? "font-medium text-[hsl(var(--foreground))]"
-                    : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]",
+                    ? "font-medium text-foreground"
+                    : "text-muted-foreground hover:text-foreground",
                 )}
               >
                 {crumb.label}
@@ -133,20 +134,20 @@ export function NetdiskFilePicker({
 
         <div className="h-[300px] overflow-y-auto px-3 py-2">
           {listing.isPending ? (
-            <p className="py-10 text-center text-sm text-[hsl(var(--muted-foreground))]">加载中…</p>
+            <p className="py-10 text-center text-sm text-muted-foreground">加载中…</p>
           ) : listing.isError ? (
-            <div className="py-10 text-center text-sm text-[hsl(var(--muted-foreground))]">
+            <div className="py-10 text-center text-sm text-muted-foreground">
               <p>网盘暂时无法访问</p>
               <button
                 type="button"
                 onClick={() => void listing.refetch()}
-                className="mt-2 rounded-md border border-[hsl(var(--border))] px-3 py-1 text-[hsl(var(--foreground))]"
+                className="mt-2 rounded-md border border-border px-3 py-1 text-foreground"
               >
                 重试
               </button>
             </div>
           ) : items.length === 0 ? (
-            <p className="py-10 text-center text-sm text-[hsl(var(--muted-foreground))]">
+            <p className="py-10 text-center text-sm text-muted-foreground">
               {/* 目录本身不空、只是里面没有这个库收得了的格式时，别说成"空目录" */}
               {listing.data?.items?.length ? "这个目录里没有可加入的文件" : "这个目录是空的"}
             </p>
@@ -157,7 +158,7 @@ export function NetdiskFilePicker({
               return (
                 <div
                   key={item.path}
-                  className="flex items-center gap-2.5 rounded-md px-2 py-1.5 hover:bg-[hsl(var(--accent))]"
+                  className="flex items-center gap-2.5 rounded-md px-2 py-1.5 hover:bg-accent"
                 >
                   <input
                     type="checkbox"
@@ -165,21 +166,21 @@ export function NetdiskFilePicker({
                     disabled={full}
                     onChange={() => toggle(item)}
                     aria-label={`选择 ${item.name}`}
-                    className="h-4 w-4 shrink-0 accent-[hsl(var(--primary))] disabled:opacity-40"
+                    className="h-4 w-4 shrink-0 accent-primary disabled:opacity-40"
                   />
                   {item.is_dir ? (
                     <Folder size={15} className="shrink-0 text-[hsl(var(--swf-warning))]" aria-hidden="true" />
                   ) : (
-                    <File size={15} className="shrink-0 text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
+                    <File size={15} className="shrink-0 text-muted-foreground" aria-hidden="true" />
                   )}
-                  <span className="min-w-0 flex-1 truncate text-[13px] text-[hsl(var(--foreground))]" title={item.name}>
+                  <span className="min-w-0 flex-1 truncate text-[13px] text-foreground" title={item.name}>
                     {item.name}
                   </span>
                   {item.is_dir ? (
                     <button
                       type="button"
                       onClick={() => setPath(item.path)}
-                      className="shrink-0 rounded px-1.5 py-0.5 text-[12px] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+                      className="shrink-0 rounded px-1.5 py-0.5 text-[12px] text-muted-foreground hover:text-foreground"
                     >
                       进入
                     </button>
@@ -194,8 +195,8 @@ export function NetdiskFilePicker({
           )}
         </div>
 
-        <div className="flex items-center justify-between gap-2 border-t border-[hsl(var(--border))] px-6 py-4">
-          <span className="text-[12px] text-[hsl(var(--muted-foreground))]">
+        <div className="flex items-center justify-between gap-2 border-t border-border px-6 py-4">
+          <span className="text-[12px] text-muted-foreground">
             已选 {picked.length}/{MAX_PICK}
           </span>
           <div className="flex items-center gap-2">
@@ -206,7 +207,7 @@ export function NetdiskFilePicker({
                 reset()
                 onClose()
               }}
-              className="rounded-[10px] border border-[hsl(var(--border))] px-3.5 py-2 text-[13px] text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))] disabled:opacity-50"
+              className="rounded-[10px] border border-border px-3.5 py-2 text-[13px] text-foreground hover:bg-accent disabled:opacity-50"
             >
               取消
             </button>
@@ -214,7 +215,7 @@ export function NetdiskFilePicker({
               type="button"
               disabled={picked.length === 0 || busy}
               onClick={() => onConfirm(picked)}
-              className="flex items-center gap-1.5 rounded-[10px] bg-[hsl(var(--primary))] px-3.5 py-2 text-[13px] text-[hsl(var(--primary-foreground))] disabled:opacity-60"
+              className="flex items-center gap-1.5 rounded-[10px] bg-primary px-3.5 py-2 text-[13px] text-primary-foreground disabled:opacity-60"
             >
               {busy ? <Loader2 size={13} className="animate-spin" aria-hidden="true" /> : null}
               加入知识库

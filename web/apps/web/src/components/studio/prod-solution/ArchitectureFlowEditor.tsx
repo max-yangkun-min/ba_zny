@@ -14,6 +14,14 @@ import {
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
 import type { ArchitectureNode, ArchitecturePayload } from "@/agent"
+import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@blade-hq/ui/composites/select"
 import { Building2, GitBranch, Plus, Trash2, X } from "lucide-react"
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 
@@ -139,17 +147,17 @@ function nextNodeId(nodes: ArchitectureNode[]) {
 
 const ArchitectureNodeView = memo(function ArchitectureNodeView({ data }: { data: ArchitectureNodeData }) {
   return (
-    <div className="h-[108px] w-[220px] rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-sm">
+    <div className="h-[108px] w-[220px] rounded-lg border border-border bg-card shadow-sm">
       <Handle type="target" position={Position.Top} className="opacity-0" />
-      <div className="flex h-[64px] items-center gap-2.5 border-b border-[hsl(var(--border))] px-3">
-        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--muted))]">
+      <div className="flex h-[64px] items-center gap-2.5 border-b border-border px-3">
+        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-muted">
           <Building2 className="h-3.5 w-3.5" />
         </span>
         <div className="min-w-0 flex-1 truncate text-sm font-medium">{data.item.name}</div>
       </div>
       <div className="flex h-[42px] items-center gap-1.5 px-3">
         <button
-          className="inline-flex h-7 w-7 items-center justify-center rounded hover:bg-[hsl(var(--muted))] disabled:opacity-40"
+          className="inline-flex h-7 w-7 items-center justify-center rounded hover:bg-muted disabled:opacity-40"
           disabled={!data.editable}
           onClick={() => data.onAddChild(data.item.id)}
           title="新增下级"
@@ -158,7 +166,7 @@ const ArchitectureNodeView = memo(function ArchitectureNodeView({ data }: { data
           <Plus className="h-4 w-4" />
         </button>
         <button
-          className="inline-flex h-7 w-7 items-center justify-center rounded hover:bg-[hsl(var(--muted))] disabled:opacity-40"
+          className="inline-flex h-7 w-7 items-center justify-center rounded hover:bg-muted disabled:opacity-40"
           disabled={!data.editable}
           onClick={() => data.onManageDashedParents(data.item.id)}
           title="编辑虚线汇报上级"
@@ -308,94 +316,107 @@ function ArchitectureFlowEditorInner({ architecture, editable, onChange }: Archi
         <Controls />
       </ReactFlow>
 
-      {addChildParent ? (
-        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/30 px-4">
-          <div className="w-full max-w-sm rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 shadow-xl">
-            <div className="flex items-center justify-between">
-              <div className="text-sm font-semibold">添加下级</div>
-              <button className="rounded p-1 hover:bg-[hsl(var(--muted))]" onClick={() => setAddChildParentId(null)} type="button">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="mt-3 text-xs text-[hsl(var(--muted-foreground))]">上级：{addChildParent.name}</div>
-            <input
-              className="mt-3 w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
-              value={childName}
-              onChange={(event) => setChildName(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") createChild()
-              }}
-              placeholder="输入下级名称"
-            />
-            <div className="mt-4 flex justify-end gap-2">
-              <button className="rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-sm" onClick={() => setAddChildParentId(null)} type="button">
-                取消
-              </button>
-              <button
-                className="rounded-md bg-[hsl(var(--primary))] px-3 py-1.5 text-sm text-[hsl(var(--primary-foreground))] disabled:opacity-50"
-                disabled={!childName.trim()}
-                onClick={createChild}
-                type="button"
-              >
-                添加
-              </button>
-            </div>
+      <Dialog
+        open={addChildParent !== null}
+        onOpenChange={(open) => {
+          if (!open) setAddChildParentId(null)
+        }}
+      >
+        <DialogContent showCloseButton={false} className="w-full max-w-sm gap-0 rounded-lg p-4 shadow-xl">
+          <div className="flex items-center justify-between">
+            <DialogTitle className="text-sm font-semibold">添加下级</DialogTitle>
+            <button className="rounded p-1 hover:bg-muted" onClick={() => setAddChildParentId(null)} type="button" aria-label="关闭">
+              <X className="h-4 w-4" />
+            </button>
           </div>
-        </div>
-      ) : null}
+          <div className="mt-3 text-xs text-muted-foreground">上级：{addChildParent?.name}</div>
+          <input
+            className="mt-3 w-full rounded-md border border-border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring"
+            value={childName}
+            onChange={(event) => setChildName(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") createChild()
+            }}
+            placeholder="输入下级名称"
+          />
+          <div className="mt-4 flex justify-end gap-2">
+            <button className="rounded-md border border-border px-3 py-1.5 text-sm" onClick={() => setAddChildParentId(null)} type="button">
+              取消
+            </button>
+            <button
+              className="rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground disabled:opacity-50"
+              disabled={!childName.trim()}
+              onClick={createChild}
+              type="button"
+            >
+              添加
+            </button>
+          </div>
+        </DialogContent>
+      </Dialog>
 
-      {managedNode ? (
-        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/30 px-4">
-          <div className="w-full max-w-md rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 shadow-xl">
-            <div className="flex items-center justify-between">
-              <div className="text-sm font-semibold">编辑虚线汇报上级</div>
-              <button className="rounded p-1 hover:bg-[hsl(var(--muted))]" onClick={() => setManageDashedNodeId(null)} type="button">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="mt-3 text-xs text-[hsl(var(--muted-foreground))]">节点：{managedNode.name}</div>
-            <div className="mt-3 flex gap-2">
-              <select
-                className="min-w-0 flex-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-2 text-sm"
-                value={selectedDashedParentId}
-                onChange={(event) => setSelectedDashedParentId(event.target.value)}
-              >
-                <option value="">选择上级</option>
-                {availableDashedParents.map((node) => (
-                  <option key={node.id} value={node.id}>{node.name}</option>
-                ))}
-              </select>
-              <button
-                className="rounded-md bg-[hsl(var(--primary))] px-3 py-2 text-sm text-[hsl(var(--primary-foreground))] disabled:opacity-50"
-                disabled={!selectedDashedParentId}
-                onClick={addDashedParent}
-                type="button"
-              >
-                添加
-              </button>
-            </div>
-            <div className="mt-4 space-y-2">
-              {dashedParents.length > 0 ? dashedParents.map((node) => (
-                <div className="flex items-center justify-between rounded-md border border-[hsl(var(--border))] px-3 py-2 text-sm" key={node.id}>
-                  <span>{node.name}</span>
-                  <button
-                    className="inline-flex h-7 w-7 items-center justify-center rounded text-red-500 hover:bg-red-50"
-                    onClick={() => removeDashedParent(managedNode.id, node.id)}
-                    title="删除"
-                    type="button"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
-                </div>
-              )) : (
-                <div className="rounded-md border border-dashed border-[hsl(var(--border))] px-3 py-4 text-center text-xs text-[hsl(var(--muted-foreground))]">
-                  暂无虚线汇报上级
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      ) : null}
+      <Dialog
+        open={managedNode !== null}
+        onOpenChange={(open) => {
+          if (!open) setManageDashedNodeId(null)
+        }}
+      >
+        <DialogContent showCloseButton={false} className="w-full max-w-md gap-0 rounded-lg p-4 shadow-xl">
+          {managedNode ? (
+            <>
+              <div className="flex items-center justify-between">
+                <DialogTitle className="text-sm font-semibold">编辑虚线汇报上级</DialogTitle>
+                <button className="rounded p-1 hover:bg-muted" onClick={() => setManageDashedNodeId(null)} type="button" aria-label="关闭">
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="mt-3 text-xs text-muted-foreground">节点：{managedNode.name}</div>
+              <div className="mt-3 flex gap-2">
+                <Select
+                  value={selectedDashedParentId}
+                  onValueChange={setSelectedDashedParentId}
+                >
+                  <SelectTrigger className="h-auto min-w-0 flex-1 rounded-md border-border bg-background px-2 py-2 text-sm">
+                    <SelectValue placeholder="选择上级" />
+                  </SelectTrigger>
+                  <SelectContent position="popper">
+                    {availableDashedParents.map((node) => (
+                      <SelectItem key={node.id} value={node.id}>{node.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <button
+                  className="rounded-md bg-primary px-3 py-2 text-sm text-primary-foreground disabled:opacity-50"
+                  disabled={!selectedDashedParentId}
+                  onClick={addDashedParent}
+                  type="button"
+                >
+                  添加
+                </button>
+              </div>
+              <div className="mt-4 space-y-2">
+                {dashedParents.length > 0 ? dashedParents.map((node) => (
+                  <div className="flex items-center justify-between rounded-md border border-border px-3 py-2 text-sm" key={node.id}>
+                    <span>{node.name}</span>
+                    <button
+                      className="inline-flex h-7 w-7 items-center justify-center rounded text-red-500 hover:bg-red-50"
+                      onClick={() => removeDashedParent(managedNode.id, node.id)}
+                      title="删除"
+                      type="button"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                )) : (
+                  <div className="rounded-md border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground">
+                    暂无虚线汇报上级
+                  </div>
+                )}
+              </div>
+            </>
+          ) : null}
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

@@ -1,5 +1,4 @@
-import { apiFetch, skillDisplayName, type ResourceBase } from "@/agent"
-import { useQuery } from "@tanstack/react-query"
+import { skillDisplayName, type ResourceBase } from "@/agent"
 import { ArrowUpRight, BookOpen, Database, Loader2, Settings, Wrench } from "lucide-react"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { SkillVisualization } from "../editor/SkillVisualization"
@@ -17,36 +16,7 @@ import {
   type XYPosition,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
-import { queryKeys } from "@/lib/query-keys"
-
-type SkillInfoResourceItem = {
-  id?: string | number
-  name?: string
-  description?: string
-  type?: string
-  subtype?: string
-  driver?: string
-  base_url?: string
-  kg_name?: string
-  provider_type?: string
-  config?: Record<string, unknown>
-  tags?: string[] | string
-  [key: string]: unknown
-}
-
-type SkillInfoResponse = {
-  skill_id?: string | null
-  display_name?: string | null
-  description?: string | null
-  skill_md?: string
-  resources?: {
-    datasource?: SkillInfoResourceItem[]
-    knowledge?: SkillInfoResourceItem[]
-    tools?: SkillInfoResourceItem[]
-    agent?: SkillInfoResourceItem[]
-    [key: string]: SkillInfoResourceItem[] | undefined
-  }
-}
+import { type SkillInfoResourceItem, useSkillInfo } from "./skill-info-query"
 
 type ResourceCategory = "datasource" | "knowledge" | "tools" | "agent" | "env"
 type NormalizedResourceType = "data" | "knowledge" | "tools" | "agent" | "env"
@@ -169,14 +139,7 @@ type DraggedResourcePayload = {
 }
 
 export function FlowView({ sessionId, onSelectResource }: FlowViewProps) {
-  const { data: skillInfo, isLoading, error } = useQuery({
-    queryKey: queryKeys.sessions.skillInfo(sessionId),
-    queryFn: async () => {
-      const response = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/skill-info`)
-      return response as SkillInfoResponse
-    },
-    enabled: !!sessionId,
-  })
+  const { data: skillInfo, isLoading, error } = useSkillInfo(sessionId)
 
   const resources = useMemo(() => {
     const source = skillInfo?.resources ?? {}
@@ -347,7 +310,7 @@ export function FlowView({ sessionId, onSelectResource }: FlowViewProps) {
 
   if (isLoading) {
     return (
-      <div className="flex h-full items-center justify-center bg-[hsl(var(--secondary))] text-[hsl(var(--muted-foreground))]">
+      <div className="flex h-full items-center justify-center bg-secondary text-muted-foreground">
         <Loader2 className="h-4 w-4 animate-spin" />
       </div>
     )
@@ -355,14 +318,14 @@ export function FlowView({ sessionId, onSelectResource }: FlowViewProps) {
 
   if (error) {
     return (
-      <div className="flex h-full items-center justify-center bg-[hsl(var(--secondary))] px-4 text-sm text-[hsl(var(--destructive))]">
+      <div className="flex h-full items-center justify-center bg-secondary px-4 text-sm text-destructive">
         加载技能资源失败
       </div>
     )
   }
 
   return (
-    <div className="h-full min-h-0 overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[linear-gradient(160deg,hsl(var(--background)),hsl(var(--muted)))]">
+    <div className="h-full min-h-0 overflow-hidden rounded-xl border border-border bg-[linear-gradient(160deg,hsl(var(--background)),hsl(var(--muted)))]">
       <ReactFlowProvider>
         <FlowCanvas
           nodes={nodes}
@@ -490,7 +453,7 @@ const nodeTypes: NodeTypes = {
 function SkillNode({ data }: NodeProps<SkillNode>) {
   return (
     <div
-      className="relative flex w-[540px] flex-col rounded-[16px] border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-2 text-[hsl(var(--foreground))] shadow-xl"
+      className="relative flex w-[540px] flex-col rounded-[16px] border border-border bg-card p-2 text-foreground shadow-xl"
     >
       <SkillVisualization sessionId={data.sessionId} hideResources allowCanvasWheel />
     </div>
@@ -503,25 +466,25 @@ function ResourceNode({ data }: NodeProps<ResourceNode>) {
   return (
     <button
       type="button"
-      className={`group relative w-56 rounded-xl border bg-[hsl(var(--card))]/80 px-3.5 py-3 text-left transition-all ${
+      className={`group relative w-56 rounded-xl border bg-card/80 px-3.5 py-3 text-left transition-all ${
         style.color.border
-      } ${style.color.glow} hover:border-[hsl(var(--ring))] hover:bg-[hsl(var(--card))]`}
+      } ${style.color.glow} hover:border-ring hover:bg-card`}
     >
       <div className="flex items-center gap-2">
         <span className={`inline-flex h-7 w-7 items-center justify-center rounded-full ${style.color.badge}`}>
           <style.icon size={14} className={style.color.badgeText} />
         </span>
-        <span className="truncate text-xs uppercase tracking-[0.14em] text-[hsl(var(--muted-foreground))]">
+        <span className="truncate text-xs uppercase tracking-[0.14em] text-muted-foreground">
           {data.categoryLabel}
         </span>
       </div>
-      <div className="mt-2 text-sm font-semibold text-[hsl(var(--foreground))]">{data.name}</div>
+      <div className="mt-2 text-sm font-semibold text-foreground">{data.name}</div>
       <div className="mt-2 space-y-1">
         {data.summary.length === 0 ? (
-          <p className="text-xs text-[hsl(var(--muted-foreground))]">无可展示配置</p>
+          <p className="text-xs text-muted-foreground">无可展示配置</p>
         ) : (
           data.summary.map((line) => (
-            <p key={line} className="max-w-52 truncate text-xs text-[hsl(var(--muted-foreground))]">
+            <p key={line} className="max-w-52 truncate text-xs text-muted-foreground">
               {line}
             </p>
           ))

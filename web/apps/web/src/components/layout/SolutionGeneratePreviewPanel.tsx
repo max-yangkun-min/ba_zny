@@ -8,7 +8,8 @@ import {
 } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import { useEffect, useRef, useState } from "react"
-import { useSolutionGenerateStore } from "../../stores/solution-generate-store"
+import { useSolutionGenerateStore } from "@/stores/workbench-store"
+import { queryKeys } from "@/lib/query-keys"
 
 const PREVIEW_CANVAS_WIDTH = 1920
 const PREVIEW_CANVAS_HEIGHT = 1080
@@ -20,12 +21,12 @@ type SolutionInfo = {
 export function SolutionGeneratePreviewPanel({ editorSessionId }: { editorSessionId: string }) {
   const frameRef = useRef<HTMLDivElement | null>(null)
   const [scale, setScale] = useState(1)
-  const storedTestSessionId = useSolutionGenerateStore((state) => state.solutionTestSessionId)
-  const setSolutionTestSessionId = useSolutionGenerateStore((state) => state.setSolutionTestSessionId)
+  const storedTestSessionId = useSolutionGenerateStore((state) => state.testSessionId)
+  const setTestSessionId = useSolutionGenerateStore((state) => state.setTestSessionId)
   const testSessionResetVersion = useSolutionGenerateStore((state) => state.testSessionResetVersion)
 
   const solutionInfoQuery = useQuery({
-    queryKey: ["sessions", editorSessionId, "solution-info"],
+    queryKey: queryKeys.sessions.solutionInfo(editorSessionId),
     queryFn: async () =>
       (await apiFetch(
         `/api/sessions/${encodeURIComponent(editorSessionId)}/solution-info`,
@@ -39,9 +40,9 @@ export function SolutionGeneratePreviewPanel({ editorSessionId }: { editorSessio
   useEffect(() => {
     const backendTestSessionId = solutionInfoQuery.data?.solution_test_session_id
     if (backendTestSessionId && backendTestSessionId !== storedTestSessionId) {
-      setSolutionTestSessionId(backendTestSessionId)
+      setTestSessionId(backendTestSessionId)
     }
-  }, [solutionInfoQuery.data?.solution_test_session_id, setSolutionTestSessionId, storedTestSessionId])
+  }, [solutionInfoQuery.data?.solution_test_session_id, setTestSessionId, storedTestSessionId])
 
   const testSessionAttachRef = useRef<string | null>(null)
   const resetVersionRef = useRef(testSessionResetVersion)

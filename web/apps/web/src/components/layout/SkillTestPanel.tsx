@@ -1,6 +1,7 @@
 import { apiFetch, useSessionStore } from "@/agent"
 import { useQueryClient } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
+import { skillInfoQueryOptions } from "@/components/skill-editor/skill-info-query"
 import { queryKeys } from "@/lib/query-keys"
 
 export function SkillTestPanel() {
@@ -22,12 +23,10 @@ export function SkillTestPanel() {
       setError(null)
 
       try {
-        // Get skill info including test session id
-        const skillInfo = (await apiFetch(
-          `/api/sessions/${encodeURIComponent(activeSessionId)}/skill-info`
-        )) as { skill_test_session_id?: string }
+        // 读 skill-info 里的测试会话 ID：与左侧面板共用缓存，新鲜时不再发请求。
+        const skillInfo = await queryClient.fetchQuery(skillInfoQueryOptions(activeSessionId))
 
-        let currentTestSessionId = skillInfo.skill_test_session_id
+        let currentTestSessionId = skillInfo?.skill_test_session_id ?? undefined
         let wasJustCreated = false
 
         // If test session doesn't exist, create one

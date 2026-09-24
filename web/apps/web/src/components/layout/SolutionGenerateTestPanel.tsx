@@ -2,7 +2,8 @@ import { apiFetch, useSessionStore } from "@/agent"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { FlaskConical, Loader2, RefreshCw, AlertCircle, CheckCircle2, ChevronDown, ChevronRight, User, BookOpen, MessageSquare, FileText, Download, Tag, Maximize2 } from "lucide-react"
 import { useEffect, useState, useCallback } from "react"
-import { useSolutionGenerateStore } from "../../stores/solution-generate-store"
+import { useSolutionGenerateStore } from "@/stores/workbench-store"
+import { queryKeys } from "@/lib/query-keys"
 import { SolutionGeneratePreviewPanel } from "./SolutionGeneratePreviewPanel"
 
 type SkillMeta = {
@@ -53,16 +54,16 @@ export function SkillTestPanel({
   const effectiveSessionId = editorSessionId ?? globalActiveSessionId
   const queryClient = useQueryClient()
 
-  const solutionTestSessionId = useSolutionGenerateStore((s) => s.solutionTestSessionId)
-  const setSolutionTestSessionId = useSolutionGenerateStore((s) => s.setSolutionTestSessionId)
+  const testSessionId = useSolutionGenerateStore((s) => s.testSessionId)
+  const setTestSessionId = useSolutionGenerateStore((s) => s.setTestSessionId)
   const incrementTestSessionResetVersion = useSolutionGenerateStore(
-    (s) => s.incrementTestSessionResetVersion,
+    (s) => s.resetTestSession,
   )
   const testSessionResetVersion = useSolutionGenerateStore((s) => s.testSessionResetVersion)
 
   // 拉 solution-info: roles + 已有 test session id
   const { data: solutionInfo } = useQuery({
-    queryKey: ["sessions", effectiveSessionId, "solution-info"],
+    queryKey: queryKeys.sessions.solutionInfo(effectiveSessionId),
     queryFn: async () => {
       return (await apiFetch(
         `/api/sessions/${encodeURIComponent(effectiveSessionId!)}/solution-info`,
@@ -109,7 +110,7 @@ export function SkillTestPanel({
   // 当前展开详情的角色 id（单选，多角色列表里只允许同时展开一个）
   const [expandedRoleId, setExpandedRoleId] = useState<string | null>(null)
 
-  const currentTestSessionId = solutionTestSessionId || solutionInfo?.solution_test_session_id || null
+  const currentTestSessionId = testSessionId || solutionInfo?.solution_test_session_id || null
   const hasTestSession = !!currentTestSessionId
   const isInTestMode = hasTestSession
   const selectedRole = roles.find((r) => r.id === selectedRoleId) ?? null
@@ -146,17 +147,17 @@ export function SkillTestPanel({
           body: JSON.stringify({ biz_role_id: roleId }),
         },
       )) as { test_session_id: string }
-      setSolutionTestSessionId(result.test_session_id)
+      setTestSessionId(result.test_session_id)
       // 让 solution-info 重新拉,这样"已有 test session id"会被后端填上
       queryClient.invalidateQueries({
-        queryKey: ["sessions", effectiveSessionId, "solution-info"],
+        queryKey: queryKeys.sessions.solutionInfo(effectiveSessionId),
       })
     } catch (err) {
       setError(err instanceof Error ? err.message : "开启新对话失败")
     } finally {
       setIsLoading(false)
     }
-  }, [effectiveSessionId, queryClient, resolveEffectiveRoleId, setSolutionTestSessionId])
+  }, [effectiveSessionId, queryClient, resolveEffectiveRoleId, setTestSessionId])
 
   useEffect(() => {
     if (autoStarted || hasTestSession || isLoading) return

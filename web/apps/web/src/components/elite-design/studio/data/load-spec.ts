@@ -110,6 +110,13 @@ async function hydrateHtmlAssets(
   return next
 }
 
+const incompleteSpecs = new WeakSet<ProductSpec>()
+
+/** loadSpecFromSession 的结果是否完整：每屏 HTML 与引用的资源都拉到了。 */
+export function isSpecComplete(spec: ProductSpec): boolean {
+  return !incompleteSpecs.has(spec)
+}
+
 // 从会话工作区读取 product-spec/spec.json（若已生成），并把每屏独立的 html 文件内容拉回来填入。
 // 所有后端请求都走带 bearer token 的 apiFetchResponse（不能用裸 fetch，否则会丢 token）。
 export async function loadSpecFromSession(
@@ -142,6 +149,12 @@ export async function loadSpecFromSession(
     // 非空但残缺的 spec。中止后必须整体判为失败轮返回 null，否则调用方会把残缺
     // 快照当成一次成功更新去渲染、甚至判为稳定（issue #2151 review）。
     if (signal?.aborted) return null
+    // 有屏幕 HTML 或引用资源没拉到（瞬时失败或文件缺失）：结果照常返回渲染，但记为残缺，
+    // 调用方据此有限次重试（见 spec-loader.ts）。
+    const assets = await Promise.all(assetCache.values())
+    if (spec.screens.some((s) => s.file && !s.html) || assets.some((content) => content === null)) {
+      incompleteSpecs.add(spec)
+    }
     return spec
   } catch {
     return null

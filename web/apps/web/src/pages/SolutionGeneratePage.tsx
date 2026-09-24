@@ -241,13 +241,13 @@ export function SolutionGenerateWorkspace({
 
   if (!sessionId) {
     return (
-      <div className="studio flex h-screen items-center justify-center bg-[hsl(var(--background))]">
+      <div className="studio flex h-screen items-center justify-center bg-background">
         <div className="text-center">
           <p className="text-lg font-medium mb-4">Missing session parameter</p>
           <button
             type="button"
             onClick={() => setLocation("/chat")}
-            className="rounded px-4 py-2 bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-colors duration-[120ms] ease-out hover:bg-[hsl(var(--swf-primary-hover))]"
+            className="rounded px-4 py-2 bg-primary text-primary-foreground transition-colors duration-[120ms] ease-out hover:bg-[hsl(var(--swf-primary-hover))]"
           >
             Back to home
           </button>
@@ -259,7 +259,7 @@ export function SolutionGenerateWorkspace({
   // In embed mode, only show center panel
   if (embedMode) {
     return (
-      <div className="studio flex h-screen flex-col bg-[hsl(var(--background))]">
+      <div className="studio flex h-screen flex-col bg-background">
         <div className="min-h-0 flex-1">
           <CenterPanel
             renderAttachments={renderAttachments}
@@ -271,7 +271,7 @@ export function SolutionGenerateWorkspace({
   }
 
   return (
-    <div className="studio flex h-screen flex-col bg-[hsl(var(--background))]">
+    <div className="studio flex h-screen flex-col bg-background">
       <GlobalHeader />
       <div className="min-h-0 flex-1">
         <PanelGroup direction="horizontal" className="h-full">

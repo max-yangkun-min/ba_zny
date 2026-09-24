@@ -2,6 +2,7 @@ import type { SolutionAppUiConfig } from "@/agent"
 import { sessionsApi, solutionsApi } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import { useMemo } from "react"
+import { queryKeys } from "@/lib/query-keys"
 import { Redirect, useParams, useSearch } from "wouter"
 import { SolutionAppList } from "./SolutionAppList"
 import { SolutionAppCreate } from "./SolutionAppCreate"
@@ -80,7 +81,7 @@ function SolutionAppPage({ solutionId, page }: { solutionId: string; page: "list
     sourceSession?.solution_ref,
   )
   const { data: uiConfigRaw, isLoading } = useQuery({
-    queryKey: ["solution-ui-config", solutionId, sourceSessionId],
+    queryKey: queryKeys.solutionApps.uiConfig(solutionId, sourceSessionId),
     queryFn: async () => {
       try {
         let text: string

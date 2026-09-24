@@ -8,16 +8,19 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { FlaskConical, Hammer } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { WorkspaceFilesPanel } from "../workspace/WorkspaceFilesPanel"
-import { useSolutionGenerateStore } from "../../stores/solution-generate-store"
+import { type WorkbenchTab, useSolutionGenerateStore } from "@/stores/workbench-store"
 import { SolutionAddResourceDialog } from "./SolutionAddResourceDialog"
 import { SolutionHeader } from "./SolutionHeader"
 import {
   buildResourceConfigPayload,
   type ResourceCategoryConfig,
   type ResourceItem,
-  type SkillInfoResources,
 } from "./solution-utils"
 import { queryKeys } from "@/lib/query-keys"
+import { solutionInfoQueryOptions } from "./solution-info-query"
+import { useSkillInfo } from "../skill-editor/skill-info-query"
+import { ToggleGroup as ToggleGroupPrimitive } from "radix-ui"
+import { toast } from "sonner"
 
 type SolutionLeftPanelProps = {
   sessionId: string
@@ -31,28 +34,9 @@ export function SolutionLeftPanel({ sessionId }: SolutionLeftPanelProps) {
   const [addingResource, setAddingResource] = useState(false)
   const queryClient = useQueryClient()
 
-  // Fetch skill-info to check which resources are already added
-  const { data: skillInfo } = useQuery({
-    queryKey: queryKeys.sessions.skillInfo(sessionId),
-    queryFn: async () => {
-      const response = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/skill-info`)
-      return response as {
-        resources?: SkillInfoResources
-        skill_test_session_id?: string | null
-      } | null
-    },
-  })
-
-  // Fetch solution-info to get solution test session id (for the solution_generate flow)
-  const { data: solutionInfo } = useQuery({
-    queryKey: ["sessions", sessionId, "solution-info"],
-    queryFn: async () => {
-      const response = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/solution-info`)
-      return response as {
-        solution_test_session_id?: string | null
-      } | null
-    },
-  })
+  // skill-info 里的 SKILL 测试会话；solution-info 里的 Solution 测试会话（solution_generate 场景）
+  const { data: skillInfo } = useSkillInfo(sessionId)
+  const { data: solutionInfo } = useQuery(solutionInfoQueryOptions(sessionId))
 
   const skillTestSessionId = skillInfo?.skill_test_session_id ?? null
   const solutionTestSessionId = solutionInfo?.solution_test_session_id ?? null
@@ -60,22 +44,22 @@ export function SolutionLeftPanel({ sessionId }: SolutionLeftPanelProps) {
   const testSessionId = solutionTestSessionId || skillTestSessionId
   const activeWorkspaceTab = useSolutionGenerateStore((s) => s.activeWorkspaceTab)
   const setActiveWorkspaceTab = useSolutionGenerateStore((s) => s.setActiveWorkspaceTab)
-  const setSolutionTestSessionId = useSolutionGenerateStore((s) => s.setSolutionTestSessionId)
+  const setSolutionTestSessionId = useSolutionGenerateStore((s) => s.setTestSessionId)
   // 把 solutionTestSessionId 写入全局 store，供 SolutionGeneratePage 读取以切换聊天会话
   useEffect(() => {
     if (solutionInfo === undefined) return
     setSolutionTestSessionId(solutionTestSessionId)
   }, [solutionInfo, solutionTestSessionId, setSolutionTestSessionId])
   const workspaceTabSessionRef = useRef<string | null>(null)
-  // 切换 skill session 时，把工作区 tab 重置为 "solution"，避免上一会话遗留的
+  // 切换 skill session 时，把工作区 tab 重置为 "definition"，避免上一会话遗留的
   // "test" 选择直接套到新会话上、默认进入测试工作区。
   useEffect(() => {
     if (workspaceTabSessionRef.current === sessionId) return
     workspaceTabSessionRef.current = sessionId
-    setActiveWorkspaceTab("solution")
+    setActiveWorkspaceTab("definition")
   }, [sessionId, setActiveWorkspaceTab])
-  const effectiveWorkspaceTab: "solution" | "test" =
-    testSessionId && activeWorkspaceTab === "test" ? "test" : "solution"
+  const effectiveWorkspaceTab: WorkbenchTab =
+    testSessionId && activeWorkspaceTab === "test" ? "test" : "definition"
   const workspaceSessionId =
     effectiveWorkspaceTab === "test" && testSessionId ? testSessionId : sessionId
 
@@ -91,7 +75,7 @@ export function SolutionLeftPanel({ sessionId }: SolutionLeftPanelProps) {
     if (!selectedResource) return
 
     if (isSolutionSession) {
-      alert("Solution 工作区暂不支持添加资源，请先进入技能编辑页面操作。")
+      toast.info("Solution 工作区暂不支持添加资源，请先进入技能编辑页面操作。")
       setSelectedResource(null)
       return
     }
@@ -120,43 +104,50 @@ export function SolutionLeftPanel({ sessionId }: SolutionLeftPanelProps) {
       setSelectedResource(null)
     } catch (error) {
       console.error("Failed to add resource:", error)
-      alert(error instanceof Error ? error.message : "添加技能失败")
+      toast.error(error instanceof Error ? error.message : "添加技能失败")
     } finally {
       setAddingResource(false)
     }
   }
 
   return (
-    <div className="flex h-full flex-col bg-[hsl(var(--card))]">
+    <div className="flex h-full flex-col bg-card">
       <SolutionHeader sessionId={sessionId} />
       <div className="flex min-h-0 flex-1 flex-col">
         {testSessionId ? (
-          <div className="flex shrink-0 items-center gap-1 border-b border-[hsl(var(--border))] px-3 py-2">
-            <button
-              type="button"
-              onClick={() => setActiveWorkspaceTab("solution")}
+          <ToggleGroupPrimitive.Root
+            type="single"
+            value={effectiveWorkspaceTab}
+            onValueChange={(value) => {
+              // 单选：再点当前项会传空串，保持原样
+              if (value) setActiveWorkspaceTab(value as WorkbenchTab)
+            }}
+            aria-label="工作区"
+            className="flex shrink-0 items-center gap-1 border-b border-border px-3 py-2"
+          >
+            <ToggleGroupPrimitive.Item
+              value="definition"
               className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                effectiveWorkspaceTab === "solution"
-                  ? "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]"
-                  : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+                effectiveWorkspaceTab === "definition"
+                  ? "bg-primary text-primary-foreground"
+                  : "text-muted-foreground hover:bg-muted hover:text-foreground"
               }`}
             >
               <Hammer size={12} />
               Solution定义
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveWorkspaceTab("test")}
+            </ToggleGroupPrimitive.Item>
+            <ToggleGroupPrimitive.Item
+              value="test"
               className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
                 effectiveWorkspaceTab === "test"
-                  ? "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]"
-                  : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+                  ? "bg-primary text-primary-foreground"
+                  : "text-muted-foreground hover:bg-muted hover:text-foreground"
               }`}
             >
               <FlaskConical size={12} />
               {solutionTestSessionId ? "Solution 测试" : "SKILL 测试"}
-            </button>
-          </div>
+            </ToggleGroupPrimitive.Item>
+          </ToggleGroupPrimitive.Root>
         ) : null}
         <WorkspaceFilesPanel
           key={workspaceSessionId}

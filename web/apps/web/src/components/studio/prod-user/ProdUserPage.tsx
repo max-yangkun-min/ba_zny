@@ -3,6 +3,7 @@ import { prodSolutionApi } from "@/agent"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
 import { useLocation } from "wouter"
+import { queryKeys } from "@/lib/query-keys"
 import { StudioSharedSidebar } from "../StudioSharedSidebar"
 
 export function ProdUserPage() {
@@ -13,7 +14,7 @@ export function ProdUserPage() {
   )
 
   const usersQuery = useQuery({
-    queryKey: ["prod-users", "list"],
+    queryKey: queryKeys.prodUsers.list,
     queryFn: () => prodSolutionApi.listProdUsers(),
   })
 
@@ -32,7 +33,7 @@ export function ProdUserPage() {
         next.set((status.email ?? "").toLowerCase(), status)
         return next
       })
-      void queryClient.invalidateQueries({ queryKey: ["prod-users", "list"] })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.prodUsers.list })
     },
   })
 
@@ -45,7 +46,7 @@ export function ProdUserPage() {
   const refreshingEmail = (refreshTokenMutation.variables?.email ?? "").toLowerCase()
 
   return (
-    <div className="studio flex h-screen bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
+    <div className="studio flex h-screen bg-background text-foreground">
       <StudioSharedSidebar
         activeKey="user"
         onGoSolution={() => setLocation("/studio/prod_solution")}
@@ -58,11 +59,11 @@ export function ProdUserPage() {
         <div className="h-full overflow-auto p-5">
           <div className="mb-4 text-lg font-semibold">用户</div>
           {usersQuery.isLoading ? (
-            <div className="text-sm text-[hsl(var(--muted-foreground))]">加载中...</div>
+            <div className="text-sm text-muted-foreground">加载中...</div>
           ) : usersQuery.isError ? (
             <div className="text-sm text-red-500">{usersQuery.error.message}</div>
           ) : users.length === 0 ? (
-            <div className="text-sm text-[hsl(var(--muted-foreground))]">暂无用户</div>
+            <div className="text-sm text-muted-foreground">暂无用户</div>
           ) : (
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
               {users.map((item) => {
@@ -75,7 +76,7 @@ export function ProdUserPage() {
                 return (
                   <div
                     key={item.sub}
-                    className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3"
+                    className="rounded-lg border border-border bg-card p-3"
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0 text-sm font-medium">
@@ -84,7 +85,7 @@ export function ProdUserPage() {
                       {canRefresh ? (
                         <button
                           type="button"
-                          className="shrink-0 rounded-md border border-[hsl(var(--border))] px-2 py-1 text-xs hover:bg-[hsl(var(--accent))] disabled:opacity-50"
+                          className="shrink-0 rounded-md border border-border px-2 py-1 text-xs hover:bg-accent disabled:opacity-50"
                           disabled={isRefreshing}
                           onClick={() => refreshTokenMutation.mutate(item)}
                         >
@@ -92,17 +93,17 @@ export function ProdUserPage() {
                         </button>
                       ) : null}
                     </div>
-                    <div className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
+                    <div className="mt-1 text-xs text-muted-foreground">
                       账号：{item.preferred_username || "-"}
                     </div>
-                    <div className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
+                    <div className="mt-1 text-xs text-muted-foreground">
                       邮箱：{item.email || "-"}
                     </div>
-                    <div className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">ID：{item.sub}</div>
-                    <div className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
+                    <div className="mt-1 text-xs text-muted-foreground">ID：{item.sub}</div>
+                    <div className="mt-1 text-xs text-muted-foreground">
                       当前Token：{status?.token_prefix || "-"}
                     </div>
-                    <div className="mt-2 text-xs text-[hsl(var(--muted-foreground))]">
+                    <div className="mt-2 text-xs text-muted-foreground">
                       Token状态：
                       {(() => {
                         if (!status) {

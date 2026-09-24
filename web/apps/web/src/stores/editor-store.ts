@@ -1,4 +1,4 @@
-import { apiFetchText } from "@/agent"
+import { fetchSessionFileText } from "@/lib/session-file-query"
 import { create } from "zustand"
 
 export interface OpenedFile {
@@ -107,9 +107,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
         get().setFileLoading(sessionId, filePath, true)
         try {
-          const content = await apiFetchText(
-            `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(filePath)}`,
-          )
+          const content = await fetchSessionFileText(sessionId, filePath, { fresh: true })
           const latestFile = get().openedFiles[key]
           if (!latestFile) {
             return

@@ -20,6 +20,18 @@ vi.mock("@blade-hq/ui/composites/dialog", () => {
   }
 })
 
+// Select 的选项在关闭时不渲染进 DOM（Radix 用 portal 挂到打开后的弹层），静态渲染同理拿不到。
+vi.mock("@blade-hq/ui/composites/select", () => {
+  const Passthrough = ({ children }: { children?: React.ReactNode }) => <div>{children}</div>
+  return {
+    Select: Passthrough,
+    SelectTrigger: Passthrough,
+    SelectValue: Passthrough,
+    SelectContent: Passthrough,
+    SelectItem: Passthrough,
+  }
+})
+
 import { KbSettingsDialog, buildKbSettingsPayload, isPlatformStillAvailable } from "./KbSettingsDialog"
 
 const FORM = {

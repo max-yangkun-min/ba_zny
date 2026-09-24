@@ -33,15 +33,15 @@ export function NodePropertyPanel({
   }
 
   return (
-    <div className="flex w-[280px] shrink-0 flex-col border-l border-[hsl(var(--border))] bg-[hsl(var(--card))]">
-      <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-3 py-2">
-        <span className="text-xs font-medium text-[hsl(var(--foreground))]">
+    <div className="flex w-[280px] shrink-0 flex-col border-l border-border bg-card">
+      <div className="flex items-center justify-between border-b border-border px-3 py-2">
+        <span className="text-xs font-medium text-foreground">
           {NODE_TYPE_LABELS[nodeType] ?? nodeType} 属性
         </span>
         <button
           type="button"
           onClick={onClose}
-          className="rounded p-0.5 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+          className="rounded p-0.5 text-muted-foreground hover:bg-muted"
         >
           <X size={14} />
         </button>
@@ -52,7 +52,7 @@ export function NodePropertyPanel({
             type="text"
             value={label}
             onChange={(e) => updateField("label", e.target.value)}
-            className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-[hsl(var(--primary))]"
+            className="w-full rounded-md border border-border bg-background px-2 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-primary"
           />
         </FieldGroup>
 
@@ -63,7 +63,7 @@ export function NodePropertyPanel({
               value={String(config.condition ?? "")}
               onChange={(e) => updateConfig("condition", e.target.value)}
               placeholder={nodeType === "if" ? "如: amount > 1000" : "如: retry < 3"}
-              className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-[hsl(var(--primary))]"
+              className="w-full rounded-md border border-border bg-background px-2 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-primary"
             />
           </FieldGroup>
         )}
@@ -84,7 +84,7 @@ export function NodePropertyPanel({
 function FieldGroup({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="flex flex-col gap-1">
-      <span className="text-[11px] font-medium text-[hsl(var(--muted-foreground))]">{label}</span>
+      <span className="text-[11px] font-medium text-muted-foreground">{label}</span>
       {children}
     </div>
   )

@@ -73,10 +73,11 @@ window.addEventListener("blade:workspace-files-changed", (event) => {
       queryKey: appDevBoardProjectQueryKey(sessionId),
     })
   }
+  // SKILL.md 的内容缓存（["session-file", ...]）已由 event-bridge 失效；技能资源由后端从它解析，一起刷新。
   if (!filePath || filePath === "skill_data/SKILL.md") {
-    const activeQueryClient = getActiveQueryClient()
-    void activeQueryClient.invalidateQueries({ queryKey: ["skill-content", sessionId] })
-    void activeQueryClient.invalidateQueries({ queryKey: queryKeys.sessions.skillInfo(sessionId) })
+    void getActiveQueryClient().invalidateQueries({
+      queryKey: queryKeys.sessions.skillInfo(sessionId),
+    })
   }
 })
 

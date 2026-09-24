@@ -17,7 +17,19 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@blade-hq/ui/composites/dialog"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@blade-hq/ui/components/collapsible"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@blade-hq/ui/composites/select"
 import { cn } from "@/lib/utils"
+import { queryKeys } from "@/lib/query-keys"
+
+/** Select 的值不能是空串，「Blade 内置（本机索引）」用这个占位值表示 platformId = null。 */
+const LOCAL_PLATFORM_VALUE = "local"
 
 /**
  * 选中的存放位置是否还在可选列表里。
@@ -94,7 +106,7 @@ export function KbSettingsDialog({
 
   // 平台列表只在新建时要。编辑模式下库的存放位置已经定了，改不了也不用问 bh。
   const platformsQuery = useQuery({
-    queryKey: ["kb", "platforms"],
+    queryKey: queryKeys.knowledge.platforms,
     queryFn: ({ signal }) => knowledgeApi.listPlatforms({ signal }),
     enabled: open && !editing,
     staleTime: 60_000,
@@ -175,12 +187,12 @@ export function KbSettingsDialog({
     editing && (chunkMode !== (kb?.chunk_mode === "fixed" ? "fixed" : "section") || userDict !== (kb?.user_dict ?? ""))
 
   const fieldClass =
-    "w-full rounded-[10px] border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-[13px] text-[hsl(var(--foreground))] outline-none focus:border-[hsl(var(--swf-border-strong))]"
+    "w-full rounded-[10px] border border-border bg-background px-3 py-2 text-[13px] text-foreground outline-none focus:border-[hsl(var(--swf-border-strong))]"
 
   return (
     <Dialog open={open} onOpenChange={(next) => (!next && !saveMutation.isPending ? onClose() : undefined)}>
       <DialogContent className="max-w-lg gap-0 p-0">
-        <DialogHeader className="border-b border-[hsl(var(--border))] px-6 py-4">
+        <DialogHeader className="border-b border-border px-6 py-4">
           <DialogTitle className="text-[15px]">{editing ? "库设置" : "新建知识库"}</DialogTitle>
           <DialogDescription className="text-[12px]">
             {editing
@@ -190,7 +202,7 @@ export function KbSettingsDialog({
         </DialogHeader>
         <div className="max-h-[65vh] space-y-4 overflow-y-auto px-6 py-5">
           <label className="block space-y-1.5">
-            <span className="text-[13px] font-medium text-[hsl(var(--foreground))]">名称</span>
+            <span className="text-[13px] font-medium text-foreground">名称</span>
             <input
               value={name}
               maxLength={100}
@@ -204,7 +216,7 @@ export function KbSettingsDialog({
             />
           </label>
           <label className="block space-y-1.5">
-            <span className="text-[13px] font-medium text-[hsl(var(--foreground))]">描述</span>
+            <span className="text-[13px] font-medium text-foreground">描述</span>
             <textarea
               value={description}
               maxLength={2000}
@@ -220,50 +232,62 @@ export function KbSettingsDialog({
               <button
                 type="button"
                 onClick={() => void platformsQuery.refetch()}
-                className="ml-1 text-[hsl(var(--primary))] hover:underline"
+                className="ml-1 text-primary hover:underline"
               >
                 重试
               </button>
             </p>
           ) : null}
           {!editing && platforms.length > 0 ? (
-            <label className="block space-y-1.5">
-              <span className="text-[13px] font-medium text-[hsl(var(--foreground))]">存放位置</span>
-              <select
-                value={platformId ?? ""}
-                onChange={(event) => setPlatformId(event.target.value ? Number(event.target.value) : null)}
-                className={fieldClass}
+            <div className="block space-y-1.5">
+              <span className="text-[13px] font-medium text-foreground">存放位置</span>
+              <Select
+                value={platformId === null ? LOCAL_PLATFORM_VALUE : String(platformId)}
+                onValueChange={(value) =>
+                  setPlatformId(value === LOCAL_PLATFORM_VALUE ? null : Number(value))
+                }
               >
-                <option value="">Blade 内置（本机索引）</option>
-                {platforms.map((platform) => (
-                  <option key={platform.id} value={platform.id}>
-                    {platform.name}（{platform.engine}）
-                  </option>
-                ))}
-              </select>
-              <span className="block text-[12px] text-[hsl(var(--muted-foreground))]">
+                <SelectTrigger
+                  aria-label="存放位置"
+                  className={cn(
+                    fieldClass,
+                    "data-[size=default]:h-auto justify-between gap-2 focus-visible:ring-0 dark:bg-background dark:hover:bg-background",
+                  )}
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={LOCAL_PLATFORM_VALUE}>Blade 内置（本机索引）</SelectItem>
+                  {platforms.map((platform) => (
+                    <SelectItem key={platform.id} value={String(platform.id)}>
+                      {platform.name}（{platform.engine}）
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <span className="block text-[12px] text-muted-foreground">
                 {external
                   ? "文档会上传到该平台解析和检索，Blade 只保留一份源文件用于预览。这个库其他用户不可见，但管理员可见（平台管理员和 Blade 管理员）。"
                   : "文档在 Blade 本机切片和检索，不出网。"}
               </span>
-            </label>
+            </div>
           ) : null}
           <label className="flex items-start gap-2.5">
             <input
               type="checkbox"
               checked={autoSearch}
               onChange={(event) => setAutoSearch(event.target.checked)}
-              className="mt-0.5 h-4 w-4 accent-[hsl(var(--primary))]"
+              className="mt-0.5 h-4 w-4 accent-primary"
             />
             <span className="space-y-0.5">
-              <span className="block text-[13px] font-medium text-[hsl(var(--foreground))]">参与对话的默认检索</span>
-              <span className="block text-[12px] text-[hsl(var(--muted-foreground))]">
+              <span className="block text-[13px] font-medium text-foreground">参与对话的默认检索</span>
+              <span className="block text-[12px] text-muted-foreground">
                 关掉后只有在对话里 @ 到它才会被检索
               </span>
             </span>
           </label>
           <label className="block space-y-1.5">
-            <span className="text-[13px] font-medium text-[hsl(var(--foreground))]">给智能助手的使用说明</span>
+            <span className="text-[13px] font-medium text-foreground">给智能助手的使用说明</span>
             <textarea
               value={agentHint}
               maxLength={2000}
@@ -275,71 +299,69 @@ export function KbSettingsDialog({
           </label>
 
           {external ? null : (
-            <button
-              type="button"
-              onClick={() => setAdvancedOpen((prev) => !prev)}
-              className="flex items-center gap-1 text-[13px] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
-            >
-              <ChevronDown
-                size={14}
-                className={cn("transition-transform", advancedOpen ? "" : "-rotate-90")}
-                aria-hidden="true"
-              />
-              高级设置
-            </button>
-          )}
-          {advancedOpen && !external ? (
-            <div className="space-y-4 rounded-[10px] border border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.4)] p-4">
-              <div className="space-y-1.5">
-                <span className="text-[13px] font-medium text-[hsl(var(--foreground))]">切片方式</span>
-                <div className="flex gap-4">
-                  {(
-                    [
-                      { value: "section", label: "按章节", hint: "顺着标题结构切，适合手册、规范类文档" },
-                      { value: "fixed", label: "按固定长度", hint: "等长切块，适合没有明显结构的文本" },
-                    ] as const
-                  ).map((option) => (
-                    <label key={option.value} className="flex flex-1 items-start gap-2">
-                      <input
-                        type="radio"
-                        name="kb-chunk-mode"
-                        checked={chunkMode === option.value}
-                        onChange={() => setChunkMode(option.value)}
-                        className="mt-0.5 accent-[hsl(var(--primary))]"
-                      />
-                      <span>
-                        <span className="block text-[13px] text-[hsl(var(--foreground))]">{option.label}</span>
-                        <span className="block text-[11px] text-[hsl(var(--muted-foreground))]">{option.hint}</span>
-                      </span>
-                    </label>
-                  ))}
-                </div>
-              </div>
-              <label className="block space-y-1.5">
-                <span className="text-[13px] font-medium text-[hsl(var(--foreground))]">专有名词词典</span>
-                <textarea
-                  value={userDict}
-                  maxLength={20000}
-                  rows={3}
-                  onChange={(event) => setUserDict(event.target.value)}
-                  placeholder={"一行一个词，帮检索认出产品名、内部术语等"}
-                  className={cn(fieldClass, "resize-none font-mono")}
+            <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen} className="space-y-4">
+              <CollapsibleTrigger className="flex items-center gap-1 text-[13px] text-muted-foreground hover:text-foreground">
+                <ChevronDown
+                  size={14}
+                  className={cn("transition-transform", advancedOpen ? "" : "-rotate-90")}
+                  aria-hidden="true"
                 />
-              </label>
-            </div>
-          ) : null}
+                高级设置
+              </CollapsibleTrigger>
+              <CollapsibleContent>
+                <div className="space-y-4 rounded-[10px] border border-border bg-muted/40 p-4">
+                  <div className="space-y-1.5">
+                    <span className="text-[13px] font-medium text-foreground">切片方式</span>
+                    <div className="flex gap-4">
+                      {(
+                        [
+                          { value: "section", label: "按章节", hint: "顺着标题结构切，适合手册、规范类文档" },
+                          { value: "fixed", label: "按固定长度", hint: "等长切块，适合没有明显结构的文本" },
+                        ] as const
+                      ).map((option) => (
+                        <label key={option.value} className="flex flex-1 items-start gap-2">
+                          <input
+                            type="radio"
+                            name="kb-chunk-mode"
+                            checked={chunkMode === option.value}
+                            onChange={() => setChunkMode(option.value)}
+                            className="mt-0.5 accent-primary"
+                          />
+                          <span>
+                            <span className="block text-[13px] text-foreground">{option.label}</span>
+                            <span className="block text-[11px] text-muted-foreground">{option.hint}</span>
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                  <label className="block space-y-1.5">
+                    <span className="text-[13px] font-medium text-foreground">专有名词词典</span>
+                    <textarea
+                      value={userDict}
+                      maxLength={20000}
+                      rows={3}
+                      onChange={(event) => setUserDict(event.target.value)}
+                      placeholder={"一行一个词，帮检索认出产品名、内部术语等"}
+                      className={cn(fieldClass, "resize-none font-mono")}
+                    />
+                  </label>
+                </div>
+              </CollapsibleContent>
+            </Collapsible>
+          )}
           {reindexWarning ? (
             <p className="text-[12px] text-[hsl(var(--swf-warning))]">
               修改切片方式或词典后，库里所有文档会重新建索引，期间检索结果可能不完整
             </p>
           ) : null}
         </div>
-        <div className="flex items-center justify-end gap-2 border-t border-[hsl(var(--border))] px-6 py-4">
+        <div className="flex items-center justify-end gap-2 border-t border-border px-6 py-4">
           <button
             type="button"
             disabled={saveMutation.isPending}
             onClick={onClose}
-            className="rounded-[10px] border border-[hsl(var(--border))] px-3.5 py-2 text-[13px] text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))] disabled:opacity-50"
+            className="rounded-[10px] border border-border px-3.5 py-2 text-[13px] text-foreground hover:bg-accent disabled:opacity-50"
           >
             取消
           </button>
@@ -347,7 +369,7 @@ export function KbSettingsDialog({
             type="button"
             disabled={saveMutation.isPending}
             onClick={submit}
-            className="flex items-center gap-1.5 rounded-[10px] bg-[hsl(var(--primary))] px-3.5 py-2 text-[13px] text-[hsl(var(--primary-foreground))] disabled:opacity-60"
+            className="flex items-center gap-1.5 rounded-[10px] bg-primary px-3.5 py-2 text-[13px] text-primary-foreground disabled:opacity-60"
           >
             {saveMutation.isPending ? <Loader2 size={13} className="animate-spin" aria-hidden="true" /> : null}
             {editing ? "保存" : "创建并上传文档"}

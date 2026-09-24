@@ -17,7 +17,9 @@ import { useLocation } from "wouter"
 import { knowledgeApi } from "@/agent/api/registry"
 import type { KnowledgeBase } from "@/agent/schemas/knowledge-base"
 import { useKnowledgeBases } from "@/agent/hooks/use-registry"
+import { ToggleGroup, ToggleGroupItem } from "@blade-hq/ui/components/toggle-group"
 import { cn } from "@/lib/utils"
+import { queryKeys } from "@/lib/query-keys"
 import { KbSettingsDialog } from "../components/knowledge/KbSettingsDialog"
 import { UnifiedShell } from "../components/layout/UnifiedShell"
 import { useSidebarPreference } from "../components/layout/use-sidebar-preference"
@@ -51,7 +53,7 @@ export function KnowledgeBasesPage() {
       onSidebarModeChange={handleSidebarModeChange}
       onSidebarExpandedSizeChange={handleSidebarExpandedSizeChange}
     >
-      <main className="h-full min-w-0 overflow-y-auto bg-[hsl(var(--background))]">
+      <main className="h-full min-w-0 overflow-y-auto bg-background">
         <div className="mx-auto max-w-5xl px-8 py-9">
           <KnowledgeBasesContent />
         </div>
@@ -83,7 +85,7 @@ export function KnowledgeBasesContent() {
   const [creating, setCreating] = useState(false)
   const mine = useKnowledgeBases()
   const marketQuery = useQuery({
-    queryKey: ["registry", "kb-market"],
+    queryKey: queryKeys.knowledge.market,
     queryFn: ({ signal }) => knowledgeApi.listMarket({ signal }),
     staleTime: 60_000,
     enabled: tab === "market",
@@ -95,8 +97,8 @@ export function KnowledgeBasesContent() {
     installMutation.mutate(kb.id, {
       onSuccess: () => {
         // 我的库列表和 @ 联想共用同一个 queryKey，一起刷新。
-        void queryClient.invalidateQueries({ queryKey: ["registry", "knowledge-bases"] })
-        void queryClient.invalidateQueries({ queryKey: ["registry", "kb-market"] })
+        void queryClient.invalidateQueries({ queryKey: queryKeys.knowledge.list })
+        void queryClient.invalidateQueries({ queryKey: queryKeys.knowledge.market })
         navigate(`/chat?kb=${kb.id}`)
       },
       onError: () => toast.error(`「${kb.name}」安装失败，请稍后重试`),
@@ -114,40 +116,48 @@ export function KnowledgeBasesContent() {
   return (
     <div className="space-y-6">
       <div className="space-y-1.5">
-        <h1 className="text-[22px] font-semibold text-[hsl(var(--foreground))]">知识库</h1>
-        <p className="text-[13px] text-[hsl(var(--muted-foreground))]">
+        <h1 className="text-[22px] font-semibold text-foreground">知识库</h1>
+        <p className="text-[13px] text-muted-foreground">
           把文档建成可检索的知识库；市场里安装同事上架的库，点一个直接提问，或在对话中随时 @ 它
         </p>
       </div>
 
       <div className="flex items-center justify-between gap-3">
-        <div className="flex w-fit items-center gap-1 rounded-[10px] bg-[hsl(var(--muted))] p-1">
+        <ToggleGroup
+          type="single"
+          value={tab}
+          // 单选组再次点当前项会传空值，忽略它，保持始终有一个页签选中。
+          onValueChange={(value) => {
+            if (value === "mine" || value === "market") setTab(value)
+          }}
+          aria-label="知识库分类"
+          className="gap-1 rounded-[10px] bg-muted p-1"
+        >
           {(
             [
               { id: "mine", label: "我的库" },
               { id: "market", label: "市场" },
             ] as const
           ).map((item) => (
-            <button
+            <ToggleGroupItem
               key={item.id}
-              type="button"
-              onClick={() => setTab(item.id)}
+              value={item.id}
               className={cn(
-                "rounded-[8px] px-3.5 py-1.5 text-[13px] transition-colors",
+                "h-auto min-w-0 gap-0 rounded-[8px] px-3.5 py-1.5 text-[13px] transition-colors",
                 tab === item.id
-                  ? "bg-[hsl(var(--card))] font-medium text-[hsl(var(--foreground))] shadow-[var(--swf-shadow-raised)]"
-                  : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]",
+                  ? "bg-card font-medium text-foreground shadow-[var(--swf-shadow-raised)] hover:bg-card data-[state=on]:bg-card"
+                  : "font-normal text-muted-foreground hover:bg-transparent hover:text-foreground",
               )}
             >
               {item.label}
-            </button>
+            </ToggleGroupItem>
           ))}
-        </div>
+        </ToggleGroup>
         {tab === "mine" ? (
           <button
             type="button"
             onClick={() => setCreating(true)}
-            className="flex shrink-0 items-center gap-1.5 rounded-[10px] bg-[hsl(var(--primary))] px-3.5 py-2 text-[13px] text-[hsl(var(--primary-foreground))]"
+            className="flex shrink-0 items-center gap-1.5 rounded-[10px] bg-primary px-3.5 py-2 text-[13px] text-primary-foreground"
           >
             <CirclePlus size={13} aria-hidden="true" />
             新建知识库
@@ -160,18 +170,18 @@ export function KnowledgeBasesContent() {
           {Array.from({ length: 3 }).map((_, index) => (
             <div
               key={`kb-skeleton-${index}`}
-              className="h-[132px] animate-pulse rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]"
+              className="h-[132px] animate-pulse rounded-xl border border-border bg-card"
               aria-hidden="true"
             />
           ))}
         </div>
       ) : errored ? (
-        <div className="space-y-2 text-sm text-[hsl(var(--muted-foreground))]">
+        <div className="space-y-2 text-sm text-muted-foreground">
           <p>知识库列表暂时无法读取</p>
           <button
             type="button"
             onClick={retry}
-            className="rounded-md border border-[hsl(var(--border))] px-3 py-1 text-[hsl(var(--foreground))]"
+            className="rounded-md border border-border px-3 py-1 text-foreground"
           >
             重试
           </button>
@@ -179,14 +189,14 @@ export function KnowledgeBasesContent() {
       ) : items.length === 0 ? (
         <div className="rounded-xl border border-dashed border-[hsl(var(--swf-border-strong))] px-6 py-14 text-center">
           {tab === "mine" ? (
-            <BookOpen size={22} className="mx-auto text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
+            <BookOpen size={22} className="mx-auto text-muted-foreground" aria-hidden="true" />
           ) : (
-            <Store size={22} className="mx-auto text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
+            <Store size={22} className="mx-auto text-muted-foreground" aria-hidden="true" />
           )}
-          <p className="mt-3 text-sm font-medium text-[hsl(var(--foreground))]">
+          <p className="mt-3 text-sm font-medium text-foreground">
             {tab === "mine" ? "还没有可用的知识库" : "市场里还没有上架的知识库"}
           </p>
-          <p className="mt-1 text-[13px] text-[hsl(var(--muted-foreground))]">
+          <p className="mt-1 text-[13px] text-muted-foreground">
             {tab === "mine"
               ? "点右上角「新建知识库」建一个，或去市场安装同事上架的库"
               : "同事把知识库上架并通过审核后，这里就能看到"}
@@ -221,7 +231,7 @@ export function KnowledgeBasesContent() {
         onClose={() => setCreating(false)}
         onSaved={(saved) => {
           setCreating(false)
-          void queryClient.invalidateQueries({ queryKey: ["registry", "knowledge-bases"] })
+          void queryClient.invalidateQueries({ queryKey: queryKeys.knowledge.list })
           // 对齐 bh：创建即进详情页开始传文档。
           navigate(`/knowledge/${saved.id}`)
         }}
@@ -258,17 +268,17 @@ function KnowledgeBaseCard({
             ? `在对话中提问「${kb.name}」`
             : `打开「${kb.name}」`
       }
-      className="group flex flex-col gap-3 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-[18px] text-left transition-colors hover:border-[hsl(var(--swf-border-strong))] hover:bg-[hsl(var(--accent)/0.4)] disabled:opacity-60"
+      className="group flex flex-col gap-3 rounded-xl border border-border bg-card p-[18px] text-left transition-colors hover:border-[hsl(var(--swf-border-strong))] hover:bg-accent/40 disabled:opacity-60"
     >
       <div className="flex w-full items-center gap-2.5">
-        <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-[hsl(var(--muted))]">
+        <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-muted">
           <BookOpen size={17} aria-hidden="true" />
         </span>
-        <span className="min-w-0 flex-1 truncate text-[15px] font-semibold text-[hsl(var(--foreground))]">
+        <span className="min-w-0 flex-1 truncate text-[15px] font-semibold text-foreground">
           {kb.name}
         </span>
         {visibility ? (
-          <span className="flex shrink-0 items-center gap-1 rounded-full bg-[hsl(var(--muted))] px-2 py-0.5 text-[11px] text-[hsl(var(--muted-foreground))]">
+          <span className="flex shrink-0 items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
             <visibility.Icon size={10} aria-hidden="true" />
             {visibility.label}
           </span>
@@ -279,7 +289,7 @@ function KnowledgeBaseCard({
           </span>
         ) : null}
       </div>
-      <p className="line-clamp-2 min-h-[2.5em] w-full text-[13px] leading-relaxed text-[hsl(var(--muted-foreground))]">
+      <p className="line-clamp-2 min-h-[2.5em] w-full text-[13px] leading-relaxed text-muted-foreground">
         {kb.description?.trim() || "暂无描述"}
       </p>
       <div className="flex w-full items-center gap-2 text-[12px] text-[hsl(var(--swf-disabled-foreground))]">
@@ -287,7 +297,7 @@ function KnowledgeBaseCard({
           {market && kb.owner_name ? `${kb.owner_name} · ` : ""}
           {summary}
         </span>
-        <span className="ml-auto flex shrink-0 items-center gap-1 text-[hsl(var(--muted-foreground))] transition-colors group-hover:text-[hsl(var(--foreground))]">
+        <span className="ml-auto flex shrink-0 items-center gap-1 text-muted-foreground transition-colors group-hover:text-foreground">
           {installing ? (
             <Loader2 size={13} className="animate-spin" aria-hidden="true" />
           ) : needInstall ? (

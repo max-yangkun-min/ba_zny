@@ -29,6 +29,7 @@ import {
   DropdownMenuTrigger,
 } from "@blade-hq/ui/composites/dropdown-menu"
 import { cn } from "@/lib/utils"
+import { queryKeys } from "@/lib/query-keys"
 import { KbSettingsDialog } from "../components/knowledge/KbSettingsDialog"
 import { NetdiskFilePicker } from "../components/knowledge/NetdiskFilePicker"
 import { UnifiedShell } from "../components/layout/UnifiedShell"
@@ -60,7 +61,7 @@ export function KnowledgeBaseDetailPage() {
       onSidebarModeChange={handleSidebarModeChange}
       onSidebarExpandedSizeChange={handleSidebarExpandedSizeChange}
     >
-      <main className="h-full min-w-0 overflow-y-auto bg-[hsl(var(--background))]">
+      <main className="h-full min-w-0 overflow-y-auto bg-background">
         <div className="mx-auto max-w-5xl px-8 py-8">
           <KnowledgeBaseDetailContent />
         </div>
@@ -102,7 +103,7 @@ const DOC_STATUS: Record<string, { label: string; className: string }> = {
 const VISIBILITY_BADGES: Record<string, { label: string; className: string }> = {
   private: {
     label: "私有",
-    className: "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))] ring-[hsl(var(--border))]",
+    className: "bg-muted text-muted-foreground ring-border",
   },
   pending: {
     label: "审核中",
@@ -114,6 +115,15 @@ const VISIBILITY_BADGES: Record<string, { label: string; className: string }> = 
     className:
       "bg-[hsl(var(--swf-success-soft))] text-[hsl(var(--swf-success))] ring-[hsl(var(--swf-success)/0.3)]",
   },
+}
+
+function isTerminalDoc(doc: KnowledgeBaseDocument): boolean {
+  return ["ready", "failed", "error"].includes((doc.status ?? "").toLowerCase())
+}
+
+/** 文档表的「id + 状态」签名：新文档出现或状态推进都会改变它。 */
+function docsSignature(docs: KnowledgeBaseDocument[]): string {
+  return docs.map((doc) => `${doc.id}:${(doc.status ?? "").toLowerCase()}`).join("|")
 }
 
 function docStatus(doc: KnowledgeBaseDocument, external = false) {
@@ -153,36 +163,35 @@ export function KnowledgeBaseDetailContent() {
 
   const validId = Number.isInteger(kbId) && kbId > 0
   const docsQuery = useQuery({
-    queryKey: ["registry", "kb-docs", kbId],
-    queryFn: () => knowledgeApi.listDocuments(kbId),
+    queryKey: queryKeys.knowledge.docs(kbId),
+    queryFn: async () => {
+      const previous = queryClient.getQueryData<KnowledgeBaseDocument[]>(queryKeys.knowledge.docs(kbId))
+      const next = await knowledgeApi.listDocuments(kbId)
+      // 库头的 ready_count 跟着文档状态变：文档表（新文档出现、状态推进）有变化才重拉库头，
+      // 不再与文档表同频轮询。首次加载时库头自己在拉，不用管。
+      if (previous && docsSignature(previous) !== docsSignature(next)) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.knowledge.detail(kbId) })
+      }
+      return next
+    },
     enabled: validId,
-    // 有文档在索引中时轮询，全部到达终态后停下。
+    // 知识库在 Hub 侧，没有 socket 推送：有文档在索引中时轮询，全部到达终态后停下。
     refetchInterval: (query) =>
-      Date.now() < pollUntilRef.current ||
-      (query.state.data ?? []).some(
-        (doc) => !["ready", "failed", "error"].includes((doc.status ?? "").toLowerCase()),
-      )
+      Date.now() < pollUntilRef.current || (query.state.data ?? []).some((doc) => !isTerminalDoc(doc))
         ? 5_000
         : false,
   })
-  const indexing = (docsQuery.data ?? []).some(
-    (doc) => !["ready", "failed", "error"].includes((doc.status ?? "").toLowerCase()),
-  )
   const kbQuery = useQuery({
-    queryKey: ["registry", "kb-detail", kbId],
+    queryKey: queryKeys.knowledge.detail(kbId),
     queryFn: () => knowledgeApi.get(kbId),
     enabled: validId,
-    // 文档在索引中时库头的 ready_count 也在变，跟着文档表一起轮询；
-    // 小文件可能在两次轮询之间从旧的全 ready 直接跳到新的全 ready
-    // （indexing 始终为 false），强制轮询窗口也要覆盖这里。
-    refetchInterval: () => (indexing || Date.now() < pollUntilRef.current ? 5_000 : false),
   })
 
   const invalidateAll = () => {
     pollUntilRef.current = Date.now() + 30_000
-    void queryClient.invalidateQueries({ queryKey: ["registry", "kb-detail", kbId] })
-    void queryClient.invalidateQueries({ queryKey: ["registry", "kb-docs", kbId] })
-    void queryClient.invalidateQueries({ queryKey: ["registry", "knowledge-bases"] })
+    void queryClient.invalidateQueries({ queryKey: queryKeys.knowledge.detail(kbId) })
+    void queryClient.invalidateQueries({ queryKey: queryKeys.knowledge.docs(kbId) })
+    void queryClient.invalidateQueries({ queryKey: queryKeys.knowledge.list })
   }
 
   const uploadMutation = useMutation({
@@ -281,7 +290,7 @@ export function KnowledgeBaseDetailContent() {
     onSuccess: (_data, action) => {
       toast.success(action === "publish" ? "已提交上架申请，等管理员审核" : "已撤下")
       invalidateAll()
-      void queryClient.invalidateQueries({ queryKey: ["registry", "kb-market"] })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.knowledge.market })
     },
     onError: (error) => {
       // 409=状态已被别处（能力中心/管理员）改掉，把最新状态拉回来。
@@ -298,10 +307,10 @@ export function KnowledgeBaseDetailContent() {
     onSuccess: () => {
       toast.success("知识库已删除")
       // 详情/文档缓存必须清掉，否则后退键会回到一个还长着全套按钮的僵尸页。
-      queryClient.removeQueries({ queryKey: ["registry", "kb-detail", kbId] })
-      queryClient.removeQueries({ queryKey: ["registry", "kb-docs", kbId] })
-      void queryClient.invalidateQueries({ queryKey: ["registry", "knowledge-bases"] })
-      void queryClient.invalidateQueries({ queryKey: ["registry", "kb-market"] })
+      queryClient.removeQueries({ queryKey: queryKeys.knowledge.detail(kbId) })
+      queryClient.removeQueries({ queryKey: queryKeys.knowledge.docs(kbId) })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.knowledge.list })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.knowledge.market })
       navigate("/knowledge")
     },
     onError: (error) => toast.error(writeErrorMessage(error, "删除失败，请稍后重试")),
@@ -310,8 +319,8 @@ export function KnowledgeBaseDetailContent() {
     mutationFn: () => knowledgeApi.uninstall(kbId),
     onSuccess: () => {
       toast.success("已取消安装，可随时去市场重新安装")
-      void queryClient.invalidateQueries({ queryKey: ["registry", "knowledge-bases"] })
-      void queryClient.invalidateQueries({ queryKey: ["registry", "kb-market"] })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.knowledge.list })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.knowledge.market })
       navigate("/knowledge")
     },
     onError: () => toast.error("操作失败，请稍后重试"),
@@ -336,9 +345,9 @@ export function KnowledgeBaseDetailContent() {
 
   if (!validId || (kbQuery.isError && !kb)) {
     return (
-      <div className="space-y-3 text-sm text-[hsl(var(--muted-foreground))]">
+      <div className="space-y-3 text-sm text-muted-foreground">
         <p>知识库不存在或暂时无法读取</p>
-        <Link href="/knowledge" className="inline-flex items-center gap-1 text-[hsl(var(--foreground))] underline-offset-2 hover:underline">
+        <Link href="/knowledge" className="inline-flex items-center gap-1 text-foreground underline-offset-2 hover:underline">
           <ArrowLeft size={14} aria-hidden="true" />
           返回知识库列表
         </Link>
@@ -364,14 +373,14 @@ export function KnowledgeBaseDetailContent() {
         <Link
           href="/knowledge"
           aria-label="返回知识库列表"
-          className="mt-1 grid h-8 w-8 shrink-0 place-items-center rounded-md border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+          className="mt-1 grid h-8 w-8 shrink-0 place-items-center rounded-md border border-border text-muted-foreground hover:bg-accent hover:text-foreground"
         >
           <ArrowLeft size={15} aria-hidden="true" />
         </Link>
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex items-center gap-2.5">
-            <BookOpen size={18} className="shrink-0 text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
-            <h1 className="truncate text-[20px] font-semibold text-[hsl(var(--foreground))]">
+            <BookOpen size={18} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+            <h1 className="truncate text-[20px] font-semibold text-foreground">
               {kb?.name ?? "加载中…"}
             </h1>
             {canEdit && kb?.visibility && VISIBILITY_BADGES[kb.visibility] ? (
@@ -385,7 +394,7 @@ export function KnowledgeBaseDetailContent() {
               </span>
             ) : null}
           </div>
-          <p className="text-[13px] text-[hsl(var(--muted-foreground))]">
+          <p className="text-[13px] text-muted-foreground">
             {kb?.description?.trim() || "暂无描述"}
             {typeof kb?.doc_count === "number" ? (
               <span className="ml-2 text-[hsl(var(--swf-disabled-foreground))]">
@@ -417,7 +426,7 @@ export function KnowledgeBaseDetailContent() {
                   <button
                     type="button"
                     disabled={busy}
-                    className="flex items-center gap-1.5 rounded-[10px] border border-[hsl(var(--border))] px-3 py-2 text-[13px] text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))] disabled:opacity-50"
+                    className="flex items-center gap-1.5 rounded-[10px] border border-border px-3 py-2 text-[13px] text-foreground hover:bg-accent disabled:opacity-50"
                   >
                     {busy ? (
                       <Loader2 size={13} className="animate-spin" aria-hidden="true" />
@@ -443,7 +452,7 @@ export function KnowledgeBaseDetailContent() {
                     <RefreshCw size={13} aria-hidden="true" />
                     <span className="flex flex-col items-start">
                       从网盘刷新
-                      <span className="text-[11px] text-[hsl(var(--muted-foreground))]">
+                      <span className="text-[11px] text-muted-foreground">
                         把网盘来源的文档重新获取一遍
                       </span>
                     </span>
@@ -455,7 +464,7 @@ export function KnowledgeBaseDetailContent() {
                   <button
                     type="button"
                     aria-label="更多操作"
-                    className="grid h-[34px] w-[34px] place-items-center rounded-[10px] border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+                    className="grid h-[34px] w-[34px] place-items-center rounded-[10px] border border-border text-muted-foreground hover:bg-accent hover:text-foreground"
                   >
                     <MoreHorizontal size={15} aria-hidden="true" />
                   </button>
@@ -517,7 +526,7 @@ export function KnowledgeBaseDetailContent() {
               type="button"
               disabled={uninstallMutation.isPending}
               onClick={() => uninstallMutation.mutate()}
-              className="rounded-[10px] border border-[hsl(var(--border))] px-3 py-2 text-[13px] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:opacity-50"
+              className="rounded-[10px] border border-border px-3 py-2 text-[13px] text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
             >
               {uninstallMutation.isPending ? "取消安装中…" : "取消安装"}
             </button>
@@ -525,7 +534,7 @@ export function KnowledgeBaseDetailContent() {
           <button
             type="button"
             onClick={() => navigate(`/chat?kb=${kbId}`)}
-            className="flex items-center gap-1.5 rounded-[10px] bg-[hsl(var(--primary))] px-3.5 py-2 text-[13px] text-[hsl(var(--primary-foreground))]"
+            className="flex items-center gap-1.5 rounded-[10px] bg-primary px-3.5 py-2 text-[13px] text-primary-foreground"
           >
             <MessageSquarePlus size={13} aria-hidden="true" />
             去提问
@@ -550,36 +559,36 @@ export function KnowledgeBaseDetailContent() {
         className={cn(
           "overflow-hidden rounded-xl border transition-colors",
           dragOver
-            ? "border-[hsl(var(--foreground))] bg-[hsl(var(--accent)/0.4)]"
-            : "border-[hsl(var(--border))] bg-[hsl(var(--card))]",
+            ? "border-foreground bg-accent/40"
+            : "border-border bg-card",
         )}
       >
         {docsQuery.isPending ? (
-          <p className="px-5 py-10 text-center text-sm text-[hsl(var(--muted-foreground))]">加载中…</p>
+          <p className="px-5 py-10 text-center text-sm text-muted-foreground">加载中…</p>
         ) : docsQuery.isError ? (
-          <div className="px-5 py-10 text-center text-sm text-[hsl(var(--muted-foreground))]">
+          <div className="px-5 py-10 text-center text-sm text-muted-foreground">
             <p>文档列表暂时无法读取</p>
             <button
               type="button"
               onClick={() => void docsQuery.refetch()}
-              className="mt-2 rounded-md border border-[hsl(var(--border))] px-3 py-1 text-[hsl(var(--foreground))]"
+              className="mt-2 rounded-md border border-border px-3 py-1 text-foreground"
             >
               重试
             </button>
           </div>
         ) : docs.length === 0 ? (
           <div className="px-5 py-12 text-center">
-            <FileText size={22} className="mx-auto text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
-            <p className="mt-3 text-sm font-medium text-[hsl(var(--foreground))]">
+            <FileText size={22} className="mx-auto text-muted-foreground" aria-hidden="true" />
+            <p className="mt-3 text-sm font-medium text-foreground">
               {dragOver ? "松开鼠标上传" : "库里还没有文档"}
             </p>
-            <p className="mt-1 text-[13px] text-[hsl(var(--muted-foreground))]">
+            <p className="mt-1 text-[13px] text-muted-foreground">
               {canEdit ? '点右上角"添加文档"上传或从网盘导入，也可以把文件直接拖进这个页面' : "等库的主人上传文档后就能提问了"}
             </p>
           </div>
         ) : (
           <table className="w-full border-collapse text-left text-sm">
-            <thead className="border-b border-[hsl(var(--border))] text-xs text-[hsl(var(--muted-foreground))]">
+            <thead className="border-b border-border text-xs text-muted-foreground">
               <tr>
                 <th className="px-5 py-2.5 font-medium">文档</th>
                 <th className="px-4 py-2.5 font-medium">状态</th>
@@ -587,14 +596,14 @@ export function KnowledgeBaseDetailContent() {
                 {canEdit ? <th className="px-4 py-2.5 text-right font-medium">操作</th> : null}
               </tr>
             </thead>
-            <tbody className="divide-y divide-[hsl(var(--border))]">
+            <tbody className="divide-y divide-border">
               {docs.map((doc) => {
                 const status = docStatus(doc, external)
                 const confirming = confirmingDocId === doc.id
                 return (
                   <tr key={doc.id}>
                     <td className="max-w-0 px-5 py-3">
-                      <p className="truncate font-medium text-[hsl(var(--foreground))]" title={doc.path ?? undefined}>
+                      <p className="truncate font-medium text-foreground" title={doc.path ?? undefined}>
                         {docName(doc)}
                       </p>
                       {doc.error ? (
@@ -608,7 +617,7 @@ export function KnowledgeBaseDetailContent() {
                         {status.label}
                       </span>
                     </td>
-                    <td className="whitespace-nowrap px-4 py-3 text-[hsl(var(--muted-foreground))]">
+                    <td className="whitespace-nowrap px-4 py-3 text-muted-foreground">
                       {formatSize(doc.size)}
                     </td>
                     {canEdit ? (
@@ -622,7 +631,7 @@ export function KnowledgeBaseDetailContent() {
                           (doc.source_type !== "bos" && doc.reindexable === false)
                         }
                         onClick={() => refreshDocMutation.mutate(doc)}
-                        className="mr-1 rounded-md p-1.5 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:opacity-50"
+                        className="mr-1 rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
                       >
                         <RefreshCw size={13} aria-hidden="true" />
                       </button>
@@ -641,7 +650,7 @@ export function KnowledgeBaseDetailContent() {
                           type="button"
                           title="删除文档"
                           onClick={() => setConfirmingDocId(doc.id)}
-                          className="rounded-md p-1.5 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--swf-danger-soft))] hover:text-[hsl(var(--swf-danger))]"
+                          className="rounded-md p-1.5 text-muted-foreground hover:bg-[hsl(var(--swf-danger-soft))] hover:text-[hsl(var(--swf-danger))]"
                         >
                           <Trash2 size={13} aria-hidden="true" />
                         </button>
@@ -666,12 +675,12 @@ export function KnowledgeBaseDetailContent() {
           // 否则再次保存会把旧字段整包提交回去、撤销上次修改。合并而不是替换，
           // 保住 PATCH 响应里可能不带的详情字段（如统计数）。
           queryClient.setQueryData(
-            ["registry", "kb-detail", kbId],
+            queryKeys.knowledge.detail(kbId),
             (prev: object | undefined) => ({ ...(prev ?? {}), ...saved }),
           )
           invalidateAll()
           // 已上架的库改名/改描述后，市场列表也要跟着新。
-          void queryClient.invalidateQueries({ queryKey: ["registry", "kb-market"] })
+          void queryClient.invalidateQueries({ queryKey: queryKeys.knowledge.market })
         }}
       />
       <NetdiskFilePicker

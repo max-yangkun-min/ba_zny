@@ -20,6 +20,94 @@ export const queryKeys = {
     all: ["sessions"] as const,
     /** `GET /api/sessions/:id/skill-info` */
     skillInfo: (sessionId: Id) => ["sessions", id(sessionId), "skill-info"] as const,
+    /** `GET /api/sessions/:id/solution-info` */
+    solutionInfo: (sessionId: Id) => ["sessions", id(sessionId), "solution-info"] as const,
+  },
+  /**
+   * `GET /api/sessions/:id/files/:path` 的文本内容。根名与 event-bridge 的文件变更失效
+   * （`["session-file", sessionId, filePath]`）一致，文件变化时自动失效，不要另起 key。
+   */
+  sessionFiles: {
+    text: (sessionId: Id, path: string) => ["session-file", id(sessionId), path] as const,
+  },
+  /** 技能中心与技能编辑器。 */
+  skills: {
+    /** 技能编辑器首页「开发中」列表（带会话）。 */
+    developing: ["skill-editor", "developing-skills"] as const,
+    /** 发布时可选的组织。 */
+    orgs: ["skill-orgs"] as const,
+    /** BladeHub 已安装技能；技能目录页也按这个 key 失效。 */
+    bladehubInstalled: ["bladehub-installed-skills"] as const,
+  },
+  /** 方案编辑器（Solution 生成会话）里按会话读的工作区数据。 */
+  solutionEditor: {
+    /** `solution_name/skills/` 目录；带 scope 的是各 Tab 自己的列表，按会话前缀一起失效。 */
+    skillDirs: (sessionId: Id, scope?: string) =>
+      scope === undefined
+        ? (["solution-skills-dirs", id(sessionId)] as const)
+        : (["solution-skills-dirs", id(sessionId), scope] as const),
+    skillFiles: (sessionId: Id, scope: string, skillIds: readonly string[]) =>
+      ["solution-skills-files", id(sessionId), scope, skillIds] as const,
+    skillsMeta: (sessionId: Id) => ["solution-skills-meta", id(sessionId)] as const,
+    relationshipGraph: (sessionId: Id) => ["solution-relationship-graph", id(sessionId)] as const,
+    tree: (sessionId: Id, rootDir: string, part?: "skills" | "roles") =>
+      part === undefined
+        ? (["solution-tree", id(sessionId), rootDir] as const)
+        : (["solution-tree", id(sessionId), rootDir, part] as const),
+    visualization: (sessionId: Id, part: "solution-yaml" | "roles-agents" | "skills-overview") =>
+      ["solution-visualization", id(sessionId), part] as const,
+  },
+  /** 方案列表页（`/solutions`）。 */
+  solutions: {
+    listPage: ["solutions", "list-page"] as const,
+    sessions: (solutionId: Id) => ["solutions", "sessions", id(solutionId)] as const,
+  },
+  /** Solution 应用（`/sol/:solutionId`）。 */
+  solutionApps: {
+    state: (sessionId: Id) => ["solution-app-state", id(sessionId)] as const,
+    sessions: (solutionId: Id, registryId: Id) =>
+      ["solution-app-sessions", id(solutionId), id(registryId)] as const,
+    uiConfig: (solutionId: Id, sourceSessionId: Id) =>
+      ["solution-ui-config", id(solutionId), id(sourceSessionId)] as const,
+    layoutModule: (solutionId: Id, buildId: Id, entryUrl: string) =>
+      ["solution-layout-module", id(solutionId), id(buildId), entryUrl] as const,
+  },
+  /** studio：生产 Solution、智能体、用户。 */
+  prodSolutions: {
+    list: ["prod-solution", "list"] as const,
+    dag: (solutionId: Id) => ["prod-solution", "dag", id(solutionId)] as const,
+    dagVersions: (solutionId: Id) => ["prod-solution", "dag", id(solutionId), "versions"] as const,
+    dagVersion: (solutionId: Id, version: Id) =>
+      ["prod-solution", "dag", id(solutionId), "version", id(version)] as const,
+    architecture: (solutionId: Id) => ["prod-solution", "architecture", id(solutionId)] as const,
+    architectureVersions: (solutionId: Id) =>
+      ["prod-solution", "architecture", id(solutionId), "versions"] as const,
+    architectureVersion: (solutionId: Id, version: Id) =>
+      ["prod-solution", "architecture", id(solutionId), "version", id(version)] as const,
+  },
+  prodAgents: {
+    list: ["prod-agents", "list"] as const,
+    runtimes: ["prod-agents", "runtimes"] as const,
+    catalogSolutions: ["prod-agents", "catalog", "solutions"] as const,
+    detail: (agentId: Id) => ["prod-agents", "detail", id(agentId)] as const,
+    workspaceReferences: (agentId: Id) => ["prod-agents", "workspace-references", id(agentId)] as const,
+    designSessions: ["prod-agent-design", "sessions"] as const,
+  },
+  prodUsers: {
+    list: ["prod-users", "list"] as const,
+  },
+  /** 知识库（Hub 侧，没有 socket 推送）。 */
+  knowledge: {
+    /** 我的库列表；聊天输入框的 @ 联想（agent/hooks/use-registry.ts）共用这个 key。 */
+    list: ["registry", "knowledge-bases"] as const,
+    market: ["registry", "kb-market"] as const,
+    detail: (kbId: Id) => ["registry", "kb-detail", id(kbId)] as const,
+    docs: (kbId: Id) => ["registry", "kb-docs", id(kbId)] as const,
+    netdisk: (path: string) => ["registry", "kb-netdisk", path] as const,
+    platforms: ["kb", "platforms"] as const,
+  },
+  eliteDesign: {
+    sessions: ["elite-design-sessions"] as const,
   },
   agentBoard: {
     all: ["agent-board"] as const,

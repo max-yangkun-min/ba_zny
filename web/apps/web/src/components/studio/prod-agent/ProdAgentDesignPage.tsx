@@ -3,6 +3,16 @@ import { sessionsApi } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import { ChevronDown, Code2, Eye, Info, Plus } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
+import { queryKeys } from "@/lib/query-keys"
+import { Popover, PopoverContent, PopoverTrigger } from "@blade-hq/ui/composites/popover"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@blade-hq/ui/composites/select"
+import { SegmentedTabs } from "../SegmentedTabs"
 import { DefaultLayout } from "../../../layouts/DefaultLayout"
 import { SkillEditorLayout } from "../../../layouts/SkillEditorLayout"
 import {
@@ -26,6 +36,19 @@ const DESIGN_TABS: Array<{ id: DesignTab; label: string; icon: typeof Info }> = 
   { id: "preview", label: "预览", icon: Eye },
   { id: "code", label: "代码", icon: Code2 },
 ]
+
+const DESIGN_TAB_ITEMS = DESIGN_TABS.map((tab) => {
+  const Icon = tab.icon
+  return {
+    value: tab.id,
+    label: (
+      <>
+        <Icon className="size-3.5" />
+        {tab.label}
+      </>
+    ),
+  }
+})
 
 const PREVIEW_CANVAS_WIDTH = 1920
 const PREVIEW_CANVAS_HEIGHT = 1080
@@ -52,7 +75,7 @@ export function ProdAgentDesignPage() {
   const hasRealRenderer = LAYOUTS_WITH_REAL_RENDERER.has(selected.id)
 
   const sessionsQuery = useQuery({
-    queryKey: ["prod-agent-design", "sessions"],
+    queryKey: queryKeys.prodAgents.designSessions,
     queryFn: () => sessionsApi.listSessions() as Promise<SessionListItem[]>,
   })
   const sessions = sessionsQuery.data ?? []
@@ -104,7 +127,7 @@ export function ProdAgentDesignPage() {
   }
 
   return (
-    <div className="h-full overflow-auto border-l border-[hsl(var(--border))] bg-[hsl(var(--background))]">
+    <div className="h-full overflow-auto border-l border-border bg-background">
       <div className="mx-auto flex min-h-full max-w-7xl flex-col gap-4 p-5">
         <div className="flex flex-wrap items-center gap-3">
           <div className="mr-3 text-lg font-semibold">布局设计</div>
@@ -120,27 +143,14 @@ export function ProdAgentDesignPage() {
             onSetCreatingLayout={setCreatingLayout}
             onSetLayoutMenuOpen={setLayoutMenuOpen}
           />
-          <div className="flex flex-wrap gap-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-0.5">
-            {DESIGN_TABS.map((tab) => {
-              const Icon = tab.icon
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  className={cn(
-                    "inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs",
-                    activeTab === tab.id
-                      ? "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]"
-                      : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]",
-                  )}
-                  onClick={() => setActiveTab(tab.id)}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                  {tab.label}
-                </button>
-              )
-            })}
-          </div>
+          <SegmentedTabs
+            aria-label="布局设计视图"
+            value={activeTab}
+            onValueChange={setActiveTab}
+            items={DESIGN_TAB_ITEMS}
+            className="flex flex-wrap gap-1 rounded-md border border-border bg-card p-0.5"
+            itemClassName="gap-1.5 rounded px-2.5 py-1 hover:bg-muted data-[state=on]:bg-primary data-[state=on]:text-primary-foreground data-[state=on]:hover:bg-primary data-[state=on]:hover:text-primary-foreground"
+          />
           {activeTab === "preview" ? (
             <SessionSelect
               disabled={sessionsQuery.isLoading || !hasRealRenderer}
@@ -195,86 +205,92 @@ function LayoutMenu({
   onNewLayoutIdChange: (value: string) => void
   onSelectLayout: (layoutType: string) => void
   onSetCreatingLayout: (value: boolean) => void
-  onSetLayoutMenuOpen: (value: boolean | ((open: boolean) => boolean)) => void
+  onSetLayoutMenuOpen: (value: boolean) => void
 }) {
+  // 用 Popover 而不是 DropdownMenu：菜单底部带「新建布局」输入框，菜单的键盘导航与
+  // 悬停抢焦点会打断输入。
   return (
-    <div className="relative">
-      <button
-        type="button"
-        className="inline-flex min-w-44 items-center justify-between gap-2 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1.5 text-xs"
-        onClick={() => onSetLayoutMenuOpen((open) => !open)}
+    <Popover open={layoutMenuOpen} onOpenChange={onSetLayoutMenuOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          className="inline-flex min-w-44 items-center justify-between gap-2 rounded-md border border-border bg-card px-2.5 py-1.5 text-xs"
+        >
+          <span>{selected.name}</span>
+          <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="end"
+        sideOffset={6}
+        className="w-72 gap-0 rounded-lg border border-border bg-background p-2 shadow-lg ring-0"
       >
-        <span>{selected.name}</span>
-        <ChevronDown className="h-3.5 w-3.5 text-[hsl(var(--muted-foreground))]" />
-      </button>
-      {layoutMenuOpen ? (
-        <div className="absolute right-0 top-10 z-30 w-72 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-2 shadow-lg">
-          <div className="max-h-72 space-y-1 overflow-auto">
-            {layoutTypes.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                className={cn(
-                  "w-full rounded-md px-2.5 py-1.5 text-left text-xs",
-                  selected.id === item.id
-                    ? "bg-[hsl(var(--accent))] text-[hsl(var(--foreground))]"
-                    : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted)/0.45)]",
-                )}
-                onClick={() => onSelectLayout(item.id)}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span>{item.name}</span>
-                  <code className="rounded bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px]">
-                    {item.id}
-                  </code>
-                </div>
-              </button>
-            ))}
-          </div>
-          <div className="mt-2 border-t border-[hsl(var(--border))] pt-2">
-            {creatingLayout ? (
-              <div className="space-y-2">
-                <input
-                  className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2.5 py-1.5 text-xs outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
-                  value={newLayoutId}
-                  onChange={(event) => onNewLayoutIdChange(event.target.value)}
-                  placeholder="layout_type，例如 report-review"
-                />
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    className="flex-1 rounded-md bg-[hsl(var(--primary))] px-2.5 py-1.5 text-xs text-[hsl(var(--primary-foreground))] disabled:opacity-50"
-                    disabled={!newLayoutId.trim()}
-                    onClick={onCreateLayout}
-                  >
-                    创建
-                  </button>
-                  <button
-                    type="button"
-                    className="rounded-md border border-[hsl(var(--border))] px-2.5 py-1.5 text-xs"
-                    onClick={() => {
-                      onSetCreatingLayout(false)
-                      onNewLayoutIdChange("")
-                    }}
-                  >
-                    取消
-                  </button>
-                </div>
+        <div className="max-h-72 space-y-1 overflow-auto">
+          {layoutTypes.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              aria-pressed={selected.id === item.id}
+              className={cn(
+                "w-full rounded-md px-2.5 py-1.5 text-left text-xs",
+                selected.id === item.id
+                  ? "bg-accent text-foreground"
+                  : "text-muted-foreground hover:bg-muted/45",
+              )}
+              onClick={() => onSelectLayout(item.id)}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span>{item.name}</span>
+                <code className="rounded bg-muted px-1.5 py-0.5 text-[10px]">
+                  {item.id}
+                </code>
               </div>
-            ) : (
-              <button
-                type="button"
-                className="flex w-full items-center gap-1.5 rounded-md px-2.5 py-1.5 text-left text-xs text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted)/0.45)]"
-                onClick={() => onSetCreatingLayout(true)}
-              >
-                <Plus className="h-3.5 w-3.5" />
-                新建布局
-              </button>
-            )}
-          </div>
+            </button>
+          ))}
         </div>
-      ) : null}
-    </div>
+        <div className="mt-2 border-t border-border pt-2">
+          {creatingLayout ? (
+            <div className="space-y-2">
+              <input
+                className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs outline-none focus:ring-2 focus:ring-ring"
+                value={newLayoutId}
+                onChange={(event) => onNewLayoutIdChange(event.target.value)}
+                placeholder="layout_type，例如 report-review"
+              />
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  className="flex-1 rounded-md bg-primary px-2.5 py-1.5 text-xs text-primary-foreground disabled:opacity-50"
+                  disabled={!newLayoutId.trim()}
+                  onClick={onCreateLayout}
+                >
+                  创建
+                </button>
+                <button
+                  type="button"
+                  className="rounded-md border border-border px-2.5 py-1.5 text-xs"
+                  onClick={() => {
+                    onSetCreatingLayout(false)
+                    onNewLayoutIdChange("")
+                  }}
+                >
+                  取消
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="flex w-full items-center gap-1.5 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground hover:bg-muted/45"
+              onClick={() => onSetCreatingLayout(true)}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              新建布局
+            </button>
+          )}
+        </div>
+      </PopoverContent>
+    </Popover>
   )
 }
 
@@ -284,7 +300,7 @@ function BasicTab({
   selected: StudioLayoutTypeDefinition
 }) {
   return (
-    <section className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4">
+    <section className="rounded-lg border border-border bg-card p-4">
       <div className="mb-3 text-sm font-medium">布局定义</div>
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         <InfoField label="名称" value={selected.name} />
@@ -293,12 +309,12 @@ function BasicTab({
         <InfoField label="说明" value={selected.summary} wide />
       </div>
       <div className="mt-4">
-        <div className="mb-2 text-xs text-[hsl(var(--muted-foreground))]">页面内容</div>
+        <div className="mb-2 text-xs text-muted-foreground">页面内容</div>
         <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
           {selected.content.map((item) => (
             <div
               key={item}
-              className="rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-xs"
+              className="rounded-md border border-border bg-background px-3 py-2 text-xs"
             >
               {item}
             </div>
@@ -322,10 +338,10 @@ function InfoField({
 }) {
   return (
     <div className={wide ? "md:col-span-2" : undefined}>
-      <div className="mb-1 text-xs text-[hsl(var(--muted-foreground))]">{label}</div>
+      <div className="mb-1 text-xs text-muted-foreground">{label}</div>
       <div
         className={cn(
-          "rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm",
+          "rounded-md border border-border bg-background px-3 py-2 text-sm",
           mono && "font-mono text-xs",
         )}
       >
@@ -379,14 +395,14 @@ function PreviewTab({
         >
           <div
             ref={frameRef}
-            className="max-h-full max-w-full overflow-hidden rounded-xl bg-[hsl(var(--background))] outline outline-1 outline-neutral-400"
+            className="max-h-full max-w-full overflow-hidden rounded-xl bg-background outline outline-1 outline-neutral-400"
             style={{
               aspectRatio: `${PREVIEW_CANVAS_WIDTH} / ${PREVIEW_CANVAS_HEIGHT}`,
               width: "100%",
             }}
           >
         {!hasRealRenderer ? (
-          <div className="flex h-full items-center justify-center px-6 text-center text-sm text-[hsl(var(--muted-foreground))]">
+          <div className="flex h-full items-center justify-center px-6 text-center text-sm text-muted-foreground">
             新布局已加入 layout_type 表。绑定真实 React 布局组件后，这里会渲染原始代码对应的页面。
           </div>
         ) : previewSessionId ? (
@@ -409,7 +425,7 @@ function PreviewTab({
             </div>
           </div>
         ) : (
-          <div className="flex h-full items-center justify-center text-sm text-[hsl(var(--muted-foreground))]">
+          <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
             请选择一个会话后预览真实布局。
           </div>
         )}
@@ -447,19 +463,18 @@ function SessionSelect({
   const sessionOptions = matchingSessions.length > 0 ? matchingSessions : sessions
 
   return (
-    <select
-      className="w-44 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1.5 text-xs outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
-      value={previewSessionId}
-      onChange={(event) => onPreviewSessionChange(event.target.value)}
-      disabled={disabled}
-    >
-      <option value="">{sessionsLoading ? "加载会话中..." : "选择用于预览的会话"}</option>
-      {sessionOptions.map((session) => (
-        <option key={session.id} value={session.id}>
-          {session.title || session.intent || session.id}
-        </option>
-      ))}
-    </select>
+    <Select value={previewSessionId} onValueChange={onPreviewSessionChange} disabled={disabled}>
+      <SelectTrigger className="w-44 rounded-md border-border bg-card px-2.5 py-1.5 text-xs data-[size=default]:h-auto focus-visible:ring-2 focus-visible:ring-ring dark:bg-card dark:hover:bg-card">
+        <SelectValue placeholder={sessionsLoading ? "加载会话中..." : "选择用于预览的会话"} />
+      </SelectTrigger>
+      <SelectContent position="popper">
+        {sessionOptions.map((session) => (
+          <SelectItem key={session.id} value={session.id}>
+            {session.title || session.intent || session.id}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   )
 }
 
@@ -475,31 +490,25 @@ function CodeTab({
   onSourceIndexChange: (index: number) => void
 }) {
   return (
-    <section className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
-      <div className="flex items-center gap-2 border-b border-[hsl(var(--border))] px-3 py-2 text-sm font-medium">
+    <section className="rounded-lg border border-border bg-card">
+      <div className="flex items-center gap-2 border-b border-border px-3 py-2 text-sm font-medium">
         <Code2 className="h-4 w-4" />
         源代码
       </div>
-      <div className="flex flex-wrap gap-2 border-b border-[hsl(var(--border))] p-2">
-        {selected.sourceSections.map((section, index) => (
-          <button
-            key={section.file}
-            type="button"
-            className={cn(
-              "rounded-md px-2.5 py-1 text-xs",
-              sourceIndex === index
-                ? "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]"
-                : "border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))]",
-            )}
-            onClick={() => onSourceIndexChange(index)}
-          >
-            {section.label}
-          </button>
-        ))}
-      </div>
+      <SegmentedTabs
+        aria-label="源码文件"
+        value={String(sourceIndex)}
+        onValueChange={(value) => onSourceIndexChange(Number(value))}
+        items={selected.sourceSections.map((section, index) => ({
+          value: String(index),
+          label: section.label,
+        }))}
+        className="flex w-full flex-wrap gap-2 rounded-none border-0 border-b border-border p-2"
+        itemClassName="rounded-md border border-border px-2.5 py-1 data-[state=on]:border-0 data-[state=on]:bg-primary data-[state=on]:text-primary-foreground data-[state=on]:hover:bg-primary data-[state=on]:hover:text-primary-foreground"
+      />
       {selectedSource ? (
         <>
-          <div className="border-b border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.35)] px-3 py-2 font-mono text-xs text-[hsl(var(--muted-foreground))]">
+          <div className="border-b border-border bg-muted/35 px-3 py-2 font-mono text-xs text-muted-foreground">
             {selectedSource.file}
           </div>
           <pre className="max-h-[640px] overflow-auto p-3 text-xs leading-5">
@@ -507,7 +516,7 @@ function CodeTab({
           </pre>
         </>
       ) : (
-        <div className="p-4 text-sm text-[hsl(var(--muted-foreground))]">
+        <div className="p-4 text-sm text-muted-foreground">
           该布局尚未配置源码入口。
         </div>
       )}

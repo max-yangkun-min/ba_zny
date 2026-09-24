@@ -32,14 +32,17 @@ export function DialogContent({
   children,
   onKeyDown,
   showCloseButton = true,
+  overlayClassName,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean
+  /** 遮罩的外观覆盖，例如内容自己铺满视口、不需要再压暗一层时传 `bg-transparent backdrop-blur-none`。 */
+  overlayClassName?: string
 }) {
   const overlayRoot = useOverlayRoot()
   return (
     <DialogPrimitive.Portal data-slot="dialog-portal" container={overlayRoot}>
-      <DialogOverlay />
+      <DialogOverlay className={overlayClassName} />
       <DialogPrimitive.Content
         onKeyDown={(event) => {
           onKeyDown?.(event)

@@ -2,6 +2,7 @@ import type { SessionInfo, Solution } from "@/agent"
 import * as AgentKitReact from "@/agent"
 import { getAuthedUrl, useSessionStore } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
+import { queryKeys } from "@/lib/query-keys"
 import type { ComponentType, ReactNode } from "react"
 import * as React from "react"
 import * as ReactJsxRuntime from "react/jsx-runtime"
@@ -212,7 +213,7 @@ function DynamicLayoutModule({
 
   const authedEntryUrl = React.useMemo(() => getAuthedUrl(manifest.entry_url), [manifest.entry_url])
   const moduleQuery = useQuery({
-    queryKey: ["solution-layout-module", manifest.solution_id, manifest.build_id, manifest.entry_url],
+    queryKey: queryKeys.solutionApps.layoutModule(manifest.solution_id, manifest.build_id, manifest.entry_url),
     queryFn: async () => {
       const mod = await import(/* @vite-ignore */ authedEntryUrl)
       const component = mod[manifest.export_name] as SolutionLayoutComponent | undefined
@@ -289,7 +290,7 @@ class DynamicLayoutBoundary extends React.Component<
 
 function RouteLoading({ label }: { label: string }) {
   return (
-    <div className="flex min-h-screen items-center justify-center text-sm text-[hsl(var(--muted-foreground))]">
+    <div className="flex min-h-screen items-center justify-center text-sm text-muted-foreground">
       <p>{label}</p>
     </div>
   )
@@ -303,7 +304,7 @@ function LayoutBuildProgress({
   label?: string
 }) {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-[hsl(var(--background))] px-6">
+    <div className="flex min-h-screen items-center justify-center bg-background px-6">
       <BuildLogDialog title={label} logs={logs} />
     </div>
   )
@@ -311,10 +312,10 @@ function LayoutBuildProgress({
 
 function BuildLogDialog({ title, logs }: { title: string; logs: BuildLogEntry[] }) {
   return (
-    <div className="w-full max-w-2xl rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-xl">
-      <div className="border-b border-[hsl(var(--border))] px-4 py-3">
-        <p className="text-sm font-medium text-[hsl(var(--foreground))]">{title}</p>
-        <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">正在准备专属业务界面</p>
+    <div className="w-full max-w-2xl rounded-lg border border-border bg-card shadow-xl">
+      <div className="border-b border-border px-4 py-3">
+        <p className="text-sm font-medium text-foreground">{title}</p>
+        <p className="mt-1 text-xs text-muted-foreground">正在准备专属业务界面</p>
       </div>
       <div className="max-h-72 overflow-auto bg-black px-4 py-3 font-mono text-[11px] leading-5 text-zinc-200">
         {logs.length === 0 ? (
@@ -341,11 +342,11 @@ function DynamicLayoutError({
   logs?: BuildLogEntry[]
 }) {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-[hsl(var(--background))] px-6 text-center">
-      <div className="max-w-lg rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-6">
-        <p className="text-sm font-medium text-[hsl(var(--foreground))]">{title}</p>
+    <div className="flex min-h-screen items-center justify-center bg-background px-6 text-center">
+      <div className="max-w-lg rounded-lg border border-border bg-card p-6">
+        <p className="text-sm font-medium text-foreground">{title}</p>
         {detail && (
-          <p className="mt-2 whitespace-pre-wrap text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+          <p className="mt-2 whitespace-pre-wrap text-xs leading-5 text-muted-foreground">
             {detail}
           </p>
         )}

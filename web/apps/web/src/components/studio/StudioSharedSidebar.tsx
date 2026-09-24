@@ -16,14 +16,14 @@ export function StudioSharedSidebar({
   onGoDesign?: () => void
 }) {
   return (
-    <aside className="flex w-36 shrink-0 flex-col border-r border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.35)]">
+    <aside className="flex w-36 shrink-0 flex-col border-r border-border bg-muted/35">
       <div className="mb-5 pl-4 pt-5 text-xl font-semibold">方案工作区</div>
       <div className="min-h-0 flex-1 space-y-2">
         <button
           className={`w-full px-3 py-2 text-left text-sm font-medium transition ${
             activeKey === "solution"
-              ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-sm"
-              : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--card)/0.4)]"
+              ? "bg-card text-foreground shadow-sm"
+              : "text-muted-foreground hover:bg-card/40"
           }`}
           onClick={onGoSolution}
           type="button"
@@ -33,8 +33,8 @@ export function StudioSharedSidebar({
         <button
           className={`w-full px-3 py-2 text-left text-sm font-medium transition ${
             activeKey === "agent"
-              ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-sm"
-              : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--card)/0.4)]"
+              ? "bg-card text-foreground shadow-sm"
+              : "text-muted-foreground hover:bg-card/40"
           }`}
           onClick={onGoAgent}
           type="button"
@@ -45,8 +45,8 @@ export function StudioSharedSidebar({
           <button
             className={`w-full px-3 py-2 text-left text-sm font-medium transition ${
               activeKey === "user"
-                ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-sm"
-                : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--card)/0.4)]"
+                ? "bg-card text-foreground shadow-sm"
+                : "text-muted-foreground hover:bg-card/40"
             }`}
             onClick={onGoUser}
             type="button"
@@ -58,8 +58,8 @@ export function StudioSharedSidebar({
           <button
             className={`w-full px-3 py-2 text-left text-sm font-medium transition ${
               activeKey === "skill"
-                ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-sm"
-                : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--card)/0.4)]"
+                ? "bg-card text-foreground shadow-sm"
+                : "text-muted-foreground hover:bg-card/40"
             }`}
             onClick={onGoSkill}
             type="button"
@@ -71,8 +71,8 @@ export function StudioSharedSidebar({
           <button
             className={`w-full px-3 py-2 text-left text-sm font-medium transition ${
               activeKey === "design"
-                ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-sm"
-                : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--card)/0.4)]"
+                ? "bg-card text-foreground shadow-sm"
+                : "text-muted-foreground hover:bg-card/40"
             }`}
             onClick={onGoDesign}
             type="button"

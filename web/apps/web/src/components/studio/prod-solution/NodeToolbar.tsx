@@ -33,7 +33,7 @@ interface NodeToolbarProps {
 
 export function NodeToolbar({ editable }: NodeToolbarProps) {
   return (
-    <div className="flex w-14 shrink-0 flex-col items-center gap-1 border-r border-[hsl(var(--border))] bg-[hsl(var(--card))] py-2">
+    <div className="flex w-14 shrink-0 flex-col items-center gap-1 border-r border-border bg-card py-2">
       {ALL_NODE_TYPES.map((type) => {
         const Icon = ICONS[type]
         return (
@@ -43,7 +43,7 @@ export function NodeToolbar({ editable }: NodeToolbarProps) {
             draggable={editable}
             onDragStart={(e) => onDragStart(e, type)}
             disabled={!editable}
-            className="flex w-11 flex-col items-center gap-0.5 rounded-md px-1 py-1.5 text-[10px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] disabled:cursor-not-allowed disabled:opacity-40"
+            className="flex w-11 flex-col items-center gap-0.5 rounded-md px-1 py-1.5 text-[10px] text-muted-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40"
             title={NODE_TYPE_LABELS[type]}
           >
             <Icon size={16} className={COLORS[type]} />

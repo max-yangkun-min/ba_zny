@@ -1,18 +1,21 @@
 import { Upload, X } from "lucide-react"
 import { useEffect, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
-import { apiFetchResponse, listSkillOrgs, solutionsApi } from "@/agent"
+import { listSkillOrgs, solutionsApi } from "@/agent"
 import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@blade-hq/ui/composites/select"
+import { queryKeys } from "@/lib/query-keys"
+import { solutionInfoQueryOptions } from "./solution-info-query"
 
 type SolutionPublishDialogProps = {
   sessionId: string
   onClose: () => void
-}
-
-type SolutionInfo = {
-  solution_id?: string
-  solution_name?: string
-  solution_version?: string
 }
 
 export function SolutionPublishDialog({ sessionId, onClose }: SolutionPublishDialogProps) {
@@ -23,22 +26,13 @@ export function SolutionPublishDialog({ sessionId, onClose }: SolutionPublishDia
   const [result, setResult] = useState<{ success: boolean; message: string } | null>(null)
 
   const { data: orgsData } = useQuery({
-    queryKey: ["skill-orgs"],
+    queryKey: queryKeys.skills.orgs,
     queryFn: () => listSkillOrgs(),
   })
   const orgs = orgsData?.orgs ?? []
 
   // 拉 solution.yaml 的 id/name/version 当默认值
-  const { data: info } = useQuery({
-    queryKey: ["sessions", sessionId, "solution-info"],
-    queryFn: async () => {
-      const res = await apiFetchResponse(
-        `/api/sessions/${encodeURIComponent(sessionId)}/solution-info`,
-      )
-      if (!res.ok) throw new Error("读取方案信息失败")
-      return (await res.json()) as SolutionInfo
-    },
-  })
+  const { data: info } = useQuery(solutionInfoQueryOptions(sessionId))
 
   useEffect(() => {
     // 默认值必须是 ASCII slug(下框 hint 明确说只接受英文/数字/._-)。
@@ -81,12 +75,12 @@ export function SolutionPublishDialog({ sessionId, onClose }: SolutionPublishDia
         onEscapeKeyDown={(event) => event.preventDefault()}
         onPointerDownOutside={(event) => event.preventDefault()}
       >
-        <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-5 py-4">
-          <DialogTitle className="text-base font-semibold text-[hsl(var(--foreground))]">发布到商店</DialogTitle>
+        <div className="flex items-center justify-between border-b border-border px-5 py-4">
+          <DialogTitle className="text-base font-semibold text-foreground">发布到商店</DialogTitle>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]"
+            className="rounded-md p-1 text-muted-foreground hover:bg-accent"
           >
             <X size={16} />
           </button>
@@ -94,24 +88,28 @@ export function SolutionPublishDialog({ sessionId, onClose }: SolutionPublishDia
 
         <div className="px-5 py-4 space-y-4">
           <div>
-            <label htmlFor="publish-org" className="block text-sm font-medium text-[hsl(var(--foreground))] mb-1.5">
+            <label htmlFor="publish-org" className="block text-sm font-medium text-foreground mb-1.5">
               组织
             </label>
-            <select
-              id="publish-org"
-              value={org}
-              onChange={(e) => setOrg(e.target.value)}
-              className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none focus-visible:border-[hsl(var(--ring))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))]"
-            >
-              <option value="">选择组织...</option>
-              {orgs.map((id) => (
-                <option key={id} value={id}>{id}</option>
-              ))}
-            </select>
+            <Select value={org} onValueChange={setOrg}>
+              <SelectTrigger
+                id="publish-org"
+                className="h-auto w-full rounded-md border-border bg-background px-3 py-2 text-sm text-foreground focus-visible:ring-1 focus-visible:ring-ring data-[size=default]:h-auto dark:bg-background dark:hover:bg-background"
+              >
+                <SelectValue placeholder="选择组织..." />
+              </SelectTrigger>
+              <SelectContent position="popper">
+                {orgs.map((id) => (
+                  <SelectItem key={id} value={id}>
+                    {id}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
 
           <div>
-            <label htmlFor="publish-name" className="block text-sm font-medium text-[hsl(var(--foreground))] mb-1.5">
+            <label htmlFor="publish-name" className="block text-sm font-medium text-foreground mb-1.5">
               Solution 名称
             </label>
             <input
@@ -119,19 +117,19 @@ export function SolutionPublishDialog({ sessionId, onClose }: SolutionPublishDia
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="例如 contract-review"
-              className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm text-[hsl(var(--foreground))] placeholder:text-[hsl(var(--muted-foreground))] outline-none focus-visible:border-[hsl(var(--ring))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))]"
+              className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring"
             />
-            <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
+            <p className="mt-1 text-xs text-muted-foreground">
               只能使用英文、数字、._-，且以字母或数字开头
             </p>
           </div>
 
-          <label className="flex items-center gap-2 text-sm text-[hsl(var(--foreground))]">
+          <label className="flex items-center gap-2 text-sm text-foreground">
             <input
               type="checkbox"
               checked={overwrite}
               onChange={(e) => setOverwrite(e.target.checked)}
-              className="h-4 w-4 rounded border-[hsl(var(--border))]"
+              className="h-4 w-4 rounded border-border"
             />
             覆盖已存在的同名版本
           </label>
@@ -147,12 +145,12 @@ export function SolutionPublishDialog({ sessionId, onClose }: SolutionPublishDia
           )}
         </div>
 
-        <div className="flex justify-end gap-2 border-t border-[hsl(var(--border))] px-5 py-4">
+        <div className="flex justify-end gap-2 border-t border-border px-5 py-4">
           <button
             type="button"
             onClick={onClose}
             disabled={publishing}
-            className="rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-sm text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:opacity-50"
+            className="rounded-md border border-border px-3 py-1.5 text-sm text-foreground transition-colors hover:bg-accent disabled:opacity-50"
           >
             取消
           </button>

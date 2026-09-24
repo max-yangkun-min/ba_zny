@@ -1,4 +1,4 @@
-import { apiFetch, apiFetchText, MarkdownContent, skillDisplayName } from "@/agent"
+import { MarkdownContent, skillDisplayName } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import {
   AlertTriangle,
@@ -16,41 +16,15 @@ import {
   ChevronRight,
 } from "lucide-react"
 import { MermaidDiagram } from "../MermaidDiagram"
-import { queryKeys } from "@/lib/query-keys"
+import { sessionFileTextQueryOptions } from "@/lib/session-file-query"
+import { useSkillInfo } from "../skill-editor/skill-info-query"
+
+const SKILL_MD_PATH = "skill_data/SKILL.md"
 
 interface SkillVisualizationProps {
   sessionId: string
   hideResources?: boolean
   allowCanvasWheel?: boolean
-}
-
-interface ToolParameter {
-  title?: string
-  type: string
-  description?: string
-}
-
-interface ToolBySkill {
-  name: string
-  description: string
-  parameters: {
-    type: string
-    properties: Record<string, ToolParameter>
-    required?: string[]
-  }
-}
-
-interface SkillInfo {
-  skill_id: string | null
-  display_name?: string | null
-  description: string | null
-  resources: {
-    datasource: ResourceItem[]
-    knowledge: ResourceItem[]
-    tools: ResourceItem[]
-    agent: ResourceItem[]
-  }
-  tools_by_skill?: ToolBySkill[]
 }
 
 interface ResourceItem {
@@ -117,8 +91,8 @@ function getCategoryStyle(category: SectionCategory) {
     default:
       return {
         icon: Info,
-        color: "text-[hsl(var(--muted-foreground))]",
-        borderColor: "border-[hsl(var(--border))]",
+        color: "text-muted-foreground",
+        borderColor: "border-border",
       }
   }
 }
@@ -269,7 +243,7 @@ function InlineMarkdown({ text }: { text: string }) {
       components={{
         p: ({ children }) => <>{children}</>,
         strong: ({ children }) => (
-          <strong className="font-semibold text-[hsl(var(--foreground))]">{children}</strong>
+          <strong className="font-semibold text-foreground">{children}</strong>
         ),
       }}
     >
@@ -306,7 +280,7 @@ function ContentLines({ lines, category }: { lines: string[]; category: SectionC
                   isWarning ? "bg-orange-500" : "bg-emerald-500"
                 }`}
               />
-              <span className="text-[hsl(var(--muted-foreground))]">
+              <span className="text-muted-foreground">
                 <InlineMarkdown text={text} />
               </span>
             </div>
@@ -325,8 +299,8 @@ function ContentLines({ lines, category }: { lines: string[]; category: SectionC
           const text = line.replace(/^[-*\d.]\s*/, "").trim()
           return (
             <div key={i} className="flex items-start gap-2 text-xs">
-              <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-[hsl(var(--muted-foreground))] opacity-40" />
-              <span className="text-[hsl(var(--muted-foreground))]">
+              <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-muted-foreground opacity-40" />
+              <span className="text-muted-foreground">
                 <InlineMarkdown text={text} />
               </span>
             </div>
@@ -338,7 +312,7 @@ function ContentLines({ lines, category }: { lines: string[]; category: SectionC
 
   // Plain text
   return (
-    <p className="text-xs leading-relaxed text-[hsl(var(--muted-foreground))]">
+    <p className="text-xs leading-relaxed text-muted-foreground">
       <InlineMarkdown text={lines.join(" ")} />
     </p>
   )
@@ -361,7 +335,7 @@ function SectionContent({ section, category }: { section: SkillSection; category
           ) : part.trim() ? (
             <MarkdownContent
               key={i}
-              className="prose prose-sm prose-invert max-w-none text-xs text-[hsl(var(--muted-foreground))]"
+              className="prose prose-sm prose-invert max-w-none text-xs text-muted-foreground"
             >
               {part.trim()}
             </MarkdownContent>
@@ -399,7 +373,7 @@ function SectionContent({ section, category }: { section: SkillSection; category
               }
               return (
                 <div key={i} className="flex items-center gap-2">
-                  <ChevronRight size={14} className="text-[hsl(var(--muted-foreground))] opacity-60" />
+                  <ChevronRight size={14} className="text-muted-foreground opacity-60" />
                   <div
                     className="rounded-md border border-blue-500/50 bg-blue-500/10 px-2 py-1 text-xs text-blue-300"
                     title={sub.title}
@@ -409,7 +383,7 @@ function SectionContent({ section, category }: { section: SkillSection; category
                 </div>
               )
             })}
-            <ChevronRight size={14} className="text-[hsl(var(--muted-foreground))] opacity-60" />
+            <ChevronRight size={14} className="text-muted-foreground opacity-60" />
             <div className="rounded-full bg-emerald-500/30 px-3 py-1 text-xs text-emerald-300">
               完成
             </div>
@@ -443,7 +417,7 @@ function SectionContent({ section, category }: { section: SkillSection; category
                     <span className="text-xs font-medium text-cyan-300 font-mono">{toolName}</span>
                   </div>
                   {description && (
-                    <p className="pl-4 text-xs text-[hsl(var(--muted-foreground))]">{description}</p>
+                    <p className="pl-4 text-xs text-muted-foreground">{description}</p>
                   )}
                 </div>
               )
@@ -462,8 +436,8 @@ function SectionContent({ section, category }: { section: SkillSection; category
         )}
         {/* Subsections */}
         {subsections.map((sub, i) => (
-          <div key={i} className="border-l-2 border-[hsl(var(--border))] pl-3">
-            <h4 className="mb-1 text-xs font-medium text-[hsl(var(--foreground))]">{sub.title}</h4>
+          <div key={i} className="border-l-2 border-border pl-3">
+            <h4 className="mb-1 text-xs font-medium text-foreground">{sub.title}</h4>
             <ContentLines lines={sub.content} category="generic" />
           </div>
         ))}
@@ -495,14 +469,14 @@ function SectionContent({ section, category }: { section: SkillSection; category
           }
           return (
             <div key={i} className="flex items-center gap-2">
-              <ChevronRight size={14} className="text-[hsl(var(--muted-foreground))] opacity-60" />
+              <ChevronRight size={14} className="text-muted-foreground opacity-60" />
               <div className="rounded-md border border-blue-500/50 bg-blue-500/10 px-2 py-1 text-xs text-blue-300">
                 {stepName}
               </div>
             </div>
           )
         })}
-        <ChevronRight size={14} className="text-[hsl(var(--muted-foreground))] opacity-60" />
+        <ChevronRight size={14} className="text-muted-foreground opacity-60" />
         <div className="rounded-full bg-emerald-500/30 px-3 py-1 text-xs text-emerald-300">
           完成
         </div>
@@ -551,53 +525,36 @@ export function SkillVisualization({
   hideResources = false,
   allowCanvasWheel = false,
 }: SkillVisualizationProps) {
-  // Fetch SKILL.md content
-  const { data: skillContent, isLoading: contentLoading } = useQuery({
-    queryKey: ["skill-content", sessionId],
-    queryFn: async () => {
-      const content = await apiFetchText(
-        `/api/sessions/${encodeURIComponent(sessionId)}/files/skill_data/SKILL.md`,
-      )
-      return content
-    },
-    enabled: !!sessionId,
-  })
-
-  // Fetch skill info (resources)
-  const { data: skillInfo, isLoading: infoLoading } = useQuery({
-    queryKey: queryKeys.sessions.skillInfo(sessionId),
-    queryFn: async () => {
-      return apiFetch<SkillInfo>(
-        `/api/sessions/${encodeURIComponent(sessionId)}/skill-info`,
-      )
-    },
-    enabled: !!sessionId,
-  })
+  // SKILL.md 与编辑器共用一份缓存（见 lib/session-file-query.ts）
+  const { data: skillContent, isLoading: contentLoading } = useQuery(
+    sessionFileTextQueryOptions(sessionId, SKILL_MD_PATH),
+  )
+  const { data: skillInfo, isLoading: infoLoading } = useSkillInfo(sessionId)
 
   if (contentLoading || infoLoading) {
     return (
       <div className="flex h-full items-center justify-center">
-        <Loader2 className="animate-spin text-[hsl(var(--muted-foreground))]" size={24} />
+        <Loader2 className="animate-spin text-muted-foreground" size={24} />
       </div>
     )
   }
 
   if (!skillContent) {
     return (
-      <div className="flex h-full items-center justify-center text-[hsl(var(--muted-foreground))]">
+      <div className="flex h-full items-center justify-center text-muted-foreground">
         <p>无法加载 SKILL.md</p>
       </div>
     )
   }
 
   const parsed = parseSkillMarkdown(skillContent)
-  const resources = skillInfo?.resources || { datasource: [], knowledge: [], tools: [], agent: [] }
+  const resources = skillInfo?.resources
   const allResources = [
-    ...resources.datasource,
-    ...resources.knowledge,
-    ...resources.tools,
-    ...resources.agent,
-  ]
+    ...(resources?.datasource ?? []),
+    ...(resources?.knowledge ?? []),
+    ...(resources?.tools ?? []),
+    ...(resources?.agent ?? []),
+  ] as ResourceItem[]
 
   return (
     <div className="flex h-full min-h-0 overflow-auto p-4">
@@ -609,14 +566,14 @@ export function SkillVisualization({
             <FileText size={16} />
           </div>
           <div>
-            <h1 className="text-lg font-semibold text-[hsl(var(--foreground))]">
+            <h1 className="text-lg font-semibold text-foreground">
               {skillDisplayName({
                 skill_id: skillInfo?.skill_id,
                 display_name: skillInfo?.display_name,
               }) || parsed.name || "未命名技能"}
             </h1>
             {parsed.description && (
-              <p className="text-xs text-[hsl(var(--muted-foreground))]">{parsed.description}</p>
+              <p className="text-xs text-muted-foreground">{parsed.description}</p>
             )}
           </div>
         </div>
@@ -633,7 +590,7 @@ export function SkillVisualization({
               return (
                 <div
                   key={index}
-                  className={`${allowCanvasWheel ? "" : "nowheel"} rounded-lg border ${style.borderColor} bg-[hsl(var(--card))] p-4 ${hasMermaid ? "" : "max-h-60 overflow-y-auto"}`}
+                  className={`${allowCanvasWheel ? "" : "nowheel"} rounded-lg border ${style.borderColor} bg-card p-4 ${hasMermaid ? "" : "max-h-60 overflow-y-auto"}`}
                 >
                   <h3 className={`mb-3 flex items-center gap-2 text-sm font-medium ${style.color}`}>
                     <Icon size={14} />
@@ -644,7 +601,7 @@ export function SkillVisualization({
               )
             })
           ) : (
-            <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 text-center text-sm text-[hsl(var(--muted-foreground))]">
+            <div className="rounded-lg border border-border bg-card p-4 text-center text-sm text-muted-foreground">
               暂无内容节
             </div>
           )}
@@ -657,7 +614,7 @@ export function SkillVisualization({
           {/* Embedded Tools Section */}
           {skillInfo?.tools_by_skill && skillInfo.tools_by_skill.length > 0 && (
             <div>
-              <div className="mb-2 flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-[hsl(var(--muted-foreground))]">
+              <div className="mb-2 flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">
                 <Wrench size={12} />
                 SKILL内嵌工具
               </div>
@@ -677,7 +634,7 @@ export function SkillVisualization({
                         </span>
                       </div>
                       {tool.description && (
-                        <p className="mb-1.5 line-clamp-2 text-xs text-[hsl(var(--muted-foreground))]" title={tool.description}>
+                        <p className="mb-1.5 line-clamp-2 text-xs text-muted-foreground" title={tool.description}>
                           {tool.description.split("\n")[0]}
                         </p>
                       )}
@@ -686,7 +643,7 @@ export function SkillVisualization({
                           {paramNames.map((param) => (
                             <span
                               key={param}
-                              className="rounded border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-1.5 py-0.5 font-mono text-[10px] text-[hsl(var(--muted-foreground))]"
+                              className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
                               title={tool.parameters?.properties?.[param]?.type}
                             >
                               {param}
@@ -703,7 +660,7 @@ export function SkillVisualization({
 
           {/* Resources Section */}
           <div>
-            <div className="mb-2 text-xs font-medium uppercase tracking-wide text-[hsl(var(--muted-foreground))]">
+            <div className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
               关联资源
             </div>
             {allResources.length > 0 ? (
@@ -711,15 +668,15 @@ export function SkillVisualization({
                 {allResources.map((item, index) => (
                   <div
                     key={item.id || index}
-                    className={`flex items-center gap-2 rounded-lg border bg-[hsl(var(--card))] px-3 py-2 ${getResourceColor(item, index)}`}
+                    className={`flex items-center gap-2 rounded-lg border bg-card px-3 py-2 ${getResourceColor(item, index)}`}
                   >
                     {getResourceIcon(item)}
-                    <span className="text-sm text-[hsl(var(--foreground))]">{getResourceName(item)}</span>
+                    <span className="text-sm text-foreground">{getResourceName(item)}</span>
                   </div>
                 ))}
               </div>
             ) : (
-              <div className="text-center text-xs text-[hsl(var(--muted-foreground))]">
+              <div className="text-center text-xs text-muted-foreground">
                 暂无资源
               </div>
             )}

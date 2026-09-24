@@ -18,6 +18,7 @@ import type { DagPayload, DslStep } from "@/agent"
 import { nodeTypes, NODE_TYPE_LABELS, type DagNodeType } from "./nodes"
 import { NodeToolbar } from "./NodeToolbar"
 import { NodePropertyPanel } from "./NodePropertyPanel"
+import { toast } from "sonner"
 
 /** 收集 step 的所有出边目标 ID */
 function collectTargets(step: DslStep): string[] {
@@ -254,7 +255,7 @@ function SimpleDagFlowEditorInner({ dag, editable, onChange }: SimpleDagFlowEdit
       if (!editable) return
       const error = isConnectionValid(connection)
       if (error) {
-        alert(error)
+        toast.error(error)
         return
       }
       const sourceNode = nodes.find((n) => n.id === connection.source)

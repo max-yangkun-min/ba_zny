@@ -1,8 +1,10 @@
-import type { SolutionAppUiConfig, SolutionAppState } from "@/agent"
-import { apiFetchText, sessionsApi } from "@/agent"
+import type { SolutionAppUiConfig } from "@/agent"
+import { sessionsApi } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import { useLocation } from "wouter"
 import { solutionRouteSegment, solutionSessionListFilter } from "@/lib/solution-route"
+import { queryKeys } from "@/lib/query-keys"
+import { solutionAppStateQueryOptions } from "./hooks"
 import { SolutionAppHeader } from "./SolutionAppHeader"
 
 type Props = {
@@ -15,7 +17,7 @@ type Props = {
 export function SolutionAppList({ solutionId, registryId, navigationSuffix, uiConfig }: Props) {
   const [, navigate] = useLocation()
   const { data, isLoading } = useQuery({
-    queryKey: ["solution-app-sessions", solutionId, registryId],
+    queryKey: queryKeys.solutionApps.sessions(solutionId, registryId),
     queryFn: () =>
       sessionsApi.listSessionsPaginated({
         limit: 50,
@@ -101,17 +103,7 @@ function SessionCard({
 }) {
   const [, navigate] = useLocation()
   const { data: appState } = useQuery({
-    queryKey: ["solution-app-state", sessionId],
-    queryFn: async () => {
-      try {
-        const text = await apiFetchText(
-          `/api/sessions/${sessionId}/files/${encodeURIComponent(".ui/state.json")}`,
-        )
-        return JSON.parse(text) as SolutionAppState
-      } catch {
-        return null
-      }
-    },
+    ...solutionAppStateQueryOptions(sessionId),
     staleTime: 30_000,
   })
 

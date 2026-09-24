@@ -8,6 +8,8 @@ import {
 import { SceneBrand } from "@/components/layout/SceneBrand"
 import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
 import { SKILL_EDITOR_SCENE } from "@/lib/app-scene"
+import { queryKeys } from "@/lib/query-keys"
+import { useConfirmDialog } from "@blade-hq/ui/composites/confirm-dialog"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   ArrowRight,
@@ -24,6 +26,7 @@ import {
   X,
 } from "lucide-react"
 import { type ChangeEvent, type DragEvent, useEffect, useMemo, useRef, useState } from "react"
+import { toast } from "sonner"
 import { useLocation } from "wouter"
 import { loadDevelopingSessions, type DevelopingSkillItem } from "../developing-sessions"
 
@@ -105,6 +108,7 @@ export function SkillEditorLanding() {
   const [query, setQuery] = useState("")
   const [showCreatePanel, setShowCreatePanel] = useState(false)
   const queryClient = useQueryClient()
+  const { confirm, dialog: confirmDialog } = useConfirmDialog()
 
   // 深链导入：从技能市场（skill_registry）跳转过来时，URL 带 ?skill_id=org/name，
   // 自动建编辑会话 → 从市场拉取该技能内容 → 进入编辑器。拉取携带用户身份，
@@ -177,7 +181,7 @@ export function SkillEditorLanding() {
   }, [setLocation])
 
   const { data: developingSkills, isLoading, isError } = useQuery({
-    queryKey: ["skill-editor", "developing-skills"],
+    queryKey: queryKeys.skills.developing,
     queryFn: loadDevelopingSkills,
   })
 
@@ -274,7 +278,7 @@ export function SkillEditorLanding() {
         const result = await sessionsApi.uploadFiles(sessionId, ".", pendingFiles)
         if (result.failed.length > 0) {
           console.warn("部分文件上传失败:", result.failed)
-          alert(`部分文件上传失败：${result.failed.join("、")}`)
+          toast.error(`部分文件上传失败：${result.failed.join("、")}`)
         }
         if (result.uploaded.length > 0) {
           sessionStorage.setItem(`pending_files:${sessionId}`, JSON.stringify(result.uploaded))
@@ -284,7 +288,7 @@ export function SkillEditorLanding() {
       setLocation(`/sol/skill_editor/sess/${encodeURIComponent(sessionId)}`)
     } catch (error) {
       console.error("Failed to create skill editor session:", error)
-      alert("创建技能编辑会话失败")
+      toast.error("创建技能编辑会话失败")
     } finally {
       setIsCreating(false)
     }
@@ -306,7 +310,7 @@ export function SkillEditorLanding() {
           <button
             type="button"
             onClick={() => {
-              void queryClient.invalidateQueries({ queryKey: ["skill-editor", "developing-skills"] })
+              void queryClient.invalidateQueries({ queryKey: queryKeys.skills.developing })
             }}
             disabled={isLoading}
             className="inline-flex h-10 items-center gap-2 rounded-md border border-border px-3 text-sm hover:bg-accent disabled:opacity-60"
@@ -393,14 +397,20 @@ export function SkillEditorLanding() {
             }
             onDelete={async (skill) => {
               if (deletingId) return
-              if (!confirm(`确定要删除「${skill.title}」吗？此操作不可恢复。`)) return
+              const confirmed = await confirm({
+                title: `确定要删除「${skill.title}」吗？`,
+                description: "此操作不可恢复。",
+                confirmText: "删除",
+                destructive: true,
+              })
+              if (!confirmed) return
               setDeletingId(skill.id)
               try {
                 await sessionsApi.deleteSession(skill.id)
-                await queryClient.invalidateQueries({ queryKey: ["skill-editor", "developing-skills"] })
+                await queryClient.invalidateQueries({ queryKey: queryKeys.skills.developing })
               } catch (err) {
                 console.error("Failed to delete skill:", err)
-                alert("删除失败")
+                toast.error("删除失败")
               } finally {
                 setDeletingId(null)
               }
@@ -409,15 +419,24 @@ export function SkillEditorLanding() {
         </section>
       </div>
 
-      {importingSkillId ? (
-        <div className="fixed inset-0 z-[60] flex flex-col items-center justify-center gap-4 bg-background/90 backdrop-blur-sm">
+      {/* 深链导入期间整页遮住、不可关闭：导入完成会直接跳进编辑器，失败才回到本页。 */}
+      <Dialog open={importingSkillId !== null}>
+        <DialogContent
+          showCloseButton={false}
+          overlayClassName="bg-transparent backdrop-blur-none"
+          aria-busy="true"
+          aria-describedby={undefined}
+          onEscapeKeyDown={(event) => event.preventDefault()}
+          onPointerDownOutside={(event) => event.preventDefault()}
+          className="inset-0 z-[60] flex max-w-none translate-x-0 translate-y-0 flex-col items-center justify-center gap-4 rounded-none border-0 bg-background/90 p-0 shadow-none backdrop-blur-sm"
+        >
           <Loader2 className="h-8 w-8 animate-spin text-primary" />
           <div className="text-center">
-            <div className="text-base font-medium text-foreground">正在载入技能…</div>
+            <DialogTitle className="text-base font-medium text-foreground">正在载入技能…</DialogTitle>
             <div className="mt-1 text-sm text-muted-foreground">{importingSkillId}</div>
           </div>
-        </div>
-      ) : null}
+        </DialogContent>
+      </Dialog>
 
       <Dialog
         open={importError !== null}
@@ -589,6 +608,7 @@ export function SkillEditorLanding() {
             </div>
         </DialogContent>
       </Dialog>
+      {confirmDialog}
     </div>
   )
 }

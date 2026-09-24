@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useLocation, useParams, useSearch } from "wouter"
 import { ChatView, sessionsApi, useChatStore, useSessionStore } from "@/agent"
+import { useConnectionStore } from "@/agent/stores/connection-store"
 import { Chevron } from "@/components/elite-design/studio/components/Chevron"
 import { StudioFactorySidebar } from "@/components/elite-design/StudioFactorySidebar"
-import { loadSpecFromSession } from "@/components/elite-design/studio/data/load-spec"
+import { isSpecComplete, loadSpecFromSession } from "@/components/elite-design/studio/data/load-spec"
 import {
-  INITIAL_SPEC_POLL_STATE,
-  nextSpecPollStep,
-  type SpecPollState,
-} from "@/components/elite-design/studio/data/spec-poll"
+  createSpecLoader,
+  isSpecFileChange,
+  type SpecLoader,
+} from "@/components/elite-design/studio/data/spec-loader"
 import type { ProductSpec } from "@/components/elite-design/studio/spec/schema"
 import {
   ControlPanel,
@@ -24,28 +25,19 @@ import { FreeStage } from "@/components/elite-design/studio/views/FreeStage"
 import { GuidedStage } from "@/components/elite-design/studio/views/GuidedStage"
 import "@/components/elite-design/studio/render/demo.css"
 import "@/components/elite-design/studio/studio.css"
+import { isEliteDesignSession } from "@/lib/design-sessions"
+import { queryKeys } from "@/lib/query-keys"
 
 type EliteDesignSession = Awaited<ReturnType<typeof sessionsApi.listSessions>>[number]
 
-// spec 轮询的快/慢间隔，以及“连续这么多次（流式结束后）结果不变就退避到慢心跳”
-// 的阈值。设计智能体还在写 spec.json 时用快间隔把更新及时拉进来；一旦不再流式、
-// 且结果连续 N 次与上一次成功加载一致（或从没产出过 spec 的失败会话连续 N 次为空），
-// 就退避到慢心跳，否则完成态会话会每 2.5s 全量重拉所有屏幕 HTML + JSON.stringify
-// 比较，在弱机上持续吃 CPU（issue #2151）。
-//
-// 退避而不彻底停：慢心跳仍以低频兜底，另一个 tab 更新同一会话、或断线重连只走
-// 历史回放（无流式边缘）时，也能在一个心跳周期内自愈拉到新 spec，满足“流式与
-// 历史结果一致”的不变量，不必依赖精确捕捉每一种重新拉起信号。
-//
-// 退避只认这一个稳定阈值，不用会话终态做捷径：终态会话首次加载时若某个屏幕/
-// 资源请求瞬时失败，loadSpecFromSession 会返回一个非空但残缺的 spec（失败的
-// 资源被当作缺失内容），只采样一次就退避会把面板长时间停在残缺状态。
-const SPEC_POLL_MS = 2500
-const SPEC_POLL_IDLE_MS = 30_000
-const SPEC_POLL_STABLE_STOP = 3
-// 单轮加载上限：超过就中止本轮、按瞬时失败处理并续排下一轮，避免某个挂起的请求
-// 卡死串行心跳。取值宽到健康网络下正常加载（约 1~2s）绝不会触发，又能兜住真挂起。
-const SPEC_POLL_TIMEOUT_MS = 20_000
+// 单轮 spec 加载上限：超过就中止本轮、按瞬时失败处理，避免某个挂起的请求卡住后续加载。
+// 取值宽到健康网络下正常加载（约 1~2s）绝不会触发，又能兜住真挂起。
+const SPEC_LOAD_TIMEOUT_MS = 20_000
+// 还没拿到过完整 spec 时的重试间隔（首次加载瞬时失败、有屏幕或资源没拉到、或智能体还没写出 spec）。已完成的历史会话
+// 之后可能再无文件事件，靠这几次兜底；用完即停，后续只靠文件变更事件。
+const SPEC_INITIAL_RETRY_DELAYS_MS = [3_000, 10_000, 30_000]
+// 智能体一次写多个原型文件会连发多条变更事件，合并成一次加载。
+const SPEC_RELOAD_DEBOUNCE_MS = 300
 
 // spec 变化时对齐选择集：保留仍存在的旧选择，全没了则全选。
 // 内容不变时返回原引用，避免每次轮询刷新引用把演示打回第 0 步。
@@ -153,21 +145,46 @@ export default function EliteDesignStudioPage() {
   const isStreaming = useChatStore((s) =>
     sessionId ? (s.isStreaming[sessionId] ?? false) : false,
   )
-  // 供轮询定时器闭包读到最新的流式状态，而不必因它变化重启定时器（重启会打断计数）。
-  const streamingRef = useRef(isStreaming)
-  streamingRef.current = isStreaming
   const statusCopy = getDesignStatusCopy(sessionStatus, isStreaming, Boolean(spec))
   const showSessionList = currentPath.startsWith("/sol/elite-design/sess/")
+  const queryClient = useQueryClient()
+  // 列表只决定「有哪些设计会话」，不轮询：状态、标题、更新时间以会话 store 为准
+  // （socket 推送维护），store 里设计会话的增删触发重拉一次列表。
   const eliteSessionsQuery = useQuery({
-    queryKey: ["elite-design-sessions"],
+    queryKey: queryKeys.eliteDesign.sessions,
     queryFn: () => sessionsApi.listSessions(undefined, "elite-design"),
     enabled: showSessionList,
-    refetchInterval: 10_000,
+    // 删除会话没有推送事件：切回本页时对一次账，其它标签页 / 设备删掉的会话随之消失。
+    refetchOnWindowFocus: true,
   })
-
-  // spec 轮询状态（成功基线 + 是否加载过 + 稳定计数）。用 ref 跨轮询重启保留，
-  // 使 specPollNonce 重新拉起时不丢“最近一次成功”的基线。停/续决策见 spec-poll.ts。
-  const specPollStateRef = useRef<SpecPollState>(INITIAL_SPEC_POLL_STATE)
+  const storeSessions = useSessionStore((s) => s.sessions)
+  const eliteSessions = useMemo(() => {
+    const listed = eliteSessionsQuery.data ?? []
+    const live = new Map(storeSessions.map((session) => [session.id, session]))
+    return listed.map((session) => {
+      const current = live.get(session.id)
+      return current
+        ? { ...session, status: current.status, intent: current.intent, updated_at: current.updated_at }
+        : session
+    })
+  }, [eliteSessionsQuery.data, storeSessions])
+  // 会话 store 里设计会话的集合变了（别处新建或删除）就重拉一次列表：列表只增不删的话，
+  // 在别的标签页 / 设备删掉的会话会一直留在这里点不开。
+  const storeEliteIds = useMemo(
+    () =>
+      storeSessions
+        .filter(isEliteDesignSession)
+        .map((session) => session.id)
+        .sort()
+        .join(","),
+    [storeSessions],
+  )
+  const prevStoreEliteIdsRef = useRef(storeEliteIds)
+  useEffect(() => {
+    if (prevStoreEliteIdsRef.current === storeEliteIds) return
+    prevStoreEliteIdsRef.current = storeEliteIds
+    void queryClient.invalidateQueries({ queryKey: queryKeys.eliteDesign.sessions })
+  }, [queryClient, storeEliteIds])
 
   // 让这个会话在本 app 实例里“活起来”：注册进会话列表 + 设为活动会话。
   // setActiveSession 会触发三件事——onSessionChange 让 socket 订阅该会话（流式生效）、
@@ -200,76 +217,52 @@ export default function EliteDesignStudioPage() {
     }
   }, [sessionId])
 
-  // 换会话时重置 spec 基线。单独成一个 effect（只依赖 sessionId），这样下面
-  // 因流式恢复重新拉起轮询时不会误清空当前原型。
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 只在会话切换时重置基线；sessionId 是有意的触发依赖，虽未在 body 中读取
+  // 原型加载由事件驱动（见 spec-loader.ts）：打开会话加载一次；工作区 product-spec/
+  // 下的文件变化时加载（防抖合并连发的事件）；流式结束、socket 重连时各补一次，兜住事件可能漏掉的变更。
+  const specLoaderRef = useRef<SpecLoader | null>(null)
   useEffect(() => {
-    specPollStateRef.current = INITIAL_SPEC_POLL_STATE
     setSpec(null)
+    if (!sessionId) return
+    const loader = createSpecLoader({
+      load: (signal) => loadSpecFromSession(sessionId, signal),
+      onChange: setSpec,
+      timeoutMs: SPEC_LOAD_TIMEOUT_MS,
+      retryDelaysMs: SPEC_INITIAL_RETRY_DELAYS_MS,
+      isComplete: isSpecComplete,
+    })
+    specLoaderRef.current = loader
+    let debounceTimer: ReturnType<typeof setTimeout> | undefined
+    const onFilesChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ sessionId?: string; filePath?: string }>).detail
+      if (detail?.sessionId !== sessionId || !isSpecFileChange(detail.filePath)) return
+      clearTimeout(debounceTimer)
+      debounceTimer = setTimeout(loader.run, SPEC_RELOAD_DEBOUNCE_MS)
+    }
+    window.addEventListener("blade:workspace-files-changed", onFilesChanged)
+    loader.run()
+    return () => {
+      window.removeEventListener("blade:workspace-files-changed", onFilesChanged)
+      clearTimeout(debounceTimer)
+      loader.dispose()
+      if (specLoaderRef.current === loader) specLoaderRef.current = null
+    }
   }, [sessionId])
 
-  // 流式从无到有时把轮询重新拉起：设计对话里用户再发一轮，spec 可能被改写。
-  const [specPollNonce, setSpecPollNonce] = useState(0)
   const prevStreamingRef = useRef(isStreaming)
   useEffect(() => {
-    if (isStreaming && !prevStreamingRef.current) setSpecPollNonce((n) => n + 1)
+    if (prevStreamingRef.current && !isStreaming) specLoaderRef.current?.run()
     prevStreamingRef.current = isStreaming
   }, [isStreaming])
 
-  // 智能体写 spec.json 后轮询加载；内容变化才 setSpec（引用稳定，不打断演示）。
-  // 一旦不再流式、且结果连续 N 次不变就退避到慢心跳——见 issue #2151：完成态会话
-  // 若一直每 2.5s 全量重拉所有屏幕 HTML 并 JSON.stringify 比较，是纯浪费，会在弱机
-  // 上持续占用 CPU。慢心跳仍兜底跨 tab/重连的更新；流式恢复时由 specPollNonce
-  // 即时切回快轮询，不必等心跳。
-  // biome-ignore lint/correctness/useExhaustiveDependencies: specPollNonce 是有意的“重新拉起轮询”触发依赖，不在 body 中读取；streaming 由 ref 读最新值，不进依赖数组以免重启定时器
+  // 断线期间的文件变更不会补推：重连成功后补一次加载。
+  const lastConnectedAt = useConnectionStore((s) => s.lastConnectedAt)
+  const prevConnectedAtRef = useRef(lastConnectedAt)
   useEffect(() => {
-    if (!sessionId) return
-    let stop = false
-    // 重新拉起轮询时保留“最近一次成功”的基线，只把稳定计数归零重新数。
-    specPollStateRef.current = { ...specPollStateRef.current, stableCount: 0 }
-    let timer = 0 as ReturnType<typeof setTimeout> | 0
-    const clear = () => {
-      if (timer) {
-        clearTimeout(timer)
-        timer = 0
-      }
+    if (prevConnectedAtRef.current !== null && lastConnectedAt !== prevConnectedAtRef.current) {
+      specLoaderRef.current?.run()
     }
-    // 串行轮询：上一轮 loadSpecFromSession 完成后才排下一轮，不用 setInterval。
-    // loadSpecFromSession 要拉 spec.json + 每个屏幕 HTML + 引用的资源，耗时可能
-    // 超过间隔；固定间隔会让多轮请求重叠、乱序返回，甚至有一条更旧的在途请求
-    // 落地把陈旧内容渲染上去（issue #2151 review）。串行链保证同一时刻只有一个
-    // 在途请求，从构造上消除重叠与乱序。稳定后用慢间隔续排（心跳），不彻底停。
-    const tick = async () => {
-      // 在发起请求前后都看一眼流式状态：一次轮询若跨越了“流式结束”这条边界
-      // （请求发起时智能体还在写、返回时已停），它拿到的可能是写入完成前的
-      // 陈旧样本，不能算作“流式结束后的稳定确认”。
-      const streamingAtStart = streamingRef.current
-      // 给每轮加载设上限并中止：串行链里如果某个请求永久挂起（BladeClient 请求
-      // 本身不设超时），await 永不返回，下一次 setTimeout 就永远排不上、心跳死掉，
-      // 稳定会话再也拉不到跨 tab/重连的更新（issue #2151 review）。中止后 load 抛错
-      // 被其内部 catch 吞掉、返回 null，本轮按“瞬时失败”处理，链继续。
-      const ac = new AbortController()
-      const abortTimer = setTimeout(() => ac.abort(), SPEC_POLL_TIMEOUT_MS)
-      const next = await loadSpecFromSession(sessionId, ac.signal).finally(() =>
-        clearTimeout(abortTimer),
-      )
-      if (stop) return
-      const spannedStreaming = streamingAtStart || streamingRef.current
-      const step = nextSpecPollStep(
-        specPollStateRef.current,
-        { json: next ? JSON.stringify(next) : null, spannedStreaming },
-        SPEC_POLL_STABLE_STOP,
-      )
-      specPollStateRef.current = step.state
-      if (step.render && next) setSpec(next)
-      timer = setTimeout(tick, step.settled ? SPEC_POLL_IDLE_MS : SPEC_POLL_MS)
-    }
-    void tick()
-    return () => {
-      stop = true
-      clear()
-    }
-  }, [sessionId, specPollNonce])
+    prevConnectedAtRef.current = lastConnectedAt
+  }, [lastConnectedAt])
 
   // spec 变化时对齐模块/故事选择：保留仍存在的旧选择/全选
   useEffect(() => {
@@ -335,7 +328,7 @@ export default function EliteDesignStudioPage() {
             <EliteDesignSessionList
               activeSessionId={sessionId}
               isLoading={eliteSessionsQuery.isLoading}
-              sessions={eliteSessionsQuery.data ?? []}
+              sessions={eliteSessions}
               onSelect={switchEliteSession}
             />
           )}
