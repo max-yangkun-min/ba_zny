@@ -1,0 +1,351 @@
+{
+  "format": "blade-chat-consistency/v1",
+  "name": "streaming-interrupted",
+  "title": "正文输出中取消",
+  "categories": [
+    "stream_cancelled"
+  ],
+  "source": "handwritten",
+  "session_id": "fx-streaming-interrupted",
+  "frames": [
+    {
+      "event": "chat:start",
+      "data": {
+        "session_id": "fx-streaming-interrupted",
+        "message": "写一份完整的季度总结",
+        "chat_run_id": "run-streaming-interrupted-1"
+      }
+    },
+    {
+      "event": "turn:events",
+      "data": {
+        "session_id": "fx-streaming-interrupted",
+        "events": [
+          {
+            "type": "memory:inject:none",
+            "payload": {
+              "chat_run_id": "run-streaming-interrupted-1",
+              "turn_id": "00000000-0000-4000-8000-000000000001"
+            }
+          },
+          {
+            "type": "user:message",
+            "payload": {
+              "entry_id": "e0000001",
+              "display_content": "写一份完整的季度总结",
+              "start_reason": null,
+              "client_request_id": null,
+              "chat_run_id": "run-streaming-interrupted-1"
+            }
+          },
+          {
+            "type": "loop:turn",
+            "payload": {
+              "loop_name": "root",
+              "turn": 1,
+              "turn_id": "00000000-0000-4000-8000-000000000001",
+              "model": "qwen3.5-122b",
+              "context_window": 131072
+            }
+          },
+          {
+            "type": "llm:content:delta",
+            "payload": {
+              "loop_name": "root",
+              "content": "第三季度"
+            }
+          },
+          {
+            "type": "llm:content:delta",
+            "payload": {
+              "loop_name": "root",
+              "content": "总结：一"
+            }
+          },
+          {
+            "type": "llm:content:delta",
+            "payload": {
+              "loop_name": "root",
+              "content": "、营收"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "event": "turn:events",
+      "data": {
+        "session_id": "fx-streaming-interrupted",
+        "events": [
+          {
+            "type": "llm:content:done",
+            "payload": {
+              "loop_name": "root"
+            }
+          },
+          {
+            "type": "chat:end",
+            "payload": {
+              "status": "interrupted",
+              "duration_ms": 1500,
+              "chat_run_id": "run-streaming-interrupted-1"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "event": "chat:end",
+      "data": {
+        "session_id": "fx-streaming-interrupted",
+        "status": "interrupted",
+        "duration_ms": 1500,
+        "chat_run_id": "run-streaming-interrupted-1"
+      }
+    }
+  ],
+  "history": {
+    "entries": [
+      {
+        "kind": "session_header",
+        "id": "fx-streaming-interrupted",
+        "model": "qwen3.5-122b",
+        "intent": "正文输出中取消",
+        "timestamp": "2026-09-24T02:00:01.000000+00:00"
+      },
+      {
+        "kind": "message",
+        "loop_name": "root",
+        "message": {
+          "role": "user",
+          "content": "写一份完整的季度总结",
+          "_display_content": "写一份完整的季度总结"
+        },
+        "id": "e0000001",
+        "timestamp": "2026-09-24T02:00:02.000000+00:00"
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "kind": "message",
+        "loop_name": "root",
+        "message": {
+          "role": "assistant",
+          "content": "第三季度总结：一、营收",
+          "_blocks": [
+            {
+              "type": "text",
+              "text": "第三季度总结：一、营收"
+            }
+          ],
+          "_interrupted": true,
+          "_turn_id": "00000000-0000-4000-8000-000000000001"
+        },
+        "timestamp": "2026-09-24T02:00:03.000000+00:00",
+        "parent_id": "e0000001"
+      }
+    ],
+    "snapshots": [
+      {
+        "from_frames": 0,
+        "entry_count": 0,
+        "response": {
+          "turns": [],
+          "next_before": null,
+          "current_mode": "executing"
+        }
+      },
+      {
+        "from_frames": 1,
+        "entry_count": 2,
+        "response": {
+          "turns": [
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "写一份完整的季度总结",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "e0000001",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "user",
+              "saved_ratio": null,
+              "sequence": 1,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:02.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "e0000001",
+              "usage": null
+            }
+          ],
+          "next_before": null,
+          "current_mode": "executing"
+        }
+      },
+      {
+        "from_frames": 3,
+        "entry_count": 3,
+        "response": {
+          "turns": [
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "写一份完整的季度总结",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "e0000001",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "user",
+              "saved_ratio": null,
+              "sequence": 1,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:02.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "e0000001",
+              "usage": null
+            },
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "第三季度总结：一、营收",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "00000000-0000-4000-8000-000000000001",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "assistant",
+              "saved_ratio": null,
+              "sequence": 2,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:03.000000+00:00",
+              "status": "interrupted",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "00000000-0000-4000-8000-000000000001",
+              "usage": null
+            }
+          ],
+          "next_before": null,
+          "current_mode": "executing"
+        }
+      }
+    ]
+  },
+  "paths": {
+    "replay_join_at": 2,
+    "reconnect_gap": [
+      2,
+      4
+    ]
+  }
+}

@@ -1,0 +1,4492 @@
+{
+  "meta": {
+    "label": "baseline",
+    "baseUrl": "http://localhost:4173",
+    "idleMs": 5000,
+    "lastRun": {
+      "startedAt": "2026-09-23T23:51:31.943Z",
+      "frontendCommit": "33bdfbe8c",
+      "scenarios": [
+        "S4"
+      ]
+    }
+  },
+  "scenarios": {
+    "S1": {
+      "title": "冷启动进入 /chat",
+      "description": "全新上下文（只有登录 cookie），打开 /chat，记录到网络静默 5s。",
+      "durationMs": 8366,
+      "totals": {
+        "requests": 128,
+        "bytes": 1733077,
+        "byCategory": {
+          "document": {
+            "count": 1,
+            "bytes": 4267
+          },
+          "static": {
+            "count": 98,
+            "bytes": 1721292
+          },
+          "api": {
+            "count": 23,
+            "bytes": 7201
+          },
+          "external": {
+            "count": 1,
+            "bytes": 39
+          },
+          "other": {
+            "count": 1,
+            "bytes": 0
+          },
+          "socketio": {
+            "count": 4,
+            "bytes": 278
+          }
+        }
+      },
+      "groups": [
+        {
+          "key": "GET /api/config/public",
+          "category": "api",
+          "count": 3,
+          "bytes": 165,
+          "firstMs": 228,
+          "lastMs": 3258,
+          "statuses": {
+            "503": 3
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/sessions",
+          "category": "api",
+          "count": 2,
+          "bytes": 4216,
+          "firstMs": 295,
+          "lastMs": 425,
+          "statuses": {
+            "200": 2
+          },
+          "queryKeys": [
+            "limit&offset&template_id_prefix"
+          ]
+        },
+        {
+          "key": "GET /assets/dist-[hash].js",
+          "category": "static",
+          "count": 2,
+          "bytes": 1644,
+          "firstMs": 13,
+          "lastMs": 14,
+          "statuses": {
+            "200": 2
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /config.json",
+          "category": "api",
+          "count": 2,
+          "bytes": 678,
+          "firstMs": 16,
+          "lastMs": 198,
+          "statuses": {
+            "200": 2
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /socket.io/ [polling poll]",
+          "category": "socketio",
+          "count": 2,
+          "bytes": 86,
+          "firstMs": 247,
+          "lastMs": 299,
+          "statuses": {
+            "200": 2
+          },
+          "queryKeys": [
+            "EIO&sid&t&transport"
+          ]
+        },
+        {
+          "key": "GET /api/chat-groups",
+          "category": "api",
+          "count": 2,
+          "bytes": 74,
+          "firstMs": 295,
+          "lastMs": 425,
+          "statuses": {
+            "200": 2
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/agent-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 367067,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/bootstrap-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 339898,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/markdown-renderer-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 230431,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/index-[hash].css",
+          "category": "static",
+          "count": 1,
+          "bytes": 175323,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /images/logo-icon.png",
+          "category": "static",
+          "count": 1,
+          "bytes": 147797,
+          "firstMs": 296,
+          "lastMs": 296,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/PreviewPanel-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 81719,
+          "firstMs": 14,
+          "lastMs": 14,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/index-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 75278,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /fonts/dmsans-1.woff2",
+          "category": "static",
+          "count": 1,
+          "bytes": 62724,
+          "firstMs": 228,
+          "lastMs": 228,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/RightPanel-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 41835,
+          "firstMs": 14,
+          "lastMs": 14,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/VideoPreview-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 23367,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /fonts/geistmono-5.woff2",
+          "category": "static",
+          "count": 1,
+          "bytes": 23128,
+          "firstMs": 295,
+          "lastMs": 295,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/use-sidebar-preference-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 20644,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/ChatRouteBridge-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 19006,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/WorkspaceFilesPanel-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 11656,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/exports-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 11586,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/ResizeHandle-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 8993,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/dialog-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 8620,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/dropdown-menu-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 7688,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/PendingConnectorConfigHost-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 7085,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /fonts/notoserifsc-hero.woff2",
+          "category": "static",
+          "count": 1,
+          "bytes": 5672,
+          "firstMs": 295,
+          "lastMs": 295,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/SessionActionDialogs-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 5501,
+          "firstMs": 14,
+          "lastMs": 14,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/plan-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 4410,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /chat",
+          "category": "document",
+          "count": 1,
+          "bytes": 4267,
+          "firstMs": 3,
+          "lastMs": 3,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/user-profile-query-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 3310,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/nav-tabs-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 2320,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/src-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 2212,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/SessionBranchesButton-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 1832,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/BrandLogos-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 1770,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/SidebarUserFooter-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 1587,
+          "firstMs": 14,
+          "lastMs": 14,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/stethoscope-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 998,
+          "firstMs": 14,
+          "lastMs": 14,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/useMutation-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 980,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/SessionDetail-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 971,
+          "firstMs": 14,
+          "lastMs": 14,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/auth/me",
+          "category": "api",
+          "count": 1,
+          "bytes": 886,
+          "firstMs": 198,
+          "lastMs": 198,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/public-config-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 827,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/config-store-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 796,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/ReadOnlyPreview-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 787,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/stale-chunk-reload-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 776,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/with-selector-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 773,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/PreviewPanel-[hash].css",
+          "category": "static",
+          "count": 1,
+          "bytes": 762,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/published-apps-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 741,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/rolldown-runtime-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 739,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/settings-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 719,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/tooltip-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 694,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/app-scene-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 673,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/bug-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 660,
+          "firstMs": 14,
+          "lastMs": 14,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/use-media-query-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 650,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/popover-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 615,
+          "firstMs": 14,
+          "lastMs": 14,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/MarkdownPreview-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 597,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/sliders-horizontal-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 578,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/settings-dialog-store-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 567,
+          "firstMs": 14,
+          "lastMs": 14,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/solution-route-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 539,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/platform-endpoints-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 529,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/star-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 466,
+          "firstMs": 14,
+          "lastMs": 14,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/config/models",
+          "category": "api",
+          "count": 1,
+          "bytes": 424,
+          "firstMs": 295,
+          "lastMs": 295,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/triangle-alert-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 382,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/calendar-clock-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 376,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/hammer-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 365,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/radio-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 363,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/pin-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 340,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/layout-grid-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 339,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/refresh-cw-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 314,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/shield-check-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 313,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/square-pen-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 313,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/folder-input-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 307,
+          "firstMs": 14,
+          "lastMs": 14,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/users-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 298,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/list-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 296,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/git-branch-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 273,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/mic-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 264,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/app-dev-board-project-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 257,
+          "firstMs": 14,
+          "lastMs": 14,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/monitor-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 253,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/upload-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 251,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/eye-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 250,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/messages-square-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 249,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/message-square-plus-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 248,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/chart-column-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 244,
+          "firstMs": 14,
+          "lastMs": 14,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/file-warning-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 242,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/database-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 237,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/globe-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 236,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/link-2-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 235,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/history-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 231,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/activity-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 228,
+          "firstMs": 14,
+          "lastMs": 14,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/portal-container-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 228,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/design-sessions-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 227,
+          "firstMs": 14,
+          "lastMs": 14,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/use-nav-store-group-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 221,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/briefcase-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 214,
+          "firstMs": 14,
+          "lastMs": 14,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/session-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 214,
+          "firstMs": 14,
+          "lastMs": 14,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/flag-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 213,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/code-xml-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 201,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/config",
+          "category": "api",
+          "count": 1,
+          "bytes": 198,
+          "firstMs": 198,
+          "lastMs": 198,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/info-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 198,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/trending-up-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 198,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/panel-left-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 180,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/clock-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 177,
+          "firstMs": 14,
+          "lastMs": 14,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/users/me/profile",
+          "category": "api",
+          "count": 1,
+          "bytes": 172,
+          "firstMs": 229,
+          "lastMs": 229,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/arrow-left-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 158,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/arrow-up-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 155,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /socket.io/ [polling handshake]",
+          "category": "socketio",
+          "count": 1,
+          "bytes": 148,
+          "firstMs": 229,
+          "lastMs": 229,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "EIO&t&transport"
+          ]
+        },
+        {
+          "key": "GET /assets/moon-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 136,
+          "firstMs": 14,
+          "lastMs": 14,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "POST /api/site-visits",
+          "category": "api",
+          "count": 1,
+          "bytes": 135,
+          "firstMs": 1224,
+          "lastMs": 1224,
+          "statuses": {
+            "202": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/play-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 128,
+          "firstMs": 13,
+          "lastMs": 13,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/chevron-up-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 121,
+          "firstMs": 14,
+          "lastMs": 14,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/skill-store/stats",
+          "category": "api",
+          "count": 1,
+          "bytes": 94,
+          "firstMs": 295,
+          "lastMs": 295,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/app-version-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 49,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "POST /socket.io/ [polling send]",
+          "category": "socketio",
+          "count": 1,
+          "bytes": 44,
+          "firstMs": 247,
+          "lastMs": 247,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "EIO&sid&t&transport"
+          ]
+        },
+        {
+          "key": "GET http://box/t.js",
+          "category": "external",
+          "count": 1,
+          "bytes": 39,
+          "firstMs": 43,
+          "lastMs": 43,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/scenarios",
+          "category": "api",
+          "count": 1,
+          "bytes": 37,
+          "firstMs": 296,
+          "lastMs": 296,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/session-utils-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 30,
+          "firstMs": 16,
+          "lastMs": 16,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/users/me/config/logos",
+          "category": "api",
+          "count": 1,
+          "bytes": 29,
+          "firstMs": 295,
+          "lastMs": 295,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "optional"
+          ]
+        },
+        {
+          "key": "GET /api/users/me/preferences/sandbox.persistent_default",
+          "category": "api",
+          "count": 1,
+          "bytes": 18,
+          "firstMs": 229,
+          "lastMs": 229,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/user/preferences/llm.model_thinking_preferences",
+          "category": "api",
+          "count": 1,
+          "bytes": 15,
+          "firstMs": 295,
+          "lastMs": 295,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/user/preferences/preferred_model",
+          "category": "api",
+          "count": 1,
+          "bytes": 15,
+          "firstMs": 295,
+          "lastMs": 295,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/user/preferences/ui.nav_store_group",
+          "category": "api",
+          "count": 1,
+          "bytes": 15,
+          "firstMs": 295,
+          "lastMs": 295,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/user/preferences/ui.notify_task_done",
+          "category": "api",
+          "count": 1,
+          "bytes": 15,
+          "firstMs": 229,
+          "lastMs": 229,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/user/preferences/ui.notify_task_done.system",
+          "category": "api",
+          "count": 1,
+          "bytes": 15,
+          "firstMs": 229,
+          "lastMs": 229,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /frontend_config/settings.json",
+          "category": "other",
+          "count": 1,
+          "bytes": 0,
+          "firstMs": 198,
+          "lastMs": 198,
+          "statuses": {
+            "failed": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        }
+      ],
+      "websocket": {
+        "connections": 1,
+        "framesReceived": 3,
+        "framesSent": 2,
+        "bytesReceived": 39,
+        "bytesSent": 7,
+        "events": {
+          "[engine 3]": {
+            "count": 1,
+            "bytes": 6
+          },
+          "[socket 0]": {
+            "count": 1,
+            "bytes": 32
+          },
+          "[engine 6]": {
+            "count": 1,
+            "bytes": 1
+          }
+        },
+        "sentEvents": {
+          "[engine 2]": {
+            "count": 1,
+            "bytes": 6
+          },
+          "[engine 5]": {
+            "count": 1,
+            "bytes": 1
+          }
+        }
+      },
+      "marks": [
+        {
+          "name": "输入框可见",
+          "atMs": 308
+        }
+      ],
+      "idleTimeouts": [],
+      "unfinished": [],
+      "params": {},
+      "source": {
+        "label": "baseline",
+        "frontendCommit": "12ad8df4b",
+        "generatedAt": "2026-09-23T22:37:55.521Z",
+        "runStartedAt": "2026-09-23T22:37:46.902Z",
+        "backendVersion": "2610.0.1",
+        "configPublicStatus": 503,
+        "recordsNoQuery": true
+      }
+    },
+    "S2": {
+      "title": "直接打开空闲会话 /chat/:id",
+      "description": "全新上下文，深链打开空闲会话，记录到网络静默 5s。",
+      "durationMs": 20566,
+      "totals": {
+        "requests": 150,
+        "bytes": 1825272,
+        "byCategory": {
+          "document": {
+            "count": 1,
+            "bytes": 4267
+          },
+          "static": {
+            "count": 97,
+            "bytes": 1715620
+          },
+          "api": {
+            "count": 46,
+            "bytes": 105068
+          },
+          "external": {
+            "count": 1,
+            "bytes": 39
+          },
+          "other": {
+            "count": 1,
+            "bytes": 0
+          },
+          "socketio": {
+            "count": 4,
+            "bytes": 278
+          }
+        }
+      },
+      "groups": [
+        {
+          "key": "GET /api/sessions/:id/app-mirror/health",
+          "category": "api",
+          "count": 5,
+          "bytes": 810,
+          "firstMs": 388,
+          "lastMs": 12794,
+          "statuses": {
+            "200": 5
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/sessions/:id/turns",
+          "category": "api",
+          "count": 4,
+          "bytes": 93173,
+          "firstMs": 386,
+          "lastMs": 706,
+          "statuses": {
+            "200": 4
+          },
+          "queryKeys": [
+            "(无)",
+            "from_entry_id"
+          ]
+        },
+        {
+          "key": "GET /api/sessions/:id",
+          "category": "api",
+          "count": 4,
+          "bytes": 4506,
+          "firstMs": 311,
+          "lastMs": 684,
+          "statuses": {
+            "200": 4
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/config/public",
+          "category": "api",
+          "count": 3,
+          "bytes": 165,
+          "firstMs": 218,
+          "lastMs": 3249,
+          "statuses": {
+            "503": 3
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/dist-[hash].js",
+          "category": "static",
+          "count": 2,
+          "bytes": 1644,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 2
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /config.json",
+          "category": "api",
+          "count": 2,
+          "bytes": 678,
+          "firstMs": 11,
+          "lastMs": 190,
+          "statuses": {
+            "200": 2
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/sessions/:id/ls/",
+          "category": "api",
+          "count": 2,
+          "bytes": 650,
+          "firstMs": 388,
+          "lastMs": 388,
+          "statuses": {
+            "200": 2
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/sessions/:id/turn-index",
+          "category": "api",
+          "count": 2,
+          "bytes": 550,
+          "firstMs": 387,
+          "lastMs": 470,
+          "statuses": {
+            "200": 2
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /socket.io/ [polling poll]",
+          "category": "socketio",
+          "count": 2,
+          "bytes": 86,
+          "firstMs": 298,
+          "lastMs": 319,
+          "statuses": {
+            "200": 2
+          },
+          "queryKeys": [
+            "EIO&sid&t&transport"
+          ]
+        },
+        {
+          "key": "GET /api/agent-board/sessions/:id/task-container",
+          "category": "api",
+          "count": 2,
+          "bytes": 78,
+          "firstMs": 388,
+          "lastMs": 15502,
+          "statuses": {
+            "200": 2
+          },
+          "queryKeys": [
+            "create&probe"
+          ]
+        },
+        {
+          "key": "GET /api/sessions/:id/tasks",
+          "category": "api",
+          "count": 2,
+          "bytes": 74,
+          "firstMs": 470,
+          "lastMs": 614,
+          "statuses": {
+            "200": 2
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/agent-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 367067,
+          "firstMs": 9,
+          "lastMs": 9,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/bootstrap-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 339898,
+          "firstMs": 8,
+          "lastMs": 8,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/markdown-renderer-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 230431,
+          "firstMs": 8,
+          "lastMs": 8,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/index-[hash].css",
+          "category": "static",
+          "count": 1,
+          "bytes": 175323,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /images/logo-icon.png",
+          "category": "static",
+          "count": 1,
+          "bytes": 147797,
+          "firstMs": 388,
+          "lastMs": 388,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/PreviewPanel-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 81719,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/index-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 75278,
+          "firstMs": 8,
+          "lastMs": 8,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /fonts/dmsans-1.woff2",
+          "category": "static",
+          "count": 1,
+          "bytes": 62724,
+          "firstMs": 218,
+          "lastMs": 218,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/RightPanel-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 41835,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/VideoPreview-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 23367,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /fonts/geistmono-5.woff2",
+          "category": "static",
+          "count": 1,
+          "bytes": 23128,
+          "firstMs": 386,
+          "lastMs": 386,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/use-sidebar-preference-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 20644,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/ChatRouteBridge-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 19006,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/WorkspaceFilesPanel-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 11656,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/exports-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 11586,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/ResizeHandle-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 8993,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/dialog-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 8620,
+          "firstMs": 9,
+          "lastMs": 9,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/dropdown-menu-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 7688,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/PendingConnectorConfigHost-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 7085,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/SessionActionDialogs-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 5501,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/plan-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 4410,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /chat/:id",
+          "category": "document",
+          "count": 1,
+          "bytes": 4267,
+          "firstMs": 2,
+          "lastMs": 2,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/user-profile-query-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 3310,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/nav-tabs-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 2320,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/src-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 2212,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/sessions",
+          "category": "api",
+          "count": 1,
+          "bytes": 2108,
+          "firstMs": 386,
+          "lastMs": 386,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "limit&offset&template_id_prefix"
+          ]
+        },
+        {
+          "key": "GET /assets/SessionBranchesButton-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 1832,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/BrandLogos-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 1770,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/SidebarUserFooter-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 1587,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/stethoscope-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 998,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/useMutation-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 980,
+          "firstMs": 9,
+          "lastMs": 9,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/SessionDetail-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 971,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/auth/me",
+          "category": "api",
+          "count": 1,
+          "bytes": 886,
+          "firstMs": 190,
+          "lastMs": 190,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/public-config-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 827,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/config-store-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 796,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/ReadOnlyPreview-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 787,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/stale-chunk-reload-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 776,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/with-selector-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 773,
+          "firstMs": 9,
+          "lastMs": 9,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/PreviewPanel-[hash].css",
+          "category": "static",
+          "count": 1,
+          "bytes": 762,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/published-apps-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 741,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/rolldown-runtime-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 739,
+          "firstMs": 8,
+          "lastMs": 8,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/settings-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 719,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/tooltip-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 694,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/app-scene-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 673,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/bug-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 660,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/use-media-query-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 650,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/popover-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 615,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/MarkdownPreview-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 597,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/sliders-horizontal-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 578,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/settings-dialog-store-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 567,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/solution-route-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 539,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/platform-endpoints-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 529,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/star-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 466,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/config/models",
+          "category": "api",
+          "count": 1,
+          "bytes": 424,
+          "firstMs": 387,
+          "lastMs": 387,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/triangle-alert-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 382,
+          "firstMs": 9,
+          "lastMs": 9,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/calendar-clock-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 376,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/hammer-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 365,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/radio-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 363,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/pin-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 340,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/layout-grid-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 339,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/refresh-cw-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 314,
+          "firstMs": 9,
+          "lastMs": 9,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/shield-check-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 313,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/square-pen-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 313,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/folder-input-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 307,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/users-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 298,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/list-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 296,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/git-branch-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 273,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/mic-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 264,
+          "firstMs": 9,
+          "lastMs": 9,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/app-dev-board-project-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 257,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/monitor-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 253,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/upload-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 251,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/eye-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 250,
+          "firstMs": 9,
+          "lastMs": 9,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/messages-square-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 249,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/message-square-plus-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 248,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/chart-column-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 244,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/file-warning-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 242,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/database-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 237,
+          "firstMs": 9,
+          "lastMs": 9,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/globe-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 236,
+          "firstMs": 9,
+          "lastMs": 9,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/link-2-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 235,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/history-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 231,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/activity-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 228,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/portal-container-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 228,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/design-sessions-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 227,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/use-nav-store-group-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 221,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/briefcase-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 214,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/session-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 214,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/flag-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 213,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/code-xml-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 201,
+          "firstMs": 9,
+          "lastMs": 9,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/config",
+          "category": "api",
+          "count": 1,
+          "bytes": 198,
+          "firstMs": 190,
+          "lastMs": 190,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/info-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 198,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/trending-up-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 198,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/panel-left-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 180,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/clock-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 177,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/users/me/profile",
+          "category": "api",
+          "count": 1,
+          "bytes": 172,
+          "firstMs": 283,
+          "lastMs": 283,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/arrow-left-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 158,
+          "firstMs": 9,
+          "lastMs": 9,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/arrow-up-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 155,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /socket.io/ [polling handshake]",
+          "category": "socketio",
+          "count": 1,
+          "bytes": 148,
+          "firstMs": 283,
+          "lastMs": 283,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "EIO&t&transport"
+          ]
+        },
+        {
+          "key": "GET /assets/moon-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 136,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/sessions/:id/browser/health",
+          "category": "api",
+          "count": 1,
+          "bytes": 134,
+          "firstMs": 388,
+          "lastMs": 388,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "POST /api/site-visits",
+          "category": "api",
+          "count": 1,
+          "bytes": 134,
+          "firstMs": 1215,
+          "lastMs": 1215,
+          "statuses": {
+            "202": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/play-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 128,
+          "firstMs": 9,
+          "lastMs": 9,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/chevron-up-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 121,
+          "firstMs": 10,
+          "lastMs": 10,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/sessions/:id/check-skill-file",
+          "category": "api",
+          "count": 1,
+          "bytes": 52,
+          "firstMs": 388,
+          "lastMs": 388,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/app-version-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 49,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "POST /socket.io/ [polling send]",
+          "category": "socketio",
+          "count": 1,
+          "bytes": 44,
+          "firstMs": 298,
+          "lastMs": 298,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "EIO&sid&t&transport"
+          ]
+        },
+        {
+          "key": "GET http://box/t.js",
+          "category": "external",
+          "count": 1,
+          "bytes": 39,
+          "firstMs": 39,
+          "lastMs": 39,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/chat-groups",
+          "category": "api",
+          "count": 1,
+          "bytes": 37,
+          "firstMs": 386,
+          "lastMs": 386,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/sessions/:id/background-tasks",
+          "category": "api",
+          "count": 1,
+          "bytes": 37,
+          "firstMs": 387,
+          "lastMs": 387,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/sessions/:id/feedback",
+          "category": "api",
+          "count": 1,
+          "bytes": 37,
+          "firstMs": 388,
+          "lastMs": 388,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /assets/session-utils-[hash].js",
+          "category": "static",
+          "count": 1,
+          "bytes": 30,
+          "firstMs": 11,
+          "lastMs": 11,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/users/me/config/logos",
+          "category": "api",
+          "count": 1,
+          "bytes": 29,
+          "firstMs": 386,
+          "lastMs": 386,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "optional"
+          ]
+        },
+        {
+          "key": "GET /api/sessions/:id/files/.agent%2Fscenario%2Fconfig.json",
+          "category": "api",
+          "count": 1,
+          "bytes": 28,
+          "firstMs": 388,
+          "lastMs": 388,
+          "statuses": {
+            "404": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/users/me/preferences/sandbox.persistent_default",
+          "category": "api",
+          "count": 1,
+          "bytes": 18,
+          "firstMs": 283,
+          "lastMs": 283,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/user/preferences/llm.model_thinking_preferences",
+          "category": "api",
+          "count": 1,
+          "bytes": 15,
+          "firstMs": 387,
+          "lastMs": 387,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/user/preferences/preferred_model",
+          "category": "api",
+          "count": 1,
+          "bytes": 15,
+          "firstMs": 387,
+          "lastMs": 387,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/user/preferences/ui.hide_todo",
+          "category": "api",
+          "count": 1,
+          "bytes": 15,
+          "firstMs": 387,
+          "lastMs": 387,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/user/preferences/ui.nav_store_group",
+          "category": "api",
+          "count": 1,
+          "bytes": 15,
+          "firstMs": 386,
+          "lastMs": 386,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/user/preferences/ui.notify_task_done",
+          "category": "api",
+          "count": 1,
+          "bytes": 15,
+          "firstMs": 284,
+          "lastMs": 284,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/user/preferences/ui.notify_task_done.system",
+          "category": "api",
+          "count": 1,
+          "bytes": 15,
+          "firstMs": 284,
+          "lastMs": 284,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /frontend_config/settings.json",
+          "category": "other",
+          "count": 1,
+          "bytes": 0,
+          "firstMs": 190,
+          "lastMs": 190,
+          "statuses": {
+            "failed": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        }
+      ],
+      "websocket": {
+        "connections": 1,
+        "framesReceived": 7,
+        "framesSent": 6,
+        "bytesReceived": 500,
+        "bytesSent": 312,
+        "events": {
+          "[engine 3]": {
+            "count": 1,
+            "bytes": 6
+          },
+          "[socket 0]": {
+            "count": 1,
+            "bytes": 32
+          },
+          "[engine 6]": {
+            "count": 1,
+            "bytes": 1
+          },
+          "[ack]": {
+            "count": 4,
+            "bytes": 461
+          }
+        },
+        "sentEvents": {
+          "[engine 2]": {
+            "count": 1,
+            "bytes": 6
+          },
+          "[engine 5]": {
+            "count": 1,
+            "bytes": 1
+          },
+          "chat:queue:list": {
+            "count": 3,
+            "bytes": 189
+          },
+          "session:subscribe": {
+            "count": 1,
+            "bytes": 116
+          }
+        }
+      },
+      "marks": [
+        {
+          "name": "侧栏可见",
+          "atMs": 551
+        }
+      ],
+      "idleTimeouts": [],
+      "unfinished": [],
+      "params": {
+        "session": "2026-0923-0817-g1dqby15"
+      },
+      "source": {
+        "label": "baseline",
+        "frontendCommit": "12ad8df4b",
+        "generatedAt": "2026-09-23T22:38:16.185Z",
+        "runStartedAt": "2026-09-23T22:37:46.902Z",
+        "backendVersion": "2610.0.1",
+        "configPublicStatus": 503,
+        "recordsNoQuery": true
+      }
+    },
+    "S3": {
+      "title": "侧栏点击在两个会话间来回切换 3 次",
+      "description": "先打开会话 A 并等静默（不计入），然后侧栏点击 A→B→A 共 3 轮（6 次切换），每次切换后等静默 5s。",
+      "durationMs": 61438,
+      "totals": {
+        "requests": 139,
+        "bytes": 540690,
+        "byCategory": {
+          "api": {
+            "count": 138,
+            "bytes": 540690
+          },
+          "static": {
+            "count": 1,
+            "bytes": 0
+          }
+        }
+      },
+      "groups": [
+        {
+          "key": "GET /api/config/public",
+          "category": "api",
+          "count": 18,
+          "bytes": 990,
+          "firstMs": 253,
+          "lastMs": 56374,
+          "statuses": {
+            "503": 18
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/sessions/:id",
+          "category": "api",
+          "count": 14,
+          "bytes": 15770,
+          "firstMs": 149,
+          "lastMs": 53409,
+          "statuses": {
+            "200": 14
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/sessions/:id/turns",
+          "category": "api",
+          "count": 13,
+          "bytes": 497958,
+          "firstMs": 253,
+          "lastMs": 53493,
+          "statuses": {
+            "200": 13
+          },
+          "queryKeys": [
+            "(无)",
+            "from_entry_id"
+          ]
+        },
+        {
+          "key": "GET /api/sessions/:id/ls/",
+          "category": "api",
+          "count": 12,
+          "bytes": 3918,
+          "firstMs": 253,
+          "lastMs": 53341,
+          "statuses": {
+            "200": 12
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/sessions/:id/app-mirror/health",
+          "category": "api",
+          "count": 10,
+          "bytes": 1620,
+          "firstMs": 253,
+          "lastMs": 53341,
+          "statuses": {
+            "200": 10
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/sessions/:id/check-skill-file",
+          "category": "api",
+          "count": 10,
+          "bytes": 510,
+          "firstMs": 253,
+          "lastMs": 53341,
+          "statuses": {
+            "200": 10
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/sessions/:id/turn-index",
+          "category": "api",
+          "count": 7,
+          "bytes": 2524,
+          "firstMs": 253,
+          "lastMs": 53341,
+          "statuses": {
+            "200": 7
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/sessions",
+          "category": "api",
+          "count": 6,
+          "bytes": 12648,
+          "firstMs": 253,
+          "lastMs": 53341,
+          "statuses": {
+            "200": 6
+          },
+          "queryKeys": [
+            "limit&offset&template_id_prefix"
+          ]
+        },
+        {
+          "key": "GET /api/config/models",
+          "category": "api",
+          "count": 6,
+          "bytes": 2534,
+          "firstMs": 253,
+          "lastMs": 53341,
+          "statuses": {
+            "200": 6
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "POST /api/site-visits",
+          "category": "api",
+          "count": 6,
+          "bytes": 810,
+          "firstMs": 1146,
+          "lastMs": 54316,
+          "statuses": {
+            "202": 6
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/sessions/:id/background-tasks",
+          "category": "api",
+          "count": 6,
+          "bytes": 218,
+          "firstMs": 253,
+          "lastMs": 53341,
+          "statuses": {
+            "200": 6
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/sessions/:id/feedback",
+          "category": "api",
+          "count": 6,
+          "bytes": 218,
+          "firstMs": 253,
+          "lastMs": 53341,
+          "statuses": {
+            "200": 6
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/sessions/:id/tasks",
+          "category": "api",
+          "count": 6,
+          "bytes": 218,
+          "firstMs": 382,
+          "lastMs": 53341,
+          "statuses": {
+            "200": 6
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/chat-groups",
+          "category": "api",
+          "count": 6,
+          "bytes": 210,
+          "firstMs": 253,
+          "lastMs": 53341,
+          "statuses": {
+            "200": 6
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/sessions/:id/files/.agent%2Fscenario%2Fconfig.json",
+          "category": "api",
+          "count": 6,
+          "bytes": 168,
+          "firstMs": 254,
+          "lastMs": 53341,
+          "statuses": {
+            "404": 6
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/sessions/:id/browser/health",
+          "category": "api",
+          "count": 2,
+          "bytes": 268,
+          "firstMs": 253,
+          "lastMs": 53341,
+          "statuses": {
+            "200": 2
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/agent-board/sessions/:id/task-container",
+          "category": "api",
+          "count": 2,
+          "bytes": 78,
+          "firstMs": 253,
+          "lastMs": 15438,
+          "statuses": {
+            "200": 2
+          },
+          "queryKeys": [
+            "create&probe"
+          ]
+        },
+        {
+          "key": "GET /api/user/preferences/ui.hide_todo",
+          "category": "api",
+          "count": 1,
+          "bytes": 15,
+          "firstMs": 45158,
+          "lastMs": 45158,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/user/preferences/ui.nav_store_group",
+          "category": "api",
+          "count": 1,
+          "bytes": 15,
+          "firstMs": 45157,
+          "lastMs": 45157,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /images/logo-icon.png",
+          "category": "static",
+          "count": 1,
+          "bytes": 0,
+          "firstMs": 254,
+          "lastMs": 254,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        }
+      ],
+      "websocket": {
+        "connections": 0,
+        "framesReceived": 13,
+        "framesSent": 19,
+        "bytesReceived": 1357,
+        "bytesSent": 1561,
+        "events": {
+          "[ack]": {
+            "count": 12,
+            "bytes": 1356
+          },
+          "[ping]": {
+            "count": 1,
+            "bytes": 1
+          }
+        },
+        "sentEvents": {
+          "session:subscribe": {
+            "count": 12,
+            "bytes": 1179
+          },
+          "chat:queue:list": {
+            "count": 6,
+            "bytes": 381
+          },
+          "[pong]": {
+            "count": 1,
+            "bytes": 1
+          }
+        }
+      },
+      "marks": [
+        {
+          "name": "第1轮 → B",
+          "atMs": 164
+        },
+        {
+          "name": "第1轮 → A",
+          "atMs": 20637
+        },
+        {
+          "name": "第2轮 → B",
+          "atMs": 28818
+        },
+        {
+          "name": "第2轮 → A",
+          "atMs": 37013
+        },
+        {
+          "name": "第3轮 → B",
+          "atMs": 45184
+        },
+        {
+          "name": "第3轮 → A",
+          "atMs": 53357
+        }
+      ],
+      "idleTimeouts": [],
+      "unfinished": [],
+      "params": {
+        "sessionA": "2026-0923-0817-g1dqby15",
+        "sessionB": "2026-0923-0802-fs54shmc"
+      },
+      "source": {
+        "label": "baseline",
+        "frontendCommit": "12ad8df4b",
+        "generatedAt": "2026-09-23T22:39:38.259Z",
+        "runStartedAt": "2026-09-23T22:37:46.902Z",
+        "backendVersion": "2610.0.1",
+        "configPublicStatus": 503,
+        "recordsNoQuery": true
+      }
+    },
+    "S4": {
+      "title": "首页发送一条消息后会话运行 60 秒",
+      "description": "全新上下文打开 /chat 并等静默（不计入），在首页输入框发送一条会触发工具调用的消息，记录发送后 60s。包含新建会话本身的请求。",
+      "durationMs": 60042,
+      "totals": {
+        "requests": 47,
+        "bytes": 24291,
+        "byCategory": {
+          "api": {
+            "count": 47,
+            "bytes": 24291
+          }
+        }
+      },
+      "groups": [
+        {
+          "key": "GET /api/sessions/:id/app-mirror/health",
+          "category": "api",
+          "count": 9,
+          "bytes": 1467,
+          "firstMs": 368,
+          "lastMs": 23105,
+          "statuses": {
+            "200": 9
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/sessions/:id",
+          "category": "api",
+          "count": 6,
+          "bytes": 6467,
+          "firstMs": 367,
+          "lastMs": 10863,
+          "statuses": {
+            "200": 6
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/agent-board/sessions/:id/task-container",
+          "category": "api",
+          "count": 4,
+          "bytes": 156,
+          "firstMs": 368,
+          "lastMs": 45717,
+          "statuses": {
+            "200": 4
+          },
+          "queryKeys": [
+            "create&probe"
+          ]
+        },
+        {
+          "key": "GET /api/sessions/:id/ls/",
+          "category": "api",
+          "count": 4,
+          "bytes": 12,
+          "firstMs": 368,
+          "lastMs": 10863,
+          "statuses": {
+            "200": 4
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/sessions/:id/turns",
+          "category": "api",
+          "count": 3,
+          "bytes": 13709,
+          "firstMs": 367,
+          "lastMs": 10869,
+          "statuses": {
+            "200": 3
+          },
+          "queryKeys": [
+            "(无)",
+            "from_entry_id"
+          ]
+        },
+        {
+          "key": "GET /api/sessions/:id/turn-index",
+          "category": "api",
+          "count": 3,
+          "bytes": 502,
+          "firstMs": 367,
+          "lastMs": 3338,
+          "statuses": {
+            "200": 3
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/config/public",
+          "category": "api",
+          "count": 3,
+          "bytes": 165,
+          "firstMs": 367,
+          "lastMs": 3398,
+          "statuses": {
+            "503": 3
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/sessions/:id/check-skill-file",
+          "category": "api",
+          "count": 2,
+          "bytes": 104,
+          "firstMs": 368,
+          "lastMs": 10863,
+          "statuses": {
+            "200": 2
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/chat-groups",
+          "category": "api",
+          "count": 2,
+          "bytes": 74,
+          "firstMs": 329,
+          "lastMs": 333,
+          "statuses": {
+            "200": 2
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/sessions",
+          "category": "api",
+          "count": 1,
+          "bytes": 665,
+          "firstMs": 329,
+          "lastMs": 329,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "limit&offset&template_id_prefix"
+          ]
+        },
+        {
+          "key": "GET /api/config/models",
+          "category": "api",
+          "count": 1,
+          "bytes": 424,
+          "firstMs": 368,
+          "lastMs": 368,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "POST /api/site-visits",
+          "category": "api",
+          "count": 1,
+          "bytes": 135,
+          "firstMs": 1337,
+          "lastMs": 1337,
+          "statuses": {
+            "202": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/sessions/:id/browser/health",
+          "category": "api",
+          "count": 1,
+          "bytes": 134,
+          "firstMs": 368,
+          "lastMs": 368,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "POST /api/sessions",
+          "category": "api",
+          "count": 1,
+          "bytes": 76,
+          "firstMs": 112,
+          "lastMs": 112,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "POST /api/observability/frontend",
+          "category": "api",
+          "count": 1,
+          "bytes": 47,
+          "firstMs": 7849,
+          "lastMs": 7849,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/sessions/:id/background-tasks",
+          "category": "api",
+          "count": 1,
+          "bytes": 37,
+          "firstMs": 368,
+          "lastMs": 368,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/sessions/:id/feedback",
+          "category": "api",
+          "count": 1,
+          "bytes": 37,
+          "firstMs": 368,
+          "lastMs": 368,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/sessions/:id/tasks",
+          "category": "api",
+          "count": 1,
+          "bytes": 37,
+          "firstMs": 367,
+          "lastMs": 367,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/sessions/:id/files/.agent%2Fscenario%2Fconfig.json",
+          "category": "api",
+          "count": 1,
+          "bytes": 28,
+          "firstMs": 368,
+          "lastMs": 368,
+          "statuses": {
+            "404": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        },
+        {
+          "key": "GET /api/user/preferences/ui.hide_todo",
+          "category": "api",
+          "count": 1,
+          "bytes": 15,
+          "firstMs": 367,
+          "lastMs": 367,
+          "statuses": {
+            "200": 1
+          },
+          "queryKeys": [
+            "(无)"
+          ]
+        }
+      ],
+      "websocket": {
+        "connections": 0,
+        "framesReceived": 43,
+        "framesSent": 9,
+        "bytesReceived": 151235,
+        "bytesSent": 656,
+        "events": {
+          "session:created": {
+            "count": 1,
+            "bytes": 62
+          },
+          "[ack]": {
+            "count": 3,
+            "bytes": 251
+          },
+          "session:updated": {
+            "count": 1,
+            "bytes": 182
+          },
+          "chat:start": {
+            "count": 1,
+            "bytes": 697
+          },
+          "turn:events": {
+            "count": 30,
+            "bytes": 148195
+          },
+          "turn:timing": {
+            "count": 5,
+            "bytes": 847
+          },
+          "chat:end": {
+            "count": 1,
+            "bytes": 1000
+          },
+          "[ping]": {
+            "count": 1,
+            "bytes": 1
+          }
+        },
+        "sentEvents": {
+          "chat:queue:list": {
+            "count": 1,
+            "bytes": 63
+          },
+          "session:subscribe": {
+            "count": 1,
+            "bytes": 116
+          },
+          "chat:send": {
+            "count": 1,
+            "bytes": 451
+          },
+          "[ack]": {
+            "count": 5,
+            "bytes": 25
+          },
+          "[pong]": {
+            "count": 1,
+            "bytes": 1
+          }
+        }
+      },
+      "marks": [
+        {
+          "name": "发送",
+          "atMs": 113
+        },
+        {
+          "name": "进入会话页",
+          "atMs": 334
+        }
+      ],
+      "idleTimeouts": [],
+      "unfinished": [],
+      "params": {
+        "prompt": "请先用 update_plan 列一个两步计划，然后列出当前工作目录下的文件并统计文件数量，最后用 AskUserQuestion 工具问我下一步想做什么（给两个选项）。",
+        "session": "2026-0923-2351-2rs0drqp",
+        "account": "synthetic"
+      },
+      "source": {
+        "label": "baseline",
+        "frontendCommit": "33bdfbe8c",
+        "generatedAt": "2026-09-23T23:52:48.859Z",
+        "runStartedAt": "2026-09-23T23:51:31.943Z",
+        "backendVersion": "2610.0.1",
+        "configPublicStatus": 503,
+        "recordsNoQuery": true
+      }
+    }
+  }
+}

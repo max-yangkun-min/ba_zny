@@ -1,0 +1,20 @@
+{
+  "name": "@agent/e2e-baseline",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "前端重构验证网：请求基线、截图基线与会话样本录制。依赖真实后端，不进 CI。",
+  "scripts": {
+    "requests": "playwright test --project=requests",
+    "record": "playwright test --project=requests -g S4",
+    "screenshots": "playwright test --project=screenshots --project=embed",
+    "screenshots:update": "playwright test --project=screenshots --project=embed --update-snapshots=all",
+    "compare": "node scripts/compare-requests.mjs",
+    "summarize": "node scripts/summarize-requests.mjs",
+    "redact-sample": "node scripts/redact-sample.mjs",
+    "test:unit": "node --test unit/*.test.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.49.0"
+  }
+}

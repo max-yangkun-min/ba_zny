@@ -1,0 +1,8 @@
+# 登录态（含 cookie），绝不能提交
+.auth/
+# 默认输出目录与 Playwright 运行产物
+output/
+test-results/
+playwright-report/
+# 本地环境变量文件（含账号密码）
+.env

@@ -1,0 +1,619 @@
+{
+  "format": "blade-chat-consistency/v1",
+  "name": "compaction",
+  "title": "上下文压缩",
+  "categories": [
+    "compaction"
+  ],
+  "source": "handwritten",
+  "session_id": "fx-compaction",
+  "frames": [
+    {
+      "event": "chat:start",
+      "data": {
+        "session_id": "fx-compaction",
+        "message": "继续分析上面的数据",
+        "chat_run_id": "run-compaction-1"
+      }
+    },
+    {
+      "event": "turn:events",
+      "data": {
+        "session_id": "fx-compaction",
+        "events": [
+          {
+            "type": "memory:inject:none",
+            "payload": {
+              "chat_run_id": "run-compaction-1",
+              "turn_id": "00000000-0000-4000-8000-000000000001"
+            }
+          },
+          {
+            "type": "user:message",
+            "payload": {
+              "entry_id": "e0000001",
+              "display_content": "继续分析上面的数据",
+              "start_reason": null,
+              "client_request_id": null,
+              "chat_run_id": "run-compaction-1"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "event": "turn:events",
+      "data": {
+        "session_id": "fx-compaction",
+        "events": [
+          {
+            "type": "compaction:start",
+            "payload": {
+              "compaction_id": "cmp-1",
+              "tokens_before": 96000,
+              "trigger": "auto",
+              "started_at": "2026-09-24T02:00:40+00:00"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "event": "turn:events",
+      "data": {
+        "session_id": "fx-compaction",
+        "events": [
+          {
+            "type": "compaction:end",
+            "payload": {
+              "compaction_id": "cmp-1",
+              "tokens_before": 96000,
+              "tokens_after": 18000,
+              "saved_ratio": 0.8125,
+              "archived_count": 1,
+              "archived_files": [
+                {
+                  "tool_name": "bash:Bash",
+                  "filename": "1.json",
+                  "relative_path": "archive/cmp-1/1.json",
+                  "size_bytes": 2048
+                }
+              ],
+              "trigger": "auto",
+              "content": "<compaction-summary>\n## 用户目标\n分析本季度销售数据\n</compaction-summary>",
+              "started_at": "2026-09-24T02:00:40+00:00",
+              "duration_ms": 3000
+            }
+          }
+        ]
+      }
+    },
+    {
+      "event": "turn:events",
+      "data": {
+        "session_id": "fx-compaction",
+        "events": [
+          {
+            "type": "loop:turn",
+            "payload": {
+              "loop_name": "root",
+              "turn": 1,
+              "turn_id": "00000000-0000-4000-8000-000000000001",
+              "model": "qwen3.5-122b",
+              "context_window": 131072
+            }
+          },
+          {
+            "type": "llm:content:delta",
+            "payload": {
+              "loop_name": "root",
+              "content": "压缩后继续：本"
+            }
+          },
+          {
+            "type": "llm:content:delta",
+            "payload": {
+              "loop_name": "root",
+              "content": "季度销售额同比"
+            }
+          },
+          {
+            "type": "llm:content:delta",
+            "payload": {
+              "loop_name": "root",
+              "content": "增长 12%。"
+            }
+          },
+          {
+            "type": "llm:response:done",
+            "payload": {
+              "loop_name": "root",
+              "role": "assistant",
+              "content": "压缩后继续：本季度销售额同比增长 12%。",
+              "response_blocks": [
+                {
+                  "type": "text",
+                  "text": "压缩后继续：本季度销售额同比增长 12%。"
+                }
+              ],
+              "model": "qwen3.5-122b"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "event": "turn:events",
+      "data": {
+        "session_id": "fx-compaction",
+        "events": [
+          {
+            "type": "chat:end",
+            "payload": {
+              "status": "completed",
+              "duration_ms": 1500,
+              "chat_run_id": "run-compaction-1",
+              "finish_reason": "stop"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "event": "chat:end",
+      "data": {
+        "session_id": "fx-compaction",
+        "status": "completed",
+        "duration_ms": 1500,
+        "chat_run_id": "run-compaction-1",
+        "finish_reason": "stop"
+      }
+    }
+  ],
+  "history": {
+    "entries": [
+      {
+        "kind": "session_header",
+        "id": "fx-compaction",
+        "model": "qwen3.5-122b",
+        "intent": "上下文压缩",
+        "timestamp": "2026-09-24T02:00:01.000000+00:00"
+      },
+      {
+        "kind": "message",
+        "loop_name": "root",
+        "message": {
+          "role": "user",
+          "content": "继续分析上面的数据",
+          "_display_content": "继续分析上面的数据"
+        },
+        "id": "e0000001",
+        "timestamp": "2026-09-24T02:00:02.000000+00:00"
+      },
+      {
+        "kind": "compaction",
+        "loop_name": "root",
+        "message": {
+          "role": "user",
+          "content": "<compaction-summary>\n## 用户目标\n分析本季度销售数据\n</compaction-summary>"
+        },
+        "data": {
+          "compaction_id": "cmp-1",
+          "archive_dir": ".blade/history/archive/cmp-1",
+          "archived_files": [
+            {
+              "tool_name": "bash:Bash",
+              "filename": "1.json",
+              "relative_path": "archive/cmp-1/1.json",
+              "size_bytes": 2048
+            }
+          ],
+          "summary_range": {
+            "start": 0,
+            "end": 4
+          },
+          "tokens_before": 96000,
+          "tokens_after": 18000,
+          "saved_ratio": 0.8125,
+          "trigger": "auto",
+          "started_at": "2026-09-24T02:00:40+00:00",
+          "duration_ms": 3000
+        },
+        "id": "e0000002",
+        "timestamp": "2026-09-24T02:00:03.000000+00:00",
+        "parent_id": "e0000001"
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "kind": "message",
+        "loop_name": "root",
+        "message": {
+          "role": "assistant",
+          "content": "压缩后继续：本季度销售额同比增长 12%。",
+          "_blocks": [
+            {
+              "type": "text",
+              "text": "压缩后继续：本季度销售额同比增长 12%。"
+            }
+          ]
+        },
+        "timestamp": "2026-09-24T02:00:04.000000+00:00",
+        "parent_id": "e0000002"
+      }
+    ],
+    "snapshots": [
+      {
+        "from_frames": 0,
+        "entry_count": 0,
+        "response": {
+          "turns": [],
+          "next_before": null,
+          "current_mode": "executing"
+        }
+      },
+      {
+        "from_frames": 1,
+        "entry_count": 2,
+        "response": {
+          "turns": [
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "继续分析上面的数据",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "e0000001",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "user",
+              "saved_ratio": null,
+              "sequence": 1,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:02.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "e0000001",
+              "usage": null
+            }
+          ],
+          "next_before": null,
+          "current_mode": "executing"
+        }
+      },
+      {
+        "from_frames": 4,
+        "entry_count": 3,
+        "response": {
+          "turns": [
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "继续分析上面的数据",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "e0000001",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "user",
+              "saved_ratio": null,
+              "sequence": 1,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:02.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "e0000001",
+              "usage": null
+            },
+            {
+              "archived_count": 1,
+              "archived_files": [
+                {
+                  "filename": "1.json",
+                  "relative_path": "archive/cmp-1/1.json",
+                  "size_bytes": 2048,
+                  "tool_name": "bash:Bash"
+                }
+              ],
+              "archived_tool_calls": null,
+              "blocks": [],
+              "client_request_id": null,
+              "compaction_id": "cmp-1",
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": 3000,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "compaction:cmp-1",
+              "kind": "compaction",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "system",
+              "saved_ratio": 0.8125,
+              "sequence": 2,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:40+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": "## 用户目标\n分析本季度销售数据",
+              "summary_preview": "## 用户目标 分析本季度销售数据",
+              "tokens_after": 18000,
+              "tokens_before": 96000,
+              "tool_calls": [],
+              "trigger": "auto",
+              "turn_id": "compaction:cmp-1",
+              "usage": null
+            }
+          ],
+          "next_before": null,
+          "current_mode": "executing"
+        }
+      },
+      {
+        "from_frames": 5,
+        "entry_count": 4,
+        "response": {
+          "turns": [
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "继续分析上面的数据",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "e0000001",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "user",
+              "saved_ratio": null,
+              "sequence": 1,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:02.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "e0000001",
+              "usage": null
+            },
+            {
+              "archived_count": 1,
+              "archived_files": [
+                {
+                  "filename": "1.json",
+                  "relative_path": "archive/cmp-1/1.json",
+                  "size_bytes": 2048,
+                  "tool_name": "bash:Bash"
+                }
+              ],
+              "archived_tool_calls": null,
+              "blocks": [],
+              "client_request_id": null,
+              "compaction_id": "cmp-1",
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": 3000,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "compaction:cmp-1",
+              "kind": "compaction",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "system",
+              "saved_ratio": 0.8125,
+              "sequence": 2,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:40+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": "## 用户目标\n分析本季度销售数据",
+              "summary_preview": "## 用户目标 分析本季度销售数据",
+              "tokens_after": 18000,
+              "tokens_before": 96000,
+              "tool_calls": [],
+              "trigger": "auto",
+              "turn_id": "compaction:cmp-1",
+              "usage": null
+            },
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "压缩后继续：本季度销售额同比增长 12%。",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "00000000-0000-4000-8000-000000000001",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "assistant",
+              "saved_ratio": null,
+              "sequence": 3,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:04.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "00000000-0000-4000-8000-000000000001",
+              "usage": null
+            }
+          ],
+          "next_before": null,
+          "current_mode": "executing"
+        }
+      }
+    ]
+  },
+  "paths": {
+    "replay_join_at": 3,
+    "reconnect_gap": [
+      3,
+      5
+    ]
+  }
+}

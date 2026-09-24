@@ -27,6 +27,8 @@ jobs:
       browserd: ${{ steps.filter.outputs.browserd }}
       appmirrord: ${{ steps.filter.outputs.appmirrord }}
       ba: ${{ steps.filter.outputs.ba }}
+      sdk_embed: ${{ steps.filter.outputs.sdk_embed }}
+      browser_extension: ${{ steps.filter.outputs.browser_extension }}
     steps:
       - uses: dorny/paths-filter@v3
         id: filter
@@ -134,6 +136,16 @@ jobs:
               - 'cicd/Dockerfile.release'
               - 'cicd/Dockerfile.release.dockerignore'
               - 'go.work'
+              - '.github/workflows/ci.yml'
+            # <blade-chat> 冻结契约门禁：IIFE 产物由 agent-react 构建，但聊天 UI 会在
+            # web 下的多个包之间迁移（#3057），按整个 web/ 触发，免得漏掉新包。
+            sdk_embed:
+              - 'web/**'
+              - '.github/workflows/ci.yml'
+            # 插件侧栏经 vite 别名直接编译 web/apps/web/src，web 改动同样可能打坏插件构建。
+            browser_extension:
+              - 'web/**'
+              - 'browser-extension/**'
               - '.github/workflows/ci.yml'
 
   validate-cli:
@@ -565,6 +577,71 @@ jobs:
         working-directory: web
         run: pnpm --filter @blade-hq/agent-react test
 
+  # <blade-chat> 冻结契约门禁（#3057 I1）+ 静态嵌入端到端用例，跑在协议级 mock 上，
+  # 不需要真实后端。用例语义不得为了过门禁而修改，见 web/e2e-sdk/tests/contract.spec.ts。
+  e2e-sdk:
+    needs: changes
+    if: needs.changes.outputs.sdk_embed == 'true'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Install dependencies
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+
+      # 产物拷到 apps/web/public/sdk/blade-agent.js，用例从那里取，与生产的 /sdk/blade-agent.js 同源
+      - name: Build blade-agent.js
+        working-directory: web
+        run: pnpm --filter @blade-hq/agent-react build:embed
+
+      - name: Install Playwright Chromium
+        working-directory: web
+        run: pnpm --filter @agent/e2e-sdk exec playwright install --with-deps chromium
+
+      - name: blade-chat contract and embed e2e
+        working-directory: web
+        run: pnpm --filter @agent/e2e-sdk test
+
+  build-browser-extension:
+    needs: changes
+    if: needs.changes.outputs.browser_extension == 'true'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Install dependencies
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+
+      - name: Build browser extension
+        working-directory: web
+        run: pnpm --filter @blade/browser-extension build
+
   ci:
     name: ci
     needs:
@@ -578,6 +655,8 @@ jobs:
       - test-python-pg
       - validate-web
       - sdk-react-compat
+      - e2e-sdk
+      - build-browser-extension
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -594,10 +673,12 @@ jobs:
           PYTHON_TEST_PG_RESULT: ${{ needs.test-python-pg.result }}
           WEB_RESULT: ${{ needs.validate-web.result }}
           SDK_REACT_RESULT: ${{ needs.sdk-react-compat.result }}
+          E2E_SDK_RESULT: ${{ needs.e2e-sdk.result }}
+          BROWSER_EXTENSION_RESULT: ${{ needs.build-browser-extension.result }}
         run: |
           set -euo pipefail
 
-          for result in "${CHANGES_RESULT}" "${CLI_RESULT}" "${BA_RESULT}" "${BROWSERD_RESULT}" "${APPMIRRORD_RESULT}" "${PYTHON_RESULT}" "${PYTHON_TEST_RESULT}" "${PYTHON_TEST_PG_RESULT}" "${WEB_RESULT}" "${SDK_REACT_RESULT}"; do
+          for result in "${CHANGES_RESULT}" "${CLI_RESULT}" "${BA_RESULT}" "${BROWSERD_RESULT}" "${APPMIRRORD_RESULT}" "${PYTHON_RESULT}" "${PYTHON_TEST_RESULT}" "${PYTHON_TEST_PG_RESULT}" "${WEB_RESULT}" "${SDK_REACT_RESULT}" "${E2E_SDK_RESULT}" "${BROWSER_EXTENSION_RESULT}"; do
             if [ "${result}" = "failure" ] || [ "${result}" = "cancelled" ]; then
               echo "CI gate failed because one dependency ended with ${result}."
               exit 1

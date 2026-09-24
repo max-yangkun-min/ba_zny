@@ -1,0 +1,818 @@
+{
+  "format": "blade-chat-consistency/v1",
+  "name": "queue-delivery",
+  "title": "等待队列：立即补充、停止后暂停、接续启动失败",
+  "categories": [
+    "queue",
+    "queue_paused"
+  ],
+  "source": "handwritten",
+  "session_id": "fx-queue-delivery",
+  "frames": [
+    {
+      "event": "chat:start",
+      "data": {
+        "session_id": "fx-queue-delivery",
+        "message": "导出本月报表",
+        "chat_run_id": "run-queue-delivery-1"
+      }
+    },
+    {
+      "event": "turn:events",
+      "data": {
+        "session_id": "fx-queue-delivery",
+        "events": [
+          {
+            "type": "memory:inject:none",
+            "payload": {
+              "chat_run_id": "run-queue-delivery-1",
+              "turn_id": "00000000-0000-4000-8000-000000000001"
+            }
+          },
+          {
+            "type": "user:message",
+            "payload": {
+              "entry_id": "e0000001",
+              "display_content": "导出本月报表",
+              "start_reason": null,
+              "client_request_id": null,
+              "chat_run_id": "run-queue-delivery-1"
+            }
+          },
+          {
+            "type": "loop:turn",
+            "payload": {
+              "loop_name": "root",
+              "turn": 1,
+              "turn_id": "00000000-0000-4000-8000-000000000001",
+              "model": "qwen3.5-122b",
+              "context_window": 131072
+            }
+          },
+          {
+            "type": "llm:content:delta",
+            "payload": {
+              "loop_name": "root",
+              "content": "正在导出"
+            }
+          },
+          {
+            "type": "llm:content:delta",
+            "payload": {
+              "loop_name": "root",
+              "content": "。"
+            }
+          },
+          {
+            "type": "llm:tool_call:created",
+            "payload": {
+              "loop_name": "root",
+              "id": "call_export_1",
+              "function": {
+                "name": "Bash"
+              },
+              "display_name": "执行命令"
+            }
+          },
+          {
+            "type": "llm:tool_call:arguments:delta",
+            "payload": {
+              "loop_name": "root",
+              "id": "call_export_1",
+              "arguments_delta": "{\"command\": \"python export.py\", \"description\": \"导出报表\"}",
+              "display_name": "执行命令"
+            }
+          },
+          {
+            "type": "llm:response:done",
+            "payload": {
+              "loop_name": "root",
+              "role": "assistant",
+              "content": "正在导出。",
+              "tool_calls": [
+                {
+                  "id": "call_export_1",
+                  "type": "function",
+                  "function": {
+                    "name": "Bash",
+                    "arguments": "{\"command\": \"python export.py\", \"description\": \"导出报表\"}"
+                  },
+                  "display_name": "执行命令"
+                }
+              ],
+              "response_blocks": [
+                {
+                  "type": "text",
+                  "text": "正在导出。"
+                },
+                {
+                  "type": "tool_call",
+                  "id": "call_export_1",
+                  "name": "Bash",
+                  "arguments": "{\"command\": \"python export.py\", \"description\": \"导出报表\"}"
+                }
+              ],
+              "model": "qwen3.5-122b"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "event": "chat:queue:updated",
+      "data": {
+        "session_id": "fx-queue-delivery",
+        "revision": 1,
+        "paused": false,
+        "pause_reason": null,
+        "items": [
+          {
+            "id": "qd1",
+            "content": "顺便把汇总发给财务",
+            "position": 0,
+            "version": 1,
+            "status": "pending",
+            "created_at": "2026-09-24T02:00:10+00:00",
+            "updated_at": "2026-09-24T02:00:11+00:00"
+          }
+        ]
+      }
+    },
+    {
+      "event": "chat:queue:updated",
+      "data": {
+        "session_id": "fx-queue-delivery",
+        "revision": 2,
+        "paused": false,
+        "pause_reason": null,
+        "items": [
+          {
+            "id": "qd1",
+            "content": "顺便把汇总发给财务",
+            "position": 0,
+            "version": 2,
+            "status": "delivering",
+            "created_at": "2026-09-24T02:00:10+00:00",
+            "updated_at": "2026-09-24T02:00:12+00:00",
+            "target_run_id": "run_00000000a001"
+          }
+        ]
+      }
+    },
+    {
+      "event": "chat:queue:updated",
+      "data": {
+        "session_id": "fx-queue-delivery",
+        "revision": 3,
+        "paused": false,
+        "pause_reason": null,
+        "items": [
+          {
+            "id": "qd1",
+            "content": "顺便把汇总发给财务",
+            "position": 0,
+            "version": 2,
+            "status": "delivering",
+            "created_at": "2026-09-24T02:00:10+00:00",
+            "updated_at": "2026-09-24T02:00:12+00:00",
+            "target_run_id": "run_00000000a001"
+          },
+          {
+            "id": "qd2",
+            "content": "再生成一份图表",
+            "position": 1,
+            "version": 1,
+            "status": "pending",
+            "created_at": "2026-09-24T02:00:10+00:00",
+            "updated_at": "2026-09-24T02:00:11+00:00"
+          }
+        ]
+      }
+    },
+    {
+      "event": "turn:events",
+      "data": {
+        "session_id": "fx-queue-delivery",
+        "events": [
+          {
+            "type": "tool:result:done",
+            "payload": {
+              "loop_name": "root",
+              "tool_call_id": "call_export_1",
+              "function": {
+                "name": "bash:Bash"
+              },
+              "content": "{\"error\": \"执行已被中止（用户选择了停止）。\"}",
+              "is_error": true,
+              "duration_ms": 120,
+              "started_at": null,
+              "skill_origin": null,
+              "ran_in_parallel": null
+            }
+          },
+          {
+            "type": "chat:end",
+            "payload": {
+              "status": "interrupted",
+              "duration_ms": 1500,
+              "chat_run_id": "run-queue-delivery-1"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "event": "chat:end",
+      "data": {
+        "session_id": "fx-queue-delivery",
+        "status": "interrupted",
+        "duration_ms": 1500,
+        "chat_run_id": "run-queue-delivery-1"
+      }
+    },
+    {
+      "event": "chat:queue:updated",
+      "data": {
+        "session_id": "fx-queue-delivery",
+        "revision": 5,
+        "paused": true,
+        "pause_reason": "user_stop",
+        "items": [
+          {
+            "id": "qd1",
+            "content": "顺便把汇总发给财务",
+            "position": 0,
+            "version": 3,
+            "status": "pending",
+            "created_at": "2026-09-24T02:00:10+00:00",
+            "updated_at": "2026-09-24T02:00:13+00:00"
+          },
+          {
+            "id": "qd2",
+            "content": "再生成一份图表",
+            "position": 1,
+            "version": 1,
+            "status": "pending",
+            "created_at": "2026-09-24T02:00:10+00:00",
+            "updated_at": "2026-09-24T02:00:11+00:00"
+          }
+        ]
+      }
+    },
+    {
+      "event": "chat:queue:updated",
+      "data": {
+        "session_id": "fx-queue-delivery",
+        "revision": 6,
+        "paused": false,
+        "pause_reason": null,
+        "items": [
+          {
+            "id": "qd1",
+            "content": "顺便把汇总发给财务",
+            "position": 0,
+            "version": 3,
+            "status": "pending",
+            "created_at": "2026-09-24T02:00:10+00:00",
+            "updated_at": "2026-09-24T02:00:13+00:00"
+          },
+          {
+            "id": "qd2",
+            "content": "再生成一份图表",
+            "position": 1,
+            "version": 1,
+            "status": "pending",
+            "created_at": "2026-09-24T02:00:10+00:00",
+            "updated_at": "2026-09-24T02:00:11+00:00"
+          }
+        ]
+      }
+    },
+    {
+      "event": "chat:queue:updated",
+      "data": {
+        "session_id": "fx-queue-delivery",
+        "revision": 7,
+        "paused": false,
+        "pause_reason": null,
+        "items": [
+          {
+            "id": "qd2",
+            "content": "再生成一份图表",
+            "position": 1,
+            "version": 1,
+            "status": "pending",
+            "created_at": "2026-09-24T02:00:10+00:00",
+            "updated_at": "2026-09-24T02:00:11+00:00"
+          }
+        ]
+      }
+    },
+    {
+      "event": "chat:queue:updated",
+      "data": {
+        "session_id": "fx-queue-delivery",
+        "revision": 8,
+        "paused": false,
+        "pause_reason": null,
+        "items": [
+          {
+            "id": "qd1",
+            "content": "顺便把汇总发给财务",
+            "position": 0,
+            "version": 5,
+            "status": "pending",
+            "created_at": "2026-09-24T02:00:10+00:00",
+            "updated_at": "2026-09-24T02:00:15+00:00",
+            "error": "沙盒启动失败：工作区挂载超时"
+          },
+          {
+            "id": "qd2",
+            "content": "再生成一份图表",
+            "position": 1,
+            "version": 1,
+            "status": "pending",
+            "created_at": "2026-09-24T02:00:10+00:00",
+            "updated_at": "2026-09-24T02:00:11+00:00"
+          }
+        ]
+      }
+    },
+    {
+      "event": "chat:queue:updated",
+      "data": {
+        "session_id": "fx-queue-delivery",
+        "revision": 9,
+        "paused": true,
+        "pause_reason": "run_failed",
+        "items": [
+          {
+            "id": "qd1",
+            "content": "顺便把汇总发给财务",
+            "position": 0,
+            "version": 5,
+            "status": "pending",
+            "created_at": "2026-09-24T02:00:10+00:00",
+            "updated_at": "2026-09-24T02:00:15+00:00",
+            "error": "沙盒启动失败：工作区挂载超时"
+          },
+          {
+            "id": "qd2",
+            "content": "再生成一份图表",
+            "position": 1,
+            "version": 1,
+            "status": "pending",
+            "created_at": "2026-09-24T02:00:10+00:00",
+            "updated_at": "2026-09-24T02:00:11+00:00"
+          }
+        ]
+      }
+    }
+  ],
+  "history": {
+    "entries": [
+      {
+        "kind": "session_header",
+        "id": "fx-queue-delivery",
+        "model": "qwen3.5-122b",
+        "intent": "等待队列：立即补充、停止后暂停、接续启动失败",
+        "timestamp": "2026-09-24T02:00:01.000000+00:00"
+      },
+      {
+        "kind": "message",
+        "loop_name": "root",
+        "message": {
+          "role": "user",
+          "content": "导出本月报表",
+          "_display_content": "导出本月报表"
+        },
+        "id": "e0000001",
+        "timestamp": "2026-09-24T02:00:02.000000+00:00"
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "kind": "message",
+        "loop_name": "root",
+        "message": {
+          "role": "assistant",
+          "content": "正在导出。",
+          "tool_calls": [
+            {
+              "id": "call_export_1",
+              "type": "function",
+              "function": {
+                "name": "Bash",
+                "arguments": "{\"command\": \"python export.py\", \"description\": \"导出报表\"}"
+              },
+              "display_name": "执行命令"
+            }
+          ],
+          "_blocks": [
+            {
+              "type": "text",
+              "text": "正在导出。"
+            },
+            {
+              "type": "tool_call",
+              "id": "call_export_1",
+              "name": "Bash",
+              "arguments": "{\"command\": \"python export.py\", \"description\": \"导出报表\"}"
+            }
+          ]
+        },
+        "timestamp": "2026-09-24T02:00:03.000000+00:00",
+        "parent_id": "e0000001"
+      },
+      {
+        "kind": "message",
+        "loop_name": "root",
+        "message": {
+          "role": "tool",
+          "tool_call_id": "call_export_1",
+          "name": "bash:Bash",
+          "content": "{\"error\": \"执行已被中止（用户选择了停止）。\"}",
+          "_error": true,
+          "_duration_ms": 120
+        },
+        "id": "e0000002",
+        "timestamp": "2026-09-24T02:00:04.000000+00:00",
+        "parent_id": "00000000-0000-4000-8000-000000000001"
+      }
+    ],
+    "snapshots": [
+      {
+        "from_frames": 0,
+        "entry_count": 0,
+        "response": {
+          "turns": [],
+          "next_before": null,
+          "current_mode": "executing"
+        }
+      },
+      {
+        "from_frames": 1,
+        "entry_count": 2,
+        "response": {
+          "turns": [
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "导出本月报表",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "e0000001",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "user",
+              "saved_ratio": null,
+              "sequence": 1,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:02.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "e0000001",
+              "usage": null
+            }
+          ],
+          "next_before": null,
+          "current_mode": "executing"
+        }
+      },
+      {
+        "from_frames": 2,
+        "entry_count": 3,
+        "response": {
+          "turns": [
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "导出本月报表",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "e0000001",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "user",
+              "saved_ratio": null,
+              "sequence": 1,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:02.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "e0000001",
+              "usage": null
+            },
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "正在导出。",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                },
+                {
+                  "content": "{\"command\": \"python export.py\", \"description\": \"导出报表\"}",
+                  "delivery_id": null,
+                  "display_name": "执行命令",
+                  "tool_call_id": "call_export_1",
+                  "tool_name": "Bash",
+                  "type": "tool_use"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "00000000-0000-4000-8000-000000000001",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "assistant",
+              "saved_ratio": null,
+              "sequence": 2,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:03.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [
+                {
+                  "arguments": "{\"command\": \"python export.py\", \"description\": \"导出报表\"}",
+                  "display_name": "执行命令",
+                  "duration_ms": null,
+                  "id": "call_export_1",
+                  "pending_question_ref": null,
+                  "ran_in_parallel": false,
+                  "result": null,
+                  "started_at": null,
+                  "status": "pending",
+                  "subagent_runs": [],
+                  "tool_name": "Bash"
+                }
+              ],
+              "trigger": null,
+              "turn_id": "00000000-0000-4000-8000-000000000001",
+              "usage": null
+            }
+          ],
+          "next_before": null,
+          "current_mode": "executing"
+        }
+      },
+      {
+        "from_frames": 6,
+        "entry_count": 4,
+        "response": {
+          "turns": [
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "导出本月报表",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "e0000001",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "user",
+              "saved_ratio": null,
+              "sequence": 1,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:02.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "e0000001",
+              "usage": null
+            },
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "正在导出。",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                },
+                {
+                  "content": "{\"command\": \"python export.py\", \"description\": \"导出报表\"}",
+                  "delivery_id": null,
+                  "display_name": "执行命令",
+                  "tool_call_id": "call_export_1",
+                  "tool_name": "Bash",
+                  "type": "tool_use"
+                },
+                {
+                  "content": "{\"error\": \"执行已被中止（用户选择了停止）。\"}",
+                  "delivery_id": null,
+                  "display_name": "执行命令",
+                  "tool_call_id": "call_export_1",
+                  "tool_name": "Bash",
+                  "type": "tool_result"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "00000000-0000-4000-8000-000000000001",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "assistant",
+              "saved_ratio": null,
+              "sequence": 2,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:03.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [
+                {
+                  "arguments": "{\"command\": \"python export.py\", \"description\": \"导出报表\"}",
+                  "display_name": "执行命令",
+                  "duration_ms": 120,
+                  "id": "call_export_1",
+                  "pending_question_ref": null,
+                  "ran_in_parallel": false,
+                  "result": "{\"error\": \"执行已被中止（用户选择了停止）。\"}",
+                  "started_at": null,
+                  "status": "error",
+                  "subagent_runs": [],
+                  "tool_name": "Bash"
+                }
+              ],
+              "trigger": null,
+              "turn_id": "00000000-0000-4000-8000-000000000001",
+              "usage": null
+            }
+          ],
+          "next_before": null,
+          "current_mode": "executing"
+        }
+      }
+    ]
+  },
+  "paths": {
+    "replay_join_at": 4,
+    "reconnect_gap": [
+      4,
+      12
+    ]
+  }
+}

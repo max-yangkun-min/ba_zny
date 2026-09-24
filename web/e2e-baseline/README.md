@@ -1,0 +1,221 @@
+# e2e-baseline：请求基线、截图基线与会话录制
+
+前端重构（#3057）的验证网之一（#3058）。在「生产构建前端 + 真实后端」上做三件事：
+
+1. **请求基线**：四个场景记录全部 HTTP 请求和 socket.io 帧，按「方法 + 路径模板」分组，输出 JSON 和 Markdown 汇总；对比脚本给出两次运行的差异表。
+2. **截图基线**：关键页面在浅色、深色、390px 宽下的参考截图，用 Playwright 自带的 `toHaveScreenshot` 比对。
+3. **会话录制**：S4 场景顺带把真实会话录成聊天一致性夹具的录制样本（`blade-chat-consistency/v1`）。
+
+**不进 CI**：请求基线和截图（`<blade-chat>` 示例页除外）依赖真实后端、真实账号、真实模型调用，CI 里没有这些；而且请求数、响应字节本身会随后端版本和数据变化，不适合做硬门禁。每个重构子项的 PR 在自己分支上手动跑一次，把对比表贴进 PR 描述。
+
+## 准备
+
+```bash
+# 1. 生产构建（改完前端代码后都要重新构建，preview 只服务 dist）
+pnpm --filter @agent/web build
+
+# 2. 用 vite preview 起生产构建，/api、/config.json、/socket.io 代理到真实后端
+#    （preview 沿用 vite.config.ts 里 server.proxy 的配置，端口默认 4173）
+cd web/apps/web && VITE_BACKEND_URL=http://box:8020 npx vite preview --port 4173 --strictPort
+
+# 3. 本目录下写 .env（已 gitignore，账号密码只放这里）
+```
+
+`.env` 示例：
+
+```bash
+BASELINE_BASE_URL=http://localhost:4173     # 被测前端
+BASELINE_LOGIN_URL=http://box:8020          # 能走完 OAuth 登录的地址
+BASELINE_USERNAME=...
+BASELINE_PASSWORD=...
+BASELINE_SESSION_A=2026-0923-0817-g1dqby15  # S2/S3 用的两个空闲会话
+BASELINE_SESSION_B=2026-0923-0802-fs54shmc
+BASELINE_RICH_SESSION=2026-0923-1734-f2ki3o4f  # 截图必填：含工具卡、计划面板、未作答提问卡的会话
+# BASELINE_FACTORY_PROJECT=...  # 软件工厂截图用的合成项目，只能放合成数据；不设则工厂截图不纳入基线
+BASELINE_SAMPLE_ACCOUNT=...     # 录会话样本（S4）用的合成账号，只能是专门建的普通权限账号，见「会话录制」
+BASELINE_SAMPLE_PASSWORD=...
+```
+
+### 登录怎么做的
+
+内置 Web 用 HttpOnly cookie（`blade_token` / `blade_refresh_token`）鉴权。blade-oauth 只接受已注册的回调地址（box 上是 `http://box:8020/...`），本地 preview 的 `localhost:4173` 没法直接走 OAuth。所以 `tests/auth.setup.ts` 在 `BASELINE_LOGIN_URL` 上用账号密码走一遍真实登录，把拿到的 cookie 改挂到 `BASELINE_BASE_URL` 的域名下存成 `.auth/state.json`（已 gitignore）；preview 把 `/api` 原样代理到同一个后端，cookie 就能用。cookie 不区分端口，只需要改域名。
+
+也可以用 `BASELINE_STORAGE_STATE=<文件>` 直接提供一份 Playwright storageState，跳过登录。
+
+## 运行
+
+在 `web/e2e-baseline` 下：
+
+```bash
+pnpm requests            # 四个场景的请求基线（S4 会真实调用一次模型，并写出录制样本）
+pnpm requests -g "S1|S2|S3"   # 只跑不花模型调用的三个场景（参数直接跟在后面，不要加 --，否则过滤不生效会连 S4 一起跑）
+pnpm record              # 只跑 S4（请求记录 + 会话录制）
+pnpm screenshots         # 和已提交的截图基线比对
+pnpm screenshots:update  # 重新生成截图基线（只在确认过的视觉变化时用）
+pnpm compare <前.json> <后.json> [--all] [--out diff.md]
+pnpm summarize <requests.json> [--out requests.md]
+pnpm redact-sample <sample.json> --host box   # 脱敏规则更新后，对已提交的录制样本重新脱敏（不用重录）
+pnpm test:unit           # 对比与脱敏规则的单元测试（node --test，不需要后端）
+```
+
+提交到 spec 的基线是这样生成的：
+
+```bash
+BASELINE_LABEL=baseline BASELINE_OUT_DIR=../../docs/specs/260924-frontend-refactor/baseline pnpm requests
+pnpm screenshots:update
+```
+
+子项 PR 的对比流程：
+
+```bash
+BASELINE_LABEL=my-branch pnpm requests        # 输出到 output/requests-my-branch.{json,md}
+pnpm compare ../../docs/specs/260924-frontend-refactor/baseline/requests-baseline.json output/requests-my-branch.json
+pnpm screenshots                              # 失败时 test-results/ 下有 actual / diff 图
+```
+
+同一版本多跑几次，请求数本身会抖动，是时序决定的，不是回归：S1、S3 一般在 ±1~2 以内（例如某个列表接口因竞态多拉一次）；S2 抖得更大，同一版本连跑 4 次是 148、152、156、148，多出来的是 `GET /api/sessions/:id/turns` 与 `GET /api/sessions/:id`，跟着订阅应答的次数走。看到这个范围内的变化先复跑两三次再下结论。
+
+## 环境变量
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `BASELINE_BASE_URL` | `http://localhost:4173` | 被测前端地址 |
+| `BASELINE_LOGIN_URL` | 同 `BASELINE_BASE_URL` | 走 OAuth 登录的地址，cookie 从这里搬到被测前端 |
+| `BASELINE_USERNAME` / `BASELINE_PASSWORD` | 无 | 登录账号 |
+| `BASELINE_STORAGE_STATE` | 无 | 已有登录态文件，设置后跳过登录 |
+| `BASELINE_LABEL` | 当前 commit | 输出文件名 `requests-<label>.json` 与样本元数据里的标签 |
+| `BASELINE_OUT_DIR` | `output/` | 请求基线输出目录 |
+| `BASELINE_SESSION_A` / `BASELINE_SESSION_B` | 自动挑两个标题唯一的空闲会话 | S2 打开 A，S3 在 A、B 间切换。S4 每次都会新建会话，自动挑选会漂移，要可比就固定下来 |
+| `BASELINE_RICH_SESSION` | 无，**截图必填** | 聊天页截图用的会话，需含工具卡、计划面板、提问卡。比对和生成基线都要求提供，缺了聊天页三条用例直接报环境错误，不会跳过 |
+| `BASELINE_FACTORY_PROJECT` | 无（不回退到账号里的项目） | 软件工厂截图 `/p/:id/chat` 用的项目。**只能是专门准备、只放合成数据的项目**：工厂页会把项目对话和文件树原样画出来，无法遮罩。已有 `factory-chat-*.png` 基线时缺配置直接失败；还没有基线时以「工厂截图未纳入基线」注解跳过 |
+| `BASELINE_S4_PROMPT` | 见 `lib/env.ts` | S4 发送的消息 |
+| `BASELINE_S4_WINDOW_MS` | `60000` | S4 发送后记录多久 |
+| `BASELINE_IDLE_MS` / `BASELINE_IDLE_MAX_MS` | `5000` / `60000` | 「空闲」= 所有普通请求都结束后再安静这么久；等待上限（到了仍有在途请求会写进报告） |
+| `BASELINE_S4_SETTLE_MAX_MS` | `180000` | 录样本时等会话结束的上限 |
+| `BASELINE_SAMPLE_NAME` | `s4-plan-tool-ask` | 录制样本名（即文件名） |
+| `BASELINE_SAMPLE_ACCOUNT` / `BASELINE_SAMPLE_PASSWORD` | 无 | 录会话样本用的合成账号。配置后整个 S4（请求统计和样本）用它登录；没配置时 S4 用主账号记请求统计，写样本前的账号守卫让用例失败 |
+| `BASELINE_SCREENSHOT_DIR` | `docs/specs/260924-frontend-refactor/baseline/screenshots` | 截图参考图目录 |
+| `BASELINE_RECORD_DIR` | `web/packages/agent-client/tests/fixtures/chat-consistency/recorded` | 录制样本输出目录 |
+
+## 场景定义
+
+每个场景用全新的浏览器上下文：只带登录 cookie，没有 localStorage，没有 HTTP 缓存。
+
+| 场景 | 做法 | 记录范围 |
+| --- | --- | --- |
+| S1 冷启动 | 打开 `/chat` | 从导航开始，到所有普通请求结束后再安静 `BASELINE_IDLE_MS` |
+| S2 打开空闲会话 | 深链打开 `/chat/:A` | 同上 |
+| S3 会话切换 | 先打开 A 并等静默（不计入），再在侧栏点击 B、A 来回 3 轮（6 次切换），每次等静默 | 第一次点击起到最后一次静默 |
+| S4 会话运行中 | 打开 `/chat` 并等静默（不计入），在首页输入框发送一条会调用工具的消息 | 发送后 `BASELINE_S4_WINDOW_MS`，含新建会话本身的请求 |
+
+分组与计量：
+
+- 分组键是「方法 + 路径模板」：会话 ID、UUID、数字 ID、长随机串归一为 `:id`；查询参数不进键，出现过的参数名组合记在 `queryKeys`，不带参数的调用记成 `(无)`（带参与不带参混用的接口，去掉其中一种调用时对比才看得出）。构建产物文件名里的哈希归一为 `[hash]`。
+- 类别：`api`（`/api/*` 与 `/config.json`）、`socketio`（socket.io 的握手 / 长轮询 / 发送，单独分类）、`document`、`static`、`external`（其他域名）、`other`。
+- 字节是响应体的传输大小（压缩后，来自 `request.sizes().responseBodySize`）。
+- WebSocket 单独统计：窗口内新建连接数、收发帧数与字节、按 socket.io 事件名分组的次数。心跳、ack 用 `[ping]`、`[ack]` 这类名字标出。
+- 来源跟着场景走：每个场景自带 `source`（前端 commit、生成时间、后端版本、`/api/config/public` 状态）。过滤重跑（`pnpm record`、`-g "S1|S2|S3"`）会读回已有 JSON、只替换跑到的场景，其余场景保留原来的来源；顶层 `meta.lastRun` 只记最后一次写文件的运行跑了哪些场景，汇总表里「最后一次运行产出」一列据此标出沿用的场景。
+- 对比表逐字段比较 `groupRequests` 记下的全部字段（次数、字节、状态码分布、查询参数组合，以及以后新加的字段），任一变化就列出该接口，「其他变化」一列写明变化内容，例如 `状态码 200×3 → 200×2, 401×1`、`查询参数组合 +cursor&limit −limit&offset`。首次/末次时间每次运行都不同，默认不参与比较，`--all` 时才比较并展示。和不记录 `(无)` 的早期报告（场景来源里 `recordsNoQuery` 不为 true）对比时，`(无)` 不参与比较，表里会注明。默认不列静态资源。WebSocket 一侧同样逐字段比较：收/发帧数与字节、按事件名分桶的次数与字节（以及以后新增的统计字段），有变化时在场景下列出，例如 `收 turn:events 24→22`、`发 chat:send 1→2`、`收字节 122.6 KB→93.3 KB`；心跳 `[ping]` / `[pong]` 也照实列出，它随记录时长变化。每个场景标出前后两份各自的来源，后端版本不同时会注明。
+
+## 截图
+
+页面：首页、聊天页（工具卡 + 计划面板 + 未作答提问卡）、软件工厂 `/p/:id/chat`（需要合成项目，当前未纳入基线，见下）、设置对话框各页签（偏好、我的资料、设备与连接、环境变量、API Keys、关于；按账号实际能看到的截）、技能页、知识库页、`<blade-chat>` 示例页。每页 `light`（1440×900）、`dark`（1440×900）、`mobile`（390×844 浅色）三种。
+
+稳定性处理：
+
+- 时间冻结在 `2026-09-25 10:00 +08:00`（`page.clock.setFixedTime`，只固定 `Date`，定时器照常），问候语和「x 小时前」不会随运行时间变。
+- 关掉 CSS 动画、过渡和光标闪烁；截图时 Playwright 再停一次动画。
+- 遮罩：侧栏会话列表的整个滚动区（每次 S4 都会新增会话）、服务端版本号、「关于」页的系统信息、设置弹窗里的列表（API Keys 表：key 首尾片段属于账号凭据，「最近使用」随使用变化）。
+- 截图里除遮罩区域外不能出现真实账号的业务内容。聊天页用的是 S4 发出的合成消息；软件工厂页没有可遮罩的范围，只能用合成项目。
+- 容差：每张图最多 `maxDiffPixels: 50` 个像素不同，单像素颜色容差 `threshold: 0.1`。按实测定：同一构建、同一后端连跑多遍，threshold 0.2 时每张图 0 个像素不同，threshold 0 时只有首页浅色有 4 个像素（圆角边缘抗锯齿）不同。50 个像素远小于一个 100×36 的按钮（3600）或一个 16px 图标框（256），可见的回归都会超出。以后出现不稳定，先找是哪块区域在抖，用遮罩或冻结处理，不要放宽容差。
+- 所有页面照常比对到底，一张不一致不会跳过其余页面；失败时 `test-results/` 下有 actual / expected / diff 三张图。
+- 参考图在 macOS 上生成，Linux 字体渲染不同，别在 Linux 上比对。
+
+仍依赖后端数据的部分：技能页的技能目录（来自能力中心）、首页「已安装 N 个技能」、知识库列表。这些数据变了，截图对比会失败，属于预期；确认是数据变化后在该子项 PR 里更新基线并写明原因。
+
+`<blade-chat>` 示例页用 e2e-sdk 的协议级 mock 后端（`e2e-sdk/mock-server.mjs`）和 `e2e-sdk/fixtures/static.html`，不需要真实后端。需要先有 `apps/web/public/sdk/blade-agent.js`（`pnpm --filter @blade-hq/agent-react build:embed` 或内置 Web 的完整 build 产出）。
+
+### 插件侧栏（手动）
+
+插件侧栏跑在 Chrome 扩展里，Playwright 自动化成本高，按下面的步骤手动截图对比：
+
+1. `pnpm --dir web --filter @blade/browser-extension build`
+2. Chrome 打开 `chrome://extensions`，开启开发者模式，「加载已解压的扩展程序」选仓库的 `browser-extension/` 目录。
+3. 点扩展图标打开侧栏，登录同一个后端和账号。
+4. 分别截：未打开会话时的侧栏、打开 `BASELINE_RICH_SESSION` 会话后的侧栏；浅色和深色各一张。
+5. 与重构前的同样截图并排比对，差异写进 PR 描述。
+
+## 会话录制
+
+**会话样本只能用专门的合成账号录制。** 样本收录一次会话的全部 socket 帧和 REST 历史，里面有模型正文、工具参数与结果、上下文注入（记忆、技能、偏好）——录制账号有什么，样本里就可能有什么。靠脱敏规则枚举敏感内容永远补不全（`curl -u user:pass`、PEM 私钥块……），所以从数据来源上限制：
+
+- 合成账号是专门建的**普通权限**账号，没有记忆、没有私有项目、没有手动创建的 API Key 和外部凭据（平台给每个账号自动建的那把沙盒用 key 除外），只用来跑 S4。box 上是在 blade-oauth 管理界面（`http://box:19100` → 用户管理 → 创建用户，用户类型「个人用户」，用户名只能含字母、数字、下划线）建的，凭据只放本地 `.env`。
+- S4 写样本前调用 `/api/auth/me` 核对（`lib/sample-account.mjs`）：当前账号必须等于 `BASELINE_SAMPLE_ACCOUNT`，且 `is_admin` 明确为 false、不带管理员角色。不满足时不写样本、用例失败，注解里写明原因；S4 的请求统计照常保存。
+- 写样本前还要求：这次录制覆盖了必需的事件类别 plan_update、tool_success、ask_unanswered（模型输出不确定，缺了就不能覆盖已有样本）；回放检查点 `replay_join_at` 与断线检查点 `reconnect_gap` 都已取到（`lib/sample-checkpoints.mjs`）。运行中快照全被丢弃或录制太短时不写样本、用例失败，避免一致性夹具把这份样本的回放 / 重连路径当作不适用而静默跳过。
+- 新账号第一次进首页会弹资料引导，S4 在开始记录前点「稍后再说」跳过（不填资料，跳过请求不计入统计）。
+- 脱敏器（下面）只作兜底，不再为新的凭据形态继续扩充规则。
+
+S4 在发送消息后把页面自己的 socket 连接当录制客户端：内置 Web 进入会话时发完整订阅（`event_format: "raw"`），收到的、`session_id` 为本会话的帧按顺序记下（不含 ack 与 `replayed: true` 的回放批次）。拿到会话 ID 后，测试进程每多收到 3 帧、以及收到 `chat:end` 时，请求一次 `GET /api/sessions/:id/turns` 存成 REST 快照，会话结束后再存一份完整历史。`from_frames` 在请求前后各数一次帧数，一致才采用（请求在途期间到达的帧会让内容和游标对不上，重放结果就取决于 REST 延迟）；不一致最多重试三次，仍不一致就丢弃该快照，记在样本的 `recording.dropped_snapshots` 里。这些 REST 请求走测试进程自己的请求上下文，不经过页面，不计入 S4 的请求统计。
+
+输出格式按 `web/packages/agent-client/tests/fixtures/chat-consistency/README.md` 的 `blade-chat-consistency/v1`，写到它的 `recorded/` 目录，一致性夹具会自动纳入。`paths.replay_join_at` 与 `reconnect_gap` 只从有 REST 快照的位置里选。`from_frames: 0` 的快照是合成的空历史（会话由这条消息新建，开始前必然为空）。
+
+S4 在 `BASELINE_S4_SETTLE_MAX_MS` 内没等到本会话的 `chat:end` 时不写样本（截断的样本最后一份快照不是完整历史，会给夹具制造假差异），用例失败并在注解里说明原因；已有样本保持不变，S4 的请求统计照常保存。
+
+脱敏（`lib/sample-redact.mjs`，录制与 `pnpm redact-sample` 共用，同一个值在帧和 REST 里替换结果相同）：
+
+- 凭据字段的值换成 `<redacted>`：字段名先拆成小写词序列（驼峰、全大写缩写与 `_` `-` `.` 都当分隔），最后一个词是 token / secret / password / cookie / authorization / credential / apikey 等，或最后两个词是 api key / private key / access key 等时算凭据。token 只认单数，`input_tokens`、`maxTokens`、`tokenCount`、`tokenizer` 不受影响。正反例见 `unit/sample-redact.test.mjs`。
+- 删除 `_ba_observed_monotonic_ns` / `_provider_observed_monotonic_ns`。
+- 与录制账号相关的上下文贡献（`memory` 用户记忆、`skill-catalog` 技能目录、`skill-recommendations` 技能推荐、`user-profile` 用户偏好）的正文整段换成固定占位文本：socket 帧里是 `context:entry` 的 `entry.message.content`，REST 里是 context 回合的 `context_content`；条目本身和 id、顺序、revision、标题等字段保留。`memory_refs[].content_preview`（`memory:inject:done` 与 REST 回合上都有）换成「记忆摘要 <id>」占位。
+- 会话 ID 换成 `rec-<样本名>`，当前用户 ID 换成 `user-1`，邮箱换成 `user@example.com`，`/Users/<名字>`、`/home/<名字>` 换成 `/home/user`，被测前端与登录地址的主机名（任意端口，`localhost` 除外）换成 `backend.example`。
+- 所有字符串（包括模型正文、工具参数与结果）里的三类凭据形态，只换值、保留名字和分隔符：
+  - 键值：`NAME=value`、`NAME: value`、`"NAME": "value"`、`NAME='value'`，NAME 按上面同一套字段名规则判定是凭据名时才替换，所以 `max_tokens: 1024`、`token_count=3` 不受影响；未加引号且紧跟 `(` 的值是函数调用，不替换。
+  - `Bearer <凭据>` / `Basic <凭据>`，不论前面是什么；凭据至少 8 个字符且含数字或 `._~+/=-`，避免把「Basic information」这类英文当成凭据。
+  - `Cookie:` / `Set-Cookie:` 头的整段值（到行尾或引号为止）。
+  - 正反例见 `unit/sample-redact.test.mjs`（反例包括中文句子、markdown 表格、`max_tokens: 1024` 等）。
+- 已知限制：流式增量（`llm:content:delta`、`arguments_delta`）按片段分别替换。凭据恰好被切在两个片段之间时，拼起来的流式文本和 REST 里的完整文本替换结果会不同，一致性夹具会报出差异；遇到时重录一次或手工处理该样本。
+- 除此之外，模型自己写的正文、工具参数与结果不做替换。
+
+## 已提交基线的录制环境
+
+`docs/specs/260924-frontend-refactor/baseline/` 下的请求基线与录制样本都用定型后的录制器录制，每个场景来源里都带 `recordsNoQuery: true`，四个场景都没有等待超时和未完成请求：
+
+- S1–S3：主账号（superadmin）一次完整运行录制。
+- S4 与录制样本 `s4-plan-tool-ask.json`：之后用合成账号单独跑 S4 录制（场景参数 `account: "synthetic"`，样本元数据 `recording.account: "synthetic"`，不写账号名）。换账号后 S4 请求数 48→47，差异在同版本抖动范围内，所以一并更新；WebSocket 收帧更多是因为这次模型多走了一轮（第一次调计划工具参数写错，重试成功）。样本用稳定帧游标采集：39 帧、11 份 REST 快照，`dropped_snapshots` 为空，覆盖 text、thinking、tool_success、tool_error、plan_update、ask_unanswered。
+- 截图基线用同一构建、同一后端比对全部通过，未重拍。
+
+- 前端：产品代码与 main `54693c4ed` 相同（分支上只有测试和工具改动），`pnpm --filter @agent/web build` 后用 `vite preview` 代理到 box。
+- 后端：box `2610.0.1`，账号 superadmin；S2/S3 固定用 `2026-0923-0817-g1dqby15`、`2026-0923-0802-fs54shmc`，截图聊天页用 `2026-0923-1734-f2ki3o4f`。
+- 空闲判定：所有普通请求结束后再安静 5s（截图 1.5s；截图等待超时直接失败，不截图也不写基线）。
+- S4 会话：`2026-0923-2351-2rs0drqp`（合成账号下，录制样本来自这个会话）。
+- 噪音：box 的 `GET /api/config/public` 一直返回 503（Go 侧取 Agent 配置拿到了 HTML），前端每隔几秒重试，每个场景都能看到这组 503，JSON 里 `scenarios.*.source.configPublicStatus` 记了录制时的状态。这是 box 的环境问题；对比时前后两份都是 503 就不影响结论，box 修好后要重录。
+- 抖动：见上面「运行」一节，S2 的范围最大。
+- 已知缺口：软件工厂截图未纳入基线。之前的 `factory-chat-*.png` 回退用了账号里的真实项目，含真实的实现讨论与目录名，已删除；等软件工厂子项（#3063）开工时在 box 上建合成项目再补拍。
+
+## 已知限制
+
+- `vite preview` 只代理 `/api`（含 `/api-registry`）、`/config.json`、`/socket.io`。BA 另有几个动态前缀（`/frontend_config`、`/static`、`/proxy`、`/app-proxy`、`/ws`）在 preview 下不会转发。目前四个场景只碰到 `/frontend_config/settings.json`：box 上它本来就返回 404，preview 下也是 404，请求数一致。
+- box 可能被别人升级或重启。每个场景都记了当时的后端版本（JSON 的 `scenarios.*.source.backendVersion`），对比前先确认前后两份的后端版本一致。
+
+## 文件
+
+```
+playwright.config.ts          四个 project：setup（登录）、requests、screenshots、embed
+tests/auth.setup.ts           登录并保存登录态
+tests/requests.spec.ts        S1–S4，S4 同时录样本
+tests/screenshots.spec.ts     内置 Web 页面截图
+tests/embed-screenshots.spec.ts  <blade-chat> 示例页截图（mock 后端）
+lib/env.ts                    环境变量
+lib/recorder.ts               请求与 WebSocket 帧记录、空闲判定
+lib/report.mjs                路径归一化、分组、Markdown 汇总与对比（node 脚本共用）
+lib/sample.ts                 录制样本：帧筛选、REST 快照、路径选择
+lib/sample-account.mjs        录会话样本的账号守卫（只允许普通权限的合成账号）
+lib/sample-checkpoints.mjs    录会话样本的完整性（缺必需事件类别或回放 / 断线检查点时不写样本）
+lib/sample-redact.mjs         录制样本脱敏规则（兜底，node 脚本共用）
+lib/snapshot-cursor.mjs       REST 快照的帧游标（请求前后帧数一致才采用）
+lib/stabilize.ts              截图的主题、时间冻结、遮罩
+lib/app.ts                    会话挑选、侧栏定位等页面辅助
+scripts/compare-requests.mjs  两份请求 JSON 的差异表
+scripts/summarize-requests.mjs  由 JSON 重建 Markdown 汇总
+scripts/redact-sample.mjs     对已有录制样本重新脱敏
+unit/*.test.mjs               对比与脱敏规则的单元测试（node --test）
+```
