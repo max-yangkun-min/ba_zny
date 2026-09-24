@@ -70,7 +70,7 @@ export function DocxPreview({ src }: Props) {
         <a
           href={src}
           download
-          className="inline-flex items-center gap-1.5 rounded-lg border border-[hsl(var(--border))] px-3 py-1.5 text-xs hover:bg-[hsl(var(--accent))]"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-accent"
         >
           <Download size={14} />
           下载文件
@@ -83,7 +83,7 @@ export function DocxPreview({ src }: Props) {
     <div className="h-full overflow-auto">
       {isLoading && (
         <div className="flex items-center justify-center py-12">
-          <Loader2 size={24} className="animate-spin text-[hsl(var(--muted-foreground))]" />
+          <Loader2 size={24} className="animate-spin text-muted-foreground" />
         </div>
       )}
       <div

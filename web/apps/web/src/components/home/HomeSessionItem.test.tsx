@@ -120,7 +120,7 @@ describe("HomeSessionItem", () => {
 
     expect(container.querySelector(".animate-spin")).not.toBeNull()
     const svgClasses = Array.from(container.querySelectorAll("svg"), (svg) => svg.getAttribute("class") ?? "")
-    expect(svgClasses.some((className) => className.includes("fill-[hsl(var(--primary))"))).toBe(false)
+    expect(svgClasses.some((className) => className.split(/\s+/).includes("fill-primary"))).toBe(false)
   })
 
   it("置顶会话仍显示等待输入状态图标", () => {

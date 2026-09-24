@@ -9,6 +9,7 @@ import { Loader2, MapPinned, Plus } from "lucide-react"
 import { useEffect, useState } from "react"
 import { Redirect, useLocation, useRoute } from "wouter"
 import { GisShell } from "../components/gis/GisShell"
+import { Button } from "@blade-hq/ui/composites/button"
 
 type GisRouteBridgeProps = {
   sessionId: string
@@ -61,26 +62,26 @@ export function GisLandingRoute() {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-[hsl(var(--background))] px-6 text-[hsl(var(--foreground))]">
-      <div className="w-full max-w-md rounded-3xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-8 text-center">
-        <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[hsl(var(--accent))] text-[hsl(var(--muted-foreground))]">
+    <div className="flex min-h-screen items-center justify-center bg-background px-6 text-foreground">
+      <div className="w-full max-w-md rounded-3xl border border-border bg-card p-8 text-center">
+        <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-accent text-muted-foreground">
           <MapPinned size={24} />
         </div>
         <h1 className="text-lg font-semibold">GIS 工作台</h1>
-        <p className="mt-3 text-sm leading-6 text-[hsl(var(--muted-foreground))]">
+        <p className="mt-3 text-sm leading-6 text-muted-foreground">
           新建一个会话，在地图上协同处理空间数据。
         </p>
-        <button
+        <Button
           type="button"
           onClick={handleCreateSession}
           disabled={creating}
-          className="mt-6 inline-flex items-center gap-2 rounded-xl bg-[hsl(var(--primary))] px-4 py-2.5 text-sm font-medium text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90 disabled:opacity-60"
+          className="mt-6 inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-60"
         >
           {creating ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />}
           新建 GIS 会话
-        </button>
+        </Button>
         {error ? (
-          <p className="mt-4 text-xs text-[hsl(var(--destructive))]">{error}</p>
+          <p className="mt-4 text-xs text-destructive">{error}</p>
         ) : null}
       </div>
     </div>
@@ -169,24 +170,24 @@ function GisRouteBridge({ sessionId }: GisRouteBridgeProps) {
 
   if (routeState === "missing") {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[hsl(var(--background))] px-6 text-[hsl(var(--foreground))]">
-        <div className="w-full max-w-md rounded-3xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-8 text-center">
-          <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[hsl(var(--accent))] text-[hsl(var(--muted-foreground))]">
+      <div className="flex min-h-screen items-center justify-center bg-background px-6 text-foreground">
+        <div className="w-full max-w-md rounded-3xl border border-border bg-card p-8 text-center">
+          <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-accent text-muted-foreground">
             <MapPinned size={24} />
           </div>
           <h1 className="text-lg font-semibold">会话不存在</h1>
-          <p className="mt-3 text-sm leading-6 text-[hsl(var(--muted-foreground))]">
+          <p className="mt-3 text-sm leading-6 text-muted-foreground">
             这个 GIS 会话可能已被删除，或你当前没有访问权限。
           </p>
-          <button
+          <Button
             type="button"
             onClick={handleCreateSession}
             disabled={creating}
-            className="mt-6 inline-flex items-center gap-2 rounded-xl bg-[hsl(var(--primary))] px-4 py-2.5 text-sm font-medium text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90 disabled:opacity-60"
+            className="mt-6 inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-60"
           >
             {creating ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />}
             创建新 GIS 会话
-          </button>
+          </Button>
         </div>
       </div>
     )
@@ -194,7 +195,7 @@ function GisRouteBridge({ sessionId }: GisRouteBridgeProps) {
 
   if (routeState !== "ready" || sessionId !== activeSessionId) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[hsl(var(--background))] text-sm text-[hsl(var(--muted-foreground))]">
+      <div className="flex min-h-screen items-center justify-center bg-background text-sm text-muted-foreground">
         <div className="inline-flex items-center gap-2">
           <Loader2 size={16} className="animate-spin" />
           加载会话中...
@@ -204,7 +205,7 @@ function GisRouteBridge({ sessionId }: GisRouteBridgeProps) {
   }
 
   return (
-    <div className="h-screen bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
+    <div className="h-screen bg-background text-foreground">
       <GisShell sessionId={sessionId} />
     </div>
   )

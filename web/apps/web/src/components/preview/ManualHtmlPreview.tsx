@@ -26,9 +26,9 @@ function PreviewSnapshot({ target, children }: {
     || target.revision !== snapshot.target.revision
   return <div className="flex h-full flex-col">
     <div className="flex shrink-0 items-center justify-end gap-3 border-b px-3 py-2">
-      {hasUpdate && <output className="text-sm text-[hsl(var(--foreground))]">文件有更新</output>}
+      {hasUpdate && <output className="text-sm text-foreground">文件有更新</output>}
       <button type="button" onClick={() => setSnapshot({ target, revision: Date.now() })}
-        className="rounded-md bg-[hsl(var(--primary))] px-3 py-1 text-sm text-[hsl(var(--primary-foreground))]">
+        className="rounded-md bg-primary px-3 py-1 text-sm text-primary-foreground">
         刷新
       </button>
     </div>

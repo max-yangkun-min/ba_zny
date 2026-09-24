@@ -196,7 +196,7 @@ export function BrandLogos({
           <span className="truncate text-xs font-semibold text-[hsl(var(--brand))]">
             {logoState.branding.productName}
           </span>
-          <span className="mt-0.5 truncate text-[10px] text-[hsl(var(--foreground))]">
+          <span className="mt-0.5 truncate text-[10px] text-foreground">
             {logoState.branding.name}
           </span>
         </span>
@@ -241,7 +241,7 @@ export function BrandLogoImages({
         <span key={`${url}-${index}`} className="contents">
           {index > 0 ? (
             <span
-              className="h-5 w-px shrink-0 bg-[hsl(var(--border))]"
+              className="h-5 w-px shrink-0 bg-border"
               aria-hidden="true"
             />
           ) : null}

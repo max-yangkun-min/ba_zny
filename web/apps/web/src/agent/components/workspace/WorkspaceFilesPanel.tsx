@@ -12,6 +12,8 @@ import {
 import { listDir as listSessionDir, uploadFiles } from "../../api/sessions"
 import { buildToolUiPreviewTarget, isUiMeta } from "../../lib/ui-meta"
 import { cn } from "@/lib/utils"
+import { Tabs, TabsList, TabsTrigger } from "@blade-hq/ui/composites/tabs"
+import { toast } from "sonner"
 import type { PreviewTarget } from "../../stores/ui-store"
 import { useSessionDetail } from "../../runtime/session-cache"
 import { useSessionState } from "../../runtime/use-agent-session"
@@ -207,11 +209,11 @@ export function WorkspaceFilesPanel({
       }
 
       if (result.failed.length > 0) {
-        alert(`部分文件上传失败: ${result.failed.join(", ")}`)
+        toast.error(`部分文件上传失败: ${result.failed.join(", ")}`)
       }
     } catch (error) {
       console.error("Upload files failed", error)
-      alert("上传文件失败")
+      toast.error("上传文件失败")
     } finally {
       setIsUploading(false)
       setUploadProgress(null)
@@ -232,39 +234,43 @@ export function WorkspaceFilesPanel({
     <div className={cn("flex flex-col", className)}>
       {topSlot ? <div className="mb-3">{topSlot}</div> : null}
       <div className="mb-2 flex shrink-0 items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-1 rounded-lg bg-[hsl(var(--muted))]/60 p-0.5 text-[11px] font-medium">
-          <button
-            type="button"
-            onClick={() => setActiveTab("files")}
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-md px-2 py-1 transition-colors",
-              activeTab === "files"
-                ? "bg-[hsl(var(--background))] text-[hsl(var(--foreground))] shadow-sm"
-                : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]",
-            )}
-          >
-            <FolderTree size={12} />
-            {title}
-          </button>
-          {inlineResources.length > 0 ? (
-            <button
-              type="button"
-              onClick={() => setActiveTab("resources")}
+        <Tabs
+          value={activeTab}
+          onValueChange={(value) => setActiveTab(value as WorkspaceTab)}
+          className="min-w-0"
+        >
+          <TabsList className="flex min-w-0 items-center gap-1 rounded-lg bg-muted/60 p-0.5 text-[11px] font-medium">
+            <TabsTrigger
+              value="files"
               className={cn(
-                "inline-flex items-center gap-1.5 rounded-md px-2 py-1 transition-colors",
-                activeTab === "resources"
-                  ? "bg-[hsl(var(--background))] text-[hsl(var(--foreground))] shadow-sm"
-                  : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]",
+                "workspace-files-view-tab inline-flex items-center gap-1.5 rounded-md px-2 py-1 transition-colors",
+                activeTab === "files"
+                  ? "bg-background text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground",
               )}
             >
-              <PanelRightOpen size={12} />
-              可视化产物
-              <span className="font-mono text-[10px] text-[hsl(var(--muted-foreground))]">
-                {inlineResources.length}
-              </span>
-            </button>
-          ) : null}
-        </div>
+              <FolderTree size={12} />
+              {title}
+            </TabsTrigger>
+            {inlineResources.length > 0 ? (
+              <TabsTrigger
+                value="resources"
+                className={cn(
+                  "workspace-files-view-tab inline-flex items-center gap-1.5 rounded-md px-2 py-1 transition-colors",
+                  activeTab === "resources"
+                    ? "bg-background text-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <PanelRightOpen size={12} />
+                可视化产物
+                <span className="font-mono text-[10px] text-muted-foreground">
+                  {inlineResources.length}
+                </span>
+              </TabsTrigger>
+            ) : null}
+          </TabsList>
+        </Tabs>
         {canShowHidden && activeTab === "files" ? (
           <button
             type="button"
@@ -275,7 +281,7 @@ export function WorkspaceFilesPanel({
             title={hiddenFilesVisible ? "隐藏隐藏文件" : "显示隐藏文件"}
             className={cn(
               "ml-auto rounded p-1 transition-colors hover:bg-[hsl(var(--muted-foreground))/10] disabled:opacity-50",
-              hiddenFilesVisible ? "text-[hsl(var(--primary))]" : "text-[hsl(var(--muted-foreground))]",
+              hiddenFilesVisible ? "text-primary" : "text-muted-foreground",
             )}
           >
             {hiddenFilesVisible ? <Eye size={12} /> : <EyeOff size={12} />}
@@ -297,7 +303,7 @@ export function WorkspaceFilesPanel({
                 setIsSyncing(false)
               }
             }}
-            className="rounded p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted-foreground))/10] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
+            className="rounded p-1 text-muted-foreground transition-colors hover:bg-[hsl(var(--muted-foreground))/10] hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
             title="同步共享区"
           >
             {isSyncing ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
@@ -308,7 +314,7 @@ export function WorkspaceFilesPanel({
             type="button"
             disabled={!sessionId || isUploading}
             onClick={handleUploadClick}
-            className="rounded p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted-foreground))/10] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
+            className="rounded p-1 text-muted-foreground transition-colors hover:bg-[hsl(var(--muted-foreground))/10] hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
             title="上传文件"
           >
             {isUploading ? <Loader2 size={12} className="animate-spin" /> : <Upload size={12} />}
@@ -317,7 +323,7 @@ export function WorkspaceFilesPanel({
             type="button"
             disabled={!sessionId || isUploading}
             onClick={handleFolderUploadClick}
-            className="rounded p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted-foreground))/10] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
+            className="rounded p-1 text-muted-foreground transition-colors hover:bg-[hsl(var(--muted-foreground))/10] hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
             title="上传文件夹"
           >
             {isUploading ? <Loader2 size={12} className="animate-spin" /> : <FolderUp size={12} />}
@@ -325,8 +331,8 @@ export function WorkspaceFilesPanel({
         </div> : null}
       </div>
       {isUploading ? (
-        <div className="mb-2 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/30 px-2 py-1.5">
-          <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-[hsl(var(--muted-foreground))]">
+        <div className="mb-2 rounded-md border border-border bg-muted/30 px-2 py-1.5">
+          <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
             <span className="truncate">
               正在上传{uploadFileCount > 1 ? ` ${uploadFileCount} 个文件` : "文件"}
             </span>
@@ -334,9 +340,9 @@ export function WorkspaceFilesPanel({
               {uploadProgress !== null ? `${Math.round(uploadProgress * 100)}%` : "上传中"}
             </span>
           </div>
-          <div className="h-1 overflow-hidden rounded-full bg-[hsl(var(--muted))]">
+          <div className="h-1 overflow-hidden rounded-full bg-muted">
             <div
-              className="h-full rounded-full bg-[hsl(var(--primary))] transition-[width]"
+              className="h-full rounded-full bg-primary transition-[width]"
               style={{ width: `${Math.round((uploadProgress ?? 0) * 100)}%` }}
             />
           </div>
@@ -350,14 +356,14 @@ export function WorkspaceFilesPanel({
                 key={item.key}
                 type="button"
                 onClick={() => pushArtifact(item.target, "user")}
-                className="group flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors hover:bg-[hsl(var(--muted))]"
+                className="group flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors hover:bg-muted"
                 title={item.title}
               >
-                <FileText size={14} className="shrink-0 text-[hsl(var(--primary))]" />
-                <span className="min-w-0 flex-1 truncate text-[hsl(var(--foreground))]">
+                <FileText size={14} className="shrink-0 text-primary" />
+                <span className="min-w-0 flex-1 truncate text-foreground">
                   {item.title}
                 </span>
-                <span className="shrink-0 font-mono text-[10px] text-[hsl(var(--muted-foreground))]">
+                <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
                   {index + 1}
                 </span>
               </button>

@@ -3,6 +3,13 @@ import { useQuery } from "@tanstack/react-query"
 import { ChevronLeft, ChevronRight, Monitor, Moon } from "lucide-react"
 import { useEffect, useState } from "react"
 import { useAuthStore } from "@/agent"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@blade-hq/ui/composites/select"
 import { ConsoleCollectionStatus } from "./ConsoleCollectionStatus"
 import {
   fetchSandboxes,
@@ -15,6 +22,7 @@ import {
   number,
   bytes,
   clock,
+  consoleSelectTriggerClass,
 } from "./console-visuals"
 
 const states: Record<string, string> = {
@@ -135,41 +143,62 @@ export function SandboxConsoleView({
               value={search}
               onChange={(e) => change(() => setSearch(e.target.value))}
             />
-            <select
-              aria-label="筛选沙盒用户"
+            <Select
               value={owner}
-              onChange={(e) => change(() => setOwner(e.target.value))}
+              onValueChange={(v) => change(() => setOwner(v))}
             >
-              <option value="all">全部用户</option>
-              {users.data?.items.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.display_name || u.username || u.id}
-                </option>
-              ))}
-            </select>
+              <SelectTrigger
+                aria-label="筛选沙盒用户"
+                className={consoleSelectTriggerClass}
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">全部用户</SelectItem>
+                {users.data?.items.map((u) => (
+                  <SelectItem key={u.id} value={u.id}>
+                    {u.display_name || u.username || u.id}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </>
         )}
-        <select
-          aria-label="筛选沙盒状态"
+        <Select
           value={state}
-          onChange={(e) => change(() => setState(e.target.value))}
+          onValueChange={(v) => change(() => setState(v))}
         >
-          <option value="all">全部状态</option>
-          <option value="running">运行中</option>
-          <option value="sleeping">休眠 / 暂停</option>
-          <option value="other">其他状态</option>
-        </select>
-        <select
-          aria-label="沙盒每页数量"
-          value={size}
-          onChange={(e) => change(() => setSize(Number(e.target.value)))}
+          <SelectTrigger
+            aria-label="筛选沙盒状态"
+            className={consoleSelectTriggerClass}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">全部状态</SelectItem>
+            <SelectItem value="running">运行中</SelectItem>
+            <SelectItem value="sleeping">休眠 / 暂停</SelectItem>
+            <SelectItem value="other">其他状态</SelectItem>
+          </SelectContent>
+        </Select>
+        <Select
+          value={String(size)}
+          onValueChange={(v) => change(() => setSize(Number(v)))}
         >
-          {[12, 24, 40].map((n) => (
-            <option key={n} value={n}>
-              {n} 台 / 页
-            </option>
-          ))}
-        </select>
+          <SelectTrigger
+            aria-label="沙盒每页数量"
+            className={consoleSelectTriggerClass}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {[12, 24, 40].map((n) => (
+              <SelectItem key={n} value={String(n)}>
+                {n} 台 / 页
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
         {mode === "cards" && (
           <label>
             <input

@@ -126,7 +126,7 @@ export function SolutionGeneratePreviewPanel({ editorSessionId }: { editorSessio
     <section>
       <div className="box-border flex h-[calc(100vh-190px)] min-h-[460px] items-center justify-center p-4">
         <div
-          className="box-border flex max-h-full max-w-full items-center justify-center rounded-[22px] bg-[hsl(var(--muted))] p-2.5"
+          className="box-border flex max-h-full max-w-full items-center justify-center rounded-[22px] bg-muted p-2.5"
           style={{
             aspectRatio: `${PREVIEW_CANVAS_WIDTH} / ${PREVIEW_CANVAS_HEIGHT}`,
             width: `min(100%, calc((100vh - 190px) * ${PREVIEW_CANVAS_WIDTH / PREVIEW_CANVAS_HEIGHT}))`,
@@ -134,7 +134,7 @@ export function SolutionGeneratePreviewPanel({ editorSessionId }: { editorSessio
         >
           <div
             ref={frameRef}
-            className="max-h-full max-w-full overflow-hidden rounded-xl bg-[hsl(var(--background))] outline outline-1 outline-neutral-400"
+            className="max-h-full max-w-full overflow-hidden rounded-xl bg-background outline outline-1 outline-neutral-400"
             style={{
               aspectRatio: `${PREVIEW_CANVAS_WIDTH} / ${PREVIEW_CANVAS_HEIGHT}`,
               width: "100%",
@@ -213,14 +213,14 @@ function PreviewRenderer({
       key={`${previewSessionId}:${solutionId}:${refreshVersion}`}
       src={previewUrl}
       title="Solution 预览测试"
-      className="h-full w-full border-0 bg-[hsl(var(--background))]"
+      className="h-full w-full border-0 bg-background"
     />
   )
 }
 
 function PreviewMessage({ label }: { label: string }) {
   return (
-    <div className="flex h-full items-center justify-center px-6 text-center text-sm text-[hsl(var(--muted-foreground))]">
+    <div className="flex h-full items-center justify-center px-6 text-center text-sm text-muted-foreground">
       {label}
     </div>
   )

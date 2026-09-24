@@ -1,6 +1,8 @@
 import { ArrowLeft, CircleAlert } from "lucide-react"
 import { useLocation, useParams } from "wouter"
 import { apiFetch } from "@/agent"
+import { Button } from "@blade-hq/ui/composites/button"
+import { useConfirmDialog } from "@blade-hq/ui/composites/confirm-dialog"
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
 
@@ -17,6 +19,7 @@ export function RoamPage() {
   const installed = roamState?.installed === true
   const running = roamState?.running === true
   const [step, setStep] = useState("")
+  const { confirm, dialog: confirmDialog } = useConfirmDialog()
   useEffect(() => {
     if (!start.isPending) return
     setStep(installed ? "正在启动 Roam…" : "正在下载安装脚本…")
@@ -32,7 +35,7 @@ export function RoamPage() {
   const roamUrl = typeof roamState?.url === "string" ? roamState.url : ""
   const actionError = [stop.error, uninstall.error].find((error) => error instanceof Error) as Error | undefined
   return (
-    <div className="flex h-screen flex-col bg-[hsl(var(--background))]">
+    <div className="flex h-screen flex-col bg-background">
       <div className="flex h-10 shrink-0 items-center gap-2 border-b px-3 text-xs">
         <button type="button" className="rounded p-1 hover:bg-muted" onClick={() => navigate("/settings")} aria-label="返回设置">
           <ArrowLeft size={15} />
@@ -46,14 +49,15 @@ export function RoamPage() {
           <p>{running ? "Roam 已启动。" : installed ? "Roam 尚未启动。" : "这台电脑尚未安装 Roam。"}</p>
           {installed && roamState?.version ? <p className="text-xs text-muted-foreground">版本：{String(roamState.version)}</p> : null}
           {running && roamUrl ? <p className="font-mono text-[10px] text-muted-foreground">地址：{roamUrl}</p> : null}
-          {running ? <div className="flex items-center gap-2"><button type="button" className="rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground shadow-sm hover:opacity-90" onClick={() => window.open(roamUrl, "roam-local")}>进入 Roam</button><button type="button" className="rounded-lg border px-3 py-1.5 text-xs hover:bg-muted" onClick={() => stop.mutate()}>停止</button></div> : null}
-          {!running ? <button type="button" className="rounded border px-3 py-1 text-xs hover:bg-muted disabled:opacity-50" onClick={() => start.mutate()} disabled={start.isPending}>{start.isPending ? (step || "正在准备…") : installed ? "启动 Roam" : "安装并启动"}</button> : null}
-          {installed ? <button type="button" className="mt-2 rounded-lg px-3 py-1.5 text-xs text-destructive hover:bg-destructive/10" onClick={() => { if (window.confirm("确定卸载 Roam 并删除其数据吗？")) uninstall.mutate() }}>卸载 Roam</button> : null}
+          {running ? <div className="flex items-center gap-2"><Button type="button" className="rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground shadow-sm hover:opacity-90" onClick={() => window.open(roamUrl, "roam-local")}>进入 Roam</Button><Button type="button" className="rounded-lg border px-3 py-1.5 text-xs hover:bg-muted" onClick={() => stop.mutate()}>停止</Button></div> : null}
+          {!running ? <Button type="button" className="rounded border px-3 py-1 text-xs hover:bg-muted disabled:opacity-50" onClick={() => start.mutate()} disabled={start.isPending}>{start.isPending ? (step || "正在准备…") : installed ? "启动 Roam" : "安装并启动"}</Button> : null}
+          {installed ? <Button type="button" className="mt-2 rounded-lg px-3 py-1.5 text-xs text-destructive hover:bg-destructive/10" onClick={async () => { if (await confirm({ title: "确定卸载 Roam 并删除其数据吗？", confirmText: "卸载", destructive: true })) uninstall.mutate() }}>卸载 Roam</Button> : null}
           {start.error instanceof Error ? <p className="text-xs text-destructive">{start.error.message}</p> : null}
           {actionError ? <p className="text-xs text-destructive">{actionError.message}</p> : null}
           <p className="font-mono text-[10px] opacity-60">设备：{daemonId}</p>
         </div>
       </div>
+      {confirmDialog}
     </div>
   )
 }

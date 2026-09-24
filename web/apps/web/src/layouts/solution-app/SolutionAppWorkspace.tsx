@@ -7,8 +7,8 @@ import {
   useUiStore,
 } from "@/agent"
 import { useEffect, useMemo, useRef } from "react"
-import { Panel, PanelGroup } from "react-resizable-panels"
-import { ResizeHandle } from "@/components/layout/ResizeHandle"
+import { ResizablePanel, ResizablePanelGroup } from "@blade-hq/ui/composites/resizable"
+import { PanelSeparator } from "@/components/layout/ResizeHandle"
 import { FileTree } from "../../components/workspace/FileTree"
 import { CenterPanel } from "../../components/layout/CenterPanel"
 import { PreviewPanel } from "../../components/preview/PreviewPanel"
@@ -126,9 +126,9 @@ export function SolutionAppWorkspace({ sessionId, session, solution }: Props) {
         backTo={`/sol/${solutionRouteSegment(solutionId)}?${backParams.toString()}`}
         status={status as "running" | "idle"}
       />
-      <PanelGroup direction="horizontal" className="min-h-0 flex-1">
+      <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
         {/* Left: File Tree */}
-        <Panel defaultSize={15} minSize={10} maxSize={30}>
+        <ResizablePanel style={{ overflow: "hidden" }} defaultSize="15%" minSize="10%" maxSize="30%">
           <div className="flex h-full flex-col overflow-y-auto bg-background">
             <div className="border-b border-border/50 p-3">
               <h3 className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
@@ -150,11 +150,11 @@ export function SolutionAppWorkspace({ sessionId, session, solution }: Props) {
               }}
             />
           </div>
-        </Panel>
-        <ResizeHandle />
+        </ResizablePanel>
+        <PanelSeparator disableDoubleClick />
 
         {/* Center: Pipeline + Meta + Preview */}
-        <Panel defaultSize={55} minSize={30}>
+        <ResizablePanel style={{ overflow: "hidden" }} defaultSize="55%" minSize="30%">
           <div className="flex h-full flex-col overflow-hidden">
             {hasPipelineOrMeta && (
               <div className="flex shrink-0 items-center border-b border-border bg-background px-6 py-3">
@@ -166,14 +166,14 @@ export function SolutionAppWorkspace({ sessionId, session, solution }: Props) {
               <PreviewPanel artifacts={artifacts} activeIndex={activeArtifactIndex} />
             </div>
           </div>
-        </Panel>
-        <ResizeHandle />
+        </ResizablePanel>
+        <PanelSeparator disableDoubleClick />
 
         {/* Right: Chat */}
-        <Panel defaultSize={30} minSize={20} maxSize={50}>
+        <ResizablePanel style={{ overflow: "hidden" }} defaultSize="30%" minSize="20%" maxSize="50%">
           <CenterPanel />
-        </Panel>
-      </PanelGroup>
+        </ResizablePanel>
+      </ResizablePanelGroup>
     </div>
   )
 }

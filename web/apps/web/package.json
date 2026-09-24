@@ -50,7 +50,6 @@
     "radix-ui": "^1.4.3",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "react-resizable-panels": "^2.1.0",
     "recharts": "^3.8.1",
     "shiki": "^4.0.1",
     "socket.io-client": "^4.8.0",

@@ -65,18 +65,16 @@ vi.mock("../src/components/layout/UnifiedHeader", () => ({
   UnifiedHeader: () => <div data-testid="unified-header" />,
 }))
 
-vi.mock("../src/components/layout/UnifiedShell", () => ({
-  UnifiedShell: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-}))
-
-vi.mock("react-resizable-panels", () => ({
-  Panel: ({ children, id }: { children: ReactNode; id: string }) => (
+vi.mock("@blade-hq/ui/composites/resizable", () => ({
+  ResizablePanel: ({ children, id }: { children: ReactNode; id: string }) => (
     <section data-panel-id={id}>{children}</section>
   ),
-  PanelGroup: ({ children }: { children: ReactNode }) => <main>{children}</main>,
-  PanelResizeHandle: ({ disabled, tabIndex }: { disabled?: boolean; tabIndex?: number }) => (
-    <div data-disabled={disabled} tabIndex={tabIndex} />
+  ResizablePanelGroup: ({ children }: { children: ReactNode }) => <main>{children}</main>,
+  ResizableSeparator: ({ disabled }: { disabled?: boolean }) => (
+    <div data-disabled={String(Boolean(disabled))} />
   ),
+  usePanelRef: () => ({ current: null }),
+  useDefaultLayout: () => ({ defaultLayout: undefined, onLayoutChanged: () => {} }),
 }))
 
 import { AppShell } from "../src/components/layout/AppShell"
@@ -88,7 +86,6 @@ describe("AppShell right panel", () => {
     expect(html).toContain('data-panel-id="chat-route-right"')
     expect(html).not.toContain('data-testid="right-panel"')
     expect(html).toContain('data-disabled="true"')
-    expect(html).toContain('tabindex="-1"')
   })
 
   it("renders the file area after expanding the mounted panel", () => {
@@ -99,7 +96,6 @@ describe("AppShell right panel", () => {
     expect(html).toContain('data-panel-id="chat-route-right"')
     expect(html).toContain('data-testid="right-panel"')
     expect(html).toContain('data-disabled="false"')
-    expect(html).toContain('tabindex="0"')
     uiState.rightPanelCollapsed = true
   })
 

@@ -1,6 +1,6 @@
 import { useRuntimeConfig } from "@/agent"
-import { ResizeHandle } from "@/components/layout/ResizeHandle"
-import { Panel, PanelGroup } from "react-resizable-panels"
+import { PanelSeparator } from "@/components/layout/ResizeHandle"
+import { ResizablePanel, ResizablePanelGroup } from "@blade-hq/ui/composites/resizable"
 import { CenterPanel } from "./center/CenterPanel"
 import { RightPanel } from "./right/RightPanel"
 
@@ -8,14 +8,14 @@ export function GisShell({ sessionId }: { sessionId: string }) {
   const { data: runtimeConfig } = useRuntimeConfig()
 
   return (
-    <PanelGroup direction="horizontal" className="h-full">
-      <Panel defaultSize={67} minSize={40}>
+    <ResizablePanelGroup orientation="horizontal" className="h-full">
+      <ResizablePanel style={{ overflow: "hidden" }} defaultSize="67%" minSize="40%">
         <CenterPanel sessionId={sessionId} mapUrl={runtimeConfig.gisMapUrl} />
-      </Panel>
-      <ResizeHandle />
-      <Panel defaultSize={33} minSize={22}>
+      </ResizablePanel>
+      <PanelSeparator disableDoubleClick />
+      <ResizablePanel style={{ overflow: "hidden" }} defaultSize="33%" minSize="22%">
         <RightPanel sessionId={sessionId} />
-      </Panel>
-    </PanelGroup>
+      </ResizablePanel>
+    </ResizablePanelGroup>
   )
 }

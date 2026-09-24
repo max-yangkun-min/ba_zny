@@ -62,7 +62,7 @@ export function SkillTestPanel() {
 
   if (!activeSessionId) {
     return (
-      <div className="flex h-full items-center justify-center px-6 text-sm text-[hsl(var(--muted-foreground))]">
+      <div className="flex h-full items-center justify-center px-6 text-sm text-muted-foreground">
         <p>选择一个会话以测试 SKILL</p>
       </div>
     )
@@ -71,7 +71,7 @@ export function SkillTestPanel() {
   if (isLoading) {
     return (
       <div className="flex h-full items-center justify-center">
-        <p className="text-sm text-[hsl(var(--muted-foreground))]">加载测试环境中...</p>
+        <p className="text-sm text-muted-foreground">加载测试环境中...</p>
       </div>
     )
   }
@@ -87,7 +87,7 @@ export function SkillTestPanel() {
   if (!testSessionId) {
     return (
       <div className="flex h-full items-center justify-center">
-        <p className="text-sm text-[hsl(var(--muted-foreground))]">准备测试环境中...</p>
+        <p className="text-sm text-muted-foreground">准备测试环境中...</p>
       </div>
     )
   }
@@ -95,7 +95,7 @@ export function SkillTestPanel() {
   return (
     <iframe
       src={`/skill_test/?source_session_id=${encodeURIComponent(activeSessionId)}&session_id=${encodeURIComponent(testSessionId)}&embed=1`}
-      className="h-full w-full border-0 border-t border-[hsl(var(--border))]"
+      className="h-full w-full border-0 border-t border-border"
       title="SKILL Test"
     />
   )

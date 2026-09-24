@@ -26,9 +26,9 @@ export function MobileScenarioCards({
           key={label}
           type="button"
           onClick={() => onSelectPrompt(prompt)}
-          className="flex min-h-11 items-center gap-1.5 whitespace-nowrap rounded-full border border-[hsl(var(--border))] px-3 text-[13px] text-[hsl(var(--foreground))]"
+          className="flex min-h-11 items-center gap-1.5 whitespace-nowrap rounded-full border border-border px-3 text-[13px] text-foreground"
         >
-          <Icon size={14} className="text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
+          <Icon size={14} className="text-muted-foreground" aria-hidden="true" />
           {label}
         </button>
       ))}
@@ -41,8 +41,8 @@ export function MobileScenarioCards({
             onClick={() => onSelectScenario(selected ? null : scenario)}
             className={`min-h-11 max-w-full truncate rounded-full border px-3 text-[13px] ${
               selected
-                ? "border-[hsl(var(--primary))] bg-[hsl(var(--primary)/0.1)] text-[hsl(var(--primary))]"
-                : "border-[hsl(var(--border))] text-[hsl(var(--foreground))]"
+                ? "border-primary bg-primary/10 text-primary"
+                : "border-border text-foreground"
             }`}
           >
             {scenario.name}

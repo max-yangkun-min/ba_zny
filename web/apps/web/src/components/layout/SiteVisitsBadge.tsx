@@ -48,7 +48,7 @@ export function SiteVisitsBadge({ className = "" }: { className?: string }) {
 
   return (
     <div
-      className={`flex items-center gap-1.5 whitespace-nowrap text-[11px] tabular-nums text-[hsl(var(--muted-foreground))] sm:text-[12px] ${className}`}
+      className={`flex items-center gap-1.5 whitespace-nowrap text-[11px] tabular-nums text-muted-foreground sm:text-[12px] ${className}`}
       title="当前在线人数：北京时间今天出现过的访客数（按天去重）；今日访问量：今天打开页面的次数；总访问量：功能上线以来的累计次数。"
     >
       {metrics.map(([label, value], index) => (
@@ -56,7 +56,7 @@ export function SiteVisitsBadge({ className = "" }: { className?: string }) {
           {index > 0 ? <span aria-hidden="true">·</span> : null}
           <span>
             {label}{" "}
-            <span className="font-medium text-[hsl(var(--foreground))]">
+            <span className="font-medium text-foreground">
               {numberFormat.format(value)}
             </span>
           </span>

@@ -108,7 +108,7 @@ function GroupSidebarItem({ group, expanded, onToggle, onDropSession, creatingGr
         className={cn(
           "hover-row flex min-w-0 items-center gap-1 rounded-[9px] text-[13px] transition-colors",
           active ? "bg-sidebar-item-active" : "hover:bg-sidebar-item-hover",
-          draggingOver && "bg-sidebar-item-active ring-1 ring-[hsl(var(--ring))]",
+          draggingOver && "bg-sidebar-item-active ring-1 ring-ring",
           // 操作条底下的渐变要跟这一行当前的底色是同一个面：选中态和拖入态是
           // active，其余情况只在悬停时才是 hover——所以非选中态要把面也挂在
           // hover 上（见 app.css 里 .hover-row 的用法）。
@@ -131,7 +131,7 @@ function GroupSidebarItem({ group, expanded, onToggle, onDropSession, creatingGr
           if (!sessionId || loading) return
           setLoading(true)
           void onDropSession(sessionId)
-            .catch((error) => window.alert(`移动失败：${error instanceof Error ? error.message : "请稍后再试"}`))
+            .catch((error) => toast.error(`移动失败：${error instanceof Error ? error.message : "请稍后再试"}`))
             .finally(() => setLoading(false))
         }}
       >
@@ -164,7 +164,7 @@ function GroupSidebarItem({ group, expanded, onToggle, onDropSession, creatingGr
                 toast.error(`新建会话失败：${error instanceof Error ? error.message : "请稍后再试"}`),
               )
             }}
-            className="grid h-7 w-7 place-items-center rounded-md text-[hsl(var(--muted-foreground))] transition-colors hover:bg-sidebar-item-active hover:text-[hsl(var(--foreground))] disabled:opacity-60"
+            className="grid h-7 w-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-item-active hover:text-foreground disabled:opacity-60"
             title="在此分组新建会话"
             aria-label={`在分组 ${group.name} 中新建会话`}
           >
@@ -173,18 +173,17 @@ function GroupSidebarItem({ group, expanded, onToggle, onDropSession, creatingGr
         </div>
       </div>
       {expanded ? <div className="ml-5 mt-0.5 space-y-0.5 border-l border-sidebar-border pl-1">
-        {sessionsQuery.isPending ? <div className="px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))]">加载中…</div> : null}
-        {sessionsQuery.isError ? <div className="px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))]">加载失败</div> : null}
+        {sessionsQuery.isPending ? <div className="px-2 py-1 text-[11px] text-muted-foreground">加载中…</div> : null}
+        {sessionsQuery.isError ? <div className="px-2 py-1 text-[11px] text-muted-foreground">加载失败</div> : null}
         {sessions.map(renderSession)}
-        {sessionsQuery.hasNextPage ? <button type="button" className="px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))]" onClick={() => void sessionsQuery.fetchNextPage()}>加载更多</button> : null}
-        {!sessionsQuery.isPending && !sessionsQuery.isError && sessions.length === 0 ? <div className="px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))]">暂无会话</div> : null}
+        {sessionsQuery.hasNextPage ? <button type="button" className="px-2 py-1 text-[11px] text-muted-foreground" onClick={() => void sessionsQuery.fetchNextPage()}>加载更多</button> : null}
+        {!sessionsQuery.isPending && !sessionsQuery.isError && sessions.length === 0 ? <div className="px-2 py-1 text-[11px] text-muted-foreground">暂无会话</div> : null}
       </div> : null}
     </div>
   )
 }
 
 interface UnifiedSidebarProps {
-  variant: "home" | "inner"
   mode?: SidebarMode
   onToggleMode?: () => void
   /** rail 悬浮展开的覆盖层会额外挂一份 mode="expanded" 的实例——它跟真正的
@@ -456,7 +455,7 @@ export function UnifiedSidebar({
             </div>)}
             {chatGroupsPending || chatGroupsError || chatGroups.length > 0 ? <div className="mb-2 @max-[176px]:hidden">
               <div className="px-2 pb-1 text-[11px] font-normal text-muted-foreground">我的分组</div>
-        {chatGroupsPending ? <p className="px-2 text-[12px] text-[hsl(var(--muted-foreground))]">加载分组中…</p> : chatGroupsError ? <div className="px-2 text-[12px] text-[hsl(var(--muted-foreground))]"><p>分组加载失败</p><button type="button" onClick={() => void refetchChatGroups()} className="mt-1 rounded border border-[hsl(var(--border))] px-2 py-1">重试</button></div> : chatGroups.length ? <div className="space-y-0.5">
+        {chatGroupsPending ? <p className="px-2 text-[12px] text-muted-foreground">加载分组中…</p> : chatGroupsError ? <div className="px-2 text-[12px] text-muted-foreground"><p>分组加载失败</p><button type="button" onClick={() => void refetchChatGroups()} className="mt-1 rounded border border-border px-2 py-1">重试</button></div> : chatGroups.length ? <div className="space-y-0.5">
           {chatGroups.map((group) => <GroupSidebarItem
             key={group.id}
             group={group}
@@ -474,7 +473,7 @@ export function UnifiedSidebar({
             showSdk={view.showSdk}
             renderSession={renderGroupSession}
           />)}
-        </div> : <p className="px-2 text-[12px] text-[hsl(var(--muted-foreground))]">暂无分组</p>}
+        </div> : <p className="px-2 text-[12px] text-muted-foreground">暂无分组</p>}
             </div> : null}
           </> : null}
           {isPending ? (
@@ -491,11 +490,11 @@ export function UnifiedSidebar({
               ))}
             </div>
           ) : isError ? (
-            <div className={`px-2 py-2 text-[hsl(var(--muted-foreground))] ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>历史记录加载失败</div>
+            <div className={`px-2 py-2 text-muted-foreground ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>历史记录加载失败</div>
           ) : allLoadedSessions.length > 0 ? (
             <div className="space-y-2">
               {visibleSessionCount === 0 ? (
-                <div className={`px-2 py-2 text-[hsl(var(--muted-foreground))] ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>
+                <div className={`px-2 py-2 text-muted-foreground ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>
                   {view.display === "groups" ? "暂无未分组会话" : "当前筛选下暂无会话"}
                 </div>
               ) : (
@@ -515,13 +514,13 @@ export function UnifiedSidebar({
               )}
               {hasNextPage ? <div ref={loadMoreRef} className="h-1" aria-hidden="true" /> : null}
               {isFetchingNextPage ? (
-                <div className="flex items-center justify-center py-3 text-[hsl(var(--muted-foreground))]">
+                <div className="flex items-center justify-center py-3 text-muted-foreground">
                   <Loader2 size={14} className="animate-spin" />
                 </div>
               ) : null}
             </div>
           ) : (
-            <div className={`px-2 py-2 text-[hsl(var(--muted-foreground))] ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>{view.display === "groups" ? "暂无未分组会话" : "当前筛选下暂无会话"}</div>
+            <div className={`px-2 py-2 text-muted-foreground ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>{view.display === "groups" ? "暂无未分组会话" : "当前筛选下暂无会话"}</div>
           )}
         </div>
       </section>
@@ -530,10 +529,10 @@ export function UnifiedSidebar({
   if (mode === "rail") {
     // 排版和颜色分开：分组行要把颜色换成自己的选中态，排版得跟旁边那些按钮一致。
     const railButtonLayoutClass =
-      "flex h-9 w-full items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))]"
+      "flex h-9 w-full items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
     const railButtonClass = cn(
       railButtonLayoutClass,
-      "text-[hsl(var(--foreground)/0.92)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
+      "text-foreground/92 hover:bg-sidebar-item-hover hover:text-foreground",
     )
 
     const openSearchDialog = () => setSearchDialogOpen(true)
@@ -558,7 +557,7 @@ export function UnifiedSidebar({
           <PanelLeft
             size={16}
             aria-hidden="true"
-            className="absolute text-[hsl(var(--foreground))] opacity-0 transition-opacity group-hover/rail:opacity-100 group-focus-visible/brand:opacity-100"
+            className="absolute text-foreground opacity-0 transition-opacity group-hover/rail:opacity-100 group-focus-visible/brand:opacity-100"
           />
         </button>
         <div className="flex w-full flex-col items-center gap-0.5">
@@ -646,7 +645,7 @@ export function UnifiedSidebar({
           <button
             type="button"
             onClick={() => setSearchDialogOpen(true)}
-            className="grid h-8 w-8 place-items-center rounded-lg text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
+            className="grid h-8 w-8 place-items-center rounded-lg text-foreground/92 transition-colors hover:bg-sidebar-item-hover hover:text-foreground"
             title="搜索对话"
             aria-label="搜索对话"
           >
@@ -655,7 +654,7 @@ export function UnifiedSidebar({
           <button
             type="button"
             onClick={onToggleMode}
-            className="grid h-8 w-8 place-items-center rounded-lg text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
+            className="grid h-8 w-8 place-items-center rounded-lg text-foreground/92 transition-colors hover:bg-sidebar-item-hover hover:text-foreground"
             title={isHoverPeekOverlay ? "固定展开侧边栏" : "收起侧边栏"}
             aria-label={isHoverPeekOverlay ? "固定展开侧边栏" : "收起侧边栏"}
           >
@@ -665,14 +664,14 @@ export function UnifiedSidebar({
       </div>
 
       <nav className="mb-2.5 space-y-0.5 px-1">
-        <div className="hover-row flex items-center rounded-[9px] text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))] hover:[--hover-row-surface:hsl(var(--sidebar-item-hover))]">
+        <div className="hover-row flex items-center rounded-[9px] text-foreground/92 transition-colors hover:bg-sidebar-item-hover hover:text-foreground hover:[--hover-row-surface:hsl(var(--sidebar-item-hover))]">
           <Link
             href="/chat"
             className="flex min-w-0 flex-1 items-center gap-[11px] px-[9px] py-[9px] text-[14px] font-medium"
           >
             <MessageSquarePlus size={18} aria-hidden="true" />
             <span className="@max-[176px]:hidden min-w-0 flex-1 truncate">新建对话</span>
-            <kbd className="@max-[176px]:hidden shrink-0 rounded-[5px] bg-sidebar-item-active px-1.5 py-0.5 font-mono text-[10px] font-normal text-[hsl(var(--muted-foreground))]">
+            <kbd className="@max-[176px]:hidden shrink-0 rounded-[5px] bg-sidebar-item-active px-1.5 py-0.5 font-mono text-[10px] font-normal text-muted-foreground">
               {isMacPlatform() ? "⌘K" : "Ctrl K"}
             </kbd>
           </Link>
@@ -684,7 +683,7 @@ export function UnifiedSidebar({
               type="button"
               onClick={() => sessionImport.openImportFile()}
               disabled={sessionImport.importing || sessionImport.previewing}
-              className="grid h-7 w-7 place-items-center rounded-md text-[hsl(var(--muted-foreground))] transition-colors hover:bg-sidebar-item-active hover:text-[hsl(var(--foreground))] disabled:opacity-50"
+              className="grid h-7 w-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-item-active hover:text-foreground disabled:opacity-50"
               title="导入对话"
               aria-label="导入对话"
             >
@@ -712,7 +711,7 @@ export function UnifiedSidebar({
               rel="noreferrer"
               className={cn(
                 SIDEBAR_NAV_ITEM_CLASS,
-                "font-medium text-[hsl(var(--foreground)/0.92)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
+                "font-medium text-foreground/92 hover:bg-sidebar-item-hover hover:text-foreground",
               )}
             >
               <entry.Icon size={18} aria-hidden="true" />
@@ -726,8 +725,8 @@ export function UnifiedSidebar({
                 SIDEBAR_NAV_ITEM_CLASS,
                 "font-medium",
                 entry.matchPaths.includes(location)
-                  ? "bg-sidebar-item-active text-[hsl(var(--foreground))]"
-                  : "text-[hsl(var(--foreground)/0.92)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
+                  ? "bg-sidebar-item-active text-foreground"
+                  : "text-foreground/92 hover:bg-sidebar-item-hover hover:text-foreground",
               )}
             >
               <entry.Icon size={18} aria-hidden="true" />
@@ -740,11 +739,11 @@ export function UnifiedSidebar({
             href="/admin"
             target="_blank"
             rel="noreferrer"
-            className={cn(SIDEBAR_NAV_ITEM_CLASS, "font-medium text-[hsl(var(--foreground)/0.92)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]")}
+            className={cn(SIDEBAR_NAV_ITEM_CLASS, "font-medium text-foreground/92 hover:bg-sidebar-item-hover hover:text-foreground")}
           >
             <ShieldCheck size={18} aria-hidden="true" />
             <span className="@max-[176px]:hidden min-w-0 flex-1 truncate">运营中心</span>
-            <span className="@max-[176px]:hidden ml-auto shrink-0 whitespace-nowrap rounded bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] font-normal text-[hsl(var(--muted-foreground))]">
+            <span className="@max-[176px]:hidden ml-auto shrink-0 whitespace-nowrap rounded bg-muted px-1.5 py-0.5 text-[10px] font-normal text-muted-foreground">
               仅管理员可见
             </span>
           </a>

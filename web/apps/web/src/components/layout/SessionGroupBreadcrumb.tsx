@@ -17,15 +17,15 @@ export function SessionGroupBreadcrumb({ className = "" }: { className?: string 
   return (
     <nav
       aria-label="会话层级"
-      className={`flex min-w-0 shrink items-center gap-1 text-[13px] text-[hsl(var(--muted-foreground))] ${className}`}
+      className={`flex min-w-0 shrink items-center gap-1 text-[13px] text-muted-foreground ${className}`}
     >
-      <Link href="/chat" className="shrink-0 transition-colors hover:text-[hsl(var(--foreground))]">
+      <Link href="/chat" className="shrink-0 transition-colors hover:text-foreground">
         分组
       </Link>
       <span aria-hidden="true" className="text-[15px] leading-none">›</span>
       <Link
         href={`/chat/groups/${group.id}`}
-        className="max-w-[min(28vw,240px)] truncate transition-colors hover:text-[hsl(var(--foreground))]"
+        className="max-w-[min(28vw,240px)] truncate transition-colors hover:text-foreground"
         aria-label={`返回分组：${group.name}`}
         title={`返回分组：${group.name}`}
       >

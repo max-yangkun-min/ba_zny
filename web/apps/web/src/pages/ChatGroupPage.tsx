@@ -25,10 +25,10 @@ import {
 import { HomeSessionItem } from "../components/home/HomeSessionItem";
 import { useCreateSession } from "../components/home/use-create-session";
 import { PendingConnectorConfigHost } from "../components/home/PendingConnectorConfigHost";
-import { UnifiedShell } from "../components/layout/UnifiedShell";
-import { useSidebarPreference } from "../components/layout/use-sidebar-preference";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@blade-hq/ui/composites/dialog";
-import { Button } from "@blade-hq/ui/components/button";
+import { Button } from "@blade-hq/ui/composites/button";
+// 删除确认框底部沿用 shadcn 默认按钮外观（替换前就是这样），其余按钮外观由调用处类名给出。
+import { Button as ShadcnButton } from "@blade-hq/ui/components/button";
 import type { QuickScenario } from "@/agent";
 
 export function ChatGroupPage() {
@@ -36,14 +36,6 @@ export function ChatGroupPage() {
   const [, navigate] = useLocation();
   const queryClient = useQueryClient();
   const createSession = useCreateSession();
-  const {
-    isCompactScreen,
-    sidebarMode,
-    desktopSidebarMode,
-    desktopSidebarExpandedSize,
-    handleSidebarModeChange,
-    handleSidebarExpandedSizeChange,
-  } = useSidebarPreference();
   const groupQuery = useQuery({
     queryKey: ["chat-groups", groupId],
     queryFn: () =>
@@ -237,20 +229,12 @@ export function ChatGroupPage() {
   const groupSessions =
     sessionsQuery.data?.pages.flatMap((page) => page.items) ?? [];
   return (
-    <UnifiedShell
-      variant="home"
-      showHeader={false}
-      sidebarMode={isCompactScreen ? sidebarMode : desktopSidebarMode}
-      desktopSidebarMode={desktopSidebarMode}
-      desktopSidebarExpandedSize={desktopSidebarExpandedSize}
-      onSidebarModeChange={handleSidebarModeChange}
-      onSidebarExpandedSizeChange={handleSidebarExpandedSizeChange}
-    >
+    <>
       <div className="relative flex h-full min-w-0 flex-1 flex-col">
-        <main className="flex min-w-0 flex-1 flex-col overflow-y-auto bg-[hsl(var(--background))] px-6 py-8">
+        <main className="flex min-w-0 flex-1 flex-col overflow-y-auto bg-background px-6 py-8">
           <section className="mx-auto w-full max-w-4xl space-y-6">
             <header className="flex items-center gap-3">
-              <div className="grid h-11 w-11 place-items-center rounded-xl bg-[hsl(var(--muted))]">
+              <div className="grid h-11 w-11 place-items-center rounded-xl bg-muted">
                 <Folder size={20} />
               </div>
               <button type="button" aria-label="永久删除分组" title="永久删除分组" onClick={() => { setDeleteWorkspace(false); setDeleteOpen(true); }} className="rounded-md p-2 text-destructive hover:bg-destructive/10"><Trash2 size={18} /></button>
@@ -266,7 +250,7 @@ export function ChatGroupPage() {
             <section className="rounded-xl border p-4">
               <div className="mb-2 flex items-center justify-between">
                 <h2 className="font-semibold">分组指令</h2>
-                <button
+                <Button
                   type="button"
                   onClick={() => void saveInstructions()}
                   disabled={instructionsSaving}
@@ -274,7 +258,7 @@ export function ChatGroupPage() {
                 >
                   <Save size={14} />
                   {instructionsSaving ? "保存中…" : "保存"}
-                </button>
+                </Button>
               </div>
               <textarea
                 aria-label="分组指令"
@@ -288,7 +272,7 @@ export function ChatGroupPage() {
                 maxLength={2000}
                 className="min-h-32 w-full resize-y rounded-md border bg-transparent p-2 text-sm outline-none"
               />
-              <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
+              <p className="mt-1 text-xs text-muted-foreground">
                 留空并保存即可清空。
               </p>
             </section>
@@ -301,13 +285,13 @@ export function ChatGroupPage() {
               ) : sessionsQuery.isError ? (
                 <div className="space-y-2 text-sm">
                   <p>会话加载失败，请检查网络</p>
-                  <button
+                  <Button
                     type="button"
                     onClick={() => void sessionsQuery.refetch()}
                     className="rounded-md border px-3 py-1.5"
                   >
                     重试
-                  </button>
+                  </Button>
                 </div>
               ) : groupSessions.length ? (
                 <div className="space-y-1">
@@ -355,17 +339,17 @@ export function ChatGroupPage() {
                     />
                   ))}
                   {sessionsQuery.hasNextPage ? (
-                    <button
+                    <Button
                       type="button"
                       onClick={() => void sessionsQuery.fetchNextPage()}
                       className="mt-2 w-full rounded-md border px-3 py-2 text-sm"
                     >
                       加载更多
-                    </button>
+                    </Button>
                   ) : null}
                 </div>
               ) : (
-                <p className="text-sm text-[hsl(var(--muted-foreground))]">
+                <p className="text-sm text-muted-foreground">
                   还没有会话，从上面的输入框开始
                 </p>
               )}
@@ -384,11 +368,11 @@ export function ChatGroupPage() {
             <span>同时删除工作文件。使用共享目录的其他会话也会失去这些文件。</span>
           </label>
           <DialogFooter>
-            <Button variant="outline" disabled={deleting} onClick={() => setDeleteOpen(false)}>取消</Button>
-            <Button variant="destructive" disabled={deleting} onClick={() => void deleteGroup()}>{deleting ? "正在删除…" : "删除"}</Button>
+            <ShadcnButton variant="outline" disabled={deleting} onClick={() => setDeleteOpen(false)}>取消</ShadcnButton>
+            <ShadcnButton variant="destructive" disabled={deleting} onClick={() => void deleteGroup()}>{deleting ? "正在删除…" : "删除"}</ShadcnButton>
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </UnifiedShell>
+    </>
   );
 }

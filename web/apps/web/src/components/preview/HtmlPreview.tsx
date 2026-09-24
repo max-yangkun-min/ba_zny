@@ -225,8 +225,8 @@ export function HtmlPreview({ content, revision, bridgeSessionId, filePath, file
           onClick={() => setShowSource(false)}
           className={`flex items-center gap-1 rounded px-2 py-1 text-[11px] transition-colors ${
             !showSource
-              ? "bg-[hsl(var(--accent))] text-[hsl(var(--foreground))]"
-              : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+              ? "bg-accent text-foreground"
+              : "text-muted-foreground hover:text-foreground"
           }`}
         >
           <Eye size={12} />
@@ -237,8 +237,8 @@ export function HtmlPreview({ content, revision, bridgeSessionId, filePath, file
           onClick={() => setShowSource(true)}
           className={`flex items-center gap-1 rounded px-2 py-1 text-[11px] transition-colors ${
             showSource
-              ? "bg-[hsl(var(--accent))] text-[hsl(var(--foreground))]"
-              : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+              ? "bg-accent text-foreground"
+              : "text-muted-foreground hover:text-foreground"
           }`}
         >
           <Code size={12} />
@@ -267,7 +267,7 @@ export function HtmlPreview({ content, revision, bridgeSessionId, filePath, file
                     ? "点击后在预览中选择要调整的内容"
                     : "预览加载完成后可选择界面内容"
               }
-              className="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-45"
+              className="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-45"
             >
               <Crosshair size={12} />
               选择界面内容
@@ -281,7 +281,7 @@ export function HtmlPreview({ content, revision, bridgeSessionId, filePath, file
         <button
           type="button"
           onClick={openInNewWindow}
-          className="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+          className="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground"
         >
           <ExternalLink size={12} />
           新窗口
@@ -289,7 +289,7 @@ export function HtmlPreview({ content, revision, bridgeSessionId, filePath, file
       </div>
       <div className="min-h-0 flex-1">
         {showSource ? (
-          <pre className="h-full overflow-auto p-4 text-xs text-[hsl(var(--foreground))]">
+          <pre className="h-full overflow-auto p-4 text-xs text-foreground">
             <code>{content}</code>
           </pre>
         ) : (

@@ -6,8 +6,6 @@ import { skillsApi } from "@/agent"
 import { toast } from "sonner"
 import { storeSkillCards, type SkillCardModel } from "@/lib/skill-cards"
 import { cn } from "@/lib/utils"
-import { UnifiedShell } from "../components/layout/UnifiedShell"
-import { useSidebarPreference } from "../components/layout/use-sidebar-preference"
 
 /**
  * 技能页：能力中心技能商店的目录（含未安装，条目带 is_installed）。
@@ -17,33 +15,12 @@ import { useSidebarPreference } from "../components/layout/use-sidebar-preferenc
  * 会话落地页）这个既有的同名组件。
  */
 export function SkillsCatalogPage() {
-  const {
-    isCompactScreen,
-    sidebarMode,
-    desktopSidebarMode,
-    desktopSidebarExpandedSize,
-    handleSidebarModeChange,
-    handleSidebarExpandedSizeChange,
-  } = useSidebarPreference()
-
   return (
-    <UnifiedShell
-      variant="inner"
-      showHeader={false}
-      // 窄屏传实时 sidebarMode 的理由同 KnowledgeBasesPage：受控值不同步会让
-      // 侧栏塌成不可用窄缝、汉堡按钮不出现。
-      sidebarMode={isCompactScreen ? sidebarMode : desktopSidebarMode}
-      desktopSidebarMode={desktopSidebarMode}
-      desktopSidebarExpandedSize={desktopSidebarExpandedSize}
-      onSidebarModeChange={handleSidebarModeChange}
-      onSidebarExpandedSizeChange={handleSidebarExpandedSizeChange}
-    >
-      <main className="h-full min-w-0 overflow-y-auto bg-[hsl(var(--background))]">
-        <div className="mx-auto max-w-5xl px-8 py-9">
-          <SkillsCatalogContent />
-        </div>
-      </main>
-    </UnifiedShell>
+    <main className="h-full min-w-0 overflow-y-auto bg-[hsl(var(--background))]">
+      <div className="mx-auto max-w-5xl px-8 py-9">
+        <SkillsCatalogContent />
+      </div>
+    </main>
   )
 }
 

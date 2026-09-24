@@ -20,19 +20,24 @@ export {
   AlertDialogTrigger,
 } from "#components/alert-dialog"
 
-/** 与 CLI 生成的 AlertDialogContent 同样式，只多了挂到弹层根（见 lib/overlay-container.ts）。 */
+/**
+ * 与 CLI 生成的 AlertDialogContent 同样式，只多了挂到弹层根（见 lib/overlay-container.ts）。
+ * `overlayClassName` 给遮罩追加样式：各处原有确认框的遮罩深浅不一，迁移时用它保持原外观。
+ */
 export function AlertDialogContent({
   className,
+  overlayClassName,
   size = "default",
   onKeyDown,
   ...props
 }: React.ComponentProps<typeof AlertDialogPrimitive.Content> & {
+  overlayClassName?: string
   size?: "default" | "sm"
 }) {
   const overlayRoot = useOverlayRoot()
   return (
     <AlertDialogPrimitive.Portal data-slot="alert-dialog-portal" container={overlayRoot}>
-      <AlertDialogOverlay />
+      <AlertDialogOverlay className={overlayClassName} />
       <AlertDialogPrimitive.Content
         onKeyDown={(event) => {
           onKeyDown?.(event)

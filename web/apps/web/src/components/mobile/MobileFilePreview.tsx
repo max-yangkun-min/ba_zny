@@ -5,7 +5,8 @@ import { LazyMonacoCodeView } from "@/components/preview/preview-loaders"
 import { ReadOnlyPreview } from "@/components/preview/ReadOnlyPreview"
 import { X } from "lucide-react"
 import { Suspense, useEffect } from "react"
-import { Dialog as DialogPrimitive } from "radix-ui"
+import { Sheet, SheetClose, SheetContent, SheetTitle } from "@blade-hq/ui/composites/sheet"
+import { MOBILE_SHEET_OVERLAY_CLASS } from "./mobile-sheet"
 
 interface MobileFilePreviewProps {
   /** 关闭预览时的回调；缺省仅关闭预览。聊天页传入"关闭并打开文件树"。 */
@@ -37,51 +38,52 @@ export function MobileFilePreview({ onClose }: MobileFilePreviewProps = {}) {
   if (!open || !active) return null
 
   return (
-    <DialogPrimitive.Root open={open} onOpenChange={(next) => !next && handleClose()}>
-      <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0" />
-        <DialogPrimitive.Content
-          className="fixed inset-0 z-50 flex flex-col bg-[hsl(var(--background))] data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0"
-          style={{
-            paddingTop: "env(safe-area-inset-top)",
-            paddingBottom: "env(safe-area-inset-bottom)",
-          }}
-        >
-          <div className="flex shrink-0 items-center gap-2 border-b border-[hsl(var(--border))] px-2 py-1">
-            <div className="min-w-0 flex-1 truncate px-1 text-sm font-medium text-[hsl(var(--foreground))]">
-              {active.title ?? "文件"}
-            </div>
-            <DialogPrimitive.Close
-              aria-label="关闭"
-              className="grid h-11 w-11 shrink-0 place-items-center rounded-lg text-[hsl(var(--muted-foreground))]"
-            >
-              <X size={18} />
-            </DialogPrimitive.Close>
+    <Sheet open={open} onOpenChange={(next) => !next && handleClose()}>
+      {/* 全屏预览：铺满视口，不留抽屉边框 */}
+      <SheetContent
+        overlayClassName={MOBILE_SHEET_OVERLAY_CLASS}
+        side="bottom"
+        showCloseButton={false}
+        className="inset-0 gap-0 bg-background text-base text-foreground shadow-none data-[side=bottom]:h-full data-[side=bottom]:border-t-0"
+        style={{
+          paddingTop: "env(safe-area-inset-top)",
+          paddingBottom: "env(safe-area-inset-bottom)",
+        }}
+      >
+        <div className="flex shrink-0 items-center gap-2 border-b border-border px-2 py-1">
+          <div className="min-w-0 flex-1 truncate px-1 text-sm font-medium text-foreground">
+            {active.title ?? "文件"}
           </div>
-          <DialogPrimitive.Title className="sr-only">{active.title ?? "文件预览"}</DialogPrimitive.Title>
-          <div className="min-h-0 flex-1">
-            {/* 代码/文本文件用只读 Monaco（VSCode 观感：行号、缩进线、等宽字体）；
-                其余类型（图片/PDF/Markdown 渲染等）走 ReadOnlyPreview。
+          <SheetClose
+            aria-label="关闭"
+            className="grid h-11 w-11 shrink-0 place-items-center rounded-lg text-muted-foreground"
+          >
+            <X size={18} />
+          </SheetClose>
+        </div>
+        <SheetTitle className="sr-only">{active.title ?? "文件预览"}</SheetTitle>
+        <div className="min-h-0 flex-1">
+          {/* 代码/文本文件用只读 Monaco（VSCode 观感：行号、缩进线、等宽字体）；
+              其余类型（图片/PDF/Markdown 渲染等）走 ReadOnlyPreview。
 
-                Monaco 只能按需加载：静态 import 会把它（含语言 worker）拉进入口的
-                静态依赖图，桌面端访问聊天页也会白下载几 MB。标题栏和关闭按钮留在
-                外面，等待期间不出现空白主体。 */}
-            <ChunkErrorBoundary label="预览">
-              <Suspense fallback={<PreviewLoading />}>
-              {active.type === "file" ? (
-                <LazyMonacoCodeView
-                  content={active.content}
-                  filePath={active.title || active.key || "file.txt"}
-                  placeholder="文件为空"
-                />
-              ) : (
-                <ReadOnlyPreview target={active} sessionId={activeSessionId ?? undefined} />
-              )}
-              </Suspense>
-            </ChunkErrorBoundary>
-          </div>
-        </DialogPrimitive.Content>
-      </DialogPrimitive.Portal>
-    </DialogPrimitive.Root>
+              Monaco 只能按需加载：静态 import 会把它（含语言 worker）拉进入口的
+              静态依赖图，桌面端访问聊天页也会白下载几 MB。标题栏和关闭按钮留在
+              外面，等待期间不出现空白主体。 */}
+          <ChunkErrorBoundary label="预览">
+            <Suspense fallback={<PreviewLoading />}>
+            {active.type === "file" ? (
+              <LazyMonacoCodeView
+                content={active.content}
+                filePath={active.title || active.key || "file.txt"}
+                placeholder="文件为空"
+              />
+            ) : (
+              <ReadOnlyPreview target={active} sessionId={activeSessionId ?? undefined} />
+            )}
+            </Suspense>
+          </ChunkErrorBoundary>
+        </div>
+      </SheetContent>
+    </Sheet>
   )
 }

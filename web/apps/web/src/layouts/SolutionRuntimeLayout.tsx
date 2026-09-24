@@ -78,7 +78,7 @@ export function SolutionRuntimeLayout({
 
 function EmbeddedDefaultLayout({ sessionId }: { sessionId: string }) {
   return (
-    <div className="flex h-screen min-h-0 flex-col bg-[hsl(var(--background))]">
+    <div className="flex h-screen min-h-0 flex-col bg-background">
       <main className="min-h-0 flex-1">
         <CenterPanel sessionId={sessionId} />
       </main>

@@ -657,8 +657,8 @@ select:not(:disabled) {
    粗线由伪元素画出来，向两侧各溢出 1px，把手本身始终只占 1px，所以加粗不会挤动两边的面板。
 
    两个类按静止时那条线归谁画来选：
-   - `resize-line`：把手自己画线，用在面板之间。`react-resizable-panels` 的把手统一走
-     `<ResizeHandle />` 组件，横线竖线由库写在元素上的 `data-panel-group-direction` 决定，不用手动指定。
+   - `resize-line`：把手自己画线，用在面板之间。分栏（`@blade-hq/ui` Resizable）的把手统一走
+     `<PanelSeparator />` 组件，横线竖线由库写在元素上的 `aria-orientation` 决定，不用手动指定。
    - `resize-line-edge`：只在鼠标靠近时画粗线，用在容器边缘——那里的细线本来就由容器自己的
      border 画着，再画一条会重叠成两像素。
 
@@ -695,61 +695,15 @@ select:not(:disabled) {
     transition: opacity 150ms ease;
   }
 
-  /* 上下分栏时把手是一条横线，库会在元素上标出所在面板组的方向 */
-  .resize-line[data-panel-group-direction="vertical"] {
+  /* 上下分栏时把手是一条横线：库在把手上写 aria-orientation="horizontal"（左右分栏的把手是
+     aria-orientation="vertical" 的竖线，正好是上面的默认样式）。 */
+  .resize-line[aria-orientation="horizontal"] {
     width: auto;
     height: 1px;
   }
 
   /* 顺序有讲究：`inset-inline` 要放在 `top` 之前，反过来写 `left: auto` 会把它撤掉，
      粗线就缩成 0 宽看不见了。 */
-  .resize-line[data-panel-group-direction="vertical"]::after {
-    inset-block: auto;
-    inset-inline: 0;
-    top: 50%;
-    width: auto;
-    height: 3px;
-    transform: translateY(-50%);
-  }
-
-  /* 1px 宽的东西没法用鼠标瞄准。库自己按细线两侧各 5px 判定命中，不占 DOM；
-     手写的把手没这套机制，给它补一块 9px 宽的透明命中区。 */
-  .resize-line:not([data-resize-handle])::before {
-    content: "";
-    position: absolute;
-    inset-block: 0;
-    left: 50%;
-    width: 9px;
-    transform: translateX(-50%);
-  }
-
-  /* 鼠标进了库的命中区就是 hover 态，所以这里认 data 属性而不是 `:hover`——
-     只认 `:hover` 的话得精确压在那 1px 上才有反应。手写的把手用 `:hover` 和 `data-active` 兜住。 */
-  .resize-line:hover::after,
-  .resize-line:focus-visible::after,
-  .resize-line[data-active="true"]::after,
-  .resize-line[data-resize-handle-state="hover"]::after,
-  .resize-line[data-resize-handle-state="drag"]::after,
-  .resize-line-edge:hover::after,
-  .resize-line-edge:focus-visible::after,
-  .resize-line-edge[data-active="true"]::after {
-    opacity: 1;
-  }
-
-  .resize-line[data-active="true"]::after,
-  .resize-line[data-resize-handle-state="drag"]::after,
-  .resize-line-edge[data-active="true"]::after {
-    background: var(--resize-line-drag, hsl(var(--foreground) / 0.8));
-  }
-
-  /* react-resizable-panels v4 的把手（`PanelSeparator`）：状态写在 data-separator 上
-     （inactive | hover | active | focus | disabled），横竖由 aria-orientation 标出——水平分栏的把手是
-     aria-orientation="vertical" 的竖线，正好是上面的默认样式。v2 规则在各页面迁完后随 v2 一起删（#3065）。 */
-  .resize-line[aria-orientation="horizontal"] {
-    width: auto;
-    height: 1px;
-  }
-
   .resize-line[aria-orientation="horizontal"]::after {
     inset-block: auto;
     inset-inline: 0;
@@ -759,22 +713,39 @@ select:not(:disabled) {
     transform: translateY(-50%);
   }
 
-  /* v4 按 resizeTargetMinimumSize 自己算命中区，不需要上面给手写把手补的那块透明命中区 */
-  .resize-line[data-separator]::before {
-    content: none;
+  /* 1px 宽的东西没法用鼠标瞄准。库按 resizeTargetMinimumSize 在细线两侧自己判定命中，不占 DOM；
+     手写的把手没这套机制，给它补一块 9px 宽的透明命中区。 */
+  .resize-line:not([data-separator])::before {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    left: 50%;
+    width: 9px;
+    transform: translateX(-50%);
   }
 
+  /* 鼠标进了库的命中区就是 hover 态（状态写在 data-separator 上：inactive | hover | active |
+     focus | disabled），所以这里认 data 属性而不是 `:hover`——只认 `:hover` 的话得精确压在那 1px
+     上才有反应。手写的把手用 `:hover` 和 `data-active` 兜住。 */
+  .resize-line:hover::after,
+  .resize-line:focus-visible::after,
+  .resize-line[data-active="true"]::after,
   .resize-line[data-separator="hover"]::after,
   .resize-line[data-separator="focus"]::after,
-  .resize-line[data-separator="active"]::after {
+  .resize-line[data-separator="active"]::after,
+  .resize-line-edge:hover::after,
+  .resize-line-edge:focus-visible::after,
+  .resize-line-edge[data-active="true"]::after {
     opacity: 1;
   }
 
-  .resize-line[data-separator="active"]::after {
+  .resize-line[data-active="true"]::after,
+  .resize-line[data-separator="active"]::after,
+  .resize-line-edge[data-active="true"]::after {
     background: var(--resize-line-drag, hsl(var(--foreground) / 0.8));
   }
 
-  /* rail 悬浮展开时用（聊天侧栏的 ResizeHandle、软件工厂侧栏收窄实例的
+  /* rail 悬浮展开时用（聊天侧栏的 PanelSeparator、软件工厂侧栏收窄实例的
      resize-line-edge 都会用到）：真实把手为了能被点到，层级盖在悬浮层内容
      之上（收窄边缘之外的位置），静止 hover 出的这条高亮线会凭空贯穿一整块
      连续的宽面板，很突兀——压掉这个被动划过时的视觉提示，两个 `:not()`
@@ -786,7 +757,6 @@ select:not(:disabled) {
      （真实踩过）。所以只要 suppress 打开、又不在拖拽/键盘聚焦，一律压掉。
      手写把手的命中区就是它自己 8px 宽的元素，`:hover` 够用。 */
   .resize-line[data-suppress-hover-line="true"]:not(
-      [data-resize-handle-state="drag"],
       [data-separator="active"],
       :focus-visible
     )::after,
@@ -1407,9 +1377,18 @@ html[data-panel-resize-active] body::before {
   .factory-mobile-panel .app-dev-preview-toolbar input {
     font-size: 11px;
   }
-  .factory-mobile-panel [role="tab"] {
+  /* 这条规则原本只命中预览区手写的 role="tab" 文档页签。页签栏换成 Radix Tabs 后，工作区顶栏与
+     文件面板的切换也带上了 role="tab"，要排除掉；预览文档页签的关闭按钮改成与页签并排、绝对
+     定位，右内边距要给它留出原来行内时占的位置（6px 间距 + 16px 按钮 - 2px 负边距 + 8px）。 */
+  .factory-mobile-panel [role="tab"]:not(.workspace-tab-button, .workspace-files-view-tab) {
     padding: 6px 8px;
     font-size: 11px;
+  }
+  .factory-mobile-panel .preview-doc-tab {
+    padding-right: 28px;
+  }
+  .factory-mobile-panel .preview-doc-tab-close {
+    right: 6px;
   }
   .factory-mobile-panel .prose {
     font-size: 12px;

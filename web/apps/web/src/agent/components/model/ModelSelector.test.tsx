@@ -49,7 +49,8 @@ describe("ModelSelector", () => {
     act(() => trigger?.dispatchEvent(new MouseEvent("click", { bubbles: true })))
 
     expect(onValueChange).not.toHaveBeenCalled()
-    expect(container.textContent).toContain("请在下方选择一个模型")
+    // 候选列表通过 Popover 挂到 document.body，不在 container 里。
+    expect(document.body.textContent).toContain("请在下方选择一个模型")
     expect(container.textContent).toContain("removed-model")
   })
 
@@ -65,7 +66,7 @@ describe("ModelSelector", () => {
         new MouseEvent("click", { bubbles: true }),
       ),
     )
-    const candidate = [...container.querySelectorAll("button")].find(
+    const candidate = [...document.body.querySelectorAll("button")].find(
       (button) => button.textContent?.includes("可用模型"),
     )
     act(() => candidate?.dispatchEvent(new MouseEvent("click", { bubbles: true })))

@@ -27,7 +27,7 @@ export function MobileChatPage() {
   if (!activeSessionId) {
     return (
       <MobileShell title={branding.productName}>
-        <div className="grid flex-1 place-items-center text-sm text-[hsl(var(--muted-foreground))]">
+        <div className="grid flex-1 place-items-center text-sm text-muted-foreground">
           暂无活跃会话
         </div>
       </MobileShell>
@@ -60,7 +60,7 @@ export function MobileChatPage() {
             type="button"
             aria-label="查看文件"
             onClick={() => setFileDrawerOpen(true)}
-            className="grid h-11 w-11 place-items-center rounded-lg text-[hsl(var(--muted-foreground))]"
+            className="grid h-11 w-11 place-items-center rounded-lg text-muted-foreground"
           >
             <FolderClosed size={20} />
           </button>

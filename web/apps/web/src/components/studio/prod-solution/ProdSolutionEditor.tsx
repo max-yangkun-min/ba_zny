@@ -124,7 +124,6 @@ export function ProdSolutionEditor({
     {
       path: "dag.json",
       enabled: !!sessionId,
-      intervalMs: 3000,
       onChange: syncDagFromFile,
     },
   ], [sessionId, syncDagFromFile])
@@ -142,7 +141,6 @@ export function ProdSolutionEditor({
     {
       path: "architecture.json",
       enabled: !!architectureSessionId,
-      intervalMs: 3000,
       onChange: syncArchitectureFromFile,
     },
   ], [architectureSessionId, syncArchitectureFromFile])

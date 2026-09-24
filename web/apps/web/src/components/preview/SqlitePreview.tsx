@@ -70,7 +70,7 @@ export function SqlitePreview({
           <a
             href={downloadUrl}
             download={title}
-            className="mt-2 block underline underline-offset-2 hover:text-[hsl(var(--foreground))]"
+            className="mt-2 block underline underline-offset-2 hover:text-foreground"
           >
             下载这个文件
           </a>
@@ -89,13 +89,13 @@ export function SqlitePreview({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex shrink-0 items-center gap-2 border-b border-[hsl(var(--border))] px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">
+      <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2 text-xs text-muted-foreground">
         <Database size={13} aria-hidden="true" />
         <span className="truncate">{title ?? "数据库"}</span>
         <span>· {tables.length} 张表</span>
       </div>
       <div className="flex min-h-0 flex-1">
-        <div className="w-44 shrink-0 overflow-y-auto border-r border-[hsl(var(--border))] p-2">
+        <div className="w-44 shrink-0 overflow-y-auto border-r border-border p-2">
           {tables.map((item) => (
             <button
               key={item.name}
@@ -107,8 +107,8 @@ export function SqlitePreview({
               }}
               className={`flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs transition-colors ${
                 activeTable === item.name
-                  ? "bg-[hsl(var(--muted))] text-[hsl(var(--foreground))]"
-                  : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]"
+                  ? "bg-muted text-foreground"
+                  : "text-muted-foreground hover:bg-accent"
               }`}
             >
               <Table2 size={12} className="shrink-0" aria-hidden="true" />
@@ -125,8 +125,8 @@ export function SqlitePreview({
             <Centered>选择左边的表查看数据</Centered>
           ) : (
             <>
-              <div className="flex shrink-0 items-center gap-3 border-b border-[hsl(var(--border))] px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))]">
-                <span className="truncate font-medium text-[hsl(var(--foreground))]">
+              <div className="flex shrink-0 items-center gap-3 border-b border-border px-3 py-1.5 text-xs text-muted-foreground">
+                <span className="truncate font-medium text-foreground">
                   {activeTable}
                 </span>
                 <span>共 {total} 行</span>
@@ -134,7 +134,7 @@ export function SqlitePreview({
                   <button
                     type="button"
                     onClick={() => setShowSchema((value) => !value)}
-                    className="ml-auto rounded-md px-2 py-0.5 hover:bg-[hsl(var(--accent))]"
+                    className="ml-auto rounded-md px-2 py-0.5 hover:bg-accent"
                   >
                     {showSchema ? "看数据" : "看表结构"}
                   </button>
@@ -148,12 +148,12 @@ export function SqlitePreview({
               ) : (
                 <div className="min-h-0 flex-1 overflow-auto">
                   <table className="w-full border-collapse text-xs">
-                    <thead className="sticky top-0 bg-[hsl(var(--card))]">
+                    <thead className="sticky top-0 bg-card">
                       <tr>
                         {(data?.columns ?? []).map((column) => (
                           <th
                             key={column}
-                            className="whitespace-nowrap border-b border-[hsl(var(--border))] px-2 py-1.5 text-left font-medium text-[hsl(var(--muted-foreground))]"
+                            className="whitespace-nowrap border-b border-border px-2 py-1.5 text-left font-medium text-muted-foreground"
                           >
                             {column}
                           </th>
@@ -163,15 +163,15 @@ export function SqlitePreview({
                     <tbody>
                       {(data?.rows ?? []).map((row, rowIndex) => (
                         // 任意表结构没有可用主键，页码 + 行号就是这一页里的稳定身份
-                        <tr key={`${page}-${rowIndex}`} className="hover:bg-[hsl(var(--muted))]/40">
+                        <tr key={`${page}-${rowIndex}`} className="hover:bg-muted/40">
                           {row.map((cell, cellIndex) => (
                             <td
                               key={`${data?.columns?.[cellIndex] ?? cellIndex}`}
-                              className="max-w-[24rem] truncate border-b border-[hsl(var(--border))]/60 px-2 py-1 align-top font-mono"
+                              className="max-w-[24rem] truncate border-b border-border/60 px-2 py-1 align-top font-mono"
                               title={formatCell(cell)}
                             >
                               {cell === null ? (
-                                <span className="text-[hsl(var(--muted-foreground))]">NULL</span>
+                                <span className="text-muted-foreground">NULL</span>
                               ) : (
                                 formatCell(cell)
                               )}
@@ -186,12 +186,12 @@ export function SqlitePreview({
               )}
 
               {!showSchema && totalPages > 1 ? (
-                <div className="flex shrink-0 items-center justify-center gap-3 border-t border-[hsl(var(--border))] px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))]">
+                <div className="flex shrink-0 items-center justify-center gap-3 border-t border-border px-3 py-1.5 text-xs text-muted-foreground">
                   <button
                     type="button"
                     disabled={page === 0}
                     onClick={() => setPage((value) => Math.max(0, value - 1))}
-                    className="rounded-md px-2 py-0.5 hover:bg-[hsl(var(--accent))] disabled:opacity-40"
+                    className="rounded-md px-2 py-0.5 hover:bg-accent disabled:opacity-40"
                   >
                     上一页
                   </button>
@@ -202,7 +202,7 @@ export function SqlitePreview({
                     type="button"
                     disabled={page + 1 >= totalPages}
                     onClick={() => setPage((value) => value + 1)}
-                    className="rounded-md px-2 py-0.5 hover:bg-[hsl(var(--accent))] disabled:opacity-40"
+                    className="rounded-md px-2 py-0.5 hover:bg-accent disabled:opacity-40"
                   >
                     下一页
                   </button>
@@ -218,7 +218,7 @@ export function SqlitePreview({
 
 function Centered({ children }: { children: React.ReactNode }) {
   return (
-    <div className="flex h-full items-center justify-center px-6 text-center text-sm text-[hsl(var(--muted-foreground))]">
+    <div className="flex h-full items-center justify-center px-6 text-center text-sm text-muted-foreground">
       <p>{children}</p>
     </div>
   )

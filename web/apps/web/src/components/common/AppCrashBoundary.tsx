@@ -1,4 +1,5 @@
 import { copyToClipboard } from "@/agent"
+import { Button } from "@blade-hq/ui/composites/button"
 import * as Sentry from "@sentry/react"
 import { AlertTriangle, Copy, RefreshCcw } from "lucide-react"
 import { Component, type ErrorInfo, type ReactNode } from "react"
@@ -119,7 +120,7 @@ export class AppCrashBoundary extends Component<
     return (
       <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-[radial-gradient(circle_at_top,rgba(249,115,22,0.2),transparent_35%),radial-gradient(circle_at_bottom_right,rgba(59,130,246,0.18),transparent_30%),hsl(var(--background))] px-6 py-10">
         <div className="absolute inset-0 bg-[linear-gradient(135deg,transparent_0%,rgba(255,255,255,0.02)_50%,transparent_100%)]" />
-        <div className="relative w-full max-w-2xl rounded-[28px] border border-[hsl(var(--border))] bg-[hsl(var(--card))/0.92] p-8 shadow-[0_24px_80px_rgba(0,0,0,0.35)] backdrop-blur">
+        <div className="relative w-full max-w-2xl rounded-[28px] border border-border bg-[hsl(var(--card))/0.92] p-8 shadow-[0_24px_80px_rgba(0,0,0,0.35)] backdrop-blur">
           <div className="flex items-start gap-4">
             <div className="rounded-2xl border border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] p-3 text-[hsl(var(--swf-warning))]">
               <AlertTriangle className="h-6 w-6" />
@@ -129,10 +130,10 @@ export class AppCrashBoundary extends Component<
                 <p className="text-xs font-medium uppercase tracking-[0.32em] text-[hsl(var(--swf-warning))]">
                   应用异常
                 </p>
-                <h1 className="text-2xl font-semibold text-[hsl(var(--foreground))]">
+                <h1 className="text-2xl font-semibold text-foreground">
                   页面渲染中断了
                 </h1>
-                <p className="max-w-xl text-sm leading-6 text-[hsl(var(--muted-foreground))]">
+                <p className="max-w-xl text-sm leading-6 text-muted-foreground">
                   {error.message || "发生了未预期的渲染错误，请刷新页面后重试。"}
                 </p>
                 {componentName ? (
@@ -141,30 +142,30 @@ export class AppCrashBoundary extends Component<
               </div>
 
               <div className="flex flex-wrap items-center gap-3">
-                <button
+                <Button
                   type="button"
                   onClick={() => void this.handleCopy()}
-                  className="inline-flex items-center gap-2 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--background))/0.7] px-4 py-2 text-sm text-[hsl(var(--foreground))] transition-colors hover:border-[hsl(var(--swf-warning)/0.3)] hover:bg-[hsl(var(--swf-warning-soft))]"
+                  className="inline-flex items-center gap-2 rounded-full border border-border bg-[hsl(var(--background))/0.7] px-4 py-2 text-sm text-foreground transition-colors hover:border-[hsl(var(--swf-warning)/0.3)] hover:bg-[hsl(var(--swf-warning-soft))]"
                 >
                   <Copy className="h-4 w-4" />
                   {copied ? "已复制错误信息" : "复制错误信息"}
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
                   onClick={this.handleRefresh}
-                  className="inline-flex items-center gap-2 rounded-full bg-[hsl(var(--primary))] px-4 py-2 text-sm font-medium text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90"
+                  className="inline-flex items-center gap-2 rounded-full bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"
                 >
                   <RefreshCcw className="h-4 w-4" />
                   刷新页面
-                </button>
+                </Button>
               </div>
 
-              <details className="group rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--background))/0.72] p-4">
-                <summary className="cursor-pointer list-none text-sm font-medium text-[hsl(var(--foreground))] [&::-webkit-details-marker]:hidden">
+              <details className="group rounded-2xl border border-border bg-[hsl(var(--background))/0.72] p-4">
+                <summary className="cursor-pointer list-none text-sm font-medium text-foreground [&::-webkit-details-marker]:hidden">
                   <span className="group-open:hidden">展开错误详情</span>
                   <span className="hidden group-open:inline">收起错误详情</span>
                 </summary>
-                <pre className="mt-4 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--muted))] p-4 text-xs leading-6 text-[hsl(var(--muted-foreground))]">
+                <pre className="mt-4 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-border bg-muted p-4 text-xs leading-6 text-muted-foreground">
                   {buildErrorSummary(error, componentStack)}
                 </pre>
               </details>

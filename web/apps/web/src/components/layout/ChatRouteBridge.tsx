@@ -10,8 +10,7 @@ import {
 } from "@/agent"
 import { getConnectionPrompt, parseConnectionProvider } from "@/agent/lib/connection-prompts"
 import { useIsMobile } from "@/hooks/use-is-mobile"
-import type { ReactNode } from "react"
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useLocation } from "wouter"
 import { AppShell } from "./AppShell"
 import { PageLoadingSkeleton } from "./PageLoadingSkeleton"
@@ -25,16 +24,17 @@ import { useOpenSessionFileQuery } from "../session/use-open-session-file-query"
 type ChatRouteBridgeProps = {
   sessionId: string
   redirectSolutionSessions?: boolean
-  renderShell?: () => ReactNode
 }
 
 const connectionPromptsInFlight = new Set<string>()
-export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, renderShell }: ChatRouteBridgeProps) {
+export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: ChatRouteBridgeProps) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const connectionStatus = useConnectionStore((state) => state.status)
   const isMobile = useIsMobile()
   const renderMode = useRenderModeStore((state) => state.renderMode)
   const [isReady, setIsReady] = useState(false)
+  // 最近一次真正显示出来的会话，切换期间用来保留原内容。
+  const displayedSessionIdRef = useRef<string | null>(null)
   const [location, navigate] = useLocation()
   useOpenSessionFileQuery(sessionId)
 
@@ -238,14 +238,26 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, re
     }
   }, [activeSessionId, isReady, sessionId])
 
-  if (!isReady || sessionId !== activeSessionId) {
+  const targetReady = isReady && sessionId === activeSessionId
+  if (targetReady) {
+    displayedSessionIdRef.current = sessionId
+  }
+  // 切换会话时，目标会话就绪前继续显示当前已显示的会话（外壳与原内容都不动），就绪后
+  // 一次换过去；没有已显示的会话（从首页进入、深链首次打开）才显示骨架（外壳内只占主区）。
+  const shownSessionId = targetReady
+    ? sessionId
+    : displayedSessionIdRef.current !== null && displayedSessionIdRef.current === activeSessionId
+      ? activeSessionId
+      : null
+  if (!shownSessionId) {
     return <PageLoadingSkeleton label="正在加载会话" />
   }
 
-  if (renderShell) return renderShell()
   // 路由是否需要把 Solution 会话改写到 /sol/...，和最终采用哪套移动布局是两件事。
   // DefaultLayout 会关闭重定向，但在手机上仍应使用键盘感知的 MobileShell。
-  return isMobile ? <MobileChatPage /> : <AppShell />
+  // 以会话为 key：每个会话的聊天列与文件区各自一份组件状态，换会话时整体重建，
+  // 不把上一个会话的展开目录、预览页签带过去（外壳在路由外层，不受影响）。
+  return isMobile ? <MobileChatPage key={shownSessionId} /> : <AppShell key={shownSessionId} />
 }
 
 function parseScenarioPreviewItems(raw: string): Array<{ name: string; url: string }> {

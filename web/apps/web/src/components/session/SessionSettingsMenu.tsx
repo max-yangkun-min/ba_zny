@@ -57,7 +57,7 @@ export function SessionSettingsMenu({
       <PopoverTrigger asChild>
         <button
           type="button"
-          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           aria-haspopup="menu"
           aria-label="当前会话设置"
           title="当前会话设置"
@@ -71,12 +71,12 @@ export function SessionSettingsMenu({
         sideOffset={10}
         collisionPadding={12}
         onOpenAutoFocus={(event) => event.preventDefault()}
-        className="z-50 w-72 max-w-[calc(100vw-24px)] rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-3 text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)]"
+        className="z-50 w-72 max-w-[calc(100vw-24px)] rounded-lg border border-border bg-popover p-3 text-popover-foreground shadow-[var(--swf-shadow-overlay)]"
       >
         <div className="space-y-2">
           <label
             htmlFor="current-session-name"
-            className="text-[11px] font-medium text-[hsl(var(--muted-foreground))]"
+            className="text-[11px] font-medium text-muted-foreground"
           >
             重命名对话
           </label>
@@ -90,12 +90,8 @@ export function SessionSettingsMenu({
                   event.preventDefault()
                   void saveName()
                 }
-                if (event.key === "Escape") {
-                  event.preventDefault()
-                  setOpen(false)
-                }
               }}
-              className="min-w-0 flex-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2 py-1.5 text-xs outline-none transition-colors focus:border-[hsl(var(--ring))]"
+              className="min-w-0 flex-1 rounded-md border border-border bg-card px-2 py-1.5 text-xs outline-none transition-colors focus:border-ring"
               placeholder="输入对话名称"
               disabled={isSavingName}
             />
@@ -103,7 +99,7 @@ export function SessionSettingsMenu({
               type="button"
               onClick={() => void saveName()}
               disabled={isSavingName || nameDraft.trim() === (session.intent || "")}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
               aria-label="保存名称"
             >
               {isSavingName ? (
@@ -115,14 +111,14 @@ export function SessionSettingsMenu({
           </div>
         </div>
 
-        <div className="mt-3 border-t border-[hsl(var(--border))] pt-3">
+        <div className="mt-3 border-t border-border pt-3">
           <SessionMemoryToggle
             client={client}
             sessionId={session.id}
             enabled={session.memory_enabled !== false}
             className="rounded-md px-1 py-1.5"
-            labelClassName="text-xs text-[hsl(var(--foreground))]"
-            inputClassName="h-4 w-4 rounded border-[hsl(var(--border))]"
+            labelClassName="text-xs text-foreground"
+            inputClassName="h-4 w-4 rounded border-border"
             onSaved={(sessionId, enabled) => {
               patchSessionCaches(sessionId, { memory_enabled: enabled })
             }}
@@ -132,12 +128,12 @@ export function SessionSettingsMenu({
           />
         </div>
 
-        <div className="mt-3 border-t border-[hsl(var(--border))] pt-3">
+        <div className="mt-3 border-t border-border pt-3">
           <button
             type="button"
             onClick={() => void exportSession()}
             disabled={isExporting}
-            className="flex h-8 w-full items-center justify-center gap-1.5 rounded-md border border-[hsl(var(--border))] text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
+            className="flex h-8 w-full items-center justify-center gap-1.5 rounded-md border border-border text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
           >
             {isExporting ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
             导出会话

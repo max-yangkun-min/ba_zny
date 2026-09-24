@@ -23,7 +23,7 @@ export function AppDevBoardPanel({
 
   if (projectQuery.isLoading) {
     return (
-      <div className="flex h-full items-center justify-center gap-2 text-sm text-[hsl(var(--muted-foreground))]">
+      <div className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
         <Loader2 size={16} className="animate-spin" />
         <span>加载看板中...</span>
       </div>
@@ -33,12 +33,12 @@ export function AppDevBoardPanel({
   if (projectQuery.isError) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-        <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--muted-foreground))]">
+        <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-border bg-card text-muted-foreground">
           <Kanban size={18} />
         </div>
         <div>
-          <p className="text-sm font-medium text-[hsl(var(--foreground))]">看板加载失败</p>
-          <p className="mt-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+          <p className="text-sm font-medium text-foreground">看板加载失败</p>
+          <p className="mt-1 text-xs leading-5 text-muted-foreground">
             当前会话暂时无法创建或读取 Agent Board 看板。
           </p>
         </div>

@@ -149,7 +149,7 @@ export function GlobalHeader() {
 
   return (
     <>
-      <header className="flex h-14 items-center justify-between border-b border-[hsl(var(--border))] bg-header-bg px-5">
+      <header className="flex h-14 items-center justify-between border-b border-border bg-header-bg px-5">
         <div className="flex items-center gap-2.5">
           {scene.id === "assistant" ? (
             <>
@@ -175,7 +175,7 @@ export function GlobalHeader() {
             </span>
           )}
           {activeSessionId && session && !session.is_persistent ? (
-            <span className="inline-flex h-8 shrink-0 items-center rounded-full border border-[hsl(var(--muted-foreground))/0.35] bg-[hsl(var(--muted-foreground))/0.12] px-3 font-mono text-[11px] text-[hsl(var(--muted-foreground))]">
+            <span className="inline-flex h-8 shrink-0 items-center rounded-full border border-[hsl(var(--muted-foreground))/0.35] bg-[hsl(var(--muted-foreground))/0.12] px-3 font-mono text-[11px] text-muted-foreground">
               临时会话
             </span>
           ) : null}
@@ -197,19 +197,19 @@ export function GlobalHeader() {
                   cancelEditTitle()
                 }
               }}
-              className="h-8 min-w-0 max-w-[min(44vw,520px)] rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2.5 font-mono text-[13px] text-[hsl(var(--foreground))] outline-none transition-colors focus:border-[hsl(var(--ring))] disabled:opacity-60"
+              className="h-8 min-w-0 max-w-[min(44vw,520px)] rounded-md border border-border bg-background px-2.5 font-mono text-[13px] text-foreground outline-none transition-colors focus:border-ring disabled:opacity-60"
               aria-label="编辑对话标题"
             />
           ) : (
             <div className="group/title flex min-w-0 items-center gap-1.5">
-              <div className="truncate font-mono text-[13px] text-[hsl(var(--muted-foreground))]">
+              <div className="truncate font-mono text-[13px] text-muted-foreground">
                 {title}
               </div>
               {activeSessionId && isOwner ? (
                 <button
                   type="button"
                   onClick={beginEditTitle}
-                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[hsl(var(--muted-foreground))] opacity-0 transition-[opacity,background-color,color] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none group-hover/title:opacity-100"
+                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-[opacity,background-color,color] hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-ring focus:outline-none group-hover/title:opacity-100"
                   aria-label="编辑对话标题"
                   title="编辑标题"
                 >
@@ -223,7 +223,7 @@ export function GlobalHeader() {
           ) : null}
         </div>
 
-        <div className="flex items-center gap-3 text-[13px] text-[hsl(var(--foreground))]">
+        <div className="flex items-center gap-3 text-[13px] text-foreground">
           <div
             className={`inline-flex h-8 items-center gap-1.5 rounded-full border px-2.5 font-mono text-[11px] ${connectionMeta.pillClass}`}
             title={connectionMeta.label}

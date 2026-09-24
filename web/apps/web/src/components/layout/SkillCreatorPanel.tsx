@@ -16,6 +16,7 @@ import { SkillExistingResources } from "../skill-editor/SkillExistingResources"
 import { DetailPanel } from "../skill-editor/DetailPanel"
 import { FlowView as SkillVisualization } from "../skill-editor/FlowView"
 import { TextEditor } from "../editor/TextEditor"
+import { PanelTabBar } from "./PanelTabBar"
 import { SkillTestPanel } from "./SkillTestPanel"
 import { useSkillCreatorStore } from "@/stores/workbench-store"
 import { useSkillInfo } from "../skill-editor/skill-info-query"
@@ -40,32 +41,11 @@ function TabBar(
   }
 
   return (
-    <div className="bg-[hsl(var(--muted))/0.7] px-4 py-3">
-      <div className="mx-auto flex w-fit items-center gap-1 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))/0.92] p-1 shadow-[var(--swf-shadow-overlay)]">
-      {tabs.map(([id, label]) => (
-        (() => {
-          const Icon = tabIcons[id] ?? FileText
-          const isActive = tab === id
-
-          return (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setTab(id as ActiveRightTab)}
-              className={`flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors ${
-                isActive
-                  ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))]"
-                  : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-              }`}
-            >
-              <Icon size={14} className={isActive ? "text-[hsl(var(--foreground))]" : "text-[hsl(var(--muted-foreground))]"} />
-              <span>{label}</span>
-            </button>
-          )
-        })()
-      ))}
-      </div>
-    </div>
+    <PanelTabBar
+      items={tabs.map(([id, label]) => ({ id, label, icon: tabIcons[id] ?? FileText }))}
+      value={tab}
+      onValueChange={(id) => setTab(id as ActiveRightTab)}
+    />
   )
 }
 
@@ -130,7 +110,7 @@ export function SkillCreatorPanel() {
   }, [setDetailPanelOpen, setSelectedResource])
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[hsl(var(--background))]">
+    <div className="flex h-full min-h-0 flex-col bg-background">
       <TabBar tabs={tabs} tab={effectiveTab} setTab={setTab} />
       <div className="min-h-0 flex-1">
         {effectiveTab === "text-editor" ? workspaceSessionId ? (
@@ -208,10 +188,10 @@ function PlanPanel({ sessionId }: { sessionId: string }) {
   return (
     <div className="h-full min-h-0 overflow-y-auto p-3">
       <div className="mb-2 flex items-center justify-between px-1">
-        <div className="text-[10px] font-medium tracking-[0.18em] text-[hsl(var(--muted-foreground))] uppercase">
+        <div className="text-[10px] font-medium tracking-[0.18em] text-muted-foreground uppercase">
           {mode === "planning" ? "技能探索" : "执行计划"}
         </div>
-        <div className="text-[10px] text-[hsl(var(--muted-foreground))]">
+        <div className="text-[10px] text-muted-foreground">
           {mode === "planning" ? "嵌入式规划视图" : "最新计划"}
         </div>
       </div>
@@ -239,12 +219,12 @@ function EmptyState(
 ) {
   return (
     <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-      <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--muted-foreground))]">
+      <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-border bg-card text-muted-foreground">
         <Icon size={18} />
       </div>
       <div>
-        <p className="text-sm font-medium text-[hsl(var(--foreground))]">{title}</p>
-        <p className="mt-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">{description}</p>
+        <p className="text-sm font-medium text-foreground">{title}</p>
+        <p className="mt-1 text-xs leading-5 text-muted-foreground">{description}</p>
       </div>
     </div>
   )

@@ -73,7 +73,7 @@ export function UnifiedHeader({
   return (
     <>
       <header
-        className="flex h-[52px] shrink-0 items-center justify-between border-b border-[hsl(var(--border))] bg-header-bg px-2 sm:px-4"
+        className="flex h-[52px] shrink-0 items-center justify-between border-b border-border bg-header-bg px-2 sm:px-4"
       >
         <div
           className={`flex min-w-0 flex-1 items-center gap-2 px-1 sm:px-4 ${
@@ -95,14 +95,14 @@ export function UnifiedHeader({
           )}
         </div>
 
-        <div className="flex items-center gap-1 text-[13px] text-[hsl(var(--foreground))]">
+        <div className="flex items-center gap-1 text-[13px] text-foreground">
           {trailingContent}
           {activeSessionId && session && isOwner ? (
             <SessionSettingsMenu session={session} side="bottom" />
           ) : null}
           <button
             type="button"
-            className="grid h-8 w-8 place-items-center rounded-md text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+            className="grid h-8 w-8 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
             title={rightPanelCollapsed ? "显示文件区" : "隐藏文件区"}
             aria-label={rightPanelCollapsed ? "显示文件区" : "隐藏文件区"}
             onClick={() => {

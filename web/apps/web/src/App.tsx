@@ -16,6 +16,7 @@ import { ChatRouteBridge } from "./components/layout/ChatRouteBridge"
 import { PageLoadingSkeleton } from "./components/layout/PageLoadingSkeleton"
 import { BrandingThemeProvider } from "./components/layout/BrandingThemeProvider"
 import { RouteTransition } from "./components/layout/RouteTransition"
+import { ShellFrame } from "./components/layout/ShellFrame"
 import { UserProfileGate } from "./components/profile/UserProfileOnboarding"
 import { useAgentAppearance, usePublicConfigAutoRefresh } from "./agent/api/public-config"
 import { getSolutionSessionRoute } from "./components/session/session-list-utils"
@@ -260,30 +261,33 @@ function MainApp() {
     return <EmbedView sessionId={embedSessionId} />
   }
 
+  // 左侧栏外壳挂在路由外层常驻（见 ShellFrame）：外壳页之间切换只换主区。
   const routes = (
-    <Switch>
-      {routeElements(MAIN_PAGE_ROUTES)}
-      {/* 回放入口按 URL 里的一次性 sourceSessionId 建会话再跳转，没有独立页面模块 */}
-      <Route
-        path="/sol/:solutionId/sess/:sourceSessionId/replay/new"
-        component={SolutionReplayRoute}
-      />
-      <Route path="/sess/:sourceSessionId/replay/new" component={DefaultReplayRoute} />
-      <Route path="/studio" component={StudioFallbackRoute} />
-      <Route path="/studio/*" component={StudioFallbackRoute} />
-      <Route path="/p/:projectId/service" component={ProjectPublishRedirectRoute} />
-      <Route path="/p/:projectId/services" component={ProjectPublishRedirectRoute} />
-      {/* 老版项目路由：全部重定向到 /p/:projectId 规范路由，保留 query 参数 */}
-      <Route path="/agent-board/:projectId/chat/:sessionId" component={LegacyProjectChatRoute} />
-      <Route path="/agent-board/:projectId/:tab" component={LegacyProjectTabRoute} />
-      <Route path="/agent-board/:projectId" component={LegacyProjectRoute} />
-      <Route path="/history" component={HistoryRedirectRoute} />
-      <Route path="/chat/projects/:projectId" component={ChatProjectRedirectRoute} />
-      <Route path="/chat/:sessionId" component={ChatSessionRoute} />
-      <Route path="/chat" component={HomePage} />
-      <Route path="/" component={RootRedirectRoute} />
-      <Route component={NotFoundPage} />
-    </Switch>
+    <ShellFrame>
+      <Switch>
+        {routeElements(MAIN_PAGE_ROUTES)}
+        {/* 回放入口按 URL 里的一次性 sourceSessionId 建会话再跳转，没有独立页面模块 */}
+        <Route
+          path="/sol/:solutionId/sess/:sourceSessionId/replay/new"
+          component={SolutionReplayRoute}
+        />
+        <Route path="/sess/:sourceSessionId/replay/new" component={DefaultReplayRoute} />
+        <Route path="/studio" component={StudioFallbackRoute} />
+        <Route path="/studio/*" component={StudioFallbackRoute} />
+        <Route path="/p/:projectId/service" component={ProjectPublishRedirectRoute} />
+        <Route path="/p/:projectId/services" component={ProjectPublishRedirectRoute} />
+        {/* 老版项目路由：全部重定向到 /p/:projectId 规范路由，保留 query 参数 */}
+        <Route path="/agent-board/:projectId/chat/:sessionId" component={LegacyProjectChatRoute} />
+        <Route path="/agent-board/:projectId/:tab" component={LegacyProjectTabRoute} />
+        <Route path="/agent-board/:projectId" component={LegacyProjectRoute} />
+        <Route path="/history" component={HistoryRedirectRoute} />
+        <Route path="/chat/projects/:projectId" component={ChatProjectRedirectRoute} />
+        <Route path="/chat/:sessionId" component={ChatSessionRoute} />
+        <Route path="/chat" component={HomePage} />
+        <Route path="/" component={RootRedirectRoute} />
+        <Route component={NotFoundPage} />
+      </Switch>
+    </ShellFrame>
   )
 
   if (isProfileOnboardingBypassPath(path)) {
@@ -382,10 +386,10 @@ function ReplayRouteBridge({
 
 function ReplayStatusCard({ error }: { error: string | null }) {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-[hsl(var(--background))] px-6 text-[hsl(var(--foreground))]">
-      <div className="w-full max-w-sm rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 text-center shadow-sm">
+    <div className="flex min-h-screen items-center justify-center bg-background px-6 text-foreground">
+      <div className="w-full max-w-sm rounded-lg border border-border bg-card p-5 text-center shadow-sm">
         <p className="text-sm font-medium">{error ? "无法创建回放会话" : "正在创建回放会话..."}</p>
-        <p className="mt-2 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+        <p className="mt-2 text-xs leading-5 text-muted-foreground">
           {error ?? "系统会根据链接中的原始会话创建新的回放会话。"}
         </p>
         {error ? (
@@ -394,7 +398,7 @@ function ReplayStatusCard({ error }: { error: string | null }) {
             onClick={() => {
               window.location.href = "/chat"
             }}
-            className="mt-4 rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+            className="mt-4 rounded-md border border-border px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           >
             返回会话列表
           </button>
@@ -414,13 +418,13 @@ function getReplaySpeedFromSearch(searchString: string): ReplaySpeed {
 
 function NotFoundPage() {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-[hsl(var(--background))] px-6 text-[hsl(var(--foreground))]">
+    <div className="flex min-h-screen items-center justify-center bg-background px-6 text-foreground">
       <div className="text-center">
         <p className="text-4xl font-bold">404</p>
-        <p className="mt-2 text-sm text-[hsl(var(--muted-foreground))]">页面不存在</p>
+        <p className="mt-2 text-sm text-muted-foreground">页面不存在</p>
         <a
           href="/chat"
-          className="mt-4 inline-block rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+          className="mt-4 inline-block rounded-md border border-border px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
         >
           返回首页
         </a>

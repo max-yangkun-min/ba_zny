@@ -126,6 +126,10 @@ export const queryKeys = {
   eliteDesign: {
     sessions: ["elite-design-sessions"] as const,
   },
+  daemons: {
+    /** `GET /api/daemon/instances`：账号下已连接的电脑（设置「设备与连接」与会话标题栏共用）。 */
+    list: ["daemon-list"] as const,
+  },
   /**
    * 软件工厂 `/api/agent-board/*`。第三段一律是项目 ID：删项目时按
    * `isFactoryProjectQuery`（任一段等于项目 ID）清掉整个项目的缓存，新 key 也要守这个形状。

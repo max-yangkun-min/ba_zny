@@ -13,9 +13,9 @@ export function DiffPreview({ oldContent, newContent, title }: Props) {
   return (
     <div className="p-3">
       {title && (
-        <div className="mb-2 text-xs font-mono text-[hsl(var(--muted-foreground))]">{title}</div>
+        <div className="mb-2 text-xs font-mono text-muted-foreground">{title}</div>
       )}
-      <pre className="overflow-x-auto rounded bg-[hsl(var(--muted))] p-3 font-mono text-xs leading-5">
+      <pre className="overflow-x-auto rounded bg-muted p-3 font-mono text-xs leading-5">
         {changes.map((part, i) => {
           const prefix = part.added ? "+ " : part.removed ? "- " : "  "
           return (

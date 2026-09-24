@@ -1,5 +1,6 @@
 import { registerCreatedSession, sessionsApi, useSessionStore, useUiBridgeStore } from "@/agent"
 import { ChatView } from "@/agent/components/chat"
+import { Button } from "@blade-hq/ui/composites/button"
 import { useEffect, useRef, useState } from "react"
 import { useResyncSessionSkills } from "../components/session/useResyncSessionSkills"
 
@@ -58,7 +59,7 @@ export function EmbedView({ sessionId: initialSessionId }: { sessionId: string |
   if (!sessionId) {
     if (autostarting) {
       return (
-        <div className="flex h-screen items-center justify-center text-sm text-[hsl(var(--muted-foreground))]">
+        <div className="flex h-screen items-center justify-center text-sm text-muted-foreground">
           正在打开会话…
         </div>
       )
@@ -109,16 +110,16 @@ function CreateSessionView({
   return (
     <div className="flex h-screen items-center justify-center">
       <div className="flex flex-col items-center gap-4">
-        <button
+        <Button
           type="button"
           onClick={handleCreate}
           disabled={loading}
-          className="rounded-md bg-[hsl(var(--primary))] px-4 py-2 text-sm text-[hsl(var(--primary-foreground))] disabled:opacity-50"
+          className="rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground disabled:opacity-50"
         >
           {loading ? "创建中..." : "开始会话"}
-        </button>
+        </Button>
         {error && (
-          <p className="max-w-md rounded-lg bg-[hsl(var(--destructive)/0.1)] px-3 py-2 text-sm text-[hsl(var(--destructive))]">
+          <p className="max-w-md rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
             {error}
           </p>
         )}

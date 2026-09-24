@@ -13,6 +13,7 @@ import { SolutionTextEditor } from "../solution-generate/SolutionTextEditor"
 import { SolutionVisualization } from "../solution-generate/SolutionVisualization"
 import { SolutionFlowView as FlowView } from "../solution-generate/SolutionFlowView"
 import { SolutionResourceView as ResourceView } from "../solution-generate/SolutionResourceView"
+import { PanelTabBar } from "./PanelTabBar"
 import { SkillTestPanel } from "./SolutionGenerateTestPanel"
 
 type TabId =
@@ -42,38 +43,11 @@ function TabBar({
   setTab: (tab: ActiveRightTab) => void
 }) {
   return (
-    <div className="bg-[hsl(var(--muted))/0.7] px-4 py-3">
-      <div className="mx-auto flex w-fit items-center gap-1 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))/0.92] p-1 shadow-[var(--swf-shadow-overlay)]">
-        {tabs.map((id) => {
-          const config = TAB_CONFIG[id]
-          const Icon = config.icon
-          const isActive = tab === id
-
-          return (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setTab(id as ActiveRightTab)}
-              className={`flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors ${
-                isActive
-                  ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))]"
-                  : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-              }`}
-            >
-              <Icon
-                size={14}
-                className={
-                  isActive
-                    ? "text-[hsl(var(--foreground))]"
-                    : "text-[hsl(var(--muted-foreground))]"
-                }
-              />
-              <span>{config.label}</span>
-            </button>
-          )
-        })}
-      </div>
-    </div>
+    <PanelTabBar
+      items={tabs.map((id) => ({ id, ...TAB_CONFIG[id] }))}
+      value={tab}
+      onValueChange={(id) => setTab(id as ActiveRightTab)}
+    />
   )
 }
 
@@ -118,7 +92,7 @@ export function SolutionGeneratePanel({
   }, [effectiveTab, tab, setTab])
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[hsl(var(--background))]">
+    <div className="flex h-full min-h-0 flex-col bg-background">
       <TabBar tabs={tabs} tab={effectiveTab} setTab={setTab} />
       <div className="relative min-h-0 flex-1">
         {effectiveTab === "text-editor" ? (
@@ -198,12 +172,12 @@ function EmptyState({
 }) {
   return (
     <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-      <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--muted-foreground))]">
+      <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-border bg-card text-muted-foreground">
         <Icon size={18} />
       </div>
       <div>
-        <div className="text-sm font-medium text-[hsl(var(--foreground))]">{title}</div>
-        <div className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">{description}</div>
+        <div className="text-sm font-medium text-foreground">{title}</div>
+        <div className="mt-1 text-xs text-muted-foreground">{description}</div>
       </div>
     </div>
   )

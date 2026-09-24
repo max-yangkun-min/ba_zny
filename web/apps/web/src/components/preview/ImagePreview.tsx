@@ -38,7 +38,7 @@ export function ImagePreview({ src }: { src: string }) {
 
   if (error) {
     return (
-      <div className="flex h-full items-center justify-center gap-2 text-sm text-[hsl(var(--muted-foreground))]">
+      <div className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
         <ImageOff size={16} />
         <span>图片加载失败</span>
       </div>
@@ -48,7 +48,7 @@ export function ImagePreview({ src }: { src: string }) {
   if (!blobUrl) {
     return (
       <div className="flex h-full items-center justify-center">
-        <Loader2 size={20} className="animate-spin text-[hsl(var(--muted-foreground))]" />
+        <Loader2 size={20} className="animate-spin text-muted-foreground" />
       </div>
     )
   }

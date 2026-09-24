@@ -113,8 +113,8 @@ export function StoreNavGroup({ group, variant, triggerClassName }: StoreNavGrou
   // 用户停在这个分组里的任一页签时，分组行整行高亮，跟旁边那些普通页签行一样。
   const active = group.tabs.some((tab) => tab.matchPaths.includes(location))
   const colorClassName = active
-    ? "bg-sidebar-item-active text-[hsl(var(--foreground))]"
-    : "text-[hsl(var(--foreground)/0.92)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
+    ? "bg-sidebar-item-active text-foreground"
+    : "text-foreground/92 hover:bg-sidebar-item-hover hover:text-foreground"
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -144,7 +144,7 @@ export function StoreNavGroup({ group, variant, triggerClassName }: StoreNavGrou
               <ChevronRight
                 size={14}
                 aria-hidden="true"
-                className="@max-[176px]:hidden shrink-0 text-[hsl(var(--muted-foreground))]"
+                className="@max-[176px]:hidden shrink-0 text-muted-foreground"
               />
             </>
           )}
@@ -197,8 +197,8 @@ function StoreNavGroupItem({
 }) {
   const className = cn(
     "flex items-center gap-[11px] rounded-[9px] px-[9px] py-2 text-[13px] outline-hidden",
-    "hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
-    active && "bg-sidebar-item-active text-[hsl(var(--foreground))]",
+    "hover:bg-sidebar-item-hover hover:text-foreground",
+    active && "bg-sidebar-item-active text-foreground",
   )
   const content = (
     <>

@@ -12,6 +12,7 @@ import {
   FolderInput,
 } from "lucide-react"
 import { useState, type MouseEvent as ReactMouseEvent } from "react"
+import { toast } from "sonner"
 import {
   Popover,
   PopoverContent,
@@ -103,7 +104,7 @@ export function HomeSessionItem({
     } catch (error) {
       // 不阻塞 UI；告知用户即可。
       const message = error instanceof Error ? error.message : "操作失败"
-      window.alert(`${isPinned ? "取消置顶" : "置顶"}失败：${message}`)
+      toast.error(`${isPinned ? "取消置顶" : "置顶"}失败：${message}`)
     } finally {
       setPinning(false)
     }
@@ -162,8 +163,8 @@ export function HomeSessionItem({
         compact ? "py-1.5" : "py-2",
         "group hover-row [--hover-row-surface:hsl(var(--sidebar-item-hover))] flex w-full flex-col rounded-[9px] px-[9px] text-left transition-colors",
         !isEditing &&
-          "cursor-pointer text-[hsl(var(--foreground)/0.92)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))] focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] focus-visible:outline-none",
-        isActive && "bg-sidebar-item-active text-[hsl(var(--foreground))]",
+          "cursor-pointer text-foreground/92 hover:bg-sidebar-item-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+        isActive && "bg-sidebar-item-active text-foreground",
       )}
       title={
         isEditing
@@ -190,7 +191,7 @@ export function HomeSessionItem({
                 onCancelEdit()
               }
             }}
-            className="min-w-0 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2 py-1.5 text-[hsl(var(--foreground))] outline-none transition-colors focus:border-[hsl(var(--ring))] disabled:opacity-60"
+            className="min-w-0 rounded-md border border-border bg-card px-2 py-1.5 text-foreground outline-none transition-colors focus:border-ring disabled:opacity-60"
             placeholder="对话名称"
           />
         </div>
@@ -213,14 +214,14 @@ export function HomeSessionItem({
             ) : (
               <MessagesSquare
                 size={16}
-                className="shrink-0 text-[hsl(var(--muted-foreground))]"
+                className="shrink-0 text-muted-foreground"
                 aria-hidden="true"
               />
             )}
             {isPinned && isActive ? (
               <Pin
                 size={12}
-                className="shrink-0 fill-[hsl(var(--primary))] text-[hsl(var(--primary))]"
+                className="shrink-0 fill-primary text-primary"
                 aria-label="已置顶"
               />
             ) : null}
@@ -233,7 +234,7 @@ export function HomeSessionItem({
             {showInitiator && session.initiator === "sdk" ? <span className="shrink-0 rounded bg-sidebar-item-active px-1 text-[10px] text-muted-foreground">SDK</span> : null}
             {!session.is_persistent ? (
               <span
-                className="inline-flex shrink-0 items-center rounded-full border border-[hsl(var(--muted-foreground))]/25 px-1.5 py-0.5 text-[9px] font-medium text-[hsl(var(--muted-foreground))]"
+                className="inline-flex shrink-0 items-center rounded-full border border-muted-foreground/25 px-1.5 py-0.5 text-[9px] font-medium text-muted-foreground"
                 title="临时会话\n每次干净环境，结束自动清理"
                 aria-label="临时会话"
               >
@@ -252,12 +253,12 @@ export function HomeSessionItem({
             data-visible={pinning || deleteOpen ? "true" : undefined}
           >
             {session.viewer_role !== "viewer" ? <SessionBranchesButton session={session} sessionId={session.id} onCheckout={onNavigate} /> : null}
-            {onMove ? <Popover open={moveOpen} onOpenChange={setMoveOpen}><PopoverTrigger asChild><button type="button" onClick={(event) => event.stopPropagation()} disabled={moving} className="rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]" aria-label="移动对话" title="移动对话"><FolderInput size={14} /></button></PopoverTrigger><PopoverContent align="end" sideOffset={6} className="w-48 p-1"><p className="px-2 py-1 text-xs text-[hsl(var(--muted-foreground))]">移动到分组</p>{currentGroupId ? <button type="button" className="w-full rounded px-2 py-1.5 text-left text-sm hover:bg-[hsl(var(--accent))]" onClick={async () => { setMoving(true); try { await onMove(null); setMoveOpen(false) } catch (error) { window.alert(`移动失败：${error instanceof Error ? error.message : "请稍后再试"}`) } finally { setMoving(false) } }}>移出分组</button> : null}{moveOptions.filter((item) => item.id !== currentGroupId).map((item) => <button key={item.id} type="button" className="w-full truncate rounded px-2 py-1.5 text-left text-sm hover:bg-[hsl(var(--accent))]" onClick={async () => { setMoving(true); try { await onMove(item.id); setMoveOpen(false) } catch (error) { window.alert(`移动失败：${error instanceof Error ? error.message : "请稍后再试"}`) } finally { setMoving(false) } }}>{item.name}</button>)}</PopoverContent></Popover> : null}
+            {onMove ? <Popover open={moveOpen} onOpenChange={setMoveOpen}><PopoverTrigger asChild><button type="button" onClick={(event) => event.stopPropagation()} disabled={moving} className="rounded-md p-1 text-muted-foreground hover:bg-accent" aria-label="移动对话" title="移动对话"><FolderInput size={14} /></button></PopoverTrigger><PopoverContent align="end" sideOffset={6} className="w-48 p-1"><p className="px-2 py-1 text-xs text-muted-foreground">移动到分组</p>{currentGroupId ? <button type="button" className="w-full rounded px-2 py-1.5 text-left text-sm hover:bg-accent" onClick={async () => { setMoving(true); try { await onMove(null); setMoveOpen(false) } catch (error) { toast.error(`移动失败：${error instanceof Error ? error.message : "请稍后再试"}`) } finally { setMoving(false) } }}>移出分组</button> : null}{moveOptions.filter((item) => item.id !== currentGroupId).map((item) => <button key={item.id} type="button" className="w-full truncate rounded px-2 py-1.5 text-left text-sm hover:bg-accent" onClick={async () => { setMoving(true); try { await onMove(item.id); setMoveOpen(false) } catch (error) { toast.error(`移动失败：${error instanceof Error ? error.message : "请稍后再试"}`) } finally { setMoving(false) } }}>{item.name}</button>)}</PopoverContent></Popover> : null}
             <button
               type="button"
               onClick={(event) => void handleTogglePin(event)}
               disabled={pinning}
-              className="rounded-md p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:opacity-60"
+              className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-60"
               aria-label={isPinned ? "取消置顶对话" : "置顶对话"}
               title={isPinned ? "取消置顶" : "置顶"}
             >
@@ -275,7 +276,7 @@ export function HomeSessionItem({
                 event.stopPropagation()
                 onBeginEdit()
               }}
-              className="rounded-md p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+              className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
               aria-label="修改对话名称"
               title="修改名称"
             >
@@ -294,7 +295,7 @@ export function HomeSessionItem({
                 <button
                   type="button"
                   onClick={(event) => event.stopPropagation()}
-                  className="rounded-md p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--destructive)/0.1)] hover:text-[hsl(var(--destructive))]"
+                  className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
                   aria-label="删除对话"
                   title="删除对话"
                 >
@@ -303,15 +304,15 @@ export function HomeSessionItem({
               </PopoverTrigger>
               <PopoverContent align="end" sideOffset={6} className="w-64 gap-3">
                 <div className="flex flex-col gap-1">
-                  <div className="text-sm font-medium text-[hsl(var(--foreground))]">
+                  <div className="text-sm font-medium text-foreground">
                     确定要删除这个对话吗？
                   </div>
-                  <p className="text-xs text-[hsl(var(--muted-foreground))]">
+                  <p className="text-xs text-muted-foreground">
                     删除后这个对话和它的所有内容都会消失，无法恢复。
                   </p>
                 </div>
                 {isDefaultSessionWorkspace(session) ? (
-                  <label className="flex items-start gap-2 rounded-md bg-[hsl(var(--muted))] p-2 text-xs text-[hsl(var(--foreground))]">
+                  <label className="flex items-start gap-2 rounded-md bg-muted p-2 text-xs text-foreground">
                     <input
                       type="checkbox"
                       checked={deleteWorkspace}
@@ -322,7 +323,7 @@ export function HomeSessionItem({
                   </label>
                 ) : null}
                 {deleteError ? (
-                  <p className="text-xs text-[hsl(var(--destructive))]">{deleteError}</p>
+                  <p className="text-xs text-destructive">{deleteError}</p>
                 ) : null}
                 <div className="flex justify-end gap-2">
                   <button
@@ -332,7 +333,7 @@ export function HomeSessionItem({
                       setDeleteOpen(false)
                     }}
                     disabled={deleting}
-                    className="rounded-md border border-[hsl(var(--border))] px-2.5 py-1 text-xs text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:opacity-50"
+                    className="rounded-md border border-border px-2.5 py-1 text-xs text-foreground transition-colors hover:bg-accent disabled:opacity-50"
                   >
                     取消
                   </button>
@@ -340,7 +341,7 @@ export function HomeSessionItem({
                     type="button"
                     onClick={(event) => void handleConfirmDelete(event)}
                     disabled={deleting}
-                    className="flex items-center gap-1 rounded-md bg-[hsl(var(--destructive))] px-2.5 py-1 text-xs font-medium text-[hsl(var(--destructive-foreground))] transition-colors hover:opacity-90 disabled:opacity-50"
+                    className="flex items-center gap-1 rounded-md bg-destructive px-2.5 py-1 text-xs font-medium text-destructive-foreground transition-colors hover:opacity-90 disabled:opacity-50"
                   >
                     {deleting ? (
                       <Loader2 size={12} className="animate-spin" aria-hidden="true" />
@@ -356,14 +357,14 @@ export function HomeSessionItem({
       {!isEditing && session.match?.snippet ? (
         <div
           className={cn(
-            "mt-1 line-clamp-2 break-words pl-5 leading-snug text-[hsl(var(--muted-foreground))]",
+            "mt-1 line-clamp-2 break-words pl-5 leading-snug text-muted-foreground",
             SIDEBAR_SECONDARY_TEXT_CLASS,
           )}
         >
           <HighlightedText
             text={session.match.snippet.text}
             query={highlightQuery}
-            highlightClassName="rounded-sm bg-[hsl(var(--swf-warning-soft))] px-0.5 font-medium text-[hsl(var(--foreground))]"
+            highlightClassName="rounded-sm bg-[hsl(var(--swf-warning-soft))] px-0.5 font-medium text-foreground"
           />
         </div>
       ) : null}

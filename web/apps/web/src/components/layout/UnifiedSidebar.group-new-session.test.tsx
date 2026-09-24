@@ -116,7 +116,7 @@ async function renderSidebar() {
   await act(async () => {
     root?.render(
       <QueryClientProvider client={queryClient}>
-        <UnifiedSidebar variant="home" />
+        <UnifiedSidebar />
       </QueryClientProvider>,
     )
   })

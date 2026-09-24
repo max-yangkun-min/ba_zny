@@ -1,8 +1,13 @@
 import { useUiStore } from "@/agent"
 import { FolderTree, Monitor, Pin } from "lucide-react"
-import { useCallback, useEffect, useRef, useState } from "react"
-import { Panel, PanelGroup } from "react-resizable-panels"
-import { ResizeHandle } from "./ResizeHandle"
+import { useCallback, useEffect, useId, useRef, useState } from "react"
+import {
+  ResizablePanel,
+  ResizablePanelGroup,
+  useDefaultLayout,
+} from "@blade-hq/ui/composites/resizable"
+import { Switch } from "@blade-hq/ui/composites/switch"
+import { PanelSeparator, safeLayoutStorage } from "./ResizeHandle"
 import { Popover, PopoverContent, PopoverTrigger } from "@blade-hq/ui/composites/popover"
 import { PreviewPanel } from "../preview/PreviewPanel"
 import { WorkspaceFilesPanel } from "../workspace/WorkspaceFilesPanel"
@@ -34,6 +39,12 @@ export function FilePreviewTab({
   const [workspaceExpandedDirs, setWorkspaceExpandedDirs] = useState<Set<string>>(() => new Set(["."]))
   const [homeExpandedDirs, setHomeExpandedDirs] = useState<Set<string>>(() => new Set(["/root"]))
   const closeTimerRef = useRef<number | null>(null)
+  const autoOpenSwitchId = useId()
+  // 预览与文件树的宽度按用户拖出来的值记住。
+  const { defaultLayout, onLayoutChanged } = useDefaultLayout({
+    id: "right-panel-file-preview",
+    storage: safeLayoutStorage,
+  })
   const pointerInsideTreeAreaRef = useRef(false)
   const currentRootPath = browseLocation === "workspace" ? "." : "/root"
   const currentTitle = browseLocation === "workspace" ? "工作空间" : "我的文件"
@@ -96,7 +107,7 @@ export function FilePreviewTab({
           compactLayout={compactLayout}
         />
       ) : (
-        <div className="flex h-full items-center justify-center p-8 text-sm text-[hsl(var(--muted-foreground))]">
+        <div className="flex h-full items-center justify-center p-8 text-sm text-muted-foreground">
           请选择文件树中的文件以打开文件。
         </div>
       )}
@@ -104,17 +115,17 @@ export function FilePreviewTab({
   )
 
   const fileTreePane = (
-    <div className="flex h-full min-h-0 flex-col bg-[hsl(var(--card))]">
+    <div className="flex h-full min-h-0 flex-col bg-card">
       <div className="flex shrink-0 items-center justify-between border-b border-[hsl(var(--border-light,var(--border)))] px-3 py-1.5">
-        <div className="file-location-tabs flex min-w-0 flex-1 items-center gap-0.5 rounded-lg bg-[hsl(var(--muted))]/60 p-0.5 text-[11px] font-medium">
+        <div className="file-location-tabs flex min-w-0 flex-1 items-center gap-0.5 rounded-lg bg-muted/60 p-0.5 text-[11px] font-medium">
           <button
             type="button"
             onClick={() => setBrowseLocation("workspace")}
             aria-pressed={browseLocation === "workspace"}
-            className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-md border px-2 py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] ${
+            className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-md border px-2 py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
               browseLocation === "workspace"
-                ? "border-[hsl(var(--primary))]/30 bg-[hsl(var(--primary))]/10 font-semibold text-[hsl(var(--primary))]"
-                : "border-transparent text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+                ? "border-primary/30 bg-primary/10 font-semibold text-primary"
+                : "border-transparent text-muted-foreground hover:text-foreground"
             }`}
           >
             <FolderTree size={12} />
@@ -124,10 +135,10 @@ export function FilePreviewTab({
             type="button"
             onClick={() => setBrowseLocation("home")}
             aria-pressed={browseLocation === "home"}
-            className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-md border px-2 py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] ${
+            className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-md border px-2 py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
               browseLocation === "home"
-                ? "border-[hsl(var(--primary))]/30 bg-[hsl(var(--primary))]/10 font-semibold text-[hsl(var(--primary))]"
-                : "border-transparent text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+                ? "border-primary/30 bg-primary/10 font-semibold text-primary"
+                : "border-transparent text-muted-foreground hover:text-foreground"
             }`}
           >
             <Monitor size={12} />
@@ -139,7 +150,7 @@ export function FilePreviewTab({
           <button
             type="button"
             onClick={unpinTree}
-            className="grid h-6 w-6 place-items-center rounded-md text-[hsl(var(--primary))] transition-colors hover:bg-[hsl(var(--primary))]/10"
+            className="grid h-6 w-6 place-items-center rounded-md text-primary transition-colors hover:bg-primary/10"
             title="已固定，点击改为自动弹出"
             aria-pressed="true"
           >
@@ -149,7 +160,7 @@ export function FilePreviewTab({
           <button
             type="button"
             onClick={pinTree}
-            className="grid h-6 w-6 place-items-center rounded-md text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+            className="grid h-6 w-6 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
             title="固定到右侧"
             aria-pressed="false"
           >
@@ -158,21 +169,18 @@ export function FilePreviewTab({
         )}
       </div>
       <label
-        className="flex shrink-0 cursor-pointer items-center justify-between gap-2 border-b border-[hsl(var(--border))] px-3 py-2 text-[11px] text-[hsl(var(--muted-foreground))]"
+        htmlFor={autoOpenSwitchId}
+        className="flex shrink-0 cursor-pointer items-center justify-between gap-2 border-b border-border px-3 py-2 text-[11px] text-muted-foreground"
         title="在文件区内自动打开智能体更新的文件；切到其他页面时仅提示有更新"
       >
         <span>自动打开文件</span>
-        <input
-          type="checkbox"
-          role="switch"
-          aria-checked={autoOpenFiles}
+        <Switch
+          id={autoOpenSwitchId}
           checked={autoOpenFiles}
-          onChange={(event) => setAutoOpenFiles(event.target.checked)}
-          className="peer sr-only"
+          onCheckedChange={setAutoOpenFiles}
+          className={`flex h-4 w-7 shrink-0 items-center rounded-full px-0.5 transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 ${autoOpenFiles ? "bg-primary" : "bg-muted-foreground/30"}`}
+          thumbClassName={`h-3 w-3 rounded-full bg-white transition-transform ${autoOpenFiles ? "translate-x-3" : ""}`}
         />
-        <span className="flex h-4 w-7 shrink-0 items-center rounded-full bg-[hsl(var(--muted-foreground))]/30 px-0.5 transition-colors peer-checked:bg-[hsl(var(--primary))] peer-focus-visible:ring-2 peer-focus-visible:ring-[hsl(var(--ring))] peer-focus-visible:ring-offset-2">
-          <span className={`h-3 w-3 rounded-full bg-white transition-transform ${autoOpenFiles ? "translate-x-3" : ""}`} />
-        </span>
       </label>
       <WorkspaceFilesPanel
         key={`${sessionId}-${currentRootPath}`}
@@ -191,25 +199,31 @@ export function FilePreviewTab({
   if (treePinned || artifacts.length === 0) {
     // 原型 1b：宽预览 + 右侧窄文件树，默认较窄但可拖动调整宽度。
     return (
-      <PanelGroup
-        autoSaveId="right-panel-file-preview-v3"
-        direction="horizontal"
+      <ResizablePanelGroup
+        orientation="horizontal"
         className="h-full min-h-0"
+        defaultLayout={defaultLayout}
+        onLayoutChanged={onLayoutChanged}
       >
-        <Panel id="file-preview-content" order={1} defaultSize={compactLayout ? 66 : 70} minSize={45}>
+        <ResizablePanel
+          id="file-preview-content"
+          style={{ overflow: "hidden" }}
+          defaultSize={compactLayout ? "66%" : "70%"}
+          minSize="45%"
+        >
           {previewPane}
-        </Panel>
-        <ResizeHandle />
-        <Panel
+        </ResizablePanel>
+        <PanelSeparator disableDoubleClick />
+        <ResizablePanel
           id="file-preview-tree"
-          order={2}
-          defaultSize={compactLayout ? 34 : 30}
-          minSize={20}
-          maxSize={compactLayout ? 46 : 50}
+          style={{ overflow: "hidden" }}
+          defaultSize={compactLayout ? "34%" : "30%"}
+          minSize="20%"
+          maxSize={compactLayout ? "46%" : "50%"}
         >
           {fileTreePane}
-        </Panel>
-      </PanelGroup>
+        </ResizablePanel>
+      </ResizablePanelGroup>
     )
   }
 
@@ -231,8 +245,8 @@ export function FilePreviewTab({
               onFocus={compactLayout ? undefined : openTree}
               className={
                 compactLayout
-                  ? "pointer-events-auto grid h-8 w-8 place-items-center rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
-                  : "pointer-events-auto mt-[68px] flex min-h-[72px] w-8 items-center justify-center rounded-l-lg border border-r-0 border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[11px] font-medium text-[hsl(var(--muted-foreground))] shadow-[-8px_8px_24px_rgba(15,23,42,.08)] transition-colors hover:bg-[hsl(var(--card))] hover:text-[hsl(var(--foreground))]"
+                  ? "pointer-events-auto grid h-8 w-8 place-items-center rounded-lg border border-border bg-card text-muted-foreground transition-colors hover:text-foreground"
+                  : "pointer-events-auto mt-[68px] flex min-h-[72px] w-8 items-center justify-center rounded-l-lg border border-r-0 border-border bg-card text-[11px] font-medium text-muted-foreground shadow-[-8px_8px_24px_rgba(15,23,42,.08)] transition-colors hover:bg-card hover:text-foreground"
               }
               style={compactLayout ? undefined : { writingMode: "vertical-rl", letterSpacing: "0.08em" }}
               title={compactLayout ? "打开文件列表" : "文件"}

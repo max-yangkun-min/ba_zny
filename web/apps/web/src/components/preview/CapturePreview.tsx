@@ -29,7 +29,7 @@ export function CapturePreview({ streamId, revision }: Props) {
 
   if (!objectUrl) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-sm text-[hsl(var(--muted-foreground))]">
+      <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-sm text-muted-foreground">
         <Monitor className="h-8 w-8" />
         <p>等待运行窗口画面...</p>
       </div>

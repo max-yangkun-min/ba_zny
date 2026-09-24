@@ -32,8 +32,6 @@ import { cn } from "@/lib/utils"
 import { queryKeys } from "@/lib/query-keys"
 import { KbSettingsDialog } from "../components/knowledge/KbSettingsDialog"
 import { NetdiskFilePicker } from "../components/knowledge/NetdiskFilePicker"
-import { UnifiedShell } from "../components/layout/UnifiedShell"
-import { useSidebarPreference } from "../components/layout/use-sidebar-preference"
 
 /**
  * 知识库详情页：对齐 bh 详情页的管理闭环——文档列表/状态、添加文档（上传/
@@ -41,32 +39,12 @@ import { useSidebarPreference } from "../components/layout/use-sidebar-preferenc
  * 常驻"去提问"。切片查看、分享、管理员审核留能力中心。
  */
 export function KnowledgeBaseDetailPage() {
-  const {
-    isCompactScreen,
-    sidebarMode,
-    desktopSidebarMode,
-    desktopSidebarExpandedSize,
-    handleSidebarModeChange,
-    handleSidebarExpandedSizeChange,
-  } = useSidebarPreference()
-
   return (
-    <UnifiedShell
-      variant="inner"
-      showHeader={false}
-      // 窄屏传实时 sidebarMode 的理由同 KnowledgeBasesPage。
-      sidebarMode={isCompactScreen ? sidebarMode : desktopSidebarMode}
-      desktopSidebarMode={desktopSidebarMode}
-      desktopSidebarExpandedSize={desktopSidebarExpandedSize}
-      onSidebarModeChange={handleSidebarModeChange}
-      onSidebarExpandedSizeChange={handleSidebarExpandedSizeChange}
-    >
-      <main className="h-full min-w-0 overflow-y-auto bg-background">
-        <div className="mx-auto max-w-5xl px-8 py-8">
-          <KnowledgeBaseDetailContent />
-        </div>
-      </main>
-    </UnifiedShell>
+    <main className="h-full min-w-0 overflow-y-auto bg-background">
+      <div className="mx-auto max-w-5xl px-8 py-8">
+        <KnowledgeBaseDetailContent />
+      </div>
+    </main>
   )
 }
 

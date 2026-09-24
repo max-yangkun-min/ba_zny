@@ -98,14 +98,14 @@ export function OpenSolutionRoute() {
     <>
       {/* 目标方案会话页是懒加载的：跳转期间把卡片留在原地，否则整屏空白。 */}
       {target ? <Redirect to={target} /> : null}
-      <div className="flex min-h-screen items-center justify-center bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
+      <div className="flex min-h-screen items-center justify-center bg-background text-foreground">
         {error ? (
-          <div className="max-w-md rounded-lg border border-[hsl(var(--border))] p-6 text-center">
+          <div className="max-w-md rounded-lg border border-border p-6 text-center">
             <div className="text-sm font-medium">无法打开方案</div>
-            <div className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">{error}</div>
+            <div className="mt-1 text-xs text-muted-foreground">{error}</div>
           </div>
         ) : (
-          <div className="text-sm text-[hsl(var(--muted-foreground))]">正在打开方案…</div>
+          <div className="text-sm text-muted-foreground">正在打开方案…</div>
         )}
       </div>
     </>

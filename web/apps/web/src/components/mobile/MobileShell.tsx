@@ -16,17 +16,17 @@ export function MobileShell({ title, actions, children }: MobileShellProps) {
   return (
     <div
       ref={shellRef}
-      className="mobile-shell flex min-h-0 flex-col overflow-hidden bg-[hsl(var(--background))] text-[hsl(var(--foreground))]"
+      className="mobile-shell flex min-h-0 flex-col overflow-hidden bg-background text-foreground"
     >
       <header
-        className="flex shrink-0 items-center gap-1 border-b border-[hsl(var(--border))] px-1"
+        className="flex shrink-0 items-center gap-1 border-b border-border px-1"
         style={{ paddingTop: "env(safe-area-inset-top)" }}
       >
         <button
           type="button"
           aria-label="展开左侧栏"
           onClick={() => setDrawerOpen(true)}
-          className="grid h-11 w-11 shrink-0 place-items-center rounded-lg text-[hsl(var(--muted-foreground))]"
+          className="grid h-11 w-11 shrink-0 place-items-center rounded-lg text-muted-foreground"
         >
           <PanelLeft size={20} />
         </button>

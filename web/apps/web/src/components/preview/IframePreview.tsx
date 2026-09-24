@@ -58,8 +58,8 @@ function IframeContent({ label, sandbox, src, srcDoc, title }: IframeContentProp
 
 function LoadingOverlay({ label }: { label: string }) {
   return (
-    <div className="absolute inset-0 z-10 flex items-center justify-center bg-[hsl(var(--background))]">
-      <div className="flex items-center gap-2 text-sm text-[hsl(var(--muted-foreground))]">
+    <div className="absolute inset-0 z-10 flex items-center justify-center bg-background">
+      <div className="flex items-center gap-2 text-sm text-muted-foreground">
         <Loader2 size={18} className="animate-spin" />
         <span>{label}</span>
       </div>

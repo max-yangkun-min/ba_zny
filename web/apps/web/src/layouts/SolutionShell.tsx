@@ -162,7 +162,7 @@ function AppDevProjectRedirect({
   // 否则已经保存进项目的对话会被当成未保存草稿。
   if (projectQuery.isError) {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-3 text-sm text-[hsl(var(--muted-foreground))]">
+      <div className="flex min-h-screen flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
         <p>没能读取这个对话所属的项目</p>
         <button
           type="button"
@@ -208,7 +208,7 @@ function AppDevRewriteMarker() {
 
 function RouteLoading() {
   return (
-    <div className="flex min-h-screen items-center justify-center text-sm text-[hsl(var(--muted-foreground))]">
+    <div className="flex min-h-screen items-center justify-center text-sm text-muted-foreground">
       <p>加载工作环境中...</p>
     </div>
   )

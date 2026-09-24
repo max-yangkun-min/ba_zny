@@ -76,7 +76,7 @@ function parseCsvContent(content: string): ParsedCsvResult {
 
 function PreviewTitle({ title }: { title?: string }) {
   if (!title) return null
-  return <div className="mb-2 text-xs font-mono text-[hsl(var(--muted-foreground))]">{title}</div>
+  return <div className="mb-2 text-xs font-mono text-muted-foreground">{title}</div>
 }
 
 export function CsvPreview({ content, title }: CsvPreviewProps) {
@@ -86,10 +86,10 @@ export function CsvPreview({ content, title }: CsvPreviewProps) {
     return (
       <div className="flex h-full min-h-0 flex-col p-3">
         <PreviewTitle title={title} />
-        <div className="mb-3 rounded border border-[hsl(var(--destructive))] bg-[hsl(var(--destructive))]/10 px-3 py-2 text-xs text-[hsl(var(--destructive))]">
+        <div className="mb-3 rounded border border-destructive bg-destructive/10 px-3 py-2 text-xs text-destructive">
           解析失败：{parsed.error}
         </div>
-        <pre className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap rounded bg-[hsl(var(--muted))] p-3 font-mono text-xs">
+        <pre className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap rounded bg-muted p-3 font-mono text-xs">
           {content}
         </pre>
       </div>
@@ -102,19 +102,19 @@ export function CsvPreview({ content, title }: CsvPreviewProps) {
     <div className="flex h-full min-h-0 flex-col p-3">
       <PreviewTitle title={title} />
       {parsed.warning && (
-        <div className="mb-3 whitespace-pre-wrap rounded border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-xs text-[hsl(var(--foreground))]">
+        <div className="mb-3 whitespace-pre-wrap rounded border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-xs text-foreground">
           ⚠️ CSV 解析检测到错误（如未闭合引号或分隔符异常），表格内容可能错位，请核对原始数据：{"\n"}
           {parsed.warning}
         </div>
       )}
-      <div className="min-h-0 flex-1 overflow-auto rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))]">
+      <div className="min-h-0 flex-1 overflow-auto rounded border border-border bg-background">
         <table className="min-w-full w-max border-separate border-spacing-0 text-sm">
           <thead>
             <tr>
               {headerRow.map((cell, index) => (
                 <th
                   key={`header-${index}`}
-                  className="sticky top-0 z-10 border-b border-r border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-left font-semibold whitespace-pre-wrap break-words text-[hsl(var(--foreground))]"
+                  className="sticky top-0 z-10 border-b border-r border-border bg-background px-3 py-2 text-left font-semibold whitespace-pre-wrap break-words text-foreground"
                 >
                   {cell}
                 </th>
@@ -125,12 +125,12 @@ export function CsvPreview({ content, title }: CsvPreviewProps) {
             {dataRows.map((row, rowIndex) => (
               <tr
                 key={`row-${rowIndex}`}
-                className={rowIndex % 2 === 0 ? "bg-[hsl(var(--background))]" : "bg-[hsl(var(--muted))]"}
+                className={rowIndex % 2 === 0 ? "bg-background" : "bg-muted"}
               >
                 {row.map((cell, cellIndex) => (
                   <td
                     key={`cell-${rowIndex}-${cellIndex}`}
-                    className="border-b border-r border-[hsl(var(--border))] px-3 py-2 align-top whitespace-pre-wrap break-words text-[hsl(var(--foreground))]"
+                    className="border-b border-r border-border px-3 py-2 align-top whitespace-pre-wrap break-words text-foreground"
                   >
                     {cell}
                   </td>

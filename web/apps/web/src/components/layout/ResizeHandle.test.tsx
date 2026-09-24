@@ -13,16 +13,16 @@ async function freshModule() {
   return await import("./ResizeHandle")
 }
 
-// 真实的 PanelResizeHandle 需要 PanelGroupContext 和真实指针几何才会触发
-// onDragging，这里换成只暴露 onDragging 给测试手动调用的桩。
-vi.mock("react-resizable-panels", () => ({
-  PanelResizeHandle: ({ onDragging }: { onDragging?: (isDragging: boolean) => void }) => {
-    latestOnDragging = onDragging
+// 真实的 ResizableSeparator 要在分栏组里、按 data-separator 的变化才会回调拖拽状态，
+// 这里换成只把 onDraggingChange 交给测试手动调用的桩。
+vi.mock("@blade-hq/ui/composites/resizable", () => ({
+  ResizableSeparator: ({ onDraggingChange }: { onDraggingChange?: (dragging: boolean) => void }) => {
+    latestOnDraggingChange = onDraggingChange
     return null
   },
 }))
 
-let latestOnDragging: ((isDragging: boolean) => void) | undefined
+let latestOnDraggingChange: ((dragging: boolean) => void) | undefined
 
 const isActive = () => document.documentElement.hasAttribute("data-panel-resize-active")
 
@@ -45,75 +45,28 @@ it("setPanelResizeDragging 按计数开关属性：多把手并发时先松开�
   expect(isActive()).toBe(true)
 })
 
-describe("ResizeHandle：库不补发 onDragging(false) 的场景要兜底释放", () => {
-  let container: HTMLDivElement
-  let root: Root
-
-  function mount() {
+describe("PanelSeparator：拖拽状态接入全站遮罩并通知调用方", () => {
+  it("开始拖拽打开遮罩、结束时摘掉，并把状态转给调用方 onDragging", async () => {
     ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
-    container = document.createElement("div")
+    const { PanelSeparator } = await freshModule()
+    const container = document.createElement("div")
     document.body.appendChild(container)
-    root = createRoot(container)
-  }
-
-  function unmount() {
+    const root: Root = createRoot(container)
+    const calls: boolean[] = []
+    act(() => {
+      root.render(<PanelSeparator onDragging={(dragging) => calls.push(dragging)} />)
+    })
+    act(() => latestOnDraggingChange?.(true))
+    expect(isActive()).toBe(true)
+    act(() => latestOnDraggingChange?.(false))
+    expect(isActive()).toBe(false)
+    expect(calls).toEqual([true, false])
     act(() => root.unmount())
     container.remove()
-  }
-
-  it("拖拽中 disabled 切成 true：释放计数并通知调用方 onDragging(false)", async () => {
-    const { ResizeHandle } = await freshModule()
-    const calls: boolean[] = []
-    mount()
-    act(() => {
-      root.render(<ResizeHandle disabled={false} onDragging={(v) => calls.push(v)} />)
-    })
-    act(() => latestOnDragging?.(true))
-    expect(isActive()).toBe(true)
-
-    // 面板拖到 collapsedSize 后调用方立刻禁用把手，库不会送达配对的 false。
-    act(() => {
-      root.render(<ResizeHandle disabled={true} onDragging={(v) => calls.push(v)} />)
-    })
-    expect(isActive()).toBe(false)
-    expect(calls).toEqual([true, false])
-    unmount()
-  })
-
-  it("拖拽中整体卸载：释放计数并通知调用方 onDragging(false)", async () => {
-    const { ResizeHandle } = await freshModule()
-    const calls: boolean[] = []
-    mount()
-    act(() => {
-      root.render(<ResizeHandle disabled={false} onDragging={(v) => calls.push(v)} />)
-    })
-    act(() => latestOnDragging?.(true))
-    expect(isActive()).toBe(true)
-
-    unmount()
-    expect(isActive()).toBe(false)
-    expect(calls).toEqual([true, false])
-  })
-
-  it("库正常送达 false 之后再 disabled，不会重复减计数", async () => {
-    const { ResizeHandle, setPanelResizeDragging } = await freshModule()
-    mount()
-    act(() => {
-      root.render(<ResizeHandle disabled={false} />)
-    })
-    act(() => latestOnDragging?.(true))
-    act(() => latestOnDragging?.(false))
-    setPanelResizeDragging(true) // 另一个把手还在拖
-    act(() => {
-      root.render(<ResizeHandle disabled={true} />)
-    })
-    // 本实例已经松开过，禁用不该再减一次把别人的保护摘掉。
-    expect(isActive()).toBe(true)
-    unmount()
   })
 })
 
-// 手写 pointer 事件的把手不经过 ResizeHandle，得自己成对调用 setPanelResizeDragging
+// 手写 pointer 事件的把手不经过 PanelSeparator，得自己成对调用 setPanelResizeDragging
 // 才会接入全站拖拽遮罩——漏掉不会报错，只会在拖到 iframe 上松手/划过悬浮热区时
 // 静默出问题（Codex review 两次扫出遗漏）。用源码扫描把这条约定钉住：凡是自己
 // 挂 pointermove 监听或用 resize-line-edge 的文件，都必须引用 setPanelResizeDragging。

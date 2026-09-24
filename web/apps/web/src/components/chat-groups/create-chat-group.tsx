@@ -7,6 +7,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@blade-hq/ui/composites/dialog"
+import { Button } from "@blade-hq/ui/composites/button"
 import { Loader2 } from "lucide-react"
 import { useState, type FormEvent } from "react"
 import { toast } from "sonner"
@@ -66,7 +67,7 @@ export function CreateChatGroupDialog({
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent className="w-full max-w-lg gap-0 p-0">
         <form onSubmit={submit}>
-          <DialogHeader className="border-b border-[hsl(var(--border))] px-5 py-4">
+          <DialogHeader className="border-b border-border px-5 py-4">
             <DialogTitle>新建分组</DialogTitle>
             <DialogDescription>
               把相关会话放在一起，并为它们提供统一的工作要求。
@@ -74,7 +75,7 @@ export function CreateChatGroupDialog({
           </DialogHeader>
           <div className="space-y-4 px-5 py-5">
             <label className="block space-y-1.5">
-              <span className="text-sm font-medium text-[hsl(var(--foreground))]">
+              <span className="text-sm font-medium text-foreground">
                 分组名称
               </span>
               <input
@@ -83,12 +84,12 @@ export function CreateChatGroupDialog({
                 disabled={creating}
                 maxLength={80}
                 placeholder="例如：第三季度市场计划"
-                className="h-10 w-full rounded-md border border-[hsl(var(--border))] bg-transparent px-3 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))] disabled:opacity-60"
+                className="h-10 w-full rounded-md border border-border bg-transparent px-3 text-sm outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
               />
             </label>
             <label className="block space-y-1.5">
-              <span className="text-sm font-medium text-[hsl(var(--foreground))]">
-                分组指令 <span className="font-normal text-[hsl(var(--muted-foreground))]">（可选）</span>
+              <span className="text-sm font-medium text-foreground">
+                分组指令 <span className="font-normal text-muted-foreground">（可选）</span>
               </span>
               <textarea
                 value={instructions}
@@ -97,30 +98,30 @@ export function CreateChatGroupDialog({
                 maxLength={2000}
                 rows={5}
                 placeholder="告诉智能体在这个分组中需要遵循的规则"
-                className="w-full resize-y rounded-md border border-[hsl(var(--border))] bg-transparent px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))] disabled:opacity-60"
+                className="w-full resize-y rounded-md border border-border bg-transparent px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
               />
-              <span className="block text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+              <span className="block text-xs leading-5 text-muted-foreground">
                 分组指令会被该分组下的全部会话看到。
               </span>
             </label>
           </div>
-          <DialogFooter className="border-t border-[hsl(var(--border))] px-5 py-4 sm:justify-end">
-            <button
+          <DialogFooter className="border-t border-border px-5 py-4 sm:justify-end">
+            <Button
               type="button"
               onClick={() => setOpen(false)}
               disabled={creating}
-              className="rounded-md px-3 py-2 text-sm text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] disabled:opacity-50"
+              className="rounded-md px-3 py-2 text-sm text-muted-foreground hover:bg-accent disabled:opacity-50"
             >
               取消
-            </button>
-            <button
+            </Button>
+            <Button
               type="submit"
               disabled={!name.trim() || creating}
-              className="inline-flex items-center justify-center gap-2 rounded-md bg-[hsl(var(--primary))] px-4 py-2 text-sm font-medium text-[hsl(var(--primary-foreground))] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex items-center justify-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {creating ? <Loader2 size={15} className="animate-spin" /> : null}
               {creating ? "创建中…" : "创建分组"}
-            </button>
+            </Button>
           </DialogFooter>
         </form>
       </DialogContent>

@@ -59,7 +59,7 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
           setMenuOpen(false)
           openSettings()
         }}
-        className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
+        className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-accent"
       >
         <Settings size={16} aria-hidden="true" />
         设置
@@ -71,7 +71,7 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
             setMenuOpen(false)
             navigate(MEMORIES_ROUTE)
           }}
-          className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
+          className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-accent"
         >
           <BookMarked size={16} aria-hidden="true" />
           我的记忆
@@ -83,7 +83,7 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
           setTheme(effectiveTheme === "dark" ? "light" : "dark")
           setMenuOpen(false)
         }}
-        className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
+        className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-accent"
       >
         {effectiveTheme === "dark" ? <Sun size={16} aria-hidden="true" /> : <Moon size={16} aria-hidden="true" />}
         {effectiveTheme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
@@ -94,7 +94,7 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
           setMenuOpen(false)
           logout()
         }}
-        className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-[hsl(var(--destructive))] transition-colors hover:bg-[hsl(var(--destructive))/0.1]"
+        className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-destructive transition-colors hover:bg-[hsl(var(--destructive))/0.1]"
       >
         <LogOut size={16} aria-hidden="true" />
         退出登录
@@ -108,7 +108,7 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
         <PopoverTrigger asChild>
           <button
             type="button"
-            className="grid h-8 w-8 place-items-center overflow-hidden rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))]"
+            className="grid h-8 w-8 place-items-center overflow-hidden rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             title={displayName}
             aria-label={`用户菜单：${displayName}`}
           >
@@ -120,7 +120,7 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
         <PopoverTrigger asChild>
           <button
             type="button"
-            className="group/account flex w-full items-center gap-2.5 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-sidebar-item-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))]"
+            className="group/account flex w-full items-center gap-2.5 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-sidebar-item-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             title={`账号详情${adminSuffix}`}
             aria-label={`账号详情：${displayName}${adminSuffix}`}
           >
@@ -128,7 +128,7 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
             {/* 名字和徽标同一个 flex 项：名字是 flex-1 的话徽标会被推到行尾贴着
                 「⋯」，读起来就不像在名字旁边了。名字仍 truncate，徽标不参与压缩。 */}
             <span className="flex min-w-0 flex-1 items-center gap-1.5">
-              <span className="min-w-0 truncate text-[14px] font-medium text-[hsl(var(--foreground))]">
+              <span className="min-w-0 truncate text-[14px] font-medium text-foreground">
                 {displayName}
               </span>
               {isAdmin ? (
@@ -136,12 +136,12 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
                 // 用实色令牌徽标会看不出来，这里用半透明填充保持对比度。
                 // 文字色比 muted-foreground 深一档：10px 小字在填充底上要过 AA，
                 // muted-foreground 实测只有 4.0:1。
-                <span className="shrink-0 rounded-full bg-[hsl(var(--swf-fill-dark))] px-1.5 py-0.5 text-[10px] font-medium leading-none text-[hsl(var(--secondary-foreground))]">
+                <span className="shrink-0 rounded-full bg-[hsl(var(--swf-fill-dark))] px-1.5 py-0.5 text-[10px] font-medium leading-none text-secondary-foreground">
                   管理员
                 </span>
               ) : null}
             </span>
-            <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-[hsl(var(--muted-foreground))] transition-colors group-hover/account:text-[hsl(var(--foreground))]">
+            <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-muted-foreground transition-colors group-hover/account:text-foreground">
               <MoreHorizontal size={18} aria-hidden="true" />
             </span>
           </button>

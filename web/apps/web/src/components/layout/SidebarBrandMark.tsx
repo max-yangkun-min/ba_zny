@@ -30,10 +30,10 @@ export function SidebarBrandMark({ className }: { className?: string }) {
         />
       )}
       <span className="flex min-w-0 flex-col justify-center leading-none">
-        <span className="truncate text-[13px] font-semibold text-[hsl(var(--foreground))]">
+        <span className="truncate text-[13px] font-semibold text-foreground">
           {branding.name}
         </span>
-        <span className="mt-0.5 truncate font-mono text-[10px] leading-none text-[hsl(var(--muted-foreground))] opacity-70">
+        <span className="mt-0.5 truncate font-mono text-[10px] leading-none text-muted-foreground opacity-70">
           {APP_VERSION}
         </span>
       </span>

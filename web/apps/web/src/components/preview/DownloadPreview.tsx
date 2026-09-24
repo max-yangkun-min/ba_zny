@@ -27,17 +27,17 @@ export function DownloadPreview({ url, title }: Props) {
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex min-h-0 flex-1 items-center justify-center px-6 text-sm text-[hsl(var(--muted-foreground))]">
-        <div className="w-full max-w-xl rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-6 text-center">
+      <div className="flex min-h-0 flex-1 items-center justify-center px-6 text-sm text-muted-foreground">
+        <div className="w-full max-w-xl rounded-xl border border-border bg-background p-6 text-center">
           <p className="mb-3 leading-relaxed">
             当前文件为二进制格式，界面无法直接预览。
           </p>
-          <p className="mb-5 break-all text-xs text-[hsl(var(--foreground))]">{fileName}</p>
+          <p className="mb-5 break-all text-xs text-foreground">{fileName}</p>
           <div className="flex justify-center gap-3">
             <a
               href={url}
               download={fileName}
-              className="inline-flex items-center gap-1 rounded-lg border border-[hsl(var(--border))] px-3 py-1.5 text-xs text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))]"
+              className="inline-flex items-center gap-1 rounded-lg border border-border px-3 py-1.5 text-xs text-foreground transition-colors hover:bg-accent"
               title="下载文件"
             >
               <Download size={14} />
@@ -47,7 +47,7 @@ export function DownloadPreview({ url, title }: Props) {
               href={url}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 rounded-lg border border-[hsl(var(--border))] px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+              className="inline-flex items-center gap-1 rounded-lg border border-border px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
               title="新标签页打开"
             >
               <ExternalLink size={14} />

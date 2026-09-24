@@ -10,21 +10,25 @@ import {
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { useLocation, useSearch } from "wouter"
 import {
-  type ImperativePanelHandle,
-  Panel,
-  PanelGroup,
-} from "react-resizable-panels"
-import { ResizeHandle } from "./ResizeHandle"
+  type Layout,
+  ResizablePanel,
+  ResizablePanelGroup,
+  useDefaultLayout,
+  usePanelRef,
+} from "@blade-hq/ui/composites/resizable"
+import { PanelSeparator, safeLayoutStorage } from "./ResizeHandle"
 import { useLiveLocation } from "./RouteTransition"
 import { CenterPanel } from "./CenterPanel"
 import { RightPanel } from "./RightPanel"
 import { SessionTitleBar } from "./SessionTitleBar"
 import { SiteVisitsBadge } from "./SiteVisitsBadge"
 import { UnifiedHeader } from "./UnifiedHeader"
-import { UnifiedShell } from "./UnifiedShell"
 import { useSessionLayoutController } from "./use-session-layout-controller"
 
 const FIXED_BROWSER_PREVIEW_KEY = "__fixed_browser_preview__"
+const CENTER_PANEL_ID = "chat-route-center"
+const RIGHT_PANEL_ID = "chat-route-right"
+const RIGHT_PANEL_DEFAULT_PERCENT = 45
 
 function buildFixedBrowserPreviewTarget(browserUrl: string): PreviewTarget | null {
   const trimmed = browserUrl.trim()
@@ -134,29 +138,44 @@ export function AppShell() {
   const setRightPanelCollapsed = useUiStore((s) => s.setRightPanelCollapsed)
   const isCompactScreen = useMediaQuery("(max-width: 900px)")
   const wasCompactScreenRef = useRef(false)
-  const rightPanelRef = useRef<ImperativePanelHandle | null>(null)
+  const rightPanelRef = usePanelRef()
   const [isRightPanelResizing, setIsRightPanelResizing] = useState(false)
   // 程序化 collapse/expand（store 默认值、进入会话时的自动布局决策）期间置位，
-  // 让 onCollapse/onExpand 能区分"用户拖拽把手"与"代码驱动"——跟 UnifiedShell.tsx
+  // 让折叠态变化能区分"用户拖拽把手"与"代码驱动"——跟 UnifiedShell.tsx
   // 的 isSyncingPanelRef 同一个理由：代码驱动的收起不该被当成用户主动关闭文件区上报，
   // 否则会错误置位 userAdjustedFiles、把 auto-jump 永久关掉。
   const isSyncingRightPanelRef = useRef(false)
-  const {
-    sidebarMode,
-    desktopSidebarMode,
-    desktopSidebarExpandedSize,
-    handleSidebarModeChange,
-    handleSidebarExpandedSizeChange,
-    handleRightPanelCollapsedChange,
-  } = useSessionLayoutController(activeSessionId)
+  // null = 分栏挂载后还没回调过；第一次回调要按挂载时的开合态上报一次（见 handleLayoutChange）。
+  const lastRightCollapsedRef = useRef<boolean | null>(null)
+  // 本次挂载里文件区最近一次展开时的宽度（百分比），重新展开时恢复它。
+  const lastRightExpandedSizeRef = useRef<number | null>(null)
+  // 聊天列与文件区的宽度只记用户拖出来的值；开合由 ui-store 的 rightPanelCollapsed 决定，
+  // 挂载时按它选初始布局：收起就从收起态挂载，展开且记过宽度就用记下的宽度。
+  const { defaultLayout: savedLayout, onLayoutChanged } = useDefaultLayout({
+    id: "chat-route-main",
+    onlySaveAfterUserInteractions: true,
+    storage: safeLayoutStorage,
+  })
+  // 分栏每次挂载（首次进入、从窄屏回到宽屏）都按当时的开合重算；窄屏时分栏不渲染。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 只在分栏重新挂载时重算，开合变化由下面的 effect 驱动
+  const initialLayout = useMemo(() => {
+    if (rightCollapsed) return { [CENTER_PANEL_ID]: 100, [RIGHT_PANEL_ID]: 0 }
+    return savedLayout && (savedLayout[RIGHT_PANEL_ID] ?? 0) > 0 ? savedLayout : undefined
+  }, [isCompactScreen])
+  // 侧栏（外壳）在路由外层常驻；这里只负责聊天列与文件区。控制器仍要调用：它按会话
+  // 决定文件区与侧栏的默认布局（写 ui-store，外壳从那里读）。
+  const { handleRightPanelCollapsedChange } = useSessionLayoutController(activeSessionId)
 
   useEffect(() => {
     if (isCompactScreen && !wasCompactScreenRef.current) {
       setRightPanelCollapsed(true)
+      // 分栏卸载了，回到宽屏重新挂载时的第一次布局回调又是「初始布局」。
+      lastRightCollapsedRef.current = null
     }
     wasCompactScreenRef.current = isCompactScreen
   }, [isCompactScreen, setRightPanelCollapsed])
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: savedLayout 是挂载时读的一份存档，只作展开宽度的兜底
   useLayoutEffect(() => {
     if (isCompactScreen) return
     const panel = rightPanelRef.current
@@ -164,11 +183,34 @@ export function AppShell() {
     isSyncingRightPanelRef.current = true
     if (rightCollapsed) {
       panel.collapse()
-    } else {
-      panel.expand()
+    } else if (panel.isCollapsed()) {
+      // 不用 expand()：它只恢复这个分栏实例自己记下的上次宽度，从收起态挂载时没有记录，
+      // 会退回最小宽度。依次用本次展开过的宽度、记住的宽度、默认 45%。
+      const size =
+        lastRightExpandedSizeRef.current ?? savedLayout?.[RIGHT_PANEL_ID] ?? RIGHT_PANEL_DEFAULT_PERCENT
+      panel.resize(`${size > 0 ? size : RIGHT_PANEL_DEFAULT_PERCENT}%`)
     }
     isSyncingRightPanelRef.current = false
-  }, [isCompactScreen, rightCollapsed])
+  }, [isCompactScreen, rightCollapsed, rightPanelRef])
+
+  // 用户把把手拖到折叠档（或从折叠档拖出来）：库在拖拽中同步回调，代码驱动的
+  // collapse()/expand() 由 isSyncingRightPanelRef 挡掉。
+  //
+  // 分栏挂载时库会先回调一次初始布局，这一次按「用户的选择」上报当前开合态——与旧版
+  // （react-resizable-panels v2 在挂载时以初始开合态回调 onExpand/onCollapse）一致：桌面宽度下
+  // 文件区显示出来的开合就算用户选择，此后进入会话的自动收起不再覆盖它，默认保持展开。
+  const handleLayoutChange = useCallback((layout: Layout) => {
+    const rightSize = layout[RIGHT_PANEL_ID]
+    if (rightSize !== undefined && rightSize > 0) lastRightExpandedSizeRef.current = rightSize
+    const collapsed = rightPanelRef.current?.isCollapsed()
+    if (collapsed === undefined || collapsed === lastRightCollapsedRef.current) return
+    const isInitialLayout = lastRightCollapsedRef.current === null
+    lastRightCollapsedRef.current = collapsed
+    setRightPanelCollapsed(collapsed)
+    if (isInitialLayout || !isSyncingRightPanelRef.current) {
+      handleRightPanelCollapsedChange(collapsed, "user")
+    }
+  }, [handleRightPanelCollapsedChange, rightPanelRef, setRightPanelCollapsed])
 
   // 顶栏放在聊天列内部（与聊天正文同宽），让右侧文件区从最顶部起始。
   const chatHeader = (
@@ -181,16 +223,8 @@ export function AppShell() {
   )
 
   return (
-    <UnifiedShell
-      variant="inner"
-      showHeader={false}
-      sidebarMode={sidebarMode}
-      desktopSidebarMode={desktopSidebarMode}
-      desktopSidebarExpandedSize={desktopSidebarExpandedSize}
-      onSidebarModeChange={handleSidebarModeChange}
-      onSidebarExpandedSizeChange={handleSidebarExpandedSizeChange}
-      onRightPanelCollapsedChange={handleRightPanelCollapsedChange}
-    >
+    // 左侧栏外壳由路由外层的 ShellFrame（或方案会话的 DefaultLayout）常驻渲染。
+    <>
       <FixedBrowserPreviewSync />
       {isCompactScreen ? (
         // 窄屏只有一列：顶栏必须常驻，否则没有入口收起文件区。
@@ -210,12 +244,18 @@ export function AppShell() {
           </div>
         </div>
       ) : (
-        <PanelGroup direction="horizontal" autoSaveId="chat-route-main-v1" className="h-full">
-          <Panel
-            id="chat-route-center"
-            order={1}
-            defaultSize={55}
-            minSize={35}
+        <ResizablePanelGroup
+          orientation="horizontal"
+          className="h-full"
+          defaultLayout={initialLayout}
+          onLayoutChange={handleLayoutChange}
+          onLayoutChanged={onLayoutChanged}
+        >
+          <ResizablePanel
+            id={CENTER_PANEL_ID}
+            style={{ overflow: "hidden" }}
+            defaultSize="55%"
+            minSize="35%"
           >
             <div className="flex h-full min-h-0 flex-col">
               {chatHeader}
@@ -223,33 +263,21 @@ export function AppShell() {
                 <CenterPanel />
               </div>
             </div>
-          </Panel>
-          <ResizeHandle
+          </ResizablePanel>
+          <PanelSeparator
+            disableDoubleClick
             disabled={rightCollapsed}
-            tabIndex={rightCollapsed ? -1 : 0}
             onDragging={setIsRightPanelResizing}
           />
-          <Panel
-            ref={rightPanelRef}
-            id="chat-route-right"
-            order={2}
-            className={isRightPanelResizing ? undefined : "motion-panel"}
-            defaultSize={45}
-            minSize={34}
+          <ResizablePanel
+            panelRef={rightPanelRef}
+            id={RIGHT_PANEL_ID}
+            data-motion-panel={isRightPanelResizing ? undefined : "true"}
+            style={{ overflow: "hidden" }}
+            defaultSize={`${RIGHT_PANEL_DEFAULT_PERCENT}%`}
+            minSize="34%"
             collapsedSize={0}
             collapsible
-            onCollapse={() => {
-              setRightPanelCollapsed(true)
-              if (!isSyncingRightPanelRef.current) {
-                handleRightPanelCollapsedChange(true, "user")
-              }
-            }}
-            onExpand={() => {
-              setRightPanelCollapsed(false)
-              if (!isSyncingRightPanelRef.current) {
-                handleRightPanelCollapsedChange(false, "user")
-              }
-            }}
           >
             {rightCollapsed ? null : (
               <RightPanel
@@ -259,9 +287,9 @@ export function AppShell() {
                 onManualTabChange={handleManualTabChange}
               />
             )}
-          </Panel>
-        </PanelGroup>
+          </ResizablePanel>
+        </ResizablePanelGroup>
       )}
-    </UnifiedShell>
+    </>
   )
 }

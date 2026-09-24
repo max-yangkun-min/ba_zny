@@ -8,7 +8,7 @@ export function CardPreview({ content }: Props) {
   const parsed = CardJSON.safeParseJSON(content)
   if (!parsed.ok) {
     return (
-      <div className="flex items-center justify-center p-8 text-sm text-[hsl(var(--muted-foreground))]">
+      <div className="flex items-center justify-center p-8 text-sm text-muted-foreground">
         卡片数据解析失败
       </div>
     )
@@ -17,7 +17,7 @@ export function CardPreview({ content }: Props) {
   const cards = CardJSON.toCardArray(parsed.value)
   if (!cards || cards.length === 0) {
     return (
-      <div className="flex items-center justify-center p-8 text-sm text-[hsl(var(--muted-foreground))]">
+      <div className="flex items-center justify-center p-8 text-sm text-muted-foreground">
         无效的卡片数据
       </div>
     )

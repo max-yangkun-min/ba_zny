@@ -212,14 +212,14 @@ export function PptPreview({ fileUrl, sourceUrl, title, fileKey, revision }: Pro
   return (
     <div ref={containerRef} className="flex h-full min-h-0 flex-col">
       <div className="flex items-center gap-1 border-b px-2 py-1">
-        <span className="px-2 text-[11px] text-[hsl(var(--muted-foreground))]">
+        <span className="px-2 text-[11px] text-muted-foreground">
           {slideCount > 0 ? `共 ${slideCount} 页` : "--"}
         </span>
         <div className="flex-1" />
         <a
           href={downloadUrl}
           download={resolvedFileName}
-          className="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+          className="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground"
         >
           <Download size={12} />
           下载原文件
@@ -227,7 +227,7 @@ export function PptPreview({ fileUrl, sourceUrl, title, fileKey, revision }: Pro
       </div>
 
       {errorState ? (
-        <div className="flex h-full flex-col items-center justify-center gap-3 px-4 text-sm text-[hsl(var(--muted-foreground))]">
+        <div className="flex h-full flex-col items-center justify-center gap-3 px-4 text-sm text-muted-foreground">
           <div className="flex items-center gap-2">
             <FileWarning size={16} />
             <span>{errorState.title}</span>
@@ -236,7 +236,7 @@ export function PptPreview({ fileUrl, sourceUrl, title, fileKey, revision }: Pro
         </div>
       ) : isLoading || slideCount === 0 ? (
         <div className="flex h-full items-center justify-center">
-          <Loader2 size={20} className="animate-spin text-[hsl(var(--muted-foreground))]" />
+          <Loader2 size={20} className="animate-spin text-muted-foreground" />
         </div>
       ) : (
         <div className="min-h-0 flex-1 overflow-auto bg-[hsl(var(--muted))/0.4]">
@@ -248,7 +248,7 @@ export function PptPreview({ fileUrl, sourceUrl, title, fileKey, revision }: Pro
 
               return (
                 <section key={`${resolvedFileName}-${index + 1}`} className="flex flex-col items-center gap-2">
-                  <span className="text-[11px] text-[hsl(var(--muted-foreground))]">
+                  <span className="text-[11px] text-muted-foreground">
                     第 {index + 1} 页
                   </span>
                   <div

@@ -13,13 +13,13 @@ export function VideoPreview({ src, title }: Props) {
 
   if (error) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-sm text-[hsl(var(--muted-foreground))]">
+      <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-sm text-muted-foreground">
         <FileVideo size={28} />
         <p>当前视频格式无法在浏览器中播放。</p>
         <a
           href={src}
           download={title}
-          className="inline-flex items-center gap-1 rounded-lg border border-[hsl(var(--border))] px-3 py-1.5 text-xs text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))]"
+          className="inline-flex items-center gap-1 rounded-lg border border-border px-3 py-1.5 text-xs text-foreground transition-colors hover:bg-accent"
         >
           <Download size={14} />
           下载视频

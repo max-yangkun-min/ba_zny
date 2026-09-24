@@ -56,23 +56,96 @@ function invalidateSessionFiles(sessionId: string, filePaths: readonly string[] 
   })
 }
 
-/** 工作区文件变化：文件树、文件内容缓存、编辑器与页面级监听。 */
+/** 同一会话连续的工作区变化合并到一次处理的窗口（毫秒）。 */
+const WORKSPACE_CHANGE_DEBOUNCE_MS = 150
+
+type PendingWorkspaceChange = {
+  /** 已知的变化路径；null 表示这一批里有不知道变了什么的事件，要整体刷新。 */
+  paths: Set<string> | null
+  workspacePath?: string
+  timer: ReturnType<typeof setTimeout>
+}
+
+const pendingWorkspaceChanges = new Map<string, PendingWorkspaceChange>()
+
+/** 工作区路径统一成「相对工作区、不带 `./` 与首尾 `/`」，根目录记作 `.`。 */
+function normalizeWorkspaceDir(path: string): string {
+  const trimmed = path.replace(/^\.\//, "").replace(/^\/+/, "").replace(/\/+$/, "")
+  return trimmed === "" ? "." : trimmed
+}
+
+function parentWorkspaceDir(path: string): string {
+  const normalized = normalizeWorkspaceDir(path)
+  const slash = normalized.lastIndexOf("/")
+  return slash < 0 ? "." : normalized.slice(0, slash)
+}
+
+/**
+ * 文件树按目录缓存（`["file-tree", sessionId, …, dirPath]`，最后一段是目录）。路径已知时只失效
+ * 变化文件所在的目录，目录本身变化（路径以 `/` 结尾）时连同它自己；不知道变了什么时整会话失效。
+ * 漏刷的兜底：一轮回复结束时文件树会整体刷新一次（FileTree 入口的 effect）。
+ */
+function invalidateFileTree(sessionId: string, paths: ReadonlySet<string> | null) {
+  const queryClient = getSessionQueryClient()
+  if (!queryClient) return
+  if (!paths || paths.size === 0) {
+    void queryClient.invalidateQueries({ queryKey: ["file-tree", sessionId] })
+    return
+  }
+  const dirs = new Set<string>()
+  for (const path of paths) {
+    dirs.add(parentWorkspaceDir(path))
+    if (path.endsWith("/")) dirs.add(normalizeWorkspaceDir(path))
+  }
+  void queryClient.invalidateQueries({
+    predicate: (query) => {
+      const key = query.queryKey as unknown[]
+      if (key[0] !== "file-tree" || key[1] !== sessionId) return false
+      const dir = key[key.length - 1]
+      return typeof dir === "string" && dirs.has(normalizeWorkspaceDir(dir))
+    },
+  })
+}
+
+function flushWorkspaceChange(sessionId: string) {
+  const pending = pendingWorkspaceChanges.get(sessionId)
+  if (!pending) return
+  pendingWorkspaceChanges.delete(sessionId)
+  invalidateFileTree(sessionId, pending.paths)
+  const filePath = pending.paths?.size === 1 ? [...pending.paths][0] : undefined
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent<WorkspaceFilesChangedEvent>("blade:workspace-files-changed", {
+        detail: { sessionId, filePath, workspacePath: pending.workspacePath },
+      }),
+    )
+  }
+  onWorkspaceFilesChanged?.({ sessionId, filePath })
+}
+
+/**
+ * 工作区文件变化：文件树、文件内容缓存、编辑器与页面级监听。
+ *
+ * 一次写文件通常会先后到达工具的 workspace_changed、文件轮询的 workspace:files_changed 与
+ * artifact 三个事件。文件内容缓存按路径立即失效（预览要马上看到新内容）；文件树与页面级通知按
+ * 会话合并 150ms 再处理，路径取并集，其中任一事件不知道变了什么就整体刷新。
+ */
 export function notifyWorkspaceFilesChanged(
   sessionId: string,
   change: { filePath?: string; paths?: readonly string[]; workspacePath?: string } = {},
 ) {
   const filePaths = change.filePath ? [change.filePath] : change.paths
-  invalidate(["file-tree", sessionId])
   invalidateSessionFiles(sessionId, filePaths)
-  const filePath = change.filePath ?? (change.paths?.length === 1 ? change.paths[0] : undefined)
-  if (typeof window !== "undefined") {
-    window.dispatchEvent(
-      new CustomEvent<WorkspaceFilesChangedEvent>("blade:workspace-files-changed", {
-        detail: { sessionId, filePath, workspacePath: change.workspacePath },
-      }),
-    )
-  }
-  onWorkspaceFilesChanged?.({ sessionId, filePath })
+  const pending = pendingWorkspaceChanges.get(sessionId)
+  const paths: Set<string> | null = filePaths?.length
+    ? new Set([...(pending?.paths ?? []), ...filePaths])
+    : null
+  if (pending) clearTimeout(pending.timer)
+  pendingWorkspaceChanges.set(sessionId, {
+    paths: pending && pending.paths === null ? null : paths,
+    workspacePath: change.workspacePath ?? pending?.workspacePath,
+    timer: setTimeout(() => flushWorkspaceChange(sessionId), WORKSPACE_CHANGE_DEBOUNCE_MS),
+  })
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -400,7 +473,11 @@ export function installSessionEffects(session: AgentSession): () => void {
       // 每轮结束都可能多出一个检查点；回溯 / 分支弹层关着时没有观察者，这里标记失效，下次打开重拉。
       invalidate(["checkpoints", sessionId])
     }),
-    session.on("rewind", () => invalidate(["checkpoints", sessionId])),
+    session.on("rewind", () => {
+      invalidate(["checkpoints", sessionId])
+      // 回到早先的检查点后生效的历史变短，上下文用量跟着变；用量不轮询，只能在这里失效。
+      invalidate(["context-stats", sessionId])
+    }),
     session.on("replayMismatch", (event) => {
       event.respond(window.confirm("即将转入自主模式，是否继续？") ? "continue_replay" : "keep_replay")
     }),

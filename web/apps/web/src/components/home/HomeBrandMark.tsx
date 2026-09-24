@@ -38,7 +38,7 @@ export function HomeBrandMark({ className }: { className?: string }) {
         <span className="text-[22px] font-semibold text-[hsl(var(--brand))]">
           {branding.productName}
         </span>
-        <span className="text-[22px] font-semibold text-[hsl(var(--foreground))]">
+        <span className="text-[22px] font-semibold text-foreground">
           {branding.name}
         </span>
       </span>

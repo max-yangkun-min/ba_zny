@@ -130,7 +130,7 @@ async function renderSidebar() {
   await act(async () => {
     root?.render(
       <QueryClientProvider client={queryClient}>
-        <UnifiedSidebar variant="home" />
+        <UnifiedSidebar />
       </QueryClientProvider>,
     )
   })
@@ -278,7 +278,7 @@ it("悬浮侧栏收回时关闭列表菜单和子菜单，重新展开不恢复�
   document.body.append(host)
   root = createRoot(host)
   const render = async (visible: boolean) => act(async () => {
-    root?.render(<QueryClientProvider client={client}><UnifiedSidebar variant="home" isHoverPeekOverlay isVisible={visible} /></QueryClientProvider>)
+    root?.render(<QueryClientProvider client={client}><UnifiedSidebar isHoverPeekOverlay isVisible={visible} /></QueryClientProvider>)
   })
   await render(true)
   await act(async () => {

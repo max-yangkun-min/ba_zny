@@ -541,7 +541,7 @@ export function HomeInput({
       attributes: {
         "aria-label": "输入任务",
         class:
-          "min-h-[40px] max-h-[200px] w-full overflow-y-auto text-[15px] leading-[1.55] text-[hsl(var(--foreground))] outline-none [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p.is-editor-empty:first-child::before]:pointer-events-none [&_p.is-editor-empty:first-child::before]:float-left [&_p.is-editor-empty:first-child::before]:h-0 [&_p.is-editor-empty:first-child::before]:content-[attr(data-placeholder)] [&_p.is-editor-empty:first-child::before]:text-[hsl(var(--muted-foreground)/0.6)] [&_.file-mention-pill]:inline-flex [&_.file-mention-pill]:items-center [&_.file-mention-pill]:rounded-full [&_.file-mention-pill]:bg-[hsl(var(--accent))] [&_.file-mention-pill]:px-2 [&_.file-mention-pill]:py-0.5 [&_.file-mention-pill]:font-medium [&_.file-mention-pill]:text-[hsl(var(--primary))] [&_.file-mention-pill]:select-none [&_.file-mention-pill]:whitespace-nowrap [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-[hsl(var(--muted))] [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-[hsl(var(--muted-foreground))] [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap [&_.kb-mention-pill]:inline-flex [&_.kb-mention-pill]:items-center [&_.kb-mention-pill]:rounded-full [&_.kb-mention-pill]:bg-[hsl(var(--accent))] [&_.kb-mention-pill]:px-2 [&_.kb-mention-pill]:py-0.5 [&_.kb-mention-pill]:font-medium [&_.kb-mention-pill]:text-[hsl(var(--primary))] [&_.kb-mention-pill]:select-none [&_.kb-mention-pill]:whitespace-nowrap",
+          "min-h-[40px] max-h-[200px] w-full overflow-y-auto text-[15px] leading-[1.55] text-foreground outline-none [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p.is-editor-empty:first-child::before]:pointer-events-none [&_p.is-editor-empty:first-child::before]:float-left [&_p.is-editor-empty:first-child::before]:h-0 [&_p.is-editor-empty:first-child::before]:content-[attr(data-placeholder)] [&_p.is-editor-empty:first-child::before]:text-muted-foreground/60 [&_.file-mention-pill]:inline-flex [&_.file-mention-pill]:items-center [&_.file-mention-pill]:rounded-full [&_.file-mention-pill]:bg-accent [&_.file-mention-pill]:px-2 [&_.file-mention-pill]:py-0.5 [&_.file-mention-pill]:font-medium [&_.file-mention-pill]:text-primary [&_.file-mention-pill]:select-none [&_.file-mention-pill]:whitespace-nowrap [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-muted [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-muted-foreground [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap [&_.kb-mention-pill]:inline-flex [&_.kb-mention-pill]:items-center [&_.kb-mention-pill]:rounded-full [&_.kb-mention-pill]:bg-accent [&_.kb-mention-pill]:px-2 [&_.kb-mention-pill]:py-0.5 [&_.kb-mention-pill]:font-medium [&_.kb-mention-pill]:text-primary [&_.kb-mention-pill]:select-none [&_.kb-mention-pill]:whitespace-nowrap",
       },
       handleDOMEvents: {
         keydown: (_view, event) => {
@@ -834,7 +834,7 @@ export function HomeInput({
     <>
       <div className="flex w-full flex-col gap-3">
         <div
-          className={`home-input-card flex w-full flex-col gap-3 rounded-[18px] border bg-[hsl(var(--background))] px-4 py-3 transition-[box-shadow,border-color] duration-300 ${
+          className={`home-input-card flex w-full flex-col gap-3 rounded-[18px] border bg-background px-4 py-3 transition-[box-shadow,border-color] duration-300 ${
             isRecording
               ? "border-[hsl(var(--swf-success))]!"
               // 全站阴影只给浮层，这里是唯一例外——常驻一圈浅蓝软光，聚焦时更明显，
@@ -846,21 +846,21 @@ export function HomeInput({
           }`}
         >
         {!isModelLoading && !hasAvailableModel ? (
-          <div className="rounded-lg border border-[hsl(var(--destructive))]/30 bg-[hsl(var(--destructive))]/8 px-3 py-2 text-xs text-[hsl(var(--destructive))]">
+          <div className="rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs text-destructive">
             {modelAvailabilityMessage}
           </div>
         ) : null}
         {attachments.length > 0 && (
-          <div className="flex flex-col gap-2 border-b border-[hsl(var(--border))] pb-3">
+          <div className="flex flex-col gap-2 border-b border-border pb-3">
             <ComposerAttachmentViewport>
               <div className="flex flex-wrap gap-2">
                 {attachments.map((attachment) => (
                   <div
                     key={attachment.id}
-                    className="flex max-w-full items-center gap-2 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--accent))] px-3 py-1.5 text-xs text-[hsl(var(--foreground))]"
+                    className="flex max-w-full items-center gap-2 rounded-full border border-border bg-accent px-3 py-1.5 text-xs text-foreground"
                   >
                     <span className="truncate">{attachment.name}</span>
-                    <span className="shrink-0 text-[hsl(var(--muted-foreground))]">{formatFileSize(attachment.size)}</span>
+                    <span className="shrink-0 text-muted-foreground">{formatFileSize(attachment.size)}</span>
                     <button
                       type="button"
                       disabled={isSubmitting}
@@ -869,7 +869,7 @@ export function HomeInput({
                           current.filter((item) => item.id !== attachment.id),
                         )
                       }
-                      className="flex h-4 w-4 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
+                      className="flex h-4 w-4 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
                       aria-label={`移除 ${attachment.name}`}
                       title="移除"
                     >
@@ -880,14 +880,14 @@ export function HomeInput({
               </div>
             </ComposerAttachmentViewport>
             {uploadProgress !== null ? (
-              <output aria-live="polite" className="rounded-md bg-[hsl(var(--muted))]/40 px-2 py-1.5">
-                <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-[hsl(var(--muted-foreground))]">
+              <output aria-live="polite" className="rounded-md bg-muted/40 px-2 py-1.5">
+                <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
                   <span>正在上传附件</span>
                   <span className="font-mono tabular-nums">{Math.round(uploadProgress * 100)}%</span>
                 </div>
-                <div className="h-1 overflow-hidden rounded-full bg-[hsl(var(--muted))]">
+                <div className="h-1 overflow-hidden rounded-full bg-muted">
                   <div
-                    className="h-full rounded-full bg-[hsl(var(--primary))] transition-[width]"
+                    className="h-full rounded-full bg-primary transition-[width]"
                     style={{ width: `${Math.round(uploadProgress * 100)}%` }}
                   />
                 </div>
@@ -939,7 +939,7 @@ export function HomeInput({
                   type="button"
                   aria-label="添加内容"
                   title="添加内容"
-                  className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))]"
+                  className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-border text-muted-foreground transition-colors hover:border-ring hover:text-foreground"
                 >
                   <Plus size={18} aria-hidden="true" />
                 </button>
@@ -949,7 +949,7 @@ export function HomeInput({
                   side="top"
                   align="start"
                   sideOffset={8}
-                  className="z-30 w-[min(380px,calc(100vw-2rem))] origin-(--radix-popover-content-transform-origin) overflow-visible rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 text-xs text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)] outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95"
+                  className="z-30 w-[min(380px,calc(100vw-2rem))] origin-(--radix-popover-content-transform-origin) overflow-visible rounded-lg border border-border bg-popover py-1 text-xs text-popover-foreground shadow-[var(--swf-shadow-overlay)] outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95"
                 >
                   <button
                     type="button"
@@ -958,7 +958,7 @@ export function HomeInput({
                       fileInputRef.current?.click()
                     }}
                     disabled={isSubmitting}
-                    className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <Paperclip size={14} aria-hidden="true" />
                     上传文件
@@ -970,7 +970,7 @@ export function HomeInput({
                       folderInputRef.current?.click()
                     }}
                     disabled={isSubmitting}
-                    className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <FolderUp size={14} aria-hidden="true" />
                     上传文件夹
@@ -1050,7 +1050,7 @@ export function HomeInput({
                 type="button"
                 onClick={() => navigate("/skills")}
                 title="查看已安装的技能"
-                className="hidden h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[hsl(var(--border))] px-3 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))] sm:inline-flex"
+                className="hidden h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border px-3 text-xs text-muted-foreground transition-colors hover:border-ring hover:text-foreground sm:inline-flex"
               >
                 <span className="inline-block h-1.5 w-1.5 rounded-full bg-[hsl(var(--swf-success))]" />
                 已安装 {skillStats.installed_skill_count} 个技能
@@ -1058,13 +1058,13 @@ export function HomeInput({
             ) : null}
 
             {!lite && isAppDevMode && (
-              <div className="flex items-center gap-1 rounded-lg bg-[hsl(var(--muted))] px-2.5 py-[5px] text-xs font-medium text-[hsl(var(--muted-foreground))]">
+              <div className="flex items-center gap-1 rounded-lg bg-muted px-2.5 py-[5px] text-xs font-medium text-muted-foreground">
                 <Code2 size={14} aria-hidden="true" />
                 <span>软件工厂</span>
                 <button
                   type="button"
                   onClick={onClearAppDevMode}
-                  className="ml-0.5 rounded transition-colors hover:text-[hsl(var(--foreground))]"
+                  className="ml-0.5 rounded transition-colors hover:text-foreground"
                   aria-label="取消软件工厂模式"
                   title="取消软件工厂模式"
                 >
@@ -1074,12 +1074,12 @@ export function HomeInput({
             )}
 
             {!lite && selectedScenario && (
-              <div className="flex min-w-0 items-center gap-1 rounded-lg bg-[hsl(var(--accent))] px-2.5 py-[5px] text-xs font-medium text-[hsl(var(--foreground))]">
+              <div className="flex min-w-0 items-center gap-1 rounded-lg bg-accent px-2.5 py-[5px] text-xs font-medium text-foreground">
                 <span className="max-w-[40vw] truncate">{selectedScenario.name}</span>
                 <button
                   type="button"
                   onClick={onClearSelectedScenario}
-                  className="ml-0.5 rounded transition-colors hover:text-[hsl(var(--foreground))]"
+                  className="ml-0.5 rounded transition-colors hover:text-foreground"
                   aria-label="取消自定义场景"
                   title="取消自定义场景"
                 >

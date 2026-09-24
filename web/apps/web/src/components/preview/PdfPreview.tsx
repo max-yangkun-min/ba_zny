@@ -40,7 +40,7 @@ export function PdfPreview({ url, title }: Props) {
 
   if (error) {
     return (
-      <div className="flex h-full items-center justify-center gap-2 text-sm text-[hsl(var(--muted-foreground))]">
+      <div className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
         <FileWarning size={16} />
         <span>PDF 加载失败</span>
       </div>
@@ -50,7 +50,7 @@ export function PdfPreview({ url, title }: Props) {
   if (!blobUrl) {
     return (
       <div className="flex h-full items-center justify-center">
-        <Loader2 size={20} className="animate-spin text-[hsl(var(--muted-foreground))]" />
+        <Loader2 size={20} className="animate-spin text-muted-foreground" />
       </div>
     )
   }
@@ -62,7 +62,7 @@ export function PdfPreview({ url, title }: Props) {
         <a
           href={blobUrl}
           download={title}
-          className="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+          className="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground"
         >
           <Download size={12} />
           下载
@@ -71,7 +71,7 @@ export function PdfPreview({ url, title }: Props) {
           href={blobUrl}
           target="_blank"
           rel="noopener noreferrer"
-          className="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+          className="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground"
         >
           <ExternalLink size={12} />
           新窗口

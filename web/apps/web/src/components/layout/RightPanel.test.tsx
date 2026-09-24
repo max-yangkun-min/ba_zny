@@ -17,6 +17,15 @@ import { registerAppMirrorPopup } from "@/components/app-mirror/popup-registry"
 // 订阅 matchMedia，所以先铺一个最小实现，再动态 import 被测/被 mock 的模块——静态
 // import 会被提升到打桩之前（同 right-panel-tab.test.ts 的既有做法）。
 const localStorageMemory = new Map<string, string>()
+// 文件页签里的分栏（@blade-hq/ui 的 Resizable）靠 ResizeObserver 量尺寸，jsdom 没有它。
+vi.stubGlobal(
+  "ResizeObserver",
+  class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+)
 vi.stubGlobal("matchMedia", () => ({
   matches: false,
   addEventListener: () => {},
@@ -163,6 +172,11 @@ async function settle() {
   })
 }
 
+/** 页签是 Radix Tabs：按下鼠标（mousedown）就切换，只派发 click 不会切。 */
+function selectTab(tab: HTMLElement | null | undefined) {
+  tab?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+}
+
 function appMirrorTabButton(): HTMLButtonElement | undefined {
   return Array.from(container.querySelectorAll("button")).find(
     (button) =>
@@ -201,7 +215,7 @@ describe("浏览器镜像按需连接", () => {
 
     const browserButton = container.querySelector<HTMLButtonElement>('button[aria-label="浏览器"]')
     expect(browserButton).not.toBeNull()
-    await act(async () => browserButton?.click())
+    await act(async () => selectTab(browserButton))
     expect(container.querySelector('[data-testid="browser-mirror"]')?.textContent).toBe("session-a")
 
     act(() => seedSession("session-b"))
@@ -231,7 +245,7 @@ describe("浏览器镜像按需连接", () => {
     await renderPanel(true, null)
     const browserButton = container.querySelector<HTMLButtonElement>('button[aria-label="浏览器"]')
     expect(browserButton).toBeTruthy()
-    await act(async () => browserButton?.click())
+    await act(async () => selectTab(browserButton))
     expect(container.querySelector('[data-testid="browser-mirror"]')?.textContent).toBe("session-a")
 
     act(() => root.unmount())
@@ -786,16 +800,16 @@ describe("文件自动打开偏好", () => {
     seedSession("file-auto-open")
     useUiStore.setState({ rightPanelAutoJump: enabled, artifacts: [], activeArtifactIndex: -1 })
     await renderPanel(true)
-    const toggle = () => container.querySelector<HTMLInputElement>('input[role="switch"]')
-    expect(toggle()?.checked).toBe(enabled)
+    const toggle = () => container.querySelector<HTMLButtonElement>('button[role="switch"]')
+    expect(toggle()?.getAttribute("aria-checked")).toBe(String(enabled))
     expect(useUiStore.getState().filePreviewVisible).toBe(true)
     expect(container.querySelector(".right-panel-actions input")).toBeNull()
-    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="版本记录"]')!.click())
+    await act(async () => selectTab(container.querySelector<HTMLButtonElement>('[aria-label="版本记录"]')))
     expect(useUiStore.getState().rightPanelAutoJump).toBe(enabled)
     expect(useUiStore.getState().filePreviewVisible).toBe(false)
     expect(toggle()).toBeNull()
-    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="文件"]')!.click())
-    expect(toggle()?.checked).toBe(enabled)
+    await act(async () => selectTab(container.querySelector<HTMLButtonElement>('[aria-label="文件"]')))
+    expect(toggle()?.getAttribute("aria-checked")).toBe(String(enabled))
     expect(useUiStore.getState().filePreviewVisible).toBe(true)
     await act(async () => toggle()!.click())
     expect(useUiStore.getState().rightPanelAutoJump).toBe(!enabled)

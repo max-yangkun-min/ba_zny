@@ -55,8 +55,8 @@ export function SharePage({ token }: SharePageProps) {
   }
 
   return (
-    <div className="flex h-screen flex-col bg-[hsl(var(--background))]">
-      <header className="flex h-14 items-center border-b border-[hsl(var(--border))] bg-header-bg px-5">
+    <div className="flex h-screen flex-col bg-background">
+      <header className="flex h-14 items-center border-b border-border bg-header-bg px-5">
         <BrandLogos variant="header" />
       </header>
       <ChatView sessionId={sessionId} />
@@ -66,7 +66,7 @@ export function SharePage({ token }: SharePageProps) {
 
 function ShareShell({ children }: { children: string }) {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-[hsl(var(--background))] text-sm text-[hsl(var(--muted-foreground))]">
+    <div className="flex min-h-screen items-center justify-center bg-background text-sm text-muted-foreground">
       <p>{children}</p>
     </div>
   )

@@ -1,4 +1,5 @@
 import { authApi, useAuthStore } from "@/agent"
+import { Button } from "@blade-hq/ui/composites/button"
 import { Zap } from "lucide-react"
 import { useCallback, useEffect, useState } from "react"
 
@@ -106,39 +107,39 @@ export function LoginPage() {
   }, [])
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-[hsl(var(--background))]">
-      <div className="w-full max-w-sm space-y-6 rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-8">
+    <div className="flex min-h-screen items-center justify-center bg-background">
+      <div className="w-full max-w-sm space-y-6 rounded-2xl border border-border bg-card p-8">
         <div className="flex flex-col items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[hsl(var(--primary))]">
-            <Zap size={18} className="text-[hsl(var(--primary-foreground))]" fill="currentColor" />
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary">
+            <Zap size={18} className="text-primary-foreground" fill="currentColor" />
           </div>
-          <h1 className="text-xl font-semibold text-[hsl(var(--foreground))]">登录 Blade</h1>
+          <h1 className="text-xl font-semibold text-foreground">登录 Blade</h1>
         </div>
         <div className="flex flex-col gap-4">
           {providers.length > 0 && (
             <div className="flex flex-col gap-3">
               {providers.map((provider) => (
-                <button
+                <Button
                   key={provider.name}
                   type="button"
                   onClick={() => handleOAuthLogin(provider)}
                   disabled={loading || providersLoading}
-                  className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2.5 text-sm font-medium text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"
+                  className="rounded-lg border border-border bg-card px-3 py-2.5 text-sm font-medium text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {getProviderLabel(provider.name)}
-                </button>
+                </Button>
               ))}
             </div>
           )}
 
           {providersError && (
-            <p className="rounded-lg bg-[hsl(var(--destructive)/0.1)] px-3 py-2 text-sm text-[hsl(var(--destructive))]">
+            <p className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
               {providersError}
             </p>
           )}
 
           {!providersLoading && providers.length === 0 && (
-            <p className="rounded-lg border border-[hsl(var(--border))] px-3 py-2 text-sm text-[hsl(var(--muted-foreground))]">
+            <p className="rounded-lg border border-border px-3 py-2 text-sm text-muted-foreground">
               当前服务器未启用可用的登录方式
             </p>
           )}

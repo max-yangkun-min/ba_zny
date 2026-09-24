@@ -42,7 +42,7 @@ export class ChunkErrorBoundary extends Component<Props, State> {
       return this.props.children
     }
     return (
-      <div className="flex h-full min-h-24 items-center justify-center px-6 py-8 text-sm text-[hsl(var(--muted-foreground))]">
+      <div className="flex h-full min-h-24 items-center justify-center px-6 py-8 text-sm text-muted-foreground">
         <p>{this.props.label}加载失败，刷新页面后重试。</p>
       </div>
     )

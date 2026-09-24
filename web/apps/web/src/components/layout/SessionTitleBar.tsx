@@ -11,6 +11,7 @@ import { Bot, Lightbulb, Monitor, Pencil } from "lucide-react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
+import { queryKeys } from "@/lib/query-keys"
 import { SessionGroupBreadcrumb } from "./SessionGroupBreadcrumb"
 
 type RuntimeInstance = {
@@ -39,11 +40,13 @@ function useSessionRuntimeLabel(
   daemonId?: string | null,
   agentRuntimeId?: string | null,
 ) : SessionRuntimeLabel | null {
+  // 只为显示一个电脑名与在线状态，不轮询：与设置里「设备与连接」共用这份缓存（那边打开时
+  // 自己会刷新）；这里在过期（默认 30 秒）后重新挂载、或用户切回这个窗口时刷新。
   const daemonListQuery = useQuery({
-    queryKey: ["daemon-list"],
+    queryKey: queryKeys.daemons.list,
     queryFn: () => apiFetch<RuntimeListResponse>("/api/daemon/instances"),
     enabled: (runtimeType === "daemon" || runtimeType === "native") && Boolean(daemonId),
-    refetchInterval: 5000,
+    refetchOnWindowFocus: true,
     retry: false,
   })
 
@@ -175,7 +178,7 @@ export function SessionTitleBar() {
         </span>
       )}
       {activeSessionId && session && !session.is_persistent ? (
-        <span className="hidden h-6 shrink-0 items-center rounded-full border border-[hsl(var(--muted-foreground))/0.35] bg-[hsl(var(--muted-foreground))/0.12] px-2 text-[11px] text-[hsl(var(--muted-foreground))] sm:inline-flex">
+        <span className="hidden h-6 shrink-0 items-center rounded-full border border-[hsl(var(--muted-foreground))/0.35] bg-[hsl(var(--muted-foreground))/0.12] px-2 text-[11px] text-muted-foreground sm:inline-flex">
           临时会话
         </span>
       ) : null}
@@ -197,7 +200,7 @@ export function SessionTitleBar() {
               cancelEditTitle()
             }
           }}
-          className="h-7 min-w-0 max-w-[min(44vw,520px)] rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2.5 text-[14px] text-[hsl(var(--foreground))] outline-none transition-colors focus:border-[hsl(var(--ring))] disabled:opacity-60"
+          className="h-7 min-w-0 max-w-[min(44vw,520px)] rounded-md border border-border bg-background px-2.5 text-[14px] text-foreground outline-none transition-colors focus:border-ring disabled:opacity-60"
           aria-label="编辑对话标题"
         />
       ) : (
@@ -208,7 +211,7 @@ export function SessionTitleBar() {
                 <TooltipTrigger asChild>
                   <button
                     type="button"
-                    className="min-w-0 truncate text-left text-[14px] font-medium text-[hsl(var(--foreground))]"
+                    className="min-w-0 truncate text-left text-[14px] font-medium text-foreground"
                     aria-label={`${title}，当前运行环境：${runtimeLabelText}`}
                     aria-expanded={runtimeTooltipOpen}
                     onPointerDown={() => {
@@ -241,7 +244,7 @@ export function SessionTitleBar() {
               </Tooltip>
             </TooltipProvider>
           ) : (
-            <div className="truncate text-[14px] font-medium text-[hsl(var(--foreground))]">
+            <div className="truncate text-[14px] font-medium text-foreground">
               {title}
             </div>
           )}
@@ -249,7 +252,7 @@ export function SessionTitleBar() {
             <button
               type="button"
               onClick={beginEditTitle}
-              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[hsl(var(--muted-foreground))] opacity-0 transition-[opacity,background-color,color] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none group-hover/title:opacity-100"
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-[opacity,background-color,color] hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-ring focus:outline-none group-hover/title:opacity-100"
               aria-label="编辑对话标题"
               title="编辑标题"
             >

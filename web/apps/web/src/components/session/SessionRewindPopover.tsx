@@ -1,8 +1,8 @@
 import { sessionsApi } from "@/agent"
 import { SessionDetail } from "@/agent/components/session"
+import { Popover, PopoverAnchor, PopoverContent } from "@blade-hq/ui/composites/popover"
 import { useQuery } from "@tanstack/react-query"
-import { type CSSProperties, useEffect, useRef } from "react"
-import { createPortal } from "react-dom"
+import { useMemo, useRef } from "react"
 
 interface SessionRewindPopoverProps {
   sessionId: string
@@ -17,75 +17,63 @@ interface SessionRewindPopoverProps {
  * 只是为了在没有历史时给出空状态文案。
  */
 export function SessionRewindPopover({ sessionId, anchorRect, onClose }: SessionRewindPopoverProps) {
-  const containerRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
 
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ["checkpoints", sessionId],
     queryFn: ({ signal }) => sessionsApi.getSessionCheckpoints(sessionId, { signal }),
   })
 
-  useEffect(() => {
-    containerRef.current?.focus()
-  }, [])
-
   const hasHistory = (data?.nodes.length ?? 0) > 0
 
-  const style: CSSProperties = anchorRect
-    ? {
-        position: "fixed",
-        left: anchorRect.left,
-        width: Math.max(anchorRect.width, 320),
-        bottom: window.innerHeight - anchorRect.top + 8,
-        zIndex: 50,
-      }
-    : {
-        position: "fixed",
-        left: "50%",
-        bottom: "22%",
-        transform: "translateX(-50%)",
-        width: 340,
-        zIndex: 50,
-      }
+  // 有输入框位置时贴在输入框上方、左对齐，宽度不小于 320；没有时以视口水平居中、
+  // 底边距视口底部 22% 的点为锚。
+  const anchorRef = useMemo(() => {
+    const rect = anchorRect ?? new DOMRect(window.innerWidth / 2, window.innerHeight * 0.78, 0, 0)
+    return { current: { getBoundingClientRect: () => rect } }
+  }, [anchorRect])
+  const width = anchorRect ? Math.max(anchorRect.width, 320) : 340
 
-  return createPortal(
-    <>
-      <button
-        type="button"
-        aria-label="关闭"
-        tabIndex={-1}
-        className="fixed inset-0 z-40 cursor-default"
-        onClick={onClose}
-      />
-      <div
-        ref={containerRef}
-        tabIndex={-1}
-        onKeyDown={(event) => {
-          if (event.key === "Escape") {
-            event.preventDefault()
-            onClose()
-          }
+  return (
+    <Popover
+      open
+      modal
+      onOpenChange={(open) => {
+        if (!open) onClose()
+      }}
+    >
+      <PopoverAnchor virtualRef={anchorRef} />
+      <PopoverContent
+        ref={contentRef}
+        side="top"
+        align={anchorRect ? "start" : "center"}
+        sideOffset={anchorRect ? 8 : 0}
+        style={{ width }}
+        onOpenAutoFocus={(event) => {
+          // 与原来一致：打开时聚焦弹层本身，不把焦点落到第一个节点上。
+          event.preventDefault()
+          contentRef.current?.focus()
         }}
-        style={style}
-        className="overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] shadow-2xl outline-none"
+        className="block overflow-hidden rounded-xl border border-border bg-popover p-0 text-base text-foreground shadow-2xl ring-0 outline-none"
       >
-        <div className="border-b border-[hsl(var(--border))] px-4 py-2.5">
-          <div className="text-sm font-medium text-[hsl(var(--foreground))]">回到之前的某一步</div>
-          <div className="text-[11px] text-[hsl(var(--muted-foreground))]">
+        <div className="border-b border-border px-4 py-2.5">
+          <div className="text-sm font-medium text-foreground">回到之前的某一步</div>
+          <div className="text-[11px] text-muted-foreground">
             每个圆点是你发过的一条消息，鼠标停上去可以看内容
           </div>
         </div>
 
         <div className="px-4 py-3">
           {isLoading ? (
-            <div className="py-4 text-center text-xs text-[hsl(var(--muted-foreground))]">
+            <div className="py-4 text-center text-xs text-muted-foreground">
               正在读取历史…
             </div>
           ) : isError ? (
-            <div className="py-4 text-center text-xs text-[hsl(var(--muted-foreground))]">
+            <div className="py-4 text-center text-xs text-muted-foreground">
               读取历史失败
               <button
                 type="button"
-                className="ml-2 text-[hsl(var(--primary))] underline"
+                className="ml-2 text-primary underline"
                 onClick={() => void refetch()}
               >
                 重试
@@ -94,19 +82,18 @@ export function SessionRewindPopover({ sessionId, anchorRect, onClose }: Session
           ) : hasHistory ? (
             <SessionDetail sessionId={sessionId} onCheckout={onClose} />
           ) : (
-            <div className="py-4 text-center text-xs text-[hsl(var(--muted-foreground))]">
+            <div className="py-4 text-center text-xs text-muted-foreground">
               还没有可以回到的记录
               <div className="mt-1 opacity-70">多聊几句后，这里会出现可以回去的节点</div>
             </div>
           )}
         </div>
 
-        <div className="border-t border-[hsl(var(--border))] px-4 py-1.5 text-[10px] text-[hsl(var(--muted-foreground))]">
+        <div className="border-t border-border px-4 py-1.5 text-[10px] text-muted-foreground">
           切换或回溯只会修改对话记录，不会修改、删除或恢复工作目录中的文件。
           回到某一步后，那条消息会回到输入框；虚线圆点可以切换分支。
         </div>
-      </div>
-    </>,
-    document.body,
+      </PopoverContent>
+    </Popover>
   )
 }

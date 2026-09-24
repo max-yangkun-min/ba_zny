@@ -1,4 +1,5 @@
 import { cn } from "@/lib/utils"
+import { Tabs, TabsList, TabsTrigger } from "@blade-hq/ui/composites/tabs"
 import {
   Code2,
   Database,
@@ -60,8 +61,12 @@ export function FileAreaTabBar({
   actions?: React.ReactNode
 }) {
   return (
-    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2 py-2">
-      <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto">
+    <Tabs
+      value={activeTab}
+      onValueChange={(value) => onSelect(value as FileAreaTab)}
+      className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-2 py-2"
+    >
+      <TabsList className="flex min-w-0 items-center gap-1.5 overflow-x-auto">
         {tabs.map((tab) => {
           const { label, icon: Icon } = TAB_META[tab]
           const active = tab === activeTab
@@ -69,18 +74,16 @@ export function FileAreaTabBar({
           const running = Boolean(runningTabs?.includes(tab))
 
           return (
-            <button
+            <TabsTrigger
               key={tab}
-              type="button"
-              onClick={() => onSelect(tab)}
+              value={tab}
               title={label}
               aria-label={label}
-              aria-pressed={active}
               className={cn(
                 "relative flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-[10px] border text-[13px] font-medium transition-colors",
                 active
-                  ? "border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3.5 text-[hsl(var(--foreground))]"
-                  : "w-9 border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]",
+                  ? "border-border bg-background px-3.5 text-foreground"
+                  : "w-9 border-border text-muted-foreground hover:bg-accent hover:text-foreground",
               )}
             >
               <Icon size={16} aria-hidden="true" />
@@ -94,16 +97,16 @@ export function FileAreaTabBar({
                 </span>
               ) : unread ? (
                 <span
-                  className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-[hsl(var(--primary))]"
+                  className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-primary"
                   aria-hidden="true"
                 />
               ) : null}
-            </button>
+            </TabsTrigger>
           )
         })}
-      </div>
+      </TabsList>
       {actions ? <div className="flex shrink-0 items-center">{actions}</div> : null}
-    </div>
+    </Tabs>
   )
 }
 
@@ -112,12 +115,12 @@ export function FileAreaPlaceholder({ tab }: { tab: FileAreaTab }) {
 
   return (
     <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-      <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--muted-foreground))]">
+      <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-border bg-card text-muted-foreground">
         <Icon size={18} aria-hidden="true" />
       </div>
       <div>
-        <p className="text-sm font-medium text-[hsl(var(--foreground))]">{label}</p>
-        <p className="mt-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">功能还在开发中，敬请期待。</p>
+        <p className="text-sm font-medium text-foreground">{label}</p>
+        <p className="mt-1 text-xs leading-5 text-muted-foreground">功能还在开发中，敬请期待。</p>
       </div>
     </div>
   )

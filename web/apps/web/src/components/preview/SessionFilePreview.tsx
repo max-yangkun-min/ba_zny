@@ -24,7 +24,7 @@ export function SessionFilePreview({ target, children }: {
     staleTime: 0,
   })
   if (!sessionId || file.isError) {
-    return <div role="alert" className="p-4 text-sm text-[hsl(var(--muted-foreground))]">
+    return <div role="alert" className="p-4 text-sm text-muted-foreground">
       无法打开文件，文件可能已移动或删除。
     </div>
   }

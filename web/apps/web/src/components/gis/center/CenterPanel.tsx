@@ -1,6 +1,6 @@
 import { useUiStore } from "@/agent"
-import { ResizeHandle } from "@/components/layout/ResizeHandle"
-import { Panel, PanelGroup } from "react-resizable-panels"
+import { PanelSeparator } from "@/components/layout/ResizeHandle"
+import { ResizablePanel, ResizablePanelGroup } from "@blade-hq/ui/composites/resizable"
 import { PreviewPanel } from "../../preview/PreviewPanel"
 import { WorkspaceFilesPanel } from "../../workspace/WorkspaceFilesPanel"
 import { MapFrame } from "./MapFrame"
@@ -16,15 +16,15 @@ export function CenterPanel({
   const activeArtifactIndex = useUiStore((state) => state.activeArtifactIndex)
 
   return (
-    <div className="h-full bg-[hsl(var(--background))]">
-      <PanelGroup direction="vertical" className="h-full">
-        <Panel defaultSize={60} minSize={28}>
+    <div className="h-full bg-background">
+      <ResizablePanelGroup orientation="vertical" className="h-full">
+        <ResizablePanel style={{ overflow: "hidden" }} defaultSize="60%" minSize="28%">
           <MapFrame sessionId={sessionId} mapUrl={mapUrl} />
-        </Panel>
-        <ResizeHandle />
-        <Panel defaultSize={40} minSize={22}>
-          <PanelGroup direction="horizontal" className="h-full">
-            <Panel defaultSize={34} minSize={18}>
+        </ResizablePanel>
+        <PanelSeparator disableDoubleClick />
+        <ResizablePanel style={{ overflow: "hidden" }} defaultSize="40%" minSize="22%">
+          <ResizablePanelGroup orientation="horizontal" className="h-full">
+            <ResizablePanel style={{ overflow: "hidden" }} defaultSize="34%" minSize="18%">
               <div className="flex h-full flex-col overflow-hidden">
                 <WorkspaceFilesPanel
                   key={sessionId}
@@ -34,14 +34,14 @@ export function CenterPanel({
                   treeContainerClassName="min-h-0 flex-1 overflow-y-auto"
                 />
               </div>
-            </Panel>
-            <ResizeHandle />
-            <Panel defaultSize={66} minSize={30}>
+            </ResizablePanel>
+            <PanelSeparator disableDoubleClick />
+            <ResizablePanel style={{ overflow: "hidden" }} defaultSize="66%" minSize="30%">
               <PreviewPanel artifacts={artifacts} activeIndex={activeArtifactIndex} />
-            </Panel>
-          </PanelGroup>
-        </Panel>
-      </PanelGroup>
+            </ResizablePanel>
+          </ResizablePanelGroup>
+        </ResizablePanel>
+      </ResizablePanelGroup>
     </div>
   )
 }

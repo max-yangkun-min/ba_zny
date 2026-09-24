@@ -1,6 +1,13 @@
 import { memoriesApi, type Memory } from "@/agent"
 import { MEMORY_CONTENT_MAX_LENGTH } from "@/components/memory/constants"
-import * as AlertDialog from "@radix-ui/react-alert-dialog"
+import { Button } from "@blade-hq/ui/composites/button"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@blade-hq/ui/composites/select"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   ArrowLeft,
@@ -15,9 +22,12 @@ import {
   Trash2,
   X,
 } from "lucide-react"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useMemo, useState } from "react"
 import { useLocation } from "wouter"
 import { MemoryCreateDialog } from "@/components/memory/MemoryCreateDialog"
+import { DeleteMemoryDialog, type PendingMemoryDelete } from "./memories/DeleteMemoryDialog"
+import { FILTER_ALL, FilterSelect } from "./memories/FilterSelect"
+import { MemoryContent } from "./memories/MemoryContent"
 
 const TYPE_LABELS: Record<string, string> = {
   feedback: "用户反馈",
@@ -36,63 +46,6 @@ const PAGE_SIZE = 20
 const SKILL_FILTER_ALL = ""
 /** Use a special value for "general only" (skill_name IS NULL). */
 const SKILL_FILTER_GENERAL = "__general__"
-
-function MemoryContent({
-  content,
-  expanded,
-  onToggle,
-}: {
-  content: string
-  expanded: boolean
-  onToggle: () => void
-}) {
-  const contentRef = useRef<HTMLParagraphElement>(null)
-  const [canExpand, setCanExpand] = useState(false)
-
-  useEffect(() => {
-    const element = contentRef.current
-    if (!element) return
-    if (!content) {
-      setCanExpand(false)
-      return
-    }
-
-    const updateCanExpand = () => {
-      if (expanded) {
-        setCanExpand(true)
-        return
-      }
-      setCanExpand(element.scrollHeight > element.clientHeight + 1)
-    }
-
-    updateCanExpand()
-    const observer = new ResizeObserver(updateCanExpand)
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [content, expanded])
-
-  return (
-    <>
-      <p
-        ref={contentRef}
-        className={`whitespace-pre-wrap break-words text-[15px] leading-7 text-foreground ${
-          expanded ? "" : "line-clamp-4"
-        }`}
-      >
-        {content}
-      </p>
-      {canExpand && (
-        <button
-          type="button"
-          onClick={onToggle}
-          className="mt-1 text-xs font-medium text-primary transition hover:opacity-80"
-        >
-          {expanded ? "收起" : "展开全文"}
-        </button>
-      )}
-    </>
-  )
-}
 
 function formatDateTime(value: string | null) {
   if (!value) return "-"
@@ -134,9 +87,7 @@ export function MemoriesPage() {
   const [createOpen, setCreateOpen] = useState(false)
 
   // 删除是不可逆的，先确认再执行；失败也要说清楚，否则用户只会看到"点了没反应"。
-  const [pendingDelete, setPendingDelete] = useState<
-    { kind: "single"; memory: Memory } | { kind: "batch"; count: number } | null
-  >(null)
+  const [pendingDelete, setPendingDelete] = useState<PendingMemoryDelete | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
 
   // Edit state
@@ -355,7 +306,7 @@ export function MemoriesPage() {
           <span className="text-sm text-muted-foreground">
             {memoryDisabled ? "" : `共 ${total} 条`}
           </span>
-          <button
+          <Button
             type="button"
             onClick={() => setCreateOpen(true)}
             disabled={memoryDisabled}
@@ -363,7 +314,7 @@ export function MemoriesPage() {
           >
             <Plus className="h-3.5 w-3.5" />
             新增记忆
-          </button>
+          </Button>
         </div>
 
         {actionError && (
@@ -406,59 +357,56 @@ export function MemoriesPage() {
                   className="w-full rounded-lg border border-border/80 bg-card py-2 pl-9 pr-3 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-ring focus:outline-none"
                 />
               </div>
-              <select
+              <FilterSelect
                 value={typeFilter}
-                onChange={(e) => {
-                  setTypeFilter(e.target.value)
+                onValueChange={(value) => {
+                  setTypeFilter(value)
                   setPage(0)
                 }}
-                className="rounded-lg border border-border/80 bg-card px-3 py-2 text-sm text-foreground focus:border-ring focus:outline-none"
               >
-                <option value="">全部类型</option>
-                <option value="feedback">用户反馈</option>
-                <option value="experience">试错经验</option>
-              </select>
-              <select
+                <SelectItem value={FILTER_ALL}>全部类型</SelectItem>
+                <SelectItem value="feedback">用户反馈</SelectItem>
+                <SelectItem value="experience">试错经验</SelectItem>
+              </FilterSelect>
+              <FilterSelect
                 value={scopeFilter}
-                onChange={(e) => {
-                  setScopeFilter(e.target.value)
+                onValueChange={(value) => {
+                  setScopeFilter(value)
                   setPage(0)
                 }}
-                className="rounded-lg border border-border/80 bg-card px-3 py-2 text-sm text-foreground focus:border-ring focus:outline-none"
               >
-                <option value="">全部归属</option>
-                <option value="user">我的记忆</option>
-                <option value="biz_role">角色共享</option>
-                <option value="skill_comment">技能备注</option>
-              </select>
-              <select
+                <SelectItem value={FILTER_ALL}>全部归属</SelectItem>
+                <SelectItem value="user">我的记忆</SelectItem>
+                <SelectItem value="biz_role">角色共享</SelectItem>
+                <SelectItem value="skill_comment">技能备注</SelectItem>
+              </FilterSelect>
+              {/* SKILL_FILTER_ALL 是 ""，FilterSelect 负责把它和下拉里的 FILTER_ALL 互相映射。 */}
+              <FilterSelect
                 value={skillFilter}
-                onChange={(e) => {
-                  setSkillFilter(e.target.value)
+                onValueChange={(value) => {
+                  setSkillFilter(value)
                   setPage(0)
                 }}
-                className="rounded-lg border border-border/80 bg-card px-3 py-2 text-sm text-foreground focus:border-ring focus:outline-none"
               >
-                <option value={SKILL_FILTER_ALL}>全部来源</option>
-                <option value={SKILL_FILTER_GENERAL}>通用记忆</option>
+                <SelectItem value={FILTER_ALL}>全部来源</SelectItem>
+                <SelectItem value={SKILL_FILTER_GENERAL}>通用记忆</SelectItem>
                 {skillNames.map((name) => (
-                  <option key={name} value={name}>
+                  <SelectItem key={name} value={name}>
                     {name}
-                  </option>
+                  </SelectItem>
                 ))}
-              </select>
-              <select
+              </FilterSelect>
+              <FilterSelect
                 value={statusFilter}
-                onChange={(e) => {
-                  setStatusFilter(e.target.value)
+                onValueChange={(value) => {
+                  setStatusFilter(value)
                   setPage(0)
                 }}
-                className="rounded-lg border border-border/80 bg-card px-3 py-2 text-sm text-foreground focus:border-ring focus:outline-none"
               >
-                <option value="">全部状态</option>
-                <option value="active">启用中</option>
-                <option value="disabled">已停用</option>
-              </select>
+                <SelectItem value={FILTER_ALL}>全部状态</SelectItem>
+                <SelectItem value="active">启用中</SelectItem>
+                <SelectItem value="disabled">已停用</SelectItem>
+              </FilterSelect>
             </div>
 
             {/* Batch actions */}
@@ -466,30 +414,30 @@ export function MemoriesPage() {
               <div className="mb-4 flex items-center gap-2 rounded-lg border border-border/80 bg-card px-4 py-2">
                 <span className="text-sm text-muted-foreground">已选 {selectedIds.size} 条</span>
                 <div className="ml-auto flex gap-2">
-                  <button
+                  <Button
                     type="button"
                     onClick={() => batchMutation.mutate({ action: "disable" })}
                     disabled={batchMutation.isPending}
                     className="rounded-md bg-secondary px-3 py-1 text-xs text-secondary-foreground transition hover:bg-accent"
                   >
                     停用
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
                     onClick={() => batchMutation.mutate({ action: "enable" })}
                     disabled={batchMutation.isPending}
                     className="rounded-md bg-secondary px-3 py-1 text-xs text-secondary-foreground transition hover:bg-accent"
                   >
                     启用
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
                     onClick={() => setPendingDelete({ kind: "batch", count: selectedIds.size })}
                     disabled={batchMutation.isPending}
                     className="rounded-md px-3 py-1 text-xs bg-[hsl(var(--swf-danger))] text-[hsl(var(--swf-on-semantic))] transition-colors duration-[120ms] ease-out hover:opacity-90"
                   >
                     删除
-                  </button>
+                  </Button>
                 </div>
               </div>
             )}
@@ -566,16 +514,20 @@ export function MemoriesPage() {
                                 <p className="text-xs text-[hsl(var(--swf-danger))]">{editContentError}</p>
                               )}
                               <div className="flex flex-wrap items-center gap-2">
-                                <select
+                                <Select
                                   value={editType}
-                                  onChange={(e) =>
-                                    setEditType(e.target.value as "feedback" | "experience")
+                                  onValueChange={(value) =>
+                                    setEditType(value as "feedback" | "experience")
                                   }
-                                  className="rounded-md border border-border bg-muted px-2 py-1.5 text-xs text-foreground"
                                 >
-                                  <option value="feedback">用户反馈</option>
-                                  <option value="experience">试错经验</option>
-                                </select>
+                                  <SelectTrigger className="!h-[30px] rounded-md border-border bg-muted px-2 text-xs text-foreground dark:bg-muted dark:hover:bg-muted">
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    <SelectItem value="feedback">用户反馈</SelectItem>
+                                    <SelectItem value="experience">试错经验</SelectItem>
+                                  </SelectContent>
+                                </Select>
                                 <input
                                   type="text"
                                   placeholder="关联技能（留空为通用经验）"
@@ -726,60 +678,12 @@ export function MemoriesPage() {
 
         <MemoryCreateDialog open={createOpen} onOpenChange={setCreateOpen} onCreated={invalidate} />
 
-        <AlertDialog.Root
-          open={pendingDelete !== null}
-          onOpenChange={(open) => {
-            if (!open && !deletePending) setPendingDelete(null)
-          }}
-        >
-          <AlertDialog.Portal>
-            <AlertDialog.Overlay className="fixed inset-0 z-[70] bg-black/35 backdrop-blur-[1px] data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0" />
-            <AlertDialog.Content
-              onEscapeKeyDown={(event) => {
-                if (deletePending) event.preventDefault()
-              }}
-              className="fixed left-1/2 top-1/2 z-[71] max-h-[calc(100vh-2rem)] w-[calc(100%_-_2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-[12px] border border-border bg-background p-6 shadow-[var(--swf-shadow-overlay)] focus:outline-none data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95"
-            >
-              <AlertDialog.Title className="text-lg font-semibold text-foreground">
-                {pendingDelete?.kind === "batch"
-                  ? `删除选中的 ${pendingDelete.count} 条记忆？`
-                  : "删除这条记忆？"}
-              </AlertDialog.Title>
-              <AlertDialog.Description className="mt-3 text-sm leading-6 text-muted-foreground">
-                删除后无法恢复，智能体也不会再参考它。只是暂时不想让它生效的话，用「停用」。
-              </AlertDialog.Description>
-              {pendingDelete?.kind === "single" && (
-                <p className="mt-4 max-h-32 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-muted px-3 py-2 text-sm leading-6 text-foreground">
-                  {pendingDelete.memory.content}
-                </p>
-              )}
-              <div className="mt-6 flex justify-end gap-2">
-                <AlertDialog.Cancel asChild>
-                  <button
-                    type="button"
-                    disabled={deletePending}
-                    className="inline-flex h-9 items-center rounded-[8px] border border-border px-4 text-sm font-semibold transition hover:bg-accent disabled:opacity-50"
-                  >
-                    取消
-                  </button>
-                </AlertDialog.Cancel>
-                <button
-                  type="button"
-                  disabled={deletePending}
-                  onClick={confirmDelete}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-[8px] bg-[hsl(var(--swf-danger))] px-4 text-sm font-semibold text-[hsl(var(--swf-on-semantic))] transition hover:opacity-90 disabled:opacity-50"
-                >
-                  {deletePending ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Trash2 className="h-3.5 w-3.5" />
-                  )}
-                  {deletePending ? "删除中" : "删除"}
-                </button>
-              </div>
-            </AlertDialog.Content>
-          </AlertDialog.Portal>
-        </AlertDialog.Root>
+        <DeleteMemoryDialog
+          pendingDelete={pendingDelete}
+          deletePending={deletePending}
+          onDismiss={() => setPendingDelete(null)}
+          onConfirm={confirmDelete}
+        />
       </div>
     </div>
   )

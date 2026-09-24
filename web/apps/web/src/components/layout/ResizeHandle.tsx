@@ -6,13 +6,10 @@ import {
   type PanelImperativeHandle,
   ResizableSeparator,
 } from "@blade-hq/ui/composites/resizable"
-import { PanelResizeHandle } from "react-resizable-panels"
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
-import type { ComponentProps, RefObject } from "react"
+import { useCallback, useLayoutEffect, useRef, useState } from "react"
+import type { ComponentProps } from "react"
 
-type ResizeHandleProps = ComponentProps<typeof PanelResizeHandle>
-
-// 计数而不是布尔：两个 PanelGroup 可能同时在拖，一个松开不能摘掉另一个的保护。
+// 计数而不是布尔：两个分栏可能同时在拖，一个松开不能摘掉另一个的保护。
 let activeDragCount = 0
 
 /**
@@ -27,66 +24,12 @@ export function setPanelResizeDragging(isDragging: boolean) {
 }
 
 /**
- * react-resizable-panels 在把手 disabled 变化或卸载时只反注册，不补发
- * onDragging(false)（库源码 PanelResizeHandle 的 effect cleanup）。面板拖到
- * collapsedSize 时调用方常常立刻把 disabled 切成 true，这就漏掉配对的 false：
- * 计数只增不减，遮罩永远不摘，整个页面再也点不动。这里兜底释放，并同步通知
- * 调用方自己的 onDragging(false)——调用方常把它接在自己的 resizing 状态上
- * （如 AppShell 的 isRightPanelResizing），不通知的话那边也会卡在拖拽态。
- */
-function releaseIfDragging(
-  isDraggingRef: RefObject<boolean>,
-  onDraggingRef: RefObject<((isDragging: boolean) => void) | undefined>,
-) {
-  if (isDraggingRef.current) {
-    isDraggingRef.current = false
-    setPanelResizeDragging(false)
-    onDraggingRef.current?.(false)
-  }
-}
-
-/**
- * 面板之间的宽度/高度把手，统一的视觉见 app.css 里的 `resize-line`：
- * 静止 1px 细线，鼠标靠近变成 3px 深色粗线，拖动时更深。
+ * 面板之间的宽度/高度把手（`@blade-hq/ui` Resizable），统一的视觉见 app.css 里的 `resize-line`：
+ * 静止 1px 细线，鼠标靠近变成 3px 深色粗线，拖动时更深。拖拽期间接入全站拖拽遮罩。
  *
- * 竖线还是横线由 `react-resizable-panels` 按所在面板组的方向自己标注，不用传参。
- * 禁用时收成 0 宽并让开鼠标，这样折叠的面板旁边不会留一条拖不动的线。
- */
-export function ResizeHandle({ className, disabled, onDragging, ...rest }: ResizeHandleProps) {
-  const isDraggingRef = useRef(false)
-  // 用 ref 拿最新回调，避免把内联箭头函数放进 effect 依赖导致每次渲染都重跑。
-  const onDraggingRef = useRef(onDragging)
-  onDraggingRef.current = onDragging
-
-  useEffect(() => {
-    if (disabled) releaseIfDragging(isDraggingRef, onDraggingRef)
-  }, [disabled])
-
-  useEffect(() => {
-    return () => releaseIfDragging(isDraggingRef, onDraggingRef)
-  }, [])
-
-  return (
-    <PanelResizeHandle
-      {...rest}
-      disabled={disabled}
-      onDragging={(isDragging) => {
-        // 幂等：库正常送达的 false 和上面的兜底释放只会有一个真正改动计数。
-        if (isDragging === isDraggingRef.current) return
-        isDraggingRef.current = isDragging
-        setPanelResizeDragging(isDragging)
-        onDragging?.(isDragging)
-      }}
-      className={cn(disabled ? "pointer-events-none w-0" : "resize-line", className)}
-    />
-  )
-}
-
-/**
- * `@blade-hq/ui` Resizable（react-resizable-panels v4）的把手，外观与拖拽遮罩同 `ResizeHandle`。
- * 各页面从 v2 迁到 v4 期间两者并存；v2 依赖移除时（#3065）`ResizeHandle` 一并删除。
- *
- * v4 把手的横竖由库写在元素上的 `aria-orientation` 标出，`resize-line` 的 v4 选择器见 app.css。
+ * 横竖由库写在元素上的 `aria-orientation` 标出，不用传参。禁用时收成 0 宽并让开鼠标，
+ * 这样折叠的面板旁边不会留一条拖不动的线。卸载或禁用时仍在拖动，`ResizableSeparator`
+ * 会补发一次「拖拽结束」，遮罩计数不会卡住。
  */
 export function PanelSeparator({
   className,

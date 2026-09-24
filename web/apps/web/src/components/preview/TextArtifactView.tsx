@@ -48,7 +48,7 @@ function CodeArtifactPreview({
   return (
     <Suspense
       fallback={
-        <div className="flex h-full items-center justify-center text-xs text-[hsl(var(--muted-foreground))]">
+        <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
           加载中...
         </div>
       }
@@ -271,7 +271,7 @@ export function TextArtifactView({
 
   // 图标按钮 + title 提示：窄面板下不再折行堆叠；行高压缩保持单行。
   const previewActionButtonClass =
-    "grid h-7 w-7 place-items-center rounded-md text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-40"
+    "grid h-7 w-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
 
   const headerActions = (
     <>
@@ -295,7 +295,7 @@ export function TextArtifactView({
         className={
           // 编辑中：同一支笔高亮显示（斜杠笔会被误读成"禁止编辑"）。
           state.isEditing
-            ? "grid h-7 w-7 place-items-center rounded-md bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))] transition-colors hover:bg-[hsl(var(--primary))]/15"
+            ? "grid h-7 w-7 place-items-center rounded-md bg-primary/10 text-primary transition-colors hover:bg-primary/15"
             : previewActionButtonClass
         }
       >
@@ -309,7 +309,7 @@ export function TextArtifactView({
         aria-label="保存"
         className={
           state.isDirty
-            ? "grid h-7 w-7 place-items-center rounded-md bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+            ? "grid h-7 w-7 place-items-center rounded-md bg-primary text-primary-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
             : previewActionButtonClass
         }
       >
@@ -333,7 +333,7 @@ export function TextArtifactView({
   )
 
   return (
-    <div ref={editorContainerRef} className="relative flex h-full min-h-0 flex-col bg-[hsl(var(--background))]">
+    <div ref={editorContainerRef} className="relative flex h-full min-h-0 flex-col bg-background">
       <CollabEditor
         content={currentContent}
         onChange={handleContentChange}

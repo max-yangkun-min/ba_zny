@@ -7,6 +7,12 @@ import {
 } from "@/agent"
 import { MEMORIES_ROUTE } from "@/agent/routes"
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@blade-hq/ui/composites/dropdown-menu"
+import {
   BookMarked,
   ChevronDown,
   LogOut,
@@ -14,8 +20,12 @@ import {
   Settings,
   Sun,
 } from "lucide-react"
-import { useEffect, useRef, useState } from "react"
+import { useState } from "react"
 import { useLocation } from "wouter"
+
+// 覆盖 shadcn 菜单项默认的紧凑样式，保持原来的整行菜单外观（14px 图标、11px 文字、悬停底色）。
+const MENU_ITEM_CLASS =
+  "gap-2 rounded-none px-3 py-2 text-[11px] focus:bg-accent [&_svg:not([class*='size-'])]:size-3.5"
 
 interface HeaderActionsProps {
   className?: string
@@ -39,121 +49,75 @@ export function HeaderActions({
   const [, navigate] = useLocation()
   const [menuOpen, setMenuOpen] = useState(false)
   const { openSettings } = useSettingsDialog()
-  const menuRef = useRef<HTMLDivElement>(null)
   const userDisplayName = displayName?.trim() || "未登录"
   const rawRoleLabel = bizRoleName?.trim() || null
   const roleLabel = rawRoleLabel === "默认角色" ? null : rawRoleLabel
   const initial = userDisplayName.charAt(0).toUpperCase() || "U"
 
-  useEffect(() => {
-    if (!menuOpen) return
-    const closeOnPointerDown = (event: PointerEvent) => {
-      if (!menuRef.current?.contains(event.target as Node)) {
-        setMenuOpen(false)
-      }
-    }
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setMenuOpen(false)
-      }
-    }
-    window.addEventListener("pointerdown", closeOnPointerDown)
-    window.addEventListener("keydown", closeOnEscape)
-    return () => {
-      window.removeEventListener("pointerdown", closeOnPointerDown)
-      window.removeEventListener("keydown", closeOnEscape)
-    }
-  }, [menuOpen])
-
   return (
     <>
-      <div ref={menuRef} className={cn("relative flex items-center gap-2", className)}>
-        <button
-          type="button"
-          onClick={() => setMenuOpen((current) => !current)}
-          className="inline-flex h-8 items-center gap-2 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] pl-1 pr-2.5 text-[12px] text-[hsl(var(--foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:bg-[hsl(var(--accent))]"
-          aria-haspopup="menu"
-          aria-expanded={menuOpen}
-          title="用户菜单"
-        >
-          {avatarUrl ? (
-            <img
-              src={avatarUrl}
-              alt={userDisplayName}
-              className="h-6 w-6 rounded-full object-cover"
-              referrerPolicy="no-referrer"
-            />
-          ) : (
-            <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[hsl(var(--primary))/0.12] text-[11px] font-medium text-[hsl(var(--primary))]">
-              {initial}
-            </span>
-          )}
-          <span className="max-w-24 truncate font-mono max-[520px]:hidden">{userDisplayName}</span>
-          {roleLabel ? (
-            <span className="max-w-20 truncate rounded-full bg-[hsl(var(--accent))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))] max-[640px]:hidden">
-              {roleLabel}
-            </span>
-          ) : null}
-          <ChevronDown size={14} className="text-[hsl(var(--muted-foreground))]" />
-        </button>
-
-        {menuOpen && (
-          <div
-            role="menu"
-            className="absolute right-0 top-[calc(100%+8px)] z-40 min-w-40 overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 text-[11px] text-[hsl(var(--popover-foreground))] shadow-[var(--swf-shadow-overlay)]"
-          >
+      <div className={cn("relative flex items-center gap-2", className)}>
+        <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+          <DropdownMenuTrigger asChild>
             <button
               type="button"
-              onClick={() => {
-                setMenuOpen(false)
-                openSettings()
-              }}
-              className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
-              role="menuitem"
+              className="inline-flex h-8 items-center gap-2 rounded-full border border-border bg-card pl-1 pr-2.5 text-[12px] text-foreground transition-colors hover:border-ring hover:bg-accent"
+              title="用户菜单"
             >
+              {avatarUrl ? (
+                <img
+                  src={avatarUrl}
+                  alt={userDisplayName}
+                  className="h-6 w-6 rounded-full object-cover"
+                  referrerPolicy="no-referrer"
+                />
+              ) : (
+                <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[hsl(var(--primary))/0.12] text-[11px] font-medium text-primary">
+                  {initial}
+                </span>
+              )}
+              <span className="max-w-24 truncate font-mono max-[520px]:hidden">{userDisplayName}</span>
+              {roleLabel ? (
+                <span className="max-w-20 truncate rounded-full bg-accent px-1.5 py-0.5 text-[10px] text-muted-foreground max-[640px]:hidden">
+                  {roleLabel}
+                </span>
+              ) : null}
+              <ChevronDown size={14} className="text-muted-foreground" />
+            </button>
+          </DropdownMenuTrigger>
+
+          <DropdownMenuContent
+            align="end"
+            sideOffset={8}
+            className="w-auto min-w-40 overflow-hidden rounded-lg border border-border bg-popover p-0 py-1 text-[11px] text-popover-foreground shadow-[var(--swf-shadow-overlay)] ring-0"
+          >
+            <DropdownMenuItem onSelect={() => openSettings()} className={MENU_ITEM_CLASS}>
               <Settings size={14} />
               设置
-            </button>
+            </DropdownMenuItem>
             {memoryEnabled && (
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuOpen(false)
-                  navigate(MEMORIES_ROUTE)
-                }}
-                className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
-                role="menuitem"
-              >
+              <DropdownMenuItem onSelect={() => navigate(MEMORIES_ROUTE)} className={MENU_ITEM_CLASS}>
                 <BookMarked size={14} />
                 我的记忆
-              </button>
+              </DropdownMenuItem>
             )}
-            <button
-              type="button"
-              onClick={() => {
-                setTheme(effectiveTheme === "dark" ? "light" : "dark")
-                setMenuOpen(false)
-              }}
-              className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
-              role="menuitem"
+            <DropdownMenuItem
+              onSelect={() => setTheme(effectiveTheme === "dark" ? "light" : "dark")}
+              className={MENU_ITEM_CLASS}
             >
               {effectiveTheme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
               {effectiveTheme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMenuOpen(false)
-                onLogout()
-              }}
-              className="flex w-full items-center gap-2 px-3 py-2 text-left text-[hsl(var(--destructive))] transition-colors hover:bg-[hsl(var(--accent))]"
-              role="menuitem"
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              variant="destructive"
+              onSelect={() => onLogout()}
+              className={cn(MENU_ITEM_CLASS, "text-destructive data-[variant=destructive]:focus:bg-accent dark:data-[variant=destructive]:focus:bg-accent")}
             >
               <LogOut size={14} />
               退出登录
-            </button>
-          </div>
-        )}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
     </>
   )

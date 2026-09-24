@@ -68,14 +68,14 @@ export function MonacoCodeView({
 
   if (!content.trim()) {
     return (
-      <div className="flex min-h-full items-start p-4 text-sm text-[hsl(var(--muted-foreground))]">
+      <div className="flex min-h-full items-start p-4 text-sm text-muted-foreground">
         {placeholder}
       </div>
     )
   }
 
   return (
-    <div className="h-full min-h-0 bg-[hsl(var(--background))]">
+    <div className="h-full min-h-0 bg-background">
       <Editor
         path={filePath}
         language={language}
@@ -93,7 +93,7 @@ export function MonacoCodeView({
             : OPTIONS
         }
         loading={
-          <div className="flex h-full items-center justify-center text-xs text-[hsl(var(--muted-foreground))]">
+          <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
             加载中...
           </div>
         }

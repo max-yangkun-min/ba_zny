@@ -1,6 +1,14 @@
 import { memoriesApi } from "@/agent"
 import { MEMORY_CONTENT_MAX_LENGTH } from "@/components/memory/constants"
+import { Button } from "@blade-hq/ui/composites/button"
 import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@blade-hq/ui/composites/select"
 import { useMutation } from "@tanstack/react-query"
 import { Loader2, X } from "lucide-react"
 import { useState } from "react"
@@ -12,6 +20,10 @@ interface MemoryCreateDialogProps {
 }
 
 type MemoryScope = "user" | "biz_role" | "skill_comment"
+
+// 与同弹窗里的输入框同尺寸：38px 高、圆角、卡片底，聚焦只变边框色。
+const SELECT_TRIGGER_CLASS =
+  "!h-[38px] w-full rounded-lg border-border bg-card px-3 text-sm text-foreground focus:border-ring focus-visible:ring-0 dark:bg-card dark:hover:bg-card"
 
 export function MemoryCreateDialog({
   open,
@@ -96,15 +108,15 @@ export function MemoryCreateDialog({
         onEscapeKeyDown={(event) => event.preventDefault()}
         onPointerDownOutside={(event) => event.preventDefault()}
       >
-        <div className="flex shrink-0 items-center justify-between border-b border-[hsl(var(--border))] px-4 py-3">
-          <DialogTitle className="font-mono text-sm font-semibold text-[hsl(var(--foreground))]">
+        <div className="flex shrink-0 items-center justify-between border-b border-border px-4 py-3">
+          <DialogTitle className="font-mono text-sm font-semibold text-foreground">
             新增记忆
           </DialogTitle>
           <button
             type="button"
             onClick={closeDialog}
             disabled={mutation.isPending}
-            className="rounded-md p-1.5 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:opacity-50"
+            className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
             aria-label="关闭新增记忆弹窗"
           >
             <X size={14} />
@@ -115,7 +127,7 @@ export function MemoryCreateDialog({
           <div className="space-y-2">
             <label
               htmlFor="memory-content-input"
-              className="block text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]"
+              className="block text-[11px] font-medium tracking-wide text-muted-foreground"
             >
               内容
             </label>
@@ -132,18 +144,18 @@ export function MemoryCreateDialog({
               rows={4}
               maxLength={MEMORY_CONTENT_MAX_LENGTH + 1}
               placeholder="例如：所有 PPT 默认使用蓝白配色"
-              className="w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-sm text-[hsl(var(--foreground))] placeholder:text-[hsl(var(--muted-foreground))] outline-none transition-colors focus:border-[hsl(var(--ring))]"
+              className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground outline-none transition-colors focus:border-ring"
               disabled={mutation.isPending}
             />
             <div className="flex items-center justify-between text-xs">
-              <span className="text-[hsl(var(--muted-foreground))]">
+              <span className="text-muted-foreground">
                 简明扼要描述你希望 Agent 记住的偏好或经验
               </span>
               <span
                 className={
                   content.length > MEMORY_CONTENT_MAX_LENGTH
                     ? "text-[hsl(var(--swf-danger))]"
-                    : "text-[hsl(var(--muted-foreground))]"
+                    : "text-muted-foreground"
                 }
               >
                 {content.length}/{MEMORY_CONTENT_MAX_LENGTH}
@@ -157,47 +169,53 @@ export function MemoryCreateDialog({
           <div className="space-y-2">
             <label
               htmlFor="memory-type-select"
-              className="block text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]"
+              className="block text-[11px] font-medium tracking-wide text-muted-foreground"
             >
               类型
             </label>
-            <select
-              id="memory-type-select"
+            <Select
               value={type}
-              onChange={(e) => setType(e.target.value as "feedback" | "experience")}
+              onValueChange={(value) => setType(value as "feedback" | "experience")}
               disabled={mutation.isPending}
-              className="w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none transition-colors focus:border-[hsl(var(--ring))]"
             >
-              <option value="feedback">用户反馈（偏好、约束）</option>
-              <option value="experience">试错经验（实践总结）</option>
-            </select>
+              <SelectTrigger id="memory-type-select" className={SELECT_TRIGGER_CLASS}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="feedback">用户反馈（偏好、约束）</SelectItem>
+                <SelectItem value="experience">试错经验（实践总结）</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
 
           <div className="space-y-2">
             <label
               htmlFor="memory-scope-select"
-              className="block text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]"
+              className="block text-[11px] font-medium tracking-wide text-muted-foreground"
             >
               归属
             </label>
-            <select
-              id="memory-scope-select"
+            <Select
               value={scope}
-              onChange={(e) => setScope(e.target.value as MemoryScope)}
+              onValueChange={(value) => setScope(value as MemoryScope)}
               disabled={mutation.isPending}
-              className="w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none transition-colors focus:border-[hsl(var(--ring))]"
             >
-              <option value="user">我的记忆</option>
-              <option value="biz_role">业务角色共享记忆</option>
-              <option value="skill_comment">Skill Comment</option>
-            </select>
+              <SelectTrigger id="memory-scope-select" className={SELECT_TRIGGER_CLASS}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="user">我的记忆</SelectItem>
+                <SelectItem value="biz_role">业务角色共享记忆</SelectItem>
+                <SelectItem value="skill_comment">Skill Comment</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
 
           {scope !== "user" && (
             <div className="space-y-2">
               <label
                 htmlFor="memory-owner-input"
-                className="block text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]"
+                className="block text-[11px] font-medium tracking-wide text-muted-foreground"
               >
                 {scope === "biz_role" ? "业务角色标识" : "Skill 标识"}
               </label>
@@ -213,7 +231,7 @@ export function MemoryCreateDialog({
                     : "例如：dev"
                 }
                 disabled={mutation.isPending}
-                className="w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-sm text-[hsl(var(--foreground))] placeholder:text-[hsl(var(--muted-foreground))] outline-none transition-colors focus:border-[hsl(var(--ring))]"
+                className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground outline-none transition-colors focus:border-ring"
               />
             </div>
           )}
@@ -221,7 +239,7 @@ export function MemoryCreateDialog({
           <div className="space-y-2">
             <label
               htmlFor="memory-topic-input"
-              className="block text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]"
+              className="block text-[11px] font-medium tracking-wide text-muted-foreground"
             >
               主题（可选）
             </label>
@@ -233,7 +251,7 @@ export function MemoryCreateDialog({
               maxLength={255}
               placeholder="例如：prd_structure"
               disabled={mutation.isPending}
-              className="w-full rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-sm text-[hsl(var(--foreground))] placeholder:text-[hsl(var(--muted-foreground))] outline-none transition-colors focus:border-[hsl(var(--ring))]"
+              className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground outline-none transition-colors focus:border-ring"
             />
           </div>
 
@@ -245,24 +263,24 @@ export function MemoryCreateDialog({
           {ownerError && <p className="text-xs text-[hsl(var(--swf-danger))]">{ownerError}</p>}
         </div>
 
-        <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[hsl(var(--border))] px-4 py-3">
-          <button
+        <div className="flex shrink-0 items-center justify-end gap-2 border-t border-border px-4 py-3">
+          <Button
             type="button"
             onClick={closeDialog}
             disabled={mutation.isPending}
-            className="rounded-md px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
+            className="rounded-md px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
           >
             取消
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
             onClick={submit}
             disabled={!!contentError || !!ownerError || mutation.isPending}
-            className="inline-flex items-center gap-1.5 rounded-md bg-[hsl(var(--primary))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--primary-foreground))] transition-colors hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {mutation.isPending && <Loader2 className="h-3 w-3 animate-spin" />}
             保存
-          </button>
+          </Button>
         </div>
       </DialogContent>
     </Dialog>

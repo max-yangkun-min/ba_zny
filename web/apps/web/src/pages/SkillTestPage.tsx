@@ -6,18 +6,20 @@ import {
 } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import { Share2 } from "lucide-react"
-import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useEffect, useState } from "react"
+import { toast } from "sonner"
 import { useLocation } from "wouter"
 import {
-  type ImperativePanelHandle,
-  Panel,
-  PanelGroup,
-} from "react-resizable-panels"
-import { ResizeHandle } from "@/components/layout/ResizeHandle"
+  ResizablePanel,
+  ResizablePanelGroup,
+} from "@blade-hq/ui/composites/resizable"
+import { PanelSeparator, useCollapsiblePanel } from "@/components/layout/ResizeHandle"
 import { FileTree } from "../components/workspace/FileTree"
 import { RightPanel } from "../components/layout/RightPanel"
 import { CenterPanel } from "../components/layout/CenterPanel"
 import { queryKeys } from "@/lib/query-keys"
+
+const RIGHT_PANEL_ID = "skill-test-right"
 
 export function SkillTestPage() {
   const [, setLocation] = useLocation()
@@ -30,13 +32,13 @@ export function SkillTestPage() {
 
   if (!sourceSessionId || !testSessionId) {
     return (
-      <div className="flex h-screen items-center justify-center bg-[hsl(var(--background))]">
+      <div className="flex h-screen items-center justify-center bg-background">
         <div className="text-center">
           <p className="text-lg font-medium mb-4">缺少技能测试会话参数</p>
           <button
             type="button"
             onClick={() => setLocation("/chat")}
-            className="rounded px-4 py-2 bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-colors duration-[120ms] ease-out hover:bg-[hsl(var(--swf-primary-hover))]"
+            className="rounded px-4 py-2 bg-primary text-primary-foreground transition-colors duration-[120ms] ease-out hover:bg-[hsl(var(--swf-primary-hover))]"
           >
             返回首页
           </button>
@@ -68,18 +70,13 @@ export function SkillTestPage() {
 
   const rightPanelCollapsed = useUiStore((s) => s.rightPanelCollapsed)
   const setRightPanelCollapsed = useUiStore((s) => s.setRightPanelCollapsed)
-  const rightPanelRef = useRef<ImperativePanelHandle | null>(null)
   const [isRightPanelResizing, setIsRightPanelResizing] = useState(false)
   // 面板常驻挂载，用折叠代替条件卸载才有过渡可言——跟 AppShell.tsx 右侧面板同一个修法。
-  useLayoutEffect(() => {
-    const panel = rightPanelRef.current
-    if (!panel) return
-    if (rightPanelCollapsed) {
-      panel.collapse()
-    } else {
-      panel.expand()
-    }
-  }, [rightPanelCollapsed])
+  const rightPanel = useCollapsiblePanel({
+    panelId: RIGHT_PANEL_ID,
+    open: !rightPanelCollapsed,
+    onOpenChange: (open) => setRightPanelCollapsed(!open),
+  })
 
   const handleShare = () => {
     const fullUrl = `${window.location.origin}/skill_test/?source_session_id=${encodeURIComponent(sourceSessionId)}&session_id=${encodeURIComponent(testSessionId)}`
@@ -99,14 +96,14 @@ export function SkillTestPage() {
       window.location.reload()
     } catch (error) {
       console.error("Failed to reset test session:", error)
-      alert("Failed to reset test session")
+      toast.error("Failed to reset test session")
     }
   }
 
   // In embed mode, only show center panel
   if (embedMode) {
     return (
-      <div className="flex h-screen flex-col bg-[hsl(var(--background))]">
+      <div className="flex h-screen flex-col bg-background">
         <SkillTestHeader
           sourceSessionId={sourceSessionId}
           testSessionId={testSessionId}
@@ -123,7 +120,7 @@ export function SkillTestPage() {
   }
 
   return (
-    <div className="flex h-screen flex-col bg-[hsl(var(--background))]">
+    <div className="flex h-screen flex-col bg-background">
       <div className="min-h-0 flex-1">
         <SkillTestHeader
           sourceSessionId={sourceSessionId}
@@ -131,32 +128,42 @@ export function SkillTestPage() {
           skillName={skillName}
           onReset={handleReset}
         />
-        <PanelGroup direction="horizontal" className="h-full">
-          <Panel defaultSize={20} minSize={16} collapsedSize={0} collapsible>
-            <SkillTestLeftPanel testSessionId={testSessionId} sourceSessionId={sourceSessionId} />
-          </Panel>
-          <ResizeHandle />
-          <Panel defaultSize={55} minSize={28}>
-            <CenterPanel chatInputLabel="技能测试对话输入框" />
-          </Panel>
-          <ResizeHandle
-            disabled={rightPanelCollapsed}
-            tabIndex={rightPanelCollapsed ? -1 : 0}
-            onDragging={setIsRightPanelResizing}
-          />
-          <Panel
-            ref={rightPanelRef}
-            className={isRightPanelResizing ? undefined : "motion-panel"}
-            defaultSize={25}
-            minSize={24}
+        <ResizablePanelGroup
+          orientation="horizontal"
+          className="h-full"
+          onLayoutChanged={rightPanel.onLayoutChanged}
+        >
+          <ResizablePanel
+            style={{ overflow: "hidden" }}
+            defaultSize="20%"
+            minSize="16%"
             collapsedSize={0}
             collapsible
-            onCollapse={() => setRightPanelCollapsed(true)}
-            onExpand={() => setRightPanelCollapsed(false)}
+          >
+            <SkillTestLeftPanel testSessionId={testSessionId} sourceSessionId={sourceSessionId} />
+          </ResizablePanel>
+          <PanelSeparator disableDoubleClick />
+          <ResizablePanel style={{ overflow: "hidden" }} defaultSize="55%" minSize="28%">
+            <CenterPanel chatInputLabel="技能测试对话输入框" />
+          </ResizablePanel>
+          <PanelSeparator
+            disableDoubleClick
+            disabled={rightPanelCollapsed}
+            onDragging={setIsRightPanelResizing}
+          />
+          <ResizablePanel
+            id={RIGHT_PANEL_ID}
+            panelRef={rightPanel.panelRef}
+            data-motion-panel={isRightPanelResizing ? undefined : "true"}
+            style={{ overflow: "hidden" }}
+            defaultSize="25%"
+            minSize="24%"
+            collapsedSize={0}
+            collapsible
           >
             {rightPanelCollapsed ? null : <RightPanel />}
-          </Panel>
-        </PanelGroup>
+          </ResizablePanel>
+        </ResizablePanelGroup>
       </div>
     </div>
   )
@@ -178,11 +185,11 @@ function SkillTestHeader({
   onReset?: () => void
 }) {
   return (
-    <header className="border-b border-[hsl(var(--border))] px-6 py-4">
+    <header className="border-b border-border px-6 py-4">
       <div className="flex items-center justify-between">
         <div className="flex flex-col gap-0.5">
           <h1 className="text-sm font-semibold">测试 {skillName}</h1>
-          <p className="text-xs text-[hsl(var(--muted-foreground))]">
+          <p className="text-xs text-muted-foreground">
             测试 {sourceSessionId} 编写的 SKILL · 测试会话 {testSessionId}
           </p>
         </div>
@@ -191,7 +198,7 @@ function SkillTestHeader({
             <button
               type="button"
               onClick={onReset}
-              className="px-2 py-1 text-xs rounded text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))] transition-colors"
+              className="px-2 py-1 text-xs rounded text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
               title="Reset test session"
             >
               重新测试
@@ -201,7 +208,7 @@ function SkillTestHeader({
             <button
               type="button"
               onClick={onShare}
-              className="flex items-center gap-1 px-2 py-1 text-xs rounded text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))] transition-colors"
+              className="flex items-center gap-1 px-2 py-1 text-xs rounded text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
               title="Open in full window"
             >
               <Share2 size={14} />
@@ -222,10 +229,10 @@ function SkillTestLeftPanel({
   sourceSessionId: string
 }) {
   return (
-    <div className="flex h-full flex-col bg-[hsl(var(--card))]">
+    <div className="flex h-full flex-col bg-card">
       {/* 工作区 */}
       <div className="border-b px-3 py-3">
-        <div className="text-[10px] font-medium tracking-[0.18em] text-[hsl(var(--muted-foreground))] uppercase">
+        <div className="text-[10px] font-medium tracking-[0.18em] text-muted-foreground uppercase">
           工作区
         </div>
       </div>
@@ -235,7 +242,7 @@ function SkillTestLeftPanel({
 
       {/* SKILL 区 */}
       <div className="border-t border-b px-3 py-3">
-        <div className="text-[10px] font-medium tracking-[0.18em] text-[hsl(var(--muted-foreground))] uppercase">
+        <div className="text-[10px] font-medium tracking-[0.18em] text-muted-foreground uppercase">
           SKILL定义
         </div>
       </div>

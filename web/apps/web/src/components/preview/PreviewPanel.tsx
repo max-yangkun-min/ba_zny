@@ -1,5 +1,6 @@
 import type { PreviewTarget } from "@/agent"
 import { useUiStore } from "@/agent"
+import { Tabs, TabsList, TabsTrigger } from "@blade-hq/ui/composites/tabs"
 import { X } from "lucide-react"
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react"
 import { cn } from "../../lib/utils"
@@ -307,55 +308,53 @@ export function PreviewPanel({ artifacts, activeIndex, modeControlledByTabBar, h
 
   return (
     <div className="flex h-full flex-col">
-      {/* Tab bar */}
-      <div
+      {/* Tab bar：可关闭的文档页签。关闭按钮不能嵌在页签按钮里（按钮套按钮），所以和页签按钮
+          并排放在同一个外层里，绝对定位到页签右侧，页签按钮右边留出它的位置。 */}
+      <Tabs
+        value={activeIndex >= 0 ? String(activeIndex) : ""}
+        onValueChange={(value) => handleActivateArtifact(Number(value))}
         className={cn(
-          "flex items-center overflow-x-auto border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))/0.3] pr-1",
+          "flex items-center overflow-x-auto border-b border-border bg-[hsl(var(--muted))/0.3] pr-1",
           hideTabBar && "hidden",
         )}
       >
         {artifacts.length > 0 ? (
-          artifacts.map((art, i) => (
-            <div
-              key={`${art.key ?? art.title ?? "tab"}-${i}`}
-              role="tab"
-              tabIndex={0}
-              onClick={() => handleActivateArtifact(i)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") handleActivateArtifact(i)
-              }}
-              className={cn(
-                "group relative flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap px-2.5 py-2 text-xs font-medium transition-colors",
-                i === activeIndex
-                  ? "bg-[hsl(var(--background))] text-[hsl(var(--foreground))]"
-                  : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]",
-              )}
-            >
-              <span className="min-w-0 max-w-[130px] truncate">{tabTitles[i]}</span>
-              {unreadArtifactKeys.includes(getArtifactId(art)) ? (
-                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[hsl(var(--foreground))]" />
-              ) : null}
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  closeArtifactWithState(i)
-                }}
-                className="-mr-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded text-[hsl(var(--muted-foreground))] opacity-0 transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))] focus:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] group-hover:opacity-100"
-                aria-label="关闭预览"
-                title="关闭预览"
-              >
-                <X size={11} />
-              </button>
-              {i === activeIndex ? (
-                <span className="absolute inset-x-0 bottom-0 h-0.5 bg-[hsl(var(--primary))]" />
-              ) : null}
-            </div>
-          ))
+          <TabsList className="flex">
+            {artifacts.map((art, i) => (
+              <div key={`${art.key ?? art.title ?? "tab"}-${i}`} className="group relative flex shrink-0">
+                <TabsTrigger
+                  value={String(i)}
+                  className={cn(
+                    "preview-doc-tab flex cursor-pointer items-center gap-1.5 whitespace-nowrap py-2 pr-[30px] pl-2.5 text-xs font-medium transition-colors",
+                    i === activeIndex
+                      ? "bg-background text-foreground"
+                      : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                  )}
+                >
+                  <span className="min-w-0 max-w-[130px] truncate">{tabTitles[i]}</span>
+                  {unreadArtifactKeys.includes(getArtifactId(art)) ? (
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-foreground" />
+                  ) : null}
+                  {i === activeIndex ? (
+                    <span className="absolute inset-x-0 bottom-0 h-0.5 bg-primary" />
+                  ) : null}
+                </TabsTrigger>
+                <button
+                  type="button"
+                  onClick={() => closeArtifactWithState(i)}
+                  className="preview-doc-tab-close absolute top-1/2 right-2 flex h-4 w-4 shrink-0 -translate-y-1/2 items-center justify-center rounded text-muted-foreground opacity-0 transition-colors hover:bg-muted hover:text-foreground focus:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover:opacity-100"
+                  aria-label="关闭预览"
+                  title="关闭预览"
+                >
+                  <X size={11} />
+                </button>
+              </div>
+            ))}
+          </TabsList>
         ) : (
-          <div className="px-2.5 py-2 text-xs text-[hsl(var(--muted-foreground))]">暂无预览</div>
+          <div className="px-2.5 py-2 text-xs text-muted-foreground">暂无预览</div>
         )}
-      </div>
+      </Tabs>
       {/* Content */}
       <div className="relative min-h-0 flex-1">
         <div className="h-full overflow-auto">
@@ -369,7 +368,7 @@ export function PreviewPanel({ artifacts, activeIndex, modeControlledByTabBar, h
               compactLayout={compactLayout}
             />
           ) : (
-            <div className="flex h-full items-center justify-center px-6 text-sm text-[hsl(var(--muted-foreground))]">
+            <div className="flex h-full items-center justify-center px-6 text-sm text-muted-foreground">
               <p>暂无预览</p>
             </div>
           )}

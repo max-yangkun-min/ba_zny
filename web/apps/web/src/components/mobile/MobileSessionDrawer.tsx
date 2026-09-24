@@ -9,11 +9,18 @@ import {
 } from "@/agent"
 import { useQueryClient } from "@tanstack/react-query"
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
-import { Folder, Loader2, MessageSquarePlus, Plus, Settings, ShieldCheck, X } from "lucide-react"
+import { ChevronDown, Folder, Loader2, MessageSquarePlus, Plus, Settings, ShieldCheck, X } from "lucide-react"
 import { useNavEntries, type ResolvedNavTab } from "@/lib/nav-tabs"
 import { useEffect, useMemo, useState } from "react"
 import { useInView } from "react-intersection-observer"
-import { Dialog as DialogPrimitive } from "radix-ui"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@blade-hq/ui/composites/dropdown-menu"
+import { Sheet, SheetClose, SheetContent, SheetTitle } from "@blade-hq/ui/composites/sheet"
+import { MOBILE_SHEET_OVERLAY_CLASS } from "./mobile-sheet"
 import { toast } from "sonner"
 import { useLocation } from "wouter"
 import {
@@ -98,6 +105,25 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
     requestAnimationFrame(() => navigate(path))
   }
 
+  const moveSessionToGroup = async (sessionId: string, target: string) => {
+    if (movingSessionIds.has(sessionId)) return
+    setMovingSessionIds((current) => new Set(current).add(sessionId))
+    try {
+      const updated = await sessionsApi.updateSession(sessionId, { chat_group_id: target })
+      patchSessionCaches(sessionId, updated)
+      await queryClient.invalidateQueries({ queryKey: ["sessions"] })
+      await queryClient.invalidateQueries({ queryKey: ["chat-groups"] })
+    } catch (error) {
+      toast.error(`移动失败：${error instanceof Error ? error.message : "请稍后再试"}`)
+    } finally {
+      setMovingSessionIds((current) => {
+        const next = new Set(current)
+        next.delete(sessionId)
+        return next
+      })
+    }
+  }
+
   // 窄屏没有悬停，二级菜单在这里落成缩进的一组行，动作和桌面一致。
   const openNavTab = (tab: ResolvedNavTab) => {
     if (tab.openMode === "window") {
@@ -110,19 +136,20 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
 
   return (
     <>
-      <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
-        <DialogPrimitive.Portal>
-          <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm transition-opacity duration-(--motion-duration-slow) data-[state=closed]:opacity-0 data-[state=open]:opacity-100" />
-          <DialogPrimitive.Content
-          className="fixed inset-y-0 left-0 z-50 flex w-[84vw] max-w-[320px] flex-col border-r border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-[var(--swf-shadow-overlay)] transition-transform duration-(--motion-duration-slow) data-[state=closed]:-translate-x-full data-[state=open]:translate-x-0"
+      <Sheet open={open} onOpenChange={onOpenChange}>
+        <SheetContent
+          overlayClassName={MOBILE_SHEET_OVERLAY_CLASS}
+          side="left"
+          showCloseButton={false}
+          className="max-w-[320px] gap-0 border-border bg-card text-base text-foreground shadow-[var(--swf-shadow-overlay)] data-[side=left]:w-[84vw] data-[side=left]:sm:max-w-[320px]"
           style={{
             paddingTop: "env(safe-area-inset-top)",
             paddingBottom: "env(safe-area-inset-bottom)",
           }}
         >
-          <DialogPrimitive.Title className="sr-only">历史对话</DialogPrimitive.Title>
-          <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-3 py-2">
-            <span className="text-[13px] font-medium text-[hsl(var(--foreground))]">历史对话</span>
+          <SheetTitle className="sr-only">历史对话</SheetTitle>
+          <div className="flex items-center justify-between border-b border-border px-3 py-2">
+            <span className="text-[13px] font-medium text-foreground">历史对话</span>
             <div className="flex items-center">
               <button
                 type="button"
@@ -131,23 +158,23 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
                   onOpenChange(false)
                   openSettings()
                 }}
-                className="grid h-11 w-11 place-items-center rounded-lg text-[hsl(var(--muted-foreground))]"
+                className="grid h-11 w-11 place-items-center rounded-lg text-muted-foreground"
               >
                 <Settings size={16} />
               </button>
-              <DialogPrimitive.Close
+              <SheetClose
                 aria-label="关闭"
-                className="grid h-11 w-11 place-items-center rounded-lg text-[hsl(var(--muted-foreground))]"
+                className="grid h-11 w-11 place-items-center rounded-lg text-muted-foreground"
               >
                 <X size={16} />
-              </DialogPrimitive.Close>
+              </SheetClose>
             </div>
           </div>
 
           <button
             type="button"
             onClick={() => go("/")}
-            className="mx-3 mt-3 flex min-h-11 items-center gap-2 rounded-lg border border-[hsl(var(--border))] px-3 text-[13px] font-medium text-[hsl(var(--foreground))]"
+            className="mx-3 mt-3 flex min-h-11 items-center gap-2 rounded-lg border border-border px-3 text-[13px] font-medium text-foreground"
           >
             <MessageSquarePlus size={14} />
             新建对话
@@ -157,9 +184,9 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
             entry.kind === "store" ? (
               <div
                 key={entry.id}
-                className="mx-3 mt-2 rounded-lg border border-[hsl(var(--border))] p-1"
+                className="mx-3 mt-2 rounded-lg border border-border p-1"
               >
-                <div className="flex items-center gap-2 px-2 py-1.5 text-[13px] font-medium text-[hsl(var(--foreground))]">
+                <div className="flex items-center gap-2 px-2 py-1.5 text-[13px] font-medium text-foreground">
                   <entry.Icon size={14} />
                   {entry.name}
                 </div>
@@ -168,7 +195,7 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
                     key={tab.id}
                     type="button"
                     onClick={() => openNavTab(tab)}
-                    className="flex min-h-11 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] text-[hsl(var(--foreground))] active:bg-[hsl(var(--accent))]"
+                    className="flex min-h-11 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] text-foreground active:bg-accent"
                   >
                     <tab.Icon size={14} />
                     {tab.name}
@@ -180,7 +207,7 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
                 key={entry.id}
                 type="button"
                 onClick={() => openNavTab(entry)}
-                className="mx-3 mt-2 flex min-h-11 items-center gap-2 rounded-lg border border-[hsl(var(--border))] px-3 text-[13px] font-medium text-[hsl(var(--foreground))]"
+                className="mx-3 mt-2 flex min-h-11 items-center gap-2 rounded-lg border border-border px-3 text-[13px] font-medium text-foreground"
               >
                 <entry.Icon size={14} />
                 {entry.name}
@@ -192,24 +219,24 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
             <button
               type="button"
               onClick={() => go("/admin")}
-              className="mx-3 mt-2 flex min-h-11 items-center gap-2 rounded-lg border border-[hsl(var(--border))] px-3 text-[13px] font-medium text-[hsl(var(--foreground))]"
+              className="mx-3 mt-2 flex min-h-11 items-center gap-2 rounded-lg border border-border px-3 text-[13px] font-medium text-foreground"
             >
               <ShieldCheck size={14} />
               <span>运营中心</span>
-              <span className="ml-auto rounded bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] font-normal text-[hsl(var(--muted-foreground))]">
+              <span className="ml-auto rounded bg-muted px-1.5 py-0.5 text-[10px] font-normal text-muted-foreground">
                 仅管理员可见
               </span>
             </button>
           ) : null}
 
           <div className="mt-3 max-h-48 overflow-y-auto px-3">
-            <div className="flex items-center justify-between px-1 pb-1 text-xs font-medium text-[hsl(var(--muted-foreground))]"><span>分组</span><button type="button" aria-label="新建分组" title="新建分组" className="rounded p-1" onClick={() => setCreateGroupOpen(true)}><Plus size={14} /></button></div>
-            {groupsPending ? <p className="px-1 py-1 text-xs text-[hsl(var(--muted-foreground))]">加载分组中…</p> : groupsError ? (
-              <div className="px-1 py-1 text-xs text-[hsl(var(--muted-foreground))]"><p>分组加载失败</p><button type="button" onClick={() => void refetchGroups()} className="mt-1 rounded-md border border-[hsl(var(--border))] px-2 py-1 text-[hsl(var(--foreground))]">重试</button></div>
+            <div className="flex items-center justify-between px-1 pb-1 text-xs font-medium text-muted-foreground"><span>分组</span><button type="button" aria-label="新建分组" title="新建分组" className="rounded p-1" onClick={() => setCreateGroupOpen(true)}><Plus size={14} /></button></div>
+            {groupsPending ? <p className="px-1 py-1 text-xs text-muted-foreground">加载分组中…</p> : groupsError ? (
+              <div className="px-1 py-1 text-xs text-muted-foreground"><p>分组加载失败</p><button type="button" onClick={() => void refetchGroups()} className="mt-1 rounded-md border border-border px-2 py-1 text-foreground">重试</button></div>
             ) : chatGroups.length ? chatGroups.map((group) => (
-              <div key={group.id} className="flex min-h-11 items-center gap-1 rounded-lg px-2 active:bg-[hsl(var(--accent))]">
-                <button type="button" onClick={() => go(`/chat/groups/${group.id}`)} className="flex min-w-0 flex-1 items-center gap-2 py-3 text-left text-[13px] text-[hsl(var(--foreground))]">
-                  <Folder size={14} className="shrink-0" /><span className="min-w-0 flex-1 truncate">{group.name}</span><span className="text-[11px] text-[hsl(var(--muted-foreground))]">{group.session_count}</span>
+              <div key={group.id} className="flex min-h-11 items-center gap-1 rounded-lg px-2 active:bg-accent">
+                <button type="button" onClick={() => go(`/chat/groups/${group.id}`)} className="flex min-w-0 flex-1 items-center gap-2 py-3 text-left text-[13px] text-foreground">
+                  <Folder size={14} className="shrink-0" /><span className="min-w-0 flex-1 truncate">{group.name}</span><span className="text-[11px] text-muted-foreground">{group.session_count}</span>
                 </button>
                 {/* 跟桌面侧栏分组行同一个动作：在这个分组下开一个空会话并进去。 */}
                 <button
@@ -230,60 +257,79 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
                       .catch((error) => toast.error(`新建会话失败：${error instanceof Error ? error.message : "请稍后再试"}`))
                       .finally(() => setCreatingGroupId(null))
                   }}
-                  className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-[hsl(var(--muted-foreground))] disabled:opacity-60"
+                  className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-muted-foreground disabled:opacity-60"
                 >
                   {creatingGroupId === group.id ? <Loader2 size={16} className="animate-spin" /> : <MessageSquarePlus size={16} />}
                 </button>
               </div>
-            )) : <p className="px-1 py-1 text-xs text-[hsl(var(--muted-foreground))]">暂无分组</p>}
+            )) : <p className="px-1 py-1 text-xs text-muted-foreground">暂无分组</p>}
           </div>
 
           <div ref={setScrollRoot} className="mt-3 min-h-0 flex-1 overflow-y-auto px-3 pb-3">
             {isPending && (
-              <p className="px-1 py-4 text-xs text-[hsl(var(--muted-foreground))]">加载中…</p>
+              <p className="px-1 py-4 text-xs text-muted-foreground">加载中…</p>
             )}
             {/* 请求失败（重试用尽后）与"确实没有历史"要区分开：否则一次网络抖动会把
                 整个历史导航显示成"还没有对话记录"，用户会以为记录丢了。 */}
             {isError && (
-              <div className="px-1 py-4 text-xs text-[hsl(var(--muted-foreground))]">
+              <div className="px-1 py-4 text-xs text-muted-foreground">
                 <p>加载失败，请检查网络</p>
                 <button
                   type="button"
                   onClick={() => void refetch()}
-                  className="mt-2 rounded-md border border-[hsl(var(--border))] px-3 py-1 text-[hsl(var(--foreground))]"
+                  className="mt-2 rounded-md border border-border px-3 py-1 text-foreground"
                 >
                   重试
                 </button>
               </div>
             )}
             {!isPending && !isError && groups.length === 0 && (
-              <p className="px-1 py-4 text-xs text-[hsl(var(--muted-foreground))]">
+              <p className="px-1 py-4 text-xs text-muted-foreground">
                 还没有对话记录
               </p>
             )}
             {groups.map((group) => (
               <section key={group.key} className="mb-4">
-                <h2 className="px-1 pb-1 text-xs text-[hsl(var(--muted-foreground))]">
+                <h2 className="px-1 pb-1 text-xs text-muted-foreground">
                   {group.label}
                 </h2>
                 {group.sessions.map((session) => (
-                  <div key={session.id} className="flex min-h-11 items-center gap-1 rounded-lg px-2 active:bg-[hsl(var(--accent))]">
-                    <button type="button" onClick={() => go(getSessionRoute(session))} className="min-w-0 flex-1 truncate text-left text-[13px] text-[hsl(var(--foreground))]">{session.intent?.trim() || "新会话"}</button>
-                    <select aria-label="移动对话" defaultValue="" disabled={movingSessionIds.has(session.id)} onChange={async (event) => { const target = event.target.value; if (!target || movingSessionIds.has(session.id)) return; setMovingSessionIds((current) => new Set(current).add(session.id)); try { const updated = await sessionsApi.updateSession(session.id, { chat_group_id: target }); patchSessionCaches(session.id, updated); await queryClient.invalidateQueries({ queryKey: ["sessions"] }); await queryClient.invalidateQueries({ queryKey: ["chat-groups"] }) } catch (error) { window.alert(`移动失败：${error instanceof Error ? error.message : "请稍后再试"}`) } finally { event.target.value = ""; setMovingSessionIds((current) => { const next = new Set(current); next.delete(session.id); return next }) } }} className="max-w-20 bg-transparent text-[11px] text-[hsl(var(--muted-foreground))]"><option value="">移动</option>{chatGroups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select>
+                  <div key={session.id} className="flex min-h-11 items-center gap-1 rounded-lg px-2 active:bg-accent">
+                    <button type="button" onClick={() => go(getSessionRoute(session))} className="min-w-0 flex-1 truncate text-left text-[13px] text-foreground">{session.intent?.trim() || "新会话"}</button>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger
+                        aria-label="移动对话"
+                        disabled={movingSessionIds.has(session.id)}
+                        className="inline-flex max-w-20 shrink-0 items-center gap-0.5 bg-transparent text-[11px] text-muted-foreground disabled:opacity-50"
+                      >
+                        <span className="truncate">移动</span>
+                        <ChevronDown size={12} className="shrink-0" aria-hidden="true" />
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className="w-auto max-w-[60vw]">
+                        {chatGroups.map((group) => (
+                          <DropdownMenuItem
+                            key={group.id}
+                            onSelect={() => void moveSessionToGroup(session.id, group.id)}
+                            className="text-[13px]"
+                          >
+                            <span className="truncate">{group.name}</span>
+                          </DropdownMenuItem>
+                        ))}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
                   </div>
                 ))}
               </section>
             ))}
             {/* 触底哨兵：进入视口即拉下一页，让 30 条以上的历史也能翻到 */}
             {hasNextPage && (
-              <div ref={loadMoreRef} className="py-3 text-center text-xs text-[hsl(var(--muted-foreground))]">
+              <div ref={loadMoreRef} className="py-3 text-center text-xs text-muted-foreground">
                 {isFetchingNextPage ? "加载中…" : ""}
               </div>
             )}
           </div>
-          </DialogPrimitive.Content>
-        </DialogPrimitive.Portal>
-      </DialogPrimitive.Root>
+        </SheetContent>
+      </Sheet>
       <CreateChatGroupDialog
         open={createGroupOpen}
         onOpenChange={setCreateGroupOpen}

@@ -11,8 +11,8 @@ import {
   resolveMarketServiceUrl,
 } from "@/lib/published-apps"
 import { cn } from "@/lib/utils"
-import { UnifiedShell } from "../components/layout/UnifiedShell"
-import { useSidebarPreference } from "../components/layout/use-sidebar-preference"
+import { Button } from "@blade-hq/ui/composites/button"
+import { Tabs, TabsList, TabsTrigger } from "@blade-hq/ui/composites/tabs"
 
 /**
  * 应用市场页：两个选项卡区分来源——「市场应用」是 blade-os 市场目录
@@ -21,32 +21,12 @@ import { useSidebarPreference } from "../components/layout/use-sidebar-preferenc
  * 下线/统计留在「管理已发布应用」（/apps），安装到桌面留在 blade-os。
  */
 export function AppsMarketPage() {
-  const {
-    isCompactScreen,
-    sidebarMode,
-    desktopSidebarMode,
-    desktopSidebarExpandedSize,
-    handleSidebarModeChange,
-    handleSidebarExpandedSizeChange,
-  } = useSidebarPreference()
-
   return (
-    <UnifiedShell
-      variant="inner"
-      showHeader={false}
-      // 窄屏传实时 sidebarMode 的理由同 KnowledgeBasesPage。
-      sidebarMode={isCompactScreen ? sidebarMode : desktopSidebarMode}
-      desktopSidebarMode={desktopSidebarMode}
-      desktopSidebarExpandedSize={desktopSidebarExpandedSize}
-      onSidebarModeChange={handleSidebarModeChange}
-      onSidebarExpandedSizeChange={handleSidebarExpandedSizeChange}
-    >
-      <main className="h-full min-w-0 overflow-y-auto bg-[hsl(var(--background))]">
-        <div className="mx-auto max-w-5xl px-8 py-9">
-          <AppsMarketContent />
-        </div>
-      </main>
-    </UnifiedShell>
+    <main className="h-full min-w-0 overflow-y-auto bg-background">
+      <div className="mx-auto max-w-5xl px-8 py-9">
+        <AppsMarketContent />
+      </div>
+    </main>
   )
 }
 
@@ -79,45 +59,46 @@ export function AppsMarketContent() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center gap-3 sm:gap-4">
         <div className="min-w-0 flex-1 space-y-1.5">
-          <h1 className="text-[22px] font-semibold text-[hsl(var(--foreground))]">应用市场</h1>
-          <p className="text-[13px] text-[hsl(var(--muted-foreground))]">
+          <h1 className="text-[22px] font-semibold text-foreground">应用市场</h1>
+          <p className="text-[13px] text-muted-foreground">
             {osEnabled ? "同事发布的应用，点击即可打开使用" : "你发布的应用，点击即可打开使用"}
           </p>
         </div>
-        <div className="order-last flex w-full items-center gap-2 rounded-[10px] border border-[hsl(var(--swf-border-strong))] bg-[hsl(var(--card))] px-3 py-2 sm:order-none sm:w-auto">
-          <Search size={14} className="text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
+        <div className="order-last flex w-full items-center gap-2 rounded-[10px] border border-[hsl(var(--swf-border-strong))] bg-card px-3 py-2 sm:order-none sm:w-auto">
+          <Search size={14} className="text-muted-foreground" aria-hidden="true" />
           <input
             value={keyword}
             onChange={(event) => setKeyword(event.target.value)}
             placeholder="搜索应用"
-            className="w-full bg-transparent text-[13px] text-[hsl(var(--foreground))] outline-none placeholder:text-[hsl(var(--muted-foreground))] sm:w-36"
+            className="w-full bg-transparent text-[13px] text-foreground outline-none placeholder:text-muted-foreground sm:w-36"
           />
         </div>
       </div>
 
       {osEnabled ? (
-        <div className="flex items-center gap-1 rounded-[10px] bg-[hsl(var(--muted))] p-1 self-start w-fit">
-          {(
-            [
-              { id: "market", label: "市场应用" },
-              { id: "own", label: "自有应用" },
-            ] as const
-          ).map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setUserTab(item.id)}
-              className={cn(
-                "rounded-[8px] px-3.5 py-1.5 text-[13px] transition-colors",
-                tab === item.id
-                  ? "bg-[hsl(var(--card))] font-medium text-[hsl(var(--foreground))] shadow-[var(--swf-shadow-raised)]"
-                  : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]",
-              )}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
+        <Tabs value={tab} onValueChange={(value) => setUserTab(value as SourceTab)}>
+          <TabsList className="flex items-center gap-1 rounded-[10px] bg-muted p-1 self-start w-fit">
+            {(
+              [
+                { id: "market", label: "市场应用" },
+                { id: "own", label: "自有应用" },
+              ] as const
+            ).map((item) => (
+              <TabsTrigger
+                key={item.id}
+                value={item.id}
+                className={cn(
+                  "rounded-[8px] px-3.5 py-1.5 text-[13px] transition-colors",
+                  tab === item.id
+                    ? "bg-card font-medium text-foreground shadow-[var(--swf-shadow-raised)]"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {item.label}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </Tabs>
       ) : null}
 
       {tab === "market" && osEnabled ? (
@@ -225,7 +206,7 @@ function MarketListingsGrid({ keyword }: { keyword: string }) {
   if (listings.length === 0) {
     return (
       <EmptyBlock
-        icon={<LayoutGrid size={22} className="mx-auto text-[hsl(var(--muted-foreground))]" />}
+        icon={<LayoutGrid size={22} className="mx-auto text-muted-foreground" />}
         title={keyword.trim() ? "没有匹配的应用" : "市场里还没有应用"}
         hint={keyword.trim() ? "换个关键词试试" : "同事从软件工厂发布应用后，这里就能看到"}
       />
@@ -245,15 +226,15 @@ function MarketListingsGrid({ keyword }: { keyword: string }) {
           disabled={!openable || openingId !== null}
           title={openable ? `打开「${listing.name}」` : `「${listing.name}」暂不可用`}
           className={cn(
-            "group flex flex-col gap-3 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-[18px] text-left transition-colors",
+            "group flex flex-col gap-3 rounded-xl border border-border bg-card p-[18px] text-left transition-colors",
             openable
-              ? "hover:border-[hsl(var(--swf-border-strong))] hover:bg-[hsl(var(--accent)/0.4)] disabled:opacity-60"
+              ? "hover:border-[hsl(var(--swf-border-strong))] hover:bg-accent/40 disabled:opacity-60"
               : "cursor-default opacity-80",
           )}
         >
           <div className="flex w-full items-center gap-2.5">
             <MarketIcon listing={listing} />
-            <span className="min-w-0 flex-1 truncate text-[15px] font-semibold text-[hsl(var(--foreground))]">
+            <span className="min-w-0 flex-1 truncate text-[15px] font-semibold text-foreground">
               {listing.name}
             </span>
             {listing.featured ? (
@@ -262,7 +243,7 @@ function MarketListingsGrid({ keyword }: { keyword: string }) {
               </span>
             ) : null}
           </div>
-          <p className="line-clamp-2 min-h-[2.5em] w-full text-[13px] leading-relaxed text-[hsl(var(--muted-foreground))]">
+          <p className="line-clamp-2 min-h-[2.5em] w-full text-[13px] leading-relaxed text-muted-foreground">
             {listing.summary?.trim() || "暂无介绍"}
           </p>
           <div className="flex w-full items-center gap-2 text-[12px] text-[hsl(var(--swf-disabled-foreground))]">
@@ -282,7 +263,7 @@ function MarketListingsGrid({ keyword }: { keyword: string }) {
               className={cn(
                 "ml-auto flex shrink-0 items-center gap-1",
                 openable
-                  ? "text-[hsl(var(--muted-foreground))] transition-colors group-hover:text-[hsl(var(--foreground))]"
+                  ? "text-muted-foreground transition-colors group-hover:text-foreground"
                   : "text-[hsl(var(--swf-disabled-foreground))]",
               )}
             >
@@ -317,7 +298,7 @@ function OwnAppsGrid({ keyword, onManage }: { keyword: string; onManage: () => v
   if (apps.length === 0) {
     return (
       <EmptyBlock
-        icon={<Rocket size={22} className="mx-auto text-[hsl(var(--muted-foreground))]" />}
+        icon={<Rocket size={22} className="mx-auto text-muted-foreground" />}
         title={keyword.trim() ? "没有匹配的应用" : "还没有发布过应用"}
         hint={keyword.trim() ? "换个关键词试试" : "在软件工厂里开发并发布应用后，这里就能看到"}
       />
@@ -333,7 +314,7 @@ function OwnAppsGrid({ keyword, onManage }: { keyword: string; onManage: () => v
       <button
         type="button"
         onClick={onManage}
-        className="text-[13px] text-[hsl(var(--muted-foreground))] underline-offset-2 hover:underline"
+        className="text-[13px] text-muted-foreground underline-offset-2 hover:underline"
       >
         管理已发布应用（下线 / 访问统计）→
       </button>
@@ -347,14 +328,14 @@ function OwnAppCard({ app }: { app: PublishedApp }) {
   // blade-os 部署被删后 url 可能为空，点了会开出一份当前页面。
   const openable = app.status === "running" && Boolean(url)
   const cardClass =
-    "group flex flex-col gap-3 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-[18px] text-left transition-colors"
+    "group flex flex-col gap-3 rounded-xl border border-border bg-card p-[18px] text-left transition-colors"
   const body = (
     <>
       <div className="flex w-full items-center gap-2.5">
-        <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-[hsl(var(--muted))] text-[16px]">
+        <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-muted text-[16px]">
           {app.icon || "🚀"}
         </span>
-        <span className="min-w-0 flex-1 truncate text-[15px] font-semibold text-[hsl(var(--foreground))]">
+        <span className="min-w-0 flex-1 truncate text-[15px] font-semibold text-foreground">
           {app.name}
         </span>
         <span
@@ -366,14 +347,14 @@ function OwnAppCard({ app }: { app: PublishedApp }) {
           {PUBLISHED_APP_STATUS_LABELS[app.status]}
         </span>
       </div>
-      <p className="line-clamp-1 w-full break-all text-[12px] text-[hsl(var(--muted-foreground))]">
+      <p className="line-clamp-1 w-full break-all text-[12px] text-muted-foreground">
         {url || "暂无访问地址"}
       </p>
       <span
         className={cn(
           "flex w-full items-center justify-end gap-1 text-[12px]",
           openable
-            ? "text-[hsl(var(--muted-foreground))] transition-colors group-hover:text-[hsl(var(--foreground))]"
+            ? "text-muted-foreground transition-colors group-hover:text-foreground"
             : "text-[hsl(var(--swf-disabled-foreground))]",
         )}
       >
@@ -394,7 +375,7 @@ function OwnAppCard({ app }: { app: PublishedApp }) {
       title={`打开「${app.name}」`}
       className={cn(
         cardClass,
-        "hover:border-[hsl(var(--swf-border-strong))] hover:bg-[hsl(var(--accent)/0.4)]",
+        "hover:border-[hsl(var(--swf-border-strong))] hover:bg-accent/40",
       )}
     >
       {body}
@@ -408,7 +389,7 @@ function CardSkeletons() {
       {Array.from({ length: 6 }).map((_, index) => (
         <div
           key={`app-skeleton-${index}`}
-          className="h-[124px] animate-pulse rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]"
+          className="h-[124px] animate-pulse rounded-xl border border-border bg-card"
           aria-hidden="true"
         />
       ))}
@@ -418,15 +399,15 @@ function CardSkeletons() {
 
 function RetryBlock({ text, onRetry }: { text: string; onRetry: () => void }) {
   return (
-    <div className="space-y-2 text-sm text-[hsl(var(--muted-foreground))]">
+    <div className="space-y-2 text-sm text-muted-foreground">
       <p>{text}</p>
-      <button
+      <Button
         type="button"
         onClick={onRetry}
-        className="rounded-md border border-[hsl(var(--border))] px-3 py-1 text-[hsl(var(--foreground))]"
+        className="rounded-md border border-border px-3 py-1 text-foreground"
       >
         重试
-      </button>
+      </Button>
     </div>
   )
 }
@@ -443,8 +424,8 @@ function EmptyBlock({
   return (
     <div className="rounded-xl border border-dashed border-[hsl(var(--swf-border-strong))] px-6 py-14 text-center">
       {icon}
-      <p className="mt-3 text-sm font-medium text-[hsl(var(--foreground))]">{title}</p>
-      <p className="mt-1 text-[13px] text-[hsl(var(--muted-foreground))]">{hint}</p>
+      <p className="mt-3 text-sm font-medium text-foreground">{title}</p>
+      <p className="mt-1 text-[13px] text-muted-foreground">{hint}</p>
     </div>
   )
 }

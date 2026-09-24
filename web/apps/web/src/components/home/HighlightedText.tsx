@@ -21,7 +21,7 @@ interface HighlightedTextProps {
 export function HighlightedText({
   text,
   query,
-  highlightClassName = "rounded-sm bg-[hsl(var(--primary)/0.18)] px-0.5 text-[hsl(var(--foreground))]",
+  highlightClassName = "rounded-sm bg-primary/18 px-0.5 text-foreground",
 }: HighlightedTextProps) {
   const trimmed = query.trim()
   if (!trimmed) {

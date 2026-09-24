@@ -21,8 +21,6 @@ import { ToggleGroup, ToggleGroupItem } from "@blade-hq/ui/components/toggle-gro
 import { cn } from "@/lib/utils"
 import { queryKeys } from "@/lib/query-keys"
 import { KbSettingsDialog } from "../components/knowledge/KbSettingsDialog"
-import { UnifiedShell } from "../components/layout/UnifiedShell"
-import { useSidebarPreference } from "../components/layout/use-sidebar-preference"
 
 /**
  * 知识库页：对齐 bh 知识库的市场化形态——「我的库」（自己的+已安装，
@@ -30,35 +28,12 @@ import { useSidebarPreference } from "../components/layout/use-sidebar-preferenc
  * 建库/上传/审核留在能力中心，这里只做"看见、装上、拿去问"。
  */
 export function KnowledgeBasesPage() {
-  const {
-    isCompactScreen,
-    sidebarMode,
-    desktopSidebarMode,
-    desktopSidebarExpandedSize,
-    handleSidebarModeChange,
-    handleSidebarExpandedSizeChange,
-  } = useSidebarPreference()
-
   return (
-    <UnifiedShell
-      variant="inner"
-      showHeader={false}
-      // 桌面用 desktopSidebarMode（理由同 HomePage：不继承聊天页的临时收起）。
-      // 窄屏必须用实时 sidebarMode：UnifiedShell 的 compact effect 会把它置成
-      // rail，受控值不跟着变的话汉堡按钮永远不出现，侧栏塌成一条不可用的窄缝
-      // （HomePage 没这个问题是因为它窄屏走 MobileHomePage，从不渲染本壳）。
-      sidebarMode={isCompactScreen ? sidebarMode : desktopSidebarMode}
-      desktopSidebarMode={desktopSidebarMode}
-      desktopSidebarExpandedSize={desktopSidebarExpandedSize}
-      onSidebarModeChange={handleSidebarModeChange}
-      onSidebarExpandedSizeChange={handleSidebarExpandedSizeChange}
-    >
-      <main className="h-full min-w-0 overflow-y-auto bg-background">
-        <div className="mx-auto max-w-5xl px-8 py-9">
-          <KnowledgeBasesContent />
-        </div>
-      </main>
-    </UnifiedShell>
+    <main className="h-full min-w-0 overflow-y-auto bg-background">
+      <div className="mx-auto max-w-5xl px-8 py-9">
+        <KnowledgeBasesContent />
+      </div>
+    </main>
   )
 }
 

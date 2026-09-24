@@ -15,10 +15,10 @@ import {
   useCoEditStore,
 } from "@agent/collab-editor"
 import { useQuery } from "@tanstack/react-query"
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useLocation, useParams } from "wouter"
-import { type ImperativePanelHandle, Panel, PanelGroup } from "react-resizable-panels"
-import { ResizeHandle } from "@/components/layout/ResizeHandle"
+import { ResizablePanel, ResizablePanelGroup } from "@blade-hq/ui/composites/resizable"
+import { PanelSeparator, useCollapsiblePanel } from "@/components/layout/ResizeHandle"
 import { GlobalHeader } from "../components/layout/GlobalHeader"
 import { SolutionGeneratePanel } from "../components/layout/SolutionGeneratePanel"
 import { CenterPanel } from "../components/layout/CenterPanel"
@@ -227,18 +227,13 @@ export function SolutionGenerateWorkspace({
 
   const rightPanelCollapsed = useUiStore((s) => s.rightPanelCollapsed)
   const setRightPanelCollapsed = useUiStore((s) => s.setRightPanelCollapsed)
-  const rightPanelRef = useRef<ImperativePanelHandle | null>(null)
   const [isRightPanelResizing, setIsRightPanelResizing] = useState(false)
   // 面板常驻挂载，用折叠代替条件卸载才有过渡可言——跟 AppShell.tsx 右侧面板同一个修法。
-  useLayoutEffect(() => {
-    const panel = rightPanelRef.current
-    if (!panel) return
-    if (rightPanelCollapsed) {
-      panel.collapse()
-    } else {
-      panel.expand()
-    }
-  }, [rightPanelCollapsed])
+  const rightPanel = useCollapsiblePanel({
+    panelId: "solution-generate-right",
+    open: !rightPanelCollapsed,
+    onOpenChange: (open) => setRightPanelCollapsed(!open),
+  })
 
   if (!sessionId) {
     return (
@@ -275,36 +270,40 @@ export function SolutionGenerateWorkspace({
     <div className="studio flex h-screen flex-col bg-background">
       <GlobalHeader />
       <div className="min-h-0 flex-1">
-        <PanelGroup direction="horizontal" className="h-full">
-          <Panel defaultSize={18} minSize={14} collapsible>
+        <ResizablePanelGroup
+          orientation="horizontal"
+          className="h-full"
+          onLayoutChanged={rightPanel.onLayoutChanged}
+        >
+          <ResizablePanel style={{ overflow: "hidden" }} defaultSize="18%" minSize="14%" collapsible>
             <SolutionLeftPanel sessionId={sessionId} />
-          </Panel>
-          <ResizeHandle />
-          <Panel defaultSize={40} minSize={28}>
+          </ResizablePanel>
+          <PanelSeparator disableDoubleClick />
+          <ResizablePanel style={{ overflow: "hidden" }} defaultSize="40%" minSize="28%">
             <CenterPanel
               renderAttachments={renderAttachments}
               onBeforeSend={onBeforeSend}
               sessionId={sessionId}
             />
-          </Panel>
-          <ResizeHandle
+          </ResizablePanel>
+          <PanelSeparator
+            disableDoubleClick
             disabled={rightPanelCollapsed}
-            tabIndex={rightPanelCollapsed ? -1 : 0}
             onDragging={setIsRightPanelResizing}
           />
-          <Panel
-            ref={rightPanelRef}
-            className={isRightPanelResizing ? undefined : "motion-panel"}
-            defaultSize={42}
-            minSize={24}
+          <ResizablePanel
+            id="solution-generate-right"
+            panelRef={rightPanel.panelRef}
+            data-motion-panel={isRightPanelResizing ? undefined : "true"}
+            style={{ overflow: "hidden" }}
+            defaultSize="42%"
+            minSize="24%"
             collapsedSize={0}
             collapsible
-            onCollapse={() => setRightPanelCollapsed(true)}
-            onExpand={() => setRightPanelCollapsed(false)}
           >
             {rightPanelCollapsed ? null : <SolutionGeneratePanel routeSessionId={sessionId} />}
-          </Panel>
-        </PanelGroup>
+          </ResizablePanel>
+        </ResizablePanelGroup>
       </div>
     </div>
   )

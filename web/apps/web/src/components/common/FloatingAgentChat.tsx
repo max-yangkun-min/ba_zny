@@ -5,12 +5,15 @@ import {
   fetchSessionDetail,
   getSocket,
   sendSessionMessage,
+  sessionRegistry,
   sessionsApi,
   type MessageContent,
   type SessionDetail,
   withSession,
 } from "@/agent"
 import { ChatView } from "@/agent/components/chat"
+import { Popover, PopoverAnchor, PopoverContent } from "@blade-hq/ui/composites/popover"
+import { useQueries, useQueryClient } from "@tanstack/react-query"
 import {
   type ReactNode,
   useCallback,
@@ -25,9 +28,9 @@ type FloatingAgentChatContext = {
 }
 
 export type FloatingAgentChatFileWatch = {
+  /** 相对会话工作区的路径。 */
   path: string
   enabled?: boolean
-  intervalMs?: number
   onChange: (content: string, context: FloatingAgentChatContext) => void | Promise<void>
   onError?: (error: unknown, context: FloatingAgentChatContext) => void
 }
@@ -233,36 +236,57 @@ export function FloatingAgentChat({
     sessionKey,
   ])
 
-  useEffect(() => {
-    if (!resolvedSessionId || watchFiles.length === 0) return
-    const timers: number[] = []
-    const context = { sessionId: resolvedSessionId }
-
-    for (const watcher of watchFiles) {
-      if (watcher.enabled === false) continue
-      const run = async () => {
+  // 被监听的会话文件：挂载时读一次，之后只在工作区变化推送（workspace 事件）提到这个文件、
+  // 或没说清变了哪些文件时重读；内容变化才回调 onChange，单次失败交给 onError。
+  const queryClient = useQueryClient()
+  useQueries({
+    queries: watchFiles.map((watcher) => ({
+      queryKey: watchFileQueryKey(resolvedSessionId, watcher.path),
+      enabled: Boolean(resolvedSessionId) && watcher.enabled !== false,
+      staleTime: Number.POSITIVE_INFINITY,
+      refetchOnWindowFocus: false,
+      gcTime: 0,
+      retry: false,
+      queryFn: async () => {
+        const sessionId = resolvedSessionId as string
+        const context = { sessionId }
         try {
           const content = await apiFetchText(
-            `/api/sessions/${resolvedSessionId}/files/${encodeURIComponent(watcher.path)}`,
+            `/api/sessions/${sessionId}/files/${encodeURIComponent(watcher.path)}`,
           )
-          const key = `${resolvedSessionId}:${watcher.path}`
-          if (latestFileContentRef.current[key] === content) return
+          const key = `${sessionId}:${watcher.path}`
+          if (latestFileContentRef.current[key] === content) return content
           latestFileContentRef.current[key] = content
           await watcher.onChange(content, context)
+          return content
         } catch (caught) {
           watcher.onError?.(caught, context)
+          return null
         }
+      },
+    })),
+  })
+  const watchedPaths = watchFiles.map((watcher) => watcher.path).join("\n")
+  // 有监听文件时一直持有会话：面板收起（对话视图卸载）期间智能体仍可能在改这些文件，
+  // 持有才能继续收到工作区变化推送。
+  useEffect(() => {
+    if (!resolvedSessionId || !watchedPaths) return
+    return sessionRegistry.acquire(resolvedSessionId)
+  }, [resolvedSessionId, watchedPaths])
+  useEffect(() => {
+    if (!resolvedSessionId || !watchedPaths) return
+    const paths = watchedPaths.split("\n")
+    const handleWorkspaceFilesChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ sessionId?: string; filePath?: string }>).detail
+      if (detail?.sessionId !== resolvedSessionId) return
+      for (const path of paths) {
+        if (detail.filePath && !isSameWorkspacePath(detail.filePath, path)) continue
+        void queryClient.invalidateQueries({ queryKey: watchFileQueryKey(resolvedSessionId, path) })
       }
-      void run()
-      timers.push(window.setInterval(run, watcher.intervalMs ?? 3000))
     }
-
-    return () => {
-      for (const timer of timers) {
-        window.clearInterval(timer)
-      }
-    }
-  }, [resolvedSessionId, watchFiles])
+    window.addEventListener("blade:workspace-files-changed", handleWorkspaceFilesChanged)
+    return () => window.removeEventListener("blade:workspace-files-changed", handleWorkspaceFilesChanged)
+  }, [queryClient, resolvedSessionId, watchedPaths])
 
   const triggerState = useMemo<FloatingAgentChatTriggerState>(() => ({
     open,
@@ -303,85 +327,112 @@ export function FloatingAgentChat({
   }, [createSession, loadSession, onSessionReady])
 
   return (
-    <div className={cn("fixed bottom-4 right-4 z-40", className)}>
-      {renderTrigger ? (
-        renderTrigger(triggerState)
-      ) : (
-        <button
-          type="button"
-          className="flex h-11 items-center gap-2 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4 text-sm font-medium shadow-[var(--swf-shadow-overlay)] transition-colors hover:bg-[hsl(var(--accent))]"
-          onClick={() => setOpenState(!open)}
-        >
-          {loading ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <MessageSquare className="h-4 w-4" />}
-          {triggerLabel ?? title}
-        </button>
-      )}
-      {open ? (
-        <section
+    <Popover open={open}>
+      <div className={cn("fixed bottom-4 right-4 z-40", className)}>
+        {/* 面板锚点：容器底边往上 56px、右对齐，与原来 absolute bottom-14 right-0 的位置一致 */}
+        <PopoverAnchor asChild>
+          <div aria-hidden="true" className="pointer-events-none absolute bottom-14 right-0 h-0 w-0" />
+        </PopoverAnchor>
+        {renderTrigger ? (
+          renderTrigger(triggerState)
+        ) : (
+          <button
+            type="button"
+            className="flex h-11 items-center gap-2 rounded-full border border-border bg-card px-4 text-sm font-medium shadow-[var(--swf-shadow-overlay)] transition-colors hover:bg-accent"
+            onClick={() => setOpenState(!open)}
+          >
+            {loading ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <MessageSquare className="h-4 w-4" />}
+            {triggerLabel ?? title}
+          </button>
+        )}
+        {/* 常驻浮动面板：只由触发器和关闭按钮开合，点面板外、按 Esc 都不关闭，打开时也不抢焦点。 */}
+        <PopoverContent
+          asChild
+          side="top"
+          align="end"
+          sideOffset={0}
+          avoidCollisions={false}
+          onOpenAutoFocus={(event) => event.preventDefault()}
+          onInteractOutside={(event) => event.preventDefault()}
+          onEscapeKeyDown={(event) => event.preventDefault()}
           className={cn(
-            "absolute bottom-14 right-0 flex h-[min(72vh,640px)] w-[420px] max-w-[calc(100vw-32px)] flex-col rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3 shadow-[var(--swf-shadow-overlay)]",
+            "flex h-[min(72vh,640px)] w-[420px] max-w-[calc(100vw-32px)] flex-col gap-0 rounded-xl border border-border bg-card p-3 text-base text-foreground shadow-[var(--swf-shadow-overlay)] ring-0",
             panelClassName,
           )}
         >
-          <div className="flex items-center justify-between border-b border-[hsl(var(--border))] pb-2">
-            <span className="flex items-center gap-2 text-sm font-medium">
-              <Bot className="h-4 w-4" />
-              {title}
-            </span>
-            <div className="flex items-center gap-1">
-              {showResetButton ? (
+          <section>
+            <div className="flex items-center justify-between border-b border-border pb-2">
+              <span className="flex items-center gap-2 text-sm font-medium">
+                <Bot className="h-4 w-4" />
+                {title}
+              </span>
+              <div className="flex items-center gap-1">
+                {showResetButton ? (
+                  <button
+                    type="button"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded border border-border hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+                    onClick={() => void resetSession()}
+                    disabled={loading}
+                    aria-label="重置会话"
+                    title="重置会话"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                  </button>
+                ) : null}
                 <button
                   type="button"
-                  className="inline-flex h-7 w-7 items-center justify-center rounded border border-[hsl(var(--border))] hover:bg-[hsl(var(--muted))] disabled:cursor-not-allowed disabled:opacity-50"
-                  onClick={() => void resetSession()}
-                  disabled={loading}
-                  aria-label="重置会话"
-                  title="重置会话"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded border border-border hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+                  onClick={openFullChat}
+                  disabled={loading && !resolvedSessionId}
+                  aria-label="打开完整会话"
+                  title="打开完整会话"
                 >
-                  <RotateCcw className="h-3.5 w-3.5" />
+                  <Maximize2 className="h-3.5 w-3.5" />
                 </button>
-              ) : null}
-              <button
-                type="button"
-                className="inline-flex h-7 w-7 items-center justify-center rounded border border-[hsl(var(--border))] hover:bg-[hsl(var(--muted))] disabled:cursor-not-allowed disabled:opacity-50"
-                onClick={openFullChat}
-                disabled={loading && !resolvedSessionId}
-                aria-label="打开完整会话"
-                title="打开完整会话"
-              >
-                <Maximize2 className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                className="inline-flex h-7 w-7 items-center justify-center rounded border border-[hsl(var(--border))] hover:bg-[hsl(var(--muted))]"
-                onClick={() => setOpenState(false)}
-                aria-label="关闭助手"
-                title="关闭"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
+                <button
+                  type="button"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded border border-border hover:bg-muted"
+                  onClick={() => setOpenState(false)}
+                  aria-label="关闭助手"
+                  title="关闭"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
-          </div>
-          <div className="mt-2 flex min-h-0 flex-1 flex-col overflow-hidden">
-            {error ? (
-              <div className="rounded-lg border border-[hsl(var(--swf-danger)/0.3)] bg-[hsl(var(--swf-danger-soft))] p-3 text-xs text-[hsl(var(--swf-danger))]">
-                {error}
-              </div>
-            ) : loading || !resolvedSessionId ? (
-              <div className="flex h-full items-center justify-center gap-2 text-sm text-[hsl(var(--muted-foreground))]">
-                <LoaderCircle className="h-4 w-4 animate-spin" />
-                正在准备助手...
-              </div>
-            ) : (
-              <ChatView
-                sessionId={resolvedSessionId}
-                renderAttachments={renderAttachments}
-                onBeforeSend={onBeforeSend}
-              />
-            )}
-          </div>
-        </section>
-      ) : null}
-    </div>
+            <div className="mt-2 flex min-h-0 flex-1 flex-col overflow-hidden">
+              {error ? (
+                <div className="rounded-lg border border-[hsl(var(--swf-danger)/0.3)] bg-[hsl(var(--swf-danger-soft))] p-3 text-xs text-[hsl(var(--swf-danger))]">
+                  {error}
+                </div>
+              ) : loading || !resolvedSessionId ? (
+                <div className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
+                  <LoaderCircle className="h-4 w-4 animate-spin" />
+                  正在准备助手...
+                </div>
+              ) : (
+                <ChatView
+                  sessionId={resolvedSessionId}
+                  renderAttachments={renderAttachments}
+                  onBeforeSend={onBeforeSend}
+                />
+              )}
+            </div>
+          </section>
+        </PopoverContent>
+      </div>
+    </Popover>
   )
+}
+
+function watchFileQueryKey(sessionId: string | null, path: string) {
+  return ["floating-agent-chat", "watch-file", sessionId, path] as const
+}
+
+/** 推送里的路径与监听路径是否指同一个文件（都相对工作区，容忍前导 `./`）。 */
+function isSameWorkspacePath(changedPath: string, watchedPath: string) {
+  const normalize = (value: string) => value.replace(/^\.\//, "").replace(/^\/+/, "")
+  const changed = normalize(changedPath)
+  const watched = normalize(watchedPath)
+  return changed === watched || changed.endsWith(`/${watched}`)
 }

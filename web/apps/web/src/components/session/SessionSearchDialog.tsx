@@ -67,11 +67,11 @@ export function SessionSearchDialog({ open, onClose }: SessionSearchDialogProps)
     >
       <DialogContent
         showCloseButton={false}
-        className="top-[12vh] flex max-h-[68vh] w-full max-w-[620px] translate-y-0 flex-col gap-0 overflow-hidden rounded-2xl bg-[hsl(var(--popover))] p-0 shadow-[0_24px_60px_-24px_rgba(20,30,60,0.4)]"
+        className="top-[12vh] flex max-h-[68vh] w-full max-w-[620px] translate-y-0 flex-col gap-0 overflow-hidden rounded-2xl bg-popover p-0 shadow-[0_24px_60px_-24px_rgba(20,30,60,0.4)]"
       >
         <DialogTitle className="sr-only">搜索对话和文件</DialogTitle>
-        <div className="flex shrink-0 items-center gap-3 border-b border-[hsl(var(--border))] px-5 py-4">
-          <Search size={18} className="shrink-0 text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
+        <div className="flex shrink-0 items-center gap-3 border-b border-border px-5 py-4">
+          <Search size={18} className="shrink-0 text-muted-foreground" aria-hidden="true" />
           <input
             ref={inputRef}
             type="search"
@@ -81,12 +81,12 @@ export function SessionSearchDialog({ open, onClose }: SessionSearchDialogProps)
             aria-label="搜索对话和文件"
             autoComplete="off"
             spellCheck={false}
-            className="min-w-0 flex-1 bg-transparent text-[15px] text-[hsl(var(--foreground))] outline-none placeholder:text-[hsl(var(--muted-foreground)/0.6)]"
+            className="min-w-0 flex-1 bg-transparent text-[15px] text-foreground outline-none placeholder:text-muted-foreground/60"
           />
           <button
             type="button"
             onClick={onClose}
-            className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+            className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
             aria-label="关闭搜索"
           >
             <X size={16} aria-hidden="true" />
@@ -97,27 +97,27 @@ export function SessionSearchDialog({ open, onClose }: SessionSearchDialogProps)
           <button
             type="button"
             onClick={() => goTo("/chat")}
-            className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[14px] font-medium text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))]"
+            className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[14px] font-medium text-foreground transition-colors hover:bg-accent"
           >
-            <MessageSquarePlus size={18} className="shrink-0 text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
+            <MessageSquarePlus size={18} className="shrink-0 text-muted-foreground" aria-hidden="true" />
             新建对话
           </button>
 
           {!trimmedQuery ? (
-            <div className="px-3 py-6 text-center text-[13px] text-[hsl(var(--muted-foreground))]">
+            <div className="px-3 py-6 text-center text-[13px] text-muted-foreground">
               输入关键词，搜索历史对话和工作区文件
             </div>
           ) : isPending ? (
-            <div className="flex items-center justify-center gap-2 py-8 text-[13px] text-[hsl(var(--muted-foreground))]">
+            <div className="flex items-center justify-center gap-2 py-8 text-[13px] text-muted-foreground">
               <Loader2 size={16} className="animate-spin" aria-hidden="true" />
               搜索中…
             </div>
           ) : isError ? (
-            <div className="px-3 py-6 text-center text-[13px] text-[hsl(var(--muted-foreground))]">
+            <div className="px-3 py-6 text-center text-[13px] text-muted-foreground">
               搜索失败，请稍后重试
             </div>
           ) : items.length === 0 ? (
-            <div className="px-3 py-6 text-center text-[13px] text-[hsl(var(--muted-foreground))]">
+            <div className="px-3 py-6 text-center text-[13px] text-muted-foreground">
               <p>没有匹配的对话或文件</p>
               {data?.indexing ? (
                 <p className="mt-2 text-[12px]">较早内容仍在整理，搜索结果可能不完整。</p>
@@ -132,28 +132,28 @@ export function SessionSearchDialog({ open, onClose }: SessionSearchDialogProps)
                       key={`conversation:${item.session.id}`}
                       type="button"
                       onClick={() => goTo(getSessionRoute(item.session))}
-                      className="flex w-full items-start gap-3 rounded-xl px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
+                      className="flex w-full items-start gap-3 rounded-xl px-3 py-2 text-left transition-colors hover:bg-accent"
                     >
                       <MessagesSquare
                         size={16}
-                        className="mt-0.5 shrink-0 text-[hsl(var(--muted-foreground))]"
+                        className="mt-0.5 shrink-0 text-muted-foreground"
                         aria-hidden="true"
                       />
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-[14px] text-[hsl(var(--foreground))]">
+                        <span className="block truncate text-[14px] text-foreground">
                           <HighlightedText text={getSessionLabel(item.session)} query={trimmedQuery} />
                         </span>
                         {item.snippet ? (
-                          <span className="mt-0.5 block line-clamp-1 break-all text-[12px] text-[hsl(var(--muted-foreground))]">
+                          <span className="mt-0.5 block line-clamp-1 break-all text-[12px] text-muted-foreground">
                             <HighlightedText
                               text={item.snippet}
                               query={trimmedQuery}
-                              highlightClassName="rounded-sm bg-[hsl(var(--swf-warning-soft))] px-0.5 text-[hsl(var(--foreground))]"
+                              highlightClassName="rounded-sm bg-[hsl(var(--swf-warning-soft))] px-0.5 text-foreground"
                             />
                           </span>
                         ) : null}
                       </span>
-                      <span className="shrink-0 pt-0.5 text-[12px] text-[hsl(var(--muted-foreground))]">
+                      <span className="shrink-0 pt-0.5 text-[12px] text-muted-foreground">
                         {formatRelativeTime(getSessionTimestamp(item.session))}
                       </span>
                     </button>
@@ -168,18 +168,18 @@ export function SessionSearchDialog({ open, onClose }: SessionSearchDialogProps)
                       key={`file:${item.session.id}:${item.path}`}
                       type="button"
                       onClick={() => openFile(item)}
-                      className="flex w-full items-start gap-3 rounded-xl px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
+                      className="flex w-full items-start gap-3 rounded-xl px-3 py-2 text-left transition-colors hover:bg-accent"
                     >
                       <FileText
                         size={16}
-                        className="mt-0.5 shrink-0 text-[hsl(var(--muted-foreground))]"
+                        className="mt-0.5 shrink-0 text-muted-foreground"
                         aria-hidden="true"
                       />
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-[14px] text-[hsl(var(--foreground))]">
+                        <span className="block truncate text-[14px] text-foreground">
                           <HighlightedText text={item.name} query={trimmedQuery} />
                         </span>
-                        <span className="mt-0.5 block truncate text-[12px] text-[hsl(var(--muted-foreground))]">
+                        <span className="mt-0.5 block truncate text-[12px] text-muted-foreground">
                           <HighlightedText text={item.path} query={trimmedQuery} />
                         </span>
                       </span>
@@ -189,12 +189,12 @@ export function SessionSearchDialog({ open, onClose }: SessionSearchDialogProps)
               ) : null}
 
               {data?.indexing ? (
-                <div className="px-3 text-[12px] text-[hsl(var(--muted-foreground))]">
+                <div className="px-3 text-[12px] text-muted-foreground">
                   较早内容仍在整理，搜索结果可能不完整。
                 </div>
               ) : null}
               {data?.truncated ? (
-                <div className="px-3 text-[12px] text-[hsl(var(--muted-foreground))]">
+                <div className="px-3 text-[12px] text-muted-foreground">
                   结果较多，请输入更具体的关键词缩小范围。
                 </div>
               ) : null}
@@ -209,7 +209,7 @@ export function SessionSearchDialog({ open, onClose }: SessionSearchDialogProps)
 function SearchResultGroup({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div>
-      <div className="px-3 pb-1 text-[12px] font-semibold text-[hsl(var(--muted-foreground))]">{label}</div>
+      <div className="px-3 pb-1 text-[12px] font-semibold text-muted-foreground">{label}</div>
       <div className="flex flex-col gap-0.5">{children}</div>
     </div>
   )

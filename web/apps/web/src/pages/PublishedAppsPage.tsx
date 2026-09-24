@@ -8,6 +8,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@blade-hq/ui/composites/dialog"
+import { Button } from "@blade-hq/ui/composites/button"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ArrowLeft, BarChart3, ExternalLink, Loader2, RefreshCw, Rocket, Trash2 } from "lucide-react"
 import { useMemo, useState } from "react"
@@ -67,14 +68,14 @@ export function PublishedAppsPage() {
   })
 
   return (
-    <div className="min-h-screen bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
+    <div className="min-h-screen bg-background text-foreground">
       <div className="mx-auto flex w-full max-w-7xl flex-col px-6 py-8">
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[hsl(var(--border))] pb-4">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
           <div className="flex items-center gap-3">
             <button
               type="button"
               onClick={() => navigate("/chat")}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-border text-muted-foreground hover:bg-accent hover:text-foreground"
               aria-label="返回主页"
               title="返回主页"
             >
@@ -82,23 +83,23 @@ export function PublishedAppsPage() {
             </button>
             <div>
               <h1 className="text-2xl font-semibold">我发布的应用</h1>
-              <p className="mt-1 text-sm text-[hsl(var(--muted-foreground))]">
+              <p className="mt-1 text-sm text-muted-foreground">
                 查看当前账号已上线的应用，并在需要时下线。
               </p>
             </div>
           </div>
-          <button
+          <Button
             type="button"
             onClick={() => void refetch()}
             disabled={isFetching}
-            className="inline-flex items-center gap-2 rounded-md border border-[hsl(var(--border))] px-3 py-2 text-sm text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))] disabled:opacity-60"
+            className="inline-flex items-center gap-2 rounded-md border border-border px-3 py-2 text-sm text-foreground hover:bg-accent disabled:opacity-60"
           >
             {isFetching ? <Loader2 size={16} className="animate-spin" /> : <RefreshCw size={16} />}
             刷新
-          </button>
+          </Button>
         </div>
 
-        <main className="mt-6 min-h-[calc(100vh-9rem)] overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
+        <main className="mt-6 min-h-[calc(100vh-9rem)] overflow-hidden rounded-lg border border-border bg-card">
           {isPending ? (
             <LoadingState />
           ) : isError ? (
@@ -108,7 +109,7 @@ export function PublishedAppsPage() {
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full min-w-[760px] border-collapse text-left">
-                <thead className="border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))]/40 text-xs text-[hsl(var(--muted-foreground))]">
+                <thead className="border-b border-border bg-muted/40 text-xs text-muted-foreground">
                   <tr>
                     <th className="px-5 py-3 font-medium">应用</th>
                     <th className="px-5 py-3 font-medium">访问地址</th>
@@ -117,7 +118,7 @@ export function PublishedAppsPage() {
                     <th className="px-5 py-3 text-right font-medium">操作</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[hsl(var(--border))]">
+                <tbody className="divide-y divide-border">
                   {sortedApps.map((app) => (
                     <PublishedAppRow
                       key={app.session_id}
@@ -171,12 +172,12 @@ function PublishedAppRow({
     <tr className="text-sm">
       <td className="px-5 py-4">
         <div className="flex min-w-0 items-center gap-3">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-[hsl(var(--muted))] text-base">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-muted text-base">
             {app.icon || <Rocket size={16} />}
           </div>
           <div className="min-w-0">
             <div className="truncate font-medium">{app.name || "未命名应用"}</div>
-            <div className="mt-0.5 text-xs text-[hsl(var(--muted-foreground))]">
+            <div className="mt-0.5 text-xs text-muted-foreground">
               {app.session_id}
             </div>
           </div>
@@ -190,15 +191,15 @@ function PublishedAppRow({
           aria-disabled={disabledLink}
           className={`inline-flex max-w-[24rem] items-center gap-1.5 truncate rounded-md px-2 py-1 text-sm ${
             disabledLink
-              ? "pointer-events-none text-[hsl(var(--muted-foreground))]"
-              : "text-[hsl(var(--primary))] hover:bg-[hsl(var(--accent))]"
+              ? "pointer-events-none text-muted-foreground"
+              : "text-primary hover:bg-accent"
           }`}
         >
           <span className="truncate">{url}</span>
           <ExternalLink size={14} className="shrink-0" />
         </a>
       </td>
-      <td className="px-5 py-4 text-[hsl(var(--muted-foreground))]">
+      <td className="px-5 py-4 text-muted-foreground">
         {formatCreatedAt(app.created_at)}
       </td>
       <td className="px-5 py-4">
@@ -212,7 +213,7 @@ function PublishedAppRow({
         <button
           type="button"
           onClick={onAnalytics}
-          className="mr-2 inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm text-[hsl(var(--primary))] hover:bg-[hsl(var(--accent))]"
+          className="mr-2 inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm text-primary hover:bg-accent"
         >
           <BarChart3 size={14} />
           访问数据
@@ -221,7 +222,7 @@ function PublishedAppRow({
           <button
             type="button"
             onClick={onUnpublish}
-            className="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm text-[hsl(var(--destructive))] hover:bg-[hsl(var(--destructive))]/10"
+            className="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm text-destructive hover:bg-destructive/10"
           >
             <Trash2 size={14} />
             下线
@@ -234,7 +235,7 @@ function PublishedAppRow({
 
 function LoadingState() {
   return (
-    <div className="flex min-h-[18rem] items-center justify-center text-[hsl(var(--muted-foreground))]">
+    <div className="flex min-h-[18rem] items-center justify-center text-muted-foreground">
       <Loader2 size={18} className="mr-2 animate-spin" />
       加载中
     </div>
@@ -244,7 +245,7 @@ function LoadingState() {
 function EmptyState({ title }: { title: string }) {
   return (
     <div className="flex min-h-[18rem] flex-col items-center justify-center text-center">
-      <Rocket size={28} className="text-[hsl(var(--muted-foreground))]" />
+      <Rocket size={28} className="text-muted-foreground" />
       <div className="mt-3 text-sm font-medium">{title}</div>
     </div>
   )
@@ -269,31 +270,31 @@ function UnpublishDialog({
       }}
     >
       <DialogContent className="w-full max-w-md gap-0 p-0">
-        <DialogHeader className="border-b border-[hsl(var(--border))] px-5 py-4">
+        <DialogHeader className="border-b border-border px-5 py-4">
           <DialogTitle className="text-base font-semibold">下线应用</DialogTitle>
         </DialogHeader>
-        <div className="px-5 py-4 text-sm leading-6 text-[hsl(var(--muted-foreground))]">
-          确认下线「<span className="font-medium text-[hsl(var(--foreground))]">{app.name}</span>」？
+        <div className="px-5 py-4 text-sm leading-6 text-muted-foreground">
+          确认下线「<span className="font-medium text-foreground">{app.name}</span>」？
           下线后访问地址将不可用。
         </div>
-        <div className="flex justify-end gap-2 border-t border-[hsl(var(--border))] px-5 py-4">
-          <button
+        <div className="flex justify-end gap-2 border-t border-border px-5 py-4">
+          <Button
             type="button"
             onClick={onCancel}
             disabled={busy}
-            className="rounded-md border border-[hsl(var(--border))] px-3 py-2 text-sm hover:bg-[hsl(var(--accent))] disabled:opacity-60"
+            className="rounded-md border border-border px-3 py-2 text-sm hover:bg-accent disabled:opacity-60"
           >
             取消
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
             onClick={onConfirm}
             disabled={busy}
-            className="inline-flex items-center gap-2 rounded-md bg-[hsl(var(--destructive))] px-3 py-2 text-sm font-medium text-[hsl(var(--destructive-foreground))] disabled:opacity-60"
+            className="inline-flex items-center gap-2 rounded-md bg-destructive px-3 py-2 text-sm font-medium text-destructive-foreground disabled:opacity-60"
           >
             {busy ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
             下线
-          </button>
+          </Button>
         </div>
       </DialogContent>
     </Dialog>
@@ -319,9 +320,9 @@ function AnalyticsDialog({ app, onClose }: { app: PublishedApp; onClose: () => v
       }}
     >
       <DialogContent className="w-full max-w-2xl gap-0 p-0">
-        <DialogHeader className="border-b border-[hsl(var(--border))] px-5 py-4">
+        <DialogHeader className="border-b border-border px-5 py-4">
           <DialogTitle className="text-base font-semibold">访问数据</DialogTitle>
-          <p className="text-xs text-[hsl(var(--muted-foreground))]">{app.name}</p>
+          <p className="text-xs text-muted-foreground">{app.name}</p>
         </DialogHeader>
         {!app.analytics_app_id ? <EmptyState title="该应用暂未启用访问统计" /> : summaryPending ? <LoadingState /> : summary ? (
           <div className="p-5">
@@ -334,11 +335,11 @@ function AnalyticsDialog({ app, onClose }: { app: PublishedApp; onClose: () => v
               />
               <Metric label="状态" value={app.status === "running" ? "运行中" : "已停止"} />
             </div>
-            <div className="mt-5 rounded-md border border-[hsl(var(--border))] p-4">
+            <div className="mt-5 rounded-md border border-border p-4">
               <div className="mb-3 text-sm font-medium">最近 7 天</div>
               <div className="space-y-2 text-xs">
-                {seriesPending ? <div className="text-[hsl(var(--muted-foreground))]">趋势加载中</div> : seriesError ? <div className="text-[hsl(var(--muted-foreground))]">趋势暂不可用</div> : (series?.items ?? []).map((item) => <div key={item.date} className="flex items-center gap-3"><span className="w-24 text-[hsl(var(--muted-foreground))]">{item.date}</span><div className="h-2 flex-1 rounded bg-[hsl(var(--muted))]"><div className="h-2 rounded bg-[hsl(var(--primary))]" style={{ width: `${Math.min(100, item.page_views * 10)}%` }} /></div><span className="w-20 text-right">{item.page_views} 次 / {item.visitors} 人</span></div>)}
-                {!seriesPending && !seriesError && (series?.items.length ?? 0) === 0 ? <div className="text-[hsl(var(--muted-foreground))]">暂无访问数据</div> : null}
+                {seriesPending ? <div className="text-muted-foreground">趋势加载中</div> : seriesError ? <div className="text-muted-foreground">趋势暂不可用</div> : (series?.items ?? []).map((item) => <div key={item.date} className="flex items-center gap-3"><span className="w-24 text-muted-foreground">{item.date}</span><div className="h-2 flex-1 rounded bg-muted"><div className="h-2 rounded bg-primary" style={{ width: `${Math.min(100, item.page_views * 10)}%` }} /></div><span className="w-20 text-right">{item.page_views} 次 / {item.visitors} 人</span></div>)}
+                {!seriesPending && !seriesError && (series?.items.length ?? 0) === 0 ? <div className="text-muted-foreground">暂无访问数据</div> : null}
               </div>
             </div>
           </div>
@@ -349,5 +350,5 @@ function AnalyticsDialog({ app, onClose }: { app: PublishedApp; onClose: () => v
 }
 
 function Metric({ label, value }: { label: string; value: number | string }) {
-  return <div className="rounded-md border border-[hsl(var(--border))] p-3"><div className="text-xs text-[hsl(var(--muted-foreground))]">{label}</div><div className="mt-1 text-xl font-semibold">{value}</div></div>
+  return <div className="rounded-md border border-border p-3"><div className="text-xs text-muted-foreground">{label}</div><div className="mt-1 text-xl font-semibold">{value}</div></div>
 }

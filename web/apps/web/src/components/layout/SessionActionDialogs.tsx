@@ -9,6 +9,7 @@ import { DEFAULT_REPLAY_SPEED } from "@blade-hq/agent-client/internal"
 import { Check, Copy, Link2, Loader2, Play, Rocket, Star } from "lucide-react"
 import { useCallback, useEffect, useState } from "react"
 import { toast } from "sonner"
+import { Button } from "@blade-hq/ui/composites/button"
 import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
 import { createSkillExtractionSession } from "./session-action-requests"
 
@@ -129,11 +130,11 @@ function ExtractSkillDialog({
       }}
     >
       <DialogContent className="max-w-md gap-0 p-0">
-        <div className="border-b border-[hsl(var(--border))] px-5 py-4">
-          <DialogTitle className="text-base font-semibold text-[hsl(var(--foreground))]">
+        <div className="border-b border-border px-5 py-4">
+          <DialogTitle className="text-base font-semibold text-foreground">
             基于当前对话提取技能
           </DialogTitle>
-          <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
+          <p className="mt-1 text-xs text-muted-foreground">
             将当前对话内容作为参考，创建一个新的技能
           </p>
         </div>
@@ -141,7 +142,7 @@ function ExtractSkillDialog({
         <div className="px-5 py-4">
           <label
             htmlFor="extract-skill-extra"
-            className="block text-sm font-medium text-[hsl(var(--foreground))] mb-1.5"
+            className="block text-sm font-medium text-foreground mb-1.5"
           >
             补充要求（可选）
           </label>
@@ -151,28 +152,28 @@ function ExtractSkillDialog({
             onChange={(e) => setExtraRequirements(e.target.value)}
             placeholder="例如：只提取数据分析相关的步骤..."
             rows={3}
-            className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm text-[hsl(var(--foreground))] placeholder:text-[hsl(var(--muted-foreground))] outline-none focus-visible:border-[hsl(var(--ring))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] resize-none"
+            className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring resize-none"
           />
         </div>
 
-        <div className="flex justify-end gap-2 border-t border-[hsl(var(--border))] px-5 py-4">
-          <button
+        <div className="flex justify-end gap-2 border-t border-border px-5 py-4">
+          <Button
             type="button"
             onClick={onClose}
             disabled={loading}
-            className="rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-sm text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:opacity-50"
+            className="rounded-md border border-border px-3 py-1.5 text-sm text-foreground transition-colors hover:bg-accent disabled:opacity-50"
           >
             取消
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
             onClick={handleConfirm}
             disabled={loading}
-            className="flex items-center gap-1.5 rounded-md bg-[hsl(var(--primary))] px-3 py-1.5 text-sm text-[hsl(var(--primary-foreground))] transition-colors hover:opacity-90 disabled:opacity-50"
+            className="flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground transition-colors hover:opacity-90 disabled:opacity-50"
           >
             <Star size={14} />
             {loading ? "提取中..." : "确认提取"}
-          </button>
+          </Button>
         </div>
       </DialogContent>
     </Dialog>
@@ -233,11 +234,11 @@ function GenerateAppDialog({
       }}
     >
       <DialogContent className="max-w-md gap-0 p-0">
-        <div className="border-b border-[hsl(var(--border))] px-5 py-4">
-          <DialogTitle className="text-base font-semibold text-[hsl(var(--foreground))]">
+        <div className="border-b border-border px-5 py-4">
+          <DialogTitle className="text-base font-semibold text-foreground">
             基于当前对话生成应用
           </DialogTitle>
-          <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
+          <p className="mt-1 text-xs text-muted-foreground">
             将当前对话内容作为参考，创建新的应用开发会话
           </p>
         </div>
@@ -246,7 +247,7 @@ function GenerateAppDialog({
           <div>
             <label
               htmlFor="generate-app-extra"
-              className="mb-1.5 block text-sm font-medium text-[hsl(var(--foreground))]"
+              className="mb-1.5 block text-sm font-medium text-foreground"
             >
               补充说明（可选）
             </label>
@@ -256,29 +257,29 @@ function GenerateAppDialog({
               onChange={(e) => setExtraRequirements(e.target.value)}
               placeholder="例如：优先移动端，支持登录和数据看板..."
               rows={3}
-              className="w-full resize-none rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm text-[hsl(var(--foreground))] placeholder:text-[hsl(var(--muted-foreground))] outline-none focus-visible:border-[hsl(var(--ring))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))]"
+              className="w-full resize-none rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring"
             />
           </div>
         </div>
 
-        <div className="flex justify-end gap-2 border-t border-[hsl(var(--border))] px-5 py-4">
-          <button
+        <div className="flex justify-end gap-2 border-t border-border px-5 py-4">
+          <Button
             type="button"
             onClick={onClose}
             disabled={loading}
-            className="rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-sm text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:opacity-50"
+            className="rounded-md border border-border px-3 py-1.5 text-sm text-foreground transition-colors hover:bg-accent disabled:opacity-50"
           >
             取消
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
             onClick={handleConfirm}
             disabled={loading}
-            className="flex items-center gap-1.5 rounded-md bg-[hsl(var(--primary))] px-3 py-1.5 text-sm text-[hsl(var(--primary-foreground))] transition-colors hover:opacity-90 disabled:opacity-50"
+            className="flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground transition-colors hover:opacity-90 disabled:opacity-50"
           >
             <Rocket size={14} />
             {loading ? "创建中..." : "确认创建"}
-          </button>
+          </Button>
         </div>
       </DialogContent>
     </Dialog>
@@ -354,9 +355,9 @@ function ReplaySessionDialog({
       }}
     >
       <DialogContent className="max-w-md gap-0 p-0">
-        <div className="border-b border-[hsl(var(--border))] px-5 py-4">
-          <DialogTitle className="text-base font-semibold text-[hsl(var(--foreground))]">回放这个对话</DialogTitle>
-          <p className="mt-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+        <div className="border-b border-border px-5 py-4">
+          <DialogTitle className="text-base font-semibold text-foreground">回放这个对话</DialogTitle>
+          <p className="mt-1 text-xs leading-5 text-muted-foreground">
             新开一个对话，把这次的过程原样重现一遍——用的是当时已经生成好的内容，
             不会重新生成，所以每次结果都一样。适合演示和彩排。原对话不受影响。
           </p>
@@ -370,10 +371,10 @@ function ReplaySessionDialog({
           ) : (
             <>
               <div>
-                <div className="mb-2 text-sm font-medium text-[hsl(var(--foreground))]">
+                <div className="mb-2 text-sm font-medium text-foreground">
                   播放速度
                 </div>
-                <div className="grid grid-cols-3 gap-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-0.5">
+                <div className="grid grid-cols-3 gap-1 rounded-md border border-border bg-background p-0.5">
                   {REPLAY_SPEED_OPTIONS.map((option) => (
                     <button
                       key={option}
@@ -382,22 +383,22 @@ function ReplaySessionDialog({
                       aria-pressed={speed === option}
                       className={`h-7 rounded text-xs font-medium transition-colors ${
                         speed === option
-                          ? "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]"
-                          : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+                          ? "bg-primary text-primary-foreground"
+                          : "text-muted-foreground hover:bg-accent hover:text-foreground"
                       }`}
                     >
                       {option}x
                     </button>
                   ))}
                 </div>
-                <p className="mt-2 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+                <p className="mt-2 text-xs leading-5 text-muted-foreground">
                   进去之后照着原对话的问题问，就会逐句重现当时的回答；速度随时能改。
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => void handleCopyLink()}
-                className="flex items-center gap-1.5 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
+                className="flex items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
               >
                 {linkCopied ? <Check size={13} /> : <Link2 size={13} />}
                 {linkCopied ? "已复制" : "复制链接，打开即按这个速度回放"}
@@ -406,24 +407,24 @@ function ReplaySessionDialog({
           )}
         </div>
 
-        <div className="flex justify-end gap-2 border-t border-[hsl(var(--border))] px-5 py-4">
-          <button
+        <div className="flex justify-end gap-2 border-t border-border px-5 py-4">
+          <Button
             type="button"
             onClick={onClose}
             disabled={starting}
-            className="rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-sm text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:opacity-50"
+            className="rounded-md border border-border px-3 py-1.5 text-sm text-foreground transition-colors hover:bg-accent disabled:opacity-50"
           >
             取消
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
             onClick={() => void handleStart()}
             disabled={starting || blocked || preview === null}
-            className="flex items-center gap-1.5 rounded-md bg-[hsl(var(--primary))] px-3 py-1.5 text-sm text-[hsl(var(--primary-foreground))] transition-colors hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+            className="flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground transition-colors hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {starting ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />}
             {starting ? "创建中..." : "开始回放"}
-          </button>
+          </Button>
         </div>
       </DialogContent>
     </Dialog>
@@ -500,15 +501,15 @@ function PublicShareDialog({
       }}
     >
       <DialogContent className="max-w-md gap-0 p-0">
-        <div className="border-b border-[hsl(var(--border))] px-5 py-4">
-          <DialogTitle className="text-base font-semibold text-[hsl(var(--foreground))]">
+        <div className="border-b border-border px-5 py-4">
+          <DialogTitle className="text-base font-semibold text-foreground">
             生成分享链接
           </DialogTitle>
         </div>
 
         <div className="space-y-3 px-5 py-4">
           {loading ? (
-            <div className="flex items-center gap-2 text-sm text-[hsl(var(--muted-foreground))]">
+            <div className="flex items-center gap-2 text-sm text-muted-foreground">
               <Loader2 size={14} className="animate-spin" />
               正在生成链接...
             </div>
@@ -517,34 +518,34 @@ function PublicShareDialog({
               <input
                 readOnly
                 value={shareUrl}
-                className="min-w-0 flex-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none"
+                className="min-w-0 flex-1 rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground outline-none"
               />
               <button
                 type="button"
                 onClick={handleCopyShareLink}
-                className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-border text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                 title="复制链接"
               >
                 {copied ? <Check size={14} /> : <Copy size={14} />}
               </button>
             </div>
           ) : (
-            <p className="text-sm text-[hsl(var(--muted-foreground))]">
+            <p className="text-sm text-muted-foreground">
               分享链接生成失败
             </p>
           )}
         </div>
 
-        <div className="flex justify-end gap-2 border-t border-[hsl(var(--border))] px-5 py-4">
-          <button
+        <div className="flex justify-end gap-2 border-t border-border px-5 py-4">
+          <Button
             type="button"
             onClick={onClose}
             disabled={revoking}
-            className="rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-sm text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:opacity-50"
+            className="rounded-md border border-border px-3 py-1.5 text-sm text-foreground transition-colors hover:bg-accent disabled:opacity-50"
           >
             关闭
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
             onClick={() => void handleRevokeShare()}
             disabled={!share || revoking}
@@ -552,7 +553,7 @@ function PublicShareDialog({
           >
             {revoking ? <Loader2 size={14} className="animate-spin" /> : null}
             撤销链接
-          </button>
+          </Button>
         </div>
       </DialogContent>
     </Dialog>

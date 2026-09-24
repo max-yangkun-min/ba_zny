@@ -256,23 +256,23 @@ export function ExcelPreview({ src }: Props) {
   if (loading) {
     return (
       <div className="flex h-full items-center justify-center">
-        <Loader2 size={20} className="animate-spin text-[hsl(var(--muted-foreground))]" />
+        <Loader2 size={20} className="animate-spin text-muted-foreground" />
       </div>
     )
   }
 
   if (error || sheets.length === 0) {
     return (
-      <div className="flex h-full items-center justify-center px-4 text-sm text-[hsl(var(--muted-foreground))]">
+      <div className="flex h-full items-center justify-center px-4 text-sm text-muted-foreground">
         <p>无法预览此文件</p>
       </div>
     )
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[hsl(var(--background))]">
+    <div className="flex h-full min-h-0 flex-col bg-background">
       {sheets.length > 1 && (
-        <div className="flex gap-1 overflow-x-auto border-b border-[hsl(var(--border))] px-2 py-2">
+        <div className="flex gap-1 overflow-x-auto border-b border-border px-2 py-2">
           {sheets.map((sheet, index) => (
             <button
               type="button"
@@ -280,8 +280,8 @@ export function ExcelPreview({ src }: Props) {
               onClick={() => setActiveSheetIndex(index)}
               className={
                 index === activeSheetIndex
-                  ? "rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--foreground))]"
-                  : "rounded-md border border-transparent px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]"
+                  ? "rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground"
+                  : "rounded-md border border-transparent px-3 py-1.5 text-xs text-muted-foreground hover:bg-accent"
               }
             >
               {sheet.name}
