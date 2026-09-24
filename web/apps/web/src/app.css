@@ -742,6 +742,38 @@ select:not(:disabled) {
     background: var(--resize-line-drag, hsl(var(--foreground) / 0.8));
   }
 
+  /* react-resizable-panels v4 的把手（`PanelSeparator`）：状态写在 data-separator 上
+     （inactive | hover | active | focus | disabled），横竖由 aria-orientation 标出——水平分栏的把手是
+     aria-orientation="vertical" 的竖线，正好是上面的默认样式。v2 规则在各页面迁完后随 v2 一起删（#3065）。 */
+  .resize-line[aria-orientation="horizontal"] {
+    width: auto;
+    height: 1px;
+  }
+
+  .resize-line[aria-orientation="horizontal"]::after {
+    inset-block: auto;
+    inset-inline: 0;
+    top: 50%;
+    width: auto;
+    height: 3px;
+    transform: translateY(-50%);
+  }
+
+  /* v4 按 resizeTargetMinimumSize 自己算命中区，不需要上面给手写把手补的那块透明命中区 */
+  .resize-line[data-separator]::before {
+    content: none;
+  }
+
+  .resize-line[data-separator="hover"]::after,
+  .resize-line[data-separator="focus"]::after,
+  .resize-line[data-separator="active"]::after {
+    opacity: 1;
+  }
+
+  .resize-line[data-separator="active"]::after {
+    background: var(--resize-line-drag, hsl(var(--foreground) / 0.8));
+  }
+
   /* rail 悬浮展开时用（聊天侧栏的 ResizeHandle、软件工厂侧栏收窄实例的
      resize-line-edge 都会用到）：真实把手为了能被点到，层级盖在悬浮层内容
      之上（收窄边缘之外的位置），静止 hover 出的这条高亮线会凭空贯穿一整块
@@ -755,6 +787,7 @@ select:not(:disabled) {
      手写把手的命中区就是它自己 8px 宽的元素，`:hover` 够用。 */
   .resize-line[data-suppress-hover-line="true"]:not(
       [data-resize-handle-state="drag"],
+      [data-separator="active"],
       :focus-visible
     )::after,
   .resize-line-edge[data-suppress-hover-line="true"]:hover:not(
@@ -898,6 +931,14 @@ html[data-panel-resize-active] body::before {
 }
 .motion-panel[data-resizing="true"] {
   transition: none;
+}
+/* react-resizable-panels v4（`@blade-hq/ui` Resizable）：Panel 的 className 落在内层 div，
+   flex-grow 写在外层 div 上，过渡只能挂外层；外层能收到的是其余 HTML 属性，所以用
+   `data-motion-panel="true"` 开关，拖拽期间调用方不传。 */
+[data-panel][data-motion-panel="true"] {
+  transition-property: flex-grow;
+  transition-duration: var(--motion-duration-base);
+  transition-timing-function: var(--motion-ease-reflow);
 }
 
 /* 内容高度展开："从 0 到内容自身高度"场景（任务进度折叠列表、文件树浮出面板等）。
@@ -1119,8 +1160,7 @@ html[data-panel-resize-active] body::before {
   .factory-import-dialog-compact p,
   .factory-import-dialog-compact label,
   .factory-import-dialog-compact button,
-  .factory-import-dialog-compact input,
-  .factory-import-dialog-compact select {
+  .factory-import-dialog-compact input {
     font-size: 12px;
   }
   .factory-import-dialog-compact input {

@@ -2,7 +2,15 @@ import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { expect, type Page, test } from "@playwright/test"
 import { composer } from "../lib/app"
-import { baseUrl, factoryProject, richSession, screenshotDir } from "../lib/env"
+import {
+  baseUrl,
+  factoryProject,
+  richSession,
+  sampleAccount,
+  sampleStatePath,
+  screenshotDir,
+  storageStatePath,
+} from "../lib/env"
 import { RequestRecorder } from "../lib/recorder"
 import {
   dynamicMasks,
@@ -23,6 +31,17 @@ import {
 // 不用 serial：一张图不一致时其余页面照常比对，一次运行就能看到全部差异（workers 已是 1）
 
 const baseOrigin = new URL(baseUrl).origin
+
+/** 软件工厂截图的页面：[文件名片段, 用例标题, 路径]。项目列表页也只会列出合成账号的合成项目。 */
+const FACTORY_PAGES: Array<[string, string, (projectId: string) => string]> = [
+  ["projects", "项目列表", () => "/projects"],
+  ["home", "项目首页", (id) => `/p/${id}`],
+  ["chat", "项目对话", (id) => `/p/${id}/chat`],
+  ["tasks", "任务看板", (id) => `/p/${id}/tasks`],
+  ["files", "文件", (id) => `/p/${id}/files`],
+  ["git", "版本记录", (id) => `/p/${id}/git`],
+  ["publish", "发布", (id) => `/p/${id}/publish`],
+]
 
 /** 这张图是否已作为基线提交（`settings-*`、`factory-chat-*` 用它区分「必需」与「尚未纳入」）。 */
 function hasBaseline(name: string) {
@@ -80,23 +99,32 @@ for (const variant of VARIANTS) {
       await shoot(page, `chat-rich-${variant}`)
     })
 
-    test(`软件工厂 ${variant}`, async ({ page }) => {
-      // 工厂页会把项目的对话、文件树原样画出来，没有可遮罩的范围，所以只能用专门准备的合成项目，
-      // 不回退到账号里的真实项目。已有基线图时缺配置直接失败；还没纳入基线时明确注解后跳过。
-      const name = `factory-chat-${variant}`
-      if (!factoryProject) {
-        if (hasBaseline(name)) {
-          throw new Error(`已有基线 ${name}.png，但环境缺少 BASELINE_FACTORY_PROJECT（只放合成数据的软件工厂项目 ID）`)
-        }
-        test.info().annotations.push({
-          type: "baseline-gap",
-          description: "工厂截图未纳入基线：需要合成项目（设置 BASELINE_FACTORY_PROJECT，见 README）",
+    test.describe("软件工厂", () => {
+      // 工厂页会把项目的对话、文件树原样画出来，没有可遮罩的范围，所以只能用合成账号下专门准备的
+      // 合成项目，不回退到主账号里的真实项目。项目属于合成账号，这组页面用合成账号的登录态打开。
+      test.use({ storageState: sampleAccount ? sampleStatePath : storageStatePath })
+
+      for (const [key, title, path] of FACTORY_PAGES) {
+        test(`软件工厂 ${title} ${variant}`, async ({ page }) => {
+          const name = `factory-${key}-${variant}`
+          // 已有基线图时缺配置直接失败；还没纳入基线时明确注解后跳过
+          if (!factoryProject || !sampleAccount) {
+            if (hasBaseline(name)) {
+              throw new Error(
+                `已有基线 ${name}.png，但环境缺少 BASELINE_FACTORY_PROJECT 或 BASELINE_SAMPLE_ACCOUNT（合成账号下只放合成数据的软件工厂项目）`,
+              )
+            }
+            test.info().annotations.push({
+              type: "baseline-gap",
+              description: "工厂截图未纳入基线：需要合成账号与合成项目（见 README）",
+            })
+            test.skip(true, "工厂截图未纳入基线：需要合成账号与合成项目")
+            return
+          }
+          await open(page, variant, path(factoryProject))
+          await shoot(page, name)
         })
-        test.skip(true, "工厂截图未纳入基线：需要合成项目")
-        return
       }
-      await open(page, variant, `/p/${factoryProject}/chat`)
-      await shoot(page, name)
     })
 
     test(`技能页 ${variant}`, async ({ page }) => {

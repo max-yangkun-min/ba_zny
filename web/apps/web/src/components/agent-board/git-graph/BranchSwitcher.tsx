@@ -1,33 +1,19 @@
 // 分支下拉：版本记录头部那个分支名点开就是它。
 // 只在已有分支之间切，不新建、不删除；选远端分支时后端建一条同名本地分支跟踪它。
 
-import { apiFetchResponse } from "@/agent"
+import {
+  Command,
+  CommandGroup,
+  CommandItem,
+  CommandList,
+  CommandSeparator,
+} from "@blade-hq/ui/components/command"
+import { Popover, PopoverContent, PopoverTrigger } from "@blade-hq/ui/composites/popover"
+import { queryKeys } from "@/lib/query-keys"
 import { useQuery } from "@tanstack/react-query"
 import { Check, ChevronDown, GitBranch, Loader2 } from "lucide-react"
-import { useCallback, useEffect, useRef, useState } from "react"
-import { formatGitError } from "./WorkingTreeDetail"
-
-const API = "/api/agent-board"
-
-interface GitBranches {
-  local: string[]
-  remote: string[]
-}
-
-async function fetchBranches(projectId: string) {
-  const resp = await apiFetchResponse(`${API}/projects/${projectId}/git/branches`)
-  if (!resp.ok) throw new Error(await resp.text())
-  return (await resp.json()) as GitBranches
-}
-
-async function checkoutBranch(projectId: string, branch: string) {
-  const resp = await apiFetchResponse(`${API}/projects/${projectId}/git/checkout`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ branch }),
-  })
-  if (!resp.ok) throw new Error(await resp.text())
-}
+import { useCallback, useEffect, useState } from "react"
+import { checkoutGitBranch, fetchGitBranches, formatGitError } from "../api/git"
 
 export function BranchSwitcher({
   projectId,
@@ -45,11 +31,10 @@ export function BranchSwitcher({
   const [open, setOpen] = useState(false)
   const [switching, setSwitching] = useState<string | null>(null)
   const [error, setError] = useState("")
-  const rootRef = useRef<HTMLDivElement>(null)
 
   const branchesQuery = useQuery({
-    queryKey: ["agent-board", "git-branches", projectId],
-    queryFn: () => fetchBranches(projectId),
+    queryKey: queryKeys.agentBoard.gitBranches(projectId),
+    queryFn: () => fetchGitBranches(projectId),
     enabled: open,
   })
 
@@ -58,23 +43,6 @@ export function BranchSwitcher({
   useEffect(() => {
     if (disabledReason) setOpen(false)
   }, [disabledReason])
-
-  // 点面板外面收起：菜单挂在普通 div 上，没有原生的失焦语义
-  useEffect(() => {
-    if (!open) return
-    const onPointerDown = (event: PointerEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(false)
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false)
-    }
-    document.addEventListener("pointerdown", onPointerDown)
-    document.addEventListener("keydown", onKeyDown)
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown)
-      document.removeEventListener("keydown", onKeyDown)
-    }
-  }, [open])
 
   const switchTo = useCallback(
     async (target: string) => {
@@ -86,7 +54,7 @@ export function BranchSwitcher({
       setSwitching(target)
       setError("")
       try {
-        await checkoutBranch(projectId, target)
+        await checkoutGitBranch(projectId, target)
         setOpen(false)
         onSwitched()
       } catch (err) {
@@ -107,73 +75,75 @@ export function BranchSwitcher({
   const renderItem = (name: string) => {
     const isCurrent = name === current
     return (
-      <button
+      <CommandItem
         key={name}
-        type="button"
-        className={`flex w-full items-center gap-2 px-2.5 py-1.5 text-left font-mono text-xs ${
-          isCurrent ? "bg-[hsl(var(--primary))]/10" : "hover:bg-[hsl(var(--muted))]"
-        } disabled:cursor-not-allowed disabled:opacity-50`}
+        value={name}
+        className={`rounded-none px-2.5 py-1.5 font-mono text-xs ${isCurrent ? "bg-primary/10" : ""}`}
         disabled={isCurrent || switching !== null || !!disabledReason}
-        onClick={() => void switchTo(name)}
+        onSelect={() => void switchTo(name)}
       >
         {switching === name ? (
           <Loader2 size={12} className="shrink-0 animate-spin" />
         ) : isCurrent ? (
-          <Check size={12} className="shrink-0 text-[hsl(var(--primary))]" />
+          <Check size={12} className="shrink-0 text-primary" />
         ) : (
           <span className="w-3 shrink-0" />
         )}
         <span className="truncate" title={name}>
           {name}
         </span>
-      </button>
+      </CommandItem>
     )
   }
 
   return (
-    <div ref={rootRef} className="relative min-w-0">
-      <button
-        type="button"
-        className="flex min-w-0 items-center gap-1 px-1 py-0.5 font-mono text-xs text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
-        disabled={!!disabledReason}
-        title={disabledReason ?? "切换分支"}
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          className="flex min-w-0 items-center gap-1 px-1 py-0.5 font-mono text-xs text-muted-foreground hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+          disabled={!!disabledReason}
+          title={disabledReason ?? "切换分支"}
+        >
+          <GitBranch size={12} className="shrink-0" />
+          <span className="truncate">{!current || current === "HEAD" ? "游离状态" : current}</span>
+          <ChevronDown size={12} className="shrink-0" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        className="w-64 gap-0 overflow-hidden rounded-none border border-border bg-card p-0 shadow-[var(--swf-shadow-overlay)] ring-0"
       >
-        <GitBranch size={12} className="shrink-0" />
-        <span className="truncate">{!current || current === "HEAD" ? "游离状态" : current}</span>
-        <ChevronDown size={12} className="shrink-0" />
-      </button>
-
-      {open ? (
-        <div className="absolute left-0 top-full z-20 mt-1 max-h-72 w-64 overflow-y-auto overscroll-contain border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-[var(--swf-shadow-overlay)]">
-          {branchesQuery.isLoading ? (
-            <div className="flex items-center gap-2 px-2.5 py-2 text-xs text-[hsl(var(--muted-foreground))]">
-              <Loader2 size={12} className="animate-spin" /> 加载中...
-            </div>
-          ) : branchesQuery.isError ? (
-            <p className="px-2.5 py-2 text-xs text-[hsl(var(--swf-danger))]">分支列表读取失败</p>
-          ) : (
-            <>
-              {branches?.local.map(renderItem)}
+        {branchesQuery.isLoading ? (
+          <div className="flex items-center gap-2 px-2.5 py-2 text-xs text-muted-foreground">
+            <Loader2 size={12} className="animate-spin" /> 加载中...
+          </div>
+        ) : branchesQuery.isError ? (
+          <p className="px-2.5 py-2 text-xs text-[hsl(var(--swf-danger))]">分支列表读取失败</p>
+        ) : (
+          <Command className="rounded-none! bg-transparent p-0" shouldFilter={false}>
+            <CommandList className="max-h-72 overscroll-contain">
+              <CommandGroup className="p-0">{branches?.local.map(renderItem)}</CommandGroup>
               {branches?.remote.length ? (
                 <>
-                  <div className="border-t border-[hsl(var(--border))] px-2.5 py-1 text-[10px] font-semibold text-[hsl(var(--muted-foreground))]">
-                    远端分支（切过去会建一条同名本地分支）
-                  </div>
-                  {branches.remote.map(renderItem)}
+                  <CommandSeparator className="mx-0" />
+                  <CommandGroup
+                    className="p-0 **:[[cmdk-group-heading]]:px-2.5 **:[[cmdk-group-heading]]:py-1 **:[[cmdk-group-heading]]:text-[10px] **:[[cmdk-group-heading]]:font-semibold"
+                    heading="远端分支（切过去会建一条同名本地分支）"
+                  >
+                    {branches.remote.map(renderItem)}
+                  </CommandGroup>
                 </>
               ) : null}
-            </>
-          )}
-          {error ? (
-            <p className="whitespace-pre-wrap break-words border-t border-[hsl(var(--border))] bg-[hsl(var(--swf-danger-soft))] px-2.5 py-1.5 text-xs text-[hsl(var(--swf-danger))]">
-              {error}
-            </p>
-          ) : null}
-        </div>
-      ) : null}
-    </div>
+            </CommandList>
+          </Command>
+        )}
+        {error ? (
+          <p className="whitespace-pre-wrap break-words border-t border-border bg-[hsl(var(--swf-danger-soft))] px-2.5 py-1.5 text-xs text-[hsl(var(--swf-danger))]">
+            {error}
+          </p>
+        ) : null}
+      </PopoverContent>
+    </Popover>
   )
 }

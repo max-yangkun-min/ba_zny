@@ -14,9 +14,9 @@ import { useMediaQuery } from "@/hooks/use-media-query"
 import { createProjectConversation, deleteProjectSession } from "@/lib/project-conversation"
 import { Files, PanelLeft, PanelRight } from "lucide-react"
 import { useQueryClient } from "@tanstack/react-query"
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
-import { type ImperativePanelHandle, Panel, PanelGroup } from "react-resizable-panels"
-import { ResizeHandle } from "@/components/layout/ResizeHandle"
+import { useCallback, useEffect, useState } from "react"
+import { ResizablePanel, ResizablePanelGroup } from "@blade-hq/ui/composites/resizable"
+import { PanelSeparator, useCollapsiblePanel } from "@/components/layout/ResizeHandle"
 import { toast } from "sonner"
 import { useLocation } from "wouter"
 import { queryKeys } from "@/lib/query-keys"
@@ -42,7 +42,6 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
   const isCompactScreen = useMediaQuery("(max-width: 900px)")
   const [showLeftPanel, setShowLeftPanel] = useState(true)
   const [showRightPanel, setShowRightPanel] = useState(false)
-  const rightPanelRef = useRef<ImperativePanelHandle | null>(null)
   const [isRightPanelResizing, setIsRightPanelResizing] = useState(false)
   const [mobileSessionLoading, setMobileSessionLoading] = useState(false)
   const revealRightPanel = useCallback(() => setShowRightPanel(true), [])
@@ -50,17 +49,12 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
   useRightPanelReveal(revealRightPanel)
 
   // 面板常驻挂载，用折叠代替条件卸载才有过渡可言——跟 AppShell.tsx/
-  // AgentBoardProjectPage.tsx 的右侧面板同一个修法。
-  useLayoutEffect(() => {
-    if (isMobile) return
-    const panel = rightPanelRef.current
-    if (!panel) return
-    if (showRightPanel) {
-      panel.expand()
-    } else {
-      panel.collapse()
-    }
-  }, [isMobile, showRightPanel])
+  // 项目页（ProjectWorkspace.tsx）的右侧面板同一个修法。移动端不渲染右侧面板。
+  const rightPanel = useCollapsiblePanel({
+    panelId: "factory-draft-results",
+    open: showRightPanel,
+    onOpenChange: setShowRightPanel,
+  })
 
   useEffect(() => {
     upsertSession(session)
@@ -86,7 +80,7 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
 
   if (activeSessionId !== sessionId) {
     return (
-      <div className="flex min-h-screen items-center justify-center text-sm text-[hsl(var(--muted-foreground))]">
+      <div className="flex min-h-screen items-center justify-center text-sm text-muted-foreground">
         <p>加载软件工厂草稿中...</p>
       </div>
     )
@@ -157,7 +151,7 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
 
   return (
     <div
-      className="relative flex h-screen min-w-0 overflow-hidden bg-[hsl(var(--background))]"
+      className="relative flex h-screen min-w-0 overflow-hidden bg-background"
     >
       {isMobile && mobileSessionLoading ? <MobileFactoryNavigationLoading /> : null}
       {!isCompactScreen && !isMobile ? factorySidebar : null}
@@ -191,7 +185,7 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <header
-          className={`flex shrink-0 items-center border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] ${
+          className={`flex shrink-0 items-center border-b border-border bg-card ${
             isMobile ? "h-12 gap-1.5 px-2" : "h-14 gap-3 px-4"
           }`}
         >
@@ -202,7 +196,7 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
                 setShowRightPanel(false)
                 setShowLeftPanel(true)
               }}
-              className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-[hsl(var(--foreground)/0.92)] hover:bg-[hsl(var(--muted))]"
+              className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-foreground/92 hover:bg-muted"
               title="展开项目侧栏"
               aria-label="展开项目侧栏"
             >
@@ -223,7 +217,7 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
               </h1>
             </div>
             <p
-              className={`mt-0.5 flex min-w-0 items-center text-[hsl(var(--muted-foreground))] ${
+              className={`mt-0.5 flex min-w-0 items-center text-muted-foreground ${
                 isMobile ? "gap-1 text-[9px]" : "gap-2 text-[11px]"
               }`}
             >
@@ -243,19 +237,23 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
           <button
             type="button"
             onClick={() => setShowRightPanel((visible) => !visible)}
-            className="grid h-8 w-8 place-items-center rounded-lg text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+            className="grid h-8 w-8 place-items-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
             title={showRightPanel ? "隐藏成果面板" : "显示成果面板"}
           >
             {isMobile ? <Files size={16} /> : <PanelRight size={16} />}
           </button>
         </header>
 
-        <PanelGroup direction="horizontal" className="min-h-0 flex-1 overflow-hidden">
-          <Panel
+        <ResizablePanelGroup
+          orientation="horizontal"
+          className="min-h-0 flex-1 overflow-hidden"
+          onLayoutChanged={rightPanel.onLayoutChanged}
+        >
+          <ResizablePanel
             id="factory-draft-chat"
-            order={1}
-            defaultSize={45}
-            minSize={isMobile ? 100 : 35}
+            defaultSize="45%"
+            minSize={isMobile ? "100%" : "35%"}
+            style={{ overflow: "hidden" }}
           >
             <div className="h-full min-h-0">
               <CenterPanel
@@ -263,25 +261,22 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
                 chatClassNames={factoryChatClassNames(isMobile)}
               />
             </div>
-          </Panel>
+          </ResizablePanel>
           {!isMobile ? (
             <>
-              <ResizeHandle
+              <PanelSeparator
                 disabled={!showRightPanel}
-                tabIndex={showRightPanel ? 0 : -1}
                 onDragging={setIsRightPanelResizing}
               />
-              <Panel
-                ref={rightPanelRef}
+              <ResizablePanel
+                panelRef={rightPanel.panelRef}
                 id="factory-draft-results"
-                order={2}
-                className={isRightPanelResizing ? undefined : "motion-panel"}
-                defaultSize={55}
-                minSize={38}
-                collapsedSize={0}
+                data-motion-panel={isRightPanelResizing ? undefined : "true"}
+                defaultSize="55%"
+                minSize="38%"
+                collapsedSize="0%"
                 collapsible
-                onCollapse={() => setShowRightPanel(false)}
-                onExpand={() => setShowRightPanel(true)}
+                style={{ overflow: "hidden" }}
               >
                 {showRightPanel ? (
                   <RightPanel
@@ -290,10 +285,10 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
                     workspaceMode
                   />
                 ) : null}
-              </Panel>
+              </ResizablePanel>
             </>
           ) : null}
-        </PanelGroup>
+        </ResizablePanelGroup>
       </div>
     </div>
   )

@@ -28,8 +28,8 @@ export function ProjectTasksView({
   const [dialogTaskId, setDialogTaskId] = useState<number | null>(null)
 
   return (
-    <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[hsl(var(--background))]">
-      <nav className="flex shrink-0 items-center gap-1 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-1.5">
+    <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
+      <nav className="flex shrink-0 items-center gap-1 border-b border-border bg-card px-3 py-1.5">
         {TABS.map((t) => {
           const Icon = t.icon
           const active = subTab === t.key
@@ -41,7 +41,7 @@ export function ProjectTasksView({
               className={`inline-flex items-center gap-1.5 rounded-[8px] px-3 py-1.5 text-[13px] font-semibold transition-colors ${
                 active
                   ? "bg-muted text-foreground"
-                  : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+                  : "text-muted-foreground hover:bg-muted hover:text-foreground"
               }`}
             >
               <Icon size={16} />

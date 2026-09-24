@@ -1,0 +1,91 @@
+import { apiFetchResponse } from "@/agent"
+import { AGENT_BOARD_API } from "./base"
+import type { BoardTask, BoardTaskEvent, CreateBoardTaskPayload } from "./types"
+
+/** 失败时抛错：同一个缓存 key 下吞成空数组会让看板静默显示成「没有任务」。 */
+export async function fetchBoardTasks(projectId: string | number): Promise<BoardTask[]> {
+  const resp = await apiFetchResponse(`${AGENT_BOARD_API}/projects/${projectId}/board-tasks`)
+  if (!resp.ok) throw new Error("项目任务加载失败")
+  return resp.json()
+}
+
+export async function createBoardTask(
+  projectId: string | number,
+  payload: CreateBoardTaskPayload,
+): Promise<BoardTask> {
+  const resp = await apiFetchResponse(`${AGENT_BOARD_API}/projects/${projectId}/board-tasks`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+  if (!resp.ok) throw new Error(await resp.text())
+  return resp.json()
+}
+
+export async function updateBoardTask(
+  projectId: string | number,
+  taskId: number,
+  payload: Record<string, unknown>,
+): Promise<BoardTask> {
+  const resp = await apiFetchResponse(`${AGENT_BOARD_API}/projects/${projectId}/board-tasks/${taskId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+  if (!resp.ok) throw new Error(await resp.text())
+  return resp.json()
+}
+
+/** 认领一个指派给人的任务：服务端建好任务会话并返回它的 ID。 */
+export async function startBoardTask(
+  projectId: string | number,
+  taskId: number,
+): Promise<{ session_id: string }> {
+  const resp = await apiFetchResponse(
+    `${AGENT_BOARD_API}/projects/${projectId}/board-tasks/${taskId}/start`,
+    { method: "POST" },
+  )
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => ({ detail: "发起任务失败" }))
+    throw new Error(body.detail ?? "发起任务失败")
+  }
+  return resp.json()
+}
+
+export async function addBoardTaskComment(
+  projectId: string | number,
+  taskId: number,
+  message: string,
+): Promise<BoardTask> {
+  const resp = await apiFetchResponse(
+    `${AGENT_BOARD_API}/projects/${projectId}/board-tasks/${taskId}/comments`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message }),
+    },
+  )
+  if (!resp.ok) throw new Error(await resp.text())
+  return resp.json()
+}
+
+export async function fetchBoardTaskEvents(
+  projectId: string | number,
+  taskId: number,
+): Promise<BoardTaskEvent[]> {
+  const resp = await apiFetchResponse(
+    `${AGENT_BOARD_API}/projects/${projectId}/board-tasks/${taskId}/events`,
+  )
+  if (!resp.ok) return []
+  return resp.json()
+}
+
+/** 认领任务后跳进任务会话时预填的输入框草稿。 */
+export function buildTaskChatDraft(task: Pick<BoardTask, "id" | "title" | "description">): string {
+  const lines = [`请处理看板任务 #${task.id}：${task.title.trim()}`]
+  const description = task.description.trim()
+  if (description) {
+    lines.push("", "任务内容：", description)
+  }
+  return lines.join("\n")
+}

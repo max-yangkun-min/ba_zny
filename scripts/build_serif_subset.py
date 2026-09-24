@@ -50,7 +50,7 @@ GREETING_ARRAY = re.compile(
 SOURCES: tuple[tuple[str, Path, re.Pattern[str]], ...] = (
     (
         "软件工厂首页",
-        WEB_SRC / "components/studio/app-dev/AppDevPage.tsx",
+        WEB_SRC / "components/studio/app-dev/SoftwareFactoryTemplateCenter.tsx",
         re.compile(rf"{TITLE_MARKER}[^>]*>\s*(?P<text>[^<]+?)\s*<", re.MULTILINE),
     ),
     (

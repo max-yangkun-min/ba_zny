@@ -8,7 +8,7 @@ import {
   useSessionStore,
   useUiBridgeStore,
 } from "@/agent"
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   ExternalLink,
   Crosshair,
@@ -28,6 +28,7 @@ import {
   prependProjectContextToMessage,
   type ProjectMessageContext,
 } from "@/lib/project-message-context"
+import { queryKeys } from "@/lib/query-keys"
 import {
   createBladePreviewEnvelope,
   parseTrustedBladePreviewMessage,
@@ -110,30 +111,6 @@ export function canSelectPageElements(selectionBridgeReady: boolean): boolean {
   return selectionBridgeReady
 }
 
-async function probePreviewFromBrowser(url: string, signal: AbortSignal): Promise<boolean> {
-  const controller = new AbortController()
-  const abort = () => controller.abort()
-  if (signal.aborted) controller.abort()
-  else signal.addEventListener("abort", abort, { once: true })
-  const timeout = window.setTimeout(abort, 3_000)
-
-  try {
-    await fetch(url, {
-      method: "GET",
-      mode: "no-cors",
-      credentials: "omit",
-      cache: "no-store",
-      signal: controller.signal,
-    })
-    return true
-  } catch {
-    return false
-  } finally {
-    window.clearTimeout(timeout)
-    signal.removeEventListener("abort", abort)
-  }
-}
-
 export function AppDevPreviewPanel({
   sessionId,
   projectContext,
@@ -145,11 +122,22 @@ export function AppDevPreviewPanel({
   const [requestedSessionId, setRequestedSessionId] = useState<string | null>(null)
   const [pendingRequestSessionId, setPendingRequestSessionId] = useState<string | null>(null)
   const startRequested = requestedSessionId === sessionId
+  const queryClient = useQueryClient()
+  // 预览地址只会在智能体执行命令时登记，没有推送：只在这个会话流式期间轮询，
+  // 流式结束再补拉一次，空闲时不再每 8 秒打一次会话详情。
   const { data: session, isLoading: isSessionLoading } = useQuery({
-    queryKey: ["app-dev-preview-session", sessionId],
+    queryKey: queryKeys.appDev.previewSession(sessionId),
     queryFn: ({ signal }) => sessionsApi.getSession(sessionId, { signal }),
-    refetchInterval: 8000,
+    refetchInterval: isStreaming ? 8000 : false,
   })
+  // 检测流式的下降沿（外部 store 状态），ref + effect 是标准做法
+  const wasStreamingRef = useRef(isStreaming)
+  useEffect(() => {
+    if (wasStreamingRef.current && !isStreaming) {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.appDev.previewSession(sessionId) })
+    }
+    wasStreamingRef.current = isStreaming
+  }, [isStreaming, queryClient, sessionId])
   const canStartPreview = canRequestPreviewStart(
     session,
     liveSession?.status,
@@ -167,7 +155,7 @@ export function AppDevPreviewPanel({
   const registeredUrl = session?.preview_url?.trim()
   const baseUrl = registeredUrl ? resolvePreviewUrl(registeredUrl) : null
   const { data: probe, isLoading: isProbeLoading } = useQuery({
-    queryKey: ["app-dev-preview-probe", sessionId, baseUrl],
+    queryKey: queryKeys.appDev.previewProbe(sessionId, baseUrl),
     queryFn: () => sessionsApi.probeSessionUrl(sessionId, baseUrl!),
     refetchInterval: 5000,
     retry: false,
@@ -200,7 +188,7 @@ export function AppDevPreviewPanel({
 
   if (isSessionLoading || (baseUrl && isProbeLoading)) {
     return (
-      <div className="flex h-full items-center justify-center gap-2 text-sm text-[hsl(var(--muted-foreground))]">
+      <div className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
         <Loader2 size={14} className="animate-spin" />
         加载中...
       </div>
@@ -272,12 +260,12 @@ export function PreviewNotReady({
 }) {
   return (
     <div className="flex h-full flex-col items-center justify-center px-6 text-center">
-      <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--muted-foreground))]">
+      <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-border bg-card text-muted-foreground">
         <MonitorOff size={20} />
       </div>
       <div className="mt-4 max-w-sm">
-        <p className="text-sm font-medium text-[hsl(var(--foreground))]">{title}</p>
-        <p className="mt-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">{reason}</p>
+        <p className="text-sm font-medium text-foreground">{title}</p>
+        <p className="mt-1 text-xs leading-5 text-muted-foreground">{reason}</p>
       </div>
       {/* 智能体正在处理时按钮整个不渲染，而不是显示成 loading 态：
           这时候点它也没用，聊天区已经在表达"正在处理"了。 */}
@@ -286,7 +274,7 @@ export function PreviewNotReady({
           type="button"
           disabled={actionDisabled}
           onClick={onAction}
-          className="mt-5 inline-flex h-9 items-center justify-center gap-2 rounded-lg bg-[hsl(var(--primary))] px-4 text-xs font-medium text-[hsl(var(--primary-foreground))] transition-colors hover:bg-[hsl(var(--primary))]/90 disabled:cursor-not-allowed disabled:opacity-60"
+          className="mt-5 inline-flex h-9 items-center justify-center gap-2 rounded-lg bg-primary px-4 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-60"
         >
           <Play size={14} />
           {actionLabel}
@@ -423,20 +411,13 @@ function PreviewBrowser({
   // 服务端代理探测，避免浏览器 CORS 限制
   const probeUrl = baseUrl
   const { data: probeResult, isLoading: probing } = useQuery({
-    queryKey: ["app-dev-preview-probe", sessionId, probeUrl],
+    queryKey: queryKeys.appDev.previewProbe(sessionId, probeUrl),
     queryFn: () => sessionsApi.probeSessionUrl(sessionId, probeUrl),
     refetchInterval: 5_000,
     retry: false,
   })
   const reachable = probeResult?.reachable
   const requiresProxy = probeResult?.requires_proxy ?? false
-  useQuery({
-    queryKey: ["app-dev-preview-browser-probe", sessionId, probeUrl],
-    queryFn: ({ signal }) => probePreviewFromBrowser(probeUrl, signal),
-    refetchInterval: 5_000,
-    retry: false,
-    enabled: Boolean(reachable) && !requiresProxy,
-  })
 
   function navigate(path: string) {
     const normalizedPath = path.trim().startsWith("/") ? path.trim() : `/${path.trim()}`
@@ -484,7 +465,7 @@ function PreviewBrowser({
           fullscreen={fullscreen}
           setFullscreen={setFullscreen}
         />
-        <div className="flex flex-1 items-center justify-center gap-2 text-sm text-[hsl(var(--muted-foreground))]">
+        <div className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
           <Loader2 size={14} className="animate-spin" />
           探测服务中...
         </div>
@@ -546,7 +527,7 @@ function PreviewBrowser({
   }
 
   return (
-    <div className={`flex flex-col ${fullscreen ? "fixed inset-0 z-50 bg-[hsl(var(--background))]" : "h-full"}`}>
+    <div className={`flex flex-col ${fullscreen ? "fixed inset-0 z-50 bg-background" : "h-full"}`}>
       <NavBar
         viewport={viewport}
         setViewport={setViewport}
@@ -564,7 +545,7 @@ function PreviewBrowser({
         fullscreen={fullscreen}
         setFullscreen={setFullscreen}
       />
-      <div className="flex min-h-0 flex-1 items-start justify-center overflow-auto bg-[hsl(var(--muted))]/30">
+      <div className="flex min-h-0 flex-1 items-start justify-center overflow-auto bg-muted/30">
         <iframe
           ref={iframeRef}
           key={refreshKey}
@@ -618,17 +599,17 @@ function NavBar({
   setFullscreen,
 }: NavBarProps) {
   return (
-    <div className="app-dev-preview-toolbar flex items-center gap-2 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
+    <div className="app-dev-preview-toolbar flex items-center gap-2 border-b border-border bg-card px-3 py-2">
       {/* 视口切换 */}
-      <div className="flex shrink-0 items-center gap-0.5 rounded-lg border border-[hsl(var(--border))] p-0.5">
+      <div className="flex shrink-0 items-center gap-0.5 rounded-lg border border-border p-0.5">
         <button
           type="button"
           onClick={() => setViewport("desktop")}
           title="桌面视图"
           className={`rounded p-1 transition-colors ${
             viewport === "desktop"
-              ? "bg-[hsl(var(--muted))] text-[hsl(var(--foreground))]"
-              : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+              ? "bg-muted text-foreground"
+              : "text-muted-foreground hover:text-foreground"
           }`}
         >
           <Monitor size={14} />
@@ -639,8 +620,8 @@ function NavBar({
           title="移动视图"
           className={`rounded p-1 transition-colors ${
             viewport === "mobile"
-              ? "bg-[hsl(var(--muted))] text-[hsl(var(--foreground))]"
-              : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+              ? "bg-muted text-foreground"
+              : "text-muted-foreground hover:text-foreground"
           }`}
         >
           <Smartphone size={14} />
@@ -648,12 +629,12 @@ function NavBar({
       </div>
 
       {/* 地址栏 */}
-      <div className="flex min-w-0 flex-1 items-center gap-1 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-2 py-1">
+      <div className="flex min-w-0 flex-1 items-center gap-1 rounded-lg border border-border bg-muted px-2 py-1">
         <button
           type="button"
           onClick={onHome}
           title="回到首页"
-          className="shrink-0 text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+          className="shrink-0 text-muted-foreground hover:text-foreground"
         >
           <Home size={12} />
         </button>
@@ -662,7 +643,7 @@ function NavBar({
           value={inputPath}
           onChange={(e) => setInputPath(e.target.value)}
           onKeyDown={onKeyDown}
-          className="min-w-0 flex-1 bg-transparent text-xs text-[hsl(var(--foreground))] outline-none placeholder:text-[hsl(var(--muted-foreground))]"
+          className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground"
           spellCheck={false}
           placeholder="/"
         />
@@ -671,7 +652,7 @@ function NavBar({
           target="_blank"
           rel="noopener noreferrer"
           title="在新标签页打开"
-          className="shrink-0 text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+          className="shrink-0 text-muted-foreground hover:text-foreground"
         >
           <ExternalLink size={12} />
         </a>
@@ -679,7 +660,7 @@ function NavBar({
           type="button"
           onClick={onRefresh}
           title="刷新"
-          className="shrink-0 text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+          className="shrink-0 text-muted-foreground hover:text-foreground"
         >
           <RefreshCw size={12} />
         </button>
@@ -689,7 +670,7 @@ function NavBar({
         <button
           type="button"
           onClick={onCancelSelection}
-          className="flex shrink-0 items-center gap-1 rounded-lg px-2 py-1.5 text-xs bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-colors duration-[120ms] ease-out hover:bg-[hsl(var(--swf-primary-hover))]"
+          className="flex shrink-0 items-center gap-1 rounded-lg px-2 py-1.5 text-xs bg-primary text-primary-foreground transition-colors duration-[120ms] ease-out hover:bg-[hsl(var(--swf-primary-hover))]"
           style={{ color: "#fff" }}
         >
           <X size={12} />
@@ -704,10 +685,10 @@ function NavBar({
           // 由 onStartSelection 弹一条说明。
           aria-disabled={!selectionReady}
           title={selectionHint}
-          className={`flex shrink-0 items-center gap-1 rounded-lg border border-[hsl(var(--border))] px-2 py-1.5 text-xs transition-colors ${
+          className={`flex shrink-0 items-center gap-1 rounded-lg border border-border px-2 py-1.5 text-xs transition-colors ${
             selectionReady
-              ? "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
-              : "cursor-not-allowed text-[hsl(var(--muted-foreground))] opacity-45"
+              ? "text-muted-foreground hover:bg-muted hover:text-foreground"
+              : "cursor-not-allowed text-muted-foreground opacity-45"
           }`}
         >
           <Crosshair size={12} />
@@ -720,7 +701,7 @@ function NavBar({
         type="button"
         onClick={() => setFullscreen(!fullscreen)}
         title={fullscreen ? "退出全屏" : "全屏预览"}
-        className="shrink-0 rounded-lg border border-[hsl(var(--border))] p-1.5 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+        className="shrink-0 rounded-lg border border-border p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
       >
         <Maximize2 size={14} />
       </button>

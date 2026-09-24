@@ -1,5 +1,8 @@
 import { apiFetchResponse } from "@/agent"
+import { AGENT_BOARD_API } from "@/components/agent-board/api/base"
+import { queryKeys } from "@/lib/query-keys"
 import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@blade-hq/ui/composites/select"
 import { useQuery } from "@tanstack/react-query"
 import { ChevronRight, Folder, FolderOpen, GitBranch, Loader2, Upload, X } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
@@ -33,7 +36,7 @@ export interface ImportedWorkspaceProject {
 
 async function listDirectories(path: string): Promise<DirectoryEntry[]> {
   const response = await apiFetchResponse(
-    `/api/agent-board/ls/${encodeURIComponent(path)}`,
+    `${AGENT_BOARD_API}/ls/${encodeURIComponent(path)}`,
   )
   if (!response.ok) throw new Error("文件夹读取失败")
   const entries = (await response.json()) as DirectoryEntry[]
@@ -117,9 +120,9 @@ export function WorkspaceImportDialog({
   const [error, setError] = useState("")
   const folderInputRef = useRef<HTMLInputElement>(null)
   const runtime = useQuery({
-    queryKey: ["factory-workspace-runtime"],
+    queryKey: queryKeys.appDev.workspaceRuntime,
     queryFn: async () => {
-      const response = await apiFetchResponse("/api/agent-board/workspace-runtime")
+      const response = await apiFetchResponse(`${AGENT_BOARD_API}/workspace-runtime`)
       if (!response.ok) throw new Error("无法读取当前工作环境")
       return (await response.json()) as WorkspaceRuntime
     },
@@ -133,7 +136,7 @@ export function WorkspaceImportDialog({
     }
   }, [browseRoot, runtime.data?.browse_roots])
   const directories = useQuery({
-    queryKey: ["factory-import-directories", browsePath],
+    queryKey: queryKeys.appDev.importDirectories(browsePath),
     queryFn: () => listDirectories(browsePath),
     enabled: mode !== "upload" && Boolean(browsePath),
   })
@@ -189,7 +192,7 @@ export function WorkspaceImportDialog({
         for (const entry of uploadEntries) {
           formData.append("files", entry.file, entry.path)
         }
-        response = await apiFetchResponse("/api/agent-board/projects", {
+        response = await apiFetchResponse(`${AGENT_BOARD_API}/projects`, {
           method: "POST",
           body: formData,
         })
@@ -199,7 +202,7 @@ export function WorkspaceImportDialog({
           mode === "cloud"
             ? { workspace_path: browsePath }
             : { repo_url: repoUrl.trim(), parent_path: browsePath }
-        response = await apiFetchResponse(`/api/agent-board${path}`, {
+        response = await apiFetchResponse(`${AGENT_BOARD_API}${path}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body),
@@ -336,21 +339,27 @@ export function WorkspaceImportDialog({
         <div className="mt-5 overflow-hidden rounded-[12px] border border-border bg-background">
           <div className="flex flex-wrap items-center gap-1 border-b border-border px-3 py-2 text-xs">
             {browseRoots.length > 1 ? (
-              <select
-                aria-label="可浏览位置"
+              <Select
                 value={browseRoot}
-                className="max-w-[240px] rounded-[8px] border border-border bg-background px-2 py-1 font-medium text-primary outline-none"
-                onChange={(event) => {
-                  setBrowseRoot(event.target.value)
-                  setBrowsePath(event.target.value)
+                onValueChange={(value) => {
+                  setBrowseRoot(value)
+                  setBrowsePath(value)
                 }}
               >
-                {browseRoots.map((root) => (
-                  <option key={root} value={root}>
-                    {root === runtime.data?.home_path ? "Home" : root}
-                  </option>
-                ))}
-              </select>
+                <SelectTrigger
+                  aria-label="可浏览位置"
+                  className="h-auto! max-w-[240px] gap-1 rounded-[8px] border-border bg-background px-2 py-1 text-xs font-medium text-primary dark:bg-background [&_svg]:size-3.5"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {browseRoots.map((root) => (
+                    <SelectItem key={root} value={root}>
+                      {root === runtime.data?.home_path ? "Home" : root}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             ) : null}
             {breadcrumbSegments.map((segment, index) => (
               <span key={segment.path} className="flex items-center gap-1">

@@ -1,8 +1,6 @@
 import { sessionsApi, useSessionStore } from "@/agent"
-import {
-  FactoryWorkspaceSidebar,
-  fetchProjectSessions,
-} from "@/components/agent-board/FactoryWorkspaceSidebar"
+import { fetchProjectSessions } from "@/components/agent-board/api/projects"
+import { FactoryWorkspaceSidebar } from "@/components/agent-board/FactoryWorkspaceSidebar"
 import {
   appDevBoardProjectQueryKey,
   fetchAppDevBoardProject,

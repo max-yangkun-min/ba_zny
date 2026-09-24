@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest"
 import {
   buildProjectHomeStats,
   getRepositoryState,
-  requireProjectHomeResponse,
 } from "./project-home-model"
 
 describe("project home model", () => {
@@ -53,12 +52,5 @@ describe("project home model", () => {
         hasRemote: true,
       }),
     ).toBe("remote")
-  })
-
-  it("propagates failed project-home requests into React Query error state", () => {
-    expect(() => requireProjectHomeResponse(false, "项目任务加载失败")).toThrow(
-      "项目任务加载失败",
-    )
-    expect(() => requireProjectHomeResponse(true, "项目任务加载失败")).not.toThrow()
   })
 })

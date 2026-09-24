@@ -15,6 +15,8 @@ import {
 import {
   baseUrl,
   commit,
+  factoryDwellMs,
+  factoryProject,
   idleMaxMs,
   idleMs,
   label,
@@ -245,6 +247,46 @@ test.describe("S4", () => {
     }
     await writeSample(s4Api, sessionId, recorder.frames, snapshots, dropped)
     await s4Api.dispose()
+  })
+})
+
+test.describe("软件工厂", () => {
+  // 工厂项目只能用合成账号下的合成项目（BASELINE_FACTORY_PROJECT），整组用合成账号登录；
+  // 没配置时跳过，不回退到主账号里的真实项目
+  test.use({ storageState: sampleAccount ? sampleStatePath : storageStatePath })
+
+  test("S5 打开软件工厂项目列表 /projects", async ({ page }) => {
+    test.skip(!sampleAccount, "没有配置合成账号 BASELINE_SAMPLE_ACCOUNT")
+    const recorder = new RequestRecorder(page, baseOrigin)
+    recorder.start()
+    await page.goto("/projects")
+    await expect(composer(page)).toBeVisible({ timeout: 30_000 })
+    recorder.mark("输入框可见")
+    await waitIdle(recorder)
+    const scenario = await recorder.stop({
+      title: "打开软件工厂项目列表 /projects",
+      description: `全新上下文（合成账号），打开 /projects，记录到网络静默 ${idleMs / 1000}s。`,
+    })
+    await saveScenario("S5", scenario, { account: "synthetic" })
+  })
+
+  test("S6 打开软件工厂项目对话并停留", async ({ page }) => {
+    test.skip(!sampleAccount || !factoryProject, "没有配置合成账号或合成项目 BASELINE_FACTORY_PROJECT")
+    const recorder = new RequestRecorder(page, baseOrigin)
+    recorder.start()
+    await page.goto(`/p/${factoryProject}/chat`)
+    await expect(composer(page)).toBeVisible({ timeout: 30_000 })
+    recorder.mark("输入框可见")
+    await waitIdle(recorder)
+    recorder.mark("首次静默")
+    // 固定停留窗口：轮询按时间触发，只等静默看不出来
+    const remaining = factoryDwellMs - recorder.now()
+    if (remaining > 0) await page.waitForTimeout(remaining)
+    const scenario = await recorder.stop({
+      title: "打开软件工厂项目对话并停留",
+      description: `全新上下文（合成账号），深链打开 /p/:id/chat，从导航起记录 ${factoryDwellMs / 1000}s（含轮询）。`,
+    })
+    await saveScenario("S6", scenario, { project: factoryProject, dwellMs: factoryDwellMs, account: "synthetic" })
   })
 })
 

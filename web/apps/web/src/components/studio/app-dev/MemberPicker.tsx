@@ -40,7 +40,7 @@ function Avatar({ user, size = 18 }: { user: PickableUser; size?: number }) {
   }
   return (
     <span
-      className="flex shrink-0 items-center justify-center rounded-full bg-[hsl(var(--muted))] text-[9px] font-medium text-[hsl(var(--muted-foreground))]"
+      className="flex shrink-0 items-center justify-center rounded-full bg-muted text-[9px] font-medium text-muted-foreground"
       style={{ width: size, height: size }}
     >
       {initial(displayName(user))}
@@ -86,16 +86,16 @@ export function MemberPicker({
 
   return (
     <div className="flex flex-wrap items-center gap-1.5">
-      <span className="text-[11px] text-[hsl(var(--muted-foreground))]">协作成员</span>
+      <span className="text-[11px] text-muted-foreground">协作成员</span>
 
-      <span className="inline-flex items-center gap-1 rounded-full bg-[hsl(var(--accent))] px-2 py-0.5 text-[10px] text-[hsl(var(--foreground))]">
+      <span className="inline-flex items-center gap-1 rounded-full bg-accent px-2 py-0.5 text-[10px] text-foreground">
         我（创建者）
       </span>
 
       {selectedUsers.map((u) => (
         <span
           key={u.id}
-          className="inline-flex items-center gap-1 rounded-full bg-[hsl(var(--accent))] px-2 py-0.5 text-[10px] text-[hsl(var(--foreground))]"
+          className="inline-flex items-center gap-1 rounded-full bg-accent px-2 py-0.5 text-[10px] text-foreground"
         >
           <Avatar user={u} size={14} />
           <span className="max-w-[140px] truncate">{displayName(u)}</span>
@@ -104,7 +104,7 @@ export function MemberPicker({
             disabled={disabled}
             onClick={() => toggle(u.id)}
             title="移除成员"
-            className="flex h-3.5 w-3.5 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+            className="flex h-3.5 w-3.5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           >
             <X size={10} />
           </button>
@@ -114,24 +114,24 @@ export function MemberPicker({
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger
           disabled={disabled}
-          className="inline-flex items-center gap-1 rounded-full border border-dashed border-[hsl(var(--border))] px-2 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--foreground))] hover:text-[hsl(var(--foreground))] disabled:opacity-50"
+          className="inline-flex items-center gap-1 rounded-full border border-dashed border-border px-2 py-0.5 text-[10px] text-muted-foreground transition-colors hover:border-foreground hover:text-foreground disabled:opacity-50"
         >
           <UserPlus size={12} />
           加协作者
         </PopoverTrigger>
         <PopoverContent align="start" className="w-64 p-0">
-          <div className="flex items-center gap-1.5 border-b border-[hsl(var(--border))] px-2.5 py-2">
-            <Search size={14} className="text-[hsl(var(--muted-foreground))]" />
+          <div className="flex items-center gap-1.5 border-b border-border px-2.5 py-2">
+            <Search size={14} className="text-muted-foreground" />
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="搜索用户名"
-              className="w-full bg-transparent text-xs outline-none placeholder:text-[hsl(var(--muted-foreground))]"
+              className="w-full bg-transparent text-xs outline-none placeholder:text-muted-foreground"
             />
           </div>
           <div className="max-h-56 overflow-y-auto py-1">
             {filtered.length === 0 ? (
-              <div className="px-2.5 py-3 text-center text-[11px] text-[hsl(var(--muted-foreground))]">
+              <div className="px-2.5 py-3 text-center text-[11px] text-muted-foreground">
                 没有匹配的用户
               </div>
             ) : (
@@ -142,12 +142,12 @@ export function MemberPicker({
                     key={u.id}
                     type="button"
                     onClick={() => toggle(u.id)}
-                    className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-[hsl(var(--accent))]"
+                    className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-accent"
                   >
                     <Avatar user={u} />
                     <span className="flex-1 truncate">{displayName(u)}</span>
                     {checked && (
-                      <Check size={14} className="shrink-0 text-[hsl(var(--foreground))]" />
+                      <Check size={14} className="shrink-0 text-foreground" />
                     )}
                   </button>
                 )

@@ -1,4 +1,5 @@
 import { apiFetchResponse } from "@/agent"
+import { AGENT_BOARD_API } from "@/components/agent-board/api/base"
 
 /**
  * 软件工厂项目的列表数据层，软件工厂首页（AppDevPage）与导航「项目」页共用。
@@ -47,7 +48,7 @@ export function toFactoryProject(raw: unknown): FactoryProject | null {
 }
 
 export async function fetchFactoryProjects(): Promise<FactoryProject[]> {
-  const resp = await apiFetchResponse("/api/agent-board/projects")
+  const resp = await apiFetchResponse(`${AGENT_BOARD_API}/projects`)
   if (!resp.ok) throw new Error("项目列表加载失败")
   const data: unknown = await resp.json()
   return Array.isArray(data)

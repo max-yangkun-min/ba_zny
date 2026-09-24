@@ -1,48 +1,17 @@
-import { apiFetchResponse } from "@/agent"
 import { eliteDesignStudioPath, isEliteDesignSession } from "@/lib/design-sessions"
-import { useQuery } from "@tanstack/react-query"
 import { ArrowUpRight, CheckCircle2, Loader2, MessageSquare, User } from "lucide-react"
+import { toast } from "sonner"
 import { useLocation } from "wouter"
-import { queryKeys } from "@/lib/query-keys"
+import { buildTaskChatDraft, startBoardTask } from "./api/board-tasks"
+import type { BoardTask, BoardTaskStatus } from "./api/types"
+import { useBoardTasks } from "./use-board-tasks"
 
-const API = "/api/agent-board"
-
-interface TodoTask {
-  id: number
-  title: string
-  description: string
-  status: "todo" | "running" | "review" | "done" | "archive"
-  assignee_type: "user" | "agent"
-  assignee_name: string
-  assignee_display_name: string | null
-  assignee_user_id: string | null
-  session_id: string | null
-  solution_id?: string | null
-  origin_session_id: string | null
-  origin_owner_user_id: string | null
-}
-
-async function fetchTasks(projectId: string): Promise<TodoTask[]> {
-  const resp = await apiFetchResponse(`${API}/projects/${projectId}/board-tasks`)
-  if (!resp.ok) return []
-  return resp.json()
-}
-
-const STATUS_LABEL: Record<TodoTask["status"], string> = {
+const STATUS_LABEL: Record<BoardTaskStatus, string> = {
   todo: "待办",
   running: "进行中",
   review: "待确认",
   done: "已完成",
   archive: "已归档",
-}
-
-function buildTaskChatDraft(task: TodoTask): string {
-  const lines = [`请处理看板任务 #${task.id}：${task.title.trim()}`]
-  const description = task.description.trim()
-  if (description) {
-    lines.push("", "任务内容：", description)
-  }
-  return lines.join("\n")
 }
 
 export function MyTodosView({
@@ -53,11 +22,7 @@ export function MyTodosView({
   currentUserId?: string
 }) {
   const [, navigate] = useLocation()
-  const tasksQuery = useQuery({
-    queryKey: queryKeys.agentBoard.boardTasks(projectId),
-    queryFn: () => fetchTasks(projectId),
-    enabled: Boolean(projectId),
-  })
+  const tasksQuery = useBoardTasks(projectId)
 
   const tasks = tasksQuery.data ?? []
   const assignedToMe = tasks.filter(
@@ -72,43 +37,40 @@ export function MyTodosView({
     (t) => t.status === "review" && t.origin_owner_user_id === currentUserId,
   )
 
-  const startTask = async (task: TodoTask) => {
-    const resp = await apiFetchResponse(
-      `${API}/projects/${projectId}/board-tasks/${task.id}/start`,
-      { method: "POST" },
-    )
-    if (!resp.ok) {
-      const body = await resp.json().catch(() => ({ detail: "发起任务失败" }))
-      window.alert(body.detail ?? "发起任务失败")
+  const startTask = async (task: BoardTask) => {
+    let sessionId: string
+    try {
+      sessionId = (await startBoardTask(projectId, task.id)).session_id
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "发起任务失败")
       return
     }
-    const { session_id } = (await resp.json()) as { session_id: string }
     const params = new URLSearchParams({
       focus: "start",
       draft: buildTaskChatDraft(task),
     })
-    window.location.href = `/p/${projectId}/chat/${session_id}?${params.toString()}`
+    window.location.href = `/p/${projectId}/chat/${sessionId}?${params.toString()}`
   }
 
   return (
-    <main className="min-w-0 flex-1 overflow-y-auto bg-[hsl(var(--background))]">
+    <main className="min-w-0 flex-1 overflow-y-auto bg-background">
       <div className="w-full max-w-[1180px] px-4 py-5">
         {tasksQuery.isLoading ? (
-          <div className="grid place-items-center py-16 text-sm text-[hsl(var(--muted-foreground))]">
+          <div className="grid place-items-center py-16 text-sm text-muted-foreground">
             <Loader2 size={18} className="animate-spin" />
           </div>
         ) : (
           <div className="grid gap-4 lg:grid-cols-2">
             <section>
-              <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-[hsl(var(--foreground))]">
+              <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-foreground">
                 <User size={16} className="text-foreground" />
                 指派给我的任务
-                <span className="rounded-full bg-[hsl(var(--muted))] px-2 py-0.5 text-[11px] font-medium text-[hsl(var(--muted-foreground))]">
+                <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
                   {assignedToMe.length}
                 </span>
               </h2>
               {assignedToMe.length === 0 ? (
-                <p className="rounded-[12px] border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--card))]/60 px-4 py-6 text-center text-sm text-[hsl(var(--muted-foreground))]">
+                <p className="rounded-[12px] border border-dashed border-border bg-card/60 px-4 py-6 text-center text-sm text-muted-foreground">
                   暂时没有指派给你的任务
                 </p>
               ) : (
@@ -118,22 +80,22 @@ export function MyTodosView({
                     return (
                       <div
                         key={task.id}
-                        className="flex items-start gap-3 rounded-[12px] border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4"
+                        className="flex items-start gap-3 rounded-[12px] border border-border bg-card p-4"
                       >
-                        <span className="shrink-0 rounded-[8px] bg-[hsl(var(--muted))] px-1.5 py-0.5 font-mono text-[10px] text-[hsl(var(--muted-foreground))]">
+                        <span className="shrink-0 rounded-[8px] bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
                           #{task.id}
                         </span>
                         <div className="min-w-0 flex-1">
-                          <div className="text-[13px] font-semibold leading-5 text-[hsl(var(--foreground))]">
+                          <div className="text-[13px] font-semibold leading-5 text-foreground">
                             {task.title}
                           </div>
                           {task.description ? (
-                            <div className="mt-1 line-clamp-2 text-[12px] leading-5 text-[hsl(var(--muted-foreground))]">
+                            <div className="mt-1 line-clamp-2 text-[12px] leading-5 text-muted-foreground">
                               {task.description}
                             </div>
                           ) : null}
                         </div>
-                        <span className="shrink-0 rounded-full bg-[hsl(var(--muted))] px-2 py-1 text-[10px] font-semibold text-[hsl(var(--muted-foreground))]">
+                        <span className="shrink-0 rounded-full bg-muted px-2 py-1 text-[10px] font-semibold text-muted-foreground">
                           {STATUS_LABEL[task.status]}
                         </span>
                         {canStart ? (
@@ -155,7 +117,7 @@ export function MyTodosView({
                                   : `/p/${projectId}/chat/${task.session_id}`,
                               )
                             }
-                            className="inline-flex shrink-0 items-center gap-1 rounded-[8px] border border-[hsl(var(--border))] px-2.5 py-1 text-[11px] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+                            className="inline-flex shrink-0 items-center gap-1 rounded-[8px] border border-border px-2.5 py-1 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
                           >
                             <MessageSquare size={12} />
                             查看会话
@@ -169,15 +131,15 @@ export function MyTodosView({
             </section>
 
             <section>
-              <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-[hsl(var(--foreground))]">
+              <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-foreground">
                 <CheckCircle2 size={16} className="text-[hsl(var(--swf-warning))]" />
                 待我确认的会话
-                <span className="rounded-full bg-[hsl(var(--muted))] px-2 py-0.5 text-[11px] font-medium text-[hsl(var(--muted-foreground))]">
+                <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
                   {toReview.length}
                 </span>
               </h2>
               {toReview.length === 0 ? (
-                <p className="rounded-[12px] border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--card))]/60 px-4 py-6 text-center text-sm text-[hsl(var(--muted-foreground))]">
+                <p className="rounded-[12px] border border-dashed border-border bg-card/60 px-4 py-6 text-center text-sm text-muted-foreground">
                   暂时没有等待你确认的会话
                 </p>
               ) : (
@@ -195,14 +157,14 @@ export function MyTodosView({
                       }
                       className="flex w-full items-start gap-3 rounded-[12px] border border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] p-4 text-left transition hover:border-[hsl(var(--swf-warning)/0.3)]"
                     >
-                      <span className="shrink-0 rounded-[8px] bg-[hsl(var(--muted))] px-1.5 py-0.5 font-mono text-[10px] text-[hsl(var(--muted-foreground))]">
+                      <span className="shrink-0 rounded-[8px] bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
                         #{task.id}
                       </span>
                       <div className="min-w-0 flex-1">
-                        <div className="text-[13px] font-semibold leading-5 text-[hsl(var(--foreground))]">
+                        <div className="text-[13px] font-semibold leading-5 text-foreground">
                           {task.title}
                         </div>
-                        <div className="mt-1 text-[12px] text-[hsl(var(--muted-foreground))]">
+                        <div className="mt-1 text-[12px] text-muted-foreground">
                           执行人：
                           {task.assignee_display_name?.trim() || task.assignee_name || "未知"}
                         </div>

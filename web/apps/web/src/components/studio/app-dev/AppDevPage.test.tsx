@@ -4,7 +4,7 @@ import {
   FactoryRecentProjectsLoading,
   FactoryTemplateDetailLoading,
   FactoryTemplatesLoading,
-} from "./AppDevPage"
+} from "./factory-loading"
 
 describe("软件工厂首页加载骨架", () => {
   it.each([

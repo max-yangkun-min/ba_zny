@@ -1,24 +1,19 @@
 // 未提交变更详情：与 CommitDetail 同构——先看文件清单，点文件再看 diff。
 // 差别只有两点：文件清单来自 git status 而不是某个提交，且多了提交说明与提交动作。
 
-import { apiFetchResponse } from "@/agent"
+import { queryKeys } from "@/lib/query-keys"
 import { useQuery } from "@tanstack/react-query"
 import { ArrowLeft, Loader2, Plus, X } from "lucide-react"
 import { useCallback, useState } from "react"
+import {
+  commitAndPushGit,
+  fetchGitWorkingFileDiff,
+  formatGitError,
+  stageAllGitChanges,
+  stageGitFile,
+} from "../api/git"
+import type { GitWorkingChange } from "../api/types"
 import { DiffView } from "./DiffView"
-
-const API = "/api/agent-board"
-
-export interface GitWorkingChange {
-  path: string
-  index_status: string
-  worktree_status: string
-  status: "modified" | "staged" | "untracked"
-  /** 未跟踪文件与二进制文件没有行数，显示成「新文件」/「二进制」而不是 +0 -0 */
-  additions: number | null
-  deletions: number | null
-  binary: boolean
-}
 
 /** 变更条数文案。服务端会截断列表，被截断时要如实显示「已显示 / 总数」。
  *
@@ -29,17 +24,7 @@ export function formatChangeCount(shown: number, total?: number): string {
   return `${shown} 个文件`
 }
 
-export function formatGitError(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error)
-  try {
-    const parsed = JSON.parse(message) as { detail?: string }
-    return parsed.detail || message
-  } catch {
-    return message
-  }
-}
-
-export function gitChangeLabel(change: GitWorkingChange) {
+function gitChangeLabel(change: GitWorkingChange) {
   if (change.status === "staged")
     return {
       label: "已添加",
@@ -54,29 +39,7 @@ export function gitChangeLabel(change: GitWorkingChange) {
   return {
     label: "修改",
     className:
-      "border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))]",
-  }
-}
-
-async function postGit(url: string, body?: unknown) {
-  const resp = await apiFetchResponse(url, {
-    method: "POST",
-    ...(body === undefined
-      ? {}
-      : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
-  })
-  if (!resp.ok) throw new Error(await resp.text())
-}
-
-async function fetchWorkingFileDiff(projectId: string, path: string) {
-  const resp = await apiFetchResponse(
-    `${API}/projects/${projectId}/git/diff?path=${encodeURIComponent(path)}`,
-  )
-  if (!resp.ok) throw new Error(await resp.text())
-  return (await resp.json()) as {
-    type: "new" | "diff" | "binary"
-    content: string
-    truncated?: boolean
+      "border-primary/25 bg-primary/10 text-primary",
   }
 }
 
@@ -106,8 +69,8 @@ export function WorkingTreeDetail({
 
   const diffQuery = useQuery({
     // 二进制文件后端也只会回一个空壳，和提交详情一样直接跳过请求
-    queryKey: ["agent-board", "git-diff", projectId, selectedFile?.path],
-    queryFn: () => fetchWorkingFileDiff(projectId, (selectedFile as { path: string }).path),
+    queryKey: queryKeys.agentBoard.gitDiff(projectId, selectedFile?.path),
+    queryFn: () => fetchGitWorkingFileDiff(projectId, (selectedFile as { path: string }).path),
     enabled: !!selectedFile && !selectedFile.binary,
   })
 
@@ -125,12 +88,10 @@ export function WorkingTreeDetail({
       setActionStatus("")
       try {
         if (action === "stage") {
-          await postGit(`${API}/projects/${projectId}/git/stage`)
+          await stageAllGitChanges(projectId)
           setActionStatus("已添加变更")
         } else {
-          await postGit(`${API}/projects/${projectId}/git/commit-push`, {
-            message: message.trim(),
-          })
+          await commitAndPushGit(projectId, message.trim())
           setActionStatus("已提交")
           setSelectedFile(null)
         }
@@ -150,7 +111,7 @@ export function WorkingTreeDetail({
       setActionError("")
       setActionStatus("")
       try {
-        await postGit(`${API}/projects/${projectId}/git/stage-file`, { path })
+        await stageGitFile(projectId, path)
         setActionStatus(`已添加 ${path}`)
         // onRefresh 会把 status / diff / 版本记录一起作废——暂存把 diff 从工作区
         // 挪到暂存区，缓存的旧 diff 同样过期
@@ -166,11 +127,11 @@ export function WorkingTreeDetail({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <div className="flex items-center justify-between gap-2 border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))]/50 px-3.5 py-2">
+      <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/50 px-3.5 py-2">
         {selectedFile ? (
           <button
             type="button"
-            className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+            className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-muted-foreground hover:text-foreground"
             onClick={() => setSelectedFile(null)}
           >
             <ArrowLeft size={12} className="shrink-0" />
@@ -181,14 +142,14 @@ export function WorkingTreeDetail({
         ) : (
           <span className="truncate text-xs font-semibold">
             未提交的变更
-            <span className="ml-2 text-[hsl(var(--muted-foreground))]">
+            <span className="ml-2 text-muted-foreground">
               {formatChangeCount(changes.length, changeTotal)}
             </span>
           </span>
         )}
         <button
           type="button"
-          className="grid h-5 w-5 shrink-0 place-items-center text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+          className="grid h-5 w-5 shrink-0 place-items-center text-muted-foreground hover:bg-muted hover:text-foreground"
           onClick={onClose}
         >
           <X size={12} />
@@ -200,7 +161,7 @@ export function WorkingTreeDetail({
           {selectedFile.binary ? (
             <DiffView type="binary" content="" />
           ) : diffQuery.isLoading ? (
-            <div className="flex items-center gap-2 p-3.5 text-xs text-[hsl(var(--muted-foreground))]">
+            <div className="flex items-center gap-2 p-3.5 text-xs text-muted-foreground">
               <Loader2 size={12} className="animate-spin" /> 加载中...
             </div>
           ) : diffQuery.isError ? (
@@ -217,7 +178,7 @@ export function WorkingTreeDetail({
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3.5">
           <div className="grid gap-3 [align-content:start]">
             <textarea
-              className="min-h-14 resize-none border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1.5 text-sm outline-none focus:ring-1 focus:ring-[hsl(var(--ring))]"
+              className="min-h-14 resize-none border border-border bg-card px-2.5 py-1.5 text-sm outline-none focus:ring-1 focus:ring-ring"
               rows={2}
               placeholder="提交说明"
               value={message}
@@ -226,7 +187,7 @@ export function WorkingTreeDetail({
             <div className="flex gap-2">
               <button
                 type="button"
-                className="flex-1 border border-[hsl(var(--primary))]/30 px-2 py-1.5 text-xs font-bold text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/10 disabled:cursor-not-allowed disabled:opacity-50"
+                className="flex-1 border border-primary/30 px-2 py-1.5 text-xs font-bold text-primary hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-50"
                 disabled={changes.length === 0 || busy}
                 onClick={() => void runAction("stage")}
               >
@@ -234,7 +195,7 @@ export function WorkingTreeDetail({
               </button>
               <button
                 type="button"
-                className="flex-1 bg-[hsl(var(--primary))] px-2 py-1.5 text-xs font-extrabold text-[hsl(var(--primary-foreground))] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+                className="flex-1 bg-primary px-2 py-1.5 text-xs font-extrabold text-primary-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
                 disabled={!canCommit || busy}
                 title={stagedCount === 0 ? "请先添加变更，再提交" : undefined}
                 onClick={() => void runAction("commit")}
@@ -256,7 +217,7 @@ export function WorkingTreeDetail({
             {/* grid item 默认 min-width:auto，长路径会把整行撑出面板，
                 省略号也就永远不触发——这一层和下面的行都必须显式 min-w-0 */}
             {changeTotal !== undefined && changeTotal > changes.length ? (
-              <p className="border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-2 py-1 text-xs text-[hsl(var(--muted-foreground))]">
+              <p className="border border-border bg-muted px-2 py-1 text-xs text-muted-foreground">
                 变更太多，只列出前 {changes.length} 个。「添加全部变更」和「提交」仍然覆盖
                 全部 {changeTotal} 个。
               </p>
@@ -269,7 +230,7 @@ export function WorkingTreeDetail({
                 return (
                   <div
                     key={`${change.index_status}${change.worktree_status}:${change.path}`}
-                    className="flex min-w-0 items-center gap-2 border border-[hsl(var(--border))] bg-[hsl(var(--card))] hover:bg-[hsl(var(--muted))]"
+                    className="flex min-w-0 items-center gap-2 border border-border bg-card hover:bg-muted"
                   >
                     <button
                       type="button"
@@ -283,9 +244,9 @@ export function WorkingTreeDetail({
                       </span>
                       <span className="flex shrink-0 items-center gap-1.5">
                         {change.binary ? (
-                          <span className="text-[hsl(var(--muted-foreground))]">二进制</span>
+                          <span className="text-muted-foreground">二进制</span>
                         ) : change.status === "untracked" ? (
-                          <span className="text-[hsl(var(--muted-foreground))]">新文件</span>
+                          <span className="text-muted-foreground">新文件</span>
                         ) : change.additions === null ? null : (
                           <span>
                             <span className="text-[hsl(var(--swf-success))]">+{change.additions}</span>{" "}
@@ -302,7 +263,7 @@ export function WorkingTreeDetail({
                     {canStage ? (
                       <button
                         type="button"
-                        className="grid h-6 w-6 shrink-0 place-items-center text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
+                        className="grid h-6 w-6 shrink-0 place-items-center text-muted-foreground hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
                         title="添加到已暂存"
                         disabled={busy}
                         onClick={() => void stageOne(change.path)}

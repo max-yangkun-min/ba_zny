@@ -11,7 +11,7 @@ export function DiffView({
 }) {
   if (type === "binary") {
     return (
-      <p className="p-3.5 text-xs text-[hsl(var(--muted-foreground))]">
+      <p className="p-3.5 text-xs text-muted-foreground">
         二进制文件，不支持查看改动。
       </p>
     )
@@ -49,11 +49,11 @@ export function DiffView({
       <pre className="min-h-0 flex-1 overflow-auto font-mono text-xs leading-5">
         {lines.map((line, i) => {
           let bg = ""
-          let fg = "text-[hsl(var(--foreground))]"
-          let numColor = "text-[hsl(var(--muted-foreground))]/50"
+          let fg = "text-foreground"
+          let numColor = "text-muted-foreground/50"
           if (line.startsWith("+++") || line.startsWith("---")) {
-            bg = "bg-[hsl(var(--muted))]/70"
-            fg = "text-[hsl(var(--foreground))] font-semibold"
+            bg = "bg-muted/70"
+            fg = "text-foreground font-semibold"
           } else if (line.startsWith("@@")) {
             bg = "bg-muted"
             fg = "text-foreground"

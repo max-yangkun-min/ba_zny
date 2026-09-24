@@ -1,6 +1,6 @@
 import { apiFetchResponse, sessionsApi } from "@/agent"
+import { AGENT_BOARD_API } from "@/components/agent-board/api/base"
 
-const API = "/api/agent-board"
 const APP_DEV_SOLUTION_ID = "app-dev"
 
 /** Create a conversation and attach it to a software factory project. */
@@ -21,7 +21,7 @@ export async function createProjectConversation(
   })
   if (!sessionResp.ok) throw new Error("创建项目对话失败")
   const { session_id: sessionId } = (await sessionResp.json()) as { session_id: string }
-  const registerResp = await apiFetchResponse(`${API}/projects/${projectId}/sessions`, {
+  const registerResp = await apiFetchResponse(`${AGENT_BOARD_API}/projects/${projectId}/sessions`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -48,7 +48,7 @@ export async function deleteProjectSession(
   sessionId: string,
 ): Promise<void> {
   const response = await apiFetchResponse(
-    `${API}/projects/${projectId}/sessions/${sessionId}`,
+    `${AGENT_BOARD_API}/projects/${projectId}/sessions/${sessionId}`,
     { method: "DELETE" },
   )
   if (!response.ok) {

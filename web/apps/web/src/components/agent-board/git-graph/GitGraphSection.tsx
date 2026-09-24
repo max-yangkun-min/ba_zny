@@ -1,79 +1,29 @@
 // 版本记录（提交历史 GRAPH）：分页加载 + 虚拟列表，滚到哪渲染到哪。
 // 点击版本懒加载文件清单，再点文件懒加载单文件 diff；恢复版本走会话指令预填。
 
-import { apiFetchResponse } from "@/agent"
-import { setPanelResizeDragging } from "@/components/layout/ResizeHandle"
+import { PanelSeparator } from "@/components/layout/ResizeHandle"
+import { useMediaQuery } from "@/hooks/use-media-query"
+import { type Layout, ResizablePanel, ResizablePanelGroup } from "@blade-hq/ui/composites/resizable"
+import { queryKeys } from "@/lib/query-keys"
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { ArrowLeft, Loader2, Undo2, X } from "lucide-react"
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
+import {
+  fetchGitCommit,
+  fetchGitCommitFileDiff,
+  fetchGitLog,
+  GIT_LOG_PAGE_SIZE,
+} from "../api/git"
+import type { GitLogCommit, GitWorkingChange } from "../api/types"
 import { DiffView } from "./DiffView"
 import { layoutGraphRows, type GraphRowLayout } from "./lanes"
-import {
-  WorkingTreeDetail,
-  formatChangeCount,
-  type GitWorkingChange,
-} from "./WorkingTreeDetail"
+import { WorkingTreeDetail, formatChangeCount } from "./WorkingTreeDetail"
 
-const API = "/api/agent-board"
-const PAGE_SIZE = 100
+const PAGE_SIZE = GIT_LOG_PAGE_SIZE
 const ROW_HEIGHT = 30
 const LANE_WIDTH = 14
 const LANE_COLORS = ["#3b82f6", "#f59e0b", "#10b981", "#a855f7", "#ef4444", "#06b6d4"]
-
-interface GitLogCommit {
-  sha: string
-  parents: string[]
-  author: string
-  date: number
-  refs: string[]
-  subject: string
-}
-
-interface GitCommitDetail {
-  sha: string
-  parents: string[]
-  author: string
-  date: number
-  subject: string
-  body: string
-  files: { path: string; additions: number; deletions: number; binary: boolean }[]
-  truncated_files: number
-}
-
-interface GitLogPage {
-  commits: GitLogCommit[]
-  next_cursor: number | null
-  /** 首页解析出的 HEAD 快照；后续页带上它，避免浏览期间新提交打乱 skip 游标 */
-  head: string | null
-}
-
-async function fetchGitLog(projectId: string, cursor: number, head: string | null) {
-  const headParam = head ? `&head=${head}` : ""
-  const resp = await apiFetchResponse(
-    `${API}/projects/${projectId}/git/log?cursor=${cursor}&limit=${PAGE_SIZE}${headParam}`,
-  )
-  if (!resp.ok) throw new Error(await resp.text())
-  return (await resp.json()) as GitLogPage
-}
-
-async function fetchCommitDetail(projectId: string, sha: string) {
-  const resp = await apiFetchResponse(`${API}/projects/${projectId}/git/commits/${sha}`)
-  if (!resp.ok) throw new Error(await resp.text())
-  return (await resp.json()) as GitCommitDetail
-}
-
-async function fetchCommitFileDiff(projectId: string, sha: string, path: string) {
-  const resp = await apiFetchResponse(
-    `${API}/projects/${projectId}/git/commits/${sha}/diff?path=${encodeURIComponent(path)}`,
-  )
-  if (!resp.ok) throw new Error(await resp.text())
-  return (await resp.json()) as {
-    type: "diff" | "binary"
-    content: string
-    truncated: boolean
-  }
-}
 
 function formatRelativeTime(unixSeconds: number) {
   if (!unixSeconds) return ""
@@ -102,6 +52,11 @@ const DETAIL_WIDTH_MAX = 75
 // 宽度上，由容器出横向滚动条，而不是把两栏一起挤没。25% 在常见面板宽度下正好
 // 落在这个量级，所以拖拽手感不变。
 const COLUMN_MIN_PX = 280
+// 每栏的下限是 max(25%, 280px)。分栏组件只收一个值，所以按分栏宽度在两者之间切：
+// 宽度够 280 / 25% = 1120px 时百分比更大，否则像素更大。
+const PERCENT_MIN_FROM_WIDTH = COLUMN_MIN_PX / (DETAIL_WIDTH_MIN / 100)
+const GRAPH_PANEL_ID = "factory-git-graph"
+const DETAIL_PANEL_ID = "factory-git-detail"
 
 function clampDetailWidth(value: number) {
   return Math.min(DETAIL_WIDTH_MAX, Math.max(DETAIL_WIDTH_MIN, value))
@@ -267,12 +222,12 @@ function CommitDetail({
 
   // 元信息（作者/时间/说明）列表里已经有了，这里只懒加载文件清单
   const detailQuery = useQuery({
-    queryKey: ["agent-board", "git-commit", projectId, sha],
-    queryFn: () => fetchCommitDetail(projectId, sha),
+    queryKey: queryKeys.agentBoard.gitCommit(projectId, sha),
+    queryFn: () => fetchGitCommit(projectId, sha),
   })
   const diffQuery = useQuery({
-    queryKey: ["agent-board", "git-commit-diff", projectId, sha, selectedFile?.path],
-    queryFn: () => fetchCommitFileDiff(projectId, sha, selectedFile!.path),
+    queryKey: queryKeys.agentBoard.gitCommitDiff(projectId, sha, selectedFile?.path),
+    queryFn: () => fetchGitCommitFileDiff(projectId, sha, (selectedFile as { path: string }).path),
     enabled: !!selectedFile && !selectedFile.binary,
   })
 
@@ -281,11 +236,11 @@ function CommitDetail({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <div className="flex items-center justify-between gap-2 border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))]/50 px-3.5 py-2">
+      <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/50 px-3.5 py-2">
         {selectedFile ? (
           <button
             type="button"
-            className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+            className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-muted-foreground hover:text-foreground"
             onClick={() => setSelectedFile(null)}
           >
             <ArrowLeft size={12} className="shrink-0" />
@@ -296,12 +251,12 @@ function CommitDetail({
         ) : (
           <span className="truncate text-xs font-semibold">
             {commit.subject}
-            <span className="ml-2 font-mono text-[hsl(var(--muted-foreground))]">{shortSha}</span>
+            <span className="ml-2 font-mono text-muted-foreground">{shortSha}</span>
           </span>
         )}
         <button
           type="button"
-          className="grid h-5 w-5 shrink-0 place-items-center text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+          className="grid h-5 w-5 shrink-0 place-items-center text-muted-foreground hover:bg-muted hover:text-foreground"
           onClick={onClose}
         >
           <X size={12} />
@@ -313,7 +268,7 @@ function CommitDetail({
           {selectedFile.binary ? (
             <DiffView type="binary" content="" />
           ) : diffQuery.isLoading ? (
-            <div className="flex items-center gap-2 p-3.5 text-xs text-[hsl(var(--muted-foreground))]">
+            <div className="flex items-center gap-2 p-3.5 text-xs text-muted-foreground">
               <Loader2 size={12} className="animate-spin" /> 加载中...
             </div>
           ) : diffQuery.isError ? (
@@ -329,17 +284,17 @@ function CommitDetail({
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3.5">
           <div className="grid gap-3 [align-content:start]">
-            <div className="text-xs text-[hsl(var(--muted-foreground))]">
+            <div className="text-xs text-muted-foreground">
               {commit.author} · {formatRelativeTime(commit.date)}
             </div>
             {detail?.body ? (
-              <p className="whitespace-pre-wrap break-words border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/40 px-3 py-2 text-xs">
+              <p className="whitespace-pre-wrap break-words border border-border bg-muted/40 px-3 py-2 text-xs">
                 {detail.body}
               </p>
             ) : null}
             <button
               type="button"
-              className="flex w-fit items-center gap-1.5 border border-[hsl(var(--primary))]/30 px-3 py-1.5 text-xs font-semibold text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/10 disabled:cursor-not-allowed disabled:opacity-50"
+              className="flex w-fit items-center gap-1.5 border border-primary/30 px-3 py-1.5 text-xs font-semibold text-primary hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-50"
               disabled={!!restoreDisabledReason}
               title={restoreDisabledReason ?? undefined}
               onClick={() => onRestore(sha)}
@@ -348,7 +303,7 @@ function CommitDetail({
               恢复到这个版本
             </button>
             {detailQuery.isLoading ? (
-              <div className="flex items-center gap-2 text-xs text-[hsl(var(--muted-foreground))]">
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
                 <Loader2 size={12} className="animate-spin" /> 正在读取改动的文件...
               </div>
             ) : detailQuery.isError || !detail ? (
@@ -359,14 +314,14 @@ function CommitDetail({
                   <button
                     key={file.path}
                     type="button"
-                    className="flex min-w-0 items-center justify-between gap-2 border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1.5 text-left font-mono text-xs hover:bg-[hsl(var(--muted))]"
+                    className="flex min-w-0 items-center justify-between gap-2 border border-border bg-card px-2.5 py-1.5 text-left font-mono text-xs hover:bg-muted"
                     onClick={() => setSelectedFile({ path: file.path, binary: file.binary })}
                   >
                     <span className="path-ellipsis-start" title={file.path}>
                       <span dir="ltr">{file.path}</span>
                     </span>
                     {file.binary ? (
-                      <span className="shrink-0 text-[hsl(var(--muted-foreground))]">二进制</span>
+                      <span className="shrink-0 text-muted-foreground">二进制</span>
                     ) : (
                       <span className="shrink-0">
                         <span className="text-[hsl(var(--swf-success))]">+{file.additions}</span>{" "}
@@ -376,7 +331,7 @@ function CommitDetail({
                   </button>
                 ))}
                 {detail.truncated_files > 0 ? (
-                  <p className="px-2.5 py-1.5 text-xs text-[hsl(var(--muted-foreground))]">
+                  <p className="px-2.5 py-1.5 text-xs text-muted-foreground">
                     还有 {detail.truncated_files} 个文件未显示
                   </p>
                 ) : null}
@@ -413,53 +368,34 @@ export function GitGraphSection({
   const splitRef = useRef<HTMLDivElement>(null)
   const [detailWidth, setDetailWidth] = useState(readDetailWidth)
   const [resizing, setResizing] = useState(false)
+  const [splitWidth, setSplitWidth] = useState(0)
+  // 窄屏（手机右侧抽屉）上下堆叠、不可拖，版式由 app.css 的 .factory-mobile-panel 规则给出
+  const stacked = useMediaQuery("(max-width: 1024px)")
 
-  // 拖分隔条改右侧详情宽度。监听挂在 window 上，指针滑出面板甚至滑出窗口都不丢事件
-  // ——正因如此不需要 setPointerCapture，它在这里是纯多余，还会在抛异常时让监听器挂不上。
-  // 拖拽期间挂在 window 上的监听器；卸载或被取消时必须解绑，否则两栏会永远
-  // 停在 pointer-events-none，监听器还一直持有已卸载的组件
-  const stopResizeRef = useRef<(() => void) | null>(null)
-  useEffect(() => () => stopResizeRef.current?.(), [])
+  // 分栏宽度只用来在「25%」和「280px」两种下限间切换（见 PERCENT_MIN_FROM_WIDTH），
+  // ResizeObserver 是外部系统，effect 是标准集成方式
+  useEffect(() => {
+    const element = splitRef.current
+    if (!element || stacked) return
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setSplitWidth(entry.contentRect.width)
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [stacked])
+  const columnMinSize = splitWidth >= PERCENT_MIN_FROM_WIDTH ? `${DETAIL_WIDTH_MIN}%` : COLUMN_MIN_PX
 
-  const startResize = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const container = splitRef.current
-    if (!container) return
-    // 不 preventDefault 的话浏览器会把这次按住拖动当成划选文字，
-    // 两侧的标题和提交说明会一路被刷成选中态
-    event.preventDefault()
-    setResizing(true)
-    // 手写把手不经过 ResizeHandle.tsx，要自己成对调用，接入全站拖拽遮罩（app.css）。
-    setPanelResizeDragging(true)
-    const onMove = (moveEvent: PointerEvent) => {
-      const rect = container.getBoundingClientRect()
-      if (rect.width <= 0) return
-      const next = ((rect.right - moveEvent.clientX) / rect.width) * 100
-      setDetailWidth(clampDetailWidth(next))
-    }
-    const stop = () => {
-      window.removeEventListener("pointermove", onMove)
-      window.removeEventListener("pointerup", onUp)
-      // 触屏/触控笔被系统手势打断时只发 pointercancel，收不到 pointerup
-      window.removeEventListener("pointercancel", stop)
-      stopResizeRef.current = null
-      setResizing(false)
-      setPanelResizeDragging(false)
-    }
-    const onUp = (upEvent: PointerEvent) => {
-      const rect = container.getBoundingClientRect()
-      stop()
-      if (rect.width > 0) {
-        writeDetailWidth(clampDetailWidth(((rect.right - upEvent.clientX) / rect.width) * 100))
-      }
-    }
-    stopResizeRef.current = stop
-    window.addEventListener("pointermove", onMove)
-    window.addEventListener("pointerup", onUp)
-    window.addEventListener("pointercancel", stop)
+  // 松手后记住详情宽度；库在挂载、窗口缩放、面板增减时也会回调，只认用户拖动
+  const handleLayoutChanged = (layout: Layout, meta: { isUserInteraction: boolean }) => {
+    const size = layout[DETAIL_PANEL_ID]
+    if (!meta.isUserInteraction || size === undefined) return
+    const next = clampDetailWidth(size)
+    setDetailWidth(next)
+    writeDetailWidth(next)
   }
 
   const logQuery = useInfiniteQuery({
-    queryKey: ["agent-board", "git-log", projectId],
+    queryKey: queryKeys.agentBoard.gitLog(projectId),
     queryFn: ({ pageParam }) => fetchGitLog(projectId, pageParam.cursor, pageParam.head),
     initialPageParam: { cursor: 0, head: null as string | null },
     getNextPageParam: (lastPage) =>
@@ -521,7 +457,7 @@ export function GitGraphSection({
 
   if (logQuery.isLoading) {
     return (
-      <div className="flex items-center gap-2 p-3.5 text-sm text-[hsl(var(--muted-foreground))]">
+      <div className="flex items-center gap-2 p-3.5 text-sm text-muted-foreground">
         <Loader2 size={14} className="animate-spin" />
         正在读取版本记录...
       </div>
@@ -530,11 +466,11 @@ export function GitGraphSection({
 
   if (logQuery.isError && commits.length === 0 && !hasWorking) {
     return (
-      <div className="grid justify-items-center gap-2 p-3.5 text-sm text-[hsl(var(--muted-foreground))]">
+      <div className="grid justify-items-center gap-2 p-3.5 text-sm text-muted-foreground">
         <span>版本记录读取失败。</span>
         <button
           type="button"
-          className="border border-[hsl(var(--border))] px-3 py-1 text-xs font-semibold hover:bg-[hsl(var(--muted))]"
+          className="border border-border px-3 py-1 text-xs font-semibold hover:bg-muted"
           onClick={() => void logQuery.refetch()}
         >
           重试
@@ -545,7 +481,7 @@ export function GitGraphSection({
 
   if (commits.length === 0 && !hasWorking) {
     return (
-      <p className="p-3.5 text-center text-sm text-[hsl(var(--muted-foreground))]">
+      <p className="p-3.5 text-center text-sm text-muted-foreground">
         还没有版本记录，提交后会显示在这里。
       </p>
     )
@@ -553,149 +489,176 @@ export function GitGraphSection({
 
   const graphWidth = Math.max(1, maxLanes) * LANE_WIDTH
 
+  const detailOpen = workingSelected || Boolean(selectedCommit)
+  const graphColumn = (
+    <div
+      className={`factory-git-changes flex min-h-0 flex-1 flex-col ${stacked ? "" : "h-full"} ${
+        resizing ? "pointer-events-none" : ""
+      }`}
+      style={{ minWidth: COLUMN_MIN_PX }}
+    >
+      {hasWorking ? (
+        <button
+          type="button"
+          className={`flex w-full shrink-0 items-center gap-2 border-b border-dashed border-border px-2 text-left text-xs ${
+            workingSelected ? "bg-primary/10" : "hover:bg-muted"
+          }`}
+          style={{ height: ROW_HEIGHT }}
+          title="未提交的变更"
+          onClick={() => {
+            // 必须一并清掉提交选中：否则收起虚节点时旧的提交详情会突然冒出来
+            setSelectedSha(null)
+            setWorkingSelected(!workingSelected)
+          }}
+        >
+          <WorkingNodeSvg
+            lane={rows[0]?.lane ?? 0}
+            height={ROW_HEIGHT}
+            width={graphWidth}
+          />
+          <span className="min-w-0 flex-1 truncate font-semibold">未提交的变更</span>
+          <span className="shrink-0 border border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] px-1.5 py-0.5 text-[10px] font-semibold text-[hsl(var(--swf-warning))]">
+            {formatChangeCount(changes.length, changeTotal)}
+          </span>
+        </button>
+      ) : null}
+      <div
+        ref={scrollRef}
+        className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain"
+      >
+      <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+        {virtualItems.map((item) => {
+          const commit = commits[item.index]
+          const row = rows[item.index]
+          if (!commit || !row) return null
+          const isSelected = selectedSha === commit.sha
+          return (
+            <button
+              key={commit.sha}
+              type="button"
+              className={`absolute left-0 flex w-full items-center gap-2 px-2 text-left text-xs ${
+                isSelected
+                  ? "bg-primary/10"
+                  : "hover:bg-muted"
+              }`}
+              style={{ top: item.start, height: ROW_HEIGHT }}
+              title={`${commit.subject}\n${commit.author} · ${formatRelativeTime(commit.date)} · ${commit.sha.slice(0, 7)}`}
+              onClick={() => {
+                setWorkingSelected(false)
+                setSelectedSha(isSelected ? null : commit.sha)
+              }}
+            >
+              <GraphRowSvg row={row} height={ROW_HEIGHT} width={graphWidth} />
+              <span className="min-w-0 flex-1 truncate">{commit.subject}</span>
+              {commit.refs.slice(0, 2).map((ref) => (
+                <span
+                  key={ref}
+                  className="max-w-28 shrink-0 truncate rounded-full border border-border bg-muted px-1.5 py-0.5 text-[10px] font-semibold text-foreground"
+                  title={ref}
+                >
+                  {ref}
+                </span>
+              ))}
+              <span className="max-w-20 shrink-0 truncate text-muted-foreground">
+                {commit.author}
+              </span>
+              <span className="w-16 shrink-0 text-right text-muted-foreground">
+                {formatRelativeTime(commit.date)}
+              </span>
+            </button>
+          )
+        })}
+      </div>
+      {logQuery.isFetchingNextPage ? (
+        <div className="flex items-center justify-center gap-2 py-2 text-xs text-muted-foreground">
+          <Loader2 size={12} className="animate-spin" /> 加载更多版本...
+        </div>
+      ) : null}
+      {logQuery.isError && commits.length > 0 ? (
+        <button
+          type="button"
+          className="mx-auto my-2 block border border-border px-3 py-1 text-xs font-semibold text-muted-foreground hover:bg-muted"
+          onClick={() => void logQuery.fetchNextPage()}
+        >
+          加载更多失败，点击重试
+        </button>
+      ) : null}
+      {commits.length === 0 ? (
+        <p className="p-3.5 text-center text-sm text-muted-foreground">
+          还没有版本记录，提交后会显示在这里。
+        </p>
+      ) : null}
+      </div>
+    </div>
+  )
+  const detailColumn = detailOpen ? (
+    <div
+      className={`factory-git-detail flex min-h-0 flex-col ${stacked ? "shrink-0" : "h-full"} ${
+        resizing ? "pointer-events-none" : ""
+      }`}
+      style={stacked ? { width: `${detailWidth}%`, minWidth: COLUMN_MIN_PX } : undefined}
+    >
+      {workingSelected ? (
+        <WorkingTreeDetail
+          projectId={projectId}
+          changes={changes}
+          changeTotal={changeTotal}
+          onClose={() => setWorkingSelected(false)}
+          onRefresh={onRefresh}
+        />
+      ) : selectedCommit ? (
+        <CommitDetail
+          key={selectedCommit.sha}
+          projectId={projectId}
+          commit={selectedCommit}
+          onClose={() => setSelectedSha(null)}
+          onRestore={onRestore}
+          restoreDisabledReason={restoreDisabledReason}
+        />
+      ) : null}
+    </div>
+  ) : null
+
+  // 左：提交图（顶上是未提交变更的虚节点）；右：点开节点后的详情
+  if (stacked) {
+    return (
+      <div ref={splitRef} className="factory-git-panel flex h-full min-h-0 overflow-x-auto overflow-y-hidden">
+        {graphColumn}
+        {detailColumn}
+      </div>
+    )
+  }
+
   return (
     <div
       ref={splitRef}
       className={`factory-git-panel flex h-full min-h-0 overflow-x-auto overflow-y-hidden ${
-        resizing ? "cursor-col-resize select-none" : ""
+        resizing ? "select-none" : ""
       }`}
     >
-      {/* 左：提交图（顶上是未提交变更的虚节点）；右：点开节点后的详情 */}
-      <div
-        className={`factory-git-changes flex min-h-0 flex-1 flex-col ${
-          resizing ? "pointer-events-none" : ""
-        }`}
-        style={{ minWidth: COLUMN_MIN_PX }}
+      <ResizablePanelGroup
+        orientation="horizontal"
+        // 两栏都有像素下限，外层再窄就由外层出横向滚动条，不把两栏一起挤没
+        style={{ minWidth: detailOpen ? COLUMN_MIN_PX * 2 + 1 : COLUMN_MIN_PX }}
+        onLayoutChanged={handleLayoutChanged}
       >
-        {hasWorking ? (
-          <button
-            type="button"
-            className={`flex w-full shrink-0 items-center gap-2 border-b border-dashed border-[hsl(var(--border))] px-2 text-left text-xs ${
-              workingSelected ? "bg-[hsl(var(--primary))]/10" : "hover:bg-[hsl(var(--muted))]"
-            }`}
-            style={{ height: ROW_HEIGHT }}
-            title="未提交的变更"
-            onClick={() => {
-              // 必须一并清掉提交选中：否则收起虚节点时旧的提交详情会突然冒出来
-              setSelectedSha(null)
-              setWorkingSelected(!workingSelected)
-            }}
-          >
-            <WorkingNodeSvg
-              lane={rows[0]?.lane ?? 0}
-              height={ROW_HEIGHT}
-              width={graphWidth}
-            />
-            <span className="min-w-0 flex-1 truncate font-semibold">未提交的变更</span>
-            <span className="shrink-0 border border-[hsl(var(--swf-warning)/0.3)] bg-[hsl(var(--swf-warning-soft))] px-1.5 py-0.5 text-[10px] font-semibold text-[hsl(var(--swf-warning))]">
-              {formatChangeCount(changes.length, changeTotal)}
-            </span>
-          </button>
+        <ResizablePanel id={GRAPH_PANEL_ID} minSize={columnMinSize} style={{ overflow: "hidden" }}>
+          {graphColumn}
+        </ResizablePanel>
+        {detailOpen ? (
+          <>
+            <PanelSeparator className="factory-git-resizer" onDragging={setResizing} />
+            <ResizablePanel
+              id={DETAIL_PANEL_ID}
+              defaultSize={`${detailWidth}%`}
+              minSize={columnMinSize}
+              style={{ overflow: "hidden" }}
+            >
+              {detailColumn}
+            </ResizablePanel>
+          </>
         ) : null}
-        <div
-          ref={scrollRef}
-          className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain"
-        >
-        <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
-          {virtualItems.map((item) => {
-            const commit = commits[item.index]
-            const row = rows[item.index]
-            if (!commit || !row) return null
-            const isSelected = selectedSha === commit.sha
-            return (
-              <button
-                key={commit.sha}
-                type="button"
-                className={`absolute left-0 flex w-full items-center gap-2 px-2 text-left text-xs ${
-                  isSelected
-                    ? "bg-[hsl(var(--primary))]/10"
-                    : "hover:bg-[hsl(var(--muted))]"
-                }`}
-                style={{ top: item.start, height: ROW_HEIGHT }}
-                title={`${commit.subject}\n${commit.author} · ${formatRelativeTime(commit.date)} · ${commit.sha.slice(0, 7)}`}
-                onClick={() => {
-                  setWorkingSelected(false)
-                  setSelectedSha(isSelected ? null : commit.sha)
-                }}
-              >
-                <GraphRowSvg row={row} height={ROW_HEIGHT} width={graphWidth} />
-                <span className="min-w-0 flex-1 truncate">{commit.subject}</span>
-                {commit.refs.slice(0, 2).map((ref) => (
-                  <span
-                    key={ref}
-                    className="max-w-28 shrink-0 truncate rounded-full border border-border bg-muted px-1.5 py-0.5 text-[10px] font-semibold text-foreground"
-                    title={ref}
-                  >
-                    {ref}
-                  </span>
-                ))}
-                <span className="max-w-20 shrink-0 truncate text-[hsl(var(--muted-foreground))]">
-                  {commit.author}
-                </span>
-                <span className="w-16 shrink-0 text-right text-[hsl(var(--muted-foreground))]">
-                  {formatRelativeTime(commit.date)}
-                </span>
-              </button>
-            )
-          })}
-        </div>
-        {logQuery.isFetchingNextPage ? (
-          <div className="flex items-center justify-center gap-2 py-2 text-xs text-[hsl(var(--muted-foreground))]">
-            <Loader2 size={12} className="animate-spin" /> 加载更多版本...
-          </div>
-        ) : null}
-        {logQuery.isError && commits.length > 0 ? (
-          <button
-            type="button"
-            className="mx-auto my-2 block border border-[hsl(var(--border))] px-3 py-1 text-xs font-semibold text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
-            onClick={() => void logQuery.fetchNextPage()}
-          >
-            加载更多失败，点击重试
-          </button>
-        ) : null}
-        {commits.length === 0 ? (
-          <p className="p-3.5 text-center text-sm text-[hsl(var(--muted-foreground))]">
-            还没有版本记录，提交后会显示在这里。
-          </p>
-        ) : null}
-        </div>
-      </div>
-
-      {workingSelected || selectedCommit ? (
-        <>
-          <div
-            className="factory-git-resizer resize-line cursor-col-resize"
-            data-active={resizing ? "true" : undefined}
-            role="presentation"
-            onPointerDown={startResize}
-          />
-          <div
-            className={`factory-git-detail flex min-h-0 shrink-0 flex-col ${
-              resizing ? "pointer-events-none" : ""
-            }`}
-            style={{ width: `${detailWidth}%`, minWidth: COLUMN_MIN_PX }}
-          >
-            {workingSelected ? (
-              <WorkingTreeDetail
-                projectId={projectId}
-                changes={changes}
-                changeTotal={changeTotal}
-                onClose={() => setWorkingSelected(false)}
-                onRefresh={onRefresh}
-              />
-            ) : selectedCommit ? (
-              <CommitDetail
-                key={selectedCommit.sha}
-                projectId={projectId}
-                commit={selectedCommit}
-                onClose={() => setSelectedSha(null)}
-                onRestore={onRestore}
-                restoreDisabledReason={restoreDisabledReason}
-              />
-            ) : null}
-          </div>
-        </>
-      ) : null}
+      </ResizablePanelGroup>
     </div>
   )
 }

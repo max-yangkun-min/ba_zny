@@ -8,7 +8,9 @@
 | S1 冷启动进入 /chat | 128 | 23 | 4 | 1.65 MB | 3 | `12ad8df4b` @ 后端 `2610.0.1`，config/public 503 | 2026-09-23T22:37:55.521Z | 否（沿用之前运行） |
 | S2 直接打开空闲会话 /chat/:id | 150 | 46 | 4 | 1.74 MB | 7 | `12ad8df4b` @ 后端 `2610.0.1`，config/public 503 | 2026-09-23T22:38:16.185Z | 否（沿用之前运行） |
 | S3 侧栏点击在两个会话间来回切换 3 次 | 139 | 138 | 0 | 528.0 KB | 13 | `12ad8df4b` @ 后端 `2610.0.1`，config/public 503 | 2026-09-23T22:39:38.259Z | 否（沿用之前运行） |
-| S4 首页发送一条消息后会话运行 60 秒 | 47 | 47 | 0 | 23.7 KB | 43 | `33bdfbe8c` @ 后端 `2610.0.1`，config/public 503 | 2026-09-23T23:52:48.859Z | 是 |
+| S4 首页发送一条消息后会话运行 60 秒 | 47 | 47 | 0 | 23.7 KB | 43 | `33bdfbe8c` @ 后端 `2610.0.1`，config/public 503 | 2026-09-23T23:52:48.859Z | 否（沿用之前运行） |
+| S5 打开软件工厂项目列表 /projects | 124 | 21 | 4 | 1.61 MB | 2 | `49053efa6` @ 后端 `2610.0.1`，config/public 503 | 2026-09-24T03:13:43.586Z | 是 |
+| S6 打开软件工厂项目对话并停留 | 158 | 47 | 4 | 1.75 MB | 7 | `49053efa6` @ 后端 `2610.0.1`，config/public 503 | 2026-09-24T03:14:28.725Z | 是 |
 
 ## S1 冷启动进入 /chat
 
@@ -287,4 +289,164 @@
 | `[pong]` | 1 |
 
 时间标记：发送 @ 0.1s；进入会话页 @ 0.3s
+
+## S5 打开软件工厂项目列表 /projects
+
+全新上下文（合成账号），打开 /projects，记录到网络静默 5s。
+
+记录时长 8.4s，共 124 个 HTTP 请求，响应 1.61 MB。
+
+来源：前端 `49053efa6` @ 后端 `2610.0.1`，config/public 503；生成时间 2026-09-24T03:13:43.586Z。
+
+| 类别 | 请求数 | 响应字节 |
+| --- | ---: | ---: |
+| 业务接口 /api | 21 | 27.6 KB |
+| socket.io HTTP（握手/轮询） | 4 | 309 B |
+| 页面文档 | 1 | 4.1 KB |
+| 静态资源 | 96 | 1.58 MB |
+| 外部域名 | 1 | 39 B |
+| 其他 | 1 | 0 B |
+| WebSocket 帧（窗口内新建 1 条连接） | 收 2 / 发 2 | 收 7 B / 发 7 B |
+
+| 接口 | 类别 | 次数 | 响应字节 | 首次 | 末次 | 状态 |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| `GET /api/config/public` | api | 3 | 165 B | 0.2s | 3.3s | 503×3 |
+| `GET /config.json` | api | 2 | 673 B | 0.0s | 0.2s | 200×2 |
+| `GET /socket.io/ [polling poll]` | socketio | 2 | 117 B | 0.3s | 0.3s | 200×2 |
+| `GET /api/sessions/:id/messages` | api | 1 | 17.3 KB | 0.4s | 0.4s | 200×1 |
+| `GET /api/sessions/:id` | api | 1 | 5.1 KB | 0.4s | 0.4s | 200×1 |
+| `GET /projects` | document | 1 | 4.1 KB | 0.0s | 0.0s | 200×1 |
+| `GET /api/sessions` | api | 1 | 914 B | 0.3s | 0.3s | 200×1 |
+| `GET /api/auth/me` | api | 1 | 889 B | 0.2s | 0.2s | 200×1 |
+| `GET /api/agent-board/projects/:id/board-tasks` | api | 1 | 530 B | 0.3s | 0.3s | 200×1 |
+| `GET /api/agent-board/projects` | api | 1 | 470 B | 0.3s | 0.3s | 200×1 |
+| `GET /api/config/models` | api | 1 | 424 B | 0.3s | 0.3s | 200×1 |
+| `GET /api/agent-board/projects/:id/sessions` | api | 1 | 394 B | 0.3s | 0.3s | 200×1 |
+| `GET /api/config` | api | 1 | 198 B | 0.2s | 0.2s | 200×1 |
+| `GET /api/users/me/profile` | api | 1 | 172 B | 0.2s | 0.2s | 200×1 |
+| `GET /socket.io/ [polling handshake]` | socketio | 1 | 148 B | 0.2s | 0.2s | 200×1 |
+| `POST /api/site-visits` | api | 1 | 135 B | 1.2s | 1.2s | 202×1 |
+| `GET /api/published-apps/online-summary` | api | 1 | 92 B | 0.3s | 0.3s | 200×1 |
+| `GET /api/app-dev/templates` | api | 1 | 76 B | 0.3s | 0.3s | 200×1 |
+| `GET /api/user/preferences` | api | 1 | 53 B | 0.2s | 0.2s | 404×1 |
+| `POST /socket.io/ [polling send]` | socketio | 1 | 44 B | 0.3s | 0.3s | 200×1 |
+| `GET http://box/t.js` | external | 1 | 39 B | 0.1s | 0.1s | 200×1 |
+| `GET /api/agent-board/assignable-users` | api | 1 | 37 B | 0.3s | 0.3s | 200×1 |
+| `GET /api/agent-board/drafts` | api | 1 | 37 B | 0.3s | 0.3s | 200×1 |
+| `GET /frontend_config/settings.json` | other | 1 | 0 B | 0.2s | 0.2s | failed×1 |
+
+<details><summary>静态资源 95 个（按体积前 10）</summary>
+
+| 资源 | 次数 | 响应字节 |
+| --- | ---: | ---: |
+| `GET /assets/agent-[hash].js` | 1 | 358.2 KB |
+| `GET /assets/bootstrap-[hash].js` | 1 | 343.2 KB |
+| `GET /assets/markdown-renderer-[hash].js` | 1 | 225.0 KB |
+| `GET /assets/index-[hash].css` | 1 | 175.8 KB |
+| `GET /assets/PreviewPanel-[hash].js` | 1 | 102.0 KB |
+| `GET /assets/index-[hash].js` | 1 | 73.6 KB |
+| `GET /fonts/dmsans-1.woff2` | 1 | 61.3 KB |
+| `GET /assets/RightPanel-[hash].js` | 1 | 40.9 KB |
+| `GET /assets/AppDevPage-[hash].js` | 1 | 32.2 KB |
+| `GET /fonts/geistmono-5.woff2` | 1 | 22.6 KB |
+
+</details>
+
+| socket.io 事件（服务端→客户端） | 次数 | 字节 |
+| --- | ---: | ---: |
+| `[engine 3]` | 1 | 6 B |
+| `[engine 6]` | 1 | 1 B |
+
+| socket.io 事件（客户端→服务端） | 次数 |
+| --- | ---: |
+| `[engine 2]` | 1 |
+| `[engine 5]` | 1 |
+
+时间标记：输入框可见 @ 0.3s
+
+## S6 打开软件工厂项目对话并停留
+
+全新上下文（合成账号），深链打开 /p/:id/chat，从导航起记录 45s（含轮询）。
+
+记录时长 45.0s，共 158 个 HTTP 请求，响应 1.75 MB。
+
+来源：前端 `49053efa6` @ 后端 `2610.0.1`，config/public 503；生成时间 2026-09-24T03:14:28.725Z。
+
+| 类别 | 请求数 | 响应字节 |
+| --- | ---: | ---: |
+| 业务接口 /api | 47 | 103.0 KB |
+| socket.io HTTP（握手/轮询） | 4 | 278 B |
+| 页面文档 | 1 | 4.1 KB |
+| 静态资源 | 104 | 1.64 MB |
+| 外部域名 | 1 | 39 B |
+| 其他 | 1 | 0 B |
+| WebSocket 帧（窗口内新建 1 条连接） | 收 7 / 发 7 | 收 444 B / 发 354 B |
+
+| 接口 | 类别 | 次数 | 响应字节 | 首次 | 末次 | 状态 |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| `GET /api/agent-board/projects/:id/board-tasks` | api | 5 | 2.6 KB | 0.4s | 40.7s | 200×5 |
+| `GET /api/sessions/:id/app-mirror/health` | api | 5 | 805 B | 0.5s | 12.9s | 200×5 |
+| `GET /api/sessions/:id/turns` | api | 4 | 71.4 KB | 0.5s | 0.7s | 200×4 |
+| `GET /api/sessions/:id` | api | 4 | 20.6 KB | 0.5s | 0.7s | 200×4 |
+| `GET /api/config/public` | api | 3 | 165 B | 0.2s | 3.3s | 503×3 |
+| `GET /api/agent-board/projects` | api | 2 | 940 B | 0.4s | 0.4s | 200×2 |
+| `GET /api/agent-board/projects/:id` | api | 2 | 845 B | 0.3s | 0.4s | 200×2 |
+| `GET /api/sessions/:id/turn-index` | api | 2 | 691 B | 0.5s | 0.5s | 200×2 |
+| `GET /config.json` | api | 2 | 668 B | 0.0s | 0.2s | 200×2 |
+| `GET /api/published-apps/online-summary` | api | 2 | 184 B | 0.4s | 30.4s | 200×2 |
+| `GET /api/user/preferences` | api | 2 | 116 B | 0.3s | 0.5s | 404×2 |
+| `GET /socket.io/ [polling poll]` | socketio | 2 | 86 B | 0.3s | 0.3s | 200×2 |
+| `GET /p/:id/chat` | document | 1 | 4.1 KB | 0.0s | 0.0s | 200×1 |
+| `GET /api/sessions` | api | 1 | 914 B | 0.4s | 0.4s | 200×1 |
+| `GET /api/auth/me` | api | 1 | 889 B | 0.2s | 0.2s | 200×1 |
+| `GET /api/agent-board/sessions/:id/task-container` | api | 1 | 425 B | 0.5s | 0.5s | 200×1 |
+| `GET /api/config/models` | api | 1 | 424 B | 0.5s | 0.5s | 200×1 |
+| `GET /api/agent-board/projects/:id/sessions` | api | 1 | 394 B | 0.4s | 0.4s | 200×1 |
+| `GET /api/sessions/:id/ls/` | api | 1 | 384 B | 0.5s | 0.5s | 200×1 |
+| `GET /api/config` | api | 1 | 198 B | 0.2s | 0.2s | 200×1 |
+| `GET /api/users/me/profile` | api | 1 | 172 B | 0.3s | 0.3s | 200×1 |
+| `GET /socket.io/ [polling handshake]` | socketio | 1 | 148 B | 0.3s | 0.3s | 200×1 |
+| `POST /api/site-visits` | api | 1 | 135 B | 1.2s | 1.2s | 202×1 |
+| `GET /api/sessions/:id/browser/health` | api | 1 | 134 B | 0.5s | 0.5s | 200×1 |
+| `GET /api/sessions/:id/check-skill-file` | api | 1 | 52 B | 0.5s | 0.5s | 200×1 |
+| `POST /socket.io/ [polling send]` | socketio | 1 | 44 B | 0.3s | 0.3s | 200×1 |
+| `GET http://box/t.js` | external | 1 | 39 B | 0.0s | 0.0s | 200×1 |
+| `GET /api/agent-board/drafts` | api | 1 | 37 B | 0.4s | 0.4s | 200×1 |
+| `GET /api/sessions/:id/background-tasks` | api | 1 | 37 B | 0.5s | 0.5s | 200×1 |
+| `GET /api/sessions/:id/feedback` | api | 1 | 37 B | 0.5s | 0.5s | 200×1 |
+| `GET /frontend_config/settings.json` | other | 1 | 0 B | 0.2s | 0.2s | failed×1 |
+
+<details><summary>静态资源 102 个（按体积前 10）</summary>
+
+| 资源 | 次数 | 响应字节 |
+| --- | ---: | ---: |
+| `GET /assets/agent-[hash].js` | 1 | 358.2 KB |
+| `GET /assets/bootstrap-[hash].js` | 1 | 343.2 KB |
+| `GET /assets/markdown-renderer-[hash].js` | 1 | 225.0 KB |
+| `GET /assets/index-[hash].css` | 1 | 175.8 KB |
+| `GET /assets/PreviewPanel-[hash].js` | 1 | 102.0 KB |
+| `GET /assets/index-[hash].js` | 1 | 73.6 KB |
+| `GET /fonts/dmsans-1.woff2` | 1 | 61.3 KB |
+| `GET /assets/AgentBoardProjectPage-[hash].js` | 1 | 46.8 KB |
+| `GET /assets/RightPanel-[hash].js` | 1 | 40.9 KB |
+| `GET /assets/style-[hash].js` | 1 | 38.8 KB |
+
+</details>
+
+| socket.io 事件（服务端→客户端） | 次数 | 字节 |
+| --- | ---: | ---: |
+| `[ack]` | 4 | 405 B |
+| `[engine 3]` | 1 | 6 B |
+| `[socket 0]` | 1 | 32 B |
+| `[engine 6]` | 1 | 1 B |
+
+| socket.io 事件（客户端→服务端） | 次数 |
+| --- | ---: |
+| `agent-board:project:subscribe` | 2 |
+| `chat:queue:list` | 2 |
+| `[engine 2]` | 1 |
+| `[engine 5]` | 1 |
+| `session:subscribe` | 1 |
+
+时间标记：输入框可见 @ 0.5s；首次静默 @ 18.0s
 

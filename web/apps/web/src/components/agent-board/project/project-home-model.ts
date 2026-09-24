@@ -48,7 +48,3 @@ export function getRepositoryState(input: {
   if (!input.isGit) return "not_git"
   return input.hasRemote ? "remote" : "local"
 }
-
-export function requireProjectHomeResponse(ok: boolean, message: string): void {
-  if (!ok) throw new Error(message)
-}

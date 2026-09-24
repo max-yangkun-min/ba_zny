@@ -109,12 +109,67 @@ export const queryKeys = {
   eliteDesign: {
     sessions: ["elite-design-sessions"] as const,
   },
+  /**
+   * 软件工厂 `/api/agent-board/*`。第三段一律是项目 ID：删项目时按
+   * `isFactoryProjectQuery`（任一段等于项目 ID）清掉整个项目的缓存，新 key 也要守这个形状。
+   */
   agentBoard: {
     all: ["agent-board"] as const,
+    /** `GET /projects`，全部可见项目。 */
+    projects: ["agent-board", "projects"] as const,
+    /** `GET /projects/:id` */
+    project: (projectId: Id) => ["agent-board", "project", id(projectId)] as const,
+    /** `GET /drafts` */
+    drafts: ["agent-board", "drafts"] as const,
+    /** `GET /assignable-users`（同组织花名册，不是项目成员） */
+    assignableUsers: ["agent-board", "assignable-users"] as const,
+    /** `GET /projects/:id/members` */
+    members: (projectId: Id) => ["agent-board", "members", id(projectId)] as const,
+    /** `GET /projects/:id/agent-configs` */
+    agentConfigs: (projectId: Id) => ["agent-board", "agent-configs", id(projectId)] as const,
+    /** `GET /projects/:id/published-apps` */
+    publishedApps: (projectId: Id) => ["agent-board", "published-apps", id(projectId)] as const,
     /** `GET /api/agent-board/projects/:id/board-tasks`，缓存里是接口原样返回的数组。 */
     boardTasks: (projectId: Id) => ["agent-board", "board-tasks", id(projectId)] as const,
+    /** `GET /projects/:id/board-tasks/:taskId/events` */
+    boardTaskEvents: (projectId: Id, taskId: Id) =>
+      ["agent-board", "board-task-events", id(projectId), id(taskId)] as const,
+    /** 任务会话最后一轮助手回复的正文（`GET /api/sessions/:id/turns` 派生）。 */
+    boardTaskReport: (projectId: Id, sessionId: Id) =>
+      ["agent-board", "board-task-report", id(projectId), id(sessionId)] as const,
     /** `GET /api/agent-board/projects/:id/sessions`，缓存里是接口原样返回的数组。 */
     projectSessions: (projectId: Id) => ["agent-board", "sessions", id(projectId)] as const,
+    /** `GET /projects/:id/git/status` */
+    gitStatus: (projectId: Id) => ["agent-board", "git-status", id(projectId)] as const,
+    /** `GET /projects/:id/git/diff`；只给项目 ID 时是整个项目的前缀，用来批量失效。 */
+    gitDiff: (projectId: Id, path?: string) =>
+      path === undefined
+        ? (["agent-board", "git-diff", id(projectId)] as const)
+        : (["agent-board", "git-diff", id(projectId), path] as const),
+    /** `GET /projects/:id/git/log`（无限分页）。失效时要 reset：后续页带着旧 head 快照。 */
+    gitLog: (projectId: Id) => ["agent-board", "git-log", id(projectId)] as const,
+    /** `GET /projects/:id/git/commits/:sha` */
+    gitCommit: (projectId: Id, sha: string) => ["agent-board", "git-commit", id(projectId), sha] as const,
+    /** `GET /projects/:id/git/commits/:sha/diff` */
+    gitCommitDiff: (projectId: Id, sha: string, path: string | undefined) =>
+      ["agent-board", "git-commit-diff", id(projectId), sha, path] as const,
+    /** `GET /projects/:id/git/branches` */
+    gitBranches: (projectId: Id) => ["agent-board", "git-branches", id(projectId)] as const,
+  },
+  appDev: {
+    /** `GET /api/app-dev/templates`（能力中心模板列表） */
+    templates: ["app-dev", "templates"] as const,
+    /** `GET /api/app-dev/templates/:id` */
+    templateDetail: (templateId: string) => ["app-dev", "template-detail", templateId] as const,
+    /** `GET /api/agent-board/workspace-runtime`：导入已有项目时可浏览的位置。 */
+    workspaceRuntime: ["factory-workspace-runtime"] as const,
+    /** `GET /api/agent-board/ls/:path`：导入已有项目时浏览的子文件夹。 */
+    importDirectories: (path: string) => ["factory-import-directories", path] as const,
+    /** 预览面板用的会话详情（`GET /api/sessions/:id`，只取 preview_url 与状态）。 */
+    previewSession: (sessionId: Id) => ["app-dev-preview-session", id(sessionId)] as const,
+    /** 服务端代理探测预览地址是否可达。 */
+    previewProbe: (sessionId: Id, url: string | null) =>
+      ["app-dev-preview-probe", id(sessionId), url] as const,
   },
   /** 电脑与设备。形状沿用迁移前的手写 key：会话顶栏、聊天侧的连接器菜单也在读这两份缓存。 */
   computers: {

@@ -38,15 +38,18 @@ export function SheetContent({
   onKeyDown,
   side = "right",
   showCloseButton = true,
+  overlayClassName,
   ...props
 }: React.ComponentProps<typeof SheetPrimitive.Content> & {
   side?: "top" | "right" | "bottom" | "left"
   showCloseButton?: boolean
+  /** 遮罩的补充样式（如产品抽屉更深的压暗）。 */
+  overlayClassName?: string
 }) {
   const overlayRoot = useOverlayRoot()
   return (
     <SheetPrimitive.Portal data-slot="sheet-portal" container={overlayRoot}>
-      <SheetOverlay />
+      <SheetOverlay className={overlayClassName} />
       <SheetPrimitive.Content
         onKeyDown={(event) => {
           onKeyDown?.(event)

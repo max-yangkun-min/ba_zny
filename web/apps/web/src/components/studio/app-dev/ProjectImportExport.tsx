@@ -1,12 +1,11 @@
 import { Check, ChevronRight, Download, Folder, FolderOpen, Loader2, Upload, X } from "lucide-react"
 import { useCallback, useEffect, useState } from "react"
 import { apiFetchResponse, getBaseUrl } from "@/agent"
+import { AGENT_BOARD_API } from "@/components/agent-board/api/base"
 import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
 
-const API = "/api/agent-board"
-
 export function resolveExportDownloadUrl(token: string): string {
-  return `${getBaseUrl()}${API}/projects/export/download/${encodeURIComponent(token)}`
+  return `${getBaseUrl()}${AGENT_BOARD_API}/projects/export/download/${encodeURIComponent(token)}`
 }
 
 interface WorkspaceDir {
@@ -54,7 +53,7 @@ function DirTreeNode({
   const loadChildren = useCallback(() => {
     if (children !== null) return
     setLoading(true)
-    apiFetchResponse(`${API}/projects/${projectId}/workspace-dirs?parent=${encodeURIComponent(dir.path)}`)
+    apiFetchResponse(`${AGENT_BOARD_API}/projects/${projectId}/workspace-dirs?parent=${encodeURIComponent(dir.path)}`)
       .then((r) => r.json())
       .then((data: { dirs: WorkspaceDir[] }) => setChildren(data.dirs))
       .catch(() => setChildren([]))
@@ -130,7 +129,7 @@ function DirTreeNode({
 async function previewImport(file: File): Promise<ImportPreview> {
   const formData = new FormData()
   formData.append("file", file)
-  const resp = await apiFetchResponse(`${API}/projects/import/preview`, { method: "POST", body: formData })
+  const resp = await apiFetchResponse(`${AGENT_BOARD_API}/projects/import/preview`, { method: "POST", body: formData })
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({ detail: "预览失败" }))
     throw new Error(err.detail ?? "预览失败")
@@ -149,7 +148,7 @@ async function executeImport(
   if (wsDirMapping && Object.keys(wsDirMapping).length > 0) {
     formData.append("workspace_dir_mapping", JSON.stringify(wsDirMapping))
   }
-  const resp = await apiFetchResponse(`${API}/projects/import`, { method: "POST", body: formData })
+  const resp = await apiFetchResponse(`${AGENT_BOARD_API}/projects/import`, { method: "POST", body: formData })
   if (!resp.ok) {
     const text = await resp.text()
     let detail = "导入失败"
@@ -213,7 +212,7 @@ export function ExportProjectDialog({
   useEffect(() => {
     let cancelled = false
     setLoadingDirs(true)
-    apiFetchResponse(`${API}/projects/${project.id}/workspace-dirs?parent=/root`)
+    apiFetchResponse(`${AGENT_BOARD_API}/projects/${project.id}/workspace-dirs?parent=/root`)
       .then((r) => r.json())
       .then((data: { dirs: WorkspaceDir[] }) => {
         if (cancelled) return
@@ -249,7 +248,7 @@ export function ExportProjectDialog({
       if (selectedPaths.size > 0) {
         params.set("workspace_paths", [...selectedPaths].join(","))
       }
-      const url = `${API}/projects/${project.id}/export?${params}`
+      const url = `${AGENT_BOARD_API}/projects/${project.id}/export?${params}`
       const resp = await apiFetchResponse(url, { headers: { Accept: "text/event-stream" } })
       if (!resp.ok || !resp.body) {
         setError("导出请求失败")
@@ -489,7 +488,7 @@ export function ImportProjectDialog({
     if (targets.length === 0) return
     const timer = setTimeout(() => {
       for (const [key, val] of targets) {
-        apiFetchResponse(`${API}/projects/check-path?path=${encodeURIComponent(`/root/${val}`)}`)
+        apiFetchResponse(`${AGENT_BOARD_API}/projects/check-path?path=${encodeURIComponent(`/root/${val}`)}`)
           .then((r) => r.json())
           .then((data: { exists: boolean }) =>
             setExistsMap((prev) => (prev[key] === data.exists ? prev : { ...prev, [key]: data.exists })),
