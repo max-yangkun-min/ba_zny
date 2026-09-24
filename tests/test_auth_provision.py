@@ -129,6 +129,17 @@ async def test_first_login_and_roster_share_userdb_boundary(
     from blade_agent.server.db_models import OAuthAccount
     from blade_agent.server.routes import agent_board
 
+    # This case exercises the shared UserDB transaction, not the 0.5s HTTP
+    # deadline. Keep both workers live until the test releases the first one.
+    async def run_without_request_deadline(db, work):
+        assert db is user_db
+        return await asyncio.to_thread(work, None, None)
+
+    monkeypatch.setattr(agent_board, "run_org_work", run_without_request_deadline)
+    monkeypatch.setattr(
+        auth_module, "time", SimpleNamespace(monotonic=lambda: 0.0, sleep=time.sleep),
+    )
+
     loop = asyncio.get_running_loop()
     creating = asyncio.Event()
     roster_entered = asyncio.Event()
@@ -140,7 +151,7 @@ async def test_first_login_and_roster_share_userdb_boundary(
     def paused_create(*args, **kwargs):
         create_calls.append(threading.get_ident())
         loop.call_soon_threadsafe(creating.set)
-        assert release.wait(5), "test did not release first login"
+        assert release.wait(10), "test did not release first login"
         return create(*args, **kwargs)
 
     def roster_ensure(*args, **kwargs):
@@ -174,7 +185,7 @@ async def test_first_login_and_roster_share_userdb_boundary(
     auth_user = AuthenticatedUser(user_id="actor", username="actor", avatar_url=None)
     loop_thread = threading.get_ident()
     login = asyncio.create_task(
-        BladeAgentProvisioner(user_db).provision_user(
+        get_current_auth_harness().build_auth(user_db).provisioner.provision_user(
             CasdoorClaims(sub="shared-sub", name="Alice")
         )
     )
@@ -467,13 +478,15 @@ async def test_exhausted_user_pool_returns_retryable_503(user_db, monkeypatch):
 async def test_roster_routes_bound_pool_checkout_and_keep_worker_slot(
     user_db, monkeypatch, mode, route, finish,
 ):
-    import time
     import sqlalchemy as sa
     from sqlalchemy.orm import sessionmaker
     from fastapi import HTTPException
     from blade_agent.server.auth import AuthenticatedUser
-    from blade_agent.server.routes import agent_board
+    from blade_agent.server.routes import _org_directory, agent_board
 
+    # Only the route's request deadline is under test. Setup writes must not
+    # inherit the production budget on a busy CI worker.
+    user_db.set_provision_budget_seconds(5)
     user_db.ensure_casdoor_user("actor", "Actor")
     if mode == "mock":
         user_db.ensure_casdoor_user("member", "Member")
@@ -516,29 +529,36 @@ async def test_roster_routes_bound_pool_checkout_and_keep_worker_slot(
     held = engine.connect()
     monkeypatch.setattr(engine, "connect", observed_connect)
     monkeypatch.setattr(loop, "run_in_executor", observed_executor)
+    clock_now = loop.time()
+    monkeypatch.setattr(loop, "time", lambda: clock_now)
+    monkeypatch.setattr(
+        _org_directory, "time", SimpleNamespace(monotonic=lambda: clock_now),
+    )
     task = asyncio.create_task(request())
-    timer = None
-    started = time.monotonic()
     try:
-        await asyncio.wait_for(entered.wait(), 1)
+        await entered.wait()
         tick = asyncio.Event()
         loop.call_soon(tick.set)
-        await asyncio.wait_for(tick.wait(), .1)  # The blocked DB never blocks the loop.
+        await tick.wait()  # The blocked DB never blocks the loop.
         assert checkout_calls == [checkout_calls[0]]
         assert checkout_calls[0] != threading.get_ident()
         if finish == "cancel":
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
-            retained = asyncio.Event()
-            timer = loop.call_later(max(0, started + .55 - time.monotonic()), retained.set)
-            await asyncio.wait_for(retained.wait(), 1)
+            # 取消后再把时钟推过原来 0.5 秒的请求截止时间并让出一次调度：延迟到期的截止回调
+            # 不能提前释放 worker slot（被阻塞的 worker 还没退出）
+            clock_now += 1.0
+            deadline_tick = asyncio.Event()
+            loop.call_soon(deadline_tick.set)
+            await deadline_tick.wait()
         else:
+            # Advance both the request deadline and asyncio.timeout together.
+            clock_now += 1.0
             with pytest.raises(HTTPException) as error:
-                await asyncio.wait_for(task, 1)
+                await task
             assert error.value.status_code == 503
             assert error.value.headers == {"Retry-After": "1"}
-        assert time.monotonic() - started >= .49
         assert not finished.is_set()
         for _ in range(3):
             with pytest.raises(HTTPException) as error:
@@ -547,17 +567,15 @@ async def test_roster_routes_bound_pool_checkout_and_keep_worker_slot(
         assert len(submitted) == 1
         assert len(checkout_calls) == 1
         held.close()
-        await asyncio.wait_for(finished.wait(), 1)
+        await finished.wait()
         monkeypatch.setattr(engine, "connect", connect)
         assert set(user_db.list_user_ids()) == before
         assert all(user_db.get_by_id(uid).org_id == "" for uid in before)
     finally:
-        if timer is not None:
-            timer.cancel()
         held.close()
         if not task.done():
             task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         if submitted:
-            await asyncio.wait_for(asyncio.gather(*submitted, return_exceptions=True), 2)
+            await asyncio.gather(*submitted, return_exceptions=True)
         engine.dispose()
