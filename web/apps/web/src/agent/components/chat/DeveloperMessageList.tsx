@@ -1,5 +1,5 @@
 import { BackgroundWakeNotice } from "@blade-hq/agent-react"
-import { isBackgroundWakeMessage } from "@blade-hq/agent-client"
+import { isBackgroundWakeMessage, parentForkToolCallIdFromTurn } from "@blade-hq/agent-client"
 import {
   Bot,
   Brain,
@@ -26,7 +26,7 @@ import { MarkdownContent } from "../markdown/MarkdownContent"
 import { UserMessageBubble } from "./UserMessageBubble"
 import type { ToolCallInfo } from "../../schemas/message"
 import type { ContentBlock, PostChatFollowup, TurnProjection } from "../../schemas/projection"
-import { parentForkToolCallIdFromTurn, useChatStore } from "../../stores/chat-store"
+import { useSessionState } from "../../runtime/use-agent-session"
 import {
   extractToolFilePath,
   extractToolFilePaths,
@@ -83,7 +83,6 @@ const BLOCK_LABELS: Record<ContentBlock["type"], string> = {
 }
 
 const MAX_DEVELOPER_PREVIEW_CHARS = 32 * 1024
-const EMPTY_AGENT_LOOPS: Record<string, { toolCallId: string }> = {}
 
 export function formatDeveloperContent(content: unknown): string {
   if (typeof content === "string") return content
@@ -912,8 +911,8 @@ export function DeveloperMessageList({
   /** 是否正在回放而非真正的实时直播——回放期间不进入节流，直接整段显示。 */
   isReplay?: boolean
 }) {
-  const askAnswers = useChatStore((state) => state.askAnswers[sessionId])
-  const agentLoops = useChatStore((state) => state.agentLoops[sessionId] ?? EMPTY_AGENT_LOOPS)
+  const askAnswers = useSessionState(sessionId, (state) => state.askAnswers)
+  const agentLoops = useSessionState(sessionId, (state) => state.agentLoops)
   const rootTurns = turns.filter((turn) => (turn.loop_id || "root") === "root")
 
   // 打字机式显示节流：服务端到达速率天然不均匀，直接原样渲染会显得忽快

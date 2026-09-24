@@ -1,5 +1,5 @@
 import type { SolutionAppUiConfig, SolutionAppField } from "@/agent"
-import { sessionsApi, useSessionStore } from "@/agent"
+import { registerCreatedSession, sessionsApi } from "@/agent"
 import { useState, useCallback } from "react"
 import { useLocation } from "wouter"
 import {
@@ -41,8 +41,7 @@ export function SolutionAppCreate({
           : { solution_snapshot_session_id: sessionSolutionInput.sourceSessionId }),
       })
       const now = new Date().toISOString()
-      const store = useSessionStore.getState()
-      store.registerCreatedSession({
+      registerCreatedSession({
         id: sessionId,
         intent,
         status: "created",

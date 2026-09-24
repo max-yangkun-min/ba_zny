@@ -6,6 +6,14 @@ import type { ReplaySpeed, ReplayState, SessionStatus } from "../schemas/session
 import { isRecord } from "../shared/type-guards"
 import { userFacingErrorText } from "../shared/oom"
 import { EMPTY_SESSION_QUEUE, shouldApplySnapshot, type SessionQueueSnapshot } from "./queue"
+import {
+  applyWorkflowEvent,
+  isWorkflowRunToolName,
+  rebuildWorkflowRuns,
+  workflowAgentStepDescription,
+  workflowNameFromArguments,
+  type WorkflowRunState,
+} from "./workflow"
 
 /** 一次 AskUserQuestion 的用户作答（选项选择 + 自定义输入 + 可选补充）。 */
 export interface AskUserAnswerData {
@@ -19,6 +27,11 @@ export interface AgentLoopInfo {
   toolCallId: string
   description: string
   status: "running" | "done" | "error" | "cancelled" | "awaiting_answer"
+  /**
+   * 工作流步骤 fork 出来的子回路：触发它的 workflow:run 工具调用 id。这类回路没有可解析参数的
+   * 父 Agent 工具调用，toolCallId 用回路名合成。普通子智能体没有此字段。
+   */
+  workflowRunId?: string
 }
 
 export interface ActiveCompactionState extends CompactionInfo {
@@ -51,15 +64,29 @@ export interface SessionState {
   askAnswers: Record<string, AskUserAnswerData>
   agentLoops: Record<string, AgentLoopInfo>
   activeCompaction: ActiveCompactionState | null
+  /**
+   * 手动整理已被服务端接受、还没收到结束事件。接受应答与真正的开始事件之间有一段准备时间，
+   * 这期间输入框也要保持「正在整理」。
+   */
+  compactionPending: boolean
   /** 回放（演示 / 彩排）状态；不是回放会话时为 null。 */
   replay: ReplaySnapshot | null
   /** 服务端持久化的等待消息队列快照；只在 revision 更新时替换。 */
   queue: SessionQueueSnapshot
   /** 当前身份对这个会话的权限；"viewer" 表示只读（分享链接打开的）。 */
   viewerRole: "owner" | "viewer" | null
+  /** 工作流运行时间线，按触发它的 workflow:run 工具调用 id 索引（见 workflow.ts）。 */
+  workflowRuns: Record<string, WorkflowRunState>
   /** Stable anchor for the next older projected page. */
   nextBefore: string | null
   loadingOlder: boolean
+  /** 权威历史窗口每提交一次加一（首屏、运行结束 / 重连对账、定位）。向上翻页不算。 */
+  historyRevision: number
+  /**
+   * timeline 被外部整体改写的次数（rewind、游标失效后的整窗修复、显式重载）。消息导航目录据此
+   * 当场作废：旧条目的 entry id 可能已经不在新的 timeline 上。定位换窗口不算改写。
+   */
+  timelineRevision: number
 }
 
 /** 回放会话的快照视图，由服务端的 replay_state 归一化而来。 */
@@ -93,11 +120,15 @@ export function createInitialSessionState(sessionId: string): SessionState {
     askAnswers: {},
     agentLoops: {},
     activeCompaction: null,
+    compactionPending: false,
     replay: null,
     queue: EMPTY_SESSION_QUEUE,
     viewerRole: null,
+    workflowRuns: {},
     nextBefore: null,
     loadingOlder: false,
+    historyRevision: 0,
+    timelineRevision: 0,
   }
 }
 
@@ -194,7 +225,7 @@ function extractAskAnswers(turns: TurnProjection[]): Record<string, AskUserAnswe
   return answers
 }
 
-function parentForkToolCallIdFromTurn(turn: TurnProjection): string | null {
+export function parentForkToolCallIdFromTurn(turn: TurnProjection): string | null {
   if (
     typeof turn.parent_fork_tool_call_id === "string" &&
     turn.parent_fork_tool_call_id.length > 0
@@ -407,19 +438,46 @@ function cachedProjectionToMessage(turn: TurnProjection): ChatMessage | null {
   return message
 }
 
+/** 工作流步骤子回路的 agent:start 通知里带的步骤描述（只在实时投影里有，不落盘）。 */
+function workflowLoopNotificationDescription(loopTurns: TurnProjection[]): string | null {
+  for (const turn of loopTurns) {
+    for (const block of turn.blocks) {
+      if (block.type !== "system_notification" || !isRecord(block.content)) continue
+      if (block.content.notification_type !== "agent:start") continue
+      const metadata = block.content.metadata
+      const fromMetadata =
+        isRecord(metadata) && typeof metadata.description === "string" ? metadata.description : ""
+      const direct = typeof block.content.description === "string" ? block.content.description : ""
+      const description = (fromMetadata || direct).trim()
+      if (description) return description
+    }
+  }
+  return null
+}
+
+const WORKFLOW_STEP_FALLBACK_DESCRIPTION = "工作流步骤"
+
 function rebuildAgentLoops(
   turns: TurnProjection[],
   messages: ChatMessage[],
+  workflowRuns: Record<string, WorkflowRunState>,
 ): Record<string, AgentLoopInfo> {
   const childLoopNames = [
     ...new Set(turns.map((turn) => turn.loop_id).filter((name) => name !== "root")),
   ]
   if (childLoopNames.length === 0) return {}
 
-  const agentToolCalls = messages
+  const rootToolCalls = messages
     .filter((message) => message.role === "assistant" && (message.loop_name ?? "root") === "root")
     .flatMap((message) => message.tool_calls ?? [])
-    .filter((toolCall) => normalizedToolName(toolCall.name) === "Agent")
+  const agentToolCalls = rootToolCalls.filter((toolCall) => normalizedToolName(toolCall.name) === "Agent")
+  // 工作流步骤 fork 的 parent_fork_tool_call_id 指向 workflow:run 工具调用（不是 Agent 工具），
+  // 单独认出、合成条目。用原始工具名判断：归一化会把 "workflow:run" 变成 "run"。
+  const workflowRunToolCallIds = new Set(
+    rootToolCalls.filter((toolCall) => isWorkflowRunToolName(toolCall.name)).map((toolCall) => toolCall.id),
+  )
+  /** 每次工作流运行已经见过几个步骤子回路：按首次出现的顺序对上第 n 个子智能体步骤。 */
+  const workflowLoopCounts = new Map<string, number>()
 
   const loops: Record<string, AgentLoopInfo> = {}
   const agentToolCallsById = new Map(agentToolCalls.map((toolCall) => [toolCall.id, toolCall]))
@@ -431,6 +489,22 @@ function rebuildAgentLoops(
     const loopMessages = messages.filter((message) => (message.loop_name ?? "root") === loopName)
     const loopTurns = turns.filter((turn) => turn.loop_id === loopName)
     const parentToolCallId = loopTurns.map(parentForkToolCallIdFromTurn).find(Boolean)
+    if (parentToolCallId && workflowRunToolCallIds.has(parentToolCallId)) {
+      const index = workflowLoopCounts.get(parentToolCallId) ?? 0
+      workflowLoopCounts.set(parentToolCallId, index + 1)
+      // 标题：实时通知里的步骤描述 → 同一运行第 n 个子智能体步骤的描述（历史只有这一份）→ 通用标题。
+      // 合成的 toolCallId 用回路名；不消耗真 Agent 工具调用池。
+      loops[loopName] = {
+        toolCallId: loopName,
+        description:
+          workflowLoopNotificationDescription(loopTurns) ??
+          workflowAgentStepDescription(workflowRuns[parentToolCallId], index) ??
+          WORKFLOW_STEP_FALLBACK_DESCRIPTION,
+        status: inferLoopStatusFromTurns(loopTurns, loopMessages),
+        workflowRunId: parentToolCallId,
+      }
+      continue
+    }
     const explicitToolCall =
       parentToolCallId && !usedToolCallIds.has(parentToolCallId)
         ? (agentToolCallsById.get(parentToolCallId) ?? null)
@@ -454,7 +528,7 @@ function rebuildAgentLoops(
   return loops
 }
 
-function materialize(turns: TurnProjection[]) {
+function materialize(turns: TurnProjection[], workflowRuns: Record<string, WorkflowRunState>) {
   const projectedMessages = turns
     .map(cachedProjectionToMessage)
     .filter((message): message is ChatMessage => message !== null)
@@ -473,7 +547,7 @@ function materialize(turns: TurnProjection[]) {
     )
   return {
     messages,
-    agentLoops: rebuildAgentLoops(turns, projectedMessages),
+    agentLoops: rebuildAgentLoops(turns, projectedMessages, workflowRuns),
     activeCompaction: activeCompaction
       ? {
           turn_id: activeCompaction.turn_id,
@@ -605,6 +679,26 @@ function isUserConfirmation(turn: TurnProjection): boolean {
   )
 }
 
+/**
+ * 同一条回合换成新版本时保留本地已知、新版本却缺失的字段：
+ * - client_render_id：乐观发言确认后的稳定渲染标识；
+ * - memory_refs：完成投影与历史同步有时不带经验引用（引用只在流式过程中下发一次）。
+ */
+export function preserveLocalTurnMetadata(
+  next: TurnProjection,
+  previous: TurnProjection | undefined,
+): TurnProjection {
+  if (!previous) return next
+  const memoryRefs = next.memory_refs?.length ? next.memory_refs : previous.memory_refs
+  const clientRenderId = next.client_render_id || previous.client_render_id
+  if (memoryRefs === next.memory_refs && clientRenderId === next.client_render_id) return next
+  return {
+    ...next,
+    ...(memoryRefs?.length ? { memory_refs: memoryRefs } : {}),
+    ...(clientRenderId ? { client_render_id: clientRenderId } : {}),
+  }
+}
+
 /** Preserve render identity only for the same authoritative turn. Bulk history
  * replacement must not infer that an unrelated historical user confirms a
  * retained optimistic user turn. */
@@ -613,16 +707,7 @@ function preserveClientRenderIds(
   incomingTurns: TurnProjection[],
 ): TurnProjection[] {
   const currentById = new Map(currentTurns.map((turn) => [turn.turn_id, turn]))
-  return incomingTurns.map((turn) => {
-    const current = currentById.get(turn.turn_id)
-    if (current) {
-      const currentRenderId = current.client_render_id
-      return turn.client_render_id || !currentRenderId
-        ? turn
-        : { ...turn, client_render_id: currentRenderId }
-    }
-    return turn
-  })
+  return incomingTurns.map((turn) => preserveLocalTurnMetadata(turn, currentById.get(turn.turn_id)))
 }
 
 function areAgentLoopsEqual(
@@ -639,7 +724,8 @@ function areAgentLoopsEqual(
       next !== undefined &&
       value.toolCallId === next.toolCallId &&
       value.description === next.description &&
-      value.status === next.status
+      value.status === next.status &&
+      value.workflowRunId === next.workflowRunId
     )
   })
 }
@@ -652,7 +738,8 @@ function areAgentLoopsEqual(
  */
 export function withTurns(state: SessionState, turns: TurnProjection[]): SessionState {
   const orderedTurns = orderTurns(reconcileHistoricalUserTurns(state.turns, turns))
-  const { messages, agentLoops, activeCompaction } = materialize(orderedTurns)
+  const workflowRuns = rebuildWorkflowRuns(orderedTurns, state.workflowRuns)
+  const { messages, agentLoops, activeCompaction } = materialize(orderedTurns, workflowRuns)
   const isWaitingForInput = orderedTurns.some((turn) =>
     turn.tool_calls.some((toolCall) => toolCall.status === "awaiting_answer"),
   )
@@ -708,6 +795,7 @@ export function withTurns(state: SessionState, turns: TurnProjection[]): Session
         : null
     ),
     agentLoops: stableAgentLoops,
+    workflowRuns: sameWorkflowRuns(state.workflowRuns, workflowRuns) ? state.workflowRuns : workflowRuns,
     activeCompaction,
     askAnswers,
     mode: latestMode ?? state.mode,
@@ -764,7 +852,7 @@ export function upsertTurn(state: SessionState, turn: TurnProjection): SessionSt
   }
   const index = existing.findIndex((item) => item.turn_id === nextTurn.turn_id)
   if (index >= 0) {
-    existing[index] = nextTurn
+    existing[index] = preserveLocalTurnMetadata(nextTurn, existing[index])
   } else {
     existing.push(nextTurn)
   }
@@ -836,4 +924,61 @@ function markStreamingTurns(
     }
   })
   return withTurns(state, turns)
+}
+
+function sameWorkflowRuns(
+  left: Record<string, WorkflowRunState>,
+  right: Record<string, WorkflowRunState>,
+): boolean {
+  const leftKeys = Object.keys(left)
+  if (leftKeys.length !== Object.keys(right).length) return false
+  return leftKeys.every((key) => left[key] === right[key])
+}
+
+/**
+ * 叠加一条实时 workflow 事件。工具调用已经结束（时间线以工具结果为准）或不在当前 turn 列表里时
+ * 忽略；工作流名固定取工具参数，与历史同源。
+ */
+export function withWorkflowEvent(
+  state: SessionState,
+  toolCallId: string,
+  type: string,
+  payload: Record<string, unknown>,
+): SessionState {
+  const toolCall = state.turns.flatMap((turn) => turn.tool_calls).find((call) => call.id === toolCallId)
+  if (!toolCall || !isWorkflowRunToolName(toolCall.tool_name)) return state
+  if (toolCall.status === "done" || toolCall.status === "error" || toolCall.status === "cancelled") {
+    return state
+  }
+  const next = applyWorkflowEvent(state.workflowRuns[toolCallId], toolCallId, type, payload)
+  if (!next) return state
+  const run = { ...next, name: workflowNameFromArguments(toolCall.arguments) }
+  const workflowRuns = { ...state.workflowRuns, [toolCallId]: run }
+  const { agentLoops } = materialize(state.turns, workflowRuns)
+  return {
+    ...state,
+    workflowRuns,
+    agentLoops: areAgentLoopsEqual(state.agentLoops, agentLoops) ? state.agentLoops : agentLoops,
+  }
+}
+
+/**
+ * 撤回还没被服务端确认的乐观发言：`clientRequestIds` 给出时只撤回这些请求，否则撤回全部。
+ * 用于排队中断的 chat:end（服务端取消了排队中的发送）。
+ */
+export function withoutOptimisticUserTurns(
+  state: SessionState,
+  clientRequestIds?: readonly string[],
+): SessionState {
+  const cancelled = clientRequestIds?.length
+    ? new Set(clientRequestIds.map((requestId) => `local-user-${requestId}`))
+    : null
+  const retained = state.turns.filter(
+    (turn) =>
+      turn.role !== "user" ||
+      !turn.turn_id.startsWith("local-user-") ||
+      (cancelled !== null && !cancelled.has(turn.turn_id)),
+  )
+  if (retained.length === state.turns.length) return state
+  return withTurns({ ...state, turns: retained }, retained)
 }

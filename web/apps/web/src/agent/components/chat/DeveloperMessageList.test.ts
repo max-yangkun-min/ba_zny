@@ -6,8 +6,8 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it, vi } from "vitest"
 import { contextProjectionData } from "@blade-hq/agent-client"
 import type { TurnProjection } from "../../schemas/projection"
-import { useChatStore } from "../../stores/chat-store"
 import { DeveloperMessageList, formatDeveloperContent, getDeveloperBlockLabel } from "./DeveloperMessageList"
+import { registerFakeSession } from "./test-fake-session"
 
 vi.hoisted(() => {
   const testGlobal = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -511,14 +511,12 @@ describe("开发者模式消息块", () => {
   })
 
   it("流式子 turn 缺少顶层父 ID 时沿用 child loop 的归属", () => {
-    useChatStore.setState({
+    const fake = registerFakeSession("session-1", {
       agentLoops: {
-        "session-1": {
-          "agent:child": {
-            toolCallId: "agent-call",
-            description: "检查报告",
-            status: "running",
-          },
+        "agent:child": {
+          toolCallId: "agent-call",
+          description: "检查报告",
+          status: "running",
         },
       },
     })
@@ -543,7 +541,7 @@ describe("开发者模式消息块", () => {
     ])
     expect(html).toContain("实时子智能体回复")
     expect(detailsWithSummary(html, "子智能体")?.open).toBe(false)
-    useChatStore.setState({ agentLoops: {} })
+    fake.dispose()
   })
 
   it("子智能体等待回答时自动展开并提示状态", () => {
@@ -1261,8 +1259,9 @@ describe("子智能体卡片状态", () => {
     expect(card?.querySelector("summary")?.textContent).toContain("正在核对最新一批数据")
   })
   it("已提交答案的旧问题不再触发提问状态", () => {
-    const oldAnswers = useChatStore.getState().askAnswers
-    useChatStore.setState({ askAnswers: { "session-1": { "card-question": { selections: { 0: [0] }, custom: {} } } } })
+    const fake = registerFakeSession("session-1", {
+      askAnswers: { "card-question": { selections: { 0: [0] }, custom: {} } },
+    })
     const container = document.createElement("div")
     const root = createRoot(container)
     try {
@@ -1275,7 +1274,7 @@ describe("子智能体卡片状态", () => {
       expect(container.querySelector<HTMLDetailsElement>("[data-agent-card]")?.open).toBe(false)
     } finally {
       act(() => root.unmount())
-      useChatStore.setState({ askAnswers: oldAnswers })
+      fake.dispose()
     }
   })
 })

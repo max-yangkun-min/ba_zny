@@ -1,9 +1,10 @@
 import {
   apiFetch,
+  deleteSessionEverywhere,
   formatFileSize,
+  registerCreatedSession,
   type SessionInfo,
   sessionsApi,
-  useSessionStore,
 } from "@/agent"
 import { SceneBrand } from "@/components/layout/SceneBrand"
 import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
@@ -143,7 +144,7 @@ export function SkillEditorLanding() {
         })
         createdSessionId = sessionId
         const now = new Date().toISOString()
-        useSessionStore.getState().registerCreatedSession({
+        registerCreatedSession({
           id: sessionId,
           intent: `编辑技能: ${skillId}`,
           status: "created",
@@ -161,10 +162,11 @@ export function SkillEditorLanding() {
       } catch (error) {
         console.error("Failed to import skill for editing:", error)
         // 拉取失败：清掉刚建的空会话，否则失败深链会不断刷出脏 session。
-        // 走 store 的 deleteSession（API 删除 + fetchAllSessions 刷新客户端态），而非裸
+        // 走 deleteSessionEverywhere（API 删除 + 清会话缓存、失效列表），而非裸
         // sessionsApi.deleteSession——后者只删服务端，最近编辑列表/侧栏会残留幻影会话。
+        // 这条会话还没被设为当前会话，不需要切走。
         if (createdSessionId) {
-          void useSessionStore.getState().deleteSession(createdSessionId).catch(() => {})
+          void deleteSessionEverywhere(createdSessionId).catch(() => {})
         }
         stripSkillIdParam()
         const status = (error as { status?: number } | null)?.status
@@ -265,7 +267,7 @@ export function SkillEditorLanding() {
         solution_id: "skill_editor",
       })
       const now = new Date().toISOString()
-      useSessionStore.getState().registerCreatedSession({
+      registerCreatedSession({
         id: sessionId,
         intent: "技能编辑",
         status: "created",

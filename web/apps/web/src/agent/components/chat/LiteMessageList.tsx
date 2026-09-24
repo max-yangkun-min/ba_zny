@@ -13,7 +13,7 @@ import type { PostChatFollowup } from "../../schemas/projection"
 import type { ResultFeedback as SavedResultFeedback } from "@blade-hq/agent-client"
 import { chatErrorForDisplay, isBackgroundWakeMessage } from "@blade-hq/agent-client"
 import { BackgroundWakeNotice, collectMemoryRefs, MemoryRefsHint, useMessagePin } from "@blade-hq/agent-react"
-import { useChatStore, type AgentLoopInfo } from "../../stores/chat-store"
+import { useSessionState } from "../../runtime/use-agent-session"
 import { useUiBridgeStore } from "../../stores/ui-bridge-store"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
 import { isErrorMessage, isUserMessage } from "./UserMessageBubble"
@@ -30,7 +30,6 @@ import { ToolCallBlock as QuestionBlock } from "./ToolCallBlock"
 import { MarkdownContent } from "../markdown/MarkdownContent"
 
 // zustand v5 用 Object.is 比较快照，selector 每次返回新对象会导致无限重渲染。
-const EMPTY_AGENT_LOOPS: Record<string, AgentLoopInfo> = {}
 
 type TextRow = {
   type: "text"
@@ -336,8 +335,8 @@ export function LiteMessageList({
   }, [onLoadOlder, historyLoadRevision])
   // 普通视图（含 Lite）统一隐藏 Context 变化；开发者视角单独展示。
   const showContexts = false
-  const agentLoops = useChatStore((state) => state.agentLoops[sessionId] ?? EMPTY_AGENT_LOOPS)
-  const askAnswers = useChatStore((state) => state.askAnswers[sessionId])
+  const agentLoops = useSessionState(sessionId, (state) => state.agentLoops)
+  const askAnswers = useSessionState(sessionId, (state) => state.askAnswers)
   const rows = useMemo(
     () =>
       buildLiteRows({

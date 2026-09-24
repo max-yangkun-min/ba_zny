@@ -12,6 +12,7 @@ import {
   withTurns,
   type SessionState,
 } from "../src/session/state"
+import { latestPostChatFollowup } from "../src/schemas/projection-utils"
 import { OOM_MESSAGE } from "../src/shared/oom"
 import { makePatch, makeToolCall, makeTurn, textBlock, thinkingBlock } from "./factories"
 
@@ -834,5 +835,26 @@ describe("同一锚点的错误消息", () => {
     const errors = state.messages.filter((message) => message.role === "error")
     expect(errors.map((message) => message.content)).toEqual(["应用上下文格式不正确"])
     expect(new Set(state.messages.map((message) => message.entry_id)).size).toBe(state.messages.length)
+  })
+})
+
+describe("latestPostChatFollowup", () => {
+  it("新用户消息进入列表后不再显示回答整理", () => {
+    const assistant = makeTurn({
+      turn_id: "assistant-1",
+      sequence: 1,
+      blocks: [textBlock("已经完成")],
+      post_chat_followup: {
+        assistant_entry_id: "assistant-1",
+        recaption: "已经完成",
+        suggestions: ["继续一", "继续二", "继续三"],
+        feedback_eligible: true,
+        feedback_scope: "latest_result",
+      },
+    })
+    const user = makeTurn({ turn_id: "user-1", sequence: 2, role: "user", blocks: [textBlock("继续")] })
+
+    expect(latestPostChatFollowup([assistant])).toEqual(assistant.post_chat_followup)
+    expect(latestPostChatFollowup([assistant, user])).toBeNull()
   })
 })

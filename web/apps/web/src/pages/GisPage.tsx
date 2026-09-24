@@ -1,4 +1,10 @@
-import { sessionsApi, useSessionStore } from "@/agent"
+import {
+  fetchSessionDetail,
+  findCachedSession,
+  registerCreatedSession,
+  sessionsApi,
+  useSessionStore,
+} from "@/agent"
 import { Loader2, MapPinned, Plus } from "lucide-react"
 import { useEffect, useState } from "react"
 import { Redirect, useLocation, useRoute } from "wouter"
@@ -9,6 +15,21 @@ type GisRouteBridgeProps = {
 }
 
 type RouteState = "loading" | "ready" | "missing"
+
+/** 新建一个 GIS 会话并切过去（替代旧 session-store.createSession）。 */
+async function createGisSession(intent: string): Promise<string> {
+  const { session_id } = await sessionsApi.createSession(intent)
+  const now = new Date().toISOString()
+  registerCreatedSession({
+    id: session_id,
+    intent,
+    status: "created" as const,
+    created_at: now,
+    updated_at: now,
+  })
+  useSessionStore.getState().setActiveSession(session_id)
+  return session_id
+}
 
 export function GisSessionRoute() {
   const [matched, params] = useRoute("/gis/:sessionId")
@@ -22,7 +43,6 @@ export function GisSessionRoute() {
 }
 
 export function GisLandingRoute() {
-  const createSession = useSessionStore((state) => state.createSession)
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [, navigate] = useLocation()
@@ -31,7 +51,7 @@ export function GisLandingRoute() {
     setCreating(true)
     setError(null)
     try {
-      const createdSessionId = await createSession("GIS 工作台")
+      const createdSessionId = await createGisSession("GIS 工作台")
       navigate(`/gis/${createdSessionId}`)
     } catch (err) {
       setError((err as Error)?.message || "创建会话失败")
@@ -69,7 +89,6 @@ export function GisLandingRoute() {
 
 function GisRouteBridge({ sessionId }: GisRouteBridgeProps) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
-  const createSession = useSessionStore((state) => state.createSession)
   const [routeState, setRouteState] = useState<RouteState>("loading")
   const [creating, setCreating] = useState(false)
   const [, navigate] = useLocation()
@@ -88,32 +107,22 @@ function GisRouteBridge({ sessionId }: GisRouteBridgeProps) {
         return
       }
 
-      let hasSession = sessionStore.sessions.some((session) => session.id === sessionId)
+      // 已加载的列表页或详情里有这个会话就直接用；否则读一次详情（不再拉全量会话列表）。
+      let hasSession = findCachedSession(sessionId) !== undefined
 
       if (!hasSession) {
         try {
-          await sessionStore.fetchAllSessions()
-          hasSession = useSessionStore.getState().sessions.some((session) => session.id === sessionId)
-        } catch {
-          // 忽略列表同步失败，继续尝试直接读取会话详情。
-        }
-
-        if (!hasSession) {
-          try {
-            const session = await sessionsApi.getSession(sessionId)
-            if (!cancelled) {
-              // 服务端读到的既有会话：不是新建，历史要正常加载并显示加载态
-              useSessionStore.getState().registerCreatedSession(session, undefined, {
-                fresh: false,
-              })
-              hasSession = true
-            }
-          } catch {
-            if (!cancelled) {
-              setRouteState("missing")
-            }
-            return
+          const session = await fetchSessionDetail(sessionId)
+          if (!cancelled) {
+            // 服务端读到的既有会话：不是新建，历史要正常加载并显示加载态
+            registerCreatedSession(session, undefined, { fresh: false })
+            hasSession = true
           }
+        } catch {
+          if (!cancelled) {
+            setRouteState("missing")
+          }
+          return
         }
       }
 
@@ -151,7 +160,7 @@ function GisRouteBridge({ sessionId }: GisRouteBridgeProps) {
   const handleCreateSession = async () => {
     setCreating(true)
     try {
-      const createdSessionId = await createSession("GIS 工作台")
+      const createdSessionId = await createGisSession("GIS 工作台")
       navigate(`/gis/${createdSessionId}`)
     } finally {
       setCreating(false)

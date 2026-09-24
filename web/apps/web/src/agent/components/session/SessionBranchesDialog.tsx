@@ -8,7 +8,7 @@ import {
 } from "@blade-hq/ui/composites/dialog"
 import { getSessionCheckpoints } from "../../api/sessions"
 import { SessionDetail } from "./SessionDetail"
-import { useChatStore } from "../../stores/chat-store"
+import { useSessionState } from "../../runtime/use-agent-session"
 
 export default function SessionBranchesDialog({
   sessionId,
@@ -19,7 +19,7 @@ export default function SessionBranchesDialog({
   onClose: () => void
   onCheckout: () => void
 }) {
-  const isStreaming = useChatStore((state) => state.isStreaming[sessionId] ?? false)
+  const isStreaming = useSessionState(sessionId, (state) => state.isStreaming)
   const { isLoading, isError, refetch } = useQuery({
     queryKey: ["checkpoints", sessionId],
     queryFn: ({ signal }) => getSessionCheckpoints(sessionId, { signal }),

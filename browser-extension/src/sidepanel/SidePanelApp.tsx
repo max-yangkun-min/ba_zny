@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import { useChatStore, useSessionStore } from "#blade-agent-ui"
+import {
+  findCachedSession,
+  registerCreatedSession,
+  upsertKnownSession,
+  useSessionStore,
+} from "#blade-agent-ui"
 import { ChatInput, ChatView, type ChatViewProps } from "#blade-agent-ui/components/chat"
 import {
   bindCurrentTab,
@@ -39,13 +44,7 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
   const [isSendingFirstMessage, setIsSendingFirstMessage] = useState(false)
   const [isAuthBusy, setIsAuthBusy] = useState(false)
   const refreshSequence = useRef(0)
-  const registerCreatedSession = useSessionStore((state) => state.registerCreatedSession)
-  const upsertSession = useSessionStore((state) => state.upsertSession)
   const setActiveSession = useSessionStore((state) => state.setActiveSession)
-  const addUserMessage = useChatStore((state) => state.addUserMessage)
-  const addErrorMessage = useChatStore((state) => state.addErrorMessage)
-  const markFailed = useChatStore((state) => state.markFailed)
-  const setStreaming = useChatStore((state) => state.setStreaming)
 
   const refreshShellState = useCallback(async () => {
     const sequence = ++refreshSequence.current
@@ -60,9 +59,8 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
     setGroupContext(context)
     if (context?.sessionId) {
       const sessionState = useSessionStore.getState()
-      const existingSession = sessionState.sessions.find((item) => item.id === context.sessionId)
-      if (!existingSession) {
-        upsertSession(sessionFromGroupContext(context))
+      if (!findCachedSession(context.sessionId)) {
+        upsertKnownSession(sessionFromGroupContext(context))
       }
       if (sessionState.activeSessionId !== context.sessionId) {
         setActiveSession(context.sessionId)
@@ -73,7 +71,7 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
       setSessionId(null)
     }
     return { state, page, context }
-  }, [setActiveSession, upsertSession])
+  }, [setActiveSession])
 
   useEffect(() => {
     void refreshShellState().catch((error) => setNotice(error?.message || "加载插件状态失败"))
@@ -94,7 +92,6 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
     if (isSendingFirstMessage) return false
     if (isEmptyMessageContent(message)) return false
     setIsSendingFirstMessage(true)
-    let optimisticSessionId: string | null = null
     try {
       const current = await getCurrentPageContext()
       if (current.tabId !== currentPage?.tabId) throw new Error("网页已切换，请在当前网页重新操作")
@@ -110,10 +107,8 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
         domain: context.domain,
       }
       const session = await createBrowserExtensionSession(page, { model: options.model })
-      optimisticSessionId = session.id
+      // 第一条消息经后台脚本发送（带浏览器安全上下文与控制权检查），发言由服务端事件回显到会话里。
       registerCreatedSession(session, "executing")
-      addUserMessage(session.id, message)
-      setStreaming(session.id, true)
       setActiveSession(session.id)
       setSessionId(session.id)
       setExtensionState((state) =>
@@ -138,27 +133,12 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
       setNotice("已连接当前网页")
       return true
     } catch (error) {
-      if (optimisticSessionId) {
-        setStreaming(optimisticSessionId, false)
-        markFailed(optimisticSessionId)
-        addErrorMessage(optimisticSessionId, error instanceof Error ? error.message : "发送失败")
-      }
       setNotice(error instanceof Error ? error.message : "发送失败")
       return false
     } finally {
       setIsSendingFirstMessage(false)
     }
-  }, [
-    addErrorMessage,
-    addUserMessage,
-    isSendingFirstMessage,
-    markFailed,
-    refreshShellState,
-    registerCreatedSession,
-    setActiveSession,
-    setStreaming,
-    currentPage?.tabId,
-  ])
+  }, [isSendingFirstMessage, refreshShellState, setActiveSession, currentPage?.tabId])
 
   const beforeSend = useCallback(
     async (content: Parameters<NonNullable<ChatViewProps["onBeforeSend"]>>[0]) => {

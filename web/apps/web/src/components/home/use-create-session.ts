@@ -1,13 +1,15 @@
 import {
   apiFetch,
   buildMessageContent,
-  getSocket,
+  invalidateChatGroupQueries,
+  patchSessionCaches,
   type QuickScenario,
+  registerCreatedSession,
+  sendSessionMessage,
   sessionsApi,
   uploadFiles,
   useSessionStore,
 } from "@/agent"
-import { invalidateChatGroupQueries } from "../../agent/stores/session-store"
 import { uploadedPathsById } from "../../agent/lib/upload-results"
 import { useAuthStore } from "../../agent/stores/auth-store"
 import { useCallback, useRef } from "react"
@@ -121,7 +123,7 @@ export async function createSessionInGroup(groupId: string): Promise<string | nu
   })
   if (!isCurrentCreateIdentity(identity)) return null
   const now = new Date().toISOString()
-  useSessionStore.getState().registerCreatedSession({
+  registerCreatedSession({
     id: sessionId,
     intent: "",
     status: "created",
@@ -185,8 +187,6 @@ async function writeSupportedSkillsFile(sessionId: string, scenario: QuickScenar
 }
 
 export function useCreateSession() {
-  const registerCreatedSession = useSessionStore((state) => state.registerCreatedSession)
-  const updateSessionIntent = useSessionStore((state) => state.updateSessionIntent)
   const setMode = useSessionStore((state) => state.setMode)
   const [, navigate] = useLocation()
 
@@ -327,7 +327,7 @@ export function useCreateSession() {
             uploadedPath: uploadedFilePaths.get(attachment.id),
           })),
         )
-        updateSessionIntent(sessionId, intent)
+        patchSessionCaches(sessionId, { intent })
         setMode(sessionId, mode)
 
         if (!reusable) {
@@ -371,7 +371,8 @@ export function useCreateSession() {
         ensureCreateIdentity(identity)
         staged.current = null
         navigate(sessionPath)
-        getSocket().send(sessionId, message, mode, undefined, {
+        // 进入会话的路由还没来得及持有实例时，sendSessionMessage 会临时持有一份、等就绪再发。
+        void sendSessionMessage(sessionId, message, mode, undefined, {
           model: model || undefined,
           thinkingOverride: thinkingEnabled,
           reasoningLevel,
@@ -387,6 +388,6 @@ export function useCreateSession() {
         throw error
       }
     },
-    [navigate, registerCreatedSession, setMode, updateSessionIntent],
+    [navigate, setMode],
   )
 }

@@ -7,9 +7,9 @@
 | 运行时 | 适配器 | 测试 |
 | --- | --- | --- |
 | agent-client `SessionHub` + `AgentSession` | `agent-session-adapter.ts` | `packages/agent-client/tests/chat-consistency.test.ts` |
-| 内置 Web `AgentSocket` + `chat-store`（旧运行时） | 写在测试文件里 | `apps/web/tests/chat-consistency.test.ts` |
+| 内置 Web 渲染计划（同一个 AgentSession 运行时 + MessageList 分块） | 在 AgentSession 适配器上多导出渲染计划 | `apps/web/tests/chat-consistency.test.ts` |
 
-内置 Web 旧运行时删除（#3060）后，只删 Web 那个测试文件；本目录与 AgentSession 一侧原样保留。
+内置 Web 自 #3060 起直接使用 AgentSession，旧运行时（AgentSocket + chat-store）的适配器与两侧对照已删除；Web 一侧只比较 MessageList 渲染计划。
 
 ## 目录
 
@@ -56,6 +56,7 @@ chat-consistency/
 - `frames[].data` 原样交给客户端的 `socket.on(event, handler)`。`turn:events` 的 `data.events` 是服务端 `bridge.py` 攒批后的原始事件；控制事件（`chat:start` / `chat:end` / `system:error` / `chat:queue:updated` / `session:updated` / `workspace:files_changed` …）各占一帧。**不要**记录服务端对订阅的回放（`replayed: true` 的批次）与 ack，它们由 `FakeServer` 按下面的规则现场生成。
 - `history.snapshots[].from_frames`：客户端已收到的帧数达到这个值时，`/turns` 返回这份响应（取满足条件的最后一份）。请求带 `from_entry_id` 时由 `FakeServer` 在响应上切片，找不到返回 404（与 Go 实现一致）。
 - 每个样本必须保证最后一份快照是会话结束后的完整历史。
+- `history.page_size`（可选）：服务端每页回合数。快照里存全量回合，`FakeServer` 按 Go `Turns` 处理器的规则分页（默认最新一页、`before` 取游标之前一页、游标找不到回 409、`next_before` 为本页第一条回合 id）；缺省按 Go 默认值 40。
 
 `FakeServer` 按样本推算的协议行为（与 `server/bridge.py`、`socketio_*_handlers.py` 一致）：
 
@@ -65,6 +66,7 @@ chat-consistency/
 | `is_running` | 最近一次 `chat:start` 帧之后还没有 `chat:end` 帧 |
 | `chat:queue:list` | 回最近一帧 `chat:queue:updated` 的快照，没有时回 revision 0 的空队列 |
 | `GET /api/sessions/:id` | `status` 按最近的 `chat:start` / `chat:end` 推算 |
+| `GET /api/sessions/:id/turns` | 按 `history.page_size` 分页，规则同 Go `pageBoundsWithCursor`；`from_entry_id` 返回从该回合到最新的整段窗口 |
 
 ## 四条路径与两项附加对照
 
@@ -77,7 +79,9 @@ chat-consistency/
 | 附加：运行中 `checkpoint` | 在最后一轮的收尾批次之前停下，比对重连 / 回放与一直在线的客户端此刻的状态（不被运行结束后的历史对账掩盖） |
 | 附加：纯流式 `stream-only` | 进入会话后 REST 一律失败，只靠流式投影的结果与历史比对 |
 
-四路径、运行中、纯流式三项比对都用同一个语义视图（`harness.ts` 的 `SEMANTIC_FIELDS` / `semanticView`）：**`SessionState` 的全部字段减去排除表 `SESSION_STATE_EXCLUDED`**，不是手挑白名单。当前参与比对：messages、isStreaming、status、mode、errorMessage、askAnswers、agentLoops、activeCompaction、replay、queue（revision、paused、pause_reason，队列项的 id / content / status / version / position / updated_at / target_run_id / error）、viewerRole、nextBefore、loadingOlder。排除：sessionId（每次运行换新 id）、turns（原始投影，语义由 messages 覆盖）、connection（连接状态，所有会话共享）。agent-client 测试里的完整性断言枚举 `SessionState` 的所有键，新增字段没有归类时失败；内置 Web 的字段来源表 `WEB_FIELD_SOURCES` 以 `SemanticField` 为键，漏写来源时编译失败。内置 Web 在运行中与纯流式对照里另加渲染计划。运行中对照有两个停点：含最后一轮收尾批次（内置 Web 此时还没对账），以及收尾批次之前（AgentSession 在收尾批次里的原始 chat:end 上就会对账）。
+每条路径到达终点后，适配器一路「加载更早一页」（`RuntimeAdapter.loadOlder`，各运行时现有的向上翻页入口）直到没有更早的页，比对的是翻完之后的全量结果。多页样本（声明了 `history.page_size`）另有专门用例 `expectOlderPagesConsistent`：历史路径逐页的游标与服务端全量回合推算的一致，每条路径的游标严格往前、不重复并最终到头，翻完的结果与不分页的历史参照一致（不丢、不重、不乱序）。
+
+四路径、运行中、纯流式三项比对都用同一个语义视图（`harness.ts` 的 `SEMANTIC_FIELDS` / `semanticView`）：**`SessionState` 的全部字段减去排除表 `SESSION_STATE_EXCLUDED`**，不是手挑白名单。当前参与比对：messages、isStreaming、status、mode、errorMessage、askAnswers、agentLoops、activeCompaction、replay、queue（revision、paused、pause_reason，队列项的 id / content / status / version / position / updated_at / target_run_id / error）、workflowRuns、viewerRole、nextBefore、loadingOlder。排除：sessionId（每次运行换新 id）、turns（原始投影，语义由 messages 覆盖）、connection（连接状态，所有会话共享）、historyRevision / timelineRevision（刷新信号计数，进入时机不同天然不同）。agent-client 测试里的完整性断言枚举 `SessionState` 的所有键，新增字段没有归类时失败。内置 Web 一侧在四条路径、运行中与纯流式对照里比较 MessageList 渲染计划。运行中对照有两个停点：含最后一轮收尾批次（内置 Web 此时还没对账），以及收尾批次之前（AgentSession 在收尾批次里的原始 chat:end 上就会对账）。
 
 比对前的归一化（`harness.ts` 的 `canonical` / `normalizeMessages`）：
 
@@ -90,18 +94,13 @@ chat-consistency/
 
 测试文件顶部的 `KNOWN_DEFECTS` 按「样本名 → 检查项 → 缺陷」登记，缺陷定义在 `harness.ts`（`KnownDefect`）。归一化是**成对**的（`normalizePair`）：只有一侧呈现出登记的那种缺失 / 错误形态、另一侧是正确形态时，才把缺陷一侧改成另一侧的值；两侧都有值时照常精确比较，不会把不同的真实值归成同一个。
 
-| 缺陷 | 只放宽的情形 |
-| --- | --- |
-| `#3074` `WORKFLOW_STEP_LOOP_DESCRIPTION`（Web 测试内） | 同一工作流步骤子回路一侧是回退标题「工作流步骤」 |
-| `#3060` `WORKFLOW_RUNS_LIVE_ONLY`（Web 测试内） | 仅「历史 vs 实时」一组，一侧 workflowRuns 为空 |
-
 `expectConsistent` 同时逐条确认每项登记仍然必要（去掉它之后至少一组结果不一致）。缺陷修好时测试会失败并提示删掉登记，登记不会变成永久豁免；登记之外的任何新差异照常失败。**不要为了过测试改样本或放宽归一化。**
 
-两侧之间「表现形式不同、不是缺陷」的差异写在 Web 测试文件的 `withoutErrorMessages` 上方注释里，比对前剔除。
+当前两侧都没有登记项（#3074 工作流步骤标题与 workflowRuns 历史缺口已随 #3060 修复）。
 
 ## 手写样本
 
-`samples/` 下 16 个样本覆盖：纯文本（`text`）、推理（`thinking`）、工具成功（`tool_success`）、工具失败（`tool_error`）、工具取消（`tool_cancelled`）、正文输出中取消（`stream_cancelled`）、提问未答（`ask_unanswered`）、提问已答（`ask_answered`）、计划更新（`plan_update`）、执行模式切到规划模式（`mode_switch`）、队列入队/编辑/取消/出队（`queue`）、队列立即补充 + 停止后暂停（`user_stop`）+ 接续启动失败（投递错误 + `run_failed` 暂停）（`queue_paused`）、子智能体（`subagent`）、工作流运行（`workflow_run`）、压缩（`compaction`）、错误回合（`error_turn`）。
+`samples/` 下的手写样本覆盖：纯文本（`text`）、推理（`thinking`）、工具成功（`tool_success`）、工具失败（`tool_error`）、工具取消（`tool_cancelled`）、正文输出中取消（`stream_cancelled`）、提问未答（`ask_unanswered`）、提问已答（`ask_answered`）、计划更新（`plan_update`）、执行模式切到规划模式（`mode_switch`）、队列入队/编辑/取消/出队（`queue`）、队列立即补充 + 停止后暂停（`user_stop`）+ 接续启动失败（投递错误 + `run_failed` 暂停）（`queue_paused`）、子智能体（`subagent`）、工作流运行（`workflow_run`）、压缩（`compaction`）、错误回合（`error_turn`）、多页历史（`history_pages`）。
 
 生成方式：`generate.mjs` 用一个小 DSL 按服务端真实顺序写出 socket 帧与同一时刻落盘的 `session.jsonl` 条目（字段对照 `core/runtime/loop.py`、`host/orchestrator/chat.py`、`host/fork_resume.py`、`host/sessions/compaction/compactor.py`、`host/resources/runtime.py`、`server/bridge.py` 的实际 emit），再把每个时刻的 `session.jsonl` 交给 ba 里真实的 Go 历史处理器（`ba/internal/server/history_parity_test.go` 的 `TestHistoryTurnsFixtureEndpoint` 测试缝）拿到 `/turns` 响应原样存下。REST 快照的可见性：条目之后至少发出过一帧才可见（REST 不超前于 socket），运行结束时的对账拿不到下一轮才落盘的条目。
 

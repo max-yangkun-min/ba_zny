@@ -1,18 +1,19 @@
 import { CircleAlert, Eye } from "lucide-react"
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react"
-import { chatErrorForDisplay, type QueuedMessage, type ResultFeedback } from "@blade-hq/agent-client"
-import { SessionQueuePanel } from "@blade-hq/agent-react"
-import { useChat } from "../../hooks/use-chat"
-import { useSessionReplay } from "../../hooks/use-session-replay"
-import { useIsSessionHistoryLoading } from "../../hooks/use-session-history"
-import type { MessageContent } from "../../schemas/message"
-import type { TurnProjection } from "../../schemas/projection"
-import { useSessionStore } from "../../stores/session-store"
-import { cn } from "@/lib/utils"
 import {
+  chatErrorForDisplay,
   latestPostChatFollowup,
-  useChatStore,
-} from "../../stores/chat-store"
+  type QueuedMessage,
+  type ResultFeedback,
+} from "@blade-hq/agent-client"
+import { SessionQueuePanel } from "@blade-hq/agent-react"
+import { useSessionReplay } from "../../hooks/use-session-replay"
+import { useSessionDetail } from "../../runtime/session-cache"
+import { useAgentSession, useIsSessionHistoryLoading } from "../../runtime/use-agent-session"
+import { useChatActions } from "../../runtime/use-chat-actions"
+import type { MessageContent } from "../../schemas/message"
+import { useSessionMode, useSessionStore } from "../../stores/session-store"
+import { cn } from "@/lib/utils"
 import { ChatInput, type ChatSendOptions } from "./ChatInput"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
 import { ConnectionBanner } from "./ConnectionBanner"
@@ -27,9 +28,6 @@ import {
   useRenderModeStore,
 } from "../../../stores/render-mode-store"
 import { useBladeClient } from "../../provider"
-
-// zustand v5 用 Object.is 比较快照，selector 每次返回新数组会导致无限重渲染。
-const EMPTY_TURNS: TurnProjection[] = []
 
 /**
  * 队列条目上移 / 下移后的完整 pending 顺序；越界或条目不在 pending 里返回 null。
@@ -110,13 +108,12 @@ export function ChatView({
   const renderMode = requestedRenderMode ?? globalRenderMode
   const lite = renderMode === "lite"
   const developer = renderMode === "developer"
+  const { session: agentSession, state } = useAgentSession(sessionId)
+  const { messages, isStreaming, queue, turns } = state
   const {
-    messages,
-    isStreaming,
     isStopping,
     send,
     stop,
-    queue,
     queueNotice,
     pendingQueueItemId,
     queueMessage,
@@ -125,43 +122,40 @@ export function ChatView({
     cancelQueuedMessage,
     deliverQueuedMessage,
     resumeQueue,
-  } = useChat(sessionId)
+  } = useChatActions(sessionId)
   const [isRevealing, setIsRevealing] = useState(false)
   // 服务端已经说完了（isStreaming 已经是 false），但打字机式显示节流还没把
   // 已到达的内容播完时，输入框也要继续保持"运行中"——不能只看 isStreaming，
   // 否则输入框会先于文字完成而翻回可输入状态，跟屏幕上"还在打字"的观感
   // 不一致。只影响输入框展示，FullMessageList 内部的实时判断不受影响。
   const isStreamingDisplay = isStreaming || isRevealing
-  const session = useSessionStore((s) => s.sessions.find((ss) => ss.id === sessionId))
+  const session = useSessionDetail(sessionId)
   // 回放期间即使内容在增长也不进入打字机式节流，直接整段显示：这是"流式
   // 与历史必须产生相同结果"这条硬规则的一部分，节流只在真正的实时直播里
   // 生效。判定规则跟 SessionReplayBar 共用同一个 useSessionReplay。
-  const { isReplay } = useSessionReplay(session ?? null)
-  const errorMessage = useSessionStore((s) => s.errorMessages[sessionId])
+  const { isReplay } = useSessionReplay(sessionId)
+  const errorMessage = state.errorMessage
   const isLoadingHistory = useIsSessionHistoryLoading(sessionId)
-  const nextBefore = useSessionStore((s) => s.historyNextBefore[sessionId] ?? null)
-  // 往前翻页时列表顶部要有反馈：`loadOlderHistory` 只是把 olderHistoryRequests
-  // 里的 ref 置位，不触发任何渲染——用户看到的是"列表不动了"，像是卡住。
-  const historyLoadingOlder = useSessionStore(
-    (s) => s.historyLoadingOlder[sessionId] ?? false,
-  )
-  const historyLoadRevision = useSessionStore(
-    (s) => s.historyWindowRevision[sessionId] ?? 0,
-  )
+  const nextBefore = state.nextBefore
+  // 往前翻页时列表顶部要有反馈（加载中状态由会话实例给出）。
+  const historyLoadingOlder = state.loadingOlder
+  const historyLoadRevision = state.historyRevision
   // 外部改写 timeline（rewind / checkout / 修复重载）只推进这个计数：消息导航目录
   // 要据此当场作废，而定位自己换窗口不算改写。
-  const historyRewriteRevision = useSessionStore(
-    (s) => s.historyRewriteRevision[sessionId] ?? 0,
-  )
+  const historyRewriteRevision = state.timelineRevision
   // 队列面板自己上报它是否占位。不能用 isQueuePanelVisible 在宿主侧复算：
   // 面板还有本地 editing 状态（编辑到一半、那条等待消息被服务端拿走时仍要
   // 留在原地保住草稿），宿主看不到它，复算会在那个窗口把输入框上角恢复成
   // 圆角、接缝上露出尖角。
   const [queuePanelVisible, setQueuePanelVisible] = useState(false)
   const loadOlder = useCallback(
-    (beforeCommit?: () => void) =>
-      useSessionStore.getState().loadOlderHistory(sessionId, { beforeCommit }),
-    [sessionId],
+    async (beforeCommit?: () => void) => {
+      if (!agentSession) return false
+      const before = agentSession.getState().nextBefore
+      await agentSession.loadOlderHistory({ beforeCommit })
+      return agentSession.getState().nextBefore !== before
+    },
+    [agentSession],
   )
   const [paginationActivation, setPaginationActivation] = useState(() => ({
     sessionId,
@@ -184,21 +178,17 @@ export function ChatView({
     paginationActivation.sessionId === sessionId && paginationActivation.activated
       ? loadOlder
       : undefined
-  const mode = useSessionStore((s) => s.modes[sessionId] ?? "executing")
-  const turns = useChatStore((s) => s.turns[sessionId] ?? EMPTY_TURNS)
+  const mode = useSessionMode(sessionId)
   const toggleMode = useCallback(
     () => useSessionStore.getState().togglePlanningMode(sessionId),
     [sessionId],
   )
-  const sessionStatus = session?.status
-  const isViewer = session?.viewer_role === "viewer"
-  const isCompacting = useChatStore(
-    (s) =>
-      s.activeCompactions[sessionId] != null || s.pendingCompactions[sessionId] === true,
-  )
-  const postChatFollowup = useChatStore((state) =>
-    latestPostChatFollowup(state.turns[sessionId] ?? []),
-  )
+  const sessionStatus = state.status ?? session?.status
+  const isViewer = (state.viewerRole ?? session?.viewer_role) === "viewer"
+  // 手动整理从点击到结束事件之间一直算「正在整理」：确认前由占位 activeCompaction 表示，
+  // 确认后到开始事件之间由 compactionPending 表示。
+  const isCompacting = state.activeCompaction != null || state.compactionPending
+  const postChatFollowup = useMemo(() => latestPostChatFollowup(turns), [turns])
   const [resultFeedback, setResultFeedback] = useState<ResultFeedback[]>([])
   useEffect(() => {
     setResultFeedback([])

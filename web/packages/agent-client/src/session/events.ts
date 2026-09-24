@@ -55,7 +55,20 @@ export interface AgentSessionEvents {
    * 工作区文件发生变化（写文件、重命名等）。`paths` 是已知的变化路径（相对工作区，
    * 目录以 `/` 结尾）；没有 `filePath` 也没有 `paths` 时表示不知道具体变了什么。
    */
-  workspaceChanged: { filePath?: string; paths?: string[] }
+  workspaceChanged: {
+    filePath?: string
+    paths?: string[]
+    /** 工具切换了会话工作目录时的新目录（例如绑定到分组工作区）。 */
+    workspacePath?: string
+  }
+  /**
+   * 一条回合在实时通道上落地（新出现或内容更新），供宿主做自己的副作用（打开预览、标记面板未读等）。
+   * 历史加载（REST）不触发；`source` 区分真正的实时更新与订阅时服务端重发的缓冲。
+   */
+  turnUpdated: {
+    turn: TurnProjection
+    source: "live" | "bootstrap_replay" | "reconnect_replay"
+  }
   /** 智能体产出了文件成果（artifact:created / artifact:updated）。 */
   artifact: {
     filePath: string

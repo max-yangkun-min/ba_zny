@@ -5,10 +5,10 @@ import { createRoot } from "react-dom/client"
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it, vi } from "vitest"
 import type { ChatMessage } from "../../schemas/message"
-import { useChatStore } from "../../stores/chat-store"
 import { useRenderModeStore } from "../../../stores/render-mode-store"
 import { AgentLoopBlock } from "./AgentLoopBlock"
 import { FileEditRenderer } from "./tool-renderers/FileEditRenderer"
+import { registerFakeSession } from "./test-fake-session"
 import {
   AssistantTurnBlock,
   defaultTurnDisplayMode,
@@ -143,24 +143,18 @@ describe("AssistantTurnBlock 流式思考", () => {
 
   it("展开的流式子智能体也只展示最新思考", () => {
     const sessionId = "child-reasoning-session"
-    act(() => {
-      useChatStore.setState({
-        messages: {
-          [sessionId]: [
-            { ...messages[0], loop_name: "child-loop" },
-            { ...messages[1], loop_name: "child-loop" },
-          ],
+    const fake = registerFakeSession(sessionId, {
+      messages: [
+        { ...messages[0], loop_name: "child-loop" },
+        { ...messages[1], loop_name: "child-loop" },
+      ],
+      agentLoops: {
+        "child-loop": {
+          toolCallId: "agent-1",
+          description: "分析数据",
+          status: "running",
         },
-        agentLoops: {
-          [sessionId]: {
-            "child-loop": {
-              toolCallId: "agent-1",
-              description: "分析数据",
-              status: "running",
-            },
-          },
-        },
-      })
+      },
     })
     const container = document.createElement("div")
     const root = createRoot(container)
@@ -190,7 +184,7 @@ describe("AssistantTurnBlock 流式思考", () => {
       expect(container.textContent).not.toContain("正在生成...")
     } finally {
       act(() => root.unmount())
-      useChatStore.setState({ messages: {}, agentLoops: {} })
+      fake.dispose()
     }
   })
 })
@@ -1219,41 +1213,35 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
 
   it("展开子智能体时内联结果仍只渲染一次", () => {
     const sessionId = "execution-child-inline-session"
-    act(() => {
-      useChatStore.setState({
-        messages: {
-          [sessionId]: [
+    const fake = registerFakeSession(sessionId, {
+      messages: [
+        {
+          role: "assistant",
+          content: "子智能体已生成报告",
+          entry_id: "child-inline-message-1",
+          loop_name: "child-inline-loop",
+          status: "completed",
+          blocks: [
             {
-              role: "assistant",
-              content: "子智能体已生成报告",
-              entry_id: "child-inline-message-1",
-              loop_name: "child-inline-loop",
-              status: "completed",
-              blocks: [
-                {
-                  type: "tool_ui",
-                  tool_call_id: "child-inline-tool-1",
-                  content: {
-                    target: "inline",
-                    height: 320,
-                    title: "子智能体报告",
-                    resourceHTML: "<p>报告内容</p>",
-                  },
-                },
-              ],
+              type: "tool_ui",
+              tool_call_id: "child-inline-tool-1",
+              content: {
+                target: "inline",
+                height: 320,
+                title: "子智能体报告",
+                resourceHTML: "<p>报告内容</p>",
+              },
             },
           ],
         },
-        agentLoops: {
-          [sessionId]: {
-            "child-inline-loop": {
-              toolCallId: "child-inline-agent-1",
-              description: "生成报告",
-              status: "done",
-            },
-          },
+      ],
+      agentLoops: {
+        "child-inline-loop": {
+          toolCallId: "child-inline-agent-1",
+          description: "生成报告",
+          status: "done",
         },
-      })
+      },
     })
     const container = document.createElement("div")
     const root = createRoot(container)
@@ -1288,50 +1276,44 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
       expect(container.textContent).toContain("子智能体报告")
     } finally {
       act(() => root.unmount())
-      useChatStore.setState({ messages: {}, agentLoops: {} })
+      fake.dispose()
     }
   })
 
   it("子智能体内部用户消息不显示且子结果不冒充最终回复", () => {
     const sessionId = "execution-child-user-session"
-    act(() => {
-      useChatStore.setState({
-        messages: {
-          [sessionId]: [
-            {
-              role: "user",
-              content: "内部委派提示",
-              entry_id: "child-user-prompt-1",
-              loop_name: "child-user-loop",
-              timestamp: "2026-08-21T10:00:00.000Z",
-            },
-            {
-              role: "assistant",
-              content: "子智能体分析过程",
-              entry_id: "child-user-assistant-1",
-              loop_name: "child-user-loop",
-              timestamp: "2026-08-21T10:03:00.000Z",
-              status: "completed",
-            },
-            {
-              role: "user",
-              content: "内部用户回答",
-              entry_id: "child-user-answer-1",
-              loop_name: "child-user-loop",
-              timestamp: "2026-08-21T10:04:00.000Z",
-            },
-          ],
+    const fake = registerFakeSession(sessionId, {
+      messages: [
+        {
+          role: "user",
+          content: "内部委派提示",
+          entry_id: "child-user-prompt-1",
+          loop_name: "child-user-loop",
+          timestamp: "2026-08-21T10:00:00.000Z",
         },
-        agentLoops: {
-          [sessionId]: {
-            "child-user-loop": {
-              toolCallId: "child-user-agent-1",
-              description: "分析任务",
-              status: "done",
-            },
-          },
+        {
+          role: "assistant",
+          content: "子智能体分析过程",
+          entry_id: "child-user-assistant-1",
+          loop_name: "child-user-loop",
+          timestamp: "2026-08-21T10:03:00.000Z",
+          status: "completed",
         },
-      })
+        {
+          role: "user",
+          content: "内部用户回答",
+          entry_id: "child-user-answer-1",
+          loop_name: "child-user-loop",
+          timestamp: "2026-08-21T10:04:00.000Z",
+        },
+      ],
+      agentLoops: {
+        "child-user-loop": {
+          toolCallId: "child-user-agent-1",
+          description: "分析任务",
+          status: "done",
+        },
+      },
     })
     const container = document.createElement("div")
     const root = createRoot(container)
@@ -1377,35 +1359,29 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
       expect(container.textContent).not.toContain("子智能体分析过程")
     } finally {
       act(() => root.unmount())
-      useChatStore.setState({ messages: {}, agentLoops: {} })
+      fake.dispose()
     }
   })
 
   it("子智能体失败时根轮次默认展开失败详情", () => {
     const sessionId = "execution-child-failed-session"
-    act(() => {
-      useChatStore.setState({
-        messages: {
-          [sessionId]: [
-            {
-              role: "assistant",
-              content: "子智能体执行失败",
-              entry_id: "child-failed-message-1",
-              loop_name: "child-failed-loop",
-              status: "failed",
-            },
-          ],
+    const fake = registerFakeSession(sessionId, {
+      messages: [
+        {
+          role: "assistant",
+          content: "子智能体执行失败",
+          entry_id: "child-failed-message-1",
+          loop_name: "child-failed-loop",
+          status: "failed",
         },
-        agentLoops: {
-          [sessionId]: {
-            "child-failed-loop": {
-              toolCallId: "child-failed-agent-1",
-              description: "分析任务",
-              status: "error",
-            },
-          },
+      ],
+      agentLoops: {
+        "child-failed-loop": {
+          toolCallId: "child-failed-agent-1",
+          description: "分析任务",
+          status: "error",
         },
-      })
+      },
     })
     const container = document.createElement("div")
     const root = createRoot(container)
@@ -1444,7 +1420,7 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
       expect(container.textContent).toContain("子智能体执行失败")
     } finally {
       act(() => root.unmount())
-      useChatStore.setState({ messages: {}, agentLoops: {} })
+      fake.dispose()
     }
   })
 
@@ -1556,30 +1532,24 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
 
   it("根轮次耗时不重复累计子智能体耗时", () => {
     const sessionId = "execution-agent-duration-session"
-    act(() => {
-      useChatStore.setState({
-        messages: {
-          [sessionId]: [
-            {
-              role: "assistant",
-              content: "子智能体结果",
-              entry_id: "child-duration-1",
-              loop_name: "child-duration-loop",
-              status: "completed",
-              duration_ms: 20_000,
-            },
-          ],
+    const fake = registerFakeSession(sessionId, {
+      messages: [
+        {
+          role: "assistant",
+          content: "子智能体结果",
+          entry_id: "child-duration-1",
+          loop_name: "child-duration-loop",
+          status: "completed",
+          duration_ms: 20_000,
         },
-        agentLoops: {
-          [sessionId]: {
-            "child-duration-loop": {
-              toolCallId: "agent-duration-1",
-              description: "子智能体",
-              status: "done",
-            },
-          },
+      ],
+      agentLoops: {
+        "child-duration-loop": {
+          toolCallId: "agent-duration-1",
+          description: "子智能体",
+          status: "done",
         },
-      })
+      },
     })
     try {
       const html = renderToStaticMarkup(
@@ -1609,7 +1579,7 @@ describe("AssistantTurnBlock 豆包式执行过程折叠", () => {
       expect(html).toContain("执行完成 10秒")
       expect(html).not.toContain("执行完成 30秒")
     } finally {
-      useChatStore.setState({ messages: {}, agentLoops: {} })
+      fake.dispose()
     }
   })
 })

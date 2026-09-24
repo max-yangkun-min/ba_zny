@@ -168,15 +168,31 @@ vi.mock("../plan/PlanSummaryCard", () => ({
 }))
 
 import { MessageList } from "./MessageList"
-import { useChatStore } from "../../stores/chat-store"
-import { useSessionStore } from "../../stores/session-store"
+import { type FakeSession, registerFakeSession } from "./test-fake-session"
 import { NEW_TURN_SCROLL_DURATION_MS } from "./scroll-anchor"
 import * as messageListBlocksModule from "./message-list-blocks"
 
-// 跨页定位是 store 的动作，MessageList 每次调用都现取 getState()：测试里换成 spy，
+// 跨页定位是会话实例（AgentSession.locateEntry）的动作：测试里登记一个带 spy 的假会话，
 // 才能断言"点已加载的发言一次请求都不发""点窗口外的发言只发一次"。
-const realLocateHistoryWindow = useSessionStore.getState().locateHistoryWindow
 const locateHistoryWindow = vi.fn<(sessionId: string, entryId: string) => Promise<boolean>>()
+const fakeSessions = new Map<string, FakeSession>()
+
+function fakeSession(sessionId: string): FakeSession {
+  let fake = fakeSessions.get(sessionId)
+  if (!fake) {
+    fake = registerFakeSession(sessionId, {}, {
+      locateEntry: (entryId: string) => locateHistoryWindow(sessionId, entryId),
+      cancelPendingLocate: () => {},
+    })
+    fakeSessions.set(sessionId, fake)
+  }
+  return fake
+}
+
+/** 会话的流式状态由 AgentSession 维护；测试直接改假会话的状态。 */
+function setStreaming(sessionId: string, isStreaming: boolean) {
+  fakeSession(sessionId).update({ isStreaming })
+}
 
 class FakeIntersectionObserver implements IntersectionObserver {
   static instances: FakeIntersectionObserver[] = []
@@ -361,7 +377,7 @@ beforeEach(() => {
   locateHistoryWindow.mockReset()
   // 默认按"定位失败"收尾：漏改的用例不会悄悄走到真实 store 动作上打网络。
   locateHistoryWindow.mockResolvedValue(false)
-  useSessionStore.setState({ locateHistoryWindow })
+  fakeSession("message-list-test")
   virtualState.indexes = []
   virtualState.scrollToIndex.mockReset()
   virtualState.getOffsetForIndex.mockReset()
@@ -395,8 +411,8 @@ afterEach(() => {
     item.container.remove()
   }
   mountedRoots = []
-  useChatStore.setState({ isStreaming: {} })
-  useSessionStore.setState({ locateHistoryWindow: realLocateHistoryWindow })
+  for (const fake of fakeSessions.values()) fake.dispose()
+  fakeSessions.clear()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.useRealTimers()
@@ -405,11 +421,7 @@ afterEach(() => {
 describe("MessageList hybrid rendering", () => {
   it("生成状态跟随会话流式权威且不保留空节点", () => {
     const messages = [message("user", "streaming-user")]
-    act(() => {
-      useChatStore.setState((state) => ({
-        isStreaming: { ...state.isStreaming, "message-list-test": true },
-      }))
-    })
+    act(() => setStreaming("message-list-test", true))
     const view = renderMessageList(messages)
     mountedRoots.push(view)
 
@@ -417,11 +429,7 @@ describe("MessageList hybrid rendering", () => {
     expect(status?.textContent).toBe("正在生成回复")
     expect(status?.parentElement).toBe(view.container.firstElementChild)
 
-    act(() => {
-      useChatStore.setState((state) => ({
-        isStreaming: { ...state.isStreaming, "message-list-test": false },
-      }))
-    })
+    act(() => setStreaming("message-list-test", false))
     expect(view.container.querySelector("output")).toBeNull()
   })
 
@@ -671,13 +679,13 @@ describe("MessageList hybrid rendering", () => {
       ...item,
       status: "completed" as const,
     }))
-    act(() => useChatStore.getState().setStreaming(streamingSessionId, true))
+    act(() => setStreaming(streamingSessionId, true))
     const streamingView = renderMessageList(streamingMessages, {
       sessionId: streamingSessionId,
     })
     mountedRoots.push(streamingView)
 
-    act(() => useChatStore.getState().setStreaming(streamingSessionId, false))
+    act(() => setStreaming(streamingSessionId, false))
     streamingView.render(completedMessages, { sessionId: streamingSessionId })
     const streamingBusinessDom = Array.from(
       streamingView.container.querySelectorAll(
@@ -686,7 +694,7 @@ describe("MessageList hybrid rendering", () => {
       (element) => element.outerHTML,
     )
 
-    act(() => useChatStore.getState().setStreaming(historySessionId, false))
+    act(() => setStreaming(historySessionId, false))
     const historyView = renderMessageList(completedMessages, { sessionId: historySessionId })
     mountedRoots.push(historyView)
     const historyBusinessDom = Array.from(
@@ -886,7 +894,7 @@ describe("MessageList active turn observer", () => {
       reasoning: "正在分析",
       status: "streaming",
     })
-    act(() => useChatStore.getState().setStreaming(sessionId, true))
+    act(() => setStreaming(sessionId, true))
     const measureSpy = vi
       .spyOn(HTMLElement.prototype, "getBoundingClientRect")
       .mockReturnValue(rect(0, 100))
@@ -916,7 +924,7 @@ describe("MessageList active turn observer", () => {
       message("user", "local-user-thinking"),
       message("assistant", "assistant-thinking", { status: "streaming" }),
     ]
-    act(() => useChatStore.getState().setStreaming(sessionId, true))
+    act(() => setStreaming(sessionId, true))
     const measureSpy = vi
       .spyOn(HTMLElement.prototype, "getBoundingClientRect")
       .mockReturnValue(rect(0, 100))
@@ -1136,7 +1144,7 @@ describe("MessageList 新发言滚动", () => {
       message("assistant", "a1", { content: "第", status: "streaming" }),
     ])
     mountedRoots.push(view)
-    act(() => useChatStore.getState().setStreaming("message-list-test", true))
+    act(() => setStreaming("message-list-test", true))
     act(() => {
       view.render([
         ...completeTurns(3),
@@ -1252,7 +1260,7 @@ describe("MessageList 新发言滚动", () => {
     // 回复很短，直接说完：服务端确认（entry_id 换正式 ID，render_id 不变）
     // 且这一轮彻底结束（sessionIsStreaming 变 false）——此时 spacer 依然
     // 很大，因为回复内容从没长到需要它自然收缩。
-    act(() => useChatStore.getState().setStreaming("message-list-test", false))
+    act(() => setStreaming("message-list-test", false))
     view.render([
       ...completeTurns(3),
       message("user", "server-user-1", { render_id: "stable-render-1" }),
@@ -1315,7 +1323,7 @@ describe("MessageList 新发言滚动", () => {
 
     // 服务端确认：entry_id 换成正式 ID，render_id 不变，回复仍在生成
     // （sessionIsStreaming 还是 true）——顶置不该被释放。
-    act(() => useChatStore.getState().setStreaming("message-list-test", true))
+    act(() => setStreaming("message-list-test", true))
     view.render([
       ...completeTurns(3),
       message("user", "server-user-1", { render_id: "stable-render-1" }),
@@ -1370,7 +1378,7 @@ describe("MessageList 新发言滚动", () => {
       message("assistant", "a1", { content: "第", status: "streaming" }),
     ])
     mountedRoots.push(view)
-    act(() => useChatStore.getState().setStreaming("message-list-test", true))
+    act(() => setStreaming("message-list-test", true))
     act(() => {
       view.render([
         ...completeTurns(3),
@@ -1442,7 +1450,7 @@ describe("MessageList 新发言滚动", () => {
       message("assistant", "a1", { content: "第", status: "streaming" }),
     ])
     mountedRoots.push(view)
-    act(() => useChatStore.getState().setStreaming("message-list-test", true))
+    act(() => setStreaming("message-list-test", true))
     act(() => {
       view.render([
         ...completeTurns(3),
@@ -1525,7 +1533,7 @@ describe("MessageList 新发言滚动", () => {
       message("assistant", "a1", { content: "第", status: "streaming" }),
     ])
     mountedRoots.push(view)
-    act(() => useChatStore.getState().setStreaming("message-list-test", true))
+    act(() => setStreaming("message-list-test", true))
     act(() => {
       view.render([
         ...completeTurns(3),

@@ -1,4 +1,4 @@
-import { apiFetch, getSocket, sessionsApi, useSessionStore } from "@/agent"
+import { apiFetch, getSocket, sessionsApi, upsertKnownSession } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import type { ReactNode } from "react"
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react"
@@ -83,7 +83,7 @@ export function SolutionShell() {
 
   useEffect(() => {
     if (runtimeSession) {
-      useSessionStore.getState().upsertSession(runtimeSession)
+      upsertKnownSession(runtimeSession)
     }
   }, [runtimeSession])
 

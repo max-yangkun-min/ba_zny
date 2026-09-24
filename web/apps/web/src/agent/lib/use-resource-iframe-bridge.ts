@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useRef, useState, type RefObject } from "rea
 import { registerBridgeIframe, tapBridgeEvent } from "../devtools/bridge-devtools/tap"
 import { resourceBridgeDispatch } from "./resource-bridge"
 import type { UiMeta } from "./ui-meta"
-import { useChatStore } from "../stores/chat-store"
+import { useSessionState } from "../runtime/use-agent-session"
 import { useSessionStore } from "../stores/session-store"
 import { resolveEffectiveTheme, useUiStore } from "../stores/ui-store"
 
@@ -33,7 +33,7 @@ export function useResourceIframeBridge({ iframeRef, sessionId, ui, resourceUri 
     `iframe-${Math.random().toString(36).slice(2, 10)}`,
   )
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
-  const isStreaming = useChatStore((state) => sessionId ? state.isStreaming[sessionId] ?? false : false)
+  const isStreaming = useSessionState(sessionId, (state) => state.isStreaming)
   const theme = useUiStore((state) => state.theme)
   const iframeLabel = ui.title ?? resourceUri ?? "工具界面"
   // 由 iframe 内容自报的高度（resize 消息）。null 表示沿用工具声明的 ui.height。

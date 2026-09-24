@@ -1,7 +1,8 @@
 import {
   type ActiveRightTab,
   useCheckSolutionFile,
-  useChatStore,
+  useSessionDetail,
+  useSessionState,
   useSessionStore,
   useUiStore,
 } from "@/agent"
@@ -13,8 +14,6 @@ import { SolutionVisualization } from "../solution-generate/SolutionVisualizatio
 import { SolutionFlowView as FlowView } from "../solution-generate/SolutionFlowView"
 import { SolutionResourceView as ResourceView } from "../solution-generate/SolutionResourceView"
 import { SkillTestPanel } from "./SolutionGenerateTestPanel"
-
-const EMPTY_MESSAGES: never[] = []
 
 type TabId =
   | "text-editor"
@@ -94,9 +93,7 @@ export function SolutionGeneratePanel({
   const { exists: hasSolutionTest } = useCheckSolutionFile(editorSessionId)
 
   // Check if there are planning messages
-  const messages = useChatStore(
-    (state) => (editorSessionId ? state.messages[editorSessionId] : null) ?? EMPTY_MESSAGES,
-  )
+  const messages = useSessionState(editorSessionId, (state) => state.messages)
   const planMessages = useMemo(() => extractLatestPlanMessages(messages), [messages])
   const hasPlan = planMessages.length > 0
 
@@ -164,10 +161,11 @@ export function SolutionGeneratePanel({
 }
 
 function PlanPanel({ sessionId }: { sessionId: string }) {
-  const messages = useChatStore((state) => state.messages[sessionId] ?? EMPTY_MESSAGES)
-  const sessionStatus = useSessionStore(
-    (state) => state.sessions.find((session) => session.id === sessionId)?.status,
-  )
+  const messages = useSessionState(sessionId, (state) => state.messages)
+  // 与 ChatView 一致：实时状态优先，没有会话实例时退回详情缓存里的状态。
+  const liveStatus = useSessionState(sessionId, (state) => state.status)
+  const sessionDetail = useSessionDetail(sessionId)
+  const sessionStatus = liveStatus ?? sessionDetail?.status
   const planMessages = useMemo(() => extractLatestPlanMessages(messages), [messages])
 
   if (planMessages.length === 0) {

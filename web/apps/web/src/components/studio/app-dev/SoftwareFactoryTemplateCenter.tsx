@@ -1,4 +1,4 @@
-import { getSocket, type MessageContent } from "@/agent"
+import { type MessageContent, stopSession } from "@/agent"
 import {
   ChatInput,
   type ChatSendOptions,
@@ -153,7 +153,7 @@ export function SoftwareFactoryTemplateCenter({
   const stopFactorySend = async () => {
     const sessionId = preparedTargetRef.current?.sessionId
     if (sessionId) {
-      await getSocket().stop(sessionId)
+      await stopSession(sessionId)
     }
   }
 

@@ -1,0 +1,2669 @@
+{
+  "format": "blade-chat-consistency/v1",
+  "name": "multi-page",
+  "title": "多页历史",
+  "categories": [
+    "history_pages"
+  ],
+  "source": "handwritten",
+  "session_id": "fx-multi-page",
+  "frames": [
+    {
+      "event": "chat:start",
+      "data": {
+        "session_id": "fx-multi-page",
+        "message": "一月的销售额是多少？",
+        "chat_run_id": "run-multi-page-1"
+      }
+    },
+    {
+      "event": "turn:events",
+      "data": {
+        "session_id": "fx-multi-page",
+        "events": [
+          {
+            "type": "memory:inject:none",
+            "payload": {
+              "chat_run_id": "run-multi-page-1",
+              "turn_id": "00000000-0000-4000-8000-000000000001"
+            }
+          },
+          {
+            "type": "user:message",
+            "payload": {
+              "entry_id": "e0000001",
+              "display_content": "一月的销售额是多少？",
+              "start_reason": null,
+              "client_request_id": null,
+              "chat_run_id": "run-multi-page-1"
+            }
+          },
+          {
+            "type": "loop:turn",
+            "payload": {
+              "loop_name": "root",
+              "turn": 1,
+              "turn_id": "00000000-0000-4000-8000-000000000001",
+              "model": "qwen3.5-122b",
+              "context_window": 131072
+            }
+          },
+          {
+            "type": "llm:content:delta",
+            "payload": {
+              "loop_name": "root",
+              "content": "一月销售"
+            }
+          },
+          {
+            "type": "llm:content:delta",
+            "payload": {
+              "loop_name": "root",
+              "content": "额 38"
+            }
+          },
+          {
+            "type": "llm:content:delta",
+            "payload": {
+              "loop_name": "root",
+              "content": "0 万。"
+            }
+          },
+          {
+            "type": "llm:response:done",
+            "payload": {
+              "loop_name": "root",
+              "role": "assistant",
+              "content": "一月销售额 380 万。",
+              "response_blocks": [
+                {
+                  "type": "text",
+                  "text": "一月销售额 380 万。"
+                }
+              ],
+              "model": "qwen3.5-122b"
+            }
+          },
+          {
+            "type": "chat:end",
+            "payload": {
+              "status": "completed",
+              "duration_ms": 1500,
+              "chat_run_id": "run-multi-page-1",
+              "finish_reason": "stop"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "event": "chat:end",
+      "data": {
+        "session_id": "fx-multi-page",
+        "status": "completed",
+        "duration_ms": 1500,
+        "chat_run_id": "run-multi-page-1",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "event": "chat:start",
+      "data": {
+        "session_id": "fx-multi-page",
+        "message": "二月呢？",
+        "chat_run_id": "run-multi-page-2"
+      }
+    },
+    {
+      "event": "turn:events",
+      "data": {
+        "session_id": "fx-multi-page",
+        "events": [
+          {
+            "type": "memory:inject:none",
+            "payload": {
+              "chat_run_id": "run-multi-page-2",
+              "turn_id": "00000000-0000-4000-8000-000000000002"
+            }
+          },
+          {
+            "type": "user:message",
+            "payload": {
+              "entry_id": "e0000002",
+              "display_content": "二月呢？",
+              "start_reason": null,
+              "client_request_id": null,
+              "chat_run_id": "run-multi-page-2"
+            }
+          },
+          {
+            "type": "loop:turn",
+            "payload": {
+              "loop_name": "root",
+              "turn": 1,
+              "turn_id": "00000000-0000-4000-8000-000000000002",
+              "model": "qwen3.5-122b",
+              "context_window": 131072
+            }
+          },
+          {
+            "type": "llm:content:delta",
+            "payload": {
+              "loop_name": "root",
+              "content": "二月销售额 3"
+            }
+          },
+          {
+            "type": "llm:content:delta",
+            "payload": {
+              "loop_name": "root",
+              "content": "95 万，环比"
+            }
+          },
+          {
+            "type": "llm:content:delta",
+            "payload": {
+              "loop_name": "root",
+              "content": "增长 4%。"
+            }
+          },
+          {
+            "type": "llm:response:done",
+            "payload": {
+              "loop_name": "root",
+              "role": "assistant",
+              "content": "二月销售额 395 万，环比增长 4%。",
+              "response_blocks": [
+                {
+                  "type": "text",
+                  "text": "二月销售额 395 万，环比增长 4%。"
+                }
+              ],
+              "model": "qwen3.5-122b"
+            }
+          },
+          {
+            "type": "chat:end",
+            "payload": {
+              "status": "completed",
+              "duration_ms": 1500,
+              "chat_run_id": "run-multi-page-2",
+              "finish_reason": "stop"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "event": "chat:end",
+      "data": {
+        "session_id": "fx-multi-page",
+        "status": "completed",
+        "duration_ms": 1500,
+        "chat_run_id": "run-multi-page-2",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "event": "chat:start",
+      "data": {
+        "session_id": "fx-multi-page",
+        "message": "三月呢？",
+        "chat_run_id": "run-multi-page-3"
+      }
+    },
+    {
+      "event": "turn:events",
+      "data": {
+        "session_id": "fx-multi-page",
+        "events": [
+          {
+            "type": "memory:inject:none",
+            "payload": {
+              "chat_run_id": "run-multi-page-3",
+              "turn_id": "00000000-0000-4000-8000-000000000003"
+            }
+          },
+          {
+            "type": "user:message",
+            "payload": {
+              "entry_id": "e0000003",
+              "display_content": "三月呢？",
+              "start_reason": null,
+              "client_request_id": null,
+              "chat_run_id": "run-multi-page-3"
+            }
+          },
+          {
+            "type": "loop:turn",
+            "payload": {
+              "loop_name": "root",
+              "turn": 1,
+              "turn_id": "00000000-0000-4000-8000-000000000003",
+              "model": "qwen3.5-122b",
+              "context_window": 131072
+            }
+          },
+          {
+            "type": "llm:content:delta",
+            "payload": {
+              "loop_name": "root",
+              "content": "三月销售额 4"
+            }
+          },
+          {
+            "type": "llm:content:delta",
+            "payload": {
+              "loop_name": "root",
+              "content": "20 万，环比"
+            }
+          },
+          {
+            "type": "llm:content:delta",
+            "payload": {
+              "loop_name": "root",
+              "content": "增长 6%。"
+            }
+          },
+          {
+            "type": "llm:response:done",
+            "payload": {
+              "loop_name": "root",
+              "role": "assistant",
+              "content": "三月销售额 420 万，环比增长 6%。",
+              "response_blocks": [
+                {
+                  "type": "text",
+                  "text": "三月销售额 420 万，环比增长 6%。"
+                }
+              ],
+              "model": "qwen3.5-122b"
+            }
+          },
+          {
+            "type": "chat:end",
+            "payload": {
+              "status": "completed",
+              "duration_ms": 1500,
+              "chat_run_id": "run-multi-page-3",
+              "finish_reason": "stop"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "event": "chat:end",
+      "data": {
+        "session_id": "fx-multi-page",
+        "status": "completed",
+        "duration_ms": 1500,
+        "chat_run_id": "run-multi-page-3",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "event": "chat:start",
+      "data": {
+        "session_id": "fx-multi-page",
+        "message": "一季度合计多少？",
+        "chat_run_id": "run-multi-page-4"
+      }
+    },
+    {
+      "event": "turn:events",
+      "data": {
+        "session_id": "fx-multi-page",
+        "events": [
+          {
+            "type": "memory:inject:none",
+            "payload": {
+              "chat_run_id": "run-multi-page-4",
+              "turn_id": "00000000-0000-4000-8000-000000000004"
+            }
+          },
+          {
+            "type": "user:message",
+            "payload": {
+              "entry_id": "e0000004",
+              "display_content": "一季度合计多少？",
+              "start_reason": null,
+              "client_request_id": null,
+              "chat_run_id": "run-multi-page-4"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "event": "turn:events",
+      "data": {
+        "session_id": "fx-multi-page",
+        "events": [
+          {
+            "type": "loop:turn",
+            "payload": {
+              "loop_name": "root",
+              "turn": 1,
+              "turn_id": "00000000-0000-4000-8000-000000000004",
+              "model": "qwen3.5-122b",
+              "context_window": 131072
+            }
+          },
+          {
+            "type": "llm:content:delta",
+            "payload": {
+              "loop_name": "root",
+              "content": "一季度合计"
+            }
+          },
+          {
+            "type": "llm:content:delta",
+            "payload": {
+              "loop_name": "root",
+              "content": " 1195"
+            }
+          },
+          {
+            "type": "llm:content:delta",
+            "payload": {
+              "loop_name": "root",
+              "content": " 万元，"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "event": "turn:events",
+      "data": {
+        "session_id": "fx-multi-page",
+        "events": [
+          {
+            "type": "llm:response:done",
+            "payload": {
+              "loop_name": "root",
+              "role": "assistant",
+              "content": "一季度合计 1195 万元，",
+              "response_blocks": [
+                {
+                  "type": "text",
+                  "text": "一季度合计 1195 万元，"
+                }
+              ],
+              "model": "qwen3.5-122b"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "event": "turn:events",
+      "data": {
+        "session_id": "fx-multi-page",
+        "events": [
+          {
+            "type": "chat:end",
+            "payload": {
+              "status": "completed",
+              "duration_ms": 1500,
+              "chat_run_id": "run-multi-page-4",
+              "finish_reason": "stop"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "event": "chat:end",
+      "data": {
+        "session_id": "fx-multi-page",
+        "status": "completed",
+        "duration_ms": 1500,
+        "chat_run_id": "run-multi-page-4",
+        "finish_reason": "stop"
+      }
+    }
+  ],
+  "history": {
+    "entries": [
+      {
+        "kind": "session_header",
+        "id": "fx-multi-page",
+        "model": "qwen3.5-122b",
+        "intent": "多页历史",
+        "timestamp": "2026-09-24T02:00:01.000000+00:00"
+      },
+      {
+        "kind": "message",
+        "loop_name": "root",
+        "message": {
+          "role": "user",
+          "content": "一月的销售额是多少？",
+          "_display_content": "一月的销售额是多少？"
+        },
+        "id": "e0000001",
+        "timestamp": "2026-09-24T02:00:02.000000+00:00"
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "kind": "message",
+        "loop_name": "root",
+        "message": {
+          "role": "assistant",
+          "content": "一月销售额 380 万。",
+          "_blocks": [
+            {
+              "type": "text",
+              "text": "一月销售额 380 万。"
+            }
+          ]
+        },
+        "timestamp": "2026-09-24T02:00:03.000000+00:00",
+        "parent_id": "e0000001"
+      },
+      {
+        "kind": "message",
+        "loop_name": "root",
+        "message": {
+          "role": "user",
+          "content": "二月呢？",
+          "_display_content": "二月呢？"
+        },
+        "id": "e0000002",
+        "timestamp": "2026-09-24T02:00:04.000000+00:00",
+        "parent_id": "00000000-0000-4000-8000-000000000001"
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000002",
+        "kind": "message",
+        "loop_name": "root",
+        "message": {
+          "role": "assistant",
+          "content": "二月销售额 395 万，环比增长 4%。",
+          "_blocks": [
+            {
+              "type": "text",
+              "text": "二月销售额 395 万，环比增长 4%。"
+            }
+          ]
+        },
+        "timestamp": "2026-09-24T02:00:05.000000+00:00",
+        "parent_id": "e0000002"
+      },
+      {
+        "kind": "message",
+        "loop_name": "root",
+        "message": {
+          "role": "user",
+          "content": "三月呢？",
+          "_display_content": "三月呢？"
+        },
+        "id": "e0000003",
+        "timestamp": "2026-09-24T02:00:06.000000+00:00",
+        "parent_id": "00000000-0000-4000-8000-000000000002"
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000003",
+        "kind": "message",
+        "loop_name": "root",
+        "message": {
+          "role": "assistant",
+          "content": "三月销售额 420 万，环比增长 6%。",
+          "_blocks": [
+            {
+              "type": "text",
+              "text": "三月销售额 420 万，环比增长 6%。"
+            }
+          ]
+        },
+        "timestamp": "2026-09-24T02:00:07.000000+00:00",
+        "parent_id": "e0000003"
+      },
+      {
+        "kind": "message",
+        "loop_name": "root",
+        "message": {
+          "role": "user",
+          "content": "一季度合计多少？",
+          "_display_content": "一季度合计多少？"
+        },
+        "id": "e0000004",
+        "timestamp": "2026-09-24T02:00:08.000000+00:00",
+        "parent_id": "00000000-0000-4000-8000-000000000003"
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000004",
+        "kind": "message",
+        "loop_name": "root",
+        "message": {
+          "role": "assistant",
+          "content": "一季度合计 1195 万元，",
+          "_blocks": [
+            {
+              "type": "text",
+              "text": "一季度合计 1195 万元，"
+            }
+          ]
+        },
+        "timestamp": "2026-09-24T02:00:09.000000+00:00",
+        "parent_id": "e0000004"
+      }
+    ],
+    "snapshots": [
+      {
+        "from_frames": 0,
+        "entry_count": 0,
+        "response": {
+          "turns": [],
+          "next_before": null,
+          "current_mode": "executing"
+        }
+      },
+      {
+        "from_frames": 1,
+        "entry_count": 2,
+        "response": {
+          "turns": [
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "一月的销售额是多少？",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "e0000001",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "user",
+              "saved_ratio": null,
+              "sequence": 1,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:02.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "e0000001",
+              "usage": null
+            }
+          ],
+          "next_before": null,
+          "current_mode": "executing"
+        }
+      },
+      {
+        "from_frames": 2,
+        "entry_count": 3,
+        "response": {
+          "turns": [
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "一月的销售额是多少？",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "e0000001",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "user",
+              "saved_ratio": null,
+              "sequence": 1,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:02.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "e0000001",
+              "usage": null
+            },
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "一月销售额 380 万。",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "00000000-0000-4000-8000-000000000001",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "assistant",
+              "saved_ratio": null,
+              "sequence": 2,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:03.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "00000000-0000-4000-8000-000000000001",
+              "usage": null
+            }
+          ],
+          "next_before": null,
+          "current_mode": "executing"
+        }
+      },
+      {
+        "from_frames": 4,
+        "entry_count": 4,
+        "response": {
+          "turns": [
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "一月的销售额是多少？",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "e0000001",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "user",
+              "saved_ratio": null,
+              "sequence": 1,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:02.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "e0000001",
+              "usage": null
+            },
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "一月销售额 380 万。",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "00000000-0000-4000-8000-000000000001",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "assistant",
+              "saved_ratio": null,
+              "sequence": 2,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:03.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "00000000-0000-4000-8000-000000000001",
+              "usage": null
+            },
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "二月呢？",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "e0000002",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "user",
+              "saved_ratio": null,
+              "sequence": 3,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:04.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "e0000002",
+              "usage": null
+            }
+          ],
+          "next_before": null,
+          "current_mode": "executing"
+        }
+      },
+      {
+        "from_frames": 5,
+        "entry_count": 5,
+        "response": {
+          "turns": [
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "一月的销售额是多少？",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "e0000001",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "user",
+              "saved_ratio": null,
+              "sequence": 1,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:02.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "e0000001",
+              "usage": null
+            },
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "一月销售额 380 万。",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "00000000-0000-4000-8000-000000000001",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "assistant",
+              "saved_ratio": null,
+              "sequence": 2,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:03.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "00000000-0000-4000-8000-000000000001",
+              "usage": null
+            },
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "二月呢？",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "e0000002",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "user",
+              "saved_ratio": null,
+              "sequence": 3,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:04.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "e0000002",
+              "usage": null
+            },
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "二月销售额 395 万，环比增长 4%。",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "00000000-0000-4000-8000-000000000002",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "assistant",
+              "saved_ratio": null,
+              "sequence": 4,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:05.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "00000000-0000-4000-8000-000000000002",
+              "usage": null
+            }
+          ],
+          "next_before": null,
+          "current_mode": "executing"
+        }
+      },
+      {
+        "from_frames": 7,
+        "entry_count": 6,
+        "response": {
+          "turns": [
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "一月的销售额是多少？",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "e0000001",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "user",
+              "saved_ratio": null,
+              "sequence": 1,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:02.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "e0000001",
+              "usage": null
+            },
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "一月销售额 380 万。",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "00000000-0000-4000-8000-000000000001",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "assistant",
+              "saved_ratio": null,
+              "sequence": 2,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:03.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "00000000-0000-4000-8000-000000000001",
+              "usage": null
+            },
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "二月呢？",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "e0000002",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "user",
+              "saved_ratio": null,
+              "sequence": 3,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:04.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "e0000002",
+              "usage": null
+            },
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "二月销售额 395 万，环比增长 4%。",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "00000000-0000-4000-8000-000000000002",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "assistant",
+              "saved_ratio": null,
+              "sequence": 4,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:05.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "00000000-0000-4000-8000-000000000002",
+              "usage": null
+            },
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "三月呢？",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "e0000003",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "user",
+              "saved_ratio": null,
+              "sequence": 5,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:06.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "e0000003",
+              "usage": null
+            }
+          ],
+          "next_before": null,
+          "current_mode": "executing"
+        }
+      },
+      {
+        "from_frames": 8,
+        "entry_count": 7,
+        "response": {
+          "turns": [
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "一月的销售额是多少？",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "e0000001",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "user",
+              "saved_ratio": null,
+              "sequence": 1,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:02.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "e0000001",
+              "usage": null
+            },
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "一月销售额 380 万。",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "00000000-0000-4000-8000-000000000001",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "assistant",
+              "saved_ratio": null,
+              "sequence": 2,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:03.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "00000000-0000-4000-8000-000000000001",
+              "usage": null
+            },
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "二月呢？",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "e0000002",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "user",
+              "saved_ratio": null,
+              "sequence": 3,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:04.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "e0000002",
+              "usage": null
+            },
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "二月销售额 395 万，环比增长 4%。",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "00000000-0000-4000-8000-000000000002",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "assistant",
+              "saved_ratio": null,
+              "sequence": 4,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:05.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "00000000-0000-4000-8000-000000000002",
+              "usage": null
+            },
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "三月呢？",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "e0000003",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "user",
+              "saved_ratio": null,
+              "sequence": 5,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:06.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "e0000003",
+              "usage": null
+            },
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "三月销售额 420 万，环比增长 6%。",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "00000000-0000-4000-8000-000000000003",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "assistant",
+              "saved_ratio": null,
+              "sequence": 6,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:07.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "00000000-0000-4000-8000-000000000003",
+              "usage": null
+            }
+          ],
+          "next_before": null,
+          "current_mode": "executing"
+        }
+      },
+      {
+        "from_frames": 10,
+        "entry_count": 8,
+        "response": {
+          "turns": [
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "一月的销售额是多少？",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "e0000001",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "user",
+              "saved_ratio": null,
+              "sequence": 1,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:02.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "e0000001",
+              "usage": null
+            },
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "一月销售额 380 万。",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "00000000-0000-4000-8000-000000000001",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "assistant",
+              "saved_ratio": null,
+              "sequence": 2,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:03.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "00000000-0000-4000-8000-000000000001",
+              "usage": null
+            },
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "二月呢？",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "e0000002",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "user",
+              "saved_ratio": null,
+              "sequence": 3,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:04.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "e0000002",
+              "usage": null
+            },
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "二月销售额 395 万，环比增长 4%。",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "00000000-0000-4000-8000-000000000002",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "assistant",
+              "saved_ratio": null,
+              "sequence": 4,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:05.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "00000000-0000-4000-8000-000000000002",
+              "usage": null
+            },
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "三月呢？",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "e0000003",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "user",
+              "saved_ratio": null,
+              "sequence": 5,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:06.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "e0000003",
+              "usage": null
+            },
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "三月销售额 420 万，环比增长 6%。",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "00000000-0000-4000-8000-000000000003",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "assistant",
+              "saved_ratio": null,
+              "sequence": 6,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:07.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "00000000-0000-4000-8000-000000000003",
+              "usage": null
+            },
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "一季度合计多少？",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "e0000004",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "user",
+              "saved_ratio": null,
+              "sequence": 7,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:08.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "e0000004",
+              "usage": null
+            }
+          ],
+          "next_before": null,
+          "current_mode": "executing"
+        }
+      },
+      {
+        "from_frames": 13,
+        "entry_count": 9,
+        "response": {
+          "turns": [
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "一月的销售额是多少？",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "e0000001",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "user",
+              "saved_ratio": null,
+              "sequence": 1,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:02.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "e0000001",
+              "usage": null
+            },
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "一月销售额 380 万。",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "00000000-0000-4000-8000-000000000001",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "assistant",
+              "saved_ratio": null,
+              "sequence": 2,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:03.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "00000000-0000-4000-8000-000000000001",
+              "usage": null
+            },
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "二月呢？",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "e0000002",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "user",
+              "saved_ratio": null,
+              "sequence": 3,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:04.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "e0000002",
+              "usage": null
+            },
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "二月销售额 395 万，环比增长 4%。",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "00000000-0000-4000-8000-000000000002",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "assistant",
+              "saved_ratio": null,
+              "sequence": 4,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:05.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "00000000-0000-4000-8000-000000000002",
+              "usage": null
+            },
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "三月呢？",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "e0000003",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "user",
+              "saved_ratio": null,
+              "sequence": 5,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:06.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "e0000003",
+              "usage": null
+            },
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "三月销售额 420 万，环比增长 6%。",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "00000000-0000-4000-8000-000000000003",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "assistant",
+              "saved_ratio": null,
+              "sequence": 6,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:07.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "00000000-0000-4000-8000-000000000003",
+              "usage": null
+            },
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "一季度合计多少？",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "e0000004",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "user",
+              "saved_ratio": null,
+              "sequence": 7,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:08.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "e0000004",
+              "usage": null
+            },
+            {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "一季度合计 1195 万元，",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "00000000-0000-4000-8000-000000000004",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "assistant",
+              "saved_ratio": null,
+              "sequence": 8,
+              "sources": null,
+              "started_at": "2026-09-24T02:00:09.000000+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "trigger": null,
+              "turn_id": "00000000-0000-4000-8000-000000000004",
+              "usage": null
+            }
+          ],
+          "next_before": null,
+          "current_mode": "executing"
+        }
+      }
+    ],
+    "page_size": 3
+  },
+  "paths": {
+    "replay_join_at": 13,
+    "reconnect_gap": [
+      11,
+      13
+    ]
+  }
+}

@@ -1,6 +1,7 @@
 import {
   useConnectionStore,
   useRuntimeFeaturesStore,
+  useSessionDetail,
   useSessionStore,
   useUiStore,
 } from "@/agent"
@@ -25,9 +26,7 @@ export function UnifiedHeader({
   onRightPanelCollapsedChange,
 }: UnifiedHeaderProps) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
-  const session = useSessionStore((state) =>
-    state.sessions.find((item) => item.id === activeSessionId),
-  )
+  const session = useSessionDetail(activeSessionId)
   const publicSharingEnabled = useRuntimeFeaturesStore(
     (state) => state.publicSharingEnabled,
   )

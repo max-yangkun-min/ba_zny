@@ -4,7 +4,7 @@ import { collectInlineToolUiCards } from "@blade-hq/agent-client"
 import { isUiMeta } from "../../lib/ui-meta"
 import { cn } from "@/lib/utils"
 import type { ChatMessage, ToolCallInfo } from "../../schemas/message"
-import { useChatStore } from "../../stores/chat-store"
+import { useSessionState } from "../../runtime/use-agent-session"
 import {
   Reasoning,
   ReasoningContent,
@@ -31,16 +31,6 @@ interface Props {
 }
 
 type LoopStatus = "running" | "done" | "error" | "cancelled" | "awaiting_answer"
-
-const EMPTY_MESSAGES: ChatMessage[] = []
-const EMPTY_AGENT_LOOPS: Record<
-  string,
-  {
-    toolCallId: string
-    description: string
-    status: "running" | "done" | "error" | "cancelled" | "awaiting_answer"
-  }
-> = {}
 
 const COLLAPSED_SUMMARY_HIDDEN_TOOLS = new Set(["ReadSkill", "Read"])
 
@@ -84,9 +74,9 @@ export function AgentLoopBlock({
   defaultExpanded = false,
   renderDescription,
 }: Props) {
-  const agentLoops = useChatStore((state) => state.agentLoops[sessionId] ?? EMPTY_AGENT_LOOPS)
-  const messages = useChatStore((state) => state.messages[sessionId] ?? EMPTY_MESSAGES)
-  const askAnswers = useChatStore((state) => state.askAnswers[sessionId])
+  const agentLoops = useSessionState(sessionId, (state) => state.agentLoops)
+  const messages = useSessionState(sessionId, (state) => state.messages)
+  const askAnswers = useSessionState(sessionId, (state) => state.askAnswers)
 
   const loopEntry = useMemo(() => {
     for (const [loopName, info] of Object.entries(agentLoops)) {

@@ -56,7 +56,7 @@ describe("会话详情里的 status 写入", () => {
     session._handleChatStart()
     const pending = (session as unknown as DetailSync).syncSessionFromDetail()
     // 旧的一轮结束，排队的下一轮紧接着开始；详情拍到的是中间那个终态
-    session._handleChatEnd("completed")
+    session._handleChatEnd({ status: "completed" })
     session._handleChatStart()
     detail.resolve({ status: "completed" })
     await pending

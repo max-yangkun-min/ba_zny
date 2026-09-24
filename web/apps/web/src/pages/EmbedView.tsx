@@ -1,4 +1,4 @@
-import { useSessionStore, useUiBridgeStore } from "@/agent"
+import { registerCreatedSession, sessionsApi, useSessionStore, useUiBridgeStore } from "@/agent"
 import { ChatView } from "@/agent/components/chat"
 import { useEffect, useRef, useState } from "react"
 import { useResyncSessionSkills } from "../components/session/useResyncSessionSkills"
@@ -9,6 +9,21 @@ import { useResyncSessionSkills } from "../components/session/useResyncSessionSk
  *   &intent=xxx — 嵌入方（如 BH 资源详情）预置开场白：自动建会话 + 预填输入框，
  *   用户点发送即可，无需先点「开始会话」。
  */
+/** 建一个空会话、登记进会话缓存并切过去（旧 session-store.createSession 的流程）。 */
+async function createAndActivateSession(intent?: string): Promise<string> {
+  const { session_id: sessionId } = await sessionsApi.createSession(intent)
+  const now = new Date().toISOString()
+  registerCreatedSession({
+    id: sessionId,
+    intent: intent ?? "",
+    status: "created",
+    created_at: now,
+    updated_at: now,
+  })
+  useSessionStore.getState().setActiveSession(sessionId)
+  return sessionId
+}
+
 export function EmbedView({ sessionId: initialSessionId }: { sessionId: string | null }) {
   const [sessionId, setSessionId] = useState(initialSessionId)
   const { isResyncing, resync } = useResyncSessionSkills(sessionId)
@@ -28,9 +43,7 @@ export function EmbedView({ sessionId: initialSessionId }: { sessionId: string |
   useEffect(() => {
     if (autostartedRef.current || sessionId || !intent) return
     autostartedRef.current = true
-    void useSessionStore
-      .getState()
-      .createSession(intent)
+    void createAndActivateSession(intent)
       .then((id) => {
         useUiBridgeStore.getState().addDraftAppend(id, intent)
         setSessionId(id)
@@ -76,7 +89,6 @@ function CreateSessionView({
   onCreated: (id: string) => void
   intent?: string | null
 }) {
-  const createSession = useSessionStore((s) => s.createSession)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -84,7 +96,7 @@ function CreateSessionView({
     setLoading(true)
     setError(null)
     try {
-      const id = await createSession(intent ?? undefined)
+      const id = await createAndActivateSession(intent ?? undefined)
       if (intent) useUiBridgeStore.getState().addDraftAppend(id, intent)
       onCreated(id)
     } catch (err) {

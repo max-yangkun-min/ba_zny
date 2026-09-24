@@ -1,7 +1,7 @@
-import { getSocket, useChatStore, useSessionStore } from "@/agent"
+import { type ChatMessage, getSocket, sessionRegistry } from "@/agent"
 import { queryKeys } from "@/lib/query-keys"
 import { useQueryClient } from "@tanstack/react-query"
-import { useEffect, useMemo } from "react"
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react"
 import type { BoardTask } from "../api/types"
 import {
   getLatestSubmitPayload,
@@ -11,6 +11,57 @@ import {
   type TaskRuntimeSummary,
 } from "./board-model"
 
+const NO_SESSION_MESSAGES: Record<string, ChatMessage[]> = {}
+
+/**
+ * 读若干任务会话在本页已有实例里的消息（不持有、不发请求）。没有实例的会话没有消息，
+ * 卡片退回服务端给的运行描述——与旧实现读全局 chat-store 时一样，只有加载过的会话才有消息。
+ * 订阅登记表（实例出现 / 释放）与各实例的状态变化，结果按引用复用，没变化时不触发渲染。
+ */
+function useHeldSessionMessages(sessionIds: string[]): Record<string, ChatMessage[]> {
+  const snapshotRef = useRef<Record<string, ChatMessage[]>>(NO_SESSION_MESSAGES)
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      let offSessions: Array<() => void> = []
+      const bindSessions = () => {
+        for (const off of offSessions) off()
+        offSessions = []
+        for (const sessionId of sessionIds) {
+          const session = sessionRegistry.get(sessionId)
+          if (session) offSessions.push(session.subscribe(listener))
+        }
+      }
+      bindSessions()
+      const offRegistry = sessionRegistry.subscribe(() => {
+        bindSessions()
+        listener()
+      })
+      return () => {
+        offRegistry()
+        for (const off of offSessions) off()
+      }
+    },
+    [sessionIds],
+  )
+  const getSnapshot = useCallback(() => {
+    const previous = snapshotRef.current
+    const next: Record<string, ChatMessage[]> = {}
+    let count = 0
+    let changed = false
+    for (const sessionId of sessionIds) {
+      const messages = sessionRegistry.get(sessionId)?.getState().messages
+      if (!messages || messages.length === 0) continue
+      next[sessionId] = messages
+      count += 1
+      if (previous[sessionId] !== messages) changed = true
+    }
+    if (!changed && count === Object.keys(previous).length) return previous
+    snapshotRef.current = count === 0 ? NO_SESSION_MESSAGES : next
+    return snapshotRef.current
+  }, [sessionIds])
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+}
+
 /**
  * 任务卡片上的运行态：优先用任务接口给的 runtime_*，其次从任务会话的消息里找最近的
  * 工具描述 / submit_result，再退回会话状态。任务会话的意图与状态由会话事件原地写进
@@ -18,9 +69,9 @@ import {
  */
 export function useTaskRuntime(projectId: string, tasks: BoardTask[]) {
   const queryClient = useQueryClient()
-  const storeSessions = useSessionStore((s) => s.sessions)
-  const chatMessagesBySession = useChatStore((s) => s.messages)
 
+  // 任务会话的运行状态：看板任务自带的 session_status，由下方 session:updated / 运行开始 / 运行结束
+  // 监听就地改写（旧实现还叠加全量会话列表里的状态，现在不再有全量列表）。
   const sessionStatusById = useMemo(() => {
     const statusMap: Record<string, string> = {}
     for (const task of tasks) {
@@ -28,11 +79,8 @@ export function useTaskRuntime(projectId: string, tasks: BoardTask[]) {
         statusMap[task.session_id] = task.session_status
       }
     }
-    for (const session of storeSessions) {
-      statusMap[session.id] = session.status
-    }
     return statusMap
-  }, [storeSessions, tasks])
+  }, [tasks])
 
   const taskSessionIds = useMemo(
     () =>
@@ -45,6 +93,7 @@ export function useTaskRuntime(projectId: string, tasks: BoardTask[]) {
       ),
     [tasks],
   )
+  const chatMessagesBySession = useHeldSessionMessages(taskSessionIds)
 
   const taskRuntimeByTaskId = useMemo(() => {
     const runtimeMap: Record<number, TaskRuntimeSummary> = {}
@@ -97,7 +146,7 @@ export function useTaskRuntime(projectId: string, tasks: BoardTask[]) {
   useEffect(() => {
     const socket = getSocket()
     for (const sessionId of taskSessionIds) {
-      socket.attachSession(sessionId)
+      socket.watchSessionStatus(sessionId)
     }
   }, [taskSessionIds])
 
@@ -143,12 +192,12 @@ export function useTaskRuntime(projectId: string, tasks: BoardTask[]) {
     }
 
     const offSessionUpdated = socket.onSessionUpdated(applySessionUpdate)
-    socket.on("chat:start", applyChatStart)
-    socket.on("chat:end", applyChatEnd)
+    const offRunStarted = socket.onRunStarted(applyChatStart)
+    const offRunEnded = socket.onRunEnded(applyChatEnd)
     return () => {
       offSessionUpdated()
-      socket.off("chat:start", applyChatStart)
-      socket.off("chat:end", applyChatEnd)
+      offRunStarted()
+      offRunEnded()
     }
   }, [projectId, queryClient])
 

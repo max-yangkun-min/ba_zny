@@ -28,7 +28,8 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@blade-hq/ui/composites/dropdown-menu"
-import { useChatStore } from "../../stores/chat-store"
+import { findCachedSession } from "../../runtime/session-cache"
+import { useSessionState } from "../../runtime/use-agent-session"
 import { useSessionStore } from "../../stores/session-store"
 import { useUiStore } from "../../stores/ui-store"
 import { FileTree as AIFileTree, FileTreeActions, FileTreeIcon, FileTreeName } from "../ai-elements/file-tree"
@@ -81,7 +82,7 @@ export function FileTree({
   const expandedDirs = controlledExpandedDirs ?? internalExpandedDirs
   const [selectedPath, setSelectedPath] = useState<string | undefined>()
   const [openingFilePath, setOpeningFilePath] = useState<string | null>(null)
-  const isStreaming = useChatStore((s) => (sessionId ? (s.isStreaming[sessionId] ?? false) : false))
+  const isStreaming = useSessionState(sessionId, (s) => s.isStreaming)
   const queryClient = useQueryClient()
   const prevStreamingRef = useRef(isStreaming)
 
@@ -619,7 +620,7 @@ function FileNode({
       let path = entry.path
       if (!path.startsWith("/")) {
         const workspacePath =
-          useSessionStore.getState().sessions.find((session) => session.id === sessionId)?.workspace_path
+          findCachedSession(sessionId)?.workspace_path
           ?? (await sessionsApi.getSession(sessionId)).workspace_path
         if (!workspacePath?.startsWith("/")) {
           throw new Error("无法获取文件的绝对路径")

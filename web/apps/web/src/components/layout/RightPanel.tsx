@@ -5,8 +5,10 @@ import {
   getSocket,
   readStoredRightTab,
   rememberRightTab,
-  useChatStore,
+  sendSessionMessage,
   useCheckSkillFile,
+  useSessionDetail,
+  useSessionState,
   useSessionStore,
   useSkills,
   useUiStore,
@@ -76,8 +78,6 @@ export interface ExtraTab {
   label: string
   render: () => ReactNode
 }
-
-const EMPTY_MESSAGES: never[] = []
 
 /** app-mirror-running 探测查询下一次轮询间隔（毫秒），false 表示停止轮询。
  * 抽成纯函数单独导出，方便脱离组件渲染和真实定时器直接做单元测试——组件里
@@ -372,9 +372,7 @@ export function RightPanel({
 } = {}) {
   const globalActiveSessionId = useSessionStore((state) => state.activeSessionId)
   const activeSessionId = sessionId === undefined ? globalActiveSessionId : sessionId
-  const solutionId = useSessionStore(
-    (state) => state.sessions.find((s) => s.id === activeSessionId)?.solution_id,
-  )
+  const solutionId = useSessionDetail(activeSessionId)?.solution_id
   const isAppDev = solutionId === "app-dev"
 
   const storeTab = useUiStore((state) => state.activeRightTab)
@@ -428,9 +426,7 @@ export function RightPanel({
   const activeIndex = useUiStore((state) => state.activeArtifactIndex)
   const setRightPanelCollapsed = useUiStore((state) => state.setRightPanelCollapsed)
   const { exists: hasSkillTest, refetch: refetchSkillFile } = useCheckSkillFile(activeSessionId)
-  const isStreaming = useChatStore(
-    (state) => (activeSessionId ? state.isStreaming[activeSessionId] : false) ?? false,
-  )
+  const isStreaming = useSessionState(activeSessionId, (state) => state.isStreaming)
   const hasExtraTabs = (extraTabs?.length ?? 0) > 0
   const appDevBoardTabId = showAppDevBoard
     ? "vibe-board"
@@ -588,9 +584,7 @@ export function RightPanel({
   }, [isStreaming, refetchAppMirrorRunning, queryClient, appMirrorRunningQueryKey, appMirrorBackoff])
 
   // Check if there are planning messages to decide whether to show the "规划" tab
-  const messages = useChatStore(
-    (state) => (activeSessionId ? state.messages[activeSessionId] : null) ?? EMPTY_MESSAGES,
-  )
+  const messages = useSessionState(activeSessionId, (state) => state.messages)
   const planMessages = useMemo(() => extractLatestPlanMessages(messages), [messages])
   const hasPlan = planMessages.length > 0
   // 「AI 正在使用电脑」只在智能体真的开过沙盒里的浏览器之后才出现。判定直接读
@@ -956,7 +950,7 @@ export function RightPanel({
             // 明确带"应用市场"字样,不要再用"发布此应用"这类容易被当成"上线"的
             // 措辞——deploy skill 的触发词里也有"发布",两个 skill 靠这几个字
             // 区分意图,消息本身必须消歧,不能指望模型每次都猜对。
-            getSocket().send(
+            void sendSessionMessage(
               activeSessionId,
               buildMessageContent("把当前这个应用发布到应用市场，让其他用户也能发现和安装", []),
               "executing",
@@ -1084,12 +1078,16 @@ export function RightPanel({
 }
 
 function PlanPanel({ sessionId }: { sessionId: string }) {
-  const messages = useChatStore((state) => state.messages[sessionId] ?? EMPTY_MESSAGES)
-  const sessionStatus = useSessionStore(
-    (state) => state.sessions.find((session) => session.id === sessionId)?.status,
-  )
-  const mode = useSessionStore((state) => state.modes[sessionId] ?? "planning")
-  const isStreaming = useChatStore((state) => state.isStreaming[sessionId] ?? false)
+  const messages = useSessionState(sessionId, (state) => state.messages)
+  // 运行状态以会话实例为准，实例还没收到状态时退回详情缓存里的值。
+  const liveStatus = useSessionState(sessionId, (state) => state.status)
+  const detailStatus = useSessionDetail(sessionId)?.status
+  const sessionStatus = liveStatus ?? detailStatus
+  // 规划面板在没有任何模式信息时按「规划」展示，所以不用 useSessionMode（它默认 executing）。
+  const modeOverride = useSessionStore((state) => state.modeOverrides[sessionId])
+  const serverMode = useSessionState(sessionId, (state) => state.mode)
+  const mode = modeOverride ?? serverMode ?? "planning"
+  const isStreaming = useSessionState(sessionId, (state) => state.isStreaming)
   const { data: allSkills } = useSkills()
 
   const planMessages = useMemo(() => extractLatestPlanMessages(messages), [messages])
@@ -1099,7 +1097,7 @@ function PlanPanel({ sessionId }: { sessionId: string }) {
   )
   const onAnswer = useCallback(
     (message: string, toolCallId: string, answerData: AskUserAnswerData) => {
-      getSocket().send(sessionId, message, mode, { tool_call_id: toolCallId, ...answerData })
+      void sendSessionMessage(sessionId, message, mode, { tool_call_id: toolCallId, ...answerData })
     },
     [mode, sessionId],
   )

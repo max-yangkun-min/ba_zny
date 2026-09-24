@@ -20,11 +20,18 @@ export type {
 export { SDK_NAME, SDK_VERSION } from "./version"
 
 // ============================== 实时会话 ==============================
-export { AgentSession } from "./session/agent-session"
+export { AgentSession, sessionStatusFromChatEnd } from "./session/agent-session"
 export type { AttachAppOptions, SendOptions } from "./session/agent-session"
 export { AgentSessionError } from "./session/errors"
 export { SessionHub } from "./session/hub"
-export type { SessionConnectOptions } from "./session/hub"
+export type { SessionConnectOptions, SessionHubEvents, SessionHubOptions } from "./session/hub"
+export type { ChatEndPayload, SessionDetailSnapshot } from "./session/agent-session"
+export {
+  isWorkflowRunToolName,
+  workflowEntriesFromOutput,
+  workflowNameFromArguments,
+} from "./session/workflow"
+export type { WorkflowRunEntry, WorkflowRunState } from "./session/workflow"
 export type { AgentSessionEvents, AgentSessionEventName } from "./session/events"
 export { isMcpAppData } from "./schemas/mcp-app"
 export type {
@@ -44,7 +51,11 @@ export type {
   SolutionDefinition,
 } from "./session/definition"
 export {
+  applyTurnPatch,
   createInitialSessionState,
+  parentForkToolCallIdFromTurn,
+  upsertTurn,
+  withTurns,
   reconcileHistoricalUserTurns,
   reconcileOptimisticUserTurns,
   toReplaySnapshot,

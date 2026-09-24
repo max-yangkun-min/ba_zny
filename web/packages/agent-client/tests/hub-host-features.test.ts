@@ -1,0 +1,520 @@
+/**
+ * 宿主（内置 Web）切到 AgentSession 时补齐的能力：原生运行时的投影规则、排队中断的 chat:end、
+ * 经验引用保留、token 订阅偏好、状态订阅与 Hub 级事件、历史指令开关。
+ * 这些行为此前只在内置 Web 旧运行时里有，用例从它的 event-bridge 测试移过来。
+ */
+import { describe, expect, it, vi } from "vitest"
+import { BladeClient } from "../src/blade-client"
+import type { TurnProjection } from "../src/schemas/projection"
+import type { SessionDetailSnapshot } from "../src/session/agent-session"
+import { SessionHub } from "../src/session/hub"
+import { createInitialSessionState, upsertTurn, withTurns } from "../src/session/state"
+import { makeTurn, textBlock } from "./factories"
+
+type AnyHandler = (...args: unknown[]) => void
+
+class FakeSocket {
+  connected = false
+  active = false
+  emitted: Array<{ event: string; data: unknown }> = []
+  ackResponses: Record<string, Record<string, unknown>> = {
+    "session:subscribe": { ok: true, is_running: false },
+    "chat:send": { status: "accepted" },
+    "chat:stop": { status: "idle" },
+  }
+  private handlers = new Map<string, Set<AnyHandler>>()
+  readonly io = { on: (_event: string, _fn: AnyHandler) => undefined }
+
+  on(event: string, fn: AnyHandler): void {
+    let set = this.handlers.get(event)
+    if (!set) {
+      set = new Set()
+      this.handlers.set(event, set)
+    }
+    set.add(fn)
+  }
+
+  emit(event: string, data?: unknown): void {
+    this.emitted.push({ event, data })
+  }
+
+  timeout(_ms: number) {
+    return {
+      emit: (event: string, data: unknown, cb: (err: Error | null, response?: Record<string, unknown>) => void) => {
+        this.emitted.push({ event, data })
+        const response = this.ackResponses[event] ?? {}
+        queueMicrotask(() => cb(null, response))
+      },
+    }
+  }
+
+  connect(): void {
+    if (this.connected) return
+    this.connected = true
+    this.fire("connect")
+  }
+
+  disconnect(): void {
+    this.connected = false
+  }
+
+  fire(event: string, ...args: unknown[]): void {
+    for (const fn of [...(this.handlers.get(event) ?? [])]) fn(...args)
+  }
+
+  subscribes(sessionId: string) {
+    return this.emitted.filter(
+      (entry) =>
+        entry.event === "session:subscribe" &&
+        (entry.data as { session_id?: string }).session_id === sessionId,
+    )
+  }
+}
+
+function makeClient(
+  socket: FakeSocket,
+  options: { turns?: TurnProjection[]; detail?: SessionDetailSnapshot } = {},
+) {
+  const getSessionTurnsPage = vi.fn(async () => ({
+    turns: options.turns ?? [],
+    nextBefore: null,
+    currentMode: "executing" as const,
+  }))
+  const getSessionTurnCommands = vi.fn(async () => [])
+  const getSession = vi.fn(async () => options.detail ?? {})
+  const client = {
+    options: { baseUrl: "http://test.local" },
+    requestCommand: BladeClient.prototype.requestCommand,
+    socket: () => socket,
+    sessions: { getSessionTurnsPage, getSessionTurnCommands, getSession },
+  } as unknown as BladeClient
+  return { client, getSessionTurnsPage, getSessionTurnCommands, getSession }
+}
+
+async function settle() {
+  for (let index = 0; index < 3; index += 1) await new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+describe("原生运行时", () => {
+  it("丢掉用户发言之前宣告的空 assistant 回合，有内容后照常显示", async () => {
+    const socket = new FakeSocket()
+    const { client } = makeClient(socket, { detail: { runtime_type: "native" } })
+    const session = await new SessionHub(client).connect("native-1")
+
+    socket.fire("turn:events", {
+      session_id: "native-1",
+      events: [{ type: "loop:turn", payload: { loop_name: "root", turn: 1, turn_id: "t-native" } }],
+    }, () => undefined)
+    expect(session.getState().turns.filter((turn) => turn.role === "assistant")).toEqual([])
+
+    socket.fire("turn:events", {
+      session_id: "native-1",
+      events: [{ type: "llm:content:delta", payload: { loop_name: "root", content: "你好" } }],
+    }, () => undefined)
+    expect(session.getState().messages.map((message) => message.content)).toContain("你好")
+  })
+
+  it("非原生会话保留空的流式回合（由列表自己的占位规则处理）", async () => {
+    const socket = new FakeSocket()
+    const { client } = makeClient(socket, { detail: { runtime_type: "sandbox" } })
+    const session = await new SessionHub(client).connect("sandbox-1")
+    socket.fire("turn:events", {
+      session_id: "sandbox-1",
+      events: [{ type: "loop:turn", payload: { loop_name: "root", turn: 1, turn_id: "t-sandbox" } }],
+    }, () => undefined)
+    expect(session.getState().turns.map((turn) => turn.turn_id)).toContain("t-sandbox")
+  })
+
+  it("chat:end 只在投影里收尾，不回拉历史", async () => {
+    const socket = new FakeSocket()
+    const { client, getSessionTurnsPage } = makeClient(socket, { detail: { runtime_type: "native" } })
+    const session = await new SessionHub(client).connect("native-2")
+    socket.fire("chat:start", { session_id: "native-2" })
+    socket.fire("turn:events", {
+      session_id: "native-2",
+      events: [
+        { type: "loop:turn", payload: { loop_name: "root", turn: 1, turn_id: "t-n2" } },
+        { type: "llm:content:delta", payload: { loop_name: "root", content: "处理中" } },
+      ],
+    }, () => undefined)
+    const callsBeforeEnd = getSessionTurnsPage.mock.calls.length
+
+    socket.fire("chat:end", { session_id: "native-2", status: "completed" })
+    await settle()
+
+    expect(getSessionTurnsPage.mock.calls.length).toBe(callsBeforeEnd)
+    expect(session.getState().isStreaming).toBe(false)
+    expect(session.getState().turns.some((turn) => turn.status === "streaming")).toBe(false)
+  })
+})
+
+describe("排队中断的 chat:end", () => {
+  it("撤回被取消的乐观发言并结束运行", async () => {
+    const socket = new FakeSocket()
+    socket.ackResponses["chat:send"] = { status: "accepted" }
+    const { client } = makeClient(socket)
+    const session = await new SessionHub(client).connect("queued-1")
+    await session.send("第一条")
+    const optimistic = session.getState().turns.find((turn) => turn.turn_id.startsWith("local-user-"))
+    expect(optimistic).toBeDefined()
+    const requestId = optimistic!.turn_id.slice("local-user-".length)
+
+    socket.fire("chat:end", {
+      session_id: "queued-1",
+      status: "interrupted",
+      queued: true,
+      cancelled_client_request_ids: [requestId],
+    })
+
+    expect(session.getState().turns.some((turn) => turn.turn_id.startsWith("local-user-"))).toBe(false)
+    expect(session.getState().isStreaming).toBe(false)
+    expect(session.getState().status).toBe("interrupted")
+  })
+
+  it("在途发送不在取消列表里时，只撤回列表里的发言，不收尾当前运行", async () => {
+    const socket = new FakeSocket()
+    const { client } = makeClient(socket)
+    const session = await new SessionHub(client).connect("queued-2")
+    await session.send("新的一条")
+    expect(session.getState().isStreaming).toBe(true)
+
+    socket.fire("chat:end", {
+      session_id: "queued-2",
+      status: "interrupted",
+      queued: true,
+      cancelled_client_request_ids: ["older-request"],
+    })
+
+    expect(session.getState().isStreaming).toBe(true)
+    expect(session.getState().turns.some((turn) => turn.turn_id.startsWith("local-user-"))).toBe(true)
+  })
+
+  it("过期的排队回滚不作为运行结束广播给 Hub 级监听方", async () => {
+    const socket = new FakeSocket()
+    const hub = new SessionHub(makeClient(socket).client)
+    const session = await hub.connect("queued-3")
+    const ended = vi.fn()
+    hub.on("runEnded", ended)
+    await session.send("新的一条")
+
+    socket.fire("chat:end", {
+      session_id: "queued-3",
+      status: "interrupted",
+      queued: true,
+      cancelled_client_request_ids: ["older-request"],
+    })
+    expect(ended).not.toHaveBeenCalled()
+
+    socket.fire("chat:end", { session_id: "queued-3", status: "completed" })
+    expect(ended).toHaveBeenCalledOnce()
+  })
+})
+
+describe("经验引用保留", () => {
+  it("完成投影和历史同步缺少字段时保留已收到的经验引用", () => {
+    const memoryRefs = [{ id: 7, content_preview: "保留这条经验", skill_name: "报告分析" }]
+    const streaming = makeTurn({
+      turn_id: "memory-turn",
+      status: "streaming",
+      blocks: [textBlock("回答")],
+      memory_refs: memoryRefs,
+    })
+    const completed = { ...streaming, status: "completed" as const, memory_refs: null }
+    let state = withTurns(createInitialSessionState("memory"), [streaming])
+    state = upsertTurn(state, completed)
+    expect(state.turns[0].memory_refs).toEqual(memoryRefs)
+    state = withTurns(state, [completed])
+    expect(state.turns[0].memory_refs).toEqual(memoryRefs)
+  })
+})
+
+describe("token 订阅偏好（精简模式）", () => {
+  const tokensOf = (socket: FakeSocket, sessionId: string) =>
+    socket.subscribes(sessionId).map((entry) => (entry.data as { internal_stream_tokens?: boolean }).internal_stream_tokens)
+
+  it("没设置时订阅不带字段；设置后空闲会话立即按新偏好重订阅", async () => {
+    const socket = new FakeSocket()
+    const hub = new SessionHub(makeClient(socket).client)
+    await hub.connect("lite-1")
+    expect(tokensOf(socket, "lite-1")).toEqual([undefined])
+
+    hub.setStreamTokens(false)
+    await settle()
+    expect(tokensOf(socket, "lite-1")).toEqual([undefined, false])
+
+    await hub.connect("lite-2")
+    expect(tokensOf(socket, "lite-2")).toEqual([false])
+  })
+
+  it("运行中不切换，这一轮结束后再重订阅", async () => {
+    const socket = new FakeSocket()
+    const hub = new SessionHub(makeClient(socket).client)
+    hub.setStreamTokens(true)
+    const session = await hub.connect("lite-3")
+    socket.fire("chat:start", { session_id: "lite-3" })
+    expect(session.getState().isStreaming).toBe(true)
+
+    hub.setStreamTokens(false)
+    await settle()
+    expect(tokensOf(socket, "lite-3")).toEqual([true])
+
+    // 运行中换到新会话：新会话直接用用户最新的偏好，不等旧会话这一轮结束
+    await hub.connect("lite-4")
+    expect(tokensOf(socket, "lite-4")).toEqual([false])
+
+    socket.fire("chat:end", { session_id: "lite-3", status: "completed" })
+    await settle()
+    expect(tokensOf(socket, "lite-3")).toEqual([true, false])
+  })
+})
+
+describe("状态订阅与 Hub 级事件", () => {
+  it("没有会话实例的状态订阅也能收到运行结束，重连后批量补回订阅", async () => {
+    const socket = new FakeSocket()
+    const hub = new SessionHub(makeClient(socket).client)
+    const ended = vi.fn()
+    hub.on("runEnded", ended)
+    const release = hub.watchStatus("bg-1")
+    hub.watchStatus("bg-2")
+
+    expect(socket.emitted).toContainEqual({
+      event: "session:subscribe",
+      data: { session_id: "bg-1", mode: "status" },
+    })
+    socket.fire("chat:end", { session_id: "bg-1", status: "completed", chat_run_id: "run-1" })
+    expect(ended).toHaveBeenCalledWith({
+      sessionId: "bg-1",
+      status: "completed",
+      queued: false,
+      replayed: false,
+      chatRunId: "run-1",
+    })
+
+    release()
+    expect(socket.emitted.at(-1)).toEqual({ event: "session:unsubscribe", data: { session_id: "bg-1" } })
+
+    socket.disconnect()
+    socket.fire("disconnect")
+    socket.emitted = []
+    socket.connect()
+    expect(socket.emitted).toContainEqual({ event: "session:subscribe", data: { session_id: "bg-2", mode: "status" } })
+  })
+
+  it("完整订阅的会话释放后，若仍有状态订阅则补回状态房间", async () => {
+    const socket = new FakeSocket()
+    const hub = new SessionHub(makeClient(socket).client)
+    const session = await hub.connect("both-1")
+    hub.watchStatus("both-1")
+    expect(socket.subscribes("both-1").some((entry) => (entry.data as { mode?: string }).mode === "status")).toBe(false)
+
+    session.dispose()
+    const tail = socket.emitted.slice(-2)
+    expect(tail).toEqual([
+      { event: "session:unsubscribe", data: { session_id: "both-1" } },
+      { event: "session:subscribe", data: { session_id: "both-1", mode: "status" } },
+    ])
+  })
+
+  it("离开会话后再次进入会重新加入完整事件房间", async () => {
+    const socket = new FakeSocket()
+    const hub = new SessionHub(makeClient(socket).client)
+    const first = await hub.connect("again-1")
+    // 离开时降为状态订阅（内置 Web 保留区淘汰的做法）
+    hub.watchStatus("again-1")
+    first.dispose()
+    expect(socket.emitted.at(-1)).toEqual({ event: "session:subscribe", data: { session_id: "again-1", mode: "status" } })
+
+    await hub.connect("again-1")
+    const full = socket.subscribes("again-1").filter((entry) => (entry.data as { mode?: string }).mode === undefined)
+    expect(full).toHaveLength(2)
+    expect(full.every((entry) => (entry.data as { event_format?: string }).event_format === "raw")).toBe(true)
+  })
+
+  it("session:updated 与运行开始 / 出错都以 Hub 级事件送出，并照常路由给会话实例", async () => {
+    const socket = new FakeSocket()
+    const hub = new SessionHub(makeClient(socket).client)
+    const session = await hub.connect("meta-1")
+    const events: string[] = []
+    hub.on("runStarted", (event) => events.push(`start:${event.sessionId}`))
+    hub.on("runError", (event) => events.push(`error:${event.sessionId}:${event.message}`))
+    hub.on("sessionUpdated", (event) => events.push(`updated:${event.sessionId}:${String(event.data.intent)}`))
+
+    socket.fire("chat:start", { session_id: "meta-1" })
+    socket.fire("session:updated", { session_id: "meta-1", intent: "改名" })
+    socket.fire("system:error", { session_id: "meta-1", message: "出错了" })
+
+    expect(events).toEqual(["start:meta-1", "updated:meta-1:改名", "error:meta-1:出错了"])
+    expect(session.getState().status).toBe("failed")
+  })
+})
+
+describe("Hub 配置", () => {
+  it("关掉历史指令恢复后进入会话不再请求指令", async () => {
+    const socket = new FakeSocket()
+    const { client, getSessionTurnCommands } = makeClient(socket)
+    const hub = new SessionHub(client)
+    hub.configure({ restoreHistoricalCommands: false })
+    await hub.connect("cmd-1")
+    await settle()
+    expect(getSessionTurnCommands).not.toHaveBeenCalled()
+  })
+
+  it("会话详情走宿主注入的取数：进入会话可复用缓存，重连必须取最新", async () => {
+    const socket = new FakeSocket()
+    const { client, getSession } = makeClient(socket)
+    const hub = new SessionHub(client)
+    const fetchSessionInfo = vi.fn(async () => ({ status: "completed" as const }))
+    hub.configure({ fetchSessionInfo })
+    await hub.connect("detail-1")
+    expect(fetchSessionInfo).toHaveBeenCalledWith("detail-1", { fresh: false })
+
+    socket.disconnect()
+    socket.fire("disconnect")
+    socket.connect()
+    await settle()
+    expect(fetchSessionInfo).toHaveBeenLastCalledWith("detail-1", { fresh: true })
+    expect(getSession).not.toHaveBeenCalled()
+  })
+
+  it("只为产品事件要过连接的 Hub 在 socket 被替换后也会重连", () => {
+    const first = new FakeSocket()
+    const second = new FakeSocket()
+    let current = first
+    const client = { ...makeClient(first).client, socket: () => current } as unknown as BladeClient
+    const hub = new SessionHub(client)
+    hub.ensureConnected()
+    expect(first.connected).toBe(true)
+    current = second
+    hub._handleSocketReplaced()
+    expect(second.connected).toBe(true)
+  })
+
+  it("连接门控：扣住期间不连，放开后连一次", () => {
+    const socket = new FakeSocket()
+    const connect = vi.spyOn(socket, "connect")
+    const hub = new SessionHub(makeClient(socket).client)
+    hub.holdConnection()
+    hub.ensureConnected()
+    hub.ensureConnected()
+    expect(connect).not.toHaveBeenCalled()
+    hub.releaseConnection()
+    expect(connect).toHaveBeenCalledTimes(1)
+    expect(hub.getConnection()).toBe("connected")
+  })
+})
+
+describe("历史修订号", () => {
+  it("权威窗口提交递增 historyRevision，rewind 递增 timelineRevision", async () => {
+    const socket = new FakeSocket()
+    const turns = [makeTurn({ turn_id: "h-1", blocks: [textBlock("你好")] })]
+    const session = await new SessionHub(makeClient(socket, { turns }).client).connect("rev-1")
+    expect(session.getState().historyRevision).toBe(1)
+    expect(session.getState().timelineRevision).toBe(0)
+
+    socket.fire("session:rewind", { session_id: "rev-1", checkpoint_id: "cp-1" })
+    await settle()
+    expect(session.getState().timelineRevision).toBe(1)
+    expect(session.getState().historyRevision).toBe(2)
+  })
+
+  it("turnUpdated 区分实时更新与订阅回放", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket).client).connect("turn-events-1")
+    const sources: string[] = []
+    session.on("turnUpdated", (event) => sources.push(`${event.turn.turn_id}:${event.source}`))
+    socket.fire("turn:events", {
+      session_id: "turn-events-1",
+      events: [{ type: "loop:turn", payload: { loop_name: "root", turn: 1, turn_id: "t-live" } }],
+    }, () => undefined)
+    expect(sources).toEqual(["t-live:live"])
+  })
+})
+
+describe("历史重载后校准运行状态", () => {
+  it("rewind 等改写后重载历史，服务端说已空闲时清掉残留的运行中，且不要求重发终态", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket).client).connect("reload-1")
+    socket.fire("chat:start", { session_id: "reload-1" })
+    expect(session.getState().isStreaming).toBe(true)
+
+    socket.ackResponses["session:subscribe"] = { ok: true, is_running: false }
+    await session.reloadHistory()
+    await settle()
+
+    expect(session.getState().isStreaming).toBe(false)
+    const last = socket.subscribes("reload-1").at(-1)?.data as { resume?: boolean }
+    expect(last.resume).toBeUndefined()
+    expect(session.getState().timelineRevision).toBe(1)
+  })
+})
+
+describe("进入会话时先确定运行时类型", () => {
+  it("原生会话订阅回放里的终态也只在投影里收尾，不回拉历史；详情只请求一次", async () => {
+    const socket = new FakeSocket()
+    const { client, getSessionTurnsPage, getSession } = makeClient(socket, { detail: { runtime_type: "native" } })
+    socket.ackResponses["session:subscribe"] = { ok: true, is_running: false }
+    const original = socket.timeout.bind(socket)
+    socket.timeout = (ms: number) => {
+      const inner = original(ms)
+      return {
+        emit: (event: string, data: unknown, cb: (err: Error | null, response?: Record<string, unknown>) => void) => {
+          if (event === "session:subscribe") {
+            // 服务端重发当前运行的缓冲：原生会话的 provider 条目 + 终态
+            socket.fire("turn:events", {
+              session_id: "native-boot",
+              replayed: true,
+              events: [
+                { type: "loop:turn", payload: { loop_name: "root", turn: 1, turn_id: "t-boot" } },
+                { type: "llm:content:delta", payload: { loop_name: "root", content: "条目" } },
+              ],
+            }, () => undefined)
+            // resume 订阅时服务端补发的上一次终态
+            socket.fire("chat:end", { session_id: "native-boot", status: "completed" })
+          }
+          inner.emit(event, data, cb)
+        },
+      }
+    }
+    const session = await new SessionHub(client).connect("native-boot")
+    await settle()
+    expect(getSessionTurnsPage).toHaveBeenCalledTimes(1)
+    expect(getSession).toHaveBeenCalledTimes(1)
+    expect(session.getState().messages.map((message) => message.content)).toContain("条目")
+  })
+})
+
+describe("进入会话时详情偶发失败", () => {
+  it("详情第一次失败时再取一次，仍能在进房间前认出原生会话", async () => {
+    const socket = new FakeSocket()
+    const { client, getSession } = makeClient(socket, { detail: { runtime_type: "native" } })
+    getSession.mockImplementationOnce(async () => {
+      throw new Error("temporary")
+    })
+    const session = await new SessionHub(client).connect("native-retry")
+    socket.fire("turn:events", {
+      session_id: "native-retry",
+      events: [{ type: "loop:turn", payload: { loop_name: "root", turn: 1, turn_id: "t-retry" } }],
+    }, () => undefined)
+    // 原生规则：空的启动回合被丢掉
+    expect(session.getState().turns.some((turn) => turn.turn_id === "t-retry")).toBe(false)
+    expect(getSession).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe("鉴权忙碌重试", () => {
+  it("只有状态订阅、没有完整会话时也按服务端建议重试连接", async () => {
+    vi.useFakeTimers()
+    try {
+      const socket = new FakeSocket()
+      const connect = vi.spyOn(socket, "connect").mockImplementation(() => undefined)
+      const hub = new SessionHub(makeClient(socket).client)
+      hub.watchStatus("bg-auth")
+      expect(connect).toHaveBeenCalledTimes(1)
+      socket.fire("connect_error", Object.assign(new Error("auth_busy"), { data: { code: "auth_busy", status: 429, retry_after: 1 } }))
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(connect.mock.calls.length).toBeGreaterThanOrEqual(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

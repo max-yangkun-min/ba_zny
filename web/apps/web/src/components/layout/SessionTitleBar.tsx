@@ -1,6 +1,9 @@
 import {
   apiFetch,
+  patchSessionCaches,
   sessionsApi,
+  useSessionDetail,
+  useSessionMode,
   useSessionStore,
 } from "@/agent"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@blade-hq/ui/composites/tooltip"
@@ -75,46 +78,16 @@ function useSessionRuntimeLabel(
 
 export function SessionTitleBar() {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
-  const session = useSessionStore((state) =>
-    state.sessions.find((item) => item.id === activeSessionId),
-  )
-  const patchSession = useSessionStore((state) => state.patchSession)
-  const mode = useSessionStore((state) =>
-    activeSessionId ? (state.modes[activeSessionId] ?? "executing") : "executing",
-  )
+  // 会话详情缓存里就是 GET /api/sessions/:id 的完整响应，运行时绑定字段（runtime_type / daemon_id /
+  // agent_runtime_id）直接在里面，不需要再为列表行单独补拉一次详情。
+  const session = useSessionDetail(activeSessionId)
+  const mode = useSessionMode(activeSessionId)
   const queryClient = useQueryClient()
   const runtimeLabel = useSessionRuntimeLabel(
     session?.runtime_type,
     session?.daemon_id,
     session?.agent_runtime_id,
   )
-  const needsRuntimeBinding = Boolean(
-    session &&
-      session.runtime_type !== "sandbox" &&
-      (!session.runtime_type ||
-        !session.daemon_id ||
-        (session.runtime_type === "native" && !session.agent_runtime_id)),
-  )
-  const sessionDetailQuery = useQuery({
-    queryKey: ["session-runtime-binding", activeSessionId],
-    queryFn: () => sessionsApi.getSession(activeSessionId!),
-    enabled: Boolean(activeSessionId && needsRuntimeBinding),
-    retry: false,
-    staleTime: 30_000,
-  })
-
-  useEffect(() => {
-    const detail = sessionDetailQuery.data
-    if (!detail || !activeSessionId || detail.id !== activeSessionId) return
-    patchSession(activeSessionId, {
-      runtime_type: detail.runtime_type,
-      daemon_id: detail.daemon_id,
-      agent_runtime_id: detail.agent_runtime_id,
-      workspace_path: detail.workspace_path,
-      updated_at: detail.updated_at,
-    })
-  }, [activeSessionId, patchSession, sessionDetailQuery.data])
-
   const runtimeLabelText = runtimeLabel
     ? `${runtimeLabel.computerName}.${runtimeLabel.agentName}${runtimeLabel.status ? `（${runtimeLabel.status}）` : ""}`
     : ""
@@ -160,7 +133,7 @@ export function SessionTitleBar() {
     setTitleSaving(true)
     try {
       const updated = await sessionsApi.updateSession(savedSessionId, { intent: next })
-      patchSession(savedSessionId, {
+      patchSessionCaches(savedSessionId, {
         intent: updated.intent,
         updated_at: updated.updated_at,
       })
@@ -176,7 +149,7 @@ export function SessionTitleBar() {
         setTitleSaving(false)
       }
     }
-  }, [cancelEditTitle, patchSession, queryClient, session, titleDraft, titleSaving])
+  }, [cancelEditTitle, queryClient, session, titleDraft, titleSaving])
 
   useEffect(() => {
     if (!editingTitle) return

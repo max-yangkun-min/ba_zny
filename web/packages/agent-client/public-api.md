@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 250 个公开声明。
+共 264 个公开声明。
 
 ## `acceptedPostChatFollowupCompletesLatestRun` (function)
 
@@ -64,6 +64,7 @@ turn_id: string
 description: string
 status: "running" | "done" | "error" | "cancelled" | "awaiting_answer"
 toolCallId: string
+workflowRunId: string | undefined
 ```
 
 ## `AgentSession` (class)
@@ -93,6 +94,8 @@ on: <K extends keyof AgentSessionEvents>(name: K, handler: (event: AgentSessionE
 onCommand: (action: string, handler: CommandHandler) => () => void
 queueMessage: (content: string) => Promise<QueueOperationResult>
 refreshQueue: () => Promise<QueueOperationResult>
+refreshRunningState: () => Promise<void>
+reloadHistory: () => Promise<boolean>
 reorderQueuedMessages: (expectedRevision: number, orderedIds: string[]) => Promise<QueueOperationResult>
 resumeQueue: () => Promise<QueueOperationResult>
 send: (content: MessageContent, options?: SendOptions) => Promise<boolean>
@@ -140,7 +143,8 @@ taskListUpdated: { tasks: unknown[]; }
 toolCall: { toolCall: ToolCallInfo; turn: TurnProjection; }
 toolPreview: { sourcePath?: string; toolCallId: string; type: "resource-html" | "resource-uri" | "resource-file"; content: string; title: string; mcpApp?: McpAppData; }
 toolResult: { toolCall: ToolCallInfo; turn: TurnProjection; source: "live" | "bootstrap_replay" | "reconnect_replay"; }
-workspaceChanged: { filePath?: string; paths?: string[]; }
+turnUpdated: { turn: TurnProjection; source: "live" | "bootstrap_replay" | "reconnect_replay"; }
+workspaceChanged: { filePath?: string; paths?: string[]; workspacePath?: string; }
 ```
 
 ## `AppCliAttachment` (interface)
@@ -158,6 +162,12 @@ command: string
 filename: string | undefined
 runtime: "python" | "executable"
 source: string | Blob | URL
+```
+
+## `applyTurnPatch` (function)
+
+```ts
+applyTurnPatch: (state: SessionState, patch: PatchEnvelope) => SessionState
 ```
 
 ## `ArchivedFileInfo` (interface)
@@ -362,6 +372,15 @@ canToggleComputer: (computer: SessionComputer) => boolean
 ```ts
 duration_ms: number
 status: string
+```
+
+## `ChatEndPayload` (interface)
+
+```ts
+cancelled_client_request_ids: unknown
+pause_tool_data: Record<string, unknown> | undefined
+queued: boolean | undefined
+status: string | undefined
 ```
 
 ## `chatErrorForDisplay` (function)
@@ -953,6 +972,12 @@ isSessionQueueSnapshot: (value: unknown) => value is SessionQueueSnapshot
 isToolUiCard: (value: unknown) => value is ToolUiCard
 ```
 
+## `isWorkflowRunToolName` (function)
+
+```ts
+isWorkflowRunToolName: (name: string) => boolean
+```
+
 ## `latestPostChatFollowup` (function)
 
 ```ts
@@ -1139,6 +1164,12 @@ items: SessionInfo[]
 limit: number
 offset: number
 total: number
+```
+
+## `parentForkToolCallIdFromTurn` (function)
+
+```ts
+parentForkToolCallIdFromTurn: (turn: TurnProjection) => string | null
 ```
 
 ## `ParsedTextAttachment` (interface)
@@ -1523,6 +1554,7 @@ kbIds: number[] | undefined
 mode: string | undefined
 model: string | undefined
 queueWhenRunning: boolean | undefined
+reasoningLevel: string | undefined
 replayDecision: "keep_replay" | "continue_replay" | undefined
 thinkingOverride: boolean | undefined
 whatif: { from_step: number; quotes: Array<Record<string, unknown>>; deprecate_entry_ids: string[]; } | undefined
@@ -1632,6 +1664,15 @@ viewer_role: "owner" | "viewer" | undefined
 workspace_path: string | null | undefined
 ```
 
+## `SessionDetailSnapshot` (interface)
+
+```ts
+replay_state: ReplayState | null | undefined
+runtime_type: string | null | undefined
+status: "completed" | "failed" | "interrupted" | "running" | "created" | "waiting_for_input" | undefined
+viewer_role: "owner" | "viewer" | undefined
+```
+
 ## `SessionHistory` (interface)
 
 ```ts
@@ -1646,13 +1687,36 @@ tools_tokens: number | null | undefined
 ## `SessionHub` (class)
 
 ```ts
+configure: (options: Partial<SessionHubOptions>) => void
 connect: (sessionId: string, options?: SessionConnectOptions) => Promise<AgentSession>
 disconnect: () => void
 disposeAll: () => void
+ensureConnected: () => void
 getConnection: () => ConnectionStatus
+holdConnection: () => void
+on: <K extends keyof SessionHubEvents>(name: K, handler: (event: SessionHubEvents[K]) => void) => () => void
 onConnectionChange: (listener: (status: ConnectionStatus) => void) => () => void
 peek: (sessionId: string) => AgentSession | undefined
 reconnect: () => void
+releaseConnection: (options?: { connect?: boolean; }) => void
+setStreamTokens: (enabled: boolean) => void
+watchStatus: (sessionId: string) => () => void
+```
+
+## `SessionHubEvents` (interface)
+
+```ts
+runEnded: { sessionId: string; status?: string; queued: boolean; replayed: boolean; chatRunId?: string; }
+runError: { sessionId: string; message: string; code?: string; }
+runStarted: { sessionId: string; }
+sessionUpdated: { sessionId: string; data: Record<string, unknown>; }
+```
+
+## `SessionHubOptions` (interface)
+
+```ts
+fetchSessionInfo: ((sessionId: string, options: { fresh: boolean; }) => Promise<SessionDetailSnapshot>) | undefined
+restoreHistoricalCommands: boolean
 ```
 
 ## `SessionInfo` (type)
@@ -1901,8 +1965,10 @@ writeFile: (sessionId: string, filePath: string, content: string) => Promise<{ s
 activeCompaction: ActiveCompactionState | null
 agentLoops: Record<string, AgentLoopInfo>
 askAnswers: Record<string, AskUserAnswerData>
+compactionPending: boolean
 connection: ConnectionStatus
 errorMessage: string | null
+historyRevision: number
 isStreaming: boolean
 loadingOlder: boolean
 messages: ChatMessage[]
@@ -1912,8 +1978,10 @@ queue: SessionQueueSnapshot
 replay: ReplaySnapshot | null
 sessionId: string
 status: "completed" | "failed" | "interrupted" | "running" | "created" | "waiting_for_input" | null
+timelineRevision: number
 turns: TurnProjection[]
 viewerRole: "owner" | "viewer" | null
+workflowRuns: Record<string, WorkflowRunState>
 ```
 
 ## `SessionStatus` (type)
@@ -1929,6 +1997,12 @@ SessionStatus = type(
 ```ts
 session_id: string
 status: string
+```
+
+## `sessionStatusFromChatEnd` (function)
+
+```ts
+sessionStatusFromChatEnd: (status: string | undefined) => SessionStatus
 ```
 
 ## `SessionTurnIndex` (interface)
@@ -2341,6 +2415,12 @@ percent: number | undefined
 total: number | undefined
 ```
 
+## `upsertTurn` (function)
+
+```ts
+upsertTurn: (state: SessionState, turn: TurnProjection) => SessionState
+```
+
 ## `userFacingErrorText` (function)
 
 ```ts
@@ -2357,5 +2437,40 @@ id: string
 is_admin: boolean | undefined
 token: string
 username: string
+```
+
+## `withTurns` (function)
+
+```ts
+withTurns: (state: SessionState, turns: TurnProjection[]) => SessionState
+```
+
+## `workflowEntriesFromOutput` (function)
+
+```ts
+workflowEntriesFromOutput: (output: string) => WorkflowRunEntry[]
+```
+
+## `workflowNameFromArguments` (function)
+
+```ts
+workflowNameFromArguments: (argumentsJson: string) => string
+```
+
+## `WorkflowRunEntry` (type)
+
+```ts
+export type WorkflowRunEntry =
+  | { kind: "step"; stepId: string; desc: string; stepKind: string }
+  | { kind: "log"; text: string }
+```
+
+## `WorkflowRunState` (interface)
+
+```ts
+entries: WorkflowRunEntry[]
+name: string
+status: "running" | "done" | "error" | "cancelled"
+toolCallId: string
 ```
 

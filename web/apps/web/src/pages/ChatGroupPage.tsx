@@ -1,5 +1,8 @@
 import {
   chatGroupsApi,
+  deleteSessionEverywhere,
+  patchSessionCaches,
+  pinSessionEverywhere,
   reconcileSidebarSessionPage,
   sessionsApi,
   useSessionStore,
@@ -187,7 +190,7 @@ export function ChatGroupPage() {
     setTitleSavingId(session.id);
     try {
       await sessionsApi.updateSession(session.id, { intent: next });
-      useSessionStore.getState().updateSessionIntent(session.id, next);
+      patchSessionCaches(session.id, { intent: next });
       await queryClient.invalidateQueries({
         queryKey: ["chat-groups", "sessions", groupId],
       });
@@ -202,7 +205,7 @@ export function ChatGroupPage() {
   }
   async function moveSession(session: SessionInfo, targetGroupId: string | null) {
     const updated = await sessionsApi.updateSession(session.id, { chat_group_id: targetGroupId });
-    useSessionStore.getState().patchSession(session.id, updated);
+    patchSessionCaches(session.id, updated);
     await queryClient.invalidateQueries({ queryKey: ["chat-groups", "sessions", groupId] });
     await queryClient.invalidateQueries({ queryKey: ["chat-groups"] });
     await queryClient.invalidateQueries({ queryKey: ["sessions"] });
@@ -325,17 +328,21 @@ export function ChatGroupPage() {
                       onDraftChange={setTitleDraft}
                       onSaveTitle={() => saveSessionTitle(session)}
                       onTogglePin={async () => {
-                        await useSessionStore
-                          .getState()
-                          .pinSession(session.id, !session.is_pinned);
+                        await pinSessionEverywhere(session.id, !session.is_pinned);
                         await queryClient.invalidateQueries({
                           queryKey: ["chat-groups", "sessions", groupId],
                         });
                       }}
                       onConfirmDelete={async (deleteWorkspace) => {
-                        await useSessionStore
-                          .getState()
-                          .deleteSession(session.id, { deleteWorkspace });
+                        await deleteSessionEverywhere(session.id, { deleteWorkspace });
+                        // 旧的 deleteSession 删掉当前会话时会切到下一个会话或清空当前会话；
+                        // 会话缓存版只管数据，界面状态在这里保持（没有全量列表了，从本页已加载的会话里挑）。
+                        const sessionStore = useSessionStore.getState();
+                        if (sessionStore.activeSessionId === session.id) {
+                          const nextId = groupSessions.find((item) => item.id !== session.id)?.id;
+                          if (nextId) sessionStore.setActiveSession(nextId);
+                          else sessionStore.clearActiveSession();
+                        }
                         await queryClient.invalidateQueries({
                           queryKey: ["chat-groups", "sessions", groupId],
                         });

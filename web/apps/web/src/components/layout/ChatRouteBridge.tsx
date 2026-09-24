@@ -1,7 +1,8 @@
 import {
   apiFetchText,
-  getSocket,
-  sessionsApi,
+  fetchSessionDetail,
+  findCachedSession,
+  sendSessionMessage,
   useConnectionStore,
   useSessionStore,
   useUiBridgeStore,
@@ -46,8 +47,7 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, re
     if (connectionPromptsInFlight.has(requestKey)) return
     connectionPromptsInFlight.add(requestKey)
 
-    void getSocket()
-      .send(sessionId, getConnectionPrompt(provider), "executing")
+    void sendSessionMessage(sessionId, getConnectionPrompt(provider), "executing")
       .then((accepted) => {
         if (!accepted) return
         const currentUrl = new URL(window.location.href)
@@ -86,7 +86,8 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, re
         return true
       }
 
-      const existingSession = sessionStore.sessions.find((session) => session.id === sessionId)
+      // 已加载的列表行或详情缓存里有这个会话（例如刚新建、从侧栏点进来）就不再请求详情。
+      const existingSession = findCachedSession(sessionId)
       if (routeSolutionSession(existingSession?.solution_id)) {
         return
       }
@@ -94,15 +95,12 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, re
 
       if (!hasSession) {
         try {
-          const sessionDetail = await sessionsApi.getSession(sessionId)
+          // 取到的详情写进会话缓存；随后 setActiveSession 触发的会话 bootstrap 复用这一份，不再重复请求。
+          const sessionDetail = await fetchSessionDetail(sessionId)
           if (sessionDetail && !cancelled) {
             if (routeSolutionSession(sessionDetail.solution_id)) {
               return
             }
-            // 服务端读到的既有会话：不是新建，历史要正常加载并显示加载态
-            useSessionStore.getState().registerCreatedSession(sessionDetail, undefined, {
-              fresh: false,
-            })
             hasSession = true
           }
         } catch {

@@ -1,4 +1,4 @@
-import type { useChatStore } from "@/agent"
+import type { ChatMessage } from "@/agent"
 import { eliteDesignStudioPath, isEliteDesignSession } from "@/lib/design-sessions"
 import type { CSSProperties } from "react"
 import type {
@@ -194,7 +194,7 @@ export const CARD_BORDER_CLASS: Record<BoardTaskStatus, string> = {
   archive: "border-border bg-muted text-[hsl(var(--swf-disabled-foreground))]",
 }
 
-type ChatMessages = ReturnType<typeof useChatStore.getState>["messages"][string]
+type ChatMessages = ChatMessage[]
 
 function parseRecord(value: string | null | undefined): Record<string, unknown> | null {
   if (!value) return null

@@ -10,14 +10,15 @@ const mocks = vi.hoisted(() => ({
   markHopNavigation: vi.fn(),
   sessionStore: {
     activeSessionId: "first",
-    sessions: [{ id: "second", solution_id: "app-dev" }],
   },
+  cachedSessions: [{ id: "second", solution_id: "app-dev" }],
 }))
 
 vi.mock("@/agent", () => ({
   apiFetchText: vi.fn().mockRejectedValue(new Error("no preview")),
-  getSocket: vi.fn(),
-  sessionsApi: {},
+  fetchSessionDetail: vi.fn(),
+  findCachedSession: (sessionId: string) => mocks.cachedSessions.find((session) => session.id === sessionId),
+  sendSessionMessage: vi.fn(),
   useConnectionStore: () => "disconnected",
   useSessionStore: Object.assign(
     (selector: (state: typeof mocks.sessionStore) => unknown) => selector(mocks.sessionStore),

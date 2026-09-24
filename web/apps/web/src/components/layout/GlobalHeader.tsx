@@ -1,8 +1,11 @@
 import {
+  patchSessionCaches,
   sessionsApi,
   useAuthStore,
   useConnectionStore,
   useRuntimeFeaturesStore,
+  useSessionDetail,
+  useSessionMode,
   useSessionStore,
 } from "@/agent"
 import { resolveAppScene } from "@/lib/app-scene"
@@ -22,13 +25,8 @@ import { SessionGroupBreadcrumb } from "./SessionGroupBreadcrumb"
 
 export function GlobalHeader() {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
-  const session = useSessionStore((state) =>
-    state.sessions.find((item) => item.id === activeSessionId),
-  )
-  const patchSession = useSessionStore((state) => state.patchSession)
-  const mode = useSessionStore((state) =>
-    activeSessionId ? (state.modes[activeSessionId] ?? "executing") : "executing",
-  )
+  const session = useSessionDetail(activeSessionId)
+  const mode = useSessionMode(activeSessionId)
   const queryClient = useQueryClient()
   const [location] = useLocation()
   const scene = resolveAppScene(location)
@@ -117,7 +115,7 @@ export function GlobalHeader() {
     setTitleSaving(true)
     try {
       const updated = await sessionsApi.updateSession(savedSessionId, { intent: next })
-      patchSession(savedSessionId, {
+      patchSessionCaches(savedSessionId, {
         intent: updated.intent,
         updated_at: updated.updated_at,
       })
@@ -133,7 +131,7 @@ export function GlobalHeader() {
         setTitleSaving(false)
       }
     }
-  }, [cancelEditTitle, patchSession, queryClient, session, titleDraft, titleSaving])
+  }, [cancelEditTitle, queryClient, session, titleDraft, titleSaving])
 
   useEffect(() => {
     if (!editingTitle) return

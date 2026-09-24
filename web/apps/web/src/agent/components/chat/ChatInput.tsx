@@ -38,7 +38,6 @@ import { useQueryClient } from "@tanstack/react-query"
 import {
   useEffect,
   useEffectEvent,
-  useMemo,
   useRef,
   useState,
   type ComponentType,
@@ -92,6 +91,7 @@ import { skillDisplayName } from "../../schemas/skill"
 import { useConnectionStore } from "../../stores/connection-store"
 import type { SessionMode } from "../../stores/session-store"
 import { useSessionStore } from "../../stores/session-store"
+import { useSessionDetail } from "../../runtime/session-cache"
 import { useUiBridgeStore } from "../../stores/ui-bridge-store"
 import {
   FileCompletionMenu,
@@ -1141,7 +1141,8 @@ export function ChatInput({
   const lastEscapeAtRef = useRef(0)
   const localImageUrlsRef = useRef(new Map<string, string>())
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
-  const sessions = useSessionStore((state) => state.sessions)
+  // 当前会话的详情与进入会话时的详情请求是同一份 React Query 缓存
+  const currentSession = useSessionDetail(activeSessionId)
   const sharedModelDraft = useUiBridgeStore((state) =>
     activeSessionId ? state.modelDrafts[activeSessionId] : undefined,
   )
@@ -1152,10 +1153,7 @@ export function ChatInput({
       ? { sessionId: activeSessionId, model: sharedModelDraft }
       : null
     : newSessionModelSelection
-  const activeSessionModel = useMemo(
-    () => sessions.find((session) => session.id === activeSessionId)?.model ?? null,
-    [activeSessionId, sessions],
-  )
+  const activeSessionModel = currentSession?.model ?? null
   const rewindDraft = useSessionStore((state) =>
     activeSessionId ? state.rewindDrafts[activeSessionId] : undefined,
   )
@@ -2144,9 +2142,6 @@ export function ChatInput({
   const attachments = renderAttachments?.() ?? null
   const hasRenderedAttachments = attachments !== null
   const hasPendingContexts = (pendingContexts?.length ?? 0) > 0
-  const currentSession = useSessionStore((state) =>
-    activeSessionId ? state.sessions.find((s) => s.id === activeSessionId) : undefined,
-  )
   const selectedReasoningLevel =
     (reasoningLevelPreference && reasoningLevels.includes(reasoningLevelPreference)
       ? reasoningLevelPreference

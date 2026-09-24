@@ -1,4 +1,12 @@
-import { chatGroupsApi, reconcileSidebarSessionPage, sessionsApi, useAuthStore, useSessionStore } from "@/agent"
+import {
+  chatGroupsApi,
+  patchSessionCaches,
+  reconcileSidebarSessionPage,
+  sessionsApi,
+  useAuthStore,
+  useSessionDetail,
+  useSessionStore,
+} from "@/agent"
 import { useQueryClient } from "@tanstack/react-query"
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
 import { Folder, Loader2, MessageSquarePlus, Plus, Settings, ShieldCheck, X } from "lucide-react"
@@ -28,7 +36,8 @@ interface MobileSessionDrawerProps {
 }
 
 export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerProps) {
-  const currentSession = useSessionStore((state) => state.sessions.find((session) => session.id === state.activeSessionId))
+  const activeSessionId = useSessionStore((state) => state.activeSessionId)
+  const currentSession = useSessionDetail(activeSessionId)
   const user = useAuthStore((state) => state.user)
   const savedView = useSidebarViewStore((state) => state.views[user?.id ?? "anonymous"])
   const showSdk = (savedView ?? getSidebarView(user?.id ?? "anonymous")).showSdk
@@ -260,7 +269,7 @@ export function MobileSessionDrawer({ open, onOpenChange }: MobileSessionDrawerP
                 {group.sessions.map((session) => (
                   <div key={session.id} className="flex min-h-11 items-center gap-1 rounded-lg px-2 active:bg-[hsl(var(--accent))]">
                     <button type="button" onClick={() => go(getSessionRoute(session))} className="min-w-0 flex-1 truncate text-left text-[13px] text-[hsl(var(--foreground))]">{session.intent?.trim() || "新会话"}</button>
-                    <select aria-label="移动对话" defaultValue="" disabled={movingSessionIds.has(session.id)} onChange={async (event) => { const target = event.target.value; if (!target || movingSessionIds.has(session.id)) return; setMovingSessionIds((current) => new Set(current).add(session.id)); try { const updated = await sessionsApi.updateSession(session.id, { chat_group_id: target }); useSessionStore.getState().patchSession(session.id, updated); await queryClient.invalidateQueries({ queryKey: ["sessions"] }); await queryClient.invalidateQueries({ queryKey: ["chat-groups"] }) } catch (error) { window.alert(`移动失败：${error instanceof Error ? error.message : "请稍后再试"}`) } finally { event.target.value = ""; setMovingSessionIds((current) => { const next = new Set(current); next.delete(session.id); return next }) } }} className="max-w-20 bg-transparent text-[11px] text-[hsl(var(--muted-foreground))]"><option value="">移动</option>{chatGroups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select>
+                    <select aria-label="移动对话" defaultValue="" disabled={movingSessionIds.has(session.id)} onChange={async (event) => { const target = event.target.value; if (!target || movingSessionIds.has(session.id)) return; setMovingSessionIds((current) => new Set(current).add(session.id)); try { const updated = await sessionsApi.updateSession(session.id, { chat_group_id: target }); patchSessionCaches(session.id, updated); await queryClient.invalidateQueries({ queryKey: ["sessions"] }); await queryClient.invalidateQueries({ queryKey: ["chat-groups"] }) } catch (error) { window.alert(`移动失败：${error instanceof Error ? error.message : "请稍后再试"}`) } finally { event.target.value = ""; setMovingSessionIds((current) => { const next = new Set(current); next.delete(session.id); return next }) } }} className="max-w-20 bg-transparent text-[11px] text-[hsl(var(--muted-foreground))]"><option value="">移动</option>{chatGroups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select>
                   </div>
                 ))}
               </section>

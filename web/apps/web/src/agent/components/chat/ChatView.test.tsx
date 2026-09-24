@@ -4,9 +4,8 @@ import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { QueuedMessage } from "@blade-hq/agent-client"
-import { useChatStore } from "../../stores/chat-store"
-import { useSessionStore } from "../../stores/session-store"
 import { ChatView, nextQueuedOrder } from "./ChatView"
+import { type FakeSession, registerFakeSession } from "./test-fake-session"
 
 const mockBladeClient = vi.hoisted(() => ({
   sessions: {
@@ -52,14 +51,11 @@ const chatWiring = vi.hoisted(() => ({
   inputProps: undefined as Record<string, unknown> | undefined,
 }))
 
-vi.mock("../../hooks/use-chat", () => ({
-  useChat: () => ({
-    messages: [],
-    isStreaming: false,
+vi.mock("../../runtime/use-chat-actions", () => ({
+  useChatActions: () => ({
     isStopping: false,
     send: chatWiring.send,
     stop: vi.fn(),
-    queue: chatQueue.snapshot,
     queueNotice: null,
     pendingQueueItemId: null,
     queueMessage: vi.fn(),
@@ -71,8 +67,10 @@ vi.mock("../../hooks/use-chat", () => ({
   }),
 }))
 
-vi.mock("../../hooks/use-session-history", () => ({
-  useIsSessionHistoryLoading: () => false,
+// 会话详情走 React Query；这里只测 ChatView 自己的接线，不挂 QueryClientProvider。
+vi.mock("../../runtime/session-cache", async () => ({
+  ...(await vi.importActual("../../runtime/session-cache")),
+  useSessionDetail: () => undefined,
 }))
 
 vi.mock("../../provider", () => ({
@@ -141,8 +139,6 @@ beforeEach(() => {
       }
     },
   )
-  useChatStore.setState({ turns: {} })
-  useSessionStore.setState({ historyNextBefore: {}, historyWindowRevision: {} })
   liteListState.onLoadOlder = undefined
   liteListState.historyLoadRevision = 0
   chatWiring.send.mockClear()
@@ -159,9 +155,19 @@ beforeEach(() => {
   root = createRoot(container)
 })
 
+const fakeSessions: FakeSession[] = []
+
+/** 登记一个静态会话（队列等状态取自 chatQueue）；测试结束统一注销。 */
+function fakeSession(sessionId: string, initial: Parameters<typeof registerFakeSession>[1] = {}) {
+  const fake = registerFakeSession(sessionId, { queue: chatQueue.snapshot, ...initial })
+  fakeSessions.push(fake)
+  return fake
+}
+
 afterEach(() => {
   act(() => root.unmount())
   container.remove()
+  for (const fake of fakeSessions.splice(0)) fake.dispose()
 })
 
 describe("ChatView", () => {
@@ -174,48 +180,28 @@ describe("ChatView", () => {
   })
 
   it("游标更新与修复恢复时保持回调稳定并重试观察", () => {
+    const s1 = fakeSession("s1")
+    fakeSession("s2")
     act(() => root.render(<ChatView sessionId="s1" renderMode="lite" />))
     expect(liteListState.onLoadOlder).toBeUndefined()
 
-    act(() => {
-      useSessionStore.setState((state) => ({
-        historyNextBefore: { ...state.historyNextBefore, s1: "older-anchor" },
-        historyWindowRevision: { ...state.historyWindowRevision, s1: 1 },
-      }))
-    })
+    act(() => s1.update({ nextBefore: "older-anchor", historyRevision: 1 }))
     const first = liteListState.onLoadOlder
     expect(first).toEqual(expect.any(Function))
 
-    act(() => {
-      useSessionStore.setState((state) => ({
-        historyNextBefore: { ...state.historyNextBefore, s1: "oldest-anchor" },
-      }))
-    })
+    act(() => s1.update({ nextBefore: "oldest-anchor" }))
     expect(liteListState.onLoadOlder).toBe(first)
     expect(liteListState.historyLoadRevision).toBe(1)
 
-    act(() => {
-      useSessionStore.setState((state) => ({
-        historyNextBefore: { ...state.historyNextBefore, s1: null },
-      }))
-    })
+    act(() => s1.update({ nextBefore: null }))
     expect(liteListState.onLoadOlder).toBe(first)
     expect(liteListState.historyLoadRevision).toBe(1)
 
-    act(() => {
-      useSessionStore.setState((state) => ({
-        historyNextBefore: { ...state.historyNextBefore, s1: "repaired-anchor" },
-        historyWindowRevision: { ...state.historyWindowRevision, s1: 2 },
-      }))
-    })
+    act(() => s1.update({ nextBefore: "repaired-anchor", historyRevision: 2 }))
     expect(liteListState.onLoadOlder).toBe(first)
     expect(liteListState.historyLoadRevision).toBe(2)
 
-    act(() => {
-      useSessionStore.setState((state) => ({
-        historyNextBefore: { ...state.historyNextBefore, s1: null },
-      }))
-    })
+    act(() => s1.update({ nextBefore: null }))
 
     act(() => root.render(<ChatView sessionId="s2" renderMode="lite" />))
     expect(liteListState.onLoadOlder).toBeUndefined()
@@ -275,6 +261,7 @@ describe("ChatView 队列面板", () => {
       ],
     }
 
+    fakeSession("queue-session")
     act(() => root.render(<ChatView sessionId="queue-session" renderMode="lite" />))
 
     expect(container.textContent).toContain("待执行 · 1")
@@ -301,6 +288,7 @@ describe("ChatView 队列面板", () => {
       ],
     }
 
+    fakeSession("queue-session")
     act(() => root.render(<ChatView sessionId="queue-session" renderMode="lite" />))
 
     // 队列面板比输入框窄一圈，贴在上面；输入框上角若还是圆弧，那两段弧会从
@@ -311,6 +299,7 @@ describe("ChatView 队列面板", () => {
   })
 
   it("输入框提交声明运行中排队（这个宿主渲染了队列面板）", async () => {
+    fakeSession("queue-session")
     act(() => root.render(<ChatView sessionId="queue-session" renderMode="lite" />))
 
     expect(chatWiring.inputProps?.queueWhileRunning).toBe(true)
@@ -339,6 +328,7 @@ describe("ChatView 队列面板", () => {
       items: [],
     }
 
+    fakeSession("queue-session")
     act(() => root.render(<ChatView sessionId="queue-session" renderMode="lite" />))
 
     expect(container.textContent).not.toContain("待执行")

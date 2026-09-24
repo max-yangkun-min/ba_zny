@@ -22,20 +22,14 @@ const projectsFixture = vi.hoisted(() => ({
 vi.mock("@/agent", () => ({
   apiFetchResponse: vi.fn(),
   appDevTemplatesApi: { list: vi.fn() },
+  deleteSessionEverywhere: vi.fn(),
+  findCachedSession: () => undefined,
+  getSocket: () => ({ onSessionUpdated: () => () => undefined }),
+  invalidateSessionLists: vi.fn(),
   useAuthStore: (selector: (state: { user: { id: string } | null }) => unknown) =>
     selector({ user: authState.currentUserId ? { id: authState.currentUserId } : null }),
-  useSessionStore: (
-    selector: (state: {
-      sessions: Array<{ id: string; intent?: string }>
-      fetchAllSessions: () => Promise<void>
-      clearActiveSession: () => void
-    }) => unknown,
-  ) =>
-    selector({
-      sessions: [],
-      fetchAllSessions: async () => undefined,
-      clearActiveSession: () => undefined,
-    }),
+  useSessionStore: (selector: (state: { clearActiveSession: () => void }) => unknown) =>
+    selector({ clearActiveSession: () => undefined }),
 }))
 
 vi.mock("@/components/layout/SidebarUserFooter", () => ({

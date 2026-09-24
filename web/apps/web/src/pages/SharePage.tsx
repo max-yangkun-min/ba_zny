@@ -1,9 +1,5 @@
-import {
-  ChatView,
-  sessionsApi,
-  useChatStore,
-  useSessionStore,
-} from "@/agent"
+import { AgentSession } from "@blade-hq/agent-client"
+import { ChatView, sessionRegistry, sessionsApi } from "@/agent"
 import { useEffect, useMemo, useState } from "react"
 import { BrandLogos } from "@/components/layout/BrandLogos"
 
@@ -25,17 +21,11 @@ export function SharePage({ token }: SharePageProps) {
       try {
         const turns = await sessionsApi.getSharedSession(token)
         if (cancelled) return
-        const now = new Date().toISOString()
-        useSessionStore.getState().registerCreatedSession({
-          id: sessionId,
-          intent: "分享会话",
-          status: "completed",
-          created_at: now,
-          updated_at: now,
-          shared: true,
-          viewer_role: "viewer",
-        })
-        useChatStore.getState().setTurns(sessionId, turns)
+        // 分享页只展示历史：静态会话，不连 socket、不请求会话详情。
+        sessionRegistry.registerStatic(
+          sessionId,
+          AgentSession.fromTurns(sessionId, turns, { viewerRole: "viewer" }),
+        )
         setState("ready")
       } catch (error) {
         if (cancelled) return
@@ -48,7 +38,7 @@ export function SharePage({ token }: SharePageProps) {
 
     return () => {
       cancelled = true
-      useChatStore.getState().clearMessages(sessionId)
+      sessionRegistry.unregisterStatic(sessionId)
     }
   }, [sessionId, token])
 

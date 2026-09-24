@@ -29,15 +29,17 @@ const mocks = vi.hoisted(() => {
 
 vi.mock("@/agent", () => ({
   apiFetchText: vi.fn(),
-  sessionsApi: { getSession: vi.fn() },
+  fetchSessionDetail: vi.fn(),
+  findCachedSession: (sessionId: string) => (sessionId === mocks.session.id ? mocks.session : undefined),
+  sendSessionMessage: vi.fn(),
+  useConnectionStore: (selector: (state: { status: string }) => unknown) =>
+    selector({ status: "connected" }),
   useSessionStore: Object.assign(
     (selector: (state: { activeSessionId: string | null }) => unknown) =>
       selector({ activeSessionId: null }),
     {
       getState: () => ({
         activeSessionId: null,
-        sessions: [mocks.session],
-        registerCreatedSession: vi.fn(),
         setActiveSession: vi.fn(),
       }),
     },

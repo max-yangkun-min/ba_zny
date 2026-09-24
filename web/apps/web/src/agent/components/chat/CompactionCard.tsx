@@ -1,8 +1,8 @@
 import { ChevronDown, ChevronRight, Loader2, Square, XCircle } from "lucide-react"
 import { useState } from "react"
-import { getSocket } from "../../api/socket"
 import type { ArchivedFileInfo, ArchivedToolCallInfo, CompactionInfo } from "../../schemas/message"
-import { useChatStore } from "../../stores/chat-store"
+import { stopSession } from "../../runtime/session-actions"
+import { useSessionState } from "../../runtime/use-agent-session"
 import { cn } from "@/lib/utils"
 
 const PERCENT_FORMATTER = new Intl.NumberFormat("zh-CN", {
@@ -62,7 +62,7 @@ export function CompactionCard({
   compaction?: CompactionInfo | null
   status?: "streaming" | "completed" | "paused" | "failed" | "interrupted"
 }) {
-  const activeCompaction = useChatStore((state) => state.activeCompactions[sessionId] ?? null)
+  const activeCompaction = useSessionState(sessionId, (state) => state.activeCompaction)
   const source = compaction
     ? ({
         ...compaction,
@@ -132,7 +132,7 @@ export function CompactionCard({
         {canCancel ? (
           <button
             type="button"
-            onClick={() => void getSocket().stop(sessionId)}
+            onClick={() => void stopSession(sessionId)}
             className="shrink-0 rounded-md border border-current/15 px-2 py-0.5 text-[11px] transition-opacity hover:opacity-80"
           >
             取消整理

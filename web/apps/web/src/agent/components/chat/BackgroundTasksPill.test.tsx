@@ -21,8 +21,8 @@ vi.mock("../../hooks/use-background-tasks", () => ({
   }),
 }))
 
-vi.mock("../../sockets/socket-state", () => ({
-  getSocket: () => ({ send: socketSend }),
+vi.mock("../../runtime/session-actions", () => ({
+  sendSessionMessage: socketSend,
 }))
 
 vi.mock("../../api/sessions", () => ({

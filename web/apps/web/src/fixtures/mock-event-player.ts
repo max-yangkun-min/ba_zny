@@ -1,13 +1,47 @@
 /**
- * Plays a sequence of MockEvents into the Zustand stores,
- * simulating the turn projection stream for UI development.
+ * Plays a sequence of MockEvents as a static AgentSession (sessionRegistry.registerStatic),
+ * simulating the turn projection stream for UI development without a backend.
  */
+import { AgentSession } from "@blade-hq/agent-client"
 import type { TurnProjection } from "@/agent"
-import { useChatStore, useSessionStore } from "@/agent"
+import { sessionRegistry, useSessionStore } from "@/agent"
 import type { MockEvent } from "./chat-mock"
 
 const pendingTurns = new Map<string, TurnProjection>()
 const turnCounters = new Map<string, number>()
+
+/** 每个模拟会话的回合列表与流式标记；每次变化都重新登记一个静态会话实例。 */
+const mockTurns = new Map<string, TurnProjection[]>()
+const mockStreaming = new Map<string, boolean>()
+
+function publish(sessionId: string) {
+  sessionRegistry.registerStatic(
+    sessionId,
+    AgentSession.fromTurns(sessionId, mockTurns.get(sessionId) ?? [], {
+      isStreaming: mockStreaming.get(sessionId) ?? false,
+    }),
+  )
+}
+
+function upsertMockTurn(sessionId: string, turn: TurnProjection) {
+  const turns = [...(mockTurns.get(sessionId) ?? [])]
+  const index = turns.findIndex((item) => item.turn_id === turn.turn_id)
+  if (index >= 0) turns[index] = turn
+  else turns.push(turn)
+  mockTurns.set(sessionId, turns)
+  publish(sessionId)
+}
+
+/** 清空一个模拟会话（切换场景 / 重置）。 */
+export function resetMockSession(sessionId: string) {
+  for (const key of [...pendingTurns.keys()]) {
+    if (key.startsWith(`${sessionId}:`)) pendingTurns.delete(key)
+  }
+  turnCounters.delete(sessionId)
+  mockTurns.set(sessionId, [])
+  mockStreaming.set(sessionId, false)
+  publish(sessionId)
+}
 
 function nextTurnId(sessionId: string, loopId: string) {
   const current = turnCounters.get(sessionId) ?? 0
@@ -24,7 +58,7 @@ function getOrCreatePendingTurn(sessionId: string, loopId = "root") {
   const turn: TurnProjection = {
     id: turnId,
     turn_id: turnId,
-    sequence: (useChatStore.getState().turns[sessionId] ?? []).length + 1,
+    sequence: (mockTurns.get(sessionId) ?? []).length + 1,
     loop_id: loopId,
     role: "assistant",
     status: "streaming",
@@ -40,7 +74,7 @@ function getOrCreatePendingTurn(sessionId: string, loopId = "root") {
 
 function persistPendingTurn(sessionId: string, loopId = "root") {
   const turn = getOrCreatePendingTurn(sessionId, loopId)
-  useChatStore.getState().upsertTurn(sessionId, { ...turn })
+  upsertMockTurn(sessionId, { ...turn, blocks: [...turn.blocks], tool_calls: turn.tool_calls.map((call) => ({ ...call })) })
 }
 
 function completePendingTurn(sessionId: string, loopId = "root") {
@@ -48,7 +82,7 @@ function completePendingTurn(sessionId: string, loopId = "root") {
   const turn = pendingTurns.get(key)
   if (!turn) return
   turn.status = "completed"
-  useChatStore.getState().upsertTurn(sessionId, { ...turn })
+  upsertMockTurn(sessionId, { ...turn, blocks: [...turn.blocks], tool_calls: turn.tool_calls.map((call) => ({ ...call })) })
   pendingTurns.delete(key)
 }
 
@@ -91,21 +125,35 @@ export function playEvents(
 }
 
 function dispatch(sessionId: string, event: MockEvent) {
-  const store = useChatStore.getState()
-
   switch (event.type) {
     case "streaming:start":
-      store.setStreaming(sessionId, true)
+      mockStreaming.set(sessionId, true)
+      publish(sessionId)
       break
 
     case "streaming:stop":
-      store.setStreaming(sessionId, false)
+      mockStreaming.set(sessionId, false)
+      publish(sessionId)
       completePendingTurn(sessionId)
       break
 
-    case "user_message":
-      store.addUserMessage(sessionId, event.content)
+    case "user_message": {
+      const turnId = nextTurnId(sessionId, "user")
+      upsertMockTurn(sessionId, {
+        id: turnId,
+        turn_id: turnId,
+        sequence: (mockTurns.get(sessionId) ?? []).length + 1,
+        loop_id: "root",
+        role: "user",
+        status: "completed",
+        blocks: [{ type: "text", content: event.content }],
+        tool_calls: [],
+        model: null,
+        usage: null,
+        duration_ms: 0,
+      })
       break
+    }
 
     case "delta": {
       const loopId = event.loopName ?? "root"
@@ -224,22 +272,42 @@ function dispatch(sessionId: string, event: MockEvent) {
       completePendingTurn(sessionId, event.loopName)
       break
 
-    case "error":
-      store.addErrorMessage(sessionId, event.message)
+    case "error": {
+      // 错误说明挂在最新一个回合上（与历史里失败回合的错误说明同一种呈现）
+      const turns = mockTurns.get(sessionId) ?? []
+      const latest = turns.at(-1)
+      if (latest) upsertMockTurn(sessionId, { ...latest, status: "failed", error_message: event.message })
       break
+    }
 
     case "mark_interrupted":
-      store.markInterrupted(sessionId)
+      mockTurns.set(
+        sessionId,
+        (mockTurns.get(sessionId) ?? []).map((turn) =>
+          turn.status !== "streaming"
+            ? turn
+            : {
+                ...turn,
+                status: "interrupted" as const,
+                tool_calls: turn.tool_calls.map((call) =>
+                  call.status === "pending" || call.status === "awaiting_answer"
+                    ? { ...call, status: "cancelled" as const }
+                    : call,
+                ),
+              },
+        ),
+      )
+      publish(sessionId)
       break
 
     case "mode_change":
       useSessionStore.getState().setMode(sessionId, event.to)
       {
         const turnId = nextTurnId(sessionId, "root")
-        store.upsertTurn(sessionId, {
+        upsertMockTurn(sessionId, {
           id: turnId,
           turn_id: turnId,
-          sequence: (store.turns[sessionId] ?? []).length + 1,
+          sequence: (mockTurns.get(sessionId) ?? []).length + 1,
           loop_id: "root",
           role: "assistant",
           status: "completed",

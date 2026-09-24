@@ -1,5 +1,11 @@
 import type { SessionInfo, Solution, SolutionAppUiConfig, MessageContent, MessageContentPart } from "@/agent"
-import { getSocket, useSessionStore, useUiStore } from "@/agent"
+import {
+  sendSessionMessage,
+  sessionRegistry,
+  upsertKnownSession,
+  useSessionStore,
+  useUiStore,
+} from "@/agent"
 import { useEffect, useMemo, useRef } from "react"
 import { Panel, PanelGroup } from "react-resizable-panels"
 import { ResizeHandle } from "@/components/layout/ResizeHandle"
@@ -24,7 +30,6 @@ const INITIAL_MESSAGE_SENT_KEY_PREFIX = "solution_initial_message_sent:"
 export function SolutionAppWorkspace({ sessionId, session, solution }: Props) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const setActiveSession = useSessionStore((state) => state.setActiveSession)
-  const upsertSession = useSessionStore((state) => state.upsertSession)
   const pushArtifact = useUiStore((s) => s.pushArtifact)
   const artifacts = useUiStore((s) => s.artifacts)
   const activeArtifactIndex = useUiStore((s) => s.activeArtifactIndex)
@@ -47,15 +52,15 @@ export function SolutionAppWorkspace({ sessionId, session, solution }: Props) {
     const initialMessageSent = sessionStorage.getItem(initialMessageSentKey) === "true"
     sessionStorage.removeItem(initialMessageSentKey)
     shouldAutoSendRef.current =
-      useSessionStore.getState().isFreshSession(sessionId) && !initialMessageSent
+      sessionRegistry.hasAutoStart(sessionId) && !initialMessageSent
   }
 
   useEffect(() => {
-    upsertSession(session)
+    upsertKnownSession(session)
     if (activeSessionId !== sessionId) {
       setActiveSession(sessionId)
     }
-  }, [activeSessionId, session, sessionId, setActiveSession, upsertSession])
+  }, [activeSessionId, session, sessionId, setActiveSession])
 
   const autoSentRef = useRef(false)
   useEffect(() => {
@@ -69,7 +74,8 @@ export function SolutionAppWorkspace({ sessionId, session, solution }: Props) {
       parts.push(solution.initial_message)
     }
     const initialMessage = parts.join("\n\n") || null
-    if (!initialMessage) return
+    // 真正发送时才领取资格（每个新建会话一次），离开再回来不会重复发。
+    if (!initialMessage || !sessionRegistry.consumeAutoStart(sessionId)) return
 
     useSessionStore.getState().setMode(sessionId, "executing")
 
@@ -96,7 +102,7 @@ export function SolutionAppWorkspace({ sessionId, session, solution }: Props) {
       }
     }
 
-    getSocket().send(sessionId, message, "executing")
+    void sendSessionMessage(sessionId, message, "executing")
   }, [activeSessionId, sessionId, session.intent, solution.initial_message])
 
   if (activeSessionId !== sessionId) {

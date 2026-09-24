@@ -1,4 +1,4 @@
-import { useSessionStore, useUiStore } from "@/agent"
+import { useSessionDetail, useSessionStore, useUiStore } from "@/agent"
 import { useAgentAppearance } from "@/agent/api/public-config"
 import { ChatView } from "@/agent/components/chat"
 import { openSessionFileInPreview } from "@/agent/lib/open-session-file"
@@ -18,9 +18,7 @@ export function MobileChatPage() {
   const renderMode = useRenderModeStore((state) => state.renderMode)
   const [location] = useLocation()
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
-  const session = useSessionStore(
-    (state) => state.sessions.find((item) => item.id === state.activeSessionId),
-  )
+  const session = useSessionDetail(activeSessionId)
   const pushArtifact = useUiStore((state) => state.pushArtifact)
   const setMobilePreviewOpen = useUiStore((state) => state.setMobilePreviewOpen)
   const [fileDrawerOpen, setFileDrawerOpen] = useState(false)

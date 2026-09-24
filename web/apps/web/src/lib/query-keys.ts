@@ -18,13 +18,30 @@ const id = (value: Id) => (value == null ? value : String(value))
 export const queryKeys = {
   sessions: {
     all: ["sessions"] as const,
+    /** `GET /api/sessions/:id`：会话详情的唯一 key（AgentSession 进入会话也读这里，见 agent/runtime/session-cache.ts）。 */
+    detail: (sessionId: Id) => ["sessions", id(sessionId), "detail"] as const,
     /** `GET /api/sessions/:id/skill-info` */
     skillInfo: (sessionId: Id) => ["sessions", id(sessionId), "skill-info"] as const,
+    /** 桌面侧栏分页列表的前缀（后面按用户、筛选追加）。 */
+    homeSidebar: () => ["sessions", "home-sidebar"] as const,
+    /** 移动端抽屉分页列表的前缀（后面按用户追加）。 */
+    mobileDrawer: () => ["sessions", "mobile-drawer"] as const,
     /** `GET /api/sessions/:id/solution-info` */
     solutionInfo: (sessionId: Id) => ["sessions", id(sessionId), "solution-info"] as const,
   },
+  chatGroups: {
+    /** `GET /api/chat-groups`（按前缀失效时用 exact，避免带上子查询）。 */
+    list: () => ["chat-groups"] as const,
+    detail: (groupId: Id) => ["chat-groups", id(groupId)] as const,
+    /** 分组子会话分页列表的总前缀。 */
+    sessionsAll: () => ["chat-groups", "sessions"] as const,
+    /** 某个分组的子会话（分组页与侧栏都挂在这个前缀下）。 */
+    sessions: (groupId: Id) => ["chat-groups", "sessions", id(groupId)] as const,
+    /** 侧栏里某个分组的子会话分页：组 id 紧跟 "sessions"，分组页的前缀失效也能命中。 */
+    sidebarSessions: (groupId: Id) => ["chat-groups", "sessions", id(groupId), "sidebar"] as const,
+  },
   /**
-   * `GET /api/sessions/:id/files/:path` 的文本内容。根名与 event-bridge 的文件变更失效
+   * `GET /api/sessions/:id/files/:path` 的文本内容。根名与会话副作用（agent/runtime/session-effects.ts）的文件变更失效
    * （`["session-file", sessionId, filePath]`）一致，文件变化时自动失效，不要另起 key。
    */
   sessionFiles: {

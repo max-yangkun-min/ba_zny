@@ -1048,6 +1048,32 @@ define(
   },
 )
 
+// 多页历史：服务端每页 3 个回合（history.page_size），8 个回合分三页。历史 / 回放路径进入会话时
+// 只拿到最新一页，要连续「加载更早一页」才能补齐；实时 / 重连路径全程在线，窗口里本来就是全量。
+define(
+  "multi-page",
+  { title: "多页历史", categories: ["history_pages"], pageSize: 3 },
+  (s) => {
+    const rounds = [
+      ["一月的销售额是多少？", "一月销售额 380 万。"],
+      ["二月呢？", "二月销售额 395 万，环比增长 4%。"],
+      ["三月呢？", "三月销售额 420 万，环比增长 6%。"],
+    ]
+    for (const [question, answer] of rounds) {
+      startRun(s, question)
+      modelTurn(s, { text: answer })
+      endRun(s, "completed")
+    }
+    startRun(s, "一季度合计多少？")
+    s.flush()
+    s.mark("disconnect")
+    modelTurn(s, { text: "一季度合计 1195 万元，", flushAfterText: true })
+    s.mark("replay_join")
+    s.mark("reconnect")
+    endRun(s, "completed")
+  },
+)
+
 define(
   "error-turn",
   { title: "错误回合", categories: ["error_turn"] },
@@ -1170,7 +1196,11 @@ function buildSample(definition, workDir) {
     source: "handwritten",
     session_id: s.sessionId,
     frames,
-    history: { entries, snapshots },
+    history: {
+      entries,
+      snapshots,
+      ...(definition.meta.pageSize ? { page_size: definition.meta.pageSize } : {}),
+    },
     paths,
   }
 }

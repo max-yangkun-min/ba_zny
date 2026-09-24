@@ -4,6 +4,7 @@
  */
 import { BladeClient } from "../../../src/blade-client"
 import type { AgentSession } from "../../../src/session/agent-session"
+import type { SessionState } from "../../../src/session/state"
 import { SessionHub } from "../../../src/session/hub"
 import {
   canonical,
@@ -23,7 +24,10 @@ export type AgentSessionSnapshot = SemanticView & {
   queue: QueueView | null
 }
 
-export function createAgentSessionAdapter(): RuntimeAdapter<AgentSessionSnapshot> {
+export function createAgentSessionAdapter(): RuntimeAdapter<AgentSessionSnapshot> & {
+  /** 原始会话状态（内置 Web 一侧用它算 MessageList 渲染计划）。 */
+  state(): SessionState
+} {
   let session: AgentSession | null = null
   return {
     async open(server: FakeServer) {
@@ -58,6 +62,17 @@ export function createAgentSessionAdapter(): RuntimeAdapter<AgentSessionSnapshot
         isStreaming: state.isStreaming,
         queue: normalizeQueue(state.queue),
       }
+    },
+    state() {
+      if (!session) throw new Error("会话尚未打开")
+      return session.getState()
+    },
+    async loadOlder() {
+      if (!session) throw new Error("会话尚未打开")
+      const cursor = session.getState().nextBefore
+      if (!cursor) return null
+      await session.loadOlderHistory()
+      return cursor
     },
     dispose() {
       session?.dispose()

@@ -1,8 +1,10 @@
 import {
-  getSocket,
   type MessageContent,
   type MessageContentPart,
+  sendSessionMessage,
+  sessionRegistry,
   sessionsApi,
+  useSessionHandle,
   useSessionStore,
   useUiBridgeStore,
   useUiStore,
@@ -61,13 +63,18 @@ export function SolutionGenerateWorkspace({
   // Track initialization per session to prevent StrictMode double-execution
   const initializedSessionRef = useRef<string | null>(null)
   const coEditSessionRef = useRef<string | null>(null)
+  // 快照「是否要自动发开场白」：本 effect 因等待 sessionInfo 会重跑，只在第一次进来时读一次并锁定。
+  const autoStartRef = useRef<{ session: string; value: boolean } | null>(null)
 
   // Initialize session and trigger the first assistant reply on mount
   useEffect(() => {
     if (!sessionId || initializedSessionRef.current === sessionId) return
 
     const sessionStore = useSessionStore.getState()
-    const shouldAutoStart = sessionStore.isFreshSession(sessionId)
+    if (autoStartRef.current?.session !== sessionId) {
+      autoStartRef.current = { session: sessionId, value: sessionRegistry.hasAutoStart(sessionId) }
+    }
+    const shouldAutoStart = autoStartRef.current.value
     sessionStore.setMode(sessionId, "executing")
     sessionStore.setActiveSession(sessionId)
 
@@ -77,7 +84,8 @@ export function SolutionGenerateWorkspace({
 
     initializedSessionRef.current = sessionId
 
-    if (shouldAutoStart && initialMessage) {
+    // 真正发送时才领取资格：等待详情期间首屏加载完成、离开再回来都不会丢失或重复。
+    if (shouldAutoStart && initialMessage && sessionRegistry.consumeAutoStart(sessionId)) {
       const storageKey = `pending_files:${sessionId}`
       const raw = sessionStorage.getItem(storageKey)
       sessionStorage.removeItem(storageKey)
@@ -101,7 +109,7 @@ export function SolutionGenerateWorkspace({
         }
       }
 
-      getSocket().send(sessionId, message, "executing")
+      void sendSessionMessage(sessionId, message, "executing")
     }
 
     // 从 localStorage 恢复"提取Solution"传递的上下文和补充要求（跨窗口）
@@ -155,37 +163,30 @@ export function SolutionGenerateWorkspace({
     coEditSessionRef.current = sessionId ?? null
   }, [clearDiffs, clearQuotes, sessionId])
 
+  // 回复结束 / 出错时结算协同编辑的待发修改：订阅会话实例的语义事件（实例由聊天视图持有）。
+  const session = useSessionHandle(sessionId)
   useEffect(() => {
-    if (!sessionId) {
+    if (!session) {
       return
     }
 
-    const socket = getSocket()
-    const handleChatEnd = (data?: { session_id?: string; status?: string }) => {
-      if (!data?.session_id || data.session_id === sessionId) {
-        const status = data?.status ?? "completed"
-        const succeeded = status === "completed" || status === "paused"
-        if (succeeded) {
-          finalizeSentDiffs()
-          finalizeSentQuotes()
-        } else {
-          resetDiffStatus()
-        }
-      }
-    }
-    const handleSystemError = (data?: { session_id?: string }) => {
-      if (!data?.session_id || data.session_id === sessionId) {
+    const offChatEnd = session.on("chatEnd", ({ status }) => {
+      const succeeded = status === "completed" || status === "paused"
+      if (succeeded) {
+        finalizeSentDiffs()
+        finalizeSentQuotes()
+      } else {
         resetDiffStatus()
       }
-    }
-
-    socket.on("chat:end", handleChatEnd)
-    socket.on("system:error", handleSystemError)
+    })
+    const offError = session.on("error", () => {
+      resetDiffStatus()
+    })
     return () => {
-      socket.off("chat:end", handleChatEnd)
-      socket.off("system:error", handleSystemError)
+      offChatEnd()
+      offError()
     }
-  }, [finalizeSentDiffs, finalizeSentQuotes, resetDiffStatus, sessionId])
+  }, [finalizeSentDiffs, finalizeSentQuotes, resetDiffStatus, session])
 
   const renderAttachments = useCallback(() => {
     if (pendingDiffs.length === 0 && pendingQuotes.length === 0) {

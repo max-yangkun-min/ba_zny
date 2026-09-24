@@ -23,6 +23,7 @@ import {
   corruptFinalHistoryToolStatus,
   dropRawEvent,
   expectConsistent,
+  expectOlderPagesConsistent,
   injectPhantomTurnBefore,
   type KnownDefect,
   lastRunCheckpoint,
@@ -91,6 +92,7 @@ describe("聊天一致性夹具 · AgentSession", () => {
       "workflow_run",
       "compaction",
       "error_turn",
+      "history_pages",
     ]) {
       expect(categories, category).toContain(category)
     }
@@ -134,6 +136,15 @@ describe("聊天一致性夹具 · AgentSession", () => {
       target_run_id: "run_00000000a001",
     })
   })
+
+  describe.each(samples.filter((sample) => sample.history.page_size).map((sample) => [sample.name, sample] as const))(
+    "多页历史 %s",
+    (_name, sample) => {
+      it("加载更早一页：四条路径不丢、不重、不乱序，游标正确", async () => {
+        await expectOlderPagesConsistent(sample, createAgentSessionAdapter)
+      })
+    },
+  )
 
   describe.each(samples.map((sample) => [sample.name, sample] as const))("%s", (name, sample) => {
     it("四条路径的最终语义状态一致", async () => {

@@ -1,9 +1,11 @@
 import {
   type MessageContent,
+  patchSessionCaches,
   sessionsApi,
   useAuthStore,
-  useChatStore,
   useRuntimeFeaturesStore,
+  useSessionDetail,
+  useSessionState,
   useSessionStore,
 } from "@/agent"
 import type { ChatViewClassNames } from "@/agent/components/chat/customization"
@@ -61,11 +63,8 @@ export function SessionPreview({
   initialDraftKey?: string
 }) {
   const setActiveSession = useSessionStore((s) => s.setActiveSession)
-  const patchSession = useSessionStore((s) => s.patchSession)
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
-  const sessionInfo = useSessionStore((state) =>
-    state.sessions.find((item) => item.id === session.session_id),
-  )
+  const sessionInfo = useSessionDetail(session.session_id)
   const currentUserId = useAuthStore((s) => s.user?.id)
   const publicSharingEnabled = useRuntimeFeaturesStore((s) => s.publicSharingEnabled)
   const sessionId = session.session_id
@@ -77,7 +76,7 @@ export function SessionPreview({
   const [editValue, setEditValue] = useState("")
   const [editingProjectName, setEditingProjectName] = useState(false)
   const [projectNameValue, setProjectNameValue] = useState("")
-  const existingMessages = useChatStore((state) => state.messages[sessionId])
+  const existingMessages = useSessionState(sessionId, (state) => state.messages)
   const isFirstSend = (existingMessages?.length ?? 0) === 0
   const syncedDescriptionRef = useRef<string | null>(null)
 
@@ -91,8 +90,8 @@ export function SessionPreview({
 
   useEffect(() => {
     setActiveSession(sessionId)
-    patchSession(sessionId, { viewer_role: isOwnedByMe ? "owner" : "viewer" })
-  }, [isOwnedByMe, sessionId, setActiveSession, patchSession])
+    patchSessionCaches(sessionId, { viewer_role: isOwnedByMe ? "owner" : "viewer" })
+  }, [isOwnedByMe, sessionId, setActiveSession])
 
   const ready = activeSessionId === sessionId
 
@@ -119,13 +118,13 @@ export function SessionPreview({
     const trimmed = editValue.trim()
     if (trimmed && trimmed !== title) {
       await sessionsApi.updateSession(sessionId, { intent: trimmed })
-      patchSession(sessionId, { intent: trimmed })
+      patchSessionCaches(sessionId, { intent: trimmed })
       if (task) {
         await onTaskTitleChange(task.id, trimmed)
       }
     }
     setEditing(false)
-  }, [editValue, title, sessionId, patchSession, task, onTaskTitleChange])
+  }, [editValue, title, sessionId, task, onTaskTitleChange])
 
   const startProjectNameEdit = useCallback(() => {
     setProjectNameValue(project?.name ?? "")

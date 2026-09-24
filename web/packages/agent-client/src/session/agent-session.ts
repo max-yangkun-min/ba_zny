@@ -39,6 +39,8 @@ import {
   addUserMessage,
   applyTurnPatch,
   createInitialSessionState,
+  withoutOptimisticUserTurns,
+  withWorkflowEvent,
   extractModeFromBlocks,
   markFailed,
   markInterrupted,
@@ -51,6 +53,7 @@ import {
   type SessionState,
 } from "./state"
 import { AgentSessionError } from "./errors"
+import { isWorkflowEvent } from "./workflow"
 
 /** SessionHub 注入给 AgentSession 的运行时依赖（socket 收发 + REST 补数）。 */
 export interface SessionRuntime {
@@ -68,10 +71,14 @@ export interface SessionRuntime {
   ): Promise<SessionTurnsPage>
   fetchTurnIndex(sessionId: string): Promise<SessionTurnIndex>
   fetchCommands(sessionId: string): Promise<HistoricalCommand[]>
-  /** 会话详情包含会话状态、回放状态和查看权限。 */
+  /**
+   * 会话详情包含会话状态、回放状态、查看权限和运行时类型。`fresh` 为 true 时必须取最新值
+   * （重连补数）；为 false 时宿主可以复用刚取过的一份（进入会话）。
+   */
   fetchSessionInfo(
     sessionId: string,
-  ): Promise<{ status?: SessionStatus; replay_state?: ReplayState | null; viewer_role?: "owner" | "viewer" }>
+    options?: { fresh?: boolean },
+  ): Promise<SessionDetailSnapshot>
   updateReplay(
     sessionId: string,
     payload: { speed?: ReplaySpeed; status?: "autonomous" },
@@ -85,6 +92,22 @@ export interface SessionRuntime {
    * 返回 false 表示还有别的持有者，实例必须继续工作。
    */
   onDispose(session: AgentSession): boolean
+}
+
+export interface SessionDetailSnapshot {
+  status?: SessionStatus
+  replay_state?: ReplayState | null
+  viewer_role?: "owner" | "viewer"
+  runtime_type?: string | null
+}
+
+/** 服务端 chat:end 载荷里 AgentSession 关心的字段。 */
+export interface ChatEndPayload {
+  status?: string
+  /** 排队中断：服务端取消了排队中的发送，`cancelled_client_request_ids` 是被取消的请求。 */
+  queued?: boolean
+  cancelled_client_request_ids?: unknown
+  pause_tool_data?: Record<string, unknown>
 }
 
 export interface AttachAppOptions {
@@ -103,6 +126,8 @@ export interface SendOptions {
   model?: string
   /** 本次运行是否强制开/关思考。 */
   thinkingOverride?: boolean
+  /** 本次运行的推理强度（模型支持时生效）。 */
+  reasoningLevel?: string
   whatif?: {
     from_step: number
     quotes: Array<Record<string, unknown>>
@@ -323,6 +348,24 @@ export class AgentSession {
   private sendPending = false
   private manualCompactionPending = false
 
+  /** 手动整理的在途标记，同时写进状态（界面据此保持「正在整理」，见 SessionState.compactionPending）。 */
+  private setManualCompactionPending(pending: boolean): void {
+    this.manualCompactionPending = pending
+    if (this.state.compactionPending !== pending) this.update((s) => ({ ...s, compactionPending: pending }))
+  }
+  /** 最近一次还在等服务端结果的发送请求 id；排队中断的 chat:end 据此判断回滚是否过期。 */
+  private pendingChatRequestId: string | null = null
+  /** 会话详情给出的运行时类型；"native" 时启用原生智能体的投影规则（见 _handleTurnEvents / _handleChatEnd）。 */
+  private runtimeType: string | null = null
+  /** workflow_run_id → 触发它的 workflow:run 工具调用 id（只有 run:start 事件带工具调用 id）。 */
+  private readonly workflowRunToolCalls = new Map<string, string>()
+  /**
+   * 第一方 Web 的精简模式传输优化：订阅时是否要 token 级事件。null 表示宿主没设置，订阅时不带这个字段。
+   * `desiredStreamTokens` 是宿主最新的选择；运行中不切换，等这一轮结束再重订阅。
+   */
+  private desiredStreamTokens: boolean | null = null
+  private joinedStreamTokens: boolean | null = null
+
   private readonly deliveredCommandKeys = new Set<string>()
   private readonly deliveredToolPreviews = new Map<string, string>()
   private readonly oomNotifiedKeys = new Set<string>()
@@ -334,12 +377,13 @@ export class AgentSession {
     sessionId: string,
     runtime: SessionRuntime,
     connection: ConnectionStatus,
-    options: { staticHistory?: boolean } = {},
+    options: { staticHistory?: boolean; streamTokens?: boolean | null } = {},
   ) {
     this.sessionId = sessionId
     this.runtime = runtime
     this.state = { ...createInitialSessionState(sessionId), connection }
     this.isStatic = options.staticHistory === true
+    this.desiredStreamTokens = options.streamTokens ?? null
   }
 
   /**
@@ -350,8 +394,15 @@ export class AgentSession {
    */
   readonly isStatic: boolean
 
-  /** 从一份静态 turn 快照构造只展示历史的会话（例如公开分享页）。 */
-  static fromTurns(sessionId: string, turns: TurnProjection[]): AgentSession {
+  /**
+   * 从一份静态 turn 快照构造只展示历史的会话（例如公开分享页）。`overrides` 覆盖展示相关的少数字段
+   * （只读身份、开发调试页模拟的流式状态）。
+   */
+  static fromTurns(
+    sessionId: string,
+    turns: TurnProjection[],
+    overrides: Partial<Pick<SessionState, "isStreaming" | "status" | "viewerRole">> = {},
+  ): AgentSession {
     const readonlyError = () => {
       throw new Error("静态会话只用于展示历史，不能执行会话操作")
     }
@@ -381,6 +432,7 @@ export class AgentSession {
     session.state = {
       ...withTurns(session.state, turns),
       status: "completed",
+      ...overrides,
     }
     return session
   }
@@ -434,7 +486,9 @@ export class AgentSession {
           generation === this.pagingGeneration &&
           this.state.nextBefore === before
         ) {
+          // 游标失效 = timeline 已被别处改写：作废导航目录，整窗换成最新一页。
           this.invalidateTimeline()
+          this.update((state) => ({ ...state, timelineRevision: state.timelineRevision + 1 }))
           await this.replaceFromHistory()
           return
         }
@@ -488,6 +542,46 @@ export class AgentSession {
     this.locateToken += 1
     this.locateAbort?.abort()
     this.locateAbort = null
+  }
+
+  /**
+   * 历史被外部改写后（rewind / checkout 分支等由宿主发起的操作）整窗重新加载最新一页：
+   * 作废在途的旧结果，递增 `timelineRevision`；同时向服务端确认一次运行状态（改写期间错过的
+   * chat:end 会让界面停在「运行中」）。
+   */
+  async reloadHistory(): Promise<boolean> {
+    if (this.disposed) return false
+    this.invalidateTimeline()
+    this.invalidateOlderPaging()
+    this.update((state) => ({
+      ...state,
+      nextBefore: null,
+      loadingOlder: false,
+      timelineRevision: state.timelineRevision + 1,
+    }))
+    const replaced = await this.replaceFromHistory()
+    await this.refreshRunningState().catch(() => undefined)
+    return replaced
+  }
+
+  /**
+   * 向服务端确认会话此刻是否在运行，校准流式状态（残留的「运行中」会被清掉）。只在已加入房间时
+   * 生效；不带 resume，服务端不会重发上一轮的终态事件（否则会被当成一次新的结束）。
+   */
+  async refreshRunningState(): Promise<void> {
+    if (this.disposed || !this.joined) return
+    const liveRevision = this.liveRevision
+    const response = await this.runtime.emitWithAck(
+      "session:subscribe",
+      {
+        session_id: this.sessionId,
+        event_format: "raw",
+        ...(this.joinedStreamTokens === null ? {} : { internal_stream_tokens: this.joinedStreamTokens }),
+      },
+      5_000,
+    )
+    if (this.disposed || !response || response.ok === false || typeof response.is_running !== "boolean") return
+    this._applyRunningState(response.is_running, liveRevision)
   }
 
   /**
@@ -814,6 +908,7 @@ export class AgentSession {
       this.pendingReplayMode = options.mode
       this.pendingReplayKbIds = options.kbIds
     }
+    this.pendingChatRequestId = clientRequestId
     const payload = {
       session_id: this.sessionId,
       message: content,
@@ -822,6 +917,7 @@ export class AgentSession {
       askuser_answer: askUserAnswer,
       model: options.model,
       thinking_override: options.thinkingOverride,
+      reasoning_level: options.reasoningLevel,
       whatif: options.whatif,
       replay_decision: options.replayDecision,
       app_context: appContext,
@@ -914,6 +1010,7 @@ export class AgentSession {
     this.update((current) =>
       addErrorMessage(wasStreaming ? current : { ...current, isStreaming: false }, message),
     )
+    if (!wasStreaming) this.applyDesiredStreamTokens()
     // 发送/订阅失败以前只有聊天流里的一条红字，调用方拿不到机器可读原因；
     // error 事件本就承诺覆盖"发送失败"，把 code 一起带出去。
     //
@@ -941,6 +1038,9 @@ export class AgentSession {
     optimisticAskAnswer: AskUserAnswerData | undefined,
     previousAskAnswer: AskUserAnswerData | undefined,
   ): void {
+    if (optimisticTurnId && this.pendingChatRequestId && optimisticTurnId === `local-user-${this.pendingChatRequestId}`) {
+      this.pendingChatRequestId = null
+    }
     this.pendingReplayMessage = null
     this.pendingReplayMode = undefined
     this.pendingReplayKbIds = undefined
@@ -983,7 +1083,7 @@ export class AgentSession {
       .emitWithAck("chat:stop", { session_id: this.sessionId }, 35_000)
       .then((response) => {
         const result = response ?? {}
-        if (result.status !== "accepted") this.manualCompactionPending = false
+        if (result.status !== "accepted") this.setManualCompactionPending(false)
         return result
       })
   }
@@ -996,7 +1096,7 @@ export class AgentSession {
         message: "当前回复尚未结束或对话正在整理，请稍后再试。",
       })
     }
-    this.manualCompactionPending = true
+    this.setManualCompactionPending(true)
     this.update((state) => ({
       ...state,
       activeCompaction: {
@@ -1011,11 +1111,11 @@ export class AgentSession {
       .then((response) => {
         const result = response ?? {}
         // Only accepted promises a later compaction event.
-        if (result.status !== "accepted") this.manualCompactionPending = false
+        if (result.status !== "accepted") this.setManualCompactionPending(false)
         return result
       })
       .catch((error) => {
-        this.manualCompactionPending = false
+        this.setManualCompactionPending(false)
         throw error
       })
       .finally(() => {
@@ -1131,7 +1231,7 @@ export class AgentSession {
             liveRevisionAtStart: reconnectLiveRevision,
             modeRevisionAtStart: reconnectModeRevision,
           }),
-          this.syncSessionFromDetail(),
+          this.syncSessionFromDetail({ fresh: true }),
         ])
       } catch {
         // 重连补数尽力而为；后续 Socket 重连仍会再次尝试
@@ -1143,7 +1243,22 @@ export class AgentSession {
   _bootstrap(): Promise<void> {
     const commandRecoveryGeneration = this.beginCommandRecovery()
     return this.enqueueSubscription(async () => {
-      await this.replaceFromHistory({ suppressErrors: false })
+      // 运行时类型要在进房间之前知道：订阅时服务端会重发当前运行的缓冲（含终态），原生会话的收尾
+      // 规则不同（见 _handleChatEnd），先按错误的规则处理会用历史快照盖掉 provider 条目。
+      // 与历史并行取；进房间后的对账复用同一次请求（fresh: false）。
+      const statusRevisionAtDetail = this.statusRevision
+      // 详情偶发失败时再取一次（仍失败才按未知类型继续）：不知道是不是原生会话就进房间，订阅回放里的
+      // 终态可能按错误的规则收尾。
+      const fetchDetail = () => this.runtime.fetchSessionInfo(this.sessionId, { fresh: false })
+      const [, detail] = await Promise.all([
+        this.replaceFromHistory({ suppressErrors: false }),
+        Promise.resolve()
+          .then(fetchDetail)
+          .catch(() => fetchDetail())
+          .catch(() => null),
+      ])
+      if (this.disposed) return
+      if (detail) this.runtimeType = detail.runtime_type ?? null
       this.subscriptionReplaySource = "bootstrap_replay"
       try {
         await this.ensureJoined()
@@ -1151,10 +1266,16 @@ export class AgentSession {
         this.subscriptionReplaySource = null
       }
       this.scheduleHistoricalCommandRestore(commandRecoveryGeneration)
-      // 必须在进房间之后再拉回放状态：反过来的话，两者之间别的标签页改了倍速或
-      // 退出了回放，那条 session:updated 我们还没订阅、收不到，快照会一直停在旧值。
+      // 回放状态必须在进房间之后读：进房间之前别的标签页改了倍速或退出了回放，那条 session:updated
+      // 我们还没订阅、收不到，快照会一直停在旧值。只有回放会话会变（普通会话不会变成回放会话），
+      // 所以回放会话（或进房间前没取到详情）进房间后再取一次最新详情；其余直接用进房间前那份。
       // 拉一次而不是等推送，是为了让 connect() 返回时第一帧就知道自己在不在回放。
-      await Promise.all([this.syncSessionFromDetail(), this.refreshQueue()])
+      await Promise.all([
+        detail && !detail.replay_state
+          ? Promise.resolve(this.applySessionDetail(detail, statusRevisionAtDetail))
+          : this.syncSessionFromDetail({ fresh: true }),
+        this.refreshQueue(),
+      ])
     })
   }
 
@@ -1170,28 +1291,35 @@ export class AgentSession {
     return this.state.viewerRole !== "viewer"
   }
 
-  /** 拉一次会话详情，填会话状态、回放状态和只读身份；失败不挡启动。 */
-  private async syncSessionFromDetail(): Promise<void> {
+  /** 拉一次会话详情，填会话状态、回放状态、只读身份和运行时类型；失败不挡启动。 */
+  private async syncSessionFromDetail(options: { fresh: boolean }): Promise<void> {
     const statusRevisionAtRequest = this.statusRevision
     try {
-      const info = await this.runtime.fetchSessionInfo(this.sessionId)
-      const replay = toReplaySnapshot(info.replay_state)
-      const viewerRole = info.viewer_role ?? null
-      this.update((s) => ({
-        ...s,
-        replay,
-        viewerRole,
-        // 请求期间 status 变过（哪怕又变回原值）就说明实时事件比这份详情更新，不覆盖。
-        // child_pause 已让提问进入等待态，而稍旧的详情仍可能写着 running。
-        status: this.statusRevision === statusRevisionAtRequest &&
-          !(s.status === "waiting_for_input" && info.status === "running" &&
-            s.turns.some((turn) => turn.tool_calls.some((call) => call.status === "awaiting_answer")))
-          ? (info.status ?? s.status)
-          : s.status,
-      }))
+      const info = await this.runtime.fetchSessionInfo(this.sessionId, options)
+      this.applySessionDetail(info, statusRevisionAtRequest)
     } catch {
       // 会话详情拿不到不影响对话本身，回放控件不显示即可。
     }
+  }
+
+  /** 安装一份会话详情；`statusRevisionAtRequest` 是发出请求时的状态修订号。 */
+  private applySessionDetail(info: SessionDetailSnapshot, statusRevisionAtRequest: number): void {
+    if (this.disposed) return
+    this.runtimeType = info.runtime_type ?? null
+    const replay = toReplaySnapshot(info.replay_state)
+    const viewerRole = info.viewer_role ?? null
+    this.update((s) => ({
+      ...s,
+      replay,
+      viewerRole,
+      // 请求期间 status 变过（哪怕又变回原值）就说明实时事件比这份详情更新，不覆盖。
+      // child_pause 已让提问进入等待态，而稍旧的详情仍可能写着 running。
+      status: this.statusRevision === statusRevisionAtRequest &&
+        !(s.status === "waiting_for_input" && info.status === "running" &&
+          s.turns.some((turn) => turn.tool_calls.some((call) => call.status === "awaiting_answer")))
+        ? (info.status ?? s.status)
+        : s.status,
+    }))
   }
 
   /** 调整回放倍速；不是回放会话、或只读身份时什么都不做。 */
@@ -1229,8 +1357,11 @@ export class AgentSession {
   _handleTurnPatch(patch: PatchEnvelope): void {
     this.markRunningIfIdle()
     if (patch.data.workspace_changed) {
-      const paths = patch.data.workspace_changed.paths
-      this.emitter.emit("workspaceChanged", paths?.length ? { paths } : {})
+      const { paths, workspace_path: workspacePath } = patch.data.workspace_changed
+      this.emitter.emit("workspaceChanged", {
+        ...(paths?.length ? { paths } : {}),
+        ...(workspacePath ? { workspacePath } : {}),
+      })
     }
     const current = this.pendingTurnPatches.get(patch.turn_id)
     if (!current || patch.sequence >= current.sequence) {
@@ -1252,7 +1383,7 @@ export class AgentSession {
       event.type === "compaction:error" ||
       event.type === "compaction:abort"
     )) {
-      this.manualCompactionPending = false
+      this.setManualCompactionPending(false)
     }
     // Commands are transport semantics, not display semantics. Consume the
     // canonical raw delivery before projection so standalone commands (no
@@ -1273,14 +1404,19 @@ export class AgentSession {
     const updates = this.projectionBuilder.processBatch(events)
     for (const update of updates) {
       if (update.kind === "upsert") {
+        if (this.isNativeBootstrapTurn(update.turn)) continue
         this.applyTurn(
           update.turn,
           replayed ? (this.subscriptionReplaySource ?? "bootstrap_replay") : "live",
         )
       } else if (update.kind === "workspace_changed") {
-        this.emitter.emit("workspaceChanged", update.paths ? { paths: update.paths } : {})
+        this.emitter.emit("workspaceChanged", {
+          ...(update.paths ? { paths: update.paths } : {}),
+          ...(update.workspacePath ? { workspacePath: update.workspacePath } : {}),
+        })
       }
     }
+    this.applyWorkflowEvents(events)
     if (events.some((event) => event.type === "loop:child_pause")) {
       this.noteLiveStatus()
       this.finishStreaming("paused")
@@ -1306,15 +1442,65 @@ export class AgentSession {
     }))
   }
 
-  /** @internal */
-  _handleChatEnd(status: string): void {
+  /**
+   * @internal 返回 false 表示这是一条过期的排队回滚（被取消的是更早的请求，当前运行不受影响），
+   * Hub 据此不把它当成一次运行结束广播出去。
+   */
+  _handleChatEnd(payload: ChatEndPayload = {}): boolean {
+    const status = payload.status ?? "completed"
+    if (payload.queued === true) {
+      // 排队中断：服务端取消了排队中的发送。撤回对应的乐观发言；在途的那次发送不在取消列表里时，
+      // 这条是更早一次排队的回滚，不能把当前运行收尾。
+      const cancelled = Array.isArray(payload.cancelled_client_request_ids)
+        ? payload.cancelled_client_request_ids.filter((id): id is string => typeof id === "string")
+        : []
+      this.update((state) => withoutOptimisticUserTurns(state, cancelled.length > 0 ? cancelled : undefined))
+      if (
+        cancelled.length > 0 &&
+        this.pendingChatRequestId !== null &&
+        !cancelled.includes(this.pendingChatRequestId)
+      ) {
+        return false
+      }
+    }
+    this.pendingChatRequestId = null
     this.noteLiveStatus()
     this.flushPatches()
+    if (payload.queued === true) {
+      // 排队的发送从未开跑，历史里没有新内容，不回拉。
+      this.finishStreaming(status)
+      this.recentChatEndAt = Date.now()
+      this.emitter.emit("chatEnd", { status })
+      return true
+    }
+    if (this.runtimeType === "native") {
+      // 原生智能体直接流式下发 provider 条目，终态 chat:end 与 turn:events 分开到达。这里只在投影里
+      // 收尾，不立刻用历史快照替换——历史快照里可能没有 provider 条目的细节。
+      const updates = this.projectionBuilder.processBatch([
+        {
+          type: "chat:end",
+          payload: {
+            loop_name: "root",
+            status,
+            ...(payload.pause_tool_data ? { pause_tool_data: payload.pause_tool_data } : {}),
+          },
+        },
+      ])
+      for (const update of updates) {
+        if (update.kind === "upsert") this.applyTurn(update.turn)
+      }
+      this.finishStreaming(status)
+      this.recentChatEndAt = Date.now()
+      this.emitter.emit("chatEnd", { status })
+      return true
+    }
     this.completeChat(status)
+    return true
   }
 
   /** @internal */
   _handleSystemError(message: string, code?: string): void {
+    this.pendingChatRequestId = null
     this.noteLiveStatus()
     this.flushPatches()
     const finalMessage = userFacingErrorText(message)
@@ -1330,6 +1516,7 @@ export class AgentSession {
       ),
     )
     this.recentChatEndAt = Date.now()
+    this.applyDesiredStreamTokens()
     this.systemErrorGeneration += 1
     this.lastDeliveredSystemError = {
       message: finalMessage,
@@ -1391,6 +1578,7 @@ export class AgentSession {
       errorMessage: null,
       nextBefore: null,
       loadingOlder: false,
+      timelineRevision: s.timelineRevision + 1,
     }))
     void this.replaceFromHistory()
     this.emitter.emit("rewind", { checkpointId })
@@ -1535,13 +1723,66 @@ export class AgentSession {
       else if (status === "failed") next = markFailed(next)
       return next
     })
+    this.applyDesiredStreamTokens()
+  }
+
+  /**
+   * 原生智能体常在用户发言之前就宣告一个空的 assistant 回合（投影的起点），它的真实内容会随第一条
+   * 输出再发一次。消息列表在启动期间本来就显示一个「正在生成」占位，两者并存会出现两个占位，
+   * 所以只丢掉原生会话里这种空的流式回合。
+   */
+  private isNativeBootstrapTurn(turn: TurnProjection): boolean {
+    return (
+      this.runtimeType === "native" &&
+      turn.role === "assistant" &&
+      turn.status === "streaming" &&
+      turn.blocks.length === 0 &&
+      turn.tool_calls.length === 0
+    )
+  }
+
+  /** 实时 workflow:* 事件叠加到对应工具调用的时间线上（见 workflow.ts 的来源规则）。 */
+  private applyWorkflowEvents(events: RawEvent[]): void {
+    for (const event of events) {
+      if (!isWorkflowEvent(event.type)) continue
+      const payload = (event.payload ?? {}) as Record<string, unknown>
+      const runId = typeof payload.workflow_run_id === "string" ? payload.workflow_run_id.trim() : ""
+      if (!runId) continue
+      if (event.type === "workflow:run:start" && typeof payload.tool_call_id === "string") {
+        this.workflowRunToolCalls.set(runId, payload.tool_call_id)
+      }
+      const toolCallId = this.workflowRunToolCalls.get(runId)
+      if (!toolCallId) continue
+      this.update((state) => withWorkflowEvent(state, toolCallId, event.type, payload))
+    }
+  }
+
+  /**
+   * @internal 宿主改了 token 订阅偏好（精简模式）。空闲时立即重订阅；运行中等这一轮结束再换，
+   * 避免在输出中途丢掉 token 流。
+   */
+  _setStreamTokens(enabled: boolean): void {
+    this.desiredStreamTokens = enabled
+    if (!this.state.isStreaming) this.applyDesiredStreamTokens()
+  }
+
+  private applyDesiredStreamTokens(): void {
+    if (this.disposed || !this.joined) return
+    if (this.desiredStreamTokens === null || this.desiredStreamTokens === this.joinedStreamTokens) return
+    void this.enqueueSubscription(async () => {
+      if (this.disposed || this.desiredStreamTokens === this.joinedStreamTokens) return
+      this.joined = false
+      this.joinPending = null
+      await this.ensureJoined()
+    }).catch(() => undefined)
   }
 
   private completeChat(status: string): void {
     this.finishStreaming(status)
     this.recentChatEndAt = Date.now()
     // 运行结束的对账不能把用户刚定位到的那段历史挤出去（见 refreshAuthoritativeHistory）。
-    void this.refreshAuthoritativeHistory()
+    // 原生会话不对账：历史快照里可能没有 provider 条目的细节（见 _handleChatEnd）。
+    if (this.runtimeType !== "native") void this.refreshAuthoritativeHistory()
     this.emitter.emit("chatEnd", { status })
   }
 
@@ -1638,6 +1879,7 @@ export class AgentSession {
     turn: TurnProjection,
     source: AgentSessionEvents["toolResult"]["source"] = "live",
   ): void {
+    this.emitter.emit("turnUpdated", { turn, source })
     const mode = extractModeFromBlocks(turn.blocks)
     if (mode && previous.mode !== mode) {
       this.emitter.emit("modeChange", { mode })
@@ -1889,6 +2131,7 @@ export class AgentSession {
         })
         this.pruneOptimisticLiveRevisions()
         this.projectionBuilder._seedTurns(this.state.turns)
+        this.update((state) => ({ ...state, historyRevision: state.historyRevision + 1 }))
         return true
       } catch (error) {
         options.onError?.(error)
@@ -2026,6 +2269,7 @@ export class AgentSession {
     if (this.joined) return Promise.resolve()
     if (this.joinPending) return this.joinPending
 
+    const streamTokens = this.desiredStreamTokens
     const join = this.runtime
       .emitWithAck(
         "session:subscribe",
@@ -2033,6 +2277,7 @@ export class AgentSession {
           session_id: this.sessionId,
           event_format: "raw",
           resume: true,
+          ...(streamTokens === null ? {} : { internal_stream_tokens: streamTokens }),
         },
         5_000,
       )
@@ -2046,6 +2291,7 @@ export class AgentSession {
           )
         }
         this.joined = true
+        this.joinedStreamTokens = streamTokens
         this._applyRunningState(Boolean(response?.is_running), liveRevisionBoundary)
       })
       .finally(() => {

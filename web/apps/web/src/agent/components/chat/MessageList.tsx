@@ -26,9 +26,8 @@ import {
   useTurnNavigation,
   useTypewriterReveal,
 } from "@blade-hq/agent-react"
-import { useSessionStore } from "../../stores/session-store"
 import * as sessionsApi from "../../api/sessions"
-import { useChatStore } from "../../stores/chat-store"
+import { useSessionHandle, useSessionState } from "../../runtime/use-agent-session"
 import { PlanSummaryCard } from "../plan/PlanSummaryCard"
 import { extractPlanMessagesForTurn } from "../plan/extract-plan-messages"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
@@ -205,9 +204,10 @@ export function MessageList({
   isReplay = false,
 }: Props) {
   const messages = Array.isArray(rawMessages) ? rawMessages : []
-  const agentLoops = useChatStore((state) => state.agentLoops[sessionId])
-  const askAnswers = useChatStore((state) => state.askAnswers[sessionId])
-  const sessionIsStreaming = useChatStore((state) => !!state.isStreaming[sessionId])
+  const session = useSessionHandle(sessionId)
+  const agentLoops = useSessionState(sessionId, (state) => state.agentLoops)
+  const askAnswers = useSessionState(sessionId, (state) => state.askAnswers)
+  const sessionIsStreaming = useSessionState(sessionId, (state) => state.isStreaming)
   const agentLoopNameSet = useMemo(() => new Set(Object.keys(agentLoops ?? {})), [agentLoops])
   const assistantMessagesCacheRef = useRef(new Map<string, ChatMessage[]>())
   const stickContextRef = useRef<StickToBottomContext | null>(null)
@@ -493,11 +493,10 @@ export function MessageList({
       ? undefined
       : () => sessionsApi.getSessionTurnIndex(sessionId).then((index) => index.items),
     fallbackItems: sharedNavItems,
-    locateEntry: (entryId) =>
-      useSessionStore.getState().locateHistoryWindow(sessionId, entryId),
+    // 会话实例还没建好时没有历史窗口可换，定位按失败处理
+    locateEntry: (entryId) => session?.locateEntry(entryId) ?? Promise.resolve(false),
     // 改选一条已加载的发言时不发定位请求，前一次在途的定位得在这里作废。
-    cancelPendingLocate: () =>
-      useSessionStore.getState().cancelPendingLocate(sessionId),
+    cancelPendingLocate: () => session?.cancelPendingLocate(),
     getLoadedEntryElement: (entryId) => {
       const root = containerRef.current
       return root ? findEntryAnchor(root, entryId) : null

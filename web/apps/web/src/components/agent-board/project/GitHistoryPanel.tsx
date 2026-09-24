@@ -1,4 +1,4 @@
-import { getSocket, useChatStore, useUiStore } from "@/agent"
+import { getAgentSession, sendSessionMessage, useSessionState, useUiStore } from "@/agent"
 import { fetchGitStatus, formatGitError, initProjectGit } from "@/components/agent-board/api/git"
 import type { AgentBoardProject } from "@/components/agent-board/api/types"
 import { BranchSwitcher } from "@/components/agent-board/git-graph/BranchSwitcher"
@@ -25,7 +25,7 @@ function useRefreshGitOnTurnEnd(
   runningWorkerCount = 0,
 ) {
   const queryClient = useQueryClient()
-  const streaming = useChatStore((s) => (sessionId ? (s.isStreaming[sessionId] ?? false) : false))
+  const streaming = useSessionState(sessionId, (s) => s.isStreaming)
   // 需要检测外部 store 状态的下降沿（true→false），ref+effect 是标准做法
   const prevStreaming = useRef(streaming)
   const prevWorkerCount = useRef(runningWorkerCount)
@@ -65,9 +65,7 @@ export function GitHistoryPanel({
   const [initRunning, setInitRunning] = useState(false)
   const [initError, setInitError] = useState("")
 
-  const sessionStreaming = useChatStore((state) =>
-    sessionId ? (state.isStreaming[sessionId] ?? false) : false,
-  )
+  const sessionStreaming = useSessionState(sessionId, (state) => state.isStreaming)
 
   const gitQuery = useQuery({
     queryKey: queryKeys.agentBoard.gitStatus(projectId),
@@ -121,14 +119,15 @@ export function GitHistoryPanel({
     async (shortSha: string) => {
       if (!restoreSession) return
       // 直接经 socket 发送独立消息，不经过共享输入框——避免把用户没发出去的草稿一并带上
-      if (useChatStore.getState().isStreaming[restoreSession.id]) {
+      if (getAgentSession(restoreSession.id)?.getState().isStreaming) {
         toast.error("智能体正在工作中，请等它完成后再恢复")
         return
       }
+      let accepted = false
       try {
         // 指令只带经过校验的 SHA。提交标题是仓库数据（导入的仓库可能被恶意构造），
         // 拼进指令等于把不可信内容提升为用户指示
-        await getSocket().send(
+        accepted = await sendSessionMessage(
           restoreSession.id,
           `请把项目恢复到版本 ${shortSha} 的状态。如果当前有未提交的改动，恢复完成后这些改动必须仍以未提交的状态保留在工作区里；如果无法保证（比如和恢复内容有冲突），先询问我该怎么处理，再继续操作。`,
           "executing",
@@ -137,8 +136,8 @@ export function GitHistoryPanel({
         toast.error("恢复指令发送失败，请重试")
         return
       }
-      // send 在会话恰好转为工作中时会静默放弃发送；只有真正进入流式才算发出
-      if (useChatStore.getState().isStreaming[restoreSession.id]) {
+      // 会话恰好转为工作中等情况下服务端不会接受这条消息；只有被接受才算发出
+      if (accepted) {
         toast.success("恢复指令已发送给智能体")
       } else {
         toast.error("恢复指令没有发出，请等当前回复结束后再试")

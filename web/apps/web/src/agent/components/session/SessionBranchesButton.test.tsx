@@ -3,8 +3,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest"
+import type { SessionInfo } from "../../schemas/session"
 import { SessionBranchesButton } from "./SessionBranchesButton"
-import { SessionListItem } from "./SessionListItem"
 const state = vi.hoisted(() => {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   return {
@@ -19,13 +19,15 @@ vi.mock("../../api/sessions", () => ({
   getSessionCheckpoints: state.checkpoints,
   checkoutSession: state.checkout,
 }))
-vi.mock("../../stores/chat-store", () => ({
-  useChatStore: (select: (s: unknown) => unknown) =>
-    select({ isStreaming: { "other-session": state.streaming } }),
+vi.mock("../../runtime/use-agent-session", () => ({
+  useSessionState: (sessionId: string, select: (s: unknown) => unknown) =>
+    select({ isStreaming: sessionId === "other-session" ? state.streaming : false }),
+}))
+vi.mock("../../runtime/session-actions", () => ({
+  reloadSessionHistory: state.reload,
 }))
 vi.mock("../../stores/session-store", () => ({
-  useSessionStore: (select: (s: unknown) => unknown) =>
-    select({ setRewindDraft: state.draft, reloadSessionHistory: state.reload }),
+  useSessionStore: (select: (s: unknown) => unknown) => select({ setRewindDraft: state.draft }),
 }))
 let container: HTMLDivElement
 let root: Root
@@ -137,10 +139,12 @@ it("读取失败可重试", async () => {
 })
 
 it("持久化 running 但无实时任务的会话仍可切换", async () => {
+  // 是否禁用只看会话实时的流式状态，不看持久化的 status
+  const session: SessionInfo = { id: "other-session", intent: "中断的会话", status: "running", created_at: "2026-09-18", updated_at: "2026-09-18" }
   act(() =>
     root.render(
       <QueryClientProvider client={client}>
-        <SessionListItem session={{ id: "other-session", intent: "中断的会话", status: "running", created_at: "2026-09-18", updated_at: "2026-09-18" }} active={false} onClick={navigate} />
+        <SessionBranchesButton session={session} sessionId={session.id} onCheckout={navigate} />
       </QueryClientProvider>,
     ),
   )
@@ -172,9 +176,10 @@ it.each([
   { solution_id: "skill_editor" },
   { template_id: "skill_editor" as const },
 ])("技能编辑器不暴露通用对话分支：%s", (kind) => {
+  const session: SessionInfo = { id: "other-session", intent: "技能编辑", status: "completed", created_at: "2026-09-18", updated_at: "2026-09-18", ...kind }
   act(() => root.render(
     <QueryClientProvider client={client}>
-      <SessionListItem session={{ id: "other-session", intent: "技能编辑", status: "completed", created_at: "2026-09-18", updated_at: "2026-09-18", ...kind }} active={false} onClick={navigate} />
+      <SessionBranchesButton session={session} sessionId={session.id} onCheckout={navigate} />
     </QueryClientProvider>,
   ))
   expect(document.querySelector('[aria-label="对话分支"]')).toBeNull()

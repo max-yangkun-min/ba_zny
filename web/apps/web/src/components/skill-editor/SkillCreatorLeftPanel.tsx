@@ -1,8 +1,8 @@
 import {
   apiFetch,
-  getSocket,
+  getAgentSession,
+  sendSessionMessage,
   useAgents,
-  useChatStore,
   useDataSources,
   useToolProviders,
 } from "@/agent"
@@ -225,7 +225,7 @@ export function SkillCreatorLeftPanel({
   const handleSendResourceToAgent = (item: ResourceItem, category: ResourceCategoryConfig) => {
     // 智能体正在回复(streaming)时起新一轮会被后端拒(「当前回复尚未结束」)，
     // 直接提示用户等它结束再加,不做排队。
-    if (useChatStore.getState().isStreaming[sessionId]) {
+    if (getAgentSession(sessionId)?.getState().isStreaming) {
       toast.error("智能体正在回复中，请等它结束后再添加资源")
       return
     }
@@ -234,7 +234,7 @@ export function SkillCreatorLeftPanel({
       .join("/")
     const safeName = item.name.replace(/[\r\n\t<>]+/g, " ").slice(0, 80)
     const intent = `资源 id=${item.id}，类型 ${kind}，名称：${JSON.stringify(safeName)}。用 \`blade resource get ${item.id}\` 取配置来了解、验证它，但别把取到的值（尤其密码/密钥）写进技能文件——而是把 \`blade resource get ${item.id}\` 这条命令写进技能流程、与业务结合，让运行技能的智能体到那一步自己取最新配置。先想清楚把它放在流程哪一步、怎么用，给我你的方案，等我确认。`
-    getSocket().send(sessionId, intent, "executing")
+    void sendSessionMessage(sessionId, intent, "executing")
   }
 
   const handleRemoveResource = async (item: ResourceItem, category: ResourceCategoryConfig) => {

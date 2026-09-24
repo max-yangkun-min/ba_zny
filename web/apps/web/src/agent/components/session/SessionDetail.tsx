@@ -1,6 +1,7 @@
 import { SessionBranchPicker } from "@blade-hq/agent-react"
 import * as sessionsApi from "../../api/sessions"
-import { useChatStore } from "../../stores/chat-store"
+import { reloadSessionHistory } from "../../runtime/session-actions"
+import { useSessionState } from "../../runtime/use-agent-session"
 import { useSessionStore } from "../../stores/session-store"
 import * as Tooltip from "@radix-ui/react-tooltip"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
@@ -56,9 +57,8 @@ export function SessionDetail({
   sessionId: string
   onCheckout?: () => void
 }) {
-  const isStreaming = useChatStore((state) => state.isStreaming[sessionId] ?? false)
+  const isStreaming = useSessionState(sessionId, (state) => state.isStreaming)
   const setRewindDraft = useSessionStore((state) => state.setRewindDraft)
-  const reloadSessionHistory = useSessionStore((state) => state.reloadSessionHistory)
   const queryClient = useQueryClient()
   const { data: tree } = useQuery({
     queryKey: ["checkpoints", sessionId],

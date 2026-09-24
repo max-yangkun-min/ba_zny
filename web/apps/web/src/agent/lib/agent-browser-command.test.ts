@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { TurnProjection } from "../schemas/projection"
-import { useChatStore } from "../stores/chat-store"
+import { AgentSession } from "@blade-hq/agent-client"
 import {
   isAgentBrowserCommand,
   isAgentBrowserShutdownCommand,
@@ -66,9 +66,7 @@ describe("智能体是否在操作内置浏览器", () => {
       summary_preview: "整理了前面的对话",
       archived_count: 1,
     }
-    useChatStore.getState().setTurns(sessionId, [browserTurn, compactionTurn])
-
-    const messages = useChatStore.getState().messages[sessionId] ?? []
+    const messages = AgentSession.fromTurns(sessionId, [browserTurn, compactionTurn]).getState().messages
     const usedBrowser = messages.some((message) =>
       message.tool_calls?.some((toolCall) => isAgentBrowserToolCall(toolCall.arguments)),
     )

@@ -1,8 +1,9 @@
 import { isSkillEditorSession } from "@/agent/components/session/session-utils"
 import {
-  getSocket,
-  useChatStore,
+  compactSession,
   useRuntimeFeaturesStore,
+  useSessionDetail,
+  useSessionState,
   useSessionStore,
   type MessageContent,
 } from "@/agent"
@@ -53,16 +54,13 @@ export function CenterPanel({
 }: CenterPanelProps = {}) {
   const storeActiveSessionId = useSessionStore((s) => s.activeSessionId)
   const activeSessionId = sessionIdOverride ?? storeActiveSessionId
-  const activeSession = useSessionStore((s) =>
-    s.sessions.find((session) => session.id === activeSessionId),
-  )
+  const activeSession = useSessionDetail(activeSessionId)
   const publicSharingEnabled = useRuntimeFeaturesStore((s) => s.publicSharingEnabled)
-  const activeCompaction = useChatStore((s) =>
-    activeSessionId ? (s.activeCompactions[activeSessionId] ?? null) : null,
+  const activeCompaction = useSessionState(
+    activeSessionId,
+    (s) => s.activeCompaction != null || s.compactionPending,
   )
-  const isStreaming = useChatStore((s) =>
-    activeSessionId ? (s.isStreaming[activeSessionId] ?? false) : false,
-  )
+  const isStreaming = useSessionState(activeSessionId, (s) => s.isStreaming)
   const { isResyncing, resync } = useResyncSessionSkills(activeSessionId)
   const [, navigate] = useLocation()
 
@@ -95,7 +93,7 @@ export function CenterPanel({
 
   const handleCompact = async () => {
     try {
-      const result = await getSocket().compact(activeSessionId)
+      const result = await compactSession(activeSessionId)
       if (result.status === "disabled") {
         toast.error("压缩已禁用")
         return

@@ -48,6 +48,11 @@ export interface ConsistencySample {
     /** 可选：落盘的 session.jsonl 条目（仅供排查与重新生成，测试不读）。 */
     entries?: unknown[]
     snapshots: HistorySnapshot[]
+    /**
+     * 可选：服务端每页回合数（GET /turns 的 limit）。缺省按 Go 的默认值 40。
+     * 快照里存的是全量回合，FakeServer 按 Go pageBoundsWithCursor 的规则分页。
+     */
+    page_size?: number
   }
   paths: {
     /** 回放路径：客户端在服务端发出第 N 帧之前进入会话。 */
@@ -164,6 +169,9 @@ export class FakeSocket {
     for (const handler of [...(this.handlers.get(event) ?? [])]) handler(...args)
   }
 }
+
+/** Go `DefaultTurnPageSize`。 */
+const DEFAULT_PAGE_SIZE = 40
 
 export interface FetchTurnsQuery {
   before?: string
@@ -289,7 +297,12 @@ export class FakeServer {
     return structuredClone(chosen.response)
   }
 
-  /** GET /api/sessions/:id/turns。from_entry_id 找不到时和 Go 一样回 404。 */
+  /**
+   * GET /api/sessions/:id/turns，与 Go `Turns` 处理器同一规则：
+   * - from_entry_id：从这条回合到最新的整段窗口（不分页），找不到回 404；
+   * - 其余按 page_size 分页：默认最新一页，before 取游标之前的一页，游标找不到回 409；
+   * - next_before 是本页第一条回合的 id，前面已经没有回合时为 null。
+   */
   async fetchTurnsPage(query: FetchTurnsQuery = {}): Promise<TurnsPageResponse> {
     this.restCalls.push({ cursor: this.cursor, query })
     if (!this.restAvailable) throw Object.assign(new Error("network unavailable"), { status: 0 })
@@ -305,11 +318,14 @@ export class FakeServer {
         next_before: index > 0 ? query.fromEntryId : null,
       }
     }
-    if (query.before) {
-      const index = response.turns.findIndex((turn) => turn.turn_id === query.before)
-      return { ...response, turns: index > 0 ? response.turns.slice(0, index) : [], next_before: null }
+    let end = response.turns.length
+    if (query.before !== undefined) {
+      end = response.turns.findIndex((turn) => turn.turn_id === query.before)
+      if (end < 0) throw Object.assign(new Error("cursor_invalid"), { status: 409 })
     }
-    return response
+    const start = Math.max(0, end - (this.sample.history.page_size ?? DEFAULT_PAGE_SIZE))
+    const turns = response.turns.slice(start, end)
+    return { ...response, turns, next_before: start > 0 && turns.length > 0 ? turns[0].turn_id : null }
   }
 
   handleCommand(event: string, data: Record<string, unknown>, callback: AckCallback): void {
@@ -367,13 +383,23 @@ export interface RuntimeAdapter<S> {
   /** 进入会话：订阅房间、加载历史（各运行时自己的现有流程）。 */
   open(server: FakeServer): void | Promise<void>
   snapshot(): S
+  /**
+   * 「加载更早一页」（各运行时现有的向上翻页入口）。返回这次用的游标；已经没有更早的页时
+   * 返回 null，且不发请求。
+   */
+  loadOlder(): Promise<string | null>
   dispose(): void
 }
 
 export interface PathOptions {
   /** 在这一帧（服务端已发出的帧数）停下并返回，用于比较运行中的中间态。 */
   stopAt?: number
+  /** 收集每次「加载更早一页」用的游标（按先后顺序）。 */
+  olderCursors?: string[]
 }
+
+/** 翻页上限：样本最多几十个回合，超过说明游标没有前进（死循环）。 */
+const MAX_OLDER_PAGES = 20
 
 /** 能在 stopAt 这一刻做运行中对照的路径（断线、回放都已经完成衔接）。 */
 export function supportsCheckpoint(sample: ConsistencySample, path: PathName, stopAt: number): boolean {
@@ -457,10 +483,38 @@ export async function runPath<S>(
       }
     }
     await settle()
+    // 窗口外还有更早的回合（多页历史）时一路向上翻到头：四条路径最终都是全量，比对才有意义；
+    // 翻页本身的正确性（不丢、不重、不乱序、游标）由专门的用例检查 olderCursors。
+    for (let page = 0; ; page += 1) {
+      if (page >= MAX_OLDER_PAGES) throw new Error(`${sample.name}: 翻了 ${page} 页游标仍未到头`)
+      const cursor = await adapter.loadOlder()
+      if (cursor === null) break
+      options.olderCursors?.push(cursor)
+      await settle()
+    }
     return adapter.snapshot()
   } finally {
     adapter.dispose()
   }
+}
+
+/** 同一份样本去掉分页（每页按 Go 默认 40 个回合，样本里一页装得下）：多页用例的全量参照。 */
+export function withoutPaging(sample: ConsistencySample): ConsistencySample {
+  const copy = cloneSample(sample)
+  copy.history = { ...copy.history, page_size: undefined }
+  return copy
+}
+
+/**
+ * 一路向上翻页时预期用到的游标：最新一页的第一条、再往前一页的第一条……直到第一页。
+ * turnIds 是进入会话那一刻服务端的全量回合 id（按顺序）。
+ */
+export function expectedOlderCursors(turnIds: readonly string[], pageSize: number): string[] {
+  const cursors: string[] = []
+  for (let start = turnIds.length - pageSize; start > 0; start -= pageSize) {
+    cursors.push(turnIds[start])
+  }
+  return cursors
 }
 
 /** 运行中对照的停止点：已发出的帧数，包含最后一轮收尾批次（含原始 chat:end 的 turn:events），停在外层 chat:end 帧之前。 */
@@ -538,6 +592,9 @@ export const SESSION_STATE_EXCLUDED = {
   sessionId: "会话标识：每次运行都换新 id（withFreshSessionId），不是会话内容。",
   turns: "原始投影列表：带投影序号 sequence 与流式合成的标记 id，用户看到的内容由 messages（它的物化结果）比对。",
   connection: "Socket 连接状态：同一 client 下所有会话共享，断线路径本来就经历过不同的连接状态，不是会话语义。",
+  historyRevision: "历史窗口提交次数：进入会话的时机不同，对账次数天然不同；只作界面刷新信号，不是会话内容。",
+  timelineRevision: "timeline 被外部改写的次数：同上，是导航目录的作废信号，不是会话内容。",
+  compactionPending: "本端发起的手动整理的在途标记：只存在于发起整理的那个客户端，服务端事件里没有，不是会话内容。",
 } as const
 
 /** 参与比对的 SessionState 字段；两侧适配器都必须按这张表导出（内置 Web 的来源见其测试文件）。 */
@@ -552,6 +609,7 @@ export const SEMANTIC_FIELDS = [
   "activeCompaction",
   "replay",
   "queue",
+  "workflowRuns",
   "viewerRole",
   "nextBefore",
   "loadingOlder",
@@ -760,3 +818,45 @@ export function expectConsistent(
   }
 }
 
+
+// ---------------------------------------------------------------- 多页历史
+
+/**
+ * 多页历史用例（两侧共用）：每条路径进入会话后一路「加载更早一页」，检查
+ * - 游标：历史路径与服务端全量回合按 page_size 推算的游标逐页一致；每条路径用到的游标都是真实回合 id、
+ *   严格往前、不重复，最后到头（nextBefore 为 null）；
+ * - 结果：翻完之后与不分页的历史参照一致（不丢、不重、不乱序），root 消息的 entry_id 不重复。
+ */
+export async function expectOlderPagesConsistent<S extends SemanticView>(
+  sample: ConsistencySample,
+  createAdapter: () => RuntimeAdapter<S>,
+): Promise<void> {
+  const pageSize = sample.history.page_size
+  if (!pageSize) throw new Error(`${sample.name} 没有声明 history.page_size`)
+  const reference = semanticView(await runPath(withoutPaging(sample), "history", createAdapter))
+  const allTurnIds = (sample.history.snapshots.at(-1)?.response.turns ?? []).map((turn) => turn.turn_id)
+  const expectedHistoryCursors = expectedOlderCursors(allTurnIds, pageSize)
+  expect(expectedHistoryCursors.length, "多页样本至少要翻两页").toBeGreaterThanOrEqual(2)
+
+  for (const path of CONVERGED_PATHS) {
+    if (!pathApplies(sample, path)) continue
+    const cursors: string[] = []
+    const result = await runPath(sample, path, createAdapter, { olderCursors: cursors })
+    if (path === "history") {
+      expect(cursors, "历史路径逐页的游标").toEqual(expectedHistoryCursors)
+    }
+    const positions = cursors.map((cursor) => allTurnIds.indexOf(cursor))
+    expect(positions.every((position) => position > 0), `${path}：游标都应是真实回合 id`).toBe(true)
+    expect(
+      positions.every((position, index) => index === 0 || position < positions[index - 1]),
+      `${path}：游标应严格往前、不重复（${cursors.join(" → ")}）`,
+    ).toBe(true)
+    const view = semanticView(result)
+    expect(view.nextBefore ?? null, `${path}：翻到头后没有更早的页`).toBeNull()
+    const rootIds = ((view.messages as Record<string, Array<{ entry_id?: string }>>).root ?? [])
+      .map((message) => message.entry_id)
+      .filter((id): id is string => typeof id === "string")
+    expect(new Set(rootIds).size, `${path}：root 消息不重复`).toBe(rootIds.length)
+    expect(view, `${path} vs 不分页历史\n${compactDiff(view, reference)}`).toEqual(reference)
+  }
+}

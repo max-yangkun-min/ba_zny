@@ -3,7 +3,7 @@ import { useMediaQuery } from "@/hooks/use-media-query"
 import { showsSiteVisits } from "@/lib/site-visits"
 import {
   type PreviewTarget,
-  useChatStore,
+  useSessionState,
   useSessionStore,
   useUiStore,
 } from "@/agent"
@@ -25,7 +25,6 @@ import { UnifiedShell } from "./UnifiedShell"
 import { useSessionLayoutController } from "./use-session-layout-controller"
 
 const FIXED_BROWSER_PREVIEW_KEY = "__fixed_browser_preview__"
-const EMPTY_MESSAGES: never[] = []
 
 function buildFixedBrowserPreviewTarget(browserUrl: string): PreviewTarget | null {
   const trimmed = browserUrl.trim()
@@ -47,9 +46,7 @@ function buildFixedBrowserPreviewTarget(browserUrl: string): PreviewTarget | nul
 
 function FixedBrowserPreviewSync() {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
-  const messages = useChatStore(
-    (state) => (activeSessionId ? state.messages[activeSessionId] : null) ?? EMPTY_MESSAGES,
-  )
+  const messages = useSessionState(activeSessionId, (state) => state.messages)
   const browserUrl = useConfigStore((state) => state.browserUrl)
   const artifacts = useUiStore((state) => state.artifacts)
   const upsertArtifact = useUiStore((state) => state.upsertArtifact)

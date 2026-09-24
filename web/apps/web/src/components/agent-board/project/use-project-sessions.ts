@@ -1,11 +1,18 @@
-import { sessionsApi, useSessionStore } from "@/agent"
+import {
+  findCachedSession,
+  getSocket,
+  patchSessionCaches,
+  registerCreatedSession,
+  sessionsApi,
+  useSessionStore,
+} from "@/agent"
 import { fetchProject, fetchProjectSessions } from "@/components/agent-board/api/projects"
 import type { AgentBoardProject, AgentBoardSession, BoardTask } from "@/components/agent-board/api/types"
 import { eliteDesignStudioPath, isEliteDesignSession } from "@/lib/design-sessions"
 import { createProjectConversation, deleteProjectSession } from "@/lib/project-conversation"
 import { queryKeys } from "@/lib/query-keys"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useReducer, useState } from "react"
 import { toast } from "sonner"
 import { useLocation } from "wouter"
 import { APP_DEV_SOLUTION_ID, displayBizRole, isWorkerTaskSession, stashBridgePayload } from "./project-model"
@@ -31,9 +38,7 @@ export function useProjectSessions({
 }) {
   const [, navigate] = useLocation()
   const queryClient = useQueryClient()
-  const registerCreatedSession = useSessionStore((s) => s.registerCreatedSession)
   const setActiveSession = useSessionStore((s) => s.setActiveSession)
-  const patchSession = useSessionStore((s) => s.patchSession)
   const [creatingConversation, setCreatingConversation] = useState(false)
 
   const sessionsQuery = useQuery({
@@ -81,21 +86,29 @@ export function useProjectSessions({
     [sessions],
   )
 
-  // Read session intents from session store (auto-generated titles)
-  const allStoreSessions = useSessionStore((s) => s.sessions)
+  // 会话标题从已加载的会话缓存里取（不再有全量会话列表）。智能体自动命名等 session:updated
+  // 事件由产品事件路由先写进缓存，这里只在收到标题变化时让 getSessionTitle 重新计算。
+  const [titleRevision, bumpTitleRevision] = useReducer((revision: number) => revision + 1, 0)
+  useEffect(
+    () =>
+      getSocket().onSessionUpdated((data) => {
+        if (typeof data.intent === "string") bumpTitleRevision()
+      }),
+    [],
+  )
+  // biome-ignore lint/correctness/useExhaustiveDependencies: titleRevision 是有意的重算触发依赖，标题本身从会话缓存读
   const getSessionTitle = useCallback(
     (factorySession: AgentBoardSession) => {
       if (isWorkerTaskSession(factorySession)) {
         const task = taskBySessionId[factorySession.session_id]
         return task?.session_intent?.trim() || task?.title || factorySession.label || "卡片后台对话"
       }
-      const storeSession = allStoreSessions.find((s) => s.id === factorySession.session_id)
-      const intent = storeSession?.intent
+      const intent = findCachedSession(factorySession.session_id)?.intent
       const typeLabel = displayBizRole(factorySession.biz_role_id)
       if (intent && intent !== typeLabel) return intent
       return factorySession.label || typeLabel
     },
-    [allStoreSessions, taskBySessionId],
+    [titleRevision, taskBySessionId],
   )
 
   const createConversation = useCallback(
@@ -148,7 +161,7 @@ export function useProjectSessions({
         setCreatingConversation(false)
       }
     },
-    [projectId, project, navigate, queryClient, registerCreatedSession, setActiveSession, setActiveSessionId],
+    [projectId, project, navigate, queryClient, setActiveSession, setActiveSessionId],
   )
 
   const removeSession = useCallback(
@@ -171,7 +184,7 @@ export function useProjectSessions({
   const renameSession = useCallback(
     async (targetProjectId: number, sessionId: string, title: string) => {
       const updated = await sessionsApi.updateSession(sessionId, { intent: title })
-      patchSession(sessionId, { intent: updated.intent, updated_at: updated.updated_at })
+      patchSessionCaches(sessionId, { intent: updated.intent, updated_at: updated.updated_at })
       queryClient.setQueryData<AgentBoardSession[]>(
         queryKeys.agentBoard.projectSessions(targetProjectId),
         (current) =>
@@ -180,7 +193,7 @@ export function useProjectSessions({
           ),
       )
     },
-    [patchSession, queryClient],
+    [queryClient],
   )
 
   return {

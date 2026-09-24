@@ -5,7 +5,7 @@ import { getBackgroundTask } from "../../api/sessions"
 import { useBackgroundTasks } from "../../hooks/use-background-tasks"
 import { cn } from "@/lib/utils"
 import type { BackgroundTask } from "../../schemas/background"
-import { getSocket } from "../../sockets/socket-state"
+import { sendSessionMessage } from "../../runtime/session-actions"
 import { useBackgroundStore } from "../../stores/background-store"
 import {
   ATTENTION_STATUSES,
@@ -158,7 +158,7 @@ export function BackgroundTasksPill({ sessionId }: { sessionId: string }) {
 
   const requestStopTask = (task: BackgroundTask) => {
     const name = `${task.id}（${task.description || task.command || "后台任务"}）`
-    getSocket().send(
+    void sendSessionMessage(
       sessionId,
       `请先向我二次确认，然后帮我停止后台任务 ${name}。`,
       "executing",

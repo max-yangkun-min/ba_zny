@@ -16,8 +16,8 @@ const uiState = vi.hoisted(() => ({
 }))
 
 vi.mock("@/agent", () => ({
-  useChatStore: (selector: (state: { messages: Record<string, never[]> }) => unknown) =>
-    selector({ messages: {} }),
+  useSessionState: (_sessionId: string | null, selector: (state: { messages: never[] }) => unknown) =>
+    selector({ messages: [] }),
   useSessionStore: (selector: (state: { activeSessionId: string }) => unknown) =>
     selector({ activeSessionId: "session-1" }),
   useUiStore: (selector: (state: typeof uiState) => unknown) => selector(uiState),

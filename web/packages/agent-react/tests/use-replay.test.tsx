@@ -83,7 +83,7 @@ describe("useReplay", () => {
     // 这一轮结束——不重新查的话会一直卡在"不能回放"，只能刷新页面
     sourceRunning = false
     act(() => {
-      session._handleChatEnd("completed")
+      session._handleChatEnd({ status: "completed" })
     })
     await waitFor(() => expect(result.current.canReplay).toBe(true))
     expect(result.current.unsupportedReason).toBeNull()

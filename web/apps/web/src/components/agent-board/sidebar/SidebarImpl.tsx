@@ -1,4 +1,12 @@
-import { appDevTemplatesApi, useAuthStore, useSessionStore } from "@/agent"
+import {
+  appDevTemplatesApi,
+  deleteSessionEverywhere,
+  findCachedSession,
+  getSocket,
+  invalidateSessionLists,
+  useAuthStore,
+  useSessionStore,
+} from "@/agent"
 import { IconButton } from "@/components/common/IconButton"
 import { SidebarUserFooter } from "@/components/layout/SidebarUserFooter"
 import { VersionBadge } from "@/components/layout/VersionBadge"
@@ -25,7 +33,7 @@ import {
   Plus,
   Search,
 } from "lucide-react"
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useReducer, useState } from "react"
 import { toast } from "sonner"
 import { useLocation } from "wouter"
 import {
@@ -145,8 +153,16 @@ export function FactoryWorkspaceSidebarImpl({
   const [, navigate] = useLocation()
   const queryClient = useQueryClient()
   const isMobile = useMediaQuery("(max-width: 1024px)")
-  const storeSessions = useSessionStore((state) => state.sessions)
-  const fetchAllSessions = useSessionStore((state) => state.fetchAllSessions)
+  // 会话标题从已加载的会话缓存里取（不再有全量会话列表）。智能体自动命名等 session:updated
+  // 事件由产品事件路由先写进缓存，这里只在收到标题变化时重渲染一次，让侧栏读到新标题。
+  const [, bumpTitleRevision] = useReducer((revision: number) => revision + 1, 0)
+  useEffect(
+    () =>
+      getSocket().onSessionUpdated((data) => {
+        if (typeof data.intent === "string") bumpTitleRevision()
+      }),
+    [],
+  )
   const clearActiveSession = useSessionStore((state) => state.clearActiveSession)
   const currentUserId = useAuthStore((state) => state.user?.id)
   // 专业设计任务点开的是工作台整页（原型 + 演示 + 与设计智能体对话），不是普通
@@ -290,7 +306,7 @@ export function FactoryWorkspaceSidebarImpl({
   }, [activeSessionId, sessionTreeByProjectId, setExpandedSessionIds])
 
   const getSessionTitle = (session: SidebarSession) => {
-    const intent = storeSessions.find((item) => item.id === session.session_id)?.intent?.trim()
+    const intent = findCachedSession(session.session_id)?.intent?.trim()
     return intent || session.label || "未命名"
   }
 
@@ -360,7 +376,8 @@ export function FactoryWorkspaceSidebarImpl({
         predicate: (query) => isFactoryProjectQuery(query.queryKey, project.id),
       })
       void queryClient.invalidateQueries({ queryKey: queryKeys.agentBoard.projects })
-      void fetchAllSessions().catch(() => {})
+      // 项目下的会话随项目一起删掉了：让已加载的会话列表重新取。
+      invalidateSessionLists()
       if (currentProject?.id === project.id) {
         clearActiveSession()
         navigate("/projects")
@@ -379,7 +396,7 @@ export function FactoryWorkspaceSidebarImpl({
   // 否则草稿删完只是从列表消失，文件还留在磁盘上。
   const deleteDraftMutation = useMutation({
     mutationFn: (draft: SidebarSession) =>
-      useSessionStore.getState().deleteSession(draft.session_id, { deleteWorkspace: true }),
+      deleteSessionEverywhere(draft.session_id, { deleteWorkspace: true }),
     onSuccess: (_result, draft) => {
       setDeletingDraft(null)
       void queryClient.invalidateQueries({ queryKey: queryKeys.agentBoard.drafts })

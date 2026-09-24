@@ -1,11 +1,12 @@
 import {
   buildHtmlElementSelectionContext,
-  getSocket,
+  getAgentSession,
   resolvePageSourceLocation,
+  sendSessionMessage,
   sessionsApi,
   type MessageContent,
-  useChatStore,
-  useSessionStore,
+  useSessionDetail,
+  useSessionState,
   useUiBridgeStore,
 } from "@/agent"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
@@ -115,10 +116,9 @@ export function AppDevPreviewPanel({
   sessionId,
   projectContext,
 }: AppDevPreviewPanelProps) {
-  const isStreaming = useChatStore((state) => state.isStreaming[sessionId] ?? false)
-  const liveSession = useSessionStore(
-    (state) => state.sessions.find((item) => item.id === sessionId),
-  )
+  const isStreaming = useSessionState(sessionId, (state) => state.isStreaming)
+  // 事件实时改写的会话详情缓存（状态、查看权限），比下面 8 秒轮询的快照更及时。
+  const liveSession = useSessionDetail(sessionId)
   const [requestedSessionId, setRequestedSessionId] = useState<string | null>(null)
   const [pendingRequestSessionId, setPendingRequestSessionId] = useState<string | null>(null)
   const startRequested = requestedSessionId === sessionId
@@ -175,11 +175,11 @@ export function AppDevPreviewPanel({
     setRequestedSessionId(sessionId)
     setPendingRequestSessionId(sessionId)
     const isFirstSend =
-      (useChatStore.getState().messages[sessionId]?.length ?? 0) === 0
+      (getAgentSession(sessionId)?.getState().messages.length ?? 0) === 0
     requestPreviewStart(
       sessionId,
       (targetSessionId, message, mode) => {
-        void getSocket().send(targetSessionId, message, mode)
+        void sendSessionMessage(targetSessionId, message, mode)
       },
       projectContext,
       isFirstSend,

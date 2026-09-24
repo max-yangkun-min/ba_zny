@@ -1,5 +1,7 @@
 import {
+  deleteSessionEverywhere,
   LayoutType,
+  registerCreatedSession,
   sessionsApi,
   solutionsApi,
   type BizRole,
@@ -37,7 +39,6 @@ import { solutionRouteSegment } from "@/lib/solution-route"
 export function SolutionsPage() {
   const [, navigate] = useLocation()
   const queryClient = useQueryClient()
-  const registerCreatedSession = useSessionStore((state) => state.registerCreatedSession)
   const setActiveSession = useSessionStore((state) => state.setActiveSession)
   const [selectedSolutionId, setSelectedSolutionId] = useState<string | null>(null)
   const [creatingSolutionId, setCreatingSolutionId] = useState<string | null>(null)
@@ -253,9 +254,11 @@ export function SolutionsPage() {
                           )
                         }}
                         onDelete={async (deleteWorkspace) => {
-                          await useSessionStore
-                            .getState()
-                            .deleteSession(session.id, { deleteWorkspace })
+                          await deleteSessionEverywhere(session.id, { deleteWorkspace })
+                          // 旧 deleteSession 删到当前会话时会切走；这里没有全量列表可选下一个，直接清空当前会话。
+                          if (useSessionStore.getState().activeSessionId === session.id) {
+                            useSessionStore.getState().clearActiveSession()
+                          }
                           await queryClient.invalidateQueries({
                             queryKey: queryKeys.solutions.sessions(selectedSolution.id),
                           })

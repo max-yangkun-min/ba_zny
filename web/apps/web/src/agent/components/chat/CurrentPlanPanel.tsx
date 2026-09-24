@@ -1,11 +1,9 @@
 import { Loader2 } from "lucide-react"
 import { useEffect, useMemo, useRef } from "react"
 import type { ChatMessage } from "../../schemas/message"
-import { useChatStore } from "../../stores/chat-store"
+import { usePlanRevealRevision, useSessionState } from "../../runtime/use-agent-session"
 import { useHideTodoPreference } from "../../hooks/use-todo-preference"
 import { getPlanUpdateDisplayState, PlanUpdateBlock } from "./PlanUpdateBlock"
-
-const EMPTY_MESSAGES: ChatMessage[] = []
 
 function PlanUpdatingNotice() {
   return (
@@ -64,10 +62,10 @@ export function CurrentPlanPanel({
    */
   className?: string
 }) {
-  const messages = useChatStore((state) => state.messages[sessionId] ?? EMPTY_MESSAGES)
-  const isStreaming = useChatStore((state) => state.isStreaming[sessionId] ?? false)
+  const messages = useSessionState(sessionId, (state) => state.messages)
+  const isStreaming = useSessionState(sessionId, (state) => state.isStreaming)
   const { data: hideTodo } = useHideTodoPreference()
-  const revealRevision = useChatStore((state) => state.planRevealRevision[sessionId] ?? 0)
+  const revealRevision = usePlanRevealRevision(sessionId)
   const revealBaselineRef = useRef({ sessionId, revision: revealRevision })
   const autoReveal =
     revealBaselineRef.current.sessionId === sessionId &&

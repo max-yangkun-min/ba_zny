@@ -3,11 +3,16 @@ import {
   type SessionInfo,
   sessionsApi,
   chatGroupsApi,
-  chatGroupSidebarSessionsQueryKey,
+  deleteSessionEverywhere,
+  findCachedSession,
+  patchSessionCaches,
+  pinSessionEverywhere,
   reconcileSidebarSessionPage,
   useAuthStore,
+  useSessionDetail,
   useSessionStore,
 } from "@/agent"
+import { queryKeys } from "@/lib/query-keys"
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   ChevronRight,
@@ -72,7 +77,8 @@ interface GroupSidebarItemProps {
 }
 
 function GroupSidebarItem({ group, expanded, onToggle, onDropSession, creatingGroupId, onCreateSession, active, renderSession, showSdk }: GroupSidebarItemProps) {
-  const currentSession = useSessionStore((state) => state.sessions.find((session) => session.id === state.activeSessionId))
+  const activeSessionId = useSessionStore((state) => state.activeSessionId)
+  const currentSession = useSessionDetail(activeSessionId)
   const [draggingOver, setDraggingOver] = useState(false)
   const [loading, setLoading] = useState(false)
   const creating = creatingGroupId === group.id
@@ -81,7 +87,7 @@ function GroupSidebarItem({ group, expanded, onToggle, onDropSession, creatingGr
   // 那样点标题只会跳走，想开合只能去够左边那个 28px 的箭头。
   const [, navigate] = useLocation()
   const sessionsQuery = useInfiniteQuery({
-    queryKey: chatGroupSidebarSessionsQueryKey(group.id),
+    queryKey: queryKeys.chatGroups.sidebarSessions(group.id),
     queryFn: async ({ pageParam }) => reconcileSidebarSessionPage(
       sessionsApi.listSessionsPaginated({ limit: 20, offset: pageParam, chat_group_id: group.id }),
     ),
@@ -215,10 +221,6 @@ export function UnifiedSidebar({
   const navEntries = useNavEntries()
   const [location, navigate] = useLocation()
   const queryClient = useQueryClient()
-  const patchSession = useSessionStore((state) => state.patchSession)
-  const sessionStoreSessions = useSessionStore((state) => state.sessions)
-  const pinSessionAction = useSessionStore((state) => state.pinSession)
-  const deleteSessionAction = useSessionStore((state) => state.deleteSession)
   const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null)
   const [searchDialogOpen, setSearchDialogOpen] = useState(false)
   const [createGroupOpen, setCreateGroupOpen] = useState(false)
@@ -284,7 +286,8 @@ export function UnifiedSidebar({
     location.startsWith("/chat/") && !location.startsWith("/chat/groups/")
       ? location.slice("/chat/".length)
       : null
-  const routedSession = sessionStoreSessions.find((session) => session.id === routedSessionId)
+  // 当前路由里的会话可能还不在已加载的分页里；它的详情与进入会话时的请求是同一份缓存。
+  const routedSession = useSessionDetail(routedSessionId)
   const allLoadedSessions = useMemo(
     () => withCurrentSession(data?.pages.flatMap((page) => page.items) ?? [], routedSession),
     [data?.pages, routedSession],
@@ -337,7 +340,7 @@ export function UnifiedSidebar({
     setTitleSaving(true)
     try {
       const updated = await sessionsApi.updateSession(session.id, { intent: next })
-      patchSession(session.id, {
+      patchSessionCaches(session.id, {
         intent: updated.intent,
         updated_at: updated.updated_at,
       })
@@ -350,7 +353,7 @@ export function UnifiedSidebar({
   }
 
   async function handleTogglePin(session: SessionInfo) {
-    await pinSessionAction(session.id, !session.is_pinned)
+    await pinSessionEverywhere(session.id, !session.is_pinned)
     await queryClient.invalidateQueries({ queryKey: ["sessions", "home-sidebar"] })
     await queryClient.invalidateQueries({ queryKey: ["chat-groups", "sessions"] })
     await queryClient.invalidateQueries({ queryKey: ["chat-groups"] })
@@ -358,7 +361,7 @@ export function UnifiedSidebar({
 
   async function moveSessionToGroup(sessionId: string, groupId: string | null) {
     const updated = await sessionsApi.updateSession(sessionId, { chat_group_id: groupId })
-    patchSession(sessionId, updated)
+    patchSessionCaches(sessionId, updated)
     await queryClient.invalidateQueries({ queryKey: ["sessions"] })
     await queryClient.invalidateQueries({ queryKey: ["chat-groups", "sessions"] })
     await queryClient.invalidateQueries({ queryKey: ["chat-groups"] })
@@ -369,7 +372,7 @@ export function UnifiedSidebar({
   }
 
   async function handleDropSession(sessionId: string, groupId: string) {
-    const session = sessionStoreSessions.find((item) => item.id === sessionId)
+    const session = findCachedSession(sessionId)
     if (session?.chat_group_id === groupId) return
     await moveSessionToGroup(sessionId, groupId)
   }
@@ -390,8 +393,8 @@ export function UnifiedSidebar({
   }
 
   function renderGroupSession(session: SessionInfo) {
-    const liveSession = sessionStoreSessions.find((item) => item.id === session.id)
-    const displaySession = liveSession ? { ...session, ...liveSession } : session
+    // 会话事件（状态、标题等）会直接改写已加载的列表行（patchSessionCaches），行数据本身就是最新的。
+    const displaySession = session
     return <HomeSessionItem
       compact
       showInitiator
@@ -419,7 +422,15 @@ export function UnifiedSidebar({
     deleteWorkspace: boolean,
   ) {
     const wasActive = location === `/chat/${session.id}`
-    await deleteSessionAction(session.id, { deleteWorkspace })
+    await deleteSessionEverywhere(session.id, { deleteWorkspace })
+    // 旧的 deleteSession 删掉当前会话时会切到下一个会话或清空当前会话；会话缓存版只管数据，界面状态
+    // 在这里保持。路由就在这个会话上时下面会回到 /chat（首页自己清空当前会话），不必先切过去。
+    const sessionStore = useSessionStore.getState()
+    if (!wasActive && sessionStore.activeSessionId === session.id) {
+      const nextId = allLoadedSessions.find((item) => item.id !== session.id)?.id
+      if (nextId) sessionStore.setActiveSession(nextId)
+      else sessionStore.clearActiveSession()
+    }
     await queryClient.invalidateQueries({ queryKey: ["sessions", "home-sidebar"] })
     await queryClient.invalidateQueries({ queryKey: ["chat-groups", "sessions"] })
     await queryClient.invalidateQueries({ queryKey: ["chat-groups"] })

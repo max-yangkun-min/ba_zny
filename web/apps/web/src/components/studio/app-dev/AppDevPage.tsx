@@ -1,4 +1,11 @@
-import { apiFetchResponse, appDevTemplatesApi, sessionsApi, useSessionStore } from "@/agent"
+import {
+  apiFetchResponse,
+  appDevTemplatesApi,
+  patchSessionCaches,
+  registerCreatedSession,
+  sessionsApi,
+  useSessionStore,
+} from "@/agent"
 import { fetchBoardTasks } from "@/components/agent-board/api/board-tasks"
 import {
   createProject,
@@ -344,7 +351,7 @@ export function AppDevPage() {
       try {
         const sessionId = await createProjectConversation(projectId, "")
         const now = new Date().toISOString()
-        useSessionStore.getState().registerCreatedSession(
+        registerCreatedSession(
           {
             id: sessionId,
             intent: "",
@@ -388,7 +395,7 @@ export function AppDevPage() {
   const renameSession = useCallback(
     async (projectId: number, sessionId: string, title: string) => {
       const updated = await sessionsApi.updateSession(sessionId, { intent: title })
-      useSessionStore.getState().patchSession(sessionId, {
+      patchSessionCaches(sessionId, {
         intent: updated.intent,
         updated_at: updated.updated_at,
       })

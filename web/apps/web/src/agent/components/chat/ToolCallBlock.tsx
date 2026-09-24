@@ -2,6 +2,7 @@ import { Check, ChevronRight, Loader2, MessageSquareMore, PanelRightOpen, X } fr
 import { useEffect, useMemo, useState } from "react"
 import {
   isInternalStatusToolUiCard,
+  isWorkflowRunToolName,
 } from "@blade-hq/agent-client"
 import { resolveSessionFilePreviewTarget } from "../../lib/session-file-preview"
 import { buildToolUiPreviewTarget, isAppDevApplicationPreview, isUiMeta } from "../../lib/ui-meta"
@@ -9,7 +10,8 @@ import { cn } from "@/lib/utils"
 import type { ToolCallInfo } from "../../schemas/message"
 import type { ContentBlock } from "../../schemas/projection"
 import { useAnswerCallbackStore } from "../../stores/answer-callback-store"
-import { isWorkflowRunToolName, useChatStore } from "../../stores/chat-store"
+import { findCachedSession } from "../../runtime/session-cache"
+import { useSessionState } from "../../runtime/use-agent-session"
 import { useSessionStore } from "../../stores/session-store"
 import { useUiStore } from "../../stores/ui-store"
 import {
@@ -118,7 +120,6 @@ export function ToolPreviewAction({
   className?: string
 }) {
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
-  const sessions = useSessionStore((s) => s.sessions)
   const pushArtifact = useUiStore((s) => s.pushArtifact)
   const resolvedSessionId = providedSessionId ?? activeSessionId ?? undefined
   const uiMeta = useMemo(() => {
@@ -127,9 +128,9 @@ export function ToolPreviewAction({
     )
     return block && isUiMeta(block.content) ? block.content : null
   }, [toolCall.id, turnBlocks])
-  const isAppDev = sessions.some(
-    (session) => session.id === resolvedSessionId && session.solution_id === "app-dev",
-  )
+  // 只读缓存、不发请求：聊天列表里每张工具卡都会挂这个组件，不能各自订阅/拉一次会话详情；
+  // 会话的 solution_id 不会变，而进入会话时 bootstrap 已先取好详情，消息出现时缓存里就有。
+  const isAppDev = findCachedSession(resolvedSessionId)?.solution_id === "app-dev"
   const displayName = getToolDisplayLabel(toolCall)
 
   if (!uiMeta || uiMeta.target !== "preview" || !resolvedSessionId || isInternalStatusToolUiCard(uiMeta)) {
@@ -213,11 +214,10 @@ export function ToolCallBlock({
     toolCall.status === "pending" && isLivePreviewTool(normalizedName)
   const [expanded, setExpanded] = useState(shouldAutoExpandWhileStreaming)
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
-  const sessions = useSessionStore((s) => s.sessions)
   const resolvedSessionId = providedSessionId ?? activeSessionId ?? undefined
-  const storedAnswerData = useChatStore((s) =>
-    resolvedSessionId ? s.askAnswers[resolvedSessionId]?.[toolCall.id] : undefined,
-  )
+  const storedAnswerData = useSessionState(resolvedSessionId, (s) => s.askAnswers[toolCall.id])
+  // 会话运行状态取 AgentSession 的实时值(与旧列表里随事件更新的 status 同源)
+  const liveSessionStatus = useSessionState(resolvedSessionId, (s) => s.status)
   const answerCallback = useAnswerCallbackStore((s) =>
     resolvedSessionId ? s.callbacks[resolvedSessionId] : undefined,
   )
@@ -227,9 +227,7 @@ export function ToolCallBlock({
     }
   }, [shouldAutoExpandWhileStreaming])
 
-  const resolvedSessionStatus =
-    sessionStatus ??
-    sessions.find((session) => session.id === resolvedSessionId)?.status
+  const resolvedSessionStatus = sessionStatus ?? liveSessionStatus ?? undefined
   const resolvedAnswerData = answerData ?? storedAnswerData
   const resolvedAnswered =
     toolCall.status === "awaiting_answer"

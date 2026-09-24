@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 //
 // 覆盖 docs/specs/260721-generic-gui-app-mirror/design-wp2-wp3.md 第 7 节要求的用例：
-// 历史消息（非流式，即一次性通过 setTurns 灌入，模拟 REST 加载）里含 computer launch
+// 历史消息（非流式，即一次性整段灌入，模拟 REST 加载）里含 computer launch
 // 工具调用时，"电脑镜像"标签页应该出现——跟事件流式到达时走的是同一份判定
 // （isAgentComputerToolCall），覆盖"流式与历史必须产生相同结果"这条硬约束。
 
@@ -36,11 +36,13 @@ vi.stubGlobal("localStorage", {
 })
 
 vi.mock("@/agent", async () => {
-  const chatStore = await import("@/agent/stores/chat-store")
   const sessionStore = await import("@/agent/stores/session-store")
   const uiStore = await import("@/agent/stores/ui-store")
+  const runtime = await import("@/agent/runtime")
   return {
-    useChatStore: chatStore.useChatStore,
+    useSessionState: runtime.useSessionState,
+    useSessionDetail: runtime.useSessionDetail,
+    sendSessionMessage: vi.fn(),
     useSessionStore: sessionStore.useSessionStore,
     useUiStore: uiStore.useUiStore,
     readStoredRightTab: uiStore.readStoredRightTab,
@@ -48,7 +50,6 @@ vi.mock("@/agent", async () => {
     apiFetch: vi.fn().mockRejectedValue(new Error("not mocked in RightPanel.test.tsx")),
     buildMessageContent: vi.fn((text: string) => text),
     getSocket: vi.fn(() => ({
-      send: vi.fn(),
       subscribeAgentBoardProject: vi.fn(),
       unsubscribeAgentBoardProject: vi.fn(),
       onAgentBoardTaskChanged: vi.fn(() => () => {}),
@@ -70,7 +71,8 @@ vi.mock("../browser/BrowserMirror", () => ({
   BrowserMirror: ({ sessionId }: { sessionId: string }) => <div data-testid="browser-mirror">{sessionId}</div>,
 }))
 
-const { useChatStore } = await import("@/agent/stores/chat-store")
+const { AgentSession } = await import("@blade-hq/agent-client")
+const { sessionRegistry } = await import("@/agent/runtime/session-registry")
 const { useSessionStore } = await import("@/agent/stores/session-store")
 const { useUiStore, rememberRightTab } = await import("@/agent/stores/ui-store")
 const { apiFetch } = await import("@/agent")
@@ -86,22 +88,35 @@ let container: HTMLDivElement
 let root: Root
 let queryClient: QueryClient
 
+// 会话运行状态来自 AgentSession：用只读的静态会话灌历史与流式标记（不连 socket、不发请求）。
+const seededTurns = new Map<string, TurnProjection[]>()
+const seededStreaming = new Map<string, boolean>()
+
+function registerSeededSession(sessionId: string) {
+  sessionRegistry.registerStatic(
+    sessionId,
+    AgentSession.fromTurns(sessionId, seededTurns.get(sessionId) ?? [], {
+      isStreaming: seededStreaming.get(sessionId) ?? false,
+    }),
+  )
+}
+
+function setTurns(sessionId: string, turns: TurnProjection[]) {
+  seededTurns.set(sessionId, turns)
+  registerSeededSession(sessionId)
+}
+
+function setStreaming(sessionId: string, isStreaming: boolean) {
+  seededStreaming.set(sessionId, isStreaming)
+  registerSeededSession(sessionId)
+}
+
 function seedSession(sessionId: string | null) {
   if (useSessionStore.getState().activeSessionId !== sessionId) {
     useUiStore.getState().clearBrowserSelection()
   }
-  useSessionStore.setState({
-    activeSessionId: sessionId,
-    sessions: sessionId
-      ? [
-          {
-            id: sessionId,
-            title: "test session",
-            status: "idle",
-          } as never,
-        ]
-      : [],
-  })
+  if (sessionId && !sessionRegistry.isStatic(sessionId)) registerSeededSession(sessionId)
+  useSessionStore.setState({ activeSessionId: sessionId })
 }
 
 function seedMessagesWithToolCommands(sessionId: string, commands: string[]) {
@@ -121,7 +136,7 @@ function seedMessagesWithToolCommands(sessionId: string, commands: string[]) {
       status: "done",
     })),
   }
-  useChatStore.getState().setTurns(sessionId, [turn])
+  setTurns(sessionId, [turn])
 }
 
 async function renderPanel(workspace = false, workspaceInitialTab: string | null = workspace ? "files" : null) {
@@ -162,8 +177,10 @@ beforeEach(() => {
   container = document.createElement("div")
   document.body.appendChild(container)
   root = createRoot(container)
-  useSessionStore.setState({ activeSessionId: null, sessions: [] })
-  useChatStore.setState({ messages: {}, isStreaming: {} })
+  useSessionStore.setState({ activeSessionId: null })
+  sessionRegistry.reset()
+  seededTurns.clear()
+  seededStreaming.clear()
   useUiStore.setState({ activeRightTab: "preview", browserSelectedSessionId: null, rightPanelUnreadTabs: [] })
   localStorageMemory.clear()
   vi.mocked(apiFetch).mockReset()
@@ -263,7 +280,7 @@ describe("RightPanel 电脑镜像标签页出现条件", () => {
         },
       ],
     }
-    useChatStore.getState().setTurns(sessionId, [turn])
+    setTurns(sessionId, [turn])
 
     await renderPanel()
 
@@ -297,7 +314,7 @@ describe("RightPanel 电脑镜像标签页出现条件", () => {
         },
       ],
     }
-    useChatStore.getState().setTurns(sessionId, [turn])
+    setTurns(sessionId, [turn])
 
     await renderPanel()
 
@@ -421,7 +438,7 @@ describe("RightPanel 电脑镜像标签页出现条件", () => {
       const sessionId = "session-app-mirror-poll-catches-up"
       seedSession(sessionId)
       seedMessagesWithToolCommands(sessionId, ["ls"]) // 不含 computer launch，逼这条路径只能靠轮询
-      useChatStore.setState({ isStreaming: { [sessionId]: true } })
+      setStreaming(sessionId, true)
       let running = false
       vi.mocked(apiFetch).mockImplementation(async (path: unknown) => {
         if (typeof path === "string" && path.includes("/app-mirror/health")) {
@@ -457,7 +474,7 @@ describe("RightPanel 电脑镜像标签页出现条件", () => {
       const sessionId = "session-app-mirror-poll-revives-on-streaming"
       seedSession(sessionId)
       seedMessagesWithToolCommands(sessionId, ["ls"])
-      useChatStore.setState({ isStreaming: { [sessionId]: false } })
+      setStreaming(sessionId, false)
       let running = false
       let healthCallCount = 0
       vi.mocked(apiFetch).mockImplementation(async (path: unknown) => {
@@ -484,7 +501,7 @@ describe("RightPanel 电脑镜像标签页出现条件", () => {
       // 新一轮 agent 操作开始，同时这次真的启动了目标。
       running = true
       await act(async () => {
-        useChatStore.setState({ isStreaming: { [sessionId]: true } })
+        setStreaming(sessionId, true)
       })
       await settle()
 
@@ -517,7 +534,7 @@ describe("RightPanel 电脑镜像标签页出现条件", () => {
       })
 
       seedSession(sessionA)
-      useChatStore.setState({ isStreaming: { [sessionA]: true } })
+      setStreaming(sessionA, true)
 
       await renderPanel()
 
@@ -530,7 +547,7 @@ describe("RightPanel 电脑镜像标签页出现条件", () => {
 
       // streaming 结束，触发宽限基线捕获（wasStreamingRef 的 true→false 分支）。
       await act(async () => {
-        useChatStore.setState({ isStreaming: { [sessionA]: false } })
+        setStreaming(sessionA, false)
       })
       await settle()
 
@@ -651,7 +668,7 @@ describe("电脑镜像探测的过载退避", () => {
     try {
       const sessionId = `poll-auth-${status}`
       seedSession(sessionId)
-      useChatStore.setState({ isStreaming: { [sessionId]: true } })
+      setStreaming(sessionId, true)
       let calls = 0
       vi.mocked(apiFetch).mockImplementation(async (path) => {
         if (path.includes("/app-mirror/health")) calls++
@@ -660,10 +677,10 @@ describe("电脑镜像探测的过载退避", () => {
       await renderPanel()
       expect(calls).toBe(1)
       await act(async () => {
-        useChatStore.setState({ isStreaming: { [sessionId]: false } })
+        setStreaming(sessionId, false)
       })
       await act(async () => {
-        useChatStore.setState({ isStreaming: { [sessionId]: true } })
+        setStreaming(sessionId, true)
         await vi.advanceTimersByTimeAsync(120_000)
       })
       expect(calls).toBe(1)
@@ -677,7 +694,7 @@ describe("电脑镜像探测的过载退避", () => {
     try {
       const sessionId = "poll-retry-after"
       seedSession(sessionId)
-      useChatStore.setState({ isStreaming: { [sessionId]: true } })
+      setStreaming(sessionId, true)
       let calls = 0
       vi.mocked(apiFetch).mockImplementation(async (path) => {
         if (!path.includes("/app-mirror/health")) throw new Error("unrelated probe")
@@ -692,10 +709,10 @@ describe("电脑镜像探测的过载退避", () => {
       })
       await renderPanel()
       await act(async () => {
-        useChatStore.setState({ isStreaming: { [sessionId]: false } })
+        setStreaming(sessionId, false)
       })
       await act(async () => {
-        useChatStore.setState({ isStreaming: { [sessionId]: true } })
+        setStreaming(sessionId, true)
       })
       await act(async () => { await vi.advanceTimersByTimeAsync(11_000) })
       expect(calls).toBe(1)

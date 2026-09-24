@@ -1,9 +1,11 @@
 import {
   apiFetch,
   getSocket,
+  sendSessionMessage,
+  sessionRegistry,
   sessionsApi,
   type SessionInfo,
-  useChatStore,
+  upsertKnownSession,
   useSessionStore,
 } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
@@ -79,17 +81,15 @@ export function SolutionGeneratePreviewPanel({ editorSessionId }: { editorSessio
         ])
         if (cancelled) return
         if (detail) {
-          useSessionStore.getState().upsertSession(detail)
+          upsertKnownSession(detail)
         }
-        useChatStore.getState().setTurns(previewSessionId, turns)
-        getSocket().attachSession(previewSessionId)
+        // 这里只需要运行状态（列表状态、完成通知）；会话内容由预览 iframe 自己持有并加载。
+        getSocket().watchSessionStatus(previewSessionId)
 
-        const sessionStore = useSessionStore.getState()
-        const isFresh = sessionStore.isFreshSession(previewSessionId)
         const initialMessage = detail?.solution?.initial_message
-        if (isFresh && initialMessage && turns.length === 0) {
-          sessionStore.setMode(previewSessionId, "executing")
-          getSocket().send(previewSessionId, initialMessage, "executing")
+        if (initialMessage && turns.length === 0 && sessionRegistry.consumeAutoStart(previewSessionId)) {
+          useSessionStore.getState().setMode(previewSessionId, "executing")
+          void sendSessionMessage(previewSessionId, initialMessage, "executing")
         }
       } catch (err) {
         console.error("Failed to attach to solution test session:", err)

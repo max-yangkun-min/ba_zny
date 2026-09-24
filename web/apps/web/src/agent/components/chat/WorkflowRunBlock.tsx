@@ -1,13 +1,9 @@
 import { ChevronRight, Loader2, Workflow } from "lucide-react"
 import { useMemo, useState, type ReactNode } from "react"
 import { cn } from "@/lib/utils"
+import type { AgentLoopInfo, WorkflowRunEntry } from "@blade-hq/agent-client"
+import { useSessionState } from "../../runtime/use-agent-session"
 import type { ChatMessage, ToolCallInfo } from "../../schemas/message"
-import {
-  type AgentLoopInfo,
-  type WorkflowRunEntry,
-  type WorkflowRunState,
-  useChatStore,
-} from "../../stores/chat-store"
 import { AgentLoopBlock } from "./AgentLoopBlock"
 
 interface Props {
@@ -16,8 +12,7 @@ interface Props {
   sessionId: string
 }
 
-const EMPTY_AGENT_LOOPS: Record<string, AgentLoopInfo> = {}
-const EMPTY_MESSAGES: ChatMessage[] = []
+const EMPTY_ENTRIES: WorkflowRunEntry[] = []
 
 /** 工作流步骤 fork 没有真父工具调用,合成一个最小 ToolCallInfo 喂 AgentLoopBlock。
  * id 用 loopName——AgentLoopBlock 靠 info.toolCallId === toolCall.id 找回子消息,
@@ -44,16 +39,6 @@ function resultText(result: unknown): string {
   return typeof result === "string" ? result.trim() : ""
 }
 
-/** 历史会话没有实时事件(run state 缺失),工作流名从工具参数兜底。 */
-function nameFromArguments(argumentsJson: string): string {
-  try {
-    const name = JSON.parse(argumentsJson)?.name
-    return typeof name === "string" ? name : ""
-  } catch {
-    return ""
-  }
-}
-
 type StepGroup = {
   key: string
   desc: string
@@ -63,40 +48,6 @@ type StepGroup = {
 }
 
 const LOG_PREFIX = "[workflow] "
-const STEP_LINE_RE = /^步骤 (\S+?):([\s\S]*)$/
-const PARALLEL_SUFFIX_RE = /\(并行 \d+ 分支\)$/
-const CHOICE_SUFFIX = "(条件判断)"
-const AGENT_SUFFIX = "(子智能体)"
-
-/** 实时事件不落库,刷新/历史会话从工具结果里留存的 ``[workflow] …`` 行重建
- * 步骤时间线——与后端 parse_workflow_log_line 同词表。非前缀行(最终输出/
- * traceback)不参与,由外层的输出兜底展示。 */
-function entriesFromOutput(output: string): WorkflowRunEntry[] {
-  const entries: WorkflowRunEntry[] = []
-  for (const line of output.split("\n")) {
-    if (!line.startsWith(LOG_PREFIX)) continue
-    const body = line.slice(LOG_PREFIX.length)
-    const match = STEP_LINE_RE.exec(body)
-    if (!match) {
-      entries.push({ kind: "log", text: body })
-      continue
-    }
-    let desc = match[2]
-    let stepKind = "step"
-    if (desc.endsWith(AGENT_SUFFIX)) {
-      stepKind = "agent"
-      desc = desc.slice(0, -AGENT_SUFFIX.length)
-    } else if (desc.endsWith(CHOICE_SUFFIX)) {
-      stepKind = "choice"
-      desc = desc.slice(0, -CHOICE_SUFFIX.length)
-    } else if (PARALLEL_SUFFIX_RE.test(desc)) {
-      stepKind = "parallel"
-      desc = desc.replace(PARALLEL_SUFFIX_RE, "")
-    }
-    entries.push({ kind: "step", stepId: match[1], desc: desc.trimEnd(), stepKind })
-  }
-  return entries
-}
 
 /** 事件流 → 步骤分组:每个 step 事件开一张卡,其后的 log 行归并进该步。 */
 function groupEntries(entries: readonly WorkflowRunEntry[]): {
@@ -209,13 +160,11 @@ function RefTokenText({ text, refs }: { text: string; refs: Map<string, RefInfo>
  * 渲染在触发它的回合内部(思考折叠区之后、总结之前),随回合持久。
  */
 export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
-  const run = useChatStore((state): WorkflowRunState | undefined => {
-    const runs = state.workflowRuns[sessionId]
-    if (!runs) return undefined
-    return Object.values(runs).find((candidate) => candidate.toolCallId === toolCall.id)
-  })
-  const agentLoops = useChatStore((state) => state.agentLoops[sessionId] ?? EMPTY_AGENT_LOOPS)
-  const sessionMessages = useChatStore((state) => state.messages[sessionId] ?? EMPTY_MESSAGES)
+  // SDK 按工具调用 id 给出这次运行:运行中是实时事件累积的时间线,工具调用结束后按工具结果里的
+  // [workflow] 行重建(与历史同源),名称取自工具参数。所以这里不再自己解析输出或兜底名称。
+  const run = useSessionState(sessionId, (state) => state.workflowRuns[toolCall.id])
+  const agentLoops = useSessionState(sessionId, (state) => state.agentLoops)
+  const sessionMessages = useSessionState(sessionId, (state) => state.messages)
   const [collapsed, setCollapsed] = useState(false)
 
   const stepLoops = useMemo(
@@ -227,10 +176,7 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
   )
 
   const output = resultText(toolCall.result)
-  const { prelude, groups } = useMemo(() => {
-    const live = run?.entries ?? []
-    return groupEntries(live.length > 0 ? live : entriesFromOutput(output))
-  }, [run?.entries, output])
+  const { prelude, groups } = useMemo(() => groupEntries(run?.entries ?? EMPTY_ENTRIES), [run?.entries])
 
   // 每个 step 组配它的子智能体卡:描述匹配优先(编译器把同一 desc 同时打进
   // wf.log 行与 fork description);描述失配时(刷新后 fork 描述不落史,统一回落
@@ -293,18 +239,11 @@ export function WorkflowRunBlock({ toolCall, sessionId }: Props) {
     [output],
   )
 
-  const status =
-    run?.status ??
-    (toolCall.status === "error"
-      ? "error"
-      : toolCall.status === "cancelled"
-        ? "cancelled"
-        : toolCall.status === "pending"
-          ? "running"
-          : "done")
+  // run 与这条工具调用出自同一份会话状态,正常总是存在;缺失只可能是会话实例还没建好,按运行中显示。
+  const status = run?.status ?? "running"
   const running = status === "running"
   const stepCount = groups.length || stepLoops.length
-  const title = run?.name || nameFromArguments(toolCall.arguments) || "工作流"
+  const title = run?.name || "工作流"
 
   const statusSummary = running
     ? `进行中 · ${stepCount} 步`

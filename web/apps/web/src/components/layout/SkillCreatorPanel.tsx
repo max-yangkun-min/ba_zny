@@ -1,9 +1,10 @@
 import {
   type ActiveRightTab,
-  getSocket,
   type ResourceBase,
+  sendSessionMessage,
   useCheckSkillFile,
-  useChatStore,
+  useSessionDetail,
+  useSessionState,
   useSessionStore,
   useUiStore,
 } from "@/agent"
@@ -19,7 +20,6 @@ import { SkillTestPanel } from "./SkillTestPanel"
 import { useSkillCreatorStore } from "@/stores/workbench-store"
 import { useSkillInfo } from "../skill-editor/skill-info-query"
 
-const EMPTY_MESSAGES: never[] = []
 
 function TabBar(
   {
@@ -89,9 +89,7 @@ export function SkillCreatorPanel() {
     activeWorkspaceTab === "test" && skillTestSessionId ? skillTestSessionId : activeSessionId
 
   // Check if there are planning messages to decide whether to show the "规划" tab
-  const messages = useChatStore(
-    (state) => (activeSessionId ? state.messages[activeSessionId] : null) ?? EMPTY_MESSAGES,
-  )
+  const messages = useSessionState(activeSessionId, (state) => state.messages)
   const planMessages = useMemo(() => extractLatestPlanMessages(messages), [messages])
   const hasPlan = planMessages.length > 0
 
@@ -178,17 +176,21 @@ export function SkillCreatorPanel() {
 }
 
 function PlanPanel({ sessionId }: { sessionId: string }) {
-  const messages = useChatStore((state) => state.messages[sessionId] ?? EMPTY_MESSAGES)
-  const sessionStatus = useSessionStore(
-    (state) => state.sessions.find((session) => session.id === sessionId)?.status,
-  )
-  const mode = useSessionStore((state) => state.modes[sessionId] ?? "planning")
-  const isStreaming = useChatStore((state) => state.isStreaming[sessionId] ?? false)
+  const messages = useSessionState(sessionId, (state) => state.messages)
+  // 与 ChatView 一致：实时状态优先，没有会话实例时退回详情缓存里的状态。
+  const liveStatus = useSessionState(sessionId, (state) => state.status)
+  const sessionDetail = useSessionDetail(sessionId)
+  const sessionStatus = liveStatus ?? sessionDetail?.status
+  // 手选模式优先，其次服务端模式；都没有时这个规划面板按 planning 展示（保持旧默认值）。
+  const modeOverride = useSessionStore((state) => state.modeOverrides[sessionId])
+  const serverMode = useSessionState(sessionId, (state) => state.mode)
+  const mode = modeOverride ?? serverMode ?? "planning"
+  const isStreaming = useSessionState(sessionId, (state) => state.isStreaming)
   const planMessages = useMemo(() => extractLatestPlanMessages(messages), [messages])
   const allSkillNames: SkillCatalogItem[] = []
   const onAnswer = useCallback(
     (message: string, toolCallId: string, answerData: AskUserAnswerData) => {
-      getSocket().send(sessionId, message, mode, { tool_call_id: toolCallId, ...answerData })
+      void sendSessionMessage(sessionId, message, mode, { tool_call_id: toolCallId, ...answerData })
     },
     [mode, sessionId],
   )

@@ -21,7 +21,7 @@ const mocks = vi.hoisted(() => {
     apiFetch: vi.fn(),
     navigate: vi.fn(),
     registerCreatedSession: vi.fn(),
-    updateSessionIntent: vi.fn(),
+    patchSessionCaches: vi.fn(),
     setMode: vi.fn(),
     send: vi.fn(),
   }
@@ -30,15 +30,21 @@ const mocks = vi.hoisted(() => {
 vi.mock("@/agent", () => ({
   apiFetch: mocks.apiFetch,
   buildMessageContent: vi.fn((text) => text),
-  getSocket: () => ({ send: mocks.send }),
+  invalidateChatGroupQueries: vi.fn(),
+  patchSessionCaches: mocks.patchSessionCaches,
+  registerCreatedSession: mocks.registerCreatedSession,
+  sendSessionMessage: mocks.send,
   sessionsApi: {},
   uploadFiles: vi.fn(),
   useSessionStore: (selector: (state: Record<string, unknown>) => unknown) =>
     selector({
-      registerCreatedSession: mocks.registerCreatedSession,
-      updateSessionIntent: mocks.updateSessionIntent,
       setMode: mocks.setMode,
     }),
+}))
+vi.mock("../src/agent/stores/auth-store", () => ({
+  useAuthStore: {
+    getState: () => ({ user: { id: "user-a" }, token: "token", socketAuthToken: null, authEpoch: 1, loggingOut: false }),
+  },
 }))
 vi.mock("wouter", () => ({ useLocation: () => ["/", mocks.navigate] }))
 vi.mock("../src/components/layout/ChatRouteBridge", () => ({ ChatRouteBridge: () => null }))
@@ -106,7 +112,7 @@ describe("home session auto title", () => {
       expect.objectContaining({ id: "session-1", intent: "" }),
       "executing",
     )
-    expect(mocks.updateSessionIntent).toHaveBeenCalledWith("session-1", "")
+    expect(mocks.patchSessionCaches).toHaveBeenCalledWith("session-1", { intent: "" })
     expect(mocks.send).toHaveBeenCalledWith(
       "session-1",
       "解释一下为什么自动标题没有生效",

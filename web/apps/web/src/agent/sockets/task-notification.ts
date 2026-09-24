@@ -1,4 +1,5 @@
 import { readStartupPreference } from "../api/startup-preferences"
+import { findCachedSession } from "../runtime/session-cache"
 import { useSessionStore } from "../stores/session-store"
 import { toast } from "sonner"
 
@@ -177,10 +178,7 @@ function deliverTaskEvent(args: {
 }
 
 function resolveSessionLabel(sessionId: string): string {
-  const intent = useSessionStore
-    .getState()
-    .sessions.find((session) => session.id === sessionId)
-    ?.intent?.trim()
+  const intent = findCachedSession(sessionId)?.intent?.trim()
   return intent || "会话"
 }
 

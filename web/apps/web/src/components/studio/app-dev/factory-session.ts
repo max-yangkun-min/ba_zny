@@ -1,4 +1,4 @@
-import { type SessionInfo, useSessionStore } from "@/agent"
+import { registerCreatedSession, type SessionInfo } from "@/agent"
 
 export const APP_DEV_SOLUTION_ID = "app-dev"
 
@@ -12,8 +12,8 @@ export function registerInitializingFactorySession(
 ) {
   localStorage.setItem(`factory-session-initializing:${sessionId}`, String(Date.now()))
   const now = new Date().toISOString()
-  const store = useSessionStore.getState()
-  store.registerCreatedSession(
+  // registerCreatedSession 传了 mode 会同时写入会话模式，不用再单独 setMode。
+  registerCreatedSession(
     {
       id: sessionId,
       status: "created",
@@ -24,5 +24,4 @@ export function registerInitializingFactorySession(
     },
     "executing",
   )
-  store.setMode(sessionId, "executing")
 }

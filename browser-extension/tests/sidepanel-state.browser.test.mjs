@@ -16,9 +16,11 @@ test('panel retains its own conversation, clears unrelated pages and ignores lat
   t.after(() => rm(temp, { recursive: true, force: true }));
   const mock = path.join(temp, 'chat.jsx'), entry = path.join(temp, 'entry.jsx');
   await writeFile(mock, `
-    const state = { sessions: [], activeSessionId: null, upsertSession: s => { state.sessions=[s]; }, setActiveSession: id => {state.activeSessionId=id;} };
+    const state = { sessions: [], activeSessionId: null, setActiveSession: id => {state.activeSessionId=id;} };
     export const useSessionStore = fn => fn(state); useSessionStore.getState=()=>state;
-    export const useChatStore = fn => fn({});
+    export const findCachedSession = id => state.sessions.find(s => s.id === id);
+    export const upsertKnownSession = s => { state.sessions=[s]; };
+    export const registerCreatedSession = s => { state.sessions=[s]; };
     export const ChatInput = () => <div>New message</div>;
     export const ChatView = ({sessionId,onBeforeSend}) => <div data-testid="chat">Chat {sessionId}<button onClick={()=>onBeforeSend('test')}>Send test</button></div>;
   `);

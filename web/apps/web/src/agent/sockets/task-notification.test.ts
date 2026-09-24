@@ -25,10 +25,13 @@ vi.mock("../api/startup-preferences", () => ({
 
 vi.mock("../stores/session-store", () => ({
   useSessionStore: {
-    getState: () => ({
-      sessions: [{ id: "s1", intent: "月度报表" }],
-    }),
+    getState: () => ({ activeSessionId: null }),
   },
+}))
+
+// 通知标题取会话缓存里的会话名；这里只给一个会话。
+vi.mock("../runtime/session-cache", () => ({
+  findCachedSession: (id: string) => (id === "s1" ? { id: "s1", intent: "月度报表" } : undefined),
 }))
 
 // 投递在偏好加载 settle 后异步发生；macrotask 冲刷所有微任务。

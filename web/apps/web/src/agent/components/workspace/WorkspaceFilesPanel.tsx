@@ -13,8 +13,8 @@ import { listDir as listSessionDir, uploadFiles } from "../../api/sessions"
 import { buildToolUiPreviewTarget, isUiMeta } from "../../lib/ui-meta"
 import { cn } from "@/lib/utils"
 import type { PreviewTarget } from "../../stores/ui-store"
-import { useSessionStore } from "../../stores/session-store"
-import { useChatStore } from "../../stores/chat-store"
+import { useSessionDetail } from "../../runtime/session-cache"
+import { useSessionState } from "../../runtime/use-agent-session"
 import { useUiStore } from "../../stores/ui-store"
 import { FileTree } from "./FileTree"
 
@@ -55,8 +55,6 @@ interface InlineResourceItem {
   target: PreviewTarget
 }
 
-const EMPTY_MESSAGES: ReturnType<typeof useChatStore.getState>["messages"][string] = []
-
 export function WorkspaceFilesPanel({
   sessionId,
   enableEditor = false,
@@ -83,9 +81,7 @@ export function WorkspaceFilesPanel({
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("files")
   const [isSyncing, setIsSyncing] = useState(false)
   const [showHidden, setShowHidden] = useState(false)
-  const runtimeType = useSessionStore((state) =>
-    state.sessions.find((session) => session.id === sessionId)?.runtime_type,
-  )
+  const runtimeType = useSessionDetail(sessionId)?.runtime_type
   const canShowHidden = !listDir && runtimeType !== "daemon" && runtimeType !== "native"
   const hiddenFilesVisible = canShowHidden && showHidden
   const listFiles = useCallback(
@@ -95,9 +91,7 @@ export function WorkspaceFilesPanel({
   const queryClient = useQueryClient()
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
-  const messages = useChatStore((state) =>
-    sessionId ? (state.messages[sessionId] ?? EMPTY_MESSAGES) : EMPTY_MESSAGES,
-  )
+  const messages = useSessionState(sessionId, (state) => state.messages)
   const pushArtifact = useUiStore((state) => state.pushArtifact)
 
   const updateExpandedDirs = useCallback(

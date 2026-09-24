@@ -2,25 +2,25 @@
  * Standalone development page for Chat UI components.
  * Access at /chat-dev
  *
- * Plays mock event sequences into stores to render MessageList
+ * Plays mock event sequences into a static AgentSession to render MessageList
  * without a real backend connection.
  */
-import type { ChatMessage } from "@/agent"
-import { useChatStore } from "@/agent"
+import { useSessionState } from "@/agent"
 import { MessageList } from "@/agent/components/chat"
-import { useCallback, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { MOCK_SESSION_ID, mockScenarioGroups, mockScenarios } from "../fixtures/chat-mock"
-import { playEvents } from "../fixtures/mock-event-player"
-
-const EMPTY_MESSAGES: ChatMessage[] = []
+import { playEvents, resetMockSession } from "../fixtures/mock-event-player"
 
 export function ChatDevPage() {
   const [activeScenario, setActiveScenario] = useState<string | null>(null)
   const [playing, setPlaying] = useState(false)
   const abortRef = useRef<AbortController | null>(null)
 
-  const messages = useChatStore((s) => s.messages[MOCK_SESSION_ID] ?? EMPTY_MESSAGES)
-  const isStreaming = useChatStore((s) => s.isStreaming[MOCK_SESSION_ID] ?? false)
+  const messages = useSessionState(MOCK_SESSION_ID, (s) => s.messages)
+  const isStreaming = useSessionState(MOCK_SESSION_ID, (s) => s.isStreaming)
+  useEffect(() => {
+    resetMockSession(MOCK_SESSION_ID)
+  }, [])
   const activeScenarioDef = activeScenario ? mockScenarios[activeScenario] : null
   // After planning scenarios complete playback, simulate "waiting_for_input" if ExitPlanMode was called
   const isPlanningScenarioDone =
@@ -37,9 +37,8 @@ export function ChatDevPage() {
     const ac = new AbortController()
     abortRef.current = ac
 
-    // Reset store for this session
-    useChatStore.getState().clearMessages(MOCK_SESSION_ID)
-    useChatStore.getState().setStreaming(MOCK_SESSION_ID, false)
+    // Reset the mock session
+    resetMockSession(MOCK_SESSION_ID)
 
     setActiveScenario(scenarioKey)
     setPlaying(true)
@@ -54,8 +53,7 @@ export function ChatDevPage() {
 
   const reset = useCallback(() => {
     abortRef.current?.abort()
-    useChatStore.getState().clearMessages(MOCK_SESSION_ID)
-    useChatStore.getState().setStreaming(MOCK_SESSION_ID, false)
+    resetMockSession(MOCK_SESSION_ID)
     setActiveScenario(null)
     setPlaying(false)
   }, [])

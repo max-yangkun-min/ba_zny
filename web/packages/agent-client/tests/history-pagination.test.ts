@@ -131,7 +131,7 @@ describe("AgentSession projected paging", () => {
     const session = new AgentSession("s1", dependencies, "connected")
     await session._bootstrap()
     await expect(session.send("pwd")).resolves.toBe(true)
-    session._handleChatEnd("completed")
+    session._handleChatEnd({ status: "completed" })
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
     expect(fetch).toHaveBeenNthCalledWith(2, "s1", undefined, undefined)
   })
@@ -178,7 +178,7 @@ describe("AgentSession projected paging", () => {
     await session._bootstrap()
 
     const staleRequest = session.loadOlderHistory()
-    session._handleChatEnd("completed")
+    session._handleChatEnd({ status: "completed" })
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
     resolveRepair({
       turns: [turn("repaired", 4)],
@@ -232,8 +232,8 @@ describe("AgentSession projected paging", () => {
     const session = new AgentSession("s1", runtime(fetch), "connected")
     await session._bootstrap()
 
-    session._handleChatEnd("completed")
-    session._handleChatEnd("completed")
+    session._handleChatEnd({ status: "completed" })
+    session._handleChatEnd({ status: "completed" })
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
     resolveFirstRepair({
       turns: [turn("repaired", 4)],
@@ -389,7 +389,7 @@ describe("AgentSession projected paging", () => {
 
     // 用户往上翻过（窗口首条是 older）：运行结束的对账要按窗口首条取窗口，
     // 不能换成"最新一页"把用户正在看的那段挤掉。这是唯一一条规则，没有额外状态。
-    session._handleChatEnd("completed")
+    session._handleChatEnd({ status: "completed" })
 
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
     expect(fetch).toHaveBeenNthCalledWith(2, "s1", { fromEntryId: "older" }, undefined)
@@ -411,7 +411,7 @@ describe("AgentSession projected paging", () => {
     const session = new AgentSession("s1", runtime(fetch), "connected")
     await session._bootstrap()
 
-    session._handleChatEnd("completed")
+    session._handleChatEnd({ status: "completed" })
 
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
     expect(fetch).toHaveBeenNthCalledWith(3, "s1", undefined, undefined)
@@ -471,7 +471,7 @@ describe("AgentSession projected paging", () => {
     // 定位还在途时运行结束：对账排在它后面。
     const pending = session.locateEntry("target")
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
-    session._handleChatEnd("completed")
+    session._handleChatEnd({ status: "completed" })
     resolveLocate({
       turns: [turn("target", 2), turn("recent", 9)],
       nextBefore: "target",
@@ -509,7 +509,7 @@ describe("AgentSession projected paging", () => {
     expect(plainFetches()).toBe(1)
 
     // 运行结束触发对账：按窗口首条 gone 取窗口 -> 404，正准备回落到最新一页
-    session._handleChatEnd("completed")
+    session._handleChatEnd({ status: "completed" })
     await vi.waitFor(() => expect(rejectAnchor).toBeTypeOf("function"))
     // 期间用户点了 target：它排在队列里，404 之后的回落不该再插到它后面把窗口盖回最新一页
     const pending = session.locateEntry("target")
@@ -563,7 +563,7 @@ describe("AgentSession projected paging", () => {
     const session = new AgentSession("s1", runtime(fetch), "connected")
     await session._bootstrap()
 
-    session._handleChatEnd("completed")
+    session._handleChatEnd({ status: "completed" })
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
     const carriedSentinel = session.loadOlderHistory()
     session.dispose()
@@ -599,7 +599,7 @@ describe("AgentSession projected paging", () => {
     const session = new AgentSession("s1", runtime(fetch), "connected")
     await session._bootstrap()
 
-    session._handleChatEnd("completed")
+    session._handleChatEnd({ status: "completed" })
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
     session._handleTurnEnd(turn("live", 3, "live result"))
     resolveRepair({ turns: [turn("recent", 2)], nextBefore: null, currentMode: "executing" })
@@ -629,7 +629,7 @@ describe("AgentSession projected paging", () => {
     const session = new AgentSession("s1", dependencies, "connected")
     await session._bootstrap()
 
-    session._handleChatEnd("completed")
+    session._handleChatEnd({ status: "completed" })
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
     await expect(session.send("next question")).resolves.toBe(true)
     const optimisticId = session.getState().turns.at(-1)?.turn_id
@@ -663,7 +663,7 @@ describe("AgentSession projected paging", () => {
 
     await expect(session.send("next question")).resolves.toBe(true)
     const optimisticId = session.getState().turns.at(-1)?.turn_id
-    session._handleChatEnd("completed")
+    session._handleChatEnd({ status: "completed" })
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
     resolveRepair(projectedPage([turn("old", 1)]))
 
@@ -692,7 +692,7 @@ describe("AgentSession projected paging", () => {
     const session = new AgentSession("s1", dependencies, "connected")
     await session._bootstrap()
 
-    session._handleChatEnd("completed")
+    session._handleChatEnd({ status: "completed" })
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
     await expect(session.send("next question")).resolves.toBe(true)
     const optimisticId = session.getState().turns.at(-1)?.turn_id
@@ -733,7 +733,7 @@ describe("AgentSession projected paging", () => {
     const session = new AgentSession("s1", runtime(fetch), "connected")
     await session._bootstrap()
 
-    session._handleChatEnd("completed")
+    session._handleChatEnd({ status: "completed" })
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
     session._handleTurnPatch({
       sequence: 4,

@@ -1,4 +1,10 @@
-import { useAuthStore, useSessionStore } from "@/agent"
+import {
+  getCachedSessionDetail,
+  patchSessionCaches,
+  upsertKnownSession,
+  useAuthStore,
+  useSessionStore,
+} from "@/agent"
 import { AgentBoardPanel } from "@/components/agent-board/AgentBoardPanel"
 import { fetchProjectPublishedApps } from "@/components/agent-board/api/projects"
 import { updateBoardTask } from "@/components/agent-board/api/board-tasks"
@@ -110,8 +116,6 @@ export function ProjectWorkspace({
   )
 
   const setActiveSession = useSessionStore((s) => s.setActiveSession)
-  const patchSession = useSessionStore((s) => s.patchSession)
-  const upsertSession = useSessionStore((s) => s.upsertSession)
 
   const boardTasksQuery = useBoardTasks(projectId)
   const publishedAppsQuery = useQuery({
@@ -228,11 +232,12 @@ export function ProjectWorkspace({
                 : "viewer",
           }
         : null,
-      patchSession,
-      (sessionId) => useSessionStore.getState().sessions.some((s) => s.id === sessionId),
-      upsertSession,
+      patchSessionCaches,
+      // 文件预览按详情缓存里的工作目录归一路径：详情已在缓存里就改写，否则先写一份种子详情。
+      (sessionId) => getCachedSessionDetail(sessionId) !== undefined,
+      upsertKnownSession,
     )
-  }, [activeSession, currentUserId, patchSession, upsertSession])
+  }, [activeSession, currentUserId])
 
   const factoryExtraTabs = useMemo<ExtraTab[]>(() => {
     const tabs: ExtraTab[] = []

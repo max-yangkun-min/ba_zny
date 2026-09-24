@@ -1,5 +1,5 @@
 import { Popover, PopoverContent, PopoverTrigger } from "@blade-hq/ui/composites/popover"
-import { sessionsApi, useBladeClient, useSessionStore } from "@/agent"
+import { patchSessionCaches, sessionsApi, useBladeClient } from "@/agent"
 import type { SessionInfo } from "@/agent"
 import { SessionMemoryToggle } from "@blade-hq/agent-react"
 import { useQueryClient } from "@tanstack/react-query"
@@ -19,7 +19,6 @@ export function SessionSettingsMenu({
   const [isExporting, setIsExporting] = useState(false)
   const client = useBladeClient()
   const queryClient = useQueryClient()
-  const patchSession = useSessionStore((state) => state.patchSession)
 
   useEffect(() => {
     setNameDraft(session.intent || "")
@@ -31,7 +30,7 @@ export function SessionSettingsMenu({
     setIsSavingName(true)
     try {
       const updated = await sessionsApi.updateSession(session.id, { intent: nextName })
-      patchSession(session.id, {
+      patchSessionCaches(session.id, {
         intent: updated.intent,
         updated_at: updated.updated_at,
       })
@@ -125,7 +124,7 @@ export function SessionSettingsMenu({
             labelClassName="text-xs text-[hsl(var(--foreground))]"
             inputClassName="h-4 w-4 rounded border-[hsl(var(--border))]"
             onSaved={(sessionId, enabled) => {
-              patchSession(sessionId, { memory_enabled: enabled })
+              patchSessionCaches(sessionId, { memory_enabled: enabled })
             }}
             onError={(error) => {
               toast.error(error instanceof Error ? `保存失败: ${error.message}` : "保存记忆设置失败")

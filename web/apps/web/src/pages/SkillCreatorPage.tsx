@@ -1,10 +1,18 @@
 import {
-  getSocket,
+  apiFetch,
+  getAgentSession,
+  listSkillOrgs,
   type MessageContent,
   type MessageContentPart,
+  publishSkill,
+  sendSessionMessage,
+  sessionRegistry,
   sessionsApi,
   skillDisplayName,
+  useAgents,
+  useDataSources,
   useRuntimeFeaturesStore,
+  useSessionHandle,
   useSessionStore,
   useUiBridgeStore,
   useUiStore,
@@ -130,8 +138,8 @@ export function SkillCreatorWorkspace({
   // Track initialization per session to prevent StrictMode double-execution
   const initializedSessionRef = useRef<string | null>(null)
   const coEditSessionRef = useRef<string | null>(null)
-  // 快照「是否新会话」：setActiveSession 会异步清掉 fresh 标记，而本 effect 因等待
-  // skillInfo 会 re-run，若每次重读 isFreshSession，重跑时标记已被清就再也不发送开场白。
+  // 快照「是否新会话」：本 effect 因等待 skillInfo 会 re-run，只在第一次进来时读一次
+  // sessionRegistry.hasAutoStart 并锁定，重跑时不再重读。
   const autoStartRef = useRef<{ session: string; value: boolean } | null>(null)
 
   // Initialize session and trigger the first assistant reply on mount
@@ -139,10 +147,9 @@ export function SkillCreatorWorkspace({
     if (!sessionId || initializedSessionRef.current === sessionId) return
 
     const sessionStore = useSessionStore.getState()
-    // 只在本 session 第一次进来时读 isFreshSession 并锁定，避免下面 setActiveSession
-    // 异步清掉 fresh 标记后、effect 因 skillInfo 到达而重跑时把发送资格丢掉。
+    // 只在本 session 第一次进来时读 fresh 标记并锁定，effect 因 skillInfo 到达而重跑时不丢发送资格。
     if (autoStartRef.current?.session !== sessionId) {
-      autoStartRef.current = { session: sessionId, value: sessionStore.isFreshSession(sessionId) }
+      autoStartRef.current = { session: sessionId, value: sessionRegistry.hasAutoStart(sessionId) }
     }
     const shouldAutoStart = autoStartRef.current.value
     sessionStore.setMode(sessionId, "executing")
@@ -161,7 +168,8 @@ export function SkillCreatorWorkspace({
 
     initializedSessionRef.current = sessionId
 
-    if (shouldAutoStart && initialMessage) {
+    // 真正发送时才领取资格：等待详情期间首屏加载完成、离开再回来都不会丢失或重复。
+    if (shouldAutoStart && initialMessage && sessionRegistry.consumeAutoStart(sessionId)) {
       const storageKey = `pending_files:${sessionId}`
       const raw = sessionStorage.getItem(storageKey)
       sessionStorage.removeItem(storageKey)
@@ -185,7 +193,7 @@ export function SkillCreatorWorkspace({
         }
       }
 
-      getSocket().send(sessionId, message, "executing")
+      void sendSessionMessage(sessionId, message, "executing")
     }
 
     // 从 localStorage 恢复"提取技能"传递的上下文和补充要求（跨窗口）
@@ -239,37 +247,30 @@ export function SkillCreatorWorkspace({
     coEditSessionRef.current = sessionId ?? null
   }, [clearDiffs, clearQuotes, sessionId])
 
+  // 回复结束 / 出错时结算协同编辑的待发修改：订阅会话实例的语义事件（实例由聊天视图持有）。
+  const session = useSessionHandle(sessionId)
   useEffect(() => {
-    if (!sessionId) {
+    if (!session) {
       return
     }
 
-    const socket = getSocket()
-    const handleChatEnd = (data?: { session_id?: string; status?: string }) => {
-      if (!data?.session_id || data.session_id === sessionId) {
-        const status = data?.status ?? "completed"
-        const succeeded = status === "completed" || status === "paused"
-        if (succeeded) {
-          finalizeSentDiffs()
-          finalizeSentQuotes()
-        } else {
-          resetDiffStatus()
-        }
-      }
-    }
-    const handleSystemError = (data?: { session_id?: string }) => {
-      if (!data?.session_id || data.session_id === sessionId) {
+    const offChatEnd = session.on("chatEnd", ({ status }) => {
+      const succeeded = status === "completed" || status === "paused"
+      if (succeeded) {
+        finalizeSentDiffs()
+        finalizeSentQuotes()
+      } else {
         resetDiffStatus()
       }
-    }
-
-    socket.on("chat:end", handleChatEnd)
-    socket.on("system:error", handleSystemError)
+    })
+    const offError = session.on("error", () => {
+      resetDiffStatus()
+    })
     return () => {
-      socket.off("chat:end", handleChatEnd)
-      socket.off("system:error", handleSystemError)
+      offChatEnd()
+      offError()
     }
-  }, [finalizeSentDiffs, finalizeSentQuotes, resetDiffStatus, sessionId])
+  }, [finalizeSentDiffs, finalizeSentQuotes, resetDiffStatus, session])
 
   const renderAttachments = useCallback(() => {
     if (pendingDiffs.length === 0 && pendingQuotes.length === 0) {

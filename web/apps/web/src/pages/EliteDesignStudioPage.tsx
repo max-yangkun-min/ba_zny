@@ -1,8 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useLocation, useParams, useSearch } from "wouter"
-import { ChatView, sessionsApi, useChatStore, useSessionStore } from "@/agent"
+import {
+  ChatView,
+  fetchSessionDetail,
+  getSocket,
+  findCachedSession,
+  registerCreatedSession,
+  sessionsApi,
+  useSessionDetail,
+  useSessionState,
+  useSessionStore,
+} from "@/agent"
 import { useConnectionStore } from "@/agent/stores/connection-store"
+import { type SessionInfo, sessionStatusFromChatEnd } from "@blade-hq/agent-client"
 import { Chevron } from "@/components/elite-design/studio/components/Chevron"
 import { StudioFactorySidebar } from "@/components/elite-design/StudioFactorySidebar"
 import { isSpecComplete, loadSpecFromSession } from "@/components/elite-design/studio/data/load-spec"
@@ -139,17 +150,19 @@ export default function EliteDesignStudioPage() {
   const [rightOpen, setRightOpen] = useState(initial.controlsOpen)
   const [chatOpen, setChatOpen] = useState(initial.chatOpen)
   const autoPlay = initial.play
-  const sessionStatus = useSessionStore((s) =>
-    sessionId ? s.sessions.find((session) => session.id === sessionId)?.status : undefined,
-  )
-  const isStreaming = useChatStore((s) =>
-    sessionId ? (s.isStreaming[sessionId] ?? false) : false,
-  )
+  // 与 ChatView 一致：实时状态优先，没有会话实例时退回详情缓存里的状态。
+  const liveStatus = useSessionState(sessionId, (s) => s.status)
+  const sessionDetail = useSessionDetail(sessionId)
+  const sessionStatus = liveStatus ?? sessionDetail?.status
+  const isStreaming = useSessionState(sessionId, (s) => s.isStreaming)
+  // 供轮询定时器闭包读到最新的流式状态，而不必因它变化重启定时器（重启会打断计数）。
+  const streamingRef = useRef(isStreaming)
+  streamingRef.current = isStreaming
   const statusCopy = getDesignStatusCopy(sessionStatus, isStreaming, Boolean(spec))
   const showSessionList = currentPath.startsWith("/sol/elite-design/sess/")
   const queryClient = useQueryClient()
-  // 列表只决定「有哪些设计会话」，不轮询：状态、标题、更新时间以会话 store 为准
-  // （socket 推送维护），store 里设计会话的增删触发重拉一次列表。
+  // 列表只决定「有哪些设计会话」，不轮询：状态、标题、更新时间由会话事件（Hub 级运行事件与
+  // session:updated）就地改写列表行；新建设计会话的广播触发重拉一次列表。
   const eliteSessionsQuery = useQuery({
     queryKey: queryKeys.eliteDesign.sessions,
     queryFn: () => sessionsApi.listSessions(undefined, "elite-design"),
@@ -157,52 +170,54 @@ export default function EliteDesignStudioPage() {
     // 删除会话没有推送事件：切回本页时对一次账，其它标签页 / 设备删掉的会话随之消失。
     refetchOnWindowFocus: true,
   })
-  const storeSessions = useSessionStore((s) => s.sessions)
-  const eliteSessions = useMemo(() => {
-    const listed = eliteSessionsQuery.data ?? []
-    const live = new Map(storeSessions.map((session) => [session.id, session]))
-    return listed.map((session) => {
-      const current = live.get(session.id)
-      return current
-        ? { ...session, status: current.status, intent: current.intent, updated_at: current.updated_at }
-        : session
-    })
-  }, [eliteSessionsQuery.data, storeSessions])
-  // 会话 store 里设计会话的集合变了（别处新建或删除）就重拉一次列表：列表只增不删的话，
-  // 在别的标签页 / 设备删掉的会话会一直留在这里点不开。
-  const storeEliteIds = useMemo(
-    () =>
-      storeSessions
-        .filter(isEliteDesignSession)
-        .map((session) => session.id)
-        .sort()
-        .join(","),
-    [storeSessions],
-  )
-  const prevStoreEliteIdsRef = useRef(storeEliteIds)
+  const eliteSessions = eliteSessionsQuery.data ?? []
   useEffect(() => {
-    if (prevStoreEliteIdsRef.current === storeEliteIds) return
-    prevStoreEliteIdsRef.current = storeEliteIds
-    void queryClient.invalidateQueries({ queryKey: queryKeys.eliteDesign.sessions })
-  }, [queryClient, storeEliteIds])
+    if (!showSessionList) return
+    const socket = getSocket()
+    const patchRow = (id: string, patch: Partial<SessionInfo>) => {
+      queryClient.setQueryData<SessionInfo[]>(queryKeys.eliteDesign.sessions, (rows) =>
+        rows?.some((row) => row.id === id)
+          ? rows.map((row) => (row.id === id ? { ...row, ...patch, updated_at: new Date().toISOString() } : row))
+          : rows,
+      )
+    }
+    const offs = [
+      socket.onRunStarted(({ session_id }) => patchRow(session_id, { status: "running" })),
+      socket.onRunEnded(({ session_id, status }) =>
+        patchRow(session_id, { status: sessionStatusFromChatEnd(status ?? "completed") }),
+      ),
+      socket.onSessionUpdated((event) => {
+        if (!event.session_id) return
+        const patch: Partial<SessionInfo> = {}
+        if (typeof event.intent === "string") patch.intent = event.intent
+        if (event.status) patch.status = event.status as SessionInfo["status"]
+        if (Object.keys(patch).length > 0) patchRow(event.session_id, patch)
+      }),
+      // 别处新建的设计会话：列表里还没有这一行，重拉一次（删除没有推送，靠切回本页时的对账）。
+      socket.onSessionCreated((session) => {
+        if (session && !isEliteDesignSession(session)) return
+        void queryClient.invalidateQueries({ queryKey: queryKeys.eliteDesign.sessions })
+      }),
+    ]
+    return () => {
+      for (const off of offs) off()
+    }
+  }, [queryClient, showSessionList])
 
-  // 让这个会话在本 app 实例里“活起来”：注册进会话列表 + 设为活动会话。
-  // setActiveSession 会触发三件事——onSessionChange 让 socket 订阅该会话（流式生效）、
-  // refreshSessionDetail 拉会话详情、setActiveSession 灌历史，与主聊天页完全一致。
-  // 直接打开的既有会话先 registerCreatedSession({ fresh: false }) 补进 sessions 列表，
-  // 否则 ChatView 内部 sessions.find 会短暂落空。本页是独立 app 实例（iframe 内），
-  // 设活动会话不会影响父/主会话。
+  // 让这个会话在本 app 实例里“活起来”：登记进会话缓存 + 设为活动会话（会话内容由 ChatView 持有并加载）。
+  // 直接打开的既有会话先读一次详情并 registerCreatedSession({ fresh: false }) 登记，读不到就只展示原型。
+  // 本页是独立 app 实例（iframe 内），设活动会话不会影响父/主会话。
   useEffect(() => {
     if (!sessionId) return
     let cancelled = false
     const open = async () => {
       const store = useSessionStore.getState()
       if (store.activeSessionId === sessionId) return
-      if (!store.sessions.some((s) => s.id === sessionId)) {
+      if (!findCachedSession(sessionId)) {
         try {
-          const detail = await sessionsApi.getSession(sessionId)
+          const detail = await fetchSessionDetail(sessionId)
           if (cancelled || !detail) return
-          useSessionStore.getState().registerCreatedSession(detail, undefined, { fresh: false })
+          registerCreatedSession(detail, undefined, { fresh: false })
         } catch {
           // 会话读不到（无权限/不存在）：只展示原型，不阻塞页面。
           return

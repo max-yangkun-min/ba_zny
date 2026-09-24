@@ -778,7 +778,8 @@ describe("AgentSession + SessionHub", () => {
 
   it("先进房间再拉回放状态，避免错过这期间别处发出的变更", async () => {
     const socket = new FakeSocket()
-    const client = makeClient(socket, {}, { "s-replay": { status: "replay", speed: 1 } })
+    const replayStates = { "s-replay": { status: "replay", speed: 1 } as ReplayState }
+    const client = makeClient(socket, {}, replayStates)
     const subscribedBeforeFetch: boolean[] = []
     const original = client.sessions.getSession
     client.sessions.getSession = ((sessionId: string) => {
@@ -786,10 +787,23 @@ describe("AgentSession + SessionHub", () => {
       return original(sessionId)
       // biome-ignore lint/suspicious/noExplicitAny: 测试替身只需保持调用签名
     }) as any
+    // 进房间之前别处改了倍速：这条 session:updated 我们还收不到，只能靠进房间后的那次详情补上
+    socket.beforeAck = (event) => {
+      if (event === "session:subscribe") replayStates["s-replay"] = { status: "replay", speed: 5 }
+    }
 
-    await new SessionHub(client).connect("s-replay")
+    const session = await new SessionHub(client).connect("s-replay")
 
-    expect(subscribedBeforeFetch).toEqual([true])
+    // 进房间前那次只用来确定运行时类型；回放会话在进房间后一定再取一次
+    expect(subscribedBeforeFetch.at(-1)).toBe(true)
+    expect(session.getState().replay?.speed).toBe(5)
+  })
+
+  it("普通会话进入时只取一次详情", async () => {
+    const socket = new FakeSocket()
+    const client = makeClient(socket)
+    await new SessionHub(client).connect("s-plain-once")
+    expect(client.sessions.getSession).toHaveBeenCalledTimes(1)
   })
 
   it("普通会话的回放状态为 null", async () => {
@@ -1312,6 +1326,33 @@ describe("AgentSession + SessionHub", () => {
     expect(session.getState().status).toBe("running")
   })
 
+  it("旧轮会话小结后已有新轮事件时保留流式状态", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    socket.fire("turn:events", {
+      session_id: "s1",
+      events: [
+        { type: "loop:turn", payload: { loop_name: "root", turn_id: "a1" } },
+        { type: "llm:content:delta", payload: { loop_name: "root", content: "上一轮回答" } },
+      ],
+    })
+    expect(session.getState().isStreaming).toBe(true)
+
+    // 同一批里旧轮小结之后紧跟新一轮的用户发言：新一轮已经开始，不能被旧轮小结收尾。
+    socket.fire("turn:events", {
+      session_id: "s1",
+      events: [
+        {
+          type: "session:post_chat_followup",
+          payload: { assistant_entry_id: "a1", recaption: "上一轮已完成", suggestions: [] },
+        },
+        { type: "user:message", payload: { entry_id: "u2", content: "继续处理" } },
+      ],
+    })
+
+    expect(session.getState().isStreaming).toBe(true)
+  })
+
   it("对话整理事件不会把空闲会话标成回复运行中", async () => {
     const socket = new FakeSocket()
     const session = await new SessionHub(makeClient(socket)).connect("s1")
@@ -1380,10 +1421,13 @@ describe("AgentSession + SessionHub", () => {
 
     await expect(compacting).resolves.toMatchObject({ status: "accepted" })
     expect(session.getState().activeCompaction).toBeNull()
+    // 确认后到结束事件之间，界面仍靠 compactionPending 保持「正在整理」
+    expect(session.getState().compactionPending).toBe(true)
     socket.fire("turn:events", {
       session_id: "s1",
       events: [{ type: "compaction:end", payload: { compaction_id: "cmp-1", trigger: "manual" } }],
     })
+    expect(session.getState().compactionPending).toBe(false)
     await session.send("整理结束后可以发送")
     expect(socket.emittedEvents("chat:send")).toHaveLength(1)
   })
@@ -1395,6 +1439,7 @@ describe("AgentSession + SessionHub", () => {
 
     await expect(session.compact()).resolves.toMatchObject({ status: "error" })
     expect(session.getState().activeCompaction).toBeNull()
+    expect(session.getState().compactionPending).toBe(false)
     await session.send("拒绝后可以再次发送")
     expect(socket.emittedEvents("chat:send")).toHaveLength(1)
   })
@@ -1702,6 +1747,25 @@ describe("AgentSession + SessionHub", () => {
       role: "error",
       content: "Session is being compacted",
     })
+  })
+
+  it("宿主接管指令通道时，追问与题卡回答都经宿主发送", async () => {
+    const socket = new FakeSocket()
+    const client = makeClient(socket)
+    const transport = vi.fn(async () => ({ status: "accepted" }))
+    ;(client.options as { commandTransport?: unknown }).commandTransport = transport
+    const hub = new SessionHub(client)
+    for (const answer of [undefined, { tool_call_id: "ask", selections: {}, custom: { "0": "确认" } }]) {
+      const id = answer ? "host-answer" : "host-followup"
+      const session = await hub.connect(id)
+      await expect(session.send("继续", { mode: "executing", askUserAnswer: answer })).resolves.toBe(true)
+      expect(transport).toHaveBeenLastCalledWith(
+        "chat:send",
+        expect.objectContaining({ session_id: id, askuser_answer: answer }),
+        expect.any(Function),
+      )
+    }
+    expect(socket.emittedEvents("chat:send")).toHaveLength(0)
   })
 
   it("attachApp 在每次发送前读取一次最新页面上下文", async () => {
@@ -2118,7 +2182,7 @@ describe("AgentSession + SessionHub", () => {
     expect(onError).toHaveBeenCalledTimes(1)
 
     // 很久之后（超出本次等待窗口）才发起的发送，拿到同样文案与 code 的失败 ack。
-    session._handleChatEnd("completed")
+    session._handleChatEnd({ status: "completed" })
     socket.ackResponses["chat:send"] = {
       status: "error",
       message: "连接已中断，请重新发送。",
@@ -2169,6 +2233,24 @@ describe("AgentSession + SessionHub", () => {
 
     expect(session.getState().isStreaming).toBe(true)
     expect(session.getState().status).toBe("running")
+  })
+
+  it("服务端确认空闲后清理残留的流式状态", async () => {
+    const socket = new FakeSocket()
+    const client = makeClient(socket)
+    const session = await new SessionHub(client).connect("s1")
+    // 断线期间错过了 chat:end：本地仍停在流式中
+    socket.fire("chat:start", { session_id: "s1" })
+    expect(session.getState().isStreaming).toBe(true)
+    const historyCalls = vi.mocked(client.sessions.getSessionTurnsPage).mock.calls.length
+
+    socket.fire("disconnect")
+    socket.fire("connect")
+
+    await vi.waitFor(() => {
+      expect(session.getState().isStreaming).toBe(false)
+      expect(vi.mocked(client.sessions.getSessionTurnsPage).mock.calls.length).toBeGreaterThan(historyCalls)
+    })
   })
 })
 

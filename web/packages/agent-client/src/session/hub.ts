@@ -2,7 +2,8 @@ import type { BladeClient } from "../blade-client"
 import type { PatchEnvelope, TurnProjection } from "../schemas/projection"
 import { AuthBusyReconnect } from "../shared/auth-busy"
 import { acknowledgeTurnEvents, type RawEvent } from "../shared/projection"
-import { AgentSession, type SessionRuntime } from "./agent-session"
+import { AgentSession, type ChatEndPayload, type SessionDetailSnapshot, type SessionRuntime } from "./agent-session"
+import { Emitter } from "./events"
 import type { ConnectionStatus } from "./state"
 
 const BACKGROUND_STATUSES = [
@@ -37,6 +38,39 @@ type BackgroundTaskEvent = {
   output_preview?: string[]
 }
 
+/**
+ * Hub 级事件：服务端推送的会话运行状态，**不论这个会话有没有 AgentSession 实例**都会触发
+ * （完整订阅的会话，以及 `watchStatus` 登记的状态订阅会话）。适合维护会话列表、发任务通知；
+ * 会话内部的状态请用 AgentSession。
+ */
+export interface SessionHubEvents {
+  /** 一轮运行开始（chat:start）。 */
+  runStarted: { sessionId: string }
+  /** 一轮运行结束（chat:end）。`replayed` 为 true 表示订阅时服务端重发的旧终态，不是新完成。 */
+  runEnded: {
+    sessionId: string
+    /** 服务端给的终态原文；缺省时按 completed 处理会话状态，但不要当作「新完成」。 */
+    status?: string
+    queued: boolean
+    replayed: boolean
+    chatRunId?: string
+  }
+  /** 运行错误（system:error）。 */
+  runError: { sessionId: string; message: string; code?: string }
+  /** 会话属性被服务端更新（session:updated），`data` 是载荷原文。 */
+  sessionUpdated: { sessionId: string; data: Record<string, unknown> }
+}
+
+export interface SessionHubOptions {
+  /**
+   * 进入会话 / 重连时是否拉取历史指令（`GET /turns/commands`）补投给 onCommand。默认 true。
+   * 不消费历史指令的宿主可以关掉，省一次请求。
+   */
+  restoreHistoricalCommands: boolean
+  /** 覆盖会话详情的取数（宿主用自己的缓存去重）。缺省调 `client.sessions.getSession`。 */
+  fetchSessionInfo?: (sessionId: string, options: { fresh: boolean }) => Promise<SessionDetailSnapshot>
+}
+
 export interface SessionConnectOptions {
   /**
    * 在会话进入事件路由后、历史加载与房间订阅开始前同步执行。
@@ -60,9 +94,112 @@ export class SessionHub {
   private bound = false
   private hasConnected = false
   private readonly authBusyReconnect = new AuthBusyReconnect()
+  private readonly hubEmitter = new Emitter<SessionHubEvents>()
+  private options: SessionHubOptions = { restoreHistoricalCommands: true }
+  /** token 订阅偏好（第一方 Web 精简模式）；null 表示不设置，订阅时不带字段。 */
+  private streamTokens: boolean | null = null
+  /** 状态订阅（mode: "status"）的持有计数。 */
+  private readonly statusWatchCounts = new Map<string, number>()
+  /** 启动连接门控：扣住期间只登记「需要连接」，放开后连一次。 */
+  private connectionHeld = false
+  private connectDeferred = false
+  /**
+   * 宿主显式要过连接（ensureConnected / reconnect，例如只收产品事件的页面）。有会话、状态订阅或这个需求时，
+   * 鉴权忙碌的临时拒绝都要按服务端建议重试，否则连接会一直停在断开，直到别的动作碰巧重连。
+   */
+  private connectionDemanded = false
+
 
   constructor(client: BladeClient) {
     this.client = client
+  }
+
+  /** 调整 Hub 行为（见 SessionHubOptions）。只影响之后创建的会话实例。 */
+  configure(options: Partial<SessionHubOptions>): void {
+    this.options = { ...this.options, ...options }
+  }
+
+  /** 监听 Hub 级事件（见 SessionHubEvents）。返回取消函数。 */
+  on<K extends keyof SessionHubEvents>(
+    name: K,
+    handler: (event: SessionHubEvents[K]) => void,
+  ): () => void {
+    return this.hubEmitter.on(name, handler)
+  }
+
+  /**
+   * @internal 第一方 Web 的精简模式传输优化：订阅时是否要 token 级事件。
+   * 空闲会话立即重订阅，运行中的会话等这一轮结束。
+   */
+  setStreamTokens(enabled: boolean): void {
+    if (this.streamTokens === enabled) return
+    this.streamTokens = enabled
+    for (const session of this.sessions.values()) session._setStreamTokens(enabled)
+  }
+
+  /**
+   * 只订阅一个会话的运行状态（chat:start / chat:end / session:updated / system:error），
+   * 不加载历史、不收回合内容。用于后台会话的列表状态与完成通知。引用计数：返回的函数归还一份。
+   * 事件经 Hub 级事件（`on("runEnded")` 等）送达。
+   */
+  watchStatus(sessionId: string): () => void {
+    const count = this.statusWatchCounts.get(sessionId) ?? 0
+    this.statusWatchCounts.set(sessionId, count + 1)
+    if (count === 0) {
+      this.ensureBound()
+      this.ensureConnected()
+      // 已经完整订阅的会话本来就收得到这些事件；完整订阅释放时再补状态订阅（见 release）。
+      if (!this.sessions.has(sessionId)) this.emitStatusSubscribe([sessionId])
+    }
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const remaining = (this.statusWatchCounts.get(sessionId) ?? 0) - 1
+      if (remaining > 0) {
+        this.statusWatchCounts.set(sessionId, remaining)
+        return
+      }
+      this.statusWatchCounts.delete(sessionId)
+      if (!this.sessions.has(sessionId)) {
+        // biome-ignore lint/suspicious/noExplicitAny: session:unsubscribe 是后端自定义事件
+        ;(this.client.socket() as any).emit("session:unsubscribe", { session_id: sessionId })
+      }
+    }
+  }
+
+  /**
+   * 启动连接门控：身份确认前扣住连接，`ensureConnected` 只登记需求；`releaseConnection` 后连一次。
+   * 避免用旧凭证连一次、身份确认后又重连一次。不调用则不受影响。
+   */
+  holdConnection(): void {
+    this.connectionHeld = true
+  }
+
+  /**
+   * 放开门控。扣住期间登记过连接需求时连一次；`connect: false`（例如身份确认后发现没有登录）只放开、
+   * 丢掉登记的需求，之后的 ensureConnected / reconnect 照常生效。
+   */
+  releaseConnection(options: { connect?: boolean } = {}): void {
+    if (!this.connectionHeld) return
+    this.connectionHeld = false
+    const deferred = this.connectDeferred
+    this.connectDeferred = false
+    if (deferred && options.connect !== false) this.ensureConnected()
+  }
+
+  /** 需要实时连接（例如只订阅产品事件、还没有会话时）。已连接或连接中时什么都不做。 */
+  ensureConnected(): void {
+    this.connectionDemanded = true
+    this.ensureBound()
+    if (this.connectionHeld) {
+      this.connectDeferred = true
+      return
+    }
+    const socket = this.client.socket()
+    if (socket.connected || socket.active || this.authBusyReconnect.pending) return
+    this.setConnection("connecting")
+    socket.connect()
   }
 
   /** 当前 Socket.IO 连接状态。 */
@@ -99,7 +236,9 @@ export class SessionHub {
       return this.bootstrapPending.get(sessionId) ?? existing
     }
     this.ensureBound()
-    const session = new AgentSession(sessionId, this.runtimeFor(), this.connection)
+    const session = new AgentSession(sessionId, this.runtimeFor(), this.connection, {
+      streamTokens: this.streamTokens,
+    })
     this.sessions.set(sessionId, session)
     this.hold(sessionId)
     try {
@@ -136,15 +275,22 @@ export class SessionHub {
     // 登录态可能早于首个 AgentSession 初始化；必须先绑定连接监听，
     // 否则 connect 事件会在 hub 尚未监听时丢失，状态永久停在 connecting。
     this.ensureBound()
+    this.connectionDemanded = true
     this.authBusyReconnect.cancel()
     const socket = this.client.socket()
     socket.disconnect()
+    if (this.connectionHeld) {
+      this.connectDeferred = true
+      this.setConnection("disconnected")
+      return
+    }
     this.setConnection("connecting")
     socket.connect()
   }
 
   /** 断开连接（不清理 session 实例）。 */
   disconnect(): void {
+    this.connectionDemanded = false
     this.authBusyReconnect.cancel()
     this.client.socket().disconnect()
     this.setConnection("disconnected")
@@ -154,6 +300,8 @@ export class SessionHub {
   disposeAll(): void {
     this.authBusyReconnect.cancel()
     this.bootstrapPending.clear()
+    // 状态订阅同样属于旧身份
+    this.statusWatchCounts.clear()
     for (const session of [...this.sessions.values()]) {
       // 换身份后旧会话一律作废，不看还有几方持有
       this.forceRelease(session)
@@ -169,7 +317,7 @@ export class SessionHub {
     this.authBusyReconnect.cancel()
     this.bound = false
     this.setConnection("disconnected")
-    if (this.sessions.size === 0) return
+    if (!this.needsConnection()) return
     // 已有会话：在新 socket 上重建监听；连接成功事件会重新加入房间并补数
     this.ensureBound()
     this.ensureConnected()
@@ -186,8 +334,14 @@ export class SessionHub {
       fetchTurnsPage: (sessionId, query, init) =>
         this.client.sessions.getSessionTurnsPage(sessionId, query, init),
       fetchTurnIndex: (sessionId) => this.client.sessions.getSessionTurnIndex(sessionId),
-      fetchCommands: (sessionId) => this.client.sessions.getSessionTurnCommands(sessionId),
-      fetchSessionInfo: (sessionId) => this.client.sessions.getSession(sessionId),
+      fetchCommands: (sessionId) =>
+        this.options.restoreHistoricalCommands
+          ? this.client.sessions.getSessionTurnCommands(sessionId)
+          : Promise.resolve([]),
+      fetchSessionInfo: (sessionId, options) =>
+        this.options.fetchSessionInfo
+          ? this.options.fetchSessionInfo(sessionId, { fresh: options?.fresh ?? true })
+          : this.client.sessions.getSession(sessionId),
       updateReplay: (sessionId, payload) =>
         this.client.sessions
           .updateReplaySession(sessionId, payload)
@@ -221,28 +375,40 @@ export class SessionHub {
     if (this.sessions.get(session.sessionId) === session) {
       this.sessions.delete(session.sessionId)
     }
-    if (this.sessions.size === 0) {
+    if (!this.needsConnection()) {
       this.authBusyReconnect.cancel()
     }
     // biome-ignore lint/suspicious/noExplicitAny: session:unsubscribe 是后端自定义事件
     ;(this.client.socket() as any).emit("session:unsubscribe", { session_id: session.sessionId })
+    // 退订会离开这个会话的所有房间（含状态房间）；仍有状态订阅时补回来。
+    if (this.statusWatchCounts.has(session.sessionId)) this.emitStatusSubscribe([session.sessionId])
     return true
+  }
+
+  private emitStatusSubscribe(sessionIds: string[]): void {
+    if (sessionIds.length === 0) return
+    // biome-ignore lint/suspicious/noExplicitAny: 后端自定义事件
+    const socket = this.client.socket() as any
+    if (sessionIds.length === 1) {
+      socket.emit("session:subscribe", { session_id: sessionIds[0], mode: "status" })
+      return
+    }
+    socket.emit("session:subscribe_batch", {
+      sessions: sessionIds.map((sessionId) => ({ session_id: sessionId, mode: "status" })),
+    })
   }
 
   /** 不管还有几方持有都立即释放（启动失败、切换身份）。 */
   private forceRelease(session: AgentSession): void {
     this.holdCounts.delete(session.sessionId)
     session.dispose()
-    if (this.sessions.size === 0) {
+    if (!this.needsConnection()) {
       this.authBusyReconnect.cancel()
     }
   }
 
-  private ensureConnected(): void {
-    const socket = this.client.socket()
-    if (socket.connected || socket.active || this.authBusyReconnect.pending) return
-    this.setConnection("connecting")
-    socket.connect()
+  private needsConnection(): boolean {
+    return this.connectionDemanded || this.sessions.size > 0 || this.statusWatchCounts.size > 0
   }
 
   private setConnection(status: ConnectionStatus): void {
@@ -289,10 +455,14 @@ export class SessionHub {
           void session.refreshQueue()
         }
       }
+      // 新连接的 sid 不在任何状态房间里：没有完整订阅的状态订阅会话一次补齐。
+      this.emitStatusSubscribe(
+        [...this.statusWatchCounts.keys()].filter((sessionId) => !this.sessions.has(sessionId)),
+      )
     })
     socket.on("connect_error", (error: unknown) => {
       this.setConnection("disconnected")
-      if (this.sessions.size === 0) {
+      if (!this.needsConnection()) {
         this.authBusyReconnect.cancel()
         return
       }
@@ -348,12 +518,27 @@ export class SessionHub {
     )
     socket.on("chat:start", (data?: { session_id?: string }) => {
       for (const session of this.route(data?.session_id)) session._handleChatStart()
+      if (data?.session_id) this.hubEmitter.emit("runStarted", { sessionId: data.session_id })
     })
-    socket.on("chat:end", (data?: { status?: string; session_id?: string }) => {
-      for (const session of this.route(data?.session_id)) {
-        session._handleChatEnd(data?.status ?? "completed")
-      }
-    })
+    socket.on(
+      "chat:end",
+      (data?: ChatEndPayload & { session_id?: string; replayed?: boolean; chat_run_id?: string }) => {
+        let stale = false
+        for (const session of this.route(data?.session_id)) {
+          if (!session._handleChatEnd(data ?? {})) stale = true
+        }
+        // 过期的排队回滚（取消的是更早的请求，当前运行还在）不是运行结束，不广播给列表状态与通知。
+        if (data?.session_id && !stale) {
+          this.hubEmitter.emit("runEnded", {
+            sessionId: data.session_id,
+            ...(typeof data.status === "string" ? { status: data.status } : {}),
+            queued: data.queued === true,
+            replayed: data.replayed === true,
+            ...(typeof data.chat_run_id === "string" ? { chatRunId: data.chat_run_id } : {}),
+          })
+        }
+      },
+    )
     socket.on(
       "system:error",
       (data: {
@@ -364,6 +549,13 @@ export class SessionHub {
         const code = data.code == null ? undefined : String(data.code)
         for (const session of this.route(data.session_id)) {
           session._handleSystemError(data.message, code)
+        }
+        if (data.session_id) {
+          this.hubEmitter.emit("runError", {
+            sessionId: data.session_id,
+            message: data.message,
+            ...(code ? { code } : {}),
+          })
         }
       },
     )
@@ -407,6 +599,12 @@ export class SessionHub {
       }) => {
         for (const session of this.route(data.session_id)) {
           session._handleSessionUpdated(data)
+        }
+        if (data.session_id) {
+          this.hubEmitter.emit("sessionUpdated", {
+            sessionId: data.session_id,
+            data: data as Record<string, unknown>,
+          })
         }
       },
     )

@@ -4,7 +4,6 @@ import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { ChatMessage } from "../../schemas/message"
-import { useChatStore } from "../../stores/chat-store"
 import { LiteMessageList } from "./LiteMessageList"
 
 vi.hoisted(() => {
@@ -95,10 +94,6 @@ describe("LiteMessageList 新发言顶置", () => {
 
   beforeEach(() => {
     vi.useFakeTimers()
-    useChatStore.setState({
-      agentLoops: { "lite-scroll": {} },
-      askAnswers: { "lite-scroll": {} },
-    })
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
       window.setTimeout(() => callback(performance.now()), 16),
     )
@@ -111,7 +106,6 @@ describe("LiteMessageList 新发言顶置", () => {
     for (const root of roots.splice(0)) act(() => root.unmount())
     vi.useRealTimers()
     vi.unstubAllGlobals()
-    useChatStore.setState({ agentLoops: {}, askAnswers: {} })
   })
 
   it("后台唤醒显示共享卡片并隐藏内部提示词", () => {

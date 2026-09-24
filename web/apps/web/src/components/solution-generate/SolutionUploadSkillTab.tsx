@@ -1,4 +1,4 @@
-import { getSocket, uploadFiles } from "@/agent"
+import { sendSessionMessage, uploadFiles } from "@/agent"
 import { useQueryClient } from "@tanstack/react-query"
 import { Check, FileText, Loader2, Upload } from "lucide-react"
 import { useRef, useState } from "react"
@@ -102,7 +102,7 @@ export function SolutionUploadSkillTab({ sessionId }: { sessionId: string }) {
     try {
       // Send message to agent via socket to parse uploaded files
       const fileList = uploadedFiles.join("、")
-      getSocket().send(
+      void sendSessionMessage(
         sessionId,
         `请帮我解析上传到工作区的文件（${fileList}），使用 skill_parser 技能将它们解析成标准格式的技能，注册到 solution_name/skills/ 下。`,
       )

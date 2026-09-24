@@ -1,4 +1,12 @@
-import { getSocket, sessionsApi, useSessionStore, type SessionInfo } from "@/agent"
+import {
+  patchSessionCaches,
+  sendSessionMessage,
+  sessionsApi,
+  type SessionInfo,
+  upsertKnownSession,
+  useSessionDetail,
+  useSessionStore,
+} from "@/agent"
 import { FactoryWorkspaceSidebar } from "@/components/agent-board/FactoryWorkspaceSidebar"
 import { CenterPanel } from "@/components/layout/CenterPanel"
 import { factoryChatClassNames } from "@/components/layout/factory-chat-layout"
@@ -32,12 +40,8 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
   const [, navigate] = useLocation()
   const queryClient = useQueryClient()
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
-  const settingsSession = useSessionStore((state) =>
-    state.sessions.find((item) => item.id === sessionId),
-  )
+  const settingsSession = useSessionDetail(sessionId)
   const setActiveSession = useSessionStore((state) => state.setActiveSession)
-  const upsertSession = useSessionStore((state) => state.upsertSession)
-  const patchSession = useSessionStore((state) => state.patchSession)
   const isMobile = useMediaQuery("(max-width: 1024px)")
   const isCompactScreen = useMediaQuery("(max-width: 900px)")
   const [showLeftPanel, setShowLeftPanel] = useState(true)
@@ -57,10 +61,10 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
   })
 
   useEffect(() => {
-    upsertSession(session)
+    upsertKnownSession(session)
     if (activeSessionId !== sessionId) setActiveSession(sessionId)
     setMobileSessionLoading(false)
-  }, [activeSessionId, session, sessionId, setActiveSession, upsertSession])
+  }, [activeSessionId, session, sessionId, setActiveSession])
 
   useEffect(() => {
     if (isCompactScreen || isMobile) {
@@ -71,7 +75,7 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
 
   const saveAsProject = () => {
     // 保存成功与否由项目关联查询确认，这里只发起请求，不记成功事件。
-    getSocket().send(
+    void sendSessionMessage(
       sessionId,
       "请把当前成果保存为一个长期维护的软件工厂项目。请先读取 project-management Skill，并严格按照 Skill 的流程执行。",
       "executing",
@@ -130,7 +134,7 @@ export function AppDevDraftLayout({ session, sessionId }: AppDevDraftLayoutProps
       }}
       onRenameSession={async (_projectId, targetSessionId, title) => {
         const updated = await sessionsApi.updateSession(targetSessionId, { intent: title })
-        patchSession(targetSessionId, {
+        patchSessionCaches(targetSessionId, {
           intent: updated.intent,
           updated_at: updated.updated_at,
         })

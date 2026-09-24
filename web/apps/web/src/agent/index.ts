@@ -111,8 +111,9 @@ export {
   getSocket,
   setOnWorkspaceFilesChanged,
 } from "./api/socket"
+// 会话运行时（agent-client SessionHub / AgentSession 的内置 Web 接入层）
+export * from "./runtime"
 // Hooks
-export { useChat } from "./hooks/use-chat"
 export { useBackgroundTasks } from "./hooks/use-background-tasks"
 export { useGisState, useRuntimeConfig } from "./hooks/use-gis"
 export { useCheckSkillFile } from "./hooks/use-check-skill-file"
@@ -130,7 +131,6 @@ export {
   useReasoningLevelPreference,
 } from "./hooks/use-model-preferences"
 export { useResolvedModel } from "./hooks/use-resolved-model"
-export { useSession } from "./hooks/use-session"
 export { useSkills } from "./hooks/use-skills"
 export { useVoiceInput } from "./asr/use-voice-input"
 export type { UseVoiceInputOptions, UseVoiceInputResult, VoiceInputStatus } from "./asr/use-voice-input"
@@ -380,18 +380,9 @@ export { useCardState } from "./hooks/use-card-state"
 // Stores
 export { useAuthStore } from "./stores/auth-store"
 export { useBackgroundStore } from "./stores/background-store"
-export { useChatStore } from "./stores/chat-store"
 export { type ConnectionStatus, useConnectionStore } from "./stores/connection-store"
 export { useRuntimeFeaturesStore, type NavTabSetting } from "./stores/runtime-features-store"
-export {
-  chatGroupSidebarSessionsQueryKey,
-  invalidateChatGroupQueries,
-  invalidateChatGroupSidebarSessions,
-  invalidateHomeSidebarSessions,
-  invalidateMobileSidebarSessions,
-  reconcileSidebarSessionPage,
-  useSessionStore,
-} from "./stores/session-store"
+export { getSessionMode, useSessionMode, useSessionStore } from "./stores/session-store"
 export { useGisStore } from "./stores/gis-store"
 export { useUiBridgeStore } from "./stores/ui-bridge-store"
 export {

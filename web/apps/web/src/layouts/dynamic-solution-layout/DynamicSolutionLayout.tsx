@@ -1,6 +1,6 @@
 import type { SessionInfo, Solution } from "@/agent"
 import * as AgentKitReact from "@/agent"
-import { getAuthedUrl, useSessionStore } from "@/agent"
+import { getAuthedUrl, upsertKnownSession, useSessionStore } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import { queryKeys } from "@/lib/query-keys"
 import type { ComponentType, ReactNode } from "react"
@@ -45,7 +45,6 @@ declare global {
 export function DynamicSolutionLayout({ session, sessionId, solution, manifestUrl }: DynamicSolutionLayoutProps) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const setActiveSession = useSessionStore((state) => state.setActiveSession)
-  const upsertSession = useSessionStore((state) => state.upsertSession)
   const buildStreamUrl = React.useMemo(
     () => resolveBuildStreamUrl(solution.id, manifestUrl),
     [manifestUrl, solution.id],
@@ -53,11 +52,11 @@ export function DynamicSolutionLayout({ session, sessionId, solution, manifestUr
   const buildState = useLayoutBuildStream(buildStreamUrl)
 
   React.useEffect(() => {
-    upsertSession(session)
+    upsertKnownSession(session)
     if (activeSessionId !== sessionId) {
       setActiveSession(sessionId)
     }
-  }, [activeSessionId, session, sessionId, setActiveSession, upsertSession])
+  }, [activeSessionId, session, sessionId, setActiveSession])
 
   if (activeSessionId !== sessionId) {
     return <RouteLoading label="加载会话中..." />

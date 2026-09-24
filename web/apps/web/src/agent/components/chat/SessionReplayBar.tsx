@@ -1,5 +1,4 @@
 import { cn } from "@/lib/utils"
-import { useSessionStore } from "../../stores/session-store"
 import { Play } from "lucide-react"
 import { REPLAY_SPEED_OPTIONS, useSessionReplay } from "../../hooks/use-session-replay"
 
@@ -10,16 +9,13 @@ import { REPLAY_SPEED_OPTIONS, useSessionReplay } from "../../hooks/use-session-
  * 看起来和普通对话一模一样——既不知道自己在回放，也退不出来。
  *
  * SDK 侧的同名组件是 `@blade-hq/agent-react` 的 `ReplayBar`；状态判定共用
- * 同一套规则，见 use-session-replay.ts 的说明。
+ * 同一份会话状态（AgentSession 的 replay），见 use-session-replay.ts 的说明。
  */
 export function SessionReplayBar({
   sessionId,
   className,
 }: { sessionId: string; className?: string }) {
-  const session = useSessionStore((state) => state.sessions.find((item) => item.id === sessionId))
-  const { isReplay, canControl, speed, setSpeed, exitToAutonomous } = useSessionReplay(
-    session ?? null,
-  )
+  const { isReplay, canControl, speed, setSpeed, exitToAutonomous } = useSessionReplay(sessionId)
 
   if (!isReplay) return null
 

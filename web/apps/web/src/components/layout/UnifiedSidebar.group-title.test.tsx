@@ -62,12 +62,14 @@ vi.mock("@/agent", () => ({
   useAuthStore: (selector: (state: { user: { id: string } | null }) => unknown) =>
     selector({ user: { id: "user-1" } }),
   useSessionStore: (selector: (state: Record<string, unknown>) => unknown) =>
-    selector({
-      ...currentSessionState,
-      patchSession: vi.fn(),
-      pinSession: vi.fn(),
-      deleteSession: vi.fn(),
-    }),
+    selector(currentSessionState),
+  useSessionDetail: (sessionId: string | null) =>
+    currentSessionState.sessions.find((session) => session.id === sessionId),
+  findCachedSession: (sessionId: string) =>
+    currentSessionState.sessions.find((session) => session.id === sessionId),
+  patchSessionCaches: vi.fn(),
+  pinSessionEverywhere: vi.fn(),
+  deleteSessionEverywhere: vi.fn(),
   sessionsApi: {
     listSessionsPaginated: async (params: { chat_group_id?: string }) => {
       sidebarSessions.calls += 1
@@ -76,7 +78,6 @@ vi.mock("@/agent", () => ({
     },
   },
   chatGroupsApi: { listChatGroups: async () => groups },
-  chatGroupSidebarSessionsQueryKey: (groupId: string) => ["chat-group-sessions", groupId],
   reconcileSidebarSessionPage: (page: unknown) => page,
 }))
 

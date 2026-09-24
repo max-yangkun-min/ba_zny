@@ -1,4 +1,4 @@
-import { sessionsApi, useSessionStore } from "@/agent"
+import { patchSessionCaches, sessionsApi } from "@/agent"
 import { fetchProjectSessions } from "@/components/agent-board/api/projects"
 import { FactoryWorkspaceSidebar } from "@/components/agent-board/FactoryWorkspaceSidebar"
 import {
@@ -36,7 +36,6 @@ export function StudioFactorySidebar({
 }) {
   const [, navigate] = useLocation()
   const queryClient = useQueryClient()
-  const patchSession = useSessionStore((state) => state.patchSession)
   const isMobile = useMediaQuery("(max-width: 1024px)")
   // 工作台自己还有 400px 的设计对话栏和 300px 的控制栏，窄屏上再摊开侧栏就没有
   // 舞台了，所以默认跟着屏宽走；用户自己收/展过之后就听他的，不再被屏宽改回去。
@@ -96,7 +95,7 @@ export function StudioFactorySidebar({
       }}
       onRenameSession={async (_targetProjectId, targetSessionId, title) => {
         const updated = await sessionsApi.updateSession(targetSessionId, { intent: title })
-        patchSession(targetSessionId, {
+        patchSessionCaches(targetSessionId, {
           intent: updated.intent,
           updated_at: updated.updated_at,
         })

@@ -379,7 +379,7 @@ assert.match(
 );
 assert.match(
   sidepanelReactTsx,
-  /const sessionState = useSessionStore\.getState\(\)[\s\S]*const existingSession = sessionState\.sessions\.find[\s\S]*if \(!existingSession\) \{[\s\S]*upsertSession\(sessionFromGroupContext\(context\)\)/s,
+  /const sessionState = useSessionStore\.getState\(\)[\s\S]*if \(!findCachedSession\(context\.sessionId\)\) \{[\s\S]*upsertKnownSession\(sessionFromGroupContext\(context\)\)/s,
   "React sidepanel refresh should not overwrite live BA session status while AskUser is waiting for input",
 );
 assert.match(
@@ -404,8 +404,13 @@ assert.match(
 );
 assert.match(
   sidepanelReactTsx,
-  /useChatStore[\s\S]*addUserMessage[\s\S]*sendFirstMessage[\s\S]*registerCreatedSession\(session,\s*"executing"\)[\s\S]*addUserMessage\(session\.id,\s*message\)[\s\S]*sendBrowserExtensionMessage\(session\.id,\s*message/s,
-  "React sidepanel should seed the BA optimistic user message before sending the first browser-extension message",
+  /sendFirstMessage[\s\S]*registerCreatedSession\(session,\s*"executing"\)[\s\S]*setActiveSession\(session\.id\)[\s\S]*sendBrowserExtensionMessage\(session\.id,\s*message/s,
+  "React sidepanel should register and activate the new BA session before sending the first browser-extension message",
+);
+assert.doesNotMatch(
+  sidepanelReactTsx,
+  /useChatStore|addUserMessage|setStreaming\(/,
+  "React sidepanel must not write session runtime state itself: AgentSession owns it and the server echoes the first message (#3060)",
 );
 assert.doesNotMatch(
   sidepanelReactTsx,

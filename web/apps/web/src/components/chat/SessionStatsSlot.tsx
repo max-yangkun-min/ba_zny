@@ -7,23 +7,16 @@
  */
 
 import { useEffect, useRef } from "react"
-import { useChatStore } from "@/agent"
-import { useSessionStore } from "@/agent/stores/session-store"
+import { useSessionState } from "@/agent"
 import { SessionStatsBadge } from "./SessionStatsBadge"
 import { useSessionStats } from "@/hooks/use-session-stats"
 
 export function SessionStatsSlot({ sessionId }: { sessionId: string }) {
-  const isStreaming = useChatStore((state) => Boolean(state.isStreaming[sessionId]))
-  const compactionId = useChatStore(
-    (state) => state.activeCompactions[sessionId]?.compaction_id ?? "",
-  )
-  const activeSubagents = useChatStore(
-    (state) => Object.keys(state.agentLoops[sessionId] ?? {}).length,
-  )
+  const isStreaming = useSessionState(sessionId, (state) => state.isStreaming)
+  const compactionId = useSessionState(sessionId, (state) => state.activeCompaction?.compaction_id ?? "")
+  const activeSubagents = useSessionState(sessionId, (state) => Object.keys(state.agentLoops).length)
   // 历史被权威替换（rewind、分支切换、导入、重连重同步）时这个计数会变。
-  const historyRevision = useSessionStore(
-    (state) => state.historyWindowRevision[sessionId] ?? 0,
-  )
+  const historyRevision = useSessionState(sessionId, (state) => state.historyRevision)
   const { refetch, data, loading, stale, unavailable } = useSessionStats(sessionId, true)
   const wasStreaming = useRef(isStreaming)
   const previousCompactionId = useRef(compactionId)

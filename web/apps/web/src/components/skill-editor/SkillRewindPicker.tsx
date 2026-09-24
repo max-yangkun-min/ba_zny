@@ -4,7 +4,7 @@ import {
   CommandList,
 } from "@blade-hq/ui/components/command"
 import { Popover, PopoverAnchor, PopoverContent } from "@blade-hq/ui/composites/popover"
-import { agentSocket, sessionsApi, useChatStore, useSessionStore } from "@/agent"
+import { reloadSessionHistory, sessionsApi, useSessionState, useSessionStore } from "@/agent"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react"
 
@@ -52,10 +52,9 @@ function previewSource(node: CheckpointNode): string {
 export function SkillRewindPicker({ sessionId, anchorRect, onClose }: SkillRewindPickerProps) {
   const queryClient = useQueryClient()
   const setRewindDraft = useSessionStore((s) => s.setRewindDraft)
-  const reloadSessionHistory = useSessionStore((s) => s.reloadSessionHistory)
   // Block restore while the agent is running — it edits skill_data/ live, so a
   // concurrent restore would race the agent's writes (mirrors SessionDetail).
-  const isStreaming = useChatStore((s) => s.isStreaming[sessionId] ?? false)
+  const isStreaming = useSessionState(sessionId, (s) => s.isStreaming)
   const commandRef = useRef<HTMLDivElement>(null)
 
   const [view, setView] = useState<"list" | "modes">("list")
@@ -91,7 +90,7 @@ export function SkillRewindPicker({ sessionId, anchorRect, onClose }: SkillRewin
         // Put the rewound message back in the composer to re-send/edit.
         const draft = previewSource(node)
         setRewindDraft(sessionId, draft)
-        reloadSessionHistory(sessionId)
+        void reloadSessionHistory(sessionId)
         await queryClient.invalidateQueries({ queryKey: ["checkpoints", sessionId] })
       }
       // Only refresh files when the backend actually restored them (a session
@@ -105,7 +104,8 @@ export function SkillRewindPicker({ sessionId, anchorRect, onClose }: SkillRewin
       // A rewind can finish after a delayed/missed chat:end left this tab's
       // streaming flag stale. Ask the server for the current run state instead
       // of blindly clearing it, so a real run started from another tab stays locked.
-      await agentSocket?.refreshRunningState(sessionId).catch(() => undefined)
+      // 整窗重载会一并对齐运行状态；恢复了对话的分支上面已经重载过，不再重复。
+      if (mode === "code") await reloadSessionHistory(sessionId).catch(() => false)
       onClose()
     } finally {
       setBusy(false)

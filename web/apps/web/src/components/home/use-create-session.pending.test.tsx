@@ -21,10 +21,12 @@ vi.hoisted(() => {
   })
 })
 
-// 这些是 useCreateSession 的外部依赖；只有会话创建/上传/socket 需要桩，插件准备与
+// 这些是 useCreateSession 的外部依赖；只有会话创建/上传/发送需要桩，插件准备与
 // 激活走真实的 pending-connectors store，被测的正是它们之间的时序。
 const apiFetch = vi.hoisted(() => vi.fn())
 const socketSend = vi.hoisted(() => vi.fn())
+const registerCreatedSession = vi.hoisted(() => vi.fn())
+const invalidateChatGroupQueries = vi.hoisted(() => vi.fn())
 const uploadFiles = vi.hoisted(() => vi.fn())
 const navigate = vi.hoisted(() => vi.fn())
 const createSessionWithRequest = vi.hoisted(() => vi.fn())
@@ -32,8 +34,6 @@ const prepareSessionPluginConfig = vi.hoisted(() => vi.fn())
 const setSessionPluginActivation = vi.hoisted(() => vi.fn())
 const setEnabled = vi.hoisted(() => vi.fn())
 const sessionStore = vi.hoisted(() => ({
-  registerCreatedSession: vi.fn(),
-  updateSessionIntent: vi.fn(),
   setMode: vi.fn(),
 }))
 const authState = vi.hoisted(() => ({
@@ -51,7 +51,10 @@ vi.mock("../../agent/stores/auth-store", () => ({
 vi.mock("@/agent", () => ({
   apiFetch,
   buildMessageContent: (text: string) => ({ text }),
-  getSocket: () => ({ send: socketSend }),
+  invalidateChatGroupQueries,
+  patchSessionCaches: vi.fn(),
+  registerCreatedSession,
+  sendSessionMessage: socketSend,
   sessionsApi: { createSessionWithRequest, writeFile: vi.fn(async () => undefined) },
   uploadFiles,
   useSessionStore: Object.assign(
@@ -67,12 +70,10 @@ vi.mock("@/agent/api/client", () => ({
   }),
 }))
 
-vi.mock("../../agent/stores/session-store", () => ({ invalidateChatGroupQueries: vi.fn() }))
 vi.mock("wouter", () => ({ useLocation: () => ["/", navigate] }))
 
 import { createSessionInGroup, createSessionInGroupAndEnter, useCreateSession } from "./use-create-session"
 import { usePendingConnectorsStore, finishPluginConfig } from "./pending-connectors"
-import { invalidateChatGroupQueries } from "../../agent/stores/session-store"
 
 /** 等弹窗真的摆出来；prepare 链路里有多个 await，固定次数的微任务不够可靠。 */
 async function waitForDialog(): Promise<void> {
@@ -155,7 +156,7 @@ describe("建会话时的身份变化", () => {
       expect(await pending).toEqual(route === "send" ? { status: "discarded" } : undefined)
     })
 
-    expect(sessionStore.registerCreatedSession).not.toHaveBeenCalled()
+    expect(registerCreatedSession).not.toHaveBeenCalled()
     expect(navigate).not.toHaveBeenCalled()
     expect(enter).not.toHaveBeenCalled()
     expect(socketSend).not.toHaveBeenCalled()
@@ -177,7 +178,7 @@ describe("建会话时的身份变化", () => {
       resolveCreate?.({ session_id: "old-user-session" })
       expect(await pending).toEqual({ status: "discarded" })
     })
-    expect(sessionStore.registerCreatedSession).not.toHaveBeenCalled()
+    expect(registerCreatedSession).not.toHaveBeenCalled()
     expect(navigate).not.toHaveBeenCalled()
     expect(socketSend).not.toHaveBeenCalled()
   })
@@ -198,7 +199,7 @@ describe("建会话时的身份变化", () => {
       resolveCreate?.({ initialization_session_id: "old-user-session" })
       expect(await pending).toEqual({ status: "discarded" })
     })
-    expect(sessionStore.registerCreatedSession).not.toHaveBeenCalled()
+    expect(registerCreatedSession).not.toHaveBeenCalled()
     expect(navigate).not.toHaveBeenCalled()
   })
 })
@@ -388,7 +389,7 @@ describe("分组下开新会话", () => {
         body: expect.stringContaining('"chat_group_id":"g1"'),
       }),
     )
-    expect(sessionStore.registerCreatedSession).toHaveBeenCalledWith(
+    expect(registerCreatedSession).toHaveBeenCalledWith(
       expect.objectContaining({ id: "s-new", chat_group_id: "g1" }),
     )
     // 侧栏那个分组下面的会话列表要能看到它
@@ -438,7 +439,7 @@ describe("建完分组会话之后要不要进去", () => {
 
     expect(enter).not.toHaveBeenCalled()
     // 会话本身留着：它已经建在这个分组下，用户回头能看见
-    expect(sessionStore.registerCreatedSession).toHaveBeenCalledWith(
+    expect(registerCreatedSession).toHaveBeenCalledWith(
       expect.objectContaining({ id: "s-new", chat_group_id: "g1" }),
     )
   })

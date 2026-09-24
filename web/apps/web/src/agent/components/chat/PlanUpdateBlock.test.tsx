@@ -15,7 +15,8 @@ import {
   pickCurrentPlanStep,
 } from "./PlanUpdateBlock"
 import { CurrentPlanPanel, CurrentPlanPanelContent } from "./CurrentPlanPanel"
-import { useChatStore } from "../../stores/chat-store"
+import { sessionRegistry } from "../../runtime/session-registry"
+import { registerFakeSession } from "./test-fake-session"
 import { startupPreferencesQueryKey } from "../../api/startup-preferences"
 
 vi.hoisted(() => {
@@ -324,13 +325,9 @@ describe("PlanUpdateBlock", () => {
     const plan = toolCall("update_plan", {
       plan: [{ step: "等待实时信号", status: "in_progress" }],
     })
-    useChatStore.setState((state) => ({
-      messages: {
-        ...state.messages,
-        [sessionId]: [{ role: "assistant", content: "", tool_calls: [plan] }],
-      },
-      planRevealRevision: { ...state.planRevealRevision, [sessionId]: 0 },
-    }))
+    const fake = registerFakeSession(sessionId, {
+      messages: [{ role: "assistant", content: "", tool_calls: [plan] }],
+    })
 
     await act(async () =>
       root.render(
@@ -341,11 +338,11 @@ describe("PlanUpdateBlock", () => {
     )
     expect(container.querySelector("button")?.getAttribute("aria-expanded")).toBe("false")
 
-    await act(async () => useChatStore.getState().markPlanUpdatedLive(sessionId))
+    await act(async () => sessionRegistry.bumpPlanReveal(sessionId))
     expect(container.querySelector("button")?.getAttribute("aria-expanded")).toBe("true")
 
     await act(async () => root.unmount())
-    useChatStore.getState().clearMessages(sessionId)
+    fake.dispose()
   })
 
   it("执行中的进行步骤转圈，停止后改为静态并标注已暂停", async () => {

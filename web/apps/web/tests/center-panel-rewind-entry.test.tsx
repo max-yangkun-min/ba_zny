@@ -29,11 +29,12 @@ const chatViewProps = vi.hoisted(() => ({ current: null as Record<string, unknow
 vi.mock("wouter", () => ({ useLocation: () => ["/", () => {}] }))
 
 vi.mock("@/agent", () => ({
-  getSocket: () => ({ compact: vi.fn() }),
-  useChatStore: (selector: (state: Record<string, object>) => unknown) =>
-    selector({ activeCompactions: {}, isStreaming: {} }),
+  compactSession: vi.fn(),
+  useSessionState: (_sessionId: string | null, selector: (state: Record<string, unknown>) => unknown) =>
+    selector({ activeCompaction: null, isStreaming: false }),
   useRuntimeFeaturesStore: (selector: (state: { publicSharingEnabled: boolean }) => unknown) =>
     selector({ publicSharingEnabled: false }),
+  useSessionDetail: (sessionId: string | null) => sessionState.sessions.find((session) => session.id === sessionId),
   useSessionStore: (selector: (state: typeof sessionState) => unknown) => selector(sessionState),
 }))
 

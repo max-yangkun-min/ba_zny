@@ -47,7 +47,9 @@ vi.mock("@/agent", () => ({
   useAuthStore: (selector: (state: { user: { id: string } }) => unknown) =>
     selector({ user: { id: "user-1" } }),
   useSessionStore: (selector: (state: Record<string, unknown>) => unknown) =>
-    selector({ sessions: [], patchSession: vi.fn() }),
+    selector({ activeSessionId: null }),
+  useSessionDetail: () => undefined,
+  patchSessionCaches: vi.fn(),
   sessionsApi: { listSessionsPaginated: async () => ({ items: [], total: 0 }) },
   chatGroupsApi: { listChatGroups: async () => groups },
   reconcileSidebarSessionPage: (page: unknown) => page,

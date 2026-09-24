@@ -5,7 +5,7 @@
 // 协议见后端 browserd screencast.go：
 //   收 二进制帧 [w:u16][h:u16][seq:u16][jpeg] | {type:'level'|'pong'|'error'|'newtab'|'copied'}
 //   发 {type:'nav'|'ping'|'ack'|'mouse'|'wheel'|'key'|'emulate'|'quality'|'refresh'|'copy'|'paste'}
-import { apiFetch, getAuthedUrl, useChatStore } from "@/agent"
+import { apiFetch, getAuthedUrl, useSessionState } from "@/agent"
 import { useAgentAppearance } from "@/agent/api/public-config"
 import { copyToClipboard } from "@/lib/utils"
 import {
@@ -442,7 +442,7 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
   // 信号一：isStreaming 的 false→true 跳变（开新一轮）。只在上升沿触发一次，
   // 不在持续 streaming 期间反复调用。
   const wasStreamingRef = useRef(false)
-  const isStreaming = useChatStore((state) => state.isStreaming[sessionId] ?? false)
+  const isStreaming = useSessionState(sessionId, (state) => state.isStreaming)
   // biome-ignore lint/correctness/useExhaustiveDependencies: releaseTakeoverForNewInstruction 闭包读最新 ref，仅按 isStreaming 触发
   useEffect(() => {
     if (isStreaming && !wasStreamingRef.current && followPausedRef.current) {
@@ -467,8 +467,8 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
   // bug）。改成只数 local-user- 前缀的乐观占位记录：这个前缀只有本地这次
   // send 调用会产生，历史/重连补齐灌入的都是服务端已确认的真实
   // turn_id，不会被计入。
-  const optimisticUserTurnCount = useChatStore((state) =>
-    (state.turns[sessionId] ?? []).reduce(
+  const optimisticUserTurnCount = useSessionState(sessionId, (state) =>
+    state.turns.reduce(
       (n, t) => (t.role === "user" && t.turn_id.startsWith("local-user-") ? n + 1 : n),
       0,
     ),

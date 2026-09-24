@@ -7,15 +7,19 @@ import {
   ChevronRight,
 } from "lucide-react"
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { getSocket } from "../../api/socket"
 import { buildCitationsFromToolCalls } from "../../lib/citations"
 import { getFileParts, getImageParts, getTextContent, normalizeMessageContent } from "../../lib/chat"
 import { isUiMeta } from "../../lib/ui-meta"
-import { collectInlineToolUiCards, collectPreviewToolUiCards } from "@blade-hq/agent-client"
+import {
+  collectInlineToolUiCards,
+  collectPreviewToolUiCards,
+  isWorkflowRunToolName,
+} from "@blade-hq/agent-client"
 import { cn } from "@/lib/utils"
 import { MEMORIES_ROUTE } from "../../routes"
 import type { ChatMessage, MemoryRefInfo, ToolCallInfo } from "../../schemas/message"
-import { isWorkflowRunToolName, useChatStore } from "../../stores/chat-store"
+import { sendSessionMessage } from "../../runtime/session-actions"
+import { useSessionState } from "../../runtime/use-agent-session"
 import {
   Reasoning,
   ReasoningContent,
@@ -377,11 +381,11 @@ function AssistantTurnBlockBase({
     [allToolCalls, workflowRunToolCallIds],
   )
   const displayModeMemoryKey = `${sessionId}:${rawMessages[0]?.entry_id ?? turnKey}`
-  const sessionMessages = useChatStore((state) =>
-    hasAgentToolCall ? state.messages[sessionId] ?? EMPTY_MESSAGES : EMPTY_MESSAGES,
+  const sessionMessages = useSessionState(sessionId, (state) =>
+    hasAgentToolCall ? state.messages : EMPTY_MESSAGES,
   )
-  const agentLoops = useChatStore((state) =>
-    hasAgentToolCall ? state.agentLoops[sessionId] ?? EMPTY_AGENT_LOOPS : EMPTY_AGENT_LOOPS,
+  const agentLoops = useSessionState(sessionId, (state) =>
+    hasAgentToolCall ? state.agentLoops : EMPTY_AGENT_LOOPS,
   )
   const turnMessages = useMemo(
     () =>
@@ -1199,7 +1203,7 @@ function AssistantText({
 }) {
   const sendMessage = useCallback(
     async (content: string) => {
-      getSocket().send(sessionId, content)
+      void sendSessionMessage(sessionId, content)
     },
     [sessionId],
   )

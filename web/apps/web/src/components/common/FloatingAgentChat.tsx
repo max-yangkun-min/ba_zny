@@ -2,12 +2,13 @@ import { Bot, LoaderCircle, Maximize2, MessageSquare, RotateCcw, X } from "lucid
 import {
   apiFetchText,
   cn,
+  fetchSessionDetail,
   getSocket,
+  sendSessionMessage,
   sessionsApi,
   type MessageContent,
   type SessionDetail,
-  useChatStore,
-  useSessionStore,
+  withSession,
 } from "@/agent"
 import { ChatView } from "@/agent/components/chat"
 import {
@@ -113,11 +114,9 @@ export function FloatingAgentChat({
   }, [onOpenChange])
 
   const loadSession = useCallback(async (nextSessionId: string) => {
-    const detail = await sessionsApi.getSession(nextSessionId)
-    useSessionStore.getState().upsertSession(detail)
-    const turns = await sessionsApi.getSessionTurns(nextSessionId)
-    useChatStore.getState().setTurns(nextSessionId, turns)
-    getSocket().attachSession(nextSessionId)
+    // 详情写进会话缓存；历史由下面渲染的 ChatView 持有会话时自己加载。
+    const detail = await fetchSessionDetail(nextSessionId)
+    getSocket().watchSessionStatus(nextSessionId)
     loadedSessionRef.current = nextSessionId
     return detail
   }, [])
@@ -201,12 +200,13 @@ export function FloatingAgentChat({
     const promptKey = `${PROMPT_STORAGE_PREFIX}${promptBaseKey}:${resolvedSessionId}`
     if (initialPromptSentRef.current === promptKey) return
     if (window.sessionStorage.getItem(promptKey)) return
-    const turns = useChatStore.getState().turns[resolvedSessionId] ?? []
-    if (turns.length > 0) return
     initialPromptSentRef.current = promptKey
-    window.sessionStorage.setItem(promptKey, "1")
 
     const sendInitialPrompt = async () => {
+      // 会话里已经有发言就不再发初始提示词。历史在会话实例就绪后才可用，所以等它就绪再判断。
+      const hasTurns = await withSession(resolvedSessionId, async (session) => session.getState().turns.length > 0)
+      if (hasTurns) return
+      window.sessionStorage.setItem(promptKey, "1")
       const context = { sessionId: resolvedSessionId }
       const rawPrompt =
         typeof initialPrompt === "function"
@@ -216,7 +216,7 @@ export function FloatingAgentChat({
         ? await onBeforeInitialPrompt(rawPrompt, context)
         : rawPrompt
       if (prompt == null) return
-      getSocket().send(resolvedSessionId, prompt)
+      void sendSessionMessage(resolvedSessionId, prompt)
       await onInitialPromptSent?.(context)
     }
 

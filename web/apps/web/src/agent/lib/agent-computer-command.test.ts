@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { TurnProjection } from "../schemas/projection"
-import { useChatStore } from "../stores/chat-store"
+import { AgentSession } from "@blade-hq/agent-client"
 import {
   classifyAgentComputerLaunchOutcome,
   isAgentComputerCommand,
@@ -67,9 +67,7 @@ describe("智能体是否启动了通用应用镜像", () => {
       summary_preview: "整理了前面的对话",
       archived_count: 1,
     }
-    useChatStore.getState().setTurns(sessionId, [launchTurn, compactionTurn])
-
-    const messages = useChatStore.getState().messages[sessionId] ?? []
+    const messages = AgentSession.fromTurns(sessionId, [launchTurn, compactionTurn]).getState().messages
     const usedComputer = messages.some((message) =>
       message.tool_calls?.some((toolCall) => isAgentComputerToolCall(toolCall.arguments)),
     )
