@@ -48,6 +48,8 @@ export type ProjectionUpdate =
       toolCallId?: string
       toolName?: string
       workspacePath?: string
+      /** 本次工具改动的文件（相对工作区）。缺省表示不知道具体文件，按整体变化处理。 */
+      paths?: string[]
     }
 
 /** 是否包含会改变聊天运行生命周期的事件。纯观测/整理事件不启动新一轮。 */
@@ -479,6 +481,7 @@ export class ClientProjectionBuilder {
         workspacePath: isRecord(payload.workspace_change)
           ? optStr(payload.workspace_change.to) ?? undefined
           : undefined,
+        ...changedPaths(payload.paths),
       },
     ]
     const change = payload.workspace_change
@@ -1262,4 +1265,10 @@ function toolArgsFromPayload(payload: Record<string, unknown>): string {
     return String((fn as Record<string, unknown>).arguments ?? "")
   }
   return ""
+}
+
+function changedPaths(value: unknown): { paths?: string[] } {
+  if (!Array.isArray(value)) return {}
+  const paths = value.filter((item): item is string => typeof item === "string" && item !== "")
+  return paths.length ? { paths } : {}
 }

@@ -84,6 +84,41 @@ func (s *Store) Preference(ctx context.Context, userID, key string) (string, boo
 	return value.String, true, nil
 }
 
+// Preferences reads several keys in one query. Keys that were never written,
+// or whose stored value is NULL, are absent from the result, matching the
+// missing case of Preference.
+func (s *Store) Preferences(ctx context.Context, userID string, keys []string) (map[string]string, error) {
+	values := make(map[string]string, len(keys))
+	if len(keys) == 0 {
+		return values, nil
+	}
+	args := make([]any, 0, len(keys)+1)
+	args = append(args, userID)
+	for _, key := range keys {
+		args = append(args, key)
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(keys)), ",")
+	rows, err := s.DB.QueryContext(ctx,
+		s.query(`SELECT "key", value FROM user_preferences WHERE user_id=? AND "key" IN (`+placeholders+`)`),
+		args...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		var value sql.NullString
+		if err := rows.Scan(&key, &value); err != nil {
+			return nil, err
+		}
+		if value.Valid {
+			values[key] = value.String
+		}
+	}
+	return values, rows.Err()
+}
+
 func (s *Store) SetPreference(ctx context.Context, userID, key, value string) error {
 	_, err := s.DB.ExecContext(ctx, s.query(preferenceUpsert), userID, key, value)
 	return err

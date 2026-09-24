@@ -80,8 +80,34 @@ def iter_visible_files(dir_path: Path) -> Iterator[str]:
         return
 
 
+# More changed paths than this in one poll are reported as "unknown" (None):
+# a listener that would refresh each path is better off refreshing everything.
+MAX_REPORTED_CHANGES = 100
+
+
+def changed_snapshot_paths(
+    previous: dict[str, int],
+    current: dict[str, int],
+) -> list[str] | None:
+    """Paths added, removed or modified between two snapshots.
+
+    Directory entries keep their trailing ``/``; a changed directory means its
+    listing changed.  Returns None when there are more than
+    ``MAX_REPORTED_CHANGES``.
+    """
+    changed = [path for path, mtime in current.items() if previous.get(path) != mtime]
+    changed.extend(path for path in previous if path not in current)
+    if len(changed) > MAX_REPORTED_CHANGES:
+        return None
+    return sorted(changed)
+
+
 class FileWatcher:
-    """Poll a workspace and call ``on_change`` when its visible file tree changes."""
+    """Poll a workspace and call ``on_change`` when its visible file tree changes.
+
+    ``on_change`` receives the changed paths (relative to the workspace), or
+    None when there were too many to list.
+    """
 
     POLL_INTERVAL_SECONDS = 5.0
 
@@ -89,7 +115,7 @@ class FileWatcher:
         self,
         session_id: str,
         workspace_path: Path,
-        on_change: Callable[[str], Awaitable[None]],
+        on_change: Callable[[str, list[str] | None], Awaitable[None]],
         *,
         poll_interval: float | None = None,
     ) -> None:
@@ -155,20 +181,23 @@ class FileWatcher:
     async def _check_for_changes(self) -> None:
         """Take snapshot and compare with previous."""
         try:
-            current_snapshot = await asyncio.to_thread(
-                self._take_snapshot, self.workspace_path
+            previous = self._last_snapshot
+            # The diff walks every entry, so it runs in the worker thread with
+            # the snapshot instead of on the event loop.
+            current_snapshot, changed_paths = await asyncio.to_thread(
+                self._scan_changes, self.workspace_path, previous
             )
 
-            if self._last_snapshot is None:
+            if previous is None:
                 self._last_snapshot = current_snapshot
                 return
 
-            if self._last_snapshot != current_snapshot:
+            if changed_paths != []:
                 logger.info(
                     "Workspace changes detected for session %s",
                     self.session_id,
                 )
-                await self.on_change(self.session_id)
+                await self.on_change(self.session_id, changed_paths)
 
             self._last_snapshot = current_snapshot
 
@@ -177,6 +206,17 @@ class FileWatcher:
                 "Error checking changes for session %s",
                 self.session_id,
             )
+
+    @classmethod
+    def _scan_changes(
+        cls,
+        dir_path: Path,
+        previous: dict[str, int] | None,
+    ) -> tuple[dict[str, int], list[str] | None]:
+        current = cls._take_snapshot(dir_path)
+        if previous is None:
+            return current, []
+        return current, changed_snapshot_paths(previous, current)
 
     @staticmethod
     def _visible_root_is_empty(dir_path: Path) -> bool:

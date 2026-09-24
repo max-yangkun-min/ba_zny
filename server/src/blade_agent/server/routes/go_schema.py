@@ -57,6 +57,12 @@ class UserPreferenceValue(BaseModel):
     value: str | None
 
 
+class UserPreferenceValues(BaseModel):
+    values: dict[str, str | None] = Field(
+        description="每个请求的 key 都会出现；没有存过的 key 为 null。值原样返回，不做归一。"
+    )
+
+
 class SetUserPreferenceRequest(BaseModel):
     value: str
 
@@ -228,6 +234,24 @@ def revoke_share(
 
 @public_router.get("/api/share/{token}")
 def get_shared_session(token: str):
+    _go_owned_route()
+
+
+@user_settings_router.get("/api/user/preferences")
+def get_user_preferences(
+    key: list[str] = Query(
+        ...,
+        description="要读取的偏好 key，可重复传多个（最多 50 个）",
+        min_length=1,
+        max_length=50,
+    ),
+    user_id: str = Depends(get_current_user_id),
+) -> UserPreferenceValues:
+    """Read several preferences of the current user in one request.
+
+    Keys must be named explicitly; there is no way to list every stored
+    preference.
+    """
     _go_owned_route()
 
 

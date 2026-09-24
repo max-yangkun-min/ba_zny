@@ -4,7 +4,7 @@ import {
   readConfig,
   writeConfig,
 } from "@/lib/webdav-config"
-import { userPreferencesApi } from "@/agent"
+import { startupPreferencesApi, userPreferencesApi } from "@/agent"
 import { create } from "zustand"
 
 interface ConfigState {
@@ -64,7 +64,9 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
 
   hydratePersistentDefault: async () => {
     try {
-      const persistentDefault = await userPreferencesApi.getPersistentDefault()
+      // 与其他启动期偏好同一次批量读取；值原样返回，只有 "true" 算开启（与专用路由的归一规则一致）。
+      const persistentDefault =
+        (await startupPreferencesApi.readStartupPreference("sandbox.persistent_default")) === "true"
       set({ persistentDefault, persistentDefaultLoaded: true })
     } catch {
       // 不标 loaded —— 拉取失败时不假装已经拿到服务端偏好，调用方还有机会重试。
@@ -76,6 +78,7 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
     set({ persistentDefault: enabled })
     try {
       await userPreferencesApi.setPersistentDefault(enabled)
+      startupPreferencesApi.rememberStartupPreference("sandbox.persistent_default", enabled ? "true" : "false")
     } catch {
       return
     }

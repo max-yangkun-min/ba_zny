@@ -863,6 +863,19 @@ func (b *ProjectionBuilder) workspaceChangedPatch(loopID string, payload map[str
 			workspaceChanged["workspace_path"] = *path
 		}
 	}
+	// Files the tool changed, relative to the workspace. Absent when the tool
+	// does not know (Bash and friends); listeners then refresh everything.
+	if raw, ok := payload["paths"].([]any); ok {
+		paths := make([]string, 0, len(raw))
+		for _, item := range raw {
+			if path, ok := item.(string); ok && path != "" {
+				paths = append(paths, path)
+			}
+		}
+		if len(paths) > 0 {
+			workspaceChanged["paths"] = paths
+		}
+	}
 	data["workspace_changed"] = workspaceChanged
 	turnID := b.LastTurnIDs[loopID]
 	if turnID == "" {

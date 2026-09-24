@@ -38,20 +38,23 @@ export class UserPreferencesResource {
     return response.value
   }
 
+  /** 一次读多个偏好；每个请求的 key 都在结果里，没存过的为 null。值原样返回。 */
+  async getUserPreferences(keys: readonly string[]): Promise<Record<string, string | null>> {
+    const query = new URLSearchParams()
+    for (const key of keys) query.append("key", key)
+    const response = await this.client.json<{ values: Record<string, string | null> }>(
+      "GET",
+      `/api/user/preferences?${query.toString()}`,
+    )
+    return response.values
+  }
+
   async setUserPreference(key: string, value: string): Promise<void> {
     await this.client.json<{ value: string }>(
       "PUT",
       `/api/user/preferences/${encodeURIComponent(key)}`,
       { value },
     )
-  }
-
-  async getPersistentDefault(): Promise<boolean> {
-    const response = await this.client.json<{ value: string | null }>(
-      "GET",
-      "/api/users/me/preferences/sandbox.persistent_default",
-    )
-    return response.value === "true"
   }
 
   async setPersistentDefault(value: boolean): Promise<void> {

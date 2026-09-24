@@ -51,8 +51,11 @@ export interface AgentSessionEvents {
     loopId?: string
     metadata?: Record<string, unknown>
   }
-  /** 工作区文件发生变化（写文件、重命名等）。 */
-  workspaceChanged: { filePath?: string }
+  /**
+   * 工作区文件发生变化（写文件、重命名等）。`paths` 是已知的变化路径（相对工作区，
+   * 目录以 `/` 结尾）；没有 `filePath` 也没有 `paths` 时表示不知道具体变了什么。
+   */
+  workspaceChanged: { filePath?: string; paths?: string[] }
   /** 智能体产出了文件成果（artifact:created / artifact:updated）。 */
   artifact: {
     filePath: string

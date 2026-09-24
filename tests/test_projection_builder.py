@@ -873,6 +873,21 @@ def test_projection_builder_workspace_changed_uses_patch_envelope() -> None:
     assert patch.data["workspace_changed"] == {"tool_call_id": "call_1", "tool_name": "Write"}
     assert patch.data["turn"]["turn_id"] == patch.turn_id
 
+    with_paths = builder.on_event(
+        event(
+            "workspace:changed",
+            seconds=2,
+            payload={
+                "loop_name": "root",
+                "tool_call_id": "call_2",
+                "function": {"name": "Edit"},
+                "paths": ["docs/报告.md", "", 3],
+            },
+        )
+    )
+    assert isinstance(with_paths, PatchEnvelope)
+    assert with_paths.data["workspace_changed"]["paths"] == ["docs/报告.md"]
+
 
 def test_projection_builder_workspace_change_notification_matches_history() -> None:
     change = {

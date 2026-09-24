@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -322,5 +323,42 @@ func TestUserSettingsRoutesRequireAuthentication(t *testing.T) {
 	var rows int
 	if err := store.DB.QueryRow(`SELECT COUNT(*) FROM user_env_bucket`).Scan(&rows); err != nil || rows != 0 {
 		t.Fatalf("an unauthenticated request wrote %d rows", rows)
+	}
+}
+
+// The batch read answers every requested key, keeps a missing one as null and
+// never exposes a key the caller did not name.
+func TestPreferencesBatchReadsOnlyTheNamedKeys(t *testing.T) {
+	store := userSettingsFixture(t)
+	for _, row := range []struct{ user, key, value string }{
+		{"u1", "preferred_model", "opus"},
+		{"u1", "sandbox.persistent_default", "1"},
+		{"u1", "daemon.key", "secret"},
+		{"u2", "ui.hide_todo", "true"},
+	} {
+		if err := store.SetPreference(t.Context(), row.user, row.key, row.value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handler := NewUserPreferenceHandlers(store, extraAuthClient(t, "u1")).PreferencesHandler()
+
+	response := call(t, handler, http.MethodGet,
+		"/api/user/preferences?key=preferred_model&key=ui.hide_todo&key=sandbox.persistent_default&key=preferred_model", "", nil)
+	want := `{"values":{"preferred_model":"opus","sandbox.persistent_default":"1","ui.hide_todo":null}}`
+	if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != want {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+
+	for _, target := range []string{"/api/user/preferences", "/api/user/preferences?key="} {
+		if response := call(t, handler, http.MethodGet, target, "", nil); response.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("%s -> %d, want 422", target, response.Code)
+		}
+	}
+	tooMany := "/api/user/preferences?" + strings.Repeat("key=k&", maxPreferenceBatchKeys)
+	for i := 0; i <= maxPreferenceBatchKeys; i++ {
+		tooMany += "key=k" + strconv.Itoa(i) + "&"
+	}
+	if response := call(t, handler, http.MethodGet, tooMany, "", nil); response.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("oversized batch -> %d, want 422", response.Code)
 	}
 }

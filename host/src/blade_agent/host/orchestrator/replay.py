@@ -11,7 +11,7 @@ from difflib import SequenceMatcher
 from typing import Any
 
 from blade_agent.core.events import EventHandler, emit
-from blade_agent.core.runtime.types import ToolCallContext
+from blade_agent.core.runtime.types import ToolCallContext, workspace_changed_paths
 
 from ..sessions import SessionManager, SessionStatus
 from ..tool_host.registry import MutableLoopToolRegistry, ToolRegistry
@@ -526,6 +526,7 @@ async def _execute_recorded_tools(
                 tool_result.metadata
                 and tool_result.metadata.get("workspace_changed") is True
             ):
+                changed_paths = workspace_changed_paths(tool_result.metadata)
                 emit(
                     event_handler,
                     "workspace:changed",
@@ -533,6 +534,7 @@ async def _execute_recorded_tools(
                     loop_name="root",
                     tool_call_id=tool_call_id,
                     function={"name": runtime_name},
+                    **({"paths": changed_paths} if changed_paths else {}),
                 )
         except Exception:
             pass

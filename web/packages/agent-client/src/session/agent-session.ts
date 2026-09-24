@@ -1231,7 +1231,8 @@ export class AgentSession {
   _handleTurnPatch(patch: PatchEnvelope): void {
     this.markRunningIfIdle()
     if (patch.data.workspace_changed) {
-      this.emitter.emit("workspaceChanged", {})
+      const paths = patch.data.workspace_changed.paths
+      this.emitter.emit("workspaceChanged", paths?.length ? { paths } : {})
     }
     const current = this.pendingTurnPatches.get(patch.turn_id)
     if (!current || patch.sequence >= current.sequence) {
@@ -1279,7 +1280,7 @@ export class AgentSession {
           replayed ? (this.subscriptionReplaySource ?? "bootstrap_replay") : "live",
         )
       } else if (update.kind === "workspace_changed") {
-        this.emitter.emit("workspaceChanged", {})
+        this.emitter.emit("workspaceChanged", update.paths ? { paths: update.paths } : {})
       }
     }
     if (
@@ -1343,8 +1344,8 @@ export class AgentSession {
   }
 
   /** @internal */
-  _handleWorkspaceFilesChanged(filePath?: string): void {
-    this.emitter.emit("workspaceChanged", { filePath })
+  _handleWorkspaceFilesChanged(filePath?: string, paths?: string[] | null): void {
+    this.emitter.emit("workspaceChanged", paths?.length ? { filePath, paths } : { filePath })
   }
 
   /** @internal */

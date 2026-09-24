@@ -2,6 +2,7 @@ import { useConfigStore } from "@/stores/config-store"
 import { copyToClipboard } from "@/lib/utils"
 import {
   apiFetch,
+  startupPreferencesApi,
   userPreferencesApi,
   useAuthStore,
 } from "@/agent"
@@ -26,11 +27,8 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 import { useLocation } from "wouter"
 import { useRenderModeStore } from "@/stores/render-mode-store"
-import { HIDE_TODO_PREFERENCE_KEY, HIDE_TODO_QUERY_KEY } from "@/agent/hooks/use-todo-preference"
-import {
-  NAV_STORE_GROUP_PREFERENCE_KEY,
-  NAV_STORE_GROUP_QUERY_KEY,
-} from "@/agent/hooks/use-nav-store-group"
+import { HIDE_TODO_PREFERENCE_KEY } from "@/agent/hooks/use-todo-preference"
+import { NAV_STORE_GROUP_PREFERENCE_KEY } from "@/agent/hooks/use-nav-store-group"
 import {
   configureTaskNotifications,
   isSystemNotifySupported,
@@ -237,8 +235,9 @@ export function SettingsDialog({
         )
         configureTaskNotifications({ system: systemNotifyEnabled })
       }
-      await queryClient.invalidateQueries({ queryKey: HIDE_TODO_QUERY_KEY })
-      await queryClient.invalidateQueries({ queryKey: NAV_STORE_GROUP_QUERY_KEY })
+      await queryClient.invalidateQueries({
+        queryKey: startupPreferencesApi.startupPreferencesQueryKey,
+      })
       onOpenChange(false)
     } finally {
       setIsSavingConfig(false)

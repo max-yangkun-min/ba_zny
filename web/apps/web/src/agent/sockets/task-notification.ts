@@ -1,4 +1,4 @@
-import { getUserPreference } from "../api/user-preferences"
+import { readStartupPreference } from "../api/startup-preferences"
 import { useSessionStore } from "../stores/session-store"
 import { toast } from "sonner"
 
@@ -67,7 +67,7 @@ export function loadTaskNotificationPrefs(): Promise<void> {
   // Each channel owns its request: an optional system preference must never
   // delay or discard the core opt-in. Defer calls to catch sync failures too.
   if (!state.loaded && !state.pending) {
-    state.pending = Promise.resolve().then(() => getUserPreference(TASK_NOTIFY_PREF_KEY)).then((value) => {
+    state.pending = Promise.resolve().then(() => readStartupPreference(TASK_NOTIFY_PREF_KEY)).then((value) => {
       if (preferences !== state) return
       if (!state.configured.has("enabled")) state.enabled = value !== "false"
       state.loaded = true
@@ -76,7 +76,7 @@ export function loadTaskNotificationPrefs(): Promise<void> {
     }).finally(() => { state.pending = null })
   }
   if (!state.systemLoaded && !state.systemPending) {
-    state.systemPending = Promise.resolve().then(() => getUserPreference(TASK_NOTIFY_SYSTEM_PREF_KEY)).then((value) => {
+    state.systemPending = Promise.resolve().then(() => readStartupPreference(TASK_NOTIFY_SYSTEM_PREF_KEY)).then((value) => {
       if (preferences !== state) return
       if (!state.configured.has("system")) state.system = value === "true"
       state.systemLoaded = true

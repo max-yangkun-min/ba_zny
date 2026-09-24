@@ -387,9 +387,9 @@ export class SessionHub {
     })
     socket.on(
       "workspace:files_changed",
-      (data: { session_id?: string; file_path?: string }) => {
+      (data: { session_id?: string; file_path?: string; file_paths?: string[] | null }) => {
         for (const session of this.route(data.session_id)) {
-          session._handleWorkspaceFilesChanged(data.file_path)
+          session._handleWorkspaceFilesChanged(data.file_path, data.file_paths)
         }
       },
     )

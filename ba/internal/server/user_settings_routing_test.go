@@ -18,6 +18,8 @@ func TestUserSettingsRoutesDispatchThroughTheRouter(t *testing.T) {
 		})
 	}
 	table := []route{
+		{name: "user_preferences", path: userPreferencesPath,
+			methods: []string{http.MethodGet}, handler: reached("preferences")},
 		{name: "user_preference", path: userPreferencePath,
 			methods: []string{http.MethodGet, http.MethodPut}, handler: reached("preference")},
 		{name: "user_persistent_default", path: persistentDefaultPath,
@@ -34,8 +36,9 @@ func TestUserSettingsRoutesDispatchThroughTheRouter(t *testing.T) {
 		want         string
 		wantCode     int
 	}{
-		"preference read":  {http.MethodGet, "/api/user/preferences/preferred_model", "preference|preferred_model", http.StatusOK},
-		"preference write": {http.MethodPut, "/api/user/preferences/ui.hide_todo", "preference|ui.hide_todo", http.StatusOK},
+		"preferences batch": {http.MethodGet, "/api/user/preferences", "preferences|", http.StatusOK},
+		"preference read":   {http.MethodGet, "/api/user/preferences/preferred_model", "preference|preferred_model", http.StatusOK},
+		"preference write":  {http.MethodPut, "/api/user/preferences/ui.hide_todo", "preference|ui.hide_todo", http.StatusOK},
 		// The key with a literal dot is a distinct route, not the generic
 		// preference route: its value is normalized on both read and write.
 		"persistent default read":  {http.MethodGet, persistentDefaultPath, "persistent|", http.StatusOK},

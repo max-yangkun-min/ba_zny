@@ -1294,6 +1294,24 @@ describe("平台注入消息的展示内容", () => {
     expect(streamed.turn.kind).toBe(historical?.kind)
     expect(streamed.turn.status).toBe(historical?.status)
   })
+
+  it("工具改动文件时 workspace_changed 带上相对路径，未知时不带", () => {
+    const updates = new ClientProjectionBuilder().processBatch([
+      {
+        type: "workspace:changed",
+        payload: { loop_name: "root", tool_call_id: "w1", function: { name: "Edit" }, paths: ["docs/报告.md", "", 3] },
+      },
+      {
+        type: "workspace:changed",
+        payload: { loop_name: "root", tool_call_id: "b1", function: { name: "Bash" } },
+      },
+    ])
+    const changes = updates.filter((update) => update.kind === "workspace_changed")
+    expect(changes.map((update) => ("paths" in update ? update.paths : undefined))).toEqual([
+      ["docs/报告.md"],
+      undefined,
+    ])
+  })
 })
 
 describe("回答后整理实时与历史一致性", () => {

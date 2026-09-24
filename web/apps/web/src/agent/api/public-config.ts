@@ -115,6 +115,9 @@ const publicConfigQueryOptions = {
   queryFn: fetchPublicConfig,
   staleTime: PUBLIC_CONFIG_REFRESH_INTERVAL,
   retry: shouldRetryPublicConfig,
+  // 失败后不因新组件挂载而重拉：这个查询有六七处消费方，默认的 retryOnMount 会让每次
+  // 挂载都再发一轮（请求基线 S3 里 60 秒 18 次 503）。恢复只交给下面的轮询 owner。
+  retryOnMount: false,
 }
 
 /**

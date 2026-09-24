@@ -24,6 +24,7 @@ from .types import (
     LLMRequestConfig,
     ToolCallContext,
     ToolResult,
+    workspace_changed_paths,
 )
 from .response_patches import apply_response_patches
 
@@ -1544,6 +1545,7 @@ async def agent_loop(
                     )
                     if tool_result.metadata and tool_result.metadata.get("workspace_changed") is True:
                         workspace_change = tool_result.metadata.get("workspace_change")
+                        changed_paths = workspace_changed_paths(tool_result.metadata)
                         emit(
                             handler,
                             "workspace:changed",
@@ -1556,6 +1558,7 @@ async def agent_loop(
                                 if isinstance(workspace_change, dict)
                                 else None
                             ),
+                            **({"paths": changed_paths} if changed_paths else {}),
                         )
                     exec_arguments = item["exec_arguments"]
                     if (

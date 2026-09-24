@@ -334,9 +334,13 @@ export type ChatQueueUpdatedPayload = ChatQueueUpdatedPayloadSchema.ChatQueueUpd
 
 export namespace SessionCreatedPayloadSchema {
   export type SessionId = string
+  export type Session = ({
+  [k: string]: unknown
+  } | null)
 
   export interface SessionCreatedPayload {
   session_id: SessionId
+  session?: Session
   [k: string]: unknown
   }
 }
@@ -371,10 +375,12 @@ export type SessionUpdatedPayload = SessionUpdatedPayloadSchema.SessionUpdatedPa
 export namespace WorkspaceFilesChangedPayloadSchema {
   export type SessionId = string
   export type FilePath = (string | null)
+  export type FilePaths = (string[] | null)
 
   export interface WorkspaceFilesChangedPayload {
   session_id: SessionId
   file_path?: FilePath
+  file_paths?: FilePaths
   [k: string]: unknown
   }
 }

@@ -61,6 +61,79 @@ func (h *UserPreferenceHandlers) PreferenceHandler() http.Handler {
 	}))
 }
 
+// maxPreferenceBatchKeys bounds one batch read. The built Web asks for seven
+// keys at startup; the bound only has to stop an unbounded IN list.
+const maxPreferenceBatchKeys = 50
+
+// preferenceValues is the batch response. Every requested key is present; a
+// preference that was never written is JSON null, as on the single-key route.
+type preferenceValues struct {
+	Values map[string]*string `json:"values"`
+}
+
+// PreferencesHandler serves GET /api/user/preferences?key=a&key=b: several
+// preferences of the current user in one request, so a page does not read
+// them key by key at startup.
+//
+// The caller must name the keys. There is deliberately no "read everything":
+// the same table also holds per-user secrets such as the daemon key, which a
+// startup read has no reason to pull into the page.
+//
+// Values are returned as stored. sandbox.persistent_default is not normalized
+// here; its dedicated route does that, and callers compare with "true".
+func (h *UserPreferenceHandlers) PreferencesHandler() http.Handler {
+	return auth.RequireAuthenticated(h.auth, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			methodNotAllowed(w, r.Method)
+			return
+		}
+		userID, ok := auth.UserIDFromContext(r.Context())
+		if !ok {
+			writeJSONError(w, http.StatusUnauthorized, http.StatusText(http.StatusUnauthorized))
+			return
+		}
+		keys := uniqueNonEmpty(r.URL.Query()["key"])
+		if len(keys) == 0 {
+			writeJSONError(w, http.StatusUnprocessableEntity, "至少需要一个 key 参数")
+			return
+		}
+		if len(keys) > maxPreferenceBatchKeys {
+			writeJSONError(w, http.StatusUnprocessableEntity, "key 参数过多")
+			return
+		}
+		stored, err := h.store.Preferences(r.Context(), userID, keys)
+		if err != nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "user preference storage is unavailable")
+			return
+		}
+		values := make(map[string]*string, len(keys))
+		for _, key := range keys {
+			if value, found := stored[key]; found {
+				values[key] = &value
+			} else {
+				values[key] = nil
+			}
+		}
+		writeUserJSON(w, http.StatusOK, preferenceValues{Values: values})
+	}))
+}
+
+func uniqueNonEmpty(values []string) []string {
+	seen := make(map[string]struct{}, len(values))
+	result := make([]string, 0, len(values))
+	for _, value := range values {
+		if value == "" {
+			continue
+		}
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		result = append(result, value)
+	}
+	return result
+}
+
 // PersistentDefaultHandler serves the sandbox.persistent_default pair. The key
 // is fixed by the route, and both directions coerce anything that is not
 // exactly "true" to "false".

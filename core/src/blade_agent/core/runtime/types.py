@@ -50,6 +50,20 @@ class ToolResult:
     extra_content: list[dict[str, Any]] | None = None
 
 
+def workspace_changed_paths(metadata: dict[str, Any] | None) -> list[str] | None:
+    """Files a tool changed, from its ``changed_paths`` metadata.
+
+    Workspace-relative POSIX paths for the ``workspace:changed`` event. None
+    means the tool does not know which files changed (for example Bash); a
+    listener then refreshes the whole workspace.
+    """
+    raw = metadata.get("changed_paths") if metadata else None
+    if not isinstance(raw, list):
+        return None
+    paths = [path for path in raw if isinstance(path, str) and path]
+    return paths or None
+
+
 @dataclass(frozen=True, slots=True)
 class ToolCallContext:
     """Context passed to tool providers from the runtime loop."""

@@ -50,6 +50,7 @@ def test_go_migrated_routes_remain_in_openapi(tmp_path: Path, monkeypatch) -> No
         ("/api/sessions/{session_id}/share", "post"),
         ("/api/sessions/{session_id}/share/{token}", "delete"),
         ("/api/share/{token}", "get"),
+        ("/api/user/preferences", "get"),
         ("/api/user/preferences/{key}", "get"),
         ("/api/user/preferences/{key}", "put"),
         ("/api/users/me/preferences/sandbox.persistent_default", "get"),

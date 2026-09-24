@@ -169,7 +169,7 @@ taskListUpdated: { tasks: unknown[]; }
 toolCall: { toolCall: ToolCallInfo; turn: TurnProjection; }
 toolPreview: { sourcePath?: string; toolCallId: string; type: "resource-html" | "resource-uri" | "resource-file"; content: string; title: string; mcpApp?: McpAppData; }
 toolResult: { toolCall: ToolCallInfo; turn: TurnProjection; source: "live" | "bootstrap_replay" | "reconnect_replay"; }
-workspaceChanged: { filePath?: string; }
+workspaceChanged: { filePath?: string; paths?: string[]; }
 ```
 
 ## `AgentTaskCard` (function)
@@ -2019,7 +2019,7 @@ parseWhatIfPrompt: (text: string) => ParsedWhatIfPrompt | null
 ## `PatchEnvelope` (interface)
 
 ```ts
-data: { turn?: TurnProjection; workspace_changed?: { tool_call_id?: string; tool_name?: string; workspace_path?: string; }; }
+data: { turn?: TurnProjection; workspace_changed?: { tool_call_id?: string; tool_name?: string; workspace_path?: string; paths?: string[]; }; }
 loop_id: string
 patch_type: string
 sequence: number

@@ -153,6 +153,7 @@ type route struct {
 }
 
 const (
+	userPreferencesPath   = "/api/user/preferences"
 	userPreferencePath    = "/api/user/preferences/{key}"
 	persistentDefaultPath = "/api/users/me/preferences/sandbox.persistent_default"
 	envBucketsPath        = "/api/user/env-buckets"
@@ -229,6 +230,7 @@ var routes = []route{
 	// User settings address a user, not a session, so they never enter owner
 	// routing. Both spellings of the preference path stay separate routes:
 	// "/api/user/..." and "/api/users/me/..." are different paths in Python.
+	{name: "user_preferences", path: userPreferencesPath, methods: []string{http.MethodGet}},
 	{name: "user_preference", path: userPreferencePath, methods: []string{http.MethodGet, http.MethodPut}},
 	{name: "user_persistent_default", path: persistentDefaultPath, methods: []string{http.MethodGet, http.MethodPut}},
 	// The collection location also matches the trailing-slash spelling, which
@@ -1147,6 +1149,8 @@ func Run(args []string) error {
 			activeRoutes[i].handler = exportHandler.PublicImagesHandler(configuration.Workspace)
 		case "/api/share/{token}":
 			activeRoutes[i].handler = exportHandler.PublicShareHandler()
+		case userPreferencesPath:
+			activeRoutes[i].handler = preferenceHandlers.PreferencesHandler()
 		case userPreferencePath:
 			activeRoutes[i].handler = preferenceHandlers.PreferenceHandler()
 		case persistentDefaultPath:

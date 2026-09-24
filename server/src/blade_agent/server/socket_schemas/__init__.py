@@ -208,11 +208,16 @@ class SessionUpdated(_AllowExtraModel):
 
 class SessionCreated(_AllowExtraModel):
     session_id: str
+    # Same object as a GET /api/sessions list item; absent when it could not be read.
+    session: dict[str, Any] | None = None
 
 
 class WorkspaceFilesChanged(_AllowExtraModel):
     session_id: str
     file_path: str | None = None
+    # Paths changed since the previous workspace poll, relative to the
+    # workspace; directories end with "/". Absent when unknown or too many.
+    file_paths: list[str] | None = None
 
 
 class MCPAppChanged(_AllowExtraModel):

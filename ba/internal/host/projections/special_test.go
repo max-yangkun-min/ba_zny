@@ -2,6 +2,7 @@ package projections
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -182,6 +183,18 @@ func TestCompactionKeepsMutableLatestIndex(t *testing.T) {
 	}}).(PatchEnvelope)
 	if !ok || patch.TurnID != "assistant-1" {
 		t.Fatalf("workspace patch targeted %#v", patch)
+	}
+	if _, has := patch.Data["workspace_changed"].(map[string]any)["paths"]; has {
+		t.Fatalf("workspace patch without paths gained paths: %#v", patch.Data)
+	}
+	withPaths, ok := b.OnEvent(Event{Type: "workspace:changed", Timestamp: at, Payload: map[string]any{
+		"loop_name": "root", "tool_call_id": "workspace-2", "paths": []any{"docs/报告.md", "", 3},
+	}}).(PatchEnvelope)
+	if !ok {
+		t.Fatalf("workspace patch with paths = %#v", withPaths)
+	}
+	if got := withPaths.Data["workspace_changed"].(map[string]any)["paths"]; !reflect.DeepEqual(got, []string{"docs/报告.md"}) {
+		t.Fatalf("workspace patch paths = %#v", got)
 	}
 }
 

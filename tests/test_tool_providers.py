@@ -989,13 +989,15 @@ async def test_project_write_emits_workspace_relative_artifact_path(tmp_path: Pa
         workspace_root=str(project_root),
     )
 
-    await FileToolProvider(HostPathFileSystem()).call_tool(
+    result = await FileToolProvider(HostPathFileSystem()).call_tool(
         "Write",
         {"file_path": "report.txt", "content": "hello"},
         context=context,
     )
 
     assert handler.events[0].payload["file_path"] == "report.txt"
+    # workspace:changed 事件带同一个相对路径，前端据此只刷新这个文件。
+    assert result.metadata["changed_paths"] == ["report.txt"]
 
 
 @pytest.mark.asyncio

@@ -155,6 +155,8 @@ export interface PatchEnvelope {
       tool_call_id?: string
       tool_name?: string
       workspace_path?: string
+      /** 本次工具改动的文件（相对工作区）；缺省表示不知道具体文件。 */
+      paths?: string[]
     }
   }
 }

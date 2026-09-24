@@ -6,7 +6,11 @@ import threading
 
 import pytest
 
-from blade_agent.host.workspace.file_watcher import FileWatcher
+from blade_agent.host.workspace.file_watcher import (
+    MAX_REPORTED_CHANGES,
+    FileWatcher,
+    changed_snapshot_paths,
+)
 
 
 def test_file_watcher_snapshot_tracks_visible_empty_directories(tmp_path):
@@ -92,3 +96,17 @@ def test_visible_root_detection_requires_snapshot_for_visible_entries(tmp_path) 
     (workspace / "README.md").write_text("visible", encoding="utf-8")
 
     assert not FileWatcher._visible_root_is_empty(workspace)
+
+
+def test_changed_snapshot_paths_reports_each_kind_and_gives_up_when_too_many() -> None:
+    previous = {"a.txt": 1, "src/": 1, "src/old.py": 1, "keep.md": 1}
+    current = {"a.txt": 2, "src/": 2, "src/new.py": 1, "keep.md": 1}
+    assert changed_snapshot_paths(previous, current) == [
+        "a.txt",
+        "src/",
+        "src/new.py",
+        "src/old.py",
+    ]
+    assert changed_snapshot_paths(current, current) == []
+    many = {f"f{i}.txt": 1 for i in range(MAX_REPORTED_CHANGES + 1)}
+    assert changed_snapshot_paths({}, many) is None

@@ -40,6 +40,7 @@ def test_migrated_user_settings_routes_fail_closed() -> None:
 
     with TestClient(app) as client:
         for method, path in (
+            ("GET", "/api/user/preferences?key=preferred_model"),
             ("GET", "/api/user/preferences/preferred_model"),
             ("PUT", "/api/user/preferences/preferred_model"),
             ("GET", "/api/users/me/preferences/sandbox.persistent_default"),

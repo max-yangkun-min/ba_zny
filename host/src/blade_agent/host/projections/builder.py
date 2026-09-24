@@ -1299,6 +1299,11 @@ class ProjectionBuilder:
         }
         if workspace_path:
             workspace_changed["workspace_path"] = workspace_path
+        raw_paths = payload.get("paths")
+        if isinstance(raw_paths, list):
+            paths = [path for path in raw_paths if isinstance(path, str) and path]
+            if paths:
+                workspace_changed["paths"] = paths
         data: dict[str, Any] = {"workspace_changed": workspace_changed}
         turn_id = self._last_turn_ids.get(loop_id) or self._next_turn_id(
             f"workspace:{loop_id}"

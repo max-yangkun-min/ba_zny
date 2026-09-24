@@ -6,8 +6,8 @@ const r = (): UserPreferencesResource => {
   return inst
 }
 export const getUserPreference = (...args: Parameters<UserPreferencesResource["getUserPreference"]>) => r().getUserPreference(...args)
+export const getUserPreferences = (...args: Parameters<UserPreferencesResource["getUserPreferences"]>) => r().getUserPreferences(...args)
 export const setUserPreference = (...args: Parameters<UserPreferencesResource["setUserPreference"]>) => r().setUserPreference(...args)
-export const getPersistentDefault = (...args: Parameters<UserPreferencesResource["getPersistentDefault"]>) => r().getPersistentDefault(...args)
 export const setPersistentDefault = (...args: Parameters<UserPreferencesResource["setPersistentDefault"]>) => r().setPersistentDefault(...args)
 export const resetComputer = (...args: Parameters<UserPreferencesResource["resetComputer"]>) => r().resetComputer(...args)
 export const restartSandbox = (...args: Parameters<UserPreferencesResource["restartSandbox"]>) => r().restartSandbox(...args)

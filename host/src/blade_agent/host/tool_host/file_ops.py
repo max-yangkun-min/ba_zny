@@ -191,6 +191,20 @@ async def _write_runtime_file(
     return await file_system.write_file(path, content)
 
 
+
+def _changed_workspace_paths(event_path: str | None) -> list[str]:
+    """Workspace-relative path for ``workspace:changed``; empty when outside it.
+
+    ``_write_artifact_path`` falls back to an absolute path for a file outside
+    the workspace. Listeners address files relative to the workspace, so such a
+    change is reported without paths (listeners then refresh everything).
+    """
+    if not event_path:
+        return []
+    if PurePosixPath(event_path).is_absolute() or PureWindowsPath(event_path).is_absolute():
+        return []
+    return [PurePosixPath(event_path).as_posix()]
+
 def _runtime_parent(path: str, *, path_namespace: str) -> str:
     if path_namespace == "native" and (
         PureWindowsPath(path).drive or "\\" in path
@@ -1067,14 +1081,15 @@ class FileToolProvider:
                 output = f"{output}\n\n{format_plan_parse_feedback(content)}"
             elif skill_feedback is not None:
                 output = f"{output}\n\n{skill_feedback}"
-            return ToolResult(
-                output=output,
-                metadata={
-                    "path": result.path,
-                    "chars_written": result.chars_written,
-                    "workspace_changed": True,
-                },
-            )
+            write_metadata: dict[str, Any] = {
+                "path": result.path,
+                "chars_written": result.chars_written,
+                "workspace_changed": True,
+            }
+            changed_paths = _changed_workspace_paths(artifact_path)
+            if changed_paths:
+                write_metadata["changed_paths"] = changed_paths
+            return ToolResult(output=output, metadata=write_metadata)
 
         if local_name == "Edit":
             file_path, edits, expected_checksum = _normalize_edit_arguments(arguments)
@@ -1196,14 +1211,21 @@ class FileToolProvider:
             output = f"已更新 {Path(result.path).name}，完成 {total_replacements} 处替换。[checksum: {updated.checksum}]"
             if skill_feedback is not None:
                 output = f"{output}\n\n{skill_feedback}"
-            return ToolResult(
-                output=output,
-                metadata={
-                    "path": result.path,
-                    "checksum": updated.checksum,
-                    "workspace_changed": True,
-                },
+            edit_metadata: dict[str, Any] = {
+                "path": result.path,
+                "checksum": updated.checksum,
+                "workspace_changed": True,
+            }
+            edited_path, _, _ = _write_artifact_path(
+                result.path,
+                context.workspace_root or context.cwd,
+                path_namespace=context.path_namespace,
+                host_accessible=result.host_accessible,
             )
+            changed_paths = _changed_workspace_paths(edited_path)
+            if changed_paths:
+                edit_metadata["changed_paths"] = changed_paths
+            return ToolResult(output=output, metadata=edit_metadata)
 
         if local_name == "Ls":
             raw_path = _patch_path(str(arguments.get("path") or "."))

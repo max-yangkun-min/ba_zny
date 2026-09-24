@@ -97,8 +97,16 @@ class WorkspaceWatcherRegistry:
         for session_id in session_ids:
             await self.unsubscribe(sid, session_id)
 
-    async def _emit_workspace_files_changed(self, session_id: str) -> None:
-        payload = {"session_id": session_id}
+    async def _emit_workspace_files_changed(
+        self,
+        session_id: str,
+        file_paths: list[str] | None = None,
+    ) -> None:
+        payload: dict[str, object] = {"session_id": session_id}
+        if file_paths:
+            # Changed paths relative to the workspace (directories end with
+            # "/"). Absent when unknown or too many: listeners refresh all.
+            payload["file_paths"] = file_paths
         try:
             from .deps import get_search_index_runtime
 

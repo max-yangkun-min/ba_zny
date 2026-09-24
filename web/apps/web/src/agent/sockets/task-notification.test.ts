@@ -18,9 +18,9 @@ vi.mock("sonner", () => ({
   }),
 }))
 
-vi.mock("../api/user-preferences", () => ({
-  getUserPreference: mocks.getUserPreference,
-  setUserPreference: mocks.setUserPreference,
+// 启动期偏好走同一份批量缓存；这里按 key 直接给值，断言仍按 key 计数。
+vi.mock("../api/startup-preferences", () => ({
+  readStartupPreference: mocks.getUserPreference,
 }))
 
 vi.mock("../stores/session-store", () => ({

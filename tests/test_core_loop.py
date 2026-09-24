@@ -1513,7 +1513,7 @@ async def test_agent_loop_emits_workspace_changed_when_tool_result_metadata_requ
     caller = _ToolCaller(
         lambda _tool_name, _arguments: ToolResult(
             output="ok",
-            metadata={"workspace_changed": True},
+            metadata={"workspace_changed": True, "changed_paths": ["notes.txt"]},
         )
     )
 
@@ -1538,6 +1538,7 @@ async def test_agent_loop_emits_workspace_changed_when_tool_result_metadata_requ
         "name": "Write"
     }
     assert recorder.events[workspace_changed_index].payload["tool_call_id"] == "tool-1"
+    assert recorder.events[workspace_changed_index].payload["paths"] == ["notes.txt"]
 
 
 @pytest.mark.asyncio

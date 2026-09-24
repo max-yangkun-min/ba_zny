@@ -28,11 +28,9 @@ vi.mock("@/stores/render-mode-store", () => ({
 }))
 vi.mock("@/agent/hooks/use-todo-preference", () => ({
   HIDE_TODO_PREFERENCE_KEY: "ui.hide_todo",
-  HIDE_TODO_QUERY_KEY: ["user-preference", "ui.hide_todo"],
 }))
 vi.mock("@/agent/hooks/use-nav-store-group", () => ({
   NAV_STORE_GROUP_PREFERENCE_KEY: "ui.nav_store_group",
-  NAV_STORE_GROUP_QUERY_KEY: ["user-preference", "ui.nav_store_group"],
 }))
 vi.mock("@/agent/sockets/task-notification", () => ({
   TASK_NOTIFY_PREF_KEY: "ui.notify_task_done",
@@ -49,6 +47,7 @@ vi.mock("@/agent", () => {
   return {
     apiFetch: mocks.apiFetch,
     sessionsApi: { updateSessionMemory: vi.fn() },
+    startupPreferencesApi: { startupPreferencesQueryKey: ["user-preferences", "startup"] },
     userPreferencesApi: {
       getUserPreference: mocks.getUserPreference,
       setUserPreference: mocks.setUserPreference,

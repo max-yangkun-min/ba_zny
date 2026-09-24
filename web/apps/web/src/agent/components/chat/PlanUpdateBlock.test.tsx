@@ -16,7 +16,7 @@ import {
 } from "./PlanUpdateBlock"
 import { CurrentPlanPanel, CurrentPlanPanelContent } from "./CurrentPlanPanel"
 import { useChatStore } from "../../stores/chat-store"
-import { HIDE_TODO_QUERY_KEY } from "../../hooks/use-todo-preference"
+import { startupPreferencesQueryKey } from "../../api/startup-preferences"
 
 vi.hoisted(() => {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -320,7 +320,7 @@ describe("PlanUpdateBlock", () => {
     const container = document.createElement("div")
     const root = createRoot(container)
     const queryClient = new QueryClient()
-    queryClient.setQueryData(HIDE_TODO_QUERY_KEY, "false")
+    queryClient.setQueryData(startupPreferencesQueryKey, { "ui.hide_todo": "false" })
     const plan = toolCall("update_plan", {
       plan: [{ step: "等待实时信号", status: "in_progress" }],
     })
