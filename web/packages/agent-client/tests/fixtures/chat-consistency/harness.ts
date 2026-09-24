@@ -1008,68 +1008,6 @@ export const ERROR_TEXT_LIVE_ONLY: KnownDefect = {
     ),
 }
 
-const TERMINAL_STATUSES = new Set(["completed", "failed", "interrupted"])
-
-/**
- * #3075：AgentSession 的 status 只由 chat:start / chat:end / session:updated 事件写入，进入会话时的
- * fetchSessionInfo 只取 replay_state 与 viewer_role，历史路径的 status 停在 null。只在一侧为 null、
- * 另一侧是终态（completed / failed / interrupted）时视为一致；两侧都有值时精确比较（completed ≠ failed）。
- */
-export const SESSION_STATUS_NOT_FROM_HISTORY: KnownDefect = {
-  issue: "#3075 AgentSession 历史路径缺会话状态",
-  reason: "AgentSession 进入已结束的会话时 status 为 null，实时路径为 chat:end 的终态。",
-  normalizePair: (actual, expected) =>
-    pairField(actual, expected, "status", (left, right) =>
-      fillKnownGap(
-        left,
-        right,
-        (value) => value === null || value === undefined,
-        (value) => TERMINAL_STATUSES.has(value as string),
-      ),
-    ),
-}
-
-/**
- * #3076：运行中断线、运行结束后才重连时，AgentSession 重新订阅拿到 is_running=false，
- * _applyRunningState 只把 isStreaming 置回 false，status 停在断线前的 running。只在一侧是
- * 「status=running 且不在流式」、另一侧是终态或 null（#3075 的缺失）时，running 一侧取另一侧的值；
- * 真正运行中的 running、以及两侧不同的终态照常比较。
- */
-export const SESSION_STATUS_STALE_AFTER_RECONNECT: KnownDefect = {
-  issue: "#3076 AgentSession 重连后会话状态停在 running",
-  reason: "运行在断线期间结束，重连后 isStreaming=false 但 status 仍是 running。",
-  normalizePair: (actual, expected) => {
-    const left = asView(actual)
-    const right = asView(expected)
-    if (!left || !right) return [actual, expected]
-    const stale = (view: ViewLike) => view.status === "running" && view.isStreaming === false
-    const settled = (view: ViewLike) =>
-      view.isStreaming === false &&
-      (view.status === null || view.status === undefined || TERMINAL_STATUSES.has(view.status as string))
-    if (stale(left) && settled(right)) return [{ ...left, status: right.status }, right]
-    if (stale(right) && settled(left)) return [left, { ...right, status: left.status }]
-    return [actual, expected]
-  },
-}
-
-/** 最后一轮以终态（completed / failed / interrupted）结束的样本：AgentSession 历史路径的 status 为 null。 */
-export function endsInTerminalStatus(sample: ConsistencySample): boolean {
-  const last = sample.frames.filter((frame) => frame.event === "chat:end").at(-1)
-  return last !== undefined && last.data.status !== "paused"
-}
-
-/** 运行在断线期间结束、结束后才重连的样本：AgentSession 重连后 status 停在 running。 */
-export function reconnectsAfterRunEnded(sample: ConsistencySample): boolean {
-  const gap = sample.paths.reconnect_gap
-  if (!gap) return false
-  const [dropAt, restoreAt] = gap
-  const inGap = sample.frames.slice(dropAt, restoreAt)
-  const startedBeforeGap = sample.frames
-    .slice(0, dropAt)
-    .reduce((running, frame) => (frame.event === "chat:start" ? true : frame.event === "chat:end" ? false : running), false)
-  return startedBeforeGap && inGap.some((frame) => frame.event === "chat:end") && !inGap.some((frame) => frame.event === "chat:start")
-}
-
 /** 流式投影给模式切换标记分配的合成 id：mode_change:<序号>:<随机十六进制>。 */
 const SYNTHETIC_MODE_MARKER_ID = /^mode_change:\d+:[0-9a-f]+$/
 

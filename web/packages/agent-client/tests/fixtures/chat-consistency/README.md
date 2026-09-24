@@ -98,8 +98,6 @@ chat-consistency/
 | `#3072` `ERROR_TEXT_LIVE_ONLY` | errorMessage 一侧为空、另一侧有文案 |
 | `#3074` `WORKFLOW_STEP_LOOP_DESCRIPTION`（Web 测试内） | 同一工作流步骤子回路一侧是回退标题「工作流步骤」 |
 | `#3060` `WORKFLOW_RUNS_LIVE_ONLY`（Web 测试内） | 仅「历史 vs 实时」一组，一侧 workflowRuns 为空 |
-| `#3075` `SESSION_STATUS_NOT_FROM_HISTORY` | status 一侧为 null、另一侧为终态（两侧都有值时 completed / failed / interrupted 照常精确比较） |
-| `#3076` `SESSION_STATUS_STALE_AFTER_RECONNECT` | 一侧 status=running 且不在流式、另一侧不在流式且为终态或 null |
 | `#3077` `MODE_CHANGE_MARKER_ID` | 同一位置两侧都是模式切换标记且至少一侧为流式合成 id |
 | `#3078` `MODE_CHANGE_DUPLICATED_ON_JOIN` | 一侧模式切换标记比另一侧多，只去掉多出的、与上一条标记内容相同的重复项（Web 另有连带的「正在生成」占位块：一侧有一侧没有） |
 

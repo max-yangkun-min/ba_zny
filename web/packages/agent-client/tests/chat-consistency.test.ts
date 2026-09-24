@@ -22,7 +22,6 @@ import {
   CONVERGED_PATHS,
   corruptFinalHistoryToolStatus,
   dropRawEvent,
-  endsInTerminalStatus,
   ERROR_TEXT_LIVE_ONLY,
   expectConsistent,
   injectPhantomTurnBefore,
@@ -32,11 +31,8 @@ import {
   lastRunCheckpoint,
   loadSamples,
   pathApplies,
-  reconnectsAfterRunEnded,
   runPath,
   SESSION_ERROR_MESSAGE,
-  SESSION_STATUS_NOT_FROM_HISTORY,
-  SESSION_STATUS_STALE_AFTER_RECONNECT,
   SEMANTIC_FIELDS,
   SESSION_STATE_EXCLUDED,
   semanticView,
@@ -79,17 +75,7 @@ const KNOWN_DEFECTS: Record<string, Partial<Record<Check, KnownDefect[]>>> = {
 }
 
 function defectsFor(sampleName: string, kind: Check): KnownDefect[] {
-  const defects = [...(KNOWN_DEFECTS[sampleName]?.[kind] ?? [])]
-  const sample = samples.find((candidate) => candidate.name === sampleName)
-  // 按规则登记（不逐样本列）：以终态结束的会话，历史路径 status 为 null；
-  // 运行在断线期间结束的，重连后 status 停在 running。
-  if (sample && (kind === "converged" || kind === "stream-only") && endsInTerminalStatus(sample)) {
-    defects.push(SESSION_STATUS_NOT_FROM_HISTORY)
-  }
-  if (sample && kind === "converged" && reconnectsAfterRunEnded(sample)) {
-    defects.push(SESSION_STATUS_STALE_AFTER_RECONNECT)
-  }
-  return defects
+  return [...(KNOWN_DEFECTS[sampleName]?.[kind] ?? [])]
 }
 
 describe("聊天一致性夹具 · AgentSession", () => {
@@ -264,11 +250,10 @@ describe("夹具能抓住差异（对样本做破坏）", () => {
     expect(() => expectConsistent([pair], defects)).toThrow(/#3069.*请删除对应登记/)
   })
 
-  it("终态被改成另一种终态：#3075 / #3076 只放宽缺失与停留的 running，收窄后的比对仍然失败", async () => {
+  it("终态被改成另一种终态或停留在 running 时，一致性比对失败", async () => {
     const textReply = samples.find((sample) => sample.name === "text-reply")
     if (!textReply) throw new Error("缺少 text-reply 样本")
     const defects = defectsFor("text-reply", "converged")
-    expect(defects).toContain(SESSION_STATUS_NOT_FROM_HISTORY)
     const history = semanticView(await runPath(textReply, "history", createAgentSessionAdapter))
     const live = semanticView(await runPath(textReply, "live", createAgentSessionAdapter))
     const replay = semanticView(await runPath(textReply, "replay", createAgentSessionAdapter))
@@ -278,30 +263,29 @@ describe("夹具能抓住差异（对样本做破坏）", () => {
       { label: "replay vs history", actual: replayView, expected: history },
       { label: "replay vs live", actual: replayView, expected: live },
     ]
-    // 原样：历史侧的 null 与终态之间按登记放宽，通过。
+    // 历史侧和流式侧的终态应严格一致。
     expectConsistent(pairs(replay), defects)
     // 回放路径的终态被改成 failed：两侧都有值，必须失败。
     expect(() => expectConsistent(pairs({ ...replay, status: "failed" }), defects)).toThrow(
-      /replay vs live[\s\S]*status/,
+      /replay vs history[\s\S]*status/,
     )
-    // 「重连后停在 running」的放宽只认 running + 不在流式：真正运行中（isStreaming=true）照常失败。
-    const withStale = [...defects, SESSION_STATUS_STALE_AFTER_RECONNECT]
+    // 重连后的 running 残留和真正运行中的 running 都必须失败。
     expect(() =>
       expectConsistent(
         [
           { label: "live vs history", actual: live, expected: history },
           { label: "stale vs live", actual: { ...replay, status: "running" }, expected: live },
         ],
-        withStale,
+        defects,
       ),
-    ).not.toThrow()
+    ).toThrow(/stale vs live[\s\S]*status/)
     expect(() =>
       expectConsistent(
         [
           { label: "live vs history", actual: live, expected: history },
           { label: "running vs live", actual: { ...replay, status: "running", isStreaming: true }, expected: live },
         ],
-        withStale,
+        defects,
       ),
     ).toThrow(/running vs live/)
   })

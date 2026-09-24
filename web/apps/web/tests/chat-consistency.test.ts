@@ -28,11 +28,7 @@ import {
   loadSamples,
   normalizeMessages,
   normalizeQueue,
-  endsInTerminalStatus,
   pathApplies,
-  reconnectsAfterRunEnded,
-  SESSION_STATUS_NOT_FROM_HISTORY,
-  SESSION_STATUS_STALE_AFTER_RECONNECT,
   type QueueView,
   type RuntimeAdapter,
   runPath,
@@ -339,17 +335,7 @@ const WORKFLOW_RUNS_LIVE_ONLY: KnownDefect = {
 }
 
 function defectsFor(sampleName: string, kind: Check): KnownDefect[] {
-  const defects = [...(KNOWN_DEFECTS[sampleName]?.[kind] ?? [])]
-  const sample = samples.find((candidate) => candidate.name === sampleName)
-  // 两侧对照里 AgentSession 一侧的会话状态缺陷（按规则登记，同 agent-client 测试的 defectsFor）：
-  // 以终态结束的会话历史路径 status 为 null；运行在断线期间结束的重连后停在 running。
-  if (sample && kind === "cross-side" && endsInTerminalStatus(sample)) {
-    defects.push(SESSION_STATUS_NOT_FROM_HISTORY)
-  }
-  if (sample && kind === "cross-side" && reconnectsAfterRunEnded(sample)) {
-    defects.push(SESSION_STATUS_STALE_AFTER_RECONNECT)
-  }
-  return defects
+  return [...(KNOWN_DEFECTS[sampleName]?.[kind] ?? [])]
 }
 
 /**

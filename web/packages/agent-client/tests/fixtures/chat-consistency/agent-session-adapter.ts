@@ -41,7 +41,7 @@ export function createAgentSessionAdapter(): RuntimeAdapter<AgentSessionSnapshot
           },
           getSessionTurnCommands: async () => [],
           getSessionTurnIndex: async (sessionId: string) => ({ sessionId, items: [] }),
-          getSession: async () => ({ replay_state: null, viewer_role: "owner" }),
+          getSession: async () => ({ status: server.sessionStatus(), replay_state: null, viewer_role: "owner" }),
         },
       } as unknown as BladeClient
       session = await new SessionHub(client).connect(server.sessionId)

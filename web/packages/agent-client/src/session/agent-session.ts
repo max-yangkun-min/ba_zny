@@ -67,10 +67,10 @@ export interface SessionRuntime {
   ): Promise<SessionTurnsPage>
   fetchTurnIndex(sessionId: string): Promise<SessionTurnIndex>
   fetchCommands(sessionId: string): Promise<HistoricalCommand[]>
-  /** 会话详情，目前只用来取回放状态。 */
+  /** 会话详情包含会话状态、回放状态和查看权限。 */
   fetchSessionInfo(
     sessionId: string,
-  ): Promise<{ replay_state?: ReplayState | null; viewer_role?: "owner" | "viewer" }>
+  ): Promise<{ status?: SessionStatus; replay_state?: ReplayState | null; viewer_role?: "owner" | "viewer" }>
   updateReplay(
     sessionId: string,
     payload: { speed?: ReplaySpeed; status?: "autonomous" },
@@ -256,6 +256,13 @@ export class AgentSession {
   readonly sessionId: string
 
   private state: SessionState
+  /** status 每变化一次加一（单调递增）。异步读取会话详情时据此判断请求期间状态是否变过，避免 running→终态→running 这类来回被误认为「没变」。 */
+  private statusRevision = 0
+
+  /** 实时事件写入 status 时调用：值不变也要记一次，才能识别请求期间收到过更新的状态。 */
+  private noteLiveStatus(): void {
+    this.statusRevision += 1
+  }
   private readonly listeners = new Set<() => void>()
   private readonly emitter = new Emitter<AgentSessionEvents>()
   private readonly commands = new CommandRegistry()
@@ -522,6 +529,7 @@ export class AgentSession {
 
   private setState(next: SessionState): void {
     if (next === this.state) return
+    if (next.status !== this.state.status) this.statusRevision += 1
     this.state = next
     for (const listener of [...this.listeners]) {
       try {
@@ -1130,7 +1138,7 @@ export class AgentSession {
             liveRevisionAtStart: reconnectLiveRevision,
             modeRevisionAtStart: reconnectModeRevision,
           }),
-          this.syncReplayFromSession(),
+          this.syncSessionFromDetail(),
         ])
       } catch {
         // 重连补数尽力而为；后续 Socket 重连仍会再次尝试
@@ -1153,7 +1161,7 @@ export class AgentSession {
       // 必须在进房间之后再拉回放状态：反过来的话，两者之间别的标签页改了倍速或
       // 退出了回放，那条 session:updated 我们还没订阅、收不到，快照会一直停在旧值。
       // 拉一次而不是等推送，是为了让 connect() 返回时第一帧就知道自己在不在回放。
-      await Promise.all([this.syncReplayFromSession(), this.refreshQueue()])
+      await Promise.all([this.syncSessionFromDetail(), this.refreshQueue()])
     })
   }
 
@@ -1169,13 +1177,20 @@ export class AgentSession {
     return this.state.viewerRole !== "viewer"
   }
 
-  /** 拉一次会话详情，填回放状态和只读身份；失败按非回放会话处理，不挡启动。 */
-  private async syncReplayFromSession(): Promise<void> {
+  /** 拉一次会话详情，填会话状态、回放状态和只读身份；失败不挡启动。 */
+  private async syncSessionFromDetail(): Promise<void> {
+    const statusRevisionAtRequest = this.statusRevision
     try {
       const info = await this.runtime.fetchSessionInfo(this.sessionId)
       const replay = toReplaySnapshot(info.replay_state)
       const viewerRole = info.viewer_role ?? null
-      this.update((s) => ({ ...s, replay, viewerRole }))
+      this.update((s) => ({
+        ...s,
+        replay,
+        viewerRole,
+        // 请求期间 status 变过（哪怕又变回原值）就说明实时事件比这份详情更新，不覆盖。
+        status: this.statusRevision === statusRevisionAtRequest ? (info.status ?? s.status) : s.status,
+      }))
     } catch {
       // 会话详情拿不到不影响对话本身，回放控件不显示即可。
     }
@@ -1277,6 +1292,7 @@ export class AgentSession {
 
   /** @internal */
   _handleChatStart(): void {
+    this.noteLiveStatus()
     this.update((s) => ({
       ...s,
       status: "running",
@@ -1287,12 +1303,14 @@ export class AgentSession {
 
   /** @internal */
   _handleChatEnd(status: string): void {
+    this.noteLiveStatus()
     this.flushPatches()
     this.completeChat(status)
   }
 
   /** @internal */
   _handleSystemError(message: string, code?: string): void {
+    this.noteLiveStatus()
     this.flushPatches()
     const finalMessage = isOomText(message) ? OOM_MESSAGE : message
     this.update((s) =>
@@ -1340,6 +1358,7 @@ export class AgentSession {
     replay_state?: Record<string, unknown> | null
   }): void {
     if (data.status) {
+      this.noteLiveStatus()
       this.update((s) => ({ ...s, status: data.status ?? s.status }))
     }
     if (data.replay_state !== undefined) {
@@ -1480,6 +1499,7 @@ export class AgentSession {
   /** @internal 加入房间的应答里带 is_running，据此校准流式状态。 */
   _applyRunningState(isRunning: boolean, liveRevisionAtJoin = this.liveRevision): void {
     if (isRunning) {
+      this.noteLiveStatus()
       this.update((s) => ({ ...s, status: "running", isStreaming: true }))
     } else if (this.state.isStreaming) {
       this.update((s) => ({ ...s, isStreaming: false }))
@@ -1493,6 +1513,7 @@ export class AgentSession {
 
   private markRunningIfIdle(): void {
     if (!this.state.isStreaming) {
+      this.noteLiveStatus()
       this.update((s) => ({ ...s, status: "running", isStreaming: true }))
     }
   }
