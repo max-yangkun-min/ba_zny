@@ -17,10 +17,19 @@
 - **`/api/config/public` 一直 503**：两次录制都一样（box 环境问题）。重构前 S3 / S4 里的 18 / 3 次是失败后每个新挂载的消费方都重拉；#3066 改成失败后不在挂载时重拉，所以降到 0。健康环境下两边都只有启动时的一次。
 - **S4 调用一次真实模型**：回合数与输出长度每次不同，`turns` 字节与 `turn:events` 帧数的变化不代表前端行为。S6 里一次 `background-tasks` 返回 429 是 box 的限流噪音。
 
-**未覆盖：批量偏好接口的成功路径。** box 后端升级到包含 #3066 的版本之前，无法端到端录制这条路径。目前的证据分两段：
+**未覆盖（box 上）：批量偏好接口的成功路径。** box 后端升级到包含 #3066 的版本之前，无法在 box 上端到端录制这条路径。目前的证据分三段：
 
 - 接口本身（响应形状 `{"values": {...}}`、未存过的 key 为 `null`、参数校验）由 #3066 的 Go 与 pytest 用例覆盖。
 - 前端在成功响应下的请求次数：在同一构建、同一 box 上，用 Playwright 拦截 `/api/user/preferences?`，按 #3066 的响应形状返回 200，其余请求照常走 box。冷启动 `/chat` 1 次，深链 `/chat/:id`（整页重新加载）1 次，随后侧栏来回切换 6 次 0 次（60 秒缓存生效）。这是模拟响应下的前端行为，不等于真实后端的端到端结果。
+- **本地后端实测（#3103 补录）**：在本地用最新后端（main `165233d1a`，`./start_server.sh` 起 Go 网关 + uvicorn，mock 登录）跑前端生产构建（`vite preview`），不拦截任何请求，Playwright 按 S1–S3 的操作各跑两轮，数 `GET /api/user/preferences` 的请求：
+
+  | 操作 | 第 1 轮 | 第 2 轮 | 状态码 |
+  | --- | ---: | ---: | --- |
+  | 冷启动进入 `/chat`（对应 S1） | 1 | 1 | 200 |
+  | 深链 `/chat/:id` 整页加载（对应 S2） | 1 | 1 | 200 |
+  | 随后侧栏在两个会话间来回切换 6 次（对应 S3） | 0 | 0 | — |
+
+  每次都是一条带 7 个 `key` 的批量请求（`preferred_model`、`llm.model_thinking_preferences`、`ui.nav_store_group`、`ui.hide_todo`、`ui.notify_task_done`、`ui.notify_task_done.system`、`sandbox.persistent_default`），旧的逐 key 请求 `…/preferences/{key}` 一次都没有。与下表的预期一致。这是本地后端的端到端结果，不是 box；box 升级后仍按下面的方式重录一次作最终确认。
 
 box 升级后要用 `pnpm requests` 重录一次 S1–S6，按下表核对偏好这一行，再据此对 #3066 与本汇总做最终确认：
 

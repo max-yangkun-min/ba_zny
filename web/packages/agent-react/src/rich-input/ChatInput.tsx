@@ -63,6 +63,7 @@ import {
   useRichInputServices,
   useSessionDataInvalidation,
 } from "./services"
+import { gateSendWhileModelLoading } from "./model/resolve-model"
 import { useComposerModel } from "./model/use-composer-model"
 import { ModelSelector } from "./ModelSelector"
 import { SkillStatusBar } from "./SkillStatusBar"
@@ -1719,7 +1720,10 @@ export function ChatInput({
       }
     }
     if (!isStreaming) {
-      if (isModelLoading) {
+      // 回车不经过禁用的发送按钮：有内容时要说明为什么没发，不能静默吞掉（#3103）。
+      const modelGate = gateSendWhileModelLoading(isModelLoading, hasComposerContent)
+      if (modelGate.blocked) {
+        if (modelGate.hint) notifyChat(environment, "info", modelGate.hint)
         return
       }
       if (!hasAvailableModel) {

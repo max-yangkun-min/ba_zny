@@ -1,6 +1,24 @@
 import { useMemo } from "react"
 import { useModelCatalog, useModelPreferences } from "../services"
 
+/**
+ * 模型目录还在加载时按回车的提示。这时发出去拿不到用户选的模型与推理强度，所以不发送；
+ * 但发送按钮只对点击生效，回车绕过了它，不提示就是静默吞掉（#3103）。
+ */
+export const MODEL_LOADING_SEND_HINT = "正在加载模型配置，请稍后再发送"
+
+export type ModelLoadingSendGate = { blocked: false } | { blocked: true; hint: string | null }
+
+/**
+ * 模型目录加载中的发送判定，首页输入框（apps/web HomeInput）与会话输入框（ChatInput）共用：
+ * 加载中一律不发；输入框里有可发送的内容时给出提示，空输入框按回车不打扰。
+ * 「有没有可发送的内容」由各输入框按自己的内容模型算好传进来。
+ */
+export function gateSendWhileModelLoading(isModelLoading: boolean, hasContent: boolean): ModelLoadingSendGate {
+  if (!isModelLoading) return { blocked: false }
+  return { blocked: true, hint: hasContent ? MODEL_LOADING_SEND_HINT : null }
+}
+
 interface ResolvedModelState {
   resolvedModel: string
   hasAvailableModel: boolean

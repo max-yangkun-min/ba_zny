@@ -2,8 +2,14 @@ import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ChatInput } from "../../src/rich-input/ChatInput"
+import { MODEL_LOADING_SEND_HINT } from "../../src/rich-input/model/resolve-model"
 import { type RichInputServices, RichInputServicesProvider } from "../../src/rich-input/services"
-import { ChatTestProviders, registerFakeSession } from "../chat/test-harness"
+import {
+  ChatTestProviders,
+  registerFakeSession,
+  resetTestEnvironment,
+  setTestEnvironment,
+} from "../chat/test-harness"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 if (!window.matchMedia) {
@@ -201,6 +207,41 @@ describe("富输入模型选择", () => {
     await pressEnter()
     await vi.waitFor(() => expect(onSend).toHaveBeenCalledTimes(1))
     expect(onSend.mock.calls[0]?.[1]).toMatchObject({ model: "model-b" })
+  })
+})
+
+describe("富输入模型配置加载中", () => {
+  afterEach(() => resetTestEnvironment())
+
+  // #3103：发送按钮在模型配置加载时是禁用的，但回车不经过按钮；以前直接 return，
+  // 用户按了回车什么都没发生。现在不发送，但要告诉用户稍后再发，草稿保留。
+  it("按回车不发送，提示稍后再发，草稿保留", async () => {
+    const notify = vi.fn()
+    setTestEnvironment({ notify })
+    const services: RichInputServices = {
+      useConnection: connected,
+      useModelCatalog: () => ({
+        models: [],
+        defaultModel: "",
+        thinkingAvailable: false,
+        unavailableProviderIds: [],
+        unavailableModelIds: [],
+        isLoading: true,
+        isFetching: true,
+        refresh: async () => {},
+      }),
+    }
+    const onSend = vi.fn(() => true)
+    render(
+      <ChatInput onSend={onSend} onStop={() => {}} isStreaming={false} initialDraft="你好" inputLabel="输入消息" />,
+      services,
+    )
+
+    await pressEnter()
+
+    expect(onSend).not.toHaveBeenCalled()
+    expect(notify).toHaveBeenCalledWith("info", MODEL_LOADING_SEND_HINT, undefined)
+    expect(container.querySelector('[data-testid="chat-message-input"]')?.textContent).toBe("你好")
   })
 })
 

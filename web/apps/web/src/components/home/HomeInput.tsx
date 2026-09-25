@@ -77,7 +77,12 @@ import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "re
 import { createRoot } from "react-dom/client"
 import { useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
-import { ComposerAttachmentViewport, ConnectButton, useDismissSkillSuggestionsOnModeChange } from "@blade-hq/agent-react/rich-input"
+import {
+  ComposerAttachmentViewport,
+  ConnectButton,
+  gateSendWhileModelLoading,
+  useDismissSkillSuggestionsOnModeChange,
+} from "@blade-hq/agent-react/rich-input"
 import { usePendingConnectorsStore } from "./pending-connectors"
 import type { CreateSessionOutcome } from "./use-create-session"
 import { useLocation, useSearch } from "wouter"
@@ -774,7 +779,7 @@ export function HomeInput({
   }, [lite])
 
   const handleSend = async () => {
-    if (isSubmitting || isModelLoading) {
+    if (isSubmitting) {
       return
     }
 
@@ -792,6 +797,13 @@ export function HomeInput({
         : rawText
     ).trim()
 
+    // 模型目录没到之前不发（拿不到用户选的模型，#661）。发送按钮此时是禁用的，
+    // 但回车不经过按钮：不提示就是静默吞掉（#3103）。判定与会话输入框共用，草稿原样保留。
+    const modelGate = gateSendWhileModelLoading(isModelLoading, Boolean(text) || attachments.length > 0)
+    if (modelGate.blocked) {
+      if (modelGate.hint) toast.info(modelGate.hint)
+      return
+    }
     if (!text && attachments.length === 0) {
       return
     }
