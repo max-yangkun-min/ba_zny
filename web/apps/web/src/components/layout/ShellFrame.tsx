@@ -1,11 +1,10 @@
 import { useIsMobile } from "@/hooks/use-is-mobile"
 import type { ReactNode } from "react"
 import { matchRoute, useLocation, useRouter } from "wouter"
-import { type SidebarPolicy, UnifiedShell } from "./UnifiedShell"
+import { UnifiedShell } from "./UnifiedShell"
 
 interface ShellRoute {
   path: string
-  sidebarPolicy: SidebarPolicy
   /** 移动端这页有自己的整页布局（MobileHomePage / MobileChatPage），不套外壳。 */
   desktopOnly?: boolean
 }
@@ -18,14 +17,14 @@ interface ShellRoute {
  * 这张表，由对应布局自己套外壳。
  */
 const SHELL_ROUTES: readonly ShellRoute[] = [
-  { path: "/chat", sidebarPolicy: "page", desktopOnly: true },
-  { path: "/chat/groups/:groupId", sidebarPolicy: "page" },
-  { path: "/chat/:sessionId", sidebarPolicy: "session", desktopOnly: true },
-  { path: "/scheduled", sidebarPolicy: "page" },
-  { path: "/app-market", sidebarPolicy: "page" },
-  { path: "/skills", sidebarPolicy: "page" },
-  { path: "/knowledge", sidebarPolicy: "page" },
-  { path: "/knowledge/:id", sidebarPolicy: "page" },
+  { path: "/chat", desktopOnly: true },
+  { path: "/chat/groups/:groupId" },
+  { path: "/chat/:sessionId", desktopOnly: true },
+  { path: "/scheduled" },
+  { path: "/app-market" },
+  { path: "/skills" },
+  { path: "/knowledge" },
+  { path: "/knowledge/:id" },
 ]
 
 /**
@@ -39,5 +38,5 @@ export function ShellFrame({ children }: { children: ReactNode }) {
   const isMobile = useIsMobile()
   const route = SHELL_ROUTES.find((item) => matchRoute(parser, item.path, path)[0])
   if (!route || (route.desktopOnly && isMobile)) return children
-  return <UnifiedShell sidebarPolicy={route.sidebarPolicy}>{children}</UnifiedShell>
+  return <UnifiedShell>{children}</UnifiedShell>
 }

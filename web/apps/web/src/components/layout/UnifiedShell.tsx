@@ -39,19 +39,7 @@ const EXPANDED_MAX_RATIO = 0.34
 
 export type SidebarMode = "expanded" | "rail"
 
-/**
- * 侧栏展开/图标栏状态跟哪份偏好走：
- * - `session`（聊天页）：实时 `sidebarMode`——聊天页在 768–1359px 放不下三栏时会把它
- *   临时收成 rail（不置位 userAdjustedSidebar），外壳要跟着这个临时值走。
- * - `page`（其余页面）：桌面宽度用 `desktopSidebarMode`（用户真实选的那个值），不继承
- *   聊天页的临时收起——这些页面没有文件区，没有"放不下就收起"的理由；窄屏仍用实时
- *   `sidebarMode`，因为窄屏抽屉会把它置成 rail，受控值不跟着变的话展开按钮永远不出现，
- *   侧栏塌成一条不可用的窄缝。
- */
-export type SidebarPolicy = "session" | "page"
-
 interface UnifiedShellProps {
-  sidebarPolicy: SidebarPolicy
   children: ReactNode
 }
 
@@ -62,7 +50,7 @@ interface UnifiedShellProps {
  * 详情返回才知道的 `/sol/.../sess/...` 默认布局自己套一层。侧栏偏好（展开/图标栏、
  * 拖拽宽度）从 ui-store 读写，不由页面传入，所以不管挂在哪一层都是同一份偏好。
  */
-export function UnifiedShell({ sidebarPolicy, children }: UnifiedShellProps) {
+export function UnifiedShell({ children }: UnifiedShellProps) {
   const {
     isCompactScreen,
     sidebarMode: liveSidebarMode,
@@ -71,8 +59,9 @@ export function UnifiedShell({ sidebarPolicy, children }: UnifiedShellProps) {
     handleSidebarModeChange,
     handleSidebarExpandedSizeChange,
   } = useSidebarPreference()
-  const sidebarMode =
-    sidebarPolicy === "session" || isCompactScreen ? liveSidebarMode : desktopSidebarMode
+  // 桌面宽度用用户真实选的 desktopSidebarMode；窄屏用实时 sidebarMode，因为窄屏抽屉会把它
+  // 置成 rail，受控值不跟着变的话展开按钮永远不出现，侧栏塌成一条不可用的窄缝。
+  const sidebarMode = isCompactScreen ? liveSidebarMode : desktopSidebarMode
   const sidebarRef = usePanelRef()
   const canHoverPeek = sidebarMode === "rail" && !isCompactScreen
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth)
@@ -251,17 +240,14 @@ export function UnifiedShell({ sidebarPolicy, children }: UnifiedShellProps) {
   }, [desktopSidebarMode, handleSidebarModeChange, isCompactScreen, setPanelCollapsed, sidebarRef])
 
   // 用户把把手拖到折叠档（或从折叠档拖出来）：通知偏好，否则展开态侧栏被挤进图标栏宽度。
-  //
-  // 分栏挂载时库会先回调一次初始布局，这一次按「用户的选择」上报挂载时的模式——与旧版
-  // （react-resizable-panels v2 在挂载时以初始开合态回调 onExpand/onCollapse）一致：桌面宽度下
-  // 侧栏显示出来的模式就算用户选择，聊天页窄屏时不再为文件区自动收起侧栏。
+  // 分栏挂载时的第一次回调是初始布局，只把实时模式对齐到挂载时的模式，不记成用户选择。
   const handleLayoutChange = useCallback(() => {
     const collapsed = sidebarRef.current?.isCollapsed()
     if (collapsed === undefined || collapsed === lastCollapsedRef.current) return
     const isInitialLayout = lastCollapsedRef.current === null
     lastCollapsedRef.current = collapsed
     if (!isInitialLayout && isSyncingPanelRef.current) return
-    handleSidebarModeChange(collapsed ? "rail" : "expanded", "user")
+    handleSidebarModeChange(collapsed ? "rail" : "expanded", isInitialLayout ? "system" : "user")
   }, [handleSidebarModeChange, sidebarRef])
 
   // 用户拖拽松开或用键盘调整宽度后落盘展开宽度；折叠档的宽度是图标栏宽度，不是用户选的。

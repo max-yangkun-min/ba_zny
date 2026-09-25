@@ -1,5 +1,3 @@
-export type SessionViewport = "wide" | "narrow"
-
 export type SessionFileState = "loading" | "empty" | "present" | "error"
 
 export type SessionLayoutTrigger = "enter-session" | "files-changed" | "viewport-change"
@@ -11,20 +9,15 @@ export type SessionLayoutTrigger = "enter-session" | "files-changed" | "viewport
  */
 export const FILE_PANEL_AUTO_OPEN_THRESHOLD = 3
 
-export interface SessionLayoutInput {
-  viewport: SessionViewport
+export interface FilePanelLayoutInput {
   fileState: SessionFileState
   /** 工作空间根目录的可见条目数（目录计 1）。 */
   fileCount: number
   trigger: SessionLayoutTrigger
-  userAdjustedSidebar: boolean
   userAdjustedFiles: boolean
 }
 
-export interface SessionLayoutDecision {
-  sidebar: "expanded" | "rail" | "preserve"
-  files: "expanded" | "collapsed" | "preserve"
-}
+export type FilePanelDecision = "expanded" | "collapsed" | "preserve"
 
 export interface WorkspaceChangeInput {
   activeSessionId: string | null
@@ -41,37 +34,14 @@ export function shouldHandleWorkspaceChange({
   return Boolean(activeSessionId && activeSessionId === changedSessionId && !autoOpenHandled)
 }
 
-export function decideSessionLayout({
-  viewport,
+export function decideFilePanelLayout({
   fileState,
   fileCount,
   trigger,
-  userAdjustedSidebar,
   userAdjustedFiles,
-}: SessionLayoutInput): SessionLayoutDecision {
-  if (fileState === "loading") {
-    return { sidebar: "preserve", files: "preserve" }
-  }
-
-  const shouldExpandFiles =
-    fileState === "present" && fileCount > FILE_PANEL_AUTO_OPEN_THRESHOLD
-
-  const files: SessionLayoutDecision["files"] = userAdjustedFiles
-    ? "preserve"
-    : shouldExpandFiles
-      ? "expanded"
-      : trigger === "enter-session"
-        ? "collapsed"
-        : // 会话中少量新文件：不折叠也不展开（可能是用户点卡片打开的），交给卡片提示。
-          "preserve"
-
-  const sidebar: SessionLayoutDecision["sidebar"] = userAdjustedSidebar
-    ? "preserve"
-    : viewport === "narrow" && shouldExpandFiles
-      ? "rail"
-      : trigger === "files-changed"
-        ? "preserve"
-        : "expanded"
-
-  return { sidebar, files }
+}: FilePanelLayoutInput): FilePanelDecision {
+  if (fileState === "loading" || userAdjustedFiles) return "preserve"
+  if (fileState === "present" && fileCount > FILE_PANEL_AUTO_OPEN_THRESHOLD) return "expanded"
+  // 会话中少量新文件：不折叠也不展开（可能是用户点卡片打开的），交给卡片提示。
+  return trigger === "enter-session" ? "collapsed" : "preserve"
 }

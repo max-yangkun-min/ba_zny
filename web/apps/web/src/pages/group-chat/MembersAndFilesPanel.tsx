@@ -293,7 +293,8 @@ export function MembersAndFilesPanel({
             (files?.items ?? []).map((file) => (
               <li
                 key={file.name}
-                className="group flex items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-accent"
+                // 悬停才出现的上屏/删除按钮浮在行尾（hover-row），不占文件名的宽度。
+                className="hover-row flex items-center gap-1.5 rounded-md px-1.5 py-1 [--hover-row-surface:hsl(var(--background))] hover:bg-accent hover:[--hover-row-surface:hsl(var(--accent))]"
               >
                 <FileText size={13} className="shrink-0 text-muted-foreground" />
                 <button
@@ -306,23 +307,23 @@ export function MembersAndFilesPanel({
                     {formatSize(file.size)}
                   </span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => onShare(file.name)}
-                  aria-label={`把 ${file.name} 上屏给大家看`}
-                  title="上屏给大家看"
-                  className="opacity-0 transition-opacity group-hover:opacity-100"
-                >
-                  <MonitorUp size={13} className="text-muted-foreground hover:text-foreground" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => removeFile.mutate(file.name)}
-                  aria-label={`删除 ${file.name}`}
-                  className="opacity-0 transition-opacity group-hover:opacity-100"
-                >
-                  <Trash2 size={13} className="text-muted-foreground hover:text-destructive" />
-                </button>
+                <div className="hover-row-actions gap-1.5 pr-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onShare(file.name)}
+                    aria-label={`把 ${file.name} 上屏给大家看`}
+                    title="上屏给大家看"
+                  >
+                    <MonitorUp size={13} className="text-muted-foreground hover:text-foreground" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => removeFile.mutate(file.name)}
+                    aria-label={`删除 ${file.name}`}
+                  >
+                    <Trash2 size={13} className="text-muted-foreground hover:text-destructive" />
+                  </button>
+                </div>
               </li>
             ))
           )}

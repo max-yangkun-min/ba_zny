@@ -39,14 +39,6 @@ interface StoredSidebarPref {
   sidebarMode: SidebarModeValue
   /** 展开态下用户拖拽把手定的宽度（百分比，跟 Panel 的 size 单位一致）；没拖过就不存。 */
   expandedSize?: number
-  /**
-   * 用户是否显式选过展开/图标栏这个 mode（点顶栏折叠按钮、拖把手到折叠档）。
-   * 跟 expandedSize 分开记：只拖过宽度、从没碰过展开/折叠本身的用户，这里
-   * 应该还是 false——否则 userAdjustedSidebar 会被误置位，768–1359px 那条
-   * "三栏放不下就自动收成图标栏"的规则会被误判成"用户已经手动锁定过"而跳过，
-   * 用户从没选过 mode，行为却因为存在一条宽度记录就跨刷新变了。
-   */
-  modeAdjusted?: boolean
 }
 
 function readStoredSidebarPref(): StoredSidebarPref | null {
@@ -60,7 +52,7 @@ function readStoredSidebarPref(): StoredSidebarPref | null {
       typeof parsed.expandedSize === "number" && Number.isFinite(parsed.expandedSize)
         ? parsed.expandedSize
         : undefined
-    return { sidebarMode: parsed.sidebarMode, expandedSize, modeAdjusted: parsed.modeAdjusted === true }
+    return { sidebarMode: parsed.sidebarMode, expandedSize }
   } catch {
     return null
   }
@@ -169,8 +161,8 @@ interface UpsertArtifactOptions {
   /**
    * 这次展开是不是用户直接点出来的（文件卡片、计划摘要卡片等），默认
    * "system"——大多数调用点是工具事件/会话初始化触发的自动展开，不算用户
-   * 调整。"user" 时会额外把 userAdjustedFiles 置真，让展开状态跨会话保留
-   * （不然切一次会话就被 use-session-layout-controller.ts 的默认布局收起）。
+   * 调整。"user" 时会额外把 userAdjustedFiles 置真，单列布局下的文件区自动开合
+   * （use-session-layout-controller.ts）不再覆盖它。
    */
   source?: "user" | "system"
 }
@@ -189,12 +181,9 @@ interface UiState extends ClientAwareState {
   filePreviewVisible: boolean
   rightPanelUnreadTabs: string[]
   /**
-   * 聊天页侧栏展开/图标栏状态，以及"用户是否手动调整过侧栏折叠状态/文件区展开
-   * 状态"——都放在这个跨组件生命周期存活的 store 里，而不是聊天页面组件内部
-   * 的 state/ref：切换会话时 ChatRouteBridge 会先卸载 AppShell 短暂展示
-   * "加载会话中..."再重新挂载目标会话，组件内部状态撑不过这次卸载/重挂载，
-   * 用户刚手动收起的侧栏切一个会话就会被强制弹开。用户显式的选择应当跨会话
-   * 保留，不随进入新会话被打回默认布局。
+   * 侧栏展开/图标栏的实时状态，以及"用户是否手动调整过文件区展开状态"——都放在
+   * 这个跨组件生命周期存活的 store 里，而不是页面组件内部的 state/ref：切换会话时
+   * AppShell 会卸载重挂载，组件内部状态撑不过去。用户显式的选择应当跨会话保留。
    */
   sidebarMode: SidebarModeValue
   /**
@@ -212,7 +201,7 @@ interface UiState extends ClientAwareState {
    * Panel 自己的默认宽度。
    */
   desktopSidebarExpandedSize: number | undefined
-  userAdjustedSidebar: boolean
+  /** 用户手动开合过文件区；此后单列布局下的文件区自动开合不再覆盖它。 */
   userAdjustedFiles: boolean
   /**
    * 折叠文件区时暂存用户当下的「自动跳转」选择，重新展开时按此恢复。同样放在
@@ -249,7 +238,8 @@ interface UiState extends ClientAwareState {
   clearBrowserSelection: () => void
   setRightPanelAutoJump: (enabled: boolean) => void
   setSidebarMode: (mode: SidebarModeValue) => void
-  setUserAdjustedSidebar: (adjusted: boolean) => void
+  /** 桌面宽度下用户显式选择侧栏模式：记成桌面偏好并落盘。 */
+  setDesktopSidebarMode: (mode: SidebarModeValue) => void
   setDesktopSidebarExpandedSize: (size: number) => void
   setUserAdjustedFiles: (adjusted: boolean) => void
   /**
@@ -278,8 +268,8 @@ interface UiState extends ClientAwareState {
   upsertArtifact: (target: PreviewTarget, options?: UpsertArtifactOptions) => void
   /**
    * 不经过 pushArtifact 的直接展开动作（比如计划摘要卡片点开"查看规划详情"，
-   * 只是切页签不是新增产物）——同样要标记用户已调整，不然切一次会话就被
-   * 默认布局收起。
+   * 只是切页签不是新增产物）——同样要标记用户已调整，不然单列布局下会被
+   * 文件区自动开合覆盖。
    */
   revealRightPanelFromUser: () => void
   /** Switch to a tab by index */
@@ -454,7 +444,6 @@ export const useUiStore = create<UiState>()((set) => ({
   sidebarMode: storedSidebarPref?.sidebarMode ?? "expanded",
   desktopSidebarMode: storedSidebarPref?.sidebarMode ?? "expanded",
   desktopSidebarExpandedSize: storedSidebarPref?.expandedSize,
-  userAdjustedSidebar: storedSidebarPref?.modeAdjusted === true,
   userAdjustedFiles: false,
   stashedAutoJump: true,
   autoJumpForcedOff: false,
@@ -483,30 +472,16 @@ export const useUiStore = create<UiState>()((set) => ({
   // 显式选择文件自动打开后，不再用折叠前的暂存值覆盖它。
   setRightPanelAutoJump: (enabled) => set({ rightPanelAutoJump: enabled, autoJumpForcedOff: false }),
   setSidebarMode: (mode) => set({ sidebarMode: mode }),
-  // 调用方负责只在真的是桌面宽度下的用户操作时才传 true——窄屏（手机抽屉式
+  // 调用方负责只在真的是桌面宽度下的用户操作时才调用——窄屏（手机抽屉式
   // 侧栏）切换不代表桌面偏好，不该覆盖 desktopSidebarMode/落盘的记忆。
-  setUserAdjustedSidebar: (adjusted) =>
+  setDesktopSidebarMode: (mode) =>
     set((state) => {
-      if (adjusted) {
-        writeStoredSidebarPref({
-          sidebarMode: state.sidebarMode,
-          expandedSize: state.desktopSidebarExpandedSize,
-          modeAdjusted: true,
-        })
-        return { userAdjustedSidebar: adjusted, desktopSidebarMode: state.sidebarMode }
-      }
-      return { userAdjustedSidebar: adjusted }
+      writeStoredSidebarPref({ sidebarMode: mode, expandedSize: state.desktopSidebarExpandedSize })
+      return { desktopSidebarMode: mode }
     }),
-  // 用户拖拽把手定的展开宽度，跟 setUserAdjustedSidebar 分开：拖宽度不改变
-  // 展开/图标栏这个 mode，不需要经过它，也不该把 modeAdjusted 提前置成 true——
-  // 只拖过宽度、没碰过展开/折叠本身的用户，userAdjustedSidebar 该保持原状。
   setDesktopSidebarExpandedSize: (size) =>
     set((state) => {
-      writeStoredSidebarPref({
-        sidebarMode: state.desktopSidebarMode,
-        expandedSize: size,
-        modeAdjusted: state.userAdjustedSidebar,
-      })
+      writeStoredSidebarPref({ sidebarMode: state.desktopSidebarMode, expandedSize: size })
       return { desktopSidebarExpandedSize: size }
     }),
   setUserAdjustedFiles: (adjusted) => set({ userAdjustedFiles: adjusted }),

@@ -1,4 +1,5 @@
 import type { ChatRoomDetail } from "@/lib/chat-rooms-api"
+import { useConfirmDialog } from "@blade-hq/ui/composites/confirm-dialog"
 import { Popover, PopoverContent, PopoverTrigger } from "@blade-hq/ui/composites/popover"
 import { Settings, Trash2 } from "lucide-react"
 import { useState } from "react"
@@ -23,6 +24,17 @@ export function RoomHeader({
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(room.name)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const { confirm, dialog: confirmDialog } = useConfirmDialog()
+
+  const requestDelete = async () => {
+    const confirmed = await confirm({
+      title: `删除协同空间“${room.name}”？`,
+      description: "所有成员都会失去这个空间，里面的消息和文件会一起删除，无法恢复。",
+      confirmText: "删除",
+      destructive: true,
+    })
+    if (confirmed) onDelete()
+  }
 
   const submit = () => {
     const name = draft.trim()
@@ -108,9 +120,10 @@ export function RoomHeader({
         </PopoverContent>
       </Popover>
 
-      <button type="button" onClick={onDelete} aria-label="删除协同空间">
+      <button type="button" onClick={() => void requestDelete()} aria-label="删除协同空间">
         <Trash2 size={14} className="shrink-0 text-muted-foreground hover:text-destructive" />
       </button>
+      {confirmDialog}
     </header>
   )
 }

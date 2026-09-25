@@ -140,12 +140,12 @@ export function AppShell() {
   const wasCompactScreenRef = useRef(false)
   const rightPanelRef = usePanelRef()
   const [isRightPanelResizing, setIsRightPanelResizing] = useState(false)
-  // 程序化 collapse/expand（store 默认值、进入会话时的自动布局决策）期间置位，
-  // 让折叠态变化能区分"用户拖拽把手"与"代码驱动"——跟 UnifiedShell.tsx
-  // 的 isSyncingPanelRef 同一个理由：代码驱动的收起不该被当成用户主动关闭文件区上报，
-  // 否则会错误置位 userAdjustedFiles、把 auto-jump 永久关掉。
+  // 程序化 collapse/expand（ui-store 里的开合变化）期间置位，让折叠态变化能区分
+  // "用户拖拽把手"与"代码驱动"——跟 UnifiedShell.tsx 的 isSyncingPanelRef 同一个理由：
+  // 代码驱动的收起不该被当成用户主动关闭文件区上报，否则会错误置位 userAdjustedFiles、
+  // 把 auto-jump 永久关掉。
   const isSyncingRightPanelRef = useRef(false)
-  // null = 分栏挂载后还没回调过；第一次回调要按挂载时的开合态上报一次（见 handleLayoutChange）。
+  // null = 分栏挂载后还没回调过；第一次回调是初始布局，不是用户操作（见 handleLayoutChange）。
   const lastRightCollapsedRef = useRef<boolean | null>(null)
   // 本次挂载里文件区最近一次展开时的宽度（百分比），重新展开时恢复它。
   const lastRightExpandedSizeRef = useRef<number | null>(null)
@@ -162,9 +162,11 @@ export function AppShell() {
     if (rightCollapsed) return { [CENTER_PANEL_ID]: 100, [RIGHT_PANEL_ID]: 0 }
     return savedLayout && (savedLayout[RIGHT_PANEL_ID] ?? 0) > 0 ? savedLayout : undefined
   }, [isCompactScreen])
-  // 侧栏（外壳）在路由外层常驻；这里只负责聊天列与文件区。控制器仍要调用：它按会话
-  // 决定文件区与侧栏的默认布局（写 ui-store，外壳从那里读）。
-  const { handleRightPanelCollapsedChange } = useSessionLayoutController(activeSessionId)
+  // 侧栏（外壳）在路由外层常驻；这里只负责聊天列与文件区。
+  const { handleRightPanelCollapsedChange } = useSessionLayoutController(
+    activeSessionId,
+    isCompactScreen,
+  )
 
   useEffect(() => {
     if (isCompactScreen && !wasCompactScreenRef.current) {
@@ -194,11 +196,8 @@ export function AppShell() {
   }, [isCompactScreen, rightCollapsed, rightPanelRef])
 
   // 用户把把手拖到折叠档（或从折叠档拖出来）：库在拖拽中同步回调，代码驱动的
-  // collapse()/expand() 由 isSyncingRightPanelRef 挡掉。
-  //
-  // 分栏挂载时库会先回调一次初始布局，这一次按「用户的选择」上报当前开合态——与旧版
-  // （react-resizable-panels v2 在挂载时以初始开合态回调 onExpand/onCollapse）一致：桌面宽度下
-  // 文件区显示出来的开合就算用户选择，此后进入会话的自动收起不再覆盖它，默认保持展开。
+  // collapse()/expand() 由 isSyncingRightPanelRef 挡掉；分栏挂载时的第一次回调是初始布局，
+  // 也不算用户操作。
   const handleLayoutChange = useCallback((layout: Layout) => {
     const rightSize = layout[RIGHT_PANEL_ID]
     if (rightSize !== undefined && rightSize > 0) lastRightExpandedSizeRef.current = rightSize
@@ -207,7 +206,7 @@ export function AppShell() {
     const isInitialLayout = lastRightCollapsedRef.current === null
     lastRightCollapsedRef.current = collapsed
     setRightPanelCollapsed(collapsed)
-    if (isInitialLayout || !isSyncingRightPanelRef.current) {
+    if (!isInitialLayout && !isSyncingRightPanelRef.current) {
       handleRightPanelCollapsedChange(collapsed, "user")
     }
   }, [handleRightPanelCollapsedChange, rightPanelRef, setRightPanelCollapsed])

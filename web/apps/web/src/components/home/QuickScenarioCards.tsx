@@ -8,6 +8,7 @@ import { useConfirmDialog } from "@blade-hq/ui/composites/confirm-dialog"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Code2, Plus, X } from "lucide-react"
 import { useMemo, useState } from "react"
+import { toast } from "sonner"
 import { CustomScenarioCard } from "./quick-scenarios/CustomScenarioCard"
 import { CustomScenarioModal } from "./quick-scenarios/CustomScenarioModal"
 import {
@@ -66,6 +67,10 @@ export function QuickScenarioCards({
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["quick-scenarios"] })
     },
+    // 删除是在卡片上直接点的，弹窗没打开，错误只能用 toast 告诉用户。
+    onError: (error) => {
+      toast.error(`删除常用语失败：${error instanceof Error ? error.message : "请稍后重试"}`)
+    },
   })
 
   const updateMutation = useMutation({
@@ -79,10 +84,10 @@ export function QuickScenarioCards({
   })
 
   const errorText = useMemo(() => {
-    const error = createMutation.error ?? updateMutation.error ?? deleteMutation.error
+    const error = createMutation.error ?? updateMutation.error
     if (!error) return null
     return (error as Error).message
-  }, [createMutation.error, updateMutation.error, deleteMutation.error])
+  }, [createMutation.error, updateMutation.error])
 
   return (
     <>

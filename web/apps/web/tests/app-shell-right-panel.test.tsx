@@ -42,11 +42,7 @@ vi.mock("@/stores/render-mode-store", () => ({
 }))
 
 vi.mock("../src/components/layout/use-session-layout-controller", () => ({
-  useSessionLayoutController: () => ({
-    sidebarMode: "expanded",
-    handleSidebarModeChange: vi.fn(),
-    handleRightPanelCollapsedChange: vi.fn(),
-  }),
+  useSessionLayoutController: () => ({ handleRightPanelCollapsedChange: vi.fn() }),
 }))
 
 vi.mock("../src/components/layout/CenterPanel", () => ({

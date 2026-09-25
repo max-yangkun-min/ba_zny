@@ -79,7 +79,8 @@ export function MemberRow({
   }
 
   return (
-    <li className="group flex items-center gap-2 rounded-md px-2 py-1.5 hover:bg-accent">
+    // 悬停才出现的改名/移除按钮浮在行尾（hover-row），不占名字的宽度。
+    <li className="hover-row flex items-center gap-2 rounded-md px-2 py-1.5 [--hover-row-surface:hsl(var(--background))] hover:bg-accent hover:[--hover-row-surface:hsl(var(--accent))]">
       <MemberAvatar
         name={member.display_name}
         avatarUrl={member.avatar_url}
@@ -104,29 +105,27 @@ export function MemberRow({
         </div>
         <div className="truncate text-xs text-muted-foreground">{subtitle}</div>
       </button>
-      {canManage && (
-        <button
-          type="button"
-          onClick={() => {
-            setDraft(member.display_name)
-            setEditing(true)
-          }}
-          aria-label={`给 ${member.display_name} 改名`}
-          title="改在这个空间里的名字"
-          className="opacity-0 transition-opacity group-hover:opacity-100"
-        >
-          <Pencil size={13} className="text-muted-foreground hover:text-foreground" />
-        </button>
-      )}
-      {canRemove && (
-        <button
-          type="button"
-          onClick={onRemove}
-          aria-label={`移除 ${member.display_name}`}
-          className="opacity-0 transition-opacity group-hover:opacity-100"
-        >
-          <Trash2 size={13} className="text-muted-foreground hover:text-destructive" />
-        </button>
+      {(canManage || canRemove) && (
+        <div className="hover-row-actions gap-2 pr-2">
+          {canManage && (
+            <button
+              type="button"
+              onClick={() => {
+                setDraft(member.display_name)
+                setEditing(true)
+              }}
+              aria-label={`给 ${member.display_name} 改名`}
+              title="改在这个空间里的名字"
+            >
+              <Pencil size={13} className="text-muted-foreground hover:text-foreground" />
+            </button>
+          )}
+          {canRemove && (
+            <button type="button" onClick={onRemove} aria-label={`移除 ${member.display_name}`}>
+              <Trash2 size={13} className="text-muted-foreground hover:text-destructive" />
+            </button>
+          )}
+        </div>
       )}
     </li>
   )

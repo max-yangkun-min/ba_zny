@@ -15,5 +15,5 @@ export function DefaultLayout({ sessionId }: DefaultLayoutProps) {
   const isMobile = useIsMobile()
   const bridge = <ChatRouteBridge sessionId={sessionId} redirectSolutionSessions={false} />
   if (isMobile) return bridge
-  return <UnifiedShell sidebarPolicy="session">{bridge}</UnifiedShell>
+  return <UnifiedShell>{bridge}</UnifiedShell>
 }
