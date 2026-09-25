@@ -16,13 +16,17 @@ import {
   ResizablePanelGroup,
   useDefaultLayout,
 } from "@blade-hq/ui/composites/resizable"
+import { useMobileViewportHeight } from "@/components/mobile/use-mobile-viewport-height"
+import { useIsMobile } from "@/hooks/use-is-mobile"
 import { PanelLeft, Users } from "lucide-react"
 import { useState } from "react"
+import { MobileRoomSheet } from "./group-chat/MobileRoomSheet"
 import { RoomListPanel } from "./group-chat/RoomListPanel"
 import { RoomWorkspace } from "./group-chat/RoomWorkspace"
 
 export function GroupChatPage({ params }: { params?: { roomId?: string } }) {
   const roomId = params?.roomId
+  const isMobile = useIsMobile()
   const [leftCollapsed, setLeftCollapsed] = useState(false)
   const leftPanel = useCollapsiblePanel({
     panelId: "gc-rooms",
@@ -33,6 +37,8 @@ export function GroupChatPage({ params }: { params?: { roomId?: string } }) {
     id: "group-chat-shell",
     storage: safeLayoutStorage,
   })
+
+  if (isMobile) return <MobileGroupChat roomId={roomId} />
 
   return (
     // h-screen 而不是 h-full：路由直接挂在这里，没有定高的父级，h-full 会塌成 0。
@@ -91,6 +97,56 @@ export function GroupChatPage({ params }: { params?: { roomId?: string } }) {
           </ResizablePanel>
         </ResizablePanelGroup>
       </div>
+    </div>
+  )
+}
+
+/**
+ * 手机宽度：一次只显示一栏。没选房间时整页是房间列表，进了房间整页是对话，
+ * 房间列表收进左侧抽屉（和聊天页的历史对话抽屉一样）。
+ */
+function MobileGroupChat({ roomId }: { roomId?: string }) {
+  const shellRef = useMobileViewportHeight<HTMLDivElement>()
+  // 记下抽屉是在哪个房间打开的：在抽屉里点了别的房间，roomId 一变抽屉就自然关上，
+  // 不用再往房间列表里塞一个"选完了"的回调。
+  const [roomsOpenIn, setRoomsOpenIn] = useState<string | null>(null)
+
+  return (
+    <div
+      ref={shellRef}
+      className="mobile-shell flex min-h-0 flex-col overflow-hidden bg-background text-foreground"
+    >
+      <header className="flex shrink-0 items-center gap-1 border-b border-sidebar-border bg-sidebar-bg px-1 text-sidebar-foreground">
+        {roomId ? (
+          <button
+            type="button"
+            onClick={() => setRoomsOpenIn(roomId)}
+            aria-label="展开协同空间列表"
+            className="grid h-11 w-11 shrink-0 place-items-center rounded-lg text-muted-foreground"
+          >
+            <PanelLeft size={20} />
+          </button>
+        ) : (
+          <span className="w-2" />
+        )}
+        <Users size={15} className="shrink-0 opacity-70" />
+        <span className="py-3 text-sm font-medium">协同</span>
+      </header>
+
+      <main className="min-h-0 flex-1">
+        {roomId ? <RoomWorkspace key={roomId} roomId={roomId} /> : <RoomListPanel />}
+      </main>
+
+      {roomId && (
+        <MobileRoomSheet
+          side="left"
+          title="协同空间"
+          open={roomsOpenIn === roomId}
+          onOpenChange={(open) => setRoomsOpenIn(open ? roomId : null)}
+        >
+          <RoomListPanel currentRoomId={roomId} />
+        </MobileRoomSheet>
+      )}
     </div>
   )
 }

@@ -2,7 +2,7 @@ import type { ChatRoomDetail } from "@/lib/chat-rooms-api"
 import { useConfirmDialog } from "@blade-hq/ui/composites/confirm-dialog"
 import { Popover, PopoverContent, PopoverTrigger } from "@blade-hq/ui/composites/popover"
 import { Settings, Trash2 } from "lucide-react"
-import { useState } from "react"
+import { type ReactNode, useState } from "react"
 
 /**
  * 标题栏：改名、调智能体连续发言上限、删除。
@@ -15,11 +15,14 @@ export function RoomHeader({
   onRename,
   onLimitChange,
   onDelete,
+  actions,
 }: {
   room: ChatRoomDetail
   onRename: (name: string) => void
   onLimitChange: (limit: number) => void
   onDelete: () => void
+  /** 排在设置按钮前面的额外按钮：手机宽度下用来拉出公屏、成员与文件。 */
+  actions?: ReactNode
 }) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(room.name)
@@ -75,6 +78,8 @@ export function RoomHeader({
           {room.name}
         </button>
       )}
+
+      {actions}
 
       <Popover open={settingsOpen} onOpenChange={setSettingsOpen}>
         <PopoverTrigger asChild>

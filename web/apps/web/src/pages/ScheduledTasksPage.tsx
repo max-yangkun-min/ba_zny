@@ -1,6 +1,7 @@
 import { Button } from "@blade-hq/ui/composites/button"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@blade-hq/ui/composites/tabs"
 import type { ScheduledTaskData } from "@/agent"
+import { useIsMobile } from "@/hooks/use-is-mobile"
 import { CalendarDays, ListTodo, Plus } from "lucide-react"
 import { useState } from "react"
 import { CalendarView } from "./scheduled-tasks/CalendarView"
@@ -9,8 +10,10 @@ import { TasksView } from "./scheduled-tasks/TasksView"
 
 type ScheduledTab = "calendar" | "tasks"
 
-function tabTriggerClass(active: boolean) {
+function tabTriggerClass(active: boolean, isMobile: boolean) {
   return `flex items-center gap-2 rounded-md px-3 py-2 text-xs font-medium transition-colors ${
+    isMobile ? "flex-1 justify-center" : ""
+  } ${
     active
       ? "bg-accent text-foreground"
       : "text-muted-foreground hover:bg-[hsl(var(--accent))/0.6] hover:text-foreground"
@@ -18,6 +21,8 @@ function tabTriggerClass(active: boolean) {
 }
 
 const TAB_CONTENT_CLASS = "min-h-[calc(100vh-14rem)] flex-1 overflow-hidden"
+// 手机宽度下月历是紧凑视图、高度随内容，不再撑满一屏，免得卡片底下空出一大块。
+const MOBILE_TAB_CONTENT_CLASS = "min-w-0 overflow-hidden"
 
 export function ScheduledTasksPage() {
   return (
@@ -30,9 +35,11 @@ export function ScheduledTasksPage() {
 }
 
 function ScheduledTasksContent() {
+  const isMobile = useIsMobile()
   const [tab, setTab] = useState<ScheduledTab>("calendar")
   const [editingTask, setEditingTask] = useState<ScheduledTaskData | null>(null)
   const [dialogOpen, setDialogOpen] = useState(false)
+  const tabContentClass = isMobile ? MOBILE_TAB_CONTENT_CLASS : TAB_CONTENT_CLASS
 
   const openNewTask = () => {
     setEditingTask(null)
@@ -58,28 +65,37 @@ function ScheduledTasksContent() {
         </Button>
       </div>
 
+      {/* 手机宽度放不下左侧页签栏：页签横排到顶上，内容占满整行。 */}
       <Tabs
-        orientation="vertical"
+        orientation={isMobile ? "horizontal" : "vertical"}
         value={tab}
         onValueChange={(value) => setTab(value as ScheduledTab)}
-        className="mt-6 flex flex-1 overflow-hidden rounded-lg border border-border bg-card"
+        className={`mt-6 flex flex-1 overflow-hidden rounded-lg border border-border bg-card ${
+          isMobile ? "flex-col" : ""
+        }`}
       >
-        <TabsList className="flex w-44 shrink-0 flex-col gap-0.5 border-r border-border p-2">
-          <TabsTrigger value="calendar" className={tabTriggerClass(tab === "calendar")}>
+        <TabsList
+          className={
+            isMobile
+              ? "flex shrink-0 gap-0.5 border-b border-border p-2"
+              : "flex w-44 shrink-0 flex-col gap-0.5 border-r border-border p-2"
+          }
+        >
+          <TabsTrigger value="calendar" className={tabTriggerClass(tab === "calendar", isMobile)}>
             <CalendarDays size={14} />
             日历
           </TabsTrigger>
-          <TabsTrigger value="tasks" className={tabTriggerClass(tab === "tasks")}>
+          <TabsTrigger value="tasks" className={tabTriggerClass(tab === "tasks", isMobile)}>
             <ListTodo size={14} />
             任务列表
           </TabsTrigger>
         </TabsList>
         {/* 壳层已经提供了 <main> 滚动容器，这里再用 <main> 会让辅助技术看到两个
             main landmark（HTML-AAM 无条件映射 role=main），与其它壳内页面一致用 div。 */}
-        <TabsContent value="calendar" className={TAB_CONTENT_CLASS}>
+        <TabsContent value="calendar" className={tabContentClass}>
           <CalendarView onCreate={openNewTask} />
         </TabsContent>
-        <TabsContent value="tasks" className={TAB_CONTENT_CLASS}>
+        <TabsContent value="tasks" className={tabContentClass}>
           <TasksView
             onCreate={openNewTask}
             onEdit={(task) => {

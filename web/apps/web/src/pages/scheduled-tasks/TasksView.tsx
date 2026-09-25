@@ -1,4 +1,5 @@
 import type { ScheduledTaskData } from "@/agent"
+import { useIsMobile } from "@/hooks/use-is-mobile"
 import { Button } from "@blade-hq/ui/composites/button"
 import { Switch } from "@blade-hq/ui/composites/switch"
 import { ChevronDown, ChevronUp, Loader2, Pencil, PlayCircle, Plus, Square, Trash2 } from "lucide-react"
@@ -15,6 +16,7 @@ export function TasksView({
   onCreate: () => void
   onEdit: (task: ScheduledTaskData) => void
 }) {
+  const isMobile = useIsMobile()
   const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null)
   const { tasksQuery, toggleMutation, deleteMutation, confirmDeleteId, setConfirmDeleteId } =
     useScheduledTaskList()
@@ -51,7 +53,8 @@ export function TasksView({
 
       {tasks.length > 0 ? (
         <div className="overflow-auto">
-          <table className="w-full text-sm">
+          {/* 手机宽度下五列挤不下，会被压成一字一行：单元格不换行，在卡片里横向滚动 */}
+          <table className={`w-full text-sm ${isMobile ? "whitespace-nowrap" : ""}`}>
             <thead className="sticky top-0 bg-card text-xs text-muted-foreground">
               <tr className="border-b border-border">
                 <th className="px-5 py-3 text-left font-medium">任务</th>
