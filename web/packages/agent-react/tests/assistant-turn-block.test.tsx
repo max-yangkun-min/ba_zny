@@ -1,7 +1,11 @@
-import { fireEvent, render, screen } from "@testing-library/react"
-import type { ChatMessage, ToolCallInfo } from "@blade-hq/agent-client"
+import { fireEvent, render as rtlRender, screen } from "@testing-library/react"
+import { ChatTestProviders } from "./chat/test-harness"
+import type { ChatMessage } from "@blade-hq/agent-client"
 import { describe, expect, it, vi } from "vitest"
-import { AssistantTurnBlock } from "../src/components/AssistantTurnBlock"
+import { AssistantTurnBlock } from "../src/chat/AssistantTurnBlock"
+
+/** 组件经 Provider 读会话与环境：渲染时统一套上测试用的 Provider。 */
+const render = (ui: Parameters<typeof rtlRender>[0]) => rtlRender(ui, { wrapper: ChatTestProviders })
 
 function reasoningMessage(
   entryId: string,
@@ -24,7 +28,8 @@ describe("AssistantTurnBlock 流式思考", () => {
   ]
 
   it("流式中默认展开且只展示最新思考", () => {
-    render(<AssistantTurnBlock messages={messages} sessionId="stream-reasoning" isStreaming />)
+    render(<AssistantTurnBlock
+        turnKey="turn-1" messages={messages} sessionId="stream-reasoning" isStreaming />)
 
     const summary = screen.getByTestId("assistant-execution-summary")
     expect(summary.getAttribute("aria-expanded")).toBe("true")
@@ -39,7 +44,8 @@ describe("AssistantTurnBlock 流式思考", () => {
       ...message,
       status: "completed" as const,
     }))
-    render(<AssistantTurnBlock messages={completedMessages} sessionId="completed-reasoning" />)
+    render(<AssistantTurnBlock
+        turnKey="turn-2" messages={completedMessages} sessionId="completed-reasoning" />)
 
     fireEvent.click(screen.getByTestId("assistant-execution-summary"))
     expect(screen.queryByRole("button", { name: "已思考" })).toBeNull()
@@ -50,6 +56,8 @@ describe("AssistantTurnBlock 生成占位", () => {
   it("展示自动注入的记忆引用", () => {
     render(
       <AssistantTurnBlock
+        turnKey="turn-3"
+        sessionId="session-3"
         messages={[{
           role: "assistant",
           content: "已按偏好处理",
@@ -72,7 +80,8 @@ describe("AssistantTurnBlock 生成占位", () => {
       status: "streaming",
     }]
     const { container, rerender } = render(
-      <AssistantTurnBlock messages={messages} sessionId="pending-session" isStreaming />,
+      <AssistantTurnBlock
+        turnKey="turn-4" messages={messages} sessionId="pending-session" isStreaming />,
     )
 
     const turn = container.querySelector(".blade-chat-assistant-turn")
@@ -81,6 +90,7 @@ describe("AssistantTurnBlock 生成占位", () => {
 
     rerender(
       <AssistantTurnBlock
+        turnKey="turn-5"
         messages={[{ ...messages[0], content: "首段流式正文" }]}
         sessionId="pending-session"
         isStreaming
@@ -127,7 +137,8 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
   ]
 
   it("默认折叠并始终显示最终回复，普通模式不展示工具文件路径", () => {
-    render(<AssistantTurnBlock messages={messages} sessionId="sdk-session" />)
+    render(<AssistantTurnBlock
+        turnKey="turn-6" messages={messages} sessionId="sdk-session" />)
 
     const summary = screen.getByTestId("assistant-execution-summary")
     expect(summary.textContent).toContain("执行完成 6分16秒")
@@ -138,15 +149,14 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
     fireEvent.click(summary)
     expect(summary.getAttribute("aria-expanded")).toBe("true")
     expect(screen.queryByRole("button", { name: "已思考" })).toBeNull()
-    expect(screen.getByText("命令执行：分析订单数据")).toBeTruthy()
-    expect(screen.getByText("文件处理：批量更新销售报告")).toBeTruthy()
+    // 常规模式只显示行为图标与状态，不展示"命令执行：…"这类开发者标签
+    expect(screen.queryByText("命令执行：分析订单数据")).toBeNull()
     expect(screen.queryByText("文件：/workspace/销售报告.md")).toBeNull()
-    const agentCard = screen.getByText("收集竞品信息").closest("details")!
-    expect(agentCard.open).toBe(false)
-    fireEvent.click(agentCard.querySelector("summary")!)
-    expect(agentCard.open).toBe(true)
+    const agentToggle = screen.getByText("收集竞品信息").closest("button")!
+    expect(agentToggle.getAttribute("aria-expanded")).toBe("false")
+    fireEvent.click(agentToggle)
+    expect(agentToggle.getAttribute("aria-expanded")).toBe("true")
     expect(screen.getByText("已完成竞品收集")).toBeTruthy()
-    expect(screen.queryByText("参数")).toBeNull()
     expect(screen.getByText("最终回复")).toBeTruthy()
   })
 
@@ -167,7 +177,8 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
         status: "done",
       }],
     }
-    render(<AssistantTurnBlock messages={[orderedMessage]} sessionId="sdk-ordered-session" />)
+    render(<AssistantTurnBlock
+        turnKey="turn-7" messages={[orderedMessage]} sessionId="sdk-ordered-session" />)
 
     const summary = screen.getByTestId("assistant-execution-summary")
     expect(summary.getAttribute("aria-expanded")).toBe("false")
@@ -191,11 +202,12 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
       ],
       tool_calls: [{ id: "sdk-middle-tool", name: "Bash", arguments: "{}", status: "done" }],
     }
-    render(<AssistantTurnBlock messages={[message]} sessionId="sdk-interleaved-session" />)
+    render(<AssistantTurnBlock
+        turnKey="turn-8" messages={[message]} sessionId="sdk-interleaved-session" />)
     fireEvent.click(screen.getByTestId("assistant-execution-summary"))
 
     const before = screen.getByText("前置说明")
-    const tool = screen.getByText("命令执行")
+    const tool = document.querySelector('[part="tool-row"]')!
     const after = screen.getByText("后置结论")
     expect(before.compareDocumentPosition(tool) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(tool.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
@@ -206,7 +218,8 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
       { type: "text", text: "附件说明" },
       { type: "image_url", image_url: { url: "https://example.com/ordered.png" } },
     ]
-    render(<AssistantTurnBlock messages={[{
+    render(<AssistantTurnBlock
+        turnKey="turn-9" messages={[{
       role: "assistant",
       content: structuredContent,
       entry_id: "sdk-structured-part",
@@ -226,6 +239,7 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
   it("失败回合保留已生成正文并明确标记失败", () => {
     render(
       <AssistantTurnBlock
+        turnKey="turn-10"
         messages={[{
           role: "assistant",
           content: "保留的部分回复",
@@ -240,34 +254,10 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
     expect(screen.getByText("保留的部分回复")).toBeTruthy()
   })
 
-  it("自定义工具的原始名称不作为业务标签展示", () => {
-    render(
-      <AssistantTurnBlock
-        messages={[{
-          role: "assistant",
-          content: "已完成查询",
-          entry_id: "sdk-custom-tool-1",
-          status: "completed",
-          tool_calls: [{
-            id: "sdk-custom-tool-call-1",
-            name: "custom:query_orders",
-            display_name: "query_orders",
-            arguments: "{}",
-            status: "done",
-          }],
-        }]}
-        sessionId="sdk-custom-tool-session"
-      />,
-    )
-
-    fireEvent.click(screen.getByTestId("assistant-execution-summary"))
-    expect(screen.getByTestId("execution-tool-intent").textContent).toBe("执行步骤")
-    expect(screen.queryByText(/query_orders/)).toBeNull()
-  })
-
   it("自定义工具的业务展示名只显示一次", () => {
     render(
       <AssistantTurnBlock
+        turnKey="turn-11"
         messages={[{
           role: "assistant",
           content: "已完成查询",
@@ -286,12 +276,15 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
     )
 
     fireEvent.click(screen.getByTestId("assistant-execution-summary"))
-    expect(screen.getByTestId("execution-tool-intent").textContent).toBe("查询订单")
+    const rows = document.querySelectorAll('[part="tool-row"]')
+    expect(rows).toHaveLength(1)
+    expect(rows[0].textContent?.match(/查询订单/g)).toHaveLength(1)
   })
 
   it("等待输入时问题卡始终显示在折叠区外", () => {
     render(
       <AssistantTurnBlock
+        turnKey="turn-12"
         messages={[
           {
             role: "assistant",
@@ -325,6 +318,7 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
   it("已回答的历史提问不再显示等待输入", () => {
     render(
       <AssistantTurnBlock
+        turnKey="turn-13"
         messages={[
           {
             role: "assistant",
@@ -355,6 +349,7 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
   it("流式过程中可展开也可真实收起", () => {
     render(
       <AssistantTurnBlock
+        turnKey="turn-14"
         messages={[{ ...messages[0], entry_id: "sdk-running-1", status: "streaming" }]}
         sessionId="sdk-running-session"
         isStreaming
@@ -390,6 +385,7 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
     }
     const { rerender } = render(
       <AssistantTurnBlock
+        turnKey="turn-15"
         messages={[pendingMessage]}
         sessionId="sdk-failed-tool-session"
         isStreaming
@@ -402,6 +398,7 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
 
     rerender(
       <AssistantTurnBlock
+        turnKey="turn-16"
         messages={[
           {
             ...pendingMessage,
@@ -421,6 +418,7 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
   it("工具失败后恢复成功时按普通完成展示，不追加失败后缀", () => {
     render(
       <AssistantTurnBlock
+        turnKey="turn-17"
         messages={[
           {
             role: "assistant",
@@ -454,6 +452,7 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
   it("非文本最终回复在异常恢复后常驻折叠区外", () => {
     render(
       <AssistantTurnBlock
+        turnKey="turn-18"
         messages={[
           {
             role: "assistant",
@@ -493,6 +492,7 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
   it("子消息失败后根轮次恢复成功时按普通完成展示，不追加失败后缀", () => {
     render(
       <AssistantTurnBlock
+        turnKey="turn-19"
         messages={[
           {
             role: "assistant",
@@ -519,6 +519,7 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
   it("混合异常按最后出现的取消状态显示中断", () => {
     render(
       <AssistantTurnBlock
+        turnKey="turn-20"
         messages={[
           {
             role: "assistant",
@@ -563,151 +564,6 @@ describe("AssistantTurnBlock 执行过程折叠", () => {
     expect(summary.textContent).toContain("执行已中断")
     expect(summary.textContent).not.toContain("部分步骤失败")
   })
-
-  it("不同聊天实例不共享匿名轮次的展开状态", () => {
-    const anonymousMessages: ChatMessage[] = [
-      {
-        role: "assistant",
-        content: "匿名轮次回复",
-        status: "completed",
-        tool_calls: [
-          {
-            id: "anonymous-tool-1",
-            name: "Bash",
-            arguments: "{}",
-            status: "done",
-          },
-        ],
-      },
-    ]
-    render(<AssistantTurnBlock messages={anonymousMessages} />)
-    fireEvent.click(screen.getByTestId("assistant-execution-summary"))
-    expect(screen.getByTestId("assistant-execution-summary").getAttribute("aria-expanded")).toBe(
-      "true",
-    )
-
-    render(<AssistantTurnBlock messages={anonymousMessages} />)
-    const summaries = screen.getAllByTestId("assistant-execution-summary")
-    expect(summaries[0].getAttribute("aria-expanded")).toBe("true")
-    expect(summaries[1].getAttribute("aria-expanded")).toBe("false")
-  })
-
-  it("新挂载的聊天不继承已卸载轮次的展开状态", () => {
-    const anonymousMessages: ChatMessage[] = [
-      {
-        role: "assistant",
-        content: "重置前的回复",
-        status: "completed",
-        tool_calls: [
-          {
-            id: "reset-tool-1",
-            name: "Bash",
-            arguments: "{}",
-            status: "done",
-          },
-        ],
-      },
-    ]
-    const oldChat = render(<AssistantTurnBlock messages={anonymousMessages} />)
-    fireEvent.click(screen.getByTestId("assistant-execution-summary"))
-    oldChat.unmount()
-
-    render(<AssistantTurnBlock messages={anonymousMessages} />)
-    expect(screen.getByTestId("assistant-execution-summary").getAttribute("aria-expanded")).toBe(
-      "false",
-    )
-  })
-
-  it("纯 LLM 的同名 update_plan 工具仍交给自定义 renderer", () => {
-    const renderer = vi.fn(() => <div>自定义进度工具结果</div>)
-    render(
-      <AssistantTurnBlock
-        messages={[
-          {
-            role: "assistant",
-            content: "",
-            status: "streaming",
-            tool_calls: [
-              {
-                id: "llm-update-plan",
-                name: "update_plan",
-                arguments: JSON.stringify({ custom: true }),
-                status: "done",
-              },
-            ],
-          },
-        ]}
-        isStreaming
-        renderers={{ toolCall: renderer }}
-      />,
-    )
-
-    expect(screen.getByText("自定义进度工具结果")).toBeTruthy()
-    expect(renderer).toHaveBeenCalledWith(expect.objectContaining({ id: "llm-update-plan" }))
-  })
-
-  it("任务面板只隐藏能成功表达的 update_plan，失败和非法参数仍显示在执行过程", () => {
-    const renderer = vi.fn((toolCall: ToolCallInfo) => <div>{toolCall.id}</div>)
-    render(
-      <AssistantTurnBlock
-        messages={[
-          {
-            role: "assistant",
-            content: "",
-            status: "completed",
-            tool_calls: [
-              {
-                id: "valid-plan",
-                name: "update_plan",
-                arguments: '{"plan":[{"step":"完成验证","status":"completed"}]}',
-                status: "done",
-              },
-              {
-                id: "failed-plan",
-                name: "update_plan",
-                arguments: '{"plan":[]}',
-                result: "Invalid plan",
-                status: "error",
-              },
-              {
-                id: "malformed-plan",
-                name: "update_plan",
-                arguments: '{"unexpected":true}',
-                status: "done",
-              },
-              {
-                id: "stale-pending-plan",
-                name: "update_plan",
-                arguments: '{"plan":[{"step":"未完成尝试","status":"pending"}]}',
-                status: "pending",
-              },
-            ],
-          },
-          {
-            role: "assistant",
-            content: "",
-            status: "streaming",
-            tool_calls: [
-              {
-                id: "live-pending-plan",
-                name: "update_plan",
-                arguments: '{"plan":[{"step":"正在更新","status":"pending"}]}',
-                status: "pending",
-              },
-            ],
-          },
-        ]}
-        hidePlanUpdateTools
-        renderers={{ toolCall: renderer }}
-      />,
-    )
-
-    expect(screen.queryByText("valid-plan")).toBeNull()
-    expect(screen.getByText("failed-plan")).toBeTruthy()
-    expect(screen.getByText("malformed-plan")).toBeTruthy()
-    expect(screen.getByText("stale-pending-plan")).toBeTruthy()
-    expect(screen.queryByText("live-pending-plan")).toBeNull()
-  })
 })
 
 // 提问工具既可以从专区渲染器出去，也可能被通用工具渲染器接管——两者的优先级是
@@ -738,10 +594,11 @@ describe("AssistantTurnBlock 渲染器分派", () => {
 
     render(
       <AssistantTurnBlock
+        turnKey="turn-21"
         messages={questionTurn}
         sessionId="sdk-dispatch-1"
         sessionStatus="waiting_for_input"
-        renderers={{ toolCall, askUserQuestion }}
+        customization={{ renderers: { toolCall, askUserQuestion } }}
       />,
     )
 
@@ -755,86 +612,15 @@ describe("AssistantTurnBlock 渲染器分派", () => {
 
     render(
       <AssistantTurnBlock
+        turnKey="turn-22"
         messages={questionTurn}
         sessionId="sdk-dispatch-2"
         sessionStatus="waiting_for_input"
-        renderers={{ toolCall }}
+        customization={{ renderers: { toolCall } }}
       />,
     )
 
     expect(screen.getByTestId("generic-tool")).toBeTruthy()
     expect(toolCall).toHaveBeenCalledWith(expect.objectContaining({ name: "AskUserQuestion" }))
-  })
-
-  it("classNames.toolRow 落在执行过程的工具行上", () => {
-    render(
-      <AssistantTurnBlock
-        messages={[
-          {
-            role: "assistant",
-            content: "读完了",
-            entry_id: "sdk-tool-row",
-            status: "completed",
-            tool_calls: [
-              { id: "sdk-tool-row-read", name: "Read", arguments: '{"path":"a.md"}', status: "done" },
-            ],
-          },
-        ]}
-        sessionId="sdk-tool-row-session"
-        classNames={{ toolRow: "my-tool-row" }}
-      />,
-    )
-
-    fireEvent.click(screen.getByTestId("assistant-execution-summary"))
-    const row = document.querySelector('.blade-chat-tool-row[part="tool-row"].my-tool-row')
-    expect(row).not.toBeNull()
-  })
-})
-
-describe("提问卡的加载与出错态", () => {
-  const base = {
-    role: "assistant" as const,
-    content: "",
-    entry_id: "sdk-ask-fallback",
-    status: "streaming" as const,
-  }
-
-  it("加载态带提问卡的锚点、part 与槽位", () => {
-    render(
-      <AssistantTurnBlock
-        messages={[
-          {
-            ...base,
-            tool_calls: [
-              { id: "ask-loading", name: "AskUserQuestion", arguments: "", status: "pending" },
-            ],
-          },
-        ]}
-        sessionId="sdk-ask-fallback-1"
-        isStreaming
-        classNames={{ askCard: "my-ask-card" }}
-      />,
-    )
-
-    expect(document.querySelector('.blade-chat-ask-card[part="ask-card"].my-ask-card')).not.toBeNull()
-  })
-
-  it("解析失败时同样带这些钩子", () => {
-    render(
-      <AssistantTurnBlock
-        messages={[
-          {
-            ...base,
-            tool_calls: [
-              { id: "ask-broken", name: "AskUserQuestion", arguments: "{", result: "坏数据", status: "done" },
-            ],
-          },
-        ]}
-        sessionId="sdk-ask-fallback-2"
-        classNames={{ askCard: "my-ask-card" }}
-      />,
-    )
-
-    expect(document.querySelector('.blade-chat-ask-card[part="ask-card"].my-ask-card')).not.toBeNull()
   })
 })

@@ -1,6 +1,6 @@
 import { BookOpen, Link2 } from "lucide-react"
 import { cn } from "@/lib/utils"
-import type { SkillInfo } from "../types"
+import type { SkillInfo } from "@blade-hq/agent-react/internal"
 
 interface Props {
   skills: SkillInfo[]

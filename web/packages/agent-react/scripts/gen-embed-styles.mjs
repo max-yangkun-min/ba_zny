@@ -70,7 +70,14 @@ function replayPropertiesForShadowDom(css) {
   return `${css}\n/* Shadow DOM 里 @property 不生效，改写成普通声明（见 gen-embed-styles.mjs） */\n@layer properties{${rules.join("")}}\n`
 }
 
-const base = readFileSync(join(pkgDir, "src", "style.css"), "utf8")
+// 聊天组件共用的非 Tailwind 规则（Markdown 排版、动画）。内置 Web 直接 @import 同一个文件；
+// SDK 产物里放进最后一层，跟内置 Web 里「不分层、压过工具类」的效果一致，接入方的普通 CSS 仍然更高。
+// 内置 Web 总在 <html> 上写 data-theme（light / dark），chat.css 的浅色规则就挂在 `[data-theme="light"]`
+// 下；SDK 浅色是默认、不写属性，所以这里改成「不在深色里」：根节点自己或祖先带 data-theme="dark" 才算深色。
+const SDK_LIGHT_SCOPE = '.blade-chat:not([data-theme="dark"], [data-theme="dark"] *)'
+const chatCss = readFileSync(join(pkgDir, "src", "chat.css"), "utf8").replaceAll('[data-theme="light"]', SDK_LIGHT_SCOPE)
+const chatRules = `@layer blade-chat-overrides {\n${chatCss}\n}\n`
+const base = `${readFileSync(join(pkgDir, "src", "style.css"), "utf8")}\n${chatRules}`
 // scoped reset 必须排在 style.css 前面，否则会盖掉同优先级的 blade-chat-* 兜底样式。
 const scopedPreflight = readFileSync(join(pkgDir, "src", "scoped-preflight.css"), "utf8")
 rmSync(tmp, { recursive: true, force: true })

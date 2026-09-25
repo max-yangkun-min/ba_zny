@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 36 个公开声明。
+共 37 个公开声明。
 
 ## `AskUserQuestionData` (interface)
 
@@ -37,10 +37,10 @@ streaming: boolean
 ```ts
 listKnowledgeBases: ((context: { sessionId?: string; }) => Promise<HostCatalogItem[]>) | undefined
 listSkills: ((context: { sessionId?: string; }) => Promise<HostCatalogItem[]>) | undefined
-openPreview: ((target: { sessionId: string; url?: string; port?: number; }) => void) | undefined
+openPreview: ((target: { sessionId: string; url?: string; port?: number; }) => void | Promise<void>) | undefined
 openProject: ((projectId: string) => void) | undefined
 openSession: ((sessionId: string) => void) | undefined
-openWorkspaceFile: ((target: { sessionId: string; path: string; line?: number; }) => void) | undefined
+openWorkspaceFile: ((target: { sessionId: string; path: string; line?: number; name?: string; }) => void | Promise<void>) | undefined
 uploadAttachments: ((files: File[], context: { sessionId?: string; }) => Promise<HostAttachment[]>) | undefined
 ```
 
@@ -71,43 +71,39 @@ type: "function"
 ChatView: (props: ChatViewProps) => JSX.Element
 ```
 
-## `ChatViewClassNames` (interface)
+## `ChatViewClassNames` (type)
 
 ```ts
-agentLoop: string | undefined
-askCard: string | undefined
-askOption: string | undefined
-assistantText: string | undefined
-assistantTurn: string | undefined
-banner: string | undefined
-chatInput: string | undefined
-empty: string | undefined
-errorBar: string | undefined
-errorMessage: string | undefined
-fileCard: string | undefined
-followup: string | undefined
-followupAction: string | undefined
-inputInner: string | undefined
-inputToolbar: string | undefined
-memoryRefs: string | undefined
-messageList: string | undefined
-messagesContent: string | undefined
-messagesScroll: string | undefined
-planPanel: string | undefined
-queuePanel: string | undefined
-root: string | undefined
-scrollToBottom: string | undefined
-textarea: string | undefined
-thinking: string | undefined
-toolRow: string | undefined
-userBubble: string | undefined
-userMessage: string | undefined
+export type ChatViewClassNames = Partial<{
+  root: string
+  viewerBanner: string
+  messageListRoot: string
+  messageListViewport: string
+  messageListContent: string
+  messageListInner: string
+  emptyState: string
+  userMessage: string
+  errorMessage: string
+  assistantTurn: string
+  assistantText: string
+  toolCall: string
+  chatInputRoot: string
+  chatInputInner: string
+  /**
+   * 队列面板根节点。软件工厂把输入框根节点的左右内边距改成了 px-10! / px-2!，
+   * 面板必须跟着同一个值，否则两者相接的那条缝上会一边宽一边窄。在这里重设
+   * `--blade-chat-queue-gutter` 即可（面板默认值对应 px-5）。
+   */
+  queuePanelRoot: string
+  skillStatusBarRoot: string
+  skillStatusBarInner: string
+}>
 ```
 
 ## `ChatViewProps` (interface)
 
 ```ts
-classNames: ChatViewClassNames | undefined
+classNames: Partial<{ root: string; viewerBanner: string; messageListRoot: string; messageListViewport: string; messageListContent: string; messageListInner: string; emptyState: string; userMessage: string; errorMessage: string; assistantTurn: string; assistantText: string; toolCall: string; chatInputRoot: string; chatInputInner: string; queuePanelRoot: string; skillStatusBarRoot: string; skillStatusBarInner: string; }> | undefined
 commands: Record<string, (data: unknown) => void> | undefined
 createOptions: CreateSessionRequest | undefined
 llm: (LlmChatOptions & { advanced?: boolean | LlmAdvancedSettings; onOverrideChange?: (override: LlmOverride) => void; }) | undefined
@@ -130,6 +126,7 @@ theme: "light" | "dark" | undefined
 askUserQuestion: ((props: AskUserQuestionRendererProps) => ReactNode | null) | undefined
 assistantText: ((props: AssistantTextRendererProps) => ReactNode | null) | undefined
 planUpdate: ((props: PlanUpdateRendererProps) => ReactNode | null) | undefined
+tool: Record<string, ComponentType<ToolRendererProps>> | undefined
 toolCall: ToolCallRenderer | undefined
 userMessage: ((props: UserMessageRendererProps) => ReactNode | null) | undefined
 ```
@@ -241,16 +238,26 @@ name: string
 ## `MarkdownContent` (function)
 
 ```ts
-MarkdownContent: ({ children, className, mode, sessionId }: MarkdownContentProps) => JSX.Element
+MarkdownContent: ({ allowedTags, baseFilePath, children, citations, components, controls: _controls, mode, sessionId, ...props }: MarkdownContentProps) => JSX.Element
 ```
 
-## `MarkdownContentProps` (interface)
+## `MarkdownContentProps` (type)
 
 ```ts
-children: string
-className: string | undefined
-mode: "streaming" | "static" | undefined
-sessionId: string | undefined
+export type MarkdownContentProps = MarkdownRendererProps & {
+  /** 当提供时，markdown 中相对路径的 <img> src 会解析为 session 工作区文件 URL */
+  sessionId?: string
+  /** 文件预览传入工作区相对路径；聊天消息不传时仍按工作区根目录解析。 */
+  baseFilePath?: string
+  /** 本轮里真实检索到的引用证据（见 `lib/citations.ts`）。提供时，文本里能对上号的
+   * `[n]` 会渲染成可 hover 预览/点击跳转原文的角标；查不到证据的 `[n]` 原样是纯文本。 */
+  citations?: Record<number, CitationEntry> | null
+  /** 历史遗留 prop：streamdown 自己的代码块内置控件开关。`components.pre`/
+   * `components.code` 一旦被覆盖（这里始终覆盖），streamdown 对应的默认控件
+   * 本来就不会渲染，这个开关从未真正生效过——迁移后继续接受但不使用，
+   * 避免所有既有调用点都要跟着改。 */
+  controls?: boolean | { table?: boolean; code?: boolean; mermaid?: boolean }
+}
 ```
 
 ## `PlanStepStatus` (type)
@@ -315,6 +322,13 @@ mismatch: ReplayMismatch | null
 
 ```ts
 export type ToolCallRenderer = (info: ToolCallInfo) => ReactNode | null
+```
+
+## `ToolRendererProps` (interface)
+
+```ts
+sessionId: string | undefined
+toolCall: ToolCallInfo
 ```
 
 ## `useAgentSession` (function)

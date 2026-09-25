@@ -1,0 +1,175 @@
+/*
+ * 聊天组件共用的非 Tailwind 规则（Markdown 排版、入场动画、扫光）。内置 Web 与插件经 agent/style.css
+ * 引入这一份；<blade-chat> 与 npm 样式由 scripts/gen-embed-styles.mjs 放进 blade-chat-overrides 层。
+ * 只写聊天组件自己用到的规则，页面级补丁不放这里。
+ */
+
+[data-theme="light"] .prose-invert {
+  --tw-prose-body: hsl(var(--foreground));
+  --tw-prose-headings: hsl(var(--foreground));
+  --tw-prose-links: hsl(var(--primary));
+  --tw-prose-bold: hsl(var(--foreground));
+  --tw-prose-code: hsl(var(--primary));
+  --tw-prose-pre-bg: hsl(var(--muted));
+  --tw-prose-pre-code: hsl(var(--foreground));
+  --tw-prose-quotes: hsl(var(--muted-foreground));
+  --tw-prose-counters: hsl(var(--muted-foreground));
+  --tw-prose-bullets: hsl(var(--muted-foreground));
+}
+
+[data-theme="light"] .prose pre {
+  background: hsl(var(--muted));
+}
+
+[data-theme="light"] .prose code:not(pre code) {
+  color: hsl(var(--primary));
+}
+
+/* --- chat markdown density: 收紧块间距，避免松散 ---------------- */
+/* typography 插件默认 p/li/heading 外边距偏大（1.25em/0.5em），聊天里读起来太松。
+   plain 选择器特异性高于插件的 :where()，可直接覆盖。 */
+.chat-prose p {
+  margin-top: 0.5em;
+  margin-bottom: 0.5em;
+}
+.chat-prose > p:first-child,
+.chat-prose > ul:first-child,
+.chat-prose > ol:first-child {
+  margin-top: 0;
+}
+.chat-prose > p:last-child,
+.chat-prose > ul:last-child,
+.chat-prose > ol:last-child {
+  margin-bottom: 0;
+}
+.chat-prose ul,
+.chat-prose ol {
+  margin-top: 0.4em;
+  margin-bottom: 0.4em;
+  padding-left: 1.4em;
+}
+.chat-prose li {
+  margin-top: 0.2em;
+  margin-bottom: 0.2em;
+}
+.chat-prose li p {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+.chat-prose ul ul,
+.chat-prose ol ol,
+.chat-prose ul ol,
+.chat-prose ol ul {
+  margin-top: 0.2em;
+  margin-bottom: 0.2em;
+}
+.chat-prose h1 {
+  font-size: 1.4em;
+  margin: 1em 0 0.5em;
+}
+.chat-prose h2 {
+  font-size: 1.2em;
+  margin: 1em 0 0.45em;
+}
+.chat-prose h3,
+.chat-prose h4 {
+  font-size: 1.05em;
+  margin: 0.9em 0 0.4em;
+}
+.chat-prose blockquote {
+  margin-top: 0.6em;
+  margin-bottom: 0.6em;
+}
+.chat-prose hr {
+  margin-top: 1.2em;
+  margin-bottom: 1.2em;
+}
+
+/* 未闭合的加粗/斜体/行内代码，在闭合符真正到达前先按最终标签
+ * 渲染、只用透明度标出"待确认"——内容和标签结构全程不变，闭合符到达后
+ * 这条规则自然不再匹配，恢复完全不透明，DOM 节点没有被替换过。这个属性
+ * 只由 MarkdownRenderer 引擎自己产出，不区分调用方用的是哪套 prose 外壳
+ * （`.chat-prose`/`.prose`/`.lite-chat-markdown`/无外壳），不按外壳类名
+ * 逐个补，直接全局生效。 */
+[data-markdown-pending="true"] {
+  opacity: 0.6;
+}
+
+/* 宽表格（多列或者有超长不可断行内容）要横向自己滚，不能把聊天区撑宽。
+ * 原来 streamdown 的表格外壳自带 overflow-x-auto，新引擎换成
+ * `.blade-chat-table-wrapper` 这个 class，但那只是引擎自己 SDK 包
+ * （`@blade-hq/agent-react`）样式表里的 scoped 规则，挂在
+ * `.blade-chat-markdown` 之下——内置 Web 这边套的是 `.chat-prose`/
+ * `.prose`/`.lite-chat-markdown` 这几套外壳，从来没有 `.blade-chat-markdown`，
+ * 那条规则永远匹配不上，得在这里再补一条不依赖外壳类名的全局规则。 */
+.blade-chat-table-wrapper {
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+/* Message entrance animation */
+@keyframes msg-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.msg-animate {
+  animation: msg-in 0.15s ease-out forwards;
+}
+
+/* Running-state sweep, borrowed from deepseek-harness's ReasoningRow. */
+.status-sweep::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  width: 260px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    hsl(var(--primary) / 0.08) 50%,
+    transparent
+  );
+  animation: status-sweep 2.6s ease-out infinite;
+  pointer-events: none;
+  z-index: 0;
+}
+
+@keyframes status-sweep {
+  0% { transform: translateX(-100%); }
+  90%, 100% { transform: translateX(500%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status-sweep::after {
+    animation: none;
+  }
+}
+
+/* 流式等待的扫光文字（ai-elements/shimmer.tsx） */
+@keyframes blade-shimmer-sweep {
+  from {
+    background-position: 100% center;
+  }
+  to {
+    background-position: 0% center;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  @keyframes blade-shimmer-sweep {
+    from {
+      background-position: 0% center;
+    }
+    to {
+      background-position: 0% center;
+    }
+  }
+}

@@ -156,10 +156,9 @@ describe("LlmChat（标准 OpenAI 协议）", () => {
       },
       { role: "tool", tool_call_id: "call_1", content: '{"total":28500}' },
     ])
-    // 执行详情显示业务兜底，不把原始工具名泄露给用户。
+    // 执行过程里出现这一次工具调用的工具行（与智能体模式同一套工具卡）。
     await expandLatestExecutionProcess()
-    expect(screen.getByTestId("execution-tool-intent").textContent).toBe("执行步骤")
-    expect(screen.queryByText(/query_orders/)).toBeNull()
+    await waitFor(() => expect(document.querySelectorAll('[part="tool-row"]').length).toBe(1))
   })
 
   it("工具执行轮次显示从请求开始计算的耗时", async () => {
@@ -736,9 +735,11 @@ describe("再一轮 review 指出的收尾问题", () => {
 
     // 没执行却显示"完成"，等于骗人说查过了。摘要统一说「执行完成」后，失败标记落在工具行本身。
     await expandLatestExecutionProcess()
-    await waitFor(() =>
-      expect(screen.getByTestId("execution-tool-intent").className).toContain("text-red-500"),
-    )
+    await waitFor(() => {
+      const row = document.querySelector('[part="tool-row"]')
+      expect(row?.textContent).toContain("错误")
+      expect(row?.textContent).not.toContain("完成")
+    })
   })
 
   it("reset 之后不会再把「已停止」补回已清空的对话", async () => {

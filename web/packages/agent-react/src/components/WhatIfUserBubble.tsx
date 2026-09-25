@@ -1,6 +1,6 @@
 import { RefreshCcw } from "lucide-react"
 import type { ParsedWhatIfPrompt } from "../lib/whatif-prompt"
-import { MarkdownContent } from "./MarkdownContent"
+import { MarkdownContent } from "../chat/markdown/MarkdownContent"
 
 export interface WhatIfUserBubbleProps {
   parsed: ParsedWhatIfPrompt

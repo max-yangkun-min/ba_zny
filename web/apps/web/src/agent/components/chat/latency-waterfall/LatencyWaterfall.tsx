@@ -5,6 +5,7 @@
  * 交互语义见 #2581 B1/B2。
  */
 
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@blade-hq/ui/composites/tooltip"
 import {
   useCallback,
   useEffect,
@@ -538,7 +539,13 @@ export function LatencyWaterfall({
             }}
           />
         ) : null}
-        {tooltipRecord && tooltip ? <HoverTooltip tooltip={tooltip} /> : null}
+        <HoverTooltip
+          tooltip={tooltipRecord ? tooltip : null}
+          onClose={() => {
+            clearTooltipTimer()
+            setTooltip(null)
+          }}
+        />
       </div>
       <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-[hsl(var(--muted-foreground))]">
         {(["input", "model", "tool"] as WaterfallLane[]).map((lane) => (
@@ -687,17 +694,41 @@ function RecordBar({
   )
 }
 
-function HoverTooltip({ tooltip }: { tooltip: TooltipState }) {
+/**
+ * 悬停提示：锚点是轨道底边上、落在记录起点处的一个不可见点，提示内容挂到弹层根；
+ * 打开时机仍由轨道的悬停逻辑决定（受控）。
+ */
+function HoverTooltip({ tooltip, onClose }: { tooltip: TooltipState | null; onClose: () => void }) {
+  return (
+    <TooltipProvider delayDuration={0}>
+      <Tooltip open={tooltip !== null} onOpenChange={(open) => !open && onClose()}>
+        <TooltipTrigger asChild>
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute top-full h-0 w-0"
+            style={{ left: `${(tooltip?.xRatio ?? 0) * 100}%` }}
+          />
+        </TooltipTrigger>
+        <TooltipContent
+          side="bottom"
+          align="start"
+          sideOffset={4}
+          className="pointer-events-none flex-col items-start gap-0 text-[11px] leading-4"
+        >
+          {tooltip ? <HoverTooltipBody tooltip={tooltip} /> : null}
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  )
+}
+
+function HoverTooltipBody({ tooltip }: { tooltip: TooltipState }) {
   const { record, stack } = tooltip
   // tooltip 始终显示原始时刻与耗时，不显示压缩坐标。
   const startMs = record.startMs
   const endMs = startMs !== null && record.durationMs !== null ? startMs + record.durationMs : null
   return (
-    <div
-      role="tooltip"
-      className="pointer-events-none absolute top-full left-0 z-20 mt-1 w-max max-w-xs rounded border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-2 text-[11px] leading-4 text-[hsl(var(--popover-foreground))] shadow"
-      style={{ left: `${Math.min(tooltip.xRatio * 100, 70)}%` }}
-    >
+    <>
       <p className="font-medium">{record.label}</p>
       <p>状态：{record.status ?? "未知"}</p>
       <p>起点：{formatClock(startMs)}</p>
@@ -712,6 +743,6 @@ function HoverTooltip({ tooltip }: { tooltip: TooltipState }) {
         <p>未拆分首 token 与解码</p>
       ) : null}
       {stack.length > 1 ? <p>该位置有 {stack.length} 条重叠记录</p> : null}
-    </div>
+    </>
   )
 }

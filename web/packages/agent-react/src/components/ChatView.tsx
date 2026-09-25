@@ -11,8 +11,8 @@ export type {
   ChatViewSlots,
   PlanUpdateRendererProps,
   UserMessageRendererProps,
-} from "./ChatSurface"
-export type { FollowupInteractionEvent } from "./PostChatFollowupBlock"
+} from "../chat/customization"
+export type { FollowupInteractionEvent } from "../chat/followup-interaction"
 
 export interface ChatViewProps extends AgentChatProps {
   /** 挂哪个下层组件。默认 `agent`——不传就是接 Blade 智能体会话的原有行为。 */

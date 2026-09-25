@@ -1,4 +1,3 @@
-import { useDismissSkillSuggestionsOnModeChange } from "@/agent/hooks/use-dismiss-skill-suggestions-on-mode-change"
 import {
   ATTACHMENT_SIZE_LIMIT_BYTES,
   FileCompletionMenu,
@@ -47,6 +46,8 @@ import {
   usePreferredModel,
   useReasoningLevelPreference,
   useResolvedModel,
+  useBladeClient,
+  useVoiceInput,
   type QuickScenario,
   findLeadingSkillMention,
   serializeEditorContent,
@@ -76,11 +77,11 @@ import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "re
 import { createRoot } from "react-dom/client"
 import { useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
-import { ComposerAttachmentViewport } from "../../agent/components/chat/ComposerAttachmentViewport"
-import { ConnectButton } from "../../agent/components/chat/ConnectButton"
+import { ComposerAttachmentViewport, ConnectButton, useDismissSkillSuggestionsOnModeChange } from "@blade-hq/agent-react/rich-input"
 import { usePendingConnectorsStore } from "./pending-connectors"
 import type { CreateSessionOutcome } from "./use-create-session"
 import { useLocation, useSearch } from "wouter"
+import { useRenderModeStore } from "../../stores/render-mode-store"
 
 interface HomeInputProps {
   onSend: (
@@ -197,6 +198,7 @@ export function HomeInput({
   const [attachments, setAttachments] = useState<HomeAttachment[]>([])
   const [oversizedFiles, setOversizedFiles] = useState<OversizedFileInfo[]>([])
   const [isPlanningMode, setIsPlanningMode] = useState(false)
+  const client = useBladeClient()
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [uploadProgress, setUploadProgress] = useState<number | null>(null)
   const { isLoading: isModelLoading } = useModelConfig()
@@ -330,7 +332,7 @@ export function HomeInput({
             // 文件那路单独起、不等知识库——避免下面「先等知识库超时结论」的
             // await 把文件候选也拖着一起等（Promise 已经在跑，await 只是稍后
             // 才去取结果，不影响它何时真正完成）。
-            const filesPromise = getUserHomeSuggestionItems(query).catch(() => [])
+            const filesPromise = getUserHomeSuggestionItems(client, query).catch(() => [])
             const kbs = await withKbSuggestionTimeout(kbPromise)
             // 超时结论一出来就挂迟到监听，不等 filesPromise 也解决——如果文件
             // 比知识库慢，迟到监听会被文件那个更慢的 await 一并拖住才挂上，
@@ -440,7 +442,12 @@ export function HomeInput({
           char: "/",
           pluginKey: skillMentionSuggestionKey,
           // 首页没有会话：空查询列本机可用技能，有查询词才搜 Blade Hub。
-          items: ({ query }) => getSlashSuggestions(query, { sessionId: null }),
+          items: ({ query }) =>
+            getSlashSuggestions(query, {
+              client,
+              sessionId: null,
+              renderMode: useRenderModeStore.getState().renderMode,
+            }),
           command: ({ editor: suggestionEditor, props, range }) => {
             const item = props as unknown as SkillSuggestionItem
             if (item.type === "workflow") {
@@ -759,6 +766,7 @@ export function HomeInput({
     editorRef,
     workletUrl: `${viteEnv.BASE_URL ?? "/"}asr/pcm-worklet.js`,
     onError: showVoiceInputErrorToast,
+    useVoiceInput,
   })
   const { isRecording, level: voiceLevel } = voice
   useEffect(() => {

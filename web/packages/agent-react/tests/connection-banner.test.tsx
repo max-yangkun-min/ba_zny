@@ -1,6 +1,6 @@
 import { act, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { ConnectionBanner } from "../src/components/ConnectionBanner"
+import { ConnectionBanner } from "../src/chat/ConnectionBanner"
 
 afterEach(() => {
   vi.useRealTimers()

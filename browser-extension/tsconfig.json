@@ -11,18 +11,7 @@
     ],
     "module": "ESNext",
     "moduleResolution": "Bundler",
-    "noEmit": true,
-    "paths": {
-      "@/*": [
-        "../web/apps/web/src/*"
-      ],
-      "#blade-agent-ui": [
-        "../web/apps/web/src/agent/index.ts"
-      ],
-      "#blade-agent-ui/*": [
-        "../web/apps/web/src/agent/*"
-      ]
-    }
+    "noEmit": true
   },
   "include": [
     "src/**/*.ts",

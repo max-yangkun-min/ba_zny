@@ -31,10 +31,6 @@ vi.mock("../markdown/MarkdownContent", () => ({
   MarkdownContent: ({ children }: { children: unknown }) => children,
 }))
 
-vi.mock("./UserMessageBubble", () => ({
-  UserMessageBubble: ({ message }: { message: { content: string } }) => createElement("div", { "data-testid": "user-bubble" }, message.content),
-}))
-
 vi.mock("../../api/payload-logs", () => ({
   listPayloads: vi.fn().mockResolvedValue([]),
   getPayload: vi.fn(),
@@ -380,7 +376,7 @@ describe("开发者模式消息块", () => {
       }),
     ])
 
-    expect(html).toContain('data-testid="user-bubble"')
+    expect(html).toContain('part="user-bubble"')
     expect(html).toContain("请分析这份报告")
   })
 
@@ -438,7 +434,7 @@ describe("开发者模式消息块", () => {
       }),
     ])
 
-    expect(html).not.toContain('data-testid="user-bubble"')
+    expect(html).not.toContain('part="user-bubble"')
     expect(html).not.toContain("后台任务已完成")
   })
 

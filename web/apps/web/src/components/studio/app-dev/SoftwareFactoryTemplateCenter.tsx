@@ -3,7 +3,7 @@ import {
   ChatInput,
   type ChatSendOptions,
   type ComposerAttachment,
-} from "@/agent/components/chat"
+} from "@/agent/chat-host/ChatInput"
 import { createProject } from "@/components/agent-board/api/projects"
 import { useMediaQuery } from "@/hooks/use-media-query"
 import type { FactoryProject } from "@/lib/factory-projects"

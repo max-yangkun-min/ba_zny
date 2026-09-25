@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client"
 import { ChatView } from "../components/ChatView"
 import { BladeProvider } from "../context"
 import { MountHostContext, mountRenderersToReact } from "../lib/mount-renderers"
-import type { ChatViewRenderers } from "../components/ChatSurface"
+import type { ChatViewRenderers } from "../chat/customization"
 
 // IIFE 构建时由 tsup 以文本形式内联（见 tsup.embed.config.ts）。
 // embed-styles.css 由 gen-embed-styles.mjs 生成：手写基础样式 + Tailwind

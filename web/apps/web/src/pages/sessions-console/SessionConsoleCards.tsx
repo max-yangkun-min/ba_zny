@@ -1,6 +1,6 @@
 import { BladeApiError } from "@blade-hq/agent-client"
 import { stopConsoleSession } from "@/agent/api/sessions"
-import { reasoningLevelLabel } from "@/agent/lib/reasoning-levels"
+import { reasoningLevelLabel } from "@blade-hq/agent-react/rich-input"
 import { useMutation } from "@tanstack/react-query"
 import { ArrowUpRight, Square } from "lucide-react"
 import { useEffect } from "react"

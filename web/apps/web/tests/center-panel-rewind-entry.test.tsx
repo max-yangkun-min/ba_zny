@@ -38,7 +38,7 @@ vi.mock("@/agent", () => ({
   useSessionStore: (selector: (state: typeof sessionState) => unknown) => selector(sessionState),
 }))
 
-vi.mock("@/agent/components/chat", () => ({
+vi.mock("@/agent/chat-host/ChatView", () => ({
   ChatView: (props: Record<string, unknown>) => {
     chatViewProps.current = props
     return <div data-testid="chat-view" />

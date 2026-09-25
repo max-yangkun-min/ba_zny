@@ -1,4 +1,4 @@
-import type { ChatViewClassNames } from "@/agent/components/chat/customization"
+import type { ChatViewClassNames } from "@blade-hq/agent-react/internal"
 
 export const FACTORY_CHAT_CONTENT_WIDTH = "max-w-[748px]!"
 

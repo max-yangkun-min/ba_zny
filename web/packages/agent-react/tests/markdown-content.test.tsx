@@ -1,6 +1,6 @@
 import { render } from "@testing-library/react"
 import { describe, expect, it } from "vitest"
-import { MarkdownContent, normalizeAdjacentUrlFormatting } from "../src/components/MarkdownContent"
+import { MarkdownContent, normalizeAdjacentUrlFormatting } from "../src/chat/markdown/MarkdownContent"
 
 describe("MarkdownContent", () => {
   it("normalizes formatted URLs without leaking markers into the destination", () => {

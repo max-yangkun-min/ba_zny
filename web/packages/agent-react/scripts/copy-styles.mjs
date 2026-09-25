@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url"
 
 const pkgDir = dirname(dirname(fileURLToPath(import.meta.url)))
 
-for (const name of ["style.css", "style.full.css"]) {
+for (const name of ["style.css", "style.full.css", "chat.css"]) {
   const source = join(pkgDir, "src", name)
   if (!existsSync(source)) {
     console.error(`[agent-react] 缺少 src/${name}，请先执行 build:embed`)

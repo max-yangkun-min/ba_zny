@@ -1,6 +1,6 @@
 import { useSessionDetail, useSessionStore, useUiStore } from "@/agent"
 import { useAgentAppearance } from "@/agent/api/public-config"
-import { ChatView } from "@/agent/components/chat"
+import { ChatView } from "@/agent/chat-host/ChatView"
 import { openSessionFileInPreview } from "@/agent/lib/open-session-file"
 import { FolderClosed } from "lucide-react"
 import { useState } from "react"

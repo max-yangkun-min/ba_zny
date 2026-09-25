@@ -6,10 +6,10 @@
  * 不渲染（不是禁用），所以 `<blade-chat>` 不注入任何动作时只剩最小功能集。
  */
 export interface BladeHost {
-  /** 在宿主的工作区里打开会话中的文件（可带行号）。 */
-  openWorkspaceFile?(target: { sessionId: string; path: string; line?: number }): void
-  /** 打开预览（网页地址或会话里的端口）。 */
-  openPreview?(target: { sessionId: string; url?: string; port?: number }): void
+  /** 在宿主的工作区里打开会话中的文件（可带行号、显示名）。 */
+  openWorkspaceFile?(target: { sessionId: string; path: string; line?: number; name?: string }): void | Promise<void>
+  /** 打开预览（网页地址或会话里的端口）；本机地址由宿主决定在哪里打开（如沙盒浏览器）。 */
+  openPreview?(target: { sessionId: string; url?: string; port?: number }): void | Promise<void>
   /** 跳转到另一个会话。 */
   openSession?(sessionId: string): void
   /** 跳转到项目。 */

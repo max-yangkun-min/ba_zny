@@ -24,11 +24,11 @@ describe("开发者视图的往前翻页反馈", () => {
     expect(html).not.toContain("正在加载更早的记录")
   })
 
-  it("ChatView 真的把 store 里的状态接了过去", () => {
-    // 只测组件的话，ChatView 漏传就完全看不出来——而这正是这次的缺陷：
-    // `historyLoadingOlder` 在 145 行读出来就没人用。
+  it("聊天面板真的把会话里的状态接了过去", () => {
+    // 只测组件的话，聊天面板漏传就完全看不出来——而这正是这次的缺陷：
+    // `historyLoadingOlder` 读出来就没人用。开发者视图由 agent-react 的 ChatPanel 挂载。
     const source = readFileSync(
-      new URL("../src/agent/components/chat/ChatView.tsx", import.meta.url),
+      new URL("../../../packages/agent-react/src/chat/ChatPanel.tsx", import.meta.url),
       "utf8",
     )
     expect(source).toContain("isLoadingOlder={historyLoadingOlder}")

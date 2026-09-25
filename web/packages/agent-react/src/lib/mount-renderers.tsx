@@ -6,7 +6,7 @@ import type {
   MountResult,
 } from "@blade-hq/agent-client"
 import { createContext, useContext, useId, useLayoutEffect, useRef, type ReactNode } from "react"
-import type { ChatViewRenderers } from "../components/ChatSurface"
+import type { ChatViewRenderers } from "../chat/customization"
 
 /**
  * 挂载节点放在哪里。

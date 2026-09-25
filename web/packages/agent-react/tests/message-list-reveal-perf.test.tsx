@@ -1,12 +1,16 @@
 import type { ChatMessage } from "@blade-hq/agent-client"
-import { act, render } from "@testing-library/react"
+import { act, render as rtlRender } from "@testing-library/react"
+import { ChatTestProviders } from "./chat/test-harness"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+/** 组件经 Provider 读会话与环境：渲染时统一套上测试用的 Provider。 */
+const render = (ui: Parameters<typeof rtlRender>[0]) => rtlRender(ui, { wrapper: ChatTestProviders })
 
 // 用 mock 组件记录每次收到的 messages 数组引用，按 block 的第一条消息
 // entry_id 分桶——直接验证"只有正在吐字的那个 block 才会拿到新数组，
 // 更早的历史 block 引用原样不变"，这正是要修的 O(历史)-每帧重算的反面。
 const callsByFirstEntryId = new Map<string, ChatMessage[][]>()
-vi.mock("../src/components/AssistantTurnBlock", () => ({
+vi.mock("../src/chat/AssistantTurnBlock", () => ({
   AssistantTurnBlock: (props: { messages: ChatMessage[] }) => {
     const key = props.messages[0]?.entry_id ?? "unknown"
     const list = callsByFirstEntryId.get(key) ?? []
@@ -16,7 +20,7 @@ vi.mock("../src/components/AssistantTurnBlock", () => ({
   },
 }))
 
-const { MessageList } = await import("../src/components/MessageList")
+const { MessageList } = await import("../src/chat/MessageList")
 
 function message(role: ChatMessage["role"], entryId: string, content: string): ChatMessage {
   return { role, entry_id: entryId, content, status: "completed", loop_name: "root" }

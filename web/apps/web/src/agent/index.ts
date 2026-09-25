@@ -119,26 +119,75 @@ export { useGisState, useRuntimeConfig } from "./hooks/use-gis"
 export { useCheckSkillFile } from "./hooks/use-check-skill-file"
 export { useCheckSolutionFile } from "./hooks/use-check-solution-file"
 export { useGlobalSkillStats } from "./hooks/use-global-skill-stats"
-export { useInputHistory } from "./hooks/use-input-history"
 export {
   useSessionReplay,
   startReplaySessionOnce,
   REPLAY_SPEED_OPTIONS,
 } from "./hooks/use-session-replay"
-export {
-  useModelConfig,
-  usePreferredModel,
-  useReasoningLevelPreference,
-} from "./hooks/use-model-preferences"
-export { useResolvedModel } from "./hooks/use-resolved-model"
+export { useModelConfig, usePreferredModel } from "./hooks/use-model-preferences"
 export { useSkills } from "./hooks/use-skills"
-export { useVoiceInput } from "./asr/use-voice-input"
-export type { UseVoiceInputOptions, UseVoiceInputResult, VoiceInputStatus } from "./asr/use-voice-input"
-export { buildVoiceInputUnavailableError } from "./asr/voice-input-support"
-export type { VoiceInputError } from "./asr/voice-input-support"
-export { useTiptapVoiceInput } from "./asr/use-tiptap-voice-input"
-export type { UseTiptapVoiceInputOptions, UseTiptapVoiceInputResult } from "./asr/use-tiptap-voice-input"
-export { VoiceWaveform } from "./asr/VoiceWaveform"
+// 富输入的部件（首页输入框、方案布局）直接来自 agent-react/rich-input
+export {
+  ATTACHMENT_SIZE_LIMIT_BYTES,
+  buildEditorDocumentWithKbMentions,
+  buildVoiceInputUnavailableError,
+  ConnectButton,
+  getSkillSuggestions,
+  getSlashSuggestions,
+  ModelSelector,
+  SkillStatusBar,
+  useReasoningLevelPreference,
+  useResolvedModel,
+  useVoiceInput,
+  collectKbMentions,
+  FileCompletionMenu,
+  FileMention,
+  FileSizeLimitDialog,
+  fileMentionSuggestionKey,
+  filterKbSuggestions,
+  findLeadingSkillMention,
+  formatFileSize,
+  getUserHomeSuggestionItems,
+  installSuggestionOutsideDismiss,
+  isKbSuggestionItem,
+  KbMention,
+  notifyWhenKbSuggestionsArriveLate,
+  PlanningToggle,
+  ReasoningModeSelect,
+  serializeEditorContent,
+  SkillCompletionMenu,
+  SkillMention,
+  skillMentionSuggestionKey,
+  splitFilesBySize,
+  toKbSuggestionItems,
+  useInputHistory,
+  useTiptapVoiceInput,
+  VoiceWaveform,
+  withKbSuggestionTimeout,
+  WorkflowMention,
+  workflowParamsTail,
+  workflowRunText,
+} from "@blade-hq/agent-react/rich-input"
+export type {
+  ChatSendOptions,
+  EditorJSON,
+  FileCompletionMenuProps,
+  FileCompletionMenuRef,
+  FileSuggestionItem,
+  KbMentionAttrs,
+  KbMentionRef,
+  KbSuggestionItem,
+  MentionSuggestionItem,
+  OversizedFileInfo,
+  SkillCompletionMenuRef,
+  SkillSuggestionItem,
+  UseTiptapVoiceInputOptions,
+  UseTiptapVoiceInputResult,
+  UseVoiceInputOptions,
+  UseVoiceInputResult,
+  VoiceInputError,
+  VoiceInputStatus,
+} from "@blade-hq/agent-react/rich-input"
 export {
   fetchKnowledgeBases,
   useAgents,
@@ -195,12 +244,6 @@ export {
   transformSlashCommand,
 } from "./lib/chat"
 export {
-  ATTACHMENT_SIZE_LIMIT_BYTES,
-  formatFileSize,
-  splitFilesBySize,
-} from "./lib/attachment-upload"
-export type { OversizedFileInfo } from "./lib/attachment-upload"
-export {
   getCodeLanguageFromFilename,
   normalizeCodeLanguage,
   useHighlightedCodeHtml,
@@ -217,57 +260,14 @@ export { isUiMeta } from "./lib/ui-meta"
 export type { UiMeta } from "./lib/ui-meta"
 export { resourceBridgeDispatch } from "./lib/resource-bridge"
 export type { ResourceBridgeAction, ResourceBridgeDispatchParams } from "./lib/resource-bridge"
-export { MarkdownContent } from "./components/markdown/MarkdownContent"
+export { MarkdownContent } from "@/agent/chat-host/markdown-environment"
 export { CardCodeBlock } from "./components/card/CardCodeBlock"
-export {
-  ChatInput,
-  ChatView,
-  MessageList,
-  SkillStatusBar,
-  ReasoningModeSelect,
-  PlanningToggle,
-} from "./components/chat"
-export type { ChatSendOptions } from "./components/chat"
-export { ModelSelector } from "./components/model/ModelSelector"
-export { FileSizeLimitDialog } from "./components/chat/FileSizeLimitDialog"
-export { ResourceIframe } from "./components/chat/ResourceIframe"
-export { SkillCompletionMenu } from "./components/chat/SkillCompletionMenu"
-export type { SkillCompletionMenuRef } from "./components/chat/SkillCompletionMenu"
-export {
-  FileCompletionMenu,
-  installSuggestionOutsideDismiss,
-  getUserHomeSuggestionItems,
-} from "./components/chat/FileCompletionMenu"
-export type {
-  FileCompletionMenuProps,
-  FileCompletionMenuRef,
-  MentionSuggestionItem,
-} from "./components/chat/FileCompletionMenu"
-export { KbMention, isKbSuggestionItem } from "./components/chat/extensions/kb-mention"
-export type { KbMentionAttrs, KbSuggestionItem } from "./components/chat/extensions/kb-mention"
-export { filterKbSuggestions, toKbSuggestionItems, withKbSuggestionTimeout, notifyWhenKbSuggestionsArriveLate } from "./lib/kb-suggestions"
-export {
-  SkillMention,
-  skillMentionSuggestionKey,
-  workflowParamsTail,
-  workflowRunText,
-} from "./components/chat/extensions/skill-mention"
-export { WorkflowMention } from "./components/chat/extensions/workflow-mention"
-export type { SkillSuggestionItem } from "./components/chat/extensions/skill-mention"
-export { getSkillSuggestions, getSlashSuggestions } from "./lib/skill-suggestions"
+export { ChatInput } from "./chat-host/ChatInput"
+export { ChatView, type ChatViewProps } from "./chat-host/ChatView"
+// 方案布局（运行时加载）经 `@blade-hq/agent-kit/react` 用 `kit.MessageList`：套上内置 Web 的完整聊天环境
+export { MessageList } from "./chat-host/exports"
+export { ResourceIframe } from "./chat-host/ResourceIframe"
 export type { SkillMentionAvailability } from "./lib/chat"
-export {
-  buildEditorDocumentWithKbMentions,
-  collectKbMentions,
-  findLeadingSkillMention,
-  serializeEditorContent,
-} from "./lib/composer-content"
-export type { EditorJSON, KbMentionRef } from "./lib/composer-content"
-export {
-  FileMention,
-  fileMentionSuggestionKey,
-} from "./components/chat/extensions/file-mention"
-export type { FileSuggestionItem } from "./components/chat/extensions/file-mention"
 export type { BackgroundTask } from "./schemas/background"
 export type {
   ChatEnd,
@@ -374,7 +374,7 @@ export type {
 // Card system
 export { cardRegistry, CardJSON } from "./lib/card-registry"
 export type { Card, CardComponent, CardComponentProps } from "./lib/card-registry"
-export { CardContext, useCardContext } from "./components/card/CardContext"
+export { CardContext, useCardContext } from "@blade-hq/agent-react/internal"
 export { useCardStateStore } from "./stores/card-state-store"
 export { useCardState } from "./hooks/use-card-state"
 // Stores

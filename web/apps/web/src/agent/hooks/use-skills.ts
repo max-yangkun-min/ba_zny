@@ -1,6 +1,6 @@
 import { useCallback, useMemo } from "react"
 import { useRenderModeStore } from "../../stores/render-mode-store"
-import { visibleSkillIds, visibleSkills } from "../lib/skill-visibility"
+import { visibleSkillIds, visibleSkills } from "@blade-hq/agent-react/internal"
 import { useQuery } from "@tanstack/react-query"
 import { listSkills } from "../api/skills"
 import type { SkillSummary } from "../schemas/skill"

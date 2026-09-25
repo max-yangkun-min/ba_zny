@@ -16,17 +16,12 @@ test('panel retains its own conversation, clears unrelated pages and ignores lat
   t.after(() => rm(temp, { recursive: true, force: true }));
   const mock = path.join(temp, 'chat.jsx'), entry = path.join(temp, 'entry.jsx');
   await writeFile(mock, `
-    const state = { sessions: [], activeSessionId: null, setActiveSession: id => {state.activeSessionId=id;} };
-    export const useSessionStore = fn => fn(state); useSessionStore.getState=()=>state;
-    export const findCachedSession = id => state.sessions.find(s => s.id === id);
-    export const upsertKnownSession = s => { state.sessions=[s]; };
-    export const registerCreatedSession = s => { state.sessions=[s]; };
-    export const ChatInput = () => <div>New message</div>;
-    export const ChatView = ({sessionId,onBeforeSend}) => <div data-testid="chat">Chat {sessionId}<button onClick={()=>onBeforeSend('test')}>Send test</button></div>;
+    export const ExtensionComposer = () => <div>New message</div>;
+    export const ExtensionChat = ({sessionId,onBeforeSend}) => <div data-testid="chat">Chat {sessionId}<button onClick={()=>onBeforeSend('test')}>Send test</button></div>;
   `);
   await writeFile(entry, `import {createRoot} from '${extRequire.resolve('react-dom/client')}'; import {SidePanelApp} from '${path.resolve('browser-extension/src/sidepanel/SidePanelApp.tsx')}'; createRoot(document.getElementById('root')).render(<SidePanelApp initialSessionId="task-a"/>);`);
   const built = await build({ configFile: false, logLevel: 'silent', define: { 'process.env.NODE_ENV': JSON.stringify('production') }, plugins: [react()], resolve: { alias: [
-    {find: /^#blade-agent-ui(?:\/.*)?$/, replacement: mock},
+    {find: /^\.\/chat-surface$/, replacement: mock},
     {find: 'react', replacement: path.dirname(extRequire.resolve('react/package.json'))},
   ] }, build: { write: false, minify: false, lib: {entry, name:'PanelFixture',formats:['iife']} } });
   const script = (Array.isArray(built) ? built[0] : built).output.find(x=>x.type==='chunk').code;

@@ -1,11 +1,9 @@
 import type { ChatMessage, ToolCallInfo } from "@blade-hq/agent-client"
 import { act, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import {
-  CurrentPlanPanel,
-  PLAN_AUTO_COLLAPSE_MS,
-  PlanUpdateBlock,
-} from "../src/components/PlanUpdateBlock"
+import { CurrentPlanPanel } from "../src/chat/CurrentPlanPanel"
+import { PLAN_AUTO_COLLAPSE_MS, PlanUpdateBlock } from "../src/components/PlanUpdateBlock"
+import { ChatTestProviders, type FakeSession, registerFakeSession, setPlanRevealRevision } from "./chat/test-harness"
 
 function updatePlan(id: string, step: string): ToolCallInfo {
   return {
@@ -16,8 +14,17 @@ function updatePlan(id: string, step: string): ToolCallInfo {
   }
 }
 
+const fakeSessions: FakeSession[] = []
+
+/** 登记的会话在用例结束时注销，避免同名会话串到下一个用例。 */
+function track(fake: FakeSession): FakeSession {
+  fakeSessions.push(fake)
+  return fake
+}
+
 afterEach(() => {
   vi.useRealTimers()
+  for (const fake of fakeSessions.splice(0)) fake.dispose()
 })
 
 describe("PlanUpdateBlock", () => {
@@ -112,13 +119,14 @@ describe("CurrentPlanPanel", () => {
         tool_calls: [updatePlan("plan-1", "历史任务")],
       },
     ]
-    render(<CurrentPlanPanel messages={messages} running={false} sessionId="session-1" />)
+    track(registerFakeSession("plan-history", { messages, isStreaming: false }))
+    render(<CurrentPlanPanel sessionId="plan-history" />, { wrapper: ChatTestProviders })
 
     expect(screen.getByRole("button").getAttribute("aria-expanded")).toBe("false")
     expect(screen.getAllByText("历史任务")).toHaveLength(2)
   })
 
-  it("只有显式实时 revision 才展开，随后 5 秒折叠", () => {
+  it("只有实时揭示计数前进才展开，随后 5 秒折叠", () => {
     vi.useFakeTimers()
     const liveMessages: ChatMessage[] = [
       {
@@ -128,40 +136,28 @@ describe("CurrentPlanPanel", () => {
         tool_calls: [updatePlan("plan-live", "实时任务")],
       },
     ]
-    const { rerender } = render(
-      <CurrentPlanPanel messages={[]} running={true} sessionId="session-1" revealRevision={0} />,
-    )
-    rerender(
-      <CurrentPlanPanel
-        messages={liveMessages}
-        running={true}
-        sessionId="session-1"
-        revealRevision={1}
-      />,
-    )
+    const fake = track(registerFakeSession("plan-live", { messages: [], isStreaming: true }))
+    render(<CurrentPlanPanel sessionId="plan-live" />, { wrapper: ChatTestProviders })
+    act(() => {
+      fake.update({ messages: liveMessages })
+      setPlanRevealRevision("plan-live", 1)
+    })
 
     expect(screen.getByRole("button").getAttribute("aria-expanded")).toBe("true")
     act(() => vi.advanceTimersByTime(PLAN_AUTO_COLLAPSE_MS))
     expect(screen.getByRole("button").getAttribute("aria-expanded")).toBe("false")
   })
 
-  it("首次分配 sessionId 时保留 bootstrap 窗口内产生的展开信号", () => {
-    const liveMessages: ChatMessage[] = [
-      {
-        role: "assistant",
-        content: "",
-        status: "completed",
-        tool_calls: [updatePlan("bootstrap-plan", "连接窗口内任务")],
-      },
-    ]
-    const { rerender } = render(
-      <CurrentPlanPanel messages={[]} sessionId={undefined} revealRevision={0} />,
-    )
-
-    rerender(
-      <CurrentPlanPanel messages={liveMessages} sessionId="session-1" revealRevision={1} />,
-    )
-
-    expect(screen.getByRole("button").getAttribute("aria-expanded")).toBe("true")
+  it("历史加载（计数不变）时不展开", () => {
+    const fake = track(registerFakeSession("plan-history-load", { messages: [] }))
+    render(<CurrentPlanPanel sessionId="plan-history-load" />, { wrapper: ChatTestProviders })
+    act(() => {
+      fake.update({
+        messages: [
+          { role: "assistant", content: "", status: "completed", tool_calls: [updatePlan("p", "补进来的任务")] },
+        ],
+      })
+    })
+    expect(screen.getByRole("button").getAttribute("aria-expanded")).toBe("false")
   })
 })

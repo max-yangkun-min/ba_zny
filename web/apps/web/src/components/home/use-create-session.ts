@@ -10,7 +10,7 @@ import {
   uploadFiles,
   useSessionStore,
 } from "@/agent"
-import { uploadedPathsById } from "../../agent/lib/upload-results"
+import { uploadedPathsById } from "@blade-hq/agent-react/rich-input"
 import { useAuthStore } from "../../agent/stores/auth-store"
 import { useCallback, useRef } from "react"
 import { useLocation } from "wouter"

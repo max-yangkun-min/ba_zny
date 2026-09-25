@@ -30,18 +30,18 @@ export function ReplayBar({
     <div
       part="replay-bar"
       className={cn(
-        "blade-chat-replay-bar flex flex-wrap items-center gap-2 border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))]/40 px-4 py-2 text-xs",
+        "blade-chat-replay-bar flex flex-wrap items-center gap-2 border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))]/40 px-3 py-2 text-[11px]",
         className,
       )}
     >
-      <span className="inline-flex items-center gap-1.5 font-medium text-[hsl(var(--foreground))]">
-        <Play size={13} />
+      <span className="inline-flex shrink-0 items-center gap-1.5 font-medium text-[hsl(var(--foreground))]">
+        <Play size={12} />
         回放模式
       </span>
-      <span className="text-[hsl(var(--muted-foreground))]">
+      <span className="min-w-0 text-[hsl(var(--muted-foreground))]">
         正在重现之前的对话
       </span>
-      <div className="ml-auto flex items-center gap-2">
+      <div className="ml-auto flex shrink-0 items-center gap-1.5">
         <div className="flex items-center gap-0.5 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-0.5">
           {SPEED_OPTIONS.map((option) => (
             <button
@@ -51,7 +51,7 @@ export function ReplayBar({
               aria-pressed={speed === option}
               disabled={!canControl}
               className={cn(
-                "h-6 rounded px-2 font-medium transition-colors",
+                "h-5 rounded px-1.5 font-medium transition-colors",
                 speed === option
                   ? "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]"
                   : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]",
@@ -67,7 +67,7 @@ export function ReplayBar({
           onClick={onExit}
           disabled={!canControl}
           className={cn(
-            "h-7 rounded-md border border-[hsl(var(--border))] px-2.5 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]",
+            "h-6 rounded-md border border-[hsl(var(--border))] px-2 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]",
             !canControl && "cursor-not-allowed opacity-50 hover:bg-transparent",
           )}
         >

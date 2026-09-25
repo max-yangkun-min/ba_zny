@@ -1,7 +1,17 @@
-@import "../../../web/apps/web/src/agent/style.css";
+@import "tailwindcss";
+/* Popover 等弹层的 animate-in / fade-in-0 / zoom-in-95 动效工具类 */
+@import "tw-animate-css";
+/* 设计令牌与 Tailwind 主题映射，与内置 Web 同一份 */
+@import "@blade-hq/ui/styles/document.css";
+@import "@blade-hq/ui/styles/theme.css";
+/* 聊天正文的 Markdown 排版与动画，与内置 Web、<blade-chat> 同一份 */
+@import "@blade-hq/agent-react/chat.css";
+@plugin "@tailwindcss/typography";
 @source "./**/*.{ts,tsx}";
-@source "../../../web/apps/web/src/agent";
+/* 聊天组件与富输入在 agent-react，弹层等基础组件在 @blade-hq/ui：不扫描这两处，
+   组件上的类名生成不出来，也不会报错 */
 @source "../../../web/packages/agent-react/src";
+@source "../../../web/packages/ui/src";
 
 html,
 body,

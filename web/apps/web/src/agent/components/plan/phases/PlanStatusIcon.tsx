@@ -1,5 +1,5 @@
 import { CheckCircle2, Circle, Loader2, XCircle } from "lucide-react"
-import type { PlanNode } from "../types"
+import type { PlanNode } from "@blade-hq/agent-react/internal"
 
 export function PlanStatusIcon({
   status,

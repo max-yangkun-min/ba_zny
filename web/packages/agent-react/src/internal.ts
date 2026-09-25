@@ -2,6 +2,8 @@
 // 判定逻辑与连接器组件。包含公开入口的全部内容；不进 public-api.md、README 不写，
 // 版本之间不做任何兼容保证。
 export * from "./index"
+// 迁入的聊天组件、会话来源、聊天环境与宿主桥接（内置 Web、插件共用同一份）
+export * from "./chat"
 export { useBladeHost, useOptionalBladeClient } from "./context"
 export { MountHostContext, MountSlot, mountRenderersToReact } from "./lib/mount-renderers"
 
@@ -21,12 +23,9 @@ export type {
   TurnNavigationResult,
   TurnNavigationSource,
 } from "./hooks/use-turn-navigation"
-export { TurnNavRail } from "./components/TurnNavRail"
-export type { TurnNavRailProps } from "./components/TurnNavRail"
 export type { UseLlmChatResult } from "./hooks/use-llm-chat"
 
-// ============================== 聊天界面 ==============================
-// 下层组件：已经确定要哪种模式的可以直接用，不必经 ChatView 分流
+// ============================== 连接器与插件 ==============================
 export { ConnectorPanel } from "./components/ConnectorPanel"
 export type { ConnectorPanelProps } from "./components/ConnectorPanel"
 export { PluginConnectorList } from "./components/PluginConnectorList"
@@ -62,7 +61,6 @@ export type { AgentChatProps } from "./components/AgentChat"
 export { LlmChat } from "./components/LlmChat"
 export type { LlmChatProps } from "./components/LlmChat"
 export type { LlmAdvancedSettings, LlmOverride } from "./components/LlmAdvancedSettings"
-export { ExternalAnchor, normalizeAdjacentUrlFormatting, stripSystemReminders } from "./components/MarkdownContent"
 export { DEFAULT_ALLOWED_TAGS, MarkdownRenderer } from "./components/markdown"
 export type {
   AllowedTags,
@@ -77,7 +75,6 @@ export type { WhatIfUserBubbleProps } from "./components/WhatIfUserBubble"
 export { parseWhatIfPrompt } from "./lib/whatif-prompt"
 export type { ParsedWhatIfPrompt, WhatIfQuote } from "./lib/whatif-prompt"
 export {
-  CurrentPlanPanel,
   getPlanUpdateDisplayState,
   isPlanUpdateTool,
   PLAN_AUTO_COLLAPSE_MS,
@@ -88,7 +85,6 @@ export {
 export type { PlanUpdateDisplayState } from "./components/PlanUpdateBlock"
 export { ContextCard, ContextGroupCard } from "./components/ContextCard"
 export type { ContextCardProps, ContextGroupCardProps } from "./components/ContextCard"
-export { collectMemoryRefs, MemoryRefsHint } from "./components/AssistantTurnBlock"
 export { ToolUiCardView } from "./components/ToolUiCardView"
 export { McpAppCard } from "./components/McpAppCard"
 export type { McpAppMessage } from "./components/McpAppCard"
@@ -115,9 +111,6 @@ export {
 } from "./lib/agent-computer-command"
 export type { AgentComputerLaunchOutcome } from "./lib/agent-computer-command"
 
-
-export { AgentTaskCard } from "./components/AgentTaskCard"
-export type { AgentTaskCardProps, AgentTaskStatus } from "./components/AgentTaskCard"
 
 export { SessionBranchPicker } from "./components/SessionBranchPicker"
 export type { SessionBranchPickerProps } from "./components/SessionBranchPicker"

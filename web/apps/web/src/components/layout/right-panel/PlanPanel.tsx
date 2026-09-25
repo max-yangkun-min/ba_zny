@@ -1,5 +1,5 @@
 import { sendSessionMessage, useSessionDetail, useSessionState, useSessionStore, useSkills } from "@/agent"
-import type { AskUserAnswerData } from "@/agent/components/chat/AskUserQuestionBlock"
+import type { AskUserAnswerData } from "@blade-hq/agent-react/internal"
 import { extractLatestPlanMessages, PlanVisualization } from "@/agent/components/plan"
 import { FileText } from "lucide-react"
 import { useCallback, useMemo } from "react"

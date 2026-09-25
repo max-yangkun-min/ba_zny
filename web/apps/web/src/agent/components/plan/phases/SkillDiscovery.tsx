@@ -1,7 +1,7 @@
 import { CheckCircle2, Search, Sparkles } from "lucide-react"
 import { useMemo } from "react"
 import { cn } from "@/lib/utils"
-import type { SkillCatalogItem, SkillInfo } from "../types"
+import type { SkillCatalogItem, SkillInfo } from "@blade-hq/agent-react/internal"
 
 interface Props {
   intent: string

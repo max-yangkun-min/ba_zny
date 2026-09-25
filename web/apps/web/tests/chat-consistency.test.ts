@@ -28,10 +28,7 @@ import {
   semanticView,
   supportsCheckpoint,
 } from "../../../packages/agent-client/tests/fixtures/chat-consistency/harness"
-import {
-  buildMessageListBlocks,
-  snapshotMessageListRenderPlan,
-} from "../src/agent/components/chat/message-list-blocks"
+import { buildMessageListBlocks, snapshotMessageListRenderPlan } from "@blade-hq/agent-react/internal"
 
 type WebSnapshot = SemanticView & { renderPlan: unknown }
 

@@ -7,7 +7,7 @@ vi.mock("../src/agent/api/client", () => ({
   getAuthedUrl: (path: string) => path,
 }))
 
-import { PostChatFollowupBlock } from "../src/agent/components/chat/PostChatFollowupBlock"
+import { PostChatFollowupBlock } from "@blade-hq/agent-react/internal"
 import { BladeClientProvider } from "../src/agent/provider"
 
 const client = {} as BladeClient

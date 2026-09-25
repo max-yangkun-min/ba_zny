@@ -1,6 +1,6 @@
 import { skillsApi } from "@/agent"
 import { useSkillIdFilter } from "@/agent/hooks/use-skills"
-import { visibleSkills } from "@/agent/lib/skill-visibility"
+import { visibleSkills } from "@blade-hq/agent-react/internal"
 import { useRenderModeStore } from "@/stores/render-mode-store"
 import { X } from "lucide-react"
 import { type Dispatch, type SetStateAction, useEffect, useState } from "react"

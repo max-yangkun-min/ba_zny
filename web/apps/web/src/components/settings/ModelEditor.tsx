@@ -1,5 +1,5 @@
 import type { RuntimeModelConfig, RuntimeModelConfigCollection, RuntimeProviderConfig } from "@/agent"
-import { reasoningLevelLabel } from "@/agent/lib/reasoning-levels"
+import { reasoningLevelLabel } from "@blade-hq/agent-react/rich-input"
 import { Button } from "@blade-hq/ui/composites/button"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@blade-hq/ui/composites/tabs"
 import { Loader2, Pencil, Search, Sparkles } from "lucide-react"

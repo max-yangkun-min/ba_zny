@@ -9,7 +9,7 @@ import {
   useUiStore,
 } from "@/agent"
 import { extractLatestPlanMessages, PlanVisualization, type SkillCatalogItem } from "@/agent/components/plan"
-import type { AskUserAnswerData } from "@/agent/components/chat/AskUserQuestionBlock"
+import type { AskUserAnswerData } from "@blade-hq/agent-react/internal"
 import { FileText, GitBranch, PanelRightOpen, TestTube2 } from "lucide-react"
 import { useCallback, useEffect, useMemo } from "react"
 import { SkillExistingResources } from "../skill-editor/SkillExistingResources"

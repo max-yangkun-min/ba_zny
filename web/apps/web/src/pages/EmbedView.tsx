@@ -1,5 +1,5 @@
 import { registerCreatedSession, sessionsApi, useSessionStore, useUiBridgeStore } from "@/agent"
-import { ChatView } from "@/agent/components/chat"
+import { ChatView } from "@/agent/chat-host/ChatView"
 import { Button } from "@blade-hq/ui/composites/button"
 import { useEffect, useRef, useState } from "react"
 import { useResyncSessionSkills } from "../components/session/useResyncSessionSkills"

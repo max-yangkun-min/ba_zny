@@ -7,8 +7,8 @@ import {
   useSessionStore,
   type MessageContent,
 } from "@/agent"
-import { ChatView } from "@/agent/components/chat"
-import type { ChatViewClassNames } from "@/agent/components/chat/customization"
+import { ChatView } from "@/agent/chat-host/ChatView"
+import type { ChatViewClassNames } from "@blade-hq/agent-react/internal"
 import { MessageSquare } from "lucide-react"
 import { type ReactNode, useState } from "react"
 import { toast } from "sonner"

@@ -7,7 +7,7 @@
  */
 import type { AgentSession, AgentSessionEvents, TurnProjection } from "@blade-hq/agent-client/internal"
 import { isAppMirrorPopupOpen } from "../../components/app-mirror/popup-registry"
-import { isPlanUpdateTool, parsePlanUpdate } from "../components/chat/PlanUpdateBlock"
+import { isPlanUpdateTool, parsePlanUpdate } from "@blade-hq/agent-react/internal"
 import { isAgentBrowserShutdownToolCall, isAgentBrowserToolCall } from "../lib/agent-browser-command"
 import { classifyAgentComputerLaunchOutcome, isAgentComputerToolCall } from "../lib/agent-computer-command"
 import { revealWorkspaceArtifact } from "../lib/artifact-reveal"

@@ -1,7 +1,7 @@
 import { ChevronRight, Workflow } from "lucide-react"
 import type { ReactNode } from "react"
 import { cn } from "@/lib/utils"
-import type { PlanNode } from "../types"
+import type { PlanNode } from "@blade-hq/agent-react/internal"
 import { PlanStatusIcon } from "./PlanStatusIcon"
 
 interface Props {

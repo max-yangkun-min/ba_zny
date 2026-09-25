@@ -18,27 +18,23 @@ import {
   HelpCircle,
 } from "lucide-react"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
-import { AgentTaskCard, type AgentTaskStatus, useTypewriterReveal } from "@blade-hq/agent-react/internal"
+import { useTypewriterReveal } from "@blade-hq/agent-react/internal"
+import { AgentTaskCard, type AgentTaskStatus } from "./AgentTaskCard"
 import { contextProjectionData, getContextDisplayState, getContextGroupDisplayState, groupAdjacentContextRuns, isHiddenInternalMessage, type ResultFeedback as SavedResultFeedback } from "@blade-hq/agent-client/internal"
-import type { AskUserAnswerData } from "./AskUserQuestionBlock"
-import { AskUserQuestionBlock, parseAskUserQuestion } from "./AskUserQuestionBlock"
-import { MarkdownContent } from "../markdown/MarkdownContent"
-import { UserMessageBubble } from "./UserMessageBubble"
+import type { AskUserAnswerData } from "@blade-hq/agent-react/internal"
+import { AskUserQuestionBlock, parseAskUserQuestion } from "@blade-hq/agent-react/internal"
+import { MarkdownContent } from "@/agent/chat-host/markdown-environment"
+import { UserMessageBubble } from "@blade-hq/agent-react/internal"
 import type { ToolCallInfo } from "../../schemas/message"
 import type { ContentBlock, PostChatFollowup, TurnProjection } from "../../schemas/projection"
 import { useSessionState } from "../../runtime/use-agent-session"
-import {
-  extractToolFilePath,
-  extractToolFilePaths,
-  formatToolName,
-  getToolDescription,
-} from "./display-utils"
-import { ToolFilePreviewAction, ToolPreviewAction } from "./ToolCallBlock"
-import { PostChatFollowupBlock } from "./PostChatFollowupBlock"
-import { CompactionCard } from "./CompactionCard"
-import { TurnNavRail, type TurnNavItem } from "./TurnNavRail"
+import { extractToolFilePath, extractToolFilePaths, formatToolName, getToolDescription } from "@blade-hq/agent-react/internal"
+import { ToolFilePreviewAction, ToolPreviewAction } from "@blade-hq/agent-react/internal"
+import { PostChatFollowupBlock } from "@blade-hq/agent-react/internal"
+import { CompactionCard } from "@blade-hq/agent-react/internal"
+import { TurnNavRail, type TurnNavItem } from "@blade-hq/agent-react/internal"
 import { contentPreview } from "../../lib/chat"
-import { MANUAL_SCROLL_TOLERANCE_PX } from "./scroll-anchor"
+import { MANUAL_SCROLL_TOLERANCE_PX } from "@blade-hq/agent-react/internal"
 import {
   buildDeveloperRowIndex,
   filterDeveloperRows,

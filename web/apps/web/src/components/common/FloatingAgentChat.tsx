@@ -11,7 +11,7 @@ import {
   type SessionDetail,
   withSession,
 } from "@/agent"
-import { ChatView } from "@/agent/components/chat"
+import { ChatView } from "@/agent/chat-host/ChatView"
 import { Popover, PopoverAnchor, PopoverContent } from "@blade-hq/ui/composites/popover"
 import { useQueries, useQueryClient } from "@tanstack/react-query"
 import {

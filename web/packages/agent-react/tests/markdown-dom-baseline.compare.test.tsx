@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { render } from "@testing-library/react"
 import { describe, expect, it } from "vitest"
-import { MarkdownContent } from "../src/components/MarkdownContent"
+import { MarkdownContent } from "../src/chat/markdown/MarkdownContent"
 import { MARKDOWN_DOM_CORPUS } from "./fixtures/markdown-dom/corpus"
 
 /**
@@ -57,12 +57,21 @@ const KNOWN_TEXT_DIFFERENCES: Record<string, string> = {
   hard_line_break: "第一行第二行（上面两个空格触发硬换行）",
 }
 
+/**
+ * 聊天正文统一用内置 Web 的代码块后，代码块工具栏在"复制"旁多了一个"下载"按钮：
+ * 代码内容本身不变，只在基线文字的工具栏文案处补上它。
+ */
+const CODE_BLOCKS_WITH_DOWNLOAD = new Set(["fenced_code_with_lang", "fenced_code_no_lang", "incomplete_fenced_code"])
+
 describe("新渲染器对照迁移前 DOM 基线", () => {
   for (const [name, markdown] of Object.entries(MARKDOWN_DOM_CORPUS)) {
     it(`${name}：文字内容跟基线一致`, () => {
       const baselineHtml = readFileSync(join(FIXTURE_DIR, `${name}.snapshot.html`), "utf-8")
       const { container } = render(<MarkdownContent>{markdown}</MarkdownContent>)
-      const expected = KNOWN_TEXT_DIFFERENCES[name] ?? textContentOf(baselineHtml)
+      const baselineText = textContentOf(baselineHtml)
+      const expected =
+        KNOWN_TEXT_DIFFERENCES[name] ??
+        (CODE_BLOCKS_WITH_DOWNLOAD.has(name) ? baselineText.replace("复制", "复制下载") : baselineText)
       expect(normalizeText(container.textContent ?? "")).toBe(expected)
     })
   }

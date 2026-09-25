@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import {
-  scrollWritePreviewToLatest,
-  shouldFollowWritePreview,
-} from "../src/agent/components/chat/tool-renderers/write-preview-scroll"
+import { scrollWritePreviewToLatest, shouldFollowWritePreview } from "@blade-hq/agent-react/internal"
 
 describe("写文件内容预览", () => {
   it("流式写入时始终滚动到最新内容", () => {

@@ -137,3 +137,61 @@ interface BladeChatMountRenderers {
 ## 8. 验收
 
 见 #3061 验收表。A 段本地：`pnpm typecheck && pnpm lint && pnpm test`、`pnpm api:check`、`build:embed` + 依赖门禁、e2e-sdk 全量、插件构建、`dist:check`、`agent-vue` 构建与类型检查、Vue 示例构建与真实后端走查。
+
+## 9. B 段实现要点（#3060 合并后）
+
+#3060 之后内置 Web 的聊天组件已经只从 `AgentSession` 读会话状态，但仍直接依赖内置 Web 的会话登记表、zustand store、React Query 与若干重依赖。B 段把这些依赖收成三类注入点，组件本身整体搬进 `agent-react`。
+
+### 9.1 会话来源（`SessionSource`，internal）
+
+组件里的 `useSessionState(sessionId, selector)` / `useSessionHandle(sessionId)` 改为读 `SessionSourceProvider` 提供的 `{ get(sessionId), subscribe(listener) }`：
+
+- 内置 Web：适配 `runtime/session-registry`（含静态会话、保留区）。
+- SDK `ChatView` / `<blade-chat>` / 插件：由 `useAgentSession` 持有的那一个实例组成来源。
+
+这样组件代码不关心实例是谁持有的，也不 import 内置 Web 的运行时。
+
+### 9.2 聊天环境（`ChatEnvironment`，internal）
+
+第一方才需要、`<blade-chat>` 不需要的能力，全部可选、缺省走轻量实现：
+
+| 注入点 | 内置 Web 提供 | 缺省（SDK / `<blade-chat>`） |
+| --- | --- | --- |
+| `useVirtualizer` | `@tanstack/react-virtual` | 不虚拟化，全部按常驻行渲染 |
+| `useHighlightedCode` | shiki | 纯文本代码 |
+| `markdownCodeBlocks`（mermaid、卡片代码块）与 `ReasoningContent` | mermaid、streamdown | agent-react 自带 Markdown |
+| `renderMode` 与 `DeveloperMessageList` | 全局渲染模式 store、开发者视图 | 普通模式，无开发者视图 |
+| `Composer` | 富输入 | 轻输入（`<textarea>`，保留 input 系列 part） |
+| 会话详情、待办偏好、计划展开计数等只读数据 | React Query / store | 从会话状态推导或不显示 |
+
+hook 形式的注入点必须是稳定引用（模块常量），组件无条件调用。
+
+### 9.3 宿主动作（`BladeHost`，public）
+
+组件里「打开文件预览」「打开预览页签 / 沙盒浏览器」「把建议放进输入框」「把应用消息放进待发送」等动作改为调用 `useBladeHost()`；动作缺失时对应按钮不渲染。把文字放进输入框统一走 `AgentSession.insertText` / `attach` 事件，内置 Web 与 SDK 同一条路径。
+
+### 9.4 富输入能力（`/rich-input`，默认实现基于 BladeClient）
+
+富输入（`ChatInput` 与提及、`/` 菜单、语音、附件、模型选择器、技能状态条、后台任务、连接器入口）住在 `agent-react/src/rich-input/`，每项能力都有基于 `BladeClient` 的默认实现，插件侧栏直接用默认。宿主只在要和自己的缓存或 store 打通时覆盖，覆盖点是 internal 入口的 `RichInputServicesProvider`（内置 Web 在应用根部提供，不引入富输入依赖）：
+
+| 能力 | 默认实现（插件用） | 内置 Web 覆盖 |
+| --- | --- | --- |
+| 模型目录、默认模型与推理强度偏好 | `GET /api/config/models`、`/api/user/preferences` | React Query（与设置页、启动期偏好共用） |
+| 模型选择逻辑（草稿、冻结、随消息发送） | 只有一份，在 `model/use-composer-model` | 不覆盖 |
+| `/` 菜单（技能、搜索、工作流） | 只有一份，带缓存与防抖 | 不覆盖 |
+| `@` 知识库 | `GET /api/registry/kb` | React Query |
+| 会话技能、技能统计、上下文用量、后台任务 | 直接请求，回复结束或收到后台任务事件时刷新 | React Query（事件桥统一失效） |
+| 连接状态 | 当前会话的连接状态 | 全局连接 store |
+| 语音 | 实现只有一份（`client.socket()` 上的 `asr:*`）；默认关闭 | 按部署开关打开 |
+| 连接器面板 | 插件开关 | 另加「电脑」「外部账号」两个分区 |
+
+### 9.5 目录与退出### 9.5 目录与退出
+
+- 迁入的组件放在 `agent-react/src/chat/`（原文件名不变，`git mv` 保留历史）；SDK 原精简版（`ChatSurface`、SDK 版 `MessageList` / `AssistantTurnBlock` / `ToolCallBlock` / `UserMessageBubble` / `AgentLoopBlock` / `PostChatFollowupBlock` / `TurnNavRail` / `ConnectionBanner` / `display-utils` 等）删除。
+- 公开 `ChatView` = 登录 / 建会话 / 页面指令外壳 + 迁入后的聊天面板；`LlmChat` 同样渲染迁入后的消息列表与轻输入。
+- 内置 Web 在 `apps/web/src/agent/chat-host/` 放适配层（会话来源、环境、宿主动作的内置实现）与带内置 Web 默认值的 `ChatView` 包装；`@/agent` 继续导出 `ChatView`、`ChatInput`、`MessageList`、`SkillStatusBar`、`ResourceIframe`、`MarkdownContent`（`solution_layout_builder.py` 的 `kit.*` 依赖这些名字）。
+- 插件侧栏：`BladeClient` + `BladeProvider` + SDK 会话来源 + `/rich-input`，不再 import 内置 Web 源码；删除 `vite.config.ts` 的 `#blade-agent-ui` 与 `@` 别名，样式入口自己引 `@blade-hq/ui` 主题与 `agent-react/chat.css`。
+
+### 9.6 样式
+
+内置 Web `agent/style.css` 里聊天组件依赖的规则（`chat-prose`、`msg-animate`、`status-sweep`、表格外壳等）搬进 `agent-react/src/chat.css`：内置 Web 与插件各自的 Tailwind 入口 `@import` 它，`<blade-chat>` 的样式生成脚本把它放进 `blade-chat-overrides` 层。

@@ -1,4 +1,6 @@
+import { type InputModelPreferences, parseModelReasoningLevels } from "@blade-hq/agent-react/internal"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMemo } from "react"
 import { getModelsConfig, type ModelOption } from "../api/models"
 import {
   setStartupPreferenceCache,
@@ -11,22 +13,6 @@ import { setUserPreference } from "../api/user-preferences"
 const PREFERRED_MODEL_KEY = "preferred_model"
 const MODEL_REASONING_LEVELS_KEY = "llm.model_thinking_preferences"
 const MODEL_CONFIG_QUERY_KEY = ["model-config"] as const
-
-function parseModelReasoningLevels(value: string | null | undefined): Record<string, string> {
-  if (!value) return {}
-  try {
-    const parsed: unknown = JSON.parse(value)
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {}
-    return Object.fromEntries(
-      Object.entries(parsed).filter(
-        (entry): entry is [string, string] =>
-          Boolean(entry[0]) && typeof entry[1] === "string" && Boolean(entry[1]),
-      ),
-    )
-  } catch {
-    return {}
-  }
-}
 
 export function useModelConfig(): {
   models: ModelOption[]
@@ -94,34 +80,31 @@ export function usePreferredModel(): {
   }
 }
 
-export function useReasoningLevelPreference(modelId: string): {
-  reasoningLevelPreference: string | null
-  setReasoningLevelPreference: (level: string) => void
-} {
+/**
+ * 富输入用的模型偏好（默认模型与各模型的推理强度），跟启动期偏好共用一份 React Query 缓存
+ * （见 api/startup-preferences）。取值与写入逻辑在 agent-react 的输入框里，这里只提供数据。
+ */
+export function useInputModelPreferences(): InputModelPreferences {
   const queryClient = useQueryClient()
+  const { preferredModel, setPreferredModel } = usePreferredModel()
   const { data } = useQuery({
     ...startupPreferencesQueryOptions,
     select: (values) => values[MODEL_REASONING_LEVELS_KEY] ?? null,
   })
   const readLevels = () =>
-    queryClient.getQueryData<StartupPreferences>(startupPreferencesQueryKey)?.[
-      MODEL_REASONING_LEVELS_KEY
-    ] ?? null
+    queryClient.getQueryData<StartupPreferences>(startupPreferencesQueryKey)?.[MODEL_REASONING_LEVELS_KEY] ?? null
   const mutation = useMutation({
-    mutationFn: ({ modelId: nextModelId, level }: { modelId: string; level: string }) => {
+    mutationFn: ({ modelId, level }: { modelId: string; level: string }) => {
       const current = parseModelReasoningLevels(readLevels())
-      return setUserPreference(
-        MODEL_REASONING_LEVELS_KEY,
-        JSON.stringify({ ...current, [nextModelId]: level }),
-      )
+      return setUserPreference(MODEL_REASONING_LEVELS_KEY, JSON.stringify({ ...current, [modelId]: level }))
     },
-    onMutate: async ({ modelId: nextModelId, level }) => {
+    onMutate: async ({ modelId, level }) => {
       await queryClient.cancelQueries({ queryKey: startupPreferencesQueryKey })
       const previous = readLevels()
       setStartupPreferenceCache(
         queryClient,
         MODEL_REASONING_LEVELS_KEY,
-        JSON.stringify({ ...parseModelReasoningLevels(previous), [nextModelId]: level }),
+        JSON.stringify({ ...parseModelReasoningLevels(previous), [modelId]: level }),
       )
       return { previous }
     },
@@ -132,10 +115,12 @@ export function useReasoningLevelPreference(modelId: string): {
       void queryClient.invalidateQueries({ queryKey: startupPreferencesQueryKey })
     },
   })
-  const preferences = parseModelReasoningLevels(data)
+  const reasoningLevels = useMemo(() => parseModelReasoningLevels(data), [data])
   return {
-    reasoningLevelPreference: modelId ? preferences[modelId] ?? null : null,
-    setReasoningLevelPreference: (level) => {
+    preferredModel,
+    setPreferredModel,
+    reasoningLevels,
+    setReasoningLevel: (modelId, level) => {
       if (modelId) mutation.mutate({ modelId, level })
     },
   }

@@ -6,7 +6,8 @@
  * without a real backend connection.
  */
 import { useSessionState } from "@/agent"
-import { MessageList } from "@/agent/components/chat"
+import { MessageList } from "@blade-hq/agent-react/internal"
+import { ChatRuntimeEnvironment } from "@/agent/chat-host/chat-environment"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { MOCK_SESSION_ID, mockScenarioGroups, mockScenarios } from "../fixtures/chat-mock"
 import { playEvents, resetMockSession } from "../fixtures/mock-event-player"
@@ -125,12 +126,14 @@ export function ChatDevPage() {
       </header>
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        <MessageList
-          sessionId={MOCK_SESSION_ID}
-          messages={messages}
-          sessionStatus={sessionStatus}
-          onConfirmPlan={handleConfirmPlan}
-        />
+        <ChatRuntimeEnvironment>
+          <MessageList
+            sessionId={MOCK_SESSION_ID}
+            messages={messages}
+            sessionStatus={sessionStatus}
+            onConfirmPlan={handleConfirmPlan}
+          />
+        </ChatRuntimeEnvironment>
       </div>
     </div>
   )

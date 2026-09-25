@@ -30,6 +30,9 @@ const sidepanelReactTsx = existsSync(path.join(extensionDir, "src/sidepanel/Side
 const sidepanelChatAdapterTs = existsSync(path.join(extensionDir, "src/sidepanel/extension-chat-adapter.ts"))
   ? await readFile(path.join(extensionDir, "src/sidepanel/extension-chat-adapter.ts"), "utf8")
   : "";
+const sidepanelChatSurfaceTsx = existsSync(path.join(extensionDir, "src/sidepanel/chat-surface.tsx"))
+  ? await readFile(path.join(extensionDir, "src/sidepanel/chat-surface.tsx"), "utf8")
+  : "";
 const sidepanelMainTsx = existsSync(path.join(extensionDir, "src/sidepanel/main.tsx"))
   ? await readFile(path.join(extensionDir, "src/sidepanel/main.tsx"), "utf8")
   : "";
@@ -283,19 +286,24 @@ assert.match(
   "extension-safe BA client should persist browser extension session metadata for history listing",
 );
 assert.match(
-  sidepanelReactTsx,
-  /(?:@blade-hq\/agent-kit\/chat|#blade-agent-ui\/components\/chat)[\s\S]*ChatView|ChatView[\s\S]*(?:@blade-hq\/agent-kit\/chat|#blade-agent-ui\/components\/chat)/,
-  "sidepanel React shell should reuse the BA agent-kit ChatView instead of owning a separate chat surface",
+  sidepanelChatSurfaceTsx,
+  /ChatPanel[\s\S]*@blade-hq\/agent-react\/internal[\s\S]*@blade-hq\/agent-react\/rich-input/,
+  "sidepanel should reuse the agent-react chat panel and rich input instead of owning a separate chat surface",
 );
 assert.match(
   extensionPackageJson?.scripts?.build ?? "",
   /vite build/,
   "browser extension should have a Vite build that bundles the React sidepanel locally",
 );
-assert.ok(
-  extensionPackageJson?.dependencies?.["@blade-hq/agent-kit"] === "workspace:*" ||
-    /["']#blade-agent-ui["']:[\s\S]*web\/apps\/web\/src\/agent/.test(extensionViteConfig),
-  "browser extension should consume the local first-party agent UI source",
+assert.equal(
+  extensionPackageJson?.dependencies?.["@blade-hq/agent-react"],
+  "workspace:*",
+  "browser extension should consume the first-party agent-react package",
+);
+assert.doesNotMatch(
+  extensionViteConfig,
+  /#blade-agent-ui|apps\/web\/src/,
+  "browser extension must not alias into the built-in web app source",
 );
 assert.match(
   extensionViteConfig,
@@ -324,8 +332,8 @@ assert.match(
 );
 assert.match(
   sidepanelMainTsx,
-  /bootstrapBladeClient[\s\S]*BladeClientProvider[\s\S]*SidePanelApp/s,
-  "React sidepanel entry should bootstrap the BA client and render SidePanelApp inside BladeClientProvider",
+  /new BladeClient[\s\S]*ChatSurfaceProvider[\s\S]*SidePanelApp/s,
+  "React sidepanel entry should create the BA client and render SidePanelApp inside the chat surface provider",
 );
 assert.match(
   sidepanelMainTsx,
@@ -341,11 +349,6 @@ assert.match(
   sidepanelMainTsx,
   /\.\/sidepanel-app\.css/,
   "React sidepanel entry should import the sidepanel stylesheet that sources extension and BA chat classes",
-);
-assert.match(
-  await readFile(path.join(extensionDir, "src/sidepanel/sidepanel-app.css"), "utf8"),
-  /@source "\.\/\*\*\/\*\.\{ts,tsx\}"[\s\S]*@source "\.\.\/\.\.\/\.\.\/web\/(?:packages\/agent-kit\/src\/react|apps\/web\/src\/agent)"/,
-  "React sidepanel stylesheet should tell Tailwind to scan extension and first-party agent UI source files",
 );
 assert.match(
   await readFile(path.join(extensionDir, "src/sidepanel/sidepanel-app.css"), "utf8"),
@@ -374,21 +377,6 @@ assert.doesNotMatch(
 );
 assert.match(
   sidepanelReactTsx,
-  /useSessionStore[\s\S]*registerCreatedSession[\s\S]*setActiveSession/s,
-  "React sidepanel should register created/selected sessions into the BA agent-kit session store",
-);
-assert.match(
-  sidepanelReactTsx,
-  /const sessionState = useSessionStore\.getState\(\)[\s\S]*if \(!findCachedSession\(context\.sessionId\)\) \{[\s\S]*upsertKnownSession\(sessionFromGroupContext\(context\)\)/s,
-  "React sidepanel refresh should not overwrite live BA session status while AskUser is waiting for input",
-);
-assert.match(
-  sidepanelReactTsx,
-  /sessionState\.activeSessionId !== context\.sessionId[\s\S]*setActiveSession\(context\.sessionId\)/s,
-  "React sidepanel refresh should avoid repeatedly reactivating the same session during polling",
-);
-assert.match(
-  sidepanelReactTsx,
   /createBrowserExtensionSession[\s\S]*bindCurrentTab/s,
   "React sidepanel should bind the current assistant group after creating a browser extension session",
 );
@@ -404,8 +392,8 @@ assert.match(
 );
 assert.match(
   sidepanelReactTsx,
-  /sendFirstMessage[\s\S]*registerCreatedSession\(session,\s*"executing"\)[\s\S]*setActiveSession\(session\.id\)[\s\S]*sendBrowserExtensionMessage\(session\.id,\s*message/s,
-  "React sidepanel should register and activate the new BA session before sending the first browser-extension message",
+  /sendFirstMessage[\s\S]*setSessionId\(session\.id\)[\s\S]*sendBrowserExtensionMessage\(session\.id,\s*message/s,
+  "React sidepanel should switch to the new BA session before sending the first browser-extension message",
 );
 assert.doesNotMatch(
   sidepanelReactTsx,
@@ -613,7 +601,7 @@ assert.match(
 
 assert.match(
   sidepanelReactTsx,
-  /function PendingTabChat[\s\S]*ChatInput|ChatInput[\s\S]*function PendingTabChat/s,
+  /function PendingTabChat[\s\S]*ExtensionComposer/s,
   "pending tab chat should reuse the BA chat input surface so pre-session UI matches bound sessions",
 );
 assert.doesNotMatch(
@@ -633,8 +621,8 @@ assert.match(
 );
 assert.match(
   sidepanelReactTsx,
-  /<ChatView[\s\S]*sessionId=\{sessionId\}/,
-  "bound-session sidepanel chat should keep using the generic BA ChatView so UI, thinking, tools, and AskUser rendering stay unchanged",
+  /<ExtensionChat[\s\S]*sessionId=\{sessionId\}/,
+  "bound-session sidepanel chat should keep using the shared agent-react chat panel so UI, thinking, tools, and AskUser rendering stay unchanged",
 );
 assert.match(
   background,

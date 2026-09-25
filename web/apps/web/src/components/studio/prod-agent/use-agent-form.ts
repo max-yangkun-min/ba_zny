@@ -1,5 +1,5 @@
 import { useSkillIdFilter } from "@/agent/hooks/use-skills"
-import { visibleSkills } from "@/agent/lib/skill-visibility"
+import { visibleSkills } from "@blade-hq/agent-react/internal"
 import { type ProdAgentCatalogSolution, type ProdAgentRecord, skillsApi } from "@/agent"
 import { useRenderModeStore } from "@/stores/render-mode-store"
 import { useEffect, useState } from "react"

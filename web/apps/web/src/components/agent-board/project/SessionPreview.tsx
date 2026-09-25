@@ -8,7 +8,7 @@ import {
   useSessionState,
   useSessionStore,
 } from "@/agent"
-import type { ChatViewClassNames } from "@/agent/components/chat/customization"
+import type { ChatViewClassNames } from "@blade-hq/agent-react/internal"
 import type { AgentBoardProject, AgentBoardSession, BoardTask } from "@/components/agent-board/api/types"
 import { CenterPanel } from "@/components/layout/CenterPanel"
 import { SessionActionDialogs } from "@/components/layout/SessionActionDialogs"

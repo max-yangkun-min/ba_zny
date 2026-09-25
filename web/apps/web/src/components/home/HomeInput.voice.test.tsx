@@ -66,9 +66,10 @@ vi.mock("wouter", () => ({
 }))
 
 import { bootstrapBladeClient } from "../../agent/bootstrap"
+import { BladeClientProvider } from "../../agent/provider"
 import { HomeInput } from "./HomeInput"
 
-// HomeInput 里的连接器入口要经 getClient() 取客户端，先完成第一方装配。
+// HomeInput 里的连接器入口、语音要取客户端，先完成第一方装配。
 bootstrapBladeClient({ baseUrl: "http://localhost" })
 
 let container: HTMLDivElement
@@ -90,9 +91,11 @@ function renderInput() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   act(() => {
     root.render(
-      <QueryClientProvider client={queryClient}>
-        <HomeInput onSend={() => undefined} value="" onValueChange={() => {}} />
-      </QueryClientProvider>,
+      <BladeClientProvider>
+        <QueryClientProvider client={queryClient}>
+          <HomeInput onSend={() => undefined} value="" onValueChange={() => {}} />
+        </QueryClientProvider>
+      </BladeClientProvider>,
     )
   })
 }

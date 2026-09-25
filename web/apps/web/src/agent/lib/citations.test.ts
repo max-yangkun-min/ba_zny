@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { ToolCallInfo } from "../schemas/message"
-import { buildCitationsFromToolCalls } from "./citations"
+import { buildCitationsFromToolCalls } from "@blade-hq/agent-react/internal"
 
 function kbSearchCall(overrides: Partial<ToolCallInfo> & { hits?: unknown[] }): ToolCallInfo {
   const { hits, ...rest } = overrides

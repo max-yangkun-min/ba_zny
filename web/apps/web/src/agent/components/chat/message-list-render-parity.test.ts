@@ -6,7 +6,7 @@ import {
   withTurns,
 } from "@blade-hq/agent-client/internal"
 import { describe, expect, it } from "vitest"
-import { buildMessageListBlocks, snapshotMessageListRenderPlan } from "./message-list-blocks"
+import { buildMessageListBlocks, snapshotMessageListRenderPlan } from "@blade-hq/agent-react/internal"
 
 describe("流式与历史加载渲染等价", () => {
   it("setTurns 与 upsertTurn/applyTurnPatch 生成相同消息和 render plan", () => {

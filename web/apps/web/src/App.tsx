@@ -163,8 +163,7 @@ export function App() {
 
   return (
     <BrandingThemeProvider>
-      {/* 连接器面板里的「连接电脑 / 添加连接器」需要宿主的路由和设置弹窗：面板本身
-          在 agent/ 里，扩展也编译同一份代码但既没有这些路由也没有这个弹窗。挂在这里，
+      {/* 连接器面板里的「连接电脑 / 添加连接器」需要宿主的路由和设置弹窗：挂在这里，
           首页、对话页、移动端共用同一套动作。 */}
       <ConnectorActionsProvider value={connectorActions}>
         {/* 挂在路由外层,分享页等所有入口都能提示换用 Chrome / Edge */}

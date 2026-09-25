@@ -18,23 +18,24 @@ export type { ReplayMismatchPromptProps } from "./components/ReplayMismatchPromp
 
 // ============================== 聊天界面 ==============================
 export { ChatView } from "./components/ChatView"
+export type { ChatViewProps } from "./components/ChatView"
 export type {
   AskUserQuestionRendererProps,
   AssistantTextRendererProps,
   ChatViewClassNames,
-  ChatViewProps,
   ChatViewRenderers,
   ChatViewSlots,
-  FollowupInteractionEvent,
   PlanUpdateRendererProps,
+  ToolCallRenderer,
+  ToolRendererProps,
   UserMessageRendererProps,
-} from "./components/ChatView"
-export type { ToolCallRenderer } from "./components/ToolCallBlock"
-export type { AskUserQuestionData } from "./components/AskUserQuestionBlock"
+} from "./chat/customization"
+export type { FollowupInteractionEvent } from "./chat/followup-interaction"
+export type { AskUserQuestionData } from "./chat/AskUserQuestionBlock"
 export type { PlanStepStatus, PlanUpdateData } from "./components/PlanUpdateBlock"
 export type { LlmChatHandle } from "./components/LlmChat"
 export type { ChatCompletionTool, LlmChatOptions, LlmToolCall } from "./hooks/use-llm-chat"
 
 // ============================== Markdown ==============================
-export { MarkdownContent } from "./components/MarkdownContent"
-export type { MarkdownContentProps } from "./components/MarkdownContent"
+export { MarkdownContent } from "./chat/markdown/MarkdownContent"
+export type { MarkdownContentProps } from "./chat/markdown/MarkdownContent"

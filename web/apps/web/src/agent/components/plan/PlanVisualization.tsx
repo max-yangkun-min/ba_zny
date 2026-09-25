@@ -2,12 +2,12 @@ import { BookOpen, GitBranch, Search } from "lucide-react"
 import { useMemo, useRef, useState } from "react"
 import { cn } from "@/lib/utils"
 import type { ChatMessage } from "../../schemas/message"
-import { AskUserQuestionBlock, type AskUserAnswerData } from "../chat/AskUserQuestionBlock"
-import { parsePlanMessages } from "./parse-plan-messages"
+import { AskUserQuestionBlock, type AskUserAnswerData } from "@blade-hq/agent-react/internal"
+import { parsePlanMessages } from "@blade-hq/agent-react/internal"
 import { PlanTree } from "./phases/PlanTree"
 import { SkillAnalysis } from "./phases/SkillAnalysis"
 import { SkillDiscovery } from "./phases/SkillDiscovery"
-import type { Phase, PlanData, SkillCatalogItem } from "./types"
+import type { Phase, PlanData, SkillCatalogItem } from "@blade-hq/agent-react/internal"
 
 interface Props {
   messages: ChatMessage[]

@@ -6,7 +6,7 @@
  */
 
 import type { TurnProjection } from "../../../schemas/projection"
-import { formatToolName } from "../display-utils"
+import { formatToolName } from "@blade-hq/agent-react/internal"
 
 export type WaterfallLane = "input" | "model" | "tool"
 

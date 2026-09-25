@@ -1,7 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode } from "react"
 import { type Card, CardJSON, cardRegistry } from "../../lib/card-registry"
 import { useUiStore } from "../../stores/ui-store"
-import { useCardContext } from "./CardContext"
+import { useCardContext } from "@blade-hq/agent-react/internal"
 import { CardErrorState, CardLoadingState, CardWarningState } from "./CardStates"
 
 interface Props {

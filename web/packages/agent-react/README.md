@@ -283,8 +283,10 @@ models.filter((m) => m.serviceModelId)
 单独渲染一段智能体消息 Markdown（含代码复制按钮、XSS 消毒；HTML 经 sanitize 白名单处理，不接受任意 raw HTML）：
 
 ```tsx
-<MarkdownContent content={markdownText} />
+<MarkdownContent>{markdownText}</MarkdownContent>
 ```
+
+传 `sessionId` 时，正文里相对路径的图片按该会话工作区里的文件解析：
 
 ```tsx
 <MarkdownContent sessionId={sessionId}>{markdownText}</MarkdownContent>
@@ -312,17 +314,17 @@ SDK 的 ChatView / `<blade-chat>` 不内置模型选择器（默认用后端配�
 blade-chat { --primary: 262 83% 58%; height: 640px; }
 ```
 
-3. **classNames props**（React）：`ChatView` 的 `classNames` 把自定义 class（含你自己构建的 Tailwind 工具类）挂到各个区块上，见 `ChatViewClassNames`。SDK 内部用 `cn`（clsx + tailwind-merge）拼接，你传的类在最后一个参数，所以 `classNames={{ chatInput: "p-0" }}` 会直接盖掉组件内部的 `py-3`，与 CSS 加载顺序无关：
+3. **classNames props**（React）：`ChatView` 的 `classNames` 把自定义 class（含你自己构建的 Tailwind 工具类）挂到各个区块上，见 `ChatViewClassNames`。SDK 内部用 `cn`（clsx + tailwind-merge）拼接，你传的类在最后一个参数，所以 `classNames={{ chatInputRoot: "p-0" }}` 会直接盖掉组件内部的内边距，与 CSS 加载顺序无关：
 
 ```tsx
 <ChatView
   sessionId={id}
   classNames={{
     root: "h-[640px] rounded-2xl border",
-    userBubble: "bg-sky-100 text-sky-900",
+    userMessage: "[&_.blade-chat-user-bubble]:bg-sky-100",
     assistantText: "text-[15px] leading-7",
-    chatInput: "px-2",
-    inputInner: "bg-white shadow-sm",
+    chatInputRoot: "px-2",
+    chatInputInner: "max-w-4xl",
   }}
 />
 ```
@@ -345,38 +347,26 @@ blade-chat::part(input-toolbar) { gap: 12px; }
 
 ### classNames 覆盖哪些区块
 
-区块与锚点一一对应（键名 = 锚点名去掉 `blade-chat-` 前缀）：
+`classNames` 是便利功能，键名跟随组件结构，不冻结；需要稳定抓手时用下面的锚点类名或 `part`。
 
-| `classNames` 键 | 锚点 | 落点 |
-| --- | --- | --- |
-| `root` | `.blade-chat` | 聊天根容器 |
-| `banner` | `.blade-chat-banner` | 连接状态条 |
-| `errorBar` | `.blade-chat-error-bar` | 顶部出错条 |
-| `messageList` | `.blade-chat-messages` | 消息区 |
-| `messagesScroll` | `.blade-chat-messages-scroll` | 消息区滚动内容（内边距） |
-| `messagesContent` | `.blade-chat-messages-content` | 消息内容列（居中、最大宽度） |
-| `empty` | `.blade-chat-empty` | 空状态 |
-| `scrollToBottom` | `.blade-chat-scroll-bottom` | 「滚动到底部」按钮 |
-| `userMessage` | `.blade-chat-user-row` | 用户消息行 |
-| `userBubble` | `.blade-chat-user-bubble` | 用户气泡 |
-| `fileCard` | `.blade-chat-file-card` | 消息里的文件附件 |
-| `errorMessage` | `.blade-chat-error-row` | 消息流里的出错块 |
-| `assistantTurn` | `.blade-chat-assistant-turn` | 一轮助手回复 |
-| `thinking` | `.blade-chat-thinking` | 思考过程 |
-| `assistantText` | `.blade-chat-assistant-text` | 助手正文 |
-| `memoryRefs` | `.blade-chat-memory-refs` | 记忆引用 |
-| `toolRow` | `.blade-chat-tool-row` | 执行过程里的工具行（智能体模式下工具调用都走这条路径） |
-| `agentLoop` | `.blade-chat-agent-loop` | 子智能体行 |
-| `askCard` | `.blade-chat-ask-card` | 提问卡 |
-| `askOption` | `.blade-chat-ask-option` | 提问卡的每个选项 |
-| `planPanel` | `.blade-chat-plan` | 输入框上方的计划面板 |
-| `queuePanel` | `.blade-chat-queue` | 会话队列面板 |
-| `followup` | `.blade-chat-followup` | 本轮小结与跟进区 |
-| `followupAction` | `.blade-chat-followup-action` | 跟进建议按钮 |
-| `chatInput` | `.blade-chat-input` | 输入区外层 |
-| `inputInner` | `.blade-chat-input-inner` | 输入框卡片（边框、圆角、底色） |
-| `textarea` | `.blade-chat-textarea` | 输入框 |
-| `inputToolbar` | `.blade-chat-input-toolbar` | 输入框右侧按钮组 |
+| `classNames` 键 | 落点（锚点） |
+| --- | --- |
+| `root` | 聊天根容器（`.blade-chat`） |
+| `viewerBanner` | 查看分享会话时的只读提示条 |
+| `messageListRoot` | 消息区（`.blade-chat-messages`） |
+| `messageListViewport` | 消息区滚动内容，管内边距（`.blade-chat-messages-scroll`） |
+| `messageListContent` | 消息内容列，管居中与最大宽度（`.blade-chat-messages-content`） |
+| `messageListInner` | 内容列里逐轮排列的容器，管轮次间距 |
+| `emptyState` | 空状态（`.blade-chat-empty`） |
+| `userMessage` | 用户消息行（`.blade-chat-user-row`） |
+| `errorMessage` | 消息流里的出错块（`.blade-chat-error-row`） |
+| `assistantTurn` | 一轮助手回复（`.blade-chat-assistant-turn`） |
+| `assistantText` | 助手正文（`.blade-chat-assistant-text`） |
+| `toolCall` | 执行过程里的工具行与子智能体行（`.blade-chat-tool-row`、`.blade-chat-agent-loop`） |
+| `chatInputRoot` | 输入区外层（`.blade-chat-input`） |
+| `chatInputInner` | 输入框、计划面板与队列面板共用的内容宽度 |
+| `queuePanelRoot` | 会话队列面板（`.blade-chat-queue`）；改输入区左右内边距时在这里同步 `--blade-chat-queue-gutter` |
+| `skillStatusBarRoot`、`skillStatusBarInner` | 富输入菜单里的技能状态条（第一方内置 Web 用） |
 
 同一批锚点也是普通 CSS 的抓手：锚点只负责「可被选中」，视觉规则不在它身上，所以对你的锚点写 `.blade-chat-user-bubble { ... }` 不会被 SDK 的样式盖掉（SDK 的规则都在 `@layer components` / `@layer blade-chat-overrides`，Tailwind 工具类在 `@layer utilities`，你的样式不分层，按 CSS 层序本来就赢）。
 
@@ -389,7 +379,7 @@ blade-chat::part(input-toolbar) { gap: 12px; }
 | 聊天根容器 | `.blade-chat` |
 | 登录引导 / 连接状态条 / 出错条 / 回放条 | `.blade-chat-login`、`.blade-chat-banner`、`.blade-chat-error-bar`、`.blade-chat-replay-bar` |
 | 消息区 | `.blade-chat-messages`、`.blade-chat-messages-scroll`、`.blade-chat-messages-content`、`.blade-chat-empty`、`.blade-chat-scroll-bottom`、`.blade-chat-scroll-bottom-label` |
-| 用户消息 | `.blade-chat-user-row`、`.blade-chat-user-col`、`.blade-chat-user-bubble`、`.blade-chat-file-card`（+ `-icon` / `-name`） |
+| 用户消息 | `.blade-chat-user-row`、`.blade-chat-user-col`、`.blade-chat-user-bubble`、`.blade-chat-file-card` |
 | 助手回复 | `.blade-chat-assistant-turn`、`.blade-chat-assistant-text`、`.blade-chat-thinking`、`.blade-chat-memory-refs`、`.blade-chat-render-error` |
 | 工具调用 | `.blade-chat-tool-row`（执行过程里的工具行）、`.blade-chat-agent-loop`（子智能体行） |
 | 提问卡 | `.blade-chat-ask-card`、`.blade-chat-ask-option` |
@@ -397,8 +387,8 @@ blade-chat::part(input-toolbar) { gap: 12px; }
 | 跟进区 | `.blade-chat-followup`、`.blade-chat-followup-action` |
 | 输入区 | `.blade-chat-input`、`.blade-chat-input-inner`、`.blade-chat-textarea`、`.blade-chat-input-toolbar` |
 | 上下文卡片 | `.blade-chat-context-card`、`.blade-chat-context-summary`、`.blade-chat-context-icon`、`.blade-chat-context-copy`、`.blade-chat-context-title`、`.blade-chat-context-status`、`.blade-chat-context-chevron`、`.blade-chat-context-detail`、`.blade-chat-context-group-items` |
-| Markdown 与代码块 | `.blade-chat-markdown`、`.blade-chat-prose`、`.blade-chat-codeblock`、`.blade-chat-codeblock-header`、`.blade-chat-codeblock-body` |
-| 其他 | `.blade-chat-host`（`<blade-chat>` 内的挂载点）、`.blade-chat-advanced`、`.blade-chat-mcp-app`、`.blade-chat-error-row`、`.blade-chat-error-block` |
+| Markdown 与代码块 | `.blade-chat-markdown`、`.blade-chat-prose`、`.blade-chat-table-wrapper`、`.blade-chat-codeblock`、`.blade-chat-codeblock-header`、`.blade-chat-codeblock-body` |
+| 其他 | `.blade-chat-host`（`<blade-chat>` 内的挂载点）、`.blade-chat-advanced`、`.blade-chat-mcp-app`、`.blade-chat-error-row` |
 
 ### part 清单（`<blade-chat>` 的 Shadow DOM 专用）
 
@@ -458,6 +448,7 @@ blade-chat::part(input-toolbar) { gap: 12px; }
 ```
 
 - `toolCall`：`(toolCall: ToolCallInfo) => ReactNode | null`，见 `ToolCallRenderer`。
+- `tool`：按工具名替换工具行展开后的详情，形如 `{ my_tool: MyToolDetail }`；组件拿到 `ToolRendererProps`（`toolCall`、`sessionId`），工具行本身（名称、状态、耗时）仍由 SDK 渲染。
 - `userMessage`：`UserMessageRendererProps`——只替换用户消息气泡，消息行（`.blade-chat-user-row`）与图片/文件附件仍由 SDK 渲染；消息顶置依赖那个行容器，替换掉它新消息就不会被顶到视口顶部。
 - `assistantText`：`AssistantTextRendererProps`——只替换助手正文，思考块、工具卡、附件照旧。
 - `askUserQuestion`：`AskUserQuestionRendererProps`——`data` 是 `AskUserQuestionData`，`onAnswer` 与默认卡片同一个回调契约；照常作答才算完成这次提问。**提问工具优先走这个渲染器**，只有没配它时才回落到 `toolCall`（避免 `toolCall` 先拿到提问、而它没有作答回调）。
@@ -471,11 +462,12 @@ blade-chat::part(input-toolbar) { gap: 12px; }
 
 - `@blade-hq/agent-react/internal`：内置 Web 与浏览器插件用的聊天内部块、判定逻辑和连接器组件。
 - `@blade-hq/agent-react/rich-input`：富输入（Tiptap 编辑器、提及、`/` 菜单、语音、模型选择）。
+- `@blade-hq/agent-react/chat.css`：聊天正文的 Markdown 排版与动画，给自己编译 Tailwind 的第一方宿主（内置 Web、浏览器插件）引入；`style.full.css` 与 `blade-agent.js` 已经包含它。
 
-两者都随包发布，但**不属于公开面**：不写进本文档与 `public-api.md`，版本之间可以随时改动或删除。
+三者都随包发布，但**不属于公开面**：不写进本文档与 `public-api.md`，版本之间可以随时改动或删除。
 
 ## 附录：公开声明
 
-完整签名见 [public-api.md](./public-api.md)。本包公开声明：`BladeProvider`、`BladeProviderProps`、`BladeHost`、`HostAttachment`、`HostCatalogItem`、`useBladeClient`、`useAgentSession`、`UseAgentSessionOptions`、`UseAgentSessionResult`、`useReplay`、`UseReplayResult`、`ReplayMismatch`、`ReplayBar`、`ReplayBarProps`、`ReplayMismatchPrompt`、`ReplayMismatchPromptProps`、`ChatView`、`ChatViewProps`、`ChatViewClassNames`、`ChatViewRenderers`、`ChatViewSlots`、`UserMessageRendererProps`、`AssistantTextRendererProps`、`AskUserQuestionRendererProps`、`AskUserQuestionData`、`PlanUpdateRendererProps`、`PlanUpdateData`、`PlanStepStatus`、`ToolCallRenderer`、`FollowupInteractionEvent`、`LlmChatHandle`、`LlmChatOptions`、`ChatCompletionTool`、`LlmToolCall`、`MarkdownContent`、`MarkdownContentProps`。
+完整签名见 [public-api.md](./public-api.md)。本包公开声明：`BladeProvider`、`BladeProviderProps`、`BladeHost`、`HostAttachment`、`HostCatalogItem`、`useBladeClient`、`useAgentSession`、`UseAgentSessionOptions`、`UseAgentSessionResult`、`useReplay`、`UseReplayResult`、`ReplayMismatch`、`ReplayBar`、`ReplayBarProps`、`ReplayMismatchPrompt`、`ReplayMismatchPromptProps`、`ChatView`、`ChatViewProps`、`ChatViewClassNames`、`ChatViewRenderers`、`ChatViewSlots`、`UserMessageRendererProps`、`AssistantTextRendererProps`、`AskUserQuestionRendererProps`、`AskUserQuestionData`、`PlanUpdateRendererProps`、`PlanUpdateData`、`PlanStepStatus`、`ToolCallRenderer`、`ToolRendererProps`、`FollowupInteractionEvent`、`LlmChatHandle`、`LlmChatOptions`、`ChatCompletionTool`、`LlmToolCall`、`MarkdownContent`、`MarkdownContentProps`。
 
 `@blade-hq/agent-client` 不再从本包转出，`BladeClient`、`AgentSession` 等直接从 `@blade-hq/agent-client` import。

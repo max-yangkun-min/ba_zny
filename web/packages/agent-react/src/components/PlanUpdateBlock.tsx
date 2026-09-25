@@ -2,7 +2,7 @@ import type { ChatMessage, ToolCallInfo } from "@blade-hq/agent-client"
 import { Check, ChevronDown, Circle, CircleDot, ListChecks, Loader2 } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { cn } from "../lib/utils"
-import { formatToolName } from "./display-utils"
+import { formatToolName } from "../chat/display-utils"
 
 export type PlanStepStatus = "pending" | "in_progress" | "completed"
 
@@ -224,53 +224,5 @@ export function PlanUpdateBlock({
         </div>
       </div>
     </section>
-  )
-}
-
-export function CurrentPlanPanel({
-  messages,
-  running = false,
-  revealRevision = 0,
-  sessionId,
-  className,
-}: {
-  messages: ChatMessage[]
-  running?: boolean
-  /** 仅实时成功的 update_plan 递增；历史 hydration 不得改变。 */
-  revealRevision?: number
-  sessionId?: string
-  className?: string
-}) {
-  const { current, updating } = getPlanUpdateDisplayState(messages)
-  const revealBaselinesRef = useRef(new Map([[sessionId, revealRevision]]))
-  const autoReveal =
-    (revealBaselinesRef.current.get(sessionId) ?? 0) !== revealRevision
-
-  useEffect(() => {
-    // 会话实例可能先于它的状态快照公开；尚无计划时不能提前消费该会话在
-    // bootstrap 窗口收到的展开信号。
-    if (!current) return
-    revealBaselinesRef.current.set(sessionId, revealRevision)
-  }, [current, revealRevision, sessionId])
-
-  if (!current && !updating) return null
-
-  return (
-    <div part="plan" className={cn("blade-chat-plan mx-auto w-full max-w-[748px] px-4", className)}>
-      {updating ? (
-        <div className="mb-2 flex items-center gap-2 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">
-          <Loader2 size={14} className="shrink-0 animate-spin" />
-          <span>正在更新任务进度…</span>
-        </div>
-      ) : null}
-      {current ? (
-        <PlanUpdateBlock
-          key={sessionId ?? "current-session"}
-          toolCall={current}
-          running={running}
-          autoReveal={autoReveal}
-        />
-      ) : null}
-    </div>
   )
 }

@@ -9,7 +9,6 @@ import {
 import { setSessionAuthedUrlBuilder } from "./runtime/session-effects"
 import { sessionRegistry } from "./runtime/session-registry"
 import { bridgeSocketEvents } from "./sockets/event-bridge"
-import { useAnswerCallbackStore } from "./stores/answer-callback-store"
 import { useAuthStore } from "./stores/auth-store"
 import { useBackgroundStore } from "./stores/background-store"
 import { useCardStateStore } from "./stores/card-state-store"
@@ -29,7 +28,6 @@ let detachHostBridgeListener: (() => void) | null = null
 let detachSocketReplacedListener: (() => void) | null = null
 
 const stores = {
-  answerCallback: useAnswerCallbackStore,
   auth: useAuthStore,
   background: useBackgroundStore,
   cardState: useCardStateStore,

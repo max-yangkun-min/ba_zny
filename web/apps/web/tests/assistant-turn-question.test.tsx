@@ -2,11 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 
-import {
-  AssistantTurnBlock,
-  collectTurnMessages,
-  getPersistentAskUserQuestions,
-} from "../src/agent/components/chat/AssistantTurnBlock"
+import { AssistantTurnBlock, collectTurnMessages, getPersistentAskUserQuestions } from "@blade-hq/agent-react/internal"
 import type { ChatMessage, ToolCallInfo } from "../src/agent/schemas/message"
 
 function makeQuestion(status: ToolCallInfo["status"]): ChatMessage {

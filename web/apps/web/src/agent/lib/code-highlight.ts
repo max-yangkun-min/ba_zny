@@ -1,77 +1,15 @@
 import { useEffect, useMemo, useState } from "react"
+import {
+  getCodeLanguageFromFilename,
+  normalizeCodeLanguage,
+  type SupportedCodeLanguage,
+} from "@blade-hq/agent-react/internal"
+
+// 语言名与扩展名的映射只有一份（agent-react），这里只负责 shiki 高亮本身。
+export { getCodeLanguageFromFilename, normalizeCodeLanguage, type SupportedCodeLanguage }
 
 const DARK_THEME = "github-dark-default"
 const LIGHT_THEME = "github-light-default"
-
-const SUPPORTED_LANGUAGES = [
-  "python",
-  "javascript",
-  "typescript",
-  "tsx",
-  "jsx",
-  "yaml",
-  "markdown",
-  "bash",
-  "json",
-  "go",
-  "rust",
-  "css",
-  "html",
-] as const
-
-export type SupportedCodeLanguage = (typeof SUPPORTED_LANGUAGES)[number]
-
-const LANGUAGE_ALIASES: Record<string, SupportedCodeLanguage> = {
-  bash: "bash",
-  css: "css",
-  go: "go",
-  golang: "go",
-  htm: "html",
-  html: "html",
-  javascript: "javascript",
-  js: "javascript",
-  json: "json",
-  jsonc: "json",
-  jsx: "jsx",
-  markdown: "markdown",
-  md: "markdown",
-  py: "python",
-  python: "python",
-  rs: "rust",
-  rust: "rust",
-  scss: "css",
-  sh: "bash",
-  shell: "bash",
-  ts: "typescript",
-  tsx: "tsx",
-  typescript: "typescript",
-  yaml: "yaml",
-  yml: "yaml",
-  zsh: "bash",
-}
-
-const FILE_EXTENSION_ALIASES: Record<string, SupportedCodeLanguage> = {
-  ".bash": "bash",
-  ".css": "css",
-  ".go": "go",
-  ".htm": "html",
-  ".html": "html",
-  ".js": "javascript",
-  ".json": "json",
-  ".jsonc": "json",
-  ".jsx": "jsx",
-  ".md": "markdown",
-  ".mdx": "markdown",
-  ".py": "python",
-  ".rs": "rust",
-  ".scss": "css",
-  ".sh": "bash",
-  ".ts": "typescript",
-  ".tsx": "tsx",
-  ".yaml": "yaml",
-  ".yml": "yaml",
-  ".zsh": "bash",
-}
 
 type CodeHighlighter = {
   codeToHtml: (
@@ -88,21 +26,6 @@ let highlighterPromise: Promise<CodeHighlighter> | null = null
 
 const CACHE_MAX_SIZE = 200
 const highlightCache = new Map<string, Promise<string | null>>()
-
-export function normalizeCodeLanguage(language?: string | null): SupportedCodeLanguage | null {
-  if (!language) return null
-
-  return LANGUAGE_ALIASES[language.trim().toLowerCase()] ?? null
-}
-
-export function getCodeLanguageFromFilename(filePath?: string | null): SupportedCodeLanguage | null {
-  if (!filePath) return null
-
-  const dotIndex = filePath.lastIndexOf(".")
-  if (dotIndex < 0) return null
-
-  return FILE_EXTENSION_ALIASES[filePath.slice(dotIndex).toLowerCase()] ?? null
-}
 
 export function useHighlightedCodeHtml(code: string, language?: string | null) {
   const normalizedLanguage = useMemo(() => normalizeCodeLanguage(language), [language])

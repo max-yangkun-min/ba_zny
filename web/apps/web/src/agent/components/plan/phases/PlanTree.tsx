@@ -7,7 +7,7 @@ import {
 } from "lucide-react"
 import { useCallback, useMemo, useState } from "react"
 import { cn } from "@/lib/utils"
-import type { PlanNode } from "../types"
+import type { PlanNode } from "@blade-hq/agent-react/internal"
 import { PlanMindMap } from "./PlanMindMap"
 import { PlanStatusIcon } from "./PlanStatusIcon"
 

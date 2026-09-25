@@ -52,11 +52,8 @@
  * blade-chat-context-title
  * blade-chat-empty
  * blade-chat-error-bar
- * blade-chat-error-block
  * blade-chat-error-row
  * blade-chat-file-card
- * blade-chat-file-card-icon
- * blade-chat-file-card-name
  * blade-chat-followup
  * blade-chat-followup-action
  * blade-chat-host
@@ -171,17 +168,6 @@
     }
   }
 
-  /* 滚动内容的内边距。左右按上面的 gutter 变量走，宿主没装 Tailwind 时消息也不会贴边；
-   * 底部那份补白是消息顶置功能的 spacer（--blade-chat-pin-spacer 由组件写行内变量）。 */
-  .blade-chat-messages-scroll {
-    padding: calc(var(--blade-chat-gutter) * 1.4) var(--blade-chat-gutter)
-      calc(var(--blade-chat-gutter) * 1.1 + var(--blade-chat-pin-spacer, 0px));
-  }
-
-  /* 轮次之间的间距用容器宽度算（见 .blade-chat 的说明），挂在内层容器上。 */
-  .blade-chat-messages-content > div {
-    gap: var(--blade-chat-turn-gap);
-  }
 
   .blade-chat-empty {
     display: flex;
@@ -245,6 +231,18 @@
 }
 
 @layer blade-chat-overrides {
+  /* 消息区的留白与轮次间距按容器宽度伸缩（见 .blade-chat 的说明）。消息列表组件上还带着内置 Web
+   * 用的 px-* / gap-* 工具类，这两条必须压过它们，所以归 blade-chat-overrides；
+   * 底部那份补白是消息顶置功能的 spacer（--blade-chat-pin-spacer）。 */
+  .blade-chat-messages-scroll {
+    padding: calc(var(--blade-chat-gutter) * 1.4) var(--blade-chat-gutter)
+      calc(var(--blade-chat-gutter) * 1.1 + var(--blade-chat-pin-spacer, 0px));
+  }
+
+  .blade-chat-messages-content > div {
+    gap: var(--blade-chat-turn-gap);
+  }
+
   /* ------------------------------------------------- 窄容器与移动端的手感 */
   /* 需要跳变而非连续伸缩的值才用 @container：窄容器里 72% 只剩 250px 左右，
    * 一句话就折三行。这条必须压过组件上的 max-w-[72%]，所以归 blade-chat-overrides。 */

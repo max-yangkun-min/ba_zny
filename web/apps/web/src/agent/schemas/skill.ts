@@ -22,20 +22,8 @@ export interface SkillSearchResult {
   installed: boolean
 }
 
-type SkillDisplayTarget = {
-  skill_id?: string | null
-  display_name?: string | null
-  skillId?: string | null
-  displayName?: string | null
-}
-
-export function skillDisplayName(skill: SkillDisplayTarget): string {
-  const displayName = (skill.display_name ?? skill.displayName ?? "").trim()
-  if (displayName) {
-    return displayName
-  }
-  return (skill.skill_id ?? skill.skillId ?? "").trim()
-}
+// 展示名规则只有一份（agent-react），输入框的技能菜单与内置 Web 页面共用
+export { skillDisplayName } from "@blade-hq/agent-react/internal"
 
 export interface SkillStats {
   loaded_skill_count: number

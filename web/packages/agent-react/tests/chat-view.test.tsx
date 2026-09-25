@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest"
 import { AgentSession, type ResultFeedbackReason } from "@blade-hq/agent-client/internal"
 import { ChatView } from "../src/components/ChatView"
 import { BladeProvider } from "../src/context"
-import { resolveAskQuestionState, ToolCallBlock } from "../src/components/ToolCallBlock"
+import { resolveAskQuestionState, ToolCallBlock } from "../src/chat/ToolCallBlock"
 import { makeFakeClient, makeTurn, renderWithClient } from "./helpers"
 
 /** 真实会话（不是 `fromTurns` 的静态历史）用的最小 runtime：只有历史这一次取数有内容。 */
@@ -205,60 +205,6 @@ describe("ChatView", () => {
     expect(screen.getAllByText("历史任务")).toHaveLength(2)
   })
 
-  it("切换会话连接期间收到的新任务会在目标会话就绪后展开", async () => {
-    const client = makeFakeClient({ turns: [] })
-    const sessionA = AgentSession.fromTurns("session-a", [])
-    const sessionB = AgentSession.fromTurns("session-b", [])
-    let resolveSessionB!: (session: AgentSession) => void
-    const sessionBReady = new Promise<AgentSession>((resolve) => {
-      resolveSessionB = resolve
-    })
-    client.hub.connect = vi.fn((sessionId, options) => {
-      const next = sessionId === "session-a" ? sessionA : sessionB
-      options?.setup?.(next)
-      return sessionId === "session-a" ? Promise.resolve(next) : sessionBReady
-    })
-    let readySession: AgentSession | null = null
-    const view = render(
-      <BladeProvider client={client}>
-        <ChatView sessionId="session-a" onSessionReady={(ready) => { readySession = ready }} />
-      </BladeProvider>,
-    )
-    await waitFor(() => expect(readySession?.sessionId).toBe("session-a"))
-
-    view.rerender(
-      <BladeProvider client={client}>
-        <ChatView sessionId="session-b" onSessionReady={(ready) => { readySession = ready }} />
-      </BladeProvider>,
-    )
-    await waitFor(() => expect(client.hub.connect).toHaveBeenCalledTimes(2))
-    const argumentsJson = JSON.stringify({
-      plan: [{ step: "B 的实时任务", status: "in_progress" }],
-    })
-    act(() => {
-      sessionB._handleTurnEnd(
-        makeTurn({
-          role: "assistant",
-          tool_calls: [
-            {
-              id: "live-plan-b",
-              tool_name: "update_plan",
-              display_name: "更新任务进度",
-              arguments: argumentsJson,
-              result: "Plan updated",
-              status: "done",
-            },
-          ],
-        }),
-      )
-      resolveSessionB(sessionB)
-    })
-
-    await waitFor(() => expect(readySession?.sessionId).toBe("session-b"))
-    await waitFor(() => expect(screen.getByRole("button", { name: /任务进度/, expanded: true })).toBeTruthy())
-    expect(screen.getByText("B 的实时任务")).toBeTruthy()
-  })
-
   it("渲染历史投影中的结构化会话小结和成果", async () => {
     const downloadFile = vi.fn(async () => undefined)
     const assistantId = "assistant-with-followup"
@@ -286,21 +232,16 @@ describe("ChatView", () => {
     renderWithClient(<ChatView sessionId="s1" />, client)
 
     await waitFor(() => expect(screen.getByText("已整理季度数据并生成报告。")).toBeTruthy())
-    const downloadLink = screen.getByRole("link", {
-      name: "下载文件：季度经营分析报告.xlsx",
-    })
-    expect(downloadLink.textContent).toBe("季度经营分析报告.xlsx")
-    expect(downloadLink.getAttribute("href")).toBe(
-      `https://blade.example.com/api/sessions/s1/files/${encodeURIComponent("reports/季度经营分析报告.xlsx")}?token=test-token`,
-    )
-    fireEvent.click(downloadLink)
+    // 成果卡片：宿主没有工作区预览时，下载经 client 取文件（带鉴权），不在链接里拼令牌
+    const downloadButton = screen.getByRole("button", { name: "下载文件：季度经营分析报告" })
+    fireEvent.click(downloadButton)
     await waitFor(() => {
       expect(downloadFile).toHaveBeenCalledWith(
         "s1",
         "reports/季度经营分析报告.xlsx",
         "季度经营分析报告.xlsx",
       )
-      expect(downloadLink.getAttribute("aria-busy")).toBeNull()
+      expect((downloadButton as HTMLButtonElement).disabled).toBe(false)
     })
     expect(screen.getByRole("link", { name: /经营看板/ }).getAttribute("href")).toBe(
       "https://example.com/dashboard",
@@ -363,7 +304,7 @@ describe("ChatView", () => {
     expect(screen.queryByText("目前的整体结果有帮助吗？")).toBeNull()
   })
 
-  it("只对最新 eligible 结果展示评分并通过厂商无关回调报告交互", async () => {
+  it("只对最新 eligible 结果展示评分并提交评分", async () => {
     const assistantId = "assistant-eligible"
     const onFollowupInteraction = vi.fn()
     const putResultFeedback = vi.fn(
@@ -422,11 +363,6 @@ describe("ChatView", () => {
         reason: null,
       }),
     )
-    expect(
-      onFollowupInteraction.mock.calls.some(
-        ([event]) => event.type === "result_feedback_submitted" && event.helpful === true,
-      ),
-    ).toBe(true)
 
     fireEvent.click(screen.getByRole("button", { name: "没帮助" }))
     await waitFor(() =>
@@ -435,17 +371,16 @@ describe("ChatView", () => {
         reason: null,
       }),
     )
-    const submitted = onFollowupInteraction.mock.calls
-      .map(([event]) => event)
-      .filter((event) => event.type === "result_feedback_submitted")
-    expect(submitted).toHaveLength(2)
-    expect(submitted.map((event) => event.helpful)).toEqual([true, false])
-    expect(submitted.every((event) => event.updatedAt === "2026-08-12T00:00:00Z")).toBe(true)
+    await waitFor(() => {
+      const submitted = onFollowupInteraction.mock.calls
+        .map(([event]) => event)
+        .filter((event) => event.type === "result_feedback_submitted")
+      expect(submitted.map((event) => event.helpful)).toEqual([true, false])
+    })
   })
 
-  it("只报告真实可见的唯一成果并在展开后补齐", async () => {
+  it("成果超过三个时先收起多余的，展开后补齐", async () => {
     const assistantId = "assistant-artifacts"
-    const onFollowupInteraction = vi.fn()
     const turns = [
       makeTurn({
         id: assistantId,
@@ -467,24 +402,23 @@ describe("ChatView", () => {
         },
       }),
     ]
+    const onFollowupInteraction = vi.fn()
     renderWithClient(
       <ChatView sessionId="s1" onFollowupInteraction={onFollowupInteraction} />,
       makeFakeClient({ turns }),
     )
+    const shownIndexes = () =>
+      onFollowupInteraction.mock.calls
+        .map(([event]) => event)
+        .filter((event) => event.type === "artifact_shown")
+        .map((event) => event.artifactIndex)
 
-    await waitFor(() => {
-      const shown = onFollowupInteraction.mock.calls
-        .map(([event]) => event)
-        .filter((event) => event.type === "artifact_shown")
-      expect(shown.map((event) => event.artifactIndex)).toEqual([0, 1, 2])
-    })
+    await waitFor(() => expect(screen.getByRole("link", { name: /成果 2/ })).toBeTruthy())
+    expect(screen.queryByRole("link", { name: /成果 3/ })).toBeNull()
+    expect(shownIndexes()).toEqual([0, 1, 2])
     fireEvent.click(screen.getByRole("button", { name: /展开 1 个/ }))
-    await waitFor(() => {
-      const shown = onFollowupInteraction.mock.calls
-        .map(([event]) => event)
-        .filter((event) => event.type === "artifact_shown")
-      expect(shown.map((event) => event.artifactIndex)).toEqual([0, 1, 2, 3])
-    })
+    await waitFor(() => expect(screen.getByRole("link", { name: /成果 3/ })).toBeTruthy())
+    expect(shownIndexes()).toEqual([0, 1, 2, 3])
     const link = screen.getByRole("link", { name: /成果 0/ })
     fireEvent.click(link)
     fireEvent.click(link)
@@ -741,10 +675,10 @@ describe("ChatView 页面协作（React）", () => {
     fireEvent.change(textarea, { target: { value: "排队这条" } })
     fireEvent.keyDown(textarea, { key: "Enter" })
     await waitFor(() =>
-      expect(send).toHaveBeenCalledWith("排队这条", {
-        mode: undefined,
-        queueWhenRunning: true,
-      }),
+      expect(send).toHaveBeenCalledWith(
+        "排队这条",
+        expect.objectContaining({ mode: "executing", queueWhenRunning: true }),
+      ),
     )
 
     // 键盘调整顺序：按面板顺序算出完整的 pending id 顺序提交

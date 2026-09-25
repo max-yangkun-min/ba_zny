@@ -6,8 +6,6 @@ import { toast } from "sonner"
 // 任务完成提醒。站内 toast 是兜底通道，任何环境可用；页面在后台时叠加
 // 标题闪烁、favicon 角标和提示音；HTTPS 且用户授权后升级成系统级通知。
 // 断网/内网 HTTP 部署下系统通知不可用（非安全上下文），站内通道不受影响。
-// 注意：本文件会被 browser-extension 直接编译（宿主是 chrome-extension:// 页面），
-// 系统通知按协议守卫跳过，其余行为在侧边栏页面里退化为 no-op 或正常 toast。
 
 export const TASK_NOTIFY_PREF_KEY = "ui.notify_task_done"
 export const TASK_NOTIFY_SYSTEM_PREF_KEY = "ui.notify_task_done.system"

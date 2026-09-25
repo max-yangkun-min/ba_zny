@@ -1,4 +1,4 @@
-import { ChatView } from "@/agent/components/chat"
+import { ChatView } from "@/agent/chat-host/ChatView"
 
 export function RightPanel({ sessionId }: { sessionId: string }) {
   return (

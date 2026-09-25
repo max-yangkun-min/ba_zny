@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { render } from "@testing-library/react"
 import { describe, it } from "vitest"
-import { MarkdownContent } from "../src/components/MarkdownContent"
+import { MarkdownContent } from "../src/chat/markdown/MarkdownContent"
 import { MARKDOWN_DOM_CORPUS } from "./fixtures/markdown-dom/corpus"
 
 /**

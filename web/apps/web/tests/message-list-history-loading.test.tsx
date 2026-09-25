@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 
-import { MessageList } from "../src/agent/components/chat/MessageList"
+import { MessageList } from "@blade-hq/agent-react/internal"
 
 function render(isLoadingHistory: boolean) {
   return renderToStaticMarkup(

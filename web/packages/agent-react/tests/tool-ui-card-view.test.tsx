@@ -1,9 +1,13 @@
-import { fireEvent, render, waitFor } from "@testing-library/react"
+import { fireEvent, render as rtlRender, waitFor } from "@testing-library/react"
+import { ChatTestProviders } from "./chat/test-harness"
 import { BladeClient, type ChatMessage } from "@blade-hq/agent-client"
 import { describe, expect, it, vi } from "vitest"
-import { AssistantTurnBlock } from "../src/components/AssistantTurnBlock"
+import { AssistantTurnBlock } from "../src/chat/AssistantTurnBlock"
 import { ToolUiCardView } from "../src/components/ToolUiCardView"
 import { BladeProvider } from "../src/context"
+
+/** 组件经 Provider 读会话与环境：渲染时统一套上测试用的 Provider。 */
+const render = (ui: Parameters<typeof rtlRender>[0]) => rtlRender(ui, { wrapper: ChatTestProviders })
 
 function inlineCardMessage(overrides: {
   entryId: string
@@ -128,6 +132,8 @@ describe("AssistantTurnBlock MCP App 卡片", () => {
   it("完成态默认紧凑模式：inline 卡片渲染在执行过程与最终回复之间，preview 卡片不进消息流", () => {
     const { container } = render(
       <AssistantTurnBlock
+        turnKey="turn-1"
+        sessionId="session-1"
         messages={[
           inlineCardMessage({
             entryId: "m1",
@@ -157,6 +163,8 @@ describe("AssistantTurnBlock MCP App 卡片", () => {
   it("展开执行过程时 inline 卡片随所属消息渲染", () => {
     const { container } = render(
       <AssistantTurnBlock
+        turnKey="turn-2"
+        sessionId="session-2"
         messages={[
           inlineCardMessage({
             entryId: "m1",
@@ -175,6 +183,8 @@ describe("AssistantTurnBlock MCP App 卡片", () => {
   it("畸形卡片（缺 height）守卫不通过，不渲染", () => {
     const { container } = render(
       <AssistantTurnBlock
+        turnKey="turn-3"
+        sessionId="session-3"
         messages={[
           inlineCardMessage({
             entryId: "m1",
@@ -191,6 +201,8 @@ describe("AssistantTurnBlock MCP App 卡片", () => {
   it("无执行过程分支也渲染 inline 卡片", () => {
     const { container } = render(
       <AssistantTurnBlock
+        turnKey="turn-4"
+        sessionId="session-4"
         messages={[{
           role: "assistant",
           content: "",

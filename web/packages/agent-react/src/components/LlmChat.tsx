@@ -1,6 +1,11 @@
+import { chatErrorForDisplay } from "@blade-hq/agent-client/internal"
+import { CircleAlert } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
+import { ChatCustomizationProvider, type ChatPresentationProps } from "../chat/customization"
+import { MessageList } from "../chat/MessageList"
 import { useLlmChat, type LlmChatOptions } from "../hooks/use-llm-chat"
-import { ChatSurface, type ChatPresentationProps } from "./ChatSurface"
+import { cn } from "../lib/utils"
+import { ChatInput } from "./ChatInput"
 import {
   LlmAdvancedSettingsBar,
   readOverride,
@@ -73,36 +78,38 @@ export function LlmChat({
     onReady?.(handle)
   }, [handle, onReady])
 
+  const customization = useMemo(() => ({ classNames, renderers }), [classNames, renderers])
+
   return (
-    <ChatSurface
-      theme={theme}
-      classNames={classNames}
-      renderers={renderers}
-      slots={slots}
-      placeholder={placeholder}
-      // 没有"连接"这回事：不建会话也不连实时通道，状态条恒为已连接
-      connection="connected"
-      errorMessage={error}
-      messages={messages}
-      isStreaming={isStreamingDisplay}
-      isStopping={stopRequested && isStreamingDisplay}
-      onRevealingChange={setIsRevealing}
-      inputText={inputText}
-      onInputChange={setInputText}
-      onSend={async (text) => {
-        setStopRequested(false)
-        if (!text.trim() || isStreaming) return false
-        // 只等"这条已经收下"，不等整段流跑完：等下去的话输入框在整个生成期间都清不掉，
-        // 用户中途敲的下一句还会被清掉。失败通过出错条反馈，不靠输入框。
-        void send(text)
-        return true
-      }}
-      onStop={() => {
-        setStopRequested(true)
-        stop()
-      }}
-      beforeInput={
-        advanced ? (
+    <ChatCustomizationProvider value={customization}>
+      <div
+        data-theme={theme}
+        part="root"
+        className={cn("blade-chat flex min-h-0 flex-1 flex-col overflow-hidden", classNames?.root)}
+      >
+        {error ? (
+          <div
+            part="error-bar"
+            className="blade-chat-error-bar flex items-start gap-2 border-b border-[hsl(var(--swf-danger)/0.3)] bg-[hsl(var(--swf-danger-soft))] px-4 py-3 text-sm text-[hsl(var(--swf-danger))]"
+          >
+            <CircleAlert size={16} className="mt-0.5 shrink-0" />
+            <span className="min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+              {chatErrorForDisplay(error)}
+            </span>
+          </div>
+        ) : null}
+        {slots?.header}
+        {/* 没有会话：消息直接给列表，生成状态由这里给 */}
+        <MessageList
+          sessionId=""
+          messages={messages}
+          isStreaming={isStreaming}
+          customization={customization}
+          emptyState={slots?.emptyState}
+          isStopping={stopRequested && isStreamingDisplay}
+          onRevealingChange={setIsRevealing}
+        />
+        {advanced ? (
           <LlmAdvancedSettingsBar
             settings={advanced}
             defaults={{ baseURL: options.baseURL, model: options.model }}
@@ -113,8 +120,30 @@ export function LlmChat({
               onOverrideChange?.(next)
             }}
           />
-        ) : undefined
-      }
-    />
+        ) : null}
+        <ChatInput
+          value={inputText}
+          onValueChange={setInputText}
+          onSend={async (text) => {
+            setStopRequested(false)
+            if (!text.trim() || isStreaming) return false
+            // 只等"这条已经收下"，不等整段流跑完：等下去的话输入框在整个生成期间都清不掉，
+            // 用户中途敲的下一句还会被清掉。失败通过出错条反馈，不靠输入框。
+            void send(text)
+            return true
+          }}
+          onStop={() => {
+            setStopRequested(true)
+            stop()
+          }}
+          isStreaming={isStreamingDisplay}
+          isStopping={stopRequested && isStreamingDisplay}
+          placeholder={placeholder}
+          className={classNames?.chatInputRoot}
+          innerClassName={classNames?.chatInputInner}
+        />
+        {slots?.footer}
+      </div>
+    </ChatCustomizationProvider>
   )
 }

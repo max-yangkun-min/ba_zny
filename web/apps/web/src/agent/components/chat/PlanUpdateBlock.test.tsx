@@ -6,15 +6,9 @@ import { createRoot } from "react-dom/client"
 import { renderToStaticMarkup } from "react-dom/server"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { ChatMessage, ToolCallInfo } from "../../schemas/message"
-import {
-  getPlanUpdateDisplayState,
-  isPlanUpdateTool,
-  PLAN_AUTO_COLLAPSE_MS,
-  PlanUpdateBlock,
-  parsePlanUpdate,
-  pickCurrentPlanStep,
-} from "./PlanUpdateBlock"
-import { CurrentPlanPanel, CurrentPlanPanelContent } from "./CurrentPlanPanel"
+import { getPlanUpdateDisplayState, isPlanUpdateTool, PLAN_AUTO_COLLAPSE_MS, PlanUpdateBlock, parsePlanUpdate, pickCurrentPlanStep } from "@blade-hq/agent-react/internal"
+import { CurrentPlanPanel, CurrentPlanPanelContent, SessionSourceProvider } from "@blade-hq/agent-react/internal"
+import { registrySessionSource } from "../../chat-host/session-source"
 import { sessionRegistry } from "../../runtime/session-registry"
 import { registerFakeSession } from "./test-fake-session"
 import { startupPreferencesQueryKey } from "../../api/startup-preferences"
@@ -216,7 +210,6 @@ describe("PlanUpdateBlock", () => {
   })
 
   it("展示业务化进度和步骤状态", async () => {
-    const { PlanUpdateBlock } = await import("./PlanUpdateBlock")
     const html = renderToStaticMarkup(
       <PlanUpdateBlock
         toolCall={toolCall("update_plan", {
@@ -332,7 +325,9 @@ describe("PlanUpdateBlock", () => {
     await act(async () =>
       root.render(
         <QueryClientProvider client={queryClient}>
-          <CurrentPlanPanel sessionId={sessionId} />
+          <SessionSourceProvider source={registrySessionSource}>
+            <CurrentPlanPanel sessionId={sessionId} />
+          </SessionSourceProvider>
         </QueryClientProvider>,
       ),
     )
@@ -346,7 +341,6 @@ describe("PlanUpdateBlock", () => {
   })
 
   it("执行中的进行步骤转圈，停止后改为静态并标注已暂停", async () => {
-    const { PlanUpdateBlock } = await import("./PlanUpdateBlock")
     const plan = toolCall("update_plan", {
       plan: [
         { step: "完成后端", status: "completed" },

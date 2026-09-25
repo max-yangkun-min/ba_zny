@@ -4,6 +4,7 @@
  * 会话运行状态（消息、流式、队列、历史窗口、回放……）归 agent-client 的 AgentSession（见 agent/runtime/），
  * 会话列表与详情归 React Query（agent/runtime/session-cache.ts）。这里不再缓存任何服务端数据。
  */
+import { composerChannels, resetInputCaches } from "@blade-hq/agent-react/internal"
 import { create } from "zustand"
 import type { ModeId } from "../schemas/session"
 import { setSessionWorkspaceRootAccessor } from "../lib/session-workspace-root"
@@ -25,7 +26,6 @@ interface SessionUiState extends ClientAwareState {
    * 有效模式 = 手选值 ?? 服务端模式 ?? executing，与旧实现「后写者生效」一致。
    */
   modeOverrides: Record<string, SessionMode>
-  rewindDrafts: Record<string, string>
 
   /** 切到某个会话：清理上一个会话的界面残留，把它放进运行时保留区（切回不重拉历史）。 */
   setActiveSession: (id: string) => void
@@ -42,7 +42,6 @@ export const useSessionStore = create<SessionUiState>()((set, get) => ({
   ...createClientActions(set),
   activeSessionId: null,
   modeOverrides: {},
-  rewindDrafts: {},
 
   setActiveSession: (id) => {
     const previous = get().activeSessionId
@@ -87,21 +86,20 @@ export const useSessionStore = create<SessionUiState>()((set, get) => ({
     get().setMode(sessionId, next)
   },
 
+  // 回退草稿放在输入框通道里（agent-react），输入框从那里取
   setRewindDraft: (sessionId, text) => {
-    set((state) => {
-      if (text == null) {
-        const { [sessionId]: _dropped, ...rest } = state.rewindDrafts
-        return { rewindDrafts: rest }
-      }
-      return { rewindDrafts: { ...state.rewindDrafts, [sessionId]: text } }
-    })
+    composerChannels.setRewindDraft(sessionId, text)
   },
 
   reset: () => {
     useUiStore.getState().clearBrowserSelection()
-    get()._client?.hub.disposeAll()
+    const client = get()._client
+    client?.hub.disposeAll()
     sessionRegistry.reset()
-    set({ activeSessionId: null, modeOverrides: {}, rewindDrafts: {} })
+    composerChannels.reset()
+    // 输入框按 client 缓存的清单（技能菜单等）属于旧身份
+    if (client) resetInputCaches(client)
+    set({ activeSessionId: null, modeOverrides: {} })
   },
 }))
 

@@ -1,11 +1,6 @@
+import type { MessageContent } from "@blade-hq/agent-client"
 import { useCallback, useEffect, useRef, useState } from "react"
-import {
-  findCachedSession,
-  registerCreatedSession,
-  upsertKnownSession,
-  useSessionStore,
-} from "#blade-agent-ui"
-import { ChatInput, ChatView, type ChatViewProps } from "#blade-agent-ui/components/chat"
+import { ExtensionChat, ExtensionComposer } from "./chat-surface"
 import {
   bindCurrentTab,
   changeBrowserControl,
@@ -30,7 +25,6 @@ interface SidePanelAppProps {
   initialSessionId?: string | null
 }
 
-type MessageContent = Parameters<NonNullable<ChatViewProps["onBeforeSend"]>>[0]
 type BrowserSendOptions = BrowserMessageOptions
 
 export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
@@ -44,7 +38,6 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
   const [isSendingFirstMessage, setIsSendingFirstMessage] = useState(false)
   const [isAuthBusy, setIsAuthBusy] = useState(false)
   const refreshSequence = useRef(0)
-  const setActiveSession = useSessionStore((state) => state.setActiveSession)
 
   const refreshShellState = useCallback(async () => {
     const sequence = ++refreshSequence.current
@@ -58,20 +51,13 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
     setCurrentPage(page)
     setGroupContext(context)
     if (context?.sessionId) {
-      const sessionState = useSessionStore.getState()
-      if (!findCachedSession(context.sessionId)) {
-        upsertKnownSession(sessionFromGroupContext(context))
-      }
-      if (sessionState.activeSessionId !== context.sessionId) {
-        setActiveSession(context.sessionId)
-      }
       setSessionId(context.sessionId)
     } else {
       // An unrelated page has no group context. Never retain another page's conversation.
       setSessionId(null)
     }
     return { state, page, context }
-  }, [setActiveSession])
+  }, [])
 
   useEffect(() => {
     void refreshShellState().catch((error) => setNotice(error?.message || "加载插件状态失败"))
@@ -108,8 +94,6 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
       }
       const session = await createBrowserExtensionSession(page, { model: options.model })
       // 第一条消息经后台脚本发送（带浏览器安全上下文与控制权检查），发言由服务端事件回显到会话里。
-      registerCreatedSession(session, "executing")
-      setActiveSession(session.id)
       setSessionId(session.id)
       setExtensionState((state) =>
         state
@@ -138,10 +122,10 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
     } finally {
       setIsSendingFirstMessage(false)
     }
-  }, [isSendingFirstMessage, refreshShellState, setActiveSession, currentPage?.tabId])
+  }, [isSendingFirstMessage, refreshShellState, currentPage?.tabId])
 
   const beforeSend = useCallback(
-    async (content: Parameters<NonNullable<ChatViewProps["onBeforeSend"]>>[0]) => {
+    async (content: MessageContent) => {
       const context = await getCurrentGroupAssistantContext(await getCurrentPageContext())
       if (!context?.sessionId || context.sessionId !== sessionId) throw new Error("当前标签已离开此任务，请在所属任务组内继续")
       if (context?.controlPaused) throw new Error("你正在操作网页，请先点击「助手继续」")
@@ -326,18 +310,12 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
             onSubmit={sendFirstMessage}
           />
         ) : sessionId && isCurrentPageBound ? (
-          <ChatView
+          <ExtensionChat
+            key={sessionId}
             sessionId={sessionId}
-            inputLabel="告诉 Blade Agent 在当前页面做什么"
             onBeforeSend={beforeSend}
             onCommand={(commandId) => {
               if (commandId === "stop-control" && sessionId) void changeControl("pauseControl")
-            }}
-            classNames={{
-              root: "blade-sidepanel-chat",
-              assistantText: "blade-sidepanel-assistant-text",
-              userMessage: "blade-sidepanel-user-message",
-              chatInputRoot: "blade-sidepanel-composer",
             }}
           />
         ) : sessionId ? (
@@ -565,15 +543,7 @@ function PendingTabChat({
           {label}
         </div>
       </div>
-      <ChatInput
-        onSend={onSubmit}
-        onStop={() => undefined}
-        isStreaming={isBusy}
-        isStopping={false}
-        mode="executing"
-        inputLabel="告诉 Blade Agent 在当前页面做什么"
-        className="blade-sidepanel-composer border-t"
-      />
+      <ExtensionComposer isBusy={isBusy} onSubmit={onSubmit} />
     </main>
   )
 }

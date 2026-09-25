@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { AskUserQuestionBlock, parseAskUserQuestion, parseAskUserQuestionError } from "../src/components/AskUserQuestionBlock"
+import { AskUserQuestionBlock, parseAskUserQuestion, parseAskUserQuestionError } from "../src/chat/AskUserQuestionBlock"
 
 afterEach(() => {
   vi.unstubAllGlobals()

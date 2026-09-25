@@ -1,9 +1,7 @@
-import { readFileSync } from "node:fs"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { useState } from "react"
 import { describe, expect, it, vi } from "vitest"
 import { ChatInput } from "../src/components/ChatInput"
-import { ChatSurface } from "../src/components/ChatSurface"
 
 /** 受控包装：把内部 value 状态补上，专注测交互行为。 */
 function Harness({
@@ -200,77 +198,19 @@ describe("ChatInput", () => {
 })
 
 describe("队列面板占位时输入框与它拼成一条轮廓", () => {
-  it("ChatSurface 把 queuePanelVisible 传给输入框（上两角改直角）", () => {
-    // 面板比输入框窄，上角留着圆弧会从两侧露出尖角。内置 Web 一直有这条；
-    // SDK 侧漏了的话第三方接入方看到的是两个尖角。
-    render(
-      <ChatSurface
-        connection="connected"
-        errorMessage={null}
-        isStreaming={false}
-        isStopping={false}
-        onStop={() => {}}
-        messages={[]}
-        inputText=""
-        onInputChange={() => {}}
-        onSend={async () => true}
-        queuePanel={<div />}
-        queuePanelVisible
-      />,
-    )
-    // mergesWithPanelAbove=true 时根节点去掉上内边距（pt-0），与面板相接。
-    const input = document.querySelector(".blade-chat-input")
+  // 面板比输入框窄，上角留着圆弧会从两侧露出尖角。ChatPanel 把"面板占位且与输入框相邻"
+  // 算成 mergesWithPanelAbove 传下来（见 tests/chat/ChatPanel.test.tsx），这里测输入框自己的表现。
+  it("面板占位时去掉上内边距并收起全宽上边框", () => {
+    render(<ChatInput value="" onValueChange={() => {}} onSend={() => true} onStop={() => {}} isStreaming={false} mergesWithPanelAbove />)
+    const input = document.querySelector(".blade-chat-input") as HTMLElement | null
     expect(input?.className ?? "").toContain("pt-0")
-  })
-
-  it("面板占位时收起全宽上边框（面板比输入框窄，留着会露出一截横线）", () => {
-    render(
-      <ChatSurface
-        connection="connected"
-        errorMessage={null}
-        isStreaming={false}
-        isStopping={false}
-        onStop={() => {}}
-        messages={[]}
-        inputText=""
-        onInputChange={() => {}}
-        onSend={async () => true}
-        queuePanel={<div />}
-        queuePanelVisible
-      />,
-    )
     // 走内联 CSS 变量而不是 `border-t-0`：上边框只由 style.css 读这个变量的那条规则给，
     // 元素上不挂边框工具类（见 ChatInput 里的说明）。
-    const input = document.querySelector(".blade-chat-input") as HTMLElement | null
     expect(input?.style.getPropertyValue("--blade-chat-input-top-border")).toBe("0")
   })
 
-  it("中间夹着暂存内容时不拼轮廓（两张卡片并不挨着）", () => {
-    // MCP 应用暂存的内容渲染在队列面板与输入框之间。这时若仍按"面板可见"去掉
-    // 圆角，输入框会看起来缺了个角，却没有东西跟它对上。
-    //
-    // `pending` 是组件内部 state、得靠 MCP 消息注入才能构造，这里直接盯住
-    // 判据本身：拼接必须同时要求"面板可见"和"中间没有内容"。
-    const source = readFileSync("src/components/ChatSurface.tsx", "utf8")
-    expect(source).toContain("(queuePanelVisible ?? queuePanel != null) && currentPending.length === 0")
-  })
-
   it("面板不占位时保持默认（含上内边距）", () => {
-    render(
-      <ChatSurface
-        connection="connected"
-        errorMessage={null}
-        isStreaming={false}
-        isStopping={false}
-        onStop={() => {}}
-        messages={[]}
-        inputText=""
-        onInputChange={() => {}}
-        onSend={async () => true}
-        queuePanel={<div />}
-        queuePanelVisible={false}
-      />,
-    )
+    render(<ChatInput value="" onValueChange={() => {}} onSend={() => true} onStop={() => {}} isStreaming={false} />)
     const input = document.querySelector(".blade-chat-input")
     expect(input?.className ?? "").not.toContain("pt-0")
     expect((input as HTMLElement | null)?.style.getPropertyValue("--blade-chat-input-top-border")).toBe("")

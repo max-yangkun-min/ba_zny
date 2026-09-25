@@ -17,3 +17,20 @@ if (typeof Element !== "undefined" && !Element.prototype.scrollTo) {
 if (typeof Element !== "undefined" && !Element.prototype.scrollIntoView) {
   Element.prototype.scrollIntoView = () => {}
 }
+
+// 历史分页哨兵与视口测量用 IntersectionObserver：jsdom 没有，补一个永不触发的桩（需要触发的用例自己 stub）。
+class IntersectionObserverStub {
+  readonly root = null
+  readonly rootMargin = "0px"
+  readonly thresholds: number[] = []
+  observe(): void {}
+  unobserve(): void {}
+  disconnect(): void {}
+  takeRecords(): IntersectionObserverEntry[] {
+    return []
+  }
+}
+
+if (typeof globalThis.IntersectionObserver === "undefined") {
+  globalThis.IntersectionObserver = IntersectionObserverStub as unknown as typeof IntersectionObserver
+}
