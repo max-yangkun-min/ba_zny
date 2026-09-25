@@ -43,8 +43,8 @@ export function revealWorkspaceArtifact(
     }
   }
 
-  // 面板已展开时才自动跳转到最新文件；面板折叠时不强制弹开——
-  // 是否展开由布局控制器按文件数量阈值决定（需求 10），少量产出只给交付卡片。
+  // 面板已展开时才自动跳转到最新文件；面板折叠时不强制弹开，只标未读、给交付卡片，
+  // 由用户自己决定要不要打开文件区。
   const canReveal = uiStore.filePreviewVisible && !uiStore.rightPanelCollapsed
   if (uiStore.rightPanelAutoJump && canReveal) {
     uiStore.clearRightPanelTabUnread("files")

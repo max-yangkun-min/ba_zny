@@ -1,4 +1,5 @@
 import { getSocket } from "@/agent"
+import { BladeApiError } from "@blade-hq/agent-client"
 import { PanelSeparator, safeLayoutStorage } from "@/components/layout/ResizeHandle"
 import { PUBLIC_TAB } from "@/lib/chat-room-tabs"
 import {
@@ -16,6 +17,7 @@ import {
   ResizablePanelGroup,
   useDefaultLayout,
 } from "@blade-hq/ui/composites/resizable"
+import { toast } from "sonner"
 import { useLocation } from "wouter"
 import { ConversationPane } from "./ConversationPane"
 import { MemberDetailDialog } from "./MemberDetailDialog"
@@ -76,6 +78,13 @@ export function RoomWorkspace({ roomId }: { roomId: string }) {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["chat-rooms"] })
       navigate("/group-chat")
+    },
+    onError: (error) => {
+      toast.error(
+        error instanceof BladeApiError && error.status === 403
+          ? "只有创建这个协同空间的人才能删除它"
+          : "删除协同空间失败，请稍后重试",
+      )
     },
   })
 

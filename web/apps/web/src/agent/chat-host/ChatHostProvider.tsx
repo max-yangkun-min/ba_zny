@@ -52,7 +52,7 @@ const staticEnvironment: Omit<ChatEnvironment, "renderMode"> = {
   },
   openPlanPanel: () => {
     const uiStore = useUiStore.getState()
-    uiStore.revealRightPanelFromUser()
+    uiStore.setRightPanelCollapsed(false)
     uiStore.setActiveRightTab("situation")
   },
   appendToComposer: (sessionId, text, separate) => {

@@ -13,6 +13,8 @@ const uiState = vi.hoisted(() => ({
   artifacts: [],
   upsertArtifact: vi.fn(),
   removeArtifactByKey: vi.fn(),
+  forceAutoJumpOffForCollapse: vi.fn(),
+  restoreAutoJumpIfForcedOff: vi.fn(),
 }))
 
 vi.mock("@/agent", () => ({
@@ -39,10 +41,6 @@ vi.mock("@/hooks/use-media-query", () => ({
 vi.mock("@/stores/render-mode-store", () => ({
   useRenderModeStore: (selector: (state: { renderMode: string }) => unknown) =>
     selector(renderModeState),
-}))
-
-vi.mock("../src/components/layout/use-session-layout-controller", () => ({
-  useSessionLayoutController: () => ({ handleRightPanelCollapsedChange: vi.fn() }),
 }))
 
 vi.mock("../src/components/layout/CenterPanel", () => ({

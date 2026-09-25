@@ -159,10 +159,8 @@ interface UpsertArtifactOptions {
   reveal?: boolean
   activate?: boolean
   /**
-   * 这次展开是不是用户直接点出来的（文件卡片、计划摘要卡片等），默认
-   * "system"——大多数调用点是工具事件/会话初始化触发的自动展开，不算用户
-   * 调整。"user" 时会额外把 userAdjustedFiles 置真，单列布局下的文件区自动开合
-   * （use-session-layout-controller.ts）不再覆盖它。
+   * 这次展开是不是用户直接点出来的（文件卡片等），默认 "system"——大多数调用点
+   * 是工具事件/会话初始化触发的。用户点开的文件总是先显示预览。
    */
   source?: "user" | "system"
 }
@@ -181,9 +179,9 @@ interface UiState extends ClientAwareState {
   filePreviewVisible: boolean
   rightPanelUnreadTabs: string[]
   /**
-   * 侧栏展开/图标栏的实时状态，以及"用户是否手动调整过文件区展开状态"——都放在
-   * 这个跨组件生命周期存活的 store 里，而不是页面组件内部的 state/ref：切换会话时
-   * AppShell 会卸载重挂载，组件内部状态撑不过去。用户显式的选择应当跨会话保留。
+   * 侧栏展开/图标栏的实时状态——放在这个跨组件生命周期存活的 store 里，而不是
+   * 页面组件内部的 state/ref：切换会话时外壳可能卸载重挂载，组件内部状态撑不过去。
+   * 用户显式的选择应当跨会话保留。
    */
   sidebarMode: SidebarModeValue
   /**
@@ -201,8 +199,6 @@ interface UiState extends ClientAwareState {
    * Panel 自己的默认宽度。
    */
   desktopSidebarExpandedSize: number | undefined
-  /** 用户手动开合过文件区；此后单列布局下的文件区自动开合不再覆盖它。 */
-  userAdjustedFiles: boolean
   /**
    * 折叠文件区时暂存用户当下的「自动跳转」选择，重新展开时按此恢复。同样放在
    * store 里而不是组件内部 ref：折叠状态本身已经跨会话保留，这份暂存值也得
@@ -241,7 +237,6 @@ interface UiState extends ClientAwareState {
   /** 桌面宽度下用户显式选择侧栏模式：记成桌面偏好并落盘。 */
   setDesktopSidebarMode: (mode: SidebarModeValue) => void
   setDesktopSidebarExpandedSize: (size: number) => void
-  setUserAdjustedFiles: (adjusted: boolean) => void
   /**
    * 折叠/展开文件区时暂存、恢复自动跳转值的这套机制只属于顶栏折叠按钮自己的
    * "收起→展开"闭环，只有这两个 action 会读写 stashedAutoJump——展开/折叠面板
@@ -261,17 +256,11 @@ interface UiState extends ClientAwareState {
   /**
    * Add or update an artifact tab (matched by key/title). Opens the panel automatically.
    * source 必须显式传："user" 是用户直接点出来的（文件卡片等），"system" 是工具
-   * 事件/自动布局触发的——决定这次展开算不算 userAdjustedFiles，不能省略。
+   * 事件触发的——决定选中文件是否切回预览，不能省略。
    */
   pushArtifact: (target: PreviewTarget, source: "user" | "system") => void
   /** Add or update an artifact tab with optional reveal/activate control. */
   upsertArtifact: (target: PreviewTarget, options?: UpsertArtifactOptions) => void
-  /**
-   * 不经过 pushArtifact 的直接展开动作（比如计划摘要卡片点开"查看规划详情"，
-   * 只是切页签不是新增产物）——同样要标记用户已调整，不然单列布局下会被
-   * 文件区自动开合覆盖。
-   */
-  revealRightPanelFromUser: () => void
   /** Switch to a tab by index */
   setActiveArtifact: (index: number) => void
   /** 打开/关闭移动端全屏文件预览 */
@@ -407,7 +396,6 @@ function upsertArtifactState(state: UiState, target: PreviewTarget, options?: Up
             rightPanelCollapsed: false,
             activeRightTab: "preview" as const,
             rightTabActivationId: state.rightTabActivationId + 1,
-            ...(options?.source === "user" ? { userAdjustedFiles: true } : {}),
           }
         : {}),
     }
@@ -444,7 +432,6 @@ export const useUiStore = create<UiState>()((set) => ({
   sidebarMode: storedSidebarPref?.sidebarMode ?? "expanded",
   desktopSidebarMode: storedSidebarPref?.sidebarMode ?? "expanded",
   desktopSidebarExpandedSize: storedSidebarPref?.expandedSize,
-  userAdjustedFiles: false,
   stashedAutoJump: true,
   autoJumpForcedOff: false,
   rightPanelUnreadTabs: [],
@@ -484,7 +471,6 @@ export const useUiStore = create<UiState>()((set) => ({
       writeStoredSidebarPref({ sidebarMode: state.desktopSidebarMode, expandedSize: size })
       return { desktopSidebarExpandedSize: size }
     }),
-  setUserAdjustedFiles: (adjusted) => set({ userAdjustedFiles: adjusted }),
   forceAutoJumpOffForCollapse: () => set((state) => forceAutoJumpOffState(state)),
   restoreAutoJumpIfForcedOff: () => set((state) => restoreAutoJumpIfForcedOffState(state)),
   markRightPanelTabUnread: (tab) =>
@@ -527,7 +513,6 @@ export const useUiStore = create<UiState>()((set) => ({
     }),
 
   pushArtifact: (target, source) => set((state) => upsertArtifactState(state, target, { source })),
-  revealRightPanelFromUser: () => set({ rightPanelCollapsed: false, userAdjustedFiles: true }),
 
   upsertArtifact: (target, options) => set((state) => upsertArtifactState(state, target, options)),
 

@@ -23,7 +23,6 @@ import { RightPanel } from "./RightPanel"
 import { SessionTitleBar } from "./SessionTitleBar"
 import { SiteVisitsBadge } from "./SiteVisitsBadge"
 import { UnifiedHeader } from "./UnifiedHeader"
-import { useSessionLayoutController } from "./use-session-layout-controller"
 
 const FIXED_BROWSER_PREVIEW_KEY = "__fixed_browser_preview__"
 const CENTER_PANEL_ID = "chat-route-center"
@@ -111,7 +110,6 @@ function parseRightPanelParam(raw: string | null): {
 }
 
 export function AppShell() {
-  const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const [location, navigate] = useLocation()
   const search = useSearch()
   const { tabId: rightPanelTab, boardTaskId: rightPanelBoardTaskId } = useMemo(
@@ -142,8 +140,7 @@ export function AppShell() {
   const [isRightPanelResizing, setIsRightPanelResizing] = useState(false)
   // 程序化 collapse/expand（ui-store 里的开合变化）期间置位，让折叠态变化能区分
   // "用户拖拽把手"与"代码驱动"——跟 UnifiedShell.tsx 的 isSyncingPanelRef 同一个理由：
-  // 代码驱动的收起不该被当成用户主动关闭文件区上报，否则会错误置位 userAdjustedFiles、
-  // 把 auto-jump 永久关掉。
+  // 代码驱动的收起不该被当成用户主动关闭文件区上报，否则会把 auto-jump 永久关掉。
   const isSyncingRightPanelRef = useRef(false)
   // null = 分栏挂载后还没回调过；第一次回调是初始布局，不是用户操作（见 handleLayoutChange）。
   const lastRightCollapsedRef = useRef<boolean | null>(null)
@@ -162,10 +159,18 @@ export function AppShell() {
     if (rightCollapsed) return { [CENTER_PANEL_ID]: 100, [RIGHT_PANEL_ID]: 0 }
     return savedLayout && (savedLayout[RIGHT_PANEL_ID] ?? 0) > 0 ? savedLayout : undefined
   }, [isCompactScreen])
-  // 侧栏（外壳）在路由外层常驻；这里只负责聊天列与文件区。
-  const { handleRightPanelCollapsedChange } = useSessionLayoutController(
-    activeSessionId,
-    isCompactScreen,
+  const forceAutoJumpOffForCollapse = useUiStore((s) => s.forceAutoJumpOffForCollapse)
+  const restoreAutoJumpIfForcedOff = useUiStore((s) => s.restoreAutoJumpIfForcedOff)
+  // 用户手动开合文件区（顶栏按钮、拖把手）：收起时记住用户当下的「自动打开文件」选择再
+  // 强制关闭，避免隐藏面板期间产物事件抢焦点；展开时只有它确实是被这次收起强制关掉的才
+  // 恢复，不是的话（比如用户在设置里显式关掉）不碰它。
+  const handleRightPanelCollapsedChange = useCallback(
+    (collapsed: boolean, source: "user" | "system") => {
+      if (source !== "user") return
+      if (collapsed) forceAutoJumpOffForCollapse()
+      else restoreAutoJumpIfForcedOff()
+    },
+    [forceAutoJumpOffForCollapse, restoreAutoJumpIfForcedOff],
   )
 
   useEffect(() => {
