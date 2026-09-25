@@ -20,7 +20,8 @@ import {
 } from "lucide-react"
 import { useMemo, useState } from "react"
 import { ProjectGridLoading } from "./factory-loading"
-import { type AppDevTask, formatRelativeTime, summarizeTasks } from "./project-summary"
+import type { ProjectTaskSummary } from "@/components/agent-board/api/types"
+import { countOpenTasks, countTasks, formatRelativeTime, summarizeTasks } from "./project-summary"
 
 type ProjectAction = (project: FactoryProject) => void
 
@@ -29,7 +30,7 @@ export function ProjectListSection({
   projects,
   loading,
   error,
-  tasksByProjectId,
+  taskSummaryByProjectId,
   currentUserId,
   onlineProjectIds,
   onOpenProject,
@@ -44,7 +45,7 @@ export function ProjectListSection({
   projects: FactoryProject[]
   loading: boolean
   error: boolean
-  tasksByProjectId: Map<number, AppDevTask[]>
+  taskSummaryByProjectId: Map<number, ProjectTaskSummary>
   currentUserId?: string
   onlineProjectIds: Set<string>
   onOpenProject: (projectId: number) => void
@@ -81,8 +82,7 @@ export function ProjectListSection({
 
   const runningProjects = projects.filter((project) => project.status === "running").length
   const reviewCount = projects.reduce(
-    (sum, project) =>
-      sum + (tasksByProjectId.get(project.id)?.filter((task) => task.status === "review").length ?? 0),
+    (sum, project) => sum + (taskSummaryByProjectId.get(project.id)?.review ?? 0),
     0,
   )
 
@@ -166,7 +166,7 @@ export function ProjectListSection({
             <ProjectCard
               key={project.id}
               project={project}
-              tasks={tasksByProjectId.get(project.id)}
+              taskSummary={taskSummaryByProjectId.get(project.id)}
               currentUserId={currentUserId}
               isOnline={onlineProjectIds.has(String(project.id))}
               menuOpen={openMenuProjectId === project.id}
@@ -187,7 +187,7 @@ export function ProjectListSection({
 
 function ProjectCard({
   project,
-  tasks,
+  taskSummary,
   currentUserId,
   isOnline,
   menuOpen,
@@ -200,7 +200,7 @@ function ProjectCard({
   onDelete,
 }: {
   project: FactoryProject
-  tasks: AppDevTask[] | undefined
+  taskSummary: ProjectTaskSummary | undefined
   currentUserId?: string
   isOnline: boolean
   menuOpen: boolean
@@ -212,9 +212,9 @@ function ProjectCard({
   onPinToggle: () => void
   onDelete: () => void
 }) {
-  const summary = summarizeTasks(tasks, project)
-  const taskCount = tasks?.length ?? 0
-  const openTasks = tasks?.filter((task) => !["done", "archive"].includes(task.status)).length ?? 0
+  const summary = summarizeTasks(taskSummary, project)
+  const taskCount = countTasks(taskSummary)
+  const openTasks = countOpenTasks(taskSummary)
   const badgeLabel = summary.label.includes("待评审") ? summary.label : openTasks > 0 ? `${openTasks} 个进行中` : summary.label
   return (
     <article

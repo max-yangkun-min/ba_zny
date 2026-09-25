@@ -39,6 +39,8 @@ export function useBoardTasksSubscription(projectId: string) {
     const off = socket.onAgentBoardTaskChanged((event: BoardTaskChangedEvent) => {
       if (event.project_id !== projectIdNumber || !event.task) return
       queryClient.setQueryData<BoardTask[]>(queryKey, (current) => applyBoardTaskChange(current, event))
+      // 项目列表的任务计数没有推送：标记过期，回到列表时重拉一次。
+      void queryClient.invalidateQueries({ queryKey: queryKeys.agentBoard.boardTaskSummary })
     })
     return () => {
       off()
@@ -70,7 +72,7 @@ export function hasRunningBoardTask(tasks: BoardTask[] | undefined): boolean {
 
 /**
  * 项目看板任务：查询 + 推送维护。项目页、看板面板、我的待办都用它；
- * 不订阅房间的地方（项目列表页）直接用 `fetchBoardTasks` 与同一个 key，按默认新鲜度重拉。
+ * 项目列表页不用它，读 `board-task-summary` 聚合计数。
  *
  * 任务的增删改由 `board-task:changed` 推送维护；只有「有任务在跑」时才按 10s 刷新，
  * 因为进度文案是服务端读列表时才从会话历史里算出来的，没有对应推送。空闲项目不轮询。

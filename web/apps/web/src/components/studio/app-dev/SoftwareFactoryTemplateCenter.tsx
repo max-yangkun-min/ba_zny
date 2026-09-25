@@ -21,7 +21,8 @@ import {
   formatMinutes,
   TEMPLATE_PROMPT_CHIPS,
 } from "./factory-templates"
-import { type AppDevTask, formatRelativeTime } from "./project-summary"
+import type { ProjectTaskSummary } from "@/components/agent-board/api/types"
+import { countOpenTasks, formatRelativeTime } from "./project-summary"
 import { WorkspaceImportDialog, type WorkspaceImportMode } from "./WorkspaceImportDialog"
 
 export function SoftwareFactoryTemplateCenter({
@@ -31,7 +32,7 @@ export function SoftwareFactoryTemplateCenter({
   templatesError,
   projects,
   projectsLoading,
-  tasksByProjectId,
+  taskSummaryByProjectId,
   onOpenProject,
   onOpenProjects,
   onSelectTemplate,
@@ -46,7 +47,7 @@ export function SoftwareFactoryTemplateCenter({
   templatesError: boolean
   projects: FactoryProject[]
   projectsLoading: boolean
-  tasksByProjectId: Map<number, AppDevTask[]>
+  taskSummaryByProjectId: Map<number, ProjectTaskSummary>
   onOpenProject: (projectId: number) => void
   onOpenProjects: () => void
   onSelectTemplate: (id: string) => void
@@ -259,9 +260,7 @@ export function SoftwareFactoryTemplateCenter({
           ) : recentProjects.length > 0 ? (
             <div className="-mx-1 flex snap-x gap-3 overflow-x-auto px-1 pb-2">
               {recentProjects.map((project) => {
-                const openTaskCount = tasksByProjectId.get(project.id)?.filter(
-                  (task) => !["done", "archive"].includes(task.status),
-                ).length ?? 0
+                const openTaskCount = countOpenTasks(taskSummaryByProjectId.get(project.id))
                 return (
                   <button
                     key={project.id}

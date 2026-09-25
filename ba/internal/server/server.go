@@ -27,6 +27,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/config"
 	"github.com/blade-hq/blade-agent/ba/internal/db"
 	"github.com/blade-hq/blade-agent/ba/internal/diag"
+	"github.com/blade-hq/blade-agent/ba/internal/host/agentboard"
 	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sandboxmetrics"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sandboxports"
@@ -243,6 +244,9 @@ var routes = []route{
 	// from this deployment's database; see user_config.go.
 	{name: "user_config", path: userConfigPath, methods: []string{http.MethodGet}},
 	{name: "public_config", path: publicConfigPath, methods: []string{http.MethodGet}},
+	// Task counts for the project list; the per-project board-tasks route and
+	// every other agent-board route stay on Python.
+	{name: "agent_board_task_summary", path: boardTaskSummaryPath, methods: []string{http.MethodGet}},
 	{name: "public_config_asset", path: publicConfigAssetPath, methods: []string{http.MethodGet}},
 	// The sandbox development port proxy. Its nginx location is the template's
 	// hand-written `^~ /proxy/` prefix, so nothing is generated for these two;
@@ -885,6 +889,8 @@ func Run(args []string) error {
 	userSettingsStore := userprefs.NewStore(database, driver == sessions.PostgreSQL)
 	preferenceHandlers := NewUserPreferenceHandlers(userSettingsStore, authClient)
 	envHandlers := NewUserEnvHandlers(userSettingsStore, authClient)
+	boardTaskSummaryHandler := NewBoardTaskSummaryHandler(
+		agentboard.NewStore(database, driver == sessions.PostgreSQL), authClient)
 	userConfigHandler := NewUserConfigHandler(authClient, oauthEndpoint)
 	var publicConfigAssets publicConfigAssetClient
 	if useLocalAuthChain && !oauthConfig.OAuth.Mock {
@@ -1170,6 +1176,8 @@ func Run(args []string) error {
 			}
 		case userConfigPath:
 			activeRoutes[i].handler = userConfigHandler.Handler()
+		case boardTaskSummaryPath:
+			activeRoutes[i].handler = boardTaskSummaryHandler.Handler()
 		case publicConfigPath:
 			activeRoutes[i].handler = publicConfigHandler.ConfigHandler()
 		case publicConfigAssetPath:

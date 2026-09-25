@@ -1,53 +1,24 @@
-import type { BoardTask } from "@/components/agent-board/api/types"
+import type { ProjectTaskSummary } from "@/components/agent-board/api/types"
 import type { FactoryProject } from "@/lib/factory-projects"
 
-/** 项目卡片摘要用到的任务精简形状，由共享的 board-tasks 缓存经 select 派生。 */
-export interface AppDevTask {
-  id: number
-  status: "todo" | "running" | "review" | "done" | "archive"
-  assignee_user_id: string | null
-  origin_owner_user_id: string | null
-  session_id: string | null
+/** 项目的任务总数。 */
+export function countTasks(counts: ProjectTaskSummary | undefined): number {
+  if (!counts) return 0
+  return counts.todo + counts.running + counts.review + counts.done + counts.archive
 }
 
-function toText(value: unknown): string {
-  return typeof value === "string" ? value : value == null ? "" : String(value)
+/** 还没做完（不在已完成、已归档列）的任务数。 */
+export function countOpenTasks(counts: ProjectTaskSummary | undefined): number {
+  if (!counts) return 0
+  return counts.todo + counts.running + counts.review
 }
 
-function toTask(raw: unknown): AppDevTask | null {
-  if (!raw || typeof raw !== "object") return null
-  const item = raw as Record<string, unknown>
-  const id = Number(item.id)
-  if (!Number.isFinite(id)) return null
-  const status = toText(item.status)
-  return {
-    id,
-    status:
-      status === "running" ||
-      status === "review" ||
-      status === "done" ||
-      status === "archive"
-        ? status
-        : "todo",
-    assignee_user_id: typeof item.assignee_user_id === "string" ? item.assignee_user_id : null,
-    origin_owner_user_id:
-      typeof item.origin_owner_user_id === "string" ? item.origin_owner_user_id : null,
-    session_id: typeof item.session_id === "string" && item.session_id ? item.session_id : null,
-  }
-}
-
-
-/** 与看板页共用 board-tasks 缓存：缓存里存接口原样返回的数组，这里的精简形状由 select 派生。 */
-export function selectProjectTasks(data: BoardTask[]): AppDevTask[] {
-  return data.map(toTask).filter((item): item is AppDevTask => Boolean(item))
-}
-
-export function summarizeTasks(tasks: AppDevTask[] | undefined, project: FactoryProject) {
-  const total = tasks?.length ?? 0
-  const inProgress = tasks?.filter((task) => task.status === "running").length ?? 0
-  const inReview = tasks?.filter((task) => task.status === "review").length ?? 0
-  const done = tasks?.filter((task) => task.status === "done").length ?? 0
-  const archived = tasks?.filter((task) => task.status === "archive").length ?? 0
+export function summarizeTasks(counts: ProjectTaskSummary | undefined, project: FactoryProject) {
+  const total = countTasks(counts)
+  const inProgress = counts?.running ?? 0
+  const inReview = counts?.review ?? 0
+  const done = counts?.done ?? 0
+  const archived = counts?.archive ?? 0
 
   if (inReview > 0) {
     return {

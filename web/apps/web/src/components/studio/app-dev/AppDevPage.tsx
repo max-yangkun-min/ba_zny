@@ -6,7 +6,7 @@ import {
   sessionsApi,
   useSessionStore,
 } from "@/agent"
-import { fetchBoardTasks } from "@/components/agent-board/api/board-tasks"
+import { fetchBoardTaskSummary } from "@/components/agent-board/api/board-tasks"
 import {
   createProject,
   deleteProject,
@@ -15,14 +15,18 @@ import {
   setProjectPinned,
   updateProject,
 } from "@/components/agent-board/api/projects"
-import type { AgentBoardSession, FactoryDraftSession } from "@/components/agent-board/api/types"
+import type {
+  AgentBoardSession,
+  FactoryDraftSession,
+  ProjectTaskSummary,
+} from "@/components/agent-board/api/types"
 import { useAuthStore } from "@/agent/stores/auth-store"
 import { fetchOnlineServicesSummary, ONLINE_SERVICES_QUERY_KEY } from "@/lib/blade-os-services"
 import { factoryProjectPath } from "@/lib/factory-project-navigation"
 import { type FactoryProject, fetchFactoryProjects } from "@/lib/factory-projects"
 import { createProjectConversation, deleteProjectSession } from "@/lib/project-conversation"
 import { queryKeys } from "@/lib/query-keys"
-import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { toast } from "sonner"
 import { useLocation, useRoute } from "wouter"
@@ -33,7 +37,6 @@ import { type FactoryTemplate, hubTemplateToFactoryTemplate } from "./factory-te
 import { DeleteProjectDialog, EditProjectDialog, ProjectInfoDialog } from "./ProjectDialogs"
 import { ExportProjectDialog, ImportProjectDialog } from "./ProjectImportExport"
 import { ProjectListSection } from "./ProjectListSection"
-import { type AppDevTask, selectProjectTasks } from "./project-summary"
 import { SoftwareFactoryLayout } from "./SoftwareFactoryLayout"
 import { SoftwareFactoryTemplateCenter } from "./SoftwareFactoryTemplateCenter"
 import {
@@ -155,23 +158,17 @@ export function AppDevPage() {
         .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)),
     [draftSessionsQuery.data],
   )
-  // 卡片摘要要每个项目的任务：与项目页共用 board-tasks 缓存。
-  // TODO: 项目列表的任务摘要需要后端按项目聚合的接口，目前每个项目各拉一次。
-  const taskQueries = useQueries({
-    queries: projects.map((project) => ({
-      queryKey: queryKeys.agentBoard.boardTasks(project.id),
-      queryFn: () => fetchBoardTasks(project.id),
-      select: selectProjectTasks,
-    })),
+  // 卡片摘要只要每个项目的任务计数：一次聚合请求拿全部可见项目，不逐项目拉完整任务。
+  const taskSummaryQuery = useQuery({
+    queryKey: queryKeys.agentBoard.boardTaskSummary,
+    queryFn: fetchBoardTaskSummary,
   })
-
-  const tasksByProjectId = useMemo(() => {
-    const map = new Map<number, AppDevTask[]>()
-    projects.forEach((project, index) => {
-      map.set(project.id, taskQueries[index]?.data ?? [])
-    })
-    return map
-  }, [projects, taskQueries])
+  const taskSummaryByProjectId = useMemo(
+    () => new Map<number, ProjectTaskSummary>(
+      (taskSummaryQuery.data ?? []).map((summary) => [summary.project_id, summary]),
+    ),
+    [taskSummaryQuery.data],
+  )
 
   const resetCreateForm = useCallback(() => {
     setProjectRequirement("")
@@ -455,7 +452,7 @@ export function AppDevPage() {
                 projects={projects}
                 loading={projectsQuery.isPending}
                 error={projectsQuery.isError}
-                tasksByProjectId={tasksByProjectId}
+                taskSummaryByProjectId={taskSummaryByProjectId}
                 currentUserId={currentUserId}
                 onlineProjectIds={onlineProjectIds}
                 onOpenProject={openProjectHome}
@@ -477,7 +474,7 @@ export function AppDevPage() {
                 templatesError={hubTemplatesQuery.isError}
                 projects={projects}
                 projectsLoading={projectsQuery.isPending}
-                tasksByProjectId={tasksByProjectId}
+                taskSummaryByProjectId={taskSummaryByProjectId}
                 onOpenProject={openProjectHome}
                 onOpenProjects={openProjectsPage}
                 onSelectTemplate={setSelectedTemplateId}

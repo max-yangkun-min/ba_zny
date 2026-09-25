@@ -1,12 +1,20 @@
 import { apiFetchResponse } from "@/agent"
 import { AGENT_BOARD_API } from "./base"
-import type { BoardTask, BoardTaskEvent, CreateBoardTaskPayload } from "./types"
+import type { BoardTask, BoardTaskEvent, CreateBoardTaskPayload, ProjectTaskSummary } from "./types"
 
 /** 失败时抛错：同一个缓存 key 下吞成空数组会让看板静默显示成「没有任务」。 */
 export async function fetchBoardTasks(projectId: string | number): Promise<BoardTask[]> {
   const resp = await apiFetchResponse(`${AGENT_BOARD_API}/projects/${projectId}/board-tasks`)
   if (!resp.ok) throw new Error("项目任务加载失败")
   return resp.json()
+}
+
+/** 当前用户全部可见项目的任务计数，项目列表用它，不再逐项目拉完整任务。 */
+export async function fetchBoardTaskSummary(): Promise<ProjectTaskSummary[]> {
+  const resp = await apiFetchResponse(`${AGENT_BOARD_API}/board-task-summary`)
+  if (!resp.ok) throw new Error("项目任务摘要加载失败")
+  const data: { projects: ProjectTaskSummary[] } = await resp.json()
+  return data.projects
 }
 
 export async function createBoardTask(

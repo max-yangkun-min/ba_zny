@@ -26,6 +26,7 @@ public_router = APIRouter(tags=["share"])
 # router: the prefix above does not apply to them.
 user_settings_router = APIRouter(tags=["user-settings"])
 public_config_router = APIRouter(tags=["config"])
+agent_board_router = APIRouter(prefix="/api/agent-board", tags=["agent-board"])
 
 _PUBLIC_CONFIG_ASSET_RESPONSES: dict[int | str, dict[str, Any]] = {
     200: {
@@ -84,6 +85,21 @@ class PublicConfigManifest(BaseModel):
 
 class SetEnvBucketRequest(BaseModel):
     env: dict[str, str]
+
+
+class ProjectTaskSummary(BaseModel):
+    project_id: int
+    todo: int
+    running: int
+    review: int
+    done: int
+    archive: int
+
+
+class BoardTaskSummary(BaseModel):
+    projects: list[ProjectTaskSummary] = Field(
+        description="当前用户可见的每个项目一条（与 GET /api/agent-board/projects 同一可见范围），没有任务的项目计数全为 0。"
+    )
 
 
 def _go_owned_route() -> NoReturn:
@@ -354,4 +370,16 @@ def get_public_config_asset(
     ),
 ) -> Response:
     """Return one hosted public configuration asset on the Agent origin."""
+    _go_owned_route()
+
+
+@agent_board_router.get("/board-task-summary")
+def get_board_task_summary(
+    user_id: str = Depends(get_current_user_id),
+) -> BoardTaskSummary:
+    """Task counts per board column for every project visible to the caller.
+
+    Done tasks older than two days count as archive, the same rule the
+    per-project board-tasks list applies when it is read.
+    """
     _go_owned_route()

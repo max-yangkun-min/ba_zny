@@ -84,6 +84,16 @@ export interface BoardTask {
   updated_at: string
 }
 
+/** `GET /board-task-summary` 的一项：一个可见项目在各看板列上的任务数。 */
+export interface ProjectTaskSummary {
+  project_id: number
+  todo: number
+  running: number
+  review: number
+  done: number
+  archive: number
+}
+
 export interface BoardTaskChangedEvent {
   project_id?: number
   action?: "created" | "updated" | "deleted"

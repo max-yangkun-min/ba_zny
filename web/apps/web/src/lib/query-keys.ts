@@ -152,6 +152,8 @@ export const queryKeys = {
     publishedApps: (projectId: Id) => ["agent-board", "published-apps", id(projectId)] as const,
     /** `GET /api/agent-board/projects/:id/board-tasks`，缓存里是接口原样返回的数组。 */
     boardTasks: (projectId: Id) => ["agent-board", "board-tasks", id(projectId)] as const,
+    /** `GET /api/agent-board/board-task-summary`，项目列表的每项目任务计数；任务变更推送时失效。 */
+    boardTaskSummary: ["agent-board", "board-task-summary"] as const,
     /** `GET /projects/:id/board-tasks/:taskId/events` */
     boardTaskEvents: (projectId: Id, taskId: Id) =>
       ["agent-board", "board-task-events", id(projectId), id(taskId)] as const,
