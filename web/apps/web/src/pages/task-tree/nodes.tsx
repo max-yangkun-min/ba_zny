@@ -1,3 +1,4 @@
+import { TouchMoreActions } from "@/components/common/HoverRowActions"
 import { Handle, Position } from "@xyflow/react"
 import { ArrowUpRight, Bot, Kanban, ListPlus, Loader2, MessageSquare, Minus, Plus, User } from "lucide-react"
 import { useState } from "react"
@@ -13,9 +14,41 @@ interface CollapseData {
   onCreateTask?: () => void
 }
 
+// 能悬停的设备：悬停节点时在右侧列间距里浮出「新建任务」。触屏上没有悬停，这个按钮常显
+// 会压住下一列（它约 124px 宽，列间距只有 60px），所以触屏上隐藏它，改用节点内的「更多」。
 function NodeCreateButton({ onCreateTask }: { onCreateTask?: () => void }) {
   if (!onCreateTask) return null
-  return <button type="button" title="新建任务" onClick={(e) => { e.stopPropagation(); onCreateTask() }} className="group absolute -right-[124px] top-1/2 z-[100] flex -translate-y-1/2 items-center opacity-0 transition-opacity hover:opacity-100 [div:hover>&]:opacity-100"><span className="h-px w-4 bg-border" /><span className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground shadow-md hover:bg-muted"><ListPlus size={16} />新建任务</span></button>
+  return <button type="button" title="新建任务" onClick={(e) => { e.stopPropagation(); onCreateTask() }} className="group absolute -right-[124px] top-1/2 z-[100] flex -translate-y-1/2 items-center opacity-0 transition-opacity hover:opacity-100 [div:hover>&]:opacity-100 [@media(hover:none)]:hidden"><span className="h-px w-4 bg-border" /><span className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground shadow-md hover:bg-muted"><ListPlus size={16} />新建任务</span></button>
+}
+
+/**
+ * 触屏设备上的节点操作入口：节点里一个「更多」按钮，点开给出「在这次对话下新建任务」。
+ * 放在节点内部，不占列间距；能悬停的设备上不显示（display:none，不影响布局）。
+ * `nodrag nopan` 让点按钮时 React Flow 不把它当成拖动节点或平移画布。
+ */
+function NodeTouchActions({
+  onCreateTask,
+  className,
+}: {
+  onCreateTask?: () => void
+  className?: string
+}) {
+  if (!onCreateTask) return null
+  return (
+    <TouchMoreActions
+      triggerClassName={`nodrag nopan hidden shrink-0 bg-background/80 [@media(hover:none)]:grid ${className ?? ""}`}
+      className="p-1"
+    >
+      <button
+        type="button"
+        onClick={onCreateTask}
+        className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-md px-3 text-xs font-medium text-foreground hover:bg-muted"
+      >
+        <ListPlus size={16} />
+        新建任务
+      </button>
+    </TouchMoreActions>
+  )
 }
 
 function NodeHandles({ hasChildren, collapsed, onToggleCollapse }: CollapseData) {
@@ -56,6 +89,7 @@ function RootNode({ data }: { data: { label: string } & CollapseData }) {
     >
       <span className="line-clamp-3">{data.label}</span>
       <NodeCreateButton onCreateTask={data.onCreateTask} />
+      <NodeTouchActions onCreateTask={data.onCreateTask} className="absolute right-1.5 top-1.5" />
       <NodeHandles
         hasChildren={data.hasChildren}
         collapsed={data.collapsed}
@@ -94,6 +128,7 @@ function SessionNode({
         </span>
       </div>
       <NodeCreateButton onCreateTask={data.onCreateTask} />
+      <NodeTouchActions onCreateTask={data.onCreateTask} className="ml-auto" />
       <NodeHandles
         hasChildren={data.hasChildren}
         collapsed={data.collapsed}
