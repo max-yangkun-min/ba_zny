@@ -404,7 +404,7 @@ function ResourceCategory({
                     <button
                       type="button"
                       onClick={() => onRemoveClick(item)}
-                      className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-[hsl(var(--swf-danger-soft))] transition-opacity"
+                      className="opacity-0 [@media(hover:none)]:opacity-100 group-hover:opacity-100 p-0.5 rounded hover:bg-[hsl(var(--swf-danger-soft))] transition-opacity"
                       title="从 SKILL 移除"
                     >
                       <Minus size={14} className="text-[hsl(var(--swf-danger))]" />
@@ -413,7 +413,7 @@ function ResourceCategory({
                     <button
                       type="button"
                       onClick={() => onAddClick(item)}
-                      className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-muted transition-opacity"
+                      className="opacity-0 [@media(hover:none)]:opacity-100 group-hover:opacity-100 p-0.5 rounded hover:bg-muted transition-opacity"
                       title="交给智能体处理"
                     >
                       <Plus size={14} className="text-muted-foreground" />

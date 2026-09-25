@@ -57,8 +57,8 @@ it("toggles hidden files in root and expanded directories without mixing cached 
       container.querySelector<HTMLButtonElement>('[aria-label="显示隐藏文件"]')!.click()
     })
     await settle(() => expect(listDir).toHaveBeenCalledWith("hidden-files", "src", true))
-
-    expect(container.textContent?.match(/\.env/g)).toHaveLength(2)
+    // 请求发出不等于结果已渲染：慢机器上两层目录的结果可能还差一次提交，等渲染到位再断言
+    await settle(() => expect(container.textContent?.match(/\.env/g)).toHaveLength(2))
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[aria-label="隐藏隐藏文件"]')!.click()
     })

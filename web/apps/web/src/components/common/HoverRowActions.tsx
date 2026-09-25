@@ -39,28 +39,48 @@ export function HoverRowActions({
 
   return (
     <div className="hover-row-actions pr-1" data-visible="true">
-      <Popover>
-        <PopoverTrigger asChild>
-          <button
-            type="button"
-            // 行本身多半可点（打开会话、打开文件），点「更多」不能顺带触发它
-            onClick={(event) => event.stopPropagation()}
-            className="grid h-6 w-6 place-items-center rounded-md text-muted-foreground"
-            aria-label="更多操作"
-          >
-            <Ellipsis size={14} />
-          </button>
-        </PopoverTrigger>
-        <PopoverContent
-          align="end"
-          sideOffset={4}
-          className={cn("flex w-auto flex-row items-center gap-1 p-1", className)}
-          // 弹层在 portal 里，但 React 事件仍沿组件树冒泡到行上：挡住，别让点操作顺带打开这一行
-          onClick={(event) => event.stopPropagation()}
-        >
-          {children}
-        </PopoverContent>
-      </Popover>
+      <TouchMoreActions className={className}>{children}</TouchMoreActions>
     </div>
+  )
+}
+
+/**
+ * 触屏设备上「悬停才出现」的一组操作的替身：一个始终可见的「更多」按钮，点开在弹层里给出同样的操作。
+ * HoverRowActions 在触屏上用它；不走 hover-row、操作条本来就排在行内的地方（如文件树）也直接用它。
+ *
+ * `className` 给弹层里的操作条（排布、间距），`triggerClassName` 给「更多」按钮本身（在行里的位置）。
+ */
+export function TouchMoreActions({
+  className,
+  triggerClassName,
+  children,
+}: {
+  className?: string
+  triggerClassName?: string
+  children: ReactNode
+}) {
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          // 行本身多半可点（打开会话、打开文件），点「更多」不能顺带触发它
+          onClick={(event) => event.stopPropagation()}
+          className={cn("grid h-6 w-6 place-items-center rounded-md text-muted-foreground", triggerClassName)}
+          aria-label="更多操作"
+        >
+          <Ellipsis size={14} />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="end"
+        sideOffset={4}
+        className={cn("flex w-auto flex-row items-center gap-1 p-1", className)}
+        // 弹层在 portal 里，但 React 事件仍沿组件树冒泡到行上：挡住，别让点操作顺带打开这一行
+        onClick={(event) => event.stopPropagation()}
+      >
+        {children}
+      </PopoverContent>
+    </Popover>
   )
 }

@@ -365,7 +365,7 @@ function ResourceCard({
       <button
         type="button"
         onClick={onDelete}
-        className="absolute right-3 top-3 rounded-md p-1 text-muted-foreground opacity-0 transition-opacity hover:bg-red-500/10 hover:text-red-400 group-hover:opacity-100"
+        className="absolute right-3 top-3 rounded-md p-1 text-muted-foreground opacity-0 [@media(hover:none)]:opacity-100 transition-opacity hover:bg-red-500/10 hover:text-red-400 group-hover:opacity-100"
         title="删除资源"
       >
         <Trash2 size={14} />

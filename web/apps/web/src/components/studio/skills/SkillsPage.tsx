@@ -694,7 +694,7 @@ function SkillHistoryList({
             type="button"
             onClick={() => onDelete(skill)}
             disabled={deletingId === skill.id}
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition hover:bg-red-500/15 hover:text-red-500 group-hover:opacity-100 disabled:opacity-50"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 [@media(hover:none)]:opacity-100 transition hover:bg-red-500/15 hover:text-red-500 group-hover:opacity-100 disabled:opacity-50"
             title="删除"
             aria-label={`删除 ${skill.title}`}
           >

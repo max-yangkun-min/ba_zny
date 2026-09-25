@@ -1,3 +1,6 @@
+import { TouchMoreActions } from "@/components/common/HoverRowActions"
+import { FileTreeActions } from "../../ai-elements/file-tree"
+import { useIsTouchDevice } from "@/hooks/use-is-touch-device"
 import type { ReactNode, RefObject } from "react"
 import { getFolderIcon } from "./file-icons"
 
@@ -19,6 +22,18 @@ function shortenFolderPath(path: string) {
     return path
   }
   return `...${path.slice(-FOLDER_PATH_MAX_LENGTH)}`
+}
+
+/**
+ * 文件树行尾「悬停才出现」的操作。能悬停时照旧在悬停时排进行内；触屏上没有悬停，
+ * 五六个按钮常显会把文件名挤没，所以换成一个「更多」按钮，点开再给出同样的操作。
+ */
+export function TreeRowActions({ className, children }: { className?: string; children: ReactNode }) {
+  const isTouch = useIsTouchDevice()
+  if (isTouch) {
+    return <TouchMoreActions triggerClassName="ml-auto h-5 w-5 shrink-0">{children}</TouchMoreActions>
+  }
+  return <FileTreeActions className={className}>{children}</FileTreeActions>
 }
 
 export function getErrorMessage(error: unknown, fallback: string): string {

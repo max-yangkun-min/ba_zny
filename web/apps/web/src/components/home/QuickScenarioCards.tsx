@@ -112,7 +112,7 @@ export function QuickScenarioCards({
                 onClick={() => rememberHiddenBuiltins([...hiddenBuiltins, label])}
                 title="从我的列表里移除（只影响你自己，可恢复）"
                 aria-label={`移除内置场景 ${label}`}
-                className="absolute -right-1 -top-1 inline-flex h-4 w-4 items-center justify-center rounded-full border border-border bg-background text-muted-foreground opacity-0 transition-opacity hover:bg-accent focus-visible:opacity-100 group-hover:opacity-100"
+                className="absolute -right-1 -top-1 inline-flex h-4 w-4 items-center justify-center rounded-full border border-border bg-background text-muted-foreground opacity-0 [@media(hover:none)]:opacity-100 transition-opacity hover:bg-accent focus-visible:opacity-100 group-hover:opacity-100"
               >
                 <X size={10} aria-hidden="true" />
               </button>

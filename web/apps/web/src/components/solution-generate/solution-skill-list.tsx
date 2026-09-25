@@ -242,7 +242,7 @@ export function SkillCard({
                 onDelete()
               }}
               disabled={deleting}
-              className="flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-red-500/15 hover:text-red-400 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:opacity-100"
+              className="flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground opacity-0 [@media(hover:none)]:opacity-100 transition-opacity hover:bg-red-500/15 hover:text-red-400 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:opacity-100"
               title="删除技能"
               aria-label={`删除技能 ${entry.name}`}
             >

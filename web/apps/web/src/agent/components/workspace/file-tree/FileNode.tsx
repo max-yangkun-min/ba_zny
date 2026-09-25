@@ -13,7 +13,7 @@ import { getAuthedUrl } from "../../../api/client"
 import * as sessionsApi from "../../../api/sessions"
 import { findCachedSession } from "../../../runtime/session-cache"
 import { useUiStore } from "../../../stores/ui-store"
-import { FileTreeActions, FileTreeIcon } from "../../ai-elements/file-tree"
+import { FileTreeIcon } from "../../ai-elements/file-tree"
 import { FileTagList } from "./FileTags"
 import { getFileIcon } from "./file-icons"
 import {
@@ -23,6 +23,7 @@ import {
   RenameInput,
   TREE_ROW_CLASS,
   TreeActionButton,
+  TreeRowActions,
 } from "./TreeParts"
 import type { FileEntry, TreeNodeProps } from "./types"
 import { useEntryActions } from "./use-entry-actions"
@@ -186,7 +187,7 @@ export function FileNode({
           <Loader2 size={12} className="ml-auto shrink-0 animate-spin text-muted-foreground" />
         ) : null}
         {!isOpening && !readOnly ? (
-          <FileTreeActions className={cn("ml-auto shrink-0 group-hover:flex group-focus-within:flex", copyMenuOpen ? "flex" : "hidden")}>
+          <TreeRowActions className={cn("ml-auto shrink-0 group-hover:flex group-focus-within:flex", copyMenuOpen ? "flex" : "hidden")}>
             <TreeActionButton
               onClick={() => {
                 const anchor = document.createElement("a")
@@ -248,11 +249,11 @@ export function FileNode({
               </TreeActionButton>
             ) : null}
             {deleteButton}
-          </FileTreeActions>
+          </TreeRowActions>
         ) : !isOpening && allowDelete ? (
-          <FileTreeActions className="ml-auto hidden shrink-0 group-hover:flex group-focus-within:flex">
+          <TreeRowActions className="ml-auto hidden shrink-0 group-hover:flex group-focus-within:flex">
             {deleteButton}
-          </FileTreeActions>
+          </TreeRowActions>
         ) : null}
       </div>
       {/* 放在行外：确认框里的点击沿组件树冒泡，放进行里会触发行的打开 / 选中。 */}

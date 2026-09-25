@@ -408,7 +408,7 @@ export function ApiKeysPanel({ active }: ApiKeysPanelProps) {
                           {formatRelative(key.last_used_at)}
                         </td>
                         <td className="px-5 py-3">
-                          <div className="flex items-center justify-end gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+                          <div className="flex items-center justify-end gap-1 opacity-0 [@media(hover:none)]:opacity-100 transition-opacity group-hover:opacity-100">
                             <Button
                               type="button"
                               onClick={() => void handleRowCopy(key)}

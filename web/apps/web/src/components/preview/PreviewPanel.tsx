@@ -342,7 +342,7 @@ export function PreviewPanel({ artifacts, activeIndex, modeControlledByTabBar, h
                 <button
                   type="button"
                   onClick={() => closeArtifactWithState(i)}
-                  className="preview-doc-tab-close absolute top-1/2 right-2 flex h-4 w-4 shrink-0 -translate-y-1/2 items-center justify-center rounded text-muted-foreground opacity-0 transition-colors hover:bg-muted hover:text-foreground focus:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover:opacity-100"
+                  className="preview-doc-tab-close absolute top-1/2 right-2 flex h-4 w-4 shrink-0 -translate-y-1/2 items-center justify-center rounded text-muted-foreground opacity-0 [@media(hover:none)]:opacity-100 transition-colors hover:bg-muted hover:text-foreground focus:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover:opacity-100"
                   aria-label="关闭预览"
                   title="关闭预览"
                 >

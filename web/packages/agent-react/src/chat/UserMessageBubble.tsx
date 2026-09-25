@@ -112,7 +112,7 @@ export function UserMessageBubble({ message, className }: UserMessageProps) {
           {whatifParsed.userText && (
             <MessageActions
               content={whatifParsed.userText}
-              className="opacity-0 transition-opacity group-hover:opacity-100"
+              className="opacity-0 [@media(hover:none)]:opacity-100 transition-opacity group-hover:opacity-100"
             />
           )}
         </div>
@@ -283,7 +283,7 @@ export function UserMessageBubble({ message, className }: UserMessageProps) {
           ) : (
             <MessageActions
               content={cleanText}
-              className="opacity-0 transition-opacity group-hover:opacity-100"
+              className="opacity-0 [@media(hover:none)]:opacity-100 transition-opacity group-hover:opacity-100"
             />
           ))}
       </div>

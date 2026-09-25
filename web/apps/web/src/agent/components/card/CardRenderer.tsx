@@ -72,7 +72,7 @@ function OpenInPreviewButton({ card }: { card: Card }) {
           "user",
         )
       }
-      className="absolute right-2 top-2 rounded bg-[hsl(var(--accent))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))] opacity-0 transition-opacity group-hover/card:opacity-100 hover:text-[hsl(var(--foreground))]"
+      className="absolute right-2 top-2 rounded bg-[hsl(var(--accent))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))] opacity-0 [@media(hover:none)]:opacity-100 transition-opacity group-hover/card:opacity-100 hover:text-[hsl(var(--foreground))]"
     >
       预览
     </button>

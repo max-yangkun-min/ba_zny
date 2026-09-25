@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { ChevronRight, Copy, Download, Link2, Loader2, Pencil, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 import * as sessionsApi from "../../../api/sessions"
-import { FileTreeActions, FileTreeIcon, FileTreeName } from "../../ai-elements/file-tree"
+import { FileTreeIcon, FileTreeName } from "../../ai-elements/file-tree"
 import { FileNode } from "./FileNode"
 import { FileTagList } from "./FileTags"
 import { getFolderIcon } from "./file-icons"
@@ -15,6 +15,7 @@ import {
   RenameInput,
   TREE_ROW_CLASS,
   TreeActionButton,
+  TreeRowActions,
 } from "./TreeParts"
 import type { DirectoryNodeProps, FileEntry } from "./types"
 import { useEntryActions } from "./use-entry-actions"
@@ -142,7 +143,7 @@ export function FolderNode({
               ) : null}
             </button>
           )}
-          {!readOnly ? <FileTreeActions className="ml-auto hidden shrink-0 group-hover:flex">
+          {!readOnly ? <TreeRowActions className="ml-auto hidden shrink-0 group-hover:flex">
             <TreeActionButton
               onClick={() => {
                 const anchor = document.createElement("a")
@@ -181,10 +182,10 @@ export function FolderNode({
               </TreeActionButton>
             ) : null}
             {deleteButton}
-          </FileTreeActions> : allowDelete ? (
-            <FileTreeActions className="ml-auto hidden shrink-0 group-hover:flex">
+          </TreeRowActions> : allowDelete ? (
+            <TreeRowActions className="ml-auto hidden shrink-0 group-hover:flex">
               {deleteButton}
-            </FileTreeActions>
+            </TreeRowActions>
           ) : null}
         </div>
         <CollapsibleContent className="overflow-hidden data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down">

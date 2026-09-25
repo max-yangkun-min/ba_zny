@@ -209,7 +209,7 @@ export function GlobalHeader() {
                 <button
                   type="button"
                   onClick={beginEditTitle}
-                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-[opacity,background-color,color] hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-ring focus:outline-none group-hover/title:opacity-100"
+                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 [@media(hover:none)]:opacity-100 transition-[opacity,background-color,color] hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-ring focus:outline-none group-hover/title:opacity-100"
                   aria-label="编辑对话标题"
                   title="编辑标题"
                 >

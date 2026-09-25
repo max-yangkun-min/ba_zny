@@ -157,7 +157,7 @@ export function PluginConnectorList({
                   title="更新该插件的配置"
                   disabled={busy || !sessionId}
                   onClick={() => onEditConfig(item)}
-                  className="shrink-0 text-[10px] text-[hsl(var(--muted-foreground))] underline opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-50"
+                  className="shrink-0 text-[10px] text-[hsl(var(--muted-foreground))] underline opacity-0 [@media(hover:none)]:opacity-100 transition-opacity focus-visible:opacity-100 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   更新配置
                 </button>

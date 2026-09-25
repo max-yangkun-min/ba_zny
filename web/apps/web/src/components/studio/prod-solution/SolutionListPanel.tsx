@@ -98,7 +98,7 @@ export function SolutionListPanel({
                     {solution.description || "暂无说明"}
                   </div>
                 </button>
-                <div className="mt-2 flex items-center justify-between opacity-0 transition-opacity group-hover:opacity-100">
+                <div className="mt-2 flex items-center justify-between opacity-0 [@media(hover:none)]:opacity-100 transition-opacity group-hover:opacity-100">
                   <button
                     className="inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-muted"
                     onClick={() => {}}

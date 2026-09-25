@@ -448,7 +448,7 @@ export function SessionQueuePanel({
                     ) : statusLabel ? (
                       <span className="shrink-0 pt-1 text-[11px] text-[hsl(var(--muted-foreground))]">{statusLabel}</span>
                     ) : null}
-                    <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-has-[:focus-visible]:opacity-100">
+                    <div className="flex shrink-0 items-center gap-0.5 opacity-0 [@media(hover:none)]:opacity-100 transition-opacity group-hover:opacity-100 group-has-[:focus-visible]:opacity-100">
                       <button
                         type="button"
                         aria-label={`立刻发送第 ${position} 条`}

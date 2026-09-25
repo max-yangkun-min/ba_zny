@@ -107,7 +107,7 @@ export function Chip({
             e.stopPropagation()
             onRemove()
           }}
-          className="ml-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[10px] text-[hsl(var(--muted-foreground))] opacity-0 transition-opacity group-hover:opacity-100 hover:text-rose-300 disabled:cursor-not-allowed"
+          className="ml-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[10px] text-[hsl(var(--muted-foreground))] opacity-0 [@media(hover:none)]:opacity-100 transition-opacity group-hover:opacity-100 hover:text-rose-300 disabled:cursor-not-allowed"
           aria-label="移除"
         >
           ×

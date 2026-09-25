@@ -259,7 +259,7 @@ function ProjectCard({
             className={`grid h-7 w-7 place-items-center rounded-full transition focus-visible:outline-none ${
               project.is_favorite
                 ? "bg-muted text-foreground opacity-100"
-                : "text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground hover:opacity-100 group-hover:opacity-100"
+                : "text-muted-foreground opacity-0 [@media(hover:none)]:opacity-100 hover:bg-accent hover:text-foreground hover:opacity-100 group-hover:opacity-100"
             }`}
           >
             <Pin size={16} fill={project.is_favorite ? "currentColor" : "none"} />

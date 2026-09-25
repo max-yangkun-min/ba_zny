@@ -48,7 +48,7 @@ export function CustomScenarioCard({
         onClick={() => onDelete(scenario.id, scenario.name)}
         disabled={deleting}
         title="删除该常用语"
-        className="absolute -right-1 -top-1 inline-flex h-4 w-4 items-center justify-center rounded-full border border-border bg-background text-muted-foreground opacity-0 transition-opacity hover:bg-accent focus-visible:opacity-100 group-hover:opacity-100 disabled:opacity-40"
+        className="absolute -right-1 -top-1 inline-flex h-4 w-4 items-center justify-center rounded-full border border-border bg-background text-muted-foreground opacity-0 [@media(hover:none)]:opacity-100 transition-opacity hover:bg-accent focus-visible:opacity-100 group-hover:opacity-100 disabled:opacity-40"
       >
         <Trash2 size={10} aria-hidden="true" />
       </button>
@@ -58,7 +58,7 @@ export function CustomScenarioCard({
         onClick={() => onEdit(scenario)}
         disabled={deleting}
         title="编辑该常用语"
-        className="absolute -bottom-1 -right-1 inline-flex h-4 w-4 items-center justify-center rounded-full border border-border bg-background text-muted-foreground opacity-0 transition-opacity hover:bg-accent focus-visible:opacity-100 group-hover:opacity-100 disabled:opacity-40"
+        className="absolute -bottom-1 -right-1 inline-flex h-4 w-4 items-center justify-center rounded-full border border-border bg-background text-muted-foreground opacity-0 [@media(hover:none)]:opacity-100 transition-opacity hover:bg-accent focus-visible:opacity-100 group-hover:opacity-100 disabled:opacity-40"
       >
         <SquarePen size={10} aria-hidden="true" />
       </button>
