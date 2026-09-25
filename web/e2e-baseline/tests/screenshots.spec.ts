@@ -1,7 +1,8 @@
 import { existsSync } from "node:fs"
 import { join } from "node:path"
-import { expect, type Page, test } from "@playwright/test"
-import { composer } from "../lib/app"
+import { expect, type Locator, type Page, test } from "@playwright/test"
+import { freezeAdminOverview, freezeLlmObservation, freezeSessionsConsole } from "../lib/admin-fixtures"
+import { composer, getJson } from "../lib/app"
 import {
   baseUrl,
   factoryProject,
@@ -12,6 +13,7 @@ import {
   storageStatePath,
 } from "../lib/env"
 import { RequestRecorder } from "../lib/recorder"
+import { sampleAccountProblem } from "../lib/sample-account.mjs"
 import {
   dynamicMasks,
   freezeMotion,
@@ -41,6 +43,30 @@ const FACTORY_PAGES: Array<[string, string, (projectId: string) => string]> = [
   ["files", "文件", (id) => `/p/${id}/files`],
   ["git", "版本记录", (id) => `/p/${id}/git`],
   ["publish", "发布", (id) => `/p/${id}/publish`],
+]
+
+/**
+ * 依赖账号实时数据的页面（#3107）：[文件名片段, 用例标题, 路径, 必须看到的合成数据]，用合成账号打开。
+ * 有合成数据的页面先确认数据在，避免没准备数据时把空状态写进基线。
+ * 应用市场、已发布应用、生产方案、技能编辑是合成账号的空状态（发布应用、建方案、建技能会话都会
+ * 起沙盒或改动软件工厂项目，影响已有基线）；定时任务默认日历视图不画停用的任务，所以另有列表视图。
+ */
+const LIVE_PAGES: Array<[string, string, string, string?]> = [
+  ["scheduled", "定时任务", "/scheduled"],
+  ["app-market", "应用市场", "/app-market"],
+  ["published-apps", "已发布应用", "/apps"],
+  ["prod-agents", "生产智能体", "/studio/prod_agents"],
+  ["prod-solution", "生产方案", "/studio/prod_solution"],
+  ["skill-editor", "技能编辑", "/studio/skill-editor"],
+  ["solutions", "方案", "/solutions", "待办清单网页基线确认"],
+  ["memories", "我的记忆", "/memories", "回复时先给结论，再分点列理由。"],
+]
+
+/** 管理员页面：[文件名片段, 用例标题, 路径, 冻结统计数据]。 */
+const ADMIN_PAGES: Array<[string, string, string, (page: Page) => Promise<void>]> = [
+  ["admin-overview", "运营中心", "/admin", freezeAdminOverview],
+  ["llm-obs", "LLM 观测", "/settings/llm-obs", freezeLlmObservation],
+  ["sessions-console", "会话控制台", "/sessions", freezeSessionsConsole],
 ]
 
 /** 这张图是否已作为基线提交（`settings-*`、`factory-chat-*` 用它区分「必需」与「尚未纳入」）。 */
@@ -74,9 +100,12 @@ async function open(page: Page, variant: Variant, path: string) {
   return recorder
 }
 
-async function shoot(page: Page, name: string) {
+async function shoot(page: Page, name: string, extraMasks: Locator[] = []) {
   await maskSessionList(page)
-  await expect(page).toHaveScreenshot(`${name}.png`, { mask: dynamicMasks(page), timeout: 15_000 })
+  await expect(page).toHaveScreenshot(`${name}.png`, {
+    mask: [...dynamicMasks(page), ...extraMasks],
+    timeout: 15_000,
+  })
 }
 
 for (const variant of VARIANTS) {
@@ -123,6 +152,81 @@ for (const variant of VARIANTS) {
           }
           await open(page, variant, path(factoryProject))
           await shoot(page, name)
+        })
+      }
+    })
+
+    test.describe("实时数据页面", () => {
+      // 这些页面画的是账号自己的数据（定时任务、记忆、协同空间……），只能用合成账号下的合成数据，
+      // 不回退到主账号。数据怎么准备见 README「实时数据页面的合成数据」。
+      test.use({ storageState: sampleAccount ? sampleStatePath : storageStatePath })
+
+      /**
+       * 已有基线图时缺合成账号直接失败；还没纳入基线时明确注解后跳过。返回 false 表示已跳过。
+       * 登录态可能过期或属于别的账号（没配 BASELINE_SAMPLE_PASSWORD 时不会重新登录），
+       * 截图前核对确实是合成账号，否则更新基线时会把别人的数据写进参考图。
+       */
+      async function needSampleAccount(page: Page, name: string) {
+        if (sampleAccount) {
+          const problem = sampleAccountProblem(await getJson(page.request, "/api/auth/me"), sampleAccount)
+          if (problem) throw new Error(`${problem}：实时数据页面只用合成账号截图`)
+          return true
+        }
+        if (hasBaseline(name)) {
+          throw new Error(`已有基线 ${name}.png，但环境缺少 BASELINE_SAMPLE_ACCOUNT（实时数据页面只用合成账号截图）`)
+        }
+        test.info().annotations.push({ type: "baseline-gap", description: "实时数据页面未纳入基线：需要合成账号" })
+        test.skip(true, "实时数据页面未纳入基线：需要合成账号")
+        return false
+      }
+
+      for (const [key, title, path, seeded] of LIVE_PAGES) {
+        test(`${title} ${variant}`, async ({ page }) => {
+          const name = `${key}-${variant}`
+          if (!(await needSampleAccount(page, name))) return
+          await open(page, variant, path)
+          if (seeded) await expect(page.getByText(seeded)).toBeVisible()
+          await shoot(page, name, [
+            // 生产智能体列表里每个角色的编号是按账号生成的随机串
+            page.getByText(/^abr_[0-9a-f]+$/),
+          ])
+        })
+      }
+
+      test(`定时任务列表 ${variant}`, async ({ page }) => {
+        const name = `scheduled-list-${variant}`
+        if (!(await needSampleAccount(page, name))) return
+        const recorder = await open(page, variant, "/scheduled")
+        await page.getByRole("tab", { name: "任务列表" }).click()
+        await expect(page.getByText("每日检查待办清单")).toBeVisible()
+        await settle(page, recorder, 20_000)
+        await shoot(page, name)
+      })
+
+      test(`协同空间 ${variant}`, async ({ page }) => {
+        const name = `group-chat-${variant}`
+        if (!(await needSampleAccount(page, name))) return
+        const recorder = await open(page, variant, "/group-chat")
+        // 房间 ID 是随机的，从列表点进去
+        await page.getByRole("button", { name: "待办清单协同" }).click()
+        await expect(page.getByText("首页先保留三栏布局，下周再看使用数据。")).toBeVisible()
+        await settle(page, recorder, 20_000)
+        await shoot(page, name)
+      })
+    })
+
+    test.describe("管理员页面（冻结统计数据）", () => {
+      // 管理员页面展示全平台统计与所有用户的会话，换哪个管理员账号看都一样：用主账号登录，
+      // 统计接口换成 lib/admin-fixtures.ts 里的固定合成数据，页面上不出现真实数据
+      for (const [key, title, path, freeze] of ADMIN_PAGES) {
+        test(`${title} ${variant}`, async ({ page }) => {
+          // 不是管理员时这几页会退回普通用户视图（真实会话列表）或跳回首页，截下来既不是要比的页面，
+          // 更新基线时还会把真实数据写进参考图
+          const me = await getJson<{ is_admin?: boolean }>(page.request, "/api/auth/me")
+          if (me.is_admin !== true) throw new Error("管理员页面需要 BASELINE_USERNAME 是管理员账号")
+          await freeze(page)
+          await open(page, variant, path)
+          await shoot(page, `${key}-${variant}`)
         })
       }
     })
