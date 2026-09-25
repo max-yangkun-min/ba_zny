@@ -1,3 +1,4 @@
+import { HoverRowActions } from "@/components/common/HoverRowActions"
 import { memberSubtitle } from "@/lib/chat-room-members"
 import type { ChatRoomMember } from "@/lib/chat-rooms-api"
 import { Pencil, Trash2 } from "lucide-react"
@@ -106,7 +107,7 @@ export function MemberRow({
         <div className="truncate text-xs text-muted-foreground">{subtitle}</div>
       </button>
       {(canManage || canRemove) && (
-        <div className="hover-row-actions gap-2 pr-2">
+        <HoverRowActions className="gap-2 pr-2">
           {canManage && (
             <button
               type="button"
@@ -125,7 +126,7 @@ export function MemberRow({
               <Trash2 size={13} className="text-muted-foreground hover:text-destructive" />
             </button>
           )}
-        </div>
+        </HoverRowActions>
       )}
     </li>
   )

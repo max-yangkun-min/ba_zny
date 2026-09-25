@@ -1,3 +1,4 @@
+import { HoverRowActions } from "@/components/common/HoverRowActions"
 import { cn, isMacPlatform } from "@/lib/utils"
 import {
   type SessionInfo,
@@ -154,7 +155,7 @@ function GroupSidebarItem({ group, expanded, onToggle, onDropSession, creatingGr
           <span className="min-w-0 flex-1 truncate">{group.name}</span>
         </button>
         {/* 悬停才出现的行内操作，浮在标题右端（见 app.css 的 .hover-row）。 */}
-        <div className="hover-row-actions group-create-action pr-1" data-visible={creating ? "true" : undefined}>
+        <HoverRowActions className="pr-1" visible={creating} inlineOnTouch>
           <button
             type="button"
             disabled={createDisabled}
@@ -170,7 +171,7 @@ function GroupSidebarItem({ group, expanded, onToggle, onDropSession, creatingGr
           >
             {creating ? <Loader2 size={14} className="animate-spin" /> : <MessageSquarePlus size={14} />}
           </button>
-        </div>
+        </HoverRowActions>
       </div>
       {expanded ? <div className="ml-5 mt-0.5 space-y-0.5 border-l border-sidebar-border pl-1">
         {sessionsQuery.isPending ? <div className="px-2 py-1 text-[11px] text-muted-foreground">加载中…</div> : null}
@@ -675,9 +676,10 @@ export function UnifiedSidebar({
               {isMacPlatform() ? "⌘K" : "Ctrl K"}
             </kbd>
           </Link>
-          <div
-            className="hover-row-actions pr-1"
-            data-visible={sessionImport.importing || sessionImport.previewing ? "true" : undefined}
+          <HoverRowActions
+            className="pr-1"
+            visible={sessionImport.importing || sessionImport.previewing}
+            inlineOnTouch
           >
             <button
               type="button"
@@ -693,7 +695,7 @@ export function UnifiedSidebar({
                 <Import size={14} />
               )}
             </button>
-          </div>
+          </HoverRowActions>
         </div>
         {navEntries.map((entry) =>
           entry.kind === "store" ? (

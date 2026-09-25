@@ -8,7 +8,9 @@ import {
   usePanelRef,
 } from "@blade-hq/ui/composites/resizable"
 import { PanelSeparator } from "./ResizeHandle"
-import { PanelLeft } from "lucide-react"
+import { useAgentAppearance } from "@/agent/api/public-config"
+import { MobileShell } from "@/components/mobile/MobileShell"
+import { useIsMobile } from "@/hooks/use-is-mobile"
 import { cn } from "@/lib/utils"
 import { PortalContainerProvider } from "@blade-hq/ui/lib/overlay-container"
 import { InShellContext } from "./shell-context"
@@ -44,30 +46,48 @@ interface UnifiedShellProps {
 }
 
 /**
- * 全站左侧栏外壳：侧栏 + 主区两栏、rail 悬浮展开、窄屏抽屉按钮。
+ * 全站左侧栏外壳。
  *
  * 由路由外层的 `ShellFrame` 常驻渲染（切页、切会话都不重挂载侧栏）；布局类型要等会话
- * 详情返回才知道的 `/sol/.../sess/...` 默认布局自己套一层。侧栏偏好（展开/图标栏、
- * 拖拽宽度）从 ui-store 读写，不由页面传入，所以不管挂在哪一层都是同一份偏好。
+ * 详情返回才知道的 `/sol/.../sess/...` 默认布局自己套一层。
+ *
+ * 手机宽度下不画侧栏，改用首页、聊天页同一套手机顶栏（`MobileShell`：左上角菜单按钮
+ * 打开侧栏抽屉），页面内容占满整屏。
  */
 export function UnifiedShell({ children }: UnifiedShellProps) {
+  const isMobile = useIsMobile()
+  const content = <InShellContext.Provider value>{children}</InShellContext.Provider>
+  if (isMobile) return <MobileUnifiedShell>{content}</MobileUnifiedShell>
+  return <DesktopUnifiedShell>{content}</DesktopUnifiedShell>
+}
+
+function MobileUnifiedShell({ children }: { children: ReactNode }) {
+  const branding = useAgentAppearance()
+  return (
+    // 页面自己渲染 <main>（和桌面外壳一样），外壳不再包一层 main
+    <MobileShell title={branding.productName} mainLandmark={false}>
+      <div className="min-h-0 flex-1">{children}</div>
+    </MobileShell>
+  )
+}
+
+/**
+ * 桌面与平板宽度：侧栏 + 主区两栏、rail 悬浮展开。侧栏偏好（展开/图标栏、拖拽宽度）从
+ * ui-store 读写，不由页面传入，所以不管挂在哪一层都是同一份偏好。
+ */
+function DesktopUnifiedShell({ children }: UnifiedShellProps) {
   const {
-    isCompactScreen,
-    sidebarMode: liveSidebarMode,
-    desktopSidebarMode,
+    sidebarMode,
     desktopSidebarExpandedSize,
     handleSidebarModeChange,
     handleSidebarExpandedSizeChange,
   } = useSidebarPreference()
-  // 桌面宽度用用户真实选的 desktopSidebarMode；窄屏用实时 sidebarMode，因为窄屏抽屉会把它
-  // 置成 rail，受控值不跟着变的话展开按钮永远不出现，侧栏塌成一条不可用的窄缝。
-  const sidebarMode = isCompactScreen ? liveSidebarMode : desktopSidebarMode
   const sidebarRef = usePanelRef()
-  const canHoverPeek = sidebarMode === "rail" && !isCompactScreen
+  const canHoverPeek = sidebarMode === "rail"
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth)
   // 宽屏上限 420px；窄屏保留原来 34% 的比例上限（不吃掉太多窄屏空间）。这是唯一的
-  // 宽屏上限，极窄视口（比如移动端 isCompactScreen 还没更新成 true 的首帧）出现
-  // min > max 时让 min 退让给 max，而不是抬高 max——否则 420px 上限本身就被架空了。
+  // 宽屏上限，极窄视口（比如手机宽度判定还没更新的首帧）出现 min > max 时让 min
+  // 退让给 max，而不是抬高 max——否则 420px 上限本身就被架空了。
   const expandedMaxPx = Math.min(EXPANDED_MAX_RATIO * viewportWidth, EXPANDED_MAX_PX)
   const expandedMinPx = Math.min(EXPANDED_MIN_PX, expandedMaxPx)
   // 展开宽度以百分比落盘（与旧版偏好兼容）；没拖过时用 280px。
@@ -88,7 +108,6 @@ export function UnifiedShell({ children }: UnifiedShellProps) {
   // 收起/展开动效）。
   const initialSidebarModeRef = useRef(sidebarMode)
   const initialExpandedTargetRef = useRef(expandedTarget)
-  const wasCompactScreenRef = useRef(false)
   // 拖拽把手调整宽度时关掉过渡，否则拖拽会有拖影延迟；折叠/展开（点按钮、代码驱动）
   // 才需要平滑过渡。
   const [isSidebarResizing, setIsSidebarResizing] = useState(false)
@@ -172,15 +191,14 @@ export function UnifiedShell({ children }: UnifiedShellProps) {
 
   useEffect(() => cancelHoverPeekClose, [cancelHoverPeekClose])
 
-  // 离开 rail 模式（真正展开了）或进了窄屏（抽屉式侧栏，不适用悬浮展开）时，
-  // 悬浮态跟着失效——不然真正展开之后，之前还没触发关闭定时器的悬浮态会
-  // 残留，鼠标一移开又触发一次多余的收起。
+  // 离开 rail 模式（真正展开了）时，悬浮态跟着失效——不然真正展开之后，之前还没
+  // 触发关闭定时器的悬浮态会残留，鼠标一移开又触发一次多余的收起。
   useEffect(() => {
-    if (sidebarMode !== "rail" || isCompactScreen) {
+    if (sidebarMode !== "rail") {
       cancelHoverPeekClose()
       setIsHoverPeeking(false)
     }
-  }, [sidebarMode, isCompactScreen, cancelHoverPeekClose])
+  }, [sidebarMode, cancelHoverPeekClose])
 
   useEffect(() => {
     const updateViewportWidth = () => setViewportWidth(window.innerWidth)
@@ -211,7 +229,7 @@ export function UnifiedShell({ children }: UnifiedShellProps) {
     if (!panel) return
     const nextMode: SidebarMode = panel.isCollapsed() ? "expanded" : "rail"
     setPanelCollapsed(nextMode === "rail")
-    handleSidebarModeChange(nextMode, "user")
+    handleSidebarModeChange(nextMode)
   }, [handleSidebarModeChange, setPanelCollapsed, sidebarRef])
 
   useEffect(() => {
@@ -224,46 +242,30 @@ export function UnifiedShell({ children }: UnifiedShellProps) {
     }
   }, [sidebarMode, setPanelCollapsed, sidebarRef])
 
-  useEffect(() => {
-    if (!sidebarRef.current) return
-    if (isCompactScreen) {
-      setPanelCollapsed(true)
-      handleSidebarModeChange("rail", "system")
-    } else if (wasCompactScreenRef.current) {
-      // 离开窄屏按用户在桌面宽度下的偏好恢复；desktopSidebarMode 放在 store 里，
-      // 撑得过外壳在窄屏期间的卸载重挂载。
-      const restoreExpanded = desktopSidebarMode === "expanded"
-      setPanelCollapsed(!restoreExpanded)
-      handleSidebarModeChange(restoreExpanded ? "expanded" : "rail", "system")
-    }
-    wasCompactScreenRef.current = isCompactScreen
-  }, [desktopSidebarMode, handleSidebarModeChange, isCompactScreen, setPanelCollapsed, sidebarRef])
-
   // 用户把把手拖到折叠档（或从折叠档拖出来）：通知偏好，否则展开态侧栏被挤进图标栏宽度。
-  // 分栏挂载时的第一次回调是初始布局，只把实时模式对齐到挂载时的模式，不记成用户选择。
+  // 分栏挂载时的第一次回调是初始布局，只记下折叠状态，不记成用户选择。
   const handleLayoutChange = useCallback(() => {
     const collapsed = sidebarRef.current?.isCollapsed()
     if (collapsed === undefined || collapsed === lastCollapsedRef.current) return
     const isInitialLayout = lastCollapsedRef.current === null
     lastCollapsedRef.current = collapsed
-    if (!isInitialLayout && isSyncingPanelRef.current) return
-    handleSidebarModeChange(collapsed ? "rail" : "expanded", isInitialLayout ? "system" : "user")
+    if (isInitialLayout || isSyncingPanelRef.current) return
+    handleSidebarModeChange(collapsed ? "rail" : "expanded")
   }, [handleSidebarModeChange, sidebarRef])
 
   // 用户拖拽松开或用键盘调整宽度后落盘展开宽度；折叠档的宽度是图标栏宽度，不是用户选的。
   const handleLayoutChanged = useCallback(
     (layout: Layout, meta: LayoutChangedMeta) => {
-      if (!meta.isUserInteraction || isCompactScreen) return
+      if (!meta.isUserInteraction) return
       if (sidebarRef.current?.isCollapsed()) return
       const size = layout[SIDEBAR_PANEL_ID]
       if (size !== undefined) handleSidebarExpandedSizeChange(size)
     },
-    [handleSidebarExpandedSizeChange, isCompactScreen, sidebarRef],
+    [handleSidebarExpandedSizeChange, sidebarRef],
   )
 
-  const initialDefaultSize = isCompactScreen
-    ? "82%"
-    : initialSidebarModeRef.current === "rail"
+  const initialDefaultSize =
+    initialSidebarModeRef.current === "rail"
       ? toPercent(RAIL_WIDTH_PX)
       : initialExpandedTargetRef.current
 
@@ -286,9 +288,9 @@ export function UnifiedShell({ children }: UnifiedShellProps) {
           data-motion-panel={isSidebarResizing ? undefined : "true"}
           style={{ overflow: "hidden" }}
           defaultSize={initialDefaultSize}
-          minSize={isCompactScreen ? "72%" : toPercent(expandedMinPx)}
-          maxSize={isCompactScreen ? "90%" : toPercent(expandedMaxPx)}
-          collapsedSize={isCompactScreen ? "4%" : toPercent(RAIL_WIDTH_PX)}
+          minSize={toPercent(expandedMinPx)}
+          maxSize={toPercent(expandedMaxPx)}
+          collapsedSize={toPercent(RAIL_WIDTH_PX)}
           collapsible
           // 只用鼠标触发，不接 onFocus：悬浮覆盖层排在整个分栏之后，跟 rail 在 DOM 上
           // 不相邻，Tab 只会从 rail 直接跳进主内容、永远不会经过覆盖层——聚焦 rail 就
@@ -320,12 +322,10 @@ export function UnifiedShell({ children }: UnifiedShellProps) {
         <ResizablePanel
           id="unified-shell-main"
           style={{ overflow: "hidden" }}
-          minSize={isCompactScreen ? "10%" : "40%"}
+          minSize="40%"
         >
           <div className="flex h-full min-w-0 flex-col">
-            <div className="min-h-0 flex-1">
-              <InShellContext.Provider value>{children}</InShellContext.Provider>
-            </div>
+            <div className="min-h-0 flex-1">{children}</div>
           </div>
         </ResizablePanel>
       </ResizablePanelGroup>
@@ -373,17 +373,6 @@ export function UnifiedShell({ children }: UnifiedShellProps) {
             />
           </PortalContainerProvider>
         </div>
-      )}
-      {isCompactScreen && sidebarMode === "rail" && (
-        <button
-          type="button"
-          className="fixed left-3 top-3 z-40 grid h-9 w-9 place-items-center rounded-full border border-border bg-card/95 text-muted-foreground shadow-[var(--swf-shadow-overlay)] backdrop-blur transition-colors hover:bg-accent hover:text-foreground"
-          title="展开左侧栏"
-          aria-label="展开左侧栏"
-          onClick={toggleSidebar}
-        >
-          <PanelLeft size={18} />
-        </button>
       )}
     </div>
   )

@@ -6,10 +6,15 @@ import { useMobileViewportHeight } from "./use-mobile-viewport-height"
 interface MobileShellProps {
   title?: ReactNode
   actions?: ReactNode
+  /**
+   * 内容区是否是页面的 main landmark。统一外壳里的页面自己渲染 `<main>`，
+   * 这里再包一层会出现嵌套的两个 main，读屏软件按地标导航时结构无效。
+   */
+  mainLandmark?: boolean
   children: ReactNode
 }
 
-export function MobileShell({ title, actions, children }: MobileShellProps) {
+export function MobileShell({ title, actions, mainLandmark = true, children }: MobileShellProps) {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const shellRef = useMobileViewportHeight<HTMLDivElement>()
 
@@ -34,7 +39,11 @@ export function MobileShell({ title, actions, children }: MobileShellProps) {
         <div className="flex h-11 min-w-11 shrink-0 items-center justify-end">{actions}</div>
       </header>
 
-      <main className="flex min-h-0 flex-1 flex-col overflow-hidden">{children}</main>
+      {mainLandmark ? (
+        <main className="flex min-h-0 flex-1 flex-col overflow-hidden">{children}</main>
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{children}</div>
+      )}
 
       <MobileSessionDrawer open={drawerOpen} onOpenChange={setDrawerOpen} />
     </div>

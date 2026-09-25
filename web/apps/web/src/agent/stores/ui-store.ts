@@ -179,18 +179,9 @@ interface UiState extends ClientAwareState {
   filePreviewVisible: boolean
   rightPanelUnreadTabs: string[]
   /**
-   * 侧栏展开/图标栏的实时状态——放在这个跨组件生命周期存活的 store 里，而不是
-   * 页面组件内部的 state/ref：切换会话时外壳可能卸载重挂载，组件内部状态撑不过去。
-   * 用户显式的选择应当跨会话保留。
-   */
-  sidebarMode: SidebarModeValue
-  /**
-   * 用户在桌面宽度下最后一次显式选择的侧栏模式，只在真的是桌面宽度下的用户
-   * 操作时才更新——跟上面 sidebarMode 分开，是因为 sidebarMode 还要兼职"当前
-   * 实际渲染成什么样"，窄屏（UnifiedShell 的 isCompactScreen 断点）进入/离开
-   * 时会被系统临时改写成 rail 再改回来。如果拿被临时改写过的 sidebarMode 当
-   * "该恢复成什么"的依据，组件在窄屏期间发生一次卸载重挂载（比如切会话）就会
-   * 把这次临时的 rail 误当成用户的桌面偏好记下来，离开窄屏后再也恢复不回去。
+   * 用户最后一次显式选择的侧栏模式（展开/图标栏）。只有桌面与平板宽度会画侧栏，手机
+   * 宽度用抽屉，所以它只由桌面宽度下的用户操作更新。放在这个跨组件生命周期存活的
+   * store 里：切换会话时外壳可能卸载重挂载，组件内部状态撑不过去。
    */
   desktopSidebarMode: SidebarModeValue
   /**
@@ -233,7 +224,6 @@ interface UiState extends ClientAwareState {
   setActiveRightTab: (tab: ActiveRightTab, sessionId?: string | null) => void
   clearBrowserSelection: () => void
   setRightPanelAutoJump: (enabled: boolean) => void
-  setSidebarMode: (mode: SidebarModeValue) => void
   /** 桌面宽度下用户显式选择侧栏模式：记成桌面偏好并落盘。 */
   setDesktopSidebarMode: (mode: SidebarModeValue) => void
   setDesktopSidebarExpandedSize: (size: number) => void
@@ -429,7 +419,6 @@ export const useUiStore = create<UiState>()((set) => ({
   browserSelectedSessionId: null,
   rightPanelAutoJump: true,
   filePreviewVisible: false,
-  sidebarMode: storedSidebarPref?.sidebarMode ?? "expanded",
   desktopSidebarMode: storedSidebarPref?.sidebarMode ?? "expanded",
   desktopSidebarExpandedSize: storedSidebarPref?.expandedSize,
   stashedAutoJump: true,
@@ -458,9 +447,7 @@ export const useUiStore = create<UiState>()((set) => ({
   clearBrowserSelection: () => set({ browserSelectedSessionId: null }),
   // 显式选择文件自动打开后，不再用折叠前的暂存值覆盖它。
   setRightPanelAutoJump: (enabled) => set({ rightPanelAutoJump: enabled, autoJumpForcedOff: false }),
-  setSidebarMode: (mode) => set({ sidebarMode: mode }),
-  // 调用方负责只在真的是桌面宽度下的用户操作时才调用——窄屏（手机抽屉式
-  // 侧栏）切换不代表桌面偏好，不该覆盖 desktopSidebarMode/落盘的记忆。
+  // 调用方负责只在用户真的切换时才调用——代码自己同步面板状态不代表用户偏好。
   setDesktopSidebarMode: (mode) =>
     set((state) => {
       writeStoredSidebarPref({ sidebarMode: mode, expandedSize: state.desktopSidebarExpandedSize })

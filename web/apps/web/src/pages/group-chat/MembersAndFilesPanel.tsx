@@ -1,3 +1,4 @@
+import { HoverRowActions } from "@/components/common/HoverRowActions"
 import { apiFetch, useAuthStore } from "@/agent"
 import { canManageMember, canRemoveMember } from "@/lib/chat-room-members"
 import {
@@ -307,7 +308,7 @@ export function MembersAndFilesPanel({
                     {formatSize(file.size)}
                   </span>
                 </button>
-                <div className="hover-row-actions gap-1.5 pr-1.5">
+                <HoverRowActions className="gap-1.5 pr-1.5">
                   <button
                     type="button"
                     onClick={() => onShare(file.name)}
@@ -323,7 +324,7 @@ export function MembersAndFilesPanel({
                   >
                     <Trash2 size={13} className="text-muted-foreground hover:text-destructive" />
                   </button>
-                </div>
+                </HoverRowActions>
               </li>
             ))
           )}

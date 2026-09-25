@@ -294,7 +294,8 @@ export function ChatGroupPage() {
                   </Button>
                 </div>
               ) : groupSessions.length ? (
-                <div className="space-y-1">
+                // 会话行的操作条渐变面默认是侧栏底色，这里的底色是页面背景
+                <div className="space-y-1 [--hover-row-surface:hsl(var(--background))]">
                   {groupSessions.map((session) => (
                     <HomeSessionItem
                       key={session.id}

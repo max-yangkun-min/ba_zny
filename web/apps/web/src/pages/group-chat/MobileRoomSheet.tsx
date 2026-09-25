@@ -9,7 +9,8 @@ import type { ReactNode } from "react"
  */
 const SIDE_CLASS = {
   left: "max-w-[320px] bg-card shadow-[var(--swf-shadow-overlay)] data-[side=left]:w-[84vw] data-[side=left]:sm:max-w-[320px]",
-  right: "max-w-[360px] bg-card shadow-[var(--swf-shadow-overlay)] data-[side=right]:w-[84vw] data-[side=right]:sm:max-w-[360px]",
+  // 成员行、文件行操作条的渐变面按页面背景画（hover-row），抽屉用同一底色才接得上
+  right: "max-w-[360px] bg-background shadow-[var(--swf-shadow-overlay)] data-[side=right]:w-[84vw] data-[side=right]:sm:max-w-[360px]",
   full: "inset-0 bg-background shadow-none data-[side=bottom]:h-full data-[side=bottom]:border-t-0",
 } as const
 

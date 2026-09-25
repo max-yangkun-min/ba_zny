@@ -1,3 +1,4 @@
+import { HoverRowActions } from "@/components/common/HoverRowActions"
 import { SessionBranchesButton } from "@/agent/components/session/SessionBranchesButton"
 import { IconButton } from "@/components/common/IconButton"
 import { cn } from "@/lib/utils"
@@ -69,7 +70,7 @@ export function SidebarDrafts({
                     <MessageSquare size={16} className="shrink-0 text-muted-foreground" />
                     <span className="min-w-0 flex-1 truncate">{getSessionTitle(draft)}</span>
                   </button>
-                  <div className="hover-row-actions pr-1">
+                  <HoverRowActions className="pr-1">
                     <SessionBranchesButton session={draft} sessionId={draft.session_id} onCheckout={() => onSelectDraft?.(draft.session_id)} />
                     <IconButton
                       icon={Trash2}
@@ -78,7 +79,7 @@ export function SidebarDrafts({
                       tone="danger"
                       onClick={() => onDeleteDraft(draft)}
                     />
-                  </div>
+                  </HoverRowActions>
                 </div>
               )
             })}

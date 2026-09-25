@@ -1,3 +1,4 @@
+import { HoverRowActions } from "@/components/common/HoverRowActions"
 import { factoryProjectPath } from "@/lib/factory-project-navigation"
 import { cn } from "@/lib/utils"
 import {
@@ -183,10 +184,7 @@ function SidebarProjectItem({
               混在一起，不标的话点进去才发现不是自己的，权限差异要事后才暴露。 */}
           <InvitedProjectBadge project={project} currentUserId={currentUserId} />
         </button>
-        <div
-          className="hover-row-actions pr-1"
-          data-visible={creatingProjectId === project.id ? "true" : undefined}
-        >
+        <HoverRowActions className="pr-1" visible={creatingProjectId === project.id}>
           <button
             type="button"
             onClick={(event) => {
@@ -224,7 +222,7 @@ function SidebarProjectItem({
               </DropdownMenuContent>
             </DropdownMenu>
           ) : null}
-        </div>
+        </HoverRowActions>
       </div>
 
       {/* 缩进靠子项自己的 pl-6，不画竖线：竖线要占一列宽度，行悬停时

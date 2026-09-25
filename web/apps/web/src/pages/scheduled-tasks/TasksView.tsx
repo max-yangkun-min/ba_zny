@@ -1,5 +1,6 @@
 import type { ScheduledTaskData } from "@/agent"
 import { useIsMobile } from "@/hooks/use-is-mobile"
+import { useIsTouchDevice } from "@/hooks/use-is-touch-device"
 import { Button } from "@blade-hq/ui/composites/button"
 import { Switch } from "@blade-hq/ui/composites/switch"
 import { ChevronDown, ChevronUp, Loader2, Pencil, PlayCircle, Plus, Square, Trash2 } from "lucide-react"
@@ -17,6 +18,8 @@ export function TasksView({
   onEdit: (task: ScheduledTaskData) => void
 }) {
   const isMobile = useIsMobile()
+  // 操作列本来就占一列宽度，触屏上没有悬停就直接常显
+  const isTouch = useIsTouchDevice()
   const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null)
   const { tasksQuery, toggleMutation, deleteMutation, confirmDeleteId, setConfirmDeleteId } =
     useScheduledTaskList()
@@ -153,7 +156,11 @@ export function TasksView({
                             />
                           </td>
                           <td className="px-5 py-4">
-                            <div className="flex items-center justify-end gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+                            <div
+                              className={`flex items-center justify-end gap-1 ${
+                                isTouch ? "" : "opacity-0 transition-opacity group-hover:opacity-100"
+                              }`}
+                            >
                               <button
                                 type="button"
                                 onClick={() => onEdit(task)}

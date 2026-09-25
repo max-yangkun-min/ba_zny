@@ -1,3 +1,4 @@
+import { HoverRowActions } from "@/components/common/HoverRowActions"
 import { SessionBranchesButton } from "@/agent/components/session/SessionBranchesButton"
 import { cn } from "@/lib/utils"
 import type { SessionInfo } from "@/agent"
@@ -161,10 +162,12 @@ export function HomeSessionItem({
       }
       className={cn(
         compact ? "py-1.5" : "py-2",
-        "group hover-row [--hover-row-surface:hsl(var(--sidebar-item-hover))] flex w-full flex-col rounded-[9px] px-[9px] text-left transition-colors",
+        // 操作条下面垫的渐变面要跟行当前的底色一致：平时继承外层（侧栏底色，或页面上覆盖的值），
+        // 悬停、选中时跟着换。触屏上「更多」按钮常显，不悬停时也看得到这层面。
+        "group hover-row flex w-full flex-col rounded-[9px] px-[9px] text-left transition-colors",
         !isEditing &&
-          "cursor-pointer text-foreground/92 hover:bg-sidebar-item-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
-        isActive && "bg-sidebar-item-active text-foreground",
+          "cursor-pointer text-foreground/92 hover:bg-sidebar-item-hover hover:text-foreground hover:[--hover-row-surface:hsl(var(--sidebar-item-hover))] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+        isActive && "bg-sidebar-item-active text-foreground [--hover-row-surface:hsl(var(--sidebar-item-active))]",
       )}
       title={
         isEditing
@@ -248,10 +251,7 @@ export function HomeSessionItem({
             ) : null}
           </div>
           {/* 操作条浮在标题上，不占据未悬停时的宽度。 */}
-          <div
-            className="hover-row-actions gap-0.5 rounded-md"
-            data-visible={pinning || deleteOpen ? "true" : undefined}
-          >
+          <HoverRowActions className="gap-0.5 rounded-md" visible={pinning || deleteOpen}>
             {session.viewer_role !== "viewer" ? <SessionBranchesButton session={session} sessionId={session.id} onCheckout={onNavigate} /> : null}
             {onMove ? <Popover open={moveOpen} onOpenChange={setMoveOpen}><PopoverTrigger asChild><button type="button" onClick={(event) => event.stopPropagation()} disabled={moving} className="rounded-md p-1 text-muted-foreground hover:bg-accent" aria-label="移动对话" title="移动对话"><FolderInput size={14} /></button></PopoverTrigger><PopoverContent align="end" sideOffset={6} className="w-48 p-1"><p className="px-2 py-1 text-xs text-muted-foreground">移动到分组</p>{currentGroupId ? <button type="button" className="w-full rounded px-2 py-1.5 text-left text-sm hover:bg-accent" onClick={async () => { setMoving(true); try { await onMove(null); setMoveOpen(false) } catch (error) { toast.error(`移动失败：${error instanceof Error ? error.message : "请稍后再试"}`) } finally { setMoving(false) } }}>移出分组</button> : null}{moveOptions.filter((item) => item.id !== currentGroupId).map((item) => <button key={item.id} type="button" className="w-full truncate rounded px-2 py-1.5 text-left text-sm hover:bg-accent" onClick={async () => { setMoving(true); try { await onMove(item.id); setMoveOpen(false) } catch (error) { toast.error(`移动失败：${error instanceof Error ? error.message : "请稍后再试"}`) } finally { setMoving(false) } }}>{item.name}</button>)}</PopoverContent></Popover> : null}
             <button
@@ -351,7 +351,7 @@ export function HomeSessionItem({
                 </div>
               </PopoverContent>
             </Popover>
-          </div>
+          </HoverRowActions>
         </div>
       )}
       {!isEditing && session.match?.snippet ? (

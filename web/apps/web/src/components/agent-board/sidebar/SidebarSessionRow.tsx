@@ -1,3 +1,4 @@
+import { HoverRowActions } from "@/components/common/HoverRowActions"
 import { SessionBranchesButton } from "@/agent/components/session/SessionBranchesButton"
 import { IconButton } from "@/components/common/IconButton"
 import { isEliteDesignSession } from "@/lib/design-sessions"
@@ -155,7 +156,7 @@ export function SidebarSessionRow({
               : null}
           </button>
         )}
-        <div className="hover-row-actions pr-1">
+        <HoverRowActions className="pr-1">
           {isOwn ? <SessionBranchesButton session={session} sessionId={session.session_id} onCheckout={() => ctx.openSessionRow(project.id, session)} /> : null}
           <IconButton
             icon={Pencil}
@@ -176,7 +177,7 @@ export function SidebarSessionRow({
               onClick={() => ctx.onRemoveSession(project.id, session.session_id)}
             />
           )}
-        </div>
+        </HoverRowActions>
       </div>
       {boardSessionsExpanded
         ? boardSessions.map((child) => (
