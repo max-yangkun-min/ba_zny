@@ -5,6 +5,7 @@
 | 内容 | 位置 |
 | --- | --- |
 | 请求基线（S1–S6，S5/S6 为软件工厂场景，#3063 补录） | `requests-baseline.json`、`requests-baseline.md` |
+| 收尾请求记录（全部子项合并后，main `1954d69be`） | `requests-final.json`、`requests-final.md`；与重构前的对比见 `../summary.md` |
 | 截图基线 | `screenshots/`：首页、聊天页、设置各页签、技能页、知识库页、软件工厂七个页面（#3063 补拍，合成账号下的合成项目）、`<blade-chat>` 示例页，每页浅色 / 深色 / 390px |
 | 录制样本 | `web/packages/agent-client/tests/fixtures/chat-consistency/recorded/s4-plan-tool-ask.json`（用普通权限的合成账号录制） |
 
