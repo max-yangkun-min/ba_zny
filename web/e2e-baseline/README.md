@@ -219,6 +219,35 @@ S4 在 `BASELINE_S4_SETTLE_MAX_MS` 内没等到本会话的 `chat:end` 时不写
 - 实时数据页面与管理员页面截图（#3107 补拍，前端 main `165233d1a`）：合成数据见上面「实时数据页面的合成数据」，2026-09-26 建在 box 的合成账号下。
 - 软件工厂截图与 S5/S6（#3063 补录，前端 main `49053efa6`）：合成账号下的合成项目（box 上项目 5「待办清单网页」）。建法：`POST /api/agent-board/projects` 上传四个示例文件（index.html、style.css、app.js、README.md），需求写明只回复一句确认、不改文件（服务端建项目时会跑一轮首轮对话）；再启用版本记录、全部提交一次、改一行 README 留一条未提交变更，建三条指派给自己的看板任务。之后不要在这个项目里继续对话，否则截图会变。
 
+### box 后端跟上 main（2026-09-26 起）
+
+前端依赖尚未发版的后端接口时（例如 #3066 批量偏好、#3108 任务摘要），box 上的 `2610.0.1` 镜像会返回 404，截图和请求都会偏离。现在 box 的 ba 在 `2610.0.1` 镜像上挂载 main 的代码运行，blade-oauth 为 `v2610.0.2-beta.2`（`/api/config/public` 因此恢复为 200，上面「噪音」一条不再出现）。更新到新的 main：
+
+```bash
+# 以下命令都在仓库根目录执行，先检出要同步的 main
+# 交叉编译 Go 网关（子 shell，不改变当前目录）
+(cd ba && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o /tmp/ba ./cmd/ba)
+# 按 cicd/Dockerfile 的顺序构建前端，产出 web/apps/web/dist（含 dist/sdk/blade-agent.js）
+(cd web && pnpm install --frozen-lockfile \
+  && pnpm --filter @blade-hq/agent-client build && pnpm --filter @blade-hq/agent-react build \
+  && pnpm --filter @blade-hq/agent-vue build && pnpm --filter @blade-hq/app-preview build \
+  && PACKAGE_VERSION="$(node -p "require('./packages/app-preview/package.json').version")" node ../scripts/build-sdk-static-packages.mjs \
+  && pnpm build)
+# 同步到 box（只放源码与产物，约 80MB）
+rsync -az --delete --exclude __pycache__ core host server box:/home/ly/blade-agent-main/
+rsync -az --delete docker/runtime box:/home/ly/blade-agent-main/docker/
+rsync -az --delete web/apps/web/dist box:/home/ly/blade-agent-main/web/apps/web/
+rsync -az /tmp/ba box:/home/ly/blade-agent-main/bin/ba
+# 记下这次挂载的 commit：/api/version 读的是镜像的版本号（一直是 2610.0.1），分不出挂的是哪一版
+git rev-parse --short HEAD | ssh box 'cat > /home/ly/blade-agent-main/REVISION'
+# box 上重建 ba（叠加层 box-ba-main.yaml 里写了挂载清单与回退命令）
+ssh box 'cd /opt/box-deploy/box-stack-test && docker compose -f docker-compose.yaml -f box-ba-main.yaml up -d --no-deps --force-recreate ba'
+```
+
+前提是 main 相对镜像没有新增 Python 依赖（对比 `uv.lock`）；有新依赖时需要换成包含它的镜像。
+
+挂载期间报告里的 `backendVersion` 恒为镜像版本，不能用来判断两次录制是否同一后端。对比前用 `ssh box cat /home/ly/blade-agent-main/REVISION` 核对挂载的 commit，并把它写进 PR 或对比说明；两次录制的 REVISION 不同，就不能直接比较。`builtin/`、`browserd/`、`appmirrord/` 不挂载，用镜像里编译好的版本。
+
 ## 已知限制
 
 - `vite preview` 只代理 `/api`（含 `/api-registry`）、`/config.json`、`/socket.io`。BA 另有几个动态前缀（`/frontend_config`、`/static`、`/proxy`、`/app-proxy`、`/ws`）在 preview 下不会转发。目前四个场景只碰到 `/frontend_config/settings.json`：box 上它本来就返回 404，preview 下也是 404，请求数一致。
