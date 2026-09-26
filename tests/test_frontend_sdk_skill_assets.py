@@ -81,7 +81,10 @@ def test_release_only_publishes_public_npm_sdk_packages() -> None:
         1
     ]
 
-    assert "for pkg in agent-client agent-react agent-vue; do" in publish_step
+    # agent-vue 在 npm 上建包并配好可信发布前不发公共 npm（#3123）
+    assert "for pkg in agent-client agent-react; do" in publish_step
+    assert 'npm_packages="agent-client agent-react"' in notification_step
+    assert 'npm_packages="${npm_packages} agent-vue"' not in notification_step
     assert "for pkg in agent-client agent-react app-preview; do" not in publish_step
     assert 'name="@blade-hq/app-preview"' not in publish_step
     assert "@blade-hq/app-preview" not in notification_step
