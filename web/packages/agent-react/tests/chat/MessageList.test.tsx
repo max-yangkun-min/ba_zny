@@ -149,7 +149,7 @@ vi.mock("../../src/chat/plan/PlanSummaryCard", () => ({
   >规划摘要</div>,
 }))
 
-import { MessageList } from "../../src/chat/MessageList"
+import { MessageList, isReasoningRevealingForMessage } from "../../src/chat/MessageList"
 import type { ChatVirtualizer, ChatVirtualizerOptions } from "../../src/chat/runtime/environment"
 import {
   type FakeSession,
@@ -705,6 +705,50 @@ describe("MessageList hybrid rendering", () => {
 })
 
 describe("MessageList 打字机式显示节流", () => {
+  it("思考文字播完后仍显示正在思考，正文开始后才显示已思考", () => {
+    virtualState.indexes = [0]
+    const thinking = message("assistant", "thinking-1", {
+      content: "",
+      reasoning: "先分析",
+      status: "streaming",
+    })
+    const onRevealingChange = vi.fn()
+    const props = { customization: undefined, isStreaming: true, onRevealingChange }
+    const view = renderMessageList([thinking], props)
+    mountedRoots.push(view)
+
+    // 首批思考文字立即显示完，但模型还在思考，不能提前切到完成态。
+    expect(view.container.textContent).toContain("正在思考")
+
+    const moreThinking = { ...thinking, reasoning: "先分析，再检查相关数据" }
+    view.render([moreThinking], props)
+    act(() => vi.advanceTimersByTime(3000))
+    expect(onRevealingChange).toHaveBeenLastCalledWith(false)
+    expect(view.container.textContent).toContain("正在思考")
+
+    view.render([{ ...moreThinking, content: "开始回答" }], props)
+    expect(view.container.textContent).toContain("已思考")
+    expect(view.container.textContent).not.toContain("正在思考")
+  })
+
+  it("正文或工具调用开始后只看思考文字是否播完", () => {
+    const thinking = message("assistant", "thinking-1", {
+      content: "",
+      reasoning: "先分析",
+      status: "streaming",
+    })
+    const toolCall = { id: "tool-1", name: "Bash", arguments: "{}", status: "pending" as const }
+
+    expect(isReasoningRevealingForMessage(thinking, false)).toBe(true)
+    expect(isReasoningRevealingForMessage({ ...thinking, content: "开始回答" }, false)).toBe(false)
+    expect(isReasoningRevealingForMessage({ ...thinking, tool_calls: [toolCall] }, false)).toBe(false)
+    expect(isReasoningRevealingForMessage({ ...thinking, content: "开始回答" }, true)).toBe(true)
+    // 空数组正文也算正文还没开始
+    expect(isReasoningRevealingForMessage({ ...thinking, content: [] }, false)).toBe(true)
+    // 用户点了停止：立刻显示已思考
+    expect(isReasoningRevealingForMessage(thinking, true, true)).toBe(false)
+  })
+
   it("流式期间内容先截断显示，随后按估算速度逐步追平", () => {
     const view = renderMessageList([
       message("assistant", "a1", { content: "第", status: "streaming" }),

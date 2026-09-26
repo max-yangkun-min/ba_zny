@@ -68,6 +68,18 @@ import {
 
 export { shouldAppendPendingAssistantTurn } from "./message-list-blocks"
 
+export function isReasoningRevealingForMessage(
+  message: ChatMessage | undefined,
+  isRevealing: boolean,
+  isStopping = false,
+): boolean {
+  // 用户点了停止：思考文字已整段显示，标签跟着立刻切到完成态，不等服务端回包。
+  if (isStopping) return false
+  // 思考文字已追平不代表模型思考结束；正文或工具调用开始后才只看播放进度。
+  const hasContent = message?.content != null && message.content.length > 0
+  return isRevealing || Boolean(message?.reasoning && !hasContent && !message.tool_calls?.length)
+}
+
 function getMessageMeasureSignature(message: ChatMessage) {
   const contentSize =
     typeof message.content === "string"
@@ -243,6 +255,11 @@ function MessageListBody({
   const isRevealLive = latestAssistantMessage != null && !isReplay
   const contentReveal = useTypewriterReveal(revealContentText, isRevealLive, revealTargetKey)
   const reasoningReveal = useTypewriterReveal(revealReasoningText, isRevealLive, revealTargetKey)
+  const isReasoningRevealing = isReasoningRevealingForMessage(
+    latestAssistantMessage,
+    reasoningReveal.isRevealing,
+    isStopping,
+  )
   const isRevealingAny = contentReveal.isRevealing || reasoningReveal.isRevealing
 
   useEffect(() => {
@@ -1522,7 +1539,7 @@ function MessageListBody({
             renderBlocks={renderBlocks}
             sessionId={sessionId}
             sessionStatus={sessionStatus}
-            isReasoningRevealing={reasoningReveal.isRevealing}
+            isReasoningRevealing={isReasoningRevealing}
             revealTargetMessage={latestAssistantMessage}
             revealedContentText={contentReveal.displayedText}
             revealedReasoningText={reasoningReveal.displayedText}
