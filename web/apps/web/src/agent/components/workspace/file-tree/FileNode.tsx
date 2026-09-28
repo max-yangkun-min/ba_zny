@@ -1,29 +1,19 @@
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@blade-hq/ui/composites/dropdown-menu"
-import { cn, copyToClipboard } from "@/lib/utils"
+import { DropdownMenuItem } from "@blade-hq/ui/composites/dropdown-menu"
+import { cn } from "@/lib/utils"
 import { useQueryClient } from "@tanstack/react-query"
 import { Copy, Download, Link2, Loader2, Pencil, Trash2 } from "lucide-react"
-import { useState } from "react"
 import { toast } from "sonner"
 import { getAuthedUrl } from "../../../api/client"
 import * as sessionsApi from "../../../api/sessions"
-import { findCachedSession } from "../../../runtime/session-cache"
 import { useUiStore } from "../../../stores/ui-store"
 import { FileTreeIcon } from "../../ai-elements/file-tree"
 import { FileTagList } from "./FileTags"
 import { getFileIcon } from "./file-icons"
 import {
-  FolderPathHoverLabel,
   getErrorMessage,
-  getFolderPath,
   RenameInput,
   TREE_ROW_CLASS,
-  TreeActionButton,
-  TreeRowActions,
+  TreeRowMenu,
 } from "./TreeParts"
 import type { FileEntry, TreeNodeProps } from "./types"
 import { useEntryActions } from "./use-entry-actions"
@@ -45,7 +35,6 @@ export function FileNode({
   const isSelected = selectedPath === entry.path
   const isUnread = useUiStore((state) => state.previewUnreadArtifactKeys.includes(entry.path))
   const queryClient = useQueryClient()
-  const [copyMenuOpen, setCopyMenuOpen] = useState(false)
   const {
     activeAction,
     setActiveAction,
@@ -57,6 +46,7 @@ export function FileNode({
     commitRename,
     cancelRename,
     requestDelete,
+    copyAbsolutePath,
     confirmDialog,
     share,
   } = useEntryActions({
@@ -67,30 +57,6 @@ export function FileNode({
     deleteErrorFallback: "删除文件失败",
     deleteConfirmTitle: `确认删除"${entry.name}"吗？`,
   })
-
-  const handleCopyPath = async () => {
-    setActiveAction("copy")
-    try {
-      let path = entry.path
-      if (!path.startsWith("/")) {
-        const workspacePath =
-          findCachedSession(sessionId)?.workspace_path
-          ?? (await sessionsApi.getSession(sessionId)).workspace_path
-        if (!workspacePath?.startsWith("/")) {
-          throw new Error("无法获取文件的绝对路径")
-        }
-        path = `${workspacePath.replace(/\/+$/, "")}/${path.replace(/^(\.\/)+/, "")}`
-      }
-      if (!await copyToClipboard(path)) {
-        throw new Error("复制失败，请重试")
-      }
-      toast.success("已复制绝对路径")
-    } catch (error) {
-      toast.error(getErrorMessage(error, "复制路径失败"))
-    } finally {
-      setActiveAction(null)
-    }
-  }
 
   const handleCopy = async () => {
     setActiveAction("copy")
@@ -109,16 +75,6 @@ export function FileNode({
     onSelectPath(entry.path)
     void onOpenFile(entry.path, entry.name)
   }
-
-  const deleteButton = (
-    <TreeActionButton
-      disabled={activeAction !== null}
-      onClick={requestDelete}
-      title="删除文件"
-    >
-      {activeAction === "delete" ? <Loader2 size={12} className="animate-spin" /> : <Trash2 size={12} />}
-    </TreeActionButton>
-  )
 
   return (
     <>
@@ -172,7 +128,6 @@ export function FileNode({
             >
               {entry.name}
             </button>
-            <FolderPathHoverLabel path={getFolderPath(entry.path)} />
             {isUnread ? (
               <span
                 className="ml-1.5 h-2 w-2 shrink-0 rounded-full bg-primary group-hover:hidden"
@@ -186,75 +141,46 @@ export function FileNode({
         {isOpening ? (
           <Loader2 size={12} className="ml-auto shrink-0 animate-spin text-muted-foreground" />
         ) : null}
-        {!isOpening && !readOnly ? (
-          <TreeRowActions className={cn("ml-auto shrink-0 group-hover:flex group-focus-within:flex", copyMenuOpen ? "flex" : "hidden")}>
-            <TreeActionButton
-              onClick={() => {
+        <TreeRowMenu disabled={activeAction !== null || isOpening || isRenaming} label={entry.name}>
+          {!readOnly ? (
+            <>
+              <DropdownMenuItem onSelect={() => {
                 const anchor = document.createElement("a")
                 anchor.href = downloadUrl
                 anchor.download = entry.name
                 anchor.click()
-              }}
-              title="下载文件"
-            >
-              <Download size={12} />
-            </TreeActionButton>
-            <TreeActionButton
-              disabled={activeAction !== null}
-              onClick={() => {
+              }}>
+                <Download size={14} />下载文件
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => {
                 onSelectPath(entry.path)
                 startRename()
-              }}
-              title="重命名"
-            >
-              {activeAction === "rename" ? (
-                <Loader2 size={12} className="animate-spin" />
-              ) : (
-                <Pencil size={12} />
-              )}
-            </TreeActionButton>
-            <DropdownMenu open={copyMenuOpen} onOpenChange={setCopyMenuOpen}>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  disabled={activeAction !== null}
-                  onPointerDown={(event) => event.stopPropagation()}
-                  onKeyDown={(event) => event.stopPropagation()}
-                  onClick={(event) => event.stopPropagation()}
-                  title="复制…"
-                  aria-label="复制文件"
-                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-[hsl(var(--muted-foreground))/10] hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {activeAction === "copy" ? <Loader2 size={12} className="animate-spin" /> : <Copy size={12} />}
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" onClick={(event) => event.stopPropagation()}>
-                <DropdownMenuItem onSelect={() => void handleCopyPath()}>
-                  <Link2 size={14} />
-                  复制绝对路径
+              }}>
+                <Pencil size={14} />重命名
+              </DropdownMenuItem>
+            </>
+          ) : null}
+          <DropdownMenuItem onSelect={copyAbsolutePath}>
+            <Link2 size={14} />复制绝对路径
+          </DropdownMenuItem>
+          {!readOnly ? (
+            <>
+              <DropdownMenuItem onSelect={() => void handleCopy()}>
+                <Copy size={14} />在此处创建副本
+              </DropdownMenuItem>
+              {onShareFile ? (
+                <DropdownMenuItem onSelect={share}>
+                  <Link2 size={14} />共享到产物区
                 </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => void handleCopy()}>
-                  <Copy size={14} />
-                  在此处创建副本
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-            {onShareFile ? (
-              <TreeActionButton
-                disabled={activeAction !== null}
-                onClick={share}
-                title="共享到产物区"
-              >
-                {activeAction === "share" ? <Loader2 size={12} className="animate-spin" /> : <Link2 size={12} />}
-              </TreeActionButton>
-            ) : null}
-            {deleteButton}
-          </TreeRowActions>
-        ) : !isOpening && allowDelete ? (
-          <TreeRowActions className="ml-auto hidden shrink-0 group-hover:flex group-focus-within:flex">
-            {deleteButton}
-          </TreeRowActions>
-        ) : null}
+              ) : null}
+            </>
+          ) : null}
+          {!readOnly || allowDelete ? (
+            <DropdownMenuItem variant="destructive" onSelect={requestDelete}>
+              <Trash2 size={14} />删除文件
+            </DropdownMenuItem>
+          ) : null}
+        </TreeRowMenu>
       </div>
       {/* 放在行外：确认框里的点击沿组件树冒泡，放进行里会触发行的打开 / 选中。 */}
       {confirmDialog}

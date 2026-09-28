@@ -1,13 +1,15 @@
 import { useConfirmDialog } from "@blade-hq/ui/composites/confirm-dialog"
+import { copyToClipboard } from "@/lib/utils"
 import { useQueryClient } from "@tanstack/react-query"
 import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { toast } from "sonner"
 import * as sessionsApi from "../../../api/sessions"
+import { findCachedSession } from "../../../runtime/session-cache"
 import { getErrorMessage } from "./TreeParts"
 import type { EntryAction, FileEntry } from "./types"
 
 /**
- * 文件与目录节点共用的行内操作：重命名、删除（带确认）、共享到产物区。
+ * 文件与目录节点共用的菜单操作：重命名、删除（带确认）、共享到产物区、复制绝对路径。
  * 同一时刻只允许一个操作，进行中的操作记在 activeAction 里；复制等节点特有的操作也用它。
  *
  * 删除确认框（返回的 `confirmDialog`）必须渲染在行容器之外：弹层虽然挂到 Portal，React 事件
@@ -97,6 +99,30 @@ export function useEntryActions({
     }
   }
 
+  const copyAbsolutePath = async () => {
+    setActiveAction("copy")
+    try {
+      let path = entry.path
+      if (!path.startsWith("/")) {
+        const workspacePath =
+          findCachedSession(sessionId)?.workspace_path
+          ?? (await sessionsApi.getSession(sessionId)).workspace_path
+        if (!workspacePath?.startsWith("/")) {
+          throw new Error("无法获取文件的绝对路径")
+        }
+        path = `${workspacePath.replace(/\/+$/, "")}/${path.replace(/^(\.\/)+/, "")}`
+      }
+      if (!await copyToClipboard(path)) {
+        throw new Error("复制失败，请重试")
+      }
+      toast.success("已复制绝对路径")
+    } catch (error) {
+      toast.error(getErrorMessage(error, "复制路径失败"))
+    } finally {
+      setActiveAction(null)
+    }
+  }
+
   const share = async () => {
     if (!onShareFile) return
     setActiveAction("share")
@@ -121,6 +147,7 @@ export function useEntryActions({
     commitRename: () => void finishRename(),
     cancelRename,
     requestDelete: () => void requestDelete(),
+    copyAbsolutePath: () => void copyAbsolutePath(),
     confirmDialog,
     share: () => void share(),
   }

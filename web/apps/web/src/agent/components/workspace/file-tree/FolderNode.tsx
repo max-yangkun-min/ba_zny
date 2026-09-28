@@ -1,4 +1,5 @@
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@blade-hq/ui/components/collapsible"
+import { DropdownMenuItem } from "@blade-hq/ui/composites/dropdown-menu"
 import { cn } from "@/lib/utils"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { ChevronRight, Copy, Download, Link2, Loader2, Pencil, Trash2 } from "lucide-react"
@@ -9,13 +10,10 @@ import { FileNode } from "./FileNode"
 import { FileTagList } from "./FileTags"
 import { getFolderIcon } from "./file-icons"
 import {
-  FolderPathHoverLabel,
   getErrorMessage,
-  getFolderPath,
   RenameInput,
   TREE_ROW_CLASS,
-  TreeActionButton,
-  TreeRowActions,
+  TreeRowMenu,
 } from "./TreeParts"
 import type { DirectoryNodeProps, FileEntry } from "./types"
 import { useEntryActions } from "./use-entry-actions"
@@ -51,6 +49,7 @@ export function FolderNode({
     commitRename,
     cancelRename,
     requestDelete,
+    copyAbsolutePath,
     confirmDialog,
     share,
   } = useEntryActions({
@@ -75,16 +74,6 @@ export function FolderNode({
       setActiveAction(null)
     }
   }
-
-  const deleteButton = (
-    <TreeActionButton
-      disabled={activeAction !== null}
-      onClick={requestDelete}
-      title="删除目录"
-    >
-      {activeAction === "delete" ? <Loader2 size={12} className="animate-spin" /> : <Trash2 size={12} />}
-    </TreeActionButton>
-  )
 
   return (
     <Collapsible open={isExpanded} onOpenChange={() => onToggleDir(entry.path)}>
@@ -134,7 +123,6 @@ export function FolderNode({
             >
               <FileTreeIcon>{getFolderIcon()}</FileTreeIcon>
               <FileTreeName className="min-w-0 flex-1">{entry.name}</FileTreeName>
-              <FolderPathHoverLabel path={getFolderPath(entry.path)} />
               <FileTagList tags={entry.tags} />
               {isCurrentSessionDir ? (
                 <span className="shrink-0 rounded-full bg-[hsl(var(--swf-success-soft))] px-2 py-[2px] text-[11px] font-medium leading-[14px] text-[hsl(var(--swf-success))]">
@@ -143,50 +131,46 @@ export function FolderNode({
               ) : null}
             </button>
           )}
-          {!readOnly ? <TreeRowActions className="ml-auto hidden shrink-0 group-hover:flex">
-            <TreeActionButton
-              onClick={() => {
-                const anchor = document.createElement("a")
-                anchor.href = downloadUrl
-                anchor.download = `${entry.name}.zip`
-                anchor.click()
-              }}
-              title="下载目录"
-            >
-              <Download size={12} />
-            </TreeActionButton>
-            <TreeActionButton
-              disabled={activeAction !== null}
-              onClick={() => {
-                onSelectPath(entry.path)
-                startRename()
-              }}
-              title="重命名"
-            >
-              {activeAction === "rename" ? <Loader2 size={12} className="animate-spin" /> : <Pencil size={12} />}
-            </TreeActionButton>
-            <TreeActionButton
-              disabled={activeAction !== null}
-              onClick={() => void handleCopy()}
-              title="复制目录"
-            >
-              {activeAction === "copy" ? <Loader2 size={12} className="animate-spin" /> : <Copy size={12} />}
-            </TreeActionButton>
-            {onShareFile ? (
-              <TreeActionButton
-                disabled={activeAction !== null}
-                onClick={share}
-                title="共享到产物区"
-              >
-                {activeAction === "share" ? <Loader2 size={12} className="animate-spin" /> : <Link2 size={12} />}
-              </TreeActionButton>
+          <TreeRowMenu disabled={activeAction !== null || isRenaming} label={entry.name}>
+            {!readOnly ? (
+              <>
+                <DropdownMenuItem onSelect={() => {
+                  const anchor = document.createElement("a")
+                  anchor.href = downloadUrl
+                  anchor.download = `${entry.name}.zip`
+                  anchor.click()
+                }}>
+                  <Download size={14} />下载目录
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => {
+                  onSelectPath(entry.path)
+                  startRename()
+                }}>
+                  <Pencil size={14} />重命名
+                </DropdownMenuItem>
+              </>
             ) : null}
-            {deleteButton}
-          </TreeRowActions> : allowDelete ? (
-            <TreeRowActions className="ml-auto hidden shrink-0 group-hover:flex">
-              {deleteButton}
-            </TreeRowActions>
-          ) : null}
+            <DropdownMenuItem onSelect={copyAbsolutePath}>
+              <Link2 size={14} />复制绝对路径
+            </DropdownMenuItem>
+            {!readOnly ? (
+              <>
+                <DropdownMenuItem onSelect={() => void handleCopy()}>
+                  <Copy size={14} />复制目录
+                </DropdownMenuItem>
+                {onShareFile ? (
+                  <DropdownMenuItem onSelect={share}>
+                    <Link2 size={14} />共享到产物区
+                  </DropdownMenuItem>
+                ) : null}
+              </>
+            ) : null}
+            {!readOnly || allowDelete ? (
+              <DropdownMenuItem variant="destructive" onSelect={requestDelete}>
+                <Trash2 size={14} />删除目录
+              </DropdownMenuItem>
+            ) : null}
+          </TreeRowMenu>
         </div>
         <CollapsibleContent className="overflow-hidden data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down">
           <div className="ml-4 border-l pl-2">
