@@ -4,11 +4,11 @@
 
 Skill 清单由共享解析器一次读取、校验。Hub 用 LocalExecutionRuntime 的路径映射生成包路径；本地提示词使用已有 host/display 根映射。容器来源的全局目录使用 source_dir 读清单、md_path 提供运行路径。Hub 返回的 SKILL.md 同样走 runtime 映射。
 
-stdio descriptor 保存包目录和清单，而不是提前展开的 Workspace。启动命令使用沙盒 Python 的短 launcher，在每次启动时从运行时注入的 SESSION_DIR 读取权威 Workspace，单次替换模板后 exec server；不会执行模板中的 shell 内容，也不新增 REST 回调。后台、流式和普通命令都在 LocalExecutionRuntime 注入此变量，仅限沙盒，不改 Demon。复用现有 SESSION_DIR 名称，不增加部署配置。既有后台进程保留启动时的快照。
+stdio descriptor 保存包目录和清单，而不是提前展开的 Workspace。启动命令使用沙盒 Python 的短 launcher，在每次启动时从运行时注入的 SESSION_DIR 读取权威 Workspace，单次替换模板后 exec server；不会执行模板中的 shell 内容，也不新增 REST 回调。后台、流式和普通命令都在 LocalExecutionRuntime 注入此变量，仅限沙盒，不改 daemon。复用现有 SESSION_DIR 名称，不增加部署配置。既有后台进程保留启动时的快照。
 
 Skill 支持 SKILL_DIR、SESSION_DIR；SESSION_DIR 代表当前业务 Workspace。未知目录模板、cwd、未知 transport 明确拒绝。Plugin 保持官方清单结构，仅在自由字符串 args/env 中增加 WORKSPACE_DIR，并注入同名进程变量；cwd 仍限包和插件数据目录。
 
-上传文件新增 encoding（utf-8/base64）与 executable 布尔值。只恢复执行位，不接受 setuid 等特殊 mode。CLI 按内容选择编码并读取执行位；Python/TypeScript SDK 同步字段。解码在 staging 内完成，任何失败不发布。Demon 上传保持既有文本契约，新增二进制/执行位请求明确拒绝，避免未讨论的兼容扩张。
+上传文件新增 encoding（utf-8/base64）与 executable 布尔值。只恢复执行位，不接受 setuid 等特殊 mode。CLI 按内容选择编码并读取执行位；Python/TypeScript SDK 同步字段。解码在 staging 内完成，任何失败不发布。daemon 上传保持既有文本契约，新增二进制/执行位请求明确拒绝，避免未讨论的兼容扩张。
 
 MCP2CLI 配置仍按 session 隔离，本轮不搬迁已有存储目录；Folder 移动不会影响 alias 存储位置。新生成 alias 每次读取当前 SESSION_DIR；不为历史 baked 配置增加自动迁移分支。
 

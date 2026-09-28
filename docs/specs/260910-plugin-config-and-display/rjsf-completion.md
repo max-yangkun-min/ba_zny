@@ -6,7 +6,7 @@
 
 以 react-jsonschema-form 替换共享手写表单，SDK 与内置 Web 继续消费同一组件。完成最终交付提交的真实产品、沙盒、离线和性能验收后才能关闭 B 与 BIG。未准备插件沿用技术 ID/通用图标，这是原 issue 允许的展示边界；不新增 Hub 依赖。
 
-不改变配置 REST 协议、用户 Home、revision CAS、平台发布次数和 MCP 生命周期。不扩展 Demon，不发布或更新生产部署。
+不改变配置 REST 协议、用户 Home、revision CAS、平台发布次数和 MCP 生命周期。不扩展 daemon，不发布或更新生产部署。
 
 ## 代码设计
 

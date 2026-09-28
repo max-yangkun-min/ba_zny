@@ -68,4 +68,4 @@
 - 不新增 generation / revision / seek 状态机；只保留必要的请求过期判断。
 - 不在 Go 侧写第二份投影实现（这条路由只有 Python 一份，按既有做法走 nginx 交给 Python）。
 - 不处理 #2666、#2665、#2667、#2664、#2581。
-- 不扩展 Demon 行为，不改 SDK/Server 版本握手。
+- 不扩展 daemon 行为，不改 SDK/Server 版本握手。

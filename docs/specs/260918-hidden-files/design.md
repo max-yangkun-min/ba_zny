@@ -7,7 +7,7 @@
 - 共享 WorkspaceFilesPanel 管理开关，目录查询缓存区分是否显示隐藏项；所有子目录沿用同一个查询函数和缓存范围。
 - agent-client 的 listDir 增加可选 showHidden 参数，通过 show_hidden=true 传到 Go 目录接口，默认请求保持不变。
 - Go 在明确开启时跳过点文件、缓存目录和编译缓存的展示过滤，继续执行用户隔离、路径限制与平台元数据保护；会话根目录 .blade 及指向它的链接不会因开启而暴露。
-- 用户确认只支持沙盒。Demon/native 不展示开关，Demon 代理逻辑保持原样。自定义 listDir 数据源不展示开关，本次不扩展这些独立接口。
+- 用户确认只支持沙盒。daemon/native 不展示开关，daemon 代理逻辑保持原样。自定义 listDir 数据源不展示开关，本次不扩展这些独立接口。
 - Python 仅补齐 Go 路由的 schema 声明，不增加执行逻辑或 event loop 开销。
 
 ## 验证

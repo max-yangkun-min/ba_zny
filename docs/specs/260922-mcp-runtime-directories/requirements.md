@@ -8,4 +8,4 @@
 4. ZIP 与本地 Skill 上传保留二进制内容和执行位。文本上传保留默认 UTF-8；错误编码不能覆盖既有 Skill。
 5. Plugin stdio 可通过 `${WORKSPACE_DIR}` 参数或环境值访问当前业务 Workspace，PLUGIN_ROOT/DATA 语义不变。
 6. 既有全局 Skill 目录条目带 mcp.json 时提供 MCP 入口；不因宿主和容器路径不同而遗漏。
-7. 不扩展 Demon MCP 能力、不改变 HTTP transport 支持范围、不迁移历史 baked 配置；SDK 代次的独立需求 #2632 和第三方 stderr 收尾问题不在这次目录修复中。
+7. 不扩展 daemon MCP 能力、不改变 HTTP transport 支持范围、不迁移历史 baked 配置；SDK 代次的独立需求 #2632 和第三方 stderr 收尾问题不在这次目录修复中。

@@ -39,7 +39,7 @@
 
 `routes/_session_ws_proxy.py::pump_bidirectional` 独占两侧转发 task。任一方向完成、失败或父路由取消时，两侧都取消/等待完成，再返回或传播未知异常。正常断连只认 `WebSocketDisconnect`、`ConnectionClosed` 和 Starlette/Uvicorn 精确的已关闭 send/receive 错误；不再吞所有 `RuntimeError` 或所有 WebSocket 协议错误。同轮多个未知异常使用 ExceptionGroup 保留。
 
-消费者是 `session_browser.py` 和 `session_app_mirror.py` 的首次连接及自愈后重连，共四个调用点。覆盖文本/二进制、客户端断连、上游断连、关闭时仍有待发帧、父请求取消。正常帧循环不新增计算、IO 或 task；只在结束时增加固定的两任务回收。不改变鉴权、自愈/重连策略或 Demon 能力。
+消费者是 `session_browser.py` 和 `session_app_mirror.py` 的首次连接及自愈后重连，共四个调用点。覆盖文本/二进制、客户端断连、上游断连、关闭时仍有待发帧、父请求取消。正常帧循环不新增计算、IO 或 task；只在结束时增加固定的两任务回收。不改变鉴权、自愈/重连策略或 daemon 能力。
 
 ### 路由 ACK（#2884）
 

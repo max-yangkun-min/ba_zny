@@ -216,7 +216,7 @@ host/src/blade_agent/host/resources/plugin_config.py
 
 ## 6. 本期不做
 
-不做 OAuth 改造、不托管 `auth.py`、不注入 env、不统一 token 刷新、不做凭据代理/多账号/全局钥匙串中心、不扩展 Demon、不重做 Home、不自动重启 MCP、不清理插件缓存、不导入历史密码、不自动升级插件、不改技术 ID。
+不做 OAuth 改造、不托管 `auth.py`、不注入 env、不统一 token 刷新、不做凭据代理/多账号/全局钥匙串中心、不扩展 daemon、不重做 Home、不自动重启 MCP、不清理插件缓存、不导入历史密码、不自动升级插件、不改技术 ID。
 
 ## 7. PR 复审验证（2026-09-10）
 

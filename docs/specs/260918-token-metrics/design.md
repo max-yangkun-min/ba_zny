@@ -19,7 +19,7 @@ Go collector 直接读取该列，在自身可丢弃 calls 缓存中保存时长
 
 ## 消费方
 
-内置 Web SessionStatsBadge 展示“平均生成速度”，不再显示实时估算；运营中心标明“近一分钟平均生成速度”及样本数。agent-client / agent-react 不拥有此统计组件，不新增 SDK 诊断接口。浏览器扩展复用 event-bridge，移除估算不会改变聊天投影。REST 历史与流式完成均落同一份 usage 和时长；回放不以投递时间重新估算。没有修改 Demon 的能力或运行限制。
+内置 Web SessionStatsBadge 展示“平均生成速度”，不再显示实时估算；运营中心标明“近一分钟平均生成速度”及样本数。agent-client / agent-react 不拥有此统计组件，不新增 SDK 诊断接口。浏览器扩展复用 event-bridge，移除估算不会改变聊天投影。REST 历史与流式完成均落同一份 usage 和时长；回放不以投递时间重新估算。没有修改 daemon 的能力或运行限制。
 
 ## 验证与风险
 

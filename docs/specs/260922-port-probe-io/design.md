@@ -31,7 +31,7 @@
 ## 覆盖与验证
 
 调用方是后台定时器与端口申请/预览等交互请求，均复用以上两个探测入口。
-没有变更 SDK、历史/流式投影或 Demon 能力。
+没有变更 SDK、历史/流式投影或 daemon 能力。
 
 `tests/test_port_probe_io_boundaries.py` 使用真实 SessionIndex/SessionRuntimeIndex
 和 SQLAlchemy SQL 事件确认查询在线程执行；覆盖真实 SessionInfo 字段、同用户去重、

@@ -29,6 +29,6 @@ prodapp，BA `v2610.0.0-beta.78`，2026-09-18 03:51–03:54 UTC：代理订阅�
 
 ## 本期不做
 
-不截断回放缓存、不重写投影、不新增协议/版本协商，不改变 SDK 或 Demon 行为；#2743 的投递确认指标及 #1581 的缓存容量独立跟踪。
+不截断回放缓存、不重写投影、不新增协议/版本协商，不改变 SDK 或 daemon 行为；#2743 的投递确认指标及 #1581 的缓存容量独立跟踪。
 
 本地验证：`pytest tests/test_socketio_session_route_proxy.py tests/test_server_bridge.py tests/test_projection_delta_throttle.py tests/test_server_socketio_handlers.py` 148 passed（process 用例单独运行）；`pytest tests/test_socketio_session_route_proxy.py -m process` 1 passed，涵盖 Go 历史端点与 TypeScript SDK 投影一致性。相关 Ruff 与 `git diff --check` 通过。

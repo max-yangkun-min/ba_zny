@@ -10,7 +10,7 @@
 
 ## 实现与覆盖
 
-1. Engine、Registry 轮询和运行时释放共用 WAKE_STATUSES 判断哪些终态仍需自动处理。lost/cancelled 不维持轮询或阻止空闲运行时释放，磁盘通知留待下一次 active loop 读取；无唤醒结果的完成回调在既有会话占用保护下主动复用运行时释放入口，避免仅修改“允许释放”的判断却没有后续调用。不修改 reaper、超时或容器状态模型。运行中 loop 的通知递送保持不变；不新增 Demon 专属行为。
+1. Engine、Registry 轮询和运行时释放共用 WAKE_STATUSES 判断哪些终态仍需自动处理。lost/cancelled 不维持轮询或阻止空闲运行时释放，磁盘通知留待下一次 active loop 读取；无唤醒结果的完成回调在既有会话占用保护下主动复用运行时释放入口，避免仅修改“允许释放”的判断却没有后续调用。不修改 reaper、超时或容器状态模型。运行中 loop 的通知递送保持不变；不新增 daemon 专属行为。
 2. 仅任务完成回调使用 `start_reason="background-completion"`；定时任务、协作空间、看板通知继续使用原有 `background`，不生成完成卡片。ChatRequest 已有 start_reason，orchestrator 将 completion 来源写入输入消息的 `_start_reason`，同时在现有 user:message 事件带 start_reason。不新增消息事件或握手规则。
 3. Python / Go / SDK 历史投影与 SDK 流式投影都将该标记转成现有 system_notification block，notification_type=bg:wakeup；原始输入文本仍用于模型与内部消息判定。仅识别新写入的明确来源，不反向猜测旧历史的文本含义。
 4. agent-client 提供唯一的卡片判定；agent-react 提供卡片组件，内置 Web 完整、精简和开发者消息视图直接消费。浏览器扩展复用 Web 的同一实现。普通内部提醒继续隐藏；导航仍排除内部输入。

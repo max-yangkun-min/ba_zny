@@ -277,4 +277,4 @@ completion=10/30 → 平均 TTFT=200ms、解码=100 tok/s；再加一条无 TTFT
 - 不改普通/精简视图布局，不发布 SDK 诊断 UI，不新增版本校验。
 - 不回填旧 JSONL，不实现跨会话管理统计、计费、会话列表总量、每条消息重复的耗时尾注。
 - 不引入增量 projection registry、环境变量、外部 CDN 或公网依赖。
-- 不扩展 `/debug`、不启动 Go 迁移、不改变 sandbox/Demon 的能力边界。
+- 不扩展 `/debug`、不启动 Go 迁移、不改变 sandbox/daemon 的能力边界。

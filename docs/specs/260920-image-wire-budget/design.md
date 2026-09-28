@@ -18,7 +18,7 @@
 
 ## 覆盖和验证
 
-统一接线是 OpenAICompatLLMClient.complete：普通聊天、继续、恢复和子智能体共用；文生模型过滤后不 materialize。本次不改 REST/WS/SDK 展示协议，也不引入 Demon 能力或环境变量。
+统一接线是 OpenAICompatLLMClient.complete：普通聊天、继续、恢复和子智能体共用；文生模型过滤后不 materialize。本次不改 REST/WS/SDK 展示协议，也不引入 daemon 能力或环境变量。
 
 回归覆盖：旧 .84 衍生缓存、原图/请求输入不被改写、多图数量不变、透明图、EXIF/动画、缓存命中、无 store 路径、真实请求准备、文生模型不加载图片、编码失败不回退超限原图。使用脱敏合成图，不将会话正文或截图提交到仓库。
 

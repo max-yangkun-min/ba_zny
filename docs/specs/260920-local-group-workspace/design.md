@@ -4,7 +4,7 @@
 
 beta.80 中，本地用户 Home 已由 Docker 挂到 `/root`，但工具路径转换层不知道这份映射。分组实际目录为 `/root/Groups/<group_id>`，Bash、BgBash 和工作目录提示却按目录 basename 回退成 `/root/智能助手工作空间/<group_id>`，命令在启动前因 cwd 不存在失败。
 
-本次只修复挂载 Home 与工具路径转换的接线。不改 SDK 重复建会话，不迁移数据、不补软链接、不增加配置、不改变 Demon 行为。
+本次只修复挂载 Home 与工具路径转换的接线。不改 SDK 重复建会话，不迁移数据、不补软链接、不增加配置、不改变 daemon 行为。
 
 ## 方案
 
