@@ -804,7 +804,7 @@ function ToolEventWithAnswer({
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
 }) {
   const Icon = iconForTool(toolCall.name)
-  const questionData = formatToolName(toolCall.name) === "AskUserQuestion"
+  const questionData = formatToolName(toolCall.name) === "AskUserQuestion" && toolCall.status !== "error"
     ? parseAskUserQuestion(typeof toolCall.result === "string" ? toolCall.result : null) ?? parseAskUserQuestion(toolCall.arguments)
     : null
   const description = getToolDescription(toolCall)

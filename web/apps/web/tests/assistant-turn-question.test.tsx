@@ -84,7 +84,7 @@ function renderFileWrite(isStreaming: boolean) {
 }
 
 describe("AssistantTurnBlock AskUserQuestion", () => {
-  it("历史中的非法提问保留错误详情而不丢失整条 assistant 消息", () => {
+  it("历史中的失败提问不显示错误卡片，也不丢失整条 assistant 消息", () => {
     const html = renderToStaticMarkup(
       <QueryClientProvider client={new QueryClient()}>
         <AssistantTurnBlock
@@ -108,6 +108,15 @@ describe("AssistantTurnBlock AskUserQuestion", () => {
                   }),
                   status: "error",
                 },
+                {
+                  id: "failed-ask-with-valid-arguments",
+                  name: "AskUserQuestion",
+                  arguments: JSON.stringify({
+                    questions: [{ question: "要上线吗？", options: [{ label: "继续" }] }],
+                  }),
+                  result: JSON.stringify({ error: "提问工具执行失败" }),
+                  status: "error",
+                },
               ],
             },
           ]}
@@ -118,7 +127,9 @@ describe("AssistantTurnBlock AskUserQuestion", () => {
     )
 
     expect(html).toContain("我准备确认上线方式。")
-    expect(html).toContain("第 1 个问题缺少问题文本")
+    expect(html).not.toContain("这次提问未能生成")
+    expect(html).not.toContain("第 1 个问题缺少问题文本")
+    expect(html).not.toContain("要上线吗？")
   })
 
   it("流式生成和生成停止后都保持展示题卡", () => {

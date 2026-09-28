@@ -623,4 +623,40 @@ describe("AssistantTurnBlock 渲染器分派", () => {
     expect(screen.getByTestId("generic-tool")).toBeTruthy()
     expect(toolCall).toHaveBeenCalledWith(expect.objectContaining({ name: "AskUserQuestion" }))
   })
+
+  it("失败的提问仍交给 SDK 自定义渲染器", () => {
+    const failedQuestionTurn: ChatMessage[] = [{
+      ...questionTurn[0]!,
+      tool_calls: questionTurn[0]!.tool_calls!.map((toolCall) => ({
+        ...toolCall,
+        status: "error",
+        result: JSON.stringify({ error: "提问工具执行失败" }),
+      })),
+    }]
+    const askUserQuestion = vi.fn(() => <div data-testid="failed-ask-renderer" />)
+    const toolCall = vi.fn(() => <div data-testid="failed-tool-renderer" />)
+
+    const view = render(
+      <AssistantTurnBlock
+        turnKey="turn-failed-ask"
+        messages={failedQuestionTurn}
+        sessionId="sdk-dispatch-failed"
+        sessionStatus="completed"
+        customization={{ renderers: { askUserQuestion, toolCall } }}
+      />,
+    )
+    expect(screen.getByTestId("failed-ask-renderer")).toBeTruthy()
+    expect(toolCall).not.toHaveBeenCalled()
+
+    view.rerender(
+      <AssistantTurnBlock
+        turnKey="turn-failed-ask"
+        messages={failedQuestionTurn}
+        sessionId="sdk-dispatch-failed"
+        sessionStatus="completed"
+        customization={{ renderers: { toolCall } }}
+      />,
+    )
+    expect(screen.getByTestId("failed-tool-renderer")).toBeTruthy()
+  })
 })

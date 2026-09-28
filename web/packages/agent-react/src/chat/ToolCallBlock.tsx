@@ -19,7 +19,6 @@ import {
   AskUserQuestionBlock,
   type AskUserAnswerData,
   parseAskUserQuestion,
-  parseAskUserQuestionError,
 } from "./AskUserQuestionBlock"
 import {
   extractToolFilePath,
@@ -278,6 +277,8 @@ export function ToolCallBlock({
         : null
     if (customQuestion != null) return <>{customQuestion}</>
     if (customToolCall != null) return <>{customToolCall}</>
+    // Failed questions have no answer to collect. The developer view keeps the tool result.
+    if (toolCall.status === "error") return null
     if (askData) {
       const questionBlock = (
         <AskUserQuestionBlock
@@ -298,26 +299,6 @@ export function ToolCallBlock({
           <div className="ml-4">
             <ThinkingBadge reasoning={reasoning} variant="block" />
           </div>
-        </div>
-      )
-    }
-    if (toolCall.status === "error") {
-      const errorDetail = parseAskUserQuestionError(
-        typeof toolCall.result === "string" ? toolCall.result : null,
-      )
-      return (
-        <div part="ask-card" className="blade-chat-ask-card ml-4 max-w-lg rounded-xl border border-[hsl(var(--swf-danger)/0.3)] bg-[hsl(var(--swf-danger-soft))] p-4 text-sm text-[hsl(var(--foreground))]">
-          <div className="font-semibold">这次提问未能生成</div>
-          <div className="mt-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
-            {errorDetail?.message ??
-              "提问选项的格式不正确，当前没有等待你回答。请让智能体重新提问。"}
-          </div>
-          {errorDetail?.detail ? (
-            <details className="mt-2 text-xs text-[hsl(var(--muted-foreground))]">
-              <summary className="cursor-pointer">查看具体原因</summary>
-              <div className="mt-1 break-words font-mono">{errorDetail.detail}</div>
-            </details>
-          ) : null}
         </div>
       )
     }

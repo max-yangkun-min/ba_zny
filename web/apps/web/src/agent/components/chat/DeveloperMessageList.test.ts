@@ -709,6 +709,26 @@ describe("开发者模式消息块", () => {
     expect(detailsWithSummary(html, "读取文件")?.open).toBe(false)
   })
 
+  it("失败的提问在开发者视角保留工具错误结果", () => {
+    const html = renderDeveloperTurns([
+      turn({
+        blocks: [{ type: "tool_use", content: {}, tool_call_id: "ask-failed", tool_name: "AskUserQuestion" }],
+        tool_calls: [{
+          id: "ask-failed",
+          tool_name: "AskUserQuestion",
+          display_name: "AskUserQuestion",
+          arguments: JSON.stringify({ questions: [{ question: "要上线吗？", options: [{ label: "继续" }] }] }),
+          status: "error",
+          result: JSON.stringify({ error: "提问工具执行失败" }),
+        }],
+      }),
+    ])
+
+    expect(html).toContain("提问工具执行失败")
+    expect(html).toContain("结果")
+    expect(html).not.toContain("blade-chat-ask-card")
+  })
+
   it("暂停投影中尚未补齐工具状态的提问也默认展开", () => {
     const html = renderDeveloperTurns([
       turn({
