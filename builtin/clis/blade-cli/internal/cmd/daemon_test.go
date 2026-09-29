@@ -2,11 +2,36 @@ package cmd
 
 import (
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
 	"github.com/so2liu/blade-agent/cli/internal/daemon"
 )
+
+func TestSandboxDaemonTokenIsNotInherited(t *testing.T) {
+	if os.Args[len(os.Args)-1] == "token-child" {
+		if _, ok := os.LookupEnv("BLADE_SANDBOX_DAEMON_TOKEN"); ok {
+			t.Fatal("child inherited daemon token")
+		}
+		return
+	}
+	t.Setenv("BLADE_SANDBOX_DAEMON_TOKEN", "sandbox-secret")
+	if got := takeSandboxDaemonToken(); got != "sandbox-secret" {
+		t.Fatalf("daemon token = %q", got)
+	}
+	if _, ok := os.LookupEnv("BLADE_SANDBOX_DAEMON_TOKEN"); ok {
+		t.Fatal("daemon retained token in its environment")
+	}
+	for _, env := range [][]string{nil, os.Environ()} {
+		child := exec.Command(os.Args[0], "-test.run=^TestSandboxDaemonTokenIsNotInherited$", "--", "token-child")
+		child.Env = env // nil inherits; explicit env mirrors command and terminal spawns.
+		output, err := child.Output()
+		if err != nil {
+			t.Fatalf("child inherited daemon token: %v: %s", err, output)
+		}
+	}
+}
 
 // blade daemon list 的版本要和 blade version 一样带 commit：
 // dev 构建的版本号全是 "dev"，光看它分不出是哪次构建的二进制，

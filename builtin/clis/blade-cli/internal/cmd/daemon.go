@@ -18,6 +18,7 @@ func newDaemonCmd() *cobra.Command {
 	var sockPath string
 	var workspace string
 	var home string
+	var tcpListen string
 
 	cmd := &cobra.Command{
 		Use:   "daemon",
@@ -29,10 +30,15 @@ func newDaemonCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			// 向后兼容：直接带 --sock 时走 listen 模式
 			if sockPath != "" {
+				// The TCP token belongs to the daemon, never to commands or terminals
+				// spawned by it (including paths that inherit the process environment).
+				token := takeSandboxDaemonToken()
 				return daemon.Run(context.Background(), daemon.Config{
 					SockPath:  sockPath,
 					Workspace: workspace,
 					Home:      home,
+					TCPListen: tcpListen,
+					Token:     token,
 				})
 			}
 			return cmd.Help()
@@ -41,6 +47,7 @@ func newDaemonCmd() *cobra.Command {
 	cmd.Flags().StringVar(&sockPath, "sock", "", "unix socket 路径（listen 模式）")
 	cmd.Flags().StringVar(&workspace, "workspace", "", "工作区根目录，默认当前目录")
 	cmd.Flags().StringVar(&home, "home", "/root", "允许访问的 home 根目录")
+	cmd.Flags().StringVar(&tcpListen, "tcp", "", "平台内部 TCP 监听地址（需注入沙盒令牌）")
 
 	cmd.AddCommand(newDaemonConnectCmd())
 	cmd.AddCommand(newDaemonListCmd())
@@ -51,6 +58,12 @@ func newDaemonCmd() *cobra.Command {
 	cmd.AddCommand(newDaemonPruneCmd())
 	cmd.AddCommand(newDaemonLogCmd())
 	return cmd
+}
+
+func takeSandboxDaemonToken() string {
+	token := os.Getenv("BLADE_SANDBOX_DAEMON_TOKEN")
+	_ = os.Unsetenv("BLADE_SANDBOX_DAEMON_TOKEN")
+	return token
 }
 
 func newDaemonLogCmd() *cobra.Command {

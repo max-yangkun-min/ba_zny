@@ -27,6 +27,8 @@ type Config struct {
 	SockPath  string
 	Workspace string
 	Home      string
+	TCPListen string
+	Token     string
 }
 
 type Server struct {
@@ -154,24 +156,37 @@ type executeCommandParams struct {
 // boundedCommandOutput keeps draining stdout/stderr after the limit so the
 // child cannot block on a full pipe, without retaining more output in memory.
 type boundedCommandOutput struct {
+	mu        sync.Mutex
 	buffer    bytes.Buffer
 	limit     int
+	written   int
 	truncated bool
+	onOutput  func([]byte)
 }
 
 func (b *boundedCommandOutput) Write(p []byte) (int, error) {
-	if b.limit <= 0 {
-		return b.buffer.Write(p)
-	}
-	remaining := b.limit - b.buffer.Len()
-	if remaining < len(p) {
-		b.truncated = true
-		if remaining > 0 {
-			_, _ = b.buffer.Write(p[:remaining])
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	originalLen := len(p)
+	if b.limit > 0 {
+		remaining := b.limit - b.written
+		if remaining < len(p) {
+			b.truncated = true
+			if remaining < 0 {
+				remaining = 0
+			}
+			p = p[:remaining]
 		}
-		return len(p), nil
 	}
-	return b.buffer.Write(p)
+	b.written += len(p)
+	if b.onOutput != nil {
+		if len(p) > 0 {
+			b.onOutput(p)
+		}
+	} else {
+		_, _ = b.buffer.Write(p)
+	}
+	return originalLen, nil
 }
 
 type cancelExecutionParams struct {
@@ -196,6 +211,9 @@ func Run(ctx context.Context, cfg Config) error {
 	if strings.TrimSpace(cfg.SockPath) == "" {
 		return errors.New("sock path is required")
 	}
+	if cfg.TCPListen != "" && cfg.Token == "" {
+		return errors.New("tcp token is required")
+	}
 	workspace := strings.TrimSpace(cfg.Workspace)
 	if workspace == "" {
 		var err error
@@ -216,10 +234,14 @@ func Run(ctx context.Context, cfg Config) error {
 			filepath.Clean(sandboxMetaRoot),
 		},
 	}
-	return server.run(ctx)
+	return server.runWithTCP(ctx, cfg.TCPListen, cfg.Token)
 }
 
 func (s *Server) run(ctx context.Context) error {
+	return s.runWithTCP(ctx, "", "")
+}
+
+func (s *Server) runWithTCP(ctx context.Context, address, token string) error {
 	defer s.shutdownRuntimes()
 
 	if err := os.MkdirAll(filepath.Dir(s.sockPath), 0o700); err != nil {
@@ -246,12 +268,35 @@ func (s *Server) run(ctx context.Context) error {
 	defer func() {
 		_ = ln.Close()
 	}()
+	var tcpListener net.Listener
+	if address != "" {
+		if token == "" {
+			return errors.New("tcp token is required")
+		}
+		tcpListener, err = net.Listen("tcp", address)
+		if err != nil {
+			return fmt.Errorf("listen tcp: %w", err)
+		}
+		defer tcpListener.Close()
+		go func() {
+			for {
+				conn, acceptErr := tcpListener.Accept()
+				if acceptErr != nil {
+					return
+				}
+				go s.handleTCPConn(conn, token)
+			}
+		}()
+	}
 
 	stopCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go func() {
 		<-stopCtx.Done()
 		_ = ln.Close()
+		if tcpListener != nil {
+			_ = tcpListener.Close()
+		}
 	}()
 
 	for {
@@ -1203,6 +1248,10 @@ func (s *Server) copyPath(params pathOperationParams) error {
 }
 
 func (s *Server) executeCommand(params executeCommandParams) (map[string]any, error) {
+	return s.executeCommandWithOutput(params, nil)
+}
+
+func (s *Server) executeCommandWithOutput(params executeCommandParams, onOutput func([]byte)) (map[string]any, error) {
 	if params.MaxOutputBytes < 0 {
 		return nil, errors.New("max_output_bytes must not be negative")
 	}
@@ -1230,7 +1279,16 @@ func (s *Server) executeCommand(params executeCommandParams) (map[string]any, er
 			return nil, errors.New("command is required")
 		}
 		if s.isCaptureCommand(command) {
-			return s.executeCaptureCommand(command, params)
+			result, err := s.executeCaptureCommand(command, params)
+			// Streaming callers (TCP) receive output only through frames and an
+			// empty final output, the same contract as ordinary commands.
+			if err == nil && onOutput != nil {
+				if out, ok := result["output"].(string); ok && out != "" {
+					onOutput([]byte(out))
+					result["output"] = ""
+				}
+			}
+			return result, err
 		}
 		cmd = shellCommand(command)
 	}
@@ -1254,7 +1312,7 @@ func (s *Server) executeCommand(params executeCommandParams) (map[string]any, er
 	}
 	cmd.Dir = dir
 	cmd.Env = mergeEnvironment(os.Environ(), params.Env)
-	output := boundedCommandOutput{limit: params.MaxOutputBytes}
+	output := boundedCommandOutput{limit: params.MaxOutputBytes, onOutput: onOutput}
 	cmd.Stdout = &output
 	cmd.Stderr = &output
 	running, err := s.startPreparedExecution(params, cmd)
@@ -1295,8 +1353,12 @@ func (s *Server) executeCommand(params executeCommandParams) (map[string]any, er
 			return nil, waitErr
 		}
 	}
+	resultOutput := output.buffer.String()
+	if onOutput != nil {
+		resultOutput = ""
+	}
 	return map[string]any{
-		"output":    output.buffer.String(),
+		"output":    resultOutput,
 		"exit_code": exitCode,
 		"timed_out": timedOut,
 		"truncated": output.truncated,

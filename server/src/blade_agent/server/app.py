@@ -101,6 +101,7 @@ from .routes import (
     gis,
     health,
     internal_auth,
+    internal_daemon_call,
     market_publish,
     memories,
     observability,
@@ -1104,6 +1105,7 @@ def create_app(
     app.include_router(endpoints.router)
     app.include_router(health.router)
     app.include_router(internal_auth.router)
+    app.include_router(internal_daemon_call.router)
     app.include_router(auth.router, prefix="/api/auth")
     app.include_router(extension_auth.router)
     app.include_router(sdk_auth.router)
