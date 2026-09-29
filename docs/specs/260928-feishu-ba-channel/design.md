@@ -18,7 +18,7 @@ BA 只增加通用 MCP 来源能力。适配器保存飞书连接和每位用户
 
 - `POST /api/sessions` 增加可选 `mcp_sources`；每项有稳定 `id`、Streamable HTTP `url`、`bearer_token`、默认 `lazy`/`eager` 暴露模式及逐工具规则。仅创建时选择工具集合。
 - 来源配置、工具目录快照、token、免审批标记和渠道 Context 均保存在服务端专用 `.resource-meta/<session_id>/`；该目录不进会话导出或沙盒挂载，导入会话文件也无法伪造这些控制项。创建前完成全部来源的发现；任一来源失败则创建失败。快照只含工具名、描述、输入 schema 和派生预算信息，不含 token。配置、快照与凭据各自原子写入且权限为 `0600`；普通会话详情不返回 token。来源配置查询只返回非秘密字段，轮换凭据使用跨进程文件锁。
-- 渠道 Context 是带渠道、会话类型、名称、BA 用户和近期消息字段的结构，在对应 chat run 开始时按 `client_request_id` 取走；Context Contributor 将其渲染成模型可读文本。排队中的多条消息不会互相覆盖，失败或取消也不会把飞书群聊背景交给后续 Web 对话。
+- 渠道 Context 是带渠道、会话类型、会话 ID 与名称、BA 用户、当前发言人（名字 + 渠道 ID）、当前消息引用的原文和近期消息字段的结构，在对应 chat run 开始时按 `client_request_id` 取走；每条消息带消息 ID、发送人、渠道给出的时间标签和 Markdown 正文，正文由适配器负责从渠道格式转换。Context Contributor 把每条消息渲染成一个 Markdown 列表项（多行正文缩进续写），使 `form="diff"` 的增量只涉及新增和移出窗口的消息；结构不符的旧快照直接丢弃，不让轮次失败。排队中的多条消息不会互相覆盖，失败或取消也不会把飞书群聊背景交给后续 Web 对话。
 - 规划模式不装载会话 MCP 工具；运行时调用也检查模式，避免从保留的动态工具入口绕过只读约束。
 - 独立 owner-only 凭据更新入口按 session/source 更换或撤销 token；不通过聊天消息改配置。凭据目录中缺失来源键表示创建时选用匿名 MCP；显式 `null` 表示已撤销，后续工具调用立即拒绝，固定工具快照不变，避免撤销后降级为匿名调用。空字符串不是合法 Bearer token。
 - URL 限定 HTTPS，允许 loopback HTTP 供本地服务。拒绝 URL 内嵌用户名、密码与 fragment；来源和工具名数量有界。
@@ -27,7 +27,7 @@ BA 只增加通用 MCP 来源能力。适配器保存飞书连接和每位用户
 
 ## 工具运行
 
-创建会话时 Python 经本机 `/api/internal/session-mcp/discover` 请求 Go 连接器。Go 使用官方 MCP Go SDK 的 Streamable HTTP client 获取完整 `tools/list`；Python 校验后保存会话级工具快照。后续轮次只读取快照，按当轮模式和禁用规则重新组装工具，不再发出 `tools/list`。会话存续期间工具名、描述和 schema 固定；适配器更新工具定义时应保持旧会话可调用，破坏性变更需创建新会话或提供版本化 MCP 地址。eager 工具以来源和原始工具名生成稳定的模型侧函数名，并以固定摘要消歧。lazy 工具只保存在本轮内部目录；`search_tools`、`inspect_tool` 和 `call_tool` 是三个常驻函数，`call_tool` 校验工具名称后委托同一 MCP provider。BA 检查 schema 的结构与体积，但不在 BA 进程内用来源 schema 匹配参数；参数由 MCP 服务端校验，避免恶意正则或递归组合规则拖住 worker。读取 schema 不会把 lazy 工具动态注册为函数。调用时从服务端专用凭据目录读取当前 Bearer token，不要求 SDK 每轮重新发送，也允许原有轮换和撤销入口生效。`ToolCallContext.tool_call_id` 作为 MCP request metadata 传给适配器，供投递幂等。工具结果按现有 `ToolResult` 投影；文本结果按 UTF-8 字节限幅，图片在发布给会话前检查编码、单图和总像素上限，避免小压缩文件在后续解码时耗尽内存；错误有界、明确，不自动重试写操作。
+创建会话时 Python 经本机 `/api/internal/session-mcp/discover` 请求 Go 连接器。Go 使用官方 MCP Go SDK 的 Streamable HTTP client 获取完整 `tools/list`；Python 校验后保存会话级工具快照。后续轮次只读取快照，按当轮模式和禁用规则重新组装工具，不再发出 `tools/list`。会话存续期间默认沿用快照；适配器新增或更新工具后调用 owner-only 的 `POST /api/sessions/{id}/refresh`，BA 用已保存的来源配置和当前凭据重新发现全部来源，校验通过后原子替换快照，并同步刷新技能快照，下一轮生效，对话历史不变。发现失败返回 502，原快照保留。刷新不改变创建时的 lazy/eager 规则，新增工具按来源默认方式暴露；lazy 工具名列在 `search_tools` 的描述里，模型可以直接看到。适配器按自身的能力版本号决定何时刷新，普通轮次仍不发出 `tools/list`。eager 工具以来源和原始工具名生成稳定的模型侧函数名，并以固定摘要消歧。lazy 工具只保存在本轮内部目录；`search_tools`、`inspect_tool` 和 `call_tool` 是三个常驻函数，`call_tool` 校验工具名称后委托同一 MCP provider。BA 检查 schema 的结构与体积，但不在 BA 进程内用来源 schema 匹配参数；参数由 MCP 服务端校验，避免恶意正则或递归组合规则拖住 worker。读取 schema 不会把 lazy 工具动态注册为函数。调用时从服务端专用凭据目录读取当前 Bearer token，不要求 SDK 每轮重新发送，也允许原有轮换和撤销入口生效。`ToolCallContext.tool_call_id` 作为 MCP request metadata 传给适配器，供投递幂等。工具结果按现有 `ToolResult` 投影；文本结果按 UTF-8 字节限幅，图片在发布给会话前检查编码、单图和总像素上限，避免小压缩文件在后续解码时耗尽内存；错误有界、明确，不自动重试写操作。
 
 子智能体从父轮次的工具快照继承当前允许的会话 MCP eager 和 lazy 入口；动态 Skill 工具仍按原有子智能体隔离规则处理。
 

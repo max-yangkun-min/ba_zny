@@ -19,6 +19,7 @@ from typing import Any
 
 import sqlalchemy as sa
 import yaml
+from pydantic import ValidationError
 from sqlalchemy import exc as sa_exc
 
 from .context import ContextBuilder
@@ -59,6 +60,18 @@ _CHANNEL_CONTEXT_MAX_PENDING = 64
 _CHANNEL_CONTEXT_TTL_SECONDS = 24 * 60 * 60
 _LOCAL_USER_HOME_SAFE_RE = re.compile(r"[^A-Za-z0-9_.-]+")
 logger = logging.getLogger(__name__)
+
+
+def _parse_channel_context(value: Any) -> ChannelContext | None:
+    context = value.get("context") if isinstance(value, dict) else None
+    if not isinstance(context, dict):
+        return None
+    try:
+        return ChannelContext.model_validate(context)
+    except ValidationError:
+        # A snapshot saved by an older adapter/server version: drop it instead of failing the run.
+        logger.warning("Ignoring channel context with an outdated shape")
+        return None
 
 
 class ChannelContextLimitError(ValueError):
@@ -633,6 +646,13 @@ class SessionManager:
     def save_mcp_catalog(self, session_id: str, catalog: dict[str, dict[str, Any]]) -> None:
         write_private_json(self.resource_meta_dir(session_id) / "mcp-tool-catalog.json", catalog)
 
+    def replace_mcp_catalog(self, session_id: str, catalog: dict[str, dict[str, Any]]) -> None:
+        """Swap in a rediscovered tool catalog; the next run loads it."""
+        with private_file_lock(self.resource_meta_dir(session_id).parent, "mcp-lifecycle.lock"):
+            if self._index.get(session_id) is None:
+                raise KeyError(session_id)
+            self.save_mcp_catalog(session_id, catalog)
+
     def read_mcp_catalog(self, session_id: str) -> dict[str, dict[str, Any]]:
         path = self.resource_meta_dir(session_id) / "mcp-tool-catalog.json"
         if not path.exists():
@@ -710,8 +730,7 @@ class SessionManager:
         if age > _CHANNEL_CONTEXT_TTL_SECONDS and not (isinstance(value, dict) and value.get("queued") is True):
             path.unlink(missing_ok=True)
             return None
-        context = value.get("context") if isinstance(value, dict) else None
-        return ChannelContext.model_validate(context) if isinstance(context, dict) else None
+        return _parse_channel_context(value)
 
     def consume_channel_context(self, session_id: str, request_id: str) -> ChannelContext | None:
         if not request_id:
@@ -723,8 +742,7 @@ class SessionManager:
             return None
         if isinstance(value, dict) and value.get("queued") is True:
             # A claimed queue item may return to pending after a server restart.
-            context = value.get("context")
-            return ChannelContext.model_validate(context) if isinstance(context, dict) else None
+            return _parse_channel_context(value)
         claimed = path.with_name(f".channel-context.{uuid4().hex}.json")
         try:
             os.replace(path, claimed)
@@ -735,8 +753,7 @@ class SessionManager:
             value = json.loads(claimed.read_text(encoding="utf-8"))
             if age > _CHANNEL_CONTEXT_TTL_SECONDS and not (isinstance(value, dict) and value.get("queued") is True):
                 return None
-            context = value.get("context") if isinstance(value, dict) else None
-            return ChannelContext.model_validate(context) if isinstance(context, dict) else None
+            return _parse_channel_context(value)
         finally:
             claimed.unlink(missing_ok=True)
 

@@ -407,6 +407,22 @@ def test_session_mcp_api_hides_and_rotates_credentials(tmp_path, monkeypatch) ->
     )
     assert rotated.status_code == 200
     assert manager.read_mcp_sources(session_id, include_credentials=True)[0]["bearer_token"] == "second-secret"
+
+    async def discover_new_tool(sources):
+        source = sources[0]
+        assert source["bearer_token"] == "second-secret"
+        tools = [Tool(name=name, inputSchema={"type": "object"}) for name in ("send_files", "read_chat_history")]
+        return {source["id"]: session_mcp.McpSourceProvider(
+            source, tools, {tool.name: 100 for tool in tools},
+        ).catalog()}
+
+    monkeypatch.setattr(session_routes, "discover_session_mcp_catalog", discover_new_tool)
+    assert client.post(f"/api/sessions/{session_id}/refresh", headers=other).status_code == 403
+    refreshed = client.post(f"/api/sessions/{session_id}/refresh", headers=owner)
+    assert refreshed.status_code == 200, refreshed.text
+    assert [tool["name"] for tool in manager.read_mcp_catalog(session_id)["feishu"]["tools"]] == [
+        "send_files", "read_chat_history",
+    ]
     assert client.put(
         f"/api/sessions/{session_id}/mcp-sources/feishu/credential",
         headers=owner, json={},

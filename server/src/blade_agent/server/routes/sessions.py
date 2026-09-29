@@ -1735,6 +1735,38 @@ async def update_session_channel_context(
     return await asyncio.to_thread(update)
 
 
+@router.post("/{session_id}/refresh")
+async def refresh_session(
+    session_id: str,
+    user_id: str = Depends(get_current_user_id),
+):
+    """Reload the capabilities fixed at creation: MCP tool catalogs and skills.
+
+    Channel adapters call this after they add tools, so existing sessions get
+    them from the next run without losing history.
+    """
+    engine = get_engine()
+
+    def read_sources() -> list[dict[str, Any]]:
+        session = _get_session_or_404(engine, session_id)
+        if session.user_id != user_id:
+            raise HTTPException(403, "Access denied")
+        return engine.session_manager.read_mcp_sources(session_id, include_credentials=True)
+
+    sources = await asyncio.to_thread(read_sources)
+    if sources:
+        try:
+            catalog = await discover_session_mcp_catalog(sources)
+        except ValueError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        try:
+            await asyncio.to_thread(engine.session_manager.replace_mcp_catalog, session_id, catalog)
+        except KeyError:
+            raise HTTPException(404, "Session not found") from None
+    skills = await asyncio.to_thread(engine.resync_session_skills, session_id)
+    return {"mcp_sources": len(sources), "skills": skills}
+
+
 @router.get("/{session_id}/ports")
 async def list_session_ports(
     session_id: str,
