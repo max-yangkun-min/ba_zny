@@ -1,0 +1,164 @@
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+)
+
+// StartClaim locks the history before claiming the Redis lease. A reclaimed
+// delivery belongs to a lost runner, while a new resume is a planned handoff.
+// A nil handle means the delivery was already finished or was interrupted.
+func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit int, claim PendingRun, spec json.RawMessage) (*RunHandle, error) {
+	if claim.Request.RunID == "" || claim.Request.UserID == "" || (claim.Request.Kind != "start" && claim.Request.Kind != "resume") {
+		return nil, errors.New("run identifiers and start or resume kind are required")
+	}
+	writer, err := sessions.OpenWriter(workspace, claim.Request.SessionID, r.Publisher(claim.Request.SessionID))
+	if err != nil {
+		return nil, err
+	}
+	entries, err := writer.Entries()
+	if err != nil {
+		writer.Close()
+		return nil, err
+	}
+	started, ended := runState(entries, claim.Request.RunID)
+	step := lastStepEnd(entries, claim.Request.RunID)
+	if err = r.PruneDeadLease(ctx, claim.Request.SessionID); err != nil {
+		writer.Close()
+		return nil, err
+	}
+	// Duplicates are acknowledged without touching the run: the original may
+	// still be running or handing off. Only a reclaimed delivery (its claimant
+	// left the registry) that is still the latest intent means a crash.
+	var duplicate, interrupt bool
+	switch claim.Request.Kind {
+	case "start":
+		duplicate = started && !claim.Reclaimed
+		interrupt = started && claim.Reclaimed
+	case "resume":
+		kind, seq := lastControl(entries, claim.Request.RunID)
+		atHandoff := kind == "step_end" && seq == claim.Request.HandoffLogSeq
+		duplicate = !atHandoff
+		interrupt = atHandoff && claim.Reclaimed
+	}
+	if ended || duplicate || interrupt {
+		if !ended && interrupt {
+			record, _ := sessions.RunEndEntry(claim.Request.RunID, sessions.RunOutcome{Status: "interrupted", FinishReason: "runner_lost"})
+			if _, err = writer.Append(ctx, record); err != nil {
+				writer.Close()
+				return nil, err
+			}
+		}
+		closeErr := writer.Close()
+		if closeErr != nil {
+			return nil, closeErr
+		}
+		return nil, r.AckRun(ctx, claim.ID)
+	}
+	if claim.Request.Kind == "resume" && !started {
+		writer.Close()
+		return nil, errors.New("resume requires run_start in history")
+	}
+	var record sessions.Entry
+	if claim.Request.Kind == "start" {
+		record, err = sessions.RunStartEntry(claim.Request.RunID, spec)
+		if err != nil {
+			writer.Close()
+			return nil, err
+		}
+	}
+	if err = r.Heartbeat(ctx, runnerID); err != nil {
+		writer.Close()
+		return nil, err
+	}
+	lease := Lease{Redis: r, SessionID: claim.Request.SessionID, RunnerID: runnerID, UserID: claim.Request.UserID}
+	if err = lease.Acquire(ctx, limit); err != nil {
+		writer.Close()
+		return nil, err
+	}
+	if claim.Request.Kind == "start" {
+		if _, err = writer.Append(ctx, record); err != nil {
+			writer.Close()
+			_ = lease.Release(ctx)
+			return nil, err
+		}
+	}
+	// The log is authoritative. A failed acknowledgement is retried by Close
+	// before the session lock is released.
+	_ = r.AckRun(ctx, claim.ID)
+	return &RunHandle{writer: writer, lease: lease, ResumeFrom: step, runID: claim.Request.RunID, claimID: claim.ID}, nil
+}
+func quoted(s string) json.RawMessage { raw, _ := json.Marshal(s); return raw }
+func runState(entries []sessions.Entry, id string) (bool, bool) {
+	var started, ended bool
+	for _, e := range entries {
+		var runID string
+		_ = json.Unmarshal(e.Extra["run_id"], &runID)
+		if runID != id {
+			continue
+		}
+		if e.Kind == "run_start" {
+			started = true
+		}
+		if e.Kind == "run_end" {
+			ended = true
+		}
+	}
+	return started, ended
+}
+
+// lastControl returns the kind and log_seq of the run's latest step or run record.
+func lastControl(entries []sessions.Entry, id string) (string, uint64) {
+	var kind string
+	var seq uint64
+	for _, e := range entries {
+		if e.Kind != "step_start" && e.Kind != "step_end" && e.Kind != "run_end" {
+			continue
+		}
+		var runID string
+		_ = json.Unmarshal(e.Extra["run_id"], &runID)
+		if runID == id {
+			kind, seq = e.Kind, e.LogSeq
+		}
+	}
+	return kind, seq
+}
+func lastStepEnd(entries []sessions.Entry, id string) *sessions.StepBoundary {
+	var last *sessions.StepBoundary
+	for _, e := range entries {
+		if e.Kind != "step_end" {
+			continue
+		}
+		var step sessions.StepBoundary
+		data, err := json.Marshal(e.Extra)
+		if err == nil && json.Unmarshal(data, &step) == nil && step.RunID == id {
+			last = &step
+		}
+	}
+	return last
+}
+
+func (h *RunHandle) End(ctx context.Context, status, reason string) error {
+	if h == nil {
+		return errors.New("run handle is nil")
+	}
+	if status == "" {
+		return fmt.Errorf("run status is required")
+	}
+	record, err := sessions.RunEndEntry(h.runID, sessions.RunOutcome{Status: status, FinishReason: reason})
+	if err != nil {
+		return err
+	}
+	_, err = h.Append(ctx, record)
+	closeErr := h.Close(ctx)
+	if err != nil {
+		return errors.Join(err, closeErr)
+	}
+	// The durable run_end is authoritative. A Redis release failure expires
+	// with the lease and must not turn a completed run into a failed one.
+	return nil
+}

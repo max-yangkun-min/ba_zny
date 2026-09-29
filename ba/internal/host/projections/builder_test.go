@@ -661,3 +661,35 @@ func TestBackgroundWakeHistoryNotice(t *testing.T) {
 		})
 	}
 }
+
+func TestRunControlRecordsDoNotConsumeTurnSequence(t *testing.T) {
+	message := map[string]any{"id": "m1", "kind": "message", "loop_name": "root", "log_seq": uint64(1), "message": map[string]any{"role": "user", "content": "hi"}}
+	controls := []map[string]any{
+		{"kind": "run_start", "log_seq": uint64(2), "run_id": "r1"},
+		{"kind": "step_start", "log_seq": uint64(3), "step_index": 1},
+		{"kind": "step_end", "log_seq": uint64(4), "step_index": 1},
+		{"kind": "loop_started", "log_seq": uint64(5), "loop_name": "child"},
+		{"kind": "loop_ended", "log_seq": uint64(6), "loop_name": "child"},
+		{"kind": "run_end", "log_seq": uint64(7), "status": "completed"},
+		{"kind": "truncate", "log_seq": uint64(8), "epoch": 1},
+	}
+	base, err := NewBuilder(BuilderOptions{}).FromHistory([]map[string]any{message})
+	if err != nil {
+		t.Fatal(err)
+	}
+	withControls := append([]map[string]any{message}, controls...)
+	got, err := NewBuilder(BuilderOptions{}).FromHistory(withControls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(base, got) {
+		t.Fatalf("control records changed history turns: base=%#v got=%#v", base, got)
+	}
+	live := NewBuilder(BuilderOptions{})
+	for _, control := range controls {
+		kind := control["kind"].(string)
+		if result := live.OnEvent(testEvent(kind, time.Time{}, control)); result != nil {
+			t.Fatalf("control %s produced live turn: %#v", kind, result)
+		}
+	}
+}

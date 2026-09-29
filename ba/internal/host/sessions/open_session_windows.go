@@ -185,21 +185,45 @@ func readHistoryAt(workspace, sessionID string) (History, error) {
 }
 
 func readHistoryAtWithOptions(workspace, sessionID string, includeSubagents bool) (History, error) {
-	if err := rejectWindowsSymlinkComponents(workspace, sessionID); err != nil {
+	historyDir, err := openSessionHistoryDirectory(workspace, sessionID)
+	if errors.Is(err, errHistoryNotCreated) {
+		return History{Subagents: map[string][]Entry{}}, nil
+	}
+	if err != nil {
 		return History{}, err
+	}
+	defer historyDir.close()
+	return readHistoryWithOpenersWithOptions(historyDir.openFile, historyDir.listSubagents, includeSubagents)
+}
+
+func readRootEntriesAfterAt(workspace, sessionID string, offset int64, line uint64, identity string) ([]Entry, int64, uint64, string, error) {
+	dir, err := openSessionHistoryDirectory(workspace, sessionID)
+	if errors.Is(err, errHistoryNotCreated) {
+		return nil, 0, 0, "", nil
+	}
+	if err != nil {
+		return nil, 0, 0, "", err
+	}
+	defer dir.close()
+	return readRootEntriesAfter(dir.openFile, offset, line, identity)
+}
+
+func openSessionHistoryDirectory(workspace, sessionID string) (*windowsStableDirectory, error) {
+	if err := rejectWindowsSymlinkComponents(workspace, sessionID); err != nil {
+		return nil, err
 	}
 	workspaceDir, err := openWindowsStableDirectory(workspace)
 	if err != nil {
-		return History{}, err
+		return nil, err
 	}
 	defer workspaceDir.close()
 
 	sessionDir, err := workspaceDir.child(sessionID)
 	if errors.Is(err, os.ErrNotExist) {
-		return History{}, os.ErrNotExist
+		return nil, os.ErrNotExist
 	}
 	if err != nil {
-		return History{}, err
+		return nil, err
 	}
 	defer sessionDir.close()
 
@@ -207,33 +231,57 @@ func readHistoryAtWithOptions(workspace, sessionID string, includeSubagents bool
 	// present session missing either one is an indexed legacy session.
 	workspaceLayout, err := sessionDir.child("workspace")
 	if errors.Is(err, os.ErrNotExist) {
-		return History{}, ErrLegacySessionLayout
+		return nil, ErrLegacySessionLayout
 	}
 	if err != nil {
-		return History{}, err
+		return nil, err
 	}
 	workspaceLayout.close()
 
 	bladeDir, err := sessionDir.child(".blade")
 	if errors.Is(err, os.ErrNotExist) {
-		return History{}, ErrLegacySessionLayout
+		return nil, ErrLegacySessionLayout
 	}
 	if err != nil {
-		return History{}, err
+		return nil, err
 	}
 	defer bladeDir.close()
 
 	historyDir, err := bladeDir.child("history")
 	if errors.Is(err, os.ErrNotExist) {
 		// A modern session can be observed before its first history write.
-		return History{Subagents: map[string][]Entry{}}, nil
+		return nil, errHistoryNotCreated
 	}
 	if err != nil {
-		return History{}, err
+		return nil, err
+	}
+	return historyDir, nil
+}
+
+func openSessionHistoryRoot(workspace, sessionID string) (*os.Root, error) {
+	historyDir, err := openSessionHistoryDirectory(workspace, sessionID)
+	if errors.Is(err, errHistoryNotCreated) {
+		return nil, os.ErrNotExist
+	}
+	if err != nil {
+		return nil, err
 	}
 	defer historyDir.close()
-
-	return readHistoryWithOpenersWithOptions(historyDir.openFile, historyDir.listSubagents, includeSubagents)
+	root, err := os.OpenRoot(historyDir.configuredPath)
+	if err != nil {
+		return nil, err
+	}
+	openedInfo, statErr := root.Stat(".")
+	walkedInfo, walkedErr := historyDir.file.Stat()
+	if err := errors.Join(statErr, walkedErr, historyDir.verify()); err != nil {
+		root.Close()
+		return nil, err
+	}
+	if !os.SameFile(openedInfo, walkedInfo) {
+		root.Close()
+		return nil, ErrPathChanged
+	}
+	return root, nil
 }
 
 func requireWindowsDirectory(root, relative string) error {

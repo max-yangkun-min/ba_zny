@@ -22,46 +22,8 @@ func readHistoryAt(workspace, sessionID string) (History, error) {
 }
 
 func readHistoryAtWithOptions(workspace, sessionID string, includeSubagents bool) (History, error) {
-	workspaceFD, err := openDirectoryPathNoFollow(workspace)
-	if err != nil {
-		return History{}, err
-	}
-	defer unix.Close(workspaceFD)
-
-	sessionFD, err := openDirectoryAt(workspaceFD, sessionID)
-	if errors.Is(err, os.ErrNotExist) {
-		// The session root itself is absent.  This is a normal missing-session
-		// lookup (404), not a present session using the retired layout (410).
-		return History{}, os.ErrNotExist
-	}
-	if err != nil {
-		return History{}, err
-	}
-	defer unix.Close(sessionFD)
-
-	// SessionManager's modern-layout predicate requires both directories. A
-	// missing session is distinct from an indexed legacy session: the former is
-	// 404, the latter is 410 at the HTTP boundary.
-	if err := requireDirectoryAt(sessionFD, "workspace"); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return History{}, ErrLegacySessionLayout
-		}
-		return History{}, err
-	}
-	bladeFD, err := openDirectoryAt(sessionFD, ".blade")
-	if errors.Is(err, os.ErrNotExist) {
-		return History{}, ErrLegacySessionLayout
-	}
-	if err != nil {
-		return History{}, err
-	}
-	defer unix.Close(bladeFD)
-
-	historyFD, err := openDirectoryAt(bladeFD, "history")
-	if errors.Is(err, os.ErrNotExist) {
-		// A modern session can be observed between index creation and the first
-		// history write. Treat it as an empty history, matching ReadHistory's
-		// missing session.jsonl behavior.
+	historyFD, err := openSessionHistoryDirectory(workspace, sessionID)
+	if errors.Is(err, errHistoryNotCreated) {
 		return History{Subagents: map[string][]Entry{}}, nil
 	}
 	if err != nil {
@@ -86,6 +48,106 @@ func readHistoryAtWithOptions(workspace, sessionID string, includeSubagents bool
 		return file.Readdirnames(-1)
 	}
 	return readHistoryWithOpenersWithOptions(open, listSubagents, includeSubagents)
+}
+
+func readRootEntriesAfterAt(workspace, sessionID string, offset int64, line uint64, identity string) ([]Entry, int64, uint64, string, error) {
+	fd, err := openSessionHistoryDirectory(workspace, sessionID)
+	if errors.Is(err, errHistoryNotCreated) {
+		return nil, 0, 0, "", nil
+	}
+	if err != nil {
+		return nil, 0, 0, "", err
+	}
+	defer unix.Close(fd)
+	return readRootEntriesAfter(func(relative string) (*os.File, error) { return openRelativeAt(fd, relative) }, offset, line, identity)
+}
+
+// openSessionHistoryDirectory is shared by history reads and the writer. Every
+// untrusted session component is opened relative to the preceding directory.
+func openSessionHistoryDirectory(workspace, sessionID string) (int, error) {
+	workspaceFD, err := openDirectoryPathNoFollow(workspace)
+	if err != nil {
+		return -1, err
+	}
+	defer unix.Close(workspaceFD)
+
+	sessionFD, err := openDirectoryAt(workspaceFD, sessionID)
+	if errors.Is(err, os.ErrNotExist) {
+		// The session root itself is absent.  This is a normal missing-session
+		// lookup (404), not a present session using the retired layout (410).
+		return -1, os.ErrNotExist
+	}
+	if err != nil {
+		return -1, err
+	}
+	defer unix.Close(sessionFD)
+
+	// SessionManager's modern-layout predicate requires both directories. A
+	// missing session is distinct from an indexed legacy session: the former is
+	// 404, the latter is 410 at the HTTP boundary.
+	if err := requireDirectoryAt(sessionFD, "workspace"); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return -1, ErrLegacySessionLayout
+		}
+		return -1, err
+	}
+	bladeFD, err := openDirectoryAt(sessionFD, ".blade")
+	if errors.Is(err, os.ErrNotExist) {
+		return -1, ErrLegacySessionLayout
+	}
+	if err != nil {
+		return -1, err
+	}
+	defer unix.Close(bladeFD)
+
+	historyFD, err := openDirectoryAt(bladeFD, "history")
+	if errors.Is(err, os.ErrNotExist) {
+		// A modern session can be observed between index creation and the first
+		// history write. Treat it as an empty history, matching ReadHistory's
+		// missing session.jsonl behavior.
+		return -1, errHistoryNotCreated
+	}
+	if err != nil {
+		return -1, err
+	}
+	return historyFD, nil
+}
+
+func openSessionHistoryRoot(workspace, sessionID string) (*os.Root, error) {
+	historyFD, err := openSessionHistoryDirectory(workspace, sessionID)
+	if errors.Is(err, errHistoryNotCreated) {
+		return nil, os.ErrNotExist
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer unix.Close(historyFD)
+
+	// os.Root supplies the writer's relative file operations. Check its
+	// directory identity against the descriptor-safe walk before using it:
+	// the path can change between the walk and OpenRoot.
+	root, err := os.OpenRoot(filepath.Join(workspace, sessionID, ".blade", "history"))
+	if err != nil {
+		return nil, err
+	}
+	duplicate, err := unix.Dup(historyFD)
+	if err != nil {
+		root.Close()
+		return nil, err
+	}
+	file := os.NewFile(uintptr(duplicate), "history")
+	openedInfo, statErr := root.Stat(".")
+	walkedInfo, walkedErr := file.Stat()
+	closeErr := file.Close()
+	if err := errors.Join(statErr, walkedErr, closeErr); err != nil {
+		root.Close()
+		return nil, err
+	}
+	if !os.SameFile(openedInfo, walkedInfo) {
+		root.Close()
+		return nil, ErrPathChanged
+	}
+	return root, nil
 }
 
 func openDirectoryPathNoFollow(path string) (int, error) {

@@ -14,3 +14,6 @@ func lockImageHistory(file *os.File) error {
 func renameImageFile(root *os.Root, from, to string) error {
 	return os.Rename(filepath.Join(root.Name(), from), filepath.Join(root.Name(), to))
 }
+
+// Windows cannot fsync a directory handle; NTFS journals the entry itself.
+func syncRootDir(*os.Root) error { return nil }

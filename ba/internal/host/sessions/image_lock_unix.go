@@ -26,3 +26,12 @@ func renameImageFile(root *os.Root, from, to string) error {
 	}
 	return directory.Sync()
 }
+
+func syncRootDir(root *os.Root) error {
+	dir, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
+}

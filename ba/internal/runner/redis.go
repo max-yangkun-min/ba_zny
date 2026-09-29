@@ -1,0 +1,385 @@
+// Package runner provides the transport and ownership primitives for the
+// future Go agent loop. Nothing in this package is wired into production.
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/redis/go-redis/v9"
+)
+
+const (
+	pendingRuns        = "runs:pending"
+	runnerGroup        = "runners"
+	maxPendingRuns     = 10000
+	maxSessionCommands = 1000
+	maxSessionEvents   = 2000
+	leaseTTL           = 30 * time.Second
+)
+
+var ErrQueueFull = errors.New("runner queue is full")
+var ErrLeaseHeld = errors.New("session lease belongs to another runner")
+var ErrUserLimit = errors.New("user has reached the concurrent session limit")
+
+type Redis struct{ Client redis.UniversalClient }
+
+// NewRedisClient applies the bounded connection behavior required by the
+// runner's log-first, best-effort event publication.
+func NewRedisClient(options redis.Options) Redis {
+	options.ContextTimeoutEnabled = true
+	options.DialerRetries = 1
+	options.DialerRetryTimeout = 50 * time.Millisecond
+	return Redis{Client: redis.NewClient(&options)}
+}
+
+type RunRequest struct {
+	SessionID string `json:"session_id"`
+	RunID     string `json:"run_id"`
+	UserID    string `json:"user_id"`
+	Kind      string `json:"kind"`
+	// HandoffLogSeq is the log_seq of the step_end a resume continues from.
+	HandoffLogSeq uint64 `json:"handoff_log_seq,omitempty"`
+}
+type Command struct {
+	ID      string          `json:"id"`
+	Kind    string          `json:"kind"`
+	Payload json.RawMessage `json:"payload,omitempty"`
+}
+type PendingRun struct {
+	ID        string
+	Request   RunRequest
+	Reclaimed bool
+}
+type PendingCommand struct {
+	ID      string
+	Command Command
+}
+
+var addBounded = redis.NewScript(`
+if redis.call('XLEN',KEYS[1]) >= tonumber(ARGV[1]) then return redis.error_reply('runner queue full') end
+return redis.call('XADD',KEYS[1],'*','payload',ARGV[2])`)
+
+func boundedAdd(ctx context.Context, c redis.UniversalClient, key string, limit int, value any) (string, error) {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return "", err
+	}
+	id, err := addBounded.Run(ctx, c, []string{key}, limit, string(data)).Text()
+	if err != nil && strings.Contains(err.Error(), "runner queue full") {
+		return "", ErrQueueFull
+	}
+	return id, err
+}
+func commandKey(sid string) string  { return "sess:{" + sid + "}:cmd" }
+func eventKey(sid string) string    { return "sess:{" + sid + "}:evt" }
+func leaseKey(sid string) string    { return "sess:{" + sid + "}:lease" }
+func runnerKey(id string) string    { return "runner:{" + id + "}" }
+func userLeaseKey(id string) string { return "user:{" + id + "}:leases" }
+
+func (r Redis) Init(ctx context.Context) error {
+	err := r.Client.XGroupCreateMkStream(ctx, pendingRuns, runnerGroup, "0").Err()
+	if err != nil && !strings.Contains(err.Error(), "BUSYGROUP") {
+		return err
+	}
+	return nil
+}
+func (r Redis) SubmitRun(ctx context.Context, req RunRequest) (string, error) {
+	if req.SessionID == "" || req.RunID == "" || req.UserID == "" || (req.Kind != "start" && req.Kind != "resume") {
+		return "", errors.New("run identifiers and start or resume kind are required")
+	}
+	return boundedAdd(ctx, r.Client, pendingRuns, maxPendingRuns, req)
+}
+func decodeRuns(streams []redis.XStream, reclaimed bool) ([]PendingRun, error) {
+	out := []PendingRun{}
+	for _, stream := range streams {
+		for _, msg := range stream.Messages {
+			raw, ok := msg.Values["payload"].(string)
+			if !ok {
+				return nil, fmt.Errorf("run %s has no payload", msg.ID)
+			}
+			var req RunRequest
+			if err := json.Unmarshal([]byte(raw), &req); err != nil {
+				return nil, err
+			}
+			out = append(out, PendingRun{ID: msg.ID, Request: req, Reclaimed: reclaimed})
+		}
+	}
+	return out, nil
+}
+func (r Redis) ClaimNew(ctx context.Context, runnerID string, count int) ([]PendingRun, error) {
+	streams, err := r.Client.XReadGroup(ctx, &redis.XReadGroupArgs{Group: runnerGroup, Consumer: runnerID, Streams: []string{pendingRuns, ">"}, Count: int64(count), Block: time.Second}).Result()
+	if errors.Is(err, redis.Nil) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return decodeRuns(streams, false)
+}
+
+// ClaimStale takes over runs only from claimants that left the runner registry.
+// Idle time alone is not proof of failure: a live runner may be waiting for the
+// old owner's file lock during a planned handoff.
+func (r Redis) ClaimStale(ctx context.Context, runnerID string, minIdle time.Duration, count int) ([]PendingRun, error) {
+	var ids []string
+	// Page through the whole pending list: live claimants at the front must not
+	// hide stale entries behind them.
+	for start := "-"; len(ids) < count; {
+		pending, err := r.Client.XPendingExt(ctx, &redis.XPendingExtArgs{Stream: pendingRuns, Group: runnerGroup, Idle: minIdle, Start: start, End: "+", Count: int64(count)}).Result()
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range pending {
+			if p.Consumer == runnerID || len(ids) == count {
+				continue
+			}
+			alive, err := r.RunnerAlive(ctx, p.Consumer)
+			if err != nil {
+				return nil, err
+			}
+			if !alive {
+				ids = append(ids, p.ID)
+			}
+		}
+		if len(pending) < count {
+			break
+		}
+		start = nextStreamID(pending[len(pending)-1].ID)
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	msgs, err := r.Client.XClaim(ctx, &redis.XClaimArgs{Stream: pendingRuns, Group: runnerGroup, Consumer: runnerID, MinIdle: minIdle, Messages: ids}).Result()
+	if err != nil {
+		return nil, err
+	}
+	return decodeRuns([]redis.XStream{{Messages: msgs}}, true)
+}
+
+var ackRun = redis.NewScript(`
+local n=redis.call('XACK',KEYS[1],ARGV[1],ARGV[2])
+if n>0 then redis.call('XDEL',KEYS[1],ARGV[2]) end
+return n`)
+
+func (r Redis) AckRun(ctx context.Context, id string) error {
+	return ackRun.Run(ctx, r.Client, []string{pendingRuns}, runnerGroup, id).Err()
+}
+func (r Redis) SendCommand(ctx context.Context, sid string, cmd Command) (string, error) {
+	if cmd.ID == "" || cmd.Kind == "" {
+		return "", errors.New("command id and kind are required")
+	}
+	return boundedAdd(ctx, r.Client, commandKey(sid), maxSessionCommands, cmd)
+}
+func (r Redis) readCommands(ctx context.Context, sid string) ([]PendingCommand, error) {
+	streams, err := r.Client.XRead(ctx, &redis.XReadArgs{Streams: []string{commandKey(sid), "0"}, Count: 100, Block: -1}).Result()
+	if errors.Is(err, redis.Nil) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := []PendingCommand{}
+	for _, stream := range streams {
+		for _, msg := range stream.Messages {
+			raw, ok := msg.Values["payload"].(string)
+			if !ok {
+				return nil, fmt.Errorf("command %s has no payload", msg.ID)
+			}
+			var cmd Command
+			if err = json.Unmarshal([]byte(raw), &cmd); err != nil {
+				return nil, err
+			}
+			out = append(out, PendingCommand{msg.ID, cmd})
+		}
+	}
+	return out, nil
+}
+
+// AckCommand is called only after the command was applied or logged. Replayed
+// command IDs are checked against the durable log by the run owner.
+func (r Redis) AckCommand(ctx context.Context, sid, id string) error {
+	return r.Client.XDel(ctx, commandKey(sid), id).Err()
+}
+
+type Event struct {
+	SessionID  string          `json:"session_id"`
+	LogSeq     uint64          `json:"log_seq,omitempty"`
+	Kind       string          `json:"kind"`
+	StepLogSeq uint64          `json:"step_log_seq,omitempty"`
+	DeltaSeq   uint64          `json:"delta_seq,omitempty"`
+	Payload    json.RawMessage `json:"payload,omitempty"`
+}
+
+func (r Redis) Publish(ctx context.Context, e Event) error {
+	data, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	if err = r.Client.XAdd(ctx, &redis.XAddArgs{Stream: eventKey(e.SessionID), MaxLen: maxSessionEvents, Approx: true, Values: map[string]any{"payload": string(data)}}).Err(); err != nil {
+		return err
+	}
+	return r.Client.Publish(ctx, "runner:events", e.SessionID).Err()
+}
+
+// PublishDelta uses a separate cursor beneath the owning step. It does not
+// use log_seq and can be discarded when the stream is trimmed.
+func (r Redis) PublishDelta(ctx context.Context, sid, kind string, stepLogSeq, deltaSeq uint64, payload json.RawMessage) error {
+	if stepLogSeq == 0 || deltaSeq == 0 {
+		return errors.New("step and delta sequence are required")
+	}
+	return r.Publish(ctx, Event{SessionID: sid, Kind: kind, StepLogSeq: stepLogSeq, DeltaSeq: deltaSeq, Payload: payload})
+}
+func (r Redis) Publisher(sid string) sessions.Publisher {
+	return func(ctx context.Context, e sessions.Entry) error {
+		data, err := json.Marshal(e)
+		if err != nil {
+			return err
+		}
+		publishCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+		defer cancel()
+		return r.Publish(publishCtx, Event{SessionID: sid, LogSeq: e.LogSeq, Kind: e.Kind, Payload: data})
+	}
+}
+
+var acquireLease = redis.NewScript(`
+local holder=redis.call('GET',KEYS[1])
+if holder and holder~=ARGV[1] then return 0 end
+local now=tonumber(ARGV[2]); local expiry=now+tonumber(ARGV[3])
+redis.call('ZREMRANGEBYSCORE',KEYS[2],'-inf',now)
+if not holder and not redis.call('ZSCORE',KEYS[2],ARGV[5]) and redis.call('ZCARD',KEYS[2])>=tonumber(ARGV[4]) then return -1 end
+redis.call('SET',KEYS[1],ARGV[1],'PX',ARGV[3])
+redis.call('ZADD',KEYS[2],expiry,ARGV[5])
+return 1`)
+var releaseLease = redis.NewScript(`
+if redis.call('GET',KEYS[1])~=ARGV[1] then return 0 end
+redis.call('DEL',KEYS[1]); redis.call('ZREM',KEYS[2],ARGV[2]); return 1`)
+
+type Lease struct {
+	Redis     Redis
+	SessionID string
+	RunnerID  string
+	UserID    string
+}
+
+func (l Lease) value() string { return l.RunnerID + "|" + l.UserID }
+func (l Lease) Acquire(ctx context.Context, limit int) error {
+	if limit < 1 {
+		return ErrUserLimit
+	}
+	n, err := acquireLease.Run(ctx, l.Redis.Client, []string{leaseKey(l.SessionID), userLeaseKey(l.UserID)}, l.value(), time.Now().UnixMilli(), leaseTTL.Milliseconds(), limit, l.SessionID).Int()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrLeaseHeld
+	}
+	if n < 0 {
+		return ErrUserLimit
+	}
+	return nil
+}
+func (l Lease) Renew(ctx context.Context, limit int) error {
+	callCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	return l.Acquire(callCtx, limit)
+}
+func (l Lease) Release(ctx context.Context) error {
+	callCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	return releaseLease.Run(callCtx, l.Redis.Client, []string{leaseKey(l.SessionID), userLeaseKey(l.UserID)}, l.value(), l.SessionID).Err()
+}
+func (r Redis) Heartbeat(ctx context.Context, id string) error {
+	return r.Client.Set(ctx, runnerKey(id), "1", leaseTTL).Err()
+}
+func (r Redis) RunnerAlive(ctx context.Context, id string) (bool, error) {
+	n, err := r.Client.Exists(ctx, runnerKey(id)).Result()
+	return n != 0, err
+}
+func (r Redis) LeaseOwner(ctx context.Context, sid string) (string, error) {
+	value, err := r.Client.Get(ctx, leaseKey(sid)).Result()
+	if errors.Is(err, redis.Nil) {
+		return "", nil
+	}
+	return value, err
+}
+
+// RunHandle holds the sidecar lock until Close. Redis outages do not prevent
+// its writer from making progress; Renew can rebuild the lease later.
+type RunHandle struct {
+	ResumeFrom *sessions.StepBoundary
+	writer     *sessions.Writer
+	lease      Lease
+	runID      string
+	// claimID is acknowledged again on Close, while the session lock is still
+	// held, in case the first acknowledgement after run_start failed. Otherwise
+	// the delivery could later be reclaimed and treated as a lost runner.
+	claimID string
+}
+
+func (h *RunHandle) Append(ctx context.Context, entry sessions.Entry) (sessions.Entry, error) {
+	if h == nil || h.writer == nil {
+		return sessions.Entry{}, errors.New("session is not owned")
+	}
+	return h.writer.Append(ctx, entry)
+}
+
+func (h *RunHandle) Renew(ctx context.Context, limit int) error {
+	if h == nil {
+		return errors.New("run handle is nil")
+	}
+	return h.lease.Renew(ctx, limit)
+}
+
+func (h *RunHandle) Close(ctx context.Context) error {
+	if h == nil {
+		return nil
+	}
+	var ackErr error
+	if h.claimID != "" {
+		ackErr = h.lease.Redis.AckRun(ctx, h.claimID)
+	}
+	err := h.writer.Close()
+	return errors.Join(ackErr, err, h.lease.Release(ctx))
+}
+func HistoryRoot(workspace, sid string) (string, error) {
+	if sid == "" || sid == "." || sid == ".." || filepath.Base(sid) != sid || strings.ContainsAny(sid, `/\`) {
+		return "", sessions.ErrPathOutsideRoot
+	}
+	return filepath.Join(workspace, sid, ".blade", "history"), nil
+}
+
+// PruneDeadLease is used only while holding the session file lock. A live
+// runner may be between releasing the file lock and deleting its lease.
+func (r Redis) PruneDeadLease(ctx context.Context, sid string) error {
+	value, err := r.LeaseOwner(ctx, sid)
+	if err != nil || value == "" {
+		return err
+	}
+	parts := strings.SplitN(value, "|", 2)
+	if len(parts) != 2 {
+		return fmt.Errorf("invalid session lease")
+	}
+	alive, err := r.RunnerAlive(ctx, parts[0])
+	if err != nil {
+		return err
+	}
+	if alive {
+		return ErrLeaseHeld
+	}
+	return releaseLease.Run(ctx, r.Client, []string{leaseKey(sid), userLeaseKey(parts[1])}, value, sid).Err()
+}
+
+// nextStreamID returns the smallest ID after id, so a range can continue past it.
+func nextStreamID(id string) string {
+	ms, seq, _ := strings.Cut(id, "-")
+	n, _ := strconv.ParseUint(seq, 10, 64)
+	return ms + "-" + strconv.FormatUint(n+1, 10)
+}

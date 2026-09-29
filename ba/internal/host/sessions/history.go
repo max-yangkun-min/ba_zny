@@ -21,6 +21,7 @@ var ErrPathChanged = errors.New("history path changed while opening")
 var ErrNotRegular = errors.New("history target is not a regular file")
 var ErrNonFinite = errors.New("history contains non-finite JSON number")
 var ErrLegacySessionLayout = errors.New("session uses a legacy layout")
+var errHistoryNotCreated = errors.New("session history directory is not created")
 
 // OpenRegularNoFollow opens a regular file beneath root without following
 // symlinks or replacement directories.
@@ -74,21 +75,33 @@ func (h History) ActiveBranchEntries() []Entry {
 
 // Entry is a session.jsonl object. Known fields are exposed for readers; all
 // other fields are retained as JSON and survive a marshal round trip.
+// HasStoredLogSeq distinguishes a durable cursor from the line-number cursor
+// synthesized for a pre-runner record.
+func (e Entry) HasStoredLogSeq() bool { return e.LogSeq != 0 && !e.syntheticLogSeq }
+
+// SkippedLinesBefore is the number of empty or malformed complete lines
+// between this entry and the preceding readable entry.
+func (e Entry) SkippedLinesBefore() uint64 { return e.skippedLinesBefore }
+
 type Entry struct {
-	Kind           string                     `json:"kind,omitempty"`
-	ID             string                     `json:"id,omitempty"`
-	Timestamp      string                     `json:"timestamp,omitempty"`
-	ParentID       string                     `json:"parent_id,omitempty"`
-	LoopName       string                     `json:"loop_name,omitempty"`
-	TargetID       string                     `json:"target_id,omitempty"`
-	Model          string                     `json:"model,omitempty"`
-	Intent         string                     `json:"intent,omitempty"`
-	ActivateBranch *bool                      `json:"activate_branch,omitempty"`
-	EnableThinking *bool                      `json:"enable_thinking,omitempty"`
-	Message        json.RawMessage            `json:"message,omitempty"`
-	EntryIDs       []string                   `json:"entry_ids,omitempty"`
-	Extra          map[string]json.RawMessage `json:"-"`
-	rawKnown       map[string]json.RawMessage
+	Kind               string                     `json:"kind,omitempty"`
+	LogSeq             uint64                     `json:"log_seq,omitempty"`
+	ID                 string                     `json:"id,omitempty"`
+	Timestamp          string                     `json:"timestamp,omitempty"`
+	ParentID           string                     `json:"parent_id,omitempty"`
+	LoopName           string                     `json:"loop_name,omitempty"`
+	TargetID           string                     `json:"target_id,omitempty"`
+	Model              string                     `json:"model,omitempty"`
+	Intent             string                     `json:"intent,omitempty"`
+	ActivateBranch     *bool                      `json:"activate_branch,omitempty"`
+	EnableThinking     *bool                      `json:"enable_thinking,omitempty"`
+	Message            json.RawMessage            `json:"message,omitempty"`
+	EntryIDs           []string                   `json:"entry_ids,omitempty"`
+	Extra              map[string]json.RawMessage `json:"-"`
+	syntheticLogSeq    bool
+	skippedLinesBefore uint64
+	physicalLine       uint64
+	rawKnown           map[string]json.RawMessage
 }
 
 func (e *Entry) UnmarshalJSON(data []byte) error {
@@ -98,6 +111,12 @@ func (e *Entry) UnmarshalJSON(data []byte) error {
 	}
 	if fields == nil {
 		return errors.New("history entry must be a JSON object")
+	}
+	if raw, present := fields["log_seq"]; present {
+		var sequence uint64
+		if err := json.Unmarshal(raw, &sequence); err != nil || sequence == 0 {
+			return errors.New("history log_seq must be a positive integer")
+		}
 	}
 	*e = Entry{Extra: make(map[string]json.RawMessage), rawKnown: make(map[string]json.RawMessage)}
 	known := func(name string, dst any) error {
@@ -146,7 +165,7 @@ func (e *Entry) UnmarshalJSON(data []byte) error {
 		delete(fields, name)
 		return nil
 	}
-	for name, dst := range map[string]any{"kind": &e.Kind, "id": &e.ID, "timestamp": &e.Timestamp, "parent_id": &e.ParentID, "loop_name": &e.LoopName, "target_id": &e.TargetID, "model": &e.Model, "intent": &e.Intent, "activate_branch": &e.ActivateBranch, "enable_thinking": &e.EnableThinking, "message": &e.Message, "entry_ids": &e.EntryIDs} {
+	for name, dst := range map[string]any{"kind": &e.Kind, "log_seq": &e.LogSeq, "id": &e.ID, "timestamp": &e.Timestamp, "parent_id": &e.ParentID, "loop_name": &e.LoopName, "target_id": &e.TargetID, "model": &e.Model, "intent": &e.Intent, "activate_branch": &e.ActivateBranch, "enable_thinking": &e.EnableThinking, "message": &e.Message, "entry_ids": &e.EntryIDs} {
 		if err := known(name, dst); err != nil {
 			return err
 		}
@@ -204,7 +223,7 @@ func (e Entry) MarshalJSON() ([]byte, error) {
 		p bool
 		z bool
 	}{
-		{"kind", e.Kind, e.Kind != "", e.Kind == ""}, {"id", e.ID, e.ID != "", e.ID == ""}, {"timestamp", e.Timestamp, e.Timestamp != "", e.Timestamp == ""}, {"parent_id", e.ParentID, e.ParentID != "", e.ParentID == ""}, {"loop_name", e.LoopName, e.LoopName != "", e.LoopName == ""}, {"target_id", e.TargetID, e.TargetID != "", e.TargetID == ""}, {"model", e.Model, e.Model != "", e.Model == ""}, {"intent", e.Intent, e.Intent != "", e.Intent == ""}, {"activate_branch", e.ActivateBranch, e.ActivateBranch != nil, e.ActivateBranch == nil}, {"enable_thinking", e.EnableThinking, e.EnableThinking != nil, e.EnableThinking == nil}, {"message", e.Message, e.Message != nil, e.Message == nil}, {"entry_ids", e.EntryIDs, e.EntryIDs != nil, e.EntryIDs == nil},
+		{"kind", e.Kind, e.Kind != "", e.Kind == ""}, {"log_seq", e.LogSeq, e.LogSeq != 0 && !e.syntheticLogSeq, e.LogSeq == 0 || e.syntheticLogSeq}, {"id", e.ID, e.ID != "", e.ID == ""}, {"timestamp", e.Timestamp, e.Timestamp != "", e.Timestamp == ""}, {"parent_id", e.ParentID, e.ParentID != "", e.ParentID == ""}, {"loop_name", e.LoopName, e.LoopName != "", e.LoopName == ""}, {"target_id", e.TargetID, e.TargetID != "", e.TargetID == ""}, {"model", e.Model, e.Model != "", e.Model == ""}, {"intent", e.Intent, e.Intent != "", e.Intent == ""}, {"activate_branch", e.ActivateBranch, e.ActivateBranch != nil, e.ActivateBranch == nil}, {"enable_thinking", e.EnableThinking, e.EnableThinking != nil, e.EnableThinking == nil}, {"message", e.Message, e.Message != nil, e.Message == nil}, {"entry_ids", e.EntryIDs, e.EntryIDs != nil, e.EntryIDs == nil},
 	} {
 		if err := putKnown(item.k, item.v, item.p, item.z); err != nil {
 			return nil, err
@@ -418,6 +437,71 @@ func ReadRootHistoryAt(workspace, sessionID string) (History, error) {
 	return readHistoryAtWithOptions(workspace, sessionID, false)
 }
 
+// ReadRootEntriesAfterAt reads complete physical lines after a durable cursor.
+// The file identity detects atomic replacement by TruncateTo even when the
+// replacement is longer than the old offset. A changed file starts at line 0.
+func ReadRootEntriesAfterAt(workspace, sessionID string, offset int64, line uint64, identity string) ([]Entry, int64, uint64, string, error) {
+	if err := validateHistorySessionID(sessionID); err != nil {
+		return nil, 0, 0, "", err
+	}
+	return readRootEntriesAfterAt(workspace, sessionID, offset, line, identity)
+}
+
+func readRootEntriesAfter(open historyOpenFunc, offset int64, line uint64, identity string) ([]Entry, int64, uint64, string, error) {
+	f, err := open("session.jsonl")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, 0, 0, "", nil
+	}
+	if err != nil {
+		return nil, 0, 0, "", err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, 0, 0, "", err
+	}
+	fileIdentity, err := historyFileIdentity(f, info)
+	if err != nil {
+		return nil, 0, 0, "", err
+	}
+	reset := identity != "" && (identity != fileIdentity || offset > info.Size())
+	if reset {
+		offset, line = 0, 0
+	}
+	if _, err = f.Seek(offset, io.SeekStart); err != nil {
+		return nil, 0, 0, "", err
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, 0, 0, "", err
+	}
+	end := bytes.LastIndexByte(data, '\n') + 1
+	if end == 0 {
+		return nil, offset, line, fileIdentity, nil
+	}
+	entries, err := ReadFrom(bytes.NewReader(data[:end]))
+	if err != nil {
+		return nil, 0, 0, "", err
+	}
+	if len(entries) == 0 {
+		return nil, offset, line, fileIdentity, nil
+	}
+	lastLine := entries[len(entries)-1].physicalLine
+	lastEnd := 0
+	for i := uint64(0); i < lastLine; i++ {
+		lastEnd += bytes.IndexByte(data[lastEnd:], '\n') + 1
+	}
+	for i := range entries {
+		if entries[i].syntheticLogSeq {
+			entries[i].LogSeq += line
+		}
+	}
+	if err := materializeExternalEntriesWithOpener(open, entries); err != nil {
+		return nil, 0, 0, "", err
+	}
+	return entries, offset + int64(lastEnd), line + lastLine, fileIdentity, nil
+}
+
 func validateHistorySessionID(sessionID string) error {
 	if sessionID == "" || sessionID == "." || sessionID == ".." ||
 		filepath.Base(sessionID) != sessionID || strings.ContainsAny(sessionID, `/\\`) {
@@ -466,7 +550,7 @@ func readHistoryWithOpenersWithOptions(open historyOpenFunc, listSubagents histo
 			continue
 		}
 		switch entry.Kind {
-		case "session_header":
+		case "session_header", "run_start", "step_start", "step_end", "loop_started", "loop_ended", "run_end", "truncate":
 			continue
 		case "rewind_marker":
 			history.ActiveBranch = entry.TargetID
@@ -618,9 +702,15 @@ func ReadFrom(r io.Reader) ([]Entry, error) {
 		return nil, errors.New("session history is not valid UTF-8")
 	}
 	entries := make([]Entry, 0)
-	for line, rawLine := range bytes.Split(b, []byte{'\n'}) {
+	var skipped uint64
+	lines := bytes.Split(b, []byte{'\n'})
+	for line, rawLine := range lines {
+		if line == len(lines)-1 && len(rawLine) == 0 {
+			break
+		}
 		text := strings.TrimSpace(string(rawLine))
 		if text == "" {
+			skipped++
 			continue
 		}
 		var entry Entry
@@ -637,6 +727,7 @@ func ReadFrom(r io.Reader) ([]Entry, error) {
 					if len(bytes.TrimSpace(normalized)) > 0 && bytes.TrimSpace(normalized)[0] == '[' {
 						return nil, fmt.Errorf("history line %d: history entry must be a JSON object", line+1)
 					}
+					skipped++
 					continue
 				}
 				for key, raw := range objectFieldsRaw(lineBytes) {
@@ -673,15 +764,30 @@ func ReadFrom(r io.Reader) ([]Entry, error) {
 						}
 					}
 				}
+				if entry.LogSeq == 0 {
+					entry.LogSeq = uint64(line + 1)
+					entry.syntheticLogSeq = true
+				}
+				entry.skippedLinesBefore = skipped
+				entry.physicalLine = uint64(line + 1)
+				skipped = 0
 				entries = append(entries, entry)
 				continue
 			}
 			var syntaxErr *json.SyntaxError
 			if errors.As(err, &syntaxErr) {
+				skipped++
 				continue
 			}
 			return nil, fmt.Errorf("history line %d: %w", line+1, err)
 		}
+		if entry.LogSeq == 0 {
+			entry.LogSeq = uint64(line + 1)
+			entry.syntheticLogSeq = true
+		}
+		entry.skippedLinesBefore = skipped
+		entry.physicalLine = uint64(line + 1)
+		skipped = 0
 		entries = append(entries, entry)
 	}
 	return entries, nil
