@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import contextlib
 import json
 import logging
 import math
 import os
+import platform
 import re
 import shutil
 import statistics
@@ -27,7 +27,7 @@ if SDK_SRC.is_dir():
     sys.path.insert(0, str(SDK_SRC))
 
 from blade_agent_kit import BladeAgentClient  # noqa: E402
-from blade_agent_kit.events import ChatEnd, SystemError, TurnPatch  # noqa: E402
+from blade_agent_kit.events import ChatEnd, RawEvent, SystemError, TurnPatch  # noqa: E402
 
 
 DEFAULT_SOCKET_WAIT_TIMEOUT_SECS = float(os.environ.get("BLADE_AGENT_SOCKET_WAIT_TIMEOUT_SECS", "10"))
@@ -50,10 +50,14 @@ class ResourceSample:
 @dataclass(slots=True)
 class WorkerResult:
     worker_id: int
+    role: str
     session_created: bool
     session_id: str | None
     create_ms: float | None
-    first_event_ms: float | None
+    first_event_samples_ms: list[float]
+    first_token_samples_ms: list[float]
+    chats_started: int
+    chats_completed: int
     events_total: int
     turn_patches: int
     tool_patches: int
@@ -248,6 +252,39 @@ def _sample_process(pid: int) -> ResourceSample | None:
     return ResourceSample(ts=time.monotonic(), cpu_pct=cpu_pct, rss_kb=rss_kb)
 
 
+def _machine_specs() -> dict[str, Any]:
+    memory_bytes: int | None = None
+    if sys.platform == "darwin":
+        result = subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True, check=False)
+        if result.returncode == 0:
+            memory_bytes = int(result.stdout.strip())
+    elif Path("/proc/meminfo").exists():
+        match = re.search(r"^MemTotal:\s+(\d+) kB", Path("/proc/meminfo").read_text(), re.MULTILINE)
+        if match:
+            memory_bytes = int(match.group(1)) * 1024
+    return {
+        "platform": platform.platform(),
+        "machine": platform.machine(),
+        "cpu_count": os.cpu_count(),
+        "memory_bytes": memory_bytes,
+    }
+
+
+def _sample_containers(names: list[str]) -> dict[str, Any] | None:
+    if not names:
+        return None
+    try:
+        result = subprocess.run(
+            ["docker", "stats", "--no-stream", "--format", "{{json .}}", *names],
+            capture_output=True, text=True, check=False, timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"error": str(exc)}
+    if result.returncode != 0:
+        return {"error": result.stderr.strip()}
+    return {item["Name"]: item for line in result.stdout.splitlines() if (item := json.loads(line))}
+
+
 def _extract_port_from_base_url(base_url: str) -> int | None:
     match = re.match(r"^https?://[^:/]+:(\d+)", base_url)
     if match is None:
@@ -327,7 +364,7 @@ def _resolve_server_pid(base_url: str, requested_pid: int | None) -> int | None:
         return descendants[-1]
     if requested_pid in listener_pids:
         return requested_pid
-    return listener_pids[-1]
+    return requested_pid
 
 
 async def _sample_probe(client: httpx.AsyncClient, base_url: str, endpoint: str) -> ProbeSample | None:
@@ -387,6 +424,16 @@ async def _fetch_runtime_stats(base_url: str, token: str) -> dict[str, Any] | No
     return payload
 
 
+async def _fetch_mock_status(mock_url: str) -> dict[str, Any]:
+    async with httpx.AsyncClient(timeout=5.0) as client:
+        response = await client.get(f"{mock_url.rstrip('/')}/status")
+        response.raise_for_status()
+        payload = response.json()
+    if not isinstance(payload, dict) or not isinstance(payload.get("load"), dict):
+        raise RuntimeError("mock LLM status has no load parameters")
+    return payload
+
+
 def _diff_counter_snapshot(
     before: dict[str, dict[str, float | int]] | None,
     after: dict[str, dict[str, float | int]] | None,
@@ -411,101 +458,6 @@ def _diff_counter_snapshot(
     return delta
 
 
-async def _worker_chat(
-    *,
-    worker_id: int,
-    base_url: str,
-    token: str,
-    model: str,
-    prompt: str,
-    deadline: float,
-    measure_start: float,
-    request_timeout_secs: float,
-) -> WorkerResult:
-    start = time.monotonic()
-    async with BladeAgentClient(base_url, token=token) as client:
-        try:
-            session = await asyncio.wait_for(
-                client.create_session(intent=f"pressure worker {worker_id}", model=model),
-                timeout=request_timeout_secs,
-            )
-        except Exception as exc:
-            return WorkerResult(
-                worker_id=worker_id,
-                session_created=False,
-                session_id=None,
-                create_ms=None,
-                first_event_ms=None,
-                events_total=0,
-                turn_patches=0,
-                tool_patches=0,
-                status="create_error",
-                error=str(exc),
-            )
-
-        first_event_ms: float | None = None
-        events_total = 0
-        turn_patches = 0
-        tool_patches = 0
-        status = "window_timeout"
-        error: str | None = None
-
-        async def consume() -> None:
-            nonlocal first_event_ms, events_total, turn_patches, tool_patches, status, error
-            try:
-                async for event in client.chat(session.id, prompt, model=model):
-                    now = time.monotonic()
-                    if now > deadline:
-                        status = "window_timeout"
-                        return
-                    if first_event_ms is None:
-                        first_event_ms = (now - start) * 1000.0
-                    if now < measure_start:
-                        continue
-                    events_total += 1
-                    if isinstance(event, TurnPatch):
-                        turn_patches += 1
-                        if event.patch_type.startswith("tool"):
-                            tool_patches += 1
-                    elif isinstance(event, ChatEnd):
-                        status = event.status or "chat_end"
-                        return
-                    elif isinstance(event, SystemError):
-                        status = "system_error"
-                        error = event.message
-                        return
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                status = "error"
-                error = str(exc)
-
-        task = asyncio.create_task(consume())
-        try:
-            await asyncio.wait_for(task, timeout=max(deadline - time.monotonic(), 0.0))
-        except asyncio.TimeoutError:
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
-        except Exception:
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
-
-        return WorkerResult(
-            worker_id=worker_id,
-            session_created=True,
-            session_id=session.id,
-            create_ms=round((time.monotonic() - start) * 1000.0, 3),
-            first_event_ms=None if first_event_ms is None else round(first_event_ms, 3),
-            events_total=events_total,
-            turn_patches=turn_patches,
-            tool_patches=tool_patches,
-            status=status,
-            error=error,
-        )
-
-
 async def _prepare_worker(
     *,
     worker_id: int,
@@ -513,12 +465,31 @@ async def _prepare_worker(
     token: str,
     model: str,
     request_timeout_secs: float,
-) -> PreparedWorker:
+    idle_count: int,
+) -> PreparedWorker | WorkerResult:
     start = time.monotonic()
-    async with BladeAgentClient(base_url, token=token) as client:
-        session = await asyncio.wait_for(
-            client.create_session(intent=f"pressure worker {worker_id}", model=model),
-            timeout=request_timeout_secs,
+    try:
+        async with BladeAgentClient(base_url, token=token) as client:
+            session = await asyncio.wait_for(
+                client.create_session(intent=f"pressure worker {worker_id}", model=model),
+                timeout=request_timeout_secs,
+            )
+    except Exception as exc:
+        return WorkerResult(
+            worker_id=worker_id,
+            role="idle" if worker_id < idle_count else "active",
+            session_created=False,
+            session_id=None,
+            create_ms=round((time.monotonic() - start) * 1000.0, 3),
+            first_event_samples_ms=[],
+            first_token_samples_ms=[],
+            chats_started=0,
+            chats_completed=0,
+            events_total=0,
+            turn_patches=0,
+            tool_patches=0,
+            status="create_error",
+            error=str(exc),
         )
     return PreparedWorker(
         worker_id=worker_id,
@@ -535,10 +506,11 @@ async def _prepare_workers(
     token: str,
     model: str,
     request_timeout_secs: float,
-) -> list[PreparedWorker]:
+    idle_count: int,
+) -> list[PreparedWorker | WorkerResult]:
     semaphore = asyncio.Semaphore(prepare_concurrency)
 
-    async def run(worker_id: int) -> PreparedWorker:
+    async def run(worker_id: int) -> PreparedWorker | WorkerResult:
         async with semaphore:
             return await _prepare_worker(
                 worker_id=worker_id,
@@ -546,6 +518,7 @@ async def _prepare_workers(
                 token=token,
                 model=model,
                 request_timeout_secs=request_timeout_secs,
+                idle_count=idle_count,
             )
 
     return await asyncio.gather(*(run(worker_id) for worker_id in range(concurrency)))
@@ -608,69 +581,126 @@ async def _worker_chat_existing(
     deadline: float,
     measure_start: float,
 ) -> WorkerResult:
-    start = time.monotonic()
     async with BladeAgentClient(base_url, token=token) as client:
-        first_event_ms: float | None = None
+        first_event_samples_ms: list[float] = []
+        first_token_samples_ms: list[float] = []
         events_total = 0
         turn_patches = 0
         tool_patches = 0
-        status = "window_timeout"
+        chats_started = 0
+        chats_completed = 0
+        status = "window_complete"
         error: str | None = None
 
-        async def consume() -> None:
-            nonlocal first_event_ms, events_total, turn_patches, tool_patches, status, error
+        async def consume(start: float, measured_chat: bool) -> tuple[str, bool]:
+            nonlocal events_total, turn_patches, tool_patches, error
+            first_event_seen = False
+            first_token_seen = False
+            terminal_status: str | None = None
             try:
                 async for event in client.chat(session_id, prompt, model=model):
                     now = time.monotonic()
-                    if now > deadline:
-                        status = "window_timeout"
-                        return
-                    if first_event_ms is None:
-                        first_event_ms = (now - start) * 1000.0
-                    if now < measure_start:
-                        continue
-                    events_total += 1
-                    if isinstance(event, TurnPatch):
-                        turn_patches += 1
-                        if event.patch_type.startswith("tool"):
-                            tool_patches += 1
-                    elif isinstance(event, ChatEnd):
-                        status = event.status or "chat_end"
-                        return
+                    if now >= measure_start:
+                        if measured_chat and not first_event_seen:
+                            first_event_samples_ms.append(round((now - start) * 1000.0, 3))
+                            first_event_seen = True
+                        events_total += 1
+                        if (
+                            measured_chat
+                            and not first_token_seen
+                            and isinstance(event, RawEvent)
+                            and event.kind == "llm:content:delta"
+                            and event.payload.get("content")
+                        ):
+                            first_token_samples_ms.append(round((now - start) * 1000.0, 3))
+                            first_token_seen = True
+                        if isinstance(event, TurnPatch):
+                            turn_patches += 1
+                            if event.patch_type.startswith("tool"):
+                                tool_patches += 1
+                    if isinstance(event, ChatEnd):
+                        terminal_status = event.status or "chat_end"
                     elif isinstance(event, SystemError):
-                        status = "system_error"
                         error = event.message
-                        return
+                        terminal_status = "system_error"
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                status = "error"
+                # The SDK yields SystemError, then raises when the stream is advanced.
+                if terminal_status == "system_error":
+                    return terminal_status, True
                 error = str(exc)
+                return "error", False
+            return (terminal_status, True) if terminal_status is not None else ("missing_chat_end", False)
 
-        task = asyncio.create_task(consume())
-        try:
-            await asyncio.wait_for(task, timeout=max(deadline - time.monotonic(), 0.0))
-        except asyncio.TimeoutError:
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
-        except Exception:
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+        while time.monotonic() < deadline:
+            start = time.monotonic()
+            measured_chat = start >= measure_start
+            if measured_chat:
+                chats_started += 1
+            try:
+                chat_status, terminal = await asyncio.wait_for(
+                    consume(start, measured_chat), timeout=max(deadline - start, 0.001)
+                )
+            except asyncio.TimeoutError:
+                break
+            if not terminal:
+                status = chat_status
+                break
+            if chat_status in {"completed", "done", "success"}:
+                if measured_chat:
+                    chats_completed += 1
+            else:
+                # A failed chat usually means a model or config problem; retrying
+                # would turn it into an uncontrolled load and skew the result.
+                status = chat_status
+                break
 
         return WorkerResult(
             worker_id=worker_id,
+            role="active",
             session_created=True,
             session_id=session_id,
             create_ms=create_ms,
-            first_event_ms=None if first_event_ms is None else round(first_event_ms, 3),
+            first_event_samples_ms=first_event_samples_ms,
+            first_token_samples_ms=first_token_samples_ms,
+            chats_started=chats_started,
+            chats_completed=chats_completed,
             events_total=events_total,
             turn_patches=turn_patches,
             tool_patches=tool_patches,
             status=status,
             error=error,
         )
+
+
+async def _worker_idle(
+    *, item: PreparedWorker, base_url: str, token: str, deadline: float
+) -> WorkerResult:
+    status = "window_complete"
+    error: str | None = None
+    try:
+        async with BladeAgentClient(base_url, token=token) as client:
+            async with client.subscribe(item.session_id):
+                await asyncio.sleep(max(deadline - time.monotonic(), 0.0))
+    except Exception as exc:
+        status, error = "error", str(exc)
+    return WorkerResult(
+        worker_id=item.worker_id,
+        role="idle",
+        session_created=True,
+        session_id=item.session_id,
+        create_ms=item.create_ms,
+        first_event_samples_ms=[],
+        first_token_samples_ms=[],
+        chats_started=0,
+        chats_completed=0,
+        events_total=0,
+        turn_patches=0,
+        tool_patches=0,
+        status=status,
+        error=error,
+    )
 
 
 async def _monitor_case(
@@ -680,21 +710,29 @@ async def _monitor_case(
     measure_start: float,
     deadline: float,
     probe_endpoint: str,
-) -> tuple[list[ProbeSample], list[ResourceSample]]:
+    containers: list[str],
+) -> tuple[list[ProbeSample], list[ResourceSample], list[dict[str, Any]]]:
     probe_samples: list[ProbeSample] = []
     resource_samples: list[ResourceSample] = []
+    container_samples: list[dict[str, Any]] = []
+    next_container_sample = 0.0
     async with httpx.AsyncClient(timeout=5.0) as client:
         while time.monotonic() < deadline:
             probe = await _sample_probe(client, base_url, probe_endpoint)
-            resource = _sample_process(server_pid)
+            resource = await asyncio.to_thread(_sample_process, server_pid)
             now = time.monotonic()
+            if containers and now >= next_container_sample:
+                stats = await asyncio.to_thread(_sample_containers, containers)
+                if now >= measure_start:
+                    container_samples.append({"ts": now, "stats": stats})
+                next_container_sample = now + 5
             if now >= measure_start:
                 if probe is not None:
                     probe_samples.append(probe)
                 if resource is not None:
                     resource_samples.append(resource)
             await asyncio.sleep(1.0)
-    return probe_samples, resource_samples
+    return probe_samples, resource_samples, container_samples
 
 
 def _build_round_payload(
@@ -703,28 +741,41 @@ def _build_round_payload(
     workers: list[WorkerResult],
     probe_samples: list[ProbeSample],
     resource_samples: list[ResourceSample],
+    container_samples: list[dict[str, Any]],
+    expected_first_token_ms: float,
 ) -> dict[str, Any]:
     create_values = [item.create_ms for item in workers if item.create_ms is not None]
-    first_event_values = [item.first_event_ms for item in workers if item.first_event_ms is not None]
+    first_event_values = [value for item in workers for value in item.first_event_samples_ms]
+    first_token_values = [value for item in workers for value in item.first_token_samples_ms]
     health_values = [item.latency_ms for item in probe_samples]
     cpu_values = [item.cpu_pct for item in resource_samples]
     rss_values = [item.rss_kb for item in resource_samples]
 
+    active_workers = [item for item in workers if item.role == "active"]
     status_counts: dict[str, int] = {}
     for item in workers:
         status_counts[item.status] = status_counts.get(item.status, 0) + 1
 
     return {
         "round": round_index,
+        "idle_count": sum(item.role == "idle" for item in workers),
+        "active_count": sum(item.role == "active" for item in workers),
+        "chats_started": sum(item.chats_started for item in workers),
+        "chats_completed": sum(item.chats_completed for item in workers),
         "session_created_count": sum(1 for item in workers if item.session_created),
         "session_created_ratio": round(sum(1 for item in workers if item.session_created) / len(workers), 6),
-        "events_nonzero_count": sum(1 for item in workers if item.events_total > 0),
-        "events_nonzero_ratio": round(sum(1 for item in workers if item.events_total > 0) / len(workers), 6),
+        "events_nonzero_count": sum(1 for item in active_workers if item.events_total > 0),
+        # Idle workers never chat, so coverage is measured over active workers only.
+        "events_nonzero_ratio": round(
+            sum(1 for item in active_workers if item.events_total > 0) / max(len(active_workers), 1), 6
+        ),
         "events_total": sum(item.events_total for item in workers),
         "turn_patches_total": sum(item.turn_patches for item in workers),
         "tool_patches_total": sum(item.tool_patches for item in workers),
         "create_ms": _stats([float(v) for v in create_values]),
-        "first_event_ms": _stats([float(v) for v in first_event_values]),
+        "first_event_ms": _stats(first_event_values),
+        "first_token_ms": _stats(first_token_values),
+        "first_token_extra_ms": _stats([value - expected_first_token_ms for value in first_token_values]),
         "health_ms": _stats(health_values),
         "cpu_pct": _stats(cpu_values),
         "rss_kb": _stats(rss_values),
@@ -732,6 +783,7 @@ def _build_round_payload(
         "workers": [asdict(item) for item in workers],
         "probe_samples": [asdict(item) for item in probe_samples],
         "resource_samples": [asdict(item) for item in resource_samples],
+        "container_samples": container_samples,
     }
 
 
@@ -739,6 +791,7 @@ async def _run_round(
     *,
     round_index: int,
     prepared_workers: list[PreparedWorker],
+    failed_workers: list[WorkerResult],
     base_url: str,
     token: str,
     model: str,
@@ -747,6 +800,9 @@ async def _run_round(
     measure_secs: float,
     probe_endpoint: str,
     server_pid: int,
+    idle_count: int,
+    containers: list[str],
+    expected_first_token_ms: float,
     docker_client_stats_before: dict[str, int] | None = None,
     docker_client_stats_after: dict[str, int] | None = None,
     runtime_stats_before: dict[str, Any] | None = None,
@@ -762,11 +818,13 @@ async def _run_round(
             measure_start=measure_start,
             deadline=deadline,
             probe_endpoint=probe_endpoint,
+            containers=containers,
         )
     )
-    workers = await asyncio.gather(
+    successful_workers = await asyncio.gather(
         *[
-            _worker_chat_existing(
+            _worker_idle(item=item, base_url=base_url, token=token, deadline=deadline)
+            if item.worker_id < idle_count else _worker_chat_existing(
                 worker_id=item.worker_id,
                 session_id=item.session_id,
                 create_ms=item.create_ms,
@@ -780,12 +838,15 @@ async def _run_round(
             for item in prepared_workers
         ]
     )
-    probe_samples, resource_samples = await monitor_task
+    workers = sorted([*successful_workers, *failed_workers], key=lambda item: item.worker_id)
+    probe_samples, resource_samples, container_samples = await monitor_task
     return _build_round_payload(
         round_index=round_index,
         workers=workers,
         probe_samples=probe_samples,
         resource_samples=resource_samples,
+        container_samples=container_samples,
+        expected_first_token_ms=expected_first_token_ms,
     ) | {
         "docker_client_stats_before": docker_client_stats_before,
         "docker_client_stats_after": docker_client_stats_after,
@@ -809,6 +870,9 @@ async def _main_async(args: argparse.Namespace) -> int:
     _log(f"waiting for health: {base_url}/api/health")
     await _wait_http_ready(f"{base_url}/api/health", timeout_secs=args.ready_timeout_secs)
     _log("health ready")
+    mock_status_before = await _fetch_mock_status(args.mock_url)
+    if mock_status_before["load"].get("model") != args.model:
+        raise RuntimeError("--model does not match mock LLM /status model")
     token = args.api_key or await _login_mock_user(
         base_url,
         username=args.username,
@@ -819,7 +883,9 @@ async def _main_async(args: argparse.Namespace) -> int:
     pyspy_binary: str | None = None
     pyspy_base_path: Path | None = None
     pyspy_runs: list[dict[str, Any]] = []
-    if (args.pyspy_svg or args.server_pid) and resolved_server_pid:
+    if args.pyspy_svg:
+        if not resolved_server_pid:
+            raise RuntimeError("--pyspy-svg requires --server-pid")
         pyspy_binary = shutil.which("py-spy")
         if not pyspy_binary:
             raise RuntimeError("py-spy not found in PATH")
@@ -833,18 +899,22 @@ async def _main_async(args: argparse.Namespace) -> int:
     _log(
         f"starting benchmark: concurrency={args.concurrency} warmup={args.warmup_secs}s "
         f"measure={args.measure_secs}s timeout={args.request_timeout_secs}s rounds={args.rounds} "
-        f"prepare_concurrency={args.prepare_concurrency}"
+        f"prepare_concurrency={args.prepare_concurrency} idle_ratio={args.idle_ratio}"
     )
     _log("preparing sessions")
-    prepared_workers = await _prepare_workers(
+    idle_count = round(args.concurrency * args.idle_ratio)
+    prepared = await _prepare_workers(
         concurrency=args.concurrency,
         prepare_concurrency=args.prepare_concurrency,
         base_url=base_url,
         token=token,
         model=args.model,
         request_timeout_secs=args.request_timeout_secs,
+        idle_count=idle_count,
     )
-    _log(f"prepared {len(prepared_workers)} sessions")
+    prepared_workers = [item for item in prepared if isinstance(item, PreparedWorker)]
+    failed_workers = [item for item in prepared if isinstance(item, WorkerResult)]
+    _log(f"prepared {len(prepared_workers)} sessions; {len(failed_workers)} creation errors")
     rounds: list[dict[str, Any]] = []
     docker_client_stats_initial = await _fetch_docker_client_stats(base_url, token)
     docker_client_stats_previous = docker_client_stats_initial
@@ -874,6 +944,7 @@ async def _main_async(args: argparse.Namespace) -> int:
             round_payload = await _run_round(
                 round_index=round_index,
                 prepared_workers=prepared_workers,
+                failed_workers=failed_workers,
                 base_url=base_url,
                 token=token,
                 model=args.model,
@@ -882,6 +953,9 @@ async def _main_async(args: argparse.Namespace) -> int:
                 measure_secs=args.measure_secs,
                 probe_endpoint=args.probe_endpoint,
                 server_pid=resolved_server_pid or 0,
+                idle_count=idle_count,
+                containers=args.container,
+                expected_first_token_ms=1000 / float(mock_status_before["load"]["tokens_per_second"]),
                 docker_client_stats_before=docker_client_stats_previous,
                 docker_client_stats_after=None,
                 runtime_stats_before=runtime_stats_previous,
@@ -932,8 +1006,19 @@ async def _main_async(args: argparse.Namespace) -> int:
             )
 
     payload = {
+        "schema_version": 1,
+        "started_at": run_started_at,
+        "machine": _machine_specs(),
+        "mock_url": args.mock_url,
+        "mock_status_before": mock_status_before,
+        "mock_status_after": await _fetch_mock_status(args.mock_url),
+        "load": mock_status_before["load"],
         "base_url": base_url,
         "concurrency": args.concurrency,
+        "idle_ratio": args.idle_ratio,
+        "idle_count": idle_count,
+        "active_count": args.concurrency - idle_count,
+        "containers": args.container,
         "prepare_concurrency": args.prepare_concurrency,
         "model": args.model,
         "socket_wait_timeout_secs": DEFAULT_SOCKET_WAIT_TIMEOUT_SECS,
@@ -982,7 +1067,10 @@ async def _main_async(args: argparse.Namespace) -> int:
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Hit an already running Blade Agent service with fixed concurrency.")
     parser.add_argument("--base-url", required=True, help="Target service base URL, e.g. http://127.0.0.1:8030")
+    parser.add_argument("--mock-url", required=True, help="Mock LLM base URL, e.g. http://127.0.0.1:8031")
     parser.add_argument("--concurrency", type=int, required=True, help="Concurrent workers to run.")
+    parser.add_argument("--idle-ratio", type=float, default=0.0, help="Fraction of sessions kept connected without chatting (0..1).")
+    parser.add_argument("--container", action="append", default=[], help="Docker container to sample (repeat for multiple containers).")
     parser.add_argument(
         "--prepare-concurrency",
         type=int,
@@ -1009,6 +1097,12 @@ def _parse_args() -> argparse.Namespace:
         parser.error("--rounds must be >= 1")
     if args.prepare_concurrency < 1:
         parser.error("--prepare-concurrency must be >= 1")
+    if args.concurrency < 1:
+        parser.error("--concurrency must be >= 1")
+    if not 0 <= args.idle_ratio <= 1:
+        parser.error("--idle-ratio must be between 0 and 1")
+    if args.warmup_secs < 0 or args.measure_secs <= 0 or args.request_timeout_secs <= 0:
+        parser.error("warmup must be nonnegative; measure and request timeout must be positive")
     return args
 
 
