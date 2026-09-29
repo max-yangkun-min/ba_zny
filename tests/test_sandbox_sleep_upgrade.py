@@ -85,7 +85,7 @@ def test_local_target_includes_configured_version():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("already_asleep", [True, False])
-async def test_reaper_upgrades_sleeping_and_newly_idle_containers_off_loop(already_asleep):
+async def test_reaper_upgrades_sleeping_and_newly_idle_containers_off_loop(already_asleep, tmp_path):
     old = sleeping_container()
     if not already_asleep:
         old.status = "running"
@@ -103,6 +103,7 @@ async def test_reaper_upgrades_sleeping_and_newly_idle_containers_off_loop(alrea
     task = asyncio.create_task(_reap_containers(
         [old], timeout_sec=1, grace_period_sec=0, read_last_active_func=AsyncMock(return_value=0),
         on_reap=None, upgrade_client=client, upgrade_target=("test/sandbox:v0.0.31", (0, 0, 31)),
+        port_lock_root=tmp_path,
     ))
     try:
         assert await asyncio.to_thread(entered.wait, 3)

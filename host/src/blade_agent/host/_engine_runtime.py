@@ -195,6 +195,17 @@ def _resolve_user_home_host_path(session: Any | None) -> Path | None:
 
 
 class EngineRuntimeMixin:
+    def set_sandbox_port_resolver(
+        self, resolver: Callable[[str], Sequence[Any]]
+    ) -> None:
+        self._sandbox_port_resolver = resolver
+
+    def _sandbox_port_bindings_resolver(
+        self, user_id: str
+    ) -> Callable[[], Sequence[Any]] | None:
+        resolver = getattr(self, "_sandbox_port_resolver", None)
+        return (lambda: resolver(user_id)) if resolver is not None else None
+
     def _browser_auth_for_session(self, session_id: str) -> dict[str, Any]:
         """组装沙箱内置浏览器使用的当前用户认证配置。
 
@@ -346,6 +357,8 @@ class EngineRuntimeMixin:
             ),
             home_mount_policy_guard=lambda: self._home_mount_guard(user_id),
             port_bindings=port_bindings,
+            port_bindings_resolver=self._sandbox_port_bindings_resolver(user_id),
+            port_lock_root=self._workspace,
             extra_app_mounts=_dev_extra_app_mounts(),
         )
 
@@ -391,7 +404,7 @@ class EngineRuntimeMixin:
         force 触发时立刻清掉旧的 ready-cache 条目，不等这次强制 warmup 跑完
         再决定：如果只在成功时刷新缓存、失败时保持原样，一次强制 warmup 失败
         后，条目还留着之前那次成功 warmup 算出的到期时间——同一个 key 上，
-        其它非 force 的普通调用方（socket connect、chat 发送各自的 warmup）
+        其它非 force 的普通调用方（如 chat 发送）
         会在这段剩余时间里一直命中这条已经被证明过时的缓存直接返回、不重新
         触发探活，即使已经有证据证明现在的状态是坏的（Codex review 指出的
         真实问题）。提前清掉，成功了会在下面重新写回一个新的到期时间，失败
@@ -700,6 +713,11 @@ class EngineRuntimeMixin:
             ),
             is_persistent=True,
             port_bindings=sandbox_ports,
+            port_bindings_resolver=(
+                self._sandbox_port_bindings_resolver(session.user_id)
+                if session is not None and session.user_id else None
+            ),
+            port_lock_root=self._workspace,
             user_home_host_path=(
                 None
                 if using_volume

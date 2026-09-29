@@ -34,11 +34,21 @@ class _FakePortPool:
     def __init__(self, events: list[tuple[str, str]], *, error: Exception | None = None) -> None:
         self._events = events
         self._error = error
+        self.block: list[int] = []
+        self.renew_flags: list[bool] = []
 
-    def ensure_user_block(self, user_id: str) -> None:
+    def list_user_block(self, user_id: str) -> list[int]:
+        assert user_id == "user-1"
+        return self.block.copy()
+
+    def ensure_user_block(self, user_id: str, *, renew: bool = False) -> list[int]:
         self._events.append(("ensure", user_id))
+        self.renew_flags.append(renew)
         if self._error is not None:
             raise self._error
+        if not self.block:
+            self.block = [21000]
+        return self.block.copy()
 
 
 def test_ensure_session_user_ports_refreshes_runtime_after_ensuring_block() -> None:
@@ -47,6 +57,17 @@ def test_ensure_session_user_ports_refreshes_runtime_after_ensuring_block() -> N
     deps._ensure_session_user_ports(_fake_engine(events), _FakePortPool(events), "session-1")
 
     assert events == [("ensure", "user-1"), ("drop", "session-1")]
+
+
+def test_ensure_session_user_ports_checks_existing_block_without_forced_renewal() -> None:
+    events: list[tuple[str, str]] = []
+    pool = _FakePortPool(events)
+    pool.block = [21000]
+
+    deps._ensure_session_user_ports(_fake_engine(events), pool, "session-1")
+
+    assert events == [("ensure", "user-1")]
+    assert pool.renew_flags == [False]
 
 
 def test_ensure_session_user_ports_ignores_missing_session() -> None:

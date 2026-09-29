@@ -391,9 +391,10 @@ def _ensure_session_user_ports(
     session = engine.session_manager.index.get(session_id)
     if session is None:
         return
-    port_pool.ensure_user_block(session.user_id)
+    previous = port_pool.list_user_block(session.user_id)
+    current = port_pool.ensure_user_block(session.user_id)
     drop = getattr(engine._execution_runtime, "drop_cached_runtime", None)
-    if callable(drop):
+    if previous != current and callable(drop):
         drop(session_id)
 
 
@@ -683,6 +684,9 @@ def init_deps(
     _scheduled_task_store = ScheduledTaskStore(workspace / ".sessions.db")
     _scheduler = SchedulerService(store=_scheduled_task_store, engine=engine)
     _sandbox_port_pool = SandboxPortPool(workspace / ".sessions.db")
+    engine.set_sandbox_port_resolver(
+        lambda user_id: get_sandbox_port_pool().ensure_user_block(user_id, renew=True)
+    )
     _analytics_store = AnalyticsStore(workspace / ".sessions.db")
     operations_store = OperationsAnalyticsStore(workspace / ".sessions.db")
     _operations_analytics_scheduler = OperationsAnalyticsScheduler(

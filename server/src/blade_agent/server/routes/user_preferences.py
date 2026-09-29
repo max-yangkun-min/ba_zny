@@ -45,7 +45,10 @@ async def reset_my_computer(
     user_id: str = Depends(deps.get_current_user_id),
     engine=Depends(deps.get_engine),
 ) -> ResetComputerResponse:
-    result = await engine.reset_user_computer(user_id)
+    result = await engine.reset_user_computer(
+        user_id,
+        release_port_block=deps.get_sandbox_port_pool().release_user_block,
+    )
     if not result.success:
         raise HTTPException(409, result.error_msg or "Reset computer failed")
     return ResetComputerResponse(

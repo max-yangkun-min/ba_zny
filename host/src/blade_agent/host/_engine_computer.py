@@ -14,6 +14,8 @@ from .sandbox import DockerSandboxProvider
 from .sandbox._docker_client import get_process_docker_client
 from .sandbox._docker_persistent import read_persistent_home_mount_mode
 from .sandbox._docker_threads import docker_to_thread
+from .sandbox.port_lifecycle_lock import user_port_lifecycle_lock
+from ._async_io import run_async_cancellation_safe
 from .sandbox.docker import (
     ResetResult,
     RestartResult,
@@ -97,6 +99,7 @@ class EngineComputerMixin:
         self,
         *,
         on_reap: Callable[[str], int | None | Awaitable[int | None]] | None = None,
+        release_port_block: Callable[[str], int] | None = None,
     ) -> None:
         cfg = build_sandbox_config(self._config, limits=self._sandbox_limits)
         try:
@@ -105,11 +108,18 @@ class EngineComputerMixin:
                 grace_period_sec=cfg.orphan_grace_period_sec,
                 on_reap=on_reap,
                 configured_image=cfg.image,
+                port_lock_root=self._workspace,
+                release_port_block=release_port_block,
             )
         except Exception:
             logger.warning("orphan reap 失败 (non-fatal)", exc_info=True)
 
-    async def reset_user_computer(self, user_id: str) -> ResetResult:
+    async def reset_user_computer(
+        self,
+        user_id: str,
+        *,
+        release_port_block: Callable[[str], int] | None = None,
+    ) -> ResetResult:
         user_home = await self.ensure_user_home_async(user_id)
         for session in self._session_manager.index.list_active_persistent(user_id):
             self.stop(session.id)
@@ -117,24 +127,30 @@ class EngineComputerMixin:
             self._session_manager.index.update_status(session.id, SessionStatus.INTERRUPTED)
 
         client = await docker_to_thread(get_process_docker_client)
-        async with self._home_mount_reset_guard(user_id):
-            result = await reset_docker_user_computer(user_id, client)
-            if result.success:
-                try:
-                    await asyncio.to_thread(
-                        self._home_volume_marker(user_id).unlink, missing_ok=True
-                    )
-                    await asyncio.to_thread(self._session_manager.purge_persistent_user_workspace, user_id)
-                    await asyncio.to_thread(user_home.mkdir, parents=True, exist_ok=True)
-                except OSError as exc:
-                    return ResetResult(
-                        success=False,
-                        removed_containers=result.removed_containers,
-                        removed_volume=result.removed_volume,
-                        cleared_memo=result.cleared_memo,
-                        error_msg=f"Failed to remove persistent workspace dir for {user_id}: {exc}",
-                    )
-            return result
+        async with user_port_lifecycle_lock(self._workspace, user_id):
+            async with self._home_mount_reset_guard(user_id):
+                async def reset_and_release() -> ResetResult:
+                    result = await reset_docker_user_computer(user_id, client)
+                    if result.success:
+                        try:
+                            await asyncio.to_thread(
+                                self._home_volume_marker(user_id).unlink, missing_ok=True
+                            )
+                            await asyncio.to_thread(self._session_manager.purge_persistent_user_workspace, user_id)
+                            await asyncio.to_thread(user_home.mkdir, parents=True, exist_ok=True)
+                        except OSError as exc:
+                            return ResetResult(
+                                success=False,
+                                removed_containers=result.removed_containers,
+                                removed_volume=result.removed_volume,
+                                cleared_memo=result.cleared_memo,
+                                error_msg=f"Failed to remove persistent workspace dir for {user_id}: {exc}",
+                            )
+                        if release_port_block is not None:
+                            await asyncio.to_thread(release_port_block, user_id)
+                    return result
+
+                return await run_async_cancellation_safe(reset_and_release())
 
     async def restart_user_sandbox(self, user_id: str) -> RestartResult:
         """Restart only the user's persistent sandbox and preserve its home volume."""

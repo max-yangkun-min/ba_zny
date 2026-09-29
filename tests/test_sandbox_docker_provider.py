@@ -49,6 +49,39 @@ from blade_agent.host.sandbox.docker_runtime import CurrentContainerMount
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sandbox_type", ["default", "skill"])
+async def test_cached_provider_uses_current_port_block_when_recreating(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sandbox_type: str,
+) -> None:
+    main_thread = threading.get_ident()
+    resolver_threads: list[int] = []
+
+    def current_bindings():
+        resolver_threads.append(threading.get_ident())
+        return [(22000, 22000)]
+
+    provider = DockerSandboxProvider(
+        root=tmp_path / "workspace" / "session-a" / "workspace",
+        user_id="user-a",
+        port_bindings=[(21000, 21000)],
+        port_bindings_resolver=current_bindings,
+    )
+    monkeypatch.setattr(provider, "_get_client", lambda: SimpleNamespace())
+    captured = []
+
+    async def create(_sandbox_type: str, *, port_bindings):
+        captured.extend(port_bindings)
+        return SimpleNamespace()
+
+    monkeypatch.setattr(provider, "_create_container", create)
+
+    await provider._create_persistent_container_with_retry(sandbox_type, "ignored")
+
+    assert captured == [(22000, 22000)]
+    assert resolver_threads and resolver_threads[0] != main_thread
+
+
+@pytest.mark.asyncio
 async def test_restart_user_computer_stops_and_removes_container_without_volume_delete(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -132,7 +132,7 @@ async def test_manual_control_op_omits_controller_param_when_absent() -> None:
 
 
 @pytest.mark.asyncio
-async def test_reaper_stops_idle_default_persistent_container_without_side_files() -> None:
+async def test_reaper_stops_idle_default_persistent_container_without_side_files(tmp_path) -> None:
     """空闲回收只 stop 容器，不再写任何休眠标记文件——休眠由代理从"容器存在但
     没在跑"推导（见 test_browserd_base_reports_stopped_container_as_dormant）。"""
     from blade_agent.host.sandbox._docker_reaper import _reap_containers
@@ -166,6 +166,7 @@ async def test_reaper_stops_idle_default_persistent_container_without_side_files
         grace_period_sec=0,
         read_last_active_func=old_heartbeat,
         on_reap=None,
+        port_lock_root=tmp_path,
     )
     assert container.stopped == [10] and container.status == "exited"
 

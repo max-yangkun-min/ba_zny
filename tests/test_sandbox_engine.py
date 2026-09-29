@@ -20,7 +20,9 @@ from blade_agent.host.sandbox.docker import (
     UpgradeResult,
     persistent_container_lock,
 )
+from blade_agent.host.sandbox.port_lifecycle_lock import user_port_lifecycle_lock
 from blade_agent.host.sessions import PayloadRecord, TemplateId
+from blade_agent.services.sandbox_port_pool import DEFAULT_USER_BLOCK_SIZE, SandboxPortPool
 
 
 class _StubLLM:
@@ -610,6 +612,98 @@ async def test_reset_holds_home_mount_lock_through_docker_cleanup(
     assert result.success
     assert not engine._home_volume_marker("user-1").exists()
     assert await asyncio.to_thread(can_acquire_mount_lock)
+
+
+@pytest.mark.asyncio
+async def test_reset_serializes_port_release_with_container_creation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from blade_agent.services import sandbox_port_pool
+
+    engine = _make_engine(tmp_path)
+    pool = SandboxPortPool(
+        tmp_path / "ports.db",
+        host_port_start=21000,
+        host_port_end=21000 + DEFAULT_USER_BLOCK_SIZE - 1,
+    )
+    monkeypatch.setattr(sandbox_port_pool, "_can_bind_port", lambda _port, _family: True)
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.get_process_docker_client",
+        lambda: SimpleNamespace(),
+    )
+    published: list[int] = []
+    reserved = asyncio.Event()
+    publish = asyncio.Event()
+    reset_entered = asyncio.Event()
+
+    async def reset_docker(_user_id: str, _client: object) -> ResetResult:
+        reset_entered.set()
+        published.clear()
+        return ResetResult(success=True)
+
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.reset_docker_user_computer", reset_docker
+    )
+
+    async def create_before_reset() -> list[int]:
+        # A separate file descriptor stands in for another worker.
+        async with user_port_lifecycle_lock(engine._workspace, "user-1"):
+            bindings = await asyncio.to_thread(pool.ensure_user_block, "user-1", set(), renew=True)
+            reserved.set()
+            await publish.wait()  # Docker run is delayed after port reservation.
+            ports = [binding.host_port for binding in bindings]
+            published.extend(ports)
+            return ports
+
+    creating = asyncio.create_task(create_before_reset())
+    await reserved.wait()
+    resetting = asyncio.create_task(
+        engine.reset_user_computer("user-1", release_port_block=pool.release_user_block)
+    )
+    await asyncio.sleep(0)
+    assert not reset_entered.is_set()
+    publish.set()
+    old_ports = await creating
+    assert (await resetting).success
+    assert published == []
+    assert pool.list_user_block("user-1") == []
+
+    reset_entered.clear()
+    finish_reset = asyncio.Event()
+
+    async def paused_reset(_user_id: str, _client: object) -> ResetResult:
+        reset_entered.set()
+        await finish_reset.wait()
+        published.clear()
+        return ResetResult(success=True)
+
+    monkeypatch.setattr(
+        "blade_agent.host._engine_computer.reset_docker_user_computer", paused_reset
+    )
+    resetting = asyncio.create_task(
+        engine.reset_user_computer("user-1", release_port_block=pool.release_user_block)
+    )
+    await reset_entered.wait()
+    created = asyncio.Event()
+
+    async def create_after_reset() -> list[int]:
+        async with user_port_lifecycle_lock(engine._workspace, "user-1"):
+            bindings = await asyncio.to_thread(pool.ensure_user_block, "user-1", set(), renew=True)
+            ports = [binding.host_port for binding in bindings]
+            published.extend(ports)
+            created.set()
+            return ports
+
+    creating = asyncio.create_task(create_after_reset())
+    await asyncio.sleep(0)
+    assert not created.is_set()
+    finish_reset.set()
+    assert (await resetting).success
+    new_ports = await creating
+    assert new_ports == old_ports
+    assert published == new_ports
+    assert [binding.host_port for binding in pool.list_user_block("user-1")] == new_ports
 
 
 @pytest.mark.asyncio

@@ -747,7 +747,8 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
         runtime_binding = (
             runtime_index.get(session_id) if runtime_index is not None else None
         )
-        if runtime_binding is None or not is_daemon_backed(runtime_binding.runtime_type):
+        uses_sandbox = runtime_binding is None or not is_daemon_backed(runtime_binding.runtime_type)
+        if uses_sandbox:
             try:
                 await engine.ensure_user_home_async(session.user_id)
             except Exception as exc:
@@ -764,7 +765,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                 )
                 _untrack_pending_chat_send(session_id, request_task)
                 return {"status": "error", "message": str(exc)}
-        asyncio.create_task(_warmup())
+            asyncio.create_task(_warmup())
 
         model_override = model.strip() if isinstance(model, str) and model.strip() else None
         session_model = getattr(session, "model", None)

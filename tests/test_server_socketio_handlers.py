@@ -2622,7 +2622,6 @@ async def test_connect_accepts_casdoor_token(
     )
     fake_claims = SimpleNamespace(sub="casdoor-user-1", name="Alice Zhang")
     remembered_names: list[tuple[str, str | None]] = []
-    warmup_done = asyncio.Event()
 
     class _ConnectionEngine:
         def remember_git_user_name(
@@ -2631,21 +2630,13 @@ async def test_connect_accepts_casdoor_token(
             remembered_names.append((user_id, user_name))
 
         async def warmup_user_sandbox(self, user_id: str, **kwargs: Any) -> None:
-            assert user_id == "casdoor-user-1"
-            assert kwargs["source"] == "connect"
-            warmup_done.set()
+            pytest.fail("socket connect must not start a sandbox")
 
     monkeypatch.setattr(
         socketio_handlers,
         "get_engine",
         lambda: _ConnectionEngine(),
     )
-    monkeypatch.setattr(
-        socketio_handlers,
-        "get_sandbox_port_pool",
-        lambda: SimpleNamespace(ensure_user_block=lambda _user_id: []),
-    )
-
     monkeypatch.setattr(
         socketio_handlers,
         "get_auth",
@@ -2678,12 +2669,21 @@ async def test_connect_accepts_casdoor_token(
     sio.save_session = fake_save_session  # type: ignore[method-assign]
     sio.enter_room = fake_enter_room  # type: ignore[method-assign]
 
+    created_tasks: list[asyncio.Task[Any]] = []
+    original_create_task = asyncio.create_task
+
+    def record_task(coro, *args, **kwargs):
+        task = original_create_task(coro, *args, **kwargs)
+        created_tasks.append(task)
+        return task
+
+    monkeypatch.setattr(socketio_handlers.asyncio, "create_task", record_task)
+
     connected = await sio.handlers["/"]["connect"](
         "sid-casdoor",
         {},
         _socket_auth("casdoor-token"),
     )
-    await asyncio.wait_for(warmup_done.wait(), timeout=1)
 
     assert connected is None
     assert remembered_names == [("casdoor-user-1", "Alice Zhang")]
@@ -2697,6 +2697,7 @@ async def test_connect_accepts_casdoor_token(
     assert session_data["auth_token"] == "casdoor-token"
     assert isinstance(session_data["connected_at_monotonic"], float)
     assert entered_rooms == [("sid-casdoor", user_room("casdoor-user-1"))]
+    assert created_tasks == []
 
 
 async def _verify_and_provision(

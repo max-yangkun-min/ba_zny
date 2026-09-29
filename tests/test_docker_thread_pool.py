@@ -88,6 +88,12 @@ _NON_DOCKER_TARGETS = {
     "_ensure_appmirrord_session_token_locked": "support",
     "read_appmirrord_host_port": "support",
     "resolver": "support",
+    # 新建持久容器前按用户重新预留端口块：数据库查询，不是 Docker 调用。
+    "self._port_bindings_resolver": "support",
+    # 删除容器后释放端口块：数据库写入。
+    "release_port_block": "support",
+    # 用户级端口生命周期文件锁：宿主文件 flock，非阻塞短轮询。
+    "_acquire": "support",
     # 宿主文件读取，日志可涨到容器 2 GiB 预算。
     "_read": "support",
     # 宿主控制目录的递归删除：前台执行结束和取消清理各一处，和 Docker daemon

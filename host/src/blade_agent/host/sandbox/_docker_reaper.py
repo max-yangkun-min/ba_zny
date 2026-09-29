@@ -6,10 +6,11 @@ import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from datetime import datetime, timezone
 
 from ._docker_client import get_process_docker_client
-from ._docker_threads import docker_to_thread
+from ._docker_threads import docker_to_thread, sandbox_support_to_thread
 from ._docker_persistent import (
     LABEL_PERSISTENT,
     LABEL_USER_ID,
@@ -20,6 +21,7 @@ from ._docker_persistent import (
 from .docker_bg import read_last_active
 from .._async_io import run_async_cancellation_safe
 from ._docker_upgrade import local_upgrade_target, upgrade_sleeping_container
+from .port_lifecycle_lock import user_port_lifecycle_lock
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +31,48 @@ LABEL_TYPE = "blade.sandbox_type"
 # but their lifecycle is managed by DeployManager, not sandbox orphan reaping.
 LABEL_DEPLOY = "blade.deploy"
 _STOPPED_PERSISTENT_RETENTION_SEC = 24 * 60 * 60
+
+
+async def list_persistent_user_ids() -> set[str]:
+    """Read current Docker owners for port pool reconciliation."""
+    client = await docker_to_thread(get_process_docker_client)
+    containers = await docker_to_thread(
+        client.containers.list,
+        filters={"label": f"{LABEL_PERSISTENT}=true"},
+        all=True,
+    )
+    return {
+        user_id
+        for container in containers
+        if (user_id := (container.labels or {}).get(LABEL_USER_ID))
+    }
+
+
+async def has_persistent_user_container(user_id: str, client=None) -> bool:
+    """Recheck Docker while holding the user's port lifecycle lock."""
+    if client is None:
+        client = await docker_to_thread(get_process_docker_client)
+    containers = await docker_to_thread(
+        client.containers.list,
+        filters={"label": f"{LABEL_USER_ID}={user_id}"},
+        all=True,
+    )
+    return any(
+        (container.labels or {}).get(LABEL_USER_ID) == user_id
+        and (container.labels or {}).get(LABEL_PERSISTENT) == "true"
+        for container in containers
+    )
+
+
+async def _remove_expired_container_and_release_ports(
+    container,
+    user_id: str,
+    client,
+    release_port_block: Callable[[str], int] | None,
+) -> None:
+    await docker_to_thread(container.remove)
+    if release_port_block is not None and not await has_persistent_user_container(user_id, client):
+        await sandbox_support_to_thread(release_port_block, user_id)
 
 
 def _stopped_past_retention(container, now: float) -> bool:
@@ -68,6 +112,8 @@ async def reap_orphans(
     read_last_active_func=read_last_active,
     on_reap: Callable[[str], int | None | Awaitable[int | None]] | None = None,
     configured_image: str | None = None,
+    port_lock_root: Path | None = None,
+    release_port_block: Callable[[str], int] | None = None,
 ) -> None:
     """扫描并回收无主 blade 容器。
 
@@ -78,6 +124,8 @@ async def reap_orphans(
     - 持久容器：空闲后 stop；停止超过 24 小时后删除。
       保留期内本地存在更新镜像时替换休眠容器，保留挂载。
     """
+    if release_port_block is not None and port_lock_root is None:
+        raise ValueError("port_lock_root is required when releasing port blocks")
 
     # 进程级共享客户端：每次扫描都 docker.from_env() 会向 daemon 发一次版本协商
     # 请求（实测中位 12.9 ms），而这是周期任务，它整个握手都落在事件循环上。
@@ -113,6 +161,8 @@ async def reap_orphans(
         on_reap=on_reap,
         upgrade_client=client,
         upgrade_target=target,
+        port_lock_root=port_lock_root,
+        release_port_block=release_port_block,
     )
 
 
@@ -166,6 +216,8 @@ async def _reap_containers(
     on_reap,
     upgrade_client=None,
     upgrade_target=None,
+    port_lock_root: Path | None = None,
+    release_port_block: Callable[[str], int] | None = None,
 ) -> None:
     import docker.errors
 
@@ -190,19 +242,24 @@ async def _reap_containers(
                 lock = _persistent_container_locks.setdefault(lock_key, asyncio.Lock())
                 try:
                     async with lock:
-                        await docker_to_thread(container.reload)
-                        if container.status == "exited" and _stopped_past_retention(container, now):
-                            # No force: another worker may have woken the container
-                            # after reload. Docker then refuses removal.
-                            await docker_to_thread(container.remove)
-                            reaped += 1
-                            logger.info("已删除过期休眠持久容器: id=%s", container.short_id)
-                        elif upgrade_target is not None and container.status in {"created", "exited"}:
-                            await run_async_cancellation_safe(docker_to_thread(
-                                upgrade_sleeping_container, upgrade_client, container, upgrade_target,
-                            ))
-                        else:
-                            skipped += 1
+                        async with user_port_lifecycle_lock(port_lock_root or Path.cwd(), user_id):
+                            await docker_to_thread(container.reload)
+                            if container.status == "exited" and _stopped_past_retention(container, now):
+                                # No force: another worker may have woken the container
+                                # after reload. Docker then refuses removal.
+                                await run_async_cancellation_safe(
+                                    _remove_expired_container_and_release_ports(
+                                        container, user_id, upgrade_client, release_port_block
+                                    )
+                                )
+                                reaped += 1
+                                logger.info("已删除过期休眠持久容器: id=%s", container.short_id)
+                            elif upgrade_target is not None and container.status in {"created", "exited"}:
+                                await run_async_cancellation_safe(docker_to_thread(
+                                    upgrade_sleeping_container, upgrade_client, container, upgrade_target,
+                                ))
+                            else:
+                                skipped += 1
                 except docker.errors.NotFound:
                     skipped += 1
                 except Exception:

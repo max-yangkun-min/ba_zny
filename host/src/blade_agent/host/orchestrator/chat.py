@@ -923,13 +923,8 @@ class ChatOrchestrator:
         )
         compaction_enabled = effective_compaction_ratio > 0
 
-        if self._port_allocator and not self._session_manager.read_sandbox_ports(
-            request.session_id
-        ):
-            try:
-                self._port_allocator(request.session_id)
-            except Exception:
-                logger.warning("port re-allocation failed for %s", request.session_id)
+        if self._port_allocator:
+            await asyncio.to_thread(self._port_allocator, request.session_id)
 
         handler = event_handler or self._event_handler
         # history_store() eagerly reads + json.loads()整个 session.jsonl，

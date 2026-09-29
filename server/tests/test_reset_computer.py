@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+import pytest
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -15,9 +17,27 @@ class DummyEngine:
     result: ResetResult
     user_ids: list[str]
 
-    async def reset_user_computer(self, user_id: str) -> ResetResult:
+    async def reset_user_computer(self, user_id: str, *, release_port_block) -> ResetResult:
         self.user_ids.append(user_id)
+        if self.result.success:
+            release_port_block(user_id)
         return self.result
+
+
+@dataclass
+class DummyPortPool:
+    released: list[str] = field(default_factory=list)
+
+    def release_user_block(self, user_id: str) -> int:
+        self.released.append(user_id)
+        return 10
+
+
+@pytest.fixture(autouse=True)
+def port_pool(monkeypatch: pytest.MonkeyPatch) -> DummyPortPool:
+    pool = DummyPortPool()
+    monkeypatch.setattr(deps, "get_sandbox_port_pool", lambda: pool)
+    return pool
 
 
 def _client(engine: DummyEngine) -> TestClient:
@@ -28,7 +48,7 @@ def _client(engine: DummyEngine) -> TestClient:
     return TestClient(app)
 
 
-def test_reset_computer_returns_stats() -> None:
+def test_reset_computer_returns_stats(port_pool: DummyPortPool) -> None:
     engine = DummyEngine(
         result=ResetResult(
             success=True,
@@ -49,9 +69,10 @@ def test_reset_computer_returns_stats() -> None:
         "cleared_memo": 0,
     }
     assert engine.user_ids == ["user-1"]
+    assert port_pool.released == ["user-1"]
 
 
-def test_reset_computer_failure_returns_409() -> None:
+def test_reset_computer_failure_returns_409(port_pool: DummyPortPool) -> None:
     engine = DummyEngine(
         result=ResetResult(success=False, error_msg="volume is still in use"),
         user_ids=[],
@@ -62,3 +83,4 @@ def test_reset_computer_failure_returns_409() -> None:
 
     assert response.status_code == 409
     assert response.json()["detail"] == "volume is still in use"
+    assert port_pool.released == []

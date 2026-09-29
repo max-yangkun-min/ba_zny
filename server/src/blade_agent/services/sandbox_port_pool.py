@@ -21,6 +21,7 @@ from sqlalchemy.pool import StaticPool
 from blade_agent.host import db
 from blade_agent.host.db import get_host_id  # noqa: F401 — re-export，见 host/db.py 的说明
 from blade_agent.host.db_models import (
+    AppDevPortLeaseRow,
     Base,
     SandboxPortPoolRow,
 )
@@ -28,6 +29,8 @@ from blade_agent.host.db_models import (
 HOST_PORT_START = 21000
 HOST_PORT_END = 25000
 DEFAULT_USER_BLOCK_SIZE = 10
+RECENT_ALLOCATION_SECONDS = 10 * 60
+RENEW_AFTER_SECONDS = RECENT_ALLOCATION_SECONDS / 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,14 +61,11 @@ class SandboxPortPool:
         if host_port_end < host_port_start:
             raise ValueError("host_port_end must be greater than or equal to host_port_start")
         self._db_path = db_path
+        self.lock_root = db_path.parent
         self._host_port_start = host_port_start
         self._host_port_end = host_port_end
         self._host_id = get_host_id()
-        self._lock = threading.Lock()  # 进程内序列化用户端口块分配
-        # A user's Docker publish block is immutable for the life of this
-        # service. Cache it after the first lookup so chat fallbacks do not
-        # serialize repeated database reads behind the global pool lock.
-        self._user_block_cache: dict[str, tuple[PortBinding, ...]] = {}
+        self._lock = threading.Lock()  # 进程内序列化分配、释放和对账
 
         if conn is not None:
             engine = sa.create_engine(
@@ -158,18 +158,27 @@ class SandboxPortPool:
         self,
         user_id: str,
         unavailable_host_ports: set[int] | None = None,
+        *,
+        renew: bool = False,
     ) -> list[PortBinding]:
-        """Reserve the immutable publish block before a user sandbox is created."""
+        """Return a user's block, renewing its grace period when needed."""
         user_id = user_id.strip()
         if not user_id:
             raise ValueError("user_id is required")
         with self._lock:
-            cached = self._user_block_cache.get(user_id)
-            if cached is not None:
-                return list(cached)
             with self._sessionmaker() as s:
+                if not renew:
+                    block_rows = self._user_block(s, user_id)
+                    cutoff = time.time() - RENEW_AFTER_SECONDS
+                    if block_rows and all(
+                        allocated_at is not None
+                        and allocated_at > cutoff
+                        for _, allocated_at in block_rows
+                    ):
+                        return [PortBinding(port, port) for port, _ in block_rows]
                 self._lock_pool(s)
-                block = self._user_block(s, user_id)
+                block_rows = self._user_block(s, user_id)
+                block = [port for port, _ in block_rows]
                 if not block:
                     unavailable = (
                         unavailable_host_ports
@@ -202,10 +211,86 @@ class SandboxPortPool:
                     s.commit()
                     block = ports
                 else:
+                    # Conversation turns renew halfway through the grace period;
+                    # container creation forces renewal before Docker work.
+                    now = time.time()
+                    if renew or any(
+                        allocated_at is None or allocated_at <= now - RENEW_AFTER_SECONDS
+                        for _, allocated_at in block_rows
+                    ):
+                        s.execute(
+                            sa.update(SandboxPortPoolRow)
+                            .where(
+                                SandboxPortPoolRow.host_id == self._host_id,
+                                SandboxPortPoolRow.user_id == user_id,
+                            )
+                            .values(allocated_at=now)
+                        )
                     s.commit()
-            bindings = tuple(PortBinding(port, port) for port in block)
-            self._user_block_cache[user_id] = bindings
-            return list(bindings)
+            return [PortBinding(port, port) for port in block]
+
+    def release_user_block(self, user_id: str) -> int:
+        """Release a user's block after their persistent containers are deleted."""
+        with self._lock, self._sessionmaker() as s:
+            self._lock_pool(s)
+            ports = [port for port, _ in self._user_block(s, user_id)]
+            count = self._release_block(s, user_id, ports, now=time.time())
+            s.commit()
+            return count
+
+    def stale_user_ids(self, *, now: float | None = None) -> set[str]:
+        """Get candidates; callers must check Docker again under each user lock."""
+        cutoff = (time.time() if now is None else now) - RECENT_ALLOCATION_SECONDS
+        with self._sessionmaker() as s:
+            rows = s.execute(
+                sa.select(SandboxPortPoolRow.user_id)
+                .where(
+                    SandboxPortPoolRow.host_id == self._host_id,
+                    SandboxPortPoolRow.user_id.is_not(None),
+                )
+                .group_by(SandboxPortPoolRow.user_id)
+                .having(sa.or_(
+                    sa.func.max(SandboxPortPoolRow.allocated_at) <= cutoff,
+                    sa.func.max(SandboxPortPoolRow.allocated_at).is_(None),
+                ))
+            ).scalars()
+            return {str(user_id) for user_id in rows}
+
+    def release_if_stale(self, user_id: str, *, now: float | None = None) -> int:
+        """Recheck the grace period after the caller has locked this user."""
+        now = time.time() if now is None else now
+        with self._lock, self._sessionmaker() as s:
+            self._lock_pool(s)
+            rows = self._user_block(s, user_id)
+            if not rows or any(
+                allocated_at is not None and allocated_at > now - RECENT_ALLOCATION_SECONDS
+                for _, allocated_at in rows
+            ):
+                return 0
+            count = self._release_block(s, user_id, [port for port, _ in rows], now=now)
+            s.commit()
+            return count
+
+    def _release_block(self, s: Session, user_id: str, ports: list[int], *, now: float) -> int:
+        if not ports:
+            return 0
+        result = s.execute(
+            sa.update(SandboxPortPoolRow)
+            .where(
+                SandboxPortPoolRow.host_id == self._host_id,
+                SandboxPortPoolRow.user_id == user_id,
+                SandboxPortPoolRow.host_port.in_(ports),
+            )
+            .values(user_id=None, allocated_at=None, released_at=now)
+        )
+        s.execute(
+            sa.delete(AppDevPortLeaseRow).where(
+                AppDevPortLeaseRow.host_id == self._host_id,
+                AppDevPortLeaseRow.runtime_user_id == user_id,
+                AppDevPortLeaseRow.host_port.in_(ports),
+            )
+        )
+        return db.rowcount(result)
 
     def _free_candidates(self, s: Session) -> list[int]:
         rows = s.execute(
@@ -230,14 +315,14 @@ class SandboxPortPool:
             ).scalars()
             return [PortBinding(int(port), int(port)) for port in rows]
 
-    def _user_block(self, s: Session, user_id: str) -> list[int]:
+    def _user_block(self, s: Session, user_id: str) -> list[tuple[int, float | None]]:
         return [
-            int(port) for port in s.execute(
-                sa.select(SandboxPortPoolRow.host_port).where(
+            (int(port), allocated_at) for port, allocated_at in s.execute(
+                sa.select(SandboxPortPoolRow.host_port, SandboxPortPoolRow.allocated_at).where(
                     SandboxPortPoolRow.host_id == self._host_id,
                     SandboxPortPoolRow.user_id == user_id,
                 ).order_by(SandboxPortPoolRow.host_port)
-            ).scalars()
+            )
         ]
 
 def _first_contiguous_block_with_probe(

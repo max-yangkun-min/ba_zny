@@ -37,6 +37,9 @@ from blade_agent.host.session_asset_store import SessionAssetStore
 from blade_agent.host.skills.source_paths import resolve_skill_source_paths
 from blade_agent.host.service_endpoints import validate_service_endpoints_at_startup
 from blade_agent.host.sandbox import run_sandbox_preflight
+from blade_agent.host.sandbox._docker_reaper import has_persistent_user_container
+from blade_agent.host.sandbox.port_lifecycle_lock import user_port_lifecycle_lock
+from blade_agent.host._async_io import run_async_cancellation_safe
 from blade_agent.host.tool_host._document_reader_config import describe_document_reader_config
 from blade_agent.services.license_client import close_license_client
 
@@ -61,6 +64,7 @@ from .deps import (
     get_engine,
     get_payload_log_store,
     get_publish_service,
+    get_sandbox_port_pool,
     get_analytics_store,
     get_scheduler,
     get_operations_analytics_scheduler,
@@ -327,9 +331,31 @@ async def _run_sandbox_orphan_reaper(interval_seconds: float) -> None:
     while True:
         await asyncio.sleep(interval_seconds)
         try:
-            await get_engine().reap_sandbox_orphans()
+            await get_engine().reap_sandbox_orphans(
+                release_port_block=get_sandbox_port_pool().release_user_block
+            )
+            await _reconcile_sandbox_ports()
         except Exception:
             logger.debug("periodic orphan reap failed (non-fatal)", exc_info=True)
+
+
+async def _reconcile_sandbox_ports() -> None:
+    from blade_agent.host.worker_roles import is_daemon_worker, is_multi_worker
+
+    # Host-wide scan: one worker is enough; others would only repeat Docker calls.
+    if is_multi_worker() and not is_daemon_worker():
+        return
+    pool = get_sandbox_port_pool()
+    released = set()
+    for user_id in await asyncio.to_thread(pool.stale_user_ids):
+        async with user_port_lifecycle_lock(pool.lock_root, user_id):
+            if not await has_persistent_user_container(user_id):
+                if await run_async_cancellation_safe(
+                    asyncio.to_thread(pool.release_if_stale, user_id)
+                ):
+                    released.add(user_id)
+    if released:
+        logger.info("released orphaned sandbox port blocks: users=%d", len(released))
 
 
 async def _run_startup_sandbox_cleanup() -> None:
@@ -341,7 +367,10 @@ async def _run_startup_sandbox_cleanup() -> None:
     except Exception:
         logger.debug("legacy sandbox cleanup in background failed (non-fatal)", exc_info=True)
     try:
-        await engine.reap_sandbox_orphans()
+        await engine.reap_sandbox_orphans(
+            release_port_block=get_sandbox_port_pool().release_user_block
+        )
+        await _reconcile_sandbox_ports()
         logger.info("startup background sandbox orphan reap finished")
     except Exception:
         logger.debug("orphan reap in background failed (non-fatal)", exc_info=True)

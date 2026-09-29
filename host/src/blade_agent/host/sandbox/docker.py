@@ -67,6 +67,8 @@ from ._docker_mount_validation import (
     raise_on_persistent_home_mount_mismatch,
 )
 from ._docker_reaper import cleanup_legacy_containers, reap_orphans as _reap_orphans
+from .port_lifecycle_lock import user_port_lifecycle_lock
+from .._async_io import run_async_cancellation_safe
 from ._docker_stats import (
     get_docker_client_stats,
 )
@@ -282,6 +284,8 @@ class DockerSandboxProvider(
         git_user_name: str | None = None,
         is_persistent: bool = True,
         port_bindings: Sequence[Any] | Mapping[int, int] | None = None,
+        port_bindings_resolver: Callable[[], Sequence[Any]] | None = None,
+        port_lock_root: Path | None = None,
         user_home_host_path: Path | None = None,
         home_mount_policy_check: Callable[[], None] | None = None,
         home_mount_policy_guard: Callable[[], AbstractContextManager[None]] | None = None,
@@ -340,6 +344,8 @@ class DockerSandboxProvider(
         # resource limits, names and cleanup semantics.
         self._is_persistent = bool(is_persistent)
         self._port_bindings = normalize_port_bindings(port_bindings)
+        self._port_bindings_resolver = port_bindings_resolver
+        self._port_lock_root = port_lock_root or self._root
         self._browser_auth_resolver = browser_auth_resolver
         self._session_version_recorder = session_version_recorder
         # Record the image selected for this session's first container-ready
@@ -1062,20 +1068,28 @@ class DockerSandboxProvider(
         """
         import docker.errors
 
-        client = self._get_client()
-        try:
-            return (
-                await self._create_container(
-                    sandbox_type,
-                    port_bindings=self._port_bindings,
-                ),
-                True,
-            )
-        except SandboxCreateError as exc:
-            cause = exc.__cause__
-            if isinstance(cause, docker.errors.APIError) and "Conflict" in str(cause):
-                return await _to_thread(client.containers.get, name), False
-            raise
+        async with user_port_lifecycle_lock(self._port_lock_root, self._user_id):
+            if self._port_bindings_resolver is not None:
+                # The provider may outlive a released block. Reserve and publish
+                # under the same cross-worker user lock, for every sandbox type.
+                bindings = await run_async_cancellation_safe(
+                    sandbox_support_to_thread(self._port_bindings_resolver)
+                )
+                self._port_bindings = normalize_port_bindings(bindings)
+            client = self._get_client()
+            try:
+                return (
+                    await run_async_cancellation_safe(self._create_container(
+                        sandbox_type,
+                        port_bindings=self._port_bindings,
+                    )),
+                    True,
+                )
+            except SandboxCreateError as exc:
+                cause = exc.__cause__
+                if isinstance(cause, docker.errors.APIError) and "Conflict" in str(cause):
+                    return await _to_thread(client.containers.get, name), False
+                raise
 
     async def _install_sandbox_cli_assets(
         self, container: docker.models.containers.Container
@@ -1273,6 +1287,8 @@ class DockerSandboxProvider(
         timeout_sec: int = 1800,
         grace_period_sec: int = 300,
         on_reap: Any = None,
+        port_lock_root: Path | None = None,
+        release_port_block: Callable[[str], int] | None = None,
         configured_image: str | None = None,
     ) -> None:
         await _reap_orphans(
@@ -1280,6 +1296,8 @@ class DockerSandboxProvider(
             grace_period_sec=grace_period_sec,
             read_last_active_func=read_last_active,
             on_reap=on_reap,
+            port_lock_root=port_lock_root,
+            release_port_block=release_port_block,
             configured_image=configured_image,
         )
 
