@@ -19,6 +19,57 @@ import (
 var imageAssetID = regexp.MustCompile(`^[a-f0-9]{64}$`)
 var imageAssetURL = regexp.MustCompile(`^/api/sessions/([^/]+)/media/([a-f0-9]{64})$`)
 
+// StoreImageAsset writes an immutable original under the same session-scoped
+// media root Python uses. The anchored root rejects traversal and symlinks.
+func StoreImageAsset(workspace, sessionID string, data []byte) (string, error) {
+	root, err := openMediaHistoryRoot(workspace, sessionID)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	if err := root.Mkdir("media", 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return "", err
+	}
+	mediaInfo, err := root.Lstat("media")
+	if err != nil || !mediaInfo.IsDir() || mediaInfo.Mode()&os.ModeSymlink != 0 {
+		return "", ErrPathOutsideRoot
+	}
+	asset := fmt.Sprintf("%x", sha256.Sum256(data))
+	file, err := root.OpenFile("media/"+asset, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if errors.Is(err, os.ErrExist) {
+		info, statErr := root.Lstat("media/" + asset)
+		if statErr != nil || !info.Mode().IsRegular() {
+			return "", ErrPathOutsideRoot
+		}
+		existing, readErr := readRunnerRootFile(root, "media/"+asset)
+		if readErr != nil {
+			return "", readErr
+		}
+		if bytes.Equal(existing, data) {
+			return asset, nil
+		}
+		if err = root.Remove("media/" + asset); err != nil {
+			return "", err
+		}
+		file, err = root.OpenFile("media/"+asset, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	}
+	if err != nil {
+		return "", err
+	}
+	if _, err = file.Write(data); err == nil {
+		err = file.Sync()
+	}
+	closeErr := file.Close()
+	if err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = root.Remove("media/" + asset)
+		return "", err
+	}
+	return asset, nil
+}
+
 // OpenImageAsset uses the same anchored, no-symlink walk as history reads.
 func OpenImageAsset(workspace, sessionID, assetID string, variant string) (*os.File, error) {
 	if err := validateHistorySessionID(sessionID); err != nil {

@@ -10,9 +10,58 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
+
+func TestStoreImageAssetRejectsOtherSessionPath(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(workspace, "session", ".blade", "history"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := StoreImageAsset(workspace, "../session", []byte("data")); err == nil {
+		t.Fatal("cross-session traversal accepted")
+	}
+	asset, err := StoreImageAsset(workspace, "session", []byte("data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := OpenImageAsset(workspace, "session", asset, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	content, err := io.ReadAll(file)
+	if err != nil || string(content) != "data" {
+		t.Fatalf("stored asset = %q, %v", content, err)
+	}
+}
+
+func TestPrepareRunnerImageKeepsModelVariantInSession(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(workspace, "session", ".blade", "history"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	var source bytes.Buffer
+	if err := png.Encode(&source, image.NewRGBA(image.Rect(0, 0, 3, 2))); err != nil {
+		t.Fatal(err)
+	}
+	asset, err := PrepareRunnerImage(workspace, "session", source.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if asset.Width != 3 || asset.Height != 2 {
+		t.Fatalf("wrong dimensions: %+v", asset)
+	}
+	url, err := ModelImageDataURL(workspace, "session", asset.AssetID)
+	if err != nil || !strings.HasPrefix(url, "data:image/png;base64,") {
+		t.Fatalf("model image URL invalid: %q, %v", url, err)
+	}
+	if _, err := ModelImageDataURL(workspace, "other", asset.AssetID); err == nil {
+		t.Fatal("other session could read image")
+	}
+}
 
 func TestImageMigrationPreservesHistoryAndConcurrentAppend(t *testing.T) {
 	workspace := t.TempDir()

@@ -104,6 +104,14 @@ class _ProviderSubset:
     ) -> ToolResult:
         return await self._provider.call_tool(tool_name, arguments, context=context)
 
+    async def call_for_runner(
+        self, tool_name: str, arguments: dict[str, Any], *, context: ToolCallContext,
+    ) -> ToolResult:
+        call = getattr(self._provider, "call_for_runner", None)
+        if callable(call):
+            return await call(tool_name, arguments, context=context)
+        return await self.call_tool(tool_name, arguments, context=context)
+
 
 class ToolRegistry:
     """Manage providers and convert between runtime and LLM tool names."""
@@ -248,6 +256,20 @@ class ToolRegistry:
         return await _call_provider(
             entry.provider, entry.local_name, arguments, context
         )
+
+    async def call_tool_for_runner(
+        self, tool_name: str, arguments: dict[str, Any], *, context: ToolCallContext,
+    ) -> ToolResult:
+        entry = self._runtime_tools.get(tool_name)
+        if entry is None:
+            return await self.call_tool(tool_name, arguments, context=context)
+        call = getattr(entry.provider, "call_for_runner", None)
+        if not callable(call):
+            return await self.call_tool(tool_name, arguments, context=context)
+        activate = getattr(entry.provider, "activate_session", None)
+        scope = activate(context.session_id) if callable(activate) else nullcontext()
+        with scope:
+            return await call(entry.local_name, arguments, context=context)
 
     def subset(
         self,

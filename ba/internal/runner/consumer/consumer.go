@@ -172,6 +172,11 @@ func (c Consumer) apply(ctx context.Context, tx *sql.Tx, sid string, e sessions.
 		// the same transaction as progress so it cannot expose an old branch.
 		_, err := tx.ExecContext(ctx, `UPDATE session_search_documents SET history_signature='' WHERE session_id=`+c.bind(1), sid)
 		return err
+	case "workspace_change":
+		// The server commit validates group/project ownership before changing
+		// workspace_path. Projection only invalidates its search cache.
+		_, err := tx.ExecContext(ctx, `UPDATE session_search_documents SET history_signature='' WHERE session_id=`+c.bind(1), sid)
+		return err
 	}
 	return nil
 }

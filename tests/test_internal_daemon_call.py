@@ -7,14 +7,14 @@ from types import SimpleNamespace
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from blade_agent.server import daemon_forward, deps
+from blade_agent.server import daemon_forward, deps, service_auth
 from blade_agent.server.daemon_registry import DaemonDisconnected
 from blade_agent.server.routes.internal_daemon_call import router
 
 
 class Store:
     def get_instance(self, daemon_id: str):
-        return SimpleNamespace(id=daemon_id, user_id="alice", label="工作电脑")
+        return SimpleNamespace(id=daemon_id, user_id="alice" if daemon_id == "device-1" else "bob", label="工作电脑")
 
 
 class Registry:
@@ -28,12 +28,22 @@ class Registry:
             raise DaemonDisconnected("daemon not connected")
         return {"ok": True, "result": {"method": method, "params": params}}
 
+    def get(self, _daemon_id):
+        return SimpleNamespace(api_url="https://blade.example")
 
-def client_for(user_id: str = "alice") -> tuple[TestClient, Registry]:
+
+def client_for(user_id: str = "alice", *, session_user: str = "alice", daemon_id: str = "device-1") -> tuple[TestClient, Registry]:
     app = FastAPI()
     app.include_router(router)
     registry = Registry()
-    app.dependency_overrides[deps.get_current_user_id] = lambda: user_id
+    app.dependency_overrides[service_auth.require_service_auth] = lambda: None
+    app.dependency_overrides[deps.get_engine] = lambda: SimpleNamespace(
+        get_session=lambda session_id: SimpleNamespace(user_id=session_user) if session_id == "session-1" else None
+    )
+    app.dependency_overrides[deps.get_session_runtime_index] = lambda: SimpleNamespace(
+        get=lambda session_id: SimpleNamespace(runtime_type="daemon", daemon_id=daemon_id,
+                                               session_id=session_id, runtime_generation=7)
+    )
     app.dependency_overrides[deps.get_daemon_store] = Store
     app.dependency_overrides[deps.get_daemon_registry] = lambda: registry
     return TestClient(app), registry
@@ -48,18 +58,21 @@ def test_daemon_call_forwards_provider_methods_without_changing_results() -> Non
     ):
         params = {"runtime_session_id": "session-1", "path": "note.txt"}
         response = client.post("/internal/daemon/call", json={
-            "daemon_id": "device-1", "method": method, "params": params, "timeout": 8,
+            "session_id": "session-1", "user_id": "alice", "method": method, "params": params, "timeout": 8,
         })
         assert response.status_code == 200
-        assert response.json() == {"result": {"ok": True, "result": {"method": method, "params": params}}}
+        expected = {**params, "runtime_generation": 7}
+        if method == "execute_command":
+            expected["env"] = {"BLADE_API_URL": "https://blade.example"}
+        assert response.json() == {"result": {"ok": True, "result": {"method": method, "params": expected}}}
     assert len(registry.calls) == 10
-    assert registry.calls[0] == ("device-1", "session_runtime_fence", params, 8)
+    assert registry.calls[0] == ("device-1", "session_runtime_fence", {**params, "runtime_generation": 7}, 8)
 
 
 def test_daemon_call_rejects_other_users_device() -> None:
     client, registry = client_for("bob")
     response = client.post("/internal/daemon/call", json={
-        "daemon_id": "device-1", "method": "execute_command", "params": {},
+        "session_id": "session-1", "user_id": "bob", "method": "execute_command", "params": {},
     })
     assert response.status_code == 404
     assert registry.calls == []
@@ -69,7 +82,7 @@ def test_daemon_call_reports_offline_device() -> None:
     client, registry = client_for()
     registry.offline = True
     response = client.post("/internal/daemon/call", json={
-        "daemon_id": "device-1", "method": "read_file", "params": {"path": "note.txt"},
+        "session_id": "session-1", "user_id": "alice", "method": "read_file", "params": {"path": "note.txt"},
     })
     assert response.status_code == 409
     assert "已断开" in response.json()["detail"]
@@ -78,7 +91,7 @@ def test_daemon_call_reports_offline_device() -> None:
 def test_daemon_call_rejects_maintenance_methods() -> None:
     client, registry = client_for()
     response = client.post("/internal/daemon/call", json={
-        "daemon_id": "device-1", "method": "upgrade_apply", "params": {},
+        "session_id": "session-1", "user_id": "alice", "method": "upgrade_apply", "params": {},
     })
     assert response.status_code == 400
     assert registry.calls == []
@@ -92,6 +105,25 @@ def test_daemon_call_reports_unavailable_worker() -> None:
 
     registry.send_request = unavailable
     response = client.post("/internal/daemon/call", json={
-        "daemon_id": "device-1", "method": "read_file", "params": {"path": "note.txt"},
+        "session_id": "session-1", "user_id": "alice", "method": "read_file", "params": {"path": "note.txt"},
     })
     assert response.status_code == 503
+
+
+def test_daemon_call_rejects_cross_session_params() -> None:
+    client, registry = client_for()
+    response = client.post("/internal/daemon/call", json={
+        "session_id": "session-1", "user_id": "alice", "method": "read_file",
+        "params": {"runtime_session_id": "someone-else", "path": "note.txt"},
+    })
+    assert response.status_code == 403
+    assert registry.calls == []
+
+
+def test_daemon_call_rejects_binding_to_other_users_device() -> None:
+    client, registry = client_for(daemon_id="other-device")
+    response = client.post("/internal/daemon/call", json={
+        "session_id": "session-1", "user_id": "alice", "method": "read_file",
+    })
+    assert response.status_code == 404
+    assert registry.calls == []

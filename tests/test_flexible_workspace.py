@@ -516,6 +516,24 @@ async def test_cd_copies_all_files_and_persists_workspace_change(
 
 
 @pytest.mark.asyncio
+async def test_runner_cd_defers_workspace_state_until_record_is_appended(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    target = tmp_path / "target"
+    source.mkdir()
+    target.mkdir()
+    manager = SessionManager(tmp_path / "state", index=SessionIndex(tmp_path / "state"))
+    manager.index.create(session_id="s1", intent="普通对话", workspace_path=str(source))
+    result = await WorkspaceToolProvider(LocalCommandRunner(), manager).call_for_runner(
+        "CD", {"path": str(target), "copy_current_files": False},
+        context=ToolCallContext(session_id="s1", loop_name="root", cwd=str(source), tool_call_id="call-1"),
+    )
+    assert not result.is_error
+    assert result.metadata["workspace_change"]["to"] == str(target)
+    assert manager.index.get("s1").workspace_path == str(source)
+    assert not any(entry["kind"] == "workspace_change" for entry in manager.history_store("s1").entries())
+
+
+@pytest.mark.asyncio
 async def test_cd_rejects_copying_workspace_into_its_descendant(
     tmp_path: Path,
 ) -> None:

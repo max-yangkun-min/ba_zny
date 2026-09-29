@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 )
@@ -93,6 +94,48 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 	return &RunHandle{writer: writer, lease: lease, ResumeFrom: step, runID: claim.Request.RunID, claimID: claim.ID}, nil
 }
 func quoted(s string) json.RawMessage { raw, _ := json.Marshal(s); return raw }
+
+// FailClaim records a rejected delivery under the same history lock as normal
+// runs, then acknowledges it. A transient write failure leaves it recoverable.
+func (r Redis) FailClaim(ctx context.Context, workspace string, claim PendingRun, reason string) error {
+	writer, err := sessions.OpenWriter(workspace, claim.Request.SessionID, r.Publisher(claim.Request.SessionID))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			// A deleted session has no history in which to record a failure.
+			return r.AckRun(ctx, claim.ID)
+		}
+		return err
+	}
+	defer writer.Close()
+	entries, err := writer.Entries()
+	if err != nil {
+		return err
+	}
+	started, ended := runState(entries, claim.Request.RunID)
+	if !ended {
+		if !started {
+			spec, _ := json.Marshal(map[string]string{"session_id": claim.Request.SessionID, "user_id": claim.Request.UserID})
+			start, err := sessions.RunStartEntry(claim.Request.RunID, spec)
+			if err != nil {
+				return err
+			}
+			if _, err = writer.Append(ctx, start); err != nil {
+				return err
+			}
+		}
+		end, err := sessions.RunEndEntry(claim.Request.RunID, sessions.RunOutcome{Status: "failed", FinishReason: reason})
+		if err != nil {
+			return err
+		}
+		if _, err = writer.Append(ctx, end); err != nil {
+			return err
+		}
+	}
+	if err := writer.Close(); err != nil {
+		return err
+	}
+	return r.AckRun(ctx, claim.ID)
+}
 func runState(entries []sessions.Entry, id string) (bool, bool) {
 	var started, ended bool
 	for _, e := range entries {

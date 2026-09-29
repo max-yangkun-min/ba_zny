@@ -7,7 +7,7 @@ import asyncio
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from blade_agent.server import daemon_forward, deps
+from blade_agent.server import daemon_forward, deps, service_auth
 from blade_agent.server.daemon_registry import DaemonDisconnected, DaemonRegistry, DaemonVersionError
 from blade_agent.server.daemon_store import DaemonStore
 from blade_agent.server.session_computer_store import safe_label
@@ -28,7 +28,8 @@ DAEMON_CALL_METHODS = frozenset({
 
 
 class DaemonCall(BaseModel):
-    daemon_id: str = Field(min_length=1)
+    session_id: str = Field(min_length=1)
+    user_id: str = Field(min_length=1)
     method: str = Field(min_length=1)
     params: dict = Field(default_factory=dict)
     timeout: float = Field(default=120, gt=0)
@@ -37,7 +38,9 @@ class DaemonCall(BaseModel):
 @router.post("/call")
 async def daemon_call(
     payload: DaemonCall,
-    user_id: str = Depends(deps.get_current_user_id),
+    _service: None = Depends(service_auth.require_service_auth),
+    engine = Depends(deps.get_engine),
+    runtime_index = Depends(deps.get_session_runtime_index),
     store: DaemonStore = Depends(deps.get_daemon_store),
     registry: DaemonRegistry = Depends(deps.get_daemon_registry),
 ) -> dict:
@@ -46,15 +49,33 @@ async def daemon_call(
 
     # get_instance uses a synchronous DB session. Keep that IO off uvicorn's
     # already-busy event loop, including the common successful path.
-    instance = await asyncio.to_thread(store.get_instance, payload.daemon_id)
-    if instance is None or instance.user_id != user_id:
+    session = await asyncio.to_thread(engine.get_session, payload.session_id)
+    if session is None or session.user_id != payload.user_id:
+        raise HTTPException(404, "找不到会话")
+    binding = await asyncio.to_thread(runtime_index.get, payload.session_id)
+    if binding is None or binding.runtime_type != "daemon" or not binding.daemon_id:
         raise HTTPException(404, "找不到电脑")
+    for key in ("session_id", "runtime_session_id"):
+        if key in payload.params and payload.params[key] != payload.session_id:
+            raise HTTPException(403, "会话不匹配")
+    instance = await asyncio.to_thread(store.get_instance, binding.daemon_id)
+    if instance is None or instance.user_id != session.user_id:
+        raise HTTPException(404, "找不到电脑")
+
+    params = {**payload.params,
+              "runtime_session_id": binding.session_id,
+              "runtime_generation": binding.runtime_generation}
+    if payload.method == "execute_command":
+        connection = registry.get(binding.daemon_id)
+        api_url = getattr(connection, "api_url", None)
+        if api_url:
+            params["env"] = {**(params.get("env") or {}), "BLADE_API_URL": api_url}
 
     try:
         # send_request already locates the daemon worker, preserves the raw
         # daemon reply and does not save any call state in the server.
         result = await registry.send_request(
-            payload.daemon_id, payload.method, payload.params, timeout=payload.timeout
+            binding.daemon_id, payload.method, params, timeout=payload.timeout
         )
     except DaemonVersionError as exc:
         raise HTTPException(410, str(exc)) from exc

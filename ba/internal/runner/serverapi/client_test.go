@@ -1,0 +1,45 @@
+package serverapi
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+func TestClientAuthenticatesAndDoesNotRetry(t *testing.T) {
+	key := make([]byte, 32)
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Header.Get("Authorization") != "Bearer "+strings.Repeat("00", 32) {
+			t.Error("missing service authentication")
+		}
+		var lookup Lookup
+		if err := json.NewDecoder(r.Body).Decode(&lookup); err != nil || lookup.SessionID != "session-1" || lookup.UserID != "alice" {
+			t.Fatalf("lookup=%#v err=%v", lookup, err)
+		}
+		if strings.HasSuffix(r.URL.Path, "/run-spec") {
+			w.Write([]byte(`{"session_id":"session-1","user_id":"alice","model":"m","message":{"role":"user","content":"hi"}}`))
+		} else {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		}
+	}))
+	defer server.Close()
+	client, err := New(server.URL, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookup := Lookup{SessionID: "session-1", UserID: "alice"}
+	spec, err := client.GetRunSpec(context.Background(), lookup)
+	if err != nil || spec.Model != "m" {
+		t.Fatalf("spec=%#v err=%v", spec, err)
+	}
+	_, err = client.RenderSystemSections(context.Background(), lookup, spec)
+	if err == nil || calls.Load() != 2 {
+		t.Fatalf("server failures must be returned without retry: calls=%d err=%v", calls.Load(), err)
+	}
+}

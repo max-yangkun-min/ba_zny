@@ -470,6 +470,9 @@ def init_deps(
         last_stage = now
 
     configure_appmirrord_token_dir(workspace / ".appmirrord-tokens")
+    from . import service_auth
+
+    service_auth.configure(workspace)
     user_db = UserDB(workspace / ".sessions.db")
     _nav_store = NavSettingsStore(user_db)
     _sentry_store = SentrySettingsStore(user_db)

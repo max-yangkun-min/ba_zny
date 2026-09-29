@@ -1,0 +1,128 @@
+// runner is the standalone, currently opt-in Go chat process.
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/pprof"
+	"os"
+	"os/signal"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/blade-hq/blade-agent/ba/internal/runner"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/loop"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/observability"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/tools"
+	"github.com/redis/go-redis/v9"
+)
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	workspace := flag.String("workspace", "", "shared workspace path")
+	redisURL := flag.String("redis-url", "", "internal Redis URL")
+	serverURL := flag.String("server-url", "", "internal server URL")
+	listen := flag.String("listen", "127.0.0.1:18022", "internal metrics and health address")
+	pprofListen := flag.String("pprof-listen", "127.0.0.1:18023", "internal pprof address")
+	userLimit := flag.Int("user-limit", 4, "maximum concurrent sessions per user")
+	flag.Parse()
+	if *workspace == "" || *redisURL == "" || *serverURL == "" || *userLimit < 1 {
+		return fmt.Errorf("--workspace, --redis-url, --server-url, and positive --user-limit are required")
+	}
+	key, err := serviceauth.LoadOrCreate(*workspace)
+	if err != nil {
+		return err
+	}
+	options, err := redis.ParseURL(*redisURL)
+	if err != nil {
+		return err
+	}
+	queue := runner.NewRedisClient(*options)
+	defer queue.Client.Close()
+	api, err := serverapi.New(*serverURL, key)
+	if err != nil {
+		return err
+	}
+	var instanceID [12]byte
+	if _, err := rand.Read(instanceID[:]); err != nil {
+		return err
+	}
+	id := hex.EncodeToString(instanceID[:])
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	tracing, err := observability.NewTracing(context.Background())
+	if err != nil {
+		return fmt.Errorf("initialize runner tracing: %w", err)
+	}
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = tracing.Close(closeCtx)
+	}()
+	engine := &loop.Engine{Redis: queue, Server: api, Model: llm.New(), Workspace: *workspace,
+		RunnerID: id, UserLimit: *userLimit, Logger: logger, Tracing: tracing,
+		NewTools: func(ctx context.Context, spec serverapi.RunSpec, credential serverapi.Credential, env map[string]string) (loop.Tool, error) {
+			return tools.New(ctx, spec, credential, env, api, key, *workspace)
+		},
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	var draining atomic.Bool
+	go func() { <-ctx.Done(); draining.Store(true); observability.SetDraining(true) }()
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", observability.Handler())
+	mux.HandleFunc("/live", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	mux.HandleFunc("/ready", func(w http.ResponseWriter, r *http.Request) {
+		if draining.Load() {
+			http.Error(w, "draining", http.StatusServiceUnavailable)
+			return
+		}
+		pingCtx, cancel := context.WithTimeout(r.Context(), 500*time.Millisecond)
+		defer cancel()
+		if err := queue.Client.Ping(pingCtx).Err(); err != nil {
+			http.Error(w, "redis unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	server := &http.Server{Addr: *listen, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	pprofMux := http.NewServeMux()
+	pprofMux.HandleFunc("/debug/pprof/", pprof.Index)
+	pprofMux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+	pprofMux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+	pprofMux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+	pprofMux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+	profiler := &http.Server{Addr: *pprofListen, Handler: pprofMux, ReadHeaderTimeout: 5 * time.Second}
+	go func() {
+		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			logger.Error("health listener failed", "error", err)
+			stop()
+		}
+	}()
+	go func() {
+		if err := profiler.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			logger.Error("pprof listener failed", "error", err)
+			stop()
+		}
+	}()
+	err = engine.Serve(ctx)
+	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = server.Shutdown(shutdown)
+	_ = profiler.Shutdown(shutdown)
+	return err
+}

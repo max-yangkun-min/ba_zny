@@ -32,7 +32,7 @@ func fixture(t *testing.T) (Consumer, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	for _, q := range []string{`CREATE TABLE sessions(id TEXT PRIMARY KEY,status TEXT NOT NULL,updated_at TEXT NOT NULL)`, `INSERT INTO sessions VALUES('s1','completed','')`, `CREATE TABLE session_search_documents(session_id TEXT PRIMARY KEY,history_signature TEXT NOT NULL)`, `INSERT INTO session_search_documents VALUES('s1','old')`} {
+	for _, q := range []string{`CREATE TABLE sessions(id TEXT PRIMARY KEY,status TEXT NOT NULL,updated_at TEXT NOT NULL,workspace_path TEXT)`, `INSERT INTO sessions VALUES('s1','completed','','/workspace')`, `CREATE TABLE session_search_documents(session_id TEXT PRIMARY KEY,history_signature TEXT NOT NULL)`, `INSERT INTO session_search_documents VALUES('s1','old')`} {
 		if _, err = db.Exec(q); err != nil {
 			t.Fatal(err)
 		}
@@ -42,6 +42,31 @@ func fixture(t *testing.T) (Consumer, string) {
 		t.Fatal(err)
 	}
 	return consumer, root
+}
+func TestConsumerLeavesWorkspaceCommitToServer(t *testing.T) {
+	ctx := context.Background()
+	c, _ := fixture(t)
+	w, err := sessions.OpenWriter(c.Workspace, "s1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendRecord(t, w, "workspace_change", map[string]json.RawMessage{"data": json.RawMessage(`{"to":"/workspace/project"}`)})
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Consume(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	var path, signature string
+	if err := c.DB.QueryRow(`SELECT workspace_path FROM sessions WHERE id='s1'`).Scan(&path); err != nil || path != "/workspace" {
+		t.Fatalf("path=%q err=%v", path, err)
+	}
+	if err := c.DB.QueryRow(`SELECT history_signature FROM session_search_documents WHERE session_id='s1'`).Scan(&signature); err != nil || signature != "" {
+		t.Fatalf("signature=%q err=%v", signature, err)
+	}
+	if seq, err := c.ReadProgress(ctx, "s1"); err != nil || seq != 1 {
+		t.Fatalf("cursor=%d err=%v", seq, err)
+	}
 }
 func appendRecord(t *testing.T, w *sessions.Writer, kind string, extra map[string]json.RawMessage) {
 	t.Helper()

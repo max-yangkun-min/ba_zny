@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/observability"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -45,8 +46,28 @@ type RunRequest struct {
 	RunID     string `json:"run_id"`
 	UserID    string `json:"user_id"`
 	Kind      string `json:"kind"`
+	// Input carries only serializable, credential-free ChatRequest fields.
+	// The server verifies session ownership before resolving the rest.
+	Input *ChatInput `json:"input,omitempty"`
 	// HandoffLogSeq is the log_seq of the step_end a resume continues from.
 	HandoffLogSeq uint64 `json:"handoff_log_seq,omitempty"`
+}
+
+type ChatInput struct {
+	Message                json.RawMessage `json:"message,omitempty"`
+	DisplayMessage         json.RawMessage `json:"display_message,omitempty"`
+	ClientRequestID        string          `json:"client_request_id,omitempty"`
+	ModelOverride          string          `json:"model_override,omitempty"`
+	ThinkingOverride       *bool           `json:"thinking_override,omitempty"`
+	ReasoningLevelOverride string          `json:"reasoning_level_override,omitempty"`
+	BranchTip              string          `json:"branch_tip,omitempty"`
+	Headless               bool            `json:"headless,omitempty"`
+	OutputSchema           json.RawMessage `json:"output_schema,omitempty"`
+	CompactionRatio        *float64        `json:"compaction_ratio,omitempty"`
+	StartReason            string          `json:"start_reason,omitempty"`
+	AppRuntimeNote         string          `json:"app_runtime_note,omitempty"`
+	KBNote                 json.RawMessage `json:"kb_note,omitempty"`
+	RoomNote               string          `json:"room_note,omitempty"`
 }
 type Command struct {
 	ID      string          `json:"id"`
@@ -211,6 +232,7 @@ func (r Redis) AckCommand(ctx context.Context, sid, id string) error {
 
 type Event struct {
 	SessionID  string          `json:"session_id"`
+	ProducedAt string          `json:"produced_at,omitempty"`
 	LogSeq     uint64          `json:"log_seq,omitempty"`
 	Kind       string          `json:"kind"`
 	StepLogSeq uint64          `json:"step_log_seq,omitempty"`
@@ -219,6 +241,12 @@ type Event struct {
 }
 
 func (r Redis) Publish(ctx context.Context, e Event) error {
+	if e.ProducedAt == "" {
+		e.ProducedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	started := time.Now()
+	status := "error"
+	defer func() { observability.RedisPublish(status, time.Since(started)) }()
 	data, err := json.Marshal(e)
 	if err != nil {
 		return err
@@ -226,7 +254,11 @@ func (r Redis) Publish(ctx context.Context, e Event) error {
 	if err = r.Client.XAdd(ctx, &redis.XAddArgs{Stream: eventKey(e.SessionID), MaxLen: maxSessionEvents, Approx: true, Values: map[string]any{"payload": string(data)}}).Err(); err != nil {
 		return err
 	}
-	return r.Client.Publish(ctx, "runner:events", e.SessionID).Err()
+	if err := r.Client.Publish(ctx, "runner:events", e.SessionID).Err(); err != nil {
+		return err
+	}
+	status = "ok"
+	return nil
 }
 
 // PublishDelta uses a separate cursor beneath the owning step. It does not
@@ -322,6 +354,13 @@ type RunHandle struct {
 	// held, in case the first acknowledgement after run_start failed. Otherwise
 	// the delivery could later be reclaimed and treated as a lost runner.
 	claimID string
+}
+
+func (h *RunHandle) Entries() ([]sessions.Entry, error) {
+	if h == nil || h.writer == nil {
+		return nil, errors.New("session is not owned")
+	}
+	return h.writer.Entries()
 }
 
 func (h *RunHandle) Append(ctx context.Context, entry sessions.Entry) (sessions.Entry, error) {

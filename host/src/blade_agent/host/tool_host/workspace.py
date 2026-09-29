@@ -109,6 +109,26 @@ class WorkspaceToolProvider:
         *,
         context: ToolCallContext,
     ) -> ToolResult:
+        return await self._call_tool(tool_name, arguments, context=context, defer_history=False)
+
+    async def call_for_runner(
+        self,
+        tool_name: str,
+        arguments: dict[str, Any],
+        *,
+        context: ToolCallContext,
+    ) -> ToolResult:
+        """Prepare a CD result; the owning runner writes its history record."""
+        return await self._call_tool(tool_name, arguments, context=context, defer_history=True)
+
+    async def _call_tool(
+        self,
+        tool_name: str,
+        arguments: dict[str, Any],
+        *,
+        context: ToolCallContext,
+        defer_history: bool,
+    ) -> ToolResult:
         if tool_name.removeprefix(f"{self.name}:") != "CD":
             return _error(f"未知工具: {tool_name}")
         if context.loop_name != "root":
@@ -198,6 +218,7 @@ class WorkspaceToolProvider:
                     copy_files=copy_files,
                     windows=windows,
                     context=context,
+                    defer_history=defer_history,
                 )
         return await self._copy_and_switch(
             target=target,
@@ -205,6 +226,7 @@ class WorkspaceToolProvider:
             copy_files=copy_files,
             windows=windows,
             context=context,
+            defer_history=defer_history,
         )
 
     async def _copy_and_switch(
@@ -215,6 +237,7 @@ class WorkspaceToolProvider:
         copy_files: bool,
         windows: bool,
         context: ToolCallContext,
+        defer_history: bool = False,
     ) -> ToolResult:
         copied_names: list[str] = []
         if copy_files:
@@ -285,24 +308,25 @@ class WorkspaceToolProvider:
             "tool_call_id": context.tool_call_id,
             "files_copied": len(copied_names),
         }
-        session = self._session_manager.index.get(context.session_id)
-        old_persisted_path = session.workspace_path if session is not None else None
-        try:
-            self._session_manager.update_workspace_path(context.session_id, target)
-            (await asyncio.to_thread(self._session_manager.history_store, context.session_id)).append(
-                {
-                    "kind": "workspace_change",
-                    "loop_name": context.loop_name,
-                    "data": data,
-                }
-            )
-        except Exception as exc:
-            self._session_manager.index.update_workspace_path(
-                context.session_id, old_persisted_path
-            )
-            if copy_files:
-                await self._rollback_copy(target, copied_names, context.cwd)
-            return _error(str(exc))
+        if not defer_history:
+            session = self._session_manager.index.get(context.session_id)
+            old_persisted_path = session.workspace_path if session is not None else None
+            try:
+                self._session_manager.update_workspace_path(context.session_id, target)
+                (await asyncio.to_thread(self._session_manager.history_store, context.session_id)).append(
+                    {
+                        "kind": "workspace_change",
+                        "loop_name": context.loop_name,
+                        "data": data,
+                    }
+                )
+            except Exception as exc:
+                self._session_manager.index.update_workspace_path(
+                    context.session_id, old_persisted_path
+                )
+                if copy_files:
+                    await self._rollback_copy(target, copied_names, context.cwd)
+                return _error(str(exc))
         return ToolResult(
             output=json.dumps(
                 {

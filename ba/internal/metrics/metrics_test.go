@@ -7,6 +7,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/blade-hq/blade-agent/ba/internal/runner/observability"
 )
 
 // renderRegistry returns the exposition text the package registry currently
@@ -284,6 +287,33 @@ func TestServeMergedIncludesPythonBody(t *testing.T) {
 	}
 	if got := recorder.Header().Get("Cache-Control"); got != "no-store" {
 		t.Errorf("Cache-Control = %q, want no-store", got)
+	}
+}
+
+func TestServeMergedIncludesRunnerWithoutDuplicateProcessFamilies(t *testing.T) {
+	observability.RunStart()
+	observability.RunEnd("completed", time.Millisecond)
+	observability.Step("completed", time.Millisecond)
+	runner := httptest.NewServer(observability.Handler())
+	defer runner.Close()
+	python := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("# HELP blade_agent_chat_started_total chats\n# TYPE blade_agent_chat_started_total counter\nblade_agent_chat_started_total{source=\"ui\"} 2\n"))
+	}))
+	defer python.Close()
+	var recorder = httptest.NewRecorder()
+	Handler(python.URL, runner.URL).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("gateway metrics status = %d", recorder.Code)
+	}
+	body := recorder.Body.String()
+	if !strings.Contains(body, `blade_agent_chat_started_total{source="ui"} 3`) {
+		t.Fatalf("runner and Python chat counters were not merged: %s", body)
+	}
+	if !strings.Contains(body, "blade_agent_runner_step_duration_seconds") {
+		t.Fatal("runner metric family missing from merged gateway scrape")
+	}
+	if strings.Count(body, "# TYPE go_goroutines ") != 1 || strings.Count(body, "# TYPE process_cpu_seconds_total ") != 1 {
+		t.Fatal("runner duplicated gateway Go or process metric families")
 	}
 }
 

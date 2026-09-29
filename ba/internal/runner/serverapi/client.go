@@ -1,0 +1,290 @@
+// Package serverapi is the runner's authenticated query channel to server.
+// Calls are bounded and never retried: an unavailable server is a tool error.
+package serverapi
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/blade-hq/blade-agent/ba/internal/runner/observability"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
+)
+
+type Client struct {
+	baseURL string
+	key     []byte
+	http    *http.Client
+}
+
+type StatusError struct {
+	Path string
+	Code int
+	Body string
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("server %s: HTTP %d: %s", e.Path, e.Code, e.Body)
+}
+
+func New(baseURL string, key []byte) (*Client, error) {
+	if len(key) != 32 || baseURL == "" {
+		return nil, errors.New("server URL and service key are required")
+	}
+	return &Client{baseURL: strings.TrimRight(baseURL, "/"), key: append([]byte(nil), key...),
+		http: &http.Client{}}, nil
+}
+
+type Lookup struct {
+	SessionID string          `json:"session_id"`
+	UserID    string          `json:"user_id"`
+	Input     json.RawMessage `json:"input,omitempty"`
+}
+
+type RunSpec struct {
+	SessionID      string            `json:"session_id"`
+	UserID         string            `json:"user_id"`
+	Message        json.RawMessage   `json:"message"`
+	Model          string            `json:"model"`
+	Provider       Provider          `json:"provider"`
+	SystemPrompt   string            `json:"system_prompt"`
+	Tools          []json.RawMessage `json:"tools"`
+	ToolSpecs      []json.RawMessage `json:"tool_specs"`
+	ToolNames      map[string]string `json:"tool_names"`
+	RuntimeType    string            `json:"runtime_type"`
+	DaemonID       string            `json:"daemon_id"`
+	CWD            string            `json:"cwd"`
+	RuntimeHome    string            `json:"runtime_home"`
+	PathNamespace  string            `json:"path_namespace"`
+	MaxTurns       int               `json:"max_turns"`
+	SandboxAddress string            `json:"sandbox_address"`
+	ContainerID    string            `json:"container_id"`
+	BranchTip      string            `json:"branch_tip"`
+	Headless       bool              `json:"headless"`
+	OutputSchema   json.RawMessage   `json:"output_schema"`
+	Raw            json.RawMessage   `json:"-"`
+}
+
+type Provider struct {
+	Model                           string         `json:"model"`
+	EnableThinking                  bool           `json:"enable_thinking"`
+	ThinkingParams                  map[string]any `json:"thinking_params"`
+	RequiresReasoningReplay         bool           `json:"requires_reasoning_replay"`
+	ReplayAssistantReasoningContent bool           `json:"replay_assistant_reasoning_content"`
+	SupportsVision                  bool           `json:"supports_vision"`
+	ToolResultImageMode             string         `json:"tool_result_image_mode"`
+	MaxTokens                       *int           `json:"max_tokens"`
+	Temperature                     *float64       `json:"temperature"`
+	TopP                            *float64       `json:"top_p"`
+}
+
+type Credential struct {
+	LLMAPIKey     string            `json:"llm_api_key"`
+	LLMAPIBase    string            `json:"llm_api_base"`
+	LLMHeaders    map[string]string `json:"llm_headers"`
+	LLMExtraBody  map[string]any    `json:"llm_extra_body"`
+	BladeAPIToken string            `json:"blade_api_token"`
+}
+
+// Atom is a rendered Context contribution. The server owns its domain fetcher;
+// the runner owns the history-based publish/retain/remove decision.
+type Atom struct {
+	Name            string        `json:"name"`
+	Order           int           `json:"order"`
+	Status          string        `json:"status"`
+	Value           *ContextValue `json:"value"`
+	RetainedValue   *ContextValue `json:"retained_value"`
+	ErrorCode       string        `json:"error_code"`
+	UpdateFormat    string        `json:"update_format"`
+	InjectionPolicy string        `json:"injection_policy"`
+}
+
+type ContextValue struct {
+	Content any            `json:"content"`
+	Source  map[string]any `json:"source"`
+	Display map[string]any `json:"display"`
+}
+
+func (c *Client) call(ctx context.Context, path string, input, output any) error {
+	callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	return c.post(callCtx, "/internal/runner/"+path, input, output)
+}
+
+func (c *Client) post(ctx context.Context, path string, input, output any) error {
+	started := time.Now()
+	status := "error"
+	defer func() { observability.ServerQuery(path, status, time.Since(started)) }()
+	body, err := json.Marshal(input)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", serviceauth.Bearer(c.key))
+	response, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		text, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
+		return &StatusError{Path: path, Code: response.StatusCode, Body: strings.TrimSpace(string(text))}
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, 8<<20)).Decode(output); err != nil {
+		return err
+	}
+	status = "ok"
+	return nil
+}
+
+func (c *Client) postBinary(ctx context.Context, path string, content []byte, headers map[string]string, output any) error {
+	started := time.Now()
+	status := "error"
+	defer func() { observability.ServerQuery(path, status, time.Since(started)) }()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(content))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/pdf")
+	req.Header.Set("Authorization", serviceauth.Bearer(c.key))
+	for key, value := range headers {
+		req.Header.Set(key, value)
+	}
+	response, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
+		return &StatusError{Path: path, Code: response.StatusCode, Body: strings.TrimSpace(string(body))}
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, 8<<20)).Decode(output); err != nil {
+		return err
+	}
+	status = "ok"
+	return nil
+}
+
+func (c *Client) GetRunSpec(ctx context.Context, lookup Lookup) (RunSpec, error) {
+	var spec RunSpec
+	var raw json.RawMessage
+	err := c.call(ctx, "run-spec", lookup, &raw)
+	if err == nil {
+		err = json.Unmarshal(raw, &spec)
+		spec.Raw = raw
+	}
+	return spec, err
+}
+
+func (c *Client) RenderSystemSections(ctx context.Context, lookup Lookup, spec RunSpec) (string, error) {
+	var value struct {
+		SystemPrompt string `json:"system_prompt"`
+	}
+	err := c.call(ctx, "system-sections", map[string]any{
+		"session_id": lookup.SessionID, "user_id": lookup.UserID,
+		"message": json.RawMessage(spec.Message), "tool_specs": spec.ToolSpecs,
+		"headless": spec.Headless, "output_schema": spec.OutputSchema,
+	}, &value)
+	return value.SystemPrompt, err
+}
+
+func (c *Client) LoadContextAtoms(ctx context.Context, lookup Lookup) ([]Atom, error) {
+	var value struct {
+		Atoms []Atom `json:"atoms"`
+	}
+	err := c.call(ctx, "context-atoms", lookup, &value)
+	return value.Atoms, err
+}
+
+func (c *Client) CommitWorkspaceChange(ctx context.Context, lookup Lookup, recordID string) error {
+	var value struct {
+		OK bool `json:"ok"`
+	}
+	return c.call(ctx, "commit-workspace-change", map[string]any{
+		"session_id": lookup.SessionID, "user_id": lookup.UserID, "record_id": recordID,
+	}, &value)
+}
+
+func (c *Client) GetCredential(ctx context.Context, lookup Lookup) (Credential, error) {
+	var value Credential
+	err := c.call(ctx, "credential", lookup, &value)
+	return value, err
+}
+
+func (c *Client) ResolveToolEnv(ctx context.Context, lookup Lookup) (map[string]string, error) {
+	var value struct {
+		Env map[string]string `json:"env"`
+	}
+	err := c.call(ctx, "tool-env", lookup, &value)
+	return value.Env, err
+}
+
+// CallDaemon lets server locate the bound desktop daemon. The request never
+// supplies a daemon ID; server verifies both session and device ownership.
+func (c *Client) CallDaemon(ctx context.Context, lookup Lookup, method string, params any, timeout time.Duration) (json.RawMessage, error) {
+	callCtx, cancel := context.WithTimeout(ctx, timeout+30*time.Second)
+	defer cancel()
+	var value struct {
+		Result json.RawMessage `json:"result"`
+	}
+	err := c.post(callCtx, "/internal/daemon/call", map[string]any{
+		"session_id": lookup.SessionID, "user_id": lookup.UserID,
+		"method": method, "params": params, "timeout": timeout.Seconds(),
+	}, &value)
+	return value.Result, err
+}
+
+type PlatformToolResult struct {
+	Result struct {
+		Output       string            `json:"output"`
+		IsError      bool              `json:"is_error"`
+		Metadata     json.RawMessage   `json:"metadata"`
+		ExtraContent []json.RawMessage `json:"extra_content"`
+	} `json:"result"`
+	AppendRecords []json.RawMessage `json:"append_records"`
+}
+
+func (c *Client) CallPlatformTool(ctx context.Context, lookup Lookup, name, callID string, arguments map[string]any) (PlatformToolResult, error) {
+	callCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	defer cancel()
+	var value PlatformToolResult
+	err := c.post(callCtx, "/internal/runner/platform-tool", map[string]any{
+		"session_id": lookup.SessionID, "user_id": lookup.UserID,
+		"name": name, "tool_call_id": callID, "arguments": arguments,
+	}, &value)
+	return value, err
+}
+
+type RichFileResult struct {
+	Content      string            `json:"content"`
+	Metadata     json.RawMessage   `json:"metadata"`
+	ExtraContent []json.RawMessage `json:"extra_content"`
+	TotalPages   int               `json:"total_pages"`
+	PreviewPages int               `json:"preview_pages"`
+}
+
+func (c *Client) ConvertRichFile(ctx context.Context, lookup Lookup, content []byte, pages string, imagePreview bool) (RichFileResult, error) {
+	callCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	defer cancel()
+	var value RichFileResult
+	preview := "false"
+	if imagePreview {
+		preview = "true"
+	}
+	err := c.postBinary(callCtx, "/internal/runner/convert-rich-file", content, map[string]string{
+		"X-Runner-Session-ID": lookup.SessionID, "X-Runner-User-ID": lookup.UserID,
+		"X-Runner-Pages": pages, "X-Runner-Image-Preview": preview,
+	}, &value)
+	return value, err
+}
