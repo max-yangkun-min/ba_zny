@@ -120,6 +120,9 @@ class EngineSessionCreateMixin:
         session_env: dict[str, str] | None = None,
         compaction_ratio: float | None = None,
         disable_tools: tuple[str, ...] | list[str] | None = None,
+        mcp_sources: list[dict[str, Any]] | None = None,
+        mcp_catalog: dict[str, dict[str, Any]] | None = None,
+        skip_confirmations: bool = False,
         workspace_path: str | None = None,
         materialize_workspace: bool = True,
         pre_workspace_hook: Callable[[str, Path], None] | None = None,
@@ -146,6 +149,8 @@ class EngineSessionCreateMixin:
             raise ValueError("solution_input 和 template_id 不能同时填写")
         if solution_ref is not None and solution_id is not None:
             raise ValueError("solution_ref 和 solution_id 不能同时填写")
+        if mcp_sources and (mcp_catalog is None or set(mcp_catalog) != {source["id"] for source in mcp_sources}):
+            raise ValueError("创建会话前必须完成 MCP 工具发现")
         if user_id and callable(getattr(self, "_todo_preference_resolver", None)):
             if self._todo_preference_resolver(user_id):
                 configured = list(disable_tools or ())
@@ -346,6 +351,11 @@ class EngineSessionCreateMixin:
         if persist_session_solution and solution is not None:
             self._session_local_solutions[session_id] = solution
         try:
+            if mcp_sources:
+                self._session_manager.save_mcp_catalog(session_id, mcp_catalog or {})
+                self._session_manager.save_mcp_sources(session_id, mcp_sources)
+            if skip_confirmations:
+                self._session_manager.save_skip_confirmations(session_id)
             if pre_workspace_hook is not None:
                 pre_workspace_hook(
                     session_id,

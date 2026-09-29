@@ -74,6 +74,7 @@ from ..sessions import (
     TEMPLATES,
     TemplateId,
 )
+from ..sessions.channel_context import ChannelContext
 from ..skills import SkillRegistry
 from ..solutions import (
     Solution,
@@ -84,6 +85,7 @@ from ..solutions import (
 )
 from ..tool_approval import AutoApproveToolApproval
 from ..tool_host import ToolRegistry
+from ..tool_host.session_mcp import load_session_mcp_tools
 from ..user_profile import UserProfileProvider, resolve_user_profile_prompt
 from .chat_compaction import (
     CompactionTaskState,
@@ -442,6 +444,7 @@ class ChatOrchestrator:
         kb_note: KnowledgeBaseSelection | None = None,
         room_note: str | None = None,
         runtime_notes_active: bool = False,
+        channel_context: ChannelContext | None = None,
     ) -> ContextServices:
         """Expose the host's domain reads to Context loaders, once per run.
 
@@ -473,6 +476,11 @@ class ChatOrchestrator:
             environment_keys=load_env_keys,
             workspace_tree=load_tree,
         )
+
+        async def load_channel_context(_ctx: ContextLoadContext) -> ChannelContext | None:
+            return channel_context
+
+        services = replace(services, channel_context=load_channel_context)
         connected = self._connected_computers_resolver
         if connected is not None:
 
@@ -1055,9 +1063,44 @@ class ChatOrchestrator:
                 request.submit_result_validator,
             )
         if paused_dynamic_tools:
-            entries_to_load = list(paused_dynamic_tools)
+            # Session MCP is rebuilt from its creation-time catalog. Restoring
+            # old entries would bypass current session exclusions and credentials.
+            entries_to_load = [
+                entry for entry in paused_dynamic_tools
+                if not entry.runtime_name.startswith("mcp_")
+                and entry.runtime_name not in disable_tools
+                and entry.runtime_name not in effective_tool_filter.exclude_names
+                and (effective_tool_filter.include_names is None
+                     or entry.runtime_name in effective_tool_filter.include_names)
+            ]
             if entries_to_load:
                 mode_registry.load_dynamic_tools(entries_to_load)
+        mcp_sources, skip_confirmations, channel_context = await asyncio.to_thread(
+            self._session_manager.read_chat_runtime,
+            request.session_id,
+            request.client_request_id or "",
+        )
+        async def load_mcp_credential(source_id: str) -> tuple[str | None, bool]:
+            current = await asyncio.to_thread(
+                self._session_manager.read_mcp_sources,
+                request.session_id,
+                include_credentials=True,
+            )
+            return next((
+                (source.get("bearer_token"), bool(source.get("credential_revoked")))
+                for source in current if source["id"] == source_id
+            ), (None, True))
+
+        if mode.id == ModeId.EXECUTING and mcp_sources:
+            mcp_catalog = await asyncio.to_thread(
+                self._session_manager.read_mcp_catalog, request.session_id,
+            )
+            await load_session_mcp_tools(
+                mode_registry, mcp_sources, mcp_catalog,
+                credential_loader=load_mcp_credential,
+                allowed_tools=effective_tool_filter.include_names,
+                excluded_tools=set(disable_tools) | set(effective_tool_filter.exclude_names),
+            )
         effective_max_turns = self._resolve_max_turns(mode)
         # 该变量未使用
         # tool_specs = mode_registry.to_llm_schema()
@@ -1311,6 +1354,7 @@ class ChatOrchestrator:
                 kb_note=request.kb_note,
                 room_note=request.room_note,
                 runtime_notes_active=runtime_notes_active,
+                channel_context=channel_context,
             ),
             shared=prompt.assemble_context.shared,
         )
@@ -1700,7 +1744,7 @@ class ChatOrchestrator:
                 max_turns=effective_max_turns,
                 tool_approval=(
                     AutoApproveToolApproval()
-                    if request.headless
+                    if request.headless or skip_confirmations
                     else request.tool_approval_override or self._tool_approval
                 ),
                 hook_runner=hook_runner,

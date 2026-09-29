@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 89 个公开声明。
+共 90 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -302,11 +302,13 @@ disable_tools: string[] | null | undefined
 enable_thinking: boolean | null | undefined
 env: Record<string, string> | undefined
 intent: string | undefined
+mcp_sources: McpSourceConfig[] | undefined
 memory_enabled: boolean | null | undefined
 model: string | null | undefined
 primary_skill_id: string | null | undefined
 runtime_type: "sandbox" | "daemon" | "native" | null | undefined
 session_solution_asset_id: string | null | undefined
+skip_confirmations: boolean | undefined
 solution_id: string | undefined
 solution_ref: PublishedSolutionRef | undefined
 solution_snapshot_session_id: string | undefined
@@ -405,6 +407,17 @@ width: number | undefined
 ```ts
 token: string
 user: { id?: string; username?: string; display_name?: string; } | undefined
+```
+
+## `McpSourceConfig` (interface)
+
+```ts
+bearer_token: string | null | undefined
+eager_tools: string[] | undefined
+exposure: "lazy" | "eager" | undefined
+id: string
+include_tools: string[] | null | undefined
+url: string
 ```
 
 ## `MemoryRefInfo` (interface)

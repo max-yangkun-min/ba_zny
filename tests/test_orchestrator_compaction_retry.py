@@ -193,6 +193,22 @@ class _RecordingSessionManager:
         assert session_id == "session-1"
         return SessionConfig(model="session-model", enable_thinking=True)
 
+    def read_mcp_sources(self, session_id: str, *, include_credentials: bool = False) -> list[dict[str, Any]]:
+        assert session_id == "session-1"
+        return []
+
+    def skip_confirmations(self, session_id: str) -> bool:
+        assert session_id == "session-1"
+        return False
+
+    def read_chat_runtime(self, session_id: str, request_id: str) -> tuple[list[dict[str, Any]], bool, str | None]:
+        assert session_id == "session-1"
+        return [], False, None
+
+    def consume_channel_context(self, session_id: str, request_id: str) -> str | None:
+        assert session_id == "session-1"
+        return None
+
 
 class _ToolRegistry:
     call_tool = object()

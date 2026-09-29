@@ -158,6 +158,27 @@ const index = await client.sessions.getSessionTurnIndex(id) // SessionTurnIndex
 const first = index.items[0] // SessionTurnIndexItem
 ```
 
+创建会话时可以绑定 Streamable HTTP MCP 来源；BA 会在创建成功前读取并保存工具列表，
+来源此时必须可访问且接受创建请求中的 Bearer 凭据。之后工具列表在该会话中固定，
+来源默认按 lazy 模式提供，只有列在 `eager_tools` 的工具直接进入模型函数列表。
+Bearer 凭据只在创建或轮换时提交，查询不会返回它：
+
+```ts
+const sessionToken = "由适配器签发的会话令牌"
+const { session_id } = await client.sessions.createSessionWithRequest({
+  intent: "飞书对话",
+  mcp_sources: [{
+    id: "feishu",
+    url: "https://adapter.example.com/mcp",
+    bearer_token: sessionToken,
+    eager_tools: ["send_files"],
+  }],
+})
+```
+
+工具集合由创建请求确定，后续 `session.send()` 沿用它。查询来源和轮换凭据的 REST 接口见 Swagger；轮换时传入 `null` 可撤销某来源凭据。
+`skip_confirmations: true` 会让该会话的普通轮次直接执行工具，适合由接入方自行承接交互的渠道会话。
+
 `SessionTurnsQuery` 的 `before` 与 `fromEntryId` 互斥；定位命中不了当前分支时服务端返回
 404 / 409，而不是空窗口。目录的 `entryId` 与 `/turns` 的 `turn_id` 同源，可直接当 `before` 游标。
 
@@ -669,7 +690,7 @@ chat.renderers = {
 - **声明式会话**：`SessionDefinition`、`SolutionDefinition`、`SkillDefinition`、`SkillFile`、`SessionConfig`、`TextFile`、`SessionSetupError`、`SessionSetupStage`
 - **会话消息队列**：`SessionQueueSnapshot`、`QueuedMessage`、`QueuedMessageStatus`、`QueueOperationResult`
 - **页面协作**：`CommandHandler`、`BladeChatMountRenderers`、`MountRenderer`、`MountRendererObject`、`MountResult`、`MountHandle`
-- **会话资源（REST）**：`SessionsResource`、`CreateSessionRequest`、`PaginatedSessionsResult`、`SessionInfo`、`SessionStatus`、`SessionDetail`、`DEFAULT_REPLAY_SPEED`、`ReplaySpeed`、`ReplayState`、`SessionTurnsPage`、`SessionTurnsQuery`、`FileEntry`、`UploadFileEntry`、`UploadFilesOptions`、`AppCliDefinition`、`AppCliAttachment`
+- **会话资源（REST）**：`SessionsResource`、`CreateSessionRequest`、`McpSourceConfig`、`PaginatedSessionsResult`、`SessionInfo`、`SessionStatus`、`SessionDetail`、`DEFAULT_REPLAY_SPEED`、`ReplaySpeed`、`ReplayState`、`SessionTurnsPage`、`SessionTurnsQuery`、`FileEntry`、`UploadFileEntry`、`UploadFilesOptions`、`AppCliDefinition`、`AppCliAttachment`
 - **模型目录**：`ModelsResource`、`ModelCatalog`、`ModelOption`
 - **远程电脑**：`ComputersResource`、`SessionComputer`、`AccountComputer`
 - **Headless**：`HeadlessResource`、`RunOptions`、`RunResult`、`RunTrace`

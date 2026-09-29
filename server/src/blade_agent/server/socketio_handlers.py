@@ -341,6 +341,16 @@ async def _persist_queued_chat_interruption(
     client_request_ids: list[str],
 ) -> None:
     engine = get_engine()
+    write_channel_context = getattr(engine.session_manager, "write_channel_context", None)
+    if client_request_ids and callable(write_channel_context):
+        def clear_channel_contexts() -> None:
+            for request_id in dict.fromkeys(client_request_ids):
+                write_channel_context(session_id, request_id, None)
+
+        try:
+            await asyncio.to_thread(clear_channel_contexts)
+        except Exception:
+            log.warning("failed to clear cancelled channel context for %s", session_id, exc_info=True)
     session_index = getattr(
         getattr(engine, "session_manager", None),
         "index",

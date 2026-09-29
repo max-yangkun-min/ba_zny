@@ -7,12 +7,16 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import time
 from dataclasses import replace
 
 import pytest
 
 from blade_agent.core.runtime.loop import agent_loop
 from blade_agent.core.runtime.types import LLMRequestConfig, ToolResult
+from blade_agent.host.sessions.manager import SessionManager
+from blade_agent.host.sessions.channel_context import ChannelContext
 from blade_agent.server import deps
 from _core_loop_helpers import (
     _EventRecorder,
@@ -34,6 +38,10 @@ from blade_agent.server.session_message_queue import (
 )
 
 SESSION = "session01"
+
+
+def channel_context(text: str) -> ChannelContext:
+    return ChannelContext(channel="飞书", chat_type="group", chat_name=text, account_user_id="owner")
 
 
 @pytest.fixture
@@ -102,6 +110,87 @@ def test_only_pending_items_can_be_edited(store: SessionMessageQueueStore) -> No
             store.cancel(SESSION, delivered.items[0].id)
     finally:
         clear_active_chat_run(SESSION, "run_A")
+
+
+@pytest.mark.asyncio
+async def test_cancelled_queue_item_clears_its_request_context(
+    store: SessionMessageQueueStore, tmp_path,
+) -> None:
+    manager = SessionManager(tmp_path / "workspace")
+    manager.create_session(SESSION, "飞书会话")
+    manager.write_channel_context(SESSION, "request-1", channel_context("飞书会话"))
+    service = SessionMessageQueueService(store, request_context=deps._SessionRequestContext(manager))
+    item = (await service.enqueue(SESSION, "不再发送", client_request_id="request-1")).items[0]
+    await service.cancel(SESSION, item.id, expected_version=item.version)
+    assert manager.read_channel_context(SESSION, "request-1") is None
+
+
+@pytest.mark.asyncio
+async def test_channel_queue_item_cannot_be_delivered_into_another_run(
+    store: SessionMessageQueueStore, tmp_path,
+) -> None:
+    manager = SessionManager(tmp_path / "workspace")
+    manager.create_session(SESSION, "飞书会话")
+    manager.write_channel_context(SESSION, "channel-request", channel_context("飞书会话"))
+    service = SessionMessageQueueService(store, request_context=deps._SessionRequestContext(manager))
+    register_active_chat_run(SESSION, "run_A")
+    try:
+        channel = (await service.enqueue(SESSION, "飞书消息", client_request_id="channel-request")).items[0]
+        with pytest.raises(QueueConflict, match="下一轮单独处理"):
+            await service.deliver(SESSION, channel.id, expected_version=channel.version)
+        assert getattr(service.store.item(SESSION, channel.id), "status", None) == "pending"
+        ordinary = (await service.enqueue(SESSION, "普通消息", client_request_id="ordinary-request")).items[1]
+        await service.deliver(SESSION, ordinary.id, expected_version=ordinary.version)
+        assert getattr(service.store.item(SESSION, ordinary.id), "status", None) == "delivering"
+    finally:
+        clear_active_chat_run(SESSION, "run_A")
+
+
+@pytest.mark.asyncio
+async def test_queued_channel_context_survives_prewrite_expiry(
+    store: SessionMessageQueueStore, tmp_path,
+) -> None:
+    manager = SessionManager(tmp_path / "workspace")
+    manager.create_session(SESSION, "飞书会话")
+    manager.write_channel_context(SESSION, "channel-request", channel_context("飞书群前文"))
+    service = SessionMessageQueueService(store, request_context=deps._SessionRequestContext(manager))
+    item = (await service.enqueue(
+        SESSION, "飞书消息", client_request_id="channel-request", dispatch=False,
+    )).items[0]
+    context_path = manager._channel_context_path(SESSION, "channel-request")
+    old = time.time() - 25 * 60 * 60
+    os.utime(context_path, (old, old))
+    manager.write_channel_context(SESSION, "another-request", channel_context("另一条消息"))
+    assert manager.read_channel_context(SESSION, "channel-request") == channel_context("飞书群前文")
+
+    register_active_chat_run(SESSION, "run_A")
+    try:
+        with pytest.raises(QueueConflict, match="下一轮单独处理"):
+            await service.deliver(SESSION, item.id, expected_version=item.version)
+    finally:
+        clear_active_chat_run(SESSION, "run_A")
+    claimed = service.store.claim_next(SESSION)
+    assert claimed is not None
+    manager.write_channel_context(SESSION, "channel-request", channel_context("重试后的飞书群前文"))
+    retry = await service.enqueue(
+        SESSION, "重复消息", client_request_id="channel-request", dispatch=False,
+    )
+    assert retry.items == []
+    assert manager.read_channel_context(SESSION, "channel-request") == channel_context("重试后的飞书群前文")
+    assert manager.consume_channel_context(SESSION, "channel-request") == channel_context("重试后的飞书群前文")
+    assert manager.read_channel_context(SESSION, "channel-request") == channel_context("重试后的飞书群前文")
+    service.store.release_claimed(SESSION)
+    assert manager.read_channel_context(SESSION, "channel-request") == channel_context("重试后的飞书群前文")
+    claimed_again = service.store.claim_next(SESSION)
+    assert claimed_again is not None
+    await service.finish_claim(SESSION, claimed_again.id)
+    assert manager.read_channel_context(SESSION, "channel-request") is None
+    manager.write_channel_context(SESSION, "channel-request", channel_context("重试的前文"))
+    snapshot = await service.enqueue(
+        SESSION, "重复消息", client_request_id="channel-request", dispatch=False,
+    )
+    assert snapshot.items == []
+    assert manager.read_channel_context(SESSION, "channel-request") is None
 
 
 def test_reorder_requires_the_current_revision_and_exact_id_set(

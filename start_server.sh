@@ -72,6 +72,7 @@ python_pid=$!
 echo "blade-agent: starting Go gateway on 0.0.0.0:$public_port" >&2
 go run -tags blade_dev ./ba/cmd/ba serve \
   --listen "0.0.0.0:$public_port" \
+  --internal-listen "127.0.0.1:18021" \
   --dev-fallback "http://127.0.0.1:$internal_port" &
 go_pid=$!
 set +m

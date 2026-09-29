@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -32,6 +33,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/sandboxmetrics"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sandboxports"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessionconsole"
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/host/userprefs"
 	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
@@ -637,6 +639,18 @@ func routerWithRoutesPolicy(table []route, fallback *httputil.ReverseProxy, publ
 	return routerWithOwner(table, fallback, publicSharingDisabled, nil)
 }
 
+func loopbackMCPHandler(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host, _, err := net.SplitHostPort(r.RemoteAddr)
+		ip := net.ParseIP(host)
+		if err != nil || ip == nil || !ip.IsLoopback() {
+			http.NotFound(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func routerWithOwner(table []route, fallback *httputil.ReverseProxy, publicSharingDisabled bool, owner *sessionOwnerProxy) http.Handler {
 	budgets := admission.New()
 	local := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -768,6 +782,7 @@ func cloneRoutes(source []route) []route {
 func Run(args []string) error {
 	fs := flag.NewFlagSet("ba serve", flag.ContinueOnError)
 	listen := fs.String("listen", "127.0.0.1:18021", "listen address")
+	internalListen := fs.String("internal-listen", "", "optional loopback MCP bridge address")
 	fallbackURL := fs.String("dev-fallback", "", "development-only upstream URL")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -1205,6 +1220,13 @@ func Run(args []string) error {
 	} else {
 		defer visitsService.Close()
 	}
+	internalHandler := loopbackMCPHandler(sessionmcp.Handler())
+	publicHandler := accesslog.Middleware(metrics.Middleware(markBackend(gatewayCORS(
+		visits.Gateway(
+			visitsService,
+			routerWithOwner(activeRoutes, fallback, !publicSharingEnabled, sessionOwnerProxy),
+		),
+	))))
 	srv := &http.Server{
 		Addr: *listen,
 		// visits.Gateway sits outside owner routing, admission budgets and the
@@ -1216,22 +1238,35 @@ func Run(args []string) error {
 		// Python fallback, so every request is counted exactly once no matter
 		// which layer answers it. Placing it inside the router would leave
 		// forwarded requests invisible on the Go side.
-		Handler: accesslog.Middleware(metrics.Middleware(markBackend(gatewayCORS(
-			visits.Gateway(
-				visitsService,
-				routerWithOwner(activeRoutes, fallback, !publicSharingEnabled, sessionOwnerProxy),
-			),
-		)))),
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/internal/session-mcp/") {
+				internalHandler.ServeHTTP(w, r)
+				return
+			}
+			publicHandler.ServeHTTP(w, r)
+		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 2)
 	go func() { errCh <- srv.ListenAndServe() }()
+	var internalSrv *http.Server
+	if *internalListen != "" {
+		internalSrv = &http.Server{Addr: *internalListen, Handler: internalHandler, ReadHeaderTimeout: 10 * time.Second}
+		go func() { errCh <- internalSrv.ListenAndServe() }()
+	}
 	select {
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+		if internalSrv != nil {
+			_ = internalSrv.Shutdown(shutdownCtx)
+		}
 		return srv.Shutdown(shutdownCtx)
 	case err := <-errCh:
+		if internalSrv != nil {
+			_ = internalSrv.Close()
+		}
+		_ = srv.Close()
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}

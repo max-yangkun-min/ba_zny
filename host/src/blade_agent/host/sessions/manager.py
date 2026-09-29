@@ -9,6 +9,8 @@ import os
 import re
 import shutil
 import tempfile
+import time
+from uuid import uuid4
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,6 +22,7 @@ import yaml
 from sqlalchemy import exc as sa_exc
 
 from .context import ContextBuilder
+from .channel_context import ChannelContext
 from .history import (
     JsonlHistoryStore,
     history_content_digest,
@@ -27,6 +30,7 @@ from .history import (
 )
 from .index import SessionIndex, SessionInfo
 from .modes import ModeManager
+from .mcp_sources import private_file_lock, read_sources, replace_credential, save_sources, write_private_json
 from .. import db
 from ..container_paths import (
     AGENT_WORKSPACE_DIR_NAME,
@@ -51,8 +55,14 @@ from ..solutions import (
 
 
 CURRENT_WORKSPACE_VERSION = 1
+_CHANNEL_CONTEXT_MAX_PENDING = 64
+_CHANNEL_CONTEXT_TTL_SECONDS = 24 * 60 * 60
 _LOCAL_USER_HOME_SAFE_RE = re.compile(r"[^A-Za-z0-9_.-]+")
 logger = logging.getLogger(__name__)
+
+
+class ChannelContextLimitError(ValueError):
+    """A session has too many unconsumed channel context snapshots."""
 
 
 def _local_user_home_name(user_id: str) -> str:
@@ -592,6 +602,144 @@ class SessionManager:
     def blade_meta_dir(self, session_id: str) -> Path:
         return self.session_root(session_id) / ".blade"
 
+    def read_mcp_sources(self, session_id: str, *, include_credentials: bool = False) -> list[dict[str, Any]]:
+        meta_dir = self.resource_meta_dir(session_id)
+        return read_sources(
+            meta_dir, meta_dir,
+            include_credentials=include_credentials,
+        )
+
+    def read_chat_runtime(self, session_id: str, request_id: str) -> tuple[list[dict[str, Any]], bool, ChannelContext | None]:
+        meta_dir = self.resource_meta_dir(session_id)
+        if not meta_dir.exists():
+            return [], False, None
+        return (
+            read_sources(meta_dir, meta_dir, include_credentials=True),
+            (meta_dir / "skip-confirmations").exists(),
+            self.consume_channel_context(session_id, request_id),
+        )
+
+    def replace_mcp_credential(self, session_id: str, source_id: str, token: str | None) -> None:
+        meta_dir = self.resource_meta_dir(session_id)
+        with private_file_lock(meta_dir.parent, "mcp-lifecycle.lock"):
+            if self._index.get(session_id) is None:
+                raise KeyError(session_id)
+            replace_credential(meta_dir, meta_dir, source_id, token)
+
+    def save_mcp_sources(self, session_id: str, sources: list[dict[str, Any]]) -> None:
+        meta_dir = self.resource_meta_dir(session_id)
+        save_sources(meta_dir, meta_dir, sources)
+
+    def save_mcp_catalog(self, session_id: str, catalog: dict[str, dict[str, Any]]) -> None:
+        write_private_json(self.resource_meta_dir(session_id) / "mcp-tool-catalog.json", catalog)
+
+    def read_mcp_catalog(self, session_id: str) -> dict[str, dict[str, Any]]:
+        path = self.resource_meta_dir(session_id) / "mcp-tool-catalog.json"
+        if not path.exists():
+            return {}
+        value = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(value, dict):
+            raise ValueError("MCP 工具快照无效")
+        return value
+
+    def save_skip_confirmations(self, session_id: str) -> None:
+        meta_dir = self.resource_meta_dir(session_id)
+        meta_dir.mkdir(parents=True, exist_ok=True)
+        (meta_dir / "skip-confirmations").touch(mode=0o600, exist_ok=True)
+
+    def skip_confirmations(self, session_id: str) -> bool:
+        return (self.resource_meta_dir(session_id) / "skip-confirmations").exists()
+
+    def _channel_context_path(self, session_id: str, request_id: str) -> Path:
+        digest = hashlib.sha256(request_id.encode("utf-8")).hexdigest()
+        return self.resource_meta_dir(session_id) / "channel-context" / f"{digest}.json"
+
+    def mark_channel_context_queued(self, session_id: str, request_id: str) -> None:
+        path = self._channel_context_path(session_id, request_id)
+        with private_file_lock(self.resource_meta_dir(session_id).parent, "mcp-lifecycle.lock"):
+            if self._index.get(session_id) is None or not path.parent.exists():
+                return
+            with private_file_lock(path.parent, "channel-context.lock"):
+                try:
+                    value = json.loads(path.read_text(encoding="utf-8"))
+                except FileNotFoundError:
+                    return
+                if isinstance(value, dict) and isinstance(value.get("context"), dict):
+                    write_private_json(path, {**value, "queued": True})
+
+    def write_channel_context(self, session_id: str, request_id: str, context: ChannelContext | None) -> None:
+        path = self._channel_context_path(session_id, request_id)
+        with private_file_lock(self.resource_meta_dir(session_id).parent, "mcp-lifecycle.lock"):
+            if self._index.get(session_id) is None:
+                raise KeyError(session_id)
+            if context is None and not path.parent.exists():
+                return
+            with private_file_lock(path.parent, "channel-context.lock"):
+                if context is None:
+                    path.unlink(missing_ok=True)
+                    return
+                cutoff = time.time() - _CHANNEL_CONTEXT_TTL_SECONDS
+                pending = []
+                for entry in path.parent.glob("*.json"):
+                    try:
+                        if entry.stat().st_mtime < cutoff:
+                            value = json.loads(entry.read_text(encoding="utf-8"))
+                            if not (isinstance(value, dict) and value.get("queued") is True):
+                                entry.unlink(missing_ok=True)
+                                continue
+                        if len(entry.stem) == 64 and all(char in "0123456789abcdef" for char in entry.stem):
+                            pending.append(entry)
+                    except FileNotFoundError:
+                        continue
+                if path not in pending and len(pending) >= _CHANNEL_CONTEXT_MAX_PENDING:
+                    raise ChannelContextLimitError("未处理的渠道消息过多，请稍后重试")
+                try:
+                    current = json.loads(path.read_text(encoding="utf-8"))
+                except FileNotFoundError:
+                    current = None
+                queued = isinstance(current, dict) and current.get("queued") is True
+                write_private_json(path, {"context": context.model_dump(mode="json"), "queued": queued})
+
+    def read_channel_context(self, session_id: str, request_id: str) -> ChannelContext | None:
+        path = self._channel_context_path(session_id, request_id)
+        try:
+            age = time.time() - path.stat().st_mtime
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        if age > _CHANNEL_CONTEXT_TTL_SECONDS and not (isinstance(value, dict) and value.get("queued") is True):
+            path.unlink(missing_ok=True)
+            return None
+        context = value.get("context") if isinstance(value, dict) else None
+        return ChannelContext.model_validate(context) if isinstance(context, dict) else None
+
+    def consume_channel_context(self, session_id: str, request_id: str) -> ChannelContext | None:
+        if not request_id:
+            return None
+        path = self._channel_context_path(session_id, request_id)
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        if isinstance(value, dict) and value.get("queued") is True:
+            # A claimed queue item may return to pending after a server restart.
+            context = value.get("context")
+            return ChannelContext.model_validate(context) if isinstance(context, dict) else None
+        claimed = path.with_name(f".channel-context.{uuid4().hex}.json")
+        try:
+            os.replace(path, claimed)
+        except FileNotFoundError:
+            return None
+        try:
+            age = time.time() - claimed.stat().st_mtime
+            value = json.loads(claimed.read_text(encoding="utf-8"))
+            if age > _CHANNEL_CONTEXT_TTL_SECONDS and not (isinstance(value, dict) and value.get("queued") is True):
+                return None
+            context = value.get("context") if isinstance(value, dict) else None
+            return ChannelContext.model_validate(context) if isinstance(context, dict) else None
+        finally:
+            claimed.unlink(missing_ok=True)
+
     def skill_root(self, session_id: str) -> Path:
         return self.runtime_state_dir(session_id) / "skills"
 
@@ -1115,4 +1263,6 @@ class SessionManager:
         session_root = self.session_root(session_id)
         self._remove_path_best_effort(session_root, label="session 状态")
         self._remove_path_best_effort(runtime_state, label="session runtime 状态")
-        self._remove_path_best_effort(self.resource_meta_dir(session_id), label="会话资源元数据")
+        meta_dir = self.resource_meta_dir(session_id)
+        with private_file_lock(meta_dir.parent, "mcp-lifecycle.lock"):
+            self._remove_path_best_effort(meta_dir, label="会话资源元数据")

@@ -26,6 +26,7 @@ require_port_free() {  # require_port_free <port> <用途>
 }
 require_port_free 8020 "Go 网关"
 require_port_free 18020 "后端 uvicorn"
+require_port_free 18021 "Go MCP 内部接口"
 require_port_free 5927 "前端 vite dev server"
 
 # ── 沙盒镜像（同 start_server.sh；否则默认 :latest 镜像不存在会启动失败） ──
@@ -103,7 +104,7 @@ uv run uvicorn blade_agent.server.app:create_app --factory --host 127.0.0.1 --po
 BACKEND_PID=$!
 
 echo "==> starting Go gateway on :8020"
-go run ./ba/cmd/ba serve --listen 0.0.0.0:8020 --dev-fallback http://127.0.0.1:18020 &
+go run ./ba/cmd/ba serve --listen 0.0.0.0:8020 --internal-listen 127.0.0.1:18021 --dev-fallback http://127.0.0.1:18020 &
 GO_PID=$!
 
 echo "==> waiting for backend to be ready..."

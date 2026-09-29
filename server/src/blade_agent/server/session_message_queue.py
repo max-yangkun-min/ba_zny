@@ -22,7 +22,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import cast
+from typing import Protocol, cast
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session, sessionmaker
@@ -53,6 +53,16 @@ RunStarter = Callable[
     [str | None, dict[str, object]], Awaitable[dict[str, object] | None]
 ]
 SnapshotBroadcaster = Callable[["QueueSnapshot"], Awaitable[None]]
+
+
+class QueueRequestContext(Protocol):
+    """按请求保存的渠道 Context，由队列维护其生命周期。"""
+
+    async def mark_queued(self, session_id: str, request_id: str) -> None: ...
+
+    async def exists(self, session_id: str, request_id: str) -> bool: ...
+
+    async def clear(self, session_id: str, request_id: str) -> None: ...
 
 # 本实例上正在运行的 chat 的运行标识。补充投递用它绑定目标运行，避免"投递给旧运行
 # 的补充被后一轮误消费"。只记本进程发起的运行——跨实例的运行各自由自己的实例记账。
@@ -234,6 +244,15 @@ class SessionMessageQueueStore:
                 .one_or_none()
             )
             return _to_message(row) if row is not None else None
+
+    def has_claimed_request(self, session_id: str, client_request_id: str) -> bool:
+        """Claimed rows are durable but intentionally absent from the active queue snapshot."""
+        with self._sessions() as session:
+            return session.query(QueuedChatMessageRow.id).filter(
+                QueuedChatMessageRow.session_id == session_id,
+                QueuedChatMessageRow.client_request_id == client_request_id,
+                QueuedChatMessageRow.status == STATUS_CLAIMED,
+            ).first() is not None
 
     # —— 写入辅助 ——
 
@@ -810,10 +829,16 @@ class SessionMessageQueueStore:
 class SessionMessageQueueService:
     """队列领域服务：状态机、冲突判定、调度触发，以及权威快照的广播。"""
 
-    def __init__(self, store: SessionMessageQueueStore) -> None:
+    def __init__(
+        self,
+        store: SessionMessageQueueStore,
+        *,
+        request_context: QueueRequestContext | None = None,
+    ) -> None:
         self._store = store
         self._run_starter: RunStarter | None = None
         self._broadcaster: SnapshotBroadcaster | None = None
+        self._request_context = request_context
         self._run_active: Callable[[str], bool] = lambda _session_id: False
         self._dispatch_tasks: set[asyncio.Task[None]] = set()
         self._dispatching: set[str] = set()
@@ -878,6 +903,20 @@ class SessionMessageQueueService:
         snapshot = self._store.enqueue(
             session_id, content, client_request_id=client_request_id
         )
+        if client_request_id:
+            active = any(
+                item.client_request_id == client_request_id and item.status == STATUS_PENDING
+                for item in snapshot.items
+            )
+            if not active:
+                active = await asyncio.to_thread(
+                    self._store.has_claimed_request, session_id, client_request_id,
+                )
+            if self._request_context is not None:
+                if active:
+                    await self._request_context.mark_queued(session_id, client_request_id)
+                else:
+                    await self._request_context.clear(session_id, client_request_id)
         await self._broadcast(snapshot)
         if dispatch:
             self.request_dispatch(session_id)
@@ -931,11 +970,26 @@ class SessionMessageQueueService:
         *,
         expected_version: int | None = None,
     ) -> QueueSnapshot:
+        item = self._store.item(session_id, item_id)
         snapshot = self._store.cancel(
             session_id, item_id, expected_version=expected_version
         )
+        if item is not None and item.client_request_id and self._request_context is not None:
+            try:
+                await self._request_context.clear(session_id, item.client_request_id)
+            except Exception:
+                log.warning("failed to clear cancelled channel context for %s", session_id, exc_info=True)
         await self._broadcast(snapshot)
         return snapshot
+
+    async def finish_claim(self, session_id: str, item_id: str) -> None:
+        item = self._store.item(session_id, item_id)
+        self._store.finish_claim(session_id, item_id)
+        if item is not None and item.client_request_id and self._request_context is not None:
+            try:
+                await self._request_context.clear(session_id, item.client_request_id)
+            except Exception:
+                log.warning("failed to clear consumed channel context for %s", session_id, exc_info=True)
 
     async def deliver(
         self,
@@ -951,6 +1005,13 @@ class SessionMessageQueueService:
                 "当前没有正在执行的任务，无法立即补充",
                 self._store.snapshot(session_id),
             )
+        item = self._store.item(session_id, item_id)
+        if item is not None and item.client_request_id and self._request_context is not None:
+            if await self._request_context.exists(session_id, item.client_request_id):
+                raise QueueConflict(
+                    "这条渠道消息需要在下一轮单独处理，不能立即补充",
+                    self._store.snapshot(session_id),
+                )
         snapshot = self._store.deliver(
             session_id,
             item_id,

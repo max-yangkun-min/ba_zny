@@ -15,7 +15,7 @@ from typing import Any, Literal, cast
 from urllib.parse import quote, urlparse
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import PlainTextResponse
 
@@ -38,6 +38,8 @@ from blade_agent.host.sessions import SessionStatus, TemplateId, is_daemon_backe
 from blade_agent.host.sessions.compaction import CompactionSkipped
 from blade_agent.host.sessions.chat_groups import validate_group_session
 from blade_agent.host.sessions.history import FILE_REF_PREFIX
+from blade_agent.host.sessions.manager import ChannelContextLimitError
+from blade_agent.host.sessions.channel_context import ChannelContext
 from blade_agent.host.sessions.runtime_index import RuntimeLifecycleError
 from blade_agent.host.solutions.constants import (
     BUILTIN_SOLUTION_IDS,
@@ -45,6 +47,7 @@ from blade_agent.host.solutions.constants import (
 )
 from blade_agent.host.orchestrator.replay import ReplayModeError, validate_replay_source
 from blade_agent.host.session_asset_store import SessionAssetError
+from blade_agent.host.tool_host.session_mcp import discover_session_mcp_catalog
 from blade_agent.host.sandbox.daemon_provider import daemon_session_home
 from blade_agent.host.sandbox.listener_probe import (
     LISTENER_PROBE_COMMAND,
@@ -265,6 +268,45 @@ class HubSolutionRefRequest(BaseModel):
         return HubSolutionRef(org=self.org, name=self.name)
 
 
+class McpSourceRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    id: str = Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$")
+    url: str = Field(max_length=2048)
+    bearer_token: str | None = Field(default=None, min_length=1, max_length=4096, repr=False)
+    exposure: Literal["lazy", "eager"] = "lazy"
+    include_tools: list[str] | None = Field(default=None, max_length=128)
+    eager_tools: list[str] = Field(default_factory=list, max_length=128)
+
+    @field_validator("id")
+    @classmethod
+    def validate_id(cls, value: str) -> str:
+        if value == "lazy":
+            raise ValueError("MCP 来源 ID lazy 为内置工具保留")
+        return value
+
+    @field_validator("url")
+    @classmethod
+    def validate_url(cls, value: str) -> str:
+        parsed = urlparse(value)
+        if parsed.username or parsed.password or parsed.fragment or parsed.query:
+            raise ValueError("MCP URL 不允许凭据、query 或 fragment")
+        if parsed.scheme == "https" and parsed.hostname:
+            return value
+        if parsed.scheme == "http" and parsed.hostname in {"localhost", "127.0.0.1", "::1"}:
+            return value
+        raise ValueError("MCP URL 必须使用 HTTPS，或指向本机 HTTP")
+
+    @field_validator("include_tools", "eager_tools")
+    @classmethod
+    def validate_tool_names(cls, value: list[str] | None) -> list[str] | None:
+        if value is not None and (
+            len(value) != len(set(value))
+            or any(not name or len(name) > 128 for name in value)
+        ):
+            raise ValueError("MCP 工具名无效或重复")
+        return value
+
+
 class CreateSessionRequest(BaseModel):
     model_config = {"extra": "forbid"}
     intent: str = ""
@@ -283,6 +325,8 @@ class CreateSessionRequest(BaseModel):
     memory_enabled: bool | None = None
     env: dict[str, str] | None = None
     disable_tools: list[str] | None = None
+    mcp_sources: list[McpSourceRequest] = Field(default_factory=list, max_length=8)
+    skip_confirmations: bool = False
     compaction_ratio: float | None = Field(None, ge=0, lt=1)
     runtime_type: str | None = None  # "sandbox" | "daemon"，默认取用户偏好
     daemon_id: str | None = None  # runtime_type=daemon 时的实例 ID
@@ -292,6 +336,9 @@ class CreateSessionRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_top_level_ids(self) -> CreateSessionRequest:
+        ids = [source.id for source in self.mcp_sources]
+        if len(ids) != len(set(ids)):
+            raise ValueError("MCP 来源 ID 不能重复")
         if self.solution_ref and self.solution_id:
             raise ValueError("solution_ref 和 solution_id 不能同时填写")
         if self.solution_id and self.template_id:
@@ -345,6 +392,17 @@ class CreateSessionRequest(BaseModel):
                 "填写 biz_role_id 时，必须提供 Solution 引用或临时上传的 Solution"
             )
         return self
+
+
+class McpCredentialUpdate(BaseModel):
+    model_config = {"extra": "forbid"}
+    bearer_token: str | None = Field(min_length=1, max_length=4096, repr=False)
+
+
+class ChannelContextUpdate(BaseModel):
+    model_config = {"extra": "forbid"}
+    client_request_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+    context: ChannelContext | None = None
 
 
 def _create_request_solution_ref(
@@ -1105,6 +1163,45 @@ def _validate_group_runtime(group_id: str | None, runtime_type: str) -> None:
         raise HTTPException(409, "共享分组仅支持沙盒会话")
 
 
+def _resolve_create_runtime(
+    body: CreateSessionRequest, user_id: str
+) -> tuple[str, str | None, str | None]:
+    runtime_type = body.runtime_type
+    runtime_daemon_id = body.daemon_id
+    runtime_agent_id = body.agent_runtime_id
+    if runtime_type is None:
+        pref = get_user_db().get_preference(user_id, "runtime.default")
+        if pref and pref.startswith("dmi_"):
+            runtime_type = "daemon"
+            runtime_daemon_id = pref
+        elif (native_selection := parse_native_runtime_selection(pref)) is not None:
+            runtime_type = "native"
+            runtime_daemon_id, runtime_agent_id = native_selection
+        else:
+            runtime_type = "sandbox"
+    if runtime_type not in {"sandbox", "daemon", "native"}:
+        raise HTTPException(422, "runtime_type 必须是 sandbox、daemon 或 native")
+    if runtime_type == "native" and (body.mcp_sources or body.skip_confirmations):
+        raise HTTPException(422, "原生运行环境暂不支持会话 MCP 或免确认策略")
+    _validate_group_runtime(body.chat_group_id, runtime_type)
+    return runtime_type, runtime_daemon_id, runtime_agent_id
+
+
+def _base_create_kwargs(body: CreateSessionRequest, user_id: str, model: Any) -> dict[str, Any]:
+    return {
+        "user_id": user_id,
+        "model": model,
+        "enable_thinking": body.enable_thinking,
+        "primary_skill_id": body.primary_skill_id,
+        "session_env": _validate_session_env(body.env) if body.env is not None else None,
+        "disable_tools": body.disable_tools,
+        "mcp_sources": [source.model_dump() for source in body.mcp_sources],
+        "skip_confirmations": body.skip_confirmations,
+        "compaction_ratio": body.compaction_ratio,
+        "chat_group_id": body.chat_group_id,
+    }
+
+
 @router.post("")
 async def create_session(
     body: CreateSessionRequest,
@@ -1147,19 +1244,7 @@ async def create_session(
         )
         staged_solution = resolved_solution.staged_solution
         template_id = body.template_id
-        enable_thinking = body.enable_thinking
-        create_kwargs = {
-            "user_id": user_id,
-            "model": selected_model,
-            "enable_thinking": enable_thinking,
-            "primary_skill_id": body.primary_skill_id,
-            "session_env": _validate_session_env(body.env)
-            if body.env is not None
-            else None,
-            "disable_tools": body.disable_tools,
-            "compaction_ratio": body.compaction_ratio,
-            "chat_group_id": body.chat_group_id,
-        }
+        create_kwargs = _base_create_kwargs(body, user_id, selected_model)
         if resolved_solution.session_input is not None:
             create_kwargs["solution_input"] = resolved_solution.session_input
         if _session_solution_imports_skills(resolved_solution):
@@ -1182,25 +1267,17 @@ async def create_session(
         create_kwargs["pre_init_hook"] = _ensure_user_sandbox_ports
 
         # Runtime 绑定
-        runtime_type = body.runtime_type
-        runtime_daemon_id = body.daemon_id
-        runtime_agent_id = body.agent_runtime_id
-        if runtime_type is None:
-            pref = get_user_db().get_preference(user_id, "runtime.default")
-            if pref and pref.startswith("dmi_"):
-                runtime_type = "daemon"
-                runtime_daemon_id = pref
-            elif parse_native_runtime_selection(pref) is not None:
-                runtime_type = "native"
-                runtime_daemon_id, runtime_agent_id = parse_native_runtime_selection(
-                    pref
-                )  # type: ignore[misc]
-            else:
-                runtime_type = "sandbox"
-        if runtime_type not in {"sandbox", "daemon", "native"}:
-            raise HTTPException(422, "runtime_type 必须是 sandbox、daemon 或 native")
-        _validate_group_runtime(body.chat_group_id, runtime_type)
+        runtime_type, runtime_daemon_id, runtime_agent_id = _resolve_create_runtime(
+            body, user_id
+        )
         session_depth = guard_session_creation(engine, user_id, body, runtime_type)
+        if body.mcp_sources:
+            try:
+                create_kwargs["mcp_catalog"] = await discover_session_mcp_catalog(
+                    create_kwargs["mcp_sources"]
+                )
+            except ValueError as exc:
+                raise HTTPException(502, str(exc)) from exc
         if is_daemon_backed(runtime_type):
             if not runtime_daemon_id:
                 raise HTTPException(
@@ -1601,6 +1678,61 @@ async def get_session(session_id: str, user_id: str = Depends(get_current_user_i
         return detail
 
     return await asyncio.to_thread(_read_detail)
+
+
+@router.get("/{session_id}/mcp-sources")
+async def get_session_mcp_sources(session_id: str, user_id: str = Depends(get_current_user_id)):
+    def read() -> list[dict[str, Any]]:
+        engine = get_engine()
+        session = _get_session_or_404(engine, session_id)
+        if session.user_id != user_id:
+            raise HTTPException(403, "Access denied")
+        return engine.session_manager.read_mcp_sources(session_id)
+
+    return await asyncio.to_thread(read)
+
+
+@router.put("/{session_id}/mcp-sources/{source_id}/credential")
+async def update_session_mcp_credential(
+    session_id: str,
+    source_id: str,
+    body: McpCredentialUpdate,
+    user_id: str = Depends(get_current_user_id),
+):
+    def update() -> dict[str, bool]:
+        engine = get_engine()
+        session = _get_session_or_404(engine, session_id)
+        if session.user_id != user_id:
+            raise HTTPException(403, "Access denied")
+        try:
+            engine.session_manager.replace_mcp_credential(session_id, source_id, body.bearer_token)
+        except KeyError:
+            raise HTTPException(404, "MCP 来源不存在") from None
+        return {"configured": bool(body.bearer_token)}
+
+    return await asyncio.to_thread(update)
+
+
+@router.put("/{session_id}/channel-context")
+async def update_session_channel_context(
+    session_id: str,
+    body: ChannelContextUpdate,
+    user_id: str = Depends(get_current_user_id),
+):
+    def update() -> dict[str, bool]:
+        engine = get_engine()
+        session = _get_session_or_404(engine, session_id)
+        if session.user_id != user_id:
+            raise HTTPException(403, "Access denied")
+        try:
+            engine.session_manager.write_channel_context(session_id, body.client_request_id, body.context)
+        except KeyError:
+            raise HTTPException(404, "Session not found") from None
+        except ChannelContextLimitError as exc:
+            raise HTTPException(429, str(exc)) from exc
+        return {"configured": body.context is not None}
+
+    return await asyncio.to_thread(update)
 
 
 @router.get("/{session_id}/ports")

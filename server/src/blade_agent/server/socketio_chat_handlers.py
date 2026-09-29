@@ -1486,7 +1486,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                             # "停止已经线性化"与"下一条启动"有确定的先后顺序。
                             try:
                                 if isinstance(queue_item_id, str):
-                                    get_session_message_queue().store.finish_claim(session_id, queue_item_id)
+                                    await get_session_message_queue().finish_claim(session_id, queue_item_id)
                             finally:
                                 await _handoff_to_queue(session_id, queue_run_id, run_terminal_status)
         reservation_ready: asyncio.Future[None] = asyncio.get_running_loop().create_future()

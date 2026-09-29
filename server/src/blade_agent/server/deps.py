@@ -24,6 +24,7 @@ from blade_agent.host.db import get_host_id
 from blade_agent.host.agent_biz_role import AgentBizRoleStore
 from blade_agent.host.deploy import DeployManager
 from blade_agent.host.sessions import PayloadLogStore
+from blade_agent.host.sessions.manager import SessionManager
 from blade_agent.host.memory import Mem0Client
 from blade_agent.host.sandbox._docker_appmirrord import (
     configure_appmirrord_token_dir,
@@ -67,6 +68,7 @@ from .session_service_routes import (
     current_service_url_from_env,
 )
 from .session_message_queue import (
+    QueueRequestContext,
     SessionMessageQueueService,
     SessionMessageQueueStore,
 )
@@ -96,6 +98,23 @@ if TYPE_CHECKING:
     from .search_index_runtime import SearchIndexRuntime
 
 logger = logging.getLogger(__name__)
+
+
+class _SessionRequestContext(QueueRequestContext):
+    def __init__(self, manager: SessionManager) -> None:
+        self._manager = manager
+
+    async def mark_queued(self, session_id: str, request_id: str) -> None:
+        await asyncio.to_thread(self._manager.mark_channel_context_queued, session_id, request_id)
+
+    async def exists(self, session_id: str, request_id: str) -> bool:
+        return await asyncio.to_thread(
+            lambda: self._manager.read_channel_context(session_id, request_id) is not None
+        )
+
+    async def clear(self, session_id: str, request_id: str) -> None:
+        await asyncio.to_thread(self._manager.write_channel_context, session_id, request_id, None)
+
 
 _DEFAULT_LOOPBACK_API_URL = "http://127.0.0.1:8020"
 
@@ -525,7 +544,8 @@ def init_deps(
     session_service_route_store = SessionServiceRouteStore(workspace / ".sessions.db")
     room_subscription_registry = RoomSubscriptionRegistry(workspace / ".sessions.db")
     session_message_queue = SessionMessageQueueService(
-        SessionMessageQueueStore(workspace / ".sessions.db")
+        SessionMessageQueueStore(workspace / ".sessions.db"),
+        request_context=_SessionRequestContext(engine.session_manager),
     )
     _engine = engine
     _user_db = user_db

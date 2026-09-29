@@ -120,6 +120,9 @@ export interface CreateSessionRequest {
   memory_enabled?: boolean | null
   env?: Record<string, string>
   disable_tools?: string[] | null
+  mcp_sources?: McpSourceConfig[]
+  /** 此会话的所有普通轮次直接执行工具，不弹审批。 */
+  skip_confirmations?: boolean
   session_solution_asset_id?: string | null
   compaction_ratio?: number | null
   runtime_type?: "sandbox" | "daemon" | "native" | null
@@ -127,6 +130,15 @@ export interface CreateSessionRequest {
   /** runtime_type 为 "native" 时必填：daemon 上要用哪个原生智能体（如 rt_codex）。 */
   agent_runtime_id?: string | null
   chat_group_id?: string | null
+}
+
+export interface McpSourceConfig {
+  id: string
+  url: string
+  bearer_token?: string | null
+  exposure?: "lazy" | "eager"
+  include_tools?: string[] | null
+  eager_tools?: string[]
 }
 
 export interface CheckpointNode {
@@ -377,6 +389,8 @@ function toCreateSessionPayload(request: CreateSessionRequest) {
     primary_skill_id: request.primary_skill_id ?? null,
     env: request.env,
     disable_tools: request.disable_tools ?? null,
+    mcp_sources: request.mcp_sources,
+    skip_confirmations: request.skip_confirmations,
     session_solution_asset_id: request.session_solution_asset_id ?? null,
     solution_snapshot_session_id: request.solution_snapshot_session_id ?? null,
     compaction_ratio: request.compaction_ratio ?? null,

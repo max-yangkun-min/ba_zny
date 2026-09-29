@@ -45,6 +45,17 @@ class CreateSessionPayload(TypedDict, total=False):
     software_factory_id: int
     memory_enabled: bool
     env: dict[str, str]
+    mcp_sources: list[McpSourcePayload]
+    skip_confirmations: bool
+
+
+class McpSourcePayload(TypedDict):
+    id: str
+    url: str
+    bearer_token: NotRequired[str | None]
+    exposure: NotRequired[Literal["lazy", "eager"]]
+    include_tools: NotRequired[list[str] | None]
+    eager_tools: NotRequired[list[str]]
 
 
 class SessionSkillFilePayload(TypedDict):

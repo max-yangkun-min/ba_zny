@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import inspect
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, cast
 
+from blade_agent.core.protocols.tool_host import ToolRegistry as RuntimeToolRegistry
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
 from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
+from .registry import MutableLoopToolRegistry
 
 if TYPE_CHECKING:
     from .registry import ToolRegistry
@@ -129,14 +131,24 @@ class ForkToolProvider:
         if source_registry is None:
             return None
         include, exclude = self._child_registry_scope(source_registry)
-        return source_registry.subset(
+        child_registry = source_registry.subset(
             include_providers=include,
             exclude_tools=exclude,
         )
+        if isinstance(source_registry, MutableLoopToolRegistry) and isinstance(child_registry, MutableLoopToolRegistry):
+            mcp_entries = [
+                entry for entry in source_registry.dynamic_tool_entries()
+                if entry.runtime_name.startswith("mcp_")
+                and entry.runtime_name not in exclude
+                and (self._include_providers is None
+                     or (include is not None and entry.runtime_name.partition(":")[0] in include))
+            ]
+            child_registry.load_dynamic_tools(mcp_entries)
+        return cast("ToolRegistry", child_registry)
 
     def _child_registry_scope(
         self,
-        source_registry: ToolRegistry,
+        source_registry: ToolRegistry | RuntimeToolRegistry,
     ) -> tuple[set[str] | None, set[str]]:
         include = (
             set(source_registry.provider_names())
