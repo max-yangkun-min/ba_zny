@@ -21,6 +21,12 @@ import (
 func NewRunnerConsumer(db *sql.DB, workspace string, postgres bool) consumer.Consumer {
 	c := consumer.Consumer{DB: db, Workspace: workspace, Postgres: postgres}
 	c.ApplyTx = func(ctx context.Context, tx *sql.Tx, sid string, entry sessions.Entry) error {
+		if entry.Kind == "run_start" && sessions.BusinessRunStatus(entry) != "" {
+			// Match SessionIndex.update_status: a new business run invalidates
+			// the prior answer even if its own followup later fails or is empty.
+			_, err := tx.ExecContext(ctx, `UPDATE sessions SET feedback_eligible_entry_id=NULL WHERE id=`+sqlBind(postgres, 1), sid)
+			return err
+		}
 		if entry.Kind != "rewind_marker" && entry.Kind != "run_end" {
 			return nil
 		}

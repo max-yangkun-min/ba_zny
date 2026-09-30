@@ -158,6 +158,89 @@ func TestRunnerFinalizationKeepsSourceAndCommitsMemoryOnce(t *testing.T) {
 	}
 }
 
+func TestRunnerStartClearsPriorFeedback(t *testing.T) {
+	for _, pg := range []bool{false, true} {
+		for _, outcome := range []string{"empty-followup", "failed-followup", "manual-compaction"} {
+			t.Run(fmt.Sprintf("pg=%v/%s", pg, outcome), func(t *testing.T) {
+				c, writes := finalizationFixtureDB(t, pg)
+				ctx := context.Background()
+				appendFinalizationRun(t, c, "r1", true)
+				if err := c.Consume(ctx, "s1"); err != nil {
+					t.Fatal(err)
+				}
+				f := NewRunnerFinalizer(c, writes, func(context.Context, consumer.Finalization) (consumer.FinalizationResult, error) {
+					return consumer.FinalizationResult{Data: json.RawMessage(`{"assistant_entry_id":"r1-assistant","feedback_eligible":true}`)}, nil
+				})
+				if err := f.Process(ctx, "s1", "r1"); err != nil {
+					t.Fatal(err)
+				}
+				assertState := func(wantStatus string, wantFeedback bool) {
+					t.Helper()
+					var status string
+					var feedback sql.NullString
+					if err := c.DB.QueryRow(`SELECT status,feedback_eligible_entry_id FROM sessions WHERE id='s1'`).Scan(&status, &feedback); err != nil {
+						t.Fatal(err)
+					}
+					if status != wantStatus || feedback.Valid != wantFeedback || (feedback.Valid && feedback.String != "r1-assistant") {
+						t.Fatalf("status=%s feedback=%+v want=%s/%v", status, feedback, wantStatus, wantFeedback)
+					}
+				}
+				assertState("completed", true)
+				compaction := outcome == "manual-compaction"
+				spec := json.RawMessage(`{"branch_tip":"r1-assistant"}`)
+				if compaction {
+					spec = json.RawMessage(`{"branch_tip":"r1-assistant","start_reason":"manual-compaction"}`)
+				}
+				w, err := sessions.OpenWriter(c.Workspace, "s1", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer w.Close()
+				start, _ := sessions.RunStartEntry("r2", spec)
+				if _, err = w.Append(ctx, start); err != nil {
+					t.Fatal(err)
+				}
+				if err = c.Consume(ctx, "s1"); err != nil {
+					t.Fatal(err)
+				}
+				if compaction {
+					assertState("completed", true)
+				} else {
+					assertState("running", false)
+					if _, err = w.Append(ctx, sessions.Entry{Kind: "message", ID: "r2-assistant", ParentID: "r1-assistant", Message: json.RawMessage(`{"role":"assistant","content":"new answer"}`)}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				end, _ := sessions.RunEndEntry("r2", sessions.RunOutcome{Status: "completed", CompactionRun: compaction})
+				if _, err = w.Append(ctx, end); err != nil {
+					t.Fatal(err)
+				}
+				w.Close()
+				if err = c.Consume(ctx, "s1"); err != nil {
+					t.Fatal(err)
+				}
+				assertState("completed", compaction)
+				f = NewRunnerFinalizer(c, writes, func(context.Context, consumer.Finalization) (consumer.FinalizationResult, error) {
+					if outcome == "failed-followup" {
+						return consumer.FinalizationResult{}, errors.New("followup unavailable")
+					}
+					return consumer.FinalizationResult{}, nil
+				})
+				if err = f.Process(ctx, "s1", "r2"); (err != nil) != (outcome == "failed-followup") {
+					t.Fatalf("finalization error=%v", err)
+				}
+				assertState("completed", compaction)
+				// Repeated consumption cannot restore old feedback or clear a
+				// completed answer's eligibility after manual compaction.
+				if err = c.Consume(ctx, "s1"); err != nil {
+					t.Fatal(err)
+				}
+				assertState("completed", compaction)
+			})
+		}
+	}
+}
+
 func TestRunnerFinalizationSkipsAbandonedBranch(t *testing.T) {
 	c, writes := finalizationFixture(t)
 	ctx := context.Background()
