@@ -5,10 +5,12 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any
 
-from blade_agent.core.events import EventHandler
+from blade_agent.core.events import EventHandler, emit
 
+from ._async_io import run_async_cancellation_safe
 from .runner_port import RunResult, UNSET
 
 if TYPE_CHECKING:
@@ -85,7 +87,7 @@ class ChatService:
             runtime_env=runtime_env, run_owner=run_owner, run_id=run_id, run_timeout=run_timeout,
         )
 
-    def emit_partner_skill_installed(
+    async def emit_partner_skill_installed(
         self,
         session_id: str,
         *,
@@ -93,9 +95,20 @@ class ChatService:
         file_count: int,
     ) -> None:
         from .orchestrator.chat_history import _emit_and_persist_tool_bridge
-        history = self._engine.session_manager.history_store(session_id)
-        _emit_and_persist_tool_bridge(
-            {"tool_call_id": ""}, [{"action": "installSkill", "payload": {"name": name, "file_count": file_count}}],
-            history_store=history, current_branch_tip_ref=[history.active_branch],
-            session_id=session_id, event_handler=self._engine._event_handler,
-        )
+
+        def persist() -> list[dict[str, Any]]:
+            history = self._engine.session_manager.history_store(session_id)
+            return _emit_and_persist_tool_bridge(
+                {"tool_call_id": ""}, [{"action": "installSkill", "payload": {"name": name, "file_count": file_count}}],
+                history_store=history, current_branch_tip_ref=[history.active_branch],
+                session_id=session_id, event_handler=None,
+            )
+
+        async def publish() -> None:
+            deliveries = await asyncio.to_thread(persist)
+            for delivery in deliveries:
+                emit(self._engine._event_handler, "loop:tool_bridge", session_id, **delivery)
+
+        # Drain a started write and emit its receipt on this loop before allowing
+        # producer cancellation to escape. Never restart the persistence call.
+        await run_async_cancellation_safe(publish())

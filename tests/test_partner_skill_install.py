@@ -7,7 +7,9 @@ import shutil
 import threading
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
+import httpx
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
@@ -326,6 +328,162 @@ def test_install_skill_api_writes_files_and_persists_tool_bridge(tmp_path: Path)
         "action": "installSkill",
         "payload": {"name": "partner/demo", "file_count": 2},
     }
+
+
+@pytest.fixture
+def strict_runner_history(monkeypatch):
+    """Keep the real sync RPC/event-loop guard; mock only the HTTP service."""
+    from blade_agent.server import runner_client
+
+    clients = []
+
+    def bind(engine):
+        manager = engine.session_manager
+        local_writer = manager._history_writer
+        assert local_writer is not None
+        state = SimpleNamespace(
+            events=[], reads=[], writes=[], requests=[], record=None, fail=False,
+            started=threading.Event(), release=threading.Event(), block=False,
+        )
+
+        def respond(request):
+            assert request.url.path == "/api/internal/runner/history/write"
+            assert request.headers["Authorization"] == "Bearer " + "11" * 32
+            state.requests.append(request)
+            state.started.set()
+            if state.block:
+                assert state.release.wait(timeout=5)
+            if state.fail:
+                return httpx.Response(503, json={"detail": "unavailable"})
+            payload = json.loads(request.content)
+            payload["write"]["record"]["id"] = "runner-delivery"
+            receipt = local_writer(payload.pop("session_id"), "write", payload)
+            state.record = receipt["record"]
+            state.writes.append(threading.get_ident())
+            return httpx.Response(200, json=receipt)
+
+        monkeypatch.setattr(runner_client.service_auth, "_load_or_create_key", lambda: bytes.fromhex("11" * 32))
+        monkeypatch.setattr(runner_client, "internal_client", lambda **kwargs: httpx.Client(
+            transport=httpx.MockTransport(respond), trust_env=False, **kwargs,
+        ))
+        remote = runner_client.RunnerInternalClient()
+        clients.append(remote)
+        manager.set_history_writer(lambda sid, op, payload: remote.request_sync(
+            "history/" + op, {"session_id": sid, **payload}, timeout=None,
+        ))
+        get_history = manager.history_store
+
+        def observe_history(sid):
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                on_loop = False
+            else:
+                on_loop = True
+            state.reads.append((threading.get_ident(), on_loop))
+            return get_history(sid)
+
+        monkeypatch.setattr(manager, "history_store", observe_history)
+
+        class Handler:
+            def on_event(self, event):
+                assert asyncio.get_running_loop().is_running()
+                assert state.record is not None, "event preceded the durable receipt"
+                state.events.append((threading.get_ident(), event))
+
+        monkeypatch.setattr(engine, "_event_handler", Handler())
+        return state
+
+    yield bind
+    for client in clients:
+        asyncio.run(client.close())
+
+
+@pytest.mark.parametrize("route", ["skills:upload", "skills/install"])
+def test_skill_upload_uses_strict_runner_writer_and_emits_after_receipt(
+    tmp_path, strict_runner_history, route,
+):
+    client = _make_client(tmp_path)
+    engine = get_engine()
+    user_id, username = _create_user()
+    sid = engine.create_session("strict history upload", user_id=user_id)
+    state = strict_runner_history(engine)
+
+    response = client.post(
+        f"/api/sessions/{sid}/{route}", headers=_auth(user_id, username),
+        json=_request().model_dump(),
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["name"] == "partner/demo"
+    assert Path(response.json()["skill_dir"], "SKILL.md").is_file()
+    assert len(state.requests) == len(state.writes) == len(state.events) == 1
+    event_thread, event = state.events[0]
+    assert all(not on_loop and thread != event_thread for thread, on_loop in state.reads)
+    assert state.writes[0] != event_thread
+    assert event.type == "loop:tool_bridge"
+    assert event.session_id == sid
+    assert event.payload == {
+        "loop_name": "root", "delivery_id": "runner-delivery", **state.record["data"],
+    }
+    [message] = engine.get_messages(sid)
+    assert message["kind"] == "tool_bridge"
+    assert message["id"] == event.payload["delivery_id"]
+    assert message["data"] == state.record["data"]
+
+
+def test_skill_upload_does_not_emit_success_when_runner_write_fails(tmp_path, strict_runner_history):
+    client = _make_client(tmp_path)
+    engine = get_engine()
+    user_id, username = _create_user()
+    sid = engine.create_session("failed history upload", user_id=user_id)
+    state = strict_runner_history(engine)
+    state.fail = True
+
+    with pytest.raises(httpx.HTTPStatusError):
+        client.post(
+            f"/api/sessions/{sid}/skills:upload", headers=_auth(user_id, username),
+            json=_request().model_dump(),
+        )
+    assert not state.events
+    assert state.record is None
+
+
+@pytest.mark.asyncio
+async def test_skill_upload_cancel_drains_write_and_emits_receipt_once(tmp_path, strict_runner_history):
+    from blade_agent.server.routes.skills import _upload_session_skill
+
+    await asyncio.to_thread(_make_client, tmp_path)
+    engine = get_engine()
+    user_id, _username = await asyncio.to_thread(_create_user)
+    sid = await asyncio.to_thread(engine.create_session, "cancelled upload", user_id=user_id)
+    state = strict_runner_history(engine)
+    state.block = True
+    owner_thread = threading.get_ident()
+    task = asyncio.create_task(_upload_session_skill(sid, _request(), user_id, engine))
+    try:
+        assert await asyncio.to_thread(state.started.wait, 3)
+        task.cancel()
+        await asyncio.sleep(0)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done(), "producer left before the durable write finished"
+        assert not state.events
+        assert state.record is None
+        state.release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        state.release.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+    assert len(state.requests) == len(state.writes) == len(state.events) == 1
+    event_thread, event = state.events[0]
+    assert event_thread == owner_thread
+    assert state.writes[0] != owner_thread
+    assert event.payload["delivery_id"] == state.record["id"] == "runner-delivery"
+    messages = await asyncio.to_thread(engine.get_messages, sid)
+    assert [message["id"] for message in messages] == ["runner-delivery"]
 
 
 def test_upload_skill_api_appears_in_session_skill_list(tmp_path: Path) -> None:

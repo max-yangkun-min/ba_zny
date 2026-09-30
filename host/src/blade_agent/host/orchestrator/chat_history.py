@@ -173,7 +173,9 @@ def _emit_and_persist_tool_bridge(
     session_id: str,
     event_handler: EventHandler | None,
     loop_name: str = "root",
-) -> None:
+) -> list[dict[str, Any]]:
+    """Return durable deliveries so async callers can emit on their own loop."""
+    deliveries = []
     tool_call_id = str(entry.get("tool_call_id") or "")
     for bridge in bridges:
         bridge_entry = {
@@ -189,15 +191,16 @@ def _emit_and_persist_tool_bridge(
             },
             current_branch_tip_ref=current_branch_tip_ref,
         )
+        delivery = {"loop_name": loop_name, "delivery_id": delivery_id, **bridge_entry}
+        deliveries.append(delivery)
         if event_handler is not None:
             emit(
                 event_handler,
                 "loop:tool_bridge",
                 session_id,
-                loop_name=loop_name,
-                delivery_id=delivery_id,
-                **bridge_entry,
+                **delivery,
             )
+    return deliveries
 
 
 def _persist_runtime_entry(
