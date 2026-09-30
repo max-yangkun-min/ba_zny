@@ -1275,7 +1275,9 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 				for next := callIndex; next < len(answer.ToolCalls) && spec.ToolNames[answer.ToolCalls[next].Function.Name] == "fork:Agent"; next++ {
 					childCall := answer.ToolCalls[next]
 					if failure, invalid := argumentFailures[childCall.ID]; invalid {
+						childMu.Lock()
 						childResults[childCall.ID] = failure
+						childMu.Unlock()
 						continue
 					}
 					children.Add(1)

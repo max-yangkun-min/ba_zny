@@ -846,6 +846,67 @@ func TestParallelChildrenShareOrderedHistory(t *testing.T) {
 	}
 }
 
+func TestAdjacentForksKeepValidChildAndInvalidArguments(t *testing.T) {
+	for _, test := range []struct{ name, arguments string }{
+		{"malformed-json", `{"prompt":]}`},
+		{"non-object", `[]`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			engine, queue, workspace, _ := childRunFixture(t, false)
+			model := &orderedParentModel{calls: []llm.ToolCall{
+				orderedToolCall("valid-child", "Agent", `{"description":"research","prompt":"find it"}`),
+				orderedToolCall("invalid-child", "Agent", test.arguments),
+			}}
+			engine.Model = model
+			claim := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "r1", Kind: "start"})
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			// The valid fork starts a goroutine before the parent rejects the
+			// next fork. Both result writes must use the same mutex; Wait only
+			// orders the later reads, not these two writes, even on a fast run.
+			if err := engine.Run(ctx, claim); err != nil {
+				t.Fatal(err)
+			}
+			entries, err := sessions.Read(filepath.Join(workspace, "s1", ".blade", "history", "session.jsonl"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			started, ended := 0, 0
+			type toolMessage struct {
+				Role       string `json:"role"`
+				ToolCallID string `json:"tool_call_id"`
+				Content    string `json:"content"`
+				IsError    bool   `json:"_error"`
+			}
+			var results []toolMessage
+			for _, entry := range entries {
+				if entry.Kind == "loop_started" {
+					started++
+				}
+				if entry.Kind == "loop_ended" {
+					ended++
+				}
+				if entry.Kind == "message" && entry.LoopName == "root" {
+					var message toolMessage
+					if err := json.Unmarshal(entry.Message, &message); err != nil {
+						t.Fatal(err)
+					}
+					if message.Role == "tool" {
+						results = append(results, message)
+					}
+				}
+			}
+			if started != 1 || ended != 1 || model.chatCalls != 3 {
+				t.Fatalf("only the valid child should execute: started=%d ended=%d model calls=%d", started, ended, model.chatCalls)
+			}
+			if len(results) != 2 || results[0].ToolCallID != "valid-child" || results[0].Content != "done" || results[0].IsError ||
+				results[1].ToolCallID != "invalid-child" || !results[1].IsError || !strings.Contains(results[1].Content, "Invalid arguments for tool 'Agent'") {
+				t.Fatalf("fork results must remain paired and ordered: %+v", results)
+			}
+		})
+	}
+}
+
 func TestForksAfterOtherToolsSeeEarlierResults(t *testing.T) {
 	engine, queue, workspace, model := childRunFixture(t, false)
 	model.mixed = true
