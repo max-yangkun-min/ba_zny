@@ -82,6 +82,7 @@ jobs:
               - 'uv.lock'
               - '.githooks/pre-commit'
               - '.github/workflows/app-image-release.yml'
+              - '.github/workflows/dev-image-release.yml'
               - '.github/workflows/ci.yml'
               - 'local_check.sh'
             web:
@@ -89,6 +90,7 @@ jobs:
               - 'browser-extension/tests/release-version.test.mjs'
               - 'browser-extension/manifest.json'
               - '.github/workflows/app-image-release.yml'
+              - '.github/workflows/dev-image-release.yml'
               - '.github/actions/private-go/**'
               - 'cicd/github-known-hosts'
               - 'configs/**'
