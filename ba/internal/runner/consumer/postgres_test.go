@@ -48,6 +48,9 @@ func pgFixture(t *testing.T) Consumer {
 	if err = os.MkdirAll(filepath.Join(c.Workspace, "s1", ".blade", "history"), 0700); err != nil {
 		t.Fatal(err)
 	}
+	if err = os.MkdirAll(filepath.Join(c.Workspace, "s1", "workspace"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	if err = c.EnsureSchema(context.Background()); err != nil {
 		t.Fatal(err)
 	}

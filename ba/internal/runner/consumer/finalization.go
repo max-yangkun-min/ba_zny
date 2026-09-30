@@ -16,6 +16,7 @@ import (
 type Finalization struct {
 	SessionID string           `json:"session_id"`
 	RunID     string           `json:"run_id"`
+	Task      string           `json:"task,omitempty"`
 	BranchTip string           `json:"branch_tip"`
 	RunEnd    sessions.Entry   `json:"run_end"`
 	Entries   []sessions.Entry `json:"entries"`
@@ -120,8 +121,9 @@ func (c Consumer) pruneFinalizations(ctx context.Context, tx *sql.Tx, sid string
 // Record command IDs are deterministic so a crash between log/Redis and SQL
 // commit cannot append a second copy. Empty results are also persisted.
 type FinalizationResult struct {
-	Records []sessions.Entry `json:"records,omitempty"`
-	Data    json.RawMessage  `json:"data,omitempty"`
+	Records  []sessions.Entry `json:"records,omitempty"`
+	NextTask string           `json:"next_task,omitempty"`
+	Data     json.RawMessage  `json:"data,omitempty"`
 }
 
 type Finalizer struct {
@@ -129,6 +131,7 @@ type Finalizer struct {
 	Writes   runner.HistoryWrites
 	Generate func(context.Context, Finalization) (FinalizationResult, error)
 	ApplyTx  func(context.Context, *sql.Tx, Finalization, FinalizationResult) error
+	Filter   func(context.Context, Finalization, FinalizationResult) (FinalizationResult, error)
 }
 
 // Process handles a single job. PG row locks serialize competing workers.
@@ -138,79 +141,121 @@ func (f Finalizer) Process(ctx context.Context, sid, runID string) error {
 	if f.Generate == nil || f.ApplyTx == nil {
 		return errors.New("finalization generator and business transaction are required")
 	}
-	for {
-		tx, err := f.DB.BeginTx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		// Follow the consumer's lock order: progress before business/job rows.
-		// This also serializes truncation with finalization for this session.
-		if f.Postgres {
-			var seq int64
-			if err = tx.QueryRowContext(ctx, `SELECT log_seq FROM session_event_progress WHERE session_id=$1 FOR UPDATE`, sid).Scan(&seq); err != nil {
-				tx.Rollback()
-				return err
-			}
-		}
-		query := `SELECT payload,result FROM session_pending_finalization WHERE session_id=` + f.bind(1) + ` AND run_id=` + f.bind(2)
-		if f.Postgres {
-			query += ` FOR UPDATE`
-		}
-		var payload, result string
-		if err = tx.QueryRowContext(ctx, query, sid, runID).Scan(&payload, &result); err != nil {
-			tx.Rollback()
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil
-			}
-			return err
-		}
-		var job Finalization
-		if err = json.Unmarshal([]byte(payload), &job); err != nil {
-			tx.Rollback()
-			return err
-		}
-		var output FinalizationResult
-		if result == "" {
-			output, err = f.Generate(ctx, job)
-			if err == nil {
-				var data []byte
-				data, err = json.Marshal(output)
-				if err == nil {
-					_, err = tx.ExecContext(ctx, `UPDATE session_pending_finalization SET result=`+f.bind(1)+` WHERE session_id=`+f.bind(2)+` AND run_id=`+f.bind(3), string(data), sid, runID)
-				}
-			}
-			if err != nil {
-				tx.Rollback()
-				return err
-			}
-			if err = tx.Commit(); err != nil {
-				return err
-			}
-			continue
-		}
-		if err = json.Unmarshal([]byte(result), &output); err != nil {
-			tx.Rollback()
-			return err
-		}
-		// The R2 writer validates source run and branch under the session lock.
-		for i, record := range output.Records {
-			_, err = f.Writes.Submit(ctx, sid, fmt.Sprintf("finalize:%s:%d", runID, i), "AppendRecord", runner.HistoryWrite{Record: record, RunID: runID, BranchTip: &job.BranchTip})
-			if err != nil {
-				break
-			}
-		}
-		if err == nil {
-			err = f.ApplyTx(ctx, tx, job, output)
-		}
-		if err == nil {
-			_, err = tx.ExecContext(ctx, `DELETE FROM session_pending_finalization WHERE session_id=`+f.bind(1)+` AND run_id=`+f.bind(2), sid, runID)
-		}
-		if err != nil {
-			tx.Rollback()
-			return err
-		}
-		return tx.Commit()
+	if err := f.generateResult(ctx, sid, runID); err != nil {
+		return err
 	}
+	tx, err := f.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Only the effects phase locks progress. A slow model must not block normal
+	// run_start/run_end consumption. Lock order matches the consumer.
+	if f.Postgres {
+		var seq int64
+		if err = tx.QueryRowContext(ctx, `SELECT log_seq FROM session_event_progress WHERE session_id=$1 FOR UPDATE`, sid).Scan(&seq); err != nil {
+			return err
+		}
+	}
+	job, output, found, err := f.readJob(ctx, tx, sid, runID)
+	if err != nil || !found {
+		return err
+	}
+	// Another worker can advance follow-up to the memory phase between our
+	// generation and effect transactions. Leave the new ungenerated phase alone.
+	var saved string
+	if err = tx.QueryRowContext(ctx, `SELECT result FROM session_pending_finalization WHERE session_id=`+f.bind(1)+` AND run_id=`+f.bind(2), sid, runID).Scan(&saved); err != nil {
+		return err
+	}
+	if saved == "" {
+		return nil
+	}
+	if f.Filter != nil {
+		output, err = f.Filter(ctx, job, output)
+		if err != nil {
+			return err
+		}
+	}
+	for i, record := range output.Records {
+		_, err = f.Writes.Submit(ctx, sid, fmt.Sprintf("finalize:%s:%s:%d", runID, job.Task, i), "AppendRecord", runner.HistoryWrite{Record: record, RunID: runID, BranchTip: &job.BranchTip})
+		if err != nil {
+			return err
+		}
+	}
+	if err = f.ApplyTx(ctx, tx, job, output); err != nil {
+		return err
+	}
+	if output.NextTask == "memory" && job.Task != "memory" {
+		job.Task = "memory"
+		next, err := json.Marshal(job)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE session_pending_finalization SET payload=`+f.bind(1)+`,result='' WHERE session_id=`+f.bind(2)+` AND run_id=`+f.bind(3), string(next), sid, runID)
+		if err != nil {
+			return err
+		}
+	} else {
+		if _, err = tx.ExecContext(ctx, `DELETE FROM session_pending_finalization WHERE session_id=`+f.bind(1)+` AND run_id=`+f.bind(2), sid, runID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (f Finalizer) readJob(ctx context.Context, tx *sql.Tx, sid, runID string) (Finalization, FinalizationResult, bool, error) {
+	query := `SELECT payload,result FROM session_pending_finalization WHERE session_id=` + f.bind(1) + ` AND run_id=` + f.bind(2)
+	if f.Postgres {
+		query += ` FOR UPDATE`
+	}
+	var payload, result string
+	var job Finalization
+	var output FinalizationResult
+	err := tx.QueryRowContext(ctx, query, sid, runID).Scan(&payload, &result)
+	if errors.Is(err, sql.ErrNoRows) {
+		return job, output, false, nil
+	}
+	if err != nil {
+		return job, output, false, err
+	}
+	if err = json.Unmarshal([]byte(payload), &job); err != nil {
+		return job, output, false, err
+	}
+	if result != "" {
+		err = json.Unmarshal([]byte(result), &output)
+	}
+	return job, output, true, err
+}
+
+func (f Finalizer) generateResult(ctx context.Context, sid, runID string) error {
+	tx, err := f.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	job, _, found, err := f.readJob(ctx, tx, sid, runID)
+	if err != nil || !found {
+		return err
+	}
+	var result string
+	if err = tx.QueryRowContext(ctx, `SELECT result FROM session_pending_finalization WHERE session_id=`+f.bind(1)+` AND run_id=`+f.bind(2), sid, runID).Scan(&result); err != nil {
+		return err
+	}
+	if result != "" {
+		return nil
+	}
+	output, err := f.Generate(ctx, job)
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(output)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE session_pending_finalization SET result=`+f.bind(1)+` WHERE session_id=`+f.bind(2)+` AND run_id=`+f.bind(3), string(data), sid, runID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // Drain is an explicit daemon-only startup/periodic unit, never auto-started.
