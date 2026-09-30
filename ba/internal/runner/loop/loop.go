@@ -349,6 +349,17 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		return err
 	}
 	started = true
+	history, err := sessions.ReadRootHistoryAt(e.Workspace, lookup.SessionID)
+	if err != nil {
+		return err
+	}
+	explicitTip := claim.Request.Input != nil && claim.Request.Input.BranchTip != ""
+	if claim.Request.NotificationID != "" || (!resuming && !explicitTip) {
+		// GetRunSpec froze the tip before StartClaim drained queued writes or
+		// appended a background completion. Without an explicit tip from the
+		// caller, the freshly read log tip is the active branch for every path.
+		spec.BranchTip = history.ActiveBranch
+	}
 	if needsTools && !resuming {
 		tool, err = e.NewTools(ctx, spec, credentials, env)
 		if err != nil {
@@ -450,10 +461,6 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 	}
 	hookRunner := hooks.New(hookConfigs, hookExecutor)
 	workCtx = context.WithValue(workCtx, hookConfigKey{}, hookConfigs)
-	history, err := sessions.ReadRootHistoryAt(e.Workspace, lookup.SessionID)
-	if err != nil {
-		return err
-	}
 	chatInput := claim.Request.Input
 	if resuming {
 		chatInput = nil
@@ -501,13 +508,6 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			runStatus = "waiting_for_input"
 		}
 		return err
-	}
-	explicitTip := claim.Request.Input != nil && claim.Request.Input.BranchTip != ""
-	if claim.Request.NotificationID != "" || (!resuming && !childContinuation && !explicitTip) {
-		// GetRunSpec froze the tip before StartClaim drained queued writes or
-		// appended a background completion. Without an explicit tip from the
-		// caller, the freshly read log tip is the active branch.
-		spec.BranchTip = history.ActiveBranch
 	}
 	if spec.BranchTip != "" {
 		history.ActiveBranch = spec.BranchTip
