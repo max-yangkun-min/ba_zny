@@ -5,8 +5,74 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strings"
 	"testing"
 )
+
+func TestRunnerLogCommandsKeepHistoryIdentityAndOwnerScope(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		data := `{"kind":"tool_bridge","id":"old-command","log_seq":1,"loop_name":"root","data":{"tool_call_id":"","bridge":{"action":"installSkill","payload":{"name":"partner/old","file_count":1}}}}
+{"kind":"tool_bridge","id":"new-command","parent_id":"old-command","log_seq":2,"loop_name":"root","data":{"tool_call_id":"","bridge":{"action":"installSkill","payload":{"name":"partner/new","file_count":2}}}}
+`
+		if legacy {
+			data = strings.ReplaceAll(strings.ReplaceAll(data, `"log_seq":1,`, ""), `"log_seq":2,`, "")
+		}
+		workspace, _ := replayFile(t, data)
+		mux := http.NewServeMux()
+		RegisterRunnerLogHandlers(mux, workspace)
+		read := func(id string, owner bool, mode string, after uint64) []map[string]any {
+			t.Helper()
+			body, _ := json.Marshal(map[string]any{"session_id": "s1", "subscription_id": id,
+				"include_context": owner, "mode": mode, "after_log_seq": after})
+			response := httptest.NewRecorder()
+			mux.ServeHTTP(response, httptest.NewRequest("POST", "/api/internal/runner/log-read", bytes.NewReader(body)))
+			if response.Code != 200 {
+				t.Fatal(response.Body.String())
+			}
+			var result struct {
+				Records []map[string]any `json:"records"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			return result.Records
+		}
+		initial := read("owner-initial-0001", true, "full", 0)
+		if len(initial) != 2 {
+			t.Fatalf("legacy=%v records=%v", legacy, initial)
+		}
+		for i, id := range []string{"old-command", "new-command"} {
+			events := initial[i]["events"].([]any)
+			if len(events) != 1 {
+				t.Fatalf("legacy=%v command events=%v", legacy, events)
+			}
+			event := events[0].(map[string]any)
+			if event["type"] != "loop:tool_bridge" || event["payload"].(map[string]any)["delivery_id"] != id {
+				t.Fatalf("command identity changed: %v", event)
+			}
+		}
+		if got := read("owner-reconnect-01", true, "full", 1); !reflect.DeepEqual(got, initial[1:]) {
+			t.Fatalf("reconnect did not preserve the suffix: %v", got)
+		}
+		if got := read("owner-initial-0001", true, "full", 2); len(got) != 0 {
+			t.Fatalf("cursor repeated commands: %v", got)
+		}
+		for _, scope := range []struct {
+			id    string
+			owner bool
+			mode  string
+		}{
+			{"viewer-subscribe", false, "full"}, {"owner-status-0001", true, "status"},
+		} {
+			for _, record := range read(scope.id, scope.owner, scope.mode, 0) {
+				if len(record["events"].([]any)) != 0 {
+					t.Fatalf("command escaped owner full scope: %v", record)
+				}
+			}
+		}
+	}
+}
 
 func TestRunnerLogHandlersScopeLifecycleAndTemporaryWire(t *testing.T) {
 	workspace, _ := replayFile(t, `{"kind":"run_start","log_seq":1,"run_id":"r1","run_spec":{}}

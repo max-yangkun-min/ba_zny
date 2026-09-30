@@ -135,6 +135,13 @@ func (r *RunnerLogReader) Read(ctx context.Context, after uint64) ([]map[string]
 					// Turn snapshots carry everything shown inside turns. Forward only
 					// events whose client effects live outside them.
 					switch event.Type {
+					case "loop:tool_bridge":
+						// Commands also exist without a display turn (skill uploads).
+						// Preserve the raw owner-only delivery and its history ID;
+						// the SDK deduplicates it against /turn-commands and blocks.
+						if r.IncludeContext {
+							events = append(events, map[string]any{"type": event.Type, "payload": event.Payload})
+						}
 					case "task:updated", "workflow:run:start", "workflow:run:end", "bg:tasks_completed",
 						"compaction:end", "compaction:error", "compaction:abort", "workspace:changed":
 						events = append(events, map[string]any{"type": "log:notification", "payload": map[string]any{

@@ -554,6 +554,7 @@ jobs:
           uv run --no-sync pytest -q -n 0 --timeout=120 --run-process \
             tests/test_socketio_session_route_proxy.py::test_routed_context_raw_event_matches_history_projection \
             tests/test_socketio_session_route_proxy.py::test_turns_locate_window_matches_python_handler \
+            tests/test_partner_skill_install.py::test_skill_upload_delivers_public_raw_command_and_sdk_recovers_once \
             tests/test_runtime_env_crypto.py::test_runtime_env_interop
 
       # 这一步必须留在 web 这条路径上。软件工厂主标题的衬线字体是按标题文案

@@ -54,6 +54,7 @@ uv run --no-sync pytest -q -n 0 --timeout=30 \
 uv run --no-sync pytest -q -n 0 --timeout=120 --run-process \
   tests/test_socketio_session_route_proxy.py::test_routed_context_raw_event_matches_history_projection \
   tests/test_socketio_session_route_proxy.py::test_turns_locate_window_matches_python_handler \
+  tests/test_partner_skill_install.py::test_skill_upload_delivers_public_raw_command_and_sdk_recovers_once \
   tests/test_runtime_env_crypto.py::test_runtime_env_interop
 # 插件 MCP 入口脚本的 SDK 代次判定/1.x 通道注入靠真实子进程验证；该文件整体
 # 标记 process，不在默认集合里执行。为保证 CI 步骤数不增长，这里只在本机校验补跑

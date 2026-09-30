@@ -64,6 +64,7 @@ export function hasChatRunEvent(events: RawEvent[]): boolean {
     (event) =>
       event.type !== "llm:first_token:delivered" &&
       event.type !== "session:post_chat_followup" &&
+      event.type !== "loop:tool_bridge" &&
       !event.type.startsWith("compaction:"),
   )
 }

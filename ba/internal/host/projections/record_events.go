@@ -64,6 +64,18 @@ func EventsFromRecord(entry map[string]any) []Event {
 		return Event{Type: name, Payload: payload, Timestamp: at}
 	}
 	switch kind {
+	case "tool_bridge":
+		data := mapValue(entry["data"])
+		bridge := mapValue(data["bridge"])
+		deliveryID, _ := entry["id"].(string)
+		action, _ := bridge["action"].(string)
+		if deliveryID == "" || action == "" {
+			return nil
+		}
+		return []Event{event("loop:tool_bridge", map[string]any{
+			"loop_name": loop, "delivery_id": deliveryID,
+			"tool_call_id": data["tool_call_id"], "bridge": bridge,
+		})}
 	case "loop_started":
 		spec := mapValue(entry["loop_spec"])
 		if loop == "root" || spec == nil || asString(spec["child_run_id"]) == "" {
