@@ -38,9 +38,9 @@ func (c Consumer) bind(n int) string {
 func (c Consumer) EnsureSchema(ctx context.Context) error {
 	for _, query := range []string{
 		`CREATE TABLE IF NOT EXISTS session_event_progress (session_id TEXT PRIMARY KEY, log_seq BIGINT NOT NULL, byte_offset BIGINT NOT NULL, physical_line BIGINT NOT NULL, file_id TEXT NOT NULL, consumed_at TEXT NOT NULL)`,
-		`CREATE TABLE IF NOT EXISTS session_pending_finalization (session_id TEXT NOT NULL, run_id TEXT NOT NULL, payload TEXT NOT NULL, result TEXT NOT NULL DEFAULT '', PRIMARY KEY(session_id,run_id))`,
+		`CREATE TABLE IF NOT EXISTS session_pending_finalization (session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, run_id TEXT NOT NULL, payload TEXT NOT NULL, result TEXT NOT NULL DEFAULT '', PRIMARY KEY(session_id,run_id))`,
 		`CREATE TABLE IF NOT EXISTS session_memory_index_pending (memory_id BIGINT PRIMARY KEY, payload TEXT NOT NULL)`,
-		`CREATE TABLE IF NOT EXISTS session_run_waiters (session_id TEXT NOT NULL, run_id TEXT NOT NULL, owner TEXT NOT NULL, interrupted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(session_id,run_id))`,
+		`CREATE TABLE IF NOT EXISTS session_run_waiters (session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, run_id TEXT NOT NULL, owner TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', PRIMARY KEY(session_id,run_id))`,
 		`CREATE TABLE IF NOT EXISTS session_event_scan (id INTEGER PRIMARY KEY CHECK (id=1), scanned_at TEXT NOT NULL)`,
 	} {
 		if _, err := c.DB.ExecContext(ctx, query); err != nil {
