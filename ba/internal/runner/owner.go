@@ -17,7 +17,7 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 	if claim.Request.RunID == "" || claim.Request.UserID == "" || (claim.Request.Kind != "start" && claim.Request.Kind != "resume") {
 		return nil, errors.New("run identifiers and start or resume kind are required")
 	}
-	writer, err := sessions.OpenWriter(workspace, claim.Request.SessionID, r.Publisher(claim.Request.SessionID))
+	writer, err := (HistoryWrites{Workspace: workspace, Queue: r}).Open(ctx, claim.Request.SessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -196,7 +196,7 @@ func quoted(s string) json.RawMessage { raw, _ := json.Marshal(s); return raw }
 // FailClaim records a rejected delivery under the same history lock as normal
 // runs, then acknowledges it. A transient write failure leaves it recoverable.
 func (r Redis) FailClaim(ctx context.Context, workspace string, claim PendingRun, reason string) error {
-	writer, err := sessions.OpenWriter(workspace, claim.Request.SessionID, r.Publisher(claim.Request.SessionID))
+	writer, err := (HistoryWrites{Workspace: workspace, Queue: r}).Open(ctx, claim.Request.SessionID)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			// A deleted session has no history in which to record a failure.

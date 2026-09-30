@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -57,7 +58,7 @@ func TestRewindRequestsCompactionCancelBeforeTruncate(t *testing.T) {
 		t.Fatal("rewind did not send cancellation before waiting for the history lock")
 	}
 	var command runner.Command
-	if err := json.Unmarshal([]byte(commands[0].Values["payload"].(string)), &command); err != nil || command.Kind != "CancelCompaction" || string(command.Payload) != `{"run_id":"r1"}` {
+	if err := json.Unmarshal([]byte(commands[0].Values["payload"].(string)), &command); err != nil || command.Kind != "Truncate" || !strings.Contains(string(command.Payload), `"target_id":"root"`) {
 		t.Fatalf("command=%+v err=%v", command, err)
 	}
 	if err := writer.Close(); err != nil {

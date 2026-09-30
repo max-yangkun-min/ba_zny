@@ -24,7 +24,7 @@ func (r Redis) ScanBackground(ctx context.Context, workspace string) error {
 		if err != nil || !ready || (completion.Status != "succeeded" && completion.Status != "failed") {
 			continue
 		}
-		writer, err := sessions.OpenWriter(workspace, task.SessionID, nil)
+		writer, err := (HistoryWrites{Workspace: workspace, Queue: r}).Open(ctx, task.SessionID)
 		if errors.Is(err, sessions.ErrHistoryBusy) {
 			continue
 		}

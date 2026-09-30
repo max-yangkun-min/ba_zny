@@ -1,0 +1,54 @@
+# R2 历史写入准备与 S1 接线清单
+
+Related to #3149、#3161。依据 design §4.3 与 P9-plan §6。准备阶段不注册生产入口、不启动扫描、不替换 Python writer；以下「S1」均是切换时必须完成的工作，不能据此关闭 issue。
+
+## 写规则与消费接口
+
+`runner.HistoryWrites.Open` 非阻塞取得旁路文件锁，先 `Drain` 命令流积压；成功后返回必须 Close 的 `sessions.Writer`。`Submit` 使用同一 `HistoryWrite` 处理直写和 AppendRecord/Truncate；锁忙只投递，不看 Redis lease。返回空 Entry 表示尚未执行；调用方不得把它当成已写日志。请求方提供稳定 command_id，重试时复用。
+
+`HistoryWrite.BranchTip` 的 nil 表示会话级操作，空字符串指针表示空分支。收尾注解允许原 tip 仍处于当前祖先链上；会改变分支的记录要求原 tip 等于当前 tip。RunID 可指向已结束的来源 run，但必须有其 run_start。校验失败写 `history_write_result(status=stale_target)` 后确认，不静默把旧操作放到新分支。AppendRecord 接受已规范化 Entry（调用者准备 id、时间、父节点、loop_name、图片资产），不重新实现 Python 业务归一化。
+
+`TruncateWithCommand` 将 command_id 与 epoch/high-water 放在同一次原子替换中。`DrainRunCommands` 在配对边界处理历史命令，Truncate 停止当前推进；`WatchStop` 在自动压缩期间先取消压缩。未接生产的 `RewindRunnerSession` 使用同一服务，等待命令回执并补处理释放锁之后的积压。`SubmitRunnerAnswer` 先 Open 排积压再检查待答问题，忙时让调用方重试（回答需要同步完成校验，不能作为未经校验的通用记录投递）。
+
+`DrainIdle(ctx,sid)` 是 R4 daemon worker 扫描器的单会话工作函数：忙则跳过，无持有者则持锁处理；本 PR 不创建扫描器。非历史命令保留给其目标 run。扫描候选由 R4 从 Redis 积压获得，不能用 lease 决定可写性。Redis 读取失败时新持锁者不跳过积压直写；已持锁 run 的正常日志追加仍不依赖 Redis 发布成功。
+
+R4 消费者遇到 truncate 沿用 `consumer.Consumer.RebuildTx` 重建派生数据；收尾提交时传来源 run_id、原分支 tip、稳定业务 command_id。删除/回收/重建/导入须在同一把非阻塞锁里执行，不能先探锁、放锁、再删除。替换文件不能删除旁路锁文件。
+
+## 写入调用关系与切换去向
+
+路径缩写：H = host/src/blade_agent/host，S = server/src/blade_agent/server，C = core/src/blade_agent/core，B = ba/internal。行号以准备基线 51c285823 为参考，接线时以符号为准。
+
+| 类别与当前入口/调用链 | 会话/持有者 | S1 去向 |
+|---|---|---|
+| H/sessions/manager.py:947 → create_header；_engine_session_create.py:489 初始 mode_change | 新会话，无 | 先创建目录，再 Open 持锁 header/模式；完成后才投 StartRun |
+| H/_engine_skills.py:304、S/routes/_solution_test_session.py:69 → create_header | 测试重建；可能有 | 停止并确认无持有者；锁内重建，保留旧高水位/新纪元，失效缓存与重建派生数据 |
+| C/runtime/loop.py:446；H/orchestrator/open_step.py:81/96、chat_history.py:222、chat.py:1420、chat_hooks.py:184 | 根/子 run，有 | 删除 Python 循环写；Go loop/child/context/hooks → RunHandle.Append 共用顺序 writer |
+| H/engine.py:991；fork_resume.py:214/314 回答；:445/507 父结果；_engine_fork_helper.py:672 child_pause；_engine_helpers.py:1412 | 根/子暂停；有/无 | 根/子回答由 SubmitRunnerAnswer 排积压、校验并落盘再投递；子循环和父结果由持有者写 |
+| H/engine.py:1037/1073 mode_change；_engine_helpers.py:1470/1480 finalize_planning；orchestrator/plan_progress.py:628 | 模式/计划，有/无 | 主动模式操作 Submit；计划工具/进度由 runner，PLAN.yaml 仍经会话执行环境 |
+| H/engine.py:1299 checkout、:1346 switch_branch → checkout；:1279 isolated.truncate_to | 分支/线性 rewind，有/无 | marker 为规范化 AppendRecord；线性截断为 Truncate，持有者先取消自动压缩；后续 consumer 重建 |
+| H/engine.py:1424 turn_error、:1625 post_chat_followup；S/socketio_chat_handlers.py:1440 附近触发收尾；房间/看板完成调用 | 收尾竞争下一轮 | R4 持久待收尾；按原 run/分支 Submit，不依赖 take_pending_* 进程内缓存 |
+| H/_engine_memory.py 的提取业务 | 提取/搜索/业务表 | 当前提取没有独立历史 append；若产生记录仍 Submit；业务状态与消费进度按 R4 事务收敛 |
+| S/bridge.py:314 turn_timing；H/orchestrator/run_timing.py:39、chat.py:1818 run_timing；H/sessions/console_selection.py:29 | 注解，有/无 | server 注解 Submit；runner timing 自己 Append；不推进会话分支 |
+| S/session_guards.py:100 回收提示；session_service/manager 删除及 sandbox reaper 清理 | 回收，有/无 | 提示 Submit；删除/回收必须无持有者持锁执行，忙则跳过/既有停止语义 |
+| H/orchestrator/whatif_rerun.py:107/127 → engine.mark_deprecated/restore_deprecated → history | what-if，有/无 | mark/restore 为追加记录，Submit，保留原业务事务/回滚 |
+| H/orchestrator/replay.py:179/209/228/244 | 回放目标，有/无 | 规范化消息/Context/结果通过 Submit；回放完成与停止语义不变 |
+| H/sessions/compaction/compactor.py:288/475/634；orchestrator/chat_compaction.py:260/264 | 压缩，有 | Go compaction 使用持有者 writer；自动压缩位于 run_end 后释放锁前；删 Python 路径 |
+| H/tool_host/workspace.py:316 → HistoryWriter.append（CD） | 平台工具，有 | internal_runner 已返回 workspace_change；runner 在 tool_result 前 Append；S1 删除旧直写分支 |
+| S/socketio_chat_handlers.py:335/353/419/1082；socketio_daemon.py:574/595 → history.append | native 输入/回答/电脑 Context/模型/工具结果，有/无 | 保留 native，使用 Submit；每次持锁分配序号，不启动 runner；流式 bridge 仍保留 |
+| S/routes/_session_import_export.py:_import_session_zip_file → 解包 .blade/history；测试/历史复制 | 导入目标，无 | 锁内解包与图片转换；拒绝覆盖持有会话；排除包内锁文件；保留高水位、失效缓存/重建派生数据 |
+| H/history.load → image_migration.migrate_locked；B/server/history_handlers.go:354 → MigrateImages | 读取隐含写 | 切换同时移除；读接口只读；存量停机 migrate-images，导入复用同一转换函数 |
+| H/solutions/builtin/smart_bid/solution.yaml → role.yaml → bid_generate/tools.py:288/560 → paths_io.py:_strip_persisted_child_image_parts | 活动日志直接 write_text | 替换两个调用为请求持有者追加 model_image_filter 或平台工具返回 pending record；不得再原地删除图片；新记录只过滤模型上下文，历史仍显示图片 |
+
+底层覆盖：JsonlHistoryStore 的 create_header/_persist_raw/_rewrite_session_file、append/append_annotation/checkout/truncate_to/mark_deprecated/restore_deprecated；HistoryWriter protocol 和 ToolHistoryAdapter 的包装最终到上述入口。检索 history_store(...) 的读方（checkpoint/board 文件/搜索/index/internal_runner 查询）在读时迁移退出后不再隐含写。
+
+排除误命中：plugin_mcp_runtime.py:history.append(revision) 为内存列表；room append_message 为房间消息表；operations_analytics/prepare.py:_copy_history 为分析副本而非源日志。导出仅读取，导入目标创建后才写；新服务不提供任意绝对路径参数。
+
+Go 写入链：runner owner.StartClaim/FailClaim → HistoryWrites.Open；loop/child/workflow/compaction/background → 已持锁 Writer.Append；background_scan.ScanBackground → HistoryWrites.Open。server/runner_answer 和 runner_rewind 未注册生产路由。生产历史 GET 仍保留 MigrateImages，CLI migrate-images 仍为显式离线命令。
+
+## 验证与剩余接线
+
+定向 Go 回归覆盖同类 Entry 有/无持有者结果一致，命令分页且保留非历史命令，释放后无新 run、命令重试、收尾与下一轮分支保护、截断高水位和原子命令回执。现有 Python history/图片/checkout/what-if 回归作为行为基准；不双写实际用户日志。
+
+S1 还须逐入口规范化并接线，R4 启动 daemon 单点扫描、收尾事务与清理锁约束；导入/重建实际路由、投标实际工具到平台服务的通道与 UI live/history 全字段对照留切换验收。Linux 跨进程锁、真实旧日志、PG 消费/重建和 box 活跃持有者组合不能用本机 miniredis 单测冒充已通过。
+
+本 PR 不删除旧循环、不接生产、不启动扫描、不关闭 issue，不更改业务分类或部署范围，不新增环境变量。

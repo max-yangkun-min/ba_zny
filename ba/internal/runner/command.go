@@ -48,6 +48,20 @@ func (h *RunHandle) DrainRunCommands(ctx context.Context, runID, parentID string
 	stopped := false
 	for _, pending := range messages {
 		command := pending.Command
+		if historyCommand(command.Kind) {
+			entry, err := applyHistoryWrite(ctx, h.writer, command)
+			if err != nil {
+				return written, stopped, err
+			}
+			if err := h.lease.Redis.AckCommand(ctx, h.lease.SessionID, pending.ID); err != nil {
+				return written, stopped, err
+			}
+			if entry.Kind == "truncate" {
+				stopped = true
+				break
+			}
+			continue
+		}
 		if command.ID == "" || command.Kind == "" {
 			return written, stopped, errors.New("command id and kind are required")
 		}
@@ -163,16 +177,16 @@ func (h *RunHandle) WatchStop(ctx context.Context, runID string, isCompacting fu
 			continue
 		}
 		for _, pending := range commands {
-			if pending.Command.Kind != "StopRun" && pending.Command.Kind != "CancelCompaction" {
+			if pending.Command.Kind != "StopRun" && pending.Command.Kind != "CancelCompaction" && pending.Command.Kind != "Truncate" {
 				continue
 			}
-			if pending.Command.Kind == "CancelCompaction" && (isCompacting == nil || !isCompacting()) {
+			if (pending.Command.Kind == "CancelCompaction" || pending.Command.Kind == "Truncate") && (isCompacting == nil || !isCompacting()) {
 				continue
 			}
 			var payload struct {
 				RunID string `json:"run_id"`
 			}
-			if json.Unmarshal(pending.Command.Payload, &payload) == nil && payload.RunID == runID {
+			if json.Unmarshal(pending.Command.Payload, &payload) == nil && (payload.RunID == runID || pending.Command.Kind == "Truncate") {
 				cancel()
 				return
 			}
@@ -181,6 +195,12 @@ func (h *RunHandle) WatchStop(ctx context.Context, runID string, isCompacting fu
 }
 
 func (h *RunHandle) applyCommand(ctx context.Context, msg PendingCommand, build func(Command) (sessions.Entry, error)) error {
+	if historyCommand(msg.Command.Kind) {
+		if _, err := applyHistoryWrite(ctx, h.writer, msg.Command); err != nil {
+			return err
+		}
+		return h.lease.Redis.AckCommand(ctx, h.lease.SessionID, msg.ID)
+	}
 	if msg.Command.ID == "" || msg.Command.Kind == "" {
 		return errors.New("command id and kind are required")
 	}
