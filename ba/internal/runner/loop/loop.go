@@ -28,6 +28,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/observability"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/plan"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
 )
 
 type Server interface {
@@ -170,20 +171,24 @@ func commitToolRecords(ctx context.Context, handle *runner.RunHandle, tool Tool,
 }
 
 type Engine struct {
-	Redis     runner.Redis
-	Server    Server
-	Model     Model
-	NewTools  ToolFactory
-	Workspace string
-	RunnerID  string
-	UserLimit int
-	Logger    *slog.Logger
-	Tracing   *observability.Tracing
+	Redis      runner.Redis
+	Server     Server
+	Model      Model
+	NewTools   ToolFactory
+	Workspace  string
+	RunnerID   string
+	UserLimit  int
+	Logger     *slog.Logger
+	Tracing    *observability.Tracing
+	ServiceKey []byte
+	draining   atomic.Bool
 }
 
-// PreclaimError leaves the Redis delivery pending. No run_start was written,
-// so the same consumer may retry once its server or capacity is available.
+// PreclaimError leaves the Redis delivery pending without taking ownership.
+// The same consumer may retry once its server or capacity is available.
 type PreclaimError struct{ Err error }
+
+var errDraining = errors.New("runner is draining")
 
 type PermanentError struct{ Err error }
 
@@ -215,6 +220,10 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		if recovered := recover(); recovered != nil {
 			runErr = fmt.Errorf("run panic: %v", recovered)
 		}
+		if runErr != nil && handle != nil && !started {
+			_ = handle.Close(context.Background())
+			handle = nil
+		}
 		if runErr != nil && handle != nil {
 			// The error belongs to this session. Keep the process and other runs alive.
 			endCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -231,8 +240,9 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 				runErr = errors.Join(runErr, endErr)
 			}
 		}
-		if runErr != nil && !started {
-			if claim.Request.Kind != "start" || !retryablePreclaim(runErr) {
+		var pending *PreclaimError
+		if runErr != nil && !started && !errors.As(runErr, &pending) {
+			if !retryablePreclaim(runErr) {
 				runErr = &PermanentError{Err: runErr}
 			} else {
 				runErr = &PreclaimError{Err: runErr}
@@ -242,12 +252,53 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 	if e.Server == nil || e.Model == nil || e.NewTools == nil {
 		return errors.New("runner dependencies are incomplete")
 	}
-	if claim.Request.Kind != "start" {
-		return errors.New("ordinary chat loop does not accept handoff yet")
-	}
-	spec, err := e.Server.GetRunSpec(ctx, lookup)
-	if err != nil {
-		return err
+	var spec serverapi.RunSpec
+	var err error
+	resuming := claim.Request.Kind == "resume"
+	if resuming {
+		frozen, boundary, readErr := runner.ReadResume(e.Workspace, claim)
+		if readErr != nil {
+			return readErr
+		}
+		if boundary == nil || claim.Reclaimed {
+			// Duplicates and lost claimants still use the locked P4 decision table.
+			_, err = e.Redis.StartClaim(ctx, e.Workspace, e.RunnerID, e.UserLimit, claim, nil)
+			return err
+		}
+		if err = json.Unmarshal(frozen, &spec); err != nil {
+			return err
+		}
+		spec.Raw = frozen
+		spec.BranchTip = boundary.BranchTip
+		if boundary.CWD != "" {
+			spec.CWD = boundary.CWD
+		}
+		// Keep all input options from this run, including channel identity and
+		// continuation reason. The original message is already in history.
+		var input runner.ChatInput
+		if err = json.Unmarshal(frozen, &input); err != nil {
+			return err
+		}
+		input.Message, input.DisplayMessage = nil, nil
+		input.ModelOverride, input.BranchTip = spec.Model, spec.BranchTip
+		lookup.Input, err = json.Marshal(input)
+		if err != nil {
+			return err
+		}
+		fresh, err := e.Server.GetRunSpec(ctx, lookup)
+		if err != nil {
+			return err
+		}
+		if fresh.SessionID != spec.SessionID || fresh.UserID != spec.UserID {
+			return errors.New("mismatched runtime binding")
+		}
+		spec.BgHostRoot, spec.BgContainerRoot = fresh.BgHostRoot, fresh.BgContainerRoot
+		spec.SandboxAddress, spec.ContainerID, spec.DaemonID = fresh.SandboxAddress, fresh.ContainerID, fresh.DaemonID
+	} else {
+		spec, err = e.Server.GetRunSpec(ctx, lookup)
+		if err != nil {
+			return err
+		}
 	}
 	if spec.SessionID != lookup.SessionID || spec.UserID != lookup.UserID || len(spec.Raw) == 0 {
 		return errors.New("server returned a mismatched or empty run spec")
@@ -257,19 +308,51 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 	if err != nil {
 		return err
 	}
-	env, err := e.Server.ResolveToolEnv(ctx, lookup)
+	var runtimeEnv map[string]string
+	if claim.Request.RuntimeEnv != "" {
+		runtimeEnv, err = serviceauth.DecryptRuntimeEnv(e.ServiceKey, lookup.SessionID, claim.Request.RunID, claim.Request.RuntimeEnv)
+		if err != nil {
+			return err
+		}
+	}
+	envLookup := lookup
+	envLookup.RuntimeEnv = runtimeEnv
+	env, err := e.Server.ResolveToolEnv(ctx, envLookup)
 	if err != nil {
 		return err
 	}
-	// Any secret in credentials or env stays in this goroutine's memory. Only
-	// the frozen, credential-free Raw RunSpec is written into run_start.
+	// Prepare execution before ownership: a temporary outage must leave the
+	// delivery pending, with no run_end or acknowledgement.
+	ctx = context.WithValue(ctx, planLockKey{}, new(sync.Mutex))
+	ctx = context.WithValue(ctx, cwdStateKey{}, &CWDState{value: spec.CWD})
+	var tool Tool
+	needsTools := resuming || claim.Request.Input == nil || claim.Request.Input.StartReason != "manual-compaction"
+	// A resume opens its execution channel before owning the handoff, so a
+	// transient failure keeps it retryable. A new start opens it only after
+	// StartClaim has enforced the per-user limit.
+	if needsTools && resuming {
+		tool, err = e.NewTools(ctx, spec, credentials, env)
+		if err != nil {
+			return &PreclaimError{Err: err}
+		}
+		defer tool.Close()
+	}
+	// Only ciphertext is transported; runtimeEnv and refreshed credentials stay in memory.
+	if e.draining.Load() {
+		return errDraining
+	}
 	handle, err = e.Redis.StartClaim(ctx, e.Workspace, e.RunnerID, e.UserLimit, claim, spec.Raw)
 	if err != nil || handle == nil {
 		return err
 	}
 	started = true
-	ctx = context.WithValue(ctx, planLockKey{}, new(sync.Mutex))
-	ctx = context.WithValue(ctx, cwdStateKey{}, &CWDState{value: spec.CWD})
+	if needsTools && !resuming {
+		tool, err = e.NewTools(ctx, spec, credentials, env)
+		if err != nil {
+			return err
+		}
+		defer tool.Close()
+	}
 	workCtx, cancelWork := context.WithCancel(ctx)
 	watchCtx, cancelWatch := context.WithCancel(ctx)
 	var compacting atomic.Bool
@@ -315,7 +398,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			}
 		}
 	}()
-	if claim.Request.Input != nil && claim.Request.Input.StartReason == "manual-compaction" {
+	if !resuming && claim.Request.Input != nil && claim.Request.Input.StartReason == "manual-compaction" {
 		_, compactErr := compact(spec.BranchTip, "manual")
 		status, reason := "completed", "completed"
 		if compactErr != nil {
@@ -342,11 +425,6 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		}
 		return err
 	}
-	tool, err := e.NewTools(ctx, spec, credentials, env)
-	if err != nil {
-		return err
-	}
-	defer tool.Close()
 	var hookExecutor hooks.Executor
 	if executor, ok := tool.(hooks.Executor); ok {
 		hookExecutor = executor
@@ -374,9 +452,17 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		return err
 	}
 	chatInput := claim.Request.Input
+	if resuming {
+		chatInput = nil
+	}
 	childContinuation := false
-	if tip, result, resumed, resumeErr := e.resumeChild(workCtx, handle, tool,
-		claim.Request.RunID, lastRootMessageTip(history.ActiveBranchEntries()), history); resumed {
+	if tip, result, resumed, resumeErr := func() (string, ToolResult, bool, error) {
+		if resuming {
+			return "", ToolResult{}, false, nil
+		}
+		return e.resumeChild(workCtx, handle, tool,
+			claim.Request.RunID, lastRootMessageTip(history.ActiveBranchEntries()), history)
+	}(); resumed {
 		// Python resumes the child directly, then the parent with message=None.
 		// Neither continuation runs ChatStart for the original root message.
 		childContinuation = true
@@ -497,7 +583,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		}
 		messages = append(messages, map[string]any{"role": "user", "content": content})
 	}
-	if !childContinuation && ((len(spec.Message) != 0 && string(spec.Message) != "null") || claim.Request.NotificationID != "") {
+	if !resuming && !childContinuation && ((len(spec.Message) != 0 && string(spec.Message) != "null") || claim.Request.NotificationID != "") {
 		var content any
 		activeEntries := history.ActiveBranchEntries()
 		for index := len(activeEntries) - 1; index >= 0; index-- {
@@ -740,7 +826,65 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		_ = finished.Close(ctx)
 		return nil
 	}
-	for index := 0; index < maxTurns; index++ {
+	lastTurnID := ""
+	firstIndex := 0
+	if resuming {
+		state := handle.ResumeFrom
+		lastTurnID = state.TurnID
+		firstIndex, maxTurns = state.StepIndex+1, state.TurnLimit
+		prompt, compactedThisRun, noToolRetries = state.SystemPrompt, state.Compacted, state.NoToolRetries
+		lastOutput, toolCallLog = state.LastOutput, state.ToolCallLog
+	}
+	for index := firstIndex; index < maxTurns; index++ {
+		if index > 0 && e.draining.Load() {
+			// Join existing reviews without running the run-end finalize hook.
+			if !reviewClosed {
+				close(reviewRequests)
+				reviewClosed = true
+				<-reviewDone
+			}
+			if err := collectReviews(); err != nil {
+				return err
+			}
+			state := sessions.StepBoundary{RunID: claim.Request.RunID, StepIndex: index - 1, TurnLimit: maxTurns, TurnID: lastTurnID,
+				BranchTip: branchTip, SystemPrompt: prompt, Compacted: compactedThisRun,
+				NoToolRetries: noToolRetries, LastOutput: lastOutput, ToolCallLog: toolCallLog, CWD: CWDStateFromContext(ctx).Get()}
+			record, err := sessions.StepEntry("step_end", state)
+			if err != nil {
+				return err
+			}
+			written, err := handle.Append(ctx, record)
+			if err != nil {
+				return err
+			}
+			var encrypted string
+			if runtimeEnv != nil {
+				encrypted, err = serviceauth.EncryptRuntimeEnv(e.ServiceKey, lookup.SessionID, claim.Request.RunID, runtimeEnv)
+				if err != nil {
+					return err
+				}
+			}
+			request := runner.RunRequest{SessionID: lookup.SessionID, UserID: lookup.UserID,
+				RunID: claim.Request.RunID, Kind: "resume", HandoffLogSeq: written.LogSeq, RuntimeEnv: encrypted}
+			// Redis may be temporarily down. Keep ownership and retry without an upper drain limit.
+			for {
+				if _, err = e.Redis.SubmitRun(ctx, request); err == nil {
+					break
+				}
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(time.Second):
+				}
+			}
+			observability.Handoff()
+			stopRenew()
+			finished := handle
+			handle = nil
+			runStatus = "handoff"
+			_ = finished.Close(ctx)
+			return nil
+		}
 		completions, err := handle.TakeBackgroundNotifications(ctx, e.Workspace, lookup.SessionID)
 		if err != nil {
 			return err
@@ -1060,6 +1204,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			}
 		}
 		boundary.BranchTip = branchTip
+		lastTurnID = boundary.TurnID
 		endStep, err := sessions.StepEntry("step_end", boundary)
 		if err != nil {
 			return err
@@ -1229,7 +1374,7 @@ func retryablePreclaim(err error) bool {
 	}
 	var network net.Error
 	var request *url.Error
-	return errors.Is(err, runner.ErrUserLimit) || errors.Is(err, context.DeadlineExceeded) ||
+	return errors.Is(err, errDraining) || errors.Is(err, runner.ErrUserLimit) || errors.Is(err, runner.ErrLeaseHeld) || errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, runner.ErrBackgroundPending) ||
 		errors.Is(err, sessions.ErrHistoryBusy) ||
 		errors.As(err, &network) || errors.As(err, &request)

@@ -10,11 +10,17 @@ import (
 // StepBoundary is the durable handoff point between runner steps. Its UI turn
 // and branch tip are independent from the record's log_seq.
 type StepBoundary struct {
-	RunID     string `json:"run_id"`
-	StepIndex int    `json:"step_index"`
-	TurnLimit int    `json:"turn_limit"`
-	TurnID    string `json:"turn_id"`
-	BranchTip string `json:"branch_tip"`
+	RunID         string   `json:"run_id"`
+	StepIndex     int      `json:"step_index"`
+	TurnLimit     int      `json:"turn_limit"`
+	TurnID        string   `json:"turn_id"`
+	BranchTip     string   `json:"branch_tip"`
+	CWD           string   `json:"cwd,omitempty"`
+	SystemPrompt  string   `json:"system_prompt,omitempty"`
+	Compacted     bool     `json:"compacted,omitempty"`
+	NoToolRetries int      `json:"no_tool_retries,omitempty"`
+	LastOutput    string   `json:"last_output,omitempty"`
+	ToolCallLog   []string `json:"tool_call_log,omitempty"`
 }
 
 type LoopBoundary struct {

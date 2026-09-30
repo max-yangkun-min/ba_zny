@@ -680,16 +680,20 @@ async def get_credential(
     return await asyncio.to_thread(read)
 
 
+class ToolEnvLookup(RunLookup):
+    runtime_env: dict[str, str] | None = None
+
+
 @router.post("/tool-env")
 async def resolve_tool_env(
-    lookup: RunLookup,
+    lookup: ToolEnvLookup,
     _service: None = Depends(service_auth.require_service_auth),
     engine: Any = Depends(deps.get_engine),
 ) -> dict[str, dict[str, str]]:
     def read() -> dict[str, dict[str, str]]:
         _owned_session(engine, lookup)
         resolver = getattr(engine.chat_orchestrator, "_env_resolver", None)
-        env = (resolver(lookup.session_id, None) if callable(resolver)
+        env = (resolver(lookup.session_id, None, runtime_env=lookup.runtime_env) if callable(resolver)
                else deps.compose_blade_cli_env(lookup.user_id, session_id=lookup.session_id))
         return {"env": {str(key): str(value) for key, value in cast(dict[str, str], env).items()}}
     return await asyncio.to_thread(read)

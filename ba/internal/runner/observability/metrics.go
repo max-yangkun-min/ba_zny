@@ -29,11 +29,12 @@ var (
 	toolDuration   = prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "blade_agent_runner_tool_duration_seconds", Help: "Tool duration.", Buckets: prometheus.DefBuckets}, []string{"name", "status"})
 	serverDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "blade_agent_runner_server_query_duration_seconds", Help: "Server query duration.", Buckets: prometheus.DefBuckets}, []string{"method", "status"})
 	redisDuration  = prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "blade_agent_runner_redis_publish_duration_seconds", Help: "Redis publish duration.", Buckets: prometheus.DefBuckets}, []string{"status"})
+	handoffs       = prometheus.NewCounter(prometheus.CounterOpts{Name: "blade_agent_runner_handoffs_total", Help: "Committed planned run handoffs."})
 	draining       = prometheus.NewGauge(prometheus.GaugeOpts{Name: "blade_agent_runner_draining", Help: "Whether runner is draining."})
 )
 
 func init() {
-	Registry.MustRegister(chatActive, chatStarted, chatCompleted, chatDuration, stageDuration, llmDeltaChars, llmDeltaEvents, firstDelta, runSessions, runSteps, llmActive, llmErrors, llmRetries, toolDuration, serverDuration, redisDuration, draining)
+	Registry.MustRegister(chatActive, chatStarted, chatCompleted, chatDuration, stageDuration, llmDeltaChars, llmDeltaEvents, firstDelta, runSessions, runSteps, llmActive, llmErrors, llmRetries, toolDuration, serverDuration, redisDuration, draining, handoffs)
 }
 
 func Handler() http.Handler {
@@ -74,3 +75,5 @@ func SetDraining(value bool) {
 		draining.Set(0)
 	}
 }
+
+func Handoff() { handoffs.Inc() }

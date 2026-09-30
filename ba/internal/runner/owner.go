@@ -137,7 +137,36 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 	// The log is authoritative. A failed acknowledgement is retried by Close
 	// before the session lock is released.
 	_ = r.AckRun(ctx, claim.ID)
-	return &RunHandle{writer: writer, lease: lease, ResumeFrom: step, runID: claim.Request.RunID, claimID: claim.ID}, nil
+	var frozen json.RawMessage
+	for _, entry := range entries {
+		var id string
+		_ = json.Unmarshal(entry.Extra["run_id"], &id)
+		if entry.Kind == "run_start" && id == claim.Request.RunID {
+			frozen = entry.Extra["run_spec"]
+		}
+	}
+	return &RunHandle{writer: writer, lease: lease, RunSpec: frozen, ResumeFrom: step, runID: claim.Request.RunID, claimID: claim.ID}, nil
+}
+
+// ReadResume reads the planned boundary without taking ownership. StartClaim
+// rechecks HandoffLogSeq under the lock after all server queries have succeeded.
+func ReadResume(workspace string, claim PendingRun) (json.RawMessage, *sessions.StepBoundary, error) {
+	history, err := sessions.ReadRootHistoryAt(workspace, claim.Request.SessionID)
+	if err != nil {
+		return nil, nil, err
+	}
+	kind, seq := lastControl(history.Entries, claim.Request.RunID)
+	if kind != "step_end" || seq != claim.Request.HandoffLogSeq {
+		return nil, nil, nil
+	}
+	for _, entry := range history.Entries {
+		var id string
+		_ = json.Unmarshal(entry.Extra["run_id"], &id)
+		if entry.Kind == "run_start" && id == claim.Request.RunID {
+			return entry.Extra["run_spec"], lastStepEnd(history.Entries, id), nil
+		}
+	}
+	return nil, nil, errors.New("resume requires run_start in history")
 }
 
 // waitingForAnswer looks only at the active branch: a rewind abandons the

@@ -337,7 +337,9 @@ def _make_env_resolver(user_db: UserDB, runtime_store: RuntimeEnvStore, engine: 
     session 级持久配置；runtime_store 是 chat:send 级的临时存储（不带 runtime_env
     的请求会清空它）。返回值不含宿主 os.environ。"""
 
-    def resolve(session_id: str, skill_id: str | None) -> dict[str, str]:
+    def resolve(
+        session_id: str, skill_id: str | None, *, runtime_env: dict[str, str] | None = None,
+    ) -> dict[str, str]:
         merged: dict[str, str] = {}
         # 平台桶：所有用户共享，优先级最低，可被任何用户级配置覆盖
         merged.update(user_db.get_env_bucket(PLATFORM_USER_ID, "global"))
@@ -350,7 +352,7 @@ def _make_env_resolver(user_db: UserDB, runtime_store: RuntimeEnvStore, engine: 
         session = engine.get_session(session_id)
         if session is not None:
             merged.update(session.session_env or {})
-        merged.update(runtime_store.get(session_id))
+        merged.update(runtime_store.get(session_id) if runtime_env is None else runtime_env)
         app_bin = merged.pop("BLADE_INTERNAL_APP_BIN", None)
         if app_bin:
             effective_path = merged.get(

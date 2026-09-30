@@ -53,6 +53,7 @@ type RunRequest struct {
 	Input *ChatInput `json:"input,omitempty"`
 	// HandoffLogSeq is the log_seq of the step_end a resume continues from.
 	HandoffLogSeq uint64 `json:"handoff_log_seq,omitempty"`
+	RuntimeEnv    string `json:"runtime_env,omitempty"`
 }
 
 type ChatInput struct {
@@ -185,6 +186,24 @@ func (r Redis) ClaimStale(ctx context.Context, runnerID string, minIdle time.Dur
 		return nil, err
 	}
 	return decodeRuns([]redis.XStream{{Messages: msgs}}, true)
+}
+
+// replaceRun returns a delivery to the queue in one step: it adds a copy and
+// removes the old entry, so the stream length is unchanged and the queue cap
+// never blocks a draining runner.
+var replaceRun = redis.NewScript(`
+local id=redis.call('XADD',KEYS[1],'*','payload',ARGV[3])
+local n=redis.call('XACK',KEYS[1],ARGV[1],ARGV[2])
+if n>0 then redis.call('XDEL',KEYS[1],ARGV[2]) end
+return id`)
+
+// ReturnRun puts an unstarted delivery back as a fresh entry for any runner.
+func (r Redis) ReturnRun(ctx context.Context, claim PendingRun) error {
+	data, err := json.Marshal(claim.Request)
+	if err != nil {
+		return err
+	}
+	return replaceRun.Run(ctx, r.Client, []string{pendingRuns}, runnerGroup, claim.ID, string(data)).Err()
 }
 
 var ackRun = redis.NewScript(`
@@ -366,6 +385,7 @@ func (r Redis) LeaseOwner(ctx context.Context, sid string) (string, error) {
 // its writer from making progress; Renew can rebuild the lease later.
 type RunHandle struct {
 	ResumeFrom *sessions.StepBoundary
+	RunSpec    json.RawMessage
 	writer     *sessions.Writer
 	lease      Lease
 	runID      string
@@ -440,4 +460,9 @@ func nextStreamID(id string) string {
 	ms, seq, _ := strings.Cut(id, "-")
 	n, _ := strconv.ParseUint(seq, 10, 64)
 	return ms + "-" + strconv.FormatUint(n+1, 10)
+}
+
+// UnregisterRunner runs only after all owners and the instance heartbeat exit.
+func (r Redis) UnregisterRunner(ctx context.Context, id string) error {
+	return r.Client.Del(ctx, runnerKey(id)).Err()
 }

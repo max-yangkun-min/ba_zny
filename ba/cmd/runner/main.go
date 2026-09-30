@@ -86,7 +86,7 @@ func run() error {
 		_ = tracing.Close(closeCtx)
 	}()
 	engine := &loop.Engine{Redis: queue, Server: api, Model: llm.New(), Workspace: *workspace,
-		RunnerID: id, UserLimit: *userLimit, Logger: logger, Tracing: tracing,
+		ServiceKey: key, RunnerID: id, UserLimit: *userLimit, Logger: logger, Tracing: tracing,
 		NewTools: func(ctx context.Context, spec serverapi.RunSpec, credential serverapi.Credential, env map[string]string) (loop.Tool, error) {
 			return tools.New(ctx, spec, credential, env, api, key, *workspace)
 		},

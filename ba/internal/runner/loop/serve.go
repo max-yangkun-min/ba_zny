@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/observability"
 )
 
 // Serve claims starts until ctx is cancelled, then waits for active sessions.
@@ -22,8 +23,23 @@ func (e *Engine) Serve(ctx context.Context) error {
 		logger = slog.Default()
 	}
 	var runs sync.WaitGroup
-	heartbeat := time.NewTicker(10 * time.Second)
-	defer heartbeat.Stop()
+	lifeCtx, stopLife := context.WithCancel(context.Background())
+	defer stopLife()
+	heartbeatDone := make(chan struct{})
+	go func() {
+		defer close(heartbeatDone)
+		ticker := time.NewTicker(10 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-lifeCtx.Done():
+				return
+			case <-ticker.C:
+				_ = e.Redis.Heartbeat(lifeCtx, e.RunnerID)
+			}
+		}
+	}()
+	defer func() { stopLife(); <-heartbeatDone }()
 	reclaim := time.NewTicker(5 * time.Second)
 	defer reclaim.Stop()
 	background := time.NewTicker(2 * time.Second)
@@ -31,12 +47,28 @@ func (e *Engine) Serve(ctx context.Context) error {
 	if err := e.Redis.Heartbeat(ctx, e.RunnerID); err != nil {
 		return err
 	}
+	returnClaim := func(claim runner.PendingRun) {
+		if claim.Reclaimed {
+			// Keep taken-over work pending under this runner: once it leaves the
+			// registry another runner reclaims it again and still sees the lost
+			// owner. Resubmitting would turn it into a fresh start.
+			return
+		}
+		for e.Redis.ReturnRun(lifeCtx, claim) != nil {
+			logger.Error("return pending run failed", "session_id", claim.Request.SessionID)
+			time.Sleep(time.Second)
+		}
+	}
 	start := func(claims []runner.PendingRun) {
 		for _, claim := range claims {
 			runs.Add(1)
 			go func() {
 				defer runs.Done()
 				for {
+					if ctx.Err() != nil {
+						returnClaim(claim)
+						return
+					}
 					err := e.Run(context.Background(), claim)
 					if err == nil || errors.Is(err, context.Canceled) {
 						return
@@ -56,6 +88,7 @@ func (e *Engine) Serve(ctx context.Context) error {
 					}
 					select {
 					case <-ctx.Done():
+						returnClaim(claim)
 						return
 					case <-time.After(3 * time.Second):
 					}
@@ -77,12 +110,13 @@ func (e *Engine) Serve(ctx context.Context) error {
 			}
 			continue
 		}
-		start(claims)
-		select {
-		case <-heartbeat.C:
-			_ = e.Redis.Heartbeat(ctx, e.RunnerID)
-		default:
+		if ctx.Err() != nil {
+			for _, claim := range claims {
+				returnClaim(claim)
+			}
+			break
 		}
+		start(claims)
 		select {
 		case <-reclaim.C:
 			stale, err := e.Redis.ClaimStale(ctx, e.RunnerID, 30*time.Second, 10)
@@ -103,6 +137,13 @@ func (e *Engine) Serve(ctx context.Context) error {
 		default:
 		}
 	}
+	e.BeginDrain()
 	runs.Wait()
+	stopLife()
+	<-heartbeatDone
+	_ = e.Redis.UnregisterRunner(context.Background(), e.RunnerID)
 	return nil
 }
+
+// BeginDrain never cancels run contexts: in-flight LLM and tools finish pairing.
+func (e *Engine) BeginDrain() { e.draining.Store(true); observability.SetDraining(true) }

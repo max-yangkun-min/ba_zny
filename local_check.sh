@@ -50,10 +50,11 @@ uv run --no-sync pytest -q -n "$pytest_workers" --dist loadfile --timeout=30 --d
 uv run --no-sync pytest -q -n 0 --timeout=30 \
   tests/test_server_frontend.py::test_create_app_resolves_default_paths_from_repo_root
 # 跨语言校验启动真实 Node/Go 子进程（含冷编译），标记 process 以保留快速门禁
-# 的 30 秒预算；在依赖齐全的串行阶段显式补跑 Context 和 turns 定位对齐。
+# 的 30 秒预算；串行阶段补跑 Context、turns 定位和运行环境加密互通。
 uv run --no-sync pytest -q -n 0 --timeout=120 --run-process \
   tests/test_socketio_session_route_proxy.py::test_routed_context_raw_event_matches_history_projection \
-  tests/test_socketio_session_route_proxy.py::test_turns_locate_window_matches_python_handler
+  tests/test_socketio_session_route_proxy.py::test_turns_locate_window_matches_python_handler \
+  tests/test_runtime_env_crypto.py::test_runtime_env_interop
 # 插件 MCP 入口脚本的 SDK 代次判定/1.x 通道注入靠真实子进程验证；该文件整体
 # 标记 process，不在默认集合里执行。为保证 CI 步骤数不增长，这里只在本机校验补跑
 # （手动跑：uv run pytest --run-process tests/test_plugin_mcp_command.py）。
