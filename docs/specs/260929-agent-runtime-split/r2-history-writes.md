@@ -22,7 +22,7 @@ R4 消费者遇到 truncate 沿用 `consumer.Consumer.RebuildTx` 重建派生数
 |---|---|---|
 | H/sessions/manager.py:947 → create_header；_engine_session_create.py:489 初始 mode_change | 新会话，无 | 先创建目录，再 Open 持锁 header/模式；完成后才投 StartRun |
 | H/_engine_skills.py:304、S/routes/_solution_test_session.py:69 → create_header | 测试重建；可能有 | 停止并确认无持有者；锁内重建，保留旧高水位/新纪元，失效缓存与重建派生数据 |
-| C/runtime/loop.py:446；H/orchestrator/open_step.py:81/96、chat_history.py:222、chat.py:1420、chat_hooks.py:184 | 根/子 run，有 | 删除 Python 循环写；Go loop/child/context/hooks → RunHandle.Append 共用顺序 writer |
+| C/runtime/loop.py:_append_entry → on_entry → chat_history._persist_runtime_entry；H/orchestrator/open_step.py:81/96、chat_history.py:222、chat.py:1420、chat_hooks.py:184 | 根/子 run，有 | 删除 Python 循环写；Go loop/child/context/hooks → RunHandle.Append 共用顺序 writer |
 | H/engine.py:991；fork_resume.py:214/314 回答；:445/507 父结果；_engine_fork_helper.py:672 child_pause；_engine_helpers.py:1412 | 根/子暂停；有/无 | 根/子回答由 SubmitRunnerAnswer 排积压、校验并落盘再投递；子循环和父结果由持有者写 |
 | H/engine.py:1037/1073 mode_change；_engine_helpers.py:1470/1480 finalize_planning；orchestrator/plan_progress.py:628 | 模式/计划，有/无 | 主动模式操作 Submit；计划工具/进度由 runner，PLAN.yaml 仍经会话执行环境 |
 | H/engine.py:1299 checkout、:1346 switch_branch → checkout；:1279 isolated.truncate_to | 分支/线性 rewind，有/无 | marker 为规范化 AppendRecord；线性截断为 Truncate，持有者先取消自动压缩；后续 consumer 重建 |
@@ -33,13 +33,13 @@ R4 消费者遇到 truncate 沿用 `consumer.Consumer.RebuildTx` 重建派生数
 | H/orchestrator/whatif_rerun.py:107/127 → engine.mark_deprecated/restore_deprecated → history | what-if，有/无 | mark/restore 为追加记录，Submit，保留原业务事务/回滚 |
 | H/orchestrator/replay.py:179/209/228/244 | 回放目标，有/无 | 规范化消息/Context/结果通过 Submit；回放完成与停止语义不变 |
 | H/sessions/compaction/compactor.py:288/475/634；orchestrator/chat_compaction.py:260/264 | 压缩，有 | Go compaction 使用持有者 writer；自动压缩位于 run_end 后释放锁前；删 Python 路径 |
-| H/tool_host/workspace.py:316 → HistoryWriter.append（CD） | 平台工具，有 | internal_runner 已返回 workspace_change；runner 在 tool_result 前 Append；S1 删除旧直写分支 |
+| H/tool_host/workspace.py:316 → session_manager.history_store(...).append（CD） | 平台工具，有 | internal_runner 已返回 workspace_change；runner 在 tool_result 前 Append；S1 删除旧直写分支 |
 | S/socketio_chat_handlers.py:335/353/419/1082；socketio_daemon.py:574/595 → history.append | native 输入/回答/电脑 Context/模型/工具结果，有/无 | 保留 native，使用 Submit；每次持锁分配序号，不启动 runner；流式 bridge 仍保留 |
 | S/routes/_session_import_export.py:_import_session_zip_file → 解包 .blade/history；测试/历史复制 | 导入目标，无 | 锁内解包与图片转换；拒绝覆盖持有会话；排除包内锁文件；保留高水位、失效缓存/重建派生数据 |
 | H/history.load → image_migration.migrate_locked；B/server/history_handlers.go:354 → MigrateImages | 读取隐含写 | 切换同时移除；读接口只读；存量停机 migrate-images，导入复用同一转换函数 |
 | H/solutions/builtin/smart_bid/solution.yaml → role.yaml → bid_generate/tools.py:288/560 → paths_io.py:_strip_persisted_child_image_parts | 活动日志直接 write_text | 替换两个调用为请求持有者追加 model_image_filter 或平台工具返回 pending record；不得再原地删除图片；新记录只过滤模型上下文，历史仍显示图片 |
 
-底层覆盖：JsonlHistoryStore 的 create_header/_persist_raw/_rewrite_session_file、append/append_annotation/checkout/truncate_to/mark_deprecated/restore_deprecated；HistoryWriter protocol 和 ToolHistoryAdapter 的包装最终到上述入口。检索 history_store(...) 的读方（checkpoint/board 文件/搜索/index/internal_runner 查询）在读时迁移退出后不再隐含写。
+底层覆盖：JsonlHistoryStore 的 create_header/_persist_raw/_rewrite_session_file、append/append_annotation/checkout/truncate_to/mark_deprecated/restore_deprecated；HistoryStore protocol 与 on_entry 回调最终到上述入口。检索 history_store(...) 的读方（checkpoint/board 文件/搜索/index/internal_runner 查询）在读时迁移退出后不再隐含写。
 
 排除误命中：plugin_mcp_runtime.py:history.append(revision) 为内存列表；room append_message 为房间消息表；operations_analytics/prepare.py:_copy_history 为分析副本而非源日志。导出仅读取，导入目标创建后才写；新服务不提供任意绝对路径参数。
 
@@ -52,3 +52,11 @@ Go 写入链：runner owner.StartClaim/FailClaim → HistoryWrites.Open；loop/c
 S1 还须逐入口规范化并接线，R4 启动 daemon 单点扫描、收尾事务与清理锁约束；导入/重建实际路由、投标实际工具到平台服务的通道与 UI live/history 全字段对照留切换验收。Linux 跨进程锁、真实旧日志、PG 消费/重建和 box 活跃持有者组合不能用本机 miniredis 单测冒充已通过。
 
 本 PR 不删除旧循环、不接生产、不启动扫描、不关闭 issue，不更改业务分类或部署范围，不新增环境变量。
+
+## 导入与投标替代实现
+
+`Writer.ImportHistory` 只能在已持锁 writer 上调用，session_id 由 OpenWriter 固定路径绑定，不接受另一个会话 ID。输入为根 JSONL 与 agent-*.jsonl 的字节，不接受包内路径/锁文件。复用 `convertImageHistory`（从既有 migrateImageFile 原样提取的转换体），同时转换根与旧子日志；原读取迁移的触发、锁和原子写策略保持不变。导入只替换目标 JSONL/子日志，不删旁路锁；追加 truncate 纪元记录，序号高水位取目标旧水位、导入记录与物理行号的最大值。损坏完整行原样保留，残缺尾行按 writer 规则丢弃；已完整但无换行的末行补换行。错误后不允许启动部分导入目标，由导入路由按原失败清理语义处理。
+
+`ChildImageFilter` 从当前记录生成 model_image_filter(entry_ids)，重复请求只包含尚未过滤的图片。`RunHandle.FilterChildImages` 由持有者追加记录，平台工具也可返回同一记录到 pending_history_entries。`FilterModelImages` 只在 Go 的 modelHistory/modelChildHistory 构造模型输入时运行，按原投标函数的图片类型、子 loop 前缀与 tool role 过滤，保留文本和原提示；只作用于明确列出的记录，未来图片不受影响。UI/REST 历史和图片资产不变，这是监工允许的历史显示差异（原实现会让历史图片消失，新实现保留显示）。
+
+S1 替换 smart_bid 的两个脚本调用时，通过已授权的内部平台工具请求或工具 pending record 调用上述函数，脚本不读取/写回 session.jsonl。当前两个调用保留是准备阶段的硬边界，不能在准备阶段把原业务效果提前取消。S1 导入路由锁内调用 ImportHistory 后失效 history cache 并触发 RebuildTx；读取路径删除 lazy migration。离线命令与导入使用同一个转换体，不恢复读时写文件。

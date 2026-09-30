@@ -191,3 +191,18 @@ func writeTargetPresent(entries []sessions.Entry, write HistoryWrite) bool {
 func commandBranchExact(write HistoryWrite) bool {
 	return !sessions.IsDetachedAnnotation(write.Record.Kind)
 }
+
+// FilterChildImages records the smart-bid effect through the owning writer.
+// Platform tools can instead return ChildImageFilter as a pending record.
+func (h *RunHandle) FilterChildImages(ctx context.Context) (int, error) {
+	entries, err := h.Entries()
+	if err != nil {
+		return 0, err
+	}
+	record, count := sessions.ChildImageFilter(entries)
+	if count == 0 {
+		return 0, nil
+	}
+	_, err = h.Append(ctx, record)
+	return count, err
+}

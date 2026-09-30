@@ -26,14 +26,15 @@ var publishFailures = promauto.NewCounter(prometheus.CounterOpts{
 type Publisher func(context.Context, Entry) error
 
 type Writer struct {
-	mu      sync.Mutex
-	root    *os.Root
-	lock    *os.File
-	next    uint64
-	epoch   uint64
-	publish Publisher
-	closed  bool
-	failed  bool
+	sessionID string
+	mu        sync.Mutex
+	root      *os.Root
+	lock      *os.File
+	next      uint64
+	epoch     uint64
+	publish   Publisher
+	closed    bool
+	failed    bool
 }
 
 // OpenWriter takes the session's sidecar lock for the writer's whole lifetime.
@@ -57,7 +58,7 @@ func OpenWriter(workspace, sessionID string, publish Publisher) (*Writer, error)
 		root.Close()
 		return nil, err
 	}
-	w := &Writer{root: root, lock: lock, publish: publish}
+	w := &Writer{root: root, lock: lock, publish: publish, sessionID: sessionID}
 	if err = w.repairAndLoad(); err != nil {
 		w.Close()
 		return nil, err
