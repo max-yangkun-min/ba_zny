@@ -139,7 +139,19 @@ func TestReviewDropsSessionImageForNonVisionTracker(t *testing.T) {
 	}
 	user := model.request.Messages[1].(map[string]any)
 	parts, ok := user["content"].([]any)
-	if !ok || len(parts) != 1 || parts[0].(map[string]any)["text"] != "请按图片执行" {
-		t.Fatalf("tracker received session image URL: %+v", user)
+	if !ok || len(parts) != 2 || parts[0].(map[string]any)["text"] != "请按图片执行" {
+		t.Fatalf("tracker lost original input or nonvision notice: %+v", user)
+	}
+	for _, raw := range parts {
+		part := raw.(map[string]any)
+		if part["type"] != "text" || part["image_url"] != nil {
+			t.Fatalf("tracker received image: %+v", part)
+		}
+	}
+	if !strings.Contains(parts[1].(map[string]any)["text"].(string), "当前模型不支持图片输入") {
+		t.Fatal("missing text-only explanation")
+	}
+	if conversation[0].(map[string]any)["content"].([]any)[1].(map[string]any)["image_url"] == nil {
+		t.Fatal("normalization removed historical image")
 	}
 }

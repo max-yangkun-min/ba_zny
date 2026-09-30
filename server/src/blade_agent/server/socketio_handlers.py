@@ -60,12 +60,16 @@ from blade_agent.server.deps import (
     get_daemon_registry,
     get_engine,
     get_registry_pat_for_user,
+    get_runner_adapter,
+    get_runner_internal_client,
+    get_runner_redis,
     get_session_access_host_store,
     get_session_message_queue,
     get_session_runtime_index,
     get_session_service_route_store,
     get_user_db,
 )
+from blade_agent.server.log_subscription import RunnerLogSubscriptions
 from blade_agent.server.env_validation import coerce_runtime_env
 from blade_agent.server.session_access import extract_session_access_host
 from blade_agent.server.routes._agent_board_task_runs import (
@@ -115,6 +119,20 @@ _SCENARIO_INIT_STATE_PATH = Path(".agent") / "scenario" / "runtime_state.json"
 _INIT_SCRIPT_OUTPUT_LIMIT = 4000
 _SECRET_VALUE_RE = re.compile(r"\b(sk-[A-Za-z0-9_-]{8,}|pk-[A-Za-z0-9_-]{8,})\b")
 _BATCH_SUBSCRIBE_MAX_CONCURRENCY = 8
+_runner_log_registries: set[RunnerLogSubscriptions] = set()
+
+
+async def close_runner_log_subscriptions() -> None:
+    """Cancel this worker's observers before closing the internal HTTP client."""
+    registries = tuple(_runner_log_registries)
+    _runner_log_registries.clear()
+    await asyncio.gather(*(registry.close() for registry in registries))
+
+
+async def _is_native_session(session_id: str) -> bool:
+    binding = await asyncio.to_thread(get_session_runtime_index().get, session_id)
+    return binding is not None and binding.runtime_type == "native"
+
 
 def _coerce_runtime_env(value: Any) -> dict[str, str] | None:
     """校验 chat:send 的 runtime_env，必须是扁平的 str->str 对象。非法返回 None。"""
@@ -347,6 +365,11 @@ async def _persist_queued_chat_interruption(
             await asyncio.to_thread(clear_channel_contexts)
         except Exception:
             log.warning("failed to clear cancelled channel context for %s", session_id, exc_info=True)
+    # Cancelling a send before admission is not a runner terminal. Both the
+    # immediate and delayed ownership checks still clear request context, but
+    # only the native bridge retains the legacy interruption event.
+    if not await _is_native_session(session_id):
+        return
     session_index = getattr(
         getattr(engine, "session_manager", None),
         "index",
@@ -460,7 +483,7 @@ async def _resolve_session_access_level(sio: socketio.AsyncServer, sid: str, ses
         return None
 
     engine = get_engine()
-    session = engine.get_session(session_id)
+    session = await asyncio.to_thread(engine.get_session, session_id)
     if not session:
         return None
     if session.user_id == user_id:
@@ -470,7 +493,7 @@ async def _resolve_session_access_level(sio: socketio.AsyncServer, sid: str, ses
     # Project-scoped collaboration: any member reads other members' sessions
     # read-only. "viewer" grants subscribe/receive; it never grants chat:send,
     # which is gated separately by _require_session_owner.
-    if _is_session_project_member(session_id, user_id):
+    if await asyncio.to_thread(_is_session_project_member, session_id, user_id):
         return "viewer"
     return None
 
@@ -640,6 +663,20 @@ async def stop_session(
             session_id,
             cancelled_client_request_ids,
         )
+    if not await _is_native_session(session_id):
+        adapter = get_runner_adapter()
+        state = await adapter.state(session_id)
+        if state.running and state.ticket is not None:
+            request_task_session_stop(session_id)
+            await adapter.stop(state.ticket)
+            return {"status": "stopping", "message": "Stop request accepted"}
+        if verified_queued_cancelled:
+            return {
+                "status": "idle",
+                "queued_cancelled": True,
+                "message": "Queued message cancelled",
+            }
+        return {"status": "idle"}
     if task is None:
         if verified_queued_cancelled:
             return {
@@ -656,7 +693,6 @@ async def stop_session(
         }
     request_task_session_stop(session_id)
     engine = get_engine()
-    engine.stop(session_id)
     runtime_binding = get_session_runtime_index().get(session_id)
     if (
         runtime_binding is not None
@@ -700,6 +736,62 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         ),
     )
     set_active_workspace_watcher_registry(workspace_watchers)
+    log_subscriptions: RunnerLogSubscriptions | None = None
+    log_subscription_generations: dict[tuple[str, str], object] = {}
+
+    async def runner_access(sid: str, session_id: str) -> str | None:
+        return await _resolve_session_access_level(sio, sid, session_id)
+
+    def runner_logs() -> RunnerLogSubscriptions:
+        nonlocal log_subscriptions
+        if log_subscriptions is None:
+            log_subscriptions = RunnerLogSubscriptions(
+                sio, get_runner_internal_client(), get_runner_redis(),
+                authorize=runner_access,
+            )
+            _runner_log_registries.add(log_subscriptions)
+        return log_subscriptions
+
+    async def subscribe_runner(
+        sid: str, item: InternalSessionSubscribe, access_level: str,
+    ) -> dict[str, Any]:
+        session_id = item.session_id
+        if item.mode == "status" and access_level != "owner":
+            return {"session_id": session_id, "ok": False,
+                    "message": "Status subscription requires owner access"}
+        key = (sid, session_id)
+        generation = object()
+        log_subscription_generations[key] = generation
+        logs = runner_logs()
+        state = await get_runner_adapter().state(session_id)
+        if log_subscription_generations.get(key) is not generation:
+            return {"ok": False, "session_id": session_id, "message": "Subscription replaced or closed"}
+        if item.mode == "status":
+            room = status_room(session_id)
+            await enter_status_room(sid, session_id)
+        else:
+            if status_room(session_id) in sio.rooms(sid):
+                await sio.leave_room(sid, status_room(session_id))
+            room = session_id if access_level == "owner" else shared_viewer_room(session_id)
+            await sio.enter_room(sid, room)
+            await _refresh_session_access_host(sio, sid, session_id)
+            engine = get_engine()
+            session = await asyncio.to_thread(engine.get_session, session_id)
+            if session is not None:
+                await asyncio.to_thread(ensure_session_user_home, engine, session)
+            runtime_binding = await asyncio.to_thread(get_session_runtime_index().get, session_id)
+            workspace_path = await asyncio.to_thread(engine.get_session_sandbox, session_id)
+            if isinstance(workspace_path, Path) and (runtime_binding is None or not is_daemon_backed(runtime_binding.runtime_type)):
+                await workspace_watchers.subscribe(sid, session_id, workspace_path)
+        if log_subscription_generations.get(key) is not generation:
+            return {"ok": False, "session_id": session_id, "message": "Subscription replaced or closed"}
+        await logs.subscribe(
+            sid, session_id, after_log_seq=item.after_log_seq or 0,
+            include_context=access_level == "owner", mode=item.mode,
+            stream_tokens=item.internal_stream_tokens,
+        )
+        return {"ok": True, "session_id": session_id, "room": room,
+                "is_running": state.running}
 
     async def enter_status_room(sid: str, session_id: str) -> None:
         # One mode transition replaces unsubscribe + subscribe. Keep the status
@@ -793,6 +885,11 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             sid,
             None if lifetime_ms is None else round(lifetime_ms, 3),
         )
+        for key in tuple(log_subscription_generations):
+            if key[0] == sid:
+                log_subscription_generations.pop(key, None)
+        if log_subscriptions is not None:
+            await log_subscriptions.disconnect(sid)
         await _socket_session_route_proxy.disconnect(sid)
         await workspace_watchers.disconnect(sid)
         # 协同空间的订阅登记要跟着收：Socket.IO 在这之前已经把这个 sid 从房间
@@ -826,6 +923,9 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         session_id = payload.session_id
         owned_here, owner_service_url = await _is_session_owned_by_current_service(session_id)
         if not owned_here:
+            log_subscription_generations.pop((sid, session_id), None)
+            if log_subscriptions is not None:
+                await log_subscriptions.unsubscribe(sid, session_id)
             log_socket_session_route(
                 event="session:subscribe",
                 session_id=session_id,
@@ -884,6 +984,9 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 to=sid,
             )
             return
+
+        if not await _is_native_session(session_id):
+            return await subscribe_runner(sid, payload, access_level)
 
         if payload.mode == "status":
             if access_level != "owner":
@@ -970,7 +1073,6 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         payload = await validate_socket_payload(sio, sid, InternalSessionSubscribeBatch, data)
         if payload is None:
             return
-        bg = get_background_sessions()
         results: list[dict[str, Any] | None] = [None] * len(payload.sessions)
         local_tasks: list[asyncio.Task[None]] = []
         local_task_limit = asyncio.Semaphore(_BATCH_SUBSCRIBE_MAX_CONCURRENCY)
@@ -992,6 +1094,10 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             if access_level is None:
                 results[index] = {"session_id": session_id, "ok": False, "message": "Access denied"}
                 return
+            if not await _is_native_session(session_id):
+                async with local_task_limit:
+                    results[index] = await subscribe_runner(sid, item, access_level)
+                return
             if item.mode == "status":
                 if access_level != "owner":
                     results[index] = {"session_id": session_id, "ok": False, "message": "Status subscription requires owner access"}
@@ -1000,6 +1106,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 if (session_id, room) not in completed_session_ids:
                     await enter_status_room(sid, session_id)
                     completed_session_ids.add((session_id, room))
+                bg = get_background_sessions()
                 is_running = session_id in bg and not bg[session_id].done()
                 results[index] = {"session_id": session_id, "ok": True, "room": room, "is_running": is_running}
                 return
@@ -1048,6 +1155,9 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             session_id = item.session_id
             owned_here, owner_service_url = await _is_session_owned_by_current_service(session_id)
             if not owned_here:
+                log_subscription_generations.pop((sid, session_id), None)
+                if log_subscriptions is not None:
+                    await log_subscriptions.unsubscribe(sid, session_id)
                 log_socket_session_route(event="session:subscribe_batch", session_id=session_id, owner_service_url=owner_service_url, action="proxy", sid=sid)
                 if owner_service_url is None:
                     results[index] = {"session_id": session_id, "ok": False, "message": "Session route owner is unknown"}
@@ -1089,6 +1199,9 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         if payload is None:
             return
         session_id = payload.session_id
+        log_subscription_generations.pop((sid, session_id), None)
+        if log_subscriptions is not None:
+            await log_subscriptions.unsubscribe(sid, session_id)
         await sio.leave_room(sid, session_id)
         await sio.leave_room(sid, shared_viewer_room(session_id))
         await sio.leave_room(sid, token_room(session_id))

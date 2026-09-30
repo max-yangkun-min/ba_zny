@@ -262,48 +262,46 @@ def _write_json(path: Path, payload: Any) -> None:
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def _strip_persisted_child_image_parts(session_dir: Path) -> int:
-    """删除已落盘 session.jsonl 中子智能体的图片消息，避免主对话回放时再次加载。"""
-    history = session_dir.parent / ".blade" / "history" / "session.jsonl"
+def _request_child_image_filter(session_dir: Path) -> int:
+    """Request a model-only filter; the owning runner appends it before result."""
+    from blade_agent.host.sessions.history_writes import pending_history_path, request_history_record
+
+    # The selected workspace can be shared or outside the session directory.
+    history = pending_history_path()
     if not history.is_file():
         return 0
-    removed = 0
-    output_lines: list[str] = []
-    try:
-        lines = history.read_text(encoding="utf-8", errors="ignore").splitlines()
-    except OSError:
-        return 0
-    for line in lines:
-        try:
-            entry = json.loads(line)
-        except json.JSONDecodeError:
-            output_lines.append(line)
-            continue
-        message = entry.get("message") if isinstance(entry, dict) else None
-        content = message.get("content") if isinstance(message, dict) else None
+    entries: list[dict[str, Any]] = []
+    filtered: set[str] = set()
+    with history.open(encoding="utf-8") as handle:
+        for line in handle:
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(entry, dict):
+                continue
+            entries.append(entry)
+            if entry.get("kind") == "model_image_filter":
+                filtered.update(item for item in entry.get("entry_ids", []) if isinstance(item, str))
+    ids: list[str] = []
+    count = 0
+    for entry in entries:
+        entry_id = entry.get("id")
+        message = entry.get("message")
         if (
-            isinstance(content, list)
-            and str(entry.get("loop_name", "")).startswith("agent:")
-            and message.get("role") == "tool"
+            not isinstance(entry_id, str) or entry_id in filtered
+            or not str(entry.get("loop_name", "")).startswith("agent:")
+            or not isinstance(message, dict) or message.get("role") != "tool"
+            or not isinstance(message.get("content"), list)
         ):
-            text_parts: list[str] = []
-            image_count = 0
-            for part in content:
-                if isinstance(part, dict) and part.get("type") in {"image_url", "image"}:
-                    image_count += 1
-                elif isinstance(part, dict) and part.get("type") == "text":
-                    text_parts.append(str(part.get("text", "")))
-                else:
-                    text_parts.append(str(part))
-            if image_count:
-                removed += image_count
-                message["content"] = "\n".join(
-                    [
-                        *(part for part in text_parts if part.strip()),
-                        f"[已移除 {image_count} 个子智能体图片内容；结构化识别结果见 图片识别/*.md]",
-                    ]
-                )
-        output_lines.append(json.dumps(entry, ensure_ascii=False))
-    if removed:
-        history.write_text("\n".join(output_lines) + "\n", encoding="utf-8")
-    return removed
+            continue
+        images = sum(
+            isinstance(part, dict) and part.get("type") in {"image_url", "image"}
+            for part in message["content"]
+        )
+        if images:
+            ids.append(entry_id)
+            count += images
+    if ids:
+        request_history_record({"kind": "model_image_filter", "entry_ids": ids})
+    return count

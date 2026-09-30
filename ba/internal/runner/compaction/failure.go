@@ -82,7 +82,13 @@ func commitTruncationFallback(ctx context.Context, branchTip, id, trigger, start
 		"started_at": startedAt, "duration_ms": time.Since(started).Milliseconds(),
 	})
 	message, _ := json.Marshal(map[string]string{"role": "user", "content": content})
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if err := archive.commit(); err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	if err := resetFailureCount(statePath); err != nil {

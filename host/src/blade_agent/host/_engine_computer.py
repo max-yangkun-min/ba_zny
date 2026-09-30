@@ -28,7 +28,8 @@ from .sandbox.docker import (
     restart_user_computer as restart_docker_user_computer,
     upgrade_user_computer as upgrade_docker_user_computer,
 )
-from .sessions import SessionStatus, is_daemon_backed
+from .sessions import is_daemon_backed
+from .sandbox.runner_history_guard import idle_user_histories
 
 logger = logging.getLogger(__name__)
 
@@ -92,8 +93,33 @@ class EngineComputerMixin:
         finally:
             await provider.disconnect()
 
+    def _user_session_history_paths(self, user_id: str) -> list[tuple[str, Path]]:
+        return [(session.id, self._session_manager.history_dir(session.id) / "session.jsonl")
+                for session in self._session_manager.index.list_all(user_id=user_id)]
+
+    def _sandbox_sessions_for_user(self, user_id: str) -> list[Any]:
+        runtime_index = getattr(self, "_session_runtime_index", None)
+        sessions = self._session_manager.index.list_all(user_id=user_id)
+        return [session for session in sessions
+                if not ((binding := runtime_index.get(session.id) if runtime_index is not None else None)
+                        and is_daemon_backed(binding.runtime_type))]
+
+    async def _stop_sandbox_sessions(self, user_id: str) -> None:
+        # Explicit computer actions request a directed runner stop. The actual
+        # history lock below, not a local status flag, proves it has completed.
+        for session in await asyncio.to_thread(self._sandbox_sessions_for_user, user_id):
+            await self.stop(session.id)
+
+    async def _drop_idle_sandbox_sessions(self, user_id: str) -> None:
+        async def drop() -> None:
+            for session in await asyncio.to_thread(self._sandbox_sessions_for_user, user_id):
+                await self._execution_runtime.drop_session_async(session.id)
+        await run_async_cancellation_safe(drop())
+
     async def cleanup_legacy_sandbox_containers(self) -> int:
-        return await DockerSandboxProvider.cleanup_legacy_containers()
+        return await DockerSandboxProvider.cleanup_legacy_containers(
+            port_lock_root=self._workspace, history_paths_for_user=self._user_session_history_paths,
+        )
 
     async def reap_sandbox_orphans(
         self,
@@ -110,6 +136,7 @@ class EngineComputerMixin:
                 configured_image=cfg.image,
                 port_lock_root=self._workspace,
                 release_port_block=release_port_block,
+                history_paths_for_user=self._user_session_history_paths,
             )
         except Exception:
             logger.warning("orphan reap 失败 (non-fatal)", exc_info=True)
@@ -121,13 +148,14 @@ class EngineComputerMixin:
         release_port_block: Callable[[str], int] | None = None,
     ) -> ResetResult:
         user_home = await self.ensure_user_home_async(user_id)
-        for session in self._session_manager.index.list_active_persistent(user_id):
-            self.stop(session.id)
-            await self._execution_runtime.drop_session_async(session.id)
-            self._session_manager.index.update_status(session.id, SessionStatus.INTERRUPTED)
+        await self._stop_sandbox_sessions(user_id)
 
         client = await docker_to_thread(get_process_docker_client)
-        async with user_port_lifecycle_lock(self._workspace, user_id):
+        async with (persistent_container_lock(user_id), user_port_lifecycle_lock(self._workspace, user_id),
+                    idle_user_histories(user_id, self._user_session_history_paths) as idle):
+            if not idle:
+                return ResetResult(success=False, error_msg="会话仍在停止，请稍后重试")
+            await self._drop_idle_sandbox_sessions(user_id)
             async with self._home_mount_reset_guard(user_id):
                 async def reset_and_release() -> ResetResult:
                     result = await reset_docker_user_computer(user_id, client)
@@ -159,7 +187,11 @@ class EngineComputerMixin:
         cfg = build_sandbox_config(self._config, limits=self._sandbox_limits)
         client = await docker_to_thread(get_process_docker_client)
         lifecycle_lock = persistent_container_lock(user_id)
-        async with lifecycle_lock:
+        await self._stop_sandbox_sessions(user_id)
+        async with (lifecycle_lock, user_port_lifecycle_lock(self._workspace, user_id),
+                    idle_user_histories(user_id, self._user_session_history_paths) as idle):
+            if not idle:
+                return RestartResult(success=False, error_msg="会话仍在停止，请稍后重试")
             try:
                 current_image = await docker_to_thread(
                     read_persistent_container_image, user_id, client
@@ -202,21 +234,11 @@ class EngineComputerMixin:
             recreate = current_image is None or target_image != current_image
             await self._validate_persistent_user_home_mount(user_id, user_home)
 
-            runtime_index = getattr(self, "_session_runtime_index", None)
-            for session in self._session_manager.index.list_active_persistent(user_id):
-                binding = runtime_index.get(session.id) if runtime_index is not None else None
-                if binding is not None and is_daemon_backed(binding.runtime_type):
-                    continue
-                self.stop(session.id)
-                await self._execution_runtime.drop_session_async(session.id)
-                self._session_manager.index.update_status(session.id, SessionStatus.INTERRUPTED)
+            await self._drop_idle_sandbox_sessions(user_id)
 
-            result = await restart_docker_user_computer(
-                user_id,
-                client,
-                recreate=recreate,
-                lock=lifecycle_lock,
-            )
+            result = await run_async_cancellation_safe(restart_docker_user_computer(
+                user_id, client, recreate=recreate, lock=lifecycle_lock,
+            ))
             if not result.success:
                 return result
 
@@ -259,7 +281,11 @@ class EngineComputerMixin:
             return UpgradeResult(success=False, error_msg="已是最新版本")
         user_home = await self.ensure_user_home_async(user_id)
         lifecycle_lock = persistent_container_lock(user_id)
-        async with lifecycle_lock:
+        await self._stop_sandbox_sessions(user_id)
+        async with (lifecycle_lock, user_port_lifecycle_lock(self._workspace, user_id),
+                    idle_user_histories(user_id, self._user_session_history_paths) as idle):
+            if not idle:
+                return UpgradeResult(success=False, error_msg="会话仍在停止，请稍后重试")
             home_mount_mode = await read_persistent_home_mount_mode(user_id, client)
             if home_mount_mode == "volume":
                 if self._session_manager.user_home_for_user(user_id) is not None:
@@ -268,15 +294,10 @@ class EngineComputerMixin:
             elif home_mount_mode == "bind" and self._uses_home_volume(user_id):
                 raise RuntimeError("持久沙盒 HOME 挂载方式与已保存的用户卷记录不一致")
             await self._validate_persistent_user_home_mount(user_id, user_home)
-            for session in self._session_manager.index.list_active_persistent(user_id):
-                self.stop(session.id)
-                await self._execution_runtime.drop_session_async(session.id)
-                self._session_manager.index.update_status(
-                    session.id, SessionStatus.INTERRUPTED
-                )
-            return await upgrade_docker_user_computer(
-                user_id, client, target_version, lock=lifecycle_lock
-            )
+            await self._drop_idle_sandbox_sessions(user_id)
+            return await run_async_cancellation_safe(upgrade_docker_user_computer(
+                user_id, client, target_version, lock=lifecycle_lock,
+            ))
 
     async def get_computer_upgrade_status(self, user_id: str) -> dict[str, Any]:
         cfg = build_sandbox_config(self._config, limits=self._sandbox_limits)

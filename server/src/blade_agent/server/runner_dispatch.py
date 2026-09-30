@@ -1,20 +1,18 @@
-"""StartRun delivery and process-local results, deliberately not wired to chat.
-
-The existing entry points keep using Python until the atomic P9 switch.
-"""
+"""Go runner delivery and durable-log observations."""
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 import uuid
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
 
-from .runtime_env_crypto import encrypt_runtime_env
+from blade_agent.host.runner_port import RunResult, RunState, RunTicket, RunDeliveryError, RunRejectedError
+
+from .runtime_env_crypto import encrypt_runtime_secrets
 from . import service_auth
 
 
@@ -24,6 +22,9 @@ class ChatInput(BaseModel):
     message: Any | None = None
     display_message: Any | None = None
     client_request_id: str | None = None
+    command_id: str | None = None
+    mode_override: Literal["planning", "executing"] | None = None
+    whatif: dict[str, Any] | None = None
     model_override: str | None = None
     thinking_override: bool | None = None
     reasoning_level_override: str | None = None
@@ -39,11 +40,11 @@ class ChatInput(BaseModel):
     room_note: str | None = None
 
     @model_serializer(mode="wrap")
-    def _serialize_declared_topic_assets(self, serializer: SerializerFunctionWrapHandler) -> dict[str, Any]:
+    def _serialize_declared_input(self, serializer: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # Match Go's optional raw-message fields: absent stays absent, while
         # explicitly supplied empty selections and null notes survive.
         data = serializer(self)
-        for name in ("topic_asset_refs", "topic_asset_note"):
+        for name in ("topic_asset_refs", "topic_asset_note", "command_id", "mode_override", "whatif"):
             if name not in self.model_fields_set:
                 data.pop(name, None)
         return data
@@ -59,15 +60,10 @@ return redis.call('XADD',KEYS[1],'*','payload',ARGV[1])
 """
 
 
-@dataclass(frozen=True)
-class RunTicket:
-    session_id: str
-    run_id: str
-
-
 async def submit_run(
     engine: Any, transport: Any, *, session_id: str, user_id: str,
     input: ChatInput, runtime_env: dict[str, str] | None = None, run_id: str | None = None,
+    registry_token: str | None = None, expected_admission_log_seq: int | None = None,
 ) -> RunTicket:
     """Only a successfully queued delivery is accepted; it is not a run_start."""
     def prepare() -> tuple[RunTicket, str]:
@@ -83,14 +79,19 @@ async def submit_run(
             raise ValueError("run ID is required")
         payload = {"session_id": session_id, "user_id": user_id, "run_id": ticket.run_id,
                    "kind": "start", "input": input.model_dump(exclude_unset=True)}
-        payload["runtime_env"] = encrypt_runtime_env(
+        if expected_admission_log_seq is not None:
+            payload["expected_admission_log_seq"] = expected_admission_log_seq
+        payload["runtime_env"] = encrypt_runtime_secrets(
             service_auth._load_or_create_key(), session_id, ticket.run_id,
-            runtime_env if runtime_env is not None else {},
+            runtime_env if runtime_env is not None else {}, registry_token=registry_token,
         )
         return ticket, json.dumps(payload, ensure_ascii=False)
 
     ticket, payload = await asyncio.to_thread(prepare)
-    await transport.eval(_ADD_PENDING, 1, "runs:pending", payload)
+    try:
+        await transport.eval(_ADD_PENDING, 1, "runs:pending", payload)
+    except Exception as error:
+        raise RunDeliveryError(ticket, error) from error
     return ticket
 
 
@@ -101,40 +102,6 @@ async def stop_run(transport: Any, ticket: RunTicket) -> None:
     await transport.eval(_ADD_COMMAND, 1, f"sess:{{{ticket.session_id}}}:cmd", payload)
 
 
-class RunResult(BaseModel):
-    """Terminal fields read from the log; never invent a successful default."""
-    model_config = ConfigDict(extra="ignore")
-    status: str
-    finish_reason: str
-    structured_result: dict[str, Any] | None = None
-    error: str | None = None
-    output: str = ""
-    duration_ms: int | None = None
-    mode: str | None = None
-    model: str | None = None
-    turns_used: int | None = None
-    pause_tool: dict[str, Any] | None = None
-
-    @classmethod
-    def from_record(cls, record: dict[str, Any]) -> RunResult:
-        values = dict(record)
-        if values.get("status") == "waiting_for_input":
-            values["status"] = "paused"
-        values["pause_tool"] = values.get("pause_tool", values.get("pause_tool_data"))
-        return cls.model_validate(values)
-
-    def board_error(self) -> str | None:
-        structured = self.structured_result or {}
-        error = str(structured.get("err_msg") or "").strip()
-        if self.status == "completed" and self.finish_reason == "terminal_tool" and not error:
-            return None
-        return error or "智能体未提交有效结果"
-
-    def scheduler_error(self) -> str | None:
-        from .scheduler import _chat_result_error
-        return None if self.status == "completed" else _chat_result_error(self)
-
-
 class RunTimeout(TimeoutError):
     def __init__(self, submitted_arguments: dict[str, Any] | None) -> None:
         super().__init__("runner result timed out")
@@ -142,9 +109,12 @@ class RunTimeout(TimeoutError):
 
 
 class _LogTail:
-    def __init__(self, path: Path, run_id: str) -> None:
+    def __init__(self, path: Path, run_id: str, *, compaction: bool = False) -> None:
         self.path, self.run_id, self.offset = path, run_id, 0
+        self.compaction = compaction
+        self.compaction_record: dict[str, Any] | None = None
         self.active = False
+        self.started: RunState | None = None
         self.tool_names: dict[str, str] = {}
         self.calls: dict[str, dict[str, Any]] = {}
         self.submitted_arguments: dict[str, Any] | None = None
@@ -152,7 +122,11 @@ class _LogTail:
     def observe_submission(self, record: dict[str, Any]) -> None:
         if record.get("kind") == "run_start":
             self.active = record.get("run_id") == self.run_id
+            if self.active:
+                self.started = RunState("", self.run_id, "running", int(record.get("log_seq") or 0))
             self.tool_names = record.get("run_spec", {}).get("tool_names", {}) if self.active else {}
+        if self.active and record.get("kind") in {"compaction", "tool_result_archive"}:
+            self.compaction_record = record
         if not self.active or record.get("kind") != "message" or record.get("loop_name", "root") != "root":
             return
         message = record.get("message", {})
@@ -191,37 +165,82 @@ class _LogTail:
                     if not isinstance(record, dict):
                         continue
                     self.observe_submission(record)
+                    if record.get("kind") == "run_rejected" and record.get("run_id") == self.run_id:
+                        raise RunRejectedError(RunTicket("", self.run_id))
                     if (record.get("kind") == "run_end" and record.get("run_id") == self.run_id
-                            and not record.get("compaction_run")):
+                            and (self.compaction or not record.get("compaction_run"))):
                         return RunResult.from_record(record)
         except FileNotFoundError:
             pass
         return None
 
 
+async def _observe_tail(tail: _LogTail, *, timeout: float | None = None) -> RunResult:
+    async with asyncio.timeout(timeout):
+        while True:
+            result = await asyncio.to_thread(tail.terminal)
+            if result is not None:
+                return result
+            await asyncio.sleep(0.25)
+
+
+async def observe_run_end(
+    ticket: RunTicket, history_path: Path, *, timeout: float | None = None,
+) -> RunResult:
+    """Cancel this observation freely: the independently owned run continues."""
+    tail = _LogTail(history_path, ticket.run_id)
+    try:
+        return await _observe_tail(tail, timeout=timeout)
+    except RunRejectedError as error:
+        raise RunRejectedError(ticket) from error
+    except TimeoutError as error:
+        raise RunTimeout(tail.submitted_arguments) from error
+
+
+async def observe_run_start(ticket: RunTicket, history_path: Path) -> RunState | RunResult:
+    tail = _LogTail(history_path, ticket.run_id)
+    while True:
+        try:
+            result = await asyncio.to_thread(tail.terminal)
+        except RunRejectedError as error:
+            raise RunRejectedError(ticket) from error
+        if tail.started is not None:
+            return RunState(ticket.session_id, ticket.run_id, "running", tail.started.log_seq)
+        if result is not None:
+            return result
+        await asyncio.sleep(0.25)
+
+
 async def wait_run_end(
     transport: Any, ticket: RunTicket, history_path: Path, *, timeout: float | None = None,
 ) -> RunResult:
-    """Process-local settlement only; durable log survives missed Redis events.
-
-    On timeout/cancellation send a targeted stop; no startup recovery is added.
-    """
-    tail = _LogTail(history_path, ticket.run_id)
+    """Explicit noninteractive owners stop their run on timeout/cancellation."""
     try:
-        async with asyncio.timeout(timeout):
-            while True:
-                result = await asyncio.to_thread(tail.terminal)
-                if result is not None:
-                    return result
-                await asyncio.sleep(0.25)
+        return await observe_run_end(ticket, history_path, timeout=timeout)
     except (TimeoutError, asyncio.CancelledError) as error:
         try:
             await asyncio.shield(stop_run(transport, ticket))
         except Exception as stop_error:
             error.add_note(f"StopRun failed: {type(stop_error).__name__}")
-        if isinstance(error, TimeoutError):
-            raise RunTimeout(tail.submitted_arguments) from error
         raise
+
+
+async def observe_compaction_end(ticket: RunTicket, history_path: Path) -> dict[str, Any]:
+    tail = _LogTail(history_path, ticket.run_id, compaction=True)
+    try:
+        result = await _observe_tail(tail)
+    except RunRejectedError as error:
+        raise RunRejectedError(ticket) from error
+    record = tail.compaction_record or {}
+    data = dict(record.get("data") or {})
+    if result.finish_reason == "compaction_skipped":
+        return {"status": "skipped", "message": "无需整理：" + str(data.get("failure_reason") or "当前历史无需整理")}
+    if result.status != "completed":
+        return {"status": result.status, "message": str(result.error or data.get("failure_reason") or "整理未完成")}
+    return {"compaction_id": data.get("compaction_id"), "new_branch_tip": record.get("id"),
+            "summary_text": record.get("message", {}).get("content", ""),
+            "archived_files": data.get("archived_files", []),
+            "tokens_before": data.get("tokens_before"), "tokens_after": data.get("tokens_after")}
 
 
 async def operations_result_path(

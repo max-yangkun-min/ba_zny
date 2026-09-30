@@ -2,13 +2,20 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
 from test_chat_groups import _auth, _make_client
 from blade_agent.host.execution.workspace_lease import WorkspaceLeaseRegistry
+from blade_agent.host.runner_port import RunState
 from blade_agent.host.sessions import SessionStatus
+from tests._helpers.history import bind_offline_history
+from tests._helpers.app_runtime import offline_maintenance as offline_maintenance
 from blade_agent.server.deps import get_engine, get_session_runtime_index
+
+
+pytestmark = pytest.mark.usefixtures("offline_app_runtime")
 
 
 def _group(client, name="分析"):
@@ -49,6 +56,7 @@ def test_group_shares_files_but_not_session_skills(tmp_path):
     assert group_dir.is_dir()
 
 
+@pytest.mark.usefixtures("offline_maintenance")
 def test_move_switches_directory_without_moving_files(tmp_path, monkeypatch):
     client = _make_client(tmp_path)
     a, b = _group(client, "A"), _group(client, "B")
@@ -119,6 +127,7 @@ async def test_move_context_uses_standard_diff_and_deduplication(tmp_path):
     from blade_agent.host.sessions.chat_groups import ChatGroupStore
 
     manager = SessionManager(tmp_path)
+    bind_offline_history(manager)
     groups = ChatGroupStore(tmp_path)
     a = groups.create("u1", "A")
     b = groups.create("u1", "B")
@@ -169,19 +178,23 @@ async def test_move_context_uses_standard_diff_and_deduplication(tmp_path):
     assert (await project(tip)).history_entries == ()
 
 
-def test_move_rejects_running_foreign_and_daemon_sessions(tmp_path):
+@pytest.mark.usefixtures("offline_maintenance")
+def test_move_rejects_running_foreign_and_daemon_sessions(tmp_path, monkeypatch):
     client = _make_client(tmp_path)
     group = _group(client)
     engine = get_engine()
     sid = engine.create_session("分析", user_id="u1")
     path = engine.get_session(sid).workspace_path
-    engine.session_manager.index.update_status(sid, SessionStatus.RUNNING)
+    # A stale SQL projection must not hide the active runner.
+    state = AsyncMock(return_value=RunState(sid, "active-run", "running"))
+    monkeypatch.setattr(engine.runner, "state", state)
     response = client.patch(
         f"/api/sessions/{sid}", headers=_auth(), json={"chat_group_id": group["id"]}
     )
     assert response.status_code == 409
     assert engine.get_session(sid).workspace_path == path
-    engine.session_manager.index.update_status(sid, SessionStatus.COMPLETED)
+    state.assert_awaited_once_with(sid)
+    state.return_value = RunState(sid, "finished-run", "completed")
     assert client.patch(
         f"/api/sessions/{sid}", headers=_auth("u2"), json={"chat_group_id": group["id"]}
     ).status_code in (403, 404)
@@ -209,6 +222,7 @@ def test_move_rejects_running_foreign_and_daemon_sessions(tmp_path):
     "delete_files", [False, True], ids=["keep-files", "delete-files"]
 )
 @pytest.mark.parametrize("delete_group", [False, True], ids=["session", "group"])
+@pytest.mark.usefixtures("offline_maintenance")
 def test_delete_respects_file_choice(tmp_path, delete_files, delete_group):
     client = _make_client(tmp_path)
     group = _group(client)
@@ -236,6 +250,7 @@ def test_delete_respects_file_choice(tmp_path, delete_files, delete_group):
         ).read_text() == "continue"
 
 
+@pytest.mark.usefixtures("offline_maintenance")
 def test_group_delete_rejects_symlink_without_deleting_target(tmp_path):
     client = _make_client(tmp_path)
     group = _group(client)
@@ -272,7 +287,7 @@ async def test_answer_after_group_move_reloads_directory_context():
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
-    from blade_agent.host.orchestrator.chat import ChatOrchestrator
+    from blade_agent.host.orchestrator.runtime_services import RuntimeQueryServices
     from blade_agent.host.prompting.builtin.runtime import load_group_workspace
     from blade_agent.host.prompting.types import (
         AssembledPrompt,
@@ -307,13 +322,13 @@ async def test_answer_after_group_move_reloads_directory_context():
         trace=AssemblyTrace(system_sections=(), contexts=()),
     )
     builder = SimpleNamespace(assemble_contexts=AsyncMock(return_value=assembly))
-    orchestrator = object.__new__(ChatOrchestrator)
-    orchestrator._prompt_builder = builder
+    queries = object.__new__(RuntimeQueryServices)
+    queries._prompt_builder = builder
     prompt = SimpleNamespace(assemble_context=object(), assembly=assembly)
-    await orchestrator._complete_prompt_assembly(prompt, ctx)
+    await queries._complete_prompt_assembly(prompt, ctx)
     builder.assemble_contexts.assert_not_awaited()
     current = "已从 A 移到 B；工作目录 /root/Groups/B，原文件未迁移"
-    await orchestrator._complete_prompt_assembly(prompt, ctx)
+    await queries._complete_prompt_assembly(prompt, ctx)
     builder.assemble_contexts.assert_awaited_once()
 
 
@@ -355,6 +370,7 @@ def test_clear_shared_directory_cannot_follow_swapped_symlink(tmp_path, monkeypa
     assert (target / "keep.txt").read_text() == "keep"
 
 
+@pytest.mark.usefixtures("offline_maintenance")
 def test_group_delete_keeps_files_when_a_member_joins_during_cleanup(tmp_path, monkeypatch):
     from blade_agent.server.routes import sessions
 
@@ -401,6 +417,7 @@ async def test_group_cd_rejects_before_copy_and_index_cannot_bypass(tmp_path):
     from blade_agent.host.tool_host.workspace import WorkspaceToolProvider
 
     manager = SessionManager(tmp_path / "state")
+    bind_offline_history(manager)
     group = ChatGroupStore(tmp_path / "state").create("u1", "共享")
     manager.create_session("s1", "分析", user_id="u1", chat_group_id=group.id)
     source = manager.index.get("s1").workspace_path
@@ -419,6 +436,7 @@ async def test_group_cd_rejects_before_copy_and_index_cannot_bypass(tmp_path):
     assert manager.index.update_workspace_path("s1", "/root/other").workspace_path == "/root/other"
 
 
+@pytest.mark.usefixtures("offline_maintenance")
 def test_group_delete_preserves_session_moved_before_database_delete(tmp_path, monkeypatch):
     from unittest.mock import AsyncMock, Mock
     from types import SimpleNamespace
@@ -454,6 +472,7 @@ def test_group_delete_preserves_session_moved_before_database_delete(tmp_path, m
     deleted_computer.assert_not_called()
 
 
+@pytest.mark.usefixtures("offline_maintenance")
 def test_move_rechecks_running_state_at_database_write(tmp_path, monkeypatch):
     client = _make_client(tmp_path)
     group = _group(client)

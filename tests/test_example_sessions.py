@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 import json
 import os
 import threading
@@ -18,6 +20,9 @@ from blade_agent.host.example_sessions import (
 )
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_engine, get_user_db
+
+
+pytestmark = pytest.mark.usefixtures("offline_app_runtime")
 
 
 def _auth(user_id: str = "u1") -> dict[str, str]:

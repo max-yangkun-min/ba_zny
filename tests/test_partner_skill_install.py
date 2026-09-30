@@ -24,6 +24,9 @@ from auth_test_utils import get_current_auth_harness
 from tests._helpers import make_skill_disk_path
 
 
+pytestmark = pytest.mark.usefixtures("offline_app_runtime")
+
+
 async def _fake_session_runtime(*_args: object) -> object:
     return object()
 

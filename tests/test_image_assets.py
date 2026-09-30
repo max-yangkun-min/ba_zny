@@ -148,7 +148,7 @@ def test_wire_metadata_and_log_references(tmp_path):
         image_assets.current_wire_images.reset(token)
 
 
-def test_lazy_migration_preserves_branch_and_failure_is_atomic(tmp_path, monkeypatch):
+def test_history_reads_preserve_legacy_images_and_branches(tmp_path, monkeypatch):
     root = tmp_path / "session"
     history = root / ".blade/history/session.jsonl"
     history.parent.mkdir(parents=True)
@@ -176,28 +176,17 @@ def test_lazy_migration_preserves_branch_and_failure_is_atomic(tmp_path, monkeyp
     ]
     original = "".join(json.dumps(entry) + "\n" for entry in entries).encode()
     history.write_bytes(original)
-    real = image_assets.atomic_write
-
-    def fail(path, data):
-        if str(path).endswith("model-v1"):
-            raise OSError("disk full")
-        real(path, data)
+    def fail(*_args, **_kwargs):
+        raise AssertionError("A history read must not write image assets")
 
     monkeypatch.setattr(image_assets, "atomic_write", fail)
-    with pytest.raises(OSError):
-        JsonlHistoryStore(root)
-    assert history.read_bytes() == original
-    monkeypatch.setattr(image_assets, "atomic_write", real)
-    store = JsonlHistoryStore(root)
+    store = JsonlHistoryStore(root, local_writes=True)
     assert store.active_branch == "user"
-    assert "data:image" not in history.read_text()
     assert [row["id"] for row in store.all_entries()] == ["user", "reply"]
-    visible = json.loads(history.read_text().splitlines()[0])["message"]["content"]
-    assert visible[0]["text"] == "请看附件"
-    assert visible[1]["image_url"]["source_path"] == "chart.png"
-    migrated = history.read_bytes()
-    JsonlHistoryStore(root)
-    assert history.read_bytes() == migrated
+    assert history.read_bytes() == original
+    assert not (history.parent / ".session.jsonl.lock").exists()
+    JsonlHistoryStore(root, local_writes=True)
+    assert history.read_bytes() == original
 
 
 def test_exif_transparency_and_small_jpeg(tmp_path):
@@ -238,11 +227,11 @@ def test_concurrent_cold_encoding_and_eviction(tmp_path, monkeypatch):
     assert len(calls) == 3
 
 
-def test_import_rebinds_local_images_without_source_session(tmp_path):
+def test_history_copy_read_does_not_rebind_images(tmp_path):
     import shutil
 
     original = tmp_path / "old"
-    history = JsonlHistoryStore(original)
+    history = JsonlHistoryStore(original, local_writes=True)
     history.append(
         {
             "kind": "message",
@@ -251,11 +240,13 @@ def test_import_rebinds_local_images_without_source_session(tmp_path):
     )
     restored = tmp_path / "new"
     shutil.copytree(original, restored)
+    original_history = (original / ".blade/history/session.jsonl").read_bytes()
     shutil.rmtree(original)
-    imported = JsonlHistoryStore(restored)
+    imported = JsonlHistoryStore(restored, local_writes=True)
     url = imported.entries()[0]["message"]["content"][0]["image_url"]["url"]
-    assert "/sessions/new/" in url
-    assert ImageAssetStore(restored).wire_url(url).startswith("data:image/")
+    # Rebinding belongs to explicit ImportHistory, never a GET/read.
+    assert "/sessions/old/" in url
+    assert (restored / ".blade/history/session.jsonl").read_bytes() == original_history
 
 
 @pytest.mark.asyncio
@@ -334,49 +325,21 @@ def test_inline_supplement_is_externalized_before_entering_runtime_history(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_mode_switch_migrates_legacy_images_outside_event_loop(tmp_path, monkeypatch):
-    import threading
-    from types import SimpleNamespace
-    from blade_agent.host.engine import Engine
+async def test_history_read_legacy_images_never_migrates(tmp_path, monkeypatch):
+    import asyncio
 
     root = tmp_path / "session"
     history = root / ".blade/history/session.jsonl"
     history.parent.mkdir(parents=True)
-    history.write_text(json.dumps({"kind": "message", "id": "old", "message": {
+    original = json.dumps({"kind": "message", "id": "old", "message": {
         "role": "user", "content": [inline(picture((80, 40)))],
-    }}) + "\n")
-    event_thread = threading.get_ident()
-    original_put = ImageAssetStore.put
-    workers = []
+    }}) + "\n"
+    history.write_text(original)
 
-    def put(store, raw):
-        workers.append(threading.get_ident())
-        assert workers[-1] != event_thread
-        return original_put(store, raw)
+    def fail(*_args, **_kwargs):
+        raise AssertionError("A history read must not migrate images")
 
-    monkeypatch.setattr(ImageAssetStore, "put", put)
-    engine = SimpleNamespace(
-        _get_existing_modern_session=lambda _: None,
-        _session_manager=SimpleNamespace(history_store=lambda _: JsonlHistoryStore(root)),
-        get_mode=lambda _: "executing",
-        _remember_session_event_handler=lambda *_: None,
-    )
-    result = await Engine.switch_mode(engine, "session", "executing")
-    assert result["changed"] is False
-    assert workers
-    assert "data:image" not in history.read_text()
-
-
-def test_migration_prefilter_ignores_non_image_content():
-    from blade_agent.host.sessions.image_migration import _needs_migration
-
-    assert not _needs_migration(b'{"encoding":"base64"}', "session")
-    assert not _needs_migration(b'{"content":"data:image/png;base64,abc"}', "session")
-    assert not _needs_migration(
-        b'{"type":"file","source":{"type":"base64","data":"abc"}}', "session"
-    )
-    assert _needs_migration(b'{"type":"image","data":"abc"}', "session")
-    assert _needs_migration(
-        b'{"type":"image_url","image_url":{"url":"data:image/png;base64,abc"}}',
-        "session",
-    )
+    monkeypatch.setattr(ImageAssetStore, "put", fail)
+    store = await asyncio.to_thread(JsonlHistoryStore, root)
+    assert store.active_branch == "old"
+    assert history.read_text() == original

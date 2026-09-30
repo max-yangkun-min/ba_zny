@@ -22,7 +22,7 @@ def _append_message(
 
 
 def test_has_children_distinguishes_leaf_from_branch_point(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     assert store.has_children(None) is False  # empty history → no root entry yet
     user = _append_message(store, "user", "问题")
     assistant = _append_message(store, "assistant", "回复")
@@ -33,7 +33,7 @@ def test_has_children_distinguishes_leaf_from_branch_point(tmp_path: Path) -> No
 
 
 def test_checkout_turn_end_returns_tail_of_current_turn(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     user = _append_message(store, "user", "需求")
     _append_message(store, "assistant", "处理中")
     tool = _append_message(store, "tool", "结果")
@@ -45,7 +45,7 @@ def test_checkout_turn_end_returns_tail_of_current_turn(tmp_path: Path) -> None:
 
 
 def test_checkout_turn_end_stops_before_later_compaction(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     user1 = _append_message(store, "user", "第一轮")
     assistant1 = _append_message(store, "assistant", "第一轮回复")
     _append_message(store, "user", "第二轮")
@@ -68,7 +68,7 @@ def test_checkout_turn_end_stops_before_later_compaction(tmp_path: Path) -> None
 
 
 def test_checkout_turn_end_uses_checkpoint_branch_only(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     _append_message(store, "user", "根问题")
     root_assistant = _append_message(store, "assistant", "根回复")
     branch_a_user = _append_message(store, "user", "分支A问题")

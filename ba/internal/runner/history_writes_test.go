@@ -69,7 +69,7 @@ func TestHistoryWritesFinalizationBranchAndTruncateReceipt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start, _ := sessions.RunStartEntry("old", json.RawMessage(`{}`))
+	start, _ := sessions.RunStartEntry("old", json.RawMessage(`{"branch_tip":""}`))
 	for _, entry := range []sessions.Entry{start, {Kind: "message", ID: "old-tip"}, {Kind: "message", ID: "new-tip", ParentID: "old-tip"}} {
 		if _, err := owner.Append(ctx, entry); err != nil {
 			t.Fatal(err)
@@ -218,5 +218,123 @@ func TestQueuedTruncateMissingTargetIsAcknowledged(t *testing.T) {
 	history, err := sessions.ReadRootHistoryAt(workspace, "s1")
 	if err != nil || len(history.Entries) != 1 || history.Entries[0].Kind != "history_write_result" {
 		t.Fatalf("history=%+v err=%v", history, err)
+	}
+}
+
+func TestFollowupWriterRechecksBusinessRunButKeepsOtherAnnotations(t *testing.T) {
+	for _, next := range []string{"same", "manual-compaction", "business"} {
+		t.Run(next, func(t *testing.T) {
+			ctx := context.Background()
+			queue, done := redisFixture(t)
+			defer done()
+			workspace, _ := historyFixture(t)
+			service := HistoryWrites{Workspace: workspace, Queue: queue}
+			w, err := service.Open(ctx, "s1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			start, _ := sessions.RunStartEntry("old", json.RawMessage(`{"branch_tip":""}`))
+			end, _ := sessions.RunEndEntry("old", sessions.RunOutcome{Status: "completed"})
+			for _, e := range []sessions.Entry{start, {Kind: "message", ID: "old-tip"}, end} {
+				if _, err = w.Append(ctx, e); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if next != "same" {
+				spec := json.RawMessage(`{"branch_tip":"old-tip"}`)
+				if next == "manual-compaction" {
+					spec = json.RawMessage(`{"branch_tip":"old-tip","start_reason":"manual-compaction"}`)
+				}
+				control, _ := sessions.RunStartEntry("new", spec)
+				if _, err = w.Append(ctx, control); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tip := "old-tip"
+			for _, kind := range []string{"post_chat_followup", "turn_timing"} {
+				if _, err = service.Submit(ctx, "s1", kind, "AppendRecord", HistoryWrite{RunID: "old", BranchTip: &tip, Record: sessions.Entry{Kind: kind}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err = service.Drain(ctx, "s1", w); err != nil {
+				t.Fatal(err)
+			}
+			w.Close()
+			first, err := service.Submit(ctx, "s1", "post_chat_followup", "AppendRecord", HistoryWrite{RunID: "old", BranchTip: &tip, Record: sessions.Entry{Kind: "post_chat_followup"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h, err := sessions.ReadRootHistoryAt(workspace, "s1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			counts := map[string]int{}
+			for _, e := range h.Entries {
+				counts[e.Kind]++
+			}
+			want := 1
+			if next == "business" {
+				want = 0
+				if first.Kind != "history_write_result" {
+					t.Fatalf("retry lost stale receipt: %+v", first)
+				}
+			}
+			if counts["post_chat_followup"] != want || counts["turn_timing"] != 1 {
+				t.Fatalf("counts=%v", counts)
+			}
+		})
+	}
+}
+
+func TestFollowupWriterRechecksExchangeAtQueuedAppend(t *testing.T) {
+	for _, input := range []string{"user", "assistant", "system-reminder", "system-notification"} {
+		t.Run(input, func(t *testing.T) {
+			ctx := context.Background()
+			queue, done := redisFixture(t)
+			defer done()
+			workspace, _ := historyFixture(t)
+			service := HistoryWrites{Workspace: workspace, Queue: queue}
+			w, err := service.Open(ctx, "s1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer w.Close()
+			start, _ := sessions.RunStartEntry("run", json.RawMessage(`{"branch_tip":""}`))
+			for _, e := range []sessions.Entry{start, {Kind: "message", ID: "user", Message: json.RawMessage(`{"role":"user","content":"question"}`)}, {Kind: "message", ID: "answer", ParentID: "user", Message: json.RawMessage(`{"role":"assistant","content":"answer"}`)}} {
+				if _, err = w.Append(ctx, e); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tip := "answer"
+			write := HistoryWrite{RunID: "run", BranchTip: &tip, Record: sessions.Entry{Kind: "post_chat_followup", Extra: map[string]json.RawMessage{"data": json.RawMessage(`{"assistant_entry_id":"answer","suggestions":["old"]}`)}}}
+			if _, err = service.Submit(ctx, "s1", "followup", "AppendRecord", write); err != nil {
+				t.Fatal(err)
+			}
+			role, content := "user", any("next")
+			if input == "assistant" {
+				role = "assistant"
+			} else if input != "user" {
+				content = []map[string]string{{"type": "text", "text": "<" + input + ">background</" + input + ">"}}
+			}
+			message, _ := json.Marshal(map[string]any{"role": role, "content": content})
+			if _, err = w.Append(ctx, sessions.Entry{Kind: "message", ID: "next", ParentID: "answer", Message: message}); err != nil {
+				t.Fatal(err)
+			}
+			if err = service.Drain(ctx, "s1", w); err != nil {
+				t.Fatal(err)
+			}
+			entries, err := w.Entries()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := entries[len(entries)-1].Kind
+			want := "history_write_result"
+			if input == "system-reminder" || input == "system-notification" {
+				want = "post_chat_followup"
+			}
+			if got != want {
+				t.Fatalf("got=%s want=%s", got, want)
+			}
+		})
 	}
 }

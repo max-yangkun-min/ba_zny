@@ -148,6 +148,19 @@ def get_next_replay_slice(
     )
 
 
+async def _complete_replay_write(write: Any, *args: Any) -> Any:
+    """Do not release the playback owner while an accepted write is in flight."""
+    task = asyncio.create_task(asyncio.to_thread(write, *args))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        # The Go playback holder keeps draining while this callback unwinds.
+        # A cancelled observer must not leave a synchronous HTTP write behind.
+        from ..resources.runtime import _drain
+        await _drain(task)
+        raise
+
+
 async def run_replay_slice(
     *,
     session_manager: SessionManager,
@@ -158,10 +171,10 @@ async def run_replay_slice(
     event_handler: EventHandler | None,
     workspace_context: WorkspaceRuntimeContext | None = None,
 ) -> dict[str, object] | None:
-    replay_slice = get_next_replay_slice(session_manager, replay_state)
+    replay_slice = await asyncio.to_thread(get_next_replay_slice, session_manager, replay_state)
     if replay_slice is None:
         next_state = mark_autonomous(replay_state, reason="completed")
-        session_manager.update_replay_state(session_id, next_state)
+        await asyncio.to_thread(session_manager.update_replay_state, session_id, next_state)
         emit(
             event_handler,
             "session:updated",
@@ -173,10 +186,10 @@ async def run_replay_slice(
 
     history = await asyncio.to_thread(session_manager.history_store, session_id)
     replay_tool_registry = MutableLoopToolRegistry(tool_registry)
-    session_manager.index.update_status(session_id, SessionStatus.RUNNING)
-    emit(event_handler, "chat:start", session_id, loop_name="root")
     try:
-        history.append(
+        await _complete_replay_write(session_manager.index.update_status, session_id, SessionStatus.RUNNING)
+        emit(event_handler, "chat:start", session_id, loop_name="root")
+        await _complete_replay_write(history.append,
             {
                 "kind": "message",
                 "loop_name": "root",
@@ -200,15 +213,18 @@ async def run_replay_slice(
                     continue
                 role = str(message.get("role") or "")
                 if role == "assistant":
+                    turn_id = f"turn:replay:{uuid.uuid4().hex}"
                     await _replay_assistant_message(
                         session_id=session_id,
                         message=message,
+                        turn_id=turn_id,
                         speed=int(replay_state.get("speed") or 5),
                         event_handler=event_handler,
                     )
-                    history.append(
+                    await _complete_replay_write(history.append,
                         {
                             "kind": "message",
+                            "id": turn_id,
                             "loop_name": "root",
                             "message": _copy_message(message),
                         }
@@ -222,10 +238,11 @@ async def run_replay_slice(
                         mode=current_mode,
                         event_handler=event_handler,
                         workspace_context=workspace_context,
+                        turn_id=turn_id,
                     )
                     continue
                 if role == "tool":
-                    history.append(
+                    await _complete_replay_write(history.append,
                         {
                             "kind": "message",
                             "loop_name": "root",
@@ -241,7 +258,7 @@ async def run_replay_slice(
                 "plan_status",
                 "ask_user_answer",
             }:
-                appended_entry_id = history.append(_copy_history_entry(entry))
+                appended_entry_id = await _complete_replay_write(history.append, _copy_history_entry(entry))
                 _emit_replayed_entry(session_id, entry, event_handler, entry_id=appended_entry_id)
 
         next_state = {
@@ -251,12 +268,12 @@ async def run_replay_slice(
         }
         if replay_slice.next_source_entry_id is None:
             next_state = mark_autonomous(next_state, reason="completed")
-        session_manager.index.update_status(session_id, SessionStatus.COMPLETED)
+        await _complete_replay_write(session_manager.index.update_status, session_id, SessionStatus.COMPLETED)
         # 读-合并-写必须在一把锁里：拆成两步的话，中间那次 PATCH（用户改倍速
         # 或退出）会被这一轮的旧快照覆盖，正是这个合并要防的事。
         next_state = (
-            session_manager.merge_replay_state(
-                session_id,
+            await _complete_replay_write(
+                session_manager.merge_replay_state, session_id,
                 lambda latest: _merge_user_replay_changes(latest, next_state),
             )
             or next_state
@@ -274,7 +291,7 @@ async def run_replay_slice(
         )
         return next_state
     except asyncio.CancelledError:
-        session_manager.index.update_status(session_id, SessionStatus.INTERRUPTED)
+        await _complete_replay_write(session_manager.index.update_status, session_id, SessionStatus.INTERRUPTED)
         emit(
             event_handler,
             "chat:end",
@@ -411,7 +428,9 @@ async def _replay_assistant_message(
     message: dict[str, Any],
     speed: int,
     event_handler: EventHandler | None,
+    turn_id: str | None = None,
 ) -> None:
+    turn_id = turn_id or f"turn:replay:{uuid.uuid4().hex}"
     content = message.get("content", "")
     text = extract_message_text(content)
     emit(
@@ -419,7 +438,8 @@ async def _replay_assistant_message(
         "loop:turn",
         session_id,
         loop_name="root",
-        turn_id=f"turn:replay:{uuid.uuid4().hex}",
+        turn_id=turn_id,
+        replayed=True,
     )
     delay = max(0.0, 0.35 / max(speed, 1))
     if text:
@@ -430,6 +450,7 @@ async def _replay_assistant_message(
                 session_id,
                 loop_name="root",
                 content=chunk,
+                turn_id=turn_id,
                 replayed=True,
             )
             if delay:
@@ -448,6 +469,7 @@ async def _replay_assistant_message(
             # 也是重放的历史内容，前端靠它把回放排除在"实时解码速度"之外。
             # 漏掉的话，工具调用多的历史消息回放时，输入框会显示一个由回放节奏
             # 决定的速度。
+            turn_id=turn_id,
             replayed=True,
         )
         if delay:
@@ -459,6 +481,7 @@ async def _replay_assistant_message(
         loop_name="root",
         content=content,
         tool_calls=message.get("tool_calls") or [],
+        turn_id=turn_id,
         replayed=True,
     )
 
@@ -473,6 +496,7 @@ async def _execute_recorded_tools(
     mode: str,
     event_handler: EventHandler | None,
     workspace_context: WorkspaceRuntimeContext | None = None,
+    turn_id: str | None = None,
 ) -> None:
     for tool_call in message.get("tool_calls") or []:
         if not isinstance(tool_call, dict):
@@ -534,6 +558,7 @@ async def _execute_recorded_tools(
                     session_id,
                     loop_name="root",
                     tool_call_id=tool_call_id,
+                    turn_id=turn_id, replayed=True,
                     function={"name": runtime_name},
                     **({"paths": changed_paths} if changed_paths else {}),
                 )
@@ -547,6 +572,7 @@ async def _execute_recorded_tools(
             loop_name="root",
             tool_call_id=tool_call_id,
             content=recorded_result,
+            turn_id=turn_id, replayed=True,
         )
 
 

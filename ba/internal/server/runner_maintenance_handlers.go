@@ -1,0 +1,96 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"os"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/blade-hq/blade-agent/ba/internal/runner"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/consumer"
+)
+
+// RegisterRunnerMaintenanceHandlers retains one maintenance instance, including
+// the two-minute orphan observations, across all daemon ticks.
+func RegisterRunnerMaintenanceHandlers(mux *http.ServeMux, c consumer.Consumer, writes runner.HistoryWrites, finalizer consumer.Finalizer) {
+	maintenance := &RunnerMaintenance{Consumer: c, Writes: writes}
+	var maintenanceMu sync.Mutex
+	register := func(name string, work func(context.Context) error) {
+		mux.HandleFunc("POST /api/internal/runner/maintenance/"+name, func(w http.ResponseWriter, r *http.Request) {
+			if err := work(r.Context()); err != nil {
+				writeRunnerError(w, err)
+				return
+			}
+			writeHistoryJSON(w, http.StatusOK, map[string]any{"ok": true})
+		})
+	}
+	var ready atomic.Bool
+	register("prepare", func(ctx context.Context) error { ready.Store(false); return c.EnsureSchema(ctx) })
+	register("activate", func(context.Context) error { ready.Store(true); return nil })
+	mux.HandleFunc("POST /api/internal/runner/maintenance/status", func(w http.ResponseWriter, r *http.Request) {
+		writeHistoryJSON(w, http.StatusOK, map[string]any{"ready": ready.Load()})
+	})
+	mux.HandleFunc("POST /api/internal/runner/maintenance/consume-session", func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			SessionID string `json:"session_id"`
+		}
+		if !decodeRunnerRequest(w, r, &request) {
+			return
+		}
+		if err := c.Consume(r.Context(), request.SessionID); err != nil {
+			writeRunnerError(w, err)
+			return
+		}
+		writeHistoryJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+	register("reconcile", func(ctx context.Context) error {
+		if err := c.Reconcile(ctx); err != nil {
+			return err
+		}
+		return interruptIdleReplays(ctx, c)
+	})
+	register("consume", func(ctx context.Context) error { return c.Run(ctx, writes.Queue) })
+	register("finalize", finalizer.Drain)
+	register("tick", func(ctx context.Context) error {
+		maintenanceMu.Lock()
+		defer maintenanceMu.Unlock()
+		drainErr := maintenance.DrainIdle(ctx)
+		_, orphanErr := maintenance.DetectOrphans(ctx, time.Now())
+		err := errors.Join(drainErr, orphanErr)
+		if err == nil {
+			ready.Store(true)
+		}
+		return err
+	})
+	register("recover-answers", func(ctx context.Context) error {
+		rows, err := c.DB.QueryContext(ctx, `SELECT s.id,s.user_id FROM sessions s LEFT JOIN session_runtime r ON r.session_id=s.id WHERE r.runtime_type IS NULL OR r.runtime_type<>'native'`)
+		if err != nil {
+			return err
+		}
+		type item struct{ sid, uid string }
+		var pending []item
+		for rows.Next() {
+			var value item
+			if err = rows.Scan(&value.sid, &value.uid); err != nil {
+				rows.Close()
+				return err
+			}
+			pending = append(pending, value)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		var failures []error
+		for _, value := range pending {
+			if _, err = RecoverRunnerAnswer(ctx, writes.Workspace, writes.Queue, value.sid, value.uid); err != nil && !errors.Is(err, os.ErrNotExist) {
+				failures = append(failures, err)
+			}
+		}
+		return errors.Join(failures...)
+	})
+}

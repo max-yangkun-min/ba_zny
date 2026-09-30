@@ -28,6 +28,9 @@ from blade_agent.server.api_key_middleware import flush_buffer_once
 from blade_agent.server.auth_setup import get_auth
 
 
+pytestmark = pytest.mark.usefixtures("offline_app_runtime")
+
+
 def _make_client(tmp_path: Path) -> TestClient:
     workspace = tmp_path / "workspace"
     skills = tmp_path / "skills"

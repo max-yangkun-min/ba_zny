@@ -6,10 +6,11 @@ import json
 
 import httpx
 import pytest
-import respx
 
 from blade_agent.server.asr.base import AsrCallbacks
 from blade_agent.server.asr.qwen import QwenAsrBridge, QwenAsrConfig
+
+pytestmark = pytest.mark.respx(using="httpx")
 
 
 class CallbackRecorder:
@@ -40,9 +41,8 @@ def _pcm() -> bytes:
 
 
 @pytest.mark.asyncio
-@respx.mock
-async def test_transcriptions_json_posts_multipart_and_emits_final() -> None:
-    route = respx.post("https://asr.example/v1/audio/transcriptions").mock(
+async def test_transcriptions_json_posts_multipart_and_emits_final(respx_mock) -> None:
+    route = respx_mock.post("https://asr.example/v1/audio/transcriptions").mock(
         return_value=httpx.Response(200, json={"text": "你好"})
     )
     recorder = CallbackRecorder()
@@ -66,15 +66,14 @@ async def test_transcriptions_json_posts_multipart_and_emits_final() -> None:
 
 
 @pytest.mark.asyncio
-@respx.mock
-async def test_transcriptions_sse_emits_partial_and_final() -> None:
+async def test_transcriptions_sse_emits_partial_and_final(respx_mock) -> None:
     stream = (
         'data: {"choices":[{"delta":{"content":"<asr_text>"}}]}\n\n'
         'data: {"choices":[{"delta":{"content":"你好"}}]}\n\n'
         'data: {"choices":[{"delta":{"content":"</asr_text>"}}]}\n\n'
         "data: [DONE]\n\n"
     ).encode()
-    route = respx.post("https://asr.example/v1/audio/transcriptions").mock(
+    route = respx_mock.post("https://asr.example/v1/audio/transcriptions").mock(
         return_value=httpx.Response(
             200, content=stream, headers={"content-type": "text/event-stream"}
         )
@@ -94,9 +93,8 @@ async def test_transcriptions_sse_emits_partial_and_final() -> None:
 
 
 @pytest.mark.asyncio
-@respx.mock
-async def test_chat_completions_json_uses_audio_message_and_choices_message() -> None:
-    route = respx.post("https://asr.example/v1/chat/completions").mock(
+async def test_chat_completions_json_uses_audio_message_and_choices_message(respx_mock) -> None:
+    route = respx_mock.post("https://asr.example/v1/chat/completions").mock(
         return_value=httpx.Response(
             200,
             json={"choices": [{"message": {"content": "转写结果"}}]},
@@ -124,15 +122,14 @@ async def test_chat_completions_json_uses_audio_message_and_choices_message() ->
 
 
 @pytest.mark.asyncio
-@respx.mock
-async def test_chat_completions_sse_reads_delta_content() -> None:
+async def test_chat_completions_sse_reads_delta_content(respx_mock) -> None:
     stream = (
         'data: {"choices":[{"delta":{"content":"<asr_text>"}}]}\n\n'
         'data: {"choices":[{"delta":{"content":"流式"}}]}\n\n'
         'data: {"choices":[{"delta":{"content":"</asr_text>"}}]}\n\n'
         "data: [DONE]\n\n"
     ).encode()
-    respx.post("https://asr.example/v1/chat/completions").mock(
+    respx_mock.post("https://asr.example/v1/chat/completions").mock(
         return_value=httpx.Response(
             200, content=stream, headers={"content-type": "text/event-stream"}
         )
@@ -154,10 +151,9 @@ async def test_chat_completions_sse_reads_delta_content() -> None:
 
 
 @pytest.mark.asyncio
-@respx.mock
 @pytest.mark.parametrize("status", [401, 404, 500])
-async def test_http_error_emits_error_without_response_body(status: int) -> None:
-    respx.post("https://asr.example/v1/audio/transcriptions").mock(
+async def test_http_error_emits_error_without_response_body(status: int, respx_mock) -> None:
+    respx_mock.post("https://asr.example/v1/audio/transcriptions").mock(
         return_value=httpx.Response(status, content=b"secret response")
     )
     recorder = CallbackRecorder()
@@ -175,9 +171,8 @@ async def test_http_error_emits_error_without_response_body(status: int) -> None
 
 
 @pytest.mark.asyncio
-@respx.mock
-async def test_invalid_json_missing_text_and_wrong_content_type_emit_error() -> None:
-    route = respx.post("https://asr.example/v1/audio/transcriptions")
+async def test_invalid_json_missing_text_and_wrong_content_type_emit_error(respx_mock) -> None:
+    route = respx_mock.post("https://asr.example/v1/audio/transcriptions")
     recorder = CallbackRecorder()
     bridge = QwenAsrBridge(
         QwenAsrConfig(base_url="https://asr.example/v1", stream=False), recorder.callbacks()
@@ -199,9 +194,8 @@ async def test_invalid_json_missing_text_and_wrong_content_type_emit_error() -> 
 
 
 @pytest.mark.asyncio
-@respx.mock
-async def test_sse_protocol_errors_and_timeout_emit_error() -> None:
-    respx.post("https://asr.example/v1/audio/transcriptions").mock(
+async def test_sse_protocol_errors_and_timeout_emit_error(respx_mock) -> None:
+    respx_mock.post("https://asr.example/v1/audio/transcriptions").mock(
         return_value=httpx.Response(
             200,
             content=b'data: {"choices": [oops]}\n\n',

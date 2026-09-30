@@ -34,6 +34,7 @@ type LoopBoundary struct {
 }
 
 type RunOutcome struct {
+	WorkspaceCWD     *string           `json:"workspace_cwd,omitempty"`
 	Output           string            `json:"output"`
 	DurationMS       *int64            `json:"duration_ms,omitempty"`
 	Mode             string            `json:"mode,omitempty"`

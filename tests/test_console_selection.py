@@ -13,7 +13,7 @@ def test_selection_is_metadata_not_conversation(
     tmp_path, monkeypatch, reasoning, thinking, expected
 ):
     monkeypatch.setenv("BLADE_AGENT_HOST_ID", "node")
-    store = JsonlHistoryStore(tmp_path)
+    store = JsonlHistoryStore(tmp_path, local_writes=True)
     manager = SimpleNamespace(history_store=lambda sid: store)
     assert (
         load_history_with_selection(manager, "s", "chosen", reasoning, thinking)
@@ -56,7 +56,7 @@ def test_selection_failure_does_not_break_history_load():
 def test_selection_reload_preserves_branch_and_inherits_thinking(
     tmp_path, reasoning, thinking, expected
 ):
-    store = JsonlHistoryStore(tmp_path)
+    store = JsonlHistoryStore(tmp_path, local_writes=True)
     store.create_header(session_id="s", enable_thinking=False)
     user = store.append(
         {"kind": "message", "message": {"role": "user", "content": "hello"}}
@@ -64,10 +64,10 @@ def test_selection_reload_preserves_branch_and_inherits_thinking(
     reply = store.append(
         {"kind": "message", "message": {"role": "assistant", "content": "hi"}}
     )
-    store = JsonlHistoryStore(tmp_path)
+    store = JsonlHistoryStore(tmp_path, local_writes=True)
     manager = SimpleNamespace(history_store=lambda _: store)
     load_history_with_selection(manager, "s", "chosen", reasoning, thinking)
-    reloaded = JsonlHistoryStore(tmp_path)
+    reloaded = JsonlHistoryStore(tmp_path, local_writes=True)
     assert reloaded.active_branch == reply
     assert reloaded.branches == [reply]
     assert [e["id"] for e in reloaded.entries()] == [user, reply]

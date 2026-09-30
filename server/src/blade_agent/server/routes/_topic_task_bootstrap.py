@@ -1,8 +1,7 @@
-"""Start a topic task through the ordinary session and chat admission paths.
+"""Start a topic task through ordinary session and runner admission paths.
 
-This uses the same server-owned background chat mechanism as project bootstrap,
-with chat:start acknowledgement so preparation/submission failures reach HTTP.
-There is no new agent lifecycle: after admission, task state stays human-owned.
+HTTP acknowledges a real chat:start, not queue submission. After admission,
+task state stays human-owned; the background task only observes the run.
 """
 
 from __future__ import annotations
@@ -13,15 +12,10 @@ import logging
 from typing import Any
 
 from blade_agent.core.events import Event
-from blade_agent.host.sessions import SessionStatus
+from blade_agent.host.runner_port import RunDeliveryError, RunObservationError
 from blade_agent.host.sessions.topic_tasks import TopicTaskStore
 from blade_agent.server.auth import AuthenticatedUser
-from blade_agent.server.bridge import create_socket_bridge
-from blade_agent.server.deps import (
-    get_background_sessions,
-    get_engine,
-    get_socketio_server,
-)
+from blade_agent.server.deps import get_background_sessions, get_engine
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +34,13 @@ async def start_topic_task(
 
     engine = get_engine()
     session_id = ""
-    admitted = asyncio.get_running_loop().create_future()
+    background: asyncio.Task[None] | None = None
+    admitted: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    # The HTTP observer can disconnect before admission finishes. Retrieve late
+    # failures even then; cleanup belongs to run(), not to the HTTP lifetime.
+    admitted.add_done_callback(
+        lambda done: done.exception() if not done.cancelled() else None
+    )
     try:
         created = await create_session(
             CreateSessionRequest(
@@ -59,19 +59,29 @@ async def start_topic_task(
             auth.user_id,
             session_id,
         )
-        bridge = await asyncio.to_thread(
-            create_socket_bridge, get_socketio_server(), engine, session_id
-        )
         registry_token = await _registry_token(auth)
         message = task_initial_message(task)
+        started = False
+        admission_error: RuntimeError | None = None
 
         class AdmissionBridge:
             def on_event(self, event: Event) -> None:
-                bridge.on_event(event)
-                if event.type == "chat:start" and not admitted.done():
-                    admitted.set_result(None)
+                nonlocal started, admission_error
+                if event.session_id != session_id:
+                    return
+                # Engine scopes this callback to the submitted run's ticket.
+                # No SocketBridge forwarding: R5 is the only socket publisher.
+                if event.type == "chat:start" and admission_error is None:
+                    started = True
+                    if not admitted.done():
+                        admitted.set_result(None)
+                elif event.type == "chat:end" and not started:
+                    admission_error = RuntimeError(
+                        str(event.payload.get("error") or "助手没有接受任务消息")
+                    )
 
         async def run() -> None:
+            observed_terminal = False
             try:
                 token_scope = (
                     engine._scoped_registry_token(session_id, registry_token)
@@ -79,7 +89,7 @@ async def start_topic_task(
                     else contextlib.nullcontext()
                 )
                 with token_scope:
-                    await engine.chat(
+                    result = await engine.chat(
                         session_id,
                         message,
                         display_message=message,
@@ -87,71 +97,36 @@ async def start_topic_task(
                         event_handler=AdmissionBridge(),
                         registry_token=registry_token,
                     )
-                if not admitted.done():
-                    admitted.set_exception(RuntimeError("助手没有接受任务消息"))
-                pending_title = engine.take_pending_session_title(session_id)
-                pending_memory = engine.take_pending_memory_extraction(session_id)
-                title = await engine.finalize_pending_session_title(
-                    session_id, pending_title
-                )
-                if title:
-                    from blade_agent.server.socketio_chat_handlers import (
-                        _broadcast_session_intent_updated,
+                observed_terminal = True
+                if not started:
+                    raise admission_error or RuntimeError(
+                        getattr(result, "error", None) or "助手没有接受任务消息"
                     )
-
-                    await _broadcast_session_intent_updated(
-                        get_socketio_server(), engine, session_id, title
-                    )
-                await engine.finalize_pending_memory_extraction(
-                    session_id, pending_memory
-                )
             except asyncio.CancelledError:
+                # This may happen during server shutdown after submission. Do
+                # not interrupt, mark terminal, or delete the actual runner.
                 if not admitted.done():
-                    admitted.set_exception(RuntimeError("助手启动已取消"))
-                if not bridge.chat_ended:
-                    await asyncio.to_thread(
-                        engine.session_manager.index.update_status,
-                        session_id,
-                        SessionStatus.INTERRUPTED,
-                    )
-                    bridge.on_event(
-                        Event(
-                            type="chat:end",
-                            session_id=session_id,
-                            payload={"status": "interrupted"},
-                        )
-                    )
+                    admitted.cancel()
                 raise
             except Exception as exc:
-                if not admitted.done():
-                    admitted.set_exception(exc)
+                if not started:
+                    # Accepted or uncertain delivery can outlive the HTTP
+                    # observer before its local start confirmation arrives.
+                    if not isinstance(exc, (RunDeliveryError, RunObservationError)):
+                        with contextlib.suppress(Exception):
+                            await engine.delete_session_async(session_id)
+                    if not admitted.done():
+                        admitted.set_exception(exc)
                 else:
                     logger.exception(
-                        "Topic task agent failed after admission: task=%s", task["id"]
-                    )
-                if not bridge.chat_ended:
-                    bridge.on_event(
-                        Event(
-                            type="system:error",
-                            session_id=session_id,
-                            payload={"message": str(exc)},
-                        )
-                    )
-                    bridge.on_event(
-                        Event(
-                            type="chat:end",
-                            session_id=session_id,
-                            payload={"status": "failed"},
-                        )
+                        "Topic task observer failed after admission: task=%s", task["id"]
                     )
             finally:
                 try:
-                    await engine.release_session_runtime_after_chat(session_id)
+                    if started and observed_terminal:
+                        await engine.release_session_runtime_after_chat(session_id)
                 finally:
-                    if (
-                        get_background_sessions().get(session_id)
-                        is asyncio.current_task()
-                    ):
+                    if get_background_sessions().get(session_id) is asyncio.current_task():
                         get_background_sessions().pop(session_id, None)
 
         background = asyncio.create_task(run(), name=f"topic-task:{session_id}")
@@ -159,12 +134,9 @@ async def start_topic_task(
         await asyncio.shield(admitted)
         return session_id
     except BaseException:
-        if session_id:
-            background = get_background_sessions().get(session_id)
-            if background is not None and not background.done():
-                background.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await background
+        # Once dispatched, run() owns startup-failure cleanup. Cancelling an
+        # HTTP observer must leave both its background observer and run intact.
+        if session_id and background is None:
             with contextlib.suppress(Exception):
                 await engine.delete_session_async(session_id)
         raise

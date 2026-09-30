@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+from tests._helpers.history import bind_offline_history
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -29,6 +31,9 @@ from blade_agent.server.runtime_model_config import (
     RuntimeModelSettingsStore,
     make_model_config_id,
 )
+
+
+pytestmark = pytest.mark.usefixtures("offline_model_http")
 
 
 @pytest.fixture(autouse=True)
@@ -2073,6 +2078,7 @@ def test_blade_gateway_auth_uses_session_pat(
         download_cache_path=skills,
     )
     engine.set_session_api_key_resolver(lambda _: "current-user-pat")
+    bind_offline_history(engine.session_manager)
     session_id = engine.create_session("gateway", model="gateway")
 
     session_llm = engine._get_session_llm(session_id)
@@ -2097,6 +2103,7 @@ def test_blade_gateway_missing_pat_points_to_settings(
         download_cache_path=skills,
     )
     engine.set_session_api_key_resolver(lambda _: None)
+    bind_offline_history(engine.session_manager)
     session_id = engine.create_session("gateway", model="gateway")
 
     with pytest.raises(RuntimeError, match="设置页面生成访问令牌"):
@@ -2123,6 +2130,7 @@ def test_explicit_new_session_model_skips_default_resolver(
         lambda user_id: resolved_users.append(user_id) or "gateway/default"
     )
 
+    bind_offline_history(engine.session_manager)
     session_id = engine.create_session(
         "explicit",
         user_id="u1",
@@ -2153,6 +2161,7 @@ def test_fixed_key_model_does_not_use_session_pat(
         download_cache_path=skills,
     )
     engine.set_session_api_key_resolver(lambda _: "current-user-pat")
+    bind_offline_history(engine.session_manager)
     session_id = engine.create_session("direct", model="direct")
 
     assert engine._get_session_llm(session_id)._inner is engine._llm

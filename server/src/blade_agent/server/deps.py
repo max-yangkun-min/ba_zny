@@ -271,6 +271,9 @@ _nav_store: NavSettingsStore | None = None
 _search_index_runtime: "SearchIndexRuntime | None" = None
 _model_catalog_service: ModelCatalogService | None = None
 _startup_model_config: EngineConfig | None = None
+_runner_adapter: Any = None
+_runner_internal_client: Any = None
+_runner_redis: Any = None
 _pat_sync_locks_guard = threading.Lock()
 _pat_sync_locks: dict[str, threading.Lock] = {}
 _PAT_SYNC_TTL_SECONDS = 300.0
@@ -456,6 +459,7 @@ def init_deps(
         _site_visits_store, \
         _search_index_runtime
     global _nav_store
+    global _runner_adapter, _runner_internal_client, _runner_redis
     _pat_synced_at.clear()
     _pat_synced_tokens.clear()
     init_start = time.perf_counter()
@@ -541,9 +545,6 @@ def init_deps(
     )
     engine.set_solution_import_token_resolver(get_registry_pat_for_user)
     mark_stage("engine_construct")
-    engine._pending_user_message_drainer = lambda sid: (
-        lambda: drain_pending_user_messages(sid)
-    )
     engine.set_connected_computers_resolver(_connected_computers_diff)
     runtime_env_store = RuntimeEnvStore()
     session_access_host_store = SessionAccessHostStore()
@@ -554,6 +555,26 @@ def init_deps(
         request_context=_SessionRequestContext(engine.session_manager),
     )
     _engine = engine
+    from .runner_client import RunnerInternalClient
+    from .runner_adapter import RunnerAdapter
+    from .runtime_env_crypto import derive_daemon_token
+    from blade_agent.host.db import get_engine as get_db_engine
+    import redis.asyncio as redis
+
+    _runner_internal_client = RunnerInternalClient()
+    redis_url = os.environ.get("BLADE_RUNNER_REDIS_URL")
+    _runner_redis = redis.from_url(redis_url, decode_responses=True) if redis_url else None
+    _runner_adapter = RunnerAdapter(engine, _runner_redis, _runner_internal_client,
+                                    get_db_engine(workspace / ".sessions.db"))
+    engine.set_runner(_runner_adapter)
+    engine.session_manager.set_history_writer(
+        lambda sid, operation, payload: _runner_internal_client.request_sync(
+            "history/" + operation, {"session_id": sid, **payload}, timeout=None,
+        )
+    )
+    engine._runner_daemon_token_resolver = lambda container_id: derive_daemon_token(
+        service_auth._load_or_create_key(), container_id,
+    )
     _user_db = user_db
     _user_profile_provider = user_profile_provider
     _runtime_env_store = runtime_env_store
@@ -750,7 +771,6 @@ def init_deps(
         return user_db.get_preference(user_id, "ui.hide_todo") == "true"
 
     engine.set_todo_preference_resolver(todo_preference_resolver)
-    engine.chat_orchestrator._todo_preference_resolver = todo_preference_resolver
     if config.gateway_mode:
         logger.info("LLM 鉴权模式: gateway（使用用户 PAT）")
     else:
@@ -773,7 +793,23 @@ def init_deps(
     def _ensure_ports_and_refresh_runtime(sid: str) -> None:
         _ensure_session_user_ports(engine, get_sandbox_port_pool(), sid)
 
-    engine.chat_orchestrator.set_port_allocator(_ensure_ports_and_refresh_runtime)
+    engine._runner_port_allocator = _ensure_ports_and_refresh_runtime
+
+
+def get_runner_adapter() -> Any:
+    assert _runner_adapter is not None, "Runner adapter not initialized"
+    return _runner_adapter
+
+
+def get_runner_internal_client() -> Any:
+    assert _runner_internal_client is not None, "Runner client not initialized"
+    return _runner_internal_client
+
+
+def get_runner_redis() -> Any:
+    if _runner_redis is None:
+        raise RuntimeError("BLADE_RUNNER_REDIS_URL is required")
+    return _runner_redis
 
 
 def get_engine() -> Engine:
@@ -947,18 +983,9 @@ def get_background_sessions() -> dict[str, asyncio.Task]:
     return _background_sessions
 
 
-def drain_pending_user_messages(session_id: str) -> list[str]:
-    """agent loop 的补充接收点：只消费"立即补充"条目。
-
-    普通等待消息不在这里消费——它们由队列调度器在当前任务结束后整条领取，
-    所以运行中的补充不会被误当成普通排队任务。
-    """
-    return get_session_message_queue().consume_supplements(session_id)
-
-
-def append_pending_user_message(session_id: str, message: str) -> None:
+async def append_pending_user_message(session_id: str, message: str) -> None:
     """内部通知等来源的补充消息：交给当前运行消费，不转化为普通排队任务。"""
-    get_session_message_queue().append_supplement_now(session_id, message)
+    await get_engine().append_user_input(session_id, message)
 
 
 def get_runtime_env_store() -> RuntimeEnvStore:

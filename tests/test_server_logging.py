@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import pytest
+
 import logging
 from pathlib import Path
 
 from blade_agent.server import app as app_module
+
+
+pytestmark = pytest.mark.usefixtures("offline_app_runtime")
 
 
 def _remove_file_handlers(log_path: Path) -> None:

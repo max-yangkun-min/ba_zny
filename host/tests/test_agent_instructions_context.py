@@ -862,7 +862,7 @@ async def test_agent_instructions_lifecycle_and_old_session_initial(
     agents.write_text("VERSION ONE", encoding="utf-8")
     builder = PromptBuilder()
     projector = ContextProjector()
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     context_builder = ContextBuilder(store)
 
     result, first_context = await _agent_context(builder, workspace)
@@ -938,7 +938,7 @@ async def test_agent_instructions_lifecycle_and_old_session_initial(
     )
     assert rehydrated.projected[0].reason == "rehydrated"
 
-    old_store = JsonlHistoryStore(tmp_path / "old-session")
+    old_store = JsonlHistoryStore(tmp_path / "old-session", local_writes=True)
     old_tip = old_store.append(
         {"kind": "message", "message": {"role": "user", "content": "old"}}
     )
@@ -1139,7 +1139,7 @@ async def test_agent_instructions_tool_change_waits_for_next_user_input(
     agents.write_text("BEFORE TOOL", encoding="utf-8")
     builder = PromptBuilder()
     projector = ContextProjector()
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     context_builder = ContextBuilder(store)
     _, first_context = await _agent_context(builder, workspace)
     first = projector.project(

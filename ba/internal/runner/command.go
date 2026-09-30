@@ -98,8 +98,9 @@ func (h *RunHandle) DrainRunCommands(ctx context.Context, runID, parentID string
 			continue
 		}
 		var payload struct {
-			RunID   string          `json:"run_id"`
-			Message json.RawMessage `json:"message"`
+			RunID          string          `json:"run_id"`
+			Message        json.RawMessage `json:"message"`
+			TopicAssetRefs json.RawMessage `json:"topic_asset_refs"`
 		}
 		if err := json.Unmarshal(command.Payload, &payload); err != nil {
 			return written, stopped, err
@@ -109,7 +110,7 @@ func (h *RunHandle) DrainRunCommands(ctx context.Context, runID, parentID string
 			for _, entry := range entries {
 				var id string
 				_ = json.Unmarshal(entry.Extra["run_id"], &id)
-				if entry.Kind == "run_end" && id == payload.RunID {
+				if (entry.Kind == "run_end" || entry.Kind == "run_rejected") && id == payload.RunID {
 					ended = true
 					break
 				}
@@ -141,10 +142,34 @@ func (h *RunHandle) DrainRunCommands(ctx context.Context, runID, parentID string
 			if err := json.Unmarshal(payload.Message, &content); err != nil {
 				return written, stopped, err
 			}
+			if len(payload.TopicAssetRefs) > 0 {
+				return written, stopped, errors.New("topic asset references require a new message, not AppendInput")
+			}
+			_, wasString := content.(string)
+			if h.PrepareInput != nil {
+				content, err = h.PrepareInput(ctx, content)
+				if err != nil {
+					return written, stopped, err
+				}
+			}
 			display := content
 			if value, ok := content.(string); ok {
 				content = "<user-supplement>" + value + "</user-supplement>"
-				display = value
+			} else if parts, ok := content.([]any); ok && wasString && len(parts) > 0 {
+				// Keep prepared display images, while retaining the existing model
+				// distinction between an initial message and a plain-text supplement.
+				copyParts := append([]any(nil), parts...)
+				if first, ok := parts[0].(map[string]any); ok && first["type"] == "text" {
+					copyFirst := map[string]any{}
+					for key, value := range first {
+						copyFirst[key] = value
+					}
+					if text, ok := first["text"].(string); ok {
+						copyFirst["text"] = "<user-supplement>" + text + "</user-supplement>"
+					}
+					copyParts[0] = copyFirst
+				}
+				content = copyParts
 			}
 			message, _ := json.Marshal(map[string]any{"role": "user", "content": content, "_display_content": display})
 			record = sessions.Entry{Kind: "message", ID: "supplement-" + command.ID, ParentID: parentID,

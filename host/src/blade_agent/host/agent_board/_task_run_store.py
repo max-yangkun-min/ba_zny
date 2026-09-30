@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from threading import Lock
+from typing import cast
 
 import sqlalchemy as sa
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from .. import db
 from ..db_models import AgentBoardTask as AgentBoardTaskRow
@@ -178,6 +180,9 @@ def insert_queued_task_run(
 
 class TaskRunStoreMixin:
     """Task-run persistence separated from the project/task store."""
+
+    _lock: Lock
+    _sessionmaker: sessionmaker[Session]
 
     def create_task_run(
         self,
@@ -508,7 +513,7 @@ class TaskRunStoreMixin:
                 return None
             result = _fence_task_run_stop(
                 s,
-                task_row.active_run_id,
+                cast(int, task_row.active_run_id),
                 now=now,
             )
             s.commit()
@@ -564,50 +569,46 @@ class TaskRunStoreMixin:
         return result
 
     def finish_task_run(
-        self,
-        run_id: int,
-        *,
-        state: AgentBoardTaskRunState,
+        self, run_id: int, *, state: AgentBoardTaskRunState, error: str = "",
+    ) -> AgentBoardTaskRun | None:
+        with self._lock, self._sessionmaker() as session:
+            run = self.finish_task_run_in_transaction(
+                session.connection(), run_id, state=state, error=error,
+            )
+            session.commit()
+            return run
+
+    @staticmethod
+    def finish_task_run_in_transaction(
+        conn: sa.Connection, run_id: int, *, state: AgentBoardTaskRunState,
         error: str = "",
     ) -> AgentBoardTaskRun | None:
+        """Write the business result inside the runner waiter's transaction."""
         if not state.is_terminal:
             raise ValueError("task run must finish in a terminal state")
         source_states = (
             [AgentBoardTaskRunState.STOPPING]
             if state == AgentBoardTaskRunState.STOPPED
-            else [
-                AgentBoardTaskRunState.STARTING,
-                AgentBoardTaskRunState.RUNNING,
-            ]
+            else [AgentBoardTaskRunState.STARTING, AgentBoardTaskRunState.RUNNING]
         )
         now = _now_iso()
-        with self._lock, self._sessionmaker() as s:
-            run_row = s.execute(
-                sa.update(AgentBoardTaskRunRow)
-                .where(
-                    AgentBoardTaskRunRow.id == run_id,
-                    AgentBoardTaskRunRow.state.in_(source_states),
-                )
-                .values(state=state, error=error, updated_at=now)
-                .returning(*TASK_RUN_COLUMNS)
-            ).first()
-            if run_row is None:
-                s.commit()
-                return None
-            run = row_to_task_run(run_row)
-            s.execute(
-                sa.update(AgentBoardTaskRow)
-                .where(
-                    AgentBoardTaskRow.id == run.task_id,
-                    AgentBoardTaskRow.project_id == run.project_id,
-                    AgentBoardTaskRow.active_run_id == run.id,
-                )
-                .values(
-                    status=AgentBoardTaskStatus.REVIEW,
-                    updated_at=now,
-                )
-            )
-            s.commit()
+        row = conn.execute(
+            sa.update(AgentBoardTaskRunRow)
+            .where(AgentBoardTaskRunRow.id == run_id,
+                   AgentBoardTaskRunRow.state.in_(source_states))
+            .values(state=state, error=error, updated_at=now)
+            .returning(*TASK_RUN_COLUMNS)
+        ).first()
+        if row is None:
+            return None
+        run = row_to_task_run(row)
+        conn.execute(
+            sa.update(AgentBoardTaskRow)
+            .where(AgentBoardTaskRow.id == run.task_id,
+                   AgentBoardTaskRow.project_id == run.project_id,
+                   AgentBoardTaskRow.active_run_id == run.id)
+            .values(status=AgentBoardTaskStatus.REVIEW, updated_at=now)
+        )
         return run
 
     def reset_starting_task_run(self, run_id: int) -> AgentBoardTaskRun | None:

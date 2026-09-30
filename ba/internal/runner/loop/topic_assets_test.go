@@ -106,7 +106,7 @@ func TestTopicAssetSelectionStaysFrozenAfterCompaction(t *testing.T) {
 	if err = engine.Run(ctx, claims[0]); err != nil {
 		t.Fatal(err)
 	}
-	if remote.contextCalls != 2 || model.summaryCalls != 1 {
+	if remote.contextCalls != 1 || model.summaryCalls != 1 {
 		t.Fatalf("context=%d compaction=%d", remote.contextCalls, model.summaryCalls)
 	}
 	for _, lookup := range remote.lookups {

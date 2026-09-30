@@ -201,7 +201,7 @@ export type ChatQueueResumePayload = ChatQueueResumePayloadSchema.ChatQueueResum
 
 export namespace SessionSubscribePayloadSchema {
   export type SessionId = string
-  export type Mode = string
+  export type Mode = ("full" | "status")
   export type EventFormat = "raw"
   export type AfterSequence = number
   export type AfterLogSeq = (number | null)
@@ -226,7 +226,7 @@ export namespace SessionSubscribeBatchPayloadSchema {
    */
   export type Sessions = [SessionSubscribe, ...(SessionSubscribe)[]]
   export type SessionId = string
-  export type Mode = string
+  export type Mode = ("full" | "status")
   export type EventFormat = "raw"
   export type AfterSequence = number
   export type AfterLogSeq = (number | null)

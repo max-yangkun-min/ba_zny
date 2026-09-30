@@ -5,8 +5,8 @@
 
 1. **两条消费路径互相独立**。普通等待消息只由 :meth:`SessionMessageQueueService.dispatch_next`
    领取并作为新一轮任务启动；「立即补充」消息走 ``delivering`` 状态，由当前运行
-   agent loop 的接收点消费（``consume_supplements``）。普通等待消息永远不会被
-   loop 的 drain 拿走。
+   runner 接收 AppendInput 后写入带 command_id 的历史回执，由 R4 同事务消费。
+   普通等待消息永远不会被运行中的补充通道拿走。
 2. **先提交后广播**。每个变更在一个事务里写库并提升 ``revision``，提交成功后才广播
    权威快照；广播失败不回滚已经成立的事实。
 3. **没有内存兜底**。写库失败就是失败，不允许"写库失败仍算入队成功"——那会让用户
@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import inspect
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -839,7 +840,10 @@ class SessionMessageQueueService:
         self._run_starter: RunStarter | None = None
         self._broadcaster: SnapshotBroadcaster | None = None
         self._request_context = request_context
-        self._run_active: Callable[[str], bool] = lambda _session_id: False
+        self._run_active: Callable[[str], bool | Awaitable[bool]] = lambda _session_id: False
+        self._run_id_resolver: Callable[[str], Awaitable[str | None]] | None = None
+        self._input_sender: Callable[[str, str, str, str], Awaitable[None]] | None = None
+        self._receipt_reconciler: Callable[[str], Awaitable[None]] | None = None
         self._dispatch_tasks: set[asyncio.Task[None]] = set()
         self._dispatching: set[str] = set()
 
@@ -851,15 +855,25 @@ class SessionMessageQueueService:
     def set_broadcaster(self, broadcaster: SnapshotBroadcaster | None) -> None:
         self._broadcaster = broadcaster
 
-    def set_run_active_resolver(self, resolver: Callable[[str], bool]) -> None:
+    def set_run_active_resolver(self, resolver: Callable[[str], bool | Awaitable[bool]]) -> None:
         self._run_active = resolver
 
-    def is_run_active(self, session_id: str) -> bool:
+    def set_runner_delivery(
+        self, resolve_run_id: Callable[[str], Awaitable[str | None]],
+        send_input: Callable[[str, str, str, str], Awaitable[None]],
+        reconcile_receipts: Callable[[str], Awaitable[None]] | None = None,
+    ) -> None:
+        self._run_id_resolver = resolve_run_id
+        self._input_sender = send_input
+        self._receipt_reconciler = reconcile_receipts
+
+    async def is_run_active(self, session_id: str) -> bool:
         """这个会话是否有一轮正在跑的任务。
 
         socket 层与 chat:send 的排队判定都用这一份，避免两边各写一套后漂移。
         """
-        return bool(self._run_active(session_id))
+        value = self._run_active(session_id)
+        return bool(await value if inspect.isawaitable(value) else value)
 
     @property
     def store(self) -> SessionMessageQueueStore:
@@ -921,20 +935,6 @@ class SessionMessageQueueService:
         if dispatch:
             self.request_dispatch(session_id)
         return snapshot
-
-    def append_supplement_now(self, session_id: str, content: str) -> None:
-        """同步版本的补充投递，供内部通知等同步调用点使用。
-
-        有活动运行时进入补充通道；否则退化为普通等待消息并尝试调度——既有的
-        "写库失败仍算成功"的内存兜底被去掉，写不进去就抛给调用方。
-        """
-        if self._run_active(session_id) or active_chat_run_id(session_id) is not None:
-            snapshot = self._store.enqueue_supplement(session_id, content)
-            self._schedule_broadcast(snapshot)
-            return
-        snapshot = self._store.enqueue(session_id, content)
-        self._schedule_broadcast(snapshot)
-        self.request_dispatch(session_id)
 
     async def update_content(
         self,
@@ -999,8 +999,9 @@ class SessionMessageQueueService:
         expected_version: int,
     ) -> QueueSnapshot:
         """立即补充：把等待消息交给当前运行，不停止任务、不另起一轮。"""
-        run_id = active_chat_run_id(session_id)
-        if run_id is None and not self._run_active(session_id):
+        run_id = (await self._run_id_resolver(session_id) if self._run_id_resolver is not None
+                  else active_chat_run_id(session_id))
+        if run_id is None and (self._run_id_resolver is not None or not await self.is_run_active(session_id)):
             raise QueueConflict(
                 "当前没有正在执行的任务，无法立即补充",
                 self._store.snapshot(session_id),
@@ -1018,6 +1019,12 @@ class SessionMessageQueueService:
             expected_version=expected_version,
             target_run_id=run_id,
         )
+        if self._input_sender is not None and run_id is not None:
+            delivered = self._store.item(session_id, item_id)
+            if delivered is not None:
+                # Queue ID is the durable deduplication key. Consumption is
+                # confirmed by the runner's history receipt, never Redis enqueue.
+                await self._input_sender(session_id, run_id, item_id, delivered.content)
         await self._broadcast(snapshot)
         return snapshot
 
@@ -1035,10 +1042,11 @@ class SessionMessageQueueService:
             await self._broadcast(snapshot)
         return snapshot
 
-    async def resume(self, session_id: str) -> QueueSnapshot:
+    async def resume(self, session_id: str, *, dispatch: bool = True) -> QueueSnapshot:
         snapshot = self._store.set_paused(session_id, paused=False, reason=None)
         await self._broadcast(snapshot)
-        self.request_dispatch(session_id)
+        if dispatch:
+            self.request_dispatch(session_id)
         return snapshot
 
     # —— 调度 ——
@@ -1074,7 +1082,7 @@ class SessionMessageQueueService:
             return None
         if self._store.is_paused(session_id):
             return None
-        if self._run_active(session_id):
+        if await self.is_run_active(session_id):
             return None
         item = self._store.claim_next(session_id)
         if item is None:
@@ -1133,6 +1141,8 @@ class SessionMessageQueueService:
         status: str | None,
     ) -> None:
         """运行收尾：未被接收的补充退回等待，然后按终态决定是否接续下一条。"""
+        if self._receipt_reconciler is not None:
+            await self._receipt_reconciler(session_id)
         snapshot = self._store.release_deliveries(session_id, run_id)
         if status in ("interrupted", "failed") or status is None:
             reason = (
@@ -1149,23 +1159,6 @@ class SessionMessageQueueService:
             return
         # ``paused``（等待用户回答）等中间状态不接续也不暂停。
 
-    # —— 补充接收点 ——
-
-    def consume_supplements(self, session_id: str) -> list[str]:
-        """agent loop 的接收点。只取补充条目，普通等待消息不在此消费。"""
-        try:
-            contents = self._store.consume_supplements(
-                session_id, active_chat_run_id(session_id)
-            )
-        except Exception:
-            log.warning(
-                "failed to consume queue supplements for %s", session_id, exc_info=True
-            )
-            return []
-        if contents:
-            self._schedule_broadcast(self._store.snapshot(session_id))
-        return contents
-
     # —— 启动恢复与会话删除 ——
 
     async def recover_after_restart(self, *, service_url: str | None) -> int:
@@ -1176,6 +1169,12 @@ class SessionMessageQueueService:
         """
         sessions = self._store.recoverable_session_ids(service_url=service_url)
         for session_id in sessions:
+            if await self.is_run_active(session_id):
+                # The run survives server restarts. Keep in-flight deliveries
+                # bound to their original run until the consumer sees receipts.
+                continue
+            if self._receipt_reconciler is not None:
+                await self._receipt_reconciler(session_id)
             self._store.release_deliveries(session_id, run_id=None)
             self._store.release_claimed(session_id)
             self._store.set_paused(

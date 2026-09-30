@@ -4,6 +4,7 @@ import asyncio
 import json
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,6 +12,8 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
+from tests._helpers.app_runtime import offline_maintenance as offline_maintenance
+from tests._helpers.history import bind_offline_history
 from auth_test_utils import get_current_auth_harness
 from blade_agent.core.protocols.execution import ExecuteResult
 from blade_agent.core.runtime.types import ToolCallContext
@@ -52,6 +55,9 @@ from blade_agent.server.routes import (
 )
 from blade_agent.server.routes import _agent_board_notify as board_notify
 from blade_agent.server.routes._agent_board_runtime_binding import ProjectRuntime
+
+
+pytestmark = pytest.mark.usefixtures("offline_app_runtime")
 
 
 async def _async_runtime(runtime: ProjectRuntime) -> ProjectRuntime:
@@ -482,6 +488,15 @@ async def test_cd_copies_all_files_and_persists_workspace_change(
     (source / ".env.example").write_text("A=1", encoding="utf-8")
 
     manager = SessionManager(state_root, index=SessionIndex(state_root))
+    bind_offline_history(manager)
+    local_writer = manager._history_writer
+    event_loop_thread = threading.get_ident()
+
+    def off_loop_writer(*args):
+        assert threading.get_ident() != event_loop_thread
+        return local_writer(*args)
+
+    manager.set_history_writer(off_loop_writer)
     manager.register_user_home("u1", user_home)
     manager.index.create(
         session_id="s1",
@@ -579,6 +594,7 @@ async def test_concurrent_cd_copy_serializes_shared_target(
     (source_b / "app.txt").write_text("from-b", encoding="utf-8")
     state_root = tmp_path / "state"
     manager = SessionManager(state_root, index=SessionIndex(state_root))
+    bind_offline_history(manager)
     manager.index.create(session_id="s1", intent="A", workspace_path=str(source_a))
     manager.index.create(session_id="s2", intent="B", workspace_path=str(source_b))
     leases = WorkspaceLeaseRegistry()
@@ -2074,6 +2090,7 @@ def test_same_runtime_workspace_cannot_create_two_projects(
     assert duplicate.json()["detail"] == "这个文件夹已经是一个软件工厂项目"
 
 
+@pytest.mark.usefixtures("offline_maintenance")
 def test_user_can_explicitly_delete_only_the_default_session_workspace(
     tmp_path: Path,
 ) -> None:
@@ -2103,6 +2120,7 @@ def test_user_can_explicitly_delete_only_the_default_session_workspace(
     assert not workspace.exists()
 
 
+@pytest.mark.usefixtures("offline_maintenance")
 @pytest.mark.parametrize("failure_point", ["fence", "workspace"])
 def test_daemon_workspace_delete_failure_keeps_user_files(
     tmp_path: Path,

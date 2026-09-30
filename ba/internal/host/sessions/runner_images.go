@@ -2,7 +2,9 @@ package sessions
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"image"
@@ -81,39 +83,23 @@ func PrepareRunnerImage(workspace, sessionID string, raw []byte) (RunnerImage, e
 }
 
 func writeRunnerImageFile(root *os.Root, name string, data []byte) error {
-	file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if errors.Is(err, os.ErrExist) {
-		info, statErr := root.Lstat(name)
-		if statErr != nil || !info.Mode().IsRegular() {
+	if info, err := root.Lstat(name); err == nil {
+		if !info.Mode().IsRegular() {
 			return ErrPathOutsideRoot
 		}
-		existing, readErr := readRunnerRootFile(root, name)
-		if readErr != nil {
-			return readErr
+		existing, err := readRunnerRootFile(root, name)
+		if err != nil {
+			return err
 		}
 		if bytes.Equal(existing, data) {
 			return nil
 		}
-		if err = root.Remove(name); err != nil {
-			return err
-		}
-		file, err = root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	}
-	if err != nil {
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if _, err = file.Write(data); err == nil {
-		err = file.Sync()
-	}
-	closeErr := file.Close()
-	if err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		_ = root.Remove(name)
-		return err
-	}
-	return nil
+	// Parallel child requests may derive the same immutable asset. Publish only
+	// a complete file, never an O_EXCL file whose bytes are still being written.
+	return atomicImageWrite(root, name, data)
 }
 
 func readRunnerRootFile(root *os.Root, name string) ([]byte, error) {
@@ -181,8 +167,38 @@ func isOpaque(value image.Image) bool {
 	return true
 }
 
-// ModelImageDataURL reads only the bounded variant of an owned session asset.
+var errModelImageIncomplete = errors.New("model image is incomplete")
+
+// ModelImageDataURL lazily derives the bounded model variant from the owned
+// original, as Python did for historical assets and newly queued image input.
 func ModelImageDataURL(workspace, sessionID, assetID string) (string, error) {
+	result, err := readModelImageDataURL(workspace, sessionID, assetID)
+	if err == nil || (!errors.Is(err, os.ErrNotExist) && !errors.Is(err, errModelImageIncomplete)) {
+		return result, err
+	}
+	original, err := OpenImageAsset(workspace, sessionID, assetID, "")
+	if err != nil {
+		return "", err
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(original, 10*1024*1024+1))
+	closeErr := original.Close()
+	if readErr != nil {
+		return "", readErr
+	}
+	if closeErr != nil {
+		return "", closeErr
+	}
+	digest := sha256.Sum256(raw)
+	if hex.EncodeToString(digest[:]) != assetID {
+		return "", errors.New("image asset hash mismatch")
+	}
+	if _, err = PrepareRunnerImage(workspace, sessionID, raw); err != nil {
+		return "", err
+	}
+	return readModelImageDataURL(workspace, sessionID, assetID)
+}
+
+func readModelImageDataURL(workspace, sessionID, assetID string) (string, error) {
 	if !imageAssetID.MatchString(assetID) {
 		return "", ErrPathOutsideRoot
 	}
@@ -200,7 +216,7 @@ func ModelImageDataURL(workspace, sessionID, assetID string) (string, error) {
 		EncodingRevision int `json:"encoding_revision"`
 	}
 	if json.Unmarshal(manifest, &state) != nil || state.EncodingRevision != 2 {
-		return "", errors.New("model image is incomplete")
+		return "", errModelImageIncomplete
 	}
 	file, err := OpenImageAsset(workspace, sessionID, assetID, "model-v1")
 	if err != nil {

@@ -249,6 +249,7 @@ async def test_first_token_delivery_uses_client_ack_and_persists_after_response(
     assert len(callbacks) == 1
     assert isinstance(duration, float)
     assert duration >= 0
+    await asyncio.gather(*bridge._timing_tasks)
     assert persisted == [("session-1", "root", "turn-1", duration)]
     timing = next(payload for name, payload in emitted if name == "turn:timing")
     assert timing["turn_id"] == "turn-1"
@@ -299,6 +300,7 @@ async def test_interrupted_turn_persists_acknowledged_first_token_delivery() -> 
         )
     )
 
+    await asyncio.gather(*bridge._timing_tasks)
     assert persisted == [("session-1", "root", "turn-interrupted", 12.5)]
 
 
@@ -403,6 +405,7 @@ async def test_buffered_first_token_ack_persists_its_original_turn() -> None:
     callback()
 
     duration = bridge._first_token_delivery_by_turn["turn-1"]
+    await asyncio.gather(*bridge._timing_tasks)
     assert persisted == [("session-1", "root", "turn-1", duration)]
     assert "turn-2" not in bridge._first_token_delivery_by_turn
 

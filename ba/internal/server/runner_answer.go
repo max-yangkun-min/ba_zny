@@ -20,23 +20,49 @@ var ErrOldChildQuestion = errors.New("上一次等待确认的问题状态已失
 // The writer closes before delivery so the new runner can acquire the lock.
 // Retrying is safe independently at the write and delivery boundaries.
 func SubmitRunnerAnswer(ctx context.Context, workspace string, queue runner.Redis, sessionID, userID, toolCallID string, answer map[string]any) (string, error) {
+
+	prepared, err := PrepareRunnerAnswer(ctx, workspace, queue, sessionID, userID, toolCallID, answer, "")
+	if err != nil {
+		return "", err
+	}
+	text, _ := answer["answer"].(string)
+	message, _ := json.Marshal(text)
+	_, err = queue.SubmitRun(ctx, runner.RunRequest{SessionID: sessionID, UserID: userID, RunID: prepared.RunID,
+		ExpectedAdmissionLogSeq: &prepared.AdmissionLogSeq,
+		Kind:                    "start", Input: &runner.ChatInput{Message: message, BranchTip: prepared.BranchTip, StartReason: "ask-user-resume"}})
+	return prepared.RunID, err
+}
+
+// PreparedRunnerAnswer is the immutable receipt of the answer append. The
+// follow-up submission must not reuse the client's pre-answer branch tip.
+type PreparedRunnerAnswer struct {
+	RunID           string `json:"run_id"`
+	BranchTip       string `json:"branch_tip"`
+	AdmissionLogSeq uint64 `json:"admission_log_seq"`
+}
+
+// PrepareRunnerAnswer owns the durable append only. The Python facade then
+// registers an explicit business owner, if any, and submits the full input and
+// encrypted runtime secrets using this run ID. Startup repairs the small gap.
+func PrepareRunnerAnswer(ctx context.Context, workspace string, queue runner.Redis, sessionID, userID, toolCallID string, answer map[string]any, requestedRunID string) (PreparedRunnerAnswer, error) {
 	if sessionID == "" || userID == "" || toolCallID == "" {
-		return "", errors.New("answer identifiers are required")
+		return PreparedRunnerAnswer{}, errors.New("answer identifiers are required")
 	}
 	if answerID, _ := answer["tool_call_id"].(string); answerID != toolCallID {
-		return "", errors.New("answer tool_call_id does not match")
+		return PreparedRunnerAnswer{}, errors.New("answer tool_call_id does not match")
 	}
 	writer, err := (runner.HistoryWrites{Workspace: workspace, Queue: queue}).Open(ctx, sessionID)
 	if err != nil {
-		return "", err
+		return PreparedRunnerAnswer{}, err
 	}
 	history, err := sessions.ReadRootHistoryAt(workspace, sessionID)
 	if err != nil {
 		writer.Close()
-		return "", err
+		return PreparedRunnerAnswer{}, err
 	}
 	entries := sessions.AnswerBranchEntries(history)
-	var runID string
+	var runID, answerTip string
+	var answerLogSeq uint64
 	for i := len(entries) - 1; i >= 0; i-- {
 		entry := entries[i]
 		if entry.Kind != "ask_user_answer" {
@@ -47,15 +73,15 @@ func SubmitRunnerAnswer(ctx context.Context, workspace string, queue runner.Redi
 		if recorded["tool_call_id"] == toolCallID {
 			var savedRunID string
 			_ = json.Unmarshal(entry.Extra["run_id"], &savedRunID)
-			if savedRunID == answerRunID(toolCallID, entry.ID) {
-				runID = savedRunID
+			if savedRunID != "" {
+				runID, answerTip, answerLogSeq = savedRunID, entry.ID, entry.LogSeq
 				break
 			}
 		}
 	}
 	if runID != "" && hasRunStartOnBranch(history, runID, entries) {
 		writer.Close()
-		return runID, nil
+		return PreparedRunnerAnswer{runID, answerTip, answerLogSeq}, nil
 	}
 	if runID == "" {
 		var pending *sessions.PendingQuestion
@@ -67,28 +93,31 @@ func SubmitRunnerAnswer(ctx context.Context, workspace string, queue runner.Redi
 		}
 		if pending == nil {
 			writer.Close()
-			return "", ErrNoPendingQuestion
+			return PreparedRunnerAnswer{}, ErrNoPendingQuestion
 		}
 		if pending.Legacy {
 			writer.Close()
-			return "", ErrOldChildQuestion
+			return PreparedRunnerAnswer{}, ErrOldChildQuestion
 		}
 		if pending.Answered {
 			writer.Close()
-			return "", ErrNoPendingQuestion
+			return PreparedRunnerAnswer{}, ErrNoPendingQuestion
 		}
 		data, err := json.Marshal(answer)
 		if err != nil {
 			writer.Close()
-			return "", err
+			return PreparedRunnerAnswer{}, err
 		}
 		var nonce [16]byte
 		if _, err := rand.Read(nonce[:]); err != nil {
 			writer.Close()
-			return "", err
+			return PreparedRunnerAnswer{}, err
 		}
 		answerID := "answer-" + hex.EncodeToString(nonce[:])
-		runID = answerRunID(toolCallID, answerID)
+		runID = requestedRunID
+		if runID == "" {
+			runID = answerRunID(toolCallID, answerID)
+		}
 		var parent string
 		for i := len(entries) - 1; i >= 0; i-- {
 			if entries[i].ID != "" {
@@ -96,21 +125,18 @@ func SubmitRunnerAnswer(ctx context.Context, workspace string, queue runner.Redi
 				break
 			}
 		}
-		_, err = writer.Append(ctx, sessions.Entry{Kind: "ask_user_answer", ID: answerID,
+		written, err := writer.Append(ctx, sessions.Entry{Kind: "ask_user_answer", ID: answerID,
 			ParentID: parent, LoopName: pending.LoopName, Extra: map[string]json.RawMessage{"data": data, "run_id": mustJSON(runID)}})
 		if err != nil {
 			writer.Close()
-			return "", err
+			return PreparedRunnerAnswer{}, err
 		}
+		answerTip, answerLogSeq = written.ID, written.LogSeq
 	}
 	if err := writer.Close(); err != nil {
-		return "", err
+		return PreparedRunnerAnswer{}, err
 	}
-	text, _ := answer["answer"].(string)
-	message, _ := json.Marshal(text)
-	_, err = queue.SubmitRun(ctx, runner.RunRequest{SessionID: sessionID, UserID: userID, RunID: runID,
-		Kind: "start", Input: &runner.ChatInput{Message: message, StartReason: "ask-user-resume"}})
-	return runID, err
+	return PreparedRunnerAnswer{runID, answerTip, answerLogSeq}, nil
 }
 
 func answerRunID(toolCallID, answerID string) string {

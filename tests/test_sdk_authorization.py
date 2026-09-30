@@ -18,6 +18,9 @@ from blade_agent.server.sdk_authorization import (
     SdkAuthorizationStore,
 )
 
+
+pytestmark = pytest.mark.usefixtures("offline_app_runtime")
+
 CLIENT_ORIGIN = "https://app.example.com"
 STATE = "state-1234567890abcdef"
 

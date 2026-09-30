@@ -7,6 +7,7 @@ import pytest
 
 from blade_agent.host import Engine, EngineConfig
 from blade_agent.host.sessions import LegacySessionLayoutError, SessionManager, TemplateId
+from tests._helpers.history import bind_offline_history
 
 
 def _make_engine(tmp_path: Path) -> Engine:
@@ -27,6 +28,7 @@ def _make_engine(tmp_path: Path) -> Engine:
 
 def test_session_manager_creates_modern_layout_and_history_under_blade(tmp_path: Path) -> None:
     manager = SessionManager(tmp_path / "workspace", default_model="demo-model")
+    bind_offline_history(manager)
 
     info, history = manager.create_session("session-1", "intent")
 
@@ -71,6 +73,7 @@ def test_engine_create_session_initializes_template_files_inside_user_workspace(
 
 def test_session_index_list_marks_legacy_layout(tmp_path: Path) -> None:
     manager = SessionManager(tmp_path / "workspace", default_model="demo-model")
+    bind_offline_history(manager)
     manager.create_session("modern-session", "modern intent")
     manager.index.create("legacy-session", "legacy intent")
 
@@ -83,6 +86,7 @@ def test_session_index_list_marks_legacy_layout(tmp_path: Path) -> None:
 
 def test_session_manager_missing_agent_subdir_is_not_legacy_and_assert_heals(tmp_path: Path) -> None:
     manager = SessionManager(tmp_path / "workspace", default_model="demo-model")
+    bind_offline_history(manager)
     manager.create_session("session-1", "intent")
 
     skill_root = manager.skill_root("session-1")
@@ -106,6 +110,7 @@ def test_session_manager_missing_top_level_dir_is_legacy(
     missing_dir_getter: str,
 ) -> None:
     manager = SessionManager(tmp_path / "workspace", default_model="demo-model")
+    bind_offline_history(manager)
     manager.create_session("session-1", "intent")
 
     missing_dir = getattr(manager, missing_dir_getter)("session-1")
@@ -115,6 +120,7 @@ def test_session_manager_missing_top_level_dir_is_legacy(
     assert manager.is_legacy_layout("session-1") is True
 
 
+@pytest.mark.usefixtures("offline_model_metadata")
 @pytest.mark.asyncio
 async def test_engine_rejects_legacy_sessions_on_chat_related_entrypoints(tmp_path: Path) -> None:
     engine = _make_engine(tmp_path)
@@ -130,6 +136,7 @@ async def test_engine_rejects_legacy_sessions_on_chat_related_entrypoints(tmp_pa
         engine.get_messages("legacy-session")
 
 
+@pytest.mark.usefixtures("offline_model_metadata")
 @pytest.mark.asyncio
 async def test_engine_chat_related_entrypoints_raise_not_found_before_layout_check(
     tmp_path: Path,

@@ -115,6 +115,19 @@ func EventsFromRecord(entry map[string]any) []Event {
 		return []Event{event(name, payload)}
 	case "message":
 		message := mapValue(entry["message"])
+		if message["role"] == "tool" && message["_workspace_changed"] == true {
+			name := asString(message["name"])
+			payload := map[string]any{
+				"loop_name": loop, "tool_call_id": message["tool_call_id"],
+				"tool_name": name, "function": map[string]any{"name": name}, "durable": true,
+			}
+			if paths := anySlice(message["_changed_paths"]); len(paths) > 0 {
+				payload["paths"] = paths
+			}
+			// File mutations refresh the tree but never change the session cwd.
+			// Only a workspace_change record carries that separate operation.
+			return []Event{event("workspace:changed", payload)}
+		}
 		if asString(message["_start_reason"]) != "background-completion" {
 			return nil
 		}

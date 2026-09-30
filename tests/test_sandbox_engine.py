@@ -30,14 +30,28 @@ class _StubLLM:
 
 
 def _make_engine(tmp_path: Path) -> Engine:
-    return Engine(
+    engine = Engine(
         tmp_path / "skills",
         tmp_path / "workspace",
         EngineConfig(model="test-model"),
         llm_client=_StubLLM(),
     )
+    from tests._helpers.history import bind_offline_history
+    bind_offline_history(engine.session_manager, maintenance_owner=engine)
+    return engine
 
 
+def _bind_delete_owner(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    from blade_agent.server.runner_adapter import RunnerAdapter
+    from tests._helpers.app_runtime import bind_offline_maintenance_port
+
+    # Only the external owner transport is substituted. The helper holds the
+    # real history sidecar around the retained deletion/SQL/files callback.
+    engine.set_runner(RunnerAdapter(engine, redis=None, client=None, db=None))
+    bind_offline_maintenance_port(engine, monkeypatch)
+
+
+@pytest.mark.usefixtures("offline_model_metadata")
 def test_plugin_mcp_metadata_uses_server_owned_resource_root(tmp_path: Path) -> None:
     engine = _make_engine(tmp_path)
     session_id = engine.create_session("intent", user_id="user-1")
@@ -53,6 +67,7 @@ def test_plugin_mcp_metadata_uses_server_owned_resource_root(tmp_path: Path) -> 
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_model_metadata")
 async def test_reap_sandbox_orphans_delegates_to_sandbox_provider(tmp_path: Path) -> None:
     engine = _make_engine(tmp_path)
 
@@ -71,6 +86,7 @@ async def test_reap_sandbox_orphans_delegates_to_sandbox_provider(tmp_path: Path
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_model_metadata")
 async def test_reap_sandbox_orphans_swallows_exception(tmp_path: Path) -> None:
     engine = _make_engine(tmp_path)
 
@@ -89,8 +105,10 @@ async def test_reap_sandbox_orphans_swallows_exception(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_delete_session_async_calls_drop_session_async(tmp_path: Path) -> None:
+@pytest.mark.usefixtures("offline_model_metadata")
+async def test_delete_session_async_calls_drop_session_async(tmp_path: Path, monkeypatch) -> None:
     engine = _make_engine(tmp_path)
+    _bind_delete_owner(engine, monkeypatch)
     session_id = engine.create_session("intent", user_id="user-1")
 
     drop_mock = AsyncMock()
@@ -107,10 +125,12 @@ async def test_delete_session_async_calls_drop_session_async(tmp_path: Path) -> 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure_point", ["before-commit", "after-commit"])
-async def test_daemon_delete_recovers_using_database_outcome(tmp_path: Path, failure_point: str) -> None:
+@pytest.mark.usefixtures("offline_model_metadata")
+async def test_daemon_delete_recovers_using_database_outcome(tmp_path: Path, failure_point: str, monkeypatch) -> None:
     from blade_agent.host.sessions.runtime_index import SessionRuntimeIndex
 
     engine = _make_engine(tmp_path)
+    _bind_delete_owner(engine, monkeypatch)
     session_id = engine.create_session("intent", user_id="user-1")
     runtime_index = SessionRuntimeIndex(tmp_path / "workspace")
     runtime_index.bind(session_id, "daemon", daemon_id="desktop")
@@ -128,14 +148,14 @@ async def test_daemon_delete_recovers_using_database_outcome(tmp_path: Path, fai
     engine._payload_log_store.block_session = AsyncMock()
     engine._payload_log_store.unblock_session = AsyncMock()
     engine.resources.uncancel_session = Mock()
-    original_delete = engine.session_manager.delete_session
+    original_delete = engine.session_manager.index.delete
 
     def delete_with_lost_result(*args, **kwargs):
         if failure_point == "after-commit":
             original_delete(*args, **kwargs)
         raise RuntimeError("database result unavailable")
 
-    engine.session_manager.delete_session = delete_with_lost_result
+    monkeypatch.setattr(engine.session_manager.index, "delete", delete_with_lost_result)
     with pytest.raises(RuntimeError, match="database result"):
         await engine.delete_session_async(session_id)
     engine._execution_runtime.cleanup_runtime_state_async.assert_not_awaited()
@@ -154,14 +174,19 @@ async def test_daemon_delete_recovers_using_database_outcome(tmp_path: Path, fai
         await engine.cleanup_pending_daemon_runtimes()
         assert controls[-1] == ("cleanup", 2)
         assert runtime_index.get_including_closed(session_id) is None
+        cleaned = list(controls)
+        await engine.cleanup_pending_daemon_runtimes()
+        assert controls == cleaned  # the committed daemon cleanup is idempotent
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_model_metadata")
 async def test_delete_session_failure_restores_payload_logging(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     engine = _make_engine(tmp_path)
+    _bind_delete_owner(engine, monkeypatch)
     session_id = engine.create_session("intent", user_id="user-1")
     record = PayloadRecord(
         id="before-delete",
@@ -174,8 +199,8 @@ async def test_delete_session_failure_restores_payload_logging(
     await engine._payload_log_store.enqueue_completed(record, None, 1)
     await engine._payload_log_store.close_session(session_id)
     monkeypatch.setattr(
-        engine._session_manager,
-        "delete_session",
+        engine._session_manager.index,
+        "delete",
         Mock(side_effect=RuntimeError("database unavailable")),
     )
 
@@ -202,11 +227,13 @@ async def test_delete_session_failure_restores_payload_logging(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_model_metadata")
 async def test_delete_session_cancellation_restores_payload_logging(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     engine = _make_engine(tmp_path)
+    _bind_delete_owner(engine, monkeypatch)
     session_id = engine.create_session("intent", user_id="user-1")
     block_started = asyncio.Event()
 
@@ -218,26 +245,66 @@ async def test_delete_session_cancellation_restores_payload_logging(
     monkeypatch.setattr(engine._payload_log_store, "block_session", block_until_cancelled)
 
     deletion = asyncio.create_task(engine.delete_session_async(session_id))
-    await block_started.wait()
-    deletion.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await deletion
+    try:
+        await asyncio.wait_for(block_started.wait(), timeout=3)
+        deletion.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await deletion
+    finally:
+        if not deletion.done():
+            deletion.cancel()
+        await asyncio.gather(deletion, return_exceptions=True)
 
     assert engine.get_session(session_id) is not None
     assert session_id not in engine._payload_log_store._blocked_sessions
 
 
 @pytest.mark.asyncio
-async def test_delete_session_async_concurrent_same_session(tmp_path: Path) -> None:
+@pytest.mark.usefixtures("offline_model_metadata")
+async def test_delete_session_async_concurrent_same_session(tmp_path: Path, monkeypatch) -> None:
     engine = _make_engine(tmp_path)
+    _bind_delete_owner(engine, monkeypatch)
     session_id = engine.create_session("intent", user_id="user-1")
 
-    # Both should succeed without error
-    results = await asyncio.gather(
-        engine.delete_session_async(session_id),
-        engine.delete_session_async(session_id),
-    )
-    assert all(isinstance(r, bool) for r in results)
+    from fastapi import HTTPException
+    from blade_agent.host.sessions.image_migration import try_history_guard
+
+    # S1 maintenance is deliberately nonblocking: a second owner receives the
+    # same conflict as Go's ErrHistoryBusy, then retries after the first exits.
+    maintain = engine.runner.maintain_session
+    async def service_conflict(*args, **kwargs):
+        try:
+            return await maintain(*args, **kwargs)
+        except AssertionError as error:
+            if str(error) != "offline fixture history is busy":
+                raise
+            raise HTTPException(409, "会话正在执行其他操作，请稍后重试") from error
+    monkeypatch.setattr(engine.runner, "maintain_session", service_conflict)
+    entered, release = asyncio.Event(), asyncio.Event()
+    block = engine._payload_log_store.block_session
+    async def hold_before_commit(sid):
+        await block(sid)
+        entered.set()
+        await release.wait()
+    monkeypatch.setattr(engine._payload_log_store, "block_session", hold_before_commit)
+    history = engine.session_manager.history_dir(session_id) / "session.jsonl"
+    first = asyncio.create_task(engine.delete_session_async(session_id))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=3)
+        with pytest.raises(HTTPException) as conflict:
+            await engine.delete_session_async(session_id)
+        assert conflict.value.status_code == 409
+        assert engine.get_session(session_id) is not None  # no early SQL delete
+        with try_history_guard(history) as acquired:
+            assert not acquired
+    finally:
+        release.set()
+        await asyncio.gather(first, return_exceptions=True)
+    assert await first is True
+    assert engine.get_session(session_id) is None
+    with try_history_guard(history) as acquired:
+        assert acquired
+    assert await engine.delete_session_async(session_id) is False
 
 
 # ---------------------------------------------------------------------------
@@ -246,6 +313,7 @@ async def test_delete_session_async_concurrent_same_session(tmp_path: Path) -> N
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_model_metadata")
 async def test_create_session_rollback_works_under_event_loop(tmp_path: Path) -> None:
     """create_session rollback should not raise RuntimeError under a running event loop."""
     engine = _make_engine(tmp_path)
@@ -268,6 +336,7 @@ async def test_create_session_rollback_works_under_event_loop(tmp_path: Path) ->
     assert len(sessions) == 0
 
 
+@pytest.mark.usefixtures("offline_model_metadata")
 def test_delete_session_sync_delegates_to_async_cleanup(tmp_path: Path) -> None:
     engine = _make_engine(tmp_path)
     session_id = engine.create_session("intent", user_id="user-1")
@@ -290,6 +359,7 @@ def test_engine_config_reads_sandbox_image_from_env(monkeypatch: pytest.MonkeyPa
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_model_metadata")
 async def test_get_computer_upgrade_status_keeps_shared_docker_client_open(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -315,6 +385,7 @@ async def test_get_computer_upgrade_status_keeps_shared_docker_client_open(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_model_metadata")
 async def test_upgrade_status_sees_non_default_persistent_container(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -338,6 +409,7 @@ async def test_upgrade_status_sees_non_default_persistent_container(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_model_metadata")
 async def test_manual_upgrade_keeps_named_volume_for_future_providers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -382,6 +454,7 @@ async def test_manual_upgrade_keeps_named_volume_for_future_providers(
     upgrade.assert_awaited_once()
 
 
+@pytest.mark.usefixtures("offline_model_metadata")
 def test_preserved_volume_conflicts_with_registered_home(tmp_path: Path) -> None:
     engine = _make_engine(tmp_path)
     engine._preserve_home_volume("user-1")
@@ -399,6 +472,7 @@ def test_preserved_volume_conflicts_with_registered_home(tmp_path: Path) -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_model_metadata")
 async def test_existing_provider_refuses_changed_home_mount_policy(tmp_path: Path) -> None:
     engine = _make_engine(tmp_path)
     user_home = await engine.ensure_user_home_async("user-1")
@@ -419,6 +493,7 @@ async def test_existing_provider_refuses_changed_home_mount_policy(tmp_path: Pat
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_model_metadata")
 async def test_upgrade_user_computer_keeps_shared_docker_client_open(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -442,6 +517,7 @@ async def test_upgrade_user_computer_keeps_shared_docker_client_open(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_model_metadata")
 async def test_upgrade_user_computer_resolves_home_before_reset(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -480,6 +556,7 @@ async def test_upgrade_user_computer_resolves_home_before_reset(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_model_metadata")
 async def test_upgrade_user_computer_rejects_home_drift_before_reset(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -522,6 +599,7 @@ async def test_upgrade_user_computer_rejects_home_drift_before_reset(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_model_metadata")
 async def test_reset_user_computer_keeps_shared_docker_client_open(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -544,6 +622,7 @@ async def test_reset_user_computer_keeps_shared_docker_client_open(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_model_metadata")
 async def test_reset_user_computer_recreates_registered_home(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -574,6 +653,7 @@ async def test_reset_user_computer_recreates_registered_home(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_model_metadata")
 async def test_reset_holds_home_mount_lock_through_docker_cleanup(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -615,6 +695,7 @@ async def test_reset_holds_home_mount_lock_through_docker_cleanup(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_model_metadata")
 async def test_reset_serializes_port_release_with_container_creation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -707,6 +788,7 @@ async def test_reset_serializes_port_release_with_container_creation(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_model_metadata")
 async def test_restart_user_sandbox_recreates_with_new_image_and_keeps_workspace(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -764,6 +846,7 @@ async def test_restart_user_sandbox_recreates_with_new_image_and_keeps_workspace
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_model_metadata")
 async def test_restart_user_sandbox_resolves_home_before_docker_changes(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -786,6 +869,7 @@ async def test_restart_user_sandbox_resolves_home_before_docker_changes(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_model_metadata")
 async def test_restart_user_sandbox_rejects_home_drift_before_restart(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -824,6 +908,7 @@ async def test_restart_user_sandbox_rejects_home_drift_before_restart(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_model_metadata")
 async def test_restart_user_sandbox_honors_pinned_configured_image(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -866,6 +951,7 @@ async def test_restart_user_sandbox_honors_pinned_configured_image(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_model_metadata")
 async def test_restart_user_sandbox_switches_to_configured_image_repository(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -904,10 +990,12 @@ async def test_restart_user_sandbox_switches_to_configured_image_repository(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cancel_request", [False, True], ids=["finish", "cancel-request"])
+@pytest.mark.usefixtures("offline_model_metadata")
 async def test_delete_waits_off_loop_for_plugin_writer_and_finishes_cleanup(tmp_path, monkeypatch, cancel_request):
     import threading
 
     engine = _make_engine(tmp_path)
+    _bind_delete_owner(engine, monkeypatch)
     session_id = engine.create_session("intent", user_id="user-1")
     engine._execution_runtime.drop_session_async = AsyncMock()
     engine._execution_runtime.cleanup_runtime_state_async = AsyncMock()
@@ -919,11 +1007,11 @@ async def test_delete_waits_off_loop_for_plugin_writer_and_finishes_cleanup(tmp_
         started.set()
         assert release.wait(timeout=2), "delete blocked the event loop while waiting for the writer"
 
-    original_delete = engine.session_manager.delete_session
-    def delete(sid):
+    original_delete = engine.session_manager.index.delete
+    def delete(sid, **kwargs):
         deleting.set()
-        return original_delete(sid)
-    monkeypatch.setattr(engine.session_manager, "delete_session", delete)
+        return original_delete(sid, **kwargs)
+    monkeypatch.setattr(engine.session_manager.index, "delete", delete)
     writer = asyncio.create_task(asyncio.to_thread(index.run_plugin_mutation, session_id, hold_writer))
     assert await asyncio.to_thread(started.wait, 2)
     deletion = asyncio.create_task(engine.delete_session_async(session_id))

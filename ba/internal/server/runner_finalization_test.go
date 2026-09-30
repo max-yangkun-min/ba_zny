@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,7 +27,7 @@ func finalizationFixture(t *testing.T) (consumer.Consumer, runner.HistoryWrites)
 	return finalizationFixtureDB(t, false)
 }
 
-func finalizationFixtureDB(t *testing.T, pg bool) (consumer.Consumer, runner.HistoryWrites) {
+func finalizationFixtureDB(t *testing.T, pg bool, wrap ...func(driver.Connector) driver.Connector) (consumer.Consumer, runner.HistoryWrites) {
 	t.Helper()
 	workspace := t.TempDir()
 	for _, path := range []string{"s1/.blade/history", "s1/workspace"} {
@@ -56,22 +57,31 @@ func finalizationFixtureDB(t *testing.T, pg bool) (consumer.Consumer, runner.His
 			}
 		})
 		config.RuntimeParams["search_path"] = schema
-		db = stdlib.OpenDB(*config)
+		connector := stdlib.GetConnector(*config)
+		if len(wrap) > 0 {
+			connector = wrap[0](connector)
+		}
+		db = sql.OpenDB(connector)
 	} else {
 		var err error
 		db, err = sql.Open("sqlite", filepath.Join(t.TempDir(), "finalize.db"))
 		if err != nil {
 			t.Fatal(err)
 		}
+		if len(wrap) > 0 {
+			connector := finalizationDSNConnector{db.Driver(), filepath.Join(t.TempDir(), "wrapped.db")}
+			db.Close()
+			db = sql.OpenDB(wrap[0](connector))
+		}
 	}
 	t.Cleanup(func() { db.Close() })
 	for _, q := range []string{
-		`CREATE TABLE sessions(id TEXT PRIMARY KEY,status TEXT,updated_at TEXT,intent TEXT,feedback_eligible_entry_id TEXT)`,
-		`INSERT INTO sessions VALUES('s1','created','','',NULL)`,
+		`CREATE TABLE sessions(id TEXT PRIMARY KEY,status TEXT,updated_at TEXT,intent TEXT,feedback_eligible_entry_id TEXT,initiator TEXT)`,
+		`INSERT INTO sessions VALUES('s1','created','','',NULL,NULL)`,
 		`CREATE TABLE session_search_documents(session_id TEXT PRIMARY KEY,history_signature TEXT)`,
 		`CREATE TABLE session_runtime(session_id TEXT,runtime_type TEXT)`,
 		`INSERT INTO session_runtime VALUES('s1','daemon')`,
-		`CREATE TABLE memories(id INTEGER PRIMARY KEY,type TEXT,content TEXT,source_session TEXT,user_id TEXT,skill_name TEXT,created_at TEXT,updated_at TEXT,record_type TEXT,scope TEXT,owner TEXT,topic TEXT,write_reason TEXT,disabled BOOLEAN DEFAULT FALSE,superseded_by INTEGER)`,
+		`CREATE TABLE memories(id INTEGER PRIMARY KEY,type TEXT,content TEXT,source_session TEXT,user_id TEXT,skill_name TEXT,created_at TEXT,updated_at TEXT,record_type TEXT,scope TEXT,owner TEXT,topic TEXT,write_reason TEXT,disabled BOOLEAN DEFAULT FALSE,superseded_by INTEGER,hit_count INTEGER NOT NULL DEFAULT 0,last_hit_at TEXT,mem0_id TEXT)`,
 	} {
 		if pg {
 			q = strings.Replace(q, "id INTEGER PRIMARY KEY", "id BIGSERIAL PRIMARY KEY", 1)
@@ -118,7 +128,7 @@ func appendFinalizationRun(t *testing.T, c consumer.Consumer, rid string, ended 
 	}
 }
 
-func TestRunnerFinalizationKeepsSourceAndCommitsMemoryOnce(t *testing.T) {
+func TestRunnerFinalizationKeepsSourceTitleAndDiscardsStaleEffects(t *testing.T) {
 	c, writes := finalizationFixture(t)
 	ctx := context.Background()
 	appendFinalizationRun(t, c, "r1", true)
@@ -144,7 +154,7 @@ func TestRunnerFinalizationKeepsSourceAndCommitsMemoryOnce(t *testing.T) {
 	if err := c.DB.QueryRow(`SELECT COUNT(*) FROM memories`).Scan(&memories); err != nil {
 		t.Fatal(err)
 	}
-	if title != "标题" || eligible.Valid || memories != 1 {
+	if title != "标题" || eligible.Valid || memories != 0 {
 		t.Fatalf("title=%s feedback=%+v memories=%d", title, eligible, memories)
 	}
 	h, err := sessions.ReadRootHistoryAt(c.Workspace, "s1")
@@ -155,6 +165,150 @@ func TestRunnerFinalizationKeepsSourceAndCommitsMemoryOnce(t *testing.T) {
 		if e.Kind == "post_chat_followup" {
 			t.Fatal("stale suggestions appended")
 		}
+	}
+}
+
+func TestRunnerFinalizationPythonProjectWire(t *testing.T) {
+	data, err := os.ReadFile("../runner/testdata/finalization_project.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var samples map[string]json.RawMessage
+	if err = json.Unmarshal(data, &samples); err != nil {
+		t.Fatal(err)
+	}
+	for _, pg := range []bool{false, true} {
+		for name, sample := range samples {
+			for _, stale := range []bool{false, true} {
+				t.Run(fmt.Sprintf("pg=%v/%s/stale=%v", pg, name, stale), func(t *testing.T) {
+					c, writes := finalizationFixtureDB(t, pg)
+					ctx := context.Background()
+					if _, err := c.DB.Exec(`CREATE TABLE agent_board_project(id INTEGER PRIMARY KEY,name TEXT); INSERT INTO agent_board_project VALUES(42,'')`); err != nil {
+						t.Fatal(err)
+					}
+					w, err := sessions.OpenWriter(c.Workspace, "s1", nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					_, err = w.Append(ctx, sessions.Entry{Kind: "message", ID: "user", Message: json.RawMessage(`{"role":"user","content":"build an app"}`)})
+					w.Close()
+					if err != nil {
+						t.Fatal(err)
+					}
+					appendFinalizationRun(t, c, "r1", true)
+					if err = c.Consume(ctx, "s1"); err != nil {
+						t.Fatal(err)
+					}
+					if stale {
+						w, err = sessions.OpenWriter(c.Workspace, "s1", nil)
+						if err != nil {
+							t.Fatal(err)
+						}
+						_, err = w.Append(ctx, sessions.Entry{Kind: "message", ID: "next-user", ParentID: "r1-assistant", Message: json.RawMessage(`{"role":"user","content":"next question"}`)})
+						w.Close()
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+					generated := 0
+					f := NewRunnerFinalizer(c, writes, func(context.Context, consumer.Finalization) (consumer.FinalizationResult, error) {
+						generated++
+						return consumer.FinalizationResult{Data: sample}, nil
+					})
+					// A stale exchange makes Filter reserialize before ApplyTx: an
+					// absent project becomes null, and a numeric ID must stay numeric.
+					filter := f.Filter
+					f.Filter = func(ctx context.Context, job consumer.Finalization, out consumer.FinalizationResult) (consumer.FinalizationResult, error) {
+						out, err := filter(ctx, job, out)
+						if err == nil && stale {
+							var fields map[string]json.RawMessage
+							if err = json.Unmarshal(out.Data, &fields); err != nil {
+								return out, err
+							}
+							want := "null"
+							if name == "with_project" {
+								want = "42"
+							}
+							if string(fields["project_id"]) != want {
+								t.Errorf("filtered project_id=%s want=%s", fields["project_id"], want)
+							}
+						}
+						return out, err
+					}
+					for range 2 {
+						if err = f.Process(ctx, "s1", "r1"); err != nil {
+							t.Fatal(err)
+						}
+					}
+					var title, projectTitle string
+					var feedback sql.NullString
+					if err = c.DB.QueryRow(`SELECT intent,feedback_eligible_entry_id FROM sessions WHERE id='s1'`).Scan(&title, &feedback); err != nil {
+						t.Fatal(err)
+					}
+					if err = c.DB.QueryRow(`SELECT name FROM agent_board_project WHERE id=42`).Scan(&projectTitle); err != nil {
+						t.Fatal(err)
+					}
+					wantProjectTitle := ""
+					if name == "with_project" {
+						wantProjectTitle = "项目标题"
+					}
+					var pending int
+					if err = c.DB.QueryRow(`SELECT COUNT(*) FROM session_pending_finalization`).Scan(&pending); err != nil {
+						t.Fatal(err)
+					}
+					if title != "会话标题" || projectTitle != wantProjectTitle || feedback.Valid == stale || pending != 0 || generated != 1 {
+						t.Fatalf("title=%q project=%q feedback=%+v pending=%d generated=%d", title, projectTitle, feedback, pending, generated)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestRunnerRewindClearsFeedbackBetweenCompletedRuns(t *testing.T) {
+	for _, pg := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pg=%v", pg), func(t *testing.T) {
+			c, writes := finalizationFixtureDB(t, pg)
+			ctx := context.Background()
+			appendFinalizationRun(t, c, "r1", true)
+			appendFinalizationRun(t, c, "r2", true)
+			if err := c.Consume(ctx, "s1"); err != nil {
+				t.Fatal(err)
+			}
+			f := NewRunnerFinalizer(c, writes, func(context.Context, consumer.Finalization) (consumer.FinalizationResult, error) {
+				return consumer.FinalizationResult{Data: json.RawMessage(`{"assistant_entry_id":"r2-assistant","feedback_eligible":true}`)}, nil
+			})
+			if err := f.Process(ctx, "s1", "r2"); err != nil {
+				t.Fatal(err)
+			}
+			assertState := func(wantFeedback bool) {
+				t.Helper()
+				var status string
+				var feedback sql.NullString
+				if err := c.DB.QueryRow(`SELECT status,feedback_eligible_entry_id FROM sessions WHERE id='s1'`).Scan(&status, &feedback); err != nil {
+					t.Fatal(err)
+				}
+				if status != "completed" || feedback.Valid != wantFeedback || (feedback.Valid && feedback.String != "r2-assistant") {
+					t.Fatalf("status=%s feedback=%+v wantFeedback=%v", status, feedback, wantFeedback)
+				}
+			}
+			assertState(true)
+			w, err := sessions.OpenWriter(c.Workspace, "s1", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = w.Append(ctx, sessions.Entry{Kind: "rewind_marker", TargetID: "r1-assistant"})
+			w.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if err = c.Consume(ctx, "s1"); err != nil {
+					t.Fatal(err)
+				}
+				assertState(false)
+			}
+		})
 	}
 }
 

@@ -287,7 +287,7 @@ async def _open(
 
 @pytest.mark.asyncio
 async def test_repeated_list_and_order_change_do_not_reinject(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     projector = ContextProjector()
     handler = _Handler()
     tip = await _open(store, projector, handler, None, render_plugin_mcp_capabilities_prompt(
@@ -349,7 +349,7 @@ async def test_repeated_list_and_order_change_do_not_reinject(tmp_path: Path) ->
 
 @pytest.mark.asyncio
 async def test_history_replay_and_secret_freedom_across_restart(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     projector = ContextProjector()
     handler = _Handler()
     content = render_plugin_mcp_capabilities_prompt(
@@ -375,7 +375,7 @@ async def test_history_replay_and_secret_freedom_across_restart(tmp_path: Path) 
 
 @pytest.mark.asyncio
 async def test_failed_discovery_keeps_selection_and_is_retryable_in_prompt(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     projector = ContextProjector()
     handler = _Handler()
     failed = state(status="error", error="MCP 凭据未配置：PLUGIN_BEARER_TOKEN", error_code="mcp_missing_credentials")
@@ -426,7 +426,7 @@ async def test_unavailable_sentinel_renders_unavailable() -> None:
 
 @pytest.mark.asyncio
 async def test_transient_unavailable_keeps_last_published_list(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     projector = ContextProjector()
     handler = _Handler()
     tip = await _open(store, projector, handler, None, render_plugin_mcp_capabilities_prompt(

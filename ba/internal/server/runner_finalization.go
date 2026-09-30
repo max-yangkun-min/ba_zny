@@ -17,14 +17,57 @@ import (
 
 // NewRunnerConsumer provides the server's concrete derived-state transaction.
 // History projections are read from logs; only the rebuildable search cache is
-// persisted in SQL. Nothing calls this constructor from production yet.
+// persisted in SQL. The internal runner service installs this transaction.
 func NewRunnerConsumer(db *sql.DB, workspace string, postgres bool) consumer.Consumer {
 	c := consumer.Consumer{DB: db, Workspace: workspace, Postgres: postgres}
 	c.ApplyTx = func(ctx context.Context, tx *sql.Tx, sid string, entry sessions.Entry) error {
+		if entry.Kind == "step_start" {
+			var ids []int64
+			if raw := entry.Extra["memory_hit_ids"]; len(raw) > 0 {
+				if err := json.Unmarshal(raw, &ids); err != nil {
+					return err
+				}
+			}
+			seen := map[int64]bool{}
+			for _, id := range ids {
+				if id <= 0 || seen[id] {
+					continue
+				}
+				seen[id] = true
+				if _, err := tx.ExecContext(ctx, `UPDATE memories SET hit_count=hit_count+1,last_hit_at=`+sqlBind(postgres, 1)+` WHERE id=`+sqlBind(postgres, 2), time.Now().UTC().Format(time.RFC3339Nano), id); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		if entry.Kind == "planning_summary" {
+			var message struct {
+				Content string `json:"content"`
+			}
+			if err := json.Unmarshal(entry.Message, &message); err != nil {
+				return err
+			}
+			summary := strings.TrimSpace(message.Content)
+			summary = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(summary, "<planning-summary>"), "</planning-summary>"))
+			_, err := tx.ExecContext(ctx, `UPDATE sessions SET plan_summary=`+sqlBind(postgres, 1)+` WHERE id=`+sqlBind(postgres, 2), summary, sid)
+			return err
+		}
 		if entry.Kind == "run_start" && sessions.BusinessRunStatus(entry) != "" {
 			// Match SessionIndex.update_status: a new business run invalidates
 			// the prior answer even if its own followup later fails or is empty.
-			_, err := tx.ExecContext(ctx, `UPDATE sessions SET feedback_eligible_entry_id=NULL WHERE id=`+sqlBind(postgres, 1), sid)
+			var spec struct {
+				Headless bool `json:"headless"`
+			}
+			if raw := entry.Extra["run_spec"]; len(raw) > 0 {
+				if err := json.Unmarshal(raw, &spec); err != nil {
+					return err
+				}
+			}
+			initiator := "ui"
+			if spec.Headless {
+				initiator = "sdk"
+			}
+			_, err := tx.ExecContext(ctx, `UPDATE sessions SET feedback_eligible_entry_id=NULL,initiator=COALESCE(initiator,`+sqlBind(postgres, 1)+`) WHERE id=`+sqlBind(postgres, 2), initiator, sid)
 			return err
 		}
 		if entry.Kind != "rewind_marker" && entry.Kind != "run_end" {
@@ -45,8 +88,9 @@ func NewRunnerConsumer(db *sql.DB, workspace string, postgres bool) consumer.Con
 		if control := sessions.ActiveBusinessRun(sessions.HistoryFromEntries(prefix)); control != nil {
 			status = sessions.BusinessRunStatus(*control)
 		}
-		// Only correct the physical tail when it belongs to an abandoned branch.
-		_, err = tx.ExecContext(ctx, `UPDATE sessions SET status=`+sqlBind(postgres, 1)+`,feedback_eligible_entry_id=NULL WHERE id=`+sqlBind(postgres, 2)+` AND status<>`+sqlBind(postgres, 3), status, sid, status)
+		// Rewind invalidates feedback even if both branches have the same status.
+		// For run_end, only correct a physical tail from an abandoned branch.
+		_, err = tx.ExecContext(ctx, `UPDATE sessions SET status=`+sqlBind(postgres, 1)+`,feedback_eligible_entry_id=NULL WHERE id=`+sqlBind(postgres, 2)+` AND (status<>`+sqlBind(postgres, 3)+` OR `+sqlBind(postgres, 4)+`='rewind_marker')`, status, sid, status, entry.Kind)
 		return err
 	}
 	c.RebuildTx = func(ctx context.Context, tx *sql.Tx, sid string, h sessions.History) error {
@@ -85,12 +129,13 @@ type memoryOperation struct {
 	Topic          *string `json:"topic"`
 	Reason         *string `json:"write_reason"`
 	TargetMemoryID *int64  `json:"target_memory_id"`
+	TargetMem0ID   *string `json:"target_mem0_id,omitempty"`
 	LegacyID       *int64  `json:"legacy_id"`
 }
 
 type finalizationData struct {
 	Title            string            `json:"title"`
-	ProjectID        string            `json:"project_id"`
+	ProjectID        *int64            `json:"project_id"`
 	ProjectTitle     string            `json:"project_title"`
 	UserID           string            `json:"user_entry_id"`
 	AssistantID      string            `json:"assistant_entry_id"`
@@ -104,11 +149,11 @@ type finalizationData struct {
 func NewRunnerFinalizer(c consumer.Consumer, writes runner.HistoryWrites, generate func(context.Context, consumer.Finalization) (consumer.FinalizationResult, error)) consumer.Finalizer {
 	f := consumer.Finalizer{Consumer: c, Writes: writes}
 	f.Generate = func(ctx context.Context, job consumer.Finalization) (consumer.FinalizationResult, error) {
-		current, _, _, err := finalizationSource(c, job)
+		source, err := finalizationSource(c, job)
 		if err != nil {
 			return consumer.FinalizationResult{}, err
 		}
-		if !current {
+		if !source.branchCurrent || (job.Task == "memory" && !source.runCurrent) {
 			return consumer.FinalizationResult{}, nil
 		}
 		if job.Task == "memory" {
@@ -117,15 +162,8 @@ func NewRunnerFinalizer(c consumer.Consumer, writes runner.HistoryWrites, genera
 				return consumer.FinalizationResult{}, err
 			}
 			latest := sessions.ActiveBusinessRun(history)
-			if latest != nil {
-				var rid string
-				_ = json.Unmarshal(latest.Extra["run_id"], &rid)
-				if rid != job.RunID {
-					return consumer.FinalizationResult{}, nil
-				}
-				if latest.Kind == "run_start" {
-					return consumer.FinalizationResult{}, ErrMemoryNotReady
-				}
+			if latest != nil && latest.Kind == "run_start" {
+				return consumer.FinalizationResult{}, ErrMemoryNotReady
 			}
 			guard, err := sessions.TryHistoryGuard(c.Workspace, job.SessionID)
 			if errors.Is(err, sessions.ErrHistoryBusy) {
@@ -150,11 +188,11 @@ func NewRunnerFinalizer(c consumer.Consumer, writes runner.HistoryWrites, genera
 		return generate(ctx, job)
 	}
 	f.Filter = func(ctx context.Context, job consumer.Finalization, out consumer.FinalizationResult) (consumer.FinalizationResult, error) {
-		current, latestUser, latestAssistant, err := finalizationSource(c, job)
+		source, err := finalizationSource(c, job)
 		if err != nil {
 			return out, err
 		}
-		if !current {
+		if !source.branchCurrent || (job.Task == "memory" && !source.runCurrent) {
 			return consumer.FinalizationResult{}, nil
 		}
 		var data finalizationData
@@ -164,11 +202,15 @@ func NewRunnerFinalizer(c consumer.Consumer, writes runner.HistoryWrites, genera
 		if err = json.Unmarshal(out.Data, &data); err != nil {
 			return out, err
 		}
-		if data.AssistantID != "" && (latestUser != data.UserID || latestAssistant != data.AssistantID) {
-			// Keep the original source's title/memory; old suggestions and feedback
-			// must not become the next exchange's results.
+		if !source.runCurrent || (data.AssistantID != "" && (source.latestUser != data.UserID || source.latestAssistant != data.AssistantID)) {
+			// Titles still use the original branch and SQL CAS. Suggestions and
+			// feedback belong only to the current business run and exchange.
 			out.Records = nil
 			data.AssistantID = ""
+			if !source.runCurrent {
+				data.MemoryOperations = nil
+				out.NextTask = ""
+			}
 			out.Data, err = json.Marshal(data)
 		}
 		return out, err
@@ -183,11 +225,11 @@ func NewRunnerFinalizer(c consumer.Consumer, writes runner.HistoryWrites, genera
 		}
 		b := func(n int) string { return sqlBind(c.Postgres, n) }
 		now := time.Now().UTC().Format(time.RFC3339Nano)
-		current, latestUser, latestAssistant, err := finalizationSource(c, job)
+		source, err := finalizationSource(c, job)
 		if err != nil {
 			return err
 		}
-		if !current {
+		if !source.branchCurrent || (job.Task == "memory" && !source.runCurrent) {
 			return nil
 		}
 		if data.Title != "" {
@@ -195,12 +237,17 @@ func NewRunnerFinalizer(c consumer.Consumer, writes runner.HistoryWrites, genera
 				return err
 			}
 		}
-		if data.ProjectID != "" && data.ProjectTitle != "" {
-			if _, err := tx.ExecContext(ctx, `UPDATE agent_board_project SET name=`+b(1)+` WHERE id=`+b(2)+` AND name=''`, data.ProjectTitle, data.ProjectID); err != nil {
+		if data.ProjectID != nil && data.ProjectTitle != "" {
+			if _, err := tx.ExecContext(ctx, `UPDATE agent_board_project SET name=`+b(1)+` WHERE id=`+b(2)+` AND name=''`, data.ProjectTitle, *data.ProjectID); err != nil {
 				return err
 			}
 		}
-		if data.AssistantID != "" && latestUser == data.UserID && latestAssistant == data.AssistantID {
+		// A message-less new run still supersedes feedback and memory. This
+		// source check and the SQL commit share the history guard in Process.
+		if !source.runCurrent {
+			return nil
+		}
+		if data.AssistantID != "" && source.latestUser == data.UserID && source.latestAssistant == data.AssistantID {
 			var eligible any
 			if data.FeedbackEligible {
 				eligible = data.AssistantID
@@ -241,12 +288,28 @@ func NewRunnerFinalizer(c consumer.Consumer, writes runner.HistoryWrites, genera
 					op.Owner = *op.SkillName
 				}
 			}
+			// MemoryService.replace_memory captures the old vector before add,
+			// since add's eviction may remove its canonical target row.
+			op.TargetMem0ID = nil
+			if op.Action == "replace" && op.TargetMemoryID != nil {
+				var old sql.NullString
+				err = tx.QueryRowContext(ctx, `SELECT mem0_id FROM memories WHERE id=`+b(1)+` AND scope=`+b(2)+` AND owner=`+b(3), *op.TargetMemoryID, op.Scope, op.Owner).Scan(&old)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+				if old.Valid && old.String != "" {
+					op.TargetMem0ID = &old.String
+				}
+			}
 			var id int64
 			err = tx.QueryRowContext(ctx, `INSERT INTO memories(type,content,source_session,user_id,skill_name,created_at,updated_at,record_type,scope,owner,topic,write_reason) VALUES(`+b(1)+`,`+b(2)+`,`+b(3)+`,`+b(4)+`,`+b(5)+`,`+b(6)+`,`+b(7)+`,`+b(8)+`,`+b(9)+`,`+b(10)+`,`+b(11)+`,`+b(12)+`) RETURNING id`, op.Type, op.Content, job.SessionID, op.UserID, op.SkillName, now, now, recordType, op.Scope, op.Owner, op.Topic, op.Reason).Scan(&id)
 			if err != nil {
 				return err
 			}
 			temporaryIDs[-int64(index+1)] = id
+			if err = evictFinalizationMemories(ctx, tx, c.Postgres, op.UserID, time.Now().UTC()); err != nil {
+				return err
+			}
 			if op.Action == "replace" && op.TargetMemoryID != nil {
 				if _, err = tx.ExecContext(ctx, `UPDATE memories SET disabled=`+b(1)+`,superseded_by=`+b(2)+`,updated_at=`+b(3)+` WHERE id=`+b(4)+` AND scope=`+b(5)+` AND owner=`+b(6), true, id, now, *op.TargetMemoryID, op.Scope, op.Owner); err != nil {
 					return err
@@ -266,58 +329,33 @@ func NewRunnerFinalizer(c consumer.Consumer, writes runner.HistoryWrites, genera
 	return f
 }
 
-func finalizationSource(c consumer.Consumer, job consumer.Finalization) (bool, string, string, error) {
+type finalizationSourceState struct {
+	branchCurrent, runCurrent   bool
+	latestUser, latestAssistant string
+}
+
+func finalizationSource(c consumer.Consumer, job consumer.Finalization) (finalizationSourceState, error) {
 	h, err := sessions.ReadRootMetadataAt(c.Workspace, job.SessionID)
 	if err != nil {
-		return false, "", "", err
+		return finalizationSourceState{}, err
+	}
+	// Branch ancestry permits source titles to fill an empty name, but only
+	// the current business run can set feedback or apply its memory snapshot.
+	// Message-less runs must invalidate both even when exchange IDs are equal.
+	latest := sessions.ActiveBusinessRun(h)
+	var rid string
+	if latest != nil {
+		_ = json.Unmarshal(latest.Extra["run_id"], &rid)
 	}
 	active := h.ActiveBranchEntries()
 	current := job.BranchTip == "" && h.ActiveBranch == ""
-	latestUser, latestAssistant := "", ""
+	latestUser, latestAssistant := sessions.LatestRootExchangeIDs(active)
 	for _, e := range active {
 		if e.ID == job.BranchTip {
 			current = true
 		}
-		if e.Kind == "message" && (e.LoopName == "" || e.LoopName == "root") {
-			var msg struct {
-				Role    string
-				Content json.RawMessage
-			}
-			_ = json.Unmarshal(e.Message, &msg)
-			if msg.Role == "user" && !internalFinalizationInput(msg.Content) {
-				latestUser, latestAssistant = e.ID, ""
-			} else if msg.Role == "assistant" {
-				latestAssistant = e.ID
-			}
-		}
 	}
-	return current, latestUser, latestAssistant, nil
-}
-
-// Keep the exchange boundary aligned with Python _latest_root_exchange_ids:
-// background/system inputs do not replace a user's exchange.
-func internalFinalizationInput(content json.RawMessage) bool {
-	var text string
-	if json.Unmarshal(content, &text) != nil {
-		var parts []struct{ Type, Text string }
-		if json.Unmarshal(content, &parts) != nil {
-			return false
-		}
-		var texts []string
-		for _, part := range parts {
-			if part.Type == "text" && strings.TrimSpace(part.Text) != "" {
-				texts = append(texts, strings.TrimSpace(part.Text))
-			}
-		}
-		text = strings.Join(texts, "\n")
-	}
-	text = strings.ToLower(strings.TrimSpace(text))
-	for _, tag := range []string{"system-reminder", "system-notification"} {
-		if strings.HasPrefix(text, "<"+tag+">") && strings.HasSuffix(text, "</"+tag+">") {
-			return true
-		}
-	}
-	return false
+	return finalizationSourceState{branchCurrent: current, runCurrent: rid == job.RunID, latestUser: latestUser, latestAssistant: latestAssistant}, nil
 }
 
 // RunnerFinalizationQuery is satisfied by serverapi.Client. S1 supplies the

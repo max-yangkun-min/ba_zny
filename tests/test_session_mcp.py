@@ -26,6 +26,9 @@ from blade_agent.host.tool_host import session_mcp
 from blade_agent.host.tool_host.session_mcp import _format_result, load_session_mcp_tools
 
 
+pytestmark = pytest.mark.usefixtures("offline_app_runtime")
+
+
 def channel_context(text: str) -> ChannelContext:
     return ChannelContext(channel="飞书", chat_type="group", chat_name=text, account_user_id="owner")
 
@@ -351,6 +354,8 @@ def test_session_mcp_api_hides_and_rotates_credentials(tmp_path, monkeypatch) ->
     workspace.mkdir()
     skills.mkdir()
     client = TestClient(create_app(workspace=workspace, skills_path=skills))
+    from tests._helpers.history import bind_offline_history
+    bind_offline_history(get_engine().session_manager)
     harness = get_current_auth_harness()
     owner = {"Authorization": f"Bearer {harness.issue_token(sub='owner', preferred_username='owner')}"}
     other = {"Authorization": f"Bearer {harness.issue_token(sub='other', preferred_username='other')}"}
@@ -475,7 +480,19 @@ def test_session_mcp_api_hides_and_rotates_credentials(tmp_path, monkeypatch) ->
         headers=owner, json={"bearer_token": None},
     ).status_code == 200
     assert manager.read_mcp_sources(session_id, include_credentials=True)[0]["credential_revoked"]
-    manager.delete_session(session_id)
+    # Exercise the retained credential cleanup under an explicit fixture owner.
+    # Production invokes this same callback while Go owns the R2 writer.
+    import asyncio
+    from blade_agent.host.sessions.image_migration import try_history_guard
+
+    def delete_owned(sid, operation, payload):
+        assert sid == session_id and operation == "delete"
+        with try_history_guard(manager.history_dir(sid) / "session.jsonl") as acquired:
+            assert acquired
+            return {"deleted": asyncio.run(get_engine()._delete_session_owned(sid, **payload))}
+
+    manager.set_history_writer(delete_owned)
+    assert manager.delete_session(session_id)
     with pytest.raises(KeyError):
         manager.replace_mcp_credential(session_id, "feishu", "orphan-secret")
     with pytest.raises(KeyError):

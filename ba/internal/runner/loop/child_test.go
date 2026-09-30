@@ -771,11 +771,61 @@ func TestChildLoopRecordsAndPairsParentCall(t *testing.T) {
 	}
 }
 
+// parallelChildBarrier holds both child model requests until the test has
+// observed them. A serialized implementation cannot pass by merely creating
+// two completed child records after one another.
+type parallelChildBarrier struct {
+	delegate Model
+	started  chan string
+	release  chan struct{}
+}
+
+func (m parallelChildBarrier) Complete(ctx context.Context, req llm.Request, onDelta func(llm.DeltaEvent)) (llm.Message, error) {
+	isChild := len(req.Messages) > 0 && strings.Contains(req.Messages[0].(map[string]any)["content"].(string), "child prompt")
+	if isChild {
+		encoded, _ := json.Marshal(req.Messages)
+		prompt := "find it"
+		if strings.Contains(string(encoded), "draft it") {
+			prompt = "draft it"
+		}
+		select {
+		case m.started <- prompt:
+		case <-ctx.Done():
+			return llm.Message{}, ctx.Err()
+		}
+		select {
+		case <-m.release:
+		case <-ctx.Done():
+			return llm.Message{}, ctx.Err()
+		}
+	}
+	return m.delegate.Complete(ctx, req, onDelta)
+}
+
 func TestParallelChildrenShareOrderedHistory(t *testing.T) {
 	engine, queue, workspace, model := childRunFixture(t, false)
 	model.parallel = true
 	claim := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "r1", Kind: "start"})
-	if err := engine.Run(context.Background(), claim); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	started := make(chan string, 2)
+	release := make(chan struct{})
+	engine.Model = parallelChildBarrier{delegate: model, started: started, release: release}
+	finished := make(chan error, 1)
+	go func() { finished <- engine.Run(ctx, claim) }()
+	seen := map[string]bool{}
+	for len(seen) < 2 {
+		select {
+		case prompt := <-started:
+			seen[prompt] = true
+		case err := <-finished:
+			t.Fatalf("run ended before both children were active: %v (started=%v)", err, seen)
+		case <-ctx.Done():
+			t.Fatalf("children did not run concurrently: %v", seen)
+		}
+	}
+	close(release)
+	if err := <-finished; err != nil {
 		t.Fatal(err)
 	}
 	entries, err := sessions.Read(filepath.Join(workspace, "s1", ".blade", "history", "session.jsonl"))

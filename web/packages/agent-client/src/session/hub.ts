@@ -71,6 +71,7 @@ export class SessionHub {
   /** 状态订阅（mode: "status"）的持有计数。 */
   private readonly statusWatchCounts = new Map<string, number>()
   private readonly statusLogCursors = new Map<string, LogCursor>()
+  private readonly replayPlaybackIds = new Map<string, string>()
   /** 启动连接门控：扣住期间只登记「需要连接」，放开后连一次。 */
   private connectionHeld = false
   private connectDeferred = false
@@ -504,6 +505,7 @@ export class SessionHub {
           const delivery = this.statusCursor(data.session_id).consume(data.events ?? [])
           for (const event of delivery.events) {
             if (event.type === "chat:start") {
+              this.replayPlaybackIds.delete(data.session_id)
               this.hubEmitter.emit("runStarted", { sessionId: data.session_id })
             } else if (event.type === "chat:end") {
               this.hubEmitter.emit("runEnded", {
@@ -513,6 +515,29 @@ export class SessionHub {
                 replayed: data.replayed === true,
                 ...(typeof event.payload.chat_run_id === "string" ? { chatRunId: event.payload.chat_run_id } : {}),
               })
+            }
+          }
+        }
+        if (data.session_id) {
+          for (const event of data.events ?? []) {
+            if (event.type === "log:retract") this.replayPlaybackIds.delete(data.session_id)
+            if (event.type === "replay:state") {
+              this.hubEmitter.emit("sessionUpdated", { sessionId: data.session_id, data: event.payload })
+            }
+            const playbackId = event.payload.playback_id
+            if (typeof playbackId !== "string") continue
+            if (event.type === "replay:start") {
+              if (this.replayPlaybackIds.get(data.session_id) !== playbackId) {
+                this.replayPlaybackIds.set(data.session_id, playbackId)
+                this.hubEmitter.emit("runStarted", { sessionId: data.session_id })
+              }
+            } else if (event.type === "replay:end") {
+              const current = this.replayPlaybackIds.get(data.session_id)
+              if (current && current !== playbackId) continue
+              this.replayPlaybackIds.delete(data.session_id)
+              this.hubEmitter.emit("runEnded", { sessionId: data.session_id,
+                status: typeof event.payload.status === "string" ? event.payload.status : "completed",
+                queued: false, replayed: true })
             }
           }
         }

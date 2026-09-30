@@ -48,7 +48,7 @@ async def test_reaper_removes_only_long_stopped_persistent_containers(tmp_path) 
         timeout_sec=1800,
         grace_period_sec=300,
         read_last_active_func=last_active,
-        on_reap=None,
+        on_reap=None, history_paths_for_user=lambda _user: [],
         port_lock_root=tmp_path,
     )
 
@@ -77,7 +77,7 @@ async def test_reaper_releases_only_after_last_user_container_is_removed(tmp_pat
         timeout_sec=1800,
         grace_period_sec=300,
         read_last_active_func=last_active,
-        on_reap=None,
+        on_reap=None, history_paths_for_user=lambda _user: [],
         upgrade_client=client,
         port_lock_root=tmp_path,
         release_port_block=releases.append,

@@ -29,12 +29,14 @@ from blade_agent.host.projections import ProjectionBuilder, TurnProjection
 from blade_agent.host.sessions import SessionManager, SessionStatus
 from blade_agent.host.tool_host.registry import DynamicToolEntry, ToolRegistry
 from tests._helpers.fake_sandbox import fake_runtime_provider
-from tests.test_fork_pause_resume import (
+from tests._helpers.replay import (
     _QueuedLLM,
     _bind_native_workspace,
     _llm_context_names,
+    bind_offline_history,
+    run_go_context_turn,
+    go_replay_baseline_binary as go_replay_baseline_binary,
 )
-from tests.test_orchestrator_chat import _RecordingEventHandler
 
 
 class _CollectingHandler:
@@ -116,6 +118,7 @@ class _ReplayLoadProvider:
 
 
 def _create_session(manager: SessionManager, session_id: str) -> None:
+    bind_offline_history(manager)
     manager.create_session(session_id, "回放素材")
 
 
@@ -303,10 +306,16 @@ async def test_run_replay_slice_writes_actual_user_and_recorded_assistant(tmp_pa
     assert manager.index.get("replay").status == SessionStatus.COMPLETED
 
 
+
+
+@pytest.mark.usefixtures("offline_model_metadata")
+@pytest.mark.process
 @pytest.mark.asyncio
 async def test_replay_skips_context_and_first_autonomous_request_publishes_baseline(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch, go_replay_baseline_binary: Path,
 ) -> None:
+    # The old Engine.chat/_QueuedLLM path executed a retired Python loop.
+    # Run real Go turns plus live Python Context queries to retain its assertions.
     skill_dir = tmp_path / "skills" / "replay-parity"
     skill_dir.mkdir(parents=True)
     (skill_dir / "SKILL.md").write_text(
@@ -329,21 +338,24 @@ async def test_replay_skips_context_and_first_autonomous_request_publishes_basel
     engine = Engine(
         tmp_path / "skills",
         tmp_path / "engine-workspace",
-        EngineConfig(model="engine-model"),
+        EngineConfig(model="engine-model", model_auth_mode="fixed_key", api_key="fixture-key"),
         llm_client=llm,
         execution_runtime=LocalExecutionRuntime(
             runtime_root,
             provider=fake_runtime_provider(runtime_root),
         ),
     )
-    source_id = engine.create_session("回放素材")
+    bind_offline_history(engine.session_manager)
+    source_id = engine.create_session("回放素材", user_id="alice")
     _bind_native_workspace(engine, source_id, source_workspace, runtime_home)
     (source_workspace / "AGENTS.md").write_text(
         "SOURCE REPLAY INSTRUCTIONS",
         encoding="utf-8",
     )
-    source_result = await engine.chat(source_id, "历史提问")
-    assert source_result.output == "历史回答"
+    source_result = await run_go_context_turn(
+        engine, go_replay_baseline_binary, source_id, "历史提问", "历史回答", monkeypatch,
+    )
+    assert source_result["records"][-1]["status"] == "completed"
     assert [
         entry.get("data", {}).get("contribution_name")
         for entry in engine.session_manager.history_store(source_id).entries()
@@ -360,8 +372,8 @@ async def test_replay_skips_context_and_first_autonomous_request_publishes_basel
         "skill-recommendations",
     ]
 
-    replay_id = engine.create_replay_session(source_id)
-    next_state = await engine.run_replay_turn(replay_id, "历史提问")
+    replay_id = engine.create_replay_session(source_id, user_id="alice")
+    next_state = await engine._run_replay_owned(replay_id, "历史提问")
     assert next_state is not None
     assert next_state["status"] == "autonomous"
     replay_history = engine.session_manager.history_store(replay_id)
@@ -372,12 +384,16 @@ async def test_replay_skips_context_and_first_autonomous_request_publishes_basel
         "AUTONOMOUS REPLAY INSTRUCTIONS",
         encoding="utf-8",
     )
-    handler = _RecordingEventHandler()
-    autonomous = await engine.chat(replay_id, "自主请求", event_handler=handler)
-    assert autonomous.output == "自主回答"
+    autonomous = await run_go_context_turn(
+        engine, go_replay_baseline_binary, replay_id, "自主请求", "自主回答", monkeypatch,
+    )
+    assert autonomous["records"][-1]["status"] == "completed"
+    replay_history = engine.session_manager.history_store(replay_id)
     visible_entries = replay_history.entries()
+    assert llm.complete_calls == [], "The retired Python loop must never execute"
+    assert visible_entries[-1]["message"]["content"] == "自主回答"
     # replay 本身不装配也不投影；转自主后的第一次真实 chat 才重新发布整套基线。
-    assert _llm_context_names(llm.complete_calls[1], visible_entries) == [
+    assert _llm_context_names(autonomous["messages"], visible_entries) == [
         "platform-network-reach",
         "date-info",
         "runtime-web-capabilities",
@@ -390,9 +406,8 @@ async def test_replay_skips_context_and_first_autonomous_request_publishes_basel
     ]
     assert "AUTONOMOUS REPLAY INSTRUCTIONS" in next(
         str(message.get("content"))
-        for message in llm.complete_calls[1]
-        if message.get("_context") is True
-        and "<agent_instructions>" in str(message.get("content"))
+        for message in autonomous["messages"]
+        if "<agent_instructions>" in str(message.get("content"))
     )
 
     history_contexts = [
@@ -401,10 +416,11 @@ async def test_replay_skips_context_and_first_autonomous_request_publishes_basel
         if turn.kind == "context"
     ]
     live_contexts = [
-        projected
-        for event in handler.events
-        if event.type == "context:entry"
-        if (projected := ProjectionBuilder().on_event(event)) is not None
+        TurnProjection.model_validate(event["payload"]["turn"])
+        for record in autonomous["records"]
+        for event in record["events"]
+        if event["type"] == "turn:snapshot"
+        and event["payload"]["turn"]["kind"] == "context"
     ]
     assert [turn.context_kind for turn in history_contexts] == [
         "platform-services",
@@ -424,9 +440,10 @@ async def test_replay_skips_context_and_first_autonomous_request_publishes_basel
         payload.pop("sequence", None)
         return payload
 
-    assert [without_sequence(turn) for turn in live_contexts] == [
-        without_sequence(turn) for turn in history_contexts
-    ]
+    assert len(live_contexts) == len(history_contexts)
+    for live, history in zip(live_contexts, history_contexts, strict=True):
+        left, right = without_sequence(live), without_sequence(history)
+        assert left == right, {key: (left.get(key), right.get(key)) for key in left.keys() | right.keys() if left.get(key) != right.get(key)}
 
 
 @pytest.mark.asyncio
@@ -767,6 +784,14 @@ async def test_run_replay_slice_emits_replayed_marker_events(tmp_path: Path) -> 
     )
     assert response_done.payload["content"] == "执行工具"
     assert response_done.payload["tool_calls"][0]["id"] == "call_1"
+    assistant = next(
+        entry for entry in manager.history_store("replay").entries()
+        if entry.get("message", {}).get("role") == "assistant"
+    )
+    for event in handler.events:
+        if event.type in {"loop:turn", "llm:content:delta", "llm:tool_call:created", "llm:response:done", "tool:result:done"}:
+            assert event.payload["turn_id"] == assistant["id"]
+            assert event.payload["replayed"] is True
 
 
 @pytest.mark.asyncio

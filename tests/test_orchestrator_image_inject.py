@@ -7,7 +7,7 @@ from blade_agent.host.orchestrator.chat_history import (
     _IMAGE_ATTACHMENT_MAX_BYTES,
     ImageAttachmentPolicy,
 )
-from blade_agent.host.orchestrator.chat import _inject_image_attachments
+from blade_agent.host.orchestrator.chat_history import _inject_image_attachments
 
 
 def test_inject_image_attachments_appends_runtime_image_parts(tmp_path: Path) -> None:

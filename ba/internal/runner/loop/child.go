@@ -3,6 +3,7 @@ package loop
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -59,7 +60,7 @@ func (e *Engine) runChild(ctx context.Context, handle *runner.RunHandle, tool To
 		return ToolResult{Output: "子智能体配置暂不可用", IsError: true}
 	}
 	skillID, _ := args["skill_id"].(string)
-	resolved, err := provider.GetChildSpec(ctx, serverapi.Lookup{SessionID: spec.SessionID, UserID: spec.UserID}, loopName, prompt, skillID)
+	resolved, err := provider.GetChildSpec(ctx, serverapi.Lookup{SessionID: spec.SessionID, UserID: spec.UserID, EffectiveMode: spec.Mode}, loopName, prompt, skillID)
 	if err != nil || resolved.SystemPrompt == "" {
 		if status, ok := err.(*serverapi.StatusError); ok && status.Code == 404 && skillID != "" {
 			return ToolResult{Output: fmt.Sprintf("skill '%s' is not available in this solution", skillID), IsError: true}
@@ -258,11 +259,18 @@ func (e *Engine) continueChild(ctx context.Context, handle *runner.RunHandle, to
 			Model: frozen.Provider.Model, Messages: conversation, Tools: tools, Headers: credential.LLMHeaders,
 			ExtraBody: credential.LLMExtraBody, MaxTokens: frozen.Provider.MaxTokens, Temperature: frozen.Provider.Temperature,
 			TopP: frozen.Provider.TopP, ThinkingParams: frozen.Provider.ThinkingParams}, nil)
+		if err == nil && strings.TrimSpace(answer.Content) == "" && len(answer.ToolCalls) == 0 {
+			err = errors.New("模型未返回有效内容，请重试")
+		}
 		if err != nil {
+			if _, partialErr := appendInterruptedAssistant(ctx, handle, loopName, branchTip, "", callID, answer, ctx.Err() != nil); partialErr != nil {
+				return ToolResult{Interrupted: true}
+			}
 			return ToolResult{Output: "子智能体请求失败", IsError: true}
 		}
-		assistant := map[string]any{"role": answer.Role, "content": answer.Content, "tool_calls": answer.ToolCalls,
-			"_reasoning": answer.Reasoning, "_parent_fork_tool_call_id": callID}
+		argumentFailures := sanitizeToolArguments(&answer)
+		assistant := answerMessage(answer)
+		assistant["_parent_fork_tool_call_id"] = callID
 		written, err := appendLoopMessage(ctx, handle, loopName, branchTip, assistant)
 		if err != nil {
 			return ToolResult{Interrupted: true}
@@ -282,7 +290,9 @@ func (e *Engine) continueChild(ctx context.Context, handle *runner.RunHandle, to
 			}
 			name := frozen.ToolNames[call.Function.Name]
 			var result ToolResult
-			if name == "" {
+			if failure, invalid := argumentFailures[call.ID]; invalid {
+				result = failure
+			} else if name == "" {
 				result = ToolResult{Output: fmt.Sprintf("Tool '%s' is not registered", call.Function.Name), IsError: true}
 			} else if strings.HasPrefix(loopName, "workflow:") && name == "builtin:AskUserQuestion" {
 				result = ToolResult{Output: "工作流步骤不能向用户提问", IsError: true}
@@ -328,11 +338,17 @@ func (e *Engine) continueChild(ctx context.Context, handle *runner.RunHandle, to
 			}
 			message := map[string]any{"role": "tool", "tool_call_id": call.ID, "name": name, "content": content,
 				"_error": result.IsError, "_parent_fork_tool_call_id": callID}
+			applyWorkspaceMetadata(message, result.Metadata)
+			presentation := normalizeToolPresentation(message)
 			entry, err := appendLoopMessage(ctx, handle, loopName, branchTip, message)
 			if err != nil {
 				return ToolResult{Interrupted: true}
 			}
 			branchTip = entry.ID
+			branchTip, err = appendToolPresentation(ctx, handle, loopName, branchTip, presentation)
+			if err != nil {
+				return ToolResult{Interrupted: true}
+			}
 			messages = append(messages, modelMessage(message))
 		}
 	}

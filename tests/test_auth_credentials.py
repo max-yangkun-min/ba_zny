@@ -12,6 +12,9 @@ from starlette.requests import Request
 from blade_agent.server import auth_setup, deps
 
 
+pytestmark = pytest.mark.usefixtures("offline_app_runtime")
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source", ["bearer", "query", "cookie"])
 @pytest.mark.parametrize("kind", ["legacy", "revoked", "external", "busy"])

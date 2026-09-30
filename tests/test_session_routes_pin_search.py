@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 import json
 from pathlib import Path
 
@@ -10,6 +12,9 @@ from fastapi.testclient import TestClient
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_engine, get_user_db
 from auth_test_utils import get_current_auth_harness
+
+
+pytestmark = pytest.mark.usefixtures("offline_app_runtime")
 
 
 def _auth(user_id: str = "u1") -> dict[str, str]:

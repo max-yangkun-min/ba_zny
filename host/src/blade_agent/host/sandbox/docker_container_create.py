@@ -21,6 +21,7 @@ from ._docker_persistent import (
     _build_user_home_volume_name,
     resolve_newest_local_sandbox_image,
 )
+from .container_spec import RUNNER_DAEMON_PORT, runner_daemon_publish_host
 from ._docker_appmirrord import APPMIRRORD_PORT
 from ._docker_browserd import BROWSERD_PORT
 from ._docker_helpers import detect_dri_render_node
@@ -405,6 +406,16 @@ class DockerContainerCreateMixin:
                 appmirrord_publish_host,
                 None,
             )
+        if sandbox_type == "default":
+            if f"{RUNNER_DAEMON_PORT}/tcp" in run_kwargs.get("ports", {}):
+                raise SandboxCreateError(
+                    f"port_bindings 的容器内端口 {RUNNER_DAEMON_PORT} 与沙盒执行通道冲突"
+                )
+            try:
+                execution_host = runner_daemon_publish_host()
+            except ValueError as exc:
+                raise SandboxCreateError(str(exc)) from exc
+            run_kwargs.setdefault("ports", {})[f"{RUNNER_DAEMON_PORT}/tcp"] = (execution_host, None)
         # GPU 直通（无条件尝试，不需要任何配置开关，跟 appmirrord 同一套哲学）：
         # appmirrord 跑 GUI 软件时纯软渲染（llvmpipe）CPU 占用比硬件渲染高一个数量级
         # （实测同一场景 170-210% vs 10%），复杂场景会真的卡到跟不上实时。宿主机探测

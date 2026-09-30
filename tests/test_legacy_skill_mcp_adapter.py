@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -53,8 +54,26 @@ class _BladeAPIHandler(BaseHTTPRequestHandler):
         return
 
 
+@pytest.fixture(scope="module")
+def legacy_adapter_cli(tmp_path_factory):
+    from blade_agent.host.sandbox._docker_helpers import resolve_go_binary
+
+    source_root = Path(os.environ.get("BLADE_TEST_SOURCE_ROOT", Path(__file__).parents[1]))
+    go = resolve_go_binary()
+    assert go is not None, "Go toolchain is required for the real legacy MCP adapter"
+    binary = tmp_path_factory.mktemp("legacy-mcp-cli") / "blade"
+    built = subprocess.run(
+        [str(go), "build", "-p", "2", "-mod=readonly", "-buildvcs=false", "-o", str(binary), "."],
+        cwd=source_root / "builtin/clis/blade-cli", capture_output=True, text=True, timeout=120,
+        env={**os.environ, "GOMAXPROCS": "2", "GOPROXY": "off", "GOTOOLCHAIN": "local"},
+    )
+    assert built.returncode == 0, built.stderr
+    return binary
+
+
+@pytest.mark.process
 @pytest.mark.asyncio
-async def test_adapter_exposes_legacy_skill_as_standard_mcp() -> None:
+async def test_adapter_exposes_legacy_skill_as_standard_mcp(legacy_adapter_cli) -> None:
     _BladeAPIHandler.calls = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), _BladeAPIHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -71,6 +90,7 @@ async def test_adapter_exposes_legacy_skill_as_standard_mcp() -> None:
         args=[str(script), "--skill", "org/demo"],
         env={
             **os.environ,
+            "PATH": str(legacy_adapter_cli.parent) + os.pathsep + os.environ.get("PATH", ""),
             "BLADE_API_URL": f"http://127.0.0.1:{server.server_port}",
             "BLADE_API_TOKEN": "test-token",
             "BLADE_SESSION_ID": "session-1",
@@ -93,3 +113,7 @@ async def test_adapter_exposes_legacy_skill_as_standard_mcp() -> None:
         "/api/sessions/session-1/skills:run-tool",
     ]
     assert all(item[2] == "Bearer test-token" for item in _BladeAPIHandler.calls)
+    assert [item[1] for item in _BladeAPIHandler.calls] == [
+        {"skill": "org/demo"},
+        {"skill": "org/demo", "tool": "lookup", "args": {"city": "上海"}},
+    ]

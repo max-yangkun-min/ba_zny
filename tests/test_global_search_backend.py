@@ -35,7 +35,7 @@ def _startup_state(workspace: Path) -> dict[str, str]:
 
 def _history(workspace: Path, session_id: str) -> JsonlHistoryStore:
     store = JsonlHistoryStore(
-        workspace / session_id,
+        workspace / session_id, local_writes=True,
         history_dir=workspace / session_id / ".blade" / "history",
     )
     store.create_header(session_id=session_id, intent="标题")

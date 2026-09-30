@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi.testclient import TestClient
 
+from tests._helpers.app_runtime import offline_maintenance as offline_maintenance
 from auth_test_utils import get_current_auth_harness
 from blade_agent.host.agent_board.models import AgentBoardTaskStatus
 from blade_agent.host.agent_board.task_workspace import TaskWorkspace
@@ -14,6 +15,9 @@ from blade_agent.host.db import get_host_id
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_agent_board_store, get_engine, get_user_db
 from blade_agent.server.routes import agent_board as agent_board_routes
+
+
+pytestmark = pytest.mark.usefixtures("offline_maintenance")
 
 
 def _make_client(tmp_path: Path) -> TestClient:
@@ -342,6 +346,7 @@ def test_delete_project_removes_stale_session_state_only(tmp_path: Path) -> None
     session_id = "stale-linked-session"
     session_root = engine.session_manager.session_root(session_id)
     session_root.mkdir(parents=True, exist_ok=True)
+    (session_root / "stale-state.json").write_text("orphaned state", encoding="utf-8")
     session_workspace = user_home / "智能助手工作空间" / session_id
     session_workspace.mkdir(parents=True, exist_ok=True)
     (session_workspace / "generated.txt").write_text("generated\n", encoding="utf-8")
@@ -361,7 +366,9 @@ def test_delete_project_removes_stale_session_state_only(tmp_path: Path) -> None
 
     assert response.status_code == 200
     assert project_dir.exists()
-    assert not session_root.exists()
+    # R2 deliberately retains the stable lock inode, never orphaned data.
+    remaining_files = {str(path.relative_to(session_root)) for path in session_root.rglob("*") if path.is_file()}
+    assert remaining_files == {".blade/history/.session.jsonl.lock"}
     assert session_workspace.exists()
 
 

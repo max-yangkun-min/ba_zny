@@ -1595,9 +1595,9 @@ async def create_project_from_session(
             project=project,
             files_copied=files_copied,
         )
-        (await asyncio.to_thread(manager.history_store, req.session_id)).append(
+        await asyncio.to_thread(lambda: manager.history_store(req.session_id).append(
             {"kind": "workspace_change", "loop_name": "root", "data": change}
-        )
+        ))
         if runtime.runtime_type == "sandbox":
             store.transfer_session_port_leases_to_project(
                 host_id=get_host_id(),
@@ -2053,9 +2053,9 @@ async def register_project_session(
         files_copied=0,
     )
     try:
-        (await asyncio.to_thread(engine.session_manager.history_store, session_id)).append(
+        await asyncio.to_thread(lambda: engine.session_manager.history_store(session_id).append(
             {"kind": "workspace_change", "loop_name": "root", "data": change}
-        )
+        ))
     except Exception:
         logger.exception(
             "failed to record workspace change after attaching session: "

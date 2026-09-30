@@ -6,6 +6,7 @@ import { AgentSession } from "../src/session/agent-session"
 import type { AgentSessionEvents } from "../src/session/events"
 import { SessionHub } from "../src/session/hub"
 import { makePatch, makeTurn, textBlock } from "./factories"
+import runnerStream from "../../../../ba/internal/runner/testdata/stream_presentation.json"
 
 type AnyHandler = (...args: unknown[]) => void
 
@@ -1430,6 +1431,154 @@ describe("AgentSession + SessionHub", () => {
     expect(session.getState().compactionPending).toBe(false)
     await session.send("整理结束后可以发送")
     expect(socket.emittedEvents("chat:send")).toHaveLength(1)
+  })
+
+  it("durable runner snapshots replace only their temporary turn before chat:end", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    const send = (events: unknown[]) => socket.fire("turn:events", { session_id: "s1", events })
+    send([{ type: "log:delta", step_log_seq: 2, delta_seq: 1, payload: { events: [
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "turn-root" } },
+      { type: "llm:content:delta", payload: { loop_name: "root", content: "partial" } },
+    ] } }])
+    send([{ type: "loop:turn", payload: { loop_name: "agent:child", turn_id: "turn-child" } },
+      { type: "llm:content:delta", payload: { loop_name: "agent:child", content: "child" } }])
+    const durable = makeTurn({ turn_id: "turn-root", loop_id: "root", sequence: 3,
+      blocks: [textBlock("complete answer")], model: "durable-model", duration_ms: 123,
+      tool_calls: [{ id: "tool1", tool_name: "Read", display_name: "Read", arguments: "{}", status: "done" }],
+    })
+    send([{ type: "log:record", log_seq: 3, payload: { kind: "message", events: [
+      { type: "turn:snapshot", payload: { turn: durable } },
+    ] } }])
+    // The unrelated loop still owns its uncommitted temporary state.
+    send([{ type: "llm:content:delta", payload: { loop_name: "agent:child", content: " continues" } }])
+    expect(session.getState().turns.find((turn) => turn.turn_id === "turn-child")?.blocks).toContainEqual(textBlock("child continues"))
+    send([{ type: "log:record", log_seq: 4, payload: { kind: "run_end", events: [
+      { type: "chat:end", payload: { status: "completed", chat_run_id: "run1" } },
+    ] } }])
+    const roots = session.getState().turns.filter((turn) => turn.turn_id === "turn-root")
+    expect(roots).toHaveLength(1)
+    expect(roots[0]).toMatchObject(durable)
+    session.dispose()
+  })
+
+  it("Go R5 thinking and tool argument deltas converge to the exact REST snapshot", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    const send = (events: unknown[], acknowledge?: () => void) => socket.fire("turn:events", { session_id: "s1", events }, acknowledge)
+    const sendDelta = (sequence: number, events: unknown[], acknowledge?: () => void) => send([
+      { type: "log:delta", step_log_seq: 1, delta_seq: sequence, payload: { events } },
+    ], acknowledge)
+    const acknowledge = vi.fn()
+    sendDelta(1, runnerStream.wire.slice(0, 2), acknowledge)
+    expect(acknowledge).toHaveBeenCalledOnce()
+    expect(session.getState().turns[0]?.tool_calls[0]).toMatchObject({
+      id: "call", tool_name: "Bash", arguments: "", status: "pending",
+    })
+    sendDelta(2, [runnerStream.wire[2]])
+    expect(session.getState().turns[0]?.tool_calls[0]?.arguments).toBe('{"command":')
+    for (let i = 3; i < runnerStream.wire.length; i++) sendDelta(i, [runnerStream.wire[i]])
+    const durable = runnerStream.turn as TurnProjection
+    const live = session.getState().turns[0]
+    // Temporary optional fields and serialized projection nulls are equivalent;
+    // compare every rendered block field, retaining the actual interleaving.
+    const blocks = (turn: TurnProjection) => turn.blocks.map((block) => [
+      block.type, block.content, block.tool_call_id ?? null,
+      block.tool_name ?? null, block.display_name ?? null, block.delivery_id ?? null,
+    ])
+    expect(blocks(live)).toEqual(blocks(durable))
+    expect(live.first_token_ms).toBe(durable.first_token_ms)
+    expect(live.model).toBe(durable.model)
+    send([{ type: "log:record", log_seq: 2, payload: { kind: "message", events: [
+      { type: "turn:snapshot", payload: { turn: durable } },
+    ] } }])
+    expect(session.getState().turns).toEqual([durable])
+    const timed = { ...durable, first_token_delivery_ms: 12.5 }
+    send([{ type: "log:record", log_seq: 3, payload: { kind: "turn_timing", events: [
+      { type: "turn:snapshot", payload: { turn: timed } },
+    ] } }])
+    send([{ type: "log:record", log_seq: 4, payload: { kind: "run_end", events: [
+      { type: "chat:end", payload: { status: "completed", chat_run_id: "run1" } },
+    ] } }])
+    const turns = session.getState().turns.filter((turn) => turn.turn_id === durable.turn_id)
+    expect(turns).toEqual([timed])
+    expect(turns[0]).toMatchObject({
+      started_at: runnerStream.message._started_at, has_reported_timing: true,
+      duration_ms: 120, first_token_ms: 17, stream_duration_ms: 103,
+    })
+    session.dispose()
+  })
+
+  it("durable file changes refresh the tree after the tool result without changing cwd", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    const durable = makeTurn({ turn_id: "file-turn", tool_calls: [
+      { id: "write", tool_name: "Write", display_name: "写入文件", arguments: "{}", status: "done", result: "written" },
+    ] })
+    const refreshed: unknown[] = []
+    session.on("workspaceChanged", (event) => {
+      expect(session.getState().turns[0]?.tool_calls[0]?.result).toBe("written")
+      refreshed.push(event)
+    })
+    const record = { type: "log:record", log_seq: 2, payload: { kind: "message", events: [
+      { type: "turn:snapshot", payload: { turn: durable } },
+      { type: "log:notification", payload: { event: { type: "workspace:changed", payload: {
+        tool_call_id: "write", function: { name: "Write" }, paths: ["docs/file.txt"],
+      } } } },
+    ] } }
+    socket.fire("turn:events", { session_id: "s1", events: [record] })
+    socket.fire("turn:events", { session_id: "s1", events: [record] })
+    expect(refreshed).toEqual([{ paths: ["docs/file.txt"] }])
+    expect(session.getState().turns).toEqual([durable])
+    session.dispose()
+  })
+
+  it("replay playback lifecycle ends without overwriting its durable snapshot", async () => {
+    const socket = new FakeSocket()
+    const hub = new SessionHub(makeClient(socket))
+    const session = await hub.connect("s1")
+    const ended: unknown[] = []
+    hub.on("runEnded", (event) => ended.push(event))
+    const send = (events: unknown[]) => socket.fire("turn:events", { session_id: "s1", events })
+    const playback = { playback_id: "play1", replayed: true }
+    send([{ type: "replay:start", payload: playback },
+      { type: "loop:turn", payload: { ...playback, turn_id: "replay1", loop_name: "root" } },
+      { type: "llm:content:delta", payload: { ...playback, turn_id: "replay1", loop_name: "root", content: "part" } },
+    ])
+    expect(session.getState().status).toBe("running")
+    const durable = makeTurn({ turn_id: "replay1", blocks: [textBlock("complete")], duration_ms: 321,
+      tool_calls: [{ id: "tool1", tool_name: "Read", display_name: "Read", arguments: "{}", status: "done" }],
+    })
+    send([{ type: "log:record", log_seq: 1, payload: { kind: "message", events: [
+      { type: "turn:snapshot", payload: { turn: durable } },
+    ] } }])
+    send([{ type: "replay:state", payload: { ...playback, replay_state: { status: "autonomous", speed: 5 } } },
+      { type: "replay:end", payload: { ...playback, status: "completed" } },
+    ])
+    expect(session.getState().status).toBe("completed")
+    expect(session.getState().turns).toHaveLength(1)
+    expect(session.getState().turns[0]).toMatchObject(durable)
+    expect(ended).toEqual([{ sessionId: "s1", status: "completed", queued: false, replayed: true }])
+    session.dispose()
+  })
+
+  it("replay recovery reconciles a lost lifecycle end without ordinary run controls", async () => {
+    const socket = new FakeSocket()
+    const hub = new SessionHub(makeClient(socket))
+    const session = await hub.connect("s1")
+    const updates: unknown[] = []
+    hub.on("sessionUpdated", (event) => updates.push(event))
+    socket.fire("turn:events", { session_id: "s1", events: [
+      { type: "replay:start", payload: { playback_id: "lost", replayed: true } },
+    ] })
+    expect(session.getState().isStreaming).toBe(true)
+    socket.fire("turn:events", { session_id: "s1", events: [
+      { type: "replay:state", payload: { status: "interrupted", replayed: true, reconciled: true } },
+    ] })
+    expect(session.getState().status).toBe("interrupted")
+    expect(session.getState().isStreaming).toBe(false)
+    expect(updates).toEqual([{ sessionId: "s1", data: { status: "interrupted", replayed: true, reconciled: true } }])
+    session.dispose()
   })
 
   it("runner 日志订阅的整理结束通知同样解除手动整理占位", async () => {

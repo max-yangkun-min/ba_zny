@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import sqlalchemy as sa
 
 from blade_agent.server.scheduled_tasks import ScheduledTaskStore
 from blade_agent.server.scheduler import AutoApproveToolApproval, SchedulerService
@@ -38,17 +39,22 @@ class FakeEngine:
         *,
         user_id: str | None = None,
         model: str | None = None,
+        skip_confirmations: bool = False,
     ) -> str:
         if self.fail_create:
             raise RuntimeError("create failed")
         self.create_thread_ids.append(threading.get_ident())
         session_id = f"session-{len(self.created) + 1}"
-        self.created.append({"intent": intent, "user_id": user_id, "model": model})
+        self.created.append({"intent": intent, "user_id": user_id, "model": model,
+                             "skip_confirmations": skip_confirmations})
         return session_id
 
     async def chat(self, session_id: str | None, message: str, **kwargs: Any) -> None:
         if self.fail_chat:
             raise RuntimeError("chat failed")
+        with self.runner.db.begin() as conn:
+            conn.execute(sa.text("INSERT INTO session_run_waiters VALUES(:sid,:rid,:owner,'waiting')"),
+                         dict(sid=session_id, rid=kwargs["run_id"], owner=kwargs["run_owner"]))
         self.chats.append({"session_id": session_id, "message": message, **kwargs})
         if self.chat_started is not None:
             self.chat_started.set()
@@ -62,6 +68,14 @@ class FakeEngine:
 @pytest.fixture
 def store(tmp_path: Path) -> ScheduledTaskStore:
     return ScheduledTaskStore(tmp_path / "store.sqlite")
+
+
+@pytest.fixture(autouse=True)
+def runner_database(store, monkeypatch):
+    engine = store._sessionmaker.kw["bind"]
+    with engine.begin() as conn:
+        conn.execute(sa.text("CREATE TABLE IF NOT EXISTS session_run_waiters(session_id TEXT,run_id TEXT,owner TEXT,state TEXT DEFAULT 'waiting',PRIMARY KEY(session_id,run_id))"))
+    monkeypatch.setattr(FakeEngine, "runner", SimpleNamespace(db=engine), raising=False)
 
 
 def _now() -> datetime:
@@ -90,7 +104,7 @@ async def test_scheduler_triggers_session_chat_and_completes_run(
     runs = store.list_runs("u1", task.id)
     assert [run.status for run in runs] == ["completed"]
     assert engine.created == [
-        {"intent": "run report", "user_id": "u1", "model": "gpt-test"}
+        {"intent": "run report", "user_id": "u1", "model": "gpt-test", "skip_confirmations": True}
     ]
     assert engine.chats[0]["session_id"] == "session-1"
     assert engine.chats[0]["message"] == "run report"

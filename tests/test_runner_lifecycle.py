@@ -42,13 +42,15 @@ def lifecycle_db(request, tmp_path):
 async def test_noninteractive_downtime_completion_is_interrupted_not_settled(lifecycle_db, tmp_path, monkeypatch):
     monkeypatch.setattr(lifecycle, "is_multi_worker", lambda: False)
     with lifecycle_db.begin() as conn:
-        for rid in ("ended", "active"):
+        for rid in ("ended", "active", "rejected"):
             conn.execute(sa.text("INSERT INTO session_run_waiters VALUES(:sid,:rid,:rid,'waiting')"), {"sid": rid, "rid": rid})
             conn.execute(sa.text("INSERT INTO business VALUES(:rid,'running')"), {"rid": rid})
-    for rid in ("ended", "active"):
+    for rid in ("ended", "active", "rejected"):
         records = [{"kind": "run_start", "run_id": rid}]
         if rid == "ended":
             records.append({"kind": "run_end", "run_id": rid, "status": "completed"})
+        if rid == "rejected":
+            records = [{"kind": "run_rejected", "run_id": rid, "reason": "busy"}]
         (tmp_path / rid).write_text("".join(json.dumps(record) + "\n" for record in records))
     stops = []
     async def stop(transport, ticket):
@@ -58,11 +60,11 @@ async def test_noninteractive_downtime_completion_is_interrupted_not_settled(lif
     def interrupt(conn, owner, ticket):
         assert threading.get_ident() != event_thread
         conn.execute(sa.text("UPDATE business SET state='interrupted' WHERE id=:id"), {"id": owner})
-    assert await lifecycle.interrupt_waited_runs(lifecycle_db, None, lambda sid: tmp_path / sid, interrupt) == 2
+    assert await lifecycle.interrupt_waited_runs(lifecycle_db, None, lambda sid: tmp_path / sid, interrupt) == 3
     assert stops == ["active"]
     assert await lifecycle.interrupt_waited_runs(lifecycle_db, None, lambda sid: tmp_path / sid, interrupt) == 0
     with lifecycle_db.connect() as conn:
-        assert conn.execute(sa.text("SELECT state FROM business")).scalars().all() == ["interrupted", "interrupted"]
+        assert conn.execute(sa.text("SELECT state FROM business")).scalars().all() == ["interrupted", "interrupted", "interrupted"]
 
 
 @pytest.mark.asyncio
@@ -242,3 +244,194 @@ asyncio.run(prepare_runner_schema(root, prepare))
     env["BLADE_AGENT_IS_DAEMON_WORKER"] = "0"
     subprocess.run([sys.executable, "-c", script, str(tmp_path)], env=env, check=True, timeout=15)
     assert (tmp_path / "schema-calls").read_text().splitlines() == ["prepared"]
+
+
+class FinalizationVectorClient:
+    """Real mem0 semantics: deleting an absent ID raises, get returns None."""
+    def __init__(self):
+        self.vectors = {"old": "old content"}
+        self.add_calls = 0
+        self.delete_calls = []
+        self.failure = ""
+        self.event_thread = threading.get_ident()
+        self._client = self
+
+    def _add_to_mem0(self, **kwargs):
+        assert threading.get_ident() != self.event_thread
+        self.add_calls += 1
+        key = f"new-{self.add_calls}"
+        self.vectors[key] = kwargs["content"]
+        return key
+
+    def get(self, memory_id):
+        assert threading.get_ident() != self.event_thread
+        if self.failure == "get-error":
+            raise ValueError("vector lookup failed")
+        return self.vectors.get(memory_id)
+
+    def delete(self, memory_id):
+        assert threading.get_ident() != self.event_thread
+        self.delete_calls.append(memory_id)
+        if self.failure == "before-delete":
+            raise RuntimeError("vector delete unavailable")
+        if memory_id not in self.vectors:
+            raise ValueError(f"Memory with id {memory_id} not found")
+        del self.vectors[memory_id]
+        if self.failure == "after-delete":
+            raise RuntimeError("vector response lost after deletion")
+
+
+def prepare_replacement_index(db):
+    with db.begin() as conn:
+        if db.dialect.name == "sqlite":
+            conn.execute(sa.text("PRAGMA foreign_keys=ON"))
+        conn.execute(sa.text("CREATE TABLE session_memory_index_pending(memory_id BIGINT PRIMARY KEY,payload TEXT NOT NULL)"))
+        conn.execute(sa.text("CREATE TABLE memories(id BIGINT PRIMARY KEY,mem0_id TEXT,disabled BOOLEAN)"))
+        # Go has already committed replacement and its index work atomically.
+        conn.execute(sa.text("INSERT INTO memories VALUES(1,'old',TRUE),(2,NULL,FALSE)"))
+        conn.execute(sa.text("CREATE TABLE commit_parent(id BIGINT PRIMARY KEY)"))
+        conn.execute(sa.text("CREATE TABLE commit_child(parent_id BIGINT REFERENCES commit_parent(id) DEFERRABLE INITIALLY DEFERRED)"))
+        op = {"action": "replace", "target_memory_id": 1, "type": "experience", "content": "new content",
+              "source_session": "s", "user_id": "u", "scope": "user", "owner": "u"}
+        conn.execute(sa.text("INSERT INTO session_memory_index_pending VALUES(2,:payload)"), {"payload": json.dumps(op)})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["index-commit", "cleanup-commit", "get-error", "before-delete", "after-delete"])
+async def test_vector_replacement_commit_and_delete_failures_are_retryable(lifecycle_db, monkeypatch, failure):
+    from blade_agent.server.runner_finalization import drain_memory_indexes
+    monkeypatch.setattr(lifecycle, "is_multi_worker", lambda: False)
+    prepare_replacement_index(lifecycle_db)
+    service = FinalizationVectorClient()
+    service.failure = failure
+    armed = failure.endswith("commit")
+
+    def fail_commit(conn, cursor, statement, parameters, context, executemany):
+        nonlocal armed
+        target = "UPDATE memories SET mem0_id" if failure == "index-commit" else "DELETE FROM session_memory_index_pending"
+        if armed and target in statement:
+            armed = False
+            # Both DBs reject this at the actual driver COMMIT, after all SQL
+            # statements and external calls in that transaction have completed.
+            conn.execute(sa.text("INSERT INTO commit_child VALUES(404)"))
+    sa.event.listen(lifecycle_db, "after_cursor_execute", fail_commit)
+    try:
+        error = sa.exc.IntegrityError if failure.endswith("commit") else ValueError if failure == "get-error" else RuntimeError
+        with pytest.raises(error):
+            await drain_memory_indexes(lifecycle_db, service)
+    finally:
+        sa.event.remove(lifecycle_db, "after_cursor_execute", fail_commit)
+    with lifecycle_db.connect() as conn:
+        assert conn.execute(sa.text("SELECT COUNT(*) FROM session_memory_index_pending")).scalar_one() == 1
+        actual_id = conn.execute(sa.text("SELECT mem0_id FROM memories WHERE id=2")).scalar_one()
+        assert actual_id == (None if failure == "index-commit" else "new-1")
+    assert ("old" in service.vectors) is (failure in {"index-commit", "get-error", "before-delete"})
+    if failure == "index-commit":
+        assert service.delete_calls == []
+    service.failure = ""
+    assert await drain_memory_indexes(lifecycle_db, service) == 1
+    assert await drain_memory_indexes(lifecycle_db, service) == 0
+    assert "old" not in service.vectors
+    assert service.add_calls == (2 if failure == "index-commit" else 1)
+    # A successful deletion followed by a failed SQL commit/response must not
+    # become a permanent retry on mem0's missing-ID error.
+    assert len(service.delete_calls) == (2 if failure == "before-delete" else 1)
+    with lifecycle_db.connect() as conn:
+        actual_id = conn.execute(sa.text("SELECT mem0_id FROM memories WHERE id=2")).scalar_one()
+        assert actual_id in service.vectors
+        assert conn.execute(sa.text("SELECT COUNT(*) FROM commit_child")).scalar_one() == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("new_state", ["disabled", "deleted"])
+async def test_vector_cleanup_survives_removed_canonical_rows(lifecycle_db, monkeypatch, new_state):
+    from blade_agent.server.runner_finalization import drain_memory_indexes
+    monkeypatch.setattr(lifecycle, "is_multi_worker", lambda: False)
+    prepare_replacement_index(lifecycle_db)
+    service = FinalizationVectorClient()
+    service.failure = "before-delete"
+    with pytest.raises(RuntimeError, match="unavailable"):
+        await drain_memory_indexes(lifecycle_db, service)
+    with lifecycle_db.begin() as conn:
+        conn.execute(sa.text("DELETE FROM memories WHERE id=1"))
+        conn.execute(sa.text("UPDATE memories SET disabled=TRUE WHERE id=2" if new_state == "disabled" else "DELETE FROM memories WHERE id=2"))
+    service.failure = ""
+    assert await drain_memory_indexes(lifecycle_db, service) == 1
+    assert "old" not in service.vectors
+    assert service.add_calls == 1
+
+
+def test_mem0_public_get_and_delete_missing_id_contract(tmp_path, monkeypatch):
+    # Exercise installed mem0 methods rather than assuming delete is idempotent.
+    # Only vector IO is fake; no model, network, or real user collection is used.
+    monkeypatch.setenv("MEM0_DIR", str(tmp_path / "mem0"))
+    monkeypatch.setenv("MEM0_TELEMETRY", "false")
+    from mem0 import Memory
+    from mem0.memory import main
+    monkeypatch.setattr(main, "capture_event", lambda *args, **kwargs: None)
+    rows = {"old": SimpleNamespace(id="old", payload={"data": "old content"})}
+    client = Memory.__new__(Memory)
+    client.vector_store = SimpleNamespace(get=lambda vector_id: rows.get(vector_id),
+                                         delete=lambda vector_id: rows.pop(vector_id))
+    client.db = SimpleNamespace(add_history=lambda *args, **kwargs: None)
+    client._remove_memory_from_entity_store = lambda *args: None
+    assert client.get("old")["memory"] == "old content"
+    client.delete("old")
+    assert client.get("old") is None
+    with pytest.raises(ValueError, match="not found"):
+        client.delete("old")
+    def unavailable(vector_id):
+        raise OSError("vector store unavailable")
+    client.vector_store.get = unavailable
+    with pytest.raises(OSError, match="unavailable"):
+        client.get("old")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("new_state", ["indexed", "disabled", "deleted", "replaced-again"])
+async def test_vector_replacement_queue_does_not_recreate_inactive_rows(lifecycle_db, monkeypatch, new_state):
+    from blade_agent.server.runner_finalization import drain_memory_indexes
+    monkeypatch.setattr(lifecycle, "is_multi_worker", lambda: False)
+    prepare_replacement_index(lifecycle_db)
+    service = FinalizationVectorClient()
+    with lifecycle_db.begin() as conn:
+        if new_state == "indexed":
+            conn.execute(sa.text("UPDATE memories SET mem0_id='existing-new' WHERE id=2"))
+            service.vectors["existing-new"] = "already indexed"
+        elif new_state == "deleted":
+            conn.execute(sa.text("DELETE FROM memories WHERE id=2"))
+        else:
+            conn.execute(sa.text("UPDATE memories SET disabled=TRUE WHERE id=2"))
+        if new_state == "replaced-again":
+            conn.execute(sa.text("INSERT INTO memories VALUES(3,NULL,FALSE)"))
+            op = json.loads(conn.execute(sa.text("SELECT payload FROM session_memory_index_pending WHERE memory_id=2")).scalar_one())
+            op["target_memory_id"] = 2
+            conn.execute(sa.text("INSERT INTO session_memory_index_pending VALUES(3,:payload)"), {"payload": json.dumps(op)})
+    assert await drain_memory_indexes(lifecycle_db, service) == (2 if new_state == "replaced-again" else 1)
+    assert await drain_memory_indexes(lifecycle_db, service) == 0
+    assert service.add_calls == (1 if new_state == "replaced-again" else 0)
+    assert service.delete_calls == ["old"]
+
+
+@pytest.mark.asyncio
+async def test_vector_replacement_cleanup_keeps_evicted_target(lifecycle_db, monkeypatch):
+    from blade_agent.server.runner_finalization import drain_memory_indexes
+    monkeypatch.setattr(lifecycle, "is_multi_worker", lambda: False)
+    prepare_replacement_index(lifecycle_db)
+    # MemoryStore.add evicts before supersede. Go captures the old vector in
+    # the same insert/eviction transaction, so cleanup survives that deletion.
+    with lifecycle_db.begin() as conn:
+        payload = json.loads(conn.execute(sa.text("SELECT payload FROM session_memory_index_pending WHERE memory_id=2")).scalar_one())
+        payload["target_mem0_id"] = "old"
+        conn.execute(sa.text("UPDATE session_memory_index_pending SET payload=:payload WHERE memory_id=2"), {"payload": json.dumps(payload)})
+        conn.execute(sa.text("DELETE FROM memories WHERE id=1"))
+    service = FinalizationVectorClient()
+    service.failure = "before-delete"
+    with pytest.raises(RuntimeError, match="unavailable"):
+        await drain_memory_indexes(lifecycle_db, service)
+    service.failure = ""
+    assert await drain_memory_indexes(lifecycle_db, service) == 1
+    assert await drain_memory_indexes(lifecycle_db, service) == 0
+    assert "old" not in service.vectors
+    assert service.add_calls == 1
+    assert service.delete_calls == ["old", "old"]

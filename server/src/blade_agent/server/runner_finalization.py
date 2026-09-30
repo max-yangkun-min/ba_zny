@@ -1,14 +1,18 @@
 """Compute restartable run finalization without writing history or business rows.
 
-S1 calls this behind an authenticated internal query. The Go Finalizer stores
-its result before committing effects. No route or worker is registered here.
+The authenticated query stages results for the Go Finalizer to commit.
+Caller disconnect cancels model generation without committing partial effects.
 """
 from __future__ import annotations
 
 import asyncio
 import json
+import contextlib
 from typing import Any, cast
 
+from fastapi import Request
+
+from blade_agent.host._async_io import run_sync_cancellation_safe
 from blade_agent.core.protocols.history import HistoryStore
 from blade_agent.core.runtime.types import LLMRequestConfig
 from blade_agent.host._engine_helpers import (
@@ -149,7 +153,12 @@ async def generate_finalization(engine: Any, job: dict[str, Any]) -> dict[str, A
     end = job["run_end"]
     user_id, assistant_id = await asyncio.to_thread(_latest_root_exchange_ids, entries)
     if job.get("task") != "memory" and end["status"] == "completed" and user_id and assistant_id:
-        config = LLMRequestConfig(model=end.get("model") or None)
+        frozen_spec = job.get("run_spec") or {}
+        config = LLMRequestConfig(
+            model=end.get("model") or None,
+            enable_thinking=frozen_spec.get("thinking_override"),
+            reasoning_level=frozen_spec.get("reasoning_level_override"),
+        )
         llm = await asyncio.to_thread(engine._get_session_llm, sid, config.model)
         conversation = await asyncio.to_thread(
             ContextBuilder(cast(HistoryStore, _Snapshot(entries))).build_llm_context
@@ -182,7 +191,7 @@ async def generate_finalization(engine: Any, job: dict[str, Any]) -> dict[str, A
         valid_followup = bool(data.get("recaption") or data.get("suggestions")
                               or data.get("final_artifacts") or data.get("feedback_eligible"))
         if valid_followup or data.get("auto_title_generated"):
-            data.update(console_cwd=job.get("run_spec", {}).get("cwd", ""))
+            data.update(console_cwd=end.get("workspace_cwd", job.get("run_spec", {}).get("cwd", "")))
             if valid_followup:
                 data.update(assistant_entry_id=assistant_id, feedback_scope="latest_result")
             result["records"].append({"kind": "post_chat_followup", "loop_name": "root", "data": data})
@@ -197,13 +206,16 @@ async def generate_finalization(engine: Any, job: dict[str, Any]) -> dict[str, A
         return result
     # The existing pending-memory policy starts its idle window at run end.
     # Keep that recorded time across retries, rather than restarting the clock.
-    pending = {"messages": messages, "last_user_message_at": end.get("timestamp"),
-               "force_review": has_explicit_memory_request([
-                   _memory_visible_message(entry["message"]) for entry in entries
-                   if isinstance(entry.get("message"), dict)
-                   and entry.get("log_seq", 0) > job.get("run_start_log_seq", 0)
-               ])}
-    decision = should_start_memory_review(pending)
+    def memory_decision():
+        pending = {"messages": messages, "last_user_message_at": end.get("timestamp"),
+                   "force_review": has_explicit_memory_request([
+                       _memory_visible_message(entry["message"]) for entry in entries
+                       if isinstance(entry.get("message"), dict)
+                       and entry.get("log_seq", 0) > job.get("run_start_log_seq", 0)
+                   ])}
+        return should_start_memory_review(pending)
+
+    decision = await asyncio.to_thread(memory_decision)
     if not decision.should_review:
         raise MemoryReviewNotReady(decision.reason)
     llm = await asyncio.to_thread(engine._get_session_llm, sid)
@@ -263,7 +275,8 @@ async def drain_memory_indexes(db: Any, service: Any) -> int:
     mem0 search only accepts IDs referenced by canonical rows, so a vector add
     followed by SQL rollback leaves an invisible orphan rather than a second
     user-visible memory. The external orphan-cleanup failure window needs its
-    own storage fault exercise before S1.
+    own storage fault exercise before S1. Old-vector deletion has durable
+    cleanup progress and starts only after the new index mapping commits.
     """
     from .runner_lifecycle import require_daemon
     import sqlalchemy as sa
@@ -271,53 +284,92 @@ async def drain_memory_indexes(db: Any, service: Any) -> int:
 
     def drain() -> int:
         count = 0
+        query = "SELECT payload FROM session_memory_index_pending WHERE memory_id=:id"
+        if db.dialect.name == "postgresql":
+            query += " FOR UPDATE"
         with db.connect() as conn:
             ids = conn.execute(sa.text("SELECT memory_id FROM session_memory_index_pending")).scalars().all()
         for memory_id in ids:
             with db.begin() as conn:
-                query = "SELECT payload FROM session_memory_index_pending WHERE memory_id=:id"
-                if db.dialect.name == "postgresql":
-                    query += " FOR UPDATE"
                 payload = conn.execute(sa.text(query), {"id": memory_id}).scalar_one_or_none()
                 if payload is None:
                     continue
                 op = json.loads(payload)
-                row = conn.execute(sa.text("SELECT mem0_id,disabled FROM memories WHERE id=:id"), {"id": memory_id}).first()
-                if row is not None and not row.disabled and not row.mem0_id:
-                    mem0_id = service._add_to_mem0(**{key: op.get(key) for key in (
-                        "type", "content", "source_session", "user_id", "scope", "owner", "topic"
-                    )})
-                    if not mem0_id:
-                        raise RuntimeError("memory index did not return an ID")
-                    conn.execute(sa.text("UPDATE memories SET mem0_id=:mid WHERE id=:id"), {"mid": mem0_id, "id": memory_id})
-                    if op.get("target_memory_id") is not None:
+                if "delete_mem0_id" not in op:
+                    row = conn.execute(sa.text("SELECT mem0_id,disabled FROM memories WHERE id=:id"), {"id": memory_id}).first()
+                    if row is not None and not row.disabled and not row.mem0_id:
+                        mem0_id = service._add_to_mem0(**{key: op.get(key) for key in (
+                            "type", "content", "source_session", "user_id", "scope", "owner", "topic"
+                        )})
+                        if not mem0_id:
+                            raise RuntimeError("memory index did not return an ID")
+                        conn.execute(sa.text("UPDATE memories SET mem0_id=:mid WHERE id=:id"), {"mid": mem0_id, "id": memory_id})
+                    old = op.get("target_mem0_id")
+                    if not old and op.get("target_memory_id") is not None:
                         old = conn.execute(sa.text("SELECT mem0_id FROM memories WHERE id=:id"), {"id": op["target_memory_id"]}).scalar_one_or_none()
-                        if old:
-                            try:
-                                service._client.delete(old)
-                            except Exception:
-                                pass  # Preserve existing replace_memory best-effort deletion.
+                    if not old:
+                        conn.execute(sa.text("DELETE FROM session_memory_index_pending WHERE memory_id=:id"), {"id": memory_id})
+                        count += 1
+                        continue
+                    # Keep cleanup in the existing queue, even if either canonical
+                    # row is removed before a retry. Commit the new index mapping
+                    # and this exact old vector ID before deleting anything outside SQL.
+                    conn.execute(sa.text("UPDATE session_memory_index_pending SET payload=:payload WHERE memory_id=:id"),
+                                 {"id": memory_id, "payload": json.dumps({"delete_mem0_id": old})})
+            with db.begin() as conn:
+                payload = conn.execute(sa.text(query), {"id": memory_id}).scalar_one_or_none()
+                if payload is None:
+                    continue
+                old = json.loads(payload)["delete_mem0_id"]
+                # mem0.delete raises for an absent ID; get returns None. A failed
+                # delete/commit keeps cleanup pending, and an already-deleted ID
+                # succeeds on retry without hiding query or transport failures.
+                if service._client.get(old) is not None:
+                    service._client.delete(old)
                 conn.execute(sa.text("DELETE FROM session_memory_index_pending WHERE memory_id=:id"), {"id": memory_id})
                 count += 1
         return count
-    return await asyncio.to_thread(drain)
+    return await run_sync_cancellation_safe(drain)
 
 
 def create_finalization_router() -> Any:
-    """Unregistered until S1; reuse internal service auth and the existing Engine."""
+    """Authenticated finalization service, independent from ordinary query timeouts."""
     from fastapi import APIRouter, Depends, HTTPException
     from . import deps, service_auth
     router = APIRouter(prefix="/internal/runner", include_in_schema=False,
                        dependencies=[Depends(service_auth.require_service_auth)])
 
     @router.post("/finalization/generate")
-    async def generate(payload: dict[str, Any]) -> dict[str, Any]:
+    async def generate(payload: dict[str, Any], request: Request) -> dict[str, Any]:
         if (not payload.get("session_id") or not payload.get("run_id")
                 or payload.get("run_end", {}).get("run_id") != payload["run_id"]
                 or payload.get("task", "") not in {"", "memory"}):
             raise HTTPException(422, "Invalid finalization source")
         try:
-            return await generate_finalization(deps.get_engine(), payload)
+            return await _until_disconnect(request, generate_finalization(deps.get_engine(), payload))
         except MemoryReviewNotReady as error:
             raise HTTPException(409, str(error)) from error
     return router
+
+
+async def _until_disconnect(request: Any, generation: Any) -> dict[str, Any]:
+    """ASGI handlers are not automatically cancelled when their HTTP peer exits."""
+    async def disconnected() -> None:
+        while not await request.is_disconnected():
+            await asyncio.sleep(0.1)
+
+    work = asyncio.create_task(generation)
+    watch = asyncio.create_task(disconnected())
+    try:
+        done, _ = await asyncio.wait((work, watch), return_when=asyncio.FIRST_COMPLETED)
+        if work in done:
+            return await work
+        work.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await work
+        from fastapi import HTTPException
+        raise HTTPException(499, "Finalization caller disconnected")
+    finally:
+        work.cancel()
+        watch.cancel()
+        await asyncio.gather(work, watch, return_exceptions=True)

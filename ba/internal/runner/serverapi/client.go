@@ -37,11 +37,39 @@ func New(baseURL string, key []byte) (*Client, error) {
 	if len(key) != 32 || baseURL == "" {
 		return nil, errors.New("server URL and service key are required")
 	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil // Service credentials must never follow environment proxies.
 	return &Client{baseURL: strings.TrimRight(baseURL, "/"), key: append([]byte(nil), key...),
-		http: &http.Client{}}, nil
+		http: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse // A service query must stay at its configured authority.
+		}}}, nil
+}
+
+type registryTokenKey struct{}
+type runCredential struct{ sessionID, token string }
+
+// WithRegistryToken carries the run credential across child/platform calls.
+// Context is memory-only; it cannot be serialized into RunSpec or run history.
+func WithRegistryToken(ctx context.Context, sessionID, token string) context.Context {
+	return context.WithValue(ctx, registryTokenKey{}, runCredential{sessionID, token})
+}
+
+type mcpSnapshotKey struct{}
+type runMCPSnapshot struct {
+	sessionID string
+	snapshot  json.RawMessage
+}
+
+// WithMCPToolSnapshot freezes tool catalogs across every worker and child query.
+// Source endpoints and credentials are never part of this metadata.
+func WithMCPToolSnapshot(ctx context.Context, sessionID string, snapshot json.RawMessage) context.Context {
+	return context.WithValue(ctx, mcpSnapshotKey{}, runMCPSnapshot{sessionID, append(json.RawMessage(nil), snapshot...)})
 }
 
 type Lookup struct {
+	EffectiveMode   string            `json:"effective_mode,omitempty"`
+	Resume          bool              `json:"resume,omitempty"`
+	RegistryToken   string            `json:"registry_token,omitempty"`
 	EnvironmentKeys *[]string         `json:"environment_keys,omitempty"`
 	SessionID       string            `json:"session_id"`
 	UserID          string            `json:"user_id"`
@@ -49,41 +77,56 @@ type Lookup struct {
 	RuntimeEnv      map[string]string `json:"runtime_env"`
 }
 
+type ExecutionBinding struct {
+	RuntimeType    string `json:"runtime_type"`
+	DaemonID       string `json:"daemon_id"`
+	SandboxAddress string `json:"sandbox_address"`
+	ContainerID    string `json:"container_id"`
+}
+
+func (c *Client) GetExecutionBinding(ctx context.Context, lookup Lookup) (ExecutionBinding, error) {
+	var binding ExecutionBinding
+	err := c.call(ctx, "execution-binding", lookup, &binding)
+	return binding, err
+}
+
 type RunSpec struct {
-	ClientRequestID       string            `json:"client_request_id"`
-	StartReason           string            `json:"start_reason"`
-	SessionID             string            `json:"session_id"`
-	UserID                string            `json:"user_id"`
-	Message               json.RawMessage   `json:"message"`
-	Model                 string            `json:"model"`
-	Provider              Provider          `json:"provider"`
-	SystemPrompt          string            `json:"system_prompt"`
-	Tools                 []json.RawMessage `json:"tools"`
-	ToolSpecs             []json.RawMessage `json:"tool_specs"`
-	ToolNames             map[string]string `json:"tool_names"`
-	RuntimeType           string            `json:"runtime_type"`
-	DaemonID              string            `json:"daemon_id"`
-	CWD                   string            `json:"cwd"`
-	RuntimeHome           string            `json:"runtime_home"`
-	PathNamespace         string            `json:"path_namespace"`
-	Mode                  string            `json:"mode"`
-	WorkspaceRoot         string            `json:"workspace_root"`
-	ArtifactsDir          string            `json:"artifacts_dir"`
-	ArtifactsDisplay      string            `json:"artifacts_display"`
-	PlanProgressProvider  Provider          `json:"plan_progress_provider"`
-	MaxTurns              int               `json:"max_turns"`
-	SandboxAddress        string            `json:"sandbox_address"`
-	ContainerID           string            `json:"container_id"`
-	BranchTip             string            `json:"branch_tip"`
-	Headless              bool              `json:"headless"`
-	OutputSchema          json.RawMessage   `json:"output_schema"`
-	SubmitResultValidator json.RawMessage   `json:"submit_result_validator"`
-	CompactionRatio       float64           `json:"compaction_ratio"`
-	BgHostRoot            string            `json:"bg_host_root"`
-	BgContainerRoot       string            `json:"bg_container_root"`
-	TopicAssetRefs        json.RawMessage   `json:"topic_asset_refs,omitempty"`
-	TopicAssetNote        json.RawMessage   `json:"topic_asset_note,omitempty"`
-	Raw                   json.RawMessage   `json:"-"`
+	MCPToolSnapshot        json.RawMessage   `json:"mcp_tool_snapshot,omitempty"`
+	FileCheckpointsEnabled bool              `json:"file_checkpoints_enabled"`
+	ClientRequestID        string            `json:"client_request_id"`
+	StartReason            string            `json:"start_reason"`
+	SessionID              string            `json:"session_id"`
+	UserID                 string            `json:"user_id"`
+	Message                json.RawMessage   `json:"message"`
+	Model                  string            `json:"model"`
+	Provider               Provider          `json:"provider"`
+	SystemPrompt           string            `json:"system_prompt"`
+	Tools                  []json.RawMessage `json:"tools"`
+	ToolSpecs              []json.RawMessage `json:"tool_specs"`
+	ToolNames              map[string]string `json:"tool_names"`
+	RuntimeType            string            `json:"runtime_type"`
+	DaemonID               string            `json:"daemon_id"`
+	CWD                    string            `json:"cwd"`
+	RuntimeHome            string            `json:"runtime_home"`
+	PathNamespace          string            `json:"path_namespace"`
+	Mode                   string            `json:"mode"`
+	WorkspaceRoot          string            `json:"workspace_root"`
+	ArtifactsDir           string            `json:"artifacts_dir"`
+	ArtifactsDisplay       string            `json:"artifacts_display"`
+	PlanProgressProvider   Provider          `json:"plan_progress_provider"`
+	MaxTurns               int               `json:"max_turns"`
+	SandboxAddress         string            `json:"sandbox_address"`
+	ContainerID            string            `json:"container_id"`
+	BranchTip              string            `json:"branch_tip"`
+	Headless               bool              `json:"headless"`
+	OutputSchema           json.RawMessage   `json:"output_schema"`
+	SubmitResultValidator  json.RawMessage   `json:"submit_result_validator"`
+	CompactionRatio        float64           `json:"compaction_ratio"`
+	BgHostRoot             string            `json:"bg_host_root"`
+	BgContainerRoot        string            `json:"bg_container_root"`
+	TopicAssetRefs         json.RawMessage   `json:"topic_asset_refs,omitempty"`
+	TopicAssetNote         json.RawMessage   `json:"topic_asset_note,omitempty"`
+	Raw                    json.RawMessage   `json:"-"`
 }
 
 type ChildSpec struct {
@@ -131,6 +174,7 @@ type Credential struct {
 // Atom is a rendered Context contribution. The server owns its domain fetcher;
 // the runner owns the history-based publish/retain/remove decision.
 type Atom struct {
+	MemoryHitIDs    []int64       `json:"memory_hit_ids,omitempty"`
 	Name            string        `json:"name"`
 	Order           int           `json:"order"`
 	Status          string        `json:"status"`
@@ -161,6 +205,41 @@ func (c *Client) post(ctx context.Context, path string, input, output any) error
 	if err != nil {
 		return err
 	}
+	// These calls use the existing authenticated internal HTTP channel, not
+	// Redis. Scope propagation also covers lookups built by children/tools.
+	credential, scoped := ctx.Value(registryTokenKey{}).(runCredential)
+	token := credential.token
+	if scoped && strings.HasPrefix(path, "/internal/runner/") {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(body, &fields); err != nil {
+			return err
+		}
+		var sessionID string
+		if err := json.Unmarshal(fields["session_id"], &sessionID); err != nil || sessionID != credential.sessionID {
+			return errors.New("mismatched run credential scope")
+		}
+		fields["registry_token"], _ = json.Marshal(token)
+		body, err = json.Marshal(fields)
+		if err != nil {
+			return err
+		}
+	}
+	if snapshot, ok := ctx.Value(mcpSnapshotKey{}).(runMCPSnapshot); ok && len(snapshot.snapshot) > 0 &&
+		(path == "/internal/runner/run-spec" || path == "/internal/runner/context-atoms" || path == "/internal/runner/child-spec" || path == "/internal/runner/platform-tool") {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(body, &fields); err != nil {
+			return err
+		}
+		var sessionID string
+		if err := json.Unmarshal(fields["session_id"], &sessionID); err != nil || sessionID != snapshot.sessionID {
+			return errors.New("mismatched MCP snapshot scope")
+		}
+		fields["mcp_tool_snapshot"] = snapshot.snapshot
+		body, err = json.Marshal(fields)
+		if err != nil {
+			return err
+		}
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(body))
 	if err != nil {
 		return err
@@ -174,7 +253,7 @@ func (c *Client) post(ctx context.Context, path string, input, output any) error
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		text, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-		return &StatusError{Path: path, Code: response.StatusCode, Body: strings.TrimSpace(string(text))}
+		return &StatusError{Path: path, Code: response.StatusCode, Body: redactCredential(strings.TrimSpace(string(text)), token)}
 	}
 	if err := json.NewDecoder(io.LimitReader(response.Body, 8<<20)).Decode(output); err != nil {
 		return err
@@ -203,7 +282,7 @@ func (c *Client) postBinary(ctx context.Context, path string, content []byte, he
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-		return &StatusError{Path: path, Code: response.StatusCode, Body: strings.TrimSpace(string(body))}
+		return &StatusError{Path: path, Code: response.StatusCode, Body: redactCredential(strings.TrimSpace(string(body)), registryToken(ctx))}
 	}
 	if err := json.NewDecoder(io.LimitReader(response.Body, 8<<20)).Decode(output); err != nil {
 		return err
@@ -215,7 +294,11 @@ func (c *Client) postBinary(ctx context.Context, path string, content []byte, he
 func (c *Client) GetRunSpec(ctx context.Context, lookup Lookup) (RunSpec, error) {
 	var spec RunSpec
 	var raw json.RawMessage
-	err := c.call(ctx, "run-spec", lookup, &raw)
+	// Preparing a cold container belongs to run admission and may outlast a
+	// normal metadata query. Cancellation still propagates to server.
+	prepareCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	defer cancel()
+	err := c.post(prepareCtx, "/internal/runner/run-spec", lookup, &raw)
 	if err == nil {
 		err = json.Unmarshal(raw, &spec)
 		// The host mount path is only needed in this process. Keep it out of
@@ -227,16 +310,27 @@ func (c *Client) GetRunSpec(ctx context.Context, lookup Lookup) (RunSpec, error)
 		if err == nil {
 			delete(frozen, "bg_host_root")
 			delete(frozen, "bg_container_root")
+			delete(frozen, "registry_token")
+			delete(frozen, "runtime_env")
+			delete(frozen, "sandbox_address")
+			delete(frozen, "container_id")
 			spec.Raw, err = json.Marshal(frozen)
 		}
 	}
 	return spec, err
 }
 
+func optionalString(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
+}
+
 func (c *Client) GetChildSpec(ctx context.Context, lookup Lookup, loopName, prompt, skillID string) (ChildSpec, error) {
 	var spec ChildSpec
 	err := c.call(ctx, "child-spec", map[string]any{"session_id": lookup.SessionID,
-		"user_id": lookup.UserID, "loop_name": loopName, "prompt": prompt, "skill_id": skillID}, &spec)
+		"user_id": lookup.UserID, "loop_name": loopName, "prompt": prompt, "skill_id": skillID, "effective_mode": optionalString(lookup.EffectiveMode)}, &spec)
 	return spec, err
 }
 
@@ -332,7 +426,7 @@ func (c *Client) CallPlatformTool(ctx context.Context, lookup Lookup, loopName, 
 	var value PlatformToolResult
 	err := c.post(callCtx, "/internal/runner/platform-tool", map[string]any{
 		"session_id": lookup.SessionID, "user_id": lookup.UserID, "loop_name": loopName,
-		"name": name, "tool_call_id": callID, "arguments": arguments,
+		"name": name, "tool_call_id": callID, "arguments": arguments, "effective_mode": optionalString(lookup.EffectiveMode),
 	}, &value)
 	return value, err
 }
@@ -360,17 +454,22 @@ func (c *Client) ConvertRichFile(ctx context.Context, lookup Lookup, content []b
 	return value, err
 }
 
-func (c *Client) EnrichBashResult(ctx context.Context, lookup Lookup, command, callID string, payload map[string]any) (map[string]any, error) {
-	callCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+func (c *Client) EnrichBashResult(ctx context.Context, lookup Lookup, command, callID string, payload map[string]any, enrichMCP bool) (map[string]any, string, error) {
+	timeout := 15 * time.Second
+	if enrichMCP {
+		timeout = 90 * time.Second
+	}
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var result struct {
-		Payload map[string]any `json:"payload"`
+		Payload    map[string]any `json:"payload"`
+		CurrentCWD string         `json:"current_cwd"`
 	}
 	err := c.post(callCtx, "/internal/runner/enrich-bash-result", map[string]any{
 		"session_id": lookup.SessionID, "user_id": lookup.UserID,
-		"command": command, "tool_call_id": callID, "payload": payload,
+		"command": command, "tool_call_id": callID, "payload": payload, "enrich_mcp": enrichMCP,
 	}, &result)
-	return result.Payload, err
+	return result.Payload, result.CurrentCWD, err
 }
 
 func (c *Client) ValidateSubmitResult(ctx context.Context, lookup Lookup, arguments map[string]any, schema json.RawMessage) (string, error) {
@@ -390,4 +489,22 @@ func (c *Client) GetHookConfigs(ctx context.Context, lookup Lookup) ([]json.RawM
 	}
 	err := c.call(ctx, "hook-configs", lookup, &result)
 	return result.Configs, err
+}
+
+func registryToken(ctx context.Context) string {
+	credential, _ := ctx.Value(registryTokenKey{}).(runCredential)
+	return credential.token
+}
+func redactCredential(value, token string) string {
+	if token != "" {
+		return strings.ReplaceAll(value, token, "[redacted]")
+	}
+	return value
+}
+
+// SnapshotSkillFiles preserves the server-owned skill-editor snapshot service.
+// It is best effort at the caller; a failed HTTP connection is never retried.
+func (c *Client) SnapshotSkillFiles(ctx context.Context, lookup Lookup, key *string) error {
+	var result struct{}
+	return c.SessionMaintenance(ctx, map[string]any{"operation": "snapshot", "session_id": lookup.SessionID, "user_id": lookup.UserID, "key": key}, &result)
 }

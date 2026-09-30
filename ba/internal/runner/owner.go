@@ -14,7 +14,7 @@ import (
 // StartClaim locks the history before claiming the Redis lease. A reclaimed
 // delivery belongs to a lost runner, while a new resume is a planned handoff.
 // A nil handle means the delivery was already finished or was interrupted.
-func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit int, claim PendingRun, spec json.RawMessage) (*RunHandle, error) {
+func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit int, claim PendingRun, spec json.RawMessage, prepare ...func(context.Context, []sessions.Entry) error) (*RunHandle, error) {
 	if claim.Request.RunID == "" || claim.Request.UserID == "" || (claim.Request.Kind != "start" && claim.Request.Kind != "resume") {
 		return nil, errors.New("run identifiers and start or resume kind are required")
 	}
@@ -28,6 +28,14 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 		return nil, err
 	}
 	started, ended := runState(entries, claim.Request.RunID)
+	// A rejected admission is terminal for this run ID, even if a later
+	// caller reuses it with a fresh version. Do not prepare or reject twice.
+	if ended && !started {
+		if err := writer.Close(); err != nil {
+			return nil, err
+		}
+		return nil, r.AckRun(ctx, claim.ID)
+	}
 	step := lastStepEnd(entries, claim.Request.RunID)
 	if claim.Request.NotificationID != "" && !started && waitingForAnswer(entries) {
 		// The question owns the next user input. Leave the completion on disk
@@ -109,6 +117,19 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 		}
 		return nil, r.AckRun(ctx, claim.ID)
 	}
+	if expected := claim.Request.ExpectedAdmissionLogSeq; expected != nil && *expected != sessions.AdmissionLogSeq(sessions.HistoryFromEntries(entries)) {
+		receipt := sessions.Entry{Kind: "run_rejected", Timestamp: time.Now().UTC().Format(time.RFC3339Nano), Extra: map[string]json.RawMessage{
+			"run_id": quoted(claim.Request.RunID), "reason": quoted("busy"),
+		}}
+		if _, err := writer.Append(ctx, receipt); err != nil {
+			_ = writer.Close()
+			return nil, err
+		}
+		if err := writer.Close(); err != nil {
+			return nil, err
+		}
+		return nil, r.AckRun(ctx, claim.ID)
+	}
 	if claim.Request.Kind == "resume" && !started {
 		writer.Close()
 		return nil, errors.New("resume requires run_start in history")
@@ -130,15 +151,31 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 		writer.Close()
 		return nil, err
 	}
+	transferred := false
+	defer func() {
+		// A preparation factory can panic before Run receives its handle.
+		// Resource ownership must still end on this stack in that case.
+		if !transferred {
+			_ = writer.Close()
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			_ = lease.Release(cleanupCtx)
+		}
+	}()
+	// Prepare under this same lock, after de-duplication and capacity admission,
+	// but before a durable start or acknowledgement. A transient endpoint change
+	// leaves the original delivery pending; it does not create a failed run.
+	for _, ready := range prepare {
+		if err = ready(ctx, entries); err != nil {
+			return nil, err
+		}
+	}
 	if claim.Request.Kind == "start" {
-		if _, err = writer.Append(ctx, record); err != nil {
-			writer.Close()
-			_ = lease.Release(ctx)
+		if _, err = writer.AppendImages(ctx, record); err != nil {
 			return nil, err
 		}
 		if claim.Request.NotificationID != "" {
 			if _, err = appendBackgroundInput(ctx, writer, workspace, claim.Request); err != nil {
-				_ = lease.Release(ctx)
 				return nil, r.failStartedBackground(ctx, writer, claim)
 			}
 		}
@@ -154,6 +191,7 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 			frozen = entry.Extra["run_spec"]
 		}
 	}
+	transferred = true
 	return &RunHandle{writer: writer, lease: lease, RunSpec: frozen, ResumeFrom: step, runID: claim.Request.RunID, claimID: claim.ID}, nil
 }
 
@@ -263,7 +301,7 @@ func runState(entries []sessions.Entry, id string) (bool, bool) {
 		if e.Kind == "run_start" {
 			started = true
 		}
-		if e.Kind == "run_end" {
+		if e.Kind == "run_end" || e.Kind == "run_rejected" {
 			ended = true
 		}
 	}

@@ -23,6 +23,9 @@ from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_user_db
 
 
+pytestmark = pytest.mark.usefixtures("offline_app_runtime")
+
+
 # -- 文件名规范化 -----------------------------------------------------------
 
 

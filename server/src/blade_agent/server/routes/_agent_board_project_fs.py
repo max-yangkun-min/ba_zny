@@ -53,18 +53,20 @@ async def delete_linked_sessions(
     engine,
     user_id: str,
 ) -> None:
-    sessions = store.list_sessions(project_id)
+    sessions = await asyncio.to_thread(store.list_sessions, project_id)
     if not sessions:
         return
     for linked_session in sessions:
         session_id = validate_linked_session_id(linked_session.session_id)
-        session = engine.session_manager.index.get(session_id)
+        session = await asyncio.to_thread(engine.session_manager.index.get, session_id)
         if session is None:
             if is_reserved_stale_session_root(session_id):
                 raise HTTPException(400, "会话 ID 不合法")
             session_root = engine.session_manager.session_root(session_id)
-            if session_root.exists():
-                await asyncio.to_thread(engine.session_manager.delete_session, session_id)
+            if await asyncio.to_thread(session_root.exists):
+                manager = engine.session_manager
+                runtime_state = await asyncio.to_thread(manager.runtime_state_dir, session_id)
+                await asyncio.to_thread(manager.purge_session_files, session_id, runtime_state)
             continue
         if session.user_id != user_id:
             raise HTTPException(403, "关联会话不属于当前用户")

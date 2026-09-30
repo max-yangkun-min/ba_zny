@@ -243,6 +243,7 @@ async def test_bash_tool_provider_accepts_native_cwd_outside_daemon_home() -> No
     assert runner.fg_calls[0][1] == "/tmp/external-project"
 
 
+@pytest.mark.usefixtures("offline_model_metadata")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("external_home", [False, True], ids=["local", "registered"])
 @pytest.mark.parametrize("group_id", ["group-1", None], ids=["group", "standalone"])
@@ -253,8 +254,11 @@ async def test_session_home_maps_tools_and_context_to_mounted_workspace(
     from blade_agent.host.paths import resolve_tool_path, to_display_cwd
     from blade_agent.host.prompting.builtin.workspace import build_cwd_info
 
+    from tests._helpers.history import bind_offline_history
+
     engine = _make_engine(tmp_path)
     manager = engine.session_manager
+    bind_offline_history(manager)
     if external_home:
         manager.register_user_home("user-1", tmp_path / "external-home")
     if group_id:

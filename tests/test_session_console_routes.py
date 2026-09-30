@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -31,7 +32,8 @@ def _auth(user_id: str, *, admin: bool = False) -> AuthenticatedUser:
     )
 
 
-def test_console_route_reuses_count_and_list_and_derives_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.asyncio
+async def test_console_route_reuses_count_and_list_and_derives_fields(monkeypatch: pytest.MonkeyPatch) -> None:
     now = datetime.now(timezone.utc)
     sessions = [
         _session("live", user_id="u1", status=SessionStatus.RUNNING, updated_at=now),
@@ -42,7 +44,7 @@ def test_console_route_reuses_count_and_list_and_derives_fields(monkeypatch: pyt
     engine = SimpleNamespace(
         count_console_sessions=lambda **kwargs: calls.append(("count", kwargs)) or len(sessions),
         list_console_sessions=lambda **kwargs: calls.append(("list", kwargs)) or sessions,
-        running_chat_session_ids=lambda: {"live"},
+        running_chat_session_ids=AsyncMock(return_value={"live"}),
     )
     link = SimpleNamespace(session_id="live", session_type="coding", board_task_id=7)
     board_store = SimpleNamespace(
@@ -53,7 +55,7 @@ def test_console_route_reuses_count_and_list_and_derives_fields(monkeypatch: pyt
     monkeypatch.setattr(sessions_routes, "get_session_runtime_index", lambda: SimpleNamespace(list_by_session_ids=lambda _ids: []))
     monkeypatch.setattr(sessions_routes, "_console_is_admin", lambda _auth: False)
 
-    payload = sessions_routes.list_console_sessions(
+    payload = await sessions_routes.list_console_sessions(
         auth=_auth("u1"), run_state=None, target_user_id=None, limit=10, offset=0
     )
 
@@ -69,20 +71,21 @@ def test_console_route_reuses_count_and_list_and_derives_fields(monkeypatch: pyt
     assert calls[1][1]["offset"] == 0
 
 
-def test_console_route_filters_derived_state_and_rejects_cross_user(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.asyncio
+async def test_console_route_filters_derived_state_and_rejects_cross_user(monkeypatch: pytest.MonkeyPatch) -> None:
     now = datetime.now(timezone.utc)
     sessions = [_session("one", user_id="u1", status=SessionStatus.RUNNING, updated_at=now)]
     engine = SimpleNamespace(
         count_console_sessions=lambda **_kwargs: 1,
         list_console_sessions=lambda **_kwargs: sessions,
-        running_chat_session_ids=lambda: set(),
+        running_chat_session_ids=AsyncMock(return_value=set()),
     )
     monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
     monkeypatch.setattr(sessions_routes, "get_agent_board_store_optional", lambda: None)
     monkeypatch.setattr(sessions_routes, "get_session_runtime_index", lambda: SimpleNamespace(list_by_session_ids=lambda _ids: []))
     monkeypatch.setattr(sessions_routes, "_console_is_admin", lambda _auth: False)
 
-    payload = sessions_routes.list_console_sessions(
+    payload = await sessions_routes.list_console_sessions(
         auth=_auth("u1"), run_state="stale", target_user_id=None, limit=10, offset=0
     )
     assert payload["total"] == 1
@@ -90,13 +93,14 @@ def test_console_route_filters_derived_state_and_rejects_cross_user(monkeypatch:
     assert "user_id" not in payload["items"][0]
 
     with pytest.raises(HTTPException) as exc_info:
-        sessions_routes.list_console_sessions(
+        await sessions_routes.list_console_sessions(
             auth=_auth("u1"), run_state=None, target_user_id="u2", limit=20, offset=0
         )
     assert exc_info.value.status_code == 403
 
 
-def test_console_admin_includes_display_name_and_searches_user_fields(
+@pytest.mark.asyncio
+async def test_console_admin_includes_display_name_and_searches_user_fields(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     now = datetime.now(timezone.utc)
@@ -104,7 +108,7 @@ def test_console_admin_includes_display_name_and_searches_user_fields(
     engine = SimpleNamespace(
         count_console_sessions=lambda **_kwargs: 1,
         list_console_sessions=lambda **_kwargs: sessions,
-        running_chat_session_ids=lambda: set(),
+        running_chat_session_ids=AsyncMock(return_value=set()),
     )
     user = SimpleNamespace(id="u1", username="handle-1", display_name="张三")
     user_db = SimpleNamespace(list_users=lambda: [user])
@@ -114,7 +118,7 @@ def test_console_admin_includes_display_name_and_searches_user_fields(
     monkeypatch.setattr(sessions_routes, "get_session_runtime_index", lambda: SimpleNamespace(list_by_session_ids=lambda _ids: []))
     monkeypatch.setattr(sessions_routes, "_console_is_admin", lambda _auth: True)
 
-    payload = sessions_routes.list_console_sessions(
+    payload = await sessions_routes.list_console_sessions(
         auth=_auth("admin", admin=True), q="张三", target_user_id="all", limit=10, offset=0
     )
 

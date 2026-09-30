@@ -51,7 +51,7 @@ def _append_compaction(
 
 
 def test_context_builder_drops_user_display_content_from_llm_context(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     entry_id = store.append(
         {
             "kind": "message",
@@ -75,7 +75,7 @@ def test_context_builder_drops_user_display_content_from_llm_context(tmp_path: P
 
 
 def test_context_builder_restores_private_runtime_content(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     entry_id = store.append(
         {
             "kind": "message",
@@ -102,7 +102,7 @@ def test_context_builder_restores_private_runtime_content(tmp_path: Path) -> Non
 def test_context_builder_excludes_child_loop_messages_from_root_context(
     tmp_path: Path,
 ) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     _append_message(store, "user", "start")
     _append_message(
         store,
@@ -179,7 +179,7 @@ def test_context_builder_excludes_child_loop_messages_from_root_context(
 
 
 def test_context_builder_removes_orphaned_tool_messages(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     _append_message(store, "tool", "orphan output", tool_call_id="missing-call")
     _append_message(store, "user", "continue")
     _append_message(
@@ -208,7 +208,7 @@ def test_context_builder_compaction_endpoint_in_child_loop_preserves_root_tail(
 ) -> None:
     """compaction.summary_range 端点指向 child loop entry 时，root 过滤
     不能让 _apply_compaction_folding 找不到端点而回退到截断后段。"""
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     root_user_id = _append_message(store, "user", "root start")
     child_assistant_id = _append_message(
         store,
@@ -235,7 +235,7 @@ def test_context_builder_compaction_endpoint_in_child_loop_preserves_root_tail(
 
 
 def test_context_builder_scopes_archive_replacement_by_entry_id(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     _append_message(
         store,
         "assistant",
@@ -286,7 +286,7 @@ def test_context_builder_scopes_archive_replacement_by_entry_id(tmp_path: Path) 
 
 
 def test_context_builder_keeps_only_latest_compaction_when_multiple_exist(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     _append_message(store, "user", "before")
     _append_compaction(store, "<compaction-summary>old</compaction-summary>")
     _append_message(store, "assistant", "after-old")
@@ -302,7 +302,7 @@ def test_context_builder_keeps_only_latest_compaction_when_multiple_exist(tmp_pa
 
 
 def test_context_builder_preserves_kept_tail_and_new_turns_after_compaction(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     early_user = _append_message(store, "user", "early-user")
     early_assistant = _append_message(store, "assistant", "early-assistant")
     _append_message(store, "user", "later-user")
@@ -328,7 +328,7 @@ def test_context_builder_preserves_kept_tail_and_new_turns_after_compaction(tmp_
 
 
 def test_context_builder_uses_latest_compaction_summary_range_when_ranges_overlap(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     early_user = _append_message(store, "user", "early-user")
     early_assistant = _append_message(store, "assistant", "early-assistant")
     first_compaction = _append_compaction(
@@ -361,7 +361,7 @@ def test_context_builder_uses_latest_compaction_summary_range_when_ranges_overla
 
 def test_context_builder_ignores_cancelled_or_skipped_compaction(tmp_path: Path) -> None:
     for status in ("interrupted", "skipped", "failed"):
-        store = JsonlHistoryStore(tmp_path / status)
+        store = JsonlHistoryStore(tmp_path / status, local_writes=True)
         _append_message(store, "user", "before")
         _append_message(store, "assistant", "answer")
         # Metadata-only record, as written when a manual compaction is cancelled.

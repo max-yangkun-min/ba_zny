@@ -1,9 +1,17 @@
 package loop
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -39,6 +47,19 @@ func (m *imageFilterChildModel) Complete(ctx context.Context, req llm.Request, d
 	return llm.Message{Role: "assistant", Content: "child done"}, nil
 }
 
+func imageFilterPNG(name string) []byte {
+	img := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	img.SetRGBA(0, 0, color.RGBA{R: name[0], A: 255})
+	var data bytes.Buffer
+	if err := png.Encode(&data, img); err != nil {
+		panic(err)
+	}
+	return data.Bytes()
+}
+func imageFilterDataURL(name string) string {
+	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(imageFilterPNG(name))
+}
+
 type imageFilterChildTool struct {
 	childTool
 	filter func() (sessions.Entry, error)
@@ -48,7 +69,7 @@ func (tool imageFilterChildTool) Call(ctx context.Context, sid, name, callID str
 	switch name {
 	case "builtin:Read":
 		return ToolResult{Output: "识别结果 " + callID, ExtraContent: []any{
-			map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64," + callID}},
+			map[string]any{"type": "image_url", "image_url": map[string]any{"url": imageFilterDataURL(callID)}},
 		}}
 	case "test:FilterImages":
 		record, err := tool.filter()
@@ -131,18 +152,18 @@ func TestChildResumePreservesModelImageFilters(t *testing.T) {
 				t.Fatalf("child did not complete: requests=%d", len(model.requests))
 			}
 			initial, _ := json.Marshal(model.requests[1])
-			if !strings.Contains(string(initial), "data:image/png;base64,old") {
+			if !strings.Contains(string(initial), imageFilterDataURL("old")) {
 				t.Fatalf("initial request did not receive the image: %s", initial)
 			}
 			for _, request := range model.requests[len(model.requests)-2:] {
 				raw, _ := json.Marshal(request)
-				if strings.Contains(string(raw), "data:image/png;base64,old") || !strings.Contains(string(raw), "识别结果 old") ||
+				if strings.Contains(string(raw), imageFilterDataURL("old")) || !strings.Contains(string(raw), "识别结果 old") ||
 					!strings.Contains(string(raw), "已移除 1") || !strings.Contains(string(raw), `"content":"yes"`) {
 					t.Fatalf("resumed request lost the image filter or answer: %s", raw)
 				}
 			}
 			last, _ := json.Marshal(model.requests[len(model.requests)-1])
-			if !strings.Contains(string(last), "data:image/png;base64,new") {
+			if !strings.Contains(string(last), imageFilterDataURL("new")) {
 				t.Fatalf("filter removed a future image: %s", last)
 			}
 			history, err := sessions.ReadRootHistoryAt(workspace, "s1")
@@ -153,8 +174,13 @@ func TestChildResumePreservesModelImageFilters(t *testing.T) {
 			for _, entry := range history.Entries {
 				if entry.Kind == "message" && strings.Contains(string(entry.Message), `"tool_call_id":"old"`) {
 					oldImages++
-					if !strings.Contains(string(entry.Message), "data:image/png;base64,old") {
-						t.Fatalf("filter modified the durable image: %s", entry.Message)
+					asset := fmt.Sprintf("%x", sha256.Sum256(imageFilterPNG("old")))
+					if !strings.Contains(string(entry.Message), "/api/sessions/s1/media/"+asset) || strings.Contains(string(entry.Message), "data:image/") {
+						t.Fatalf("filter modified or inlined the durable image: %s", entry.Message)
+					}
+					original, err := os.ReadFile(filepath.Join(workspace, "s1", ".blade/history/media", asset))
+					if err != nil || !bytes.Equal(original, imageFilterPNG("old")) {
+						t.Fatalf("original image changed: %v", err)
 					}
 				}
 			}

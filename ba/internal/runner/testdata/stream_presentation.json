@@ -1,0 +1,285 @@
+{
+  "deltas": [
+    {
+      "first_token_ms": 17,
+      "id": "call",
+      "model": "test-model",
+      "name": "Bash",
+      "started_at": "2026-09-30T10:00:00Z",
+      "type": "llm:tool_call:created"
+    },
+    {
+      "arguments_delta": "{\"command\":",
+      "id": "call",
+      "type": "llm:tool_call:arguments:delta"
+    },
+    {
+      "content": "before ",
+      "type": "llm:content:delta"
+    },
+    {
+      "content": "consider",
+      "type": "llm:thinking:delta"
+    },
+    {
+      "content": "after",
+      "type": "llm:content:delta"
+    },
+    {
+      "arguments_delta": "\"pwd\"}",
+      "id": "call",
+      "type": "llm:tool_call:arguments:delta"
+    }
+  ],
+  "message": {
+    "_blocks": [
+      {
+        "arguments": "{\"command\":\"pwd\"}",
+        "id": "call",
+        "name": "Bash",
+        "type": "tool_call"
+      },
+      {
+        "text": "before ",
+        "type": "text"
+      },
+      {
+        "thinking": "consider",
+        "type": "thinking"
+      },
+      {
+        "text": "after",
+        "type": "text"
+      }
+    ],
+    "_duration_ms": 120,
+    "_first_token_ms": 17,
+    "_reasoning": "consider",
+    "_started_at": "2026-09-30T10:00:00Z",
+    "_stream_duration_ms": 103,
+    "_usage": {
+      "completion_tokens": 8,
+      "prompt_tokens": 10
+    },
+    "content": "before after",
+    "model": "test-model",
+    "role": "assistant",
+    "tool_calls": [
+      {
+        "function": {
+          "arguments": "{\"command\":\"pwd\"}",
+          "name": "Bash"
+        },
+        "id": "call",
+        "type": "function"
+      }
+    ]
+  },
+  "provider_deltas": [
+    {
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"command\":"
+          },
+          "index": 3
+        }
+      ]
+    },
+    {
+      "tool_calls": [
+        {
+          "function": {
+            "name": "Bash"
+          },
+          "id": "call",
+          "index": 3
+        }
+      ]
+    },
+    {
+      "content": "before "
+    },
+    {
+      "reasoning_content": "consider"
+    },
+    {
+      "content": "after"
+    },
+    {
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "\"pwd\"}"
+          },
+          "index": 3
+        }
+      ]
+    }
+  ],
+  "turn": {
+    "archived_count": null,
+    "archived_files": null,
+    "archived_tool_calls": null,
+    "blocks": [
+      {
+        "content": "{\"command\":\"pwd\"}",
+        "delivery_id": null,
+        "display_name": "执行命令",
+        "tool_call_id": "call",
+        "tool_name": "Bash",
+        "type": "tool_use"
+      },
+      {
+        "content": "before ",
+        "delivery_id": null,
+        "display_name": null,
+        "tool_call_id": null,
+        "tool_name": null,
+        "type": "text"
+      },
+      {
+        "content": "consider",
+        "delivery_id": null,
+        "display_name": null,
+        "tool_call_id": null,
+        "tool_name": null,
+        "type": "thinking"
+      },
+      {
+        "content": "after",
+        "delivery_id": null,
+        "display_name": null,
+        "tool_call_id": null,
+        "tool_name": null,
+        "type": "text"
+      }
+    ],
+    "client_request_id": null,
+    "compaction_id": null,
+    "context_action": null,
+    "context_content": null,
+    "context_key": null,
+    "context_kind": null,
+    "context_name": null,
+    "context_order": null,
+    "context_revision": null,
+    "context_window": 0,
+    "display_summary": null,
+    "display_title": null,
+    "duration_ms": 120,
+    "error_message": null,
+    "failure_reason": null,
+    "fallback_applied": null,
+    "first_token_delivery_ms": null,
+    "first_token_ms": 17,
+    "has_reported_timing": true,
+    "id": "turn1",
+    "kind": "message",
+    "loop_id": "root",
+    "memory_refs": null,
+    "model": "test-model",
+    "parent_fork_tool_call_id": null,
+    "post_chat_followup": null,
+    "role": "assistant",
+    "saved_ratio": null,
+    "sequence": 1,
+    "sources": null,
+    "started_at": "2026-09-30T10:00:00Z",
+    "status": "completed",
+    "stream_duration_ms": 103,
+    "summary_full": null,
+    "summary_preview": null,
+    "tokens_after": null,
+    "tokens_before": null,
+    "tool_calls": [
+      {
+        "arguments": "{\"command\":\"pwd\"}",
+        "display_name": "执行命令",
+        "duration_ms": null,
+        "id": "call",
+        "pending_question_ref": null,
+        "ran_in_parallel": false,
+        "result": null,
+        "started_at": null,
+        "status": "pending",
+        "subagent_runs": [],
+        "tool_name": "Bash"
+      }
+    ],
+    "topic_asset_refs": null,
+    "trigger": null,
+    "turn_id": "turn1",
+    "usage": {
+      "completion_tokens": 8,
+      "prompt_tokens": 10
+    }
+  },
+  "wire": [
+    {
+      "payload": {
+        "loop_name": "root",
+        "model": "test-model",
+        "turn_id": "turn1"
+      },
+      "type": "loop:turn"
+    },
+    {
+      "payload": {
+        "display_name": "执行命令",
+        "first_token_ms": 17,
+        "function": {
+          "arguments": "",
+          "name": "Bash"
+        },
+        "id": "call",
+        "loop_name": "root",
+        "started_at": "2026-09-30T10:00:00Z",
+        "turn_id": "turn1"
+      },
+      "type": "llm:tool_call:created"
+    },
+    {
+      "payload": {
+        "arguments_delta": "{\"command\":",
+        "id": "call",
+        "loop_name": "root",
+        "turn_id": "turn1"
+      },
+      "type": "llm:tool_call:arguments:delta"
+    },
+    {
+      "payload": {
+        "content": "before ",
+        "loop_name": "root",
+        "turn_id": "turn1"
+      },
+      "type": "llm:content:delta"
+    },
+    {
+      "payload": {
+        "content": "consider",
+        "loop_name": "root",
+        "turn_id": "turn1"
+      },
+      "type": "llm:thinking:delta"
+    },
+    {
+      "payload": {
+        "content": "after",
+        "loop_name": "root",
+        "turn_id": "turn1"
+      },
+      "type": "llm:content:delta"
+    },
+    {
+      "payload": {
+        "arguments_delta": "\"pwd\"}",
+        "id": "call",
+        "loop_name": "root",
+        "turn_id": "turn1"
+      },
+      "type": "llm:tool_call:arguments:delta"
+    }
+  ]
+}

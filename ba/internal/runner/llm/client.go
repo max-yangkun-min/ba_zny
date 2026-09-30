@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -30,16 +31,32 @@ type ToolCall struct {
 }
 
 type Message struct {
-	Role      string         `json:"role"`
-	Content   string         `json:"content"`
-	ToolCalls []ToolCall     `json:"tool_calls,omitempty"`
-	Reasoning string         `json:"_reasoning,omitempty"`
-	Usage     map[string]any `json:"_usage,omitempty"`
+	Role             string          `json:"role"`
+	Content          string          `json:"content"`
+	ToolCalls        []ToolCall      `json:"tool_calls,omitempty"`
+	Reasoning        string          `json:"_reasoning,omitempty"`
+	Usage            map[string]any  `json:"_usage,omitempty"`
+	Blocks           []ResponseBlock `json:"_blocks,omitempty"`
+	Model            string          `json:"model,omitempty"`
+	StartedAt        string          `json:"_started_at,omitempty"`
+	DurationMS       *int64          `json:"_duration_ms,omitempty"`
+	FirstTokenMS     *int64          `json:"_first_token_ms,omitempty"`
+	StreamDurationMS *int64          `json:"_stream_duration_ms,omitempty"`
+	Error            bool            `json:"_error,omitempty"`
+	Interrupted      bool            `json:"_interrupted,omitempty"`
+	ErrorMessage     string          `json:"_error_message,omitempty"`
 }
 
 type DeltaEvent struct {
-	Content string
-	Reset   bool
+	Type           string `json:"type,omitempty"`
+	Content        string `json:"content,omitempty"`
+	ID             string `json:"id,omitempty"`
+	Name           string `json:"name,omitempty"`
+	ArgumentsDelta string `json:"arguments_delta,omitempty"`
+	FirstTokenMS   *int64 `json:"first_token_ms,omitempty"`
+	StartedAt      string `json:"started_at,omitempty"`
+	Model          string `json:"model,omitempty"`
+	Reset          bool   `json:"-"`
 }
 
 type Request struct {
@@ -69,18 +86,22 @@ func New() *Client {
 }
 
 // Complete retries exactly once when a provider leaves the stream idle. A
-// caller receives complete messages only, so an abandoned attempt cannot
-// create half a durable assistant message.
+// A retried attempt is discarded and its overlay reset. A final failure returns
+// only that attempt's partial message so the loop can persist visible output as
+// failed/interrupted without executing any unfinished tool calls.
 func (c *Client) Complete(ctx context.Context, req Request, onDelta func(DeltaEvent)) (Message, error) {
 	observability.LLMStart()
 	defer observability.LLMEnd()
+	started := time.Now()
 	for attempt := 0; attempt < 2; attempt++ {
-		message, err := c.completeOnce(ctx, req, onDelta)
+		message, err := c.completeOnce(ctx, req, onDelta, started)
 		if !errors.Is(err, ErrIdle) || attempt == 1 {
 			if err != nil {
 				observability.LLMError()
+			} else {
+				message = patchQwen35InlineTools(message, req.Model)
 			}
-			return message, err
+			return message, redactProviderError(req, err)
 		}
 		observability.LLMRetry()
 		if onDelta != nil {
@@ -90,7 +111,42 @@ func (c *Client) Complete(ctx context.Context, req Request, onDelta func(DeltaEv
 	return Message{}, ErrIdle
 }
 
-func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(DeltaEvent)) (Message, error) {
+type redactedProviderError struct {
+	message string
+	cause   error
+}
+
+func (e redactedProviderError) Error() string { return e.message }
+func (e redactedProviderError) Unwrap() error { return e.cause }
+
+func redactProviderError(req Request, err error) error {
+	if err == nil {
+		return nil
+	}
+	secrets := []string{req.APIKey}
+	for name, value := range req.Headers {
+		if strings.EqualFold(name, "Authorization") || strings.EqualFold(name, "X-Api-Key") {
+			secrets = append(secrets, value)
+			if parts := strings.Fields(value); len(parts) == 2 {
+				secrets = append(secrets, parts[1])
+			}
+		}
+	}
+	sort.Slice(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
+	var replacements []string
+	for _, secret := range secrets {
+		if secret != "" {
+			replacements = append(replacements, secret, "[redacted]")
+		}
+	}
+	clean := strings.NewReplacer(replacements...).Replace(err.Error())
+	if clean == err.Error() {
+		return err
+	}
+	return redactedProviderError{message: clean, cause: err}
+}
+
+func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(DeltaEvent), started time.Time) (Message, error) {
 	if req.URL == "" || req.Model == "" {
 		return Message{}, errors.New("LLM URL and model are required")
 	}
@@ -152,7 +208,6 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 	for name, value := range req.Headers {
 		request.Header.Set(name, value)
 	}
-	started := time.Now()
 	response, err := c.HTTP.Do(request)
 	if err != nil {
 		return Message{}, idleError(ctx, &mu, &stalled, err)
@@ -166,9 +221,7 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 		}
 		return Message{}, fmt.Errorf("LLM HTTP %d: %s", response.StatusCode, message)
 	}
-	message := Message{Role: "assistant"}
-	firstDelta := false
-	calls := make(map[int]*ToolCall)
+	stream := newStreamAccumulator(req.Model, started, onDelta)
 	scanner := bufio.NewScanner(response.Body)
 	scanner.Buffer(make([]byte, 4096), 4<<20)
 	for scanner.Scan() {
@@ -178,15 +231,11 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 		}
 		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 		if data == "[DONE]" {
-			for index := 0; index < len(calls); index++ {
-				if call := calls[index]; call != nil {
-					message.ToolCalls = append(message.ToolCalls, *call)
-				}
-			}
-			return message, nil
+			return stream.finish(time.Now())
 		}
 		var frame struct {
-			Usage   map[string]any `json:"usage"`
+			Error   json.RawMessage `json:"error"`
+			Usage   map[string]any  `json:"usage"`
 			Choices []struct {
 				Delta struct {
 					Content          string `json:"content"`
@@ -206,11 +255,16 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 			} `json:"choices"`
 		}
 		if err = json.Unmarshal([]byte(data), &frame); err != nil {
-			return Message{}, fmt.Errorf("invalid LLM stream frame: %w", err)
+			message, _ := stream.finish(time.Now())
+			return message, fmt.Errorf("invalid LLM stream frame: %w", err)
+		}
+		if len(frame.Error) > 0 && string(frame.Error) != "null" {
+			message, _ := stream.finish(time.Now())
+			return message, fmt.Errorf("LLM stream error: %s", frame.Error)
 		}
 		timer.Reset(idle)
 		if len(frame.Usage) > 0 {
-			message.Usage = frame.Usage
+			stream.message.Usage = frame.Usage
 		}
 		if len(frame.Choices) == 0 {
 			continue
@@ -218,43 +272,23 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 		delta := frame.Choices[0].Delta
 		for _, value := range []string{delta.ReasoningContent, delta.Reasoning, delta.Thinking} {
 			if value != "" {
-				message.Reasoning += value
+				stream.appendText("thinking", value)
 				break
 			}
 		}
 		if delta.Content != "" {
-			if !firstDelta {
-				observability.FirstDelta(time.Since(started))
-				firstDelta = true
-			}
 			observability.LLMDelta(len([]rune(delta.Content)))
-			message.Content += delta.Content
-			if onDelta != nil {
-				onDelta(DeltaEvent{Content: delta.Content})
-			}
+			stream.appendText("text", delta.Content)
 		}
 		for _, part := range delta.ToolCalls {
-			call := calls[part.Index]
-			if call == nil {
-				call = &ToolCall{Type: "function"}
-				calls[part.Index] = call
-			}
-			if part.ID != "" {
-				call.ID = part.ID
-			}
-			if part.Type != "" {
-				call.Type = part.Type
-			}
-			if part.Function.Name != "" {
-				call.Function.Name = part.Function.Name
-			}
-			call.Function.Arguments += part.Function.Arguments
+			stream.appendTool(part.Index, part.ID, part.Type, part.Function.Name, part.Function.Arguments)
 		}
 	}
+	message, _ := stream.finish(time.Now())
 	if err = scanner.Err(); err != nil {
-		return Message{}, idleError(ctx, &mu, &stalled, err)
+		return message, idleError(ctx, &mu, &stalled, err)
 	}
-	return Message{}, errors.New("LLM stream ended without DONE")
+	return message, errors.New("LLM stream ended without DONE")
 }
 
 func contextOverflowResponse(body string) bool {

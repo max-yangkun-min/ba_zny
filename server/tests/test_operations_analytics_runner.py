@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-import asyncio
 import os
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import sqlalchemy as sa
+from blade_agent.host.runner_port import RunResult
+from blade_agent.server.runner_dispatch import RunTimeout
 import yaml
 
 from blade_agent.host.operations_analytics import parse_analysis_yaml
@@ -48,6 +50,11 @@ class _Store:
     def ingest_yaml(self, _batch_id: str, raw: str, **_kwargs):
         self.raw = raw
         return SimpleNamespace(fatal_error=None)
+
+    def finish_batch_in_transaction(self, conn, batch_id, *, status, error=None):
+        assert conn.in_transaction()
+        self.status = status
+        self.error = error
 
     def record_failure_events(self, _batch_id: str, events: list[dict]) -> int:
         self.failure_events = events
@@ -97,6 +104,10 @@ class _Engine:
         self.root = root
         self.timeout = timeout
         self.created_root: Path | None = None
+        database = sa.create_engine(f"sqlite:///{root / 'waiters.db'}")
+        with database.begin() as conn:
+            conn.execute(sa.text("CREATE TABLE session_run_waiters(session_id TEXT,run_id TEXT,owner TEXT,state TEXT DEFAULT 'waiting',PRIMARY KEY(session_id,run_id))"))
+        self.runner = SimpleNamespace(db=database)
 
     def create_temporary_sandbox_provider(self, root: Path, _session_id: str):
         self.created_root = root
@@ -105,9 +116,15 @@ class _Engine:
     async def chat(self, _session_id: str, _prompt: str, **kwargs):
         path = self.created_root / "分析结果.yaml"
         path.write_text("批次: {}\n", encoding="utf-8")
-        assert kwargs["submit_result_validator"]({"result_path": "分析结果.yaml"}, None) is None
+        assert kwargs["run_owner"].startswith("analytics:")
+        assert kwargs["run_id"]
+        assert "submit_result_validator" not in kwargs
+        with self.runner.db.begin() as conn:
+            conn.execute(sa.text("INSERT INTO session_run_waiters VALUES(:sid,:rid,:owner,'waiting')"),
+                         dict(sid=_session_id, rid=kwargs["run_id"], owner=kwargs["run_owner"]))
         if self.timeout:
-            await asyncio.sleep(10)
+            raise RunTimeout({"result_path": "分析结果.yaml"})
+        return RunResult(status="completed", finish_reason="terminal_tool", structured_result={"result_path": "分析结果.yaml"})
 
     def resolve_model_profile(self, _model: str):
         return SimpleNamespace(model_auth_mode="fixed_key")

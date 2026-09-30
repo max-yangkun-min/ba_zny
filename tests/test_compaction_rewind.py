@@ -88,7 +88,7 @@ async def test_rewind_before_compaction_branch_rebuilds_full_history_without_com
     tmp_path: Path,
 ) -> None:
     session_dir = tmp_path / "session"
-    store = JsonlHistoryStore(session_dir)
+    store = JsonlHistoryStore(session_dir, local_writes=True)
     _user1, user2 = _seed_long_history(store)
     compactor = _build_compactor(store, session_dir)
 
@@ -114,7 +114,7 @@ async def test_rewind_after_compaction_branch_keeps_compaction_and_archive_acces
     tmp_path: Path,
 ) -> None:
     session_dir = tmp_path / "session"
-    store = JsonlHistoryStore(session_dir)
+    store = JsonlHistoryStore(session_dir, local_writes=True)
     _seed_long_history(store)
     compactor = _build_compactor(store, session_dir)
 
@@ -142,7 +142,7 @@ async def test_compacting_again_on_new_branch_creates_new_archive_without_touchi
     tmp_path: Path,
 ) -> None:
     session_dir = tmp_path / "session"
-    store = JsonlHistoryStore(session_dir)
+    store = JsonlHistoryStore(session_dir, local_writes=True)
     _seed_long_history(store)
     compactor = _build_compactor(store, session_dir)
     first = await compactor.run(

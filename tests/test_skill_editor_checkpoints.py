@@ -1,6 +1,6 @@
 """Integration tests for skill-editor file checkpoints.
 
-Exercises the snapshot keying (chat.py side) + the engine restore/gating
+Exercises retained snapshot policy + the runner facade restore/gating
 without standing up a full Engine: a real JsonlHistoryStore drives the branch
 graph, a lightweight stub provides the EngineHelperMixin's dependencies, and
 the real Engine.checkout is invoked unbound to test the three modes.
@@ -21,7 +21,8 @@ from blade_agent.host.checkpoints import ROOT_SNAPSHOT_KEY, FileSnapshotStore
 from blade_agent.host.checkpoints.file_snapshots import FileSnapshotCorruptError
 from blade_agent.host.engine import Engine
 from blade_agent.host._engine_helpers import EngineHelperMixin
-from blade_agent.host.orchestrator import ChatOrchestrator
+from blade_agent.host.orchestrator.chat_checkpoints import maybe_snapshot_skill_files
+from blade_agent.host._async_io import run_async_cancellation_safe
 from blade_agent.host.sessions import JsonlHistoryStore
 
 pytestmark = pytest.mark.asyncio
@@ -67,34 +68,52 @@ class _FakeManager:
         self._store.load()
 
 
-class _FakeOrchestrator:
-    def __init__(self) -> None:
-        self.running_tasks: dict = {}
-        self._chat_entry_operations: set[str] = set()
-        self._file_checkpoint_operations: set[str] = set()
-        self._compaction_tasks: dict = {}
-        self.compaction_settled: list[str] = []
+class _FixtureMaintenancePort:
+    """Execute retained host file policy with an explicit offline history fixture.
 
-    async def cancel_pending_compaction(self, session_id: str) -> None:
-        self.compaction_settled.append(session_id)
+    Actual cross-process lock/cancel and writer receipt behavior is covered by
+    Go runner_history_handlers_test.go and runner_replay_test.go; this fixture
+    does not pretend to start a runner or supply generated model output.
+    """
+    def __init__(self, engine):
+        self.engine = engine
+        self.busy = False
+        self.calls = []
 
-
-class _FakeRunningTask:
-    def done(self) -> bool:
-        return False
+    async def maintain_session(self, session_id, operation, payload):
+        if self.busy:
+            raise ValueError("会话正在执行回溯，请等待操作完成")
+        self.busy = True
+        self.calls.append((operation, payload))
+        async def perform():
+            prepared = await Engine._prepare_checkpoint_owned(self.engine, session_id, payload)
+            store = self.engine._session_manager.history_store(session_id)
+            if prepared["linear"]:
+                await asyncio.to_thread(store.truncate_to, prepared["target_id"] or None)
+            elif prepared["record"]:
+                await asyncio.to_thread(store.append, prepared["record"])
+            return prepared["result"]
+        try:
+            return await run_async_cancellation_safe(perform())
+        finally:
+            self.busy = False
 
 
 class _StubEngine(EngineHelperMixin):
     def __init__(self, mgr: _FakeManager, handler: _CaptureHandler) -> None:
         self._session_manager = mgr
         self._handler = handler
-        self._chat_orchestrator = _FakeOrchestrator()
+        self.runner = _FixtureMaintenancePort(self)
+        self.running = False
+
+    async def has_running_chat(self, session_id):
+        return self.running
+
+    def reset_environment_context(self, session_id):
+        pass
 
     def _event_handler_for_session(self, session_id: str):
         return self._handler
-
-    def _clear_fork_pause_states(self, session_id: str) -> None:
-        pass
 
 
 def _append(store: JsonlHistoryStore, role: str, content: str, *, branch_tip=None) -> str:
@@ -112,7 +131,7 @@ def _build(tmp_path: Path, *, solution_id="skill_editor"):
     session_root = tmp_path / "session"
     sandbox = tmp_path / "sandbox"
     (sandbox / "skill_data").mkdir(parents=True)
-    store = JsonlHistoryStore(session_root)
+    store = JsonlHistoryStore(session_root, local_writes=True)
     mgr = _FakeManager(session_root, sandbox, store, solution_id)
     handler = _CaptureHandler()
     engine = _StubEngine(mgr, handler)
@@ -165,7 +184,7 @@ async def test_both_restore_settles_pending_compaction(tmp_path: Path) -> None:
     # Non-linear "both" restores files + moves the branch; it must settle pending
     # compaction too, not just the linear path.
     await Engine.checkout(engine, SID, ids["u2"], "before", mode="both")
-    assert SID in engine._chat_orchestrator.compaction_settled
+    assert engine.runner.calls[-1][0] == "checkpoint"
 
 
 async def test_default_mode_is_conversation_only(tmp_path: Path) -> None:
@@ -243,7 +262,7 @@ async def test_linear_rewind_drops_forward_history_and_snapshots(tmp_path: Path)
 async def test_rewind_rejected_while_chat_is_running(tmp_path: Path) -> None:
     store, sandbox, engine, handler, md, ids = _drive_two_turns(tmp_path)
     # Simulate an active turn (e.g. another tab / direct API call).
-    engine._chat_orchestrator.running_tasks[SID] = _FakeRunningTask()
+    engine.running = True
 
     for mode in ("conversation", "both", "code"):
         with pytest.raises(ValueError, match="会话正在进行中"):
@@ -254,17 +273,13 @@ async def test_rewind_rejected_while_chat_is_running(tmp_path: Path) -> None:
     assert store.active_branch == ids["a2"]
 
 
-async def test_rewind_rejected_while_chat_is_still_preparing(tmp_path: Path) -> None:
+async def test_queued_run_does_not_claim_a_local_running_reservation(tmp_path: Path) -> None:
     store, sandbox, engine, handler, md, ids = _drive_two_turns(tmp_path)
-    with engine._chat_operation(SID):
-        with pytest.raises(ValueError, match="会话正在进行中"):
-            await Engine.checkout(
-                engine,
-                SID,
-                ids["u2"],
-                "before",
-                mode="both",
-            )
+    # Enqueue acceptance is not a run_start. A real runner that already owns
+    # the lock is rejected by the Go maintenance tests; no Python set is used.
+    assert not await engine.has_running_chat(SID)
+    await Engine.checkout(engine, SID, ids["u2"], "before", mode="both")
+    assert store.active_branch == ids["a1"]
 
 
 async def test_code_restore_resnapshots_current_tip(tmp_path: Path) -> None:
@@ -299,7 +314,7 @@ async def test_conversation_linear_rewind_resnapshots_target(tmp_path: Path) -> 
 
 async def test_switch_branch_rejected_while_chat_running(tmp_path: Path) -> None:
     store, sandbox, engine, handler, md, ids = _drive_two_turns(tmp_path)
-    engine._chat_orchestrator.running_tasks[SID] = _FakeRunningTask()
+    engine.running = True
     with pytest.raises(ValueError, match="会话正在进行中"):
         await Engine.switch_branch(engine, SID, ids["a2"])
 
@@ -309,7 +324,7 @@ async def test_switch_branch_settles_pending_compaction(tmp_path: Path) -> None:
     # a2 is the only branch tip; switching to it must settle pending compaction
     # so a late compactor can't move active_branch after the switch/restore.
     await Engine.switch_branch(engine, SID, ids["a2"])
-    assert SID in engine._chat_orchestrator.compaction_settled
+    assert engine.runner.calls[-1][0] == "checkpoint"
 
 
 async def test_switch_branch_does_not_move_on_restore_failure(tmp_path: Path) -> None:
@@ -321,7 +336,7 @@ async def test_switch_branch_does_not_move_on_restore_failure(tmp_path: Path) ->
     with pytest.raises(FileSnapshotCorruptError):
         await Engine.switch_branch(engine, SID, ids["a2"])
     assert store.active_branch == before
-    assert SID not in engine._chat_orchestrator._file_checkpoint_operations
+    assert not engine.runner.busy
 
 
 async def test_non_skill_editor_session_is_a_no_op(tmp_path: Path) -> None:
@@ -363,15 +378,11 @@ async def test_snapshot_work_does_not_block_event_loop(
     monkeypatch.setattr(
         JsonlHistoryStore, "ancestor_chain_ids", slow_ancestor_chain_ids
     )
-    orchestrator_stub = SimpleNamespace(_session_manager=engine._session_manager)
     task = asyncio.create_task(
-        ChatOrchestrator._maybe_snapshot_skill_files(
-            orchestrator_stub,
-            SID,
-            SimpleNamespace(solution_id="skill_editor"),
-            sandbox,
-            None,
-            history_store=store,
+        maybe_snapshot_skill_files(
+            session_manager=engine._session_manager, session_id=SID,
+            session_info=SimpleNamespace(solution_id="skill_editor"),
+            user_workspace=sandbox, key=None, history_store=store,
         )
     )
     started = time.perf_counter()
@@ -405,16 +416,11 @@ async def test_restore_work_does_not_block_event_loop(
     started = time.perf_counter()
     await asyncio.sleep(0.02)
     assert time.perf_counter() - started < 0.1
-    assert SID in engine._chat_orchestrator._file_checkpoint_operations
-    with pytest.raises(RuntimeError, match="restoring a checkpoint"):
-        await ChatOrchestrator.chat(
-            engine._chat_orchestrator,
-            SimpleNamespace(session_id=SID),
-        )
+    assert engine.runner.busy
     with pytest.raises(ValueError, match="正在执行回溯"):
         await Engine.checkout(engine, SID, ids["u2"], "before", mode="both")
     await task
-    assert SID not in engine._chat_orchestrator._file_checkpoint_operations
+    assert not engine.runner.busy
 
 
 async def test_checkout_history_load_is_reserved_and_does_not_block_event_loop(
@@ -440,12 +446,7 @@ async def test_checkout_history_load_is_reserved_and_does_not_block_event_loop(
     started = time.perf_counter()
     await asyncio.sleep(0.02)
     assert time.perf_counter() - started < 0.1
-    assert SID in engine._chat_orchestrator._file_checkpoint_operations
-    with pytest.raises(RuntimeError, match="restoring a checkpoint"):
-        await ChatOrchestrator.chat(
-            engine._chat_orchestrator,
-            SimpleNamespace(session_id=SID),
-        )
+    assert engine.runner.busy
     await task
     assert store.active_branch == ids["a1"]
 
@@ -465,7 +466,7 @@ async def test_switch_branch_history_load_does_not_block_event_loop(
     started = time.perf_counter()
     await asyncio.sleep(0.02)
     assert time.perf_counter() - started < 0.1
-    assert SID in engine._chat_orchestrator._file_checkpoint_operations
+    assert engine.runner.busy
     await task
     assert store.active_branch == ids["a2"]
 
@@ -571,16 +572,11 @@ async def test_cancelled_restore_keeps_reservation_until_worker_finishes(
     task.cancel()
     await asyncio.sleep(0.02)
     assert not task.done()
-    assert SID in engine._chat_orchestrator._file_checkpoint_operations
-    with pytest.raises(RuntimeError, match="restoring a checkpoint"):
-        await ChatOrchestrator.chat(
-            engine._chat_orchestrator,
-            SimpleNamespace(session_id=SID),
-        )
+    assert engine.runner.busy
 
     release_worker.set()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert SID not in engine._chat_orchestrator._file_checkpoint_operations
+    assert not engine.runner.busy
     assert md.read_text(encoding="utf-8") == "v2"
     assert store.active_branch == ids["a1"]

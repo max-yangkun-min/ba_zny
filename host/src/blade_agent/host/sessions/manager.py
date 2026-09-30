@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import base64
 import hashlib
 import json
 import os
@@ -29,6 +30,7 @@ from .history import (
     history_content_digest,
     history_stat_signature,
 )
+from .history_writes import HistoryWrite
 from .index import SessionIndex, SessionInfo
 from .modes import ModeManager
 from .mcp_sources import private_file_lock, read_sources, replace_credential, save_sources, write_private_json
@@ -127,6 +129,7 @@ class SessionManager:
         self._index.set_legacy_checker(self.is_legacy_layout)
         self._mode_manager = mode_manager or ModeManager()
         self._default_model = default_model
+        self._history_writer: HistoryWrite | None = None
         # user_id → 用户文件目录的 host 路径（由 engine 注册，server 端路径解析使用）
         self._user_home_paths: dict[str, Path] = {}
         # LRU cache: session_id → (store, stat 签名, 内容摘要, JSONL 字节数)
@@ -159,6 +162,11 @@ class SessionManager:
     @property
     def mode_manager(self) -> ModeManager:
         return self._mode_manager
+
+    def set_history_writer(self, writer: HistoryWrite) -> None:
+        """Bind the server-owned R2 transport before accepting session writes."""
+        self._history_writer = writer
+        self._history_cache.clear()
 
     def set_default_model(self, model: str) -> None:
         """Update the model used by sessions created without an explicit choice."""
@@ -808,6 +816,8 @@ class SessionManager:
         store = JsonlHistoryStore(
             self.session_root(session_id),
             history_dir=self.history_dir(session_id),
+            session_id=session_id,
+            history_writer=self._history_writer,
         )
         loaded_signature = history_stat_signature(session_file)
         loaded_size = (
@@ -833,6 +843,49 @@ class SessionManager:
 
     def invalidate_history_cache(self, session_id: str) -> None:
         self._history_cache.pop(session_id, None)
+
+    def import_history(
+        self, session_id: str, history: bytes, *,
+        children: dict[str, bytes] | None = None,
+        assets: dict[str, bytes] | None = None,
+    ) -> None:
+        """Replace root, child logs and their assets in one writer operation."""
+        if self._history_writer is None:
+            raise RuntimeError("Import requires the R2 history writer")
+        def encode(values: dict[str, bytes]) -> dict[str, str]:
+            return {key: base64.b64encode(value).decode("ascii") for key, value in values.items()}
+        try:
+            self._history_writer(session_id, "import", {
+                "history": base64.b64encode(history).decode("ascii"),
+                "children": encode(children or {}), "assets": encode(assets or {}),
+            })
+        finally:
+            # Failed imports can have changed files too. Never reuse old views.
+            self.invalidate_history_cache(session_id)
+
+    def reset_history(self, session_id: str, *, clear_skills: bool = True) -> None:
+        """Recreate the test history without ever deleting its lock sidecar."""
+        session = self._index.get(session_id)
+        if session is None:
+            raise ValueError(f"Session '{session_id}' not found")
+        config = self.get_session_config(session_id)
+        from datetime import datetime, timezone
+        header = {
+            "kind": "session_header", "id": session_id,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "model": config.model, "intent": session.intent,
+        }
+        if config.enable_thinking is not None:
+            header["enable_thinking"] = config.enable_thinking
+        if self._history_writer is None:
+            raise RuntimeError("Reset requires the R2 history writer")
+        try:
+            self._history_writer(session_id, "reset", {
+                "header": header, "clear_skills": clear_skills,
+                "skills_path": str(self.sandbox_skill_root(session_id)),
+            })
+        finally:
+            self.invalidate_history_cache(session_id)
 
     def context_builder(self, session_id: str) -> ContextBuilder:
         return ContextBuilder(self.history_store(session_id))
@@ -1267,19 +1320,19 @@ class SessionManager:
             logger.warning("删除 %s 失败，保留残留文件: %s", label, path, exc_info=True)
 
     def delete_session(self, session_id: str, *, runtime_generation: int | None = None, expected_chat_group_id: str | None = None) -> bool:
+        if self._history_writer is None:
+            raise RuntimeError("Delete requires the R2 history writer")
         self.invalidate_history_cache(session_id)
-        runtime_state = self.runtime_state_dir(session_id)
-        condition = ({"expected_chat_group_id": expected_chat_group_id} if expected_chat_group_id is not None else {})
-        deleted = self._index.delete(session_id, runtime_generation=runtime_generation, **condition)
-        self.purge_session_files(session_id, runtime_state)
-        return deleted
+        payload: dict[str, Any] = {}
+        if runtime_generation is not None:
+            payload["runtime_generation"] = runtime_generation
+        if expected_chat_group_id is not None:
+            payload["expected_chat_group_id"] = expected_chat_group_id
+        return bool(self._history_writer(session_id, "delete", payload).get("deleted"))
 
     def purge_session_files(self, session_id: str, runtime_state: Path) -> None:
-        """Remove state files after the record is deleted and runtime is stopped."""
+        """Remove files in the owning writer after the runtime is stopped."""
+        if self._history_writer is None:
+            raise RuntimeError("Purge requires the R2 history writer")
         self.invalidate_history_cache(session_id)
-        session_root = self.session_root(session_id)
-        self._remove_path_best_effort(session_root, label="session 状态")
-        self._remove_path_best_effort(runtime_state, label="session runtime 状态")
-        meta_dir = self.resource_meta_dir(session_id)
-        with private_file_lock(meta_dir.parent, "mcp-lifecycle.lock"):
-            self._remove_path_best_effort(meta_dir, label="会话资源元数据")
+        self._history_writer(session_id, "purge", {"runtime_state": str(runtime_state)})

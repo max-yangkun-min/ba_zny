@@ -40,7 +40,7 @@ func New(ctx context.Context, spec serverapi.RunSpec, _ serverapi.Credential, en
 	if mu == nil {
 		mu = new(sync.Mutex)
 	}
-	d := &Dispatcher{sharedPlanMu: mu, cwdState: loop.CWDStateFromContext(ctx), spec: spec, lookup: serverapi.Lookup{SessionID: spec.SessionID, UserID: spec.UserID}, api: api, env: env, workspace: workspace}
+	d := &Dispatcher{sharedPlanMu: mu, cwdState: loop.CWDStateFromContext(ctx), spec: spec, lookup: serverapi.Lookup{SessionID: spec.SessionID, UserID: spec.UserID, EffectiveMode: spec.Mode}, api: api, env: env, workspace: workspace}
 	var err error
 	d.execution, err = execution.Open(ctx, spec, api, key)
 	if err != nil {
@@ -130,8 +130,10 @@ func (d *Dispatcher) Call(ctx context.Context, loopName, name, callID string, ar
 
 func (d *Dispatcher) call(ctx context.Context, loopName, name, callID string, args map[string]any) loop.ToolResult {
 	local := name
-	if _, tail, ok := strings.Cut(name, ":"); ok {
-		local = tail
+	if !strings.HasPrefix(name, "mcp_") {
+		if _, tail, ok := strings.Cut(name, ":"); ok {
+			local = tail
+		}
 	}
 	switch local {
 	case "Bash":
@@ -246,23 +248,35 @@ func (d *Dispatcher) bash(ctx context.Context, callID string, args map[string]an
 		"command": command, "cwd": cwd, "exit_code": result.ExitCode,
 		"output": completedOutput(result.Output, output.String()), "truncated": result.Truncated, "timed_out": result.TimedOut,
 	}
-	if cwd != d.cwd() {
-		payload["cwd_reset"] = d.cwd()
-		payload["cwd_reset_note"] = "工作目录已恢复为 " + d.cwd()
-	}
-	if needsMCPEnrichment(payload) {
-		if d.api != nil {
-			enriched, err := d.api.EnrichBashResult(ctx, d.lookup, command, callID, payload)
-			if err == nil && enriched != nil {
+	previousCWD := d.cwd()
+	enrichMCP := needsMCPEnrichment(payload)
+	if d.api != nil {
+		enriched, currentCWD, queryErr := d.api.EnrichBashResult(ctx, d.lookup, command, callID, payload, enrichMCP)
+		if queryErr == nil {
+			if enriched != nil {
 				payload = enriched
-			} else {
+			}
+			if currentCWD != "" {
+				if d.cwdState != nil {
+					d.cwdState.Set(currentCWD)
+				} else {
+					d.spec.CWD = currentCWD
+				}
+			}
+		} else {
+			payload["cwd_refresh_error"] = "当前工作目录暂时无法确认，命令结果已保留"
+			if enrichMCP {
 				sanitizeMCPResult(payload)
 				payload["mcp_app_error"] = "界面资源暂不可用，命令结果已保留"
 			}
-		} else {
-			sanitizeMCPResult(payload)
-			payload["mcp_app_error"] = "界面资源暂不可用，命令结果已保留"
 		}
+	} else if enrichMCP {
+		sanitizeMCPResult(payload)
+		payload["mcp_app_error"] = "界面资源暂不可用，命令结果已保留"
+	}
+	if cwd != d.cwd() {
+		payload["cwd_reset"] = d.cwd()
+		payload["cwd_reset_note"] = "工作目录已恢复为 " + d.cwd()
 	}
 	var encoded strings.Builder
 	encoder := json.NewEncoder(&encoded)
@@ -271,7 +285,7 @@ func (d *Dispatcher) bash(ctx context.Context, callID string, args map[string]an
 		return toolError(err.Error())
 	}
 	return loop.ToolResult{Output: strings.TrimSuffix(encoded.String(), "\n"), IsError: result.TimedOut || result.ExitCode != nil && *result.ExitCode != 0,
-		Metadata: map[string]any{"exit_code": result.ExitCode}}
+		Metadata: map[string]any{"exit_code": result.ExitCode, "workspace_changed": previousCWD != d.cwd()}}
 }
 
 func needsMCPEnrichment(payload map[string]any) bool {

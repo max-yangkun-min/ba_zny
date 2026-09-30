@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 from blade_agent.core.runtime.types import ToolSpec
 from blade_agent.host.orchestrator import PromptBuilder
-from blade_agent.host.orchestrator.chat import WorkspaceTreeScan, _is_plugin_projected_skill
+from blade_agent.host.orchestrator.runtime_services import WorkspaceTreeScan, _is_plugin_projected_skill
 from blade_agent.host.prompting.builtin.platform import build_agent_identity
 from blade_agent.host.prompting.builtin.workspace import build_cwd_info
 from blade_agent.host.prompting.types import (

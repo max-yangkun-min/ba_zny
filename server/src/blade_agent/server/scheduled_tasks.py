@@ -500,6 +500,23 @@ class ScheduledTaskStore:
         assert run is not None
         return run
 
+    @staticmethod
+    def finish_run_in_transaction(
+        conn: sa.Connection, user_id: str, run_id: str, *, status: str,
+        error: str | None = None, finished_at: datetime | None = None,
+    ) -> None:
+        """Settle with the durable waiter on the exact caller-owned connection."""
+        if status not in TERMINAL_RUN_STATUSES:
+            raise ValueError(f"run status must be terminal: {status}")
+        conn.execute(
+            sa.update(ScheduledTaskRunRow)
+            .where(ScheduledTaskRunRow.id == run_id,
+                   ScheduledTaskRunRow.user_id == user_id,
+                   ScheduledTaskRunRow.status == RUNNING_STATUS)
+            .values(status=status, error=error[:ERROR_MAX_LENGTH] if error else None,
+                    finished_at=_iso(finished_at or _now()))
+        )
+
     def mark_running_interrupted(self, finished_at: datetime | None = None) -> int:
         finish = finished_at or _now()
         with self._lock, self._session() as s:

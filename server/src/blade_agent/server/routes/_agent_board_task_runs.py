@@ -15,6 +15,8 @@ from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 
+from blade_agent.host.runner_port import RunTicket
+from blade_agent.server.runner_business import new_ticket, settle_owned_run, settle_board_run
 from blade_agent.host.agent_board.git_runner import (
     GitRunner,
     LocalGitRunner,
@@ -34,12 +36,9 @@ from blade_agent.host.agent_board.task_workspace import (
     prepare_task_workspace,
     reopen_task_workspace,
     task_workspace_is_registered,
-    validate_task_handoff,
 )
 from blade_agent.host.sessions import SessionStatus, is_daemon_backed
 from blade_agent.host.solutions.constants import ELITE_DESIGN_SOLUTION_ID
-from blade_agent.server.bridge import create_socket_bridge, status_room
-from blade_agent.server.search_index_runtime import schedule_search_index_rebuild_async
 
 from ..deps import (
     get_agent_board_store,
@@ -48,7 +47,6 @@ from ..deps import (
     get_sandbox_port_pool,
     get_session_message_queue,
     get_session_service_route_store,
-    get_socketio_server,
 )
 from ..session_message_queue import PAUSE_REASON_USER_STOP
 from ..session_service_routes import current_service_url_from_env
@@ -357,8 +355,8 @@ async def _start_run_background(
     if not session_id:
         raise RuntimeError("执行轮次尚未绑定 Session")
     engine = get_engine()
-    sio = get_socketio_server()
-    bridge = create_socket_bridge(sio, engine, session_id)
+    ticket = new_ticket(session_id)
+    owner = f"board:{run.id}"
 
     async def _run() -> None:
         task_workspace: TaskWorkspace | None = None
@@ -366,115 +364,100 @@ async def _start_run_background(
         failure: Exception | None = None
         interrupted = False
         try:
-            async with engine._chat_capacity(session_id) as capacity_release:
-                store = get_agent_board_store()
-                project = store.get(run.project_id)
-                if project is None:
-                    raise RuntimeError("看板项目不存在")
-                task_workspace = await _load_run_workspace(
-                    run,
-                    runtime=runtime,
-                    project_workspace_path=project.workspace_path,
-                )
-                if task_workspace is None:
-                    if is_daemon_backed(runtime.runtime_type):
-                        task_workspace = TaskWorkspace(
-                            mode="shared_workspace",
-                            workspace_path=project.workspace_path,
-                            serial_reason="daemon_runtime",
-                            project_workspace_path=project.workspace_path,
-                        )
-                    else:
-                        if runtime.host_home is None:
-                            raise RuntimeError("任务运行环境缺少用户目录")
-                        project_root = _resolve_project_root(
-                            project.workspace_path,
-                            runtime.host_home,
-                        )
-                        async with _task_git(runtime) as git:
-                            task_workspace = await prepare_task_workspace(
-                                git=git,
-                                user_home=runtime.host_home,
-                                project_workspace=project_root,
-                                visible_project_workspace=project.workspace_path,
-                                project_id=project.id,
-                                task_id=task.id,
-                            )
-                    updated_run = store.update_task_run_workspace(
-                        run.id,
-                        execution_json=task_workspace.to_json(),
-                    )
-                    if updated_run is None:
-                        raise asyncio.CancelledError
-
-                engine.rebind_session_workspace(session_id)
-                if initialize_solution:
-                    if is_daemon_backed(runtime.runtime_type):
-                        await materialize_daemon_session_assets(
-                            engine,
-                            session_id,
-                            runtime,
-                        )
-                    else:
-                        await engine.run_deferred_solution_init(session_id)
-
-                running = store.mark_task_run_running(run.id)
-                if running is None:
-                    raise asyncio.CancelledError
-                running_task = store.get_task(task.id, task.project_id)
-                if running_task is None:
-                    raise RuntimeError("看板任务不存在")
-                await emit_board_task_changed(
-                    task.project_id,
-                    running_task,
-                    "updated",
-                )
-
-                async def _validate_submit(_arguments, _context):  # noqa: ANN001
-                    assert task_workspace is not None
-                    async with _task_git(runtime) as git:
-                        return await validate_task_handoff(
-                            task_workspace,
-                            git=git,
-                            user_home=runtime.host_home,
-                        )
-
-                message = recovery_message or build_headless_message(
-                    project,
-                    running_task,
-                    comment=run.instruction or None,
-                )
-                chat_result = await engine._chat(
-                    session_id,
-                    message,
-                    _capacity_release=capacity_release,
-                    headless=True,
-                    start_reason="background",
-                    event_handler=bridge,
-                    output_schema=HEADLESS_TASK_OUTPUT_SCHEMA,
-                    submit_result_validator=_validate_submit,
-                )
-                structured_result = chat_result.structured_result or {}
-                handoff_ready = (
-                    chat_result.finish_reason == "terminal_tool"
-                    and chat_result.status == "completed"
-                    and not str(structured_result.get("err_msg") or "").strip()
-                )
-                if not handoff_ready:
-                    failure = RuntimeError(
-                        str(structured_result.get("err_msg") or "").strip()
-                        or "智能体未提交有效结果"
+            store = get_agent_board_store()
+            project = store.get(run.project_id)
+            if project is None:
+                raise RuntimeError("看板项目不存在")
+            task_workspace = await _load_run_workspace(
+                run,
+                runtime=runtime,
+                project_workspace_path=project.workspace_path,
+            )
+            if task_workspace is None:
+                if is_daemon_backed(runtime.runtime_type):
+                    task_workspace = TaskWorkspace(
+                        mode="shared_workspace",
+                        workspace_path=project.workspace_path,
+                        serial_reason="daemon_runtime",
+                        project_workspace_path=project.workspace_path,
                     )
                 else:
+                    if runtime.host_home is None:
+                        raise RuntimeError("任务运行环境缺少用户目录")
+                    project_root = _resolve_project_root(
+                        project.workspace_path,
+                        runtime.host_home,
+                    )
                     async with _task_git(runtime) as git:
-                        task_workspace = await enrich_task_handoff(
-                            task_workspace,
+                        task_workspace = await prepare_task_workspace(
                             git=git,
                             user_home=runtime.host_home,
+                            project_workspace=project_root,
+                            visible_project_workspace=project.workspace_path,
+                            project_id=project.id,
+                            task_id=task.id,
                         )
-                    store.update_task_run_workspace(
-                        run.id,
-                        execution_json=task_workspace.to_json(),
+                updated_run = store.update_task_run_workspace(
+                    run.id,
+                    execution_json=task_workspace.to_json(),
+                )
+                if updated_run is None:
+                    raise asyncio.CancelledError
+
+            engine.rebind_session_workspace(session_id)
+            if initialize_solution:
+                if is_daemon_backed(runtime.runtime_type):
+                    await materialize_daemon_session_assets(
+                        engine,
+                        session_id,
+                        runtime,
+                    )
+                else:
+                    await engine.run_deferred_solution_init(session_id)
+
+            running = store.mark_task_run_running(run.id)
+            if running is None:
+                raise asyncio.CancelledError
+            running_task = store.get_task(task.id, task.project_id)
+            if running_task is None:
+                raise RuntimeError("看板任务不存在")
+            await emit_board_task_changed(
+                task.project_id,
+                running_task,
+                "updated",
+            )
+
+            message = recovery_message or build_headless_message(
+                project,
+                running_task,
+                comment=run.instruction or None,
+            )
+            chat_result = await engine._chat(
+                session_id,
+                message,
+                headless=True,
+                start_reason="background",
+                event_handler=None,
+                output_schema=HEADLESS_TASK_OUTPUT_SCHEMA,
+                run_owner=owner, run_id=ticket.run_id,
+            )
+            structured_result = chat_result.structured_result or {}
+            handoff_ready = (
+                chat_result.finish_reason == "terminal_tool"
+                and chat_result.status == "completed"
+                and not str(structured_result.get("err_msg") or "").strip()
+            )
+            if not handoff_ready:
+                failure = RuntimeError(
+                    str(structured_result.get("err_msg") or "").strip()
+                    or "智能体未提交有效结果"
+                )
+            else:
+                async with _task_git(runtime) as git:
+                    task_workspace = await enrich_task_handoff(
+                        task_workspace,
+                        git=git,
+                        user_home=runtime.host_home,
                     )
         except asyncio.CancelledError:
             interrupted = True
@@ -486,43 +469,24 @@ async def _start_run_background(
                 run.id,
                 session_id,
             )
-            if not bridge.chat_ended:
-                await sio.emit(
-                    "system:error",
-                    {"message": str(exc), "session_id": session_id},
-                    room=session_id,
-                )
-                # This path can fail before Engine emits its terminal event,
-                # so the bridge cannot perform the normal invalidation.  Keep
-                # the same durable-index-before-completion ordering as the
-                # regular chat handler before notifying task subscribers.
-                await schedule_search_index_rebuild_async(session_id)
-                await sio.emit(
-                    "chat:end",
-                    {"session_id": session_id, "status": "failed"},
-                    room=session_id,
-                )
-                await sio.emit(
-                    "chat:end",
-                    {"session_id": session_id, "status": "failed"},
-                    room=status_room(session_id),
-                )
         finally:
             try:
-                get_background_sessions().pop(session_id, None)
+                if get_background_sessions().get(session_id) is asyncio.current_task():
+                    get_background_sessions().pop(session_id, None)
                 current = get_agent_board_store().get_task_run(run.id)
                 if current is None:
                     return
-                if (
-                    interrupted
-                    and current.state != AgentBoardTaskRunState.STOPPING
-                ):
+                if interrupted and current.state != AgentBoardTaskRunState.STOPPING:
+                    await _settle_run(
+                        current, AgentBoardTaskRunState.FAILED,
+                        description="智能体任务已中断", error="服务停止，任务已中断", ticket=ticket,
+                    )
                     return
                 if current.state == AgentBoardTaskRunState.STOPPING:
                     await _settle_run(
                         current,
                         AgentBoardTaskRunState.STOPPED,
-                        description="智能体任务已停止，可能保留部分修改",
+                        description="智能体任务已停止，可能保留部分修改", ticket=ticket,
                     )
                     return
                 if handoff_ready:
@@ -530,14 +494,14 @@ async def _start_run_background(
                         current,
                         workspace=task_workspace,
                         runtime=runtime,
-                        engine=engine,
+                        engine=engine, ticket=ticket,
                     )
                     return
                 await _settle_run(
                     current,
                     AgentBoardTaskRunState.FAILED,
                     description="智能体任务执行失败",
-                    error=str(failure or "智能体任务执行失败"),
+                    error=str(failure or "智能体任务执行失败"), ticket=ticket,
                 )
             finally:
                 if task_workspace is not None and task_workspace.mode == "shared_workspace":
@@ -583,33 +547,34 @@ def _validate_sandbox_project_workspace(
 
 
 async def _settle_run(
-    run: AgentBoardTaskRun,
-    state: AgentBoardTaskRunState,
-    *,
-    description: str,
-    error: str = "",
+    run: AgentBoardTaskRun, state: AgentBoardTaskRunState, *,
+    description: str, error: str = "", ticket: RunTicket | None = None,
+    execution_json: str | None = None,
 ) -> bool:
+    import sqlalchemy as sa
+    from blade_agent.host.db_models import AgentBoardTaskRun as RunRow
+
     store = get_agent_board_store()
-    settled = store.finish_task_run(run.id, state=state, error=error)
-    if settled is None:
+    engine = get_engine()
+    if ticket is None:
+        ticket = await _waiter_ticket(run)
+    ticket = ticket or new_ticket(run.session_id or "")
+    settled_runs = []
+
+    def finish(conn, _owner, _ticket):
+        settled = settle_board_run(conn, run.id, state=state, description=description, error=error)
+        if settled is not None:
+            if execution_json is not None:
+                conn.execute(sa.update(RunRow).where(RunRow.id == run.id).values(execution_json=execution_json))
+            settled_runs.append(settled)
+
+    if not await settle_owned_run(engine, ticket, f"board:{run.id}", finish) or not settled_runs:
         return False
-    kind = {
-        AgentBoardTaskRunState.SUCCEEDED: "run_succeeded",
-        AgentBoardTaskRunState.FAILED: "run_failed",
-        AgentBoardTaskRunState.STOPPED: "stopped",
-    }[state]
-    _record_run_event(
-        settled,
-        kind=kind,
-        description=description,
-        err_msg=error,
-        actor="platform",
-    )
+    settled = settled_runs[0]
     task = store.get_task(settled.task_id, settled.project_id)
     if task is None:
         return True
     await asyncio.to_thread(sync_task_runtime_events, task)
-    _settle_session_status(task, state)
     await emit_board_task_changed(task.project_id, task, "updated")
     asyncio.create_task(
         notify_origin_session(task, exclude_session_id=task.session_id),
@@ -639,6 +604,7 @@ async def _settle_successful_run(
     workspace: TaskWorkspace | None,
     runtime: ProjectRuntime,
     engine,  # noqa: ANN001
+    ticket: RunTicket | None = None,
 ) -> bool:
     """Finish workspace teardown before publishing the task as reviewable."""
     if workspace is not None and runtime.host_home is not None:
@@ -659,7 +625,8 @@ async def _settle_successful_run(
     return await _settle_run(
         run,
         AgentBoardTaskRunState.SUCCEEDED,
-        description="智能体任务执行完成",
+        description="智能体任务执行完成", ticket=ticket,
+        execution_json=workspace.to_json() if workspace is not None else None,
     )
 
 
@@ -747,6 +714,19 @@ def _settle_session_status(
     )
 
 
+async def _waiter_ticket(run: AgentBoardTaskRun) -> RunTicket | None:
+    import sqlalchemy as sa
+
+    def read():
+        with get_engine().runner.db.connect() as conn:
+            row = conn.execute(sa.text(
+                "SELECT session_id,run_id FROM session_run_waiters "
+                "WHERE owner=:owner AND state='waiting'"
+            ), {"owner": f"board:{run.id}"}).first()
+            return RunTicket(row.session_id, row.run_id) if row is not None else None
+    return await asyncio.to_thread(read)
+
+
 async def stop_task_run(
     task: AgentBoardTask,
     *,
@@ -804,18 +784,14 @@ async def stop_task_run(
         await get_session_message_queue().pause_if_active(
             run.session_id, reason=PAUSE_REASON_USER_STOP
         )
-        engine.stop(run.session_id)
+        ticket = await _waiter_ticket(run)
+        if ticket is not None:
+            await engine.runner.stop(ticket)
         background = get_background_sessions().get(run.session_id)
         if background is not None and not background.done():
             background.cancel()
             await asyncio.gather(background, return_exceptions=True)
         await engine.stop_all_background_tasks(run.session_id)
-        session = engine.session_manager.index.get(run.session_id)
-        if session is not None:
-            engine.session_manager.index.update_status(
-                run.session_id,
-                SessionStatus.INTERRUPTED,
-            )
     await _settle_run(
         run,
         AgentBoardTaskRunState.STOPPED,
@@ -994,6 +970,17 @@ async def recover_task_runs(
         has_local_background = (
             background is not None and not background.done()
         )
+        # Startup already interrupted registered waiters. Cover the earlier
+        # business-row/session-created window too; never resume or infer success.
+        if (run.session_id or run.state == AgentBoardTaskRunState.STARTING) and not has_local_background:
+            if await _settle_run(
+                run,
+                (AgentBoardTaskRunState.STOPPED if run.state == AgentBoardTaskRunState.STOPPING
+                 else AgentBoardTaskRunState.FAILED),
+                description="服务重启，智能体任务已中断", error="服务重启，智能体任务已中断",
+            ):
+                reconciled += 1
+            continue
         runtime: ProjectRuntime | None = None
         runtime_available = False
         if (

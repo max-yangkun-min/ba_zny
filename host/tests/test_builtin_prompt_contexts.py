@@ -9,7 +9,7 @@ import pytest
 
 from blade_agent.core.runtime.types import ToolSpec
 from blade_agent.host.network_env import NetworkEnv
-from blade_agent.host.orchestrator.chat import WorkspaceTreeScan
+from blade_agent.host.orchestrator.runtime_services import WorkspaceTreeScan
 from blade_agent.host.orchestrator.prompt import PromptBuilder
 from blade_agent.host.prompting.context_projector import ContextProjector
 from blade_agent.host.prompting.types import (
@@ -88,7 +88,7 @@ async def test_skill_catalog_lifecycle_changed_retained_removed_and_rehydrated(
 ) -> None:
     builder = PromptBuilder()
     projector = ContextProjector()
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     context_builder = ContextBuilder(store)
     first_assembly = await _assemble(
         builder,
@@ -147,7 +147,7 @@ async def test_skill_catalog_lifecycle_changed_retained_removed_and_rehydrated(
     )
     assert removed.projected[0].action == "removed"
 
-    rehydrate_store = JsonlHistoryStore(tmp_path / "rehydrate")
+    rehydrate_store = JsonlHistoryStore(tmp_path / "rehydrate", local_writes=True)
     rehydrate_builder = ContextBuilder(rehydrate_store)
     first = projector.project(
         session_id="session-2",
@@ -191,7 +191,7 @@ async def test_one_change_publishes_only_its_own_atom(tmp_path: Path) -> None:
     """
     builder = PromptBuilder(network_env_getter=lambda: NetworkEnv.OFFLINE)
     projector = ContextProjector()
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     context_builder = ContextBuilder(store)
 
     baseline_kwargs: dict[str, Any] = {
@@ -316,7 +316,7 @@ async def test_tree_scan_failure_retains_instead_of_removing(tmp_path: Path) -> 
     """
     builder = PromptBuilder(network_env_getter=lambda: NetworkEnv.OFFLINE)
     projector = ContextProjector()
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     context_builder = ContextBuilder(store)
 
     first = await _assemble(

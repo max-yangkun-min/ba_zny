@@ -45,12 +45,12 @@ case "${1:-}" in
     .venv/bin/python - <<'PY'
 from pathlib import Path
 
-import blade_agent.core.runtime.loop as core_loop
+import blade_agent.core.runtime.tool_arguments as core_arguments
 import blade_agent.host.execution.local as host_local
 import blade_agent.server.app as server_app
 import blade_agent.services.license_client as license_client
 
-modules = (core_loop, host_local, server_app, license_client)
+modules = (core_arguments, host_local, server_app, license_client)
 for module in modules:
     module_path = Path(module.__file__)
     if module_path.suffix != ".so":

@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 
 from blade_agent.core.events import emit
@@ -38,54 +36,6 @@ class CheckpointHelperMixin:
         # Persistent skill_editor sessions resolve skill_data under the shared
         # user home, so use the sandbox workspace, NOT user_workspace().
         return self.get_session_sandbox(session_id) / "skill_data"
-
-    def _reject_rewind_if_chat_running(self, session_id: str) -> None:
-        """Reject a destructive rewind/restore if a chat turn is still active.
-
-        The running agent still holds the branch tip and keeps appending; a
-        truncate or file restore now would orphan history or get overwritten.
-        The picker disables this while streaming, but another tab / direct API
-        bypasses the UI, so the backend must guard too.
-        """
-        chat_task = self._chat_orchestrator.running_tasks.get(session_id)
-        if chat_task is not None and not chat_task.done():
-            raise ValueError("会话正在进行中，请等待本轮结束后再回溯")
-
-    @contextmanager
-    def _file_checkpoint_operation(self, session_id: str) -> Iterator[None]:
-        """Make a file restore/rewind mutually exclusive with new chat runs."""
-
-        self._reject_rewind_if_chat_running(session_id)
-        preparing_chats = self._chat_orchestrator._chat_entry_operations
-        active = self._chat_orchestrator._file_checkpoint_operations
-        if session_id in preparing_chats:
-            raise ValueError("会话正在进行中，请等待本轮结束后再回溯")
-        if session_id in active:
-            raise ValueError("会话正在执行回溯，请等待操作完成")
-        active.add(session_id)
-        try:
-            yield
-        finally:
-            active.discard(session_id)
-
-    @contextmanager
-    def _chat_operation(self, session_id: str) -> Iterator[None]:
-        """Reserve a session before chat preparation can write history/files."""
-
-        active_files = self._chat_orchestrator._file_checkpoint_operations
-        active_chats = self._chat_orchestrator._chat_entry_operations
-        compaction_state = self._chat_orchestrator._compaction_tasks.get(session_id)
-        if session_id in active_files:
-            raise RuntimeError(f"Session '{session_id}' is restoring a checkpoint")
-        if session_id in active_chats:
-            raise RuntimeError(f"Session '{session_id}' is already running")
-        if compaction_state is not None and not compaction_state.task.done():
-            raise RuntimeError(f"Session '{session_id}' is being compacted")
-        active_chats.add(session_id)
-        try:
-            yield
-        finally:
-            active_chats.discard(session_id)
 
     async def _resnapshot_current_tip(
         self, session_id: str, tip: str | None

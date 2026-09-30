@@ -25,7 +25,7 @@ func TestNormalizeMessagesCleansImagesAndRepairsToolCalls(t *testing.T) {
 	}
 	user := without[0].(map[string]any)
 	parts := user["content"].([]any)
-	if len(parts) != 1 || user["_display_content"] != nil {
+	if len(parts) != 2 || parts[1].(map[string]any)["type"] != "text" || !strings.Contains(parts[1].(map[string]any)["text"].(string), "当前模型不支持图片输入") || user["_display_content"] != nil {
 		t.Fatalf("image leaked to nonvision provider: %+v", user)
 	}
 	assistant := without[1].(map[string]any)

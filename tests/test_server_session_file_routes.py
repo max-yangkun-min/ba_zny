@@ -31,6 +31,9 @@ from auth_test_utils import get_current_auth_harness
 from blade_agent.server.routes._agent_board_runtime_binding import ProjectRuntime
 
 
+pytestmark = pytest.mark.usefixtures("offline_app_runtime")
+
+
 def _auth(user_id: str = "u1") -> dict[str, str]:
     _ensure_user(user_id)
     token = get_current_auth_harness().issue_token(

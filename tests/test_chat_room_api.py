@@ -11,22 +11,35 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
 
 from auth_test_utils import get_current_auth_harness
+from blade_agent.host.runner_port import RunState
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_chat_room_store, get_user_db
+from tests._helpers.chat_room import room_wake_model as room_wake_model
+
+
+pytestmark = pytest.mark.usefixtures("offline_app_runtime")
 
 
 @pytest.fixture
-def client(tmp_path: Path) -> TestClient:
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, room_wake_model) -> TestClient:
     workspace = tmp_path / "workspace"
     skills = tmp_path / "skills"
     workspace.mkdir(exist_ok=True)
     skills.mkdir(exist_ok=True)
-    return TestClient(create_app(workspace=workspace, skills_path=skills))
+    client = TestClient(create_app(workspace=workspace, skills_path=skills))
+    from blade_agent.server.deps import get_engine
+
+    monkeypatch.setattr(
+        get_engine().runner, "state",
+        AsyncMock(side_effect=lambda sid: RunState(sid)),
+    )
+    return client
 
 
 # 邀请要过 ``resolve_member_ids`` 的同组织校验（和看板加成员同一条路），所以测试
@@ -1163,7 +1176,8 @@ def test_member_view_reports_whether_the_agent_is_working(
         session_id="sess_busy",
     )
     monkeypatch.setattr(
-        get_engine(), "_has_running_chat", lambda sid: sid == "sess_busy"
+        get_engine().runner, "state",
+        AsyncMock(side_effect=lambda sid: RunState(sid, "run", "running" if sid == "sess_busy" else "created")),
     )
 
     members = client.get(
@@ -1194,10 +1208,10 @@ def test_busy_check_failure_reads_as_idle(
         session_id="sess_x",
     )
 
-    def boom(_sid: str) -> bool:
+    async def boom(_sid: str) -> RunState:
         raise RuntimeError("engine busy check exploded")
 
-    monkeypatch.setattr(get_engine(), "_has_running_chat", boom)
+    monkeypatch.setattr(get_engine().runner, "state", boom)
 
     members = client.get(
         f"/api/rooms/{room_id}/members", headers=_auth("alice")

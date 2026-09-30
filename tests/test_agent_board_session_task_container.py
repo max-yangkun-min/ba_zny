@@ -5,16 +5,35 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
 from auth_test_utils import get_current_auth_harness
-from blade_agent.host.agent_board.models import AgentBoardTaskStatus
+from blade_agent.host.agent_board.models import AgentBoardTaskRunState, AgentBoardTaskStatus
+from tests._helpers.app_runtime import offline_maintenance as offline_maintenance
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_agent_board_store, get_engine, get_user_db
 from blade_agent.server.routes._agent_board_task_runs import (
     align_container_with_owner,
     stop_container_board_work,
 )
+
+
+pytestmark = pytest.mark.usefixtures("offline_app_runtime")
+
+
+@pytest.fixture
+def local_waiter_schema():
+    """Only queued-task settlement opts into the actual R4 SQLite table."""
+    def prepare(database):
+        with database.begin() as conn:
+            conn.execute(sa.text(
+                "CREATE TABLE IF NOT EXISTS session_run_waiters ("
+                "session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, "
+                "run_id TEXT NOT NULL, owner TEXT NOT NULL, "
+                "state TEXT NOT NULL DEFAULT 'waiting', PRIMARY KEY(session_id,run_id))"
+            ))
+    return prepare
 
 
 def _make_client(tmp_path: Path) -> TestClient:
@@ -189,6 +208,7 @@ def test_container_follows_the_conversation_when_it_changes_directory(
     assert after.json()["workspace_path"] == "/root/合同审阅-二季度"
 
 
+@pytest.mark.usefixtures("offline_maintenance")
 def test_deleting_the_conversation_keeps_its_tasks(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     _new_session("chat-8")
@@ -340,7 +360,7 @@ async def test_container_workspace_is_derived_at_dispatch(tmp_path: Path) -> Non
 
 @pytest.mark.asyncio
 async def test_teardown_stops_a_task_delegated_by_another_task(
-    tmp_path: Path,
+    tmp_path: Path, local_waiter_schema,
 ) -> None:
     """任务派出去的任务，来源会话是那个子任务会话，不是对话本身。
 
@@ -350,6 +370,7 @@ async def test_teardown_stops_a_task_delegated_by_another_task(
     """
     _make_client(tmp_path)
     _new_session("chat-13")
+    local_waiter_schema(get_engine().runner.db)
     store = get_agent_board_store()
     container = store.get_or_create_session_container(
         "chat-13",
@@ -357,7 +378,7 @@ async def test_teardown_stops_a_task_delegated_by_another_task(
         name="合同审阅",
         workspace_path="/root/合同审阅",
     )
-    store.create_task(
+    task = store.create_task(
         container.id,
         title="子任务派出来的任务",
         description="",
@@ -368,9 +389,17 @@ async def test_teardown_stops_a_task_delegated_by_another_task(
         queue_run=True,
     )
 
+    from blade_agent.server.routes._agent_board_task_runs import _waiter_ticket
+    run = store.get_active_task_run(task.id, container.id)
+    assert run is not None and run.session_id is None
+    assert await _waiter_ticket(run) is None
     stopped, failed = await stop_container_board_work(container.id, "chat-13")
 
     assert (stopped, failed) == (1, 0)
+    assert store.get_task_run(run.id).state == AgentBoardTaskRunState.STOPPED
+    assert store.get_task(task.id, container.id).origin_session_id == "some-child-task-session"
+    with get_engine().runner.db.connect() as conn:
+        assert conn.execute(sa.text("SELECT count(*) FROM session_run_waiters")).scalar_one() == 0
 
 
 def test_probe_does_not_create_a_board(tmp_path: Path) -> None:

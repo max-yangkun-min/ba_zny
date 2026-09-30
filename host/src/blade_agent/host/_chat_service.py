@@ -9,13 +9,12 @@ from typing import TYPE_CHECKING, Any
 
 from blade_agent.core.events import EventHandler
 
-from .orchestrator.chat_types import ChatResult
+from .runner_port import RunResult, UNSET
 
 if TYPE_CHECKING:
     from blade_agent.core.protocols.tool_host import ToolApproval
 
     from .knowledge_base import KnowledgeBaseSelection
-    from .topic_assets import TopicAssetSelection
 
     from .engine import Engine
 
@@ -48,10 +47,17 @@ class ChatService:
         start_reason: str = "user",
         app_runtime_note: str | None = None,
         kb_note: KnowledgeBaseSelection | None = None,
-        topic_asset_refs: list[dict[str, str]] | None = None,
-        topic_asset_note: TopicAssetSelection | None = None,
+        topic_asset_refs: Any = UNSET,
+        topic_asset_note: Any = UNSET,
         room_note: str | None = None,
-    ) -> ChatResult:
+        client_request_id: str | None = None,
+        mode_override: str | None = None,
+        whatif: dict[str, Any] | None = None,
+        runtime_env: dict[str, str] | None = None,
+        run_owner: str | None = None,
+        run_id: str | None = None,
+        run_timeout: float | None = None,
+    ) -> RunResult:
         return await self._engine._chat(
             session_id,
             message,
@@ -74,6 +80,9 @@ class ChatService:
             topic_asset_refs=topic_asset_refs,
             topic_asset_note=topic_asset_note,
             room_note=room_note,
+            client_request_id=client_request_id,
+            mode_override=mode_override, whatif=whatif,
+            runtime_env=runtime_env, run_owner=run_owner, run_id=run_id, run_timeout=run_timeout,
         )
 
     def emit_partner_skill_installed(
@@ -83,8 +92,10 @@ class ChatService:
         name: str,
         file_count: int,
     ) -> None:
-        self._engine._chat_orchestrator.emit_partner_skill_installed(
-            session_id,
-            name=name,
-            file_count=file_count,
+        from .orchestrator.chat_history import _emit_and_persist_tool_bridge
+        history = self._engine.session_manager.history_store(session_id)
+        _emit_and_persist_tool_bridge(
+            {"tool_call_id": ""}, [{"action": "installSkill", "payload": {"name": name, "file_count": file_count}}],
+            history_store=history, current_branch_tip_ref=[history.active_branch],
+            session_id=session_id, event_handler=self._engine._event_handler,
         )

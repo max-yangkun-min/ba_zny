@@ -53,6 +53,10 @@ func (s *flakyServer) GetRunSpec(ctx context.Context, lookup serverapi.Lookup) (
 func (s fakeServer) GetRunSpec(context.Context, serverapi.Lookup) (serverapi.RunSpec, error) {
 	return s.spec, nil
 }
+func (s fakeServer) GetExecutionBinding(context.Context, serverapi.Lookup) (serverapi.ExecutionBinding, error) {
+	return serverapi.ExecutionBinding{RuntimeType: s.spec.RuntimeType, DaemonID: s.spec.DaemonID, SandboxAddress: s.spec.SandboxAddress, ContainerID: s.spec.ContainerID}, nil
+}
+func (s fakeServer) SnapshotSkillFiles(context.Context, serverapi.Lookup, *string) error { return nil }
 func (s fakeServer) GetCredential(context.Context, serverapi.Lookup) (serverapi.Credential, error) {
 	return serverapi.Credential{LLMAPIBase: "http://llm"}, nil
 }
@@ -898,7 +902,7 @@ func TestHeadlessFailuresPersistStructuredResult(t *testing.T) {
 		model                Model
 	}{
 		{"max turns", "max_turns", "未通过 submit_result", toolOnlyModel{}},
-		{"runner error", "runner_error", "provider failed", errorModel{}},
+		{"runner error", "runner_error", "服务暂时不可用", errorModel{}},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			ctx := context.Background()

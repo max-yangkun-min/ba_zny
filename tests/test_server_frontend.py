@@ -14,6 +14,9 @@ from blade_agent.server.app import create_app
 from blade_agent.server.routes import frontend_config
 
 
+pytestmark = pytest.mark.usefixtures("offline_app_runtime")
+
+
 def _make_app(tmp_path: Path, monkeypatch) -> TestClient:
     workspace = tmp_path / "workspace"
     skills = tmp_path / "skills"

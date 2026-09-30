@@ -339,6 +339,7 @@ async def test_daemon_session_enrichment_degrades_with_zero_rpc(tmp_path):
     assert rpc_calls == [] and runtime.commands == []
 
 
+@pytest.mark.usefixtures("offline_model_metadata")
 def test_engine_wires_resource_archiver_into_bash_provider(tmp_path):
     from blade_agent.host import Engine, EngineConfig
     from blade_agent.host.tool_host import BashToolProvider

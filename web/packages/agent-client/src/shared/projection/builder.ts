@@ -352,6 +352,22 @@ export class ClientProjectionBuilder {
     this.syntheticCounter = 0
   }
 
+  /** A durable snapshot supersedes only this turn's temporary overlay. */
+  acceptDurableTurn(turn: TurnProjection): void {
+    this.seedSequence(turn.sequence)
+    if (!isConversationTurn(turn)) return
+    const active = this.activeTurns.get(turn.loop_id)
+    if (active?.turnId === turn.turn_id) this.activeTurns.delete(turn.loop_id)
+    this.turnsById.set(turn.turn_id, turn)
+    const latest = this.latestTurns.get(turn.loop_id)
+    // A late annotation for an older turn must not displace a newer live turn.
+    if ((!active || active.turnId === turn.turn_id) &&
+        (!latest || latest.turn_id === turn.turn_id || turn.sequence >= latest.sequence)) {
+      this.latestTurns.set(turn.loop_id, turn)
+      this.lastTurnIds.set(turn.loop_id, turn.turn_id)
+    }
+  }
+
   seedSequence(maxSeq: number): void {
     if (maxSeq > this.seq) {
       this.seq = maxSeq

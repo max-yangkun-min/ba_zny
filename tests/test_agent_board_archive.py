@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -10,6 +12,9 @@ from auth_test_utils import get_current_auth_harness
 from blade_agent.host.agent_board.models import AgentBoardTaskStatus
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_agent_board_store, get_engine, get_user_db
+
+
+pytestmark = pytest.mark.usefixtures("offline_app_runtime")
 
 
 def _ensure_user(user_id: str = "u1", username: str | None = None) -> None:

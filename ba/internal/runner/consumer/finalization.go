@@ -161,11 +161,27 @@ func (f Finalizer) Process(ctx context.Context, sid, runID string) error {
 	if err := f.generateResult(ctx, sid, runID); err != nil {
 		return err
 	}
-	tx, err := f.DB.BeginTx(ctx, nil)
+	conn, err := f.DB.Conn(ctx)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	var tx *sql.Tx
+	var guard *sessions.HistoryGuard
+	defer func() {
+		if tx != nil {
+			tx.Rollback()
+		}
+		// Cancellation can start database/sql's own rollback. Conn.Close waits
+		// for that rollback even when Tx.Rollback already returns ErrTxDone.
+		conn.Close()
+		if guard != nil {
+			guard.Close()
+		}
+	}()
+	tx, err = conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
 	// Only the effects phase locks progress. A slow model must not block normal
 	// run_start/run_end consumption. Lock order matches the consumer.
 	if f.Postgres {
@@ -190,6 +206,18 @@ func (f Finalizer) Process(ctx context.Context, sid, runID string) error {
 			return err
 		}
 	}
+	// Acquire after Submit so no history write re-enters the guard. Never
+	// wait while holding SQL row locks: a busy owner leaves the saved result
+	// for the next attempt. Followup and memory effects share this boundary.
+	guard, err = sessions.TryHistoryGuard(f.Workspace, sid)
+	if errors.Is(err, sessions.ErrHistoryBusy) {
+		return ErrFinalizationDeferred
+	}
+	if err != nil {
+		return err
+	}
+	// ApplyTx revalidates its source under the guard, which remains held until
+	// the effects transaction has committed or finished rollback.
 	if err = f.ApplyTx(ctx, tx, job, output); err != nil {
 		return err
 	}

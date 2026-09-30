@@ -192,6 +192,17 @@ class OperationsAnalyticsStore:
             session.commit()
             return updated.rowcount == 1
 
+    @staticmethod
+    def finish_batch_in_transaction(
+        conn: sa.Connection, batch_id: str, *, status: str,
+        error: str | None = None,
+    ) -> bool:
+        """Keep batch state and waiter state in one database transaction."""
+        result = conn.execute(sa.update(OpsBatch).where(
+            OpsBatch.id == batch_id, OpsBatch.status == "running",
+        ).values(status=status, error=error, finished_at=_iso(_now()), lease_key=None))
+        return result.rowcount == 1
+
     def set_session_count(self, batch_id: str, count: int) -> None:
         with self._sessionmaker() as session:
             session.execute(sa.update(OpsBatch).where(OpsBatch.id == batch_id).values(session_count=max(0, count)))
@@ -283,16 +294,19 @@ class OperationsAnalyticsStore:
             session.commit()
             return int(result.rowcount or 0)
 
-    def ingest_yaml(self, batch_id: str, raw: str, *, source_path: Path | None = None) -> ParsedAnalysis:
+    def ingest_yaml(self, batch_id: str, raw: str, *, source_path: Path | None = None, connection: sa.Connection | None = None) -> ParsedAnalysis:
         parsed = parse_analysis_yaml(raw)
-        with self._sessionmaker() as session:
+        # An externally owned transaction is never committed or rolled back here.
+        session_scope = (sa.orm.Session(bind=connection, join_transaction_mode="rollback_only")
+                         if connection is not None else self._sessionmaker())
+        with session_scope as session:
             batch = session.get(OpsBatch, batch_id)
             if batch is None:
                 raise KeyError(batch_id)
             batch.result_yaml = raw  # retain even when parsing fails
             batch.parse_error = parsed.fatal_error or ("字段类型错误: " + ", ".join(parsed.errors) if parsed.errors else None)
             if parsed.fatal_error:
-                session.commit()
+                session.flush() if connection is not None else session.commit()
                 return parsed
             # A submitted file may be retried. Clear this batch's projection
             # first so the retry is idempotent (other batches remain intact).
@@ -336,7 +350,7 @@ class OperationsAnalyticsStore:
                 ids = item.get("影响会话", [])
                 if isinstance(ids, list):
                     session.add_all(OpsIssueSession(issue_id=issue.id, session_id=str(s)) for s in ids if s)
-            session.commit()
+            session.flush() if connection is not None else session.commit()
         return parsed
 
     @staticmethod

@@ -7,7 +7,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
-from ._engine_compaction import build_compactor_factory
 from .llm import EngineConfig, RuntimeLLMClient
 from .llm.config import detect_backend
 from .llm.model_capabilities import (
@@ -341,19 +340,6 @@ class EngineModelConfigMixin:
             }
             self._provider_baseline_configs = dict(provider_baselines or {})
             self._session_manager.set_default_model(default_model)
-            self._chat_orchestrator.apply_model_config(
-                profile=profile,
-                plan_progress_profile=plan_progress_profile,
-                compactor_factory=build_compactor_factory(
-                    session_manager=self._session_manager,
-                    llm=self._llm,
-                    profile=profile,
-                    compaction_ratio=config.compaction_ratio,
-                    event_handler=self._event_handler,
-                    profile_resolver=self.resolve_model_profile,
-                ),
-            )
-
     def apply_model_config(self, config: EngineConfig) -> None:
         """Apply one validated model configuration without rebuilding the Engine."""
         self.apply_model_configs(

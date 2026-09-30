@@ -104,6 +104,15 @@ func normalizeMessage(original map[string]any, options MessageOptions) (map[stri
 				continue
 			}
 			if !options.SupportsVision {
+				if role == "user" {
+					path := "直接上传的图片"
+					if image, ok := part["image_url"].(map[string]any); ok {
+						if source, ok := image["source_path"].(string); ok && source != "" {
+							path = source
+						}
+					}
+					clean = append(clean, map[string]any{"type": "text", "text": "[图片未发送给模型: " + path + "]\n原因: 当前模型不支持图片输入。图片已保存到工作区路径: " + path})
+				}
 				continue
 			}
 			if typeName != "image_url" || options.ResolveImageURL == nil {

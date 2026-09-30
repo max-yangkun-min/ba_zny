@@ -104,11 +104,12 @@ func BuildContextTurn(entry map[string]any, sequence int, fallbackTurnID func() 
 	if value, ok := display["summary"].(string); ok {
 		displaySummary = stringPtr(value)
 	}
+	durationMS := 0 // Context cards match the Python live/history protocol.
 	turn := &TurnProjection{
 		ID: entryID, Sequence: sequence, TurnID: entryID, LoopID: loopID,
 		Kind: KindContext, Role: RoleSystem, Status: StatusCompleted,
 		Blocks: []ContentBlock{}, ToolCalls: []ToolCallProjection{},
-		DurationMS: nil, ContextKind: stringPtr(contextKind),
+		DurationMS: &durationMS, ContextKind: stringPtr(contextKind),
 		ContextKey: stringPtr(contextKey), ContextName: stringPtr(contextName),
 		ContextOrder: &contextOrder, ContextAction: &action,
 		ContextRevision: stringPtr(contextRevision), ContextContent: contextContent,

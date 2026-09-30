@@ -652,6 +652,9 @@ def _import_session_zip_file(
     session_root = engine.get_session_sandbox(session_id).resolve()
     session_root.mkdir(parents=True, exist_ok=True)
     session_metadata_root = engine.session_manager.blade_meta_dir(session_id)
+    imported_history: bytes | None = None
+    imported_children: dict[str, bytes] = {}
+    imported_assets: dict[str, bytes] = {}
 
     try:
         for member in all_names:
@@ -706,6 +709,22 @@ def _import_session_zip_file(
                 if not blade_rel:
                     continue
                 target = _resolve_import_target(session_metadata_root, blade_rel)
+                if blade_rel.startswith("history/"):
+                    history_rel = blade_rel[len("history/"):]
+                    # Never replace a live sidecar, including one hidden in
+                    # an imported subdirectory. The Go writer owns this lock.
+                    if any(part.startswith(".") and part.endswith(".lock") for part in Path(history_rel).parts):
+                        continue
+                    if history_rel == "session.jsonl":
+                        imported_history = zf.read(member)
+                    elif history_rel.startswith("subagents/") and history_rel.endswith(".jsonl"):
+                        child = history_rel[len("subagents/"):]
+                        if "/" in child or not child.startswith("agent-"):
+                            raise ValueError("Invalid child history path")
+                        imported_children[child] = zf.read(member)
+                    else:
+                        imported_assets[history_rel] = zf.read(member)
+                    continue
             else:
                 workspace_rel = rel
                 if legacy_nested_workspace:
@@ -720,6 +739,11 @@ def _import_session_zip_file(
             target.parent.mkdir(parents=True, exist_ok=True)
             with zf.open(member) as src, open(target, "wb") as dst:
                 shutil.copyfileobj(src, dst)
+        if imported_history is not None:
+            engine.session_manager.import_history(
+                session_id, imported_history,
+                children=imported_children, assets=imported_assets,
+            )
     except Exception as exc:
         raise HTTPException(500, f"解压失败: {exc}") from exc
     finally:

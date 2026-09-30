@@ -10,6 +10,10 @@ from fastapi.testclient import TestClient
 from auth_test_utils import get_current_auth_harness
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_engine, get_user_db
+from tests._helpers.app_runtime import offline_maintenance as offline_maintenance
+
+
+pytestmark = pytest.mark.usefixtures("offline_app_runtime")
 
 
 def _client(tmp_path: Path):
@@ -59,14 +63,12 @@ def test_invites_require_owner_and_same_organization(tmp_path):
         client.get("/api/chat-groups", headers=_auth("v")).json()[0]["member_count"]
         == 3
     )
-    assert (
-        client.post(
-            base + "/members",
-            headers=_auth(),
-            json={"user_ids": ["outsider"], "role": "editor"},
-        ).status_code
-        == 422
+    outsider = client.post(
+        base + "/members",
+        headers=_auth(),
+        json={"user_ids": ["outsider"], "role": "editor"},
     )
+    assert outsider.status_code == 422, outsider.text
     assert (
         client.post(
             base + "/members",
@@ -140,6 +142,7 @@ def test_shared_topic_sessions_remain_private_and_removed_members_lose_context(
     assert client.get(f"/api/sessions/{sid}", headers=_auth("b")).status_code == 200
 
 
+@pytest.mark.usefixtures("offline_maintenance")
 def test_viewer_can_create_own_session_and_topic_delete_preserves_it(tmp_path):
     client = _client(tmp_path)
     group = _topic(client)
@@ -282,6 +285,7 @@ def test_task_input_limits_and_null_semantics():
     }
 
 
+@pytest.mark.usefixtures("offline_maintenance")
 def test_topic_asset_cleanup_failure_keeps_committed_deletion(
     tmp_path, monkeypatch, caplog
 ):
@@ -317,6 +321,7 @@ def test_topic_asset_cleanup_failure_keeps_committed_deletion(
 
 
 @pytest.mark.parametrize("failure_stage", ["session", "computer"])
+@pytest.mark.usefixtures("offline_maintenance")
 def test_topic_session_cleanup_failure_preserves_collaborator_bindings(
     tmp_path, monkeypatch, failure_stage
 ):
@@ -358,6 +363,7 @@ def test_topic_session_cleanup_failure_preserves_collaborator_bindings(
 
 
 @pytest.mark.parametrize("deferred", [False, True], ids=["delete-statement", "commit"])
+@pytest.mark.usefixtures("offline_maintenance")
 def test_topic_database_failure_preserves_assets_and_collaborator_binding(
     tmp_path, deferred
 ):

@@ -147,7 +147,7 @@ func applyHistoryWrite(ctx context.Context, w *sessions.Writer, command Command)
 		}
 		extra["command_id"] = quoted(command.ID)
 		entry.Extra = extra
-		return w.Append(ctx, entry)
+		return w.AppendExternalized(ctx, entry)
 	case "Truncate":
 		return w.TruncateWithCommand(ctx, write.TargetID, command.ID)
 	default:
@@ -182,10 +182,36 @@ func writeTargetPresent(entries []sessions.Entry, write HistoryWrite) bool {
 			return false
 		}
 	}
-	if write.BranchTip == nil {
+	if write.BranchTip == nil && (write.Record.Kind != "post_chat_followup" || write.RunID == "") {
 		return true
 	}
 	history := sessions.HistoryFromEntries(entries)
+	if write.Record.Kind == "post_chat_followup" && write.RunID != "" {
+		// Filter runs before Submit and a busy writer may queue the command.
+		// Only the writer can atomically reject an answer superseded in either
+		// window. Other annotations (e.g. timing) may still target older runs.
+		latest := sessions.ActiveBusinessRun(history)
+		var current string
+		if latest != nil {
+			_ = json.Unmarshal(latest.Extra["run_id"], &current)
+		}
+		if current != write.RunID {
+			return false
+		}
+		var followup struct {
+			AssistantID string `json:"assistant_entry_id"`
+		}
+		_ = json.Unmarshal(write.Record.Extra["data"], &followup)
+		if followup.AssistantID != "" {
+			_, assistant := sessions.LatestRootExchangeIDs(history.ActiveBranchEntries())
+			if assistant != followup.AssistantID {
+				return false
+			}
+		}
+	}
+	if write.BranchTip == nil {
+		return true
+	}
 	if commandBranchExact(write) {
 		return history.ActiveBranch == *write.BranchTip
 	}

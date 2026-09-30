@@ -105,7 +105,13 @@ class EngineReplayMixin:
             "actual_message": user_text,
         }
 
-    async def run_replay_turn(
+    async def run_replay_turn(self, session_id: str, user_message: Any, *, event_handler: EventHandler | None = None) -> dict[str, object] | None:
+        result = await self.runner.maintain_session(session_id, "replay", {"message": user_message})
+        if result.get("interrupted"):
+            return {"_interrupted": True}
+        return result.get("replay_state")
+
+    async def _run_replay_owned(
         self,
         session_id: str,
         user_message: Any,

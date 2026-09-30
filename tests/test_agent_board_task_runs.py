@@ -5,6 +5,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import sqlalchemy as sa
+from unittest.mock import AsyncMock
 
 from blade_agent.host.agent_board import store as agent_board_store_module
 from blade_agent.host.agent_board.models import (
@@ -18,6 +20,20 @@ from blade_agent.host.sessions import SessionStatus
 from blade_agent.server import socketio_daemon
 from blade_agent.server.routes import _agent_board_task_runs as task_run_routes
 from blade_agent.server.routes._agent_board_runtime_binding import ProjectRuntime
+
+
+def _business_runner(store):
+    engine = store._sessionmaker.kw["bind"]
+    with engine.begin() as conn:
+        conn.execute(sa.text("CREATE TABLE IF NOT EXISTS session_run_waiters(session_id TEXT,run_id TEXT,owner TEXT,state TEXT DEFAULT 'waiting',PRIMARY KEY(session_id,run_id))"))
+    return SimpleNamespace(db=engine, stop=AsyncMock())
+
+
+@pytest.fixture(autouse=True)
+def isolated_notifications(monkeypatch):
+    monkeypatch.setattr(task_run_routes, "emit_board_task_changed", AsyncMock())
+    monkeypatch.setattr(task_run_routes, "notify_origin_session", AsyncMock())
+    monkeypatch.setattr(task_run_routes, "sync_task_runtime_events", lambda task: None)
 
 
 async def _runtime_value(runtime: ProjectRuntime) -> ProjectRuntime:
@@ -356,6 +372,7 @@ async def test_session_bound_stop_settles_without_local_background(
     assert task is not None
 
     class FakeEngine:
+        runner = _business_runner(store)
         session_manager = SimpleNamespace(
             index=SimpleNamespace(get=lambda _session_id: None)
         )
@@ -457,6 +474,7 @@ async def test_success_cleans_workspace_before_publishing_review(
     )
 
     class FakeEngine:
+        runner = _business_runner(store)
         @staticmethod
         async def stop_all_background_tasks(_session_id: str) -> None:
             events.append("stop-background")
@@ -509,6 +527,7 @@ async def test_elite_design_success_keeps_its_workspace(
     )
 
     class FakeEngine:
+        runner = _business_runner(store)
         @staticmethod
         async def stop_all_background_tasks(_session_id: str) -> None:
             events.append("stop-background")
@@ -577,7 +596,7 @@ def _fake_run(solution_id: str) -> AgentBoardTaskRun:
 @pytest.mark.parametrize(
     ("session_status", "expected_run_state"),
     [
-        (SessionStatus.COMPLETED, AgentBoardTaskRunState.SUCCEEDED),
+        (SessionStatus.COMPLETED, AgentBoardTaskRunState.FAILED),
         (SessionStatus.FAILED, AgentBoardTaskRunState.FAILED),
     ],
 )
@@ -607,6 +626,7 @@ async def test_recovery_settles_terminal_session_without_repeating_chat(
     resumed: list[int] = []
 
     class FakeEngine:
+        runner = _business_runner(store)
         session_manager = SimpleNamespace(
             index=SimpleNamespace(
                 get=lambda _session_id: SimpleNamespace(status=session_status),
@@ -716,6 +736,7 @@ async def test_recovery_isolates_unavailable_project_runtime(
     resumed: list[int] = []
 
     class FakeEngine:
+        runner = _business_runner(store)
         session_manager = SimpleNamespace(
             index=SimpleNamespace(
                 get=lambda _session_id: SimpleNamespace(
@@ -765,9 +786,10 @@ async def test_recovery_isolates_unavailable_project_runtime(
 
     result = await task_run_routes.recover_task_runs()
 
-    assert result["deferred"] == 1
-    assert result["resumed"] == 1
-    assert resumed == [second_project.id]
+    assert result["deferred"] == 0
+    assert result["resumed"] == 0
+    assert result["reconciled"] == 2
+    assert resumed == []
 
 
 @pytest.mark.asyncio
@@ -912,6 +934,7 @@ async def test_each_execution_generation_gets_a_fresh_session(
             return None
 
     class FakeEngine:
+        runner = _business_runner(store)
         session_manager = FakeSessionManager()
 
         @staticmethod
@@ -1027,24 +1050,23 @@ async def test_shared_workspace_runs_can_overlap(
     events: list[str] = []
 
     class FakeEngine:
+        runner = _business_runner(store)
         @staticmethod
         def rebind_session_workspace(_session_id: str) -> None:
             return None
-
-        @staticmethod
-        def _chat_capacity(_session_id):
-            from contextlib import nullcontext
-            from blade_agent.host.sessions.activity_lease import SessionCapacityError
-            if capacity_exhausted:
-                raise SessionCapacityError(1)
-            return nullcontext(async_no_op)
 
         @staticmethod
         async def _chat(
             session_id: str, *_args: object, **_kwargs: object
         ) -> SimpleNamespace:
             nonlocal active, max_active
+            if capacity_exhausted:
+                from blade_agent.host.sessions.activity_lease import SessionCapacityError
+                raise SessionCapacityError(1)
             assert _kwargs["start_reason"] == "background"
+            assert _kwargs["run_owner"].startswith("board:")
+            assert _kwargs["run_id"]
+            assert _kwargs["event_handler"] is None
             active += 1
             events.append(f"chat:{session_id}")
             max_active = max(max_active, active)
@@ -1076,16 +1098,6 @@ async def test_shared_workspace_runs_can_overlap(
 
     monkeypatch.setattr(task_run_routes, "get_agent_board_store", lambda: store)
     monkeypatch.setattr(task_run_routes, "get_engine", lambda: FakeEngine)
-    monkeypatch.setattr(
-        task_run_routes,
-        "get_socketio_server",
-        lambda: SimpleNamespace(emit=async_no_op),
-    )
-    monkeypatch.setattr(
-        task_run_routes,
-        "create_socket_bridge",
-        lambda _sio, _engine, _session_id: SimpleNamespace(chat_ended=True),
-    )
     background_sessions: dict[str, asyncio.Task] = {}
     monkeypatch.setattr(
         task_run_routes,
@@ -1095,7 +1107,6 @@ async def test_shared_workspace_runs_can_overlap(
     monkeypatch.setattr(
         task_run_routes, "_load_run_workspace", fake_load_run_workspace
     )
-    monkeypatch.setattr(task_run_routes, "_settle_run", async_no_op)
     monkeypatch.setattr(task_run_routes, "_settle_successful_run", async_no_op)
 
     runs = []
@@ -1120,11 +1131,34 @@ async def test_shared_workspace_runs_can_overlap(
     await asyncio.wait_for(asyncio.gather(*background_sessions.values()), timeout=5)
 
     if capacity_exhausted:
-        assert events == []
+        # Runner admission now owns capacity; business preparation can precede
+        # rejection, but every rejected run is failed and cleaned up.
+        assert events.count("prepare") == 2
+        assert not any(event.startswith("chat:") for event in events)
         assert max_active == 0
-        assert all(store.get_task_run(run.id).state != AgentBoardTaskRunState.RUNNING for run in runs)
+        assert all(store.get_task_run(run.id).state == AgentBoardTaskRunState.FAILED for run in runs)
         return
     assert max_active == 2
     for index in range(2):
         session_id = f"parallel-session-{index}"
         assert events.index(f"chat:{session_id}") < events.index(f"bg_stop:{session_id}")
+
+
+@pytest.mark.asyncio
+async def test_starting_business_row_without_waiter_is_failed_not_requeued(tmp_path, monkeypatch):
+    store, project_id, task_id = _task_store(tmp_path)
+    run = store.create_task_run(task_id, project_id)
+    store.claim_task_run(run.id)
+    engine = SimpleNamespace(runner=_business_runner(store))
+    monkeypatch.setattr(task_run_routes, "get_engine", lambda: engine)
+    monkeypatch.setattr(task_run_routes, "get_agent_board_store", lambda: store)
+    monkeypatch.setattr(task_run_routes, "get_background_sessions", lambda: {})
+    monkeypatch.setattr(task_run_routes, "_cleanup_orphan_workspaces", AsyncMock(return_value=0))
+    monkeypatch.setattr(task_run_routes, "_task_run_owned_by_current_service", lambda run: True)
+    restart = AsyncMock()
+    monkeypatch.setattr(task_run_routes, "_start_run_background", restart)
+    result = await task_run_routes.recover_task_runs()
+    assert result["reconciled"] == 1
+    assert result["scheduled"] == result["resumed"] == 0
+    assert store.get_task_run(run.id).state == AgentBoardTaskRunState.FAILED
+    restart.assert_not_called()

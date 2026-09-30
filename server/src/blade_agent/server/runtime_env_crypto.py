@@ -5,6 +5,8 @@ Standard base64(nonce || AES-GCM ciphertext || tag); credentials stay in memory.
 
 import base64
 import json
+import hashlib
+import hmac
 import os
 
 from cryptography.hazmat.primitives import hashes
@@ -33,23 +35,51 @@ def _aad(session_id: str, run_id: str) -> bytes:
     return value.encode()
 
 
-def encrypt_runtime_env(key: bytes, session_id: str, run_id: str, env: dict[str, str]) -> str:
+def derive_daemon_token(key: bytes, container_id: str) -> str:
+    """Match serviceauth.DaemonToken without exposing the shared service key."""
+    if len(key) != 32 or not container_id:
+        raise ValueError("service key and container ID are required")
+    return hmac.new(key, container_id.encode(), hashlib.sha256).hexdigest()
+
+
+def encrypt_runtime_secrets(
+    key: bytes, session_id: str, run_id: str, env: dict[str, str] | None,
+    *, registry_token: str | None = None,
+) -> str:
+    env = {} if env is None else env
     if not isinstance(env, dict) or any(not isinstance(k, str) or not isinstance(v, str)
                                         for k, v in env.items()):
         raise ValueError("invalid runtime environment values")
+    if registry_token is not None and not isinstance(registry_token, str):
+        raise ValueError("invalid registry credential")
+    # One envelope, two separate purposes: registry credentials are never env.
+    payload = {"runtime_env": env, "registry_token": registry_token or ""}
     nonce = os.urandom(12)
-    raw = json.dumps(env, ensure_ascii=False, separators=(",", ":")).encode()
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
     return base64.b64encode(nonce + _cipher(key).encrypt(nonce, raw, _aad(session_id, run_id))).decode()
 
 
-def decrypt_runtime_env(key: bytes, session_id: str, run_id: str, encoded: str) -> dict[str, str]:
+def decrypt_runtime_secrets(
+    key: bytes, session_id: str, run_id: str, encoded: str,
+) -> tuple[dict[str, str], str | None]:
     raw = base64.b64decode(encoded, validate=True)
     if len(raw) < 28:
-        raise ValueError("invalid encrypted runtime environment")
-    env = json.loads(_cipher(key).decrypt(raw[:12], raw[12:], _aad(session_id, run_id)))
-    if env is None:
-        return {}
+        raise ValueError("invalid encrypted runtime credentials")
+    payload = json.loads(_cipher(key).decrypt(raw[:12], raw[12:], _aad(session_id, run_id)))
+    if not isinstance(payload, dict) or set(payload) != {"runtime_env", "registry_token"}:
+        raise ValueError("invalid runtime credentials")
+    env, token = payload["runtime_env"], payload["registry_token"]
     if not isinstance(env, dict) or any(not isinstance(k, str) or not isinstance(v, str)
                                         for k, v in env.items()):
         raise ValueError("invalid runtime environment values")
-    return env
+    if not isinstance(token, str):
+        raise ValueError("invalid registry credential")
+    return env, token or None
+
+
+def encrypt_runtime_env(key: bytes, session_id: str, run_id: str, env: dict[str, str]) -> str:
+    return encrypt_runtime_secrets(key, session_id, run_id, env)
+
+
+def decrypt_runtime_env(key: bytes, session_id: str, run_id: str, encoded: str) -> dict[str, str]:
+    return decrypt_runtime_secrets(key, session_id, run_id, encoded)[0]

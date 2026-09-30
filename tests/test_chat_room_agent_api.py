@@ -8,7 +8,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,10 +18,14 @@ from fastapi.testclient import TestClient
 from auth_test_utils import get_current_auth_harness
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_chat_room_store, get_user_db
+from tests._helpers.chat_room import room_wake_model as room_wake_model
+
+
+pytestmark = pytest.mark.usefixtures("offline_app_runtime")
 
 
 @pytest.fixture
-def client(tmp_path: Path) -> TestClient:
+def client(tmp_path: Path, room_wake_model) -> TestClient:
     workspace = tmp_path / "workspace"
     skills = tmp_path / "skills"
     workspace.mkdir(exist_ok=True)
@@ -52,6 +58,38 @@ def _room_with_agent(owner: str = "alice", session_id: str = "sess_agent"):
         session_id=session_id,
     )
     return room.id, agent.id
+
+
+@pytest.mark.parametrize("answer,should_engage", [("YES", True), ("NO", False)])
+def test_room_notification_uses_model_wake_decision(
+    client: TestClient, room_wake_model, monkeypatch, answer, should_engage,
+) -> None:
+    from blade_agent.server import chat_room_agents
+
+    room_id, agent_id = _room_with_agent()
+    store = get_chat_room_store()
+    human = store.find_user_member(room_id, "alice")
+    assert human is not None
+    message = store.append_message(room_id=room_id, author_member_id=human.id, text="需要核对发票")
+    room_wake_model.answer = answer
+    engage = AsyncMock()
+    monkeypatch.setattr(chat_room_agents, "_engage", engage)
+
+    async def notify_and_drain():
+        await chat_room_agents.notify_room_agents(room_id, message)
+        tasks = [task for task in asyncio.all_tasks() if task.get_name().startswith("room-agent:")]
+        assert len(tasks) == 1
+        await asyncio.gather(*tasks)
+
+    asyncio.run(notify_and_drain())
+    assert len(room_wake_model.requests) == 1
+    messages = room_wake_model.requests[0]["messages"]
+    assert [message["role"] for message in messages] == ["system", "user"]
+    assert "需要核对发票" in messages[-1]["content"]
+    assert "小财" in messages[-1]["content"]
+    assert engage.await_count == int(should_engage)
+    if should_engage:
+        assert engage.call_args.args[2].id == agent_id
 
 
 def test_agent_reads_without_knowing_the_room(client: TestClient) -> None:

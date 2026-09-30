@@ -10,14 +10,12 @@ from typing import Any
 
 import socketio
 
-from blade_agent.host.sessions import LegacySessionLayoutError, SessionStatus, is_daemon_backed
-from blade_agent.server.bridge import SocketBridge, shared_viewer_room, status_room
+from blade_agent.host.sessions import LegacySessionLayoutError
+from blade_agent.server.bridge import shared_viewer_room, status_room
 from blade_agent.server.deps import (
     get_background_sessions,
     get_engine,
-    get_session_runtime_index,
 )
-from blade_agent.server.search_index_runtime import schedule_search_index_rebuild_async
 
 log = logging.getLogger(__name__)
 
@@ -110,19 +108,6 @@ async def run_gis_analysis_chat_background(
     if session is None:
         bg.pop(session_id, None)
         return
-    runtime_binding = get_session_runtime_index().get(session_id)
-
-    bridge = SocketBridge(
-        sio,
-        session_id,
-        is_session_shared=lambda sid: bool(
-            (shared_session := engine.get_session(sid)) and shared_session.shared
-        ),
-        workspace_watchable_resolver=lambda _session_id: (
-            runtime_binding is None or not is_daemon_backed(runtime_binding.runtime_type)
-        ),
-    )
-
     async def _emit_workspace_files_changed() -> None:
         payload = {"session_id": session_id}
         await sio.emit("workspace:files_changed", payload, room=session_id)
@@ -133,8 +118,7 @@ async def run_gis_analysis_chat_background(
                 room=shared_viewer_room(session_id),
             )
 
-    pending_title: dict[str, Any] | None = None
-    pending_memory: dict[str, Any] | None = None
+    observed_terminal = False
     try:
         scenario_workspace = engine.get_session_sandbox(session_id)
         try:
@@ -178,27 +162,14 @@ async def run_gis_analysis_chat_background(
             session_id,
             user_message,
             askuser_answer=None,
-            event_handler=bridge,
             registry_token=reg_token,
         )
-        pending_title = engine.take_pending_session_title(session_id)
-        pending_memory = engine.take_pending_memory_extraction(session_id)
+        observed_terminal = True
     except asyncio.CancelledError:
-        engine.stop(session_id)
-        if not bridge.chat_ended:
-            engine.session_manager.index.update_status(session_id, SessionStatus.INTERRUPTED)
-            chat_end_payload = {"session_id": session_id, "status": "interrupted"}
-            await schedule_search_index_rebuild_async(session_id)
-            await sio.emit("chat:end", chat_end_payload, room=session_id)
-            await sio.emit("chat:end", chat_end_payload, room=status_room(session_id))
-            current_session = engine.get_session(session_id)
-            if current_session is not None and current_session.shared:
-                await sio.emit("chat:end", chat_end_payload, room=shared_viewer_room(session_id))
+        # This task only observes the runner. Disconnect/shutdown must not stop it.
         raise
     except LegacySessionLayoutError:
         log.warning("legacy session layout rejected for session %s", session_id)
-        if bridge.chat_ended:
-            return
         await sio.emit(
             "chat:error",
             {
@@ -208,40 +179,17 @@ async def run_gis_analysis_chat_background(
             },
             room=session_id,
         )
-        chat_end_payload = {"session_id": session_id, "status": "failed"}
-        await schedule_search_index_rebuild_async(session_id)
-        await sio.emit("chat:end", chat_end_payload, room=session_id)
-        await sio.emit("chat:end", chat_end_payload, room=status_room(session_id))
-        current_session = engine.get_session(session_id)
-        if current_session is not None and current_session.shared:
-            await sio.emit("chat:end", chat_end_payload, room=shared_viewer_room(session_id))
-    except Exception as e:
+    except Exception as exc:
         log.exception("GIS 态势分析 engine.chat 失败 session=%s", session_id)
-        if bridge.chat_ended:
-            return
         await sio.emit(
             "system:error",
-            {"message": str(e), "session_id": session_id},
+            {"message": str(exc), "session_id": session_id},
             room=session_id,
         )
-        chat_end_payload = {"session_id": session_id, "status": "failed"}
-        await schedule_search_index_rebuild_async(session_id)
-        await sio.emit("chat:end", chat_end_payload, room=session_id)
-        await sio.emit("chat:end", chat_end_payload, room=status_room(session_id))
-        current_session = engine.get_session(session_id)
-        if current_session is not None and current_session.shared:
-            await sio.emit("chat:end", chat_end_payload, room=shared_viewer_room(session_id))
     finally:
         try:
-            await engine.finalize_pending_session_title(session_id, pending_title)
-        except Exception:
-            log.exception(
-                "session title generation failed for session %s",
-                session_id,
-            )
-        try:
-            await engine.finalize_pending_memory_extraction(session_id, pending_memory)
-        except Exception:
-            log.exception("memory extraction failed for session %s", session_id)
-        await engine.release_session_runtime_after_chat(session_id)
-        bg.pop(session_id, None)
+            if observed_terminal:
+                await engine.release_session_runtime_after_chat(session_id)
+        finally:
+            if bg.get(session_id) is asyncio.current_task():
+                bg.pop(session_id, None)

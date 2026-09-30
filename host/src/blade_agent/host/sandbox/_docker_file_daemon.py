@@ -6,6 +6,9 @@ import asyncio
 import importlib
 import io
 import json
+import os
+import struct
+import uuid
 import logging
 import sys
 import tarfile
@@ -15,13 +18,14 @@ from typing import TYPE_CHECKING
 
 from blade_agent.core.protocols.execution import LsEntry
 
-from ._docker_threads import docker_to_thread
+from ._docker_threads import docker_to_thread, sandbox_support_to_thread
 from ._daemon_client import SandboxDaemonClient, SandboxDaemonError
 from ._docker_stats import (
     docker_operation_source,
     record_docker_client_call,
 )
-from .container_spec import CONTAINER_AGENT_HOME
+from .container_spec import CONTAINER_AGENT_HOME, RUNNER_DAEMON_PORT
+from ..sessions.runtime_index import SandboxExecutionBinding
 from .docker_utils import shell_quote
 
 if TYPE_CHECKING:
@@ -45,6 +49,78 @@ DAEMON_READY_TTL_SECONDS = 30.0
 
 class DockerFileDaemonMixin:
     """File API plus the optional sandbox daemon fast path."""
+
+    def _needs_runner_daemon_port_rebuild(self, container: object, sandbox_type: str = "default") -> bool:
+        if sandbox_type != "default" or self._daemon_token_resolver is None:
+            return False
+        bindings = (container.attrs.get("HostConfig") or {}).get("PortBindings") or {}
+        return f"{RUNNER_DAEMON_PORT}/tcp" not in bindings
+
+    async def get_runner_binding(self) -> SandboxExecutionBinding:
+        if self._daemon_token_resolver is None:
+            raise SandboxDaemonError("sandbox execution credentials are unavailable")
+        container = await self._ensure_container("default")
+        # This refreshes Docker state and authenticates even for a cached provider.
+        await self._ensure_daemon_started(container)
+        return self._runner_binding(container)
+
+    async def read_runner_binding(self) -> SandboxExecutionBinding:
+        """Validate the current endpoint without waking or rebuilding a sandbox."""
+        from ._docker_persistent import persistent_container_lock
+        from .port_lifecycle_lock import user_port_lifecycle_lock
+        async with (persistent_container_lock(self._user_id),
+                    user_port_lifecycle_lock(self._port_lock_root, self._user_id)):
+            client = await _to_thread(self._get_client)
+            cached = self._containers.get("default")
+            identity = self._build_container_name("default") if self._is_persistent else (cached.id if cached else "")
+            if not identity:
+                raise SandboxDaemonError("sandbox execution binding is not prepared")
+            try:
+                container = await _to_thread(client.containers.get, identity)
+                await _to_thread(container.reload)
+            except Exception as error:
+                raise SandboxDaemonError("sandbox execution container is unavailable") from error
+            if container.status != "running":
+                raise SandboxDaemonError("sandbox execution container is not running")
+            await self._ping_runner_daemon(container)
+            return self._runner_binding(container)
+
+    def _runner_binding(self, container: object) -> SandboxExecutionBinding:
+        container_id = container.id
+        if not container_id:
+            raise SandboxDaemonError("sandbox container identity is unavailable")
+        mapping = ((container.attrs.get("NetworkSettings") or {}).get("Ports") or {}).get(
+            f"{RUNNER_DAEMON_PORT}/tcp"
+        ) or []
+        if not mapping or not mapping[0].get("HostPort"):
+            # Running legacy containers are never force-killed to publish a port.
+            raise SandboxDaemonError("sandbox execution port is unavailable; stop the old container before retrying")
+        host = os.environ.get("BLADE_BROWSERD_PROXY_HOST") or mapping[0].get("HostIp") or "127.0.0.1"
+        if ":" in host:
+            host = f"[{host}]"
+        return SandboxExecutionBinding(f"{host}:{int(mapping[0]['HostPort'])}", container_id)
+
+    async def _ping_runner_daemon(self, container: object) -> None:
+        if self._daemon_token_resolver is None:
+            raise SandboxDaemonError("sandbox execution credentials are unavailable")
+        binding = self._runner_binding(container)
+        host, port = binding.sandbox_address.rsplit(":", 1)
+        token = await sandbox_support_to_thread(self._daemon_token_resolver, binding.container_id)
+        async with asyncio.timeout(1.0):
+            reader, writer = await asyncio.open_connection(host.strip("[]"), int(port))
+            try:
+                request_id = uuid.uuid4().hex
+                writer.write((json.dumps({"id": request_id, "token": token, "method": "ping"}) + "\n").encode())
+                await writer.drain()
+                size = struct.unpack(">I", await reader.readexactly(4))[0]
+                if size > 65536:
+                    raise SandboxDaemonError("invalid sandbox execution response")
+                reply = json.loads(await reader.readexactly(size))
+                if reply.get("id") != request_id or not reply.get("ok"):
+                    raise SandboxDaemonError("sandbox execution authentication failed")
+            finally:
+                writer.close()
+                await writer.wait_closed()
 
     async def read_file(self, path: str) -> str:
         container = await self._ensure_container("default")
@@ -455,6 +531,23 @@ class DockerFileDaemonMixin:
         log_path = self._container_daemon_log_path(container_id)
         pid_path = self._container_daemon_pid_path(container_id)
         lock_path = self._container_daemon_lock_path(container_id)
+        environment = None
+        tcp_option = ""
+        runner_daemon = self._daemon_token_resolver is not None and (
+            (getattr(container, "labels", None) or {}).get("blade.sandbox_type", "default") == "default"
+        )
+        if runner_daemon:
+            token = await sandbox_support_to_thread(self._daemon_token_resolver, container_id)
+            environment = {"BLADE_SANDBOX_DAEMON_TOKEN": token}
+            tcp_option = f"--tcp 0.0.0.0:{RUNNER_DAEMON_PORT} "
+        # Probe failure is not proof of death. A live runner daemon may own
+        # another session's command. Never signal it from request preparation.
+        live_pid_action = (
+            "if tr '\\0' ' ' < /proc/\"$old_pid\"/cmdline 2>/dev/null | "
+            "grep -F '/usr/local/bin/blade daemon ' >/dev/null; then exit 75; fi; "
+            if runner_daemon else
+            "kill \"$old_pid\" 2>/dev/null || true; sleep 0.2; kill -9 \"$old_pid\" 2>/dev/null || true; "
+        )
         command = (
             f"mkdir -p {shell_quote(self._container_daemon_run_root)} && "
             "locked= && "
@@ -469,41 +562,59 @@ class DockerFileDaemonMixin:
             "locked=1; "
             "fi && "
             f"trap 'rmdir {shell_quote(lock_path)} 2>/dev/null || true' EXIT; "
-            "if [ -s "
-            f"{shell_quote(pid_path)}"
-            " ]; then "
+            f"if [ -s {shell_quote(pid_path)} ]; then "
             f"old_pid=$(cat {shell_quote(pid_path)} 2>/dev/null || true); "
             "if [ -n \"$old_pid\" ] && kill -0 \"$old_pid\" 2>/dev/null; then "
-            "kill \"$old_pid\" 2>/dev/null || true; "
-            "sleep 0.2; "
-            "kill -9 \"$old_pid\" 2>/dev/null || true; "
-            "fi; "
-            "fi && "
+            f"{live_pid_action}"
+            "fi; fi && "
             f"rm -f {shell_quote(sock_path)} {shell_quote(pid_path)} && "
             "(nohup /usr/local/bin/blade daemon "
-            f"--sock {shell_quote(sock_path)} "
+            f"--sock {shell_quote(sock_path)} {tcp_option}"
             f"--workspace {shell_quote(CONTAINER_AGENT_HOME)} "
             f"--home {shell_quote(CONTAINER_AGENT_HOME)} "
             f">{shell_quote(log_path)} 2>&1 </dev/null & "
             f"echo $! > {shell_quote(pid_path)})"
         )
         result = await _to_thread(
-            container.exec_run,
-            cmd=["sh", "-lc", command],
-            workdir=CONTAINER_AGENT_HOME,
+            container.exec_run, cmd=["sh", "-lc", command], workdir=CONTAINER_AGENT_HOME,
+            **({"environment": environment} if environment is not None else {}),
         )
         exit_code = getattr(result, "exit_code", None)
         if exit_code not in (0, None):
-            output = getattr(result, "output", b"")
             record_docker_client_call("daemon.start.exit_nonzero")
-            raise SandboxDaemonError(
-                f"start sandbox daemon failed: exit_code={exit_code} output={output!r}"
-            )
+            raise SandboxDaemonError(f"start sandbox daemon failed: exit_code={exit_code}")
         record_docker_client_call("daemon.start.ok")
 
     async def _ensure_daemon_started(
         self, container: docker.models.containers.Container
     ) -> None:
+        runner_daemon = self._daemon_token_resolver is not None and (
+            (getattr(container, "labels", None) or {}).get("blade.sandbox_type", "default") == "default"
+        )
+        if runner_daemon:
+            await _to_thread(container.reload)
+            try:
+                await self._ping_runner_daemon(container)
+                return  # Another worker's daemon/run remains untouched.
+            except (OSError, TimeoutError, SandboxDaemonError, asyncio.IncompleteReadError):
+                pass
+            # Do not kill a live daemon just because its TCP route is unavailable.
+            probe = self._new_daemon_client(container.id)
+            try:
+                await asyncio.wait_for(probe.ping(), timeout=1.0)
+            except (OSError, TimeoutError, SandboxDaemonError, asyncio.IncompleteReadError):
+                await self._start_daemon_process(container)
+                for attempt in range(20):
+                    try:
+                        await self._ping_runner_daemon(container)
+                        return
+                    except (OSError, TimeoutError, SandboxDaemonError, asyncio.IncompleteReadError):
+                        if attempt == 19:
+                            raise SandboxDaemonError("sandbox execution daemon did not become ready") from None
+                        await asyncio.sleep(0.1)
+            finally:
+                await probe.close()
+            raise SandboxDaemonError("live sandbox daemon execution channel is unavailable")
         if not self._config.daemon_enabled:
             return
         container_id = container.id or container.short_id or ""

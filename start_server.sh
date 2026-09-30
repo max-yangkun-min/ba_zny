@@ -99,14 +99,6 @@ trap 'handle_signal 129' HUP
 # asynchronous pipeline in its own process group; disabling it before the
 # supervisor loop keeps Ctrl-C directed to this script's foreground sleep.
 set -m
-echo "blade-agent: starting uvicorn on 127.0.0.1:$internal_port" >&2
-uv run "${ENV_FILE_ARGS[@]}" uvicorn blade_agent.server.app:create_app \
-  --factory \
-  --host 127.0.0.1 \
-  --port "$internal_port" \
-  --backlog 2048 &
-python_pid=$!
-
 echo "blade-agent: starting Go gateway on 0.0.0.0:$public_port" >&2
 go run -tags blade_dev ./ba/cmd/ba serve \
   --listen "0.0.0.0:$public_port" \
@@ -115,10 +107,32 @@ go run -tags blade_dev ./ba/cmd/ba serve \
   --runner-metrics-url "$BLADE_RUNNER_METRICS_URLS" &
 go_pid=$!
 
+echo "blade-agent: starting uvicorn on 127.0.0.1:$internal_port" >&2
+uv run "${ENV_FILE_ARGS[@]}" uvicorn blade_agent.server.app:create_app \
+  --factory \
+  --host 127.0.0.1 \
+  --port "$internal_port" \
+  --backlog 2048 &
+python_pid=$!
+
+# Python startup prepares runner schema through this existing internal service.
+for attempt in {1..120}; do
+  if (exec 3<>/dev/tcp/127.0.0.1/18021) 2>/dev/null; then
+    exec 3>&- 3<&-
+    break
+  fi
+  if ! kill -0 "$go_pid" 2>/dev/null || [[ "$attempt" == 120 ]]; then
+    echo "blade-agent: internal Go service did not become ready" >&2
+    stop_children
+    exit 1
+  fi
+  sleep 0.5
+done
+
 echo "blade-agent: starting runner on 127.0.0.1:18122" >&2
 # The runner resolves WORKSPACE_PATH with the gateway's config loader.
 go run ./ba/cmd/runner \
-  --server-url "http://127.0.0.1:$public_port" &
+  --server-url "http://127.0.0.1:$internal_port" &
 runner_pid=$!
 set +m
 

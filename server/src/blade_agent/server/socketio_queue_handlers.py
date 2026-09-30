@@ -12,6 +12,8 @@ from typing import Any
 
 import socketio
 
+from blade_agent.host.runner_port import RunTicket
+
 from blade_agent.server.deps import get_session_message_queue
 from blade_agent.server.session_message_queue import QueueConflict, QueueSnapshot
 from blade_agent.server.socket_session_route_proxy import (
@@ -53,24 +55,29 @@ def register_queue_handlers(
 
     queue_service = get_session_message_queue()
 
-    def _session_has_active_run(session_id: str) -> bool:
-        """这个会话是否有一轮正在跑的任务。
-
-        ``get_background_sessions`` 覆盖 socket 层发起的运行；引擎侧的
-        ``has_running_chat`` 覆盖内部通知等直接调用 ``engine.chat`` 的运行——
-        少了后者，通知会在"看起来空闲"时被当成普通排队消息，抢跑失败并暂停队列。
-        """
-        task = socketio_handlers.get_background_sessions().get(session_id)
-        if task is not None and not task.done():
-            return True
-        try:
-            engine = socketio_handlers.get_engine()
-        except Exception:
-            return False
-        checker = getattr(engine, "has_running_chat", None)
-        return bool(checker(session_id)) if callable(checker) else False
+    async def _session_has_active_run(session_id: str) -> bool:
+        # Background tasks are only observers; cross-worker runner state is
+        # authoritative even after this process loses its local observer.
+        engine = socketio_handlers.get_engine()
+        return await engine.has_running_chat(session_id)
 
     queue_service.set_run_active_resolver(_session_has_active_run)
+
+    async def _run_id(session_id: str) -> str | None:
+        state = await socketio_handlers.get_engine().runner.state(session_id)
+        return state.run_id if state.running else None
+
+    async def _send_input(session_id: str, run_id: str, item_id: str, content: str) -> None:
+        await socketio_handlers.get_engine().runner.append_input(
+            RunTicket(session_id, run_id), content, command_id=item_id,
+        )
+
+    async def _reconcile_receipts(session_id: str) -> None:
+        await socketio_handlers.get_engine().runner.client.request(
+            "maintenance/consume-session", {"session_id": session_id},
+        )
+
+    queue_service.set_runner_delivery(_run_id, _send_input, _reconcile_receipts)
 
     async def _broadcast(snapshot: QueueSnapshot) -> None:
         # 只发 owner 房间：等待消息是用户自己的草稿，共享查看者不该看到。

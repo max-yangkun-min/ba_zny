@@ -5,16 +5,47 @@ import time
 from pathlib import Path
 from threading import Event
 from unittest.mock import AsyncMock, patch
+from types import SimpleNamespace
+
+import pytest
 
 from fastapi.testclient import TestClient
 
 from blade_agent.host.engine import Engine
 from blade_agent.host.network_env import NetworkEnv, NetworkEnvMonitor
-from blade_agent.host.orchestrator import ChatOrchestrator
 from blade_agent.host.sessions import SessionIndex, SessionStatus
 from blade_agent.server import app as app_module
 from blade_agent.server.app import create_app
+from blade_agent.server import deps
+from blade_agent.server.runner_lifecycle import RunnerLifecycle
 from blade_agent.server.session_service_routes import SessionServiceRouteStore
+
+
+@pytest.fixture(autouse=True)
+def offline_runner_boundary(monkeypatch):
+    """Health tests drive the real ASGI lifecycle with isolated runner I/O.
+
+    Runner recovery/claims are tested by runner_lifecycle tests. These tests
+    assert application readiness and shutdown without requiring Redis or ba.
+    """
+    async def offline_network_start(monitor):
+        monitor._env = NetworkEnv.CHINA
+        monitor._startup_env = NetworkEnv.CHINA
+
+    monkeypatch.setattr(NetworkEnvMonitor, "start", offline_network_start)
+    monkeypatch.setattr(Engine, "reap_sandbox_orphans", AsyncMock())
+    monkeypatch.setattr(app_module, "run_sandbox_preflight", lambda *args: SimpleNamespace(image="offline", docker_version="offline"))
+    monkeypatch.setattr(Engine, "warmup_tokenizer_assets", lambda self: {"model": "offline"})
+    transport = SimpleNamespace(aclose=AsyncMock())
+    client = SimpleNamespace(close=AsyncMock())
+    adapter = SimpleNamespace(client=client)
+    monkeypatch.setattr(deps, "get_runner_redis", lambda: transport)
+    monkeypatch.setattr(deps, "get_runner_adapter", lambda: adapter)
+    prepare, close = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(RunnerLifecycle, "prepare", prepare)
+    monkeypatch.setattr(RunnerLifecycle, "start", lambda self: None)
+    monkeypatch.setattr(RunnerLifecycle, "close", close)
+    yield SimpleNamespace(prepare=prepare, close=close, transport=transport, client=client)
 
 
 def _make_client(tmp_path: Path) -> TestClient:
@@ -160,7 +191,7 @@ def test_lifespan_initializes_network_before_agent_board_recovery(
     assert order[:2] == ["network", "recovery"]
 
 
-def test_lifespan_recovers_only_stale_running_chats_owned_by_this_node(
+def test_lifespan_preserves_runner_owned_chats_across_server_restart(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
@@ -184,23 +215,41 @@ def test_lifespan_recovers_only_stale_running_chats_owned_by_this_node(
         Engine, "warmup_tokenizer_assets", return_value={"model": "test"}
     ):
         with TestClient(app):
-            assert index.get("local-running").status is SessionStatus.INTERRUPTED  # type: ignore[union-attr]
+            assert index.get("local-running").status is SessionStatus.RUNNING  # type: ignore[union-attr]
             assert index.get("remote-running").status is SessionStatus.RUNNING  # type: ignore[union-attr]
             assert index.get("local-waiting").status is SessionStatus.WAITING_FOR_INPUT  # type: ignore[union-attr]
 
 
-def test_lifespan_waits_for_active_chat_shutdown(tmp_path: Path) -> None:
-    with (
-        patch.object(
-            ChatOrchestrator,
-            "stop_all_and_wait",
-            new_callable=AsyncMock,
-        ) as stop_all,
-        patch.object(
-            Engine, "warmup_tokenizer_assets", return_value={"model": "test"}
-        ),
-    ):
-        with _make_client(tmp_path):
-            pass
+def test_lifespan_waits_for_observer_shutdown_without_stopping_run(
+    tmp_path: Path, monkeypatch, offline_runner_boundary,
+) -> None:
+    cancelled, cleanup_finished = Event(), Event()
+    observers = {}
+    original_shutdown = app_module._shutdown_active_chats
+    stop = AsyncMock(side_effect=AssertionError("shutdown must not stop a run"))
 
-    stop_all.assert_awaited_once_with()
+    async def observer():
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+            await asyncio.sleep(0)
+            cleanup_finished.set()
+
+    async def shutdown(engine):
+        observers["active-session"] = asyncio.create_task(observer())
+        await asyncio.sleep(0)
+        await original_shutdown(SimpleNamespace(stop_session=stop))
+        assert observers["active-session"].done()
+
+    monkeypatch.setattr(app_module, "get_background_sessions", lambda: observers)
+    monkeypatch.setattr(app_module, "_shutdown_active_chats", shutdown)
+    with patch.object(Engine, "warmup_tokenizer_assets", return_value={"model": "test"}):
+        with _make_client(tmp_path):
+            offline_runner_boundary.prepare.assert_awaited_once()
+
+    assert cancelled.is_set() and cleanup_finished.is_set()
+    stop.assert_not_awaited()
+    offline_runner_boundary.close.assert_awaited_once()
+    offline_runner_boundary.client.close.assert_awaited_once()
+    offline_runner_boundary.transport.aclose.assert_awaited_once()

@@ -9,23 +9,12 @@ from __future__ import annotations
 import asyncio
 import os
 import time
-from dataclasses import replace
 
 import pytest
 
-from blade_agent.core.runtime.loop import agent_loop
-from blade_agent.core.runtime.types import LLMRequestConfig, ToolResult
 from blade_agent.host.sessions.manager import SessionManager
 from blade_agent.host.sessions.channel_context import ChannelContext
 from blade_agent.server import deps
-from _core_loop_helpers import (
-    _EventRecorder,
-    _FakeLLM,
-    _ToolCaller,
-    _context,
-    _tool_call,
-    wait_until,
-)
 from blade_agent.server.session_message_queue import (
     PAUSE_REASON_RUN_UNKNOWN,
     PAUSE_REASON_SERVER_RESTART,
@@ -36,6 +25,13 @@ from blade_agent.server.session_message_queue import (
     clear_active_chat_run,
     register_active_chat_run,
 )
+
+async def wait_until(predicate, timeout=2.0):
+    async with asyncio.timeout(timeout):
+        while not predicate():
+            await asyncio.sleep(0.01)
+    return True
+
 
 SESSION = "session01"
 
@@ -117,6 +113,10 @@ async def test_cancelled_queue_item_clears_its_request_context(
     store: SessionMessageQueueStore, tmp_path,
 ) -> None:
     manager = SessionManager(tmp_path / "workspace")
+    # These tests exercise channel-context persistence, not the history transport.
+    manager.set_history_writer(lambda sid, operation, payload: {
+        "record": {**payload["write"]["record"], "log_seq": 1},
+    })
     manager.create_session(SESSION, "飞书会话")
     manager.write_channel_context(SESSION, "request-1", channel_context("飞书会话"))
     service = SessionMessageQueueService(store, request_context=deps._SessionRequestContext(manager))
@@ -130,6 +130,10 @@ async def test_channel_queue_item_cannot_be_delivered_into_another_run(
     store: SessionMessageQueueStore, tmp_path,
 ) -> None:
     manager = SessionManager(tmp_path / "workspace")
+    # These tests exercise channel-context persistence, not the history transport.
+    manager.set_history_writer(lambda sid, operation, payload: {
+        "record": {**payload["write"]["record"], "log_seq": 1},
+    })
     manager.create_session(SESSION, "飞书会话")
     manager.write_channel_context(SESSION, "channel-request", channel_context("飞书会话"))
     service = SessionMessageQueueService(store, request_context=deps._SessionRequestContext(manager))
@@ -151,6 +155,10 @@ async def test_queued_channel_context_survives_prewrite_expiry(
     store: SessionMessageQueueStore, tmp_path,
 ) -> None:
     manager = SessionManager(tmp_path / "workspace")
+    # These tests exercise channel-context persistence, not the history transport.
+    manager.set_history_writer(lambda sid, operation, payload: {
+        "record": {**payload["write"]["record"], "log_seq": 1},
+    })
     manager.create_session(SESSION, "飞书会话")
     manager.write_channel_context(SESSION, "channel-request", channel_context("飞书群前文"))
     service = SessionMessageQueueService(store, request_context=deps._SessionRequestContext(manager))
@@ -598,62 +606,62 @@ async def test_delete_session_queue_removes_messages_and_pause(
 
 
 @pytest.mark.asyncio
-async def test_agent_loop_receives_supplement_but_not_queued_message() -> None:
-    """补充通道与普通队列在真实 agent loop 里的边界。
+async def test_runner_receives_only_selected_supplement_with_durable_command_id(service, store):
+    await service.enqueue(SESSION, "普通排队", dispatch=False)
+    selected = await service.enqueue(SESSION, "补充", dispatch=False)
+    item = selected.items[-1]
+    sent = []
 
-    Q4/Q6：运行中的接收点只拿走"立即补充"的条目，普通等待消息必须留给调度器——
-    否则"排队执行"会在当前这一轮里被偷偷消费掉。
-    """
-    queue_service = deps.get_session_message_queue()
-    await queue_service.enqueue(SESSION, "普通排队", dispatch=False)
-    queue_service.store.enqueue_supplement(SESSION, "看板任务已完成")
+    async def run_id(sid):
+        return "run_A"
 
-    register_active_chat_run(SESSION, "run_A")
-    try:
-        recorder = _EventRecorder()
-        llm = _FakeLLM(
-            [
-                {
-                    "role": "assistant",
-                    "content": "",
-                    "tool_calls": [_tool_call("Echo", {"text": "hello"})],
-                },
-                {"role": "assistant", "content": "已完成"},
-            ]
-        )
-        context = replace(
-            _context(recorder),
-            session_id=SESSION,
-            drain_pending_user_messages=lambda: deps.drain_pending_user_messages(SESSION),
-        )
+    async def send(sid, rid, command_id, text):
+        sent.append((sid, rid, command_id, text))
 
-        result = await agent_loop(
-            llm=llm,
-            llm_config=LLMRequestConfig(model="test-model"),
-            system_prompt="system prompt",
-            history=[{"role": "user", "content": "执行任务"}],
-            tool_specs=[{"type": "function", "function": {"name": "Echo"}}],
-            call_tool=_ToolCaller(
-                lambda _name, arguments: ToolResult(output=arguments["text"])
-            ),
-            resolve_tool_name=lambda name: name,
-            context=context,
-            on_entry=lambda entry: f"entry-{entry['role']}",
-            event_handler=recorder,
-        )
-    finally:
-        clear_active_chat_run(SESSION, "run_A")
+    service.set_runner_delivery(run_id, send)
+    await service.deliver(SESSION, item.id, expected_version=item.version)
+    assert sent == [(SESSION, "run_A", item.id, "补充")]
+    assert _contents(store.snapshot(SESSION)) == [("普通排队", "pending"), ("补充", "delivering")]
+    assert store.item(SESSION, item.id).target_run_id == "run_A"
+    # Redis acceptance never marks the message consumed; only log receipt does.
+    assert store.item(SESSION, item.id).status == "delivering"
 
-    assert result.output == "已完成"
-    supplemented = [
-        event for event in recorder.events if event.type == "user:message"
-    ]
-    assert [event.payload["display_content"] for event in supplemented] == [
-        "看板任务已完成"
-    ]
-    second_call = llm.complete_calls[1]
-    assert any("看板任务已完成" in str(m.get("content", "")) for m in second_call)
 
-    # 补充被消费，普通等待消息仍在队列里等它自己那一轮。
-    snapshot = queue_service.snapshot(SESSION)
-    assert _contents(snapshot) == [("普通排队", "pending")]
+@pytest.mark.asyncio
+async def test_restart_preserves_delivery_to_a_surviving_runner(service, store):
+    snapshot = await service.enqueue(SESSION, "补充", dispatch=False)
+    item = snapshot.items[0]
+    store.deliver(SESSION, item.id, expected_version=item.version, target_run_id="run_A")
+
+    async def active(sid):
+        return True
+
+    service.set_run_active_resolver(active)
+    await service.recover_after_restart(service_url=None)
+    assert store.item(SESSION, item.id).status == "delivering"
+    assert not store.snapshot(SESSION).paused
+
+
+@pytest.mark.asyncio
+async def test_terminal_reconciles_runner_receipt_before_releasing_delivery(service, store):
+    snapshot = await service.enqueue(SESSION, "补充", dispatch=False)
+    item = snapshot.items[0]
+    store.deliver(SESSION, item.id, expected_version=item.version, target_run_id="run_A")
+    calls = []
+
+    async def run_id(sid):
+        return "run_A"
+
+    async def send(*args):
+        raise AssertionError("already delivered")
+
+    async def reconcile(sid):
+        calls.append("receipt")
+        assert store.item(sid, item.id).status == "delivering"
+        store.consume_supplements(sid, "run_A")
+
+    service.set_runner_delivery(run_id, send, reconcile)
+    await service.on_run_finished(SESSION, run_id="run_A", status="completed")
+    assert calls == ["receipt"]
+    assert store.item(SESSION, item.id).status == "consumed"
+    assert store.snapshot(SESSION).items == []

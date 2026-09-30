@@ -26,7 +26,7 @@ def hub(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.asyncio
 async def test_json_write_forwards_body_token_and_status(hub: None) -> None:
-    with respx.mock(assert_all_called=True) as mock:
+    with respx.mock(using="httpx", assert_all_called=True) as mock:
         route = mock.post(f"{_HUB}/api/kb").respond(201, json={"id": 7, "name": "a"})
         resp = await reg._proxy_json_write(
             "POST", "kb", registry_token="tok", json_body={"name": "a"}
@@ -39,7 +39,7 @@ async def test_json_write_forwards_body_token_and_status(hub: None) -> None:
 
 @pytest.mark.asyncio
 async def test_delete_passes_204_through_without_json_parsing(hub: None) -> None:
-    with respx.mock(assert_all_called=True) as mock:
+    with respx.mock(using="httpx", assert_all_called=True) as mock:
         mock.delete(f"{_HUB}/api/kb/3").respond(204)
         resp = await reg._proxy_json_write("DELETE", "kb/3", registry_token="tok")
     assert resp.status_code == 204
@@ -49,7 +49,7 @@ async def test_delete_passes_204_through_without_json_parsing(hub: None) -> None
 @pytest.mark.asyncio
 async def test_upstream_conflict_status_is_preserved(hub: None) -> None:
     # publish 状态机不符时 bh 回 409，前端要拿到原状态码提示，不能坍成 502。
-    with respx.mock(assert_all_called=True) as mock:
+    with respx.mock(using="httpx", assert_all_called=True) as mock:
         mock.post(f"{_HUB}/api/kb/3/publish").respond(409, text="wrong state")
         with pytest.raises(HTTPException) as exc:
             await reg._proxy_json_write("POST", "kb/3/publish", registry_token="tok")
@@ -59,7 +59,7 @@ async def test_upstream_conflict_status_is_preserved(hub: None) -> None:
 @pytest.mark.asyncio
 async def test_upstream_json_detail_is_unwrapped(hub: None) -> None:
     # bh 的错误体是 {"detail": 人话}，要拆出来给用户，不能把整串 JSON 当文案。
-    with respx.mock(assert_all_called=True) as mock:
+    with respx.mock(using="httpx", assert_all_called=True) as mock:
         mock.post(f"{_HUB}/api/kb").respond(409, json={"detail": "已有同名知识库: 产品手册"})
         with pytest.raises(HTTPException) as exc:
             await reg._proxy_json_write("POST", "kb", registry_token="tok", json_body={})

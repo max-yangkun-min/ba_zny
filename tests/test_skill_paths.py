@@ -13,6 +13,7 @@ from blade_agent.host.skills.source_paths import resolve_skill_source_paths
 from blade_agent.host.skills.use_service import SkillAmbiguousError, SkillUseService
 from tests._helpers import make_skill_disk_path
 from tests._helpers.fake_sandbox import fake_runtime_provider
+from tests._helpers.history import bind_offline_history
 
 
 def _write_session_skill(skill_root: Path, skill_id: str, tools_py: str) -> Path:
@@ -53,6 +54,7 @@ async def test_use_skill_reads_session_manager_skill_root(tmp_path: Path) -> Non
     builtin_root.mkdir(parents=True, exist_ok=True)
 
     manager = SessionManager(sessions_root)
+    bind_offline_history(manager)
     session_id = "session-skill-root"
     manager.create_session(session_id, "skill root")
     user_workspace = manager.user_workspace(session_id)
@@ -101,6 +103,7 @@ async def test_run_skill_tool_injects_session_local_skill_state_dir(tmp_path: Pa
     builtin_root.mkdir(parents=True, exist_ok=True)
 
     manager = SessionManager(sessions_root)
+    bind_offline_history(manager)
     session_id = "session-skill-state"
     manager.create_session(session_id, "skill state")
     user_workspace = manager.user_workspace(session_id)
@@ -147,6 +150,7 @@ async def test_skill_use_falls_back_to_compact_skill_name(tmp_path: Path) -> Non
     builtin_root.mkdir(parents=True, exist_ok=True)
 
     manager = SessionManager(sessions_root)
+    bind_offline_history(manager)
     session_id = "session-spaced-skill-name"
     manager.create_session(session_id, "spaced skill name")
     user_workspace = manager.user_workspace(session_id)
@@ -183,6 +187,7 @@ async def test_skill_use_falls_back_to_compact_alias_when_request_has_no_spaces(
     builtin_root.mkdir(parents=True, exist_ok=True)
 
     manager = SessionManager(sessions_root)
+    bind_offline_history(manager)
     session_id = "session-missing-space-skill-name"
     manager.create_session(session_id, "missing space skill name")
     user_workspace = manager.user_workspace(session_id)
@@ -206,6 +211,7 @@ async def test_skill_name_compact_fallback_prefers_session_before_registry_exact
     _write_session_skill(builtin_root, "PPT创作", "")
 
     manager = SessionManager(sessions_root)
+    bind_offline_history(manager)
     session_id = "session-compact-before-registry"
     manager.create_session(session_id, "compact before registry")
     user_workspace = manager.user_workspace(session_id)
@@ -229,6 +235,7 @@ async def test_skill_name_compact_fallback_supports_default_org_shorthand(
     _write_session_skill(builtin_root, "default/PPT创作", "")
 
     manager = SessionManager(sessions_root)
+    bind_offline_history(manager)
     session_id = "session-default-org-shorthand"
     manager.create_session(session_id, "default org shorthand")
     user_workspace = manager.user_workspace(session_id)
@@ -247,6 +254,7 @@ async def test_skill_name_compact_fallback_rejects_ambiguous_matches(tmp_path: P
     builtin_root.mkdir(parents=True, exist_ok=True)
 
     manager = SessionManager(sessions_root)
+    bind_offline_history(manager)
     session_id = "session-ambiguous-spaced-skill-name"
     manager.create_session(session_id, "ambiguous spaced skill name")
     user_workspace = manager.user_workspace(session_id)

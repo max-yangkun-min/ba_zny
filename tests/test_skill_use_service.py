@@ -411,9 +411,32 @@ async def test_use_skill_fallback_keeps_captured_registry_token(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from types import SimpleNamespace
+    import httpx
+    from blade_agent.host.skills import registry as registry_module
+
     registry = SkillRegistry((), registry_url="https://skills.example")
     current_token = {"value": "request-token"}
     captured_tokens: list[tuple[str, str | None]] = []
+    tree_requests = []
+
+    def tree_content(request):
+        identity = (request.method, str(request.url), request.headers.get("authorization"))
+        tree_requests.append(identity)
+        assert identity == ("GET", "https://skills.example/api/skills/org/demo", None)
+        content = (tmp_path / ".agents" / "skills" / "org" / "demo" / "SKILL.md").read_text(encoding="utf-8")
+        return httpx.Response(200, json={"content": content})
+
+    def get_tree_content(url, **kwargs):
+        # Skill tree lookup is separate from the resolve/search stubs below.
+        # Keep the real request/response parser, with no socket transport.
+        settings = {name: kwargs.pop(name) for name in ("verify", "timeout") if name in kwargs}
+        with httpx.Client(transport=httpx.MockTransport(tree_content), trust_env=False, **settings) as client:
+            return client.get(url, **kwargs)
+
+    isolated_httpx = SimpleNamespace(**vars(httpx))
+    isolated_httpx.get = get_tree_content
+    monkeypatch.setattr(registry_module, "httpx", isolated_httpx)
 
     async def mutate(_session_id: str, operation):  # noqa: ANN001
         current_token["value"] = "overlapping-request-token"
@@ -454,6 +477,8 @@ async def test_use_skill_fallback_keeps_captured_registry_token(
     payload = await service.use_skill("s1", "missing")
 
     assert payload["skill_id"] == "org/demo"
+    assert "body" in payload["content"]
+    assert tree_requests == [("GET", "https://skills.example/api/skills/org/demo", None)]
     assert captured_tokens == [
         ("resolve:missing", "request-token"),
         ("search", "request-token"),

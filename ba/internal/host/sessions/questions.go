@@ -200,8 +200,10 @@ func PendingQuestions(history History) []PendingQuestion {
 					break
 				}
 			}
-			if !found {
-				loopName, _ := source["name"].(string)
+			loopName, _ := source["name"].(string)
+			// A known Go child excluded by its branch/ended fence is not a
+			// pre-switch child. Do not resurrect it through the legacy fallback.
+			if !found && started[loopName] == "" {
 				questions = append(questions, PendingQuestion{ToolCallID: id, LoopName: loopName,
 					Pause: rootPause, Legacy: true, Sequence: waiting.LogSeq})
 			}

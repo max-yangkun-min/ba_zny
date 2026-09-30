@@ -127,6 +127,9 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 		events.finishError(runErr, reason, failedPersisted)
 
 	}()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if spec.CompactionRatio <= 0 || spec.CompactionRatio >= 1 {
 		return "", ErrSkipped
 	}
@@ -267,7 +270,7 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 			return "", stateErr
 		}
 		failureReason = fmt.Sprintf("摘要生成失败（第 %d 次），稍后会自动重试", failures)
-		slog.Warn("compaction summary failed", "session_id", sessionID, "compaction_id", id, "failures", failures, "error", cause)
+		slog.Warn("compaction summary failed", "session_id", sessionID, "compaction_id", id, "failures", failures, "error_type", fmt.Sprintf("%T", cause))
 		if failures >= 3 && trigger == "forced_retry" {
 			tip, fallbackErr := commitTruncationFallback(ctx, branchTip, id, trigger, startedAt, started,
 				before, startID, endID, failures, spec.Provider.SupportsVision, archive, writer, statePath)
@@ -285,10 +288,16 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 	if err != nil {
 		return "", err
 	}
+	headers := make(map[string]string, len(credential.LLMHeaders)+3)
+	for key, value := range credential.LLMHeaders {
+		headers[key] = value
+	}
+	headers["X-Session-ID"], headers["X-Eval-Session-ID"], headers["X-Eval-Call-Role"] = sessionID, sessionID, "compaction"
 	for attempts := 0; attempts < 3; attempts++ {
 		answer, err := model.Complete(ctx, llm.Request{URL: credential.LLMAPIBase, APIKey: credential.LLMAPIKey,
-			Model: spec.Provider.Model, Messages: summaryMessages, Headers: credential.LLMHeaders, ExtraBody: credential.LLMExtraBody,
-			ThinkingParams: spec.Provider.ThinkingParams}, nil)
+			Model: spec.Provider.Model, Messages: summaryMessages, Headers: headers, ExtraBody: credential.LLMExtraBody,
+			MaxTokens: spec.Provider.MaxTokens, Temperature: spec.Provider.Temperature, TopP: spec.Provider.TopP,
+			StreamUsage: spec.Provider.SupportsStreamUsage, ThinkingParams: spec.Provider.ThinkingParams}, nil)
 		if err != nil {
 			return summaryFailed(err)
 		}
@@ -343,7 +352,13 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 	message, _ := json.Marshal(map[string]any{"role": "user", "content": content})
 	record := sessions.Entry{Kind: "compaction", ID: "compact-" + id, ParentID: branchTip,
 		LoopName: "root", Message: message, Extra: map[string]json.RawMessage{"data": data}}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if err := archive.commit(); err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	if err := resetFailureCount(statePath); err != nil {
@@ -359,7 +374,15 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 
 func commitInlineArchive(ctx context.Context, branchTip, id, trigger, startedAt string,
 	started time.Time, before, after int, archive *archivePlan, writer Writer, statePath string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		archive.discard()
+		return "", err
+	}
 	if err := archive.commit(); err != nil {
+		archive.discard()
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
 		archive.discard()
 		return "", err
 	}

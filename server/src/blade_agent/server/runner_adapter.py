@@ -1,0 +1,115 @@
+"""Server transport injected into the host's public chat facade."""
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+import json
+import uuid
+from typing import Any
+
+from blade_agent.host._engine_helpers import extract_message_text
+from blade_agent.host.runner_port import RunnerRequest, RunResult, RunState, RunTicket, UNSET
+
+from .runner_client import RunnerInternalClient
+from .runner_dispatch import ChatInput, observe_compaction_end, observe_run_end, observe_run_start, stop_run, submit_run, wait_run_end, _ADD_COMMAND
+
+
+class RunnerAdapter:
+    def __init__(self, engine: Any, redis: Any, client: RunnerInternalClient, db: Any) -> None:
+        self.engine, self.redis, self.client, self.db = engine, redis, client, db
+
+    def history_path(self, session_id: str) -> Path:
+        return self.engine.session_manager.history_dir(session_id) / "session.jsonl"
+
+    async def submit(self, request: RunnerRequest, *, owner: str | None = None) -> RunTicket:
+        return await self._submit(request, owner=owner)
+
+    async def _submit(self, request: RunnerRequest, *, owner: str | None = None,
+                      expected_admission_log_seq: int | None = None) -> RunTicket:
+        data = ChatInput.model_validate(request.input)
+        # Preserve the public known-busy rejection before registering an owner
+        # or delivering work. The runner still owns the final lock admission.
+        state = await self.state(request.session_id, branch_tip=data.branch_tip, include_pending=True)
+        if state.running or state.busy or state.maintenance_run_id:
+            from fastapi import HTTPException
+            raise HTTPException(409, "会话正在执行其他操作，请稍后重试")
+        if state.pending_child_question is not None and data.start_reason != "ask-user-resume":
+            answer_source = data.display_message if data.display_message is not None else data.message
+            answer_text = extract_message_text(answer_source).strip() if answer_source is not None else ""
+            if not answer_text:
+                raise ValueError("请先回答子智能体等待确认的问题")
+            return await self.answer(request, {
+                "tool_call_id": state.pending_child_question["tool_call_id"],
+                "custom": {"0": answer_text}, "answer": answer_text,
+            }, owner=owner)
+        admission_version = (state.admission_log_seq if expected_admission_log_seq is None
+                             else expected_admission_log_seq)
+        if owner is not None:
+            from .runner_lifecycle import submit_waited_run
+            return await submit_waited_run(
+                self.db, self.engine, self.redis, session_id=request.session_id,
+                user_id=request.user_id, owner=owner, input=data,
+                runtime_env=request.runtime_env, run_id=request.run_id,
+                registry_token=request.registry_bearer, expected_admission_log_seq=admission_version,
+            )
+        return await submit_run(
+            self.engine, self.redis, session_id=request.session_id, user_id=request.user_id,
+            input=data, runtime_env=request.runtime_env, run_id=request.run_id,
+            registry_token=request.registry_bearer, expected_admission_log_seq=admission_version,
+        )
+
+    async def observe_start(self, ticket: RunTicket) -> RunState | RunResult:
+        return await observe_run_start(ticket, self.history_path(ticket.session_id))
+
+    async def observe_end(self, ticket: RunTicket, *, timeout: float | None = None) -> RunResult:
+        return await observe_run_end(ticket, self.history_path(ticket.session_id), timeout=timeout)
+
+    async def wait_end(self, ticket: RunTicket, *, timeout: float | None = None) -> RunResult:
+        return await wait_run_end(self.redis, ticket, self.history_path(ticket.session_id), timeout=timeout)
+
+    async def answer(self, request: RunnerRequest, answer: dict[str, Any], *, owner: str | None = None) -> RunTicket:
+        # The answer operation owns both its history append and deduplicated delivery.
+        result = await self.client.request("answer", {
+            "session_id": request.session_id, "user_id": request.user_id,
+            "answer": answer, "run_id": request.run_id or "",
+        })
+        if request.run_id and result["run_id"] != request.run_id:
+            from fastapi import HTTPException
+            raise HTTPException(409, "该问题已处理，请刷新对话后继续")
+        data = dict(request.input)
+        data["start_reason"] = "ask-user-resume"
+        data["branch_tip"] = result["branch_tip"]
+        return await self._submit(replace(request, input=data, run_id=result["run_id"]), owner=owner,
+                                  expected_admission_log_seq=int(result["admission_log_seq"]))
+
+    async def state(self, session_id: str, *, branch_tip: str | None = None, include_pending: bool = False) -> RunState:
+        payload: dict[str, Any] = {"session_id": session_id}
+        if branch_tip is not None:
+            payload["branch_tip"] = branch_tip
+        if include_pending:
+            payload["include_pending"] = True
+        result = await self.client.request("state", payload)
+        return RunState(session_id, str(result.get("run_id") or ""),
+                        str(result.get("status") or "created"), int(result.get("log_seq") or 0),
+                        str(result.get("maintenance_run_id") or ""), bool(result.get("busy")),
+                        int(result.get("admission_log_seq") or 0),
+                        result.get("pending_child_question"))
+
+    async def stop(self, ticket: RunTicket) -> None:
+        if ticket.run_id == "replay":
+            await self.client.request("history/replay-stop", {"session_id": ticket.session_id}, timeout=None)
+            return
+        await stop_run(self.redis, ticket)
+
+    async def append_input(self, ticket: RunTicket, message: Any, *, command_id: str | None = None, topic_asset_refs: Any = UNSET) -> None:
+        payload: dict[str, Any] = {"run_id": ticket.run_id, "message": message}
+        if topic_asset_refs is not UNSET:
+            raise ValueError("主题资产引用必须作为新消息发送，不能改为立即补充")
+        command = {"id": command_id or uuid.uuid4().hex, "kind": "AppendInput", "payload": payload}
+        await self.redis.eval(_ADD_COMMAND, 1, f"sess:{{{ticket.session_id}}}:cmd", json.dumps(command, ensure_ascii=False))
+
+    async def maintain_session(self, session_id: str, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return await self.client.request("history/" + operation, {"session_id": session_id, **payload}, timeout=None)
+
+    async def observe_compaction(self, ticket: RunTicket) -> dict[str, Any]:
+        return await observe_compaction_end(ticket, self.history_path(ticket.session_id))

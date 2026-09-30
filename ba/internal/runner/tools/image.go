@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
@@ -29,4 +30,17 @@ func (d *Dispatcher) readImage(path, _ string, data []byte) loop.ToolResult {
 			"original_width": asset.OriginalWidth, "original_height": asset.OriginalHeight,
 		}}},
 	}
+}
+
+// ReadInputAttachment uses the same bound execution and live cwd as tools.
+// The caller owns image normalization; this boundary never reads host paths.
+func (d *Dispatcher) ReadInputAttachment(ctx context.Context, path string) ([]byte, error) {
+	const limit = 10 * 1024 * 1024
+	data, err := d.execution.ReadFile(ctx, d.resolvePath(path), limit+1)
+	if err != nil {
+		return nil, err
+	}
+	// At most limit+1 bytes lets the shared preparer retain its explicit
+	// oversized-image note without reading or storing an oversized original.
+	return data, nil
 }

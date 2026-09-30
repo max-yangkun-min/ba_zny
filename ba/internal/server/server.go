@@ -39,7 +39,11 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/userprefs"
 	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
 	"github.com/blade-hq/blade-agent/ba/internal/metrics"
+	"github.com/blade-hq/blade-agent/ba/internal/runner"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
 	"github.com/blade-hq/blade-agent/ba/internal/visits"
+	"github.com/redis/go-redis/v9"
 )
 
 type notFound struct {
@@ -1247,7 +1251,38 @@ func Run(args []string) error {
 	} else {
 		defer visitsService.Close()
 	}
-	internalHandler := loopbackMCPHandler(sessionmcp.Handler())
+	serviceKey, err := serviceauth.LoadOrCreate(configuration.Workspace)
+	if err != nil {
+		return fmt.Errorf("runner service key: %w", err)
+	}
+	redisURL := os.Getenv("BLADE_RUNNER_REDIS_URL")
+	if redisURL == "" {
+		return errors.New("BLADE_RUNNER_REDIS_URL is required")
+	}
+	redisOptions, err := redis.ParseURL(redisURL)
+	if err != nil {
+		return errors.New("invalid runner Redis configuration")
+	}
+	runnerQueue := runner.NewRedisClient(*redisOptions)
+	defer runnerQueue.Client.Close()
+	runnerWrites := runner.HistoryWrites{Workspace: configuration.Workspace, Queue: runnerQueue}
+	runnerConsumer := WithRunnerQueueSettlement(NewRunnerConsumer(database, configuration.Workspace, driver == sessions.PostgreSQL))
+	runnerMux := http.NewServeMux()
+	runnerQuery, err := serverapi.New(authBaseURL, serviceKey)
+	if err != nil {
+		return fmt.Errorf("runner finalization query: %w", err)
+	}
+	maintenanceQuery := routedRunnerMaintenance{DB: database, Postgres: driver == sessions.PostgreSQL, Fallback: authBaseURL, Key: serviceKey}
+	RegisterRunnerHistoryHandlers(runnerMux, runnerWrites, runnerConsumer, maintenanceQuery)
+	RegisterRunnerReplayHandlers(runnerMux, runnerWrites, maintenanceQuery, runnerConsumer)
+	RegisterRunnerLogHandlers(runnerMux, configuration.Workspace)
+	runnerFinalizer := NewRunnerFinalizerWithQuery(runnerConsumer, runnerWrites, runnerQuery)
+	RegisterRunnerMaintenanceHandlers(runnerMux, runnerConsumer, runnerWrites, runnerFinalizer)
+	registerRunnerStateHandler(runnerMux, configuration.Workspace, database, driver == sessions.PostgreSQL)
+	internalMux := http.NewServeMux()
+	internalMux.Handle("/api/internal/session-mcp/", sessionmcp.Handler())
+	internalMux.Handle("/api/internal/runner/", runnerServiceAuth(serviceKey, runnerMux))
+	internalHandler := loopbackMCPHandler(internalMux)
 	publicHandler := accesslog.Middleware(metrics.Middleware(markBackend(gatewayCORS(
 		visits.Gateway(
 			visitsService,
@@ -1266,7 +1301,7 @@ func Run(args []string) error {
 		// which layer answers it. Placing it inside the router would leave
 		// forwarded requests invisible on the Go side.
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasPrefix(r.URL.Path, "/api/internal/session-mcp/") {
+			if strings.HasPrefix(r.URL.Path, "/api/internal/session-mcp/") || strings.HasPrefix(r.URL.Path, "/api/internal/runner/") {
 				internalHandler.ServeHTTP(w, r)
 				return
 			}

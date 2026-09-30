@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from blade_agent.server import runner_finalization as finalization
+from blade_agent.host.agent_board.models import AgentBoardProject
 from blade_agent.host.memory import should_start_memory_review
 
 
@@ -46,6 +47,44 @@ async def test_followup_uses_frozen_daemon_plan_and_source_conversation(monkeypa
     assert result["data"]["user_entry_id"] == "user"
     assert result["records"][0]["data"]["assistant_entry_id"] == "assistant"
     assert result["records"][0]["data"]["console_cwd"] == "/work"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_project", [False, True], ids=["without-project", "with-project"])
+async def test_finalization_project_wire_matches_go_fixture(monkeypatch, has_project):
+    from blade_agent.server import deps
+
+    project = AgentBoardProject(
+        id=42, user_id="u", name="", description="", workspace_path="/work",
+        create_mode="blank", status="running", created_at="", updated_at="",
+    )
+    event_thread = threading.get_ident()
+
+    def get_project(sid):
+        assert sid == "s" and threading.get_ident() != event_thread
+        return project if has_project else None
+
+    monkeypatch.setattr(deps, "get_agent_board_store_optional", lambda: SimpleNamespace(get_by_session=get_project))
+
+    async def followup(*args, **kwargs):
+        assert kwargs.get("needs_project_title", False) is has_project
+        return {"title": "会话标题", "project_title": "项目标题", "feedback_eligible": True}
+
+    monkeypatch.setattr(finalization, "generate_conversation_followup", followup)
+    engine = fixture_engine()
+    engine.get_session("s").solution_id = "app-dev"
+    source = job()
+    source["entries"][1]["id"] = "r1-assistant"
+    result = await finalization.generate_finalization(engine, source)
+    # The Go finalizer consumes these same Python-produced data shapes. A real
+    # project ID is a JSON number; no project omits the field entirely.
+    fixture = Path(__file__).resolve().parents[1] / "ba/internal/runner/testdata/finalization_project.json"
+    expected = json.loads(fixture.read_text())["with_project" if has_project else "without_project"]
+    assert json.loads(json.dumps(result))["data"] == expected
+    if has_project:
+        assert type(result["data"]["project_id"]) is int
+    else:
+        assert "project_id" not in result["data"]
 
 
 @pytest.mark.asyncio
@@ -164,6 +203,46 @@ async def test_memory_rejects_missing_run_end_time():
 
 
 @pytest.mark.asyncio
+async def test_memory_policy_scans_large_history_off_event_loop(monkeypatch):
+    event_thread = threading.get_ident()
+    source = job(task="memory", age=20)
+    source["run_start_log_seq"] = 1000
+    source["entries"] = [
+        {"kind": "message", "id": f"user-{i}", "log_seq": i,
+         "message": {"role": "user", "content": "请记住这项偏好。" * 200}}
+        for i in range(1000)
+    ] + [{"kind": "message", "id": "latest", "log_seq": 1001,
+          "message": {"role": "user", "content": "请继续详细分析本轮业务数据"}}]
+    calls = []
+    policy = finalization.should_start_memory_review
+    explicit = finalization.has_explicit_memory_request
+
+    def check_policy(pending):
+        assert threading.get_ident() != event_thread
+        assert len(pending["messages"]) == 1001
+        assert pending["force_review"] is False
+        calls.append("policy")
+        return policy(pending)
+
+    def check_explicit(messages):
+        assert threading.get_ident() != event_thread
+        assert len(messages) == 1
+        calls.append("explicit")
+        return explicit(messages)
+
+    monkeypatch.setattr(finalization, "should_start_memory_review", check_policy)
+    monkeypatch.setattr(finalization, "has_explicit_memory_request", check_explicit)
+
+    class LLM:
+        async def complete(self, *args, **kwargs):
+            return {"role": "assistant", "content": "no memory needed"}
+
+    result = await finalization.generate_finalization(fixture_engine(memory=True, llm=LLM()), source)
+    assert result["data"]["memory_operations"] == []
+    assert calls == ["explicit", "policy"]
+
+
+@pytest.mark.asyncio
 async def test_existing_memory_manager_stages_writes_and_queries_off_loop():
     event_thread = threading.get_ident()
     def list_page(*args, **kwargs):
@@ -211,3 +290,21 @@ async def test_memory_search_sees_earlier_staged_write(same_response):
     ops = result["data"]["memory_operations"]
     assert len(ops) == 2 and ops[1]["target_memory_id"] == -1
     assert ops[1]["content"] == "修订经验"
+
+
+def test_memory_eviction_score_fixture_matches_existing_policy(monkeypatch):
+    from datetime import datetime
+    from pathlib import Path
+    from blade_agent.host.memory import store
+    fixture = json.loads((Path(__file__).parents[1] / "ba/internal/runner/testdata/memory_eviction.json").read_text())
+    now = datetime.fromisoformat(fixture["now"])
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    monkeypatch.setattr(store, "datetime", FixedDateTime)
+    assert store.MemoryStore._EVICTION_LIMIT == fixture["limit"]
+    for case in fixture["cases"]:
+        assert store._score(case["hit_count"], case["last_hit_at"], case["created_at"]) == pytest.approx(case["score"])

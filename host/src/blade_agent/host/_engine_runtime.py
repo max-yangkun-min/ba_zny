@@ -23,11 +23,10 @@ from blade_agent.core.protocols.execution import (
 )
 from blade_agent.core.runtime.types import ToolResult
 from .container_paths import AGENT_WORKSPACE_DIR_NAME
-from .execution.bg_state import WAKE_STATUSES
 from .sessions import is_daemon_backed
 from .paths import register_user_home_path
 
-from ._engine_helpers import build_sandbox_config, spawn_fork_agent
+from ._engine_helpers import build_sandbox_config
 from .orchestrator.port_context import build_access_origin
 from .service_endpoints import optional_service_url, public_service_url
 from .sandbox import DockerSandboxProvider, SandboxCreateError, SandboxProvider
@@ -331,6 +330,8 @@ class EngineRuntimeMixin:
         )
         return DockerSandboxProvider(
             provider_root,
+            daemon_token_resolver=self._runner_daemon_token_resolver,
+            history_paths_for_user=self._user_session_history_paths,
             skills_root=self._sandbox_skills_root,
             builtin_skills_source_root=self._sandbox_builtin_skills_root,
             image=image or self._config.sandbox_image,
@@ -683,6 +684,8 @@ class EngineRuntimeMixin:
         )
         return DockerSandboxProvider(
             effective_root,
+            daemon_token_resolver=self._runner_daemon_token_resolver,
+            history_paths_for_user=self._user_session_history_paths,
             bg_logs_dir=self._session_manager.bg_logs_dir(session_id)
             if session_id
             else None,
@@ -744,6 +747,8 @@ class EngineRuntimeMixin:
         """Create a clean, non-persistent provider for one bounded background run."""
         return DockerSandboxProvider(
             Path(root),
+            daemon_token_resolver=self._runner_daemon_token_resolver,
+            history_paths_for_user=self._user_session_history_paths,
             skills_root=self._sandbox_skills_root,
             builtin_skills_source_root=self._sandbox_builtin_skills_root,
             image=self._config.sandbox_image,
@@ -821,148 +826,29 @@ class EngineRuntimeMixin:
         )
 
     async def _spawn_fork_agent(self, request: ForkRequest) -> ToolResult:
-        return await spawn_fork_agent(
-            request=request,
-            session_manager=self._session_manager,
-            skill_registry=self._skill_registry,
-            builtin_skills=self._prompt_builtin_skills_for_session(
-                request.context.session_id
-            ),
-            solution_registry=self._solution_registry,
-            session_solution_resolver=self.get_session_solution,
-            prompt_builder=self._prompt_builder,
-            llm=self._get_session_llm(request.context.session_id),
-            event_handler=self._event_handler,
-            tracing_provider=self._tracing_provider,
-            memory_store=self._memory_store,
-            on_entry=lambda loop_name, entry: (
-                request.context.persist_entry(loop_name, entry)
-                if request.context.persist_entry is not None
-                else self._record_fork_entry(
-                    request.context.session_id,
-                    loop_name,
-                    entry,
-                )
-            ),
-            on_child_pause=self._set_fork_pause_state,
-            session_access_host_resolver=self._resolve_session_access_host,
-            tool_registry_token=self._resolve_session_registry_token(
-                request.context.session_id
-            ),
-            user_profile_provider=self._user_profile_provider,
-            user_profile_subject_resolver=self._resolve_user_profile_subject,
-            instruction_runtime_resolver=self._instruction_runtime_for_session,
-            sandbox_agents_md_resolver=getattr(
-                self._execution_runtime,
-                "sandbox_agents_md_for_session",
-                None,
-            ),
-            # 会话级 hook 同样约束子智能体(fork:Agent 与工作流步骤都走这里)
-            hook_runner_resolver=self._resources.hook_runner_for,
-            group_instruction_resolver=self._group_instruction_for_session,
-            plugin_mcp_capabilities_resolver=self.render_session_plugin_mcp_capabilities,
-            plugin_skill_names_resolver=self._resources.plugin_skill_names,
-            pending_plugin_config_resolver=self._resources.pending_plugin_config,
-        )
+        # This provider retains the tool schema for RunSpec. The runner executes
+        # child tools itself; a platform callback must not start a second loop.
+        raise RuntimeError("Child agent execution belongs to the runner")
 
     def _event_handler_for_session(self, session_id: str) -> EventHandler | None:
         return self._session_event_handlers.get(session_id, self._event_handler)
 
-    def has_running_chat(self, session_id: str) -> bool:
-        """Return whether the orchestrator currently owns an active chat task."""
-        task = self._chat_orchestrator.running_tasks.get(session_id)
-        return task is not None and not task.done()
+    async def has_running_chat(self, session_id: str) -> bool:
+        return (await self.runner.state(session_id)).running
 
-    def running_chat_session_ids(self) -> set[str]:
-        """Return active chat owners without touching the session index."""
-        return self._chat_orchestrator.running_session_ids()
+    async def running_chat_session_ids(self) -> set[str]:
+        sessions = await asyncio.to_thread(self._session_manager.index.list_all)
+        # Inventory pages use the durable consumer projection in one DB read.
+        # Control actions still read the target session's authoritative log.
+        return {session.id for session in sessions if session.status == "running"}
 
     def _has_running_chat(self, session_id: str) -> bool:
-        return self.has_running_chat(session_id)
+        # Synchronous business-policy reads may use the durable consumer's
+        # projection, never a worker-local observer task.
+        session = self._session_manager.index.get(session_id)
+        return session is not None and session.status == "running"
 
-    def _on_background_task_completed(
-        self, session_id: str, status: dict[str, Any]
-    ) -> None:
-        del status  # the authoritative list comes from the registry, not the callback
-        if self.get_session(session_id) is None:
-            return
-        if self._has_running_chat(session_id):
-            return
-        existing = self._background_wakeup_tasks.get(session_id)
-        if existing is not None and not existing.done():
-            return
-
-        async def _wake() -> None:
-            try:
-                if self.get_session(session_id) is None or self._has_running_chat(
-                    session_id
-                ):
-                    return
-                manager = self._get_bg_manager(session_id)
-                if manager is None:
-                    return
-                # Claim the notifications here so the loop does not also
-                # deliver them. One completion, one message.
-                # A missing process is not a new result (for example after
-                # sandbox sleep). Cancellation must not restart work either.
-                # Keep these notices available to the next active loop.
-                pending = [
-                    task for task in manager.take_agent_notifications()
-                    if task.get("status") in WAKE_STATUSES
-                ]
-                if not pending:
-                    # The original chat may have kept this runtime because a
-                    # task was still running. No new chat will finalize it now.
-                    with self._chat_operation(session_id):
-                        await self.release_session_runtime_after_chat(session_id)
-                    return
-                claimed = [
-                    task_id
-                    for task in pending
-                    if (task_id := str(task.get("id") or task.get("task_id") or "").strip())
-                ]
-                # Claim BEFORE starting the chat. The agent loop takes pending
-                # notifications at the top of the turn, so marking afterwards
-                # let it deliver the very same tasks a second time — one
-                # completion produced both this wake prompt and a reminder.
-                for task_id in claimed:
-                    manager.mark_notified(task_id)
-                try:
-                    await self.chat(
-                        session_id,
-                        self._background_wake_prompt(pending),
-                        event_handler=self._event_handler_for_session(session_id),
-                        start_reason="background-completion",
-                    )
-                except BaseException:
-                    # The prompt never made it into the history, so un-claim and
-                    # let the next turn deliver it rather than losing it.
-                    for task_id in claimed:
-                        manager.unmark_notified(task_id)
-                    raise
-                pending_title = self.take_pending_session_title(session_id)
-                pending_memory = self.take_pending_memory_extraction(session_id)
-                await self.finalize_pending_session_title(session_id, pending_title)
-                await self.finalize_pending_memory_extraction(
-                    session_id, pending_memory
-                )
-            except RuntimeError as exc:
-                if "already running" not in str(exc):
-                    logger.exception(
-                        "Failed to resume chat after background completion for session %s",
-                        session_id,
-                    )
-            except Exception:
-                logger.exception(
-                    "Failed to resume chat after background completion for session %s",
-                    session_id,
-                )
-
-        task = asyncio.create_task(_wake(), name=f"bg-wakeup:{session_id}")
-        self._background_wakeup_tasks[session_id] = task
-
-        def _cleanup(done_task: asyncio.Task[None]) -> None:
-            if self._background_wakeup_tasks.get(session_id) is done_task:
-                self._background_wakeup_tasks.pop(session_id, None)
-
-        task.add_done_callback(_cleanup)
+    def _on_background_task_completed(self, session_id: str, status: dict[str, Any]) -> None:
+        # The runner scans durable background notifications and owns wakeups.
+        # Retain the callback boundary for native/platform command providers.
+        pass

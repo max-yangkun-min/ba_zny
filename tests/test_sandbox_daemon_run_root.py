@@ -5,7 +5,9 @@ import pytest
 
 import blade_agent.host.sandbox.docker as docker_module
 import blade_agent.host.sandbox._docker_mount_validation as mount_validation_module
+import blade_agent.host.sandbox.docker_runtime as docker_runtime_module
 from blade_agent.host.sandbox._docker_file_daemon import DAEMON_MOUNT_PATH
+from blade_agent.host.sandbox._docker_agent_home import GLOBAL_SKILLS_DIR
 from blade_agent.host.sandbox._docker_mount_validation import (
     expected_persistent_mount_sources,
     persistent_container_mount_mismatch,
@@ -62,21 +64,31 @@ def test_daemon_fallback_path_is_stable_across_processes(
 def test_persistent_container_is_recreated_when_daemon_mount_changes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Both validators model a host-side server. The nested bind-path helper
+    # resolves its own module's container detector, not the imported alias.
     monkeypatch.setattr(mount_validation_module, "current_container_id", lambda: None)
+    monkeypatch.setattr(docker_runtime_module, "current_container_id", lambda: None)
+    def unexpected_docker(*_args, **_kwargs):
+        pytest.fail("mount comparison unit must not contact Docker")
+    monkeypatch.setattr(docker_module, "get_process_docker_client", unexpected_docker)
     provider = DockerSandboxProvider(
         tmp_path / "session", session_id="session-1", user_id="user-1"
     )
+    provider._docker_client = SimpleNamespace(api=SimpleNamespace(inspect_container=unexpected_docker))
     sources = expected_persistent_mount_sources(
         provider, "default", docker_module.SandboxCreateError
     )
     mounts = [
-        {"Destination": destination, "Source": source}
+        {"Destination": destination, "Source": source, "RW": destination != GLOBAL_SKILLS_DIR}
         for destination, source in sources.items()
     ]
+    container = SimpleNamespace(attrs={"Mounts": mounts})
+    assert not persistent_container_mount_mismatch(
+        provider, container, "default", docker_module.SandboxCreateError
+    )
     next(mount for mount in mounts if mount["Destination"] == DAEMON_MOUNT_PATH)[
         "Source"
     ] = str(tmp_path / "old-daemon-root")
-    container = SimpleNamespace(attrs={"Mounts": mounts})
 
     assert persistent_container_mount_mismatch(
         provider, container, "default", docker_module.SandboxCreateError

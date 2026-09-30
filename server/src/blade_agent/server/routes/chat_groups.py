@@ -221,7 +221,7 @@ async def _delete_chat_group_locked(
                 raise HTTPException(
                     409, "主题中有由其他服务负责的对话，请在所属服务上删除。"
                 )
-    live_ids = set(engine.running_chat_session_ids())
+    live_ids = set(await engine.running_chat_session_ids())
     if any(s.status.value == "running" or s.id in live_ids for s in sessions):
         raise HTTPException(409, "主题中有对话正在运行，请先停止后再删除。")
     group_workspace = None

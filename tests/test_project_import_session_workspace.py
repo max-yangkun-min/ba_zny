@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 import io
 import json
 import tarfile
@@ -11,6 +13,9 @@ from auth_test_utils import get_current_auth_harness
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_agent_board_store, get_engine, get_user_db
 from blade_agent.server.routes import agent_board
+
+
+pytestmark = pytest.mark.usefixtures("offline_app_runtime")
 
 
 def _make_client(tmp_path: Path) -> TestClient:

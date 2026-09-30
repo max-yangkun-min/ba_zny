@@ -19,6 +19,9 @@ from blade_agent.server.http_admission import (
 from blade_auth_client import CasdoorClaims
 
 
+pytestmark = pytest.mark.usefixtures("offline_app_runtime")
+
+
 def build_app(tmp_path, monkeypatch):
     pools = HTTPBudgets(
         {

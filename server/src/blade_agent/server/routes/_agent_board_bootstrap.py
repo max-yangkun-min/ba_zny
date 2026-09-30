@@ -8,15 +8,10 @@ import logging
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from blade_agent.core.events import Event
 from blade_agent.host.agent_board import AgentBoardProject, AgentBoardStore
-from blade_agent.host.sessions import SessionStatus
 from blade_agent.server.bridge import (
     broadcast_session_created,
-    create_socket_bridge,
-    status_room,
 )
-from blade_agent.server.search_index_runtime import schedule_search_index_rebuild_async
 
 from ..deps import (
     get_agent_board_store,
@@ -25,7 +20,6 @@ from ..deps import (
     get_socketio_server,
 )
 from ._agent_board_messages import ProjectBootstrapOrigin, build_project_initial_message
-from ._agent_board_projection import agent_board_project_room
 from ..knowledge_context import build_knowledge_note
 
 logger = logging.getLogger(__name__)
@@ -132,11 +126,10 @@ async def start_project_bootstrap(
     )
     sio = get_socketio_server()
     await broadcast_session_created(sio, user_id, session_id)
-    bridge = create_socket_bridge(sio, engine, session_id)
     async def _run_bootstrap() -> None:
         try:
             if initial_mode != "executing":
-                await engine.switch_mode(session_id, initial_mode, event_handler=bridge)
+                await engine.switch_mode(session_id, initial_mode, event_handler=None)
             kb_note = None
             if knowledge_base_ids:
                 kb_note = await build_knowledge_note(
@@ -146,99 +139,28 @@ async def start_project_bootstrap(
             with token_scope:
                 await engine.chat(
                     session_id, message, display_message=message,
-                    headless=False, event_handler=bridge,
+                    headless=False, event_handler=None,
                     reasoning_level_override=reasoning_level,
                     registry_token=registry_token,
                     kb_note=kb_note,
                 )
-            try:
-                pending_title = engine.take_pending_session_title(session_id)
-                generated_title = await engine.finalize_pending_session_title(
-                    session_id, pending_title
-                )
-                intent_payload: dict[str, object] = {"session_id": session_id}
-                if generated_title:
-                    intent_payload["intent"] = generated_title
-                current_project = await asyncio.to_thread(store.get_by_session, session_id)
-                if current_project is not None and current_project.name:
-                    intent_payload.update(
-                        {
-                            "project_id": current_project.id,
-                            "project_name": current_project.name,
-                        }
-                    )
-                if generated_title or intent_payload.get("project_name"):
-                    await sio.emit(
-                        "session:updated", intent_payload, room=session_id
-                    )
-                    await sio.emit(
-                        "session:updated",
-                        intent_payload,
-                        room=status_room(session_id),
-                    )
-                if current_project is not None and current_project.name:
-                    await sio.emit(
-                        "session:updated",
-                        {
-                            "session_id": session_id,
-                            "project_id": current_project.id,
-                            "project_name": current_project.name,
-                        },
-                        room=agent_board_project_room(current_project.id),
-                    )
-            except Exception:
-                logger.exception(
-                    "[agent-board] bootstrap title generation failed: "
-                    "project=%d session=%s",
-                    project.id,
-                    session_id,
-                )
+        except asyncio.CancelledError:
+            # Cancelling the local observer does not interrupt the runner.
+            raise
         except Exception as exc:
             logger.exception(
                 "[agent-board] project bootstrap failed: project=%d session=%s",
                 project.id,
                 session_id,
             )
-            if not bridge.chat_ended:
-                await sio.emit(
-                    "system:error",
-                    {"message": str(exc), "session_id": session_id},
-                    room=session_id,
-                )
-                # Bootstrap may fail before Engine dispatches a terminal event;
-                # persist the file-index invalidation before exposing the
-                # failed completion to clients.
-                await schedule_search_index_rebuild_async(session_id)
-                await sio.emit(
-                    "chat:end",
-                    {"session_id": session_id, "status": "failed"},
-                    room=session_id,
-                )
-                await sio.emit(
-                    "chat:end",
-                    {"session_id": session_id, "status": "failed"},
-                    room=status_room(session_id),
-                )
-        except asyncio.CancelledError:
-            # Bootstrap calls engine.chat directly instead of going through the
-            # regular socket chat task.  If cancellation lands while
-            # ChatOrchestrator is still preparing history/prompt, its inner
-            # cancellation handler has not been installed yet, so no
-            # chat:end event would otherwise reach the UI.
-            if not bridge.chat_ended:
-                engine.session_manager.index.update_status(
-                    session_id, SessionStatus.INTERRUPTED
-                )
-                bridge.on_event(
-                    Event(
-                        type="chat:end",
-                        session_id=session_id,
-                        payload={"status": "interrupted"},
-                    )
-                )
-            raise
+            await sio.emit(
+                "system:error",
+                {"message": str(exc), "session_id": session_id},
+                room=session_id,
+            )
         finally:
-            get_background_sessions().pop(session_id, None)
+            if get_background_sessions().get(session_id) is asyncio.current_task():
+                get_background_sessions().pop(session_id, None)
 
     bg_task = asyncio.create_task(
         _run_bootstrap(), name=f"agent-board-bootstrap:{session_id}"

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -10,6 +12,9 @@ from blade_agent.host.db_models import AppAnalyticsEvent
 from blade_agent.server.app import create_app
 from blade_agent.server import app_analytics_store as analytics_module
 from blade_agent.server.deps import get_analytics_store, get_user_db
+
+
+pytestmark = pytest.mark.usefixtures("offline_app_runtime")
 
 
 def _client(tmp_path: Path) -> TestClient:

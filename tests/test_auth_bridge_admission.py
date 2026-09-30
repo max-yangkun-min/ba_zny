@@ -11,6 +11,7 @@ from blade_agent.server import api_key_middleware, app as app_module
 from blade_agent.server.auth_bridge_admission import AuthBridgeAdmission
 
 
+@pytest.mark.usefixtures("offline_app_runtime")
 @pytest.mark.asyncio
 async def test_real_app_rejects_before_pat_verification_and_provision(
     tmp_path, user_db, monkeypatch

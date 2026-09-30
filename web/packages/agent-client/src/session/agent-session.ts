@@ -295,6 +295,7 @@ export class AgentSession {
   private readonly emitter = new Emitter<AgentSessionEvents>()
   private readonly commands = new CommandRegistry()
   private readonly runtime: SessionRuntime
+  private activeReplayPlaybackId: string | null = null
   private readonly projectionBuilder = new ClientProjectionBuilder()
 
   private readonly pendingTurnPatches = new Map<string, PatchEnvelope>()
@@ -1413,6 +1414,7 @@ export class AgentSession {
     const delivery = this.logCursor.consume(incoming)
     let events = delivery.events
     if (delivery.reload) {
+      this.activeReplayPlaybackId = null
       // Drop the transient builder and let REST replace its uncommitted output.
       // Capture the reload boundary before processing newer live events.
       this.projectionBuilder.reset()
@@ -1423,6 +1425,27 @@ export class AgentSession {
     // retried on the next delivery instead of being lost.
     this.runEpochReload()
     for (const event of events) {
+      const playbackId = typeof event.payload.playback_id === "string" ? event.payload.playback_id : null
+      if (event.type === "chat:start") this.activeReplayPlaybackId = null
+      if (event.type === "replay:start" && playbackId) {
+        this.activeReplayPlaybackId = playbackId
+        this._handleChatStart()
+      } else if (event.type === "replay:state") {
+        const status = event.payload.status
+        if (event.payload.reconciled === true && typeof status === "string") {
+          if (status === "running") this._handleChatStart()
+          else { this.activeReplayPlaybackId = null; this.finishStreaming(status) }
+        }
+        this._handleSessionUpdated(event.payload)
+      } else if (event.type === "replay:end" && playbackId &&
+                 (!this.activeReplayPlaybackId || this.activeReplayPlaybackId === playbackId)) {
+        this.activeReplayPlaybackId = null
+        const status = event.payload.status === "interrupted" ? "interrupted" :
+          event.payload.status === "failed" ? "failed" : "completed"
+        // Durable snapshots already replaced their overlays. Never synthesize
+        // a raw chat:end that could finalize stale temporary builder state.
+        this._handleChatEnd({ status })
+      }
       if (event.type === "log:notification") {
         const notification = event.payload.event as RawEvent
         if (isCompactionFinished(notification.type)) {
@@ -1448,11 +1471,14 @@ export class AgentSession {
         }
       }
       if (event.type === "turn:snapshot") {
-        this.applyTurn(event.payload.turn as unknown as TurnProjection,
+        const turn = event.payload.turn as unknown as TurnProjection
+        this.projectionBuilder.acceptDurableTurn(turn)
+        this.pendingTurnPatches.delete(turn.turn_id)
+        this.applyTurn(turn,
           replayed ? (this.subscriptionReplaySource ?? "bootstrap_replay") : "live")
       }
     }
-    events = events.filter((event) => event.type !== "turn:snapshot" && event.type !== "log:notification")
+    events = events.filter((event) => event.type !== "turn:snapshot" && event.type !== "log:notification" && !event.type.startsWith("replay:"))
     if (!events.length) return
     if (events.some((event) => isCompactionFinished(event.type))) {
       this.setManualCompactionPending(false)

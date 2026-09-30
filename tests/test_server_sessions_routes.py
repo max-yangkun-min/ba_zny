@@ -1785,7 +1785,7 @@ def test_turn_index_reads_back_externalized_user_speech(monkeypatch, tmp_path) -
     from blade_agent.host.sessions.history import JsonlHistoryStore
 
     session_root = tmp_path / "session"
-    store = JsonlHistoryStore(session_root)
+    store = JsonlHistoryStore(session_root, local_writes=True)
     store.create_header(session_id="s1")
     reminder = (
         "<system-reminder>\n以下后台任务已完成：\n"
@@ -1825,7 +1825,7 @@ def test_turn_index_dedupes_externalized_duplicate_of_answer(monkeypatch, tmp_pa
     from blade_agent.host.sessions.history import JsonlHistoryStore
 
     session_root = tmp_path / "session"
-    store = JsonlHistoryStore(session_root)
+    store = JsonlHistoryStore(session_root, local_writes=True)
     store.create_header(session_id="s1")
     long_answer = "按 A 方案\n" + "补充：先跑一遍回归，再看后台任务。\n" * 200
     store.append({"kind": "message", "message": {"role": "user", "content": long_answer}})
@@ -1872,7 +1872,7 @@ def test_turn_index_keeps_literal_file_ref_answer(monkeypatch, tmp_path) -> None
     from blade_agent.host.sessions.history import JsonlHistoryStore
 
     session_root = tmp_path / "session"
-    store = JsonlHistoryStore(session_root)
+    store = JsonlHistoryStore(session_root, local_writes=True)
     store.create_header(session_id="s1")
     literal = "__FILE__:history/not-a-real-file.txt"
     store.append({"kind": "message", "message": {"role": "user", "content": "参考这个文件"}})
@@ -1901,7 +1901,7 @@ def test_turn_index_reads_each_externalized_turn_once(monkeypatch, tmp_path) -> 
     from blade_agent.host.sessions.history import JsonlHistoryStore
 
     session_root = tmp_path / "session"
-    store = JsonlHistoryStore(session_root)
+    store = JsonlHistoryStore(session_root, local_writes=True)
     store.create_header(session_id="s1")
     long_answer = "按 A 方案\n" + "补充：先跑一遍回归。\n" * 400
     store.append({"kind": "message", "message": {"role": "user", "content": long_answer}})
@@ -1953,7 +1953,7 @@ def test_turn_index_does_not_read_externalized_assistant_turns(monkeypatch, tmp_
     from blade_agent.host.sessions.history import JsonlHistoryStore
 
     session_root = tmp_path / "session"
-    store = JsonlHistoryStore(session_root)
+    store = JsonlHistoryStore(session_root, local_writes=True)
     store.create_header(session_id="s1")
     long_reply = "好的，下面是详细说明。\n" + "补充说明。\n" * 2000
     store.append({"kind": "message", "message": {"role": "assistant", "content": long_reply}})
@@ -1999,7 +1999,7 @@ def test_turn_index_does_not_materialize_externalized_results(monkeypatch, tmp_p
     from blade_agent.host.sessions.history import JsonlHistoryStore
 
     session_root = tmp_path / "session"
-    store = JsonlHistoryStore(session_root)
+    store = JsonlHistoryStore(session_root, local_writes=True)
     store.create_header(session_id="s1")
 
     def fail_if_materialized(self, message):  # noqa: ANN001
@@ -2133,33 +2133,24 @@ def test_turns_rejects_before_combined_with_from_entry_id(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_resume_rejects_capacity_before_accepting_or_changing_history(monkeypatch):
-    import contextlib
+async def test_resume_returns_runner_admission_failure_without_changing_history(monkeypatch):
+    from unittest.mock import AsyncMock
     from blade_agent.host.sessions import SessionStatus
     from blade_agent.host.sessions.activity_lease import SessionCapacityError
 
     session = SimpleNamespace(user_id="u1", status=SessionStatus.INTERRUPTED)
     engine = _FakeEngine(session)
-    engine.has_running_chat = lambda _: False
-    engine._chat_operation = lambda _: contextlib.nullcontext()
-
-    def capacity(_):
-        raise SessionCapacityError(2)
-
-    engine._chat_capacity = capacity
+    engine.has_running_chat = AsyncMock(return_value=False)
+    engine._chat = AsyncMock(side_effect=SessionCapacityError(2))
     background = {}
     monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
     monkeypatch.setattr(sessions_routes, "get_background_sessions", lambda: background)
     monkeypatch.setattr(sessions_routes, "get_agent_board_store_optional", lambda: None)
-    monkeypatch.setattr(sessions_routes, "get_socketio_server", lambda: None)
-    monkeypatch.setattr(sessions_routes, "create_socket_bridge", lambda *_: None)
+    monkeypatch.setattr(sessions_routes, "_registry_token", AsyncMock(return_value=None))
 
-    async def registry_token(_):
-        return None
-
-    monkeypatch.setattr(sessions_routes, "_registry_token", registry_token)
     with pytest.raises(HTTPException, match="每用户 2 个") as error:
         await sessions_routes.resume_session_rest("session-1", SimpleNamespace(user_id="u1"))
     assert error.value.status_code == 409
     assert background == {}
     assert session.status == SessionStatus.INTERRUPTED
+    assert engine._chat.call_args.kwargs.get("run_owner") is None

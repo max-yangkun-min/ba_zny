@@ -19,6 +19,9 @@ from blade_agent.server.browser.manager import (
     BrowserChannelManager,
 )
 
+
+pytestmark = pytest.mark.usefixtures("offline_app_runtime")
+
 # ---------------------------------------------------------------------------
 # BrowserChannelManager 单测
 # ---------------------------------------------------------------------------

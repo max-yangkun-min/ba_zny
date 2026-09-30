@@ -7,6 +7,9 @@ from fastapi.testclient import TestClient
 from blade_agent.server.app_domain_guard import AppDomainOriginGuard
 from blade_agent.server.backend_marker import BackendMarker
 
+
+pytestmark = pytest.mark.usefixtures("offline_app_runtime")
+
 APP_ORIGIN = "https://3000-s1-test.apps.example.com"
 
 

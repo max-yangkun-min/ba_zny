@@ -91,8 +91,11 @@ def _seed_long_history(store: Any) -> None:
 
 @pytest.mark.asyncio
 async def test_compaction_artifacts_are_written_under_agent_dir_and_readable(tmp_path: Path) -> None:
+    from tests._helpers.history import bind_offline_history
+
     sessions_root = tmp_path / "sessions"
     manager = SessionManager(sessions_root)
+    bind_offline_history(manager)
     session_id = "session-artifacts"
     manager.create_session(session_id, "compaction artifacts")
 
