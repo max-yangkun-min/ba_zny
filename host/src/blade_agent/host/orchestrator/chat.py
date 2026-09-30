@@ -141,6 +141,7 @@ from .port_context import build_access_origin
 from .port_context import build_sandbox_port_mappings as build_ports
 from .prompt import (
     DEFAULT_BASE_PROMPT,
+    DEFAULT_CHILD_AGENT_BASE_PROMPT,
     DEFAULT_NO_SKILL_BASE_PROMPT,
     PromptBuildResult,
     PromptBuilder,
@@ -2098,6 +2099,11 @@ class ChatOrchestrator:
         headless: bool = False,
         output_schema: dict[str, Any] | None = None,
         compaction_enabled: bool = False,
+        child_agent: bool = False,
+        loop_name: str = "root",
+        child_skill_layer: str | None = None,
+        active_skill_id: str | None = None,
+        active_skill_aliases: tuple[str, ...] = (),
     ) -> PromptBuildResult:
         session_skill_root = (
             self._session_skill_root_resolver(session_id)
@@ -2165,9 +2171,8 @@ class ChatOrchestrator:
             session_id=session_id,
             user_id=session_user_id,
             mode=mode,
-            base_prompt=DEFAULT_BASE_PROMPT
-            if registry_allowed
-            else DEFAULT_NO_SKILL_BASE_PROMPT,
+            base_prompt=(DEFAULT_CHILD_AGENT_BASE_PROMPT if child_agent else
+                         DEFAULT_BASE_PROMPT if registry_allowed else DEFAULT_NO_SKILL_BASE_PROMPT),
             tools=tools,
             skills=session_skills,
             cwd=cwd_display,
@@ -2180,6 +2185,11 @@ class ChatOrchestrator:
             sandbox_ports=sandbox_ports,
             request_origin=build_access_origin(access_host),
             headless=headless,
+            is_child_agent=child_agent,
+            loop_name=loop_name,
+            child_skill_layer=child_skill_layer,
+            active_skill_id=active_skill_id,
+            active_skill_aliases=active_skill_aliases,
             output_schema=output_schema,
             instruction_config=instruction_config,
             instruction_inline_sources=instruction_inline_sources,

@@ -86,7 +86,7 @@ func (commitFailServer) CommitWorkspaceChange(context.Context, serverapi.Lookup,
 
 type changeTool struct{}
 
-func (changeTool) Call(context.Context, string, string, map[string]any) ToolResult {
+func (changeTool) Call(context.Context, string, string, string, map[string]any) ToolResult {
 	return ToolResult{Output: "changed", AppendRecords: []sessions.Entry{{Kind: "workspace_change", LoopName: "root", Extra: map[string]json.RawMessage{"data": json.RawMessage(`{"to":"/workspace/project"}`)}}}}
 }
 func (changeTool) Close() error { return nil }
@@ -101,7 +101,7 @@ func (m *unregisteredModel) Complete(context.Context, llm.Request, func(llm.Delt
 	return llm.Message{Role: "assistant", Content: "done"}, nil
 }
 
-func (t *fakeTool) Call(_ context.Context, name, _ string, args map[string]any) ToolResult {
+func (t *fakeTool) Call(_ context.Context, _, name, _ string, args map[string]any) ToolResult {
 	t.calls++
 	if name != "builtin:Bash" || args["command"] != "pwd" {
 		return ToolResult{Output: "wrong tool", IsError: true}

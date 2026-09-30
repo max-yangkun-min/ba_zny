@@ -14,6 +14,7 @@ import os
 import shlex
 import shutil
 import stat
+import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -77,10 +78,24 @@ _PLUGIN_CONFIG_REQUIRED_REASON = "插件需要先填写配置"
 #: Public status vocabulary. The stored marker stays internal so a future
 #: readiness concept can reuse the slot without leaking into the SDK.
 _PUBLIC_PLUGIN_STATUS = {_PLUGIN_CONFIG_REQUIRED_STATUS: "required"}
+_GO_SNAPSHOT_MAX_AGE = 24 * 60 * 60
 
 
 def _public_plugin_status(stored: str) -> str:
     return _PUBLIC_PLUGIN_STATUS.get(stored, stored)
+
+
+def _orphan_snapshot(path: Path, active: set[str], now: float) -> bool:
+    if not path.is_dir() or not path.name.startswith(".run-") or path.name in active:
+        return False
+    # Go runs live in another process, so this worker's WorkflowRuns cannot see them.
+    if not path.name.startswith(".run-go-"):
+        return True
+    try:
+        # copytree preserves the source mtime, but ctime starts at snapshot creation.
+        return now - path.stat().st_ctime > _GO_SNAPSHOT_MAX_AGE
+    except OSError:
+        return False
 
 
 class InvalidPluginListError(HubError):
@@ -797,7 +812,7 @@ class ResourceRuntime:
                 os.close(descriptor)
 
     async def reap_orphan_snapshots(self, session_id: str) -> None:
-        """回收崩溃遗留的 .run-* 运行快照(可达 200MiB/个),放过仍在册的 run。
+        """回收崩溃遗留的 .run-* 快照；Go 快照满 24 小时后才回收。
 
         由每轮对账在 Hub 请求前调用——仅"被查看/保留"从不再跑工作流的会话,
         崩一次的残留也会在下一次同步时清掉,不必等下一次运行。
@@ -812,8 +827,9 @@ class ResourceRuntime:
             active = {f".run-{r.run_id}" for r in self.runs.for_session(session_id)}
 
             def _reap() -> None:
+                now = time.time()
                 for p in base.iterdir():
-                    if p.is_dir() and p.name.startswith(".run-") and p.name not in active:
+                    if _orphan_snapshot(p, active, now):
                         shutil.rmtree(p, ignore_errors=True)
 
             await asyncio.to_thread(_reap)
@@ -948,11 +964,12 @@ class ResourceRuntime:
         # Hub 慢请求白等 20s+。
         def _reap_orphan_snapshots() -> None:
             # 进程崩溃/重启会留下没人认领的 .run-*(可达 200MiB):起跑前顺手回收,
-            # 只放过仍在注册表里的活跃 run
+            # Python 活跃 run 按本进程注册表放行；Go 快照按年龄放行。
             active = {f".run-{r.run_id}" for r in self.runs.for_session(session_id)}
             base = info.path.parent
+            now = time.time()
             for p in base.iterdir():
-                if p.is_dir() and p.name.startswith(".run-") and p.name not in active:
+                if _orphan_snapshot(p, active, now):
                     shutil.rmtree(p, ignore_errors=True)
 
         async def _copy_under_sync_lock() -> None:

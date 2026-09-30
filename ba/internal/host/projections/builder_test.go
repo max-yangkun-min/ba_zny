@@ -492,7 +492,7 @@ func TestProjectionBuilderLiveSubagentRunAttachesToParentCall(t *testing.T) {
 		"loop_name": "agent:child", "description": "child", "parent_fork_tool_call_id": "call-fork",
 		"run_id": "run-1", "started_at": "2026-09-05T10:00:01.000000+00:00",
 	}))
-	b.OnEvent(testEvent("agent:end", start.Add(3*time.Second), map[string]any{
+	endResult := b.OnEvent(testEvent("agent:end", start.Add(3*time.Second), map[string]any{
 		"loop_name": "agent:child", "ok": true, "parent_fork_tool_call_id": "call-fork",
 		"run_duration_ms": 2000, "run_status": "completed",
 	}))
@@ -510,6 +510,61 @@ func TestProjectionBuilderLiveSubagentRunAttachesToParentCall(t *testing.T) {
 	}
 	if run.StartedAt == nil || *run.StartedAt != "2026-09-05T10:00:01.000000+00:00" || run.DurationMS == nil || *run.DurationMS != 2000 {
 		t.Fatalf("run timing=%#v", run)
+	}
+	foundStatus := false
+	endTurn, _ := endResult.(TurnProjection)
+	for _, block := range endTurn.Blocks {
+		content, ok := block.Content.(map[string]any)
+		if !ok || content["notification_type"] != "agent:end" {
+			continue
+		}
+		metadata, _ := content["metadata"].(map[string]any)
+		foundStatus = metadata["run_status"] == "completed"
+	}
+	if !foundStatus {
+		t.Fatalf("agent:end run_status missing: %#v", endTurn.Blocks)
+	}
+}
+
+func TestProjectionBuilderBackgroundFailureNotificationFields(t *testing.T) {
+	b := testSequenceBuilder()
+	result := b.OnEvent(testEvent("bg:tasks_completed", time.Now(), map[string]any{
+		"loop_name": "root", "task_ids": []any{"bg-1"}, "count": 1,
+		"tasks": []any{map[string]any{"task_id": "bg-1", "status": "failed", "exit_code": 143}},
+	}))
+	turn, ok := result.(TurnProjection)
+	if !ok || len(turn.Blocks) != 1 {
+		t.Fatalf("result=%#v", result)
+	}
+	content, _ := turn.Blocks[0].Content.(map[string]any)
+	metadata, _ := content["metadata"].(map[string]any)
+	if content["notification_type"] != "bg:tasks_completed" || content["status"] != "error" ||
+		content["title"] != "Background tasks completed (1)" || content["detail"] != "bg-1" ||
+		metadata["count"] != 1 || !reflect.DeepEqual(metadata["task_ids"], []any{"bg-1"}) {
+		t.Fatalf("notification=%#v", content)
+	}
+}
+
+func TestProjectionBuilderBackgroundWakeHistoryMarker(t *testing.T) {
+	store := struct{ Entries []map[string]any }{Entries: []map[string]any{{
+		"id": "wake-1", "kind": "message", "loop_name": "root", "timestamp": "2026-09-30T00:00:00Z",
+		"message": map[string]any{"role": "user", "content": "<system-notification>done</system-notification>",
+			"_start_reason": "background-completion"},
+	}}}
+	turns, err := NewBuilder(BuilderOptions{}).FromHistory(store)
+	if err != nil || len(turns) != 1 {
+		t.Fatalf("history=%#v err=%v", turns, err)
+	}
+	found := false
+	for _, block := range turns[0].Blocks {
+		if block.Type != ContentSystemNotification {
+			continue
+		}
+		content, _ := block.Content.(map[string]any)
+		found = content["notification_type"] == "bg:wakeup"
+	}
+	if !found {
+		t.Fatalf("wakeup block missing: %#v", turns[0].Blocks)
 	}
 }
 

@@ -1,0 +1,100 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/blade-hq/blade-agent/ba/internal/runner"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/execution"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
+)
+
+type backgroundExecution struct{ command execution.Command }
+
+func (*backgroundExecution) EnsureRunning(context.Context) error { return nil }
+func (*backgroundExecution) Close() error                        { return nil }
+func (e *backgroundExecution) Execute(_ context.Context, command execution.Command, _ func([]byte)) (execution.CommandResult, error) {
+	e.command = command
+	code := 0
+	return execution.CommandResult{ExitCode: &code}, nil
+}
+func (*backgroundExecution) ReadFile(context.Context, string, int) ([]byte, error) {
+	return nil, nil
+}
+func (*backgroundExecution) WriteFile(context.Context, string, []byte) error { return nil }
+func (*backgroundExecution) List(context.Context, string) ([]execution.FileEntry, error) {
+	return nil, nil
+}
+func (*backgroundExecution) Stat(context.Context, string) (execution.FileInfo, error) {
+	return execution.FileInfo{}, nil
+}
+
+func TestBgBashRegistersControlFilesBeforeLaunch(t *testing.T) {
+	workspace := t.TempDir()
+	root := filepath.Join(t.TempDir(), "bg_logs")
+	exec := &backgroundExecution{}
+	d := &Dispatcher{workspace: workspace, spec: serverapi.RunSpec{
+		SessionID: "s1", UserID: "alice", RuntimeType: "sandbox",
+		CWD: "/root/workspace", BgHostRoot: root, BgContainerRoot: "/var/blade/bg",
+	}, execution: exec}
+	result := d.bgBash(context.Background(), map[string]any{"command": "echo hello", "description": "greet"})
+	if result.IsError || result.Interrupted {
+		t.Fatalf("BgBash result: %+v", result)
+	}
+	var response struct {
+		TaskID string `json:"task_id"`
+	}
+	if err := json.Unmarshal([]byte(result.Output), &response); err != nil || response.TaskID == "" {
+		t.Fatalf("BgBash output: %s, %v", result.Output, err)
+	}
+	task, err := runner.ReadBackgroundTask(workspace, "s1", response.TaskID)
+	if err != nil || task.Command != "echo hello" {
+		t.Fatalf("task index: %+v, %v", task, err)
+	}
+	if content, err := os.ReadFile(filepath.Join(root, response.TaskID, "cmd.sh")); err != nil || string(content) != "echo hello" {
+		t.Fatalf("task command: %q, %v", content, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, response.TaskID, "artifacts")); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(exec.command.Text, "_bg_wrapper.sh") || exec.command.Env["BLADE_BG_ROOT"] != "/var/blade/bg" {
+		t.Fatalf("wrapper command: %+v", exec.command)
+	}
+}
+
+func TestBgBashReturnsPythonLimitResultWithoutLaunching(t *testing.T) {
+	workspace := t.TempDir()
+	root := filepath.Join(t.TempDir(), "s1", "bg_logs")
+	for i := 0; i < runner.BackgroundMaxConcurrent; i++ {
+		dir := filepath.Join(root, "bg-"+string(rune('a'+i)))
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "meta.json"), []byte(fmt.Sprintf(`{"created_at":%d}`, time.Now().Unix())), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "pgid"), []byte("123"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec := &backgroundExecution{}
+	d := &Dispatcher{workspace: workspace, spec: serverapi.RunSpec{SessionID: "s1", UserID: "alice", RuntimeType: "sandbox",
+		CWD: "/root/workspace", BgHostRoot: root, BgContainerRoot: "/var/blade/bg"}, execution: exec}
+	result := d.bgBash(context.Background(), map[string]any{"command": "sleep 1"})
+	if !result.IsError || exec.command.Text != "" {
+		t.Fatalf("result=%+v launch=%+v", result, exec.command)
+	}
+	var payload map[string]string
+	if err := json.Unmarshal([]byte(result.Output), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["error"] != "后台任务并发已达上限（8 个）。请先停止一个不再需要的任务，再启动新任务。" {
+		t.Fatalf("payload=%v", payload)
+	}
+}

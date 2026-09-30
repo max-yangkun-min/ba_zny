@@ -46,10 +46,11 @@ type ToolResult struct {
 	Truncated     bool
 	AppendRecords []sessions.Entry
 	Interrupted   bool
+	Pause         map[string]any
 }
 
 type Tool interface {
-	Call(context.Context, string, string, map[string]any) ToolResult
+	Call(context.Context, string, string, string, map[string]any) ToolResult
 	Close() error
 }
 
@@ -176,6 +177,51 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 	if err != nil {
 		return err
 	}
+	chatInput := claim.Request.Input
+	resumeInput := chatInput
+	if claim.Request.NotificationID != "" {
+		resumeInput = nil // A background notice is not an answer to a child question.
+	}
+	if tip, result, resumed, resumeErr := e.resumeChild(ctx, handle, tool,
+		claim.Request.RunID, lastRootMessageTip(history.Entries), history.Entries, resumeInput); resumed {
+		if resumeErr != nil {
+			return resumeErr
+		}
+		if result.Interrupted {
+			return errors.New("child execution state is unknown")
+		}
+		if result.Pause != nil {
+			stopRenew()
+			finished := handle
+			handle = nil
+			err := finished.End(ctx, "waiting_for_input", "ask_user")
+			if err == nil {
+				runStatus = "waiting_for_input"
+			}
+			return err
+		}
+		history, err = sessions.ReadRootHistoryAt(e.Workspace, lookup.SessionID)
+		if err != nil {
+			return err
+		}
+		spec.BranchTip = tip
+		chatInput = nil // the answer belongs to the child, not a new root turn.
+	}
+	if _, _, _, _, pending := pendingChild(history.Entries); pending > 0 {
+		stopRenew()
+		finished := handle
+		handle = nil
+		err := finished.End(ctx, "waiting_for_input", "ask_user")
+		if err == nil {
+			runStatus = "waiting_for_input"
+		}
+		return err
+	}
+	if claim.Request.NotificationID != "" {
+		// StartClaim appends the completion after GetRunSpec. Its frozen branch
+		// tip therefore predates this input; use the freshly read log tip.
+		spec.BranchTip = history.ActiveBranch
+	}
 	if spec.BranchTip != "" {
 		history.ActiveBranch = spec.BranchTip
 	}
@@ -198,7 +244,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		history.Entries = append(history.Entries, written)
 		history.ActiveBranch = written.ID
 	}
-	if input := claim.Request.Input; input != nil && len(input.Message) > 0 && string(input.Message) != "null" {
+	if input := chatInput; input != nil && len(input.Message) > 0 && string(input.Message) != "null" {
 		alreadyWritten := false
 		if input.ClientRequestID != "" {
 			for _, entry := range history.ActiveBranchEntries() {
@@ -270,6 +316,17 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		maxTurns = 300
 	}
 	for index := 0; index < maxTurns; index++ {
+		completions, err := handle.TakeBackgroundNotifications(ctx, e.Workspace, lookup.SessionID)
+		if err != nil {
+			return err
+		}
+		for _, entry := range completions {
+			branchTip = entry.ID
+			var message map[string]any
+			if json.Unmarshal(entry.Message, &message) == nil {
+				messages = append(messages, modelMessage(message))
+			}
+		}
 		stepStarted := time.Now()
 		if updated, err := e.Server.RenderSystemSections(ctx, lookup, spec); err == nil && updated != "" {
 			prompt = updated
@@ -286,27 +343,11 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		if err != nil {
 			return err
 		}
-		conversation := make([]any, 0, len(messages)+1)
-		conversation = append(conversation, map[string]any{"role": "system", "content": prompt})
-		for _, original := range messages {
-			message, ok := original.(map[string]any)
-			if !ok {
-				conversation = append(conversation, original)
-				continue
-			}
-			prepared, err := prepareModelImages(message, e.Workspace, lookup.SessionID, imageCache)
-			if err != nil {
-				return err
-			}
-			conversation = append(conversation, replayReasoning(prepared, spec.Provider))
+		conversation, err := prepareConversation(prompt, messages, spec.Provider, e.Workspace, lookup.SessionID, imageCache)
+		if err != nil {
+			return err
 		}
-		tools := make([]any, 0, len(spec.Tools))
-		for _, raw := range spec.Tools {
-			var value any
-			if json.Unmarshal(raw, &value) == nil {
-				tools = append(tools, value)
-			}
-		}
+		tools := decodeModelTools(spec.Tools)
 		llmCtx, finishLLM := e.Tracing.Start(ctx, "llm.request", "llm.response", lookup.SessionID, claim.Request.RunID,
 			map[string]any{"model": spec.Provider.Model, "message_count": len(conversation), "tool_count": len(tools)})
 		var deltaSeq uint64
@@ -341,7 +382,42 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		branchTip = assistant.ID
 		messages = append(messages, map[string]any{"role": answer.Role, "content": answer.Content,
 			"tool_calls": answer.ToolCalls, "_reasoning": answer.Reasoning})
-		for _, call := range answer.ToolCalls {
+		childResults := make(map[string]ToolResult)
+		childStarted := make(map[string]time.Time)
+		pausedChild := false
+		for callIndex, call := range answer.ToolCalls {
+			// Only adjacent forks run together. Earlier tool results must be in
+			// the history summary supplied to a later fork.
+			if spec.ToolNames[call.Function.Name] == "fork:Agent" &&
+				(callIndex == 0 || spec.ToolNames[answer.ToolCalls[callIndex-1].Function.Name] != "fork:Agent") {
+				var children sync.WaitGroup
+				var childMu sync.Mutex
+				for next := callIndex; next < len(answer.ToolCalls) && spec.ToolNames[answer.ToolCalls[next].Function.Name] == "fork:Agent"; next++ {
+					childCall := answer.ToolCalls[next]
+					children.Add(1)
+					childStarted[childCall.ID] = time.Now()
+					go func(call llm.ToolCall) {
+						defer children.Done()
+						var childArgs map[string]any
+						if json.Unmarshal([]byte(call.Function.Arguments), &childArgs) != nil {
+							childArgs = map[string]any{}
+						}
+						childTool, openErr := e.NewTools(ctx, spec, credentials, env)
+						var result ToolResult
+						if openErr != nil {
+							result = ToolResult{Output: "子智能体执行环境暂不可用", IsError: true}
+						} else {
+							defer childTool.Close()
+							result = e.runChild(ctx, handle, childTool, spec, credentials,
+								claim.Request.RunID, branchTip, messages, call.ID, childArgs)
+						}
+						childMu.Lock()
+						childResults[call.ID] = result
+						childMu.Unlock()
+					}(childCall)
+				}
+				children.Wait()
+			}
 			var args map[string]any
 			if json.Unmarshal([]byte(call.Function.Arguments), &args) != nil {
 				args = map[string]any{}
@@ -352,6 +428,9 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 				displayName = call.Function.Name
 			}
 			toolStarted := time.Now()
+			if started, ok := childStarted[call.ID]; ok {
+				toolStarted = started
+			}
 			toolCtx, finishTool := e.Tracing.Start(ctx, "tool.start", "tool.end", lookup.SessionID, claim.Request.RunID,
 				map[string]any{"tool_name": displayName, "tool_call_id": call.ID, "argument_keys": argumentKeys(args)})
 			var result ToolResult
@@ -359,14 +438,42 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 				message := fmt.Sprintf("Tool '%s' is not registered. 请先调用加载工具来激活工具，然后再重试。", call.Function.Name)
 				payload, _ := json.Marshal(map[string]string{"error": message})
 				result = ToolResult{Output: string(payload), IsError: true}
+			} else if name == "fork:Agent" {
+				result = childResults[call.ID]
+			} else if name == "workflow:run" {
+				result = e.runWorkflow(toolCtx, handle, tool, spec, credentials, env,
+					claim.Request.RunID, branchTip, messages, call.ID, args)
 			} else {
-				result = tool.Call(toolCtx, name, call.ID, args)
+				result = tool.Call(toolCtx, "root", name, call.ID, args)
+			}
+			if name == "builtin:BgBash" && !result.IsError && !result.Interrupted {
+				e.publishBackgroundStarted(toolCtx, lookup.SessionID, "root", args, result)
 			}
 			toolStatus := "ok"
 			if result.IsError || result.Interrupted {
 				toolStatus = "error"
 			}
 			finishTool(map[string]any{"status": toolStatus, "is_error": result.IsError})
+			if result.Pause != nil {
+				if name == "fork:Agent" {
+					pausedChild = true
+					if callIndex+1 < len(answer.ToolCalls) && spec.ToolNames[answer.ToolCalls[callIndex+1].Function.Name] == "fork:Agent" {
+						continue
+					}
+				} else {
+					pausedChild = true
+				}
+			}
+			if pausedChild && result.Pause != nil || pausedChild && name != "fork:Agent" {
+				stopRenew()
+				finished := handle
+				handle = nil
+				err := finished.End(ctx, "waiting_for_input", "ask_user")
+				if err == nil {
+					runStatus = "waiting_for_input"
+				}
+				return err
+			}
 			if result.Interrupted {
 				return errors.New("tool execution state is unknown")
 			}
@@ -422,6 +529,16 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 				runStatus = "failed"
 				return nil
 			}
+			if pausedChild && (callIndex+1 == len(answer.ToolCalls) || spec.ToolNames[answer.ToolCalls[callIndex+1].Function.Name] != "fork:Agent") {
+				stopRenew()
+				finished := handle
+				handle = nil
+				err := finished.End(ctx, "waiting_for_input", "ask_user")
+				if err == nil {
+					runStatus = "waiting_for_input"
+				}
+				return err
+			}
 		}
 		boundary.BranchTip = branchTip
 		endStep, err := sessions.StepEntry("step_end", boundary)
@@ -463,6 +580,7 @@ func retryablePreclaim(err error) bool {
 	var network net.Error
 	var request *url.Error
 	return errors.Is(err, runner.ErrUserLimit) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, runner.ErrBackgroundPending) ||
 		errors.Is(err, sessions.ErrHistoryBusy) ||
 		errors.As(err, &network) || errors.As(err, &request)
 }
@@ -510,6 +628,94 @@ func replayReasoning(message map[string]any, provider serverapi.Provider) map[st
 		message["reasoning"] = reasoning
 	}
 	return message
+}
+
+// prepareConversation is the final boundary for both root and child model calls.
+// Interrupted tool batches are repaired for the request only; history stays intact.
+func prepareConversation(prompt string, messages []any, provider serverapi.Provider,
+	workspace, sessionID string, imageCache map[string]string) ([]any, error) {
+	conversation := []any{map[string]any{"role": "system", "content": prompt}}
+	for index := 0; index < len(messages); index++ {
+		message, ok := messages[index].(map[string]any)
+		if !ok {
+			conversation = append(conversation, messages[index])
+			continue
+		}
+		if message["role"] == "tool" {
+			// An orphan result cannot be paired by a strict provider.
+			continue
+		}
+		prepared, err := prepareModelImages(message, workspace, sessionID, imageCache)
+		if err != nil {
+			return nil, err
+		}
+		conversation = append(conversation, replayReasoning(prepared, provider))
+		if message["role"] != "assistant" {
+			continue
+		}
+		ids := toolCallIDs(message["tool_calls"])
+		if len(ids) == 0 {
+			continue
+		}
+		paired := make(map[string]bool, len(ids))
+		for index+1 < len(messages) {
+			result, ok := messages[index+1].(map[string]any)
+			if !ok || result["role"] != "tool" {
+				break
+			}
+			index++
+			id, _ := result["tool_call_id"].(string)
+			if !slices.Contains(ids, id) || paired[id] {
+				continue
+			}
+			prepared, err := prepareModelImages(result, workspace, sessionID, imageCache)
+			if err != nil {
+				return nil, err
+			}
+			conversation = append(conversation, replayReasoning(prepared, provider))
+			paired[id] = true
+		}
+		for _, id := range ids {
+			if !paired[id] {
+				conversation = append(conversation, map[string]any{"role": "tool", "tool_call_id": id,
+					"content": "工具没有返回结果（上一轮被中断）。如果仍需要这一步，请重新调用。"})
+			}
+		}
+	}
+	return conversation, nil
+}
+
+func toolCallIDs(value any) []string {
+	var calls []llm.ToolCall
+	switch typed := value.(type) {
+	case []llm.ToolCall:
+		calls = typed
+	case []any:
+		encoded, err := json.Marshal(typed)
+		if err != nil || json.Unmarshal(encoded, &calls) != nil {
+			return nil
+		}
+	default:
+		return nil
+	}
+	ids := make([]string, 0, len(calls))
+	for _, call := range calls {
+		if call.ID != "" {
+			ids = append(ids, call.ID)
+		}
+	}
+	return ids
+}
+
+func decodeModelTools(rawTools []json.RawMessage) []any {
+	tools := make([]any, 0, len(rawTools))
+	for _, raw := range rawTools {
+		var value any
+		if json.Unmarshal(raw, &value) == nil {
+			tools = append(tools, value)
+		}
+	}
+	return tools
 }
 
 func prepareModelImages(message map[string]any, workspace, sessionID string, cache map[string]string) (map[string]any, error) {

@@ -1,0 +1,452 @@
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/alicebob/miniredis/v2"
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/redis/go-redis/v9"
+)
+
+func backgroundFixture(t *testing.T) (string, Redis, BackgroundTask) {
+	t.Helper()
+	workspace := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(workspace, "s1", ".blade", "history"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(workspace, "s1", "workspace"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := sessions.OpenWriter(workspace, "s1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Append(context.Background(), sessions.Entry{Kind: "message", ID: "user-1", LoopName: "root",
+		Message: json.RawMessage(`{"role":"user","content":"start task"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(t.TempDir(), "bg_logs")
+	if err := os.MkdirAll(filepath.Join(root, "bg-123"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	meta, _ := json.Marshal(map[string]any{"id": "bg-123", "run_nonce": "nonce", "command": "date", "created_at": 100.0})
+	if err := os.WriteFile(filepath.Join(root, "bg-123", "meta.json"), meta, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "bg-123", "result.json"), []byte(`{"run_nonce":"nonce","exit_code":0,"ended_at":110}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	task := BackgroundTask{SessionID: "s1", UserID: "alice", TaskID: "bg-123", RunNonce: "nonce",
+		HostRoot: root, ContainerRoot: "/var/blade/bg", Command: "date", Description: "check time", CreatedAt: 100}
+	if err := RegisterBackgroundTask(workspace, task); err != nil {
+		t.Fatal(err)
+	}
+	server, err := miniredis.Run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(server.Close)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	queue := Redis{Client: client}
+	if err := queue.Init(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	return workspace, queue, task
+}
+
+func TestBackgroundClaimWritesInputBeforeNotificationMarker(t *testing.T) {
+	workspace, queue, task := backgroundFixture(t)
+	ctx := context.Background()
+	if err := queue.ScanBackground(ctx, workspace); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := queue.ClaimNew(ctx, "runner-1", 1)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("claims=%v err=%v", claims, err)
+	}
+	if claims[0].Request.RunID != BackgroundRunID(task) {
+		t.Fatalf("run ID=%q", claims[0].Request.RunID)
+	}
+	handle, err := queue.StartClaim(ctx, workspace, "runner-1", 2, claims[0], json.RawMessage(`{"model":"test"}`))
+	if err != nil || handle == nil {
+		t.Fatalf("handle=%v err=%v", handle, err)
+	}
+	entries, err := handle.Entries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var start, input uint64
+	for _, entry := range entries {
+		if entry.Kind == "run_start" {
+			start = entry.LogSeq
+		}
+		if entry.Kind == "message" && backgroundInputPresent([]sessions.Entry{entry}, BackgroundNotificationID(task)) {
+			input = entry.LogSeq
+		}
+	}
+	if start == 0 || input <= start {
+		t.Fatalf("run_start=%d notification=%d", start, input)
+	}
+	if _, err := os.Stat(filepath.Join(task.HostRoot, task.TaskID, "notified")); err != nil {
+		t.Fatal(err)
+	}
+	if err := handle.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBackgroundCompletionEventCarriesPublicSnapshotFields(t *testing.T) {
+	_, queue, task := backgroundFixture(t)
+	logPath := filepath.Join(task.HostRoot, task.TaskID, "combined.log")
+	if err := os.WriteFile(logPath, []byte("first\nsecond\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	queue.publishBackgroundCompleted(context.Background(), task)
+	events, err := queue.Client.XRange(context.Background(), "sess:{s1}:evt", "-", "+").Result()
+	if err != nil || len(events) != 1 {
+		t.Fatalf("events=%v err=%v", events, err)
+	}
+	encoded, _ := events[0].Values["payload"].(string)
+	var event Event
+	if err := json.Unmarshal([]byte(encoded), &event); err != nil {
+		t.Fatal(err)
+	}
+	if event.Kind != "bg:tasks_completed" {
+		t.Fatalf("kind=%q", event.Kind)
+	}
+	var payload struct {
+		LoopName string           `json:"loop_name"`
+		TaskIDs  []string         `json:"task_ids"`
+		Count    int              `json:"count"`
+		Tasks    []map[string]any `json:"tasks"`
+	}
+	if err := json.Unmarshal(event.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.LoopName != "root" || len(payload.TaskIDs) != 1 || payload.TaskIDs[0] != task.TaskID || payload.Count != 1 || len(payload.Tasks) != 1 {
+		t.Fatalf("notification=%+v", payload)
+	}
+	public := payload.Tasks[0]
+	for field, want := range map[string]any{
+		"id": task.TaskID, "task_id": task.TaskID, "command": task.Command,
+		"description": task.Description, "status": "succeeded", "started_at": float64(100),
+		"finished_at": float64(110), "elapsed_seconds": float64(10),
+		"log_path": "/var/blade/bg/bg-123/combined.log", "output_lines_count": float64(2),
+	} {
+		if public[field] != want {
+			t.Fatalf("%s=%v want %v", field, public[field], want)
+		}
+	}
+	if public["owner"] != nil || public["failure_reason"] != nil || public["exit_code"] != float64(0) {
+		t.Fatalf("null/status fields=%v", public)
+	}
+	preview, _ := public["output_preview"].([]any)
+	if len(preview) != 2 || preview[0] != "first" || preview[1] != "second" {
+		t.Fatalf("preview=%v", preview)
+	}
+}
+
+func TestBackgroundBudgetKillIsReportedAsFailed(t *testing.T) {
+	_, _, task := backgroundFixture(t)
+	dir := filepath.Join(task.HostRoot, task.TaskID)
+	if err := os.Remove(filepath.Join(dir, "result.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "stop_request.json"), []byte(`{"reason":"log_budget"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "result.synthesized.json"), []byte(`{"run_nonce":"nonce","exit_code":null,"synthesized":true,"synthesized_reason":"killed_before_result","ended_at":120}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	completion, ready, err := CheckBackgroundTask(task)
+	if err != nil || !ready || completion.Status != "failed" || completion.FailureReason != "log_budget_exceeded" {
+		t.Fatalf("completion=%+v ready=%v err=%v", completion, ready, err)
+	}
+}
+
+func TestCancelledTaskIsConsumedByRunningLoopWithoutAutoWake(t *testing.T) {
+	workspace, queue, task := backgroundFixture(t)
+	dir := filepath.Join(task.HostRoot, task.TaskID)
+	if err := os.WriteFile(filepath.Join(dir, "stop_request.json"), []byte(`{"reason":"user_stop"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "result.json"), []byte(`{"run_nonce":"nonce","exit_code":143,"signal_forwarded":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	completion, ready, err := CheckBackgroundTask(task)
+	if err != nil || !ready || completion.Status != "cancelled" {
+		t.Fatalf("completion=%+v ready=%v err=%v", completion, ready, err)
+	}
+	ctx := context.Background()
+	if err := queue.ScanBackground(ctx, workspace); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := queue.ClaimNew(ctx, "runner-1", 1)
+	if err != nil || len(claims) != 0 {
+		t.Fatalf("cancelled task woke a run: %v %v", claims, err)
+	}
+	_, err = queue.SubmitRun(ctx, RunRequest{SessionID: "s1", UserID: "alice", RunID: "r1", Kind: "start"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err = queue.ClaimNew(ctx, "runner-1", 1)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("claim=%v err=%v", claims, err)
+	}
+	handle, err := queue.StartClaim(ctx, workspace, "runner-1", 2, claims[0], json.RawMessage(`{"model":"test"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	notices, err := handle.TakeBackgroundNotifications(ctx, workspace, "s1")
+	if err != nil || len(notices) != 1 || !strings.Contains(string(notices[0].Message), "cancelled") {
+		t.Fatalf("notices=%v err=%v", notices, err)
+	}
+	if err := handle.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBackgroundWakeWaitsForQuestionAnswer(t *testing.T) {
+	workspace, queue, task := backgroundFixture(t)
+	ctx := context.Background()
+	if err := queue.ScanBackground(ctx, workspace); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := sessions.OpenWriter(workspace, "s1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, _ := sessions.RunStartEntry("question-run", json.RawMessage(`{"model":"test"}`))
+	end, _ := sessions.RunEndEntry("question-run", sessions.RunOutcome{Status: "waiting_for_input"})
+	for _, entry := range []sessions.Entry{start, end} {
+		if _, err := writer.Append(ctx, entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := queue.ClaimNew(ctx, "runner-1", 1)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("claims=%v err=%v", claims, err)
+	}
+	handle, err := queue.StartClaim(ctx, workspace, "runner-1", 2, claims[0], json.RawMessage(`{"model":"test"}`))
+	if err != nil || handle != nil {
+		t.Fatalf("handle=%v err=%v", handle, err)
+	}
+	entries, err := sessions.Read(filepath.Join(workspace, "s1", ".blade", "history", "session.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if backgroundInputPresent(entries, BackgroundNotificationID(task)) {
+		t.Fatal("wake input written before answer")
+	}
+	if _, err := os.Stat(filepath.Join(task.HostRoot, task.TaskID, "notified")); !os.IsNotExist(err) {
+		t.Fatalf("task marked notified before answer: %v", err)
+	}
+}
+
+func TestMissingBackgroundDirectoryEndsStartedRun(t *testing.T) {
+	workspace, queue, task := backgroundFixture(t)
+	ctx := context.Background()
+	if err := queue.ScanBackground(ctx, workspace); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := queue.ClaimNew(ctx, "runner-1", 1)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("claims=%v err=%v", claims, err)
+	}
+	if err := os.RemoveAll(filepath.Join(task.HostRoot, task.TaskID)); err != nil {
+		t.Fatal(err)
+	}
+	handle, err := queue.StartClaim(ctx, workspace, "runner-1", 2, claims[0], json.RawMessage(`{"model":"test"}`))
+	if err != nil || handle != nil {
+		t.Fatalf("handle=%v err=%v", handle, err)
+	}
+	entries, err := sessions.Read(filepath.Join(workspace, "s1", ".blade", "history", "session.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, ended := runState(entries, BackgroundRunID(task))
+	if !started || !ended {
+		t.Fatalf("notification run not settled: start=%v end=%v", started, ended)
+	}
+	if _, err := ReadBackgroundTask(workspace, "s1", task.TaskID); !os.IsNotExist(err) {
+		t.Fatalf("stale index not removed: %v", err)
+	}
+}
+
+func TestNotifiedBackgroundTasksRetainLatestFifty(t *testing.T) {
+	workspace, _, original := backgroundFixture(t)
+	for i := 0; i < 51; i++ {
+		id := fmt.Sprintf("task-%02d", i)
+		dir := filepath.Join(original.HostRoot, id)
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		task := original
+		task.TaskID = id
+		if err := RegisterBackgroundTask(workspace, task); err != nil {
+			t.Fatal(err)
+		}
+		if err := MarkBackgroundNotified(workspace, task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(original.HostRoot, "task-00")); !os.IsNotExist(err) {
+		t.Fatalf("old notified directory retained: %v", err)
+	}
+	if _, err := ReadBackgroundTask(workspace, "s1", "task-00"); !os.IsNotExist(err) {
+		t.Fatalf("old index retained: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(original.HostRoot, "task-50")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBackgroundDuplicateRepairsMissingInputWithoutNewRun(t *testing.T) {
+	workspace, queue, task := backgroundFixture(t)
+	ctx := context.Background()
+	writer, err := sessions.OpenWriter(workspace, task.SessionID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, _ := sessions.RunStartEntry(BackgroundRunID(task), json.RawMessage(`{"model":"test"}`))
+	if _, err := writer.Append(ctx, start); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := queue.ScanBackground(ctx, workspace); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := queue.ClaimNew(ctx, "runner-1", 1)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("claims=%v err=%v", claims, err)
+	}
+	handle, err := queue.StartClaim(ctx, workspace, "runner-1", 2, claims[0], json.RawMessage(`{"model":"test"}`))
+	if err != nil || handle != nil {
+		t.Fatalf("duplicate started handle=%v err=%v", handle, err)
+	}
+	entries, err := sessions.Read(filepath.Join(workspace, "s1", ".blade", "history", "session.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var starts, inputs int
+	for _, entry := range entries {
+		if entry.Kind == "run_start" {
+			starts++
+		}
+		if backgroundInputPresent([]sessions.Entry{entry}, BackgroundNotificationID(task)) {
+			inputs++
+		}
+	}
+	if starts != 1 || inputs != 1 {
+		t.Fatalf("starts=%d inputs=%d", starts, inputs)
+	}
+	if _, err := os.Stat(filepath.Join(task.HostRoot, task.TaskID, "notified")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBackgroundScannerSkipsOwnedSession(t *testing.T) {
+	workspace, queue, task := backgroundFixture(t)
+	ctx := context.Background()
+	writer, err := sessions.OpenWriter(workspace, task.SessionID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := queue.ScanBackground(ctx, workspace); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := queue.ClaimNew(ctx, "runner-1", 1)
+	if err != nil || len(claims) != 0 {
+		t.Fatalf("expected no queued wake while owner holds lock, got %v, %v", claims, err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := queue.ScanBackground(ctx, workspace); err != nil {
+		t.Fatal(err)
+	}
+	claims, err = queue.ClaimNew(ctx, "runner-1", 1)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("claims=%v err=%v", claims, err)
+	}
+}
+
+func TestQueuedWakeIsSkippedAfterUserRunDeliversNotification(t *testing.T) {
+	workspace, queue, task := backgroundFixture(t)
+	ctx := context.Background()
+	if err := queue.ScanBackground(ctx, workspace); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := sessions.OpenWriter(workspace, task.SessionID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := appendTaskInput(ctx, writer, workspace, task); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := queue.ClaimNew(ctx, "runner-1", 1)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("claims=%v err=%v", claims, err)
+	}
+	handle, err := queue.StartClaim(ctx, workspace, "runner-1", 2, claims[0], json.RawMessage(`{"model":"test"}`))
+	if err != nil || handle != nil {
+		t.Fatalf("queued wake started after user delivery: handle=%v err=%v", handle, err)
+	}
+	entries, err := sessions.Read(filepath.Join(workspace, "s1", ".blade", "history", "session.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.Kind == "run_start" {
+			t.Fatal("background run started after user delivered completion")
+		}
+	}
+}
+
+func TestBackgroundStartFailureWakesWithPersistedVerdict(t *testing.T) {
+	workspace, queue, task := backgroundFixture(t)
+	if err := os.Remove(filepath.Join(task.HostRoot, task.TaskID, "result.json")); err != nil {
+		t.Fatal(err)
+	}
+	task.CreatedAt = float64(time.Now().Add(-30*time.Second).UnixNano()) / 1e9
+	if err := RegisterBackgroundTask(workspace, task); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := queue.ScanBackground(ctx, workspace); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := queue.ClaimNew(ctx, "runner-1", 1)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("claims=%v err=%v", claims, err)
+	}
+	handle, err := queue.StartClaim(ctx, workspace, "runner-1", 2, claims[0], json.RawMessage(`{"model":"test"}`))
+	if err != nil || handle == nil {
+		t.Fatalf("handle=%v err=%v", handle, err)
+	}
+	if err := handle.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(task.HostRoot, task.TaskID, "result.synthesized.json")); err != nil {
+		t.Fatal(err)
+	}
+}

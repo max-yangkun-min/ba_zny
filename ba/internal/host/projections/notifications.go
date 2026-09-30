@@ -11,6 +11,36 @@ import (
 	"time"
 )
 
+// backgroundTaskStatus follows the SDK/Python projection contract.
+func backgroundTaskStatus(payload map[string]any) string {
+	tasks, ok := payload["tasks"].([]any)
+	if !ok {
+		// Go producers may retain the concrete map slice type.
+		if typed, valid := payload["tasks"].([]map[string]any); valid {
+			tasks = make([]any, len(typed))
+			for i, task := range typed {
+				tasks[i] = task
+			}
+		} else {
+			return "done"
+		}
+	}
+	for _, value := range tasks {
+		task, ok := value.(map[string]any)
+		if !ok {
+			continue
+		}
+		status, _ := task["status"].(string)
+		if status == "failed" || status == "cancelled" || status == "lost" {
+			return "error"
+		}
+		if code, ok := numberFloat(task["exit_code"]); ok && code != 0 {
+			return "error"
+		}
+	}
+	return "done"
+}
+
 // BuildSystemNotificationTurn creates a completed notification turn. The
 // status inside the block is the supplied lifecycle status; the enclosing turn
 // is always completed, matching the Python projection contract.
@@ -151,7 +181,7 @@ func (b *ProjectionBuilder) specialNotification(eventType, loopID string, payloa
 		if text := strings.Join(ids, ", "); text != "" {
 			detail = &text
 		}
-		turn = BuildSystemNotificationTurn(b.nextSequence(), b.nextTurnID("bg:tasks_completed"), loopID, eventType, "done", "Background tasks completed ("+itoa(count)+")", detail, map[string]any{"task_ids": taskIDs, "count": count})
+		turn = BuildSystemNotificationTurn(b.nextSequence(), b.nextTurnID("bg:tasks_completed"), loopID, eventType, backgroundTaskStatus(payload), "Background tasks completed ("+itoa(count)+")", detail, map[string]any{"task_ids": taskIDs, "count": count})
 	case "agent:end":
 		if b.ActiveTurns[loopID] != nil {
 			// The active-turn branch (handleAgentEnd) settles the run.
@@ -173,10 +203,14 @@ func (b *ProjectionBuilder) specialNotification(eventType, loopID string, payloa
 		if !ok {
 			status = "error"
 		}
-		turn = BuildSystemNotificationTurn(b.nextSequence(), b.nextTurnID("agent:end"), loopID, eventType, status, "Agent: "+title, notificationOptionalString(payload["error"]), map[string]any{
+		metadata := map[string]any{
 			"skill_id": skillIDValue(skillID), "description": skillIDValue(description),
 			"parent_fork_tool_call_id": skillIDValue(notificationOptionalString(payload["parent_fork_tool_call_id"])), "ok": ok,
-		})
+		}
+		if runStatus, valid := payload["run_status"].(string); valid {
+			metadata["run_status"] = runStatus
+		}
+		turn = BuildSystemNotificationTurn(b.nextSequence(), b.nextTurnID("agent:end"), loopID, eventType, status, "Agent: "+title, notificationOptionalString(payload["error"]), metadata)
 	default:
 		return nil
 	}

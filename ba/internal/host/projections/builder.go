@@ -703,12 +703,16 @@ func (b *ProjectionBuilder) handleAgentEnd(loopID string, state *TurnState, even
 	} else if skillID != nil {
 		title = *skillID
 	}
+	metadata := map[string]any{
+		"skill_id": skillIDValue(skillID), "description": skillIDValue(description),
+		"parent_fork_tool_call_id": skillIDValue(optionalStringValue(event.Payload["parent_fork_tool_call_id"])), "ok": ok,
+	}
+	if runStatus, valid := event.Payload["run_status"].(string); valid {
+		metadata["run_status"] = runStatus
+	}
 	state.Blocks = append(state.Blocks, BuildSystemNotificationBlock(
 		"agent:end", map[bool]string{true: "done", false: "error"}[ok], "Agent: "+title,
-		optionalStringValue(event.Payload["error"]), map[string]any{
-			"skill_id": skillIDValue(skillID), "description": skillIDValue(description),
-			"parent_fork_tool_call_id": skillIDValue(optionalStringValue(event.Payload["parent_fork_tool_call_id"])), "ok": ok,
-		},
+		optionalStringValue(event.Payload["error"]), metadata,
 	))
 	status := StatusCompleted
 	if !ok {

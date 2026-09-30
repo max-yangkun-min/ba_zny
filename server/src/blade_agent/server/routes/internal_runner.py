@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shlex
+import shutil
+import uuid
 from dataclasses import asdict
 from pathlib import Path
 import tempfile
@@ -14,12 +17,16 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from blade_agent.host.orchestrator.tool_registry_setup import build_mode_tool_registry
 from blade_agent.host.knowledge_base import KnowledgeBaseSelection
-from blade_agent.host.prompting.context_projector import ContextProjector
+from blade_agent.host.memory import MemoryInjectionCoordinator
+from blade_agent.host.prompting.context_projector import ContextProjector, PriorContextState
 from blade_agent.host.prompting.query import user_query
-from blade_agent.host.prompting.types import Absent, ContextLoadContext, Present, Unavailable
+from blade_agent.host.prompting.types import Absent, ContextLoadContext, ContextServices, Present, Unavailable
 from blade_agent.host.sessions import ContextBuilder
 from blade_agent.host.solutions import build_biz_role_owner, solution_ref_manifest_id
 from blade_agent.core.runtime.types import ToolCallContext, ToolSpec, LLMRequestConfig
+from blade_agent.host.resources.limits import LIMITS
+from blade_agent.host.resources.runtime import _drain
+from blade_agent.host.resources.workflow import HARNESS_FILENAME, HARNESS_SOURCE, discover_workflows, read_flow_inputs
 from blade_agent.host.llm.client import _reasoning_decision, _resolve_dialect_for
 from blade_agent.host.llm.compat import ReasoningLevel
 from blade_agent.server import deps, service_auth
@@ -148,6 +155,11 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
         # Never accept either value from StartRun input.
         "sandbox_address": getattr(runtime, "sandbox_address", None) if runtime else None,
         "container_id": getattr(runtime, "container_id", None) if runtime else None,
+        "bg_host_root": str(manager.bg_logs_dir(lookup.session_id)),
+        "bg_container_root": (
+            "/var/blade/bg" if getattr(engine, "_uses_home_volume", lambda _user: False)(lookup.user_id)
+            else str(manager.runtime_state_display_path(lookup.session_id) / "bg_logs")
+        ),
         "cwd": workspace.tool_cwd,
         "runtime_home": workspace.runtime_home,
         "path_namespace": workspace.path_namespace,
@@ -185,34 +197,74 @@ async def load_context_atoms(
     engine: Any = Depends(deps.get_engine),
 ) -> dict[str, Any]:
     spec, prompt = await asyncio.to_thread(_run_spec_and_prompt, engine, lookup)
+    assembly, _ = await _assemble_context(
+        engine, lookup, prompt, spec["message"], "root", spec["branch_tip"], spec["start_reason"]
+    )
+    return {"atoms": [_serialize_atom(item) for item in assembly.contexts]}
+
+
+def _serialize_atom(item: Any) -> dict[str, Any]:
+    result = item.result
+    if isinstance(result, Present):
+        status, value, error_code = "present", asdict(result.value), None
+    elif isinstance(result, Unavailable):
+        status, value, error_code = "unavailable", None, result.error_code
+    else:
+        assert isinstance(result, Absent)
+        status, value, error_code = "absent", None, None
+    return {
+        "name": item.name, "order": item.order, "status": status,
+        "value": value, "error_code": error_code,
+        "update_format": item.update_format,
+        "injection_policy": item.injection_policy,
+        "retained_value": asdict(item.retained_value) if item.retained_value else None,
+    }
+
+
+async def _assemble_context(
+    engine: Any, lookup: RunLookup, prompt: Any, message: Any,
+    loop_name: str, branch_tip: str | None, start_reason: str,
+) -> tuple[Any, ContextBuilder | None]:
     snapshot = getattr(prompt, "assemble_context", None)
     if snapshot is None:
-        return {"atoms": []}
+        return await engine.chat_orchestrator._complete_prompt_assembly(prompt), None
     orchestrator = engine.chat_orchestrator
-    history_store = await asyncio.to_thread(engine.session_manager.history_store, lookup.session_id)
+    def read_session_context() -> tuple[Any, Any, Any, Any]:
+        history_store = engine.session_manager.history_store(lookup.session_id)
+        return (
+            history_store, engine.get_session_solution(lookup.session_id), _owned_session(engine, lookup),
+            engine.session_manager.read_chat_runtime(
+                lookup.session_id, lookup.input.client_request_id if lookup.input else ""
+            )[2] if loop_name == "root" else None,
+        )
+
+    history_store, solution, session, channel_context = await asyncio.to_thread(read_session_context)
     builder = ContextBuilder(history_store)
-    prior = await asyncio.to_thread(
-        ContextProjector().prior_state,
-        context_builder=builder,
-        branch_tip=spec["branch_tip"],
-        loop_name="root",
+    prior = (
+        await asyncio.to_thread(
+            ContextProjector().prior_state,
+            context_builder=builder, branch_tip=branch_tip, loop_name=loop_name,
+        )
+        if loop_name == "root" else PriorContextState()
     )
     input = lookup.input
-    message = spec["message"]
     kb_note = None
     if input and input.kb_note is not None:
         kb_note = KnowledgeBaseSelection(
             kb_ids=tuple(input.kb_note.get("kb_ids", ())),
             content=str(input.kb_note.get("content", "")),
         )
-    solution = await asyncio.to_thread(engine.get_session_solution, lookup.session_id)
-    session = await asyncio.to_thread(engine.get_session, lookup.session_id)
-    registry_token = await deps.get_registry_pat_for_user_async(lookup.user_id)
-    _, _, channel_context = await asyncio.to_thread(
-        engine.session_manager.read_chat_runtime,
-        lookup.session_id,
-        spec["client_request_id"] or "",
-    )
+    elif loop_name != "root":
+        root_prior = await asyncio.to_thread(
+            ContextProjector().prior_state,
+            context_builder=builder, branch_tip=None, loop_name="root",
+        )
+        root_kb = root_prior.values.get("knowledge-base-notes")
+        if root_kb and root_kb.value and isinstance(root_kb.value.content, str):
+            ids = root_kb.value.source.data.get("kb_ids")
+            if isinstance(ids, list) and all(isinstance(item, int) and item > 0 for item in ids):
+                kb_note = KnowledgeBaseSelection(kb_ids=cast(tuple[int, ...], tuple(ids)), content=root_kb.value.content)
+    registry_token = await deps.get_registry_pat_for_user_async(lookup.user_id) if loop_name == "root" else None
     biz_role_owner = build_biz_role_owner(
         solution_ref_manifest_id(solution.ref) if solution and solution.ref else (
             solution.id if solution else None
@@ -231,16 +283,37 @@ async def load_context_atoms(
         app_runtime_note=input.app_runtime_note if input else None,
         kb_note=kb_note,
         room_note=input.room_note if input else None,
-        runtime_notes_active=spec["start_reason"] not in {"ask-user-resume", "parent-continuation"},
+        runtime_notes_active=start_reason not in {"ask-user-resume", "parent-continuation"},
         channel_context=channel_context,
     )
+    if loop_name != "root":
+        memory_store = getattr(orchestrator, "_memory_store", None)
+
+        async def child_memory(_ctx: ContextLoadContext) -> Any:
+            if memory_store is None:
+                return None
+            return await asyncio.to_thread(
+                MemoryInjectionCoordinator(memory_store).inject,
+                user_id=lookup.user_id,
+                skill_name=getattr(lookup, "skill_id", "") or None,
+            )
+
+        services = ContextServices(
+            memory_recall=(child_memory if memory_store is not None
+                           and bool(getattr(session, "memory_enabled", True)) else None),
+            user_profile=services.user_profile,
+            sandbox_agents_md=services.sandbox_agents_md,
+            group_instruction=services.group_instruction,
+            plugin_mcp_capabilities=services.plugin_mcp_capabilities,
+            knowledge_base_notes=services.knowledge_base_notes,
+        )
     load = ContextLoadContext(
         snapshot=snapshot,
         session_id=lookup.session_id,
         user_id=lookup.user_id,
-        loop_name="root",
-        start_reason=spec["start_reason"],
-        branch_tip=spec["branch_tip"],
+        loop_name=loop_name,
+        start_reason=start_reason,
+        branch_tip=branch_tip,
         user_message=message,
         user_query=user_query(message),
         prior=prior.values,
@@ -248,27 +321,7 @@ async def load_context_atoms(
         shared=snapshot.shared,
     )
     assembly = await orchestrator._complete_prompt_assembly(prompt, load)
-    atoms = []
-    for item in assembly.contexts:
-        result = item.result
-        if isinstance(result, Present):
-            status, value, error_code = "present", asdict(result.value), None
-        elif isinstance(result, Unavailable):
-            status, value, error_code = "unavailable", None, result.error_code
-        else:
-            assert isinstance(result, Absent)
-            status, value, error_code = "absent", None, None
-        atoms.append({
-            "name": item.name,
-            "order": item.order,
-            "status": status,
-            "value": value,
-            "error_code": error_code,
-            "update_format": item.update_format,
-            "injection_policy": item.injection_policy,
-            "retained_value": asdict(item.retained_value) if item.retained_value else None,
-        })
-    return {"atoms": atoms}
+    return assembly, builder
 
 
 @router.post("/run-spec")
@@ -278,6 +331,194 @@ async def get_run_spec(
     engine: Any = Depends(deps.get_engine),
 ) -> dict[str, Any]:
     return await asyncio.to_thread(_run_spec, engine, lookup)
+
+
+class ChildSpecLookup(RunLookup):
+    loop_name: str = Field(min_length=1)
+    prompt: str = Field(min_length=1)
+    skill_id: str = ""
+
+
+@router.post("/child-spec")
+async def get_child_spec(
+    lookup: ChildSpecLookup,
+    _service: None = Depends(service_auth.require_service_auth),
+    engine: Any = Depends(deps.get_engine),
+) -> dict[str, Any]:
+    def build() -> tuple[Any, list[dict[str, Any]], dict[str, str]]:
+        session = _owned_session(engine, lookup)
+        manager = engine.session_manager
+        mode = manager.mode_manager.get_spec(manager.get_mode(lookup.session_id))
+        orchestrator = engine.chat_orchestrator
+        registry = build_mode_tool_registry(
+            orchestrator._tool_registry, mode.tool_filter,
+            disable_tools=getattr(session, "disable_tools", ()),
+        )
+        schemas = registry.to_llm_schema()
+        tool_names = {
+            item["function"]["name"]: runtime
+            for item in schemas
+            if (runtime := registry.resolve_from_llm(item["function"]["name"]))
+            and runtime.partition(":")[0] not in {"fork", "workflow"}
+            and not (lookup.loop_name.startswith("workflow:") and runtime == "builtin:AskUserQuestion")
+        }
+        tools = [item for item in schemas if item["function"]["name"] in tool_names]
+        tool_specs = [item for item in registry.list_tools() if item.name in tool_names.values()]
+        solution = engine.get_session_solution(lookup.session_id)
+        skill_layer = None
+        active_skill_id = None
+        aliases: tuple[str, ...] = ()
+        if lookup.skill_id:
+            skill_registry = orchestrator._skill_registry
+            root = manager.sandbox_skill_root(lookup.session_id)
+            meta = next((item for item in skill_registry.get_session_skills(root)
+                         if lookup.skill_id in item.aliases()), None) if skill_registry else None
+            if meta is None:
+                raise HTTPException(404, f"skill '{lookup.skill_id}' is not available in this solution")
+            skill_layer = f"<skill-context>\n{Path(meta.md_path).read_text(encoding='utf-8')}\n</skill-context>"
+            active_skill_id, aliases = meta.skill_id, meta.aliases()
+        prompt = orchestrator._build_prompt(
+            message=lookup.prompt, template=None, solution=solution,
+            session_id=lookup.session_id,
+            biz_role_id=getattr(session, "biz_role_id", None), mode=mode,
+            session_user_id=lookup.user_id,
+            session_dir=orchestrator._workspace_context(lookup.session_id).host_path,
+            tools=tool_specs,
+            registry_allowed=solution.skill_tools_enabled if solution else True,
+            child_agent=True,
+            loop_name=lookup.loop_name,
+            child_skill_layer=skill_layer,
+            active_skill_id=active_skill_id,
+            active_skill_aliases=aliases,
+            builtin_skills=(orchestrator._builtin_skills_resolver(lookup.session_id)
+                            if orchestrator._builtin_skills_resolver else orchestrator._builtin_skills),
+        )
+        return prompt, tools, tool_names
+
+    prompt, tools, tool_names = await asyncio.to_thread(build)
+    assembly, builder = await _assemble_context(
+        engine, lookup, prompt, lookup.prompt, lookup.loop_name, None, "child-start"
+    )
+    context_messages = []
+    context_records = []
+    if builder is not None:
+        projection = await asyncio.to_thread(
+            ContextProjector().project, session_id=lookup.session_id,
+            context_builder=builder, expected=assembly.contexts,
+            branch_tip=None, loop_name=lookup.loop_name, prior=PriorContextState(),
+        )
+        context_messages = [item.message for item in projection.projected if item.message is not None]
+        context_records = list(projection.history_entries)
+    return {"system_prompt": assembly.system_prompt, "tools": tools,
+            "tool_names": tool_names, "context_messages": context_messages,
+            "context_records": context_records}
+
+
+class WorkflowPrepare(RunLookup):
+    name: str = Field(min_length=1)
+    inputs: dict[str, Any] | None = None
+
+
+@router.post("/workflow-prepare")
+async def prepare_workflow(
+    request: WorkflowPrepare,
+    _service: None = Depends(service_auth.require_service_auth),
+    engine: Any = Depends(deps.get_engine),
+) -> dict[str, Any]:
+    _owned_session(engine, request)
+    resources = engine.resources
+    if resources._is_daemon_session(request.session_id):
+        raise HTTPException(422, "工作流暂不支持在本地电脑(daemon)会话里运行,请在沙盒会话里使用")
+    store = resources.store_for(request.session_id)
+    info = await asyncio.to_thread(
+        lambda: next((w for w in discover_workflows(store) if w.name == request.name), None)
+    )
+    if info is None:
+        try:
+            await asyncio.wait_for(asyncio.shield(resources._ensure_synced(request.session_id)), timeout=5)
+        except asyncio.TimeoutError:
+            pass
+        info = await asyncio.to_thread(
+            lambda: next((w for w in discover_workflows(store) if w.name == request.name), None)
+        )
+    if info is None:
+        names = await asyncio.to_thread(lambda: ", ".join(w.name for w in discover_workflows(store)) or "(无)")
+        raise HTTPException(404, f"工作流「{request.name}」尚未同步到本地。已安装: {names}。若刚在 Hub 安装,请稍候几秒重试。")
+    declared = await asyncio.to_thread(read_flow_inputs, info.path)
+    provided = {
+        key: value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+        for key, value in (request.inputs or {}).items() if value is not None
+    }
+    missing = [item for item in declared if item.get("required") and item.get("default") is None
+               and item["name"] not in provided]
+    if missing:
+        listing = "、".join(f"{item['name']}({item.get('description') or '无说明'})" for item in missing)
+        raise HTTPException(422, f"工作流「{request.name}」缺少必填输入: {listing}。请通过 inputs 参数提供后重试。")
+    inputs_blob = json.dumps(provided, ensure_ascii=False) if declared or provided else ""
+    if len(inputs_blob.encode("utf-8")) > LIMITS.workflow_env_value_bytes:
+        raise HTTPException(422, f"工作流「{request.name}」输入过大")
+    run_id = "go-" + uuid.uuid4().hex
+    snapshot = info.path.parent / f".run-{run_id}"
+
+    def copy() -> None:
+        def no_links(src: str, names: list[str]) -> list[str]:
+            return [name for name in names if (Path(src) / name).is_symlink()]
+
+        shutil.copytree(info.path, snapshot, symlinks=False, ignore=no_links)
+        (snapshot / HARNESS_FILENAME).write_text(HARNESS_SOURCE, "utf-8")
+
+    async def copy_locked() -> None:
+        async with resources.sync.state(request.session_id).store_lock:
+            await asyncio.to_thread(copy)
+
+    copy_task = asyncio.create_task(copy_locked())
+    try:
+        await asyncio.shield(copy_task)
+    except asyncio.CancelledError:
+        await _drain(copy_task)
+        await asyncio.to_thread(shutil.rmtree, snapshot, True)
+        raise
+    except OSError as exc:
+        await asyncio.to_thread(shutil.rmtree, snapshot, True)
+        raise HTTPException(422, f"工作流「{request.name}」快照失败: {exc}") from exc
+    try:
+        display = resources._display_path(request.session_id) / "workflows" / snapshot.name
+        env = await asyncio.to_thread(resources._env_for, request.session_id)
+        env["BLADE_WORKFLOW_RUN_ID"] = run_id
+        if inputs_blob:
+            env["BLADE_WORKFLOW_INPUTS"] = inputs_blob
+        configured = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = str(display) + (f":{configured}" if configured else "")
+        unprovided = [f"{item['name']}({item.get('description') or '无说明'})"
+                      for item in declared if item["name"] not in provided]
+        return {"run_id": run_id, "command": f"cd {shlex.quote(str(display))} && python3 main.py",
+                "env": env, "unprovided": unprovided}
+    except BaseException:
+        await _drain(asyncio.create_task(asyncio.to_thread(shutil.rmtree, snapshot, True)))
+        raise
+
+
+class WorkflowFinish(RunLookup):
+    run_id: str = Field(pattern=r"^go-[0-9a-f]{32}$")
+
+
+@router.post("/workflow-finish")
+async def finish_workflow(
+    request: WorkflowFinish,
+    _service: None = Depends(service_auth.require_service_auth),
+    engine: Any = Depends(deps.get_engine),
+) -> dict[str, bool]:
+    _owned_session(engine, request)
+    resources = engine.resources
+    root = resources.store_for(request.session_id).root / "workflows"
+    snapshot = root / f".run-{request.run_id}"
+    cleanup = asyncio.create_task(asyncio.to_thread(shutil.rmtree, snapshot, True))
+    try:
+        await asyncio.shield(cleanup)
+    except asyncio.CancelledError:
+        await _drain(cleanup)
+        raise
+    return {"ok": True}
 
 
 class SystemSectionsRequest(RunLookup):
@@ -356,6 +597,7 @@ async def resolve_tool_env(
 
 
 class PlatformToolCall(RunLookup):
+    loop_name: str = Field(default="root", min_length=1)
     name: str = Field(min_length=1)
     arguments: dict[str, Any] = Field(default_factory=dict)
     tool_call_id: str | None = None
@@ -389,7 +631,7 @@ async def call_platform_tool(
     orchestrator = engine.chat_orchestrator
     workspace = await asyncio.to_thread(orchestrator._workspace_context, payload.session_id)
     context = ToolCallContext(
-        session_id=payload.session_id, loop_name="root", cwd=workspace.tool_cwd,
+        session_id=payload.session_id, loop_name=payload.loop_name, cwd=workspace.tool_cwd,
         workspace_root=str(workspace.host_path), runtime_home=workspace.runtime_home,
         path_namespace=workspace.path_namespace, tool_call_id=payload.tool_call_id,
     )
@@ -398,7 +640,7 @@ async def call_platform_tool(
             payload.name, payload.arguments, context=context,
         )
         change = (result.metadata or {}).get("workspace_change")
-        records = ([{"kind": "workspace_change", "loop_name": "root", "data": change}]
+        records = ([{"kind": "workspace_change", "loop_name": payload.loop_name, "data": change}]
                    if not result.is_error and isinstance(change, dict) else [])
     else:
         result = await registry.call_tool(

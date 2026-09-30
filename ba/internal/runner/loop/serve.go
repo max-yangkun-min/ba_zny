@@ -26,6 +26,8 @@ func (e *Engine) Serve(ctx context.Context) error {
 	defer heartbeat.Stop()
 	reclaim := time.NewTicker(5 * time.Second)
 	defer reclaim.Stop()
+	background := time.NewTicker(2 * time.Second)
+	defer background.Stop()
 	if err := e.Redis.Heartbeat(ctx, e.RunnerID); err != nil {
 		return err
 	}
@@ -88,6 +90,15 @@ func (e *Engine) Serve(ctx context.Context) error {
 				logger.Error("reclaim failed", "error_type", fmt.Sprintf("%T", err))
 			} else {
 				start(stale)
+			}
+		default:
+		}
+		select {
+		case <-background.C:
+			if ctx.Err() == nil {
+				if err := e.Redis.ScanBackground(ctx, e.Workspace); err != nil && ctx.Err() == nil {
+					logger.Error("background scan failed", "error_type", fmt.Sprintf("%T", err))
+				}
 			}
 		default:
 		}

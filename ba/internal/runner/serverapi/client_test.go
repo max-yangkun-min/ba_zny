@@ -43,3 +43,25 @@ func TestClientAuthenticatesAndDoesNotRetry(t *testing.T) {
 		t.Fatalf("server failures must be returned without retry: calls=%d err=%v", calls.Load(), err)
 	}
 }
+
+func TestPlatformToolSendsLoopName(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			LoopName string `json:"loop_name"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || payload.LoopName != "agent:one" {
+			t.Errorf("platform tool loop name = %q, err = %v", payload.LoopName, err)
+		}
+		_, _ = w.Write([]byte(`{"result":{"output":"denied","is_error":true},"append_records":[]}`))
+	}))
+	defer server.Close()
+	client, err := New(server.URL, make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := client.CallPlatformTool(context.Background(), Lookup{SessionID: "s1", UserID: "alice"},
+		"agent:one", "workspace:CD", "call-1", map[string]any{"path": "/workspace/project"})
+	if err != nil || !result.Result.IsError || result.Result.Output != "denied" {
+		t.Fatalf("result = %#v, err = %v", result, err)
+	}
+}

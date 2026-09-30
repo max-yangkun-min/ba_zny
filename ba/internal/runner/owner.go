@@ -28,9 +28,54 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 	}
 	started, ended := runState(entries, claim.Request.RunID)
 	step := lastStepEnd(entries, claim.Request.RunID)
+	if claim.Request.NotificationID != "" && !started && waitingForAnswer(entries) {
+		// The question owns the next user input. Leave the completion on disk
+		// for a later run's step boundary instead of making a wake turn.
+		if err := writer.Close(); err != nil {
+			return nil, err
+		}
+		return nil, r.AckRun(ctx, claim.ID)
+	}
+	if claim.Request.NotificationID != "" && !started && backgroundInputPresent(entries, claim.Request.NotificationID) {
+		// A user run won the lock and delivered this completion while the
+		// background StartRun was queued. There is no work left for its run.
+		task, readErr := ReadBackgroundTask(workspace, claim.Request.SessionID, claim.Request.BackgroundTaskID)
+		if readErr != nil {
+			writer.Close()
+			return nil, readErr
+		}
+		if claim.Request.RunID != BackgroundRunID(task) || claim.Request.UserID != task.UserID ||
+			claim.Request.NotificationID != BackgroundNotificationID(task) {
+			writer.Close()
+			return nil, errors.New("background run does not match notification")
+		}
+		if err := MarkBackgroundNotified(workspace, task); err != nil {
+			writer.Close()
+			return nil, err
+		}
+		if err := writer.Close(); err != nil {
+			return nil, err
+		}
+		return nil, r.AckRun(ctx, claim.ID)
+	}
 	if err = r.PruneDeadLease(ctx, claim.Request.SessionID); err != nil {
 		writer.Close()
 		return nil, err
+	}
+	if claim.Request.NotificationID != "" && started {
+		entry, appendErr := appendBackgroundInput(ctx, writer, workspace, claim.Request)
+		if appendErr != nil {
+			return nil, r.failStartedBackground(ctx, writer, claim)
+		}
+		if entry != nil {
+			if task, readErr := ReadBackgroundTask(workspace, claim.Request.SessionID, claim.Request.BackgroundTaskID); readErr == nil {
+				r.publishBackgroundCompleted(ctx, task)
+			}
+		}
+		if err := writer.Close(); err != nil {
+			return nil, err
+		}
+		return nil, r.AckRun(ctx, claim.ID)
 	}
 	// Duplicates are acknowledged without touching the run: the original may
 	// still be running or handing off. Only a reclaimed delivery (its claimant
@@ -87,11 +132,54 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 			_ = lease.Release(ctx)
 			return nil, err
 		}
+		if claim.Request.NotificationID != "" {
+			var entry *sessions.Entry
+			if entry, err = appendBackgroundInput(ctx, writer, workspace, claim.Request); err != nil {
+				_ = lease.Release(ctx)
+				return nil, r.failStartedBackground(ctx, writer, claim)
+			}
+			if entry != nil {
+				if task, readErr := ReadBackgroundTask(workspace, claim.Request.SessionID, claim.Request.BackgroundTaskID); readErr == nil {
+					r.publishBackgroundCompleted(ctx, task)
+				}
+			}
+		}
 	}
 	// The log is authoritative. A failed acknowledgement is retried by Close
 	// before the session lock is released.
 	_ = r.AckRun(ctx, claim.ID)
 	return &RunHandle{writer: writer, lease: lease, ResumeFrom: step, runID: claim.Request.RunID, claimID: claim.ID}, nil
+}
+
+func waitingForAnswer(entries []sessions.Entry) bool {
+	for i := len(entries) - 1; i >= 0; i-- {
+		entry := entries[i]
+		if entry.Kind == "run_start" {
+			return false
+		}
+		if entry.Kind == "run_end" {
+			var status string
+			_ = json.Unmarshal(entry.Extra["status"], &status)
+			return status == "waiting_for_input"
+		}
+	}
+	return false
+}
+
+func (r Redis) failStartedBackground(ctx context.Context, writer *sessions.Writer, claim PendingRun) error {
+	end, err := sessions.RunEndEntry(claim.Request.RunID,
+		sessions.RunOutcome{Status: "failed", FinishReason: "background_notification_unavailable"})
+	if err == nil {
+		_, err = writer.Append(ctx, end)
+	}
+	closeErr := writer.Close()
+	if err != nil {
+		return errors.Join(err, closeErr)
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return r.AckRun(ctx, claim.ID)
 }
 func quoted(s string) json.RawMessage { raw, _ := json.Marshal(s); return raw }
 

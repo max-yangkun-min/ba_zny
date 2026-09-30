@@ -8,6 +8,9 @@ from __future__ import annotations
 from typing import Any
 import asyncio
 import json
+import os
+import re
+import uuid
 from urllib.parse import quote
 
 import httpx
@@ -335,6 +338,43 @@ async def run_workflow_agent(
     """工作流 harness(``blade agent run``)的回调:派一个子智能体并等它完成。"""
     engine = get_engine()
     _get_owned_session(engine, session_id, auth.user_id)
+    if x_blade_workflow_run_id.startswith("go-"):
+        if not re.fullmatch(r"go-[0-9a-f]{32}", x_blade_workflow_run_id):
+            raise HTTPException(422, "工作流运行 ID 无效")
+        snapshot = engine.resources.store_for(session_id).root / "workflows" / f".run-{x_blade_workflow_run_id}"
+        if not await asyncio.to_thread(snapshot.is_dir):
+            raise HTTPException(422, "工作流已结束，无法继续运行子智能体")
+        url = os.environ.get("BLADE_RUNNER_REDIS_URL")
+        if not url:
+            raise HTTPException(503, "工作流子智能体服务暂不可用")
+        import redis.asyncio as redis
+        command_id = uuid.uuid4().hex
+        response_key = f"workflow:agent:{command_id}"
+        command = {"id": command_id, "kind": "workflow_agent", "payload": {
+            "workflow_run_id": x_blade_workflow_run_id,
+            "session_id": session_id, "user_id": auth.user_id,
+            "prompt": body.prompt, "description": body.description,
+            "skill": body.skill, "max_turns": body.max_turns,
+        }}
+        client = redis.from_url(url, decode_responses=True)
+        try:
+            await client.eval(
+                "if redis.call('XLEN',KEYS[1]) >= 1000 then "
+                "return redis.error_reply('runner queue full') end "
+                "return redis.call('XADD',KEYS[1],'*','payload',ARGV[1])",
+                1, f"sess:{{{session_id}}}:cmd", json.dumps(command),
+            )
+            response = await client.blpop(response_key, timeout=3600)
+        except redis.RedisError as exc:
+            raise HTTPException(503, "工作流子智能体服务暂不可用") from exc
+        finally:
+            await client.aclose()
+        if response is None:
+            raise HTTPException(504, "工作流子智能体等待超时")
+        result = json.loads(response[1])
+        if result.get("is_error"):
+            raise HTTPException(422, result.get("output", "工作流步骤失败"))
+        return {"output": result.get("output", "")}
     result = await engine.resources.run_workflow_agent(
         x_blade_workflow_run_id,
         session_id=session_id,

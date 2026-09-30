@@ -48,27 +48,44 @@ type Lookup struct {
 }
 
 type RunSpec struct {
-	SessionID      string            `json:"session_id"`
-	UserID         string            `json:"user_id"`
-	Message        json.RawMessage   `json:"message"`
-	Model          string            `json:"model"`
-	Provider       Provider          `json:"provider"`
-	SystemPrompt   string            `json:"system_prompt"`
-	Tools          []json.RawMessage `json:"tools"`
-	ToolSpecs      []json.RawMessage `json:"tool_specs"`
-	ToolNames      map[string]string `json:"tool_names"`
-	RuntimeType    string            `json:"runtime_type"`
-	DaemonID       string            `json:"daemon_id"`
-	CWD            string            `json:"cwd"`
-	RuntimeHome    string            `json:"runtime_home"`
-	PathNamespace  string            `json:"path_namespace"`
-	MaxTurns       int               `json:"max_turns"`
-	SandboxAddress string            `json:"sandbox_address"`
-	ContainerID    string            `json:"container_id"`
-	BranchTip      string            `json:"branch_tip"`
-	Headless       bool              `json:"headless"`
-	OutputSchema   json.RawMessage   `json:"output_schema"`
-	Raw            json.RawMessage   `json:"-"`
+	SessionID       string            `json:"session_id"`
+	UserID          string            `json:"user_id"`
+	Message         json.RawMessage   `json:"message"`
+	Model           string            `json:"model"`
+	Provider        Provider          `json:"provider"`
+	SystemPrompt    string            `json:"system_prompt"`
+	Tools           []json.RawMessage `json:"tools"`
+	ToolSpecs       []json.RawMessage `json:"tool_specs"`
+	ToolNames       map[string]string `json:"tool_names"`
+	RuntimeType     string            `json:"runtime_type"`
+	DaemonID        string            `json:"daemon_id"`
+	CWD             string            `json:"cwd"`
+	RuntimeHome     string            `json:"runtime_home"`
+	PathNamespace   string            `json:"path_namespace"`
+	MaxTurns        int               `json:"max_turns"`
+	SandboxAddress  string            `json:"sandbox_address"`
+	ContainerID     string            `json:"container_id"`
+	BgHostRoot      string            `json:"bg_host_root"`
+	BgContainerRoot string            `json:"bg_container_root"`
+	BranchTip       string            `json:"branch_tip"`
+	Headless        bool              `json:"headless"`
+	OutputSchema    json.RawMessage   `json:"output_schema"`
+	Raw             json.RawMessage   `json:"-"`
+}
+
+type ChildSpec struct {
+	SystemPrompt    string            `json:"system_prompt"`
+	Tools           []json.RawMessage `json:"tools"`
+	ToolNames       map[string]string `json:"tool_names"`
+	ContextMessages []json.RawMessage `json:"context_messages"`
+	ContextRecords  []json.RawMessage `json:"context_records"`
+}
+
+type WorkflowRun struct {
+	RunID      string            `json:"run_id"`
+	Command    string            `json:"command"`
+	Env        map[string]string `json:"env"`
+	Unprovided []string          `json:"unprovided"`
 }
 
 type Provider struct {
@@ -182,9 +199,43 @@ func (c *Client) GetRunSpec(ctx context.Context, lookup Lookup) (RunSpec, error)
 	err := c.call(ctx, "run-spec", lookup, &raw)
 	if err == nil {
 		err = json.Unmarshal(raw, &spec)
-		spec.Raw = raw
+		// The host mount path is only needed in this process. Keep it out of
+		// run_start, which is part of the user-visible durable history.
+		var frozen map[string]json.RawMessage
+		if err == nil {
+			err = json.Unmarshal(raw, &frozen)
+		}
+		if err == nil {
+			delete(frozen, "bg_host_root")
+			delete(frozen, "bg_container_root")
+			spec.Raw, err = json.Marshal(frozen)
+		}
 	}
 	return spec, err
+}
+
+func (c *Client) GetChildSpec(ctx context.Context, lookup Lookup, loopName, prompt, skillID string) (ChildSpec, error) {
+	var spec ChildSpec
+	err := c.call(ctx, "child-spec", map[string]any{"session_id": lookup.SessionID,
+		"user_id": lookup.UserID, "loop_name": loopName, "prompt": prompt, "skill_id": skillID}, &spec)
+	return spec, err
+}
+
+func (c *Client) PrepareWorkflow(ctx context.Context, lookup Lookup, name string, inputs map[string]any) (WorkflowRun, error) {
+	var run WorkflowRun
+	callCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	err := c.post(callCtx, "/internal/runner/workflow-prepare", map[string]any{
+		"session_id": lookup.SessionID, "user_id": lookup.UserID, "name": name, "inputs": inputs,
+	}, &run)
+	return run, err
+}
+
+func (c *Client) FinishWorkflow(ctx context.Context, lookup Lookup, runID string) error {
+	var result struct{}
+	return c.call(ctx, "workflow-finish", map[string]any{
+		"session_id": lookup.SessionID, "user_id": lookup.UserID, "run_id": runID,
+	}, &result)
 }
 
 func (c *Client) RenderSystemSections(ctx context.Context, lookup Lookup, spec RunSpec) (string, error) {
@@ -251,16 +302,17 @@ type PlatformToolResult struct {
 		IsError      bool              `json:"is_error"`
 		Metadata     json.RawMessage   `json:"metadata"`
 		ExtraContent []json.RawMessage `json:"extra_content"`
+		Pause        json.RawMessage   `json:"pause"`
 	} `json:"result"`
 	AppendRecords []json.RawMessage `json:"append_records"`
 }
 
-func (c *Client) CallPlatformTool(ctx context.Context, lookup Lookup, name, callID string, arguments map[string]any) (PlatformToolResult, error) {
+func (c *Client) CallPlatformTool(ctx context.Context, lookup Lookup, loopName, name, callID string, arguments map[string]any) (PlatformToolResult, error) {
 	callCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
 	var value PlatformToolResult
 	err := c.post(callCtx, "/internal/runner/platform-tool", map[string]any{
-		"session_id": lookup.SessionID, "user_id": lookup.UserID,
+		"session_id": lookup.SessionID, "user_id": lookup.UserID, "loop_name": loopName,
 		"name": name, "tool_call_id": callID, "arguments": arguments,
 	}, &value)
 	return value, err

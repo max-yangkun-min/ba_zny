@@ -50,9 +50,9 @@ func (d *Dispatcher) Close() error {
 	return nil
 }
 
-func (d *Dispatcher) Call(ctx context.Context, name, callID string, args map[string]any) loop.ToolResult {
+func (d *Dispatcher) Call(ctx context.Context, loopName, name, callID string, args map[string]any) loop.ToolResult {
 	started := time.Now()
-	result := d.call(ctx, name, callID, args)
+	result := d.call(ctx, loopName, name, callID, args)
 	status := "ok"
 	if result.Interrupted {
 		status = "interrupted"
@@ -72,7 +72,7 @@ func (d *Dispatcher) Call(ctx context.Context, name, callID string, args map[str
 	return result
 }
 
-func (d *Dispatcher) call(ctx context.Context, name, callID string, args map[string]any) loop.ToolResult {
+func (d *Dispatcher) call(ctx context.Context, loopName, name, callID string, args map[string]any) loop.ToolResult {
 	local := name
 	if _, tail, ok := strings.Cut(name, ":"); ok {
 		local = tail
@@ -80,6 +80,8 @@ func (d *Dispatcher) call(ctx context.Context, name, callID string, args map[str
 	switch local {
 	case "Bash":
 		return d.bash(ctx, callID, args)
+	case "BgBash":
+		return d.bgBash(ctx, args)
 	case "Read":
 		return d.read(ctx, callID, args)
 	case "Write":
@@ -91,7 +93,7 @@ func (d *Dispatcher) call(ctx context.Context, name, callID string, args map[str
 	case "Grep":
 		return d.grep(ctx, callID, args)
 	default:
-		result, err := d.api.CallPlatformTool(ctx, d.lookup, name, callID, args)
+		result, err := d.api.CallPlatformTool(ctx, d.lookup, loopName, name, callID, args)
 		if err != nil {
 			return toolError("平台暂时不可用，请稍后重试")
 		}
@@ -105,6 +107,8 @@ func (d *Dispatcher) call(ctx context.Context, name, callID string, args map[str
 		}
 		var metadata map[string]any
 		_ = json.Unmarshal(result.Result.Metadata, &metadata)
+		var pause map[string]any
+		_ = json.Unmarshal(result.Result.Pause, &pause)
 		if local == "CD" && !result.Result.IsError {
 			if change, ok := metadata["workspace_change"].(map[string]any); ok {
 				if target, ok := change["to"].(string); ok && target != "" {
@@ -119,7 +123,7 @@ func (d *Dispatcher) call(ctx context.Context, name, callID string, args map[str
 				extra = append(extra, item)
 			}
 		}
-		return loop.ToolResult{Output: result.Result.Output, IsError: result.Result.IsError, Metadata: metadata, ExtraContent: extra, AppendRecords: records}
+		return loop.ToolResult{Output: result.Result.Output, IsError: result.Result.IsError, Metadata: metadata, ExtraContent: extra, AppendRecords: records, Pause: pause}
 	}
 }
 

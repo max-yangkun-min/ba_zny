@@ -42,10 +42,12 @@ func NewRedisClient(options redis.Options) Redis {
 }
 
 type RunRequest struct {
-	SessionID string `json:"session_id"`
-	RunID     string `json:"run_id"`
-	UserID    string `json:"user_id"`
-	Kind      string `json:"kind"`
+	SessionID        string `json:"session_id"`
+	RunID            string `json:"run_id"`
+	UserID           string `json:"user_id"`
+	Kind             string `json:"kind"`
+	BackgroundTaskID string `json:"background_task_id,omitempty"`
+	NotificationID   string `json:"notification_id,omitempty"`
 	// Input carries only serializable, credential-free ChatRequest fields.
 	// The server verifies session ownership before resolving the rest.
 	Input *ChatInput `json:"input,omitempty"`
@@ -200,7 +202,11 @@ func (r Redis) SendCommand(ctx context.Context, sid string, cmd Command) (string
 	return boundedAdd(ctx, r.Client, commandKey(sid), maxSessionCommands, cmd)
 }
 func (r Redis) readCommands(ctx context.Context, sid string) ([]PendingCommand, error) {
-	streams, err := r.Client.XRead(ctx, &redis.XReadArgs{Streams: []string{commandKey(sid), "0"}, Count: 100, Block: -1}).Result()
+	return r.ReadCommandsAfter(ctx, sid, "0")
+}
+
+func (r Redis) ReadCommandsAfter(ctx context.Context, sid, after string) ([]PendingCommand, error) {
+	streams, err := r.Client.XRead(ctx, &redis.XReadArgs{Streams: []string{commandKey(sid), after}, Count: 100, Block: -1}).Result()
 	if errors.Is(err, redis.Nil) {
 		return nil, nil
 	}
@@ -222,6 +228,19 @@ func (r Redis) readCommands(ctx context.Context, sid string) ([]PendingCommand, 
 		}
 	}
 	return out, nil
+}
+
+func (r Redis) ReplyWorkflowAgent(ctx context.Context, commandID string, output string, isError bool) error {
+	key := "workflow:agent:" + commandID
+	encoded, err := json.Marshal(map[string]any{"output": output, "is_error": isError})
+	if err != nil {
+		return err
+	}
+	pipe := r.Client.TxPipeline()
+	pipe.LPush(ctx, key, encoded)
+	pipe.Expire(ctx, key, time.Hour)
+	_, err = pipe.Exec(ctx)
+	return err
 }
 
 // AckCommand is called only after the command was applied or logged. Replayed
