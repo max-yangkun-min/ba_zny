@@ -42,10 +42,11 @@ func New(baseURL string, key []byte) (*Client, error) {
 }
 
 type Lookup struct {
-	SessionID  string            `json:"session_id"`
-	UserID     string            `json:"user_id"`
-	Input      json.RawMessage   `json:"input,omitempty"`
-	RuntimeEnv map[string]string `json:"runtime_env"`
+	EnvironmentKeys *[]string         `json:"environment_keys,omitempty"`
+	SessionID       string            `json:"session_id"`
+	UserID          string            `json:"user_id"`
+	Input           json.RawMessage   `json:"input,omitempty"`
+	RuntimeEnv      map[string]string `json:"runtime_env"`
 }
 
 type RunSpec struct {

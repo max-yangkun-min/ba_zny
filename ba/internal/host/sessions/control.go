@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 )
 
 // StepBoundary is the durable handoff point between runner steps. Its UI turn
@@ -33,6 +34,11 @@ type LoopBoundary struct {
 }
 
 type RunOutcome struct {
+	Output           string            `json:"output"`
+	DurationMS       *int64            `json:"duration_ms,omitempty"`
+	Mode             string            `json:"mode,omitempty"`
+	Model            string            `json:"model,omitempty"`
+	TurnsUsed        int               `json:"turns_used"`
 	Status           string            `json:"status"`
 	CompactionRun    bool              `json:"compaction_run,omitempty"`
 	FinishReason     string            `json:"finish_reason,omitempty"`
@@ -65,10 +71,12 @@ func RunStartEntry(runID string, spec json.RawMessage) (Entry, error) {
 	if runID == "" || !validObject(spec) {
 		return Entry{}, errors.New("run_start requires a run ID and frozen run spec")
 	}
-	return controlEntry("run_start", struct {
+	entry, err := controlEntry("run_start", struct {
 		RunID string          `json:"run_id"`
 		Spec  json.RawMessage `json:"run_spec"`
 	}{runID, spec})
+	entry.Timestamp = time.Now().UTC().Format(time.RFC3339Nano)
+	return entry, err
 }
 func StepEntry(kind string, state StepBoundary) (Entry, error) {
 	if kind != "step_start" && kind != "step_end" {

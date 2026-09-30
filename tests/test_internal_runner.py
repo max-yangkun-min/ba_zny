@@ -8,7 +8,7 @@ from pathlib import Path
 import json
 import time
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, AsyncMock
 
 from fastapi import FastAPI
 from fastapi import HTTPException
@@ -22,7 +22,7 @@ from blade_agent.core.runtime.types import ToolResult
 from blade_agent.host.prompting.types import AssembledContext, ContextServices, ContextSource, ContextValue, Present
 from blade_agent.server import deps, service_auth
 from blade_agent.server.routes import internal_runner
-from blade_agent.server import headless_validators
+from blade_agent.server import headless_validators, runner_validators
 from blade_agent.server.operations_analytics_runner import _CurrentPythonValidator
 from blade_agent.host.sessions import SessionIndex, SessionManager
 from blade_agent.host.tool_host.workspace import WorkspaceToolProvider
@@ -69,7 +69,7 @@ def test_get_run_spec_excludes_credentials(monkeypatch, tmp_path) -> None:
     engine = SimpleNamespace(
         get_session=lambda _: SimpleNamespace(user_id="alice", disable_tools=(), biz_role_id=None, compaction_ratio=None),
         get_messages=lambda _: [{"kind": "message", "message": {"role": "user", "content": "hello"}}],
-        session_manager=manager, chat_orchestrator=orchestrator,
+        session_manager=manager, runtime_services=orchestrator,
         get_session_solution=lambda _: None,
         resolve_model_profile=lambda _: LLMProfile(model="model", api_base="http://llm", api_key="secret", thinking_request_format="qwen_enable_thinking"),
     )
@@ -83,7 +83,7 @@ def test_get_run_spec_excludes_credentials(monkeypatch, tmp_path) -> None:
     assert "fast-secret" not in str(spec)
     assert "http://fast-llm" not in str(spec)
     assert spec["message"] == "hello"
-    monkeypatch.setattr(headless_validators, "load", lambda *_: {"type": "operations_analytics", "params": {"output_dir": "/workspace", "container_dir": "/sandbox"}})
+    monkeypatch.setattr(runner_validators, "load", lambda *_: {"type": "operations_analytics", "params": {"output_dir": "/workspace", "container_dir": "/sandbox"}})
     overridden = internal_runner._run_spec(engine, internal_runner.RunLookup(
         session_id="s1", user_id="alice",
         input=internal_runner.ChatInput(
@@ -168,7 +168,7 @@ async def test_plan_progress_uses_separate_frozen_credentials(monkeypatch, tmp_p
     engine = SimpleNamespace(
         get_session=lambda _: SimpleNamespace(user_id="alice"),
         session_manager=manager,
-        chat_orchestrator=SimpleNamespace(_llm=SimpleNamespace(default_model="main-model"), _plan_progress_profile=fast),
+        runtime_services=SimpleNamespace(_llm=SimpleNamespace(default_model="main-model"), _plan_progress_profile=fast),
         resolve_model_profile=lambda _: primary,
     )
     result = await internal_runner.get_credential(internal_runner.RunLookup(session_id="s1", user_id="alice"), None, engine)
@@ -393,7 +393,10 @@ async def test_context_atoms_return_loader_result_without_projecting(monkeypatch
     value = ContextValue(
         content="profile text", source=ContextSource(kind="profile", form="snapshot", key="alice"), display={},
     )
+    env_keys = []
     async def assemble(_prompt, _load):
+        if _load.services.environment_keys is not None:
+            env_keys.append(await _load.services.environment_keys(_load))
         return SimpleNamespace(contexts=(AssembledContext(name="user-profile", order=10, result=Present(value)),))
     orchestrator = SimpleNamespace(
         _build_context_services=lambda **_kw: ContextServices(),
@@ -405,7 +408,7 @@ async def test_context_atoms_return_loader_result_without_projecting(monkeypatch
         read_chat_runtime=lambda *_args: ([], False, None),
     )
     engine = SimpleNamespace(
-        chat_orchestrator=orchestrator, session_manager=manager,
+        runtime_services=orchestrator, session_manager=manager,
         get_session=lambda _: SimpleNamespace(user_id="alice", memory_enabled=False, biz_role_id=None),
         get_session_solution=lambda _: None,
     )
@@ -417,6 +420,12 @@ async def test_context_atoms_return_loader_result_without_projecting(monkeypatch
         "value": {"content": "profile text", "source": {"kind": "profile", "form": "snapshot", "key": "alice", "version": 1, "data": {}}, "display": {}},
         "error_code": None, "update_format": "snapshot", "injection_policy": "refresh", "retained_value": None,
     }]
+
+    for keys in (["seat_ip", "API_KEY", "API_KEY"], []):
+        await internal_runner.load_context_atoms(
+            internal_runner.RunLookup(session_id="s1", user_id="alice", environment_keys=keys), None, engine,
+        )
+    assert env_keys == [["__FULL_BASELINE__", "API_KEY", "seat_ip"], ["__FULL_BASELINE__"]]
 
 
 @pytest.mark.asyncio
@@ -480,7 +489,7 @@ async def test_child_spec_loads_skill_and_child_context_without_root_spec(monkey
         read_chat_runtime=lambda *_args: ([], False, None),
     )
     engine = SimpleNamespace(
-        session_manager=manager, chat_orchestrator=orchestrator,
+        session_manager=manager, runtime_services=orchestrator,
         get_session=lambda _: SimpleNamespace(user_id="alice", memory_enabled=False),
         get_session_solution=lambda _: None,
     )
@@ -514,7 +523,7 @@ async def test_cd_record_is_returned_then_committed_after_append(monkeypatch) ->
             mode_manager=SimpleNamespace(get_spec=lambda _: SimpleNamespace(tool_filter=object())),
             get_mode=lambda _: "executing",
         ),
-        chat_orchestrator=SimpleNamespace(
+        runtime_services=SimpleNamespace(
             _workspace_context=lambda _: SimpleNamespace(tool_cwd="/workspace", host_path=Path("/workspace"), runtime_home="/root", path_namespace="sandbox"),
             _tool_registry=SimpleNamespace(call_tool_for_runner=deferred),
         ),
@@ -548,7 +557,7 @@ async def test_child_cd_returns_python_rejection_without_changing_workspace(monk
             mode_manager=SimpleNamespace(get_spec=lambda _: SimpleNamespace(tool_filter=object())),
             get_mode=lambda _: "executing",
         ),
-        chat_orchestrator=SimpleNamespace(
+        runtime_services=SimpleNamespace(
             _workspace_context=lambda _: SimpleNamespace(
                 tool_cwd=str(workspace), host_path=workspace, runtime_home=str(tmp_path), path_namespace="sandbox",
             ),
@@ -591,7 +600,7 @@ async def test_platform_tool_rejects_session_filtered_name(monkeypatch) -> None:
             mode_manager=SimpleNamespace(get_spec=lambda _: SimpleNamespace(tool_filter=object())),
             get_mode=lambda _: "executing",
         ),
-        chat_orchestrator=SimpleNamespace(_tool_registry=SimpleNamespace(call_tool=must_not_execute)),
+        runtime_services=SimpleNamespace(_tool_registry=SimpleNamespace(call_tool=must_not_execute)),
     )
     value = await internal_runner.call_platform_tool(
         internal_runner.PlatformToolCall(session_id="s1", user_id="alice", name="builtin:WebSearch"), None, engine,
@@ -640,7 +649,7 @@ async def test_system_sections_only_rebuilds_prompt(monkeypatch) -> None:
             mode_manager=SimpleNamespace(get_spec=lambda _: SimpleNamespace()),
             get_mode=lambda _: "executing",
         ),
-        chat_orchestrator=SimpleNamespace(
+        runtime_services=SimpleNamespace(
             _build_prompt=build_prompt,
             _workspace_context=lambda _: SimpleNamespace(host_path=Path("/workspace")),
             _builtin_skills_resolver=None, _builtin_skills=[],
@@ -692,3 +701,66 @@ def test_continuation_ignores_frozen_runs_on_abandoned_answer_branch(tmp_path, e
     assert resolved.output_schema == schema
     assert resolved.thinking_override is False
     assert resolved.app_runtime_note == "original note"
+
+
+def test_real_engine_query_service_survives_loop_removal(tmp_path, monkeypatch):
+    from blade_agent.host.engine import Engine
+    from blade_agent.host.llm import EngineConfig
+    from tests.test_orchestrator_chat import _StubLLM
+    from tests.test_memory_service import FakeMem0Client
+
+    engine = Engine([tmp_path / "skills"], tmp_path / "workspace", EngineConfig(model="test", api_key="unused"),
+                    llm_client=_StubLLM(), memory_client=FakeMem0Client())
+    session_id = engine.create_session("hello", user_id="alice")
+    monkeypatch.setattr(deps, "get_session_runtime_index", lambda: SimpleNamespace(get=lambda _: None))
+    lookup = internal_runner.RunLookup(session_id=session_id, user_id="alice", input=internal_runner.ChatInput(message="hello"))
+    python_prompt = engine.chat_orchestrator._build_prompt
+    loop_service = engine.chat_orchestrator
+    # Same functions are inherited; no duplicate prompt/Context decisions.
+    assert engine.runtime_services._build_prompt.__func__ is python_prompt.__func__
+    assert engine.runtime_services._build_context_services.__func__ is loop_service._build_context_services.__func__
+    del engine._chat_orchestrator
+    spec = internal_runner._run_spec(engine, lookup)
+    assert spec["session_id"] == session_id
+    assert spec["model"] == "test"
+    assert spec["message"] == "hello"
+    engine.set_env_resolver(lambda _sid, _skill, **kw: kw.get("runtime_env", {}))
+    env = asyncio.run(internal_runner.resolve_tool_env(
+        internal_runner.ToolEnvLookup(session_id=session_id, user_id="alice", runtime_env={"KEY": "value"}), engine=engine,
+    ))
+    assert env == {"env": {"KEY": "value"}}
+
+
+@pytest.mark.asyncio
+async def test_board_runner_validator_uses_authoritative_workspace_and_git(monkeypatch, tmp_path):
+    from contextlib import asynccontextmanager
+    from blade_agent.server.routes import _agent_board_runtime_binding as binding
+    from blade_agent.server.routes import _agent_board_task_runs as board
+
+    task = SimpleNamespace(id=1, project_id=2)
+    run = SimpleNamespace(id=3, session_id="s1", execution_json=json.dumps({
+        "mode": "git_worktree", "worktree_root": str(tmp_path), "branch": "task-branch",
+    }))
+    store = SimpleNamespace(get_task_by_session=lambda _: task, get_active_task_run=lambda *_: run)
+    engine = SimpleNamespace(session_manager=SimpleNamespace(blade_meta_dir=lambda _: tmp_path))
+    monkeypatch.setattr(deps, "get_agent_board_store_optional", lambda: store)
+    monkeypatch.setattr(deps, "get_agent_board_store", lambda: store)
+    runtime = SimpleNamespace(host_home=None)
+    monkeypatch.setattr(binding, "session_runtime", AsyncMock(return_value=runtime))
+    outputs = {"status": "dirty", "symbolic-ref": "task-branch", "rev-parse": "head"}
+
+    @asynccontextmanager
+    async def git_context(_runtime):
+        async def git_run(_path, command, *_args, **_kwargs):
+            return outputs[command]
+        yield SimpleNamespace(run=git_run)
+    monkeypatch.setattr(board, "_task_git", git_context)
+    assert runner_validators.load(engine, "s1") == {"type": "agent_board_task", "params": {"run_id": 3}}
+    assert "未提交" in (await runner_validators.validate(engine, "s1", "alice", {}))
+    outputs["status"] = ""
+    assert await runner_validators.validate(engine, "s1", "alice", {}) is None
+    outputs["symbolic-ref"] = "wrong-branch"
+    assert "不在任务分支" in (await runner_validators.validate(engine, "s1", "alice", {}))
+    run.session_id = "another"
+    with pytest.raises(ValueError, match="失效"):
+        runner_validators.load(engine, "s1")

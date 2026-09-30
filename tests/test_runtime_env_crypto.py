@@ -66,7 +66,7 @@ def test_tool_env_uses_decrypted_input_across_workers(monkeypatch):
             get_session=lambda _: SimpleNamespace(user_id="alice", session_env={}),
         )
         resolver = deps._make_env_resolver(db, SimpleNamespace(get=lambda _: stale), engine)
-        engine.chat_orchestrator = SimpleNamespace(_env_resolver=resolver)
+        engine.runtime_services = SimpleNamespace(_env_resolver=resolver)
         lookup = internal_runner.ToolEnvLookup(
             session_id="s1", user_id="alice",
             runtime_env=decrypt_runtime_env(key, "s1", "r1", encrypted),
@@ -98,7 +98,7 @@ def test_tool_env_omitted_reads_store_but_empty_does_not(monkeypatch, explicit):
         SimpleNamespace(get_env_bucket=lambda *_: {}),
         SimpleNamespace(get=lambda _: {"stored": "original-runtime"}), engine,
     )
-    engine.chat_orchestrator = SimpleNamespace(_env_resolver=resolver)
+    engine.runtime_services = SimpleNamespace(_env_resolver=resolver)
     fields = {"runtime_env": {}} if explicit else {}
     lookup = internal_runner.ToolEnvLookup(session_id="s1", user_id="alice", **fields)
     env = asyncio.run(internal_runner.resolve_tool_env(lookup, engine=engine))["env"]

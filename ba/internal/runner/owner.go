@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 )
@@ -323,6 +324,11 @@ func (h *RunHandle) AppendEnd(ctx context.Context, outcome sessions.RunOutcome) 
 	if outcome.Status == "" {
 		return fmt.Errorf("run status is required")
 	}
+	entries, err := h.Entries()
+	if err != nil {
+		return err
+	}
+	outcome = completeOutcome(entries, h.runID, outcome, time.Now())
 	record, err := sessions.RunEndEntry(h.runID, outcome)
 	if err != nil {
 		return err
