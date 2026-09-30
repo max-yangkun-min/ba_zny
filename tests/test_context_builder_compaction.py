@@ -357,3 +357,23 @@ def test_context_builder_uses_latest_compaction_summary_range_when_ranges_overla
         "keep-user",
         "keep-assistant",
     ]
+
+
+def test_context_builder_ignores_cancelled_or_skipped_compaction(tmp_path: Path) -> None:
+    for status in ("interrupted", "skipped", "failed"):
+        store = JsonlHistoryStore(tmp_path / status)
+        _append_message(store, "user", "before")
+        _append_message(store, "assistant", "answer")
+        # Metadata-only record, as written when a manual compaction is cancelled.
+        store.append(
+            {
+                "kind": "compaction",
+                "loop_name": "root",
+                "data": {"trigger": "manual", "status": status},
+            }
+        )
+        _append_message(store, "user", "after")
+
+        context = ContextBuilder(store).build_llm_context(branch_tip=store.active_branch)
+
+        assert [message["content"] for message in context] == ["before", "answer", "after"]

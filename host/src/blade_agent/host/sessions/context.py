@@ -334,6 +334,17 @@ class ContextBuilder:
         return archived_by_entry_id, archived_by_tool_call_id
 
     @staticmethod
+    def _is_folding_compaction(entry: dict[str, Any]) -> bool:
+        """Failed, cancelled and skipped attempts are metadata only.
+
+        They must not become the folding boundary, otherwise the history
+        before them would be dropped from the model context.
+        """
+        data = entry.get("data")
+        status = data.get("status") if isinstance(data, dict) else None
+        return status not in {"failed", "interrupted", "skipped"}
+
+    @staticmethod
     def _apply_compaction_folding(
         entries: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
@@ -342,7 +353,7 @@ class ContextBuilder:
                 index
                 for index in range(len(entries) - 1, -1, -1)
                 if entries[index].get("kind") == "compaction"
-                and not (isinstance(entries[index].get("data"), dict) and entries[index]["data"].get("status") == "failed")
+                and ContextBuilder._is_folding_compaction(entries[index])
             ),
             -1,
         )
