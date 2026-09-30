@@ -121,7 +121,7 @@ reaction 通过单次 GraphQL 查询收集，避免按评论逐个请求造成�
 - `3`：存在失败的 CI check
 - `4`：存在合并冲突
 - `5`：存在其他 reviewer 的未处理 thread
-- `6`：轮询期限内未发现当前 head 的新 Codex review（未触发/无新 review）；不会把旧 head 的结果当作当前结果
+- `6`：当前 head 没有新的 Codex review——要么轮询期限内没触发，要么 Codex 自己跑失败了（状态表里当前 head 那一行是 `Failed`，或它回复了 usage limits / Something went wrong，这种情况立刻返回不等超时）；不会把旧 head 的结果当作当前结果。评论 `@codex review` 重新触发；连续两次还是 6 就告诉用户
 
 Codex 的完成信号按当前 head 和 invocation 边界审计：真实的 `👍` reaction、机器生成的
 `codex-pull-request-review-summary`（`Completed` 且记录当前 commit），或 Codex 本身留下的

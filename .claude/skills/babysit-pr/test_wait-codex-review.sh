@@ -33,6 +33,9 @@ if [[ "$*" == *"issues/1831/comments"* ]]; then
     no-findings) payload='[{"body":"@codex","created_at":"2026-08-22T00:00:00Z","user":{"login":"reviewer"}},{"body":"Review complete: no significant actionable problems found.","created_at":"2026-08-23T00:00:01Z","user":{"login":"chatgpt-codex-connector[bot]"}}]';;
     old-no-findings) payload='[{"body":"Review complete: no significant actionable problems found.","created_at":"2026-08-23T00:00:01Z","user":{"login":"chatgpt-codex-connector[bot]"}}]';;
     not-completed) payload='[{"body":"<!-- codex-pull-request-review-summary -->\n| Review | Status | Commit |\n| --- | --- | --- |\n| Code Review | Not Completed | `abcdef1` |","created_at":"2026-08-23T00:00:01Z","user":{"login":"chatgpt-codex-connector[bot]"}}]';;
+    failed-summary) payload='[{"body":"<!-- codex-pull-request-review-summary -->\n| Review | Status | Commit | Review trigger |\n| --- | --- | --- | --- |\n| Code Review | Failed <relative-time datetime=\"2026-08-23T00:00:05Z\">x</relative-time> | `abcdef1` | Manual request |","created_at":"2026-08-23T00:00:01Z","user":{"login":"chatgpt-codex-connector[bot]"}}]';;
+    went-wrong) payload='[{"body":"Codex Review: Something went wrong. Try again later by commenting @codex review.\n\n```\nFailed to set up container\n```","created_at":"2026-08-23T00:00:01Z","user":{"login":"chatgpt-codex-connector[bot]"}}]';;
+    usage-limits) payload='[{"body":"You have reached your Codex usage limits for code reviews.","created_at":"2026-08-23T00:00:01Z","user":{"login":"chatgpt-codex-connector[bot]"}}]';;
     lgtm) payload='[{"body":"LGTM — this is explanatory template text.","created_at":"2026-08-23T00:00:01Z","user":{"login":"chatgpt-codex-connector[bot]"}}]';;
     mixed) payload='[{"body":"No major issues overall. [P1] Address the security vulnerability.","created_at":"2026-08-23T00:00:01Z","user":{"login":"chatgpt-codex-connector[bot]"}}]';;
     mixed-race) payload='[{"body":"No major issues overall, but please address the race condition.","created_at":"2026-08-23T00:00:01Z","user":{"login":"chatgpt-codex-connector[bot]"}}]';;
@@ -102,6 +105,15 @@ run_case summary 1
 run_case no-findings 1
 run_case old-no-findings 6
 run_case not-completed 6
+# Codex's own failure / refusal is reported at once (exit 6 on the first poll,
+# with an explicit message), not after the full deadline.
+for scenario in failed-summary went-wrong usage-limits; do
+  run_case "$scenario" 6 1
+  one_poll=$(grep -c 'issues/1831/comments' "$calls")
+  run_case "$scenario" 6 5
+  grep -q 'bot-side failure or refusal' "$tmp/out" || { echo "$scenario: no fast-fail message" >&2; exit 1; }
+  [[ $(grep -c 'issues/1831/comments' "$calls") -eq "$one_poll" ]] || { echo "$scenario: did not exit on the first poll" >&2; exit 1; }
+done
 # A casual LGTM is not an auditable completion signal; it remains actionable.
 run_case lgtm 0
 run_case mixed 0

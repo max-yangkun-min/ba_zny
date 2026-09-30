@@ -369,6 +369,25 @@ while (( poll_count < MAX_POLLS )); do
     else
         review_scan_succeeded="false"
     fi
+    # Codex's own failure is not "still reviewing": the summary row for the
+    # current head says Failed, or the bot answered the trigger with a usage
+    # limit / "Something went wrong" note. Nothing else will ever arrive for
+    # this invocation, so report "no review" now instead of at the deadline.
+    has_current_codex_failure=$(jq --arg bot "${CODEX_BOT}[bot]" --arg head "$HEAD_SHA" --arg after "$INVOCATION_STARTED_AT" '
+        [.[]
+         | select(.user.login == $bot and (.created_at // "") >= $after)
+         | (.body // "") as $body
+         | select(
+             ($body | contains("codex-pull-request-review-summary")
+               and test("(?im)^\\|[^\\n|]*\\|\\s*[^|]*Failed[^|]*\\|[^\\n]*`" + ($head[0:7]) + "[0-9a-f]*`[^\\n]*\\|"))
+             or ($body | test("(?i)usage limits|Something went wrong"))
+           )]
+        | length > 0' <<<"$issue_comments" 2>/dev/null) || has_current_codex_failure="false"
+    if [ "$has_current_codex_failure" = "true" ] && [ "$has_eyes" != "true" ]; then
+        echo "[babysit] Codex could not review the current head (bot-side failure or refusal); re-trigger with '@codex review'."
+        exit 6
+    fi
+
     unreplied_issue_comments=$(jq -c --arg bot "${CODEX_BOT}[bot]" --arg responder "$responder_login" '
             [.[] | {id, login: .user.login, body: (.body // "")}] as $all
             | ($all | map(select(.login == $responder)) | map(.id)) as $responder_comments
@@ -376,6 +395,7 @@ while (( poll_count < MAX_POLLS )); do
                 $all[]
                 | select(.login == $bot)
                 | select((.body | contains("codex-pull-request-review-summary")) | not)
+                | select((.body | test("(?i)usage limits|Something went wrong")) | not)
                 | select((.body | test("(?is)^\\s*(review\\s+complete\\s*[:\\-]?\\s*)?(no|without)\\s+(major|significant|actionable|blocking)(\\s+(major|significant|actionable|blocking)){0,2}\\s+(issues?|problems?|findings?)(\\s+found)?[.!\\s]*$|^\\s*没有(?:发现)?(?:任何)?(?:重大|可操作|需要处理)?(?:的)?(?:问题|发现)[。.!\\s]*$")) | not)
                 | .id as $cid
                 | select([$responder_comments[] | select(. > $cid)] | length == 0)
