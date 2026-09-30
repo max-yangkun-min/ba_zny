@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
@@ -73,7 +74,22 @@ func (e *Engine) runWorkflow(ctx context.Context, handle *runner.RunHandle, tool
 		defer done()
 		_ = e.Redis.Publish(publishCtx, runner.Event{SessionID: spec.SessionID, Kind: kind, Payload: encoded})
 	}
-	publish("workflow:run:start", map[string]any{"tool_call_id": callID, "name": name})
+	appendBoundary := func(kind string, payload map[string]any) error {
+		payload["workflow_run_id"] = prepared.RunID
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		writeCtx, done := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer done()
+		anchor, _ := json.Marshal(parentTip)
+		_, err = handle.Append(writeCtx, sessions.Entry{Kind: kind, LoopName: "root",
+			Extra: map[string]json.RawMessage{"data": encoded, "parent_tip": anchor}})
+		return err
+	}
+	if err := appendBoundary("workflow_run_started", map[string]any{"tool_call_id": callID, "name": name}); err != nil {
+		return ToolResult{Interrupted: true}
+	}
 	workflowCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	finished := make(chan ToolResult, 1)
@@ -104,13 +120,17 @@ func (e *Engine) runWorkflow(ctx context.Context, handle *runner.RunHandle, tool
 			} else if result.IsError || result.Interrupted {
 				status = "error"
 			}
-			publish("workflow:run:end", map[string]any{"status": status})
+			if err := appendBoundary("workflow_run_ended", map[string]any{"status": status}); err != nil {
+				return ToolResult{Interrupted: true}
+			}
 			return result
 		case <-ctx.Done():
 			cancel()
 			<-finished
 			agents.Wait()
-			publish("workflow:run:end", map[string]any{"status": "cancelled"})
+			if err := appendBoundary("workflow_run_ended", map[string]any{"status": "cancelled"}); err != nil {
+				return ToolResult{Interrupted: true}
+			}
 			return ToolResult{Interrupted: true}
 		case <-ticker.C:
 			commands, readErr := e.Redis.ReadCommandsAfter(ctx, spec.SessionID, lastCommand)

@@ -27,10 +27,13 @@ type LoopBoundary struct {
 }
 
 type RunOutcome struct {
-	Status           string          `json:"status"`
-	FinishReason     string          `json:"finish_reason,omitempty"`
-	StructuredResult json.RawMessage `json:"structured_result,omitempty"`
-	Error            string          `json:"error,omitempty"`
+	Status           string            `json:"status"`
+	CompactionRun    bool              `json:"compaction_run,omitempty"`
+	FinishReason     string            `json:"finish_reason,omitempty"`
+	StructuredResult json.RawMessage   `json:"structured_result,omitempty"`
+	Error            string            `json:"error,omitempty"`
+	PauseToolData    json.RawMessage   `json:"pause_tool_data,omitempty"`
+	PlanStatuses     map[string]string `json:"plan_statuses,omitempty"`
 }
 
 func controlEntry(kind string, value any) (Entry, error) {
@@ -97,4 +100,43 @@ func RunEndEntry(runID string, outcome RunOutcome) (Entry, error) {
 		RunID string `json:"run_id"`
 		RunOutcome
 	}{runID, outcome})
+}
+
+// BusinessRunStatus ignores compaction controls, which do not change the
+// conversation's running/waiting/finished state.
+func BusinessRunStatus(entry Entry) string {
+	switch entry.Kind {
+	case "run_start":
+		var spec struct {
+			StartReason string `json:"start_reason"`
+		}
+		_ = json.Unmarshal(entry.Extra["run_spec"], &spec)
+		if spec.StartReason != "manual-compaction" {
+			return "running"
+		}
+	case "run_end":
+		var compaction bool
+		_ = json.Unmarshal(entry.Extra["compaction_run"], &compaction)
+		if !compaction {
+			var status string
+			if err := json.Unmarshal(entry.Extra["status"], &status); err != nil || status == "" {
+				// Keep malformed business controls visible so consumers reject
+				// them instead of silently treating them as compaction.
+				return "invalid"
+			}
+			return status
+		}
+	}
+	return ""
+}
+
+// LatestBusinessRun returns the most recent business control on the supplied
+// branch/history. Callers select the branch; compaction never replaces it.
+func LatestBusinessRun(entries []Entry) *Entry {
+	for i := len(entries) - 1; i >= 0; i-- {
+		if BusinessRunStatus(entries[i]) != "" {
+			return &entries[i]
+		}
+	}
+	return nil
 }

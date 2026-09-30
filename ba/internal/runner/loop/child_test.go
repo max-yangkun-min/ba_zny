@@ -8,8 +8,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
@@ -18,6 +20,328 @@ import (
 )
 
 type childServer struct{ fakeServer }
+
+type hookChildServer struct {
+	childServer
+	deny bool
+}
+
+func (s hookChildServer) GetHookConfigs(context.Context, serverapi.Lookup) ([]json.RawMessage, error) {
+	if s.deny {
+		return []json.RawMessage{json.RawMessage(`{"hooks":{"PreToolUse":[{"matcher":"^builtin:Read$","hooks":[{"command":"pre"}]}]}}`)}, nil
+	}
+	return []json.RawMessage{json.RawMessage(`{"hooks":{"PreToolUse":[{"matcher":"^builtin:Read$","hooks":[{"command":"pre"}]}],"PostToolUse":[{"matcher":"^builtin:Read$","hooks":[{"command":"post"}]}]}}`)}, nil
+}
+
+func (s hookChildServer) GetChildSpec(context.Context, serverapi.Lookup, string, string, string) (serverapi.ChildSpec, error) {
+	return serverapi.ChildSpec{SystemPrompt: "child prompt", ToolNames: map[string]string{"Read": "builtin:Read"}}, nil
+}
+
+type hookedChildTool struct {
+	mu     sync.Mutex
+	calls  int
+	args   map[string]any
+	events []string
+	deny   bool
+}
+
+func (t *hookedChildTool) Close() error { return nil }
+func (t *hookedChildTool) Call(_ context.Context, _, _, _ string, args map[string]any) ToolResult {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.calls++
+	t.args = args
+	return ToolResult{Output: "read output"}
+}
+func (t *hookedChildTool) ExecuteHook(_ context.Context, command, payload string, _ time.Duration) (int, string, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.events = append(t.events, command+":"+payload)
+	if command == "pre" {
+		if t.deny {
+			return 2, "blocked", nil
+		}
+		return 0, `{"tool_input":{"file_path":"rewritten.txt"}}`, nil
+	}
+	return 0, `{"tool_result":"rewritten output"}`, nil
+}
+
+func TestChildToolUsesHooks(t *testing.T) {
+	for _, deny := range []bool{true, false} {
+		t.Run(map[bool]string{true: "deny", false: "rewrite"}[deny], func(t *testing.T) {
+			engine, queue, _, model := childRunFixture(t, false)
+			model.requestCase = "hooks"
+			engine.Server = hookChildServer{engine.Server.(childServer), deny}
+			tool := &hookedChildTool{deny: deny}
+			var locks []*sync.Mutex
+			engine.NewTools = func(ctx context.Context, _ serverapi.RunSpec, _ serverapi.Credential, _ map[string]string) (Tool, error) {
+				locks = append(locks, PlanMutexFromContext(ctx))
+				return tool, nil
+			}
+			claim := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "r1", Kind: "start"})
+			if err := engine.Run(context.Background(), claim); err != nil {
+				t.Fatal(err)
+			}
+			if len(locks) != 2 || locks[0] == nil || locks[0] != locks[1] {
+				t.Fatalf("root and child tool factories received different plan locks: %v", locks)
+			}
+			tool.mu.Lock()
+			defer tool.mu.Unlock()
+			if deny {
+				if tool.calls != 0 || len(tool.events) != 1 {
+					t.Fatalf("calls=%d events=%v", tool.calls, tool.events)
+				}
+			} else if tool.calls != 1 || tool.args["file_path"] != "rewritten.txt" || len(tool.events) != 2 || !strings.Contains(tool.events[1], `"tool_result":"read output"`) {
+				t.Fatalf("calls=%d args=%v events=%v", tool.calls, tool.args, tool.events)
+			}
+			encoded, _ := json.Marshal(model.childRequest)
+			want := "rewritten output"
+			if deny {
+				want = "blocked"
+			}
+			if !strings.Contains(string(encoded), want) {
+				t.Fatalf("child request=%s", encoded)
+			}
+		})
+	}
+}
+
+type parentHookServer struct {
+	childServer
+	matcher  string
+	prepared []string
+}
+
+func (s *parentHookServer) GetHookConfigs(context.Context, serverapi.Lookup) ([]json.RawMessage, error) {
+	config := `{"hooks":{"PreToolUse":[{"matcher":"^` + s.matcher + `$","hooks":[{"command":"pre"}]}],"PostToolUse":[{"matcher":"^` + s.matcher + `$","hooks":[{"command":"post"}]}]}}`
+	return []json.RawMessage{json.RawMessage(config)}, nil
+}
+
+func (s *parentHookServer) PrepareWorkflow(_ context.Context, _ serverapi.Lookup, name string, _ map[string]any) (serverapi.WorkflowRun, error) {
+	s.prepared = append(s.prepared, name)
+	return serverapi.WorkflowRun{RunID: "workflow-test"}, nil
+}
+func (*parentHookServer) FinishWorkflow(context.Context, serverapi.Lookup, string) error { return nil }
+
+type parentHookModel struct {
+	name        string
+	parentCalls int
+}
+
+func (m *parentHookModel) Complete(_ context.Context, req llm.Request, _ func(llm.DeltaEvent)) (llm.Message, error) {
+	if len(req.Messages) > 0 && strings.Contains(req.Messages[0].(map[string]any)["content"].(string), "child prompt") {
+		return llm.Message{Role: "assistant", Content: "child done"}, nil
+	}
+	m.parentCalls++
+	if m.parentCalls == 1 {
+		call := llm.ToolCall{ID: "special-1", Type: "function"}
+		call.Function.Name = m.name
+		if m.name == "Agent" {
+			call.Function.Arguments = `{"description":"research","prompt":"original child"}`
+		} else {
+			call.Function.Arguments = `{"name":"original workflow"}`
+		}
+		return llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{call}}, nil
+	}
+	return llm.Message{Role: "assistant", Content: "done"}, nil
+}
+
+type parentHookTool struct {
+	mode          string
+	kind          string
+	events        []string
+	workflowCalls int
+}
+
+func (t *parentHookTool) Close() error { return nil }
+func (t *parentHookTool) Call(context.Context, string, string, string, map[string]any) ToolResult {
+	return ToolResult{}
+}
+func (t *parentHookTool) ExecuteWorkflow(context.Context, serverapi.WorkflowRun, string, func(map[string]any)) ToolResult {
+	t.workflowCalls++
+	return ToolResult{Output: "workflow done"}
+}
+func (t *parentHookTool) ExecuteHook(_ context.Context, command, payload string, _ time.Duration) (int, string, error) {
+	t.events = append(t.events, command+":"+payload)
+	if command == "pre" {
+		if t.mode == "deny" {
+			return 2, "blocked", nil
+		}
+		if t.kind == "fork:Agent" {
+			return 0, `{"tool_input":{"description":"research","prompt":"rewritten child"}}`, nil
+		}
+		return 0, `{"tool_input":{"name":"rewritten workflow"}}`, nil
+	}
+	return 0, `{"tool_result":"rewritten result"}`, nil
+}
+
+func TestParentSpecialToolsUseHooks(t *testing.T) {
+	for _, kind := range []string{"fork:Agent", "workflow:run"} {
+		for _, mode := range []string{"deny", "rewrite"} {
+			t.Run(kind+"/"+mode, func(t *testing.T) {
+				engine, queue, workspace, _ := childRunFixture(t, false)
+				server := &parentHookServer{childServer: engine.Server.(childServer), matcher: kind}
+				server.spec.ToolNames = map[string]string{"Agent": "fork:Agent", "Workflow": "workflow:run"}
+				engine.Server = server
+				tool := &parentHookTool{mode: mode, kind: kind}
+				engine.NewTools = func(context.Context, serverapi.RunSpec, serverapi.Credential, map[string]string) (Tool, error) {
+					return tool, nil
+				}
+				model := &parentHookModel{name: "Agent"}
+				if kind == "workflow:run" {
+					model.name = "Workflow"
+				}
+				engine.Model = model
+				claim := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "r1", Kind: "start"})
+				if err := engine.Run(context.Background(), claim); err != nil {
+					t.Fatal(err)
+				}
+				history, err := sessions.ReadRootHistoryAt(workspace, "s1")
+				if err != nil {
+					t.Fatal(err)
+				}
+				started, output := false, ""
+				for _, entry := range history.Entries {
+					started = started || entry.Kind == "loop_started" || entry.Kind == "workflow_run_started"
+					if entry.Kind == "message" && strings.Contains(string(entry.Message), `"tool_call_id":"special-1"`) {
+						output = string(entry.Message)
+					}
+				}
+				if mode == "deny" {
+					if started || len(server.prepared) != 0 || tool.workflowCalls != 0 || len(tool.events) != 1 || !strings.Contains(output, "blocked") {
+						t.Fatalf("denied special tool started: started=%v prepared=%v calls=%d events=%v output=%s", started, server.prepared, tool.workflowCalls, tool.events, output)
+					}
+				} else {
+					originalResult := "child done"
+					if kind == "workflow:run" {
+						originalResult = "workflow done"
+					}
+					if !started || len(tool.events) != 2 || !strings.Contains(tool.events[1], originalResult) || !strings.Contains(output, "rewritten result") {
+						t.Fatalf("special hooks missing: started=%v events=%v output=%s", started, tool.events, output)
+					}
+					if kind == "workflow:run" {
+						if len(server.prepared) != 1 || server.prepared[0] != "rewritten workflow" || tool.workflowCalls != 1 {
+							t.Fatalf("workflow args/calls: %v %d", server.prepared, tool.workflowCalls)
+						}
+					} else {
+						encoded, _ := json.Marshal(history.Entries)
+						if !strings.Contains(string(encoded), "rewritten child") {
+							t.Fatalf("child did not get rewritten prompt: %s", encoded)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+type orderedParentModel struct {
+	calls     []llm.ToolCall
+	chatCalls int
+}
+
+func orderedToolCall(id, name, args string) llm.ToolCall {
+	call := llm.ToolCall{ID: id, Type: "function"}
+	call.Function.Name, call.Function.Arguments = name, args
+	return call
+}
+
+func (m *orderedParentModel) Complete(_ context.Context, _ llm.Request, _ func(llm.DeltaEvent)) (llm.Message, error) {
+	m.chatCalls++
+	if m.chatCalls == 1 {
+		return llm.Message{Role: "assistant", ToolCalls: m.calls}, nil
+	}
+	return llm.Message{Role: "assistant", Content: "done"}, nil
+}
+
+type interruptedPostHookServer struct{ childServer }
+
+func (interruptedPostHookServer) GetHookConfigs(context.Context, serverapi.Lookup) ([]json.RawMessage, error) {
+	return []json.RawMessage{json.RawMessage(`{"hooks":{"PostToolUse":[{"matcher":"^builtin:Bash$","hooks":[{"command":"deny"}]}]}}`)}, nil
+}
+
+type interruptedPostHookTool struct {
+	calls []string
+	hooks int
+}
+
+func (t *interruptedPostHookTool) Close() error { return nil }
+func (t *interruptedPostHookTool) Call(_ context.Context, _, _, id string, _ map[string]any) ToolResult {
+	t.calls = append(t.calls, id)
+	return ToolResult{Output: "execution channel disconnected", IsError: true, Interrupted: true}
+}
+func (t *interruptedPostHookTool) ExecuteHook(context.Context, string, string, time.Duration) (int, string, error) {
+	t.hooks++
+	return 2, "post hook denied", nil
+}
+
+func TestPostHookDenialKeepsUnknownToolOutcomeInterrupted(t *testing.T) {
+	engine, queue, workspace, _ := childRunFixture(t, false)
+	server := engine.Server.(childServer)
+	server.spec.ToolNames = map[string]string{"Bash": "builtin:Bash"}
+	engine.Server = interruptedPostHookServer{server}
+	model := &orderedParentModel{calls: []llm.ToolCall{
+		orderedToolCall("first", "Bash", `{}`),
+		orderedToolCall("second", "Bash", `{}`),
+	}}
+	engine.Model = model
+	tool := &interruptedPostHookTool{}
+	engine.NewTools = func(context.Context, serverapi.RunSpec, serverapi.Credential, map[string]string) (Tool, error) {
+		return tool, nil
+	}
+	claim := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "r1", Kind: "start"})
+	if err := engine.Run(context.Background(), claim); err == nil || !strings.Contains(err.Error(), "tool execution state is unknown") {
+		t.Fatalf("expected unknown execution outcome, got %v", err)
+	}
+	if model.chatCalls != 1 || len(tool.calls) != 1 || tool.calls[0] != "first" || tool.hooks != 1 {
+		t.Fatalf("continued after unknown tool outcome: model=%d calls=%v hooks=%d", model.chatCalls, tool.calls, tool.hooks)
+	}
+	history, err := sessions.ReadRootHistoryAt(workspace, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var interrupted bool
+	for _, entry := range history.Entries {
+		if entry.Kind == "run_end" && string(entry.Extra["status"]) == `"interrupted"` {
+			interrupted = true
+		}
+	}
+	if !interrupted {
+		t.Fatal("run did not persist interrupted status")
+	}
+}
+
+func TestQuestionBeforeForkPairsUnstartedForkAsSkipped(t *testing.T) {
+	engine, queue, workspace, _ := childRunFixture(t, false)
+	server := engine.Server.(childServer)
+	server.spec.ToolNames["AskUserQuestion"] = "builtin:AskUserQuestion"
+	engine.Server = server
+	model := &orderedParentModel{calls: []llm.ToolCall{
+		orderedToolCall("ask", "AskUserQuestion", `{}`),
+		orderedToolCall("fork", "Agent", `{"description":"research","prompt":"find it"}`),
+	}}
+	engine.Model = model
+	claim := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "r1", Kind: "start"})
+	if err := engine.Run(context.Background(), claim); err != nil {
+		t.Fatal(err)
+	}
+	history, err := sessions.ReadRootHistoryAt(workspace, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var forkResult string
+	for _, entry := range history.Entries {
+		if entry.Kind == "message" && strings.Contains(string(entry.Message), `"tool_call_id":"fork"`) {
+			forkResult = string(entry.Message)
+		}
+		if entry.Kind == "loop_started" {
+			t.Fatal("fork started while waiting for user answer")
+		}
+	}
+	if !strings.Contains(forkResult, "正在等待用户回答，其余工具未执行") || !strings.Contains(forkResult, `"_error":true`) {
+		t.Fatalf("fork was not paired as skipped error: %s", forkResult)
+	}
+}
 
 type credentialCaptureServer struct {
 	childServer
@@ -284,6 +608,38 @@ func TestChildMaxTurnsSummaryIsPersistedAndReturnedToParent(t *testing.T) {
 	}
 }
 
+func persistChildAnswer(t *testing.T, workspace, toolCallID, value string) {
+	t.Helper()
+	history, err := sessions.ReadRootHistoryAt(workspace, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var loopName string
+	for _, question := range sessions.PendingQuestions(history) {
+		if question.ToolCallID == toolCallID {
+			loopName = question.LoopName
+			break
+		}
+	}
+	if loopName == "" {
+		t.Fatalf("pending child question %s not found", toolCallID)
+	}
+	writer, err := sessions.OpenWriter(workspace, "s1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(map[string]any{"tool_call_id": toolCallID, "answer": value})
+	_, err = writer.Append(context.Background(), sessions.Entry{Kind: "ask_user_answer", ID: newID("answer"),
+		ParentID: history.ActiveBranch, LoopName: loopName, Extra: map[string]json.RawMessage{"data": data}})
+	if err != nil {
+		writer.Close()
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestChildResumeRepairsOtherCallsInPausedBatch(t *testing.T) {
 	engine, queue, workspace, model := childRunFixture(t, false)
 	model.requestCase = "mixed"
@@ -291,21 +647,28 @@ func TestChildResumeRepairsOtherCallsInPausedBatch(t *testing.T) {
 	if err := engine.Run(context.Background(), first); err != nil {
 		t.Fatal(err)
 	}
-	second := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "r2", Kind: "start",
-		Input: &runner.ChatInput{Message: json.RawMessage(`"yes"`)}})
+	persistChildAnswer(t, workspace, "question-1", "yes")
+	second := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "r2", Kind: "start"})
 	if err := engine.Run(context.Background(), second); err != nil {
 		t.Fatal(err)
 	}
 	paired := map[string]string{}
+	parentSeen := false
 	for _, item := range model.childRequest {
 		message, ok := item.(map[string]any)
-		if !ok || message["role"] != "tool" {
+		if !ok {
+			continue
+		}
+		if message["role"] == "user" && message["content"] == "start" {
+			parentSeen = true
+		}
+		if message["role"] != "tool" {
 			continue
 		}
 		id, _ := message["tool_call_id"].(string)
 		paired[id], _ = message["content"].(string)
 	}
-	if paired["question-1"] != "yes" || !strings.Contains(paired["read-1"], "没有返回结果") {
+	if !parentSeen || paired["question-1"] != "yes" || !strings.Contains(paired["read-1"], "执行已被中止") {
 		t.Fatalf("unpaired child resume request: %#v", model.childRequest)
 	}
 	entries, err := sessions.Read(filepath.Join(workspace, "s1", ".blade", "history", "session.jsonl"))
@@ -374,12 +737,20 @@ func TestChildLoopRecordsAndPairsParentCall(t *testing.T) {
 	for _, event := range events {
 		encoded, _ := event.Values["payload"].(string)
 		var value runner.Event
-		if json.Unmarshal([]byte(encoded), &value) != nil || (value.Kind != "agent:start" && value.Kind != "agent:end") {
+		if json.Unmarshal([]byte(encoded), &value) != nil {
 			continue
 		}
-		var payload map[string]any
-		if json.Unmarshal(value.Payload, &payload) == nil {
-			live[value.Kind] = payload
+		if value.Kind == "agent:start" || value.Kind == "agent:end" || value.Kind == "loop:child_pause" {
+			t.Fatalf("child fact bypassed durable record: %s", value.Kind)
+		}
+		var record map[string]any
+		if json.Unmarshal(value.Payload, &record) != nil {
+			continue
+		}
+		for _, derived := range projections.EventsFromRecord(record) {
+			if derived.Type == "agent:start" || derived.Type == "agent:end" {
+				live[derived.Type] = derived.Payload
+			}
 		}
 	}
 	start, end := live["agent:start"], live["agent:end"]
@@ -484,8 +855,8 @@ func TestParallelChildPauseRestoresCompletedSibling(t *testing.T) {
 	if pairedBefore["agent-1"] || !pairedBefore["agent-2"] {
 		t.Fatalf("completed sibling was not paired at pause: %v", pairedBefore)
 	}
-	answer := &runner.ChatInput{Message: json.RawMessage(`"yes"`)}
-	second := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "r2", Kind: "start", Input: answer})
+	persistChildAnswer(t, workspace, "question-1", "yes")
+	second := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "r2", Kind: "start"})
 	if err := engine.Run(context.Background(), second); err != nil {
 		t.Fatal(err)
 	}
@@ -551,19 +922,7 @@ func TestParallelChildrenPauseAndAnswerInOrder(t *testing.T) {
 		}
 	}
 	for i, runID := range []string{"r2", "r3"} {
-		writer, err := sessions.OpenWriter(workspace, "s1", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		data, _ := json.Marshal(map[string]any{"tool_call_id": questions[i].callID, "answer": "yes"})
-		_, err = writer.Append(ctx, sessions.Entry{Kind: "ask_user_answer", LoopName: questions[i].loopName,
-			Extra: map[string]json.RawMessage{"data": data}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := writer.Close(); err != nil {
-			t.Fatal(err)
-		}
+		persistChildAnswer(t, workspace, questions[i].callID, "yes")
 		claim := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: runID, Kind: "start"})
 		if err := engine.Run(ctx, claim); err != nil {
 			t.Fatal(err)
@@ -619,14 +978,51 @@ func TestChildPauseRestoresFromHistory(t *testing.T) {
 	if !pause || parentResult {
 		t.Fatalf("pause=%v parentResult=%v", pause, parentResult)
 	}
-	second := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "r2", Kind: "start",
-		Input: &runner.ChatInput{Message: json.RawMessage(`"yes"`)}})
+	pausedHistory, err := sessions.ReadRootHistoryAt(workspace, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pausedTurns, err := projections.NewBuilder(projections.BuilderOptions{}).FromHistory(pausedHistory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiting := map[string]bool{}
+	for _, turn := range pausedTurns {
+		for _, call := range turn.ToolCalls {
+			if turn.LoopID == "root" && call.ID == "question-1" {
+				t.Fatal("child question was also projected as a root question")
+			}
+			if call.Status == projections.ToolAwaitingAnswer {
+				waiting[turn.LoopID] = true
+			}
+		}
+	}
+	if !waiting["root"] || len(waiting) != 2 {
+		t.Fatalf("child pause missing from selected history: %v", waiting)
+	}
+	persistChildAnswer(t, workspace, "question-1", "yes")
+	second := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "r2", Kind: "start"})
 	if err := engine.Run(context.Background(), second); err != nil {
 		t.Fatal(err)
 	}
 	entries, err = sessions.Read(filepath.Join(workspace, "s1", ".blade", "history", "session.jsonl"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	resumedHistory, err := sessions.ReadRootHistoryAt(workspace, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumedTurns, err := projections.NewBuilder(projections.BuilderOptions{}).FromHistory(resumedHistory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, turn := range resumedTurns {
+		for _, call := range turn.ToolCalls {
+			if call.Status == projections.ToolAwaitingAnswer {
+				t.Fatalf("answered child remains paused: loop=%s call=%s", turn.LoopID, call.ID)
+			}
+		}
 	}
 	var answers, endings, parentResults int
 	for _, entry := range entries {
@@ -662,5 +1058,36 @@ func TestChildPauseRestoresFromHistory(t *testing.T) {
 	if len(timings) != 2 || timings[0].RunID == "" || timings[0].RunID != timings[1].RunID ||
 		timings[0].Status != "paused" || timings[1].Status != "completed" {
 		t.Fatalf("resumed timing=%v", timings)
+	}
+}
+
+func TestChildAnswerContinuationSkipsChatStartLikePython(t *testing.T) {
+	engine, queue, workspace, model := childRunFixture(t, true)
+	first := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "r1", Kind: "start"})
+	if err := engine.Run(context.Background(), first); err != nil {
+		t.Fatal(err)
+	}
+	persistChildAnswer(t, workspace, "question-1", "yes")
+	server := engine.Server.(childServer)
+	server.spec.Message = json.RawMessage(`"start"`)
+	engine.Server = wakeHookServer{server}
+	hookTool := &wakeHookTool{}
+	engine.NewTools = func(context.Context, serverapi.RunSpec, serverapi.Credential, map[string]string) (Tool, error) {
+		return hookTool, nil
+	}
+	before := model.childCalls
+	model.pause = false
+	second := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "r2", Kind: "start", Input: &runner.ChatInput{StartReason: "ask-user-resume"}})
+	if err := engine.Run(context.Background(), second); err != nil {
+		t.Fatal(err)
+	}
+	if hookTool.calls != 0 {
+		t.Fatalf("continuation ran ChatStart with %q", hookTool.message)
+	}
+	if model.childCalls <= before {
+		t.Fatal("child was not resumed")
+	}
+	if model.parentCalls < 2 {
+		t.Fatal("parent was not continued")
 	}
 }

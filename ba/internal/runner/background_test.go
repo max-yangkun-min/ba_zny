@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/redis/go-redis/v9"
 )
@@ -107,23 +108,54 @@ func TestBackgroundClaimWritesInputBeforeNotificationMarker(t *testing.T) {
 }
 
 func TestBackgroundCompletionEventCarriesPublicSnapshotFields(t *testing.T) {
-	_, queue, task := backgroundFixture(t)
+	workspace, queue, task := backgroundFixture(t)
 	logPath := filepath.Join(task.HostRoot, task.TaskID, "combined.log")
 	if err := os.WriteFile(logPath, []byte("first\nsecond\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	queue.publishBackgroundCompleted(context.Background(), task)
-	events, err := queue.Client.XRange(context.Background(), "sess:{s1}:evt", "-", "+").Result()
-	if err != nil || len(events) != 1 {
-		t.Fatalf("events=%v err=%v", events, err)
-	}
-	encoded, _ := events[0].Values["payload"].(string)
-	var event Event
-	if err := json.Unmarshal([]byte(encoded), &event); err != nil {
+	writer, err := sessions.OpenWriter(workspace, "s1", queue.Publisher("s1"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if event.Kind != "bg:tasks_completed" {
-		t.Fatalf("kind=%q", event.Kind)
+	entry, err := appendTaskInput(context.Background(), writer, workspace, task)
+	if err != nil || entry == nil {
+		t.Fatalf("background input=%+v err=%v", entry, err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stream, err := queue.Client.XRange(context.Background(), "sess:{s1}:evt", "-", "+").Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range stream {
+		encoded, _ := item.Values["payload"].(string)
+		var published Event
+		if json.Unmarshal([]byte(encoded), &published) == nil && published.Kind == "bg:tasks_completed" {
+			t.Fatal("background completion bypassed durable wake input")
+		}
+	}
+	encoded, _ := json.Marshal(entry)
+	var record map[string]any
+	if err := json.Unmarshal(encoded, &record); err != nil {
+		t.Fatal(err)
+	}
+	events := projections.EventsFromRecord(record)
+	if len(events) != 1 || events[0].Type != "bg:tasks_completed" {
+		t.Fatalf("events=%+v", events)
+	}
+	history, err := sessions.ReadRootHistoryAt(workspace, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, historical, err := projections.NewBuilder(projections.BuilderOptions{}).FromHistoryWithEvents(history)
+	if err != nil || len(historical) != 1 {
+		t.Fatalf("historical notification=%+v err=%v", historical, err)
+	}
+	liveWire, _ := json.Marshal(events[0])
+	historyWire, _ := json.Marshal(historical[0])
+	if string(liveWire) != string(historyWire) {
+		t.Fatalf("background live=%s history=%s", liveWire, historyWire)
 	}
 	var payload struct {
 		LoopName string           `json:"loop_name"`
@@ -131,7 +163,8 @@ func TestBackgroundCompletionEventCarriesPublicSnapshotFields(t *testing.T) {
 		Count    int              `json:"count"`
 		Tasks    []map[string]any `json:"tasks"`
 	}
-	if err := json.Unmarshal(event.Payload, &payload); err != nil {
+	eventPayload, _ := json.Marshal(events[0].Payload)
+	if err := json.Unmarshal(eventPayload, &payload); err != nil {
 		t.Fatal(err)
 	}
 	if payload.LoopName != "root" || len(payload.TaskIDs) != 1 || payload.TaskIDs[0] != task.TaskID || payload.Count != 1 || len(payload.Tasks) != 1 {
@@ -229,7 +262,12 @@ func TestBackgroundWakeWaitsForQuestionAnswer(t *testing.T) {
 	}
 	start, _ := sessions.RunStartEntry("question-run", json.RawMessage(`{"model":"test"}`))
 	end, _ := sessions.RunEndEntry("question-run", sessions.RunOutcome{Status: "waiting_for_input"})
-	for _, entry := range []sessions.Entry{start, end} {
+	compactStart, _ := sessions.RunStartEntry("compact", json.RawMessage(`{"start_reason":"manual-compaction"}`))
+	compactEnd, _ := sessions.RunEndEntry("compact", sessions.RunOutcome{Status: "completed", CompactionRun: true})
+	// A waiting run always carries the assistant message that asked the question.
+	ask := sessions.Entry{Kind: "message", ID: "ask-1", ParentID: "user-1", LoopName: "root",
+		Message: json.RawMessage(`{"role":"assistant","content":"which option?"}`)}
+	for _, entry := range []sessions.Entry{start, ask, end, compactStart, compactEnd} {
 		if _, err := writer.Append(ctx, entry); err != nil {
 			t.Fatal(err)
 		}
@@ -448,5 +486,45 @@ func TestBackgroundStartFailureWakesWithPersistedVerdict(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(task.HostRoot, task.TaskID, "result.synthesized.json")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestBackgroundScanWaitsForAnswerAfterCompaction(t *testing.T) {
+	workspace, queue, task := backgroundFixture(t)
+	ctx := context.Background()
+	writer, err := sessions.OpenWriter(workspace, "s1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, _ := sessions.RunStartEntry("question-run", json.RawMessage(`{"model":"test"}`))
+	end, _ := sessions.RunEndEntry("question-run", sessions.RunOutcome{Status: "waiting_for_input"})
+	compactStart, _ := sessions.RunStartEntry("compact", json.RawMessage(`{"start_reason":"manual-compaction"}`))
+	compactEnd, _ := sessions.RunEndEntry("compact", sessions.RunOutcome{Status: "completed", CompactionRun: true})
+	// A waiting run always carries the assistant message that asked the question.
+	ask := sessions.Entry{Kind: "message", ID: "ask-1", ParentID: "user-1", LoopName: "root",
+		Message: json.RawMessage(`{"role":"assistant","content":"which option?"}`)}
+	for _, entry := range []sessions.Entry{start, ask, end, compactStart, compactEnd} {
+		if _, err := writer.Append(ctx, entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := queue.ScanBackground(ctx, workspace); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := queue.Client.XLen(ctx, pendingRuns).Result(); err != nil || count != 0 {
+		t.Fatalf("background wake queued before answer: count=%d err=%v", count, err)
+	}
+	entries, err := sessions.Read(filepath.Join(workspace, "s1", ".blade", "history", "session.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if backgroundInputPresent(entries, BackgroundNotificationID(task)) {
+		t.Fatal("wake input written before answer")
+	}
+	if _, err := os.Stat(filepath.Join(task.HostRoot, task.TaskID, "notified")); !os.IsNotExist(err) {
+		t.Fatalf("task marked notified before answer: %v", err)
 	}
 }

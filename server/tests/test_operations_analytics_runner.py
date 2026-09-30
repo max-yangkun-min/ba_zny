@@ -84,6 +84,9 @@ class _Manager:
     def delete_session(self, _session_id: str) -> bool:
         return True
 
+    def blade_meta_dir(self, session_id: str) -> Path:
+        return Path(self.workspace_path).parent / session_id / ".blade"
+
 
 class _Engine:
     model = "test-model"

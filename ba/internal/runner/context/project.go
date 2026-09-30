@@ -45,11 +45,20 @@ func Project(atoms []serverapi.Atom, history sessions.History) ([]sessions.Entry
 		if entry.Kind != "context" {
 			continue
 		}
+		var source map[string]any
+		if json.Unmarshal(entry.Extra["source"], &source) != nil {
+			continue
+		}
+		identities[identity(source)] = true
+	}
+	for _, entry := range sessions.FoldCompactionEntries(history.ActiveBranchEntries()) {
+		if entry.Kind != "context" {
+			continue
+		}
 		var source, data map[string]any
 		if json.Unmarshal(entry.Extra["source"], &source) != nil || json.Unmarshal(entry.Extra["data"], &data) != nil {
 			continue
 		}
-		identities[identity(source)] = true
 		key := identity(source)
 		if data["action"] == "removed" || (data["update_format"] == "diff" && data["baseline_revision"] != usable[key]) {
 			delete(usable, key)

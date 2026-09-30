@@ -14,30 +14,38 @@ from fastapi import FastAPI
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 import pytest
+from pydantic import ValidationError
 
 from blade_agent.host.llm.config import LLMProfile
+from blade_agent.host.sessions.modes import ToolFilter
+from blade_agent.core.runtime.types import ToolResult
+from blade_agent.host.prompting.types import AssembledContext, ContextServices, ContextSource, ContextValue, Present
+from blade_agent.server import deps, service_auth
+from blade_agent.server.routes import internal_runner
+from blade_agent.server import headless_validators
+from blade_agent.server.operations_analytics_runner import _CurrentPythonValidator
 from blade_agent.host.sessions import SessionIndex, SessionManager
 from blade_agent.host.tool_host.workspace import WorkspaceToolProvider
 from blade_agent.host.resources.workflow import WorkflowInfo, WorkflowRuns
 from blade_agent.host.resources.runtime import ResourceRuntime
 from blade_agent.host.resources import runtime as runtime_module
-from blade_agent.core.runtime.types import ToolResult, ToolSpec
+from blade_agent.core.runtime.types import ToolSpec
 from blade_agent.host.prompting.builtin.runtime import available_web_tools, build_web_capabilities
-from blade_agent.host.prompting.types import AssembledContext, ContextServices, ContextSource, ContextValue, Present
-from blade_agent.server import deps, service_auth
-from blade_agent.server.routes import internal_runner
 from blade_agent.server.routes import resources as resources_route
 
 
-def test_get_run_spec_excludes_credentials(monkeypatch) -> None:
+def test_get_run_spec_excludes_credentials(monkeypatch, tmp_path) -> None:
     registry = SimpleNamespace(
         list_tools=lambda: [], to_llm_schema=lambda: [], resolve_from_llm=lambda _: None,
+        load_dynamic_tools=lambda _: None,
     )
     monkeypatch.setattr(internal_runner, "build_mode_tool_registry", lambda *_args, **_kw: registry)
     monkeypatch.setattr(deps, "get_session_runtime_index", lambda: SimpleNamespace(get=lambda _: None))
     monkeypatch.setattr(deps, "_runtime_env_store", SimpleNamespace(get=lambda _: {"API_KEY": "runtime-secret"}))
     orchestrator = SimpleNamespace(
         _tool_registry=object(), _builtin_skills_resolver=None, _builtin_skills=[],
+        _global_compaction_ratio=0.75,
+        _plan_progress_profile=LLMProfile(model="fast-model", api_base="http://fast-llm", api_key="fast-secret", max_tokens=512),
         _llm=SimpleNamespace(default_model="model"),
         _workspace_context=lambda _: SimpleNamespace(
             host_path=Path("/workspace"), tool_cwd="/root/workspace",
@@ -47,10 +55,14 @@ def test_get_run_spec_excludes_credentials(monkeypatch) -> None:
         _build_prompt=lambda **_kw: SimpleNamespace(system_prompt="prompt"),
     )
     manager = SimpleNamespace(
-        mode_manager=SimpleNamespace(get_spec=lambda _: SimpleNamespace(tool_filter=object(), model_override=None)),
+        mode_manager=SimpleNamespace(get_spec=lambda _: SimpleNamespace(tool_filter=ToolFilter(), model_override=None)),
         get_mode=lambda _: "executing",
         get_session_config=lambda _: SimpleNamespace(model="model", enable_thinking=None),
         history_store=lambda _: SimpleNamespace(active_branch="tip"),
+        history_dir=lambda _: tmp_path,
+        artifacts_dir=lambda _: Path("/workspace/.agent/artifacts"),
+        artifacts_display_path=lambda _: Path("/root/.blade/runtime/s1/artifacts"),
+        blade_meta_dir=lambda _: Path("/workspace/.blade"),
         bg_logs_dir=lambda _: Path("/workspace/bg_logs"),
         runtime_state_display_path=lambda _: Path("/root/.blade/runtime/s1"),
     )
@@ -63,10 +75,15 @@ def test_get_run_spec_excludes_credentials(monkeypatch) -> None:
     )
     spec = internal_runner._run_spec(engine, internal_runner.RunLookup(session_id="s1", user_id="alice"))
     assert spec["provider"]["model"] == "model"
+    assert spec["plan_progress_provider"]["model"] == "fast-model"
+    assert spec["plan_progress_provider"]["max_tokens"] == 512
     assert "secret" not in str(spec)
     assert "runtime_env" not in spec
     assert "http://llm" not in str(spec)
+    assert "fast-secret" not in str(spec)
+    assert "http://fast-llm" not in str(spec)
     assert spec["message"] == "hello"
+    monkeypatch.setattr(headless_validators, "load", lambda *_: {"type": "operations_analytics", "params": {"output_dir": "/workspace", "container_dir": "/sandbox"}})
     overridden = internal_runner._run_spec(engine, internal_runner.RunLookup(
         session_id="s1", user_id="alice",
         input=internal_runner.ChatInput(
@@ -81,8 +98,126 @@ def test_get_run_spec_excludes_credentials(monkeypatch) -> None:
     assert overridden["client_request_id"] == "request-1"
     assert overridden["branch_tip"] == "previous"
     assert overridden["headless"] is True
+    assert overridden["submit_result_validator"]["type"] == "operations_analytics"
     assert overridden["provider"]["enable_thinking"] is False
     assert overridden["provider"]["thinking_params"] == {"enable_thinking": False}
+
+    # Wake/answer requests carry only a reason, never an implicit headless reset.
+    schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
+    frozen = {**overridden, "output_schema": schema, "app_runtime_note": "frozen note"}
+    (tmp_path / "session.jsonl").write_text(
+        json.dumps({"kind": "message", "id": "previous", "parent_id": None}) + "\n"
+        + json.dumps({"kind": "message", "id": "tip", "parent_id": "previous"}) + "\n"
+        + json.dumps({"kind": "run_start", "run_spec": frozen}) + "\n"
+        + json.dumps({"kind": "run_start", "run_spec": {
+            "start_reason": "manual-compaction", "headless": False,
+        }}) + "\n", encoding="utf-8",
+    )
+    prompt_calls = []
+    submitted_schemas = []
+    orchestrator._build_prompt = lambda **kw: (prompt_calls.append(kw) or SimpleNamespace(system_prompt="prompt"))
+    monkeypatch.setattr(internal_runner, "inject_submit_result_tool", lambda _registry, value: submitted_schemas.append(value))
+    for reason in ("background-completion", "ask-user-resume", "parent-continuation"):
+        resumed = internal_runner._run_spec(engine, internal_runner.RunLookup(
+            session_id="s1", user_id="alice", input=internal_runner.ChatInput(start_reason=reason),
+        ))
+        assert resumed["headless"] is True
+        assert resumed["output_schema"] == schema
+        assert resumed["submit_result_validator"]["type"] == "operations_analytics"
+        assert resumed["app_runtime_note"] == "frozen note"
+        assert resumed["thinking_override"] is False
+        assert resumed["reasoning_level_override"] == "off"
+        assert resumed["model_override"] == "other"
+        assert submitted_schemas[-1] == schema
+        assert prompt_calls[-1]["headless"] is True
+        assert prompt_calls[-1]["output_schema"] == schema
+    explicit = internal_runner._run_spec(engine, internal_runner.RunLookup(
+        session_id="s1", user_id="alice", input=internal_runner.ChatInput(
+            start_reason="ask-user-resume", headless=False, output_schema=None, app_runtime_note=None,
+        ),
+    ))
+    assert explicit["headless"] is False
+    assert explicit["output_schema"] is None
+    assert explicit["submit_result_validator"] is None
+    assert explicit["app_runtime_note"] is None
+
+
+def test_continuation_inherits_headless_session_before_first_frozen_run(tmp_path):
+    engine = SimpleNamespace(
+        get_session=lambda _: SimpleNamespace(user_id="alice", is_headless=True),
+        session_manager=SimpleNamespace(history_dir=lambda _: tmp_path, history_store=lambda _: SimpleNamespace(active_branch=None)),
+    )
+    resolved = internal_runner._resolve_run_input(engine, internal_runner.RunLookup(
+        session_id="s1", user_id="alice", input=internal_runner.ChatInput(start_reason="background-completion"),
+    ))
+    assert resolved.headless is True
+
+
+@pytest.mark.asyncio
+async def test_plan_progress_uses_separate_frozen_credentials(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(deps, "compose_blade_cli_env", lambda *_args, **_kwargs: {})
+    manager = SimpleNamespace(
+        mode_manager=SimpleNamespace(get_spec=lambda _: SimpleNamespace(model_override=None)),
+        get_mode=lambda _: "executing",
+        get_session_config=lambda _: SimpleNamespace(model="main-model"),
+        history_dir=lambda _: tmp_path,
+        history_store=lambda _: SimpleNamespace(active_branch=None),
+    )
+    primary = LLMProfile(model="main-model", api_base="http://main", api_key="main-key")
+    fast = LLMProfile(model="fast-model", api_base="http://fast", api_key="fast-key", extra_headers={"X-Route": "fast"})
+    engine = SimpleNamespace(
+        get_session=lambda _: SimpleNamespace(user_id="alice"),
+        session_manager=manager,
+        chat_orchestrator=SimpleNamespace(_llm=SimpleNamespace(default_model="main-model"), _plan_progress_profile=fast),
+        resolve_model_profile=lambda _: primary,
+    )
+    result = await internal_runner.get_credential(internal_runner.RunLookup(session_id="s1", user_id="alice"), None, engine)
+    assert result["llm_api_base"] == "http://main"
+    assert result["plan_llm_api_base"] == "http://fast"
+    assert result["plan_llm_api_key"] == "fast-key"
+    assert result["plan_llm_headers"] == {"X-Route": "fast"}
+
+
+@pytest.mark.asyncio
+async def test_operations_validator_rebuilds_from_session_and_preserves_result(tmp_path) -> None:
+    output = tmp_path / "output"
+    output.mkdir()
+    (output / "分析结果.yaml").write_text("ok: true", encoding="utf-8")
+    descriptor = {"type": "operations_analytics", "params": {
+        "output_dir": str(output), "container_dir": "/sandbox/workspace",
+    }}
+    manager = SimpleNamespace(blade_meta_dir=lambda _: tmp_path / ".blade")
+    headless_validators.save(manager, "s1", descriptor)
+    engine = SimpleNamespace(get_session=lambda _: SimpleNamespace(user_id="alice"), session_manager=manager)
+    schema = {"type": "object", "properties": {"result_path": {"type": "string"}}, "required": ["result_path"]}
+
+    async def check(path: str) -> str | None:
+        payload = internal_runner.SubmitResultValidation(
+            session_id="s1", user_id="alice", output_schema=schema,
+            arguments={"result_path": path, "description": "完成", "err_msg": ""},
+        )
+        return (await internal_runner.validate_submit_result(payload, None, engine))["error"]
+
+    assert headless_validators.load(manager, "s1") == descriptor
+    current_path = _CurrentPythonValidator(descriptor)
+    assert current_path({"result_path": "/sandbox/workspace/分析结果.yaml"}, None) is None
+    assert current_path.submitted_path == (output / "分析结果.yaml").resolve()
+    assert await check("分析结果.yaml") is None
+    assert await check("/sandbox/workspace/分析结果.yaml") is None
+    assert await check("../outside.yaml") == "分析结果路径必须位于当前工作区"
+    outside = tmp_path / "outside.yaml"
+    outside.write_text("ok: false", encoding="utf-8")
+    (output / "escape.yaml").symlink_to(outside)
+    assert await check("escape.yaml") == "分析结果路径必须位于当前工作区"
+    assert await check("missing.yaml") == "分析结果文件不存在: missing.yaml"
+    assert await check("") == "请提交分析结果 YAML 文件路径"
+    with pytest.raises(ValidationError):
+        internal_runner.SubmitResultValidation(
+            session_id="s1", user_id="alice", output_schema=schema,
+            arguments={"result_path": "分析结果.yaml"},
+            submit_result_validator=descriptor,
+        )
+    assert headless_validators.validate({}, {"type": "unknown", "params": {}}) == "提交结果校验配置无效"
 
 
 @pytest.mark.asyncio
@@ -266,6 +401,7 @@ async def test_context_atoms_return_loader_result_without_projecting(monkeypatch
     )
     manager = SimpleNamespace(
         history_store=lambda _: SimpleNamespace(active_branch=None),
+        history_dir=lambda _: tmp_path,
         read_chat_runtime=lambda *_args: ([], False, None),
     )
     engine = SimpleNamespace(
@@ -340,6 +476,7 @@ async def test_child_spec_loads_skill_and_child_context_without_root_spec(monkey
         mode_manager=SimpleNamespace(get_spec=lambda _: SimpleNamespace(tool_filter=None)),
         get_mode=lambda _: "executing", sandbox_skill_root=lambda _: tmp_path,
         history_store=lambda _: SimpleNamespace(active_branch=None),
+        history_dir=lambda _: tmp_path,
         read_chat_runtime=lambda *_args: ([], False, None),
     )
     engine = SimpleNamespace(
@@ -517,3 +654,41 @@ async def test_system_sections_only_rebuilds_prompt(monkeypatch) -> None:
     )
     assert result == {"system_prompt": "new prompt"}
     assert [tool.name for tool in seen[0]["tools"]] == ["builtin:Bash"]
+
+
+@pytest.mark.parametrize("explicit_branch", [False, True], ids=["active", "supplied"])
+@pytest.mark.parametrize("keep_old_answer", [False, True], ids=["rewind", "switch"])
+def test_continuation_ignores_frozen_runs_on_abandoned_answer_branch(tmp_path, explicit_branch, keep_old_answer):
+    schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
+    frozen = {"branch_tip": "question", "model": "original-model", "headless": True,
+              "output_schema": schema, "thinking_override": False,
+              "app_runtime_note": "original note", "start_reason": "user"}
+    entries = [
+        {"kind": "message", "id": "question", "parent_id": None},
+        {"kind": "run_start", "run_spec": frozen},
+        # TruncateTo keeps these controls even though the old answer is removed.
+        {"kind": "run_start", "run_spec": {"branch_tip": "discarded-answer", "model": "wrong-model",
+                                             "headless": False, "output_schema": None,
+                                             "app_runtime_note": "discarded note"}},
+        {"kind": "ask_user_answer", "id": "new-answer", "parent_id": "question"},
+        {"kind": "run_start", "run_spec": {"branch_tip": "new-answer", "start_reason": "manual-compaction"}},
+    ]
+    if keep_old_answer:
+        entries.insert(2, {"kind": "ask_user_answer", "id": "discarded-answer", "parent_id": "question"})
+    (tmp_path / "session.jsonl").write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+    engine = SimpleNamespace(
+        get_session=lambda _: SimpleNamespace(user_id="alice", is_headless=False),
+        session_manager=SimpleNamespace(history_dir=lambda _: tmp_path,
+            history_store=lambda _: SimpleNamespace(active_branch="discarded-answer" if explicit_branch else "new-answer")),
+    )
+    supplied = {"start_reason": "ask-user-resume"}
+    if explicit_branch:
+        supplied["branch_tip"] = "new-answer"
+    resolved = internal_runner._resolve_run_input(engine, internal_runner.RunLookup(
+        session_id="s1", user_id="alice", input=internal_runner.ChatInput(**supplied),
+    ))
+    assert resolved.model_override == "original-model"
+    assert resolved.headless is True
+    assert resolved.output_schema == schema
+    assert resolved.thinking_override is False
+    assert resolved.app_runtime_note == "original note"

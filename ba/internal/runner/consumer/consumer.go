@@ -153,12 +153,15 @@ func (c Consumer) apply(ctx context.Context, tx *sql.Tx, sid string, e sessions.
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	switch e.Kind {
 	case "run_start":
+		if sessions.BusinessRunStatus(e) == "" {
+			return nil
+		}
 		_, err := tx.ExecContext(ctx, `UPDATE sessions SET status='running',updated_at=`+c.bind(1)+` WHERE id=`+c.bind(2), now, sid)
 		return err
 	case "run_end":
-		var status string
-		if err := json.Unmarshal(e.Extra["status"], &status); err != nil {
-			return err
+		status := sessions.BusinessRunStatus(e)
+		if status == "" {
+			return nil
 		}
 		switch status {
 		case "completed", "failed", "interrupted", "waiting_for_input":

@@ -1,0 +1,187 @@
+package llm
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+)
+
+// MessageOptions describes the provider-facing form of one request. Image URLs
+// in session history are resolved only for a model that can accept images.
+type MessageOptions struct {
+	ReplayReasoning  bool
+	ReasoningContent bool
+	SupportsVision   bool
+	ResolveImageURL  func(string) (string, error)
+}
+
+// NormalizeMessages is the only boundary from conversation messages to
+// provider messages. It removes history metadata, handles images, and repairs
+// interrupted tool batches without changing the durable conversation.
+func NormalizeMessages(messages []any, options MessageOptions) ([]any, error) {
+	result := make([]any, 0, len(messages))
+	for index := 0; index < len(messages); index++ {
+		message, ok := messages[index].(map[string]any)
+		if !ok {
+			return nil, errors.New("conversation message must be an object")
+		}
+		if message["role"] == "tool" { // orphan result
+			continue
+		}
+		prepared, err := normalizeMessage(message, options)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, prepared)
+		if message["role"] != "assistant" {
+			continue
+		}
+		ids := toolCallIDs(message["tool_calls"])
+		if len(ids) == 0 {
+			continue
+		}
+		paired := make(map[string]bool, len(ids))
+		for index+1 < len(messages) {
+			following, ok := messages[index+1].(map[string]any)
+			if !ok || following["role"] != "tool" {
+				break
+			}
+			index++
+			id, _ := following["tool_call_id"].(string)
+			if !slices.Contains(ids, id) || paired[id] {
+				continue
+			}
+			tool, err := normalizeMessage(following, options)
+			if err != nil {
+				return nil, err
+			}
+			result = append(result, tool)
+			paired[id] = true
+		}
+		for _, id := range ids {
+			if !paired[id] {
+				result = append(result, map[string]any{"role": "tool", "tool_call_id": id,
+					"content": "工具没有返回结果（上一轮被中断）。如果仍需要这一步，请重新调用。"})
+			}
+		}
+	}
+	return result, nil
+}
+
+func normalizeMessage(original map[string]any, options MessageOptions) (map[string]any, error) {
+	role, _ := original["role"].(string)
+	var keys []string
+	switch role {
+	case "system", "developer", "user":
+		keys = []string{"role", "content"}
+	case "assistant":
+		keys = []string{"role", "content", "tool_calls", "_reasoning"}
+	case "tool":
+		keys = []string{"role", "content", "tool_call_id", "name"}
+	default:
+		return nil, fmt.Errorf("unsupported conversation role %q", role)
+	}
+	message := make(map[string]any, len(keys))
+	for _, key := range keys {
+		if value, ok := original[key]; ok {
+			message[key] = value
+		}
+	}
+	if runtime, ok := original["_runtime_content"]; ok && role == "user" {
+		message["content"] = runtime
+	}
+	if parts, ok := message["content"].([]any); ok {
+		clean := make([]any, 0, len(parts))
+		for _, value := range parts {
+			part, ok := value.(map[string]any)
+			if !ok {
+				clean = append(clean, value)
+				continue
+			}
+			typeName, _ := part["type"].(string)
+			if typeName != "image_url" && typeName != "image" {
+				clean = append(clean, part)
+				continue
+			}
+			if !options.SupportsVision {
+				continue
+			}
+			if typeName != "image_url" || options.ResolveImageURL == nil {
+				clean = append(clean, part)
+				continue
+			}
+			image, ok := part["image_url"].(map[string]any)
+			if !ok {
+				clean = append(clean, part)
+				continue
+			}
+			url, _ := image["url"].(string)
+			resolved, err := options.ResolveImageURL(url)
+			if err != nil {
+				return nil, err
+			}
+			copyImage := make(map[string]any, len(image))
+			for key, value := range image {
+				copyImage[key] = value
+			}
+			copyImage["url"] = resolved
+			clean = append(clean, map[string]any{"type": "image_url", "image_url": copyImage})
+		}
+		if len(clean) == 0 {
+			message["content"] = ""
+		} else {
+			message["content"] = clean
+		}
+	}
+	return PrepareMessage(message, options.ReplayReasoning, options.ReasoningContent), nil
+}
+
+func toolCallIDs(value any) []string {
+	calls := make([]any, 0)
+	switch typed := value.(type) {
+	case []any:
+		calls = typed
+	case []map[string]any:
+		for _, call := range typed {
+			calls = append(calls, call)
+		}
+	case []ToolCall:
+		for _, call := range typed {
+			calls = append(calls, map[string]any{"id": call.ID})
+		}
+	}
+	ids := make([]string, 0, len(calls))
+	for _, value := range calls {
+		call, ok := value.(map[string]any)
+		if !ok {
+			continue
+		}
+		id, _ := call["id"].(string)
+		if id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// PrepareMessage removes history-only reasoning and applies the provider's
+// reasoning replay dialect before an OpenAI-compatible request.
+func PrepareMessage(original map[string]any, replay, reasoningContent bool) map[string]any {
+	message := make(map[string]any, len(original))
+	for key, value := range original {
+		message[key] = value
+	}
+	reasoning, _ := message["_reasoning"].(string)
+	delete(message, "_reasoning")
+	if message["role"] != "assistant" || !replay {
+		return message
+	}
+	if reasoningContent {
+		if reasoning != "" || message["tool_calls"] != nil {
+			message["reasoning_content"] = reasoning
+		}
+	} else if reasoning != "" {
+		message["reasoning"] = reasoning
+	}
+	return message
+}

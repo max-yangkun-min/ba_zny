@@ -1,0 +1,1146 @@
+{
+  "root": [
+    {
+      "name": "answers and archived multimodal results",
+      "entries": [
+        {
+          "kind": "message",
+          "id": "user-runtime",
+          "loop_name": "root",
+          "message": {
+            "role": "user",
+            "content": "display text",
+            "_display_content": "display text",
+            "_runtime_content": "runtime text"
+          }
+        },
+        {
+          "kind": "context",
+          "id": "context-1",
+          "loop_name": "root",
+          "message": {
+            "role": "user",
+            "content": "context text",
+            "_display_content": "hidden"
+          }
+        },
+        {
+          "kind": "message",
+          "id": "failed-assistant",
+          "loop_name": "root",
+          "message": {
+            "role": "assistant",
+            "content": "  ",
+            "_error": true,
+            "tool_calls": []
+          }
+        },
+        {
+          "kind": "message",
+          "id": "assistant-calls",
+          "loop_name": "root",
+          "message": {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+              {
+                "id": "q-root"
+              },
+              {
+                "id": "t-image"
+              },
+              {
+                "id": "t-over"
+              },
+              {
+                "id": "t-archive"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "ask_user_answer",
+          "id": "answer-root",
+          "loop_name": "root",
+          "data": {
+            "tool_call_id": "q-root",
+            "answer": "选 B",
+            "question_id": "x"
+          }
+        },
+        {
+          "kind": "tool_result",
+          "id": "result-image",
+          "loop_name": "root",
+          "data": {
+            "tool_call_id": "t-image",
+            "content": [
+              {
+                "type": "text",
+                "text": "image"
+              },
+              {
+                "type": "image_url",
+                "image_url": {
+                  "url": "data:image/png;base64,AA=="
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "message",
+          "id": "old-tool",
+          "loop_name": "root",
+          "message": {
+            "role": "tool",
+            "tool_call_id": "t-over",
+            "name": "Read",
+            "content": "old"
+          }
+        },
+        {
+          "kind": "tool_result",
+          "id": "new-tool",
+          "loop_name": "root",
+          "data": {
+            "tool_call_id": "t-over",
+            "content": "new"
+          }
+        },
+        {
+          "kind": "tool_result",
+          "id": "long-tool",
+          "loop_name": "root",
+          "data": {
+            "tool_call_id": "t-archive",
+            "content": "long result"
+          }
+        },
+        {
+          "kind": "tool_result_archive",
+          "id": "archive",
+          "loop_name": "root",
+          "data": {
+            "archived_tool_calls": [
+              {
+                "tool_call_id": "t-archive",
+                "replacement_content": "[archived]"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "ask_user_answer",
+          "id": "child-answer",
+          "loop_name": "agent:child",
+          "data": {
+            "tool_call_id": "q-child",
+            "answer": "not root"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "role": "user",
+          "content": "runtime text",
+          "_entry_id": "user-runtime"
+        },
+        {
+          "role": "user",
+          "content": "context text",
+          "_context": true,
+          "_entry_id": "context-1"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "q-root"
+            },
+            {
+              "id": "t-image"
+            },
+            {
+              "id": "t-over"
+            },
+            {
+              "id": "t-archive"
+            }
+          ],
+          "_entry_id": "assistant-calls"
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "q-root",
+          "content": "选 B",
+          "_entry_id": "answer-root"
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "t-image",
+          "content": [
+            {
+              "type": "text",
+              "text": "image"
+            },
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "data:image/png;base64,AA=="
+              }
+            }
+          ],
+          "_entry_id": "result-image",
+          "_image_part_indices": [
+            1
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "t-over",
+          "name": "Read",
+          "content": "new",
+          "_entry_id": "new-tool"
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "t-archive",
+          "content": "[archived]",
+          "_entry_id": "long-tool"
+        }
+      ]
+    },
+    {
+      "name": "planning, deprecated entries, and interrupted call",
+      "entries": [
+        {
+          "kind": "message",
+          "id": "old-user",
+          "loop_name": "root",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "image_url",
+                "image_url": {
+                  "url": "data:image/png;base64,AA=="
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "mark_deprecated",
+          "id": "mark",
+          "loop_name": "root",
+          "entry_ids": [
+            "old-user"
+          ]
+        },
+        {
+          "kind": "mode_change",
+          "id": "enter",
+          "loop_name": "root",
+          "data": {
+            "from": "executing",
+            "to": "planning"
+          }
+        },
+        {
+          "kind": "message",
+          "id": "hidden",
+          "loop_name": "root",
+          "message": {
+            "role": "assistant",
+            "content": "internal planning"
+          }
+        },
+        {
+          "kind": "mode_change",
+          "id": "exit",
+          "loop_name": "root",
+          "data": {
+            "from": "planning",
+            "to": "executing"
+          }
+        },
+        {
+          "kind": "planning_summary",
+          "id": "summary",
+          "loop_name": "root",
+          "message": {
+            "role": "assistant",
+            "content": "plan summary"
+          }
+        },
+        {
+          "kind": "message",
+          "id": "open-call",
+          "loop_name": "root",
+          "message": {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+              {
+                "id": "missing"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "restore_deprecated",
+          "id": "restore",
+          "loop_name": "root",
+          "entry_ids": [
+            "unrelated"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "[已作废 · whatif 重跑]"
+            },
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "data:image/png;base64,AA=="
+              }
+            }
+          ],
+          "_entry_id": "old-user"
+        },
+        {
+          "role": "assistant",
+          "content": "plan summary",
+          "_entry_id": "summary"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "missing"
+            }
+          ],
+          "_entry_id": "open-call"
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "missing",
+          "content": "{\"error\": \"执行已被中止（用户选择了停止）。\"}"
+        }
+      ]
+    },
+    {
+      "name": "compaction folds child endpoint after planning",
+      "entries": [
+        {
+          "kind": "message",
+          "id": "before",
+          "loop_name": "root",
+          "message": {
+            "role": "user",
+            "content": "before"
+          }
+        },
+        {
+          "kind": "context",
+          "id": "diff",
+          "loop_name": "root",
+          "source": {
+            "form": "diff"
+          },
+          "message": {
+            "role": "user",
+            "content": "updated context"
+          }
+        },
+        {
+          "kind": "message",
+          "id": "child-end",
+          "loop_name": "agent:child",
+          "message": {
+            "role": "assistant",
+            "content": "child"
+          }
+        },
+        {
+          "kind": "message",
+          "id": "after",
+          "loop_name": "root",
+          "message": {
+            "role": "user",
+            "content": "after"
+          }
+        },
+        {
+          "kind": "compaction",
+          "id": "compact",
+          "loop_name": "root",
+          "data": {
+            "summary_range": {
+              "start_entry_id": "before",
+              "end_entry_id": "child-end"
+            }
+          },
+          "message": {
+            "role": "assistant",
+            "content": "summary"
+          }
+        },
+        {
+          "kind": "compaction",
+          "id": "failed",
+          "loop_name": "root",
+          "data": {
+            "status": "failed"
+          },
+          "message": {
+            "role": "assistant",
+            "content": "failed summary"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "role": "assistant",
+          "content": "summary",
+          "_entry_id": "compact"
+        },
+        {
+          "role": "user",
+          "content": "updated context",
+          "_context": true,
+          "_entry_id": "diff"
+        },
+        {
+          "role": "user",
+          "content": "after",
+          "_entry_id": "after"
+        },
+        {
+          "role": "assistant",
+          "content": "failed summary",
+          "_entry_id": "failed"
+        }
+      ]
+    },
+    {
+      "name": "structured answer fallback and restored deprecation",
+      "entries": [
+        {
+          "kind": "message",
+          "id": "user",
+          "loop_name": "root",
+          "message": {
+            "role": "user",
+            "content": "hello"
+          }
+        },
+        {
+          "kind": "mark_deprecated",
+          "id": "mark",
+          "loop_name": "root",
+          "entry_ids": [
+            "user"
+          ]
+        },
+        {
+          "kind": "restore_deprecated",
+          "id": "restore",
+          "loop_name": "root",
+          "entry_ids": [
+            "user"
+          ]
+        },
+        {
+          "kind": "message",
+          "id": "ask",
+          "loop_name": "root",
+          "message": {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+              {
+                "id": "q2"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "ask_user_answer",
+          "id": "answer",
+          "loop_name": "root",
+          "data": {
+            "tool_call_id": "q2",
+            "second": "B",
+            "first": "A",
+            "answer": "  "
+          }
+        }
+      ],
+      "expected": [
+        {
+          "role": "user",
+          "content": "hello",
+          "_entry_id": "user"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "q2"
+            }
+          ],
+          "_entry_id": "ask"
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "q2",
+          "content": "{\"second\": \"B\", \"first\": \"A\", \"answer\": \"  \"}",
+          "_entry_id": "answer"
+        }
+      ]
+    },
+    {
+      "name": "forced retry preserves context and text deprecation",
+      "entries": [
+        {
+          "kind": "message",
+          "id": "old-string",
+          "loop_name": "root",
+          "message": {
+            "role": "user",
+            "content": "old"
+          }
+        },
+        {
+          "kind": "message",
+          "id": "old-parts",
+          "loop_name": "root",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "image_url",
+                "image_url": {
+                  "url": "data:image/png;base64,AA=="
+                }
+              },
+              {
+                "type": "text",
+                "text": "decision"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "mark_deprecated",
+          "id": "mark",
+          "loop_name": "root",
+          "entry_ids": [
+            "old-string",
+            "old-parts"
+          ]
+        },
+        {
+          "kind": "context",
+          "id": "kept-context",
+          "loop_name": "root",
+          "message": {
+            "role": "user",
+            "content": "keep me"
+          }
+        },
+        {
+          "kind": "message",
+          "id": "child-boundary",
+          "loop_name": "agent:child",
+          "message": {
+            "role": "assistant",
+            "content": "child"
+          }
+        },
+        {
+          "kind": "message",
+          "id": "current",
+          "loop_name": "root",
+          "message": {
+            "role": "user",
+            "content": "current"
+          }
+        },
+        {
+          "kind": "compaction",
+          "id": "retry",
+          "loop_name": "root",
+          "data": {
+            "trigger": "forced_retry",
+            "summary_range": {
+              "start_entry_id": "kept-context",
+              "end_entry_id": "child-boundary"
+            }
+          },
+          "message": {
+            "role": "assistant",
+            "content": "summary"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "role": "user",
+          "content": "[已作废 · whatif 重跑] old",
+          "_entry_id": "old-string"
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "data:image/png;base64,AA=="
+              }
+            },
+            {
+              "type": "text",
+              "text": "[已作废 · whatif 重跑] decision"
+            }
+          ],
+          "_entry_id": "old-parts"
+        },
+        {
+          "role": "assistant",
+          "content": "summary",
+          "_entry_id": "retry"
+        },
+        {
+          "role": "user",
+          "content": "keep me",
+          "_context": true,
+          "_entry_id": "kept-context"
+        },
+        {
+          "role": "user",
+          "content": "current",
+          "_entry_id": "current"
+        }
+      ]
+    },
+    {
+      "name": "structured and numeric tool results",
+      "entries": [
+        {
+          "kind": "message",
+          "id": "assistant-structured",
+          "loop_name": "root",
+          "message": {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+              {
+                "id": "object"
+              },
+              {
+                "id": "float"
+              },
+              {
+                "id": "bool"
+              },
+              {
+                "id": "zero"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "tool_result",
+          "id": "object-result",
+          "loop_name": "root",
+          "data": {
+            "tool_call_id": "object",
+            "content": {
+              "second": "B",
+              "first": true
+            }
+          }
+        },
+        {
+          "kind": "tool_result",
+          "id": "float-result",
+          "loop_name": "root",
+          "data": {
+            "tool_call_id": "float",
+            "content": 1.5
+          }
+        },
+        {
+          "kind": "tool_result",
+          "id": "bool-result",
+          "loop_name": "root",
+          "data": {
+            "tool_call_id": "bool",
+            "content": true
+          }
+        },
+        {
+          "kind": "tool_result",
+          "id": "zero-result",
+          "loop_name": "root",
+          "data": {
+            "tool_call_id": "zero",
+            "content": 0
+          }
+        }
+      ],
+      "expected": [
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "object"
+            },
+            {
+              "id": "float"
+            },
+            {
+              "id": "bool"
+            },
+            {
+              "id": "zero"
+            }
+          ],
+          "_entry_id": "assistant-structured"
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "object",
+          "content": "{'second': 'B', 'first': True}",
+          "_entry_id": "object-result"
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "float",
+          "content": "1.5",
+          "_entry_id": "float-result"
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "bool",
+          "content": "True",
+          "_entry_id": "bool-result"
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "zero",
+          "content": "",
+          "_entry_id": "zero-result"
+        }
+      ]
+    },
+    {
+      "name": "auto compaction boundary runtime snapshot",
+      "entries": [
+        {
+          "kind": "message",
+          "id": "old",
+          "loop_name": "root",
+          "message": {
+            "role": "user",
+            "content": "old request"
+          }
+        },
+        {
+          "kind": "context",
+          "id": "runtime",
+          "parent_id": "old",
+          "loop_name": "root",
+          "source": {
+            "kind": "test",
+            "form": "snapshot",
+            "key": "profile",
+            "version": 1
+          },
+          "message": {
+            "role": "user",
+            "content": "runtime profile"
+          }
+        },
+        {
+          "kind": "message",
+          "id": "current",
+          "parent_id": "runtime",
+          "loop_name": "root",
+          "message": {
+            "role": "user",
+            "content": "current request"
+          }
+        },
+        {
+          "kind": "compaction",
+          "id": "summary",
+          "parent_id": "current",
+          "loop_name": "root",
+          "data": {
+            "trigger": "auto",
+            "summary_range": {
+              "start_entry_id": "old",
+              "end_entry_id": "runtime"
+            }
+          },
+          "message": {
+            "role": "assistant",
+            "content": "summary"
+          }
+        },
+        {
+          "kind": "context",
+          "id": "rehydrated",
+          "parent_id": "summary",
+          "loop_name": "root",
+          "source": {
+            "kind": "test",
+            "form": "snapshot",
+            "key": "profile",
+            "version": 1
+          },
+          "message": {
+            "role": "user",
+            "content": "runtime profile"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "role": "assistant",
+          "content": "summary",
+          "_entry_id": "summary"
+        },
+        {
+          "role": "user",
+          "content": "current request",
+          "_entry_id": "current"
+        },
+        {
+          "role": "user",
+          "content": "runtime profile",
+          "_context": true,
+          "_entry_id": "rehydrated"
+        }
+      ]
+    },
+    {
+      "name": "manual compaction boundary runtime snapshot",
+      "entries": [
+        {
+          "kind": "message",
+          "id": "old",
+          "loop_name": "root",
+          "message": {
+            "role": "user",
+            "content": "old request"
+          }
+        },
+        {
+          "kind": "context",
+          "id": "runtime",
+          "parent_id": "old",
+          "loop_name": "root",
+          "source": {
+            "kind": "test",
+            "form": "snapshot",
+            "key": "profile",
+            "version": 1
+          },
+          "message": {
+            "role": "user",
+            "content": "runtime profile"
+          }
+        },
+        {
+          "kind": "message",
+          "id": "current",
+          "parent_id": "runtime",
+          "loop_name": "root",
+          "message": {
+            "role": "user",
+            "content": "current request"
+          }
+        },
+        {
+          "kind": "compaction",
+          "id": "summary",
+          "parent_id": "current",
+          "loop_name": "root",
+          "data": {
+            "trigger": "manual",
+            "summary_range": {
+              "start_entry_id": "old",
+              "end_entry_id": "runtime"
+            }
+          },
+          "message": {
+            "role": "assistant",
+            "content": "summary"
+          }
+        },
+        {
+          "kind": "context",
+          "id": "rehydrated",
+          "parent_id": "summary",
+          "loop_name": "root",
+          "source": {
+            "kind": "test",
+            "form": "snapshot",
+            "key": "profile",
+            "version": 1
+          },
+          "message": {
+            "role": "user",
+            "content": "runtime profile"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "role": "assistant",
+          "content": "summary",
+          "_entry_id": "summary"
+        },
+        {
+          "role": "user",
+          "content": "current request",
+          "_entry_id": "current"
+        },
+        {
+          "role": "user",
+          "content": "runtime profile",
+          "_context": true,
+          "_entry_id": "rehydrated"
+        }
+      ]
+    },
+    {
+      "name": "forced_retry compaction boundary runtime snapshot",
+      "entries": [
+        {
+          "kind": "message",
+          "id": "old",
+          "loop_name": "root",
+          "message": {
+            "role": "user",
+            "content": "old request"
+          }
+        },
+        {
+          "kind": "context",
+          "id": "runtime",
+          "parent_id": "old",
+          "loop_name": "root",
+          "source": {
+            "kind": "test",
+            "form": "snapshot",
+            "key": "profile",
+            "version": 1
+          },
+          "message": {
+            "role": "user",
+            "content": "runtime profile"
+          }
+        },
+        {
+          "kind": "message",
+          "id": "current",
+          "parent_id": "runtime",
+          "loop_name": "root",
+          "message": {
+            "role": "user",
+            "content": "current request"
+          }
+        },
+        {
+          "kind": "compaction",
+          "id": "summary",
+          "parent_id": "current",
+          "loop_name": "root",
+          "data": {
+            "trigger": "forced_retry",
+            "summary_range": {
+              "start_entry_id": "old",
+              "end_entry_id": "runtime"
+            }
+          },
+          "message": {
+            "role": "assistant",
+            "content": "summary"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "role": "assistant",
+          "content": "summary",
+          "_entry_id": "summary"
+        },
+        {
+          "role": "user",
+          "content": "runtime profile",
+          "_context": true,
+          "_entry_id": "runtime"
+        },
+        {
+          "role": "user",
+          "content": "current request",
+          "_entry_id": "current"
+        }
+      ]
+    }
+  ],
+  "child": {
+    "loop_name": "agent:child",
+    "prompt": "child prompt",
+    "entries": [
+      {
+        "kind": "context",
+        "id": "child-context",
+        "loop_name": "agent:child",
+        "message": {
+          "role": "user",
+          "content": "child display",
+          "_runtime_content": "child runtime",
+          "_display_content": "child display"
+        }
+      },
+      {
+        "kind": "message",
+        "id": "child-calls",
+        "loop_name": "agent:child",
+        "message": {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "q-child"
+            },
+            {
+              "id": "t-child"
+            }
+          ]
+        }
+      },
+      {
+        "kind": "message",
+        "id": "child-error",
+        "loop_name": "agent:child",
+        "message": {
+          "role": "assistant",
+          "content": "",
+          "_error": true
+        }
+      },
+      {
+        "kind": "ask_user_answer",
+        "id": "child-answer",
+        "loop_name": "agent:child",
+        "data": {
+          "tool_call_id": "q-child",
+          "answer": "child response"
+        }
+      },
+      {
+        "kind": "tool_result",
+        "id": "child-result",
+        "loop_name": "agent:child",
+        "data": {
+          "tool_call_id": "t-child",
+          "content": "long child result"
+        }
+      },
+      {
+        "kind": "tool_result_archive",
+        "id": "child-archive",
+        "loop_name": "root",
+        "data": {
+          "archived_tool_calls": [
+            {
+              "entry_id": "child-result",
+              "replacement_content": "[child archived]"
+            }
+          ]
+        }
+      },
+      {
+        "kind": "ask_user_answer",
+        "id": "root-answer",
+        "loop_name": "root",
+        "data": {
+          "tool_call_id": "q-root",
+          "answer": "not child"
+        }
+      }
+    ],
+    "expected": [
+      {
+        "role": "user",
+        "content": "parent request"
+      },
+      {
+        "role": "assistant",
+        "content": "parent context"
+      },
+      {
+        "role": "user",
+        "content": "child runtime",
+        "_context": true,
+        "_entry_id": "child-context"
+      },
+      {
+        "role": "user",
+        "content": "child prompt"
+      },
+      {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "q-child"
+          },
+          {
+            "id": "t-child"
+          }
+        ],
+        "_entry_id": "child-calls"
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "q-child",
+        "content": "child response",
+        "_entry_id": "child-answer"
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "t-child",
+        "content": "[child archived]",
+        "_entry_id": "child-result"
+      }
+    ],
+    "parent_history_snapshot": [
+      {
+        "role": "user",
+        "content": "parent request"
+      },
+      {
+        "role": "assistant",
+        "content": "parent context"
+      }
+    ]
+  }
+}

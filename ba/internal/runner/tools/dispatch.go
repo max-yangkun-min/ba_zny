@@ -3,6 +3,8 @@ package tools
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -21,16 +24,23 @@ import (
 )
 
 type Dispatcher struct {
-	spec      serverapi.RunSpec
-	lookup    serverapi.Lookup
-	api       *serverapi.Client
-	execution execution.Environment
-	env       map[string]string
-	workspace string
+	planMu       sync.Mutex
+	sharedPlanMu *sync.Mutex
+	cwdState     *loop.CWDState
+	spec         serverapi.RunSpec
+	lookup       serverapi.Lookup
+	api          *serverapi.Client
+	execution    execution.Environment
+	env          map[string]string
+	workspace    string
 }
 
 func New(ctx context.Context, spec serverapi.RunSpec, _ serverapi.Credential, env map[string]string, api *serverapi.Client, key []byte, workspace string) (loop.Tool, error) {
-	d := &Dispatcher{spec: spec, lookup: serverapi.Lookup{SessionID: spec.SessionID, UserID: spec.UserID}, api: api, env: env, workspace: workspace}
+	mu := loop.PlanMutexFromContext(ctx)
+	if mu == nil {
+		mu = new(sync.Mutex)
+	}
+	d := &Dispatcher{sharedPlanMu: mu, cwdState: loop.CWDStateFromContext(ctx), spec: spec, lookup: serverapi.Lookup{SessionID: spec.SessionID, UserID: spec.UserID}, api: api, env: env, workspace: workspace}
 	var err error
 	d.execution, err = execution.Open(ctx, spec, api, key)
 	if err != nil {
@@ -43,11 +53,57 @@ func New(ctx context.Context, spec serverapi.RunSpec, _ serverapi.Credential, en
 	return d, nil
 }
 
+func (d *Dispatcher) cwd() string {
+	if d.cwdState != nil {
+		return d.cwdState.Get()
+	}
+	return d.spec.CWD
+}
+
+// ApplyCommitted runs only after the workspace_change record is durable and
+// the server has confirmed it. A denied hook result never reaches this point.
+func (d *Dispatcher) ApplyCommitted(result loop.ToolResult) {
+	change, _ := result.Metadata["workspace_change"].(map[string]any)
+	target, _ := change["to"].(string)
+	if target == "" {
+		return
+	}
+	if d.cwdState != nil {
+		d.cwdState.Set(target)
+	} else {
+		d.spec.CWD = target
+	}
+}
+
 func (d *Dispatcher) Close() error {
 	if d.execution != nil {
 		return d.execution.Close()
 	}
 	return nil
+}
+
+func (d *Dispatcher) ExecuteHook(ctx context.Context, command, payload string, timeout time.Duration) (int, string, error) {
+	env := make(map[string]string, len(d.env)+1)
+	for key, value := range d.env {
+		env[key] = value
+	}
+	env["BLADE_HOOK_EVENT"] = payload
+	text := "printf '%s' \"$BLADE_HOOK_EVENT\" | /bin/sh -c " + shellQuote(command)
+	var output strings.Builder
+	result, err := d.execution.Execute(ctx, execution.Command{Text: text, CWD: d.cwd(), Env: env, Timeout: timeout}, func(data []byte) {
+		output.Write(data)
+	})
+	if err != nil {
+		return 0, "", err
+	}
+	value := completedOutput(result.Output, output.String())
+	if len(value) > 128*1024 {
+		value = value[len(value)-128*1024:]
+	}
+	if result.ExitCode != nil {
+		return *result.ExitCode, value, nil
+	}
+	return 0, value, nil
 }
 
 func (d *Dispatcher) Call(ctx context.Context, loopName, name, callID string, args map[string]any) loop.ToolResult {
@@ -92,6 +148,27 @@ func (d *Dispatcher) call(ctx context.Context, loopName, name, callID string, ar
 		return d.ls(ctx, callID, args)
 	case "Grep":
 		return d.grep(ctx, callID, args)
+	case "AskUserQuestion":
+		return askUserQuestion(callID, args)
+	case "ExitPlanMode":
+		return d.exitPlanMode(ctx, callID, args)
+	case "update_plan":
+		return updatePlan(d.spec.Mode, args)
+	case "submit_result":
+		if name != "headless:submit_result" || !d.spec.Headless {
+			return builtinError("未知工具: "+name, "tool_error")
+		}
+		if d.api == nil {
+			return builtinError("结果校验暂不可用", "tool_error")
+		}
+		validation, err := d.api.ValidateSubmitResult(ctx, d.lookup, args, d.spec.OutputSchema)
+		if err != nil {
+			return builtinError("结果校验暂不可用", "tool_error")
+		}
+		if validation != "" {
+			return builtinError(validation, "tool_error")
+		}
+		return loop.ToolResult{Output: `{"status":"submitted"}`, Terminal: args}
 	default:
 		result, err := d.api.CallPlatformTool(ctx, d.lookup, loopName, name, callID, args)
 		if err != nil {
@@ -109,13 +186,6 @@ func (d *Dispatcher) call(ctx context.Context, loopName, name, callID string, ar
 		_ = json.Unmarshal(result.Result.Metadata, &metadata)
 		var pause map[string]any
 		_ = json.Unmarshal(result.Result.Pause, &pause)
-		if local == "CD" && !result.Result.IsError {
-			if change, ok := metadata["workspace_change"].(map[string]any); ok {
-				if target, ok := change["to"].(string); ok && target != "" {
-					d.spec.CWD = target
-				}
-			}
-		}
 		extra := make([]any, 0, len(result.Result.ExtraContent))
 		for _, raw := range result.Result.ExtraContent {
 			var item any
@@ -158,12 +228,106 @@ func (d *Dispatcher) bash(ctx context.Context, callID string, args map[string]an
 	if timeout > 30*time.Minute {
 		timeout = 30 * time.Minute
 	}
-	return d.command(ctx, command, textArg(args, "cwd"), timeout)
+	cwd := textArg(args, "cwd")
+	if cwd == "" {
+		cwd = d.cwd()
+	}
+	var output strings.Builder
+	result, err := d.execution.Execute(ctx, execution.Command{Text: command, CWD: cwd, Env: d.env, Timeout: timeout}, func(data []byte) {
+		output.Write(data)
+	})
+	if err != nil {
+		if errors.Is(err, execution.ErrResultUnknown) {
+			return toolError("电脑连接中断，结果未知，命令可能仍在执行；请先检查状态再决定是否重试")
+		}
+		return environmentError(err)
+	}
+	payload := map[string]any{
+		"command": command, "cwd": cwd, "exit_code": result.ExitCode,
+		"output": completedOutput(result.Output, output.String()), "truncated": result.Truncated, "timed_out": result.TimedOut,
+	}
+	if cwd != d.cwd() {
+		payload["cwd_reset"] = d.cwd()
+		payload["cwd_reset_note"] = "工作目录已恢复为 " + d.cwd()
+	}
+	if needsMCPEnrichment(payload) {
+		if d.api != nil {
+			enriched, err := d.api.EnrichBashResult(ctx, d.lookup, command, callID, payload)
+			if err == nil && enriched != nil {
+				payload = enriched
+			} else {
+				sanitizeMCPResult(payload)
+				payload["mcp_app_error"] = "界面资源暂不可用，命令结果已保留"
+			}
+		} else {
+			sanitizeMCPResult(payload)
+			payload["mcp_app_error"] = "界面资源暂不可用，命令结果已保留"
+		}
+	}
+	var encoded strings.Builder
+	encoder := json.NewEncoder(&encoded)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(payload); err != nil {
+		return toolError(err.Error())
+	}
+	return loop.ToolResult{Output: strings.TrimSuffix(encoded.String(), "\n"), IsError: result.TimedOut || result.ExitCode != nil && *result.ExitCode != 0,
+		Metadata: map[string]any{"exit_code": result.ExitCode}}
+}
+
+func needsMCPEnrichment(payload map[string]any) bool {
+	output, _ := payload["output"].(string)
+	var result map[string]any
+	if json.Unmarshal([]byte(output), &result) != nil {
+		return false
+	}
+	if _, ok := result["mcp2cliCall"]; ok {
+		return true
+	}
+	for _, key := range []string{"_meta", "meta"} {
+		meta, _ := result[key].(map[string]any)
+		ui, _ := meta["ui"].(map[string]any)
+		for _, uriKey := range []string{"resourceUri", "resourceURI"} {
+			if uri, _ := ui[uriKey].(string); strings.HasPrefix(uri, "ui://") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func sanitizeMCPResult(payload map[string]any) {
+	var result map[string]any
+	if json.Unmarshal([]byte(textArg(payload, "output")), &result) != nil {
+		return
+	}
+	delete(result, "mcp2cliCall")
+	for _, key := range []string{"_meta", "meta"} {
+		meta, ok := result[key].(map[string]any)
+		if !ok {
+			continue
+		}
+		ui, ok := meta["ui"].(map[string]any)
+		if !ok {
+			continue
+		}
+		uri, _ := ui["resourceUri"].(string)
+		if uri == "" {
+			uri, _ = ui["resourceURI"].(string)
+		}
+		if strings.HasPrefix(uri, "ui://") {
+			delete(meta, "ui")
+			if len(meta) == 0 {
+				delete(result, key)
+			}
+		}
+	}
+	clean, _ := json.Marshal(result)
+	payload["output"] = string(clean)
 }
 
 func (d *Dispatcher) command(ctx context.Context, command, cwd string, timeout time.Duration) loop.ToolResult {
 	if cwd == "" {
-		cwd = d.spec.CWD
+		cwd = d.cwd()
 	}
 	var output strings.Builder
 	result, err := d.execution.Execute(ctx, execution.Command{Text: command, CWD: cwd, Env: d.env, Timeout: timeout}, func(data []byte) {
@@ -181,8 +345,7 @@ func (d *Dispatcher) command(ctx context.Context, command, cwd string, timeout t
 		}
 		return toolError(err.Error())
 	}
-	output.WriteString(result.Output)
-	message := output.String()
+	message := completedOutput(result.Output, output.String())
 	if result.Truncated {
 		message += "\n（输出已截断）"
 	}
@@ -195,6 +358,16 @@ func (d *Dispatcher) command(ctx context.Context, command, cwd string, timeout t
 	return loop.ToolResult{Output: message, IsError: result.TimedOut || result.ExitCode != nil && *result.ExitCode != 0, Truncated: result.Truncated}
 }
 
+// Sandbox execution streams chunks before returning the complete output.
+// The final result is authoritative; appending it to streamed chunks would
+// duplicate every Bash, hook, and command result in the model context.
+func completedOutput(final, streamed string) string {
+	if final != "" {
+		return final
+	}
+	return streamed
+}
+
 func (d *Dispatcher) readBytes(ctx context.Context, path string) ([]byte, error) {
 	return d.execution.ReadFile(ctx, d.resolvePath(path), 20<<20)
 }
@@ -204,7 +377,7 @@ func (d *Dispatcher) writeBytes(ctx context.Context, path string, content []byte
 }
 
 func (d *Dispatcher) resolvePath(path string) string {
-	if d.spec.PathNamespace == "native" && (strings.Contains(d.spec.CWD, `\`) || len(d.spec.CWD) >= 2 && d.spec.CWD[1] == ':') {
+	if d.spec.PathNamespace == "native" && (strings.Contains(d.cwd(), `\`) || len(d.cwd()) >= 2 && d.cwd()[1] == ':') {
 		return d.resolveWindowsPath(path)
 	}
 	if filepath.IsAbs(path) {
@@ -216,7 +389,7 @@ func (d *Dispatcher) resolvePath(path string) string {
 	if strings.HasPrefix(path, "$HOME/") && d.spec.RuntimeHome != "" {
 		return filepath.Clean(filepath.Join(d.spec.RuntimeHome, strings.TrimPrefix(path, "$HOME/")))
 	}
-	return filepath.Clean(filepath.Join(d.spec.CWD, path))
+	return filepath.Clean(filepath.Join(d.cwd(), path))
 }
 
 func (d *Dispatcher) resolveWindowsPath(value string) string {
@@ -229,7 +402,7 @@ func (d *Dispatcher) resolveWindowsPath(value string) string {
 	}
 	if len(value) < 2 || value[1] != ':' {
 		if !strings.HasPrefix(value, `\`) {
-			value = d.spec.CWD + `\` + value
+			value = d.cwd() + `\` + value
 		}
 	}
 	unc := strings.HasPrefix(value, `\\`)
@@ -246,10 +419,26 @@ func (d *Dispatcher) write(ctx context.Context, callID string, args map[string]a
 	if path == "" || !ok {
 		return toolError("file_path 和 content 参数必填")
 	}
+	if d.resolvePath(path) == d.planPath() {
+		d.PlanMutex().Lock()
+		defer d.PlanMutex().Unlock()
+	}
+	if d.spec.Mode == "planning" {
+		if d.resolvePath(path) != d.planPath() {
+			return toolError("规划模式下只能写入工作区根目录的 PLAN.yaml")
+		}
+		var err error
+		content, err = normalizePlan(content)
+		if err != nil {
+			return toolError(err.Error())
+		}
+	}
 	if err := d.writeBytes(ctx, path, []byte(content)); err != nil {
 		return environmentError(err)
 	}
-	return loop.ToolResult{Output: "已写入文件: " + path}
+	return loop.ToolResult{Output: "已写入文件: " + path, Metadata: map[string]any{
+		"path": d.resolvePath(path), "chars_written": len([]rune(content)), "workspace_changed": true,
+	}}
 }
 
 func (d *Dispatcher) ls(ctx context.Context, callID string, args map[string]any) loop.ToolResult {
@@ -326,6 +515,13 @@ func (d *Dispatcher) edit(ctx context.Context, callID string, args map[string]an
 	if path == "" {
 		return toolError("file_path 参数必填")
 	}
+	if d.resolvePath(path) == d.planPath() {
+		d.PlanMutex().Lock()
+		defer d.PlanMutex().Unlock()
+	}
+	if d.spec.Mode == "planning" && d.resolvePath(path) != d.planPath() {
+		return toolError("规划模式下只能编辑工作区根目录的 PLAN.yaml")
+	}
 	edits, ok := args["edits"].([]any)
 	if !ok || len(edits) == 0 {
 		return toolError("edits 参数必填")
@@ -335,6 +531,9 @@ func (d *Dispatcher) edit(ctx context.Context, callID string, args map[string]an
 		return environmentError(err)
 	}
 	content := strings.ReplaceAll(string(data), "\r\n", "\n")
+	if expected := textArg(args, "expected_checksum"); expected != "" && expected != checksum(content) {
+		return toolError("文件内容已变化，请重新读取后编辑")
+	}
 	for _, item := range edits {
 		edit, ok := item.(map[string]any)
 		if !ok {
@@ -359,10 +558,22 @@ func (d *Dispatcher) edit(ctx context.Context, callID string, args map[string]an
 			content = strings.Replace(content, old, newText, 1)
 		}
 	}
+	if d.spec.Mode == "planning" {
+		if err := validatePlan(content); err != nil {
+			return toolError(err.Error() + "\n已回滚本次编辑。")
+		}
+	}
 	if err := d.writeBytes(ctx, path, []byte(content)); err != nil {
 		return environmentError(err)
 	}
-	return loop.ToolResult{Output: "已编辑文件: " + path}
+	return loop.ToolResult{Output: "已编辑文件: " + path, Metadata: map[string]any{
+		"path": d.resolvePath(path), "checksum": checksum(content), "workspace_changed": true,
+	}}
+}
+
+func checksum(content string) string {
+	digest := sha256.Sum256([]byte(content))
+	return hex.EncodeToString(digest[:])
 }
 
 func (d *Dispatcher) read(ctx context.Context, callID string, args map[string]any) loop.ToolResult {

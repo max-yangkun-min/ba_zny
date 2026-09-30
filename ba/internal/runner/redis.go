@@ -63,7 +63,7 @@ type ChatInput struct {
 	ThinkingOverride       *bool           `json:"thinking_override,omitempty"`
 	ReasoningLevelOverride string          `json:"reasoning_level_override,omitempty"`
 	BranchTip              string          `json:"branch_tip,omitempty"`
-	Headless               bool            `json:"headless,omitempty"`
+	Headless               *bool           `json:"headless,omitempty"`
 	OutputSchema           json.RawMessage `json:"output_schema,omitempty"`
 	CompactionRatio        *float64        `json:"compaction_ratio,omitempty"`
 	StartReason            string          `json:"start_reason,omitempty"`

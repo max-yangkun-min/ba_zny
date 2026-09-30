@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -37,6 +38,32 @@ func TestCompleteAggregatesToolCallAndContent(t *testing.T) {
 	}
 }
 
+func TestStreamUsageBecomesDurableAssistantField(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+		}
+		options, _ := request["stream_options"].(map[string]any)
+		if options["include_usage"] != true {
+			t.Errorf("stream options=%v", options)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n")
+		fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":42}}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+	message, err := New().Complete(context.Background(), Request{URL: server.URL, Model: "m", StreamUsage: true}, nil)
+	if err != nil || message.Usage["prompt_tokens"] != float64(42) {
+		t.Fatalf("message=%+v err=%v", message, err)
+	}
+	raw, _ := json.Marshal(message)
+	if !strings.Contains(string(raw), `"_usage":{"prompt_tokens":42}`) {
+		t.Fatalf("assistant history=%s", raw)
+	}
+}
+
 func TestCompleteRetriesOneIdleStream(t *testing.T) {
 	var attempts atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -60,6 +87,29 @@ func TestCompleteRetriesOneIdleStream(t *testing.T) {
 	}
 	if len(events) != 2 || !events[0].Reset || events[1].Content != "ok" {
 		t.Fatalf("retry did not reset provisional output: %+v", events)
+	}
+}
+
+func TestCompleteIdentifiesProviderContextOverflow(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		overflow   bool
+	}{
+		{"code", `{"error":{"code":"context_length_exceeded","message":"too many tokens"}}`, true},
+		{"message", `{"error":{"message":"Maximum context length exceeded"}}`, true},
+		{"other bad request", `{"error":{"message":"invalid tool schema"}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprint(w, tc.body)
+			}))
+			defer server.Close()
+			_, err := New().Complete(context.Background(), Request{URL: server.URL, Model: "m"}, nil)
+			if errors.Is(err, ErrContextLengthExceeded) != tc.overflow {
+				t.Fatalf("overflow=%v err=%v", tc.overflow, err)
+			}
+		})
 	}
 }
 

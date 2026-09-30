@@ -57,7 +57,7 @@ func (d *Dispatcher) ExecuteWorkflow(ctx context.Context, run serverapi.Workflow
 		emitted++
 		emit(payload)
 	}
-	result, err := d.execution.Execute(ctx, execution.Command{Text: run.Command, CWD: d.spec.CWD,
+	result, err := d.execution.Execute(ctx, execution.Command{Text: run.Command, CWD: d.cwd(),
 		Env: run.Env, Timeout: time.Hour}, func(chunk []byte) {
 		text := string(chunk)
 		tail += text

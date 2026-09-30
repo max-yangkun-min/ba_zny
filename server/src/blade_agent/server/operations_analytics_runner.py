@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from blade_agent.host.operations_analytics import OperationsAnalyticsStore, prepare_workspace
+from blade_agent.server import headless_validators
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +58,20 @@ def _reset_output_dir(output: Path) -> None:
     if output.exists():
         shutil.rmtree(output)
     output.mkdir(parents=True)
+
+
+class _CurrentPythonValidator:
+    """Keep the existing Python chat path valid until StartRun is wired in P9."""
+
+    def __init__(self, descriptor: dict[str, Any]) -> None:
+        self.descriptor = descriptor
+        self.submitted_path: Path | None = None
+
+    def __call__(self, arguments: dict[str, Any], _context: Any) -> str | None:
+        error, path = headless_validators.validate_with_path(arguments, self.descriptor)
+        if error is None:
+            self.submitted_path = path
+        return error
 
 
 class OperationsAnalyticsRunner:
@@ -158,25 +173,11 @@ class OperationsAnalyticsRunner:
                     logger.error(reason)
                     raise RuntimeError(reason)
 
-            def validate_submit(arguments: dict[str, Any], _context: Any) -> str | None:
-                nonlocal submitted_path
-                raw = str(arguments.get("result_path") or "").strip()
-                if not raw:
-                    return "请提交分析结果 YAML 文件路径"
-                candidate = Path(raw)
-                if not candidate.is_absolute():
-                    candidate = output / candidate
-                elif raw == provider.CONTAINER_SESSION_DIR or raw.startswith(provider.CONTAINER_SESSION_DIR + "/"):
-                    candidate = output / raw.removeprefix(provider.CONTAINER_SESSION_DIR).lstrip("/")
-                try:
-                    resolved = candidate.resolve()
-                    resolved.relative_to(output.resolve())
-                except ValueError:
-                    return "分析结果路径必须位于当前工作区"
-                if not resolved.is_file():
-                    return f"分析结果文件不存在: {raw}"
-                submitted_path = resolved
-                return None
+            descriptor = {"type": "operations_analytics", "params": {
+                "output_dir": str(output), "container_dir": provider.CONTAINER_SESSION_DIR,
+            }}
+            await asyncio.to_thread(headless_validators.save, manager, session_id, descriptor)
+            python_validator = _CurrentPythonValidator(descriptor)
 
             prompt = load_analyst_prompt(self.prompt_path)
             try:
@@ -187,14 +188,17 @@ class OperationsAnalyticsRunner:
                         headless=True,
                         start_reason="background",
                         output_schema=ANALYST_OUTPUT_SCHEMA,
-                        submit_result_validator=validate_submit,
+                        submit_result_validator=python_validator,
                     ),
                     timeout=self.timeout_seconds,
                 )
             except TimeoutError:
+                submitted_path = python_validator.submitted_path
                 if submitted_path is None:
                     raise
                 logger.warning("operations analytics timed out after submitting result: %s", batch_id)
+
+            submitted_path = python_validator.submitted_path
 
             if submitted_path is None:
                 candidate = output / "分析结果.yaml"

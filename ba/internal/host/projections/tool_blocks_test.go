@@ -12,7 +12,7 @@ func TestBuilderPreservesMCPAppAcrossLiveAndHistory(t *testing.T) {
 	ui := map[string]any{"resourceHTML": "<main>Mock Center</main>", "target": "inline", "height": 320,
 		"mcpApp": map[string]any{"sourceId": "app-1", "toolInput": map[string]any{}}}
 	b := NewBuilder(BuilderOptions{})
-	now := time.Now()
+	now := time.Now().Truncate(time.Microsecond)
 	b.OnEvent(testEvent("loop:turn", now, map[string]any{"turn_id": "a1"}))
 	b.OnEvent(testEvent("llm:tool_call:created", now, map[string]any{"id": "call-1", "function": map[string]any{"name": "Bash", "arguments": "{}"}}))
 	b.OnEvent(testEvent("tool:result:done", now, map[string]any{"tool_call_id": "call-1", "content": "ok"}))
@@ -22,7 +22,7 @@ func TestBuilderPreservesMCPAppAcrossLiveAndHistory(t *testing.T) {
 		t.Fatalf("UI after completion must retain terminal status: %#v", result)
 	}
 	history, err := NewBuilder(BuilderOptions{}).FromHistory([]map[string]any{
-		{"kind": "message", "id": "a1", "message": map[string]any{"role": "assistant", "content": "", "tool_calls": []any{map[string]any{"id": "call-1", "type": "function", "function": map[string]any{"name": "Bash", "arguments": "{}"}}}}},
+		{"kind": "message", "id": "a1", "timestamp": now.Format("2006-01-02T15:04:05.000000"), "message": map[string]any{"role": "assistant", "content": "", "tool_calls": []any{map[string]any{"id": "call-1", "type": "function", "function": map[string]any{"name": "Bash", "arguments": "{}"}}}}},
 		{"kind": "message", "id": "r1", "parent_id": "a1", "message": map[string]any{"role": "tool", "tool_call_id": "call-1", "content": "ok"}},
 		{"kind": "tool_ui", "id": "u1", "parent_id": "r1", "data": map[string]any{"tool_call_id": "call-1", "ui": ui}},
 	})
@@ -33,6 +33,16 @@ func TestBuilderPreservesMCPAppAcrossLiveAndHistory(t *testing.T) {
 	historyUI := history[0].Blocks[len(history[0].Blocks)-1]
 	if liveUI.Type != ContentToolUI || !reflect.DeepEqual(liveUI, historyUI) {
 		t.Fatalf("UI lost or changed on reload: live=%#v history=%#v", liveUI, historyUI)
+	}
+	liveWire, _ := json.Marshal(live)
+	historyWire, _ := json.Marshal(history[0])
+	var liveFields, historyFields map[string]any
+	_ = json.Unmarshal(liveWire, &liveFields)
+	_ = json.Unmarshal(historyWire, &historyFields)
+	delete(liveFields, "sequence")
+	delete(historyFields, "sequence")
+	if !reflect.DeepEqual(liveFields, historyFields) {
+		t.Fatalf("MCP App fields differ: live=%s history=%s", liveWire, historyWire)
 	}
 }
 

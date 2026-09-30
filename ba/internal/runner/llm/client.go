@@ -18,6 +18,7 @@ import (
 )
 
 var ErrIdle = errors.New("LLM produced no output before the idle timeout")
+var ErrContextLengthExceeded = errors.New("LLM context length exceeded")
 
 type ToolCall struct {
 	ID       string `json:"id"`
@@ -29,10 +30,11 @@ type ToolCall struct {
 }
 
 type Message struct {
-	Role      string     `json:"role"`
-	Content   string     `json:"content"`
-	ToolCalls []ToolCall `json:"tool_calls,omitempty"`
-	Reasoning string     `json:"_reasoning,omitempty"`
+	Role      string         `json:"role"`
+	Content   string         `json:"content"`
+	ToolCalls []ToolCall     `json:"tool_calls,omitempty"`
+	Reasoning string         `json:"_reasoning,omitempty"`
+	Usage     map[string]any `json:"_usage,omitempty"`
 }
 
 type DeltaEvent struct {
@@ -52,6 +54,7 @@ type Request struct {
 	Temperature    *float64
 	TopP           *float64
 	ThinkingParams map[string]any
+	StreamUsage    bool
 }
 
 type Client struct {
@@ -93,6 +96,9 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 	}
 	payload := map[string]any{
 		"model": req.Model, "messages": req.Messages, "tools": req.Tools, "stream": true,
+	}
+	if req.StreamUsage {
+		payload["stream_options"] = map[string]any{"include_usage": true}
 	}
 	if len(req.Tools) == 0 {
 		delete(payload, "tools")
@@ -153,8 +159,12 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		text, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-		return Message{}, fmt.Errorf("LLM HTTP %d: %s", response.StatusCode, strings.TrimSpace(string(text)))
+		body, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
+		message := strings.TrimSpace(string(body))
+		if response.StatusCode == http.StatusBadRequest && contextOverflowResponse(message) {
+			return Message{}, fmt.Errorf("%w: %s", ErrContextLengthExceeded, message)
+		}
+		return Message{}, fmt.Errorf("LLM HTTP %d: %s", response.StatusCode, message)
 	}
 	message := Message{Role: "assistant"}
 	firstDelta := false
@@ -176,6 +186,7 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 			return message, nil
 		}
 		var frame struct {
+			Usage   map[string]any `json:"usage"`
 			Choices []struct {
 				Delta struct {
 					Content          string `json:"content"`
@@ -198,6 +209,9 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 			return Message{}, fmt.Errorf("invalid LLM stream frame: %w", err)
 		}
 		timer.Reset(idle)
+		if len(frame.Usage) > 0 {
+			message.Usage = frame.Usage
+		}
 		if len(frame.Choices) == 0 {
 			continue
 		}
@@ -241,6 +255,37 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 		return Message{}, idleError(ctx, &mu, &stalled, err)
 	}
 	return Message{}, errors.New("LLM stream ended without DONE")
+}
+
+func contextOverflowResponse(body string) bool {
+	var value struct {
+		Error struct {
+			Code    string `json:"code"`
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal([]byte(body), &value)
+	if strings.EqualFold(value.Error.Code, "context_length_exceeded") {
+		return true
+	}
+	message := strings.ToLower(value.Error.Message)
+	if message == "" {
+		message = strings.ToLower(body)
+	}
+	for _, keyword := range []string{"context length", "maximum context length", "context_length_exceeded"} {
+		if strings.Contains(message, keyword) {
+			return true
+		}
+	}
+	if strings.Contains(message, "too long") {
+		for _, keyword := range []string{"token", "context", "prompt", "message"} {
+			if strings.Contains(message, keyword) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func idleError(ctx context.Context, mu *sync.Mutex, stalled *bool, err error) error {

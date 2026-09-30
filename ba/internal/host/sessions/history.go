@@ -544,25 +544,7 @@ func readHistoryWithOpenersWithOptions(open historyOpenFunc, listSubagents histo
 	if err := materializeExternalEntriesWithOpener(open, entries); err != nil {
 		return History{}, err
 	}
-	history := History{Entries: entries, Subagents: make(map[string][]Entry)}
-	for _, entry := range entries {
-		if IsDetachedAnnotation(entry.Kind) {
-			continue
-		}
-		switch entry.Kind {
-		case "session_header", "run_start", "step_start", "step_end", "loop_started", "loop_ended", "run_end", "truncate":
-			continue
-		case "rewind_marker":
-			history.ActiveBranch = entry.TargetID
-		default:
-			if entry.ID != "" && entry.ActivateBranch != nil && !*entry.ActivateBranch {
-				continue
-			}
-			if entry.ID != "" {
-				history.ActiveBranch = entry.ID
-			}
-		}
-	}
+	history := HistoryFromEntries(entries)
 	if !includeSubagents {
 		return history, nil
 	}
@@ -1168,4 +1150,29 @@ func SafePath(root, relative string) (string, error) {
 		}
 	}
 	return candidate, nil
+}
+
+// HistoryFromEntries builds a root History and its active branch from already
+// read entries, using the same branch rules as the history reader.
+func HistoryFromEntries(entries []Entry) History {
+	history := History{Entries: entries, Subagents: make(map[string][]Entry)}
+	for _, entry := range entries {
+		if IsDetachedAnnotation(entry.Kind) {
+			continue
+		}
+		switch entry.Kind {
+		case "session_header", "run_start", "step_start", "step_end", "loop_started", "loop_ended", "run_end", "truncate":
+			continue
+		case "rewind_marker":
+			history.ActiveBranch = entry.TargetID
+		default:
+			if entry.ID != "" && entry.ActivateBranch != nil && !*entry.ActivateBranch {
+				continue
+			}
+			if entry.ID != "" {
+				history.ActiveBranch = entry.ID
+			}
+		}
+	}
+	return history
 }

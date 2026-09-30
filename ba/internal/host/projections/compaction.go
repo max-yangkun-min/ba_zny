@@ -502,14 +502,16 @@ func cloneObject(value map[string]any) map[string]any {
 // per builder; callers provide the sequence number so it remains stateless
 // with respect to the global event cursor.
 type CompactionTracker struct {
-	active map[string]map[string]any
-	failed map[string]map[string]any
+	active    map[string]map[string]any
+	failed    map[string]map[string]any
+	sequences map[string]int
 }
 
 func NewCompactionTracker() *CompactionTracker {
 	return &CompactionTracker{
-		active: make(map[string]map[string]any),
-		failed: make(map[string]map[string]any),
+		active:    make(map[string]map[string]any),
+		failed:    make(map[string]map[string]any),
+		sequences: make(map[string]int),
 	}
 }
 

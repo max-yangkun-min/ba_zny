@@ -222,10 +222,23 @@ func (b *ProjectionBuilder) OnEventWithError(event Event) (ProjectionEventResult
 	if b == nil {
 		return nil, ErrInvalidState
 	}
+	if asString(event.Payload["kind"]) == event.Type {
+		update, err := b.OnRecordWithError(event.Payload)
+		if err != nil {
+			return nil, err
+		}
+		if len(update.Projections) == 1 {
+			return update.Projections[0], nil
+		}
+		if len(update.Projections) > 1 {
+			return update.Projections, nil
+		}
+		return nil, nil
+	}
 	if event.Payload == nil {
 		event.Payload = map[string]any{}
 	}
-	if event.Timestamp.IsZero() {
+	if event.Timestamp.IsZero() && event.Payload["durable"] != true {
 		event.Timestamp = b.clock()
 	}
 	loopID := stringOrDefault(event.Payload["loop_name"], "root")
@@ -254,16 +267,29 @@ func (b *ProjectionBuilder) OnEventWithError(event Event) (ProjectionEventResult
 		}
 		var turn *TurnProjection
 		var err error
+		sequence := 0
+		if event.Payload["durable"] == true {
+			sequence = b.compactionTracker.sequences[compactionID]
+		}
+		if sequence == 0 {
+			sequence = b.nextSequence()
+		}
+		if event.Type == "compaction:start" {
+			b.compactionTracker.sequences[compactionID] = sequence
+		}
 		if event.TimestampHasZone != nil {
 			turn, err = b.compactionTracker.ProjectWithAwareness(
 				event.Type, loopID, event.Timestamp, *event.TimestampHasZone,
-				event.Payload, b.nextSequence(),
+				event.Payload, sequence,
 			)
 		} else {
 			turn, err = b.compactionTracker.Project(
 				event.Type, loopID, event.Timestamp,
-				event.Payload, b.nextSequence(),
+				event.Payload, sequence,
 			)
+		}
+		if event.Type == "compaction:end" || event.Type == "compaction:error" || event.Type == "compaction:abort" {
+			delete(b.compactionTracker.sequences, compactionID)
 		}
 		if err != nil || turn == nil {
 			return nil, err
@@ -283,6 +309,36 @@ func (b *ProjectionBuilder) OnEventWithError(event Event) (ProjectionEventResult
 	// them ahead of the active-turn gate below so replay and live delivery see
 	// the same event sequence.
 	switch event.Type {
+	case "subagent:timing":
+		if run, ok := event.Payload["run"].(RunTiming); ok {
+			parentCall := asString(event.Payload["parent_fork_tool_call_id"])
+			if parentCall != "" {
+				b.attachSubagentRun(parentCall, run)
+				return b.collectLoopUpdates(event.Payload["durable"] == true, "root"), nil
+			}
+		}
+		return nil, nil
+	case "run_end":
+		if asString(event.Payload["status"]) != "waiting_for_input" {
+			return nil, nil
+		}
+		pause := mapValue(event.Payload["pause_tool_data"])
+		if pause == nil || mapValue(pause["source_loop"]) != nil || lastComponent(asString(pause["name"]), ":") != "AskUserQuestion" {
+			return nil, nil
+		}
+		if latest := b.LatestTurns[loopID]; latest != nil {
+			turn := cloneProjection(*latest)
+			ApplyAskUserPauseToTurn(&turn, pause, asString(pause["tool_call_id"]), "", "", b.displayNameResolver)
+			turn.Status = StatusCompleted
+			if event.Payload["durable"] != true {
+				turn.Sequence = b.nextSequence()
+			} else {
+				delete(b.ActiveTurns, loopID)
+			}
+			b.rememberProjection(loopID, &turn)
+			return turn, nil
+		}
+		return nil, nil
 	case "mode:change":
 		turnID := asString(event.Payload["entry_id"])
 		if turnID == "" {
@@ -292,18 +348,10 @@ func (b *ProjectionBuilder) OnEventWithError(event Event) (ProjectionEventResult
 			turnID, b.nextSequence(), loopID, ContentModeChange,
 			b.modeChangeContent(event.Payload["from"], event.Payload["to"]),
 		), nil
-	case "plan:status:update":
-		statuses := mapValue(event.Payload["statuses"])
-		if statuses == nil {
-			statuses = mapValue(event.Payload["_statuses"])
-		}
-		if statuses == nil {
-			statuses = map[string]any{}
-		}
-		return b.emitMarker(ContentPlanStatus, loopID, map[string]any{
-			"plan_yaml": valueOr(event.Payload["plan_yaml"], ""),
-			"statuses":  statuses,
-		}), nil
+	case "plan_status":
+		data := mapValue(event.Payload["data"])
+		turnID := firstNonEmpty(asString(event.Payload["id"]), b.nextTurnID("plan_status"))
+		return EmitMarker(turnID, b.nextSequence(), loopID, ContentPlanStatus, planStatusContent(data)), nil
 	case "context:entry":
 		entry := mapValue(event.Payload["entry"])
 		if entry == nil {
@@ -317,15 +365,25 @@ func (b *ProjectionBuilder) OnEventWithError(event Event) (ProjectionEventResult
 		}
 		return *turn, nil
 	case "workspace:changed":
-		patch := b.workspaceChangedPatch(loopID, event.Payload)
 		if change := mapValue(event.Payload["workspace_change"]); change != nil {
-			notification := b.workspaceChangeNotification(loopID, change, b.nextTurnID("workspace_change"))
+			notificationID := asString(event.Payload["entry_id"])
+			if notificationID == "" {
+				notificationID = b.nextTurnID("workspace_change")
+			}
+			notification := b.workspaceChangeNotification(loopID, change, notificationID)
+			if event.Payload["durable"] == true {
+				return notification, nil
+			}
+			patch := b.workspaceChangedPatch(loopID, event.Payload)
 			return []ProjectionEventResult{notification, patch}, nil
 		}
-		return patch, nil
+		return b.workspaceChangedPatch(loopID, event.Payload), nil
 	}
 	if notification := b.specialNotification(event.Type, loopID, event.Payload); notification != nil {
 		return *notification, nil
+	}
+	if event.Type == "loop:child_pause" && event.Payload["durable"] == true {
+		return b.handleChildPause(loopID, b.ActiveTurns[loopID], event)
 	}
 	switch event.Type {
 	case "memory:inject:done":
@@ -566,6 +624,9 @@ func (b *ProjectionBuilder) handleToolResultDone(loopID string, state *TurnState
 func (b *ProjectionBuilder) handleChildPause(loopID string, state *TurnState, event Event) (ProjectionEventResult, error) {
 	pausePayload := mapValue(event.Payload["pause_tool_data"])
 	if pausePayload == nil {
+		if state == nil {
+			return nil, nil
+		}
 		return b.syncPatch(state)
 	}
 	// Normalize the complete event once and pass that normalized payload down
@@ -615,14 +676,20 @@ func (b *ProjectionBuilder) handleChildPause(loopID string, state *TurnState, ev
 	if childTurn == nil && loopID == childLoopName {
 		childTurn = state
 	}
+	var childProjection any
+	if childTurn != nil {
+		childProjection = childTurn
+	} else {
+		childProjection = b.LatestTurns[childLoopName]
+	}
 	parentTurn := any(nil)
 	if active := b.ActiveTurns[parentLoopName]; active != nil {
 		parentTurn = active
 	} else if latest := b.LatestTurns[parentLoopName]; latest != nil {
 		parentTurn = latest
 	}
-	ApplyChildPause(parentTurn, childTurn, parentLoopName, parentToolCallID, normalizedPause, b.displayNameResolver, b.PendingChildPauses)
-	updates := b.collectLoopUpdates(loopID, parentLoopName, childLoopName)
+	ApplyChildPause(parentTurn, childProjection, parentLoopName, parentToolCallID, normalizedPause, b.displayNameResolver, b.PendingChildPauses)
+	updates := b.collectLoopUpdates(event.Payload["durable"] == true, loopID, parentLoopName, childLoopName)
 	return updates, nil
 }
 
@@ -653,7 +720,7 @@ func (b *ProjectionBuilder) handleAskUserAnswer(loopID string, event Event) (Pro
 		return b.LatestTurns[loopID]
 	}(), toolCallID)
 	entryID, _ := event.Payload["entry_id"].(string)
-	updates := b.collectLoopUpdates(loopID, parentLoopID)
+	updates := b.collectLoopUpdates(event.Payload["durable"] == true, loopID, parentLoopID)
 	if entryID == "" {
 		return updates, nil
 	}
@@ -665,14 +732,7 @@ func (b *ProjectionBuilder) handleAskUserAnswer(loopID string, event Event) (Pro
 	if answer == nil {
 		answer = map[string]any{}
 	}
-	marker := HistoryMarker(entryID, b.nextSequence(), loopID, ContentAskUserAnswer, answer, stringPointerOrNil(toolCallID))
-	marker.ClientRequestID = clientRequestID
-	// 这条标记在消息列表里是一条用户发言：带上事件时间，别让同一条回答在实时、历史、
-	// 定位三种路径下时间时有时无。格式与通知、时间线其它地方一致。
-	if !event.Timestamp.IsZero() {
-		started := event.Timestamp.Format("2006-01-02T15:04:05.000000-07:00")
-		marker.StartedAt = &started
-	}
+	marker := b.answerMarker(entryID, loopID, toolCallID, answer, clientRequestID, event)
 	if updates == nil {
 		return marker, nil
 	}
@@ -680,6 +740,18 @@ func (b *ProjectionBuilder) handleAskUserAnswer(loopID string, event Event) (Pro
 		return append(list, marker), nil
 	}
 	return []ProjectionEventResult{updates, marker}, nil
+}
+
+func (b *ProjectionBuilder) answerMarker(id, loopID, toolID string, answer map[string]any, clientID *string, event Event) TurnProjection {
+	marker := HistoryMarker(id, b.nextSequence(), loopID, ContentAskUserAnswer, answer, stringPointerOrNil(toolID))
+	marker.ClientRequestID = clientID
+	if timestamp := asString(event.Payload["timestamp"]); timestamp != "" {
+		marker.StartedAt = &timestamp
+	} else if !event.Timestamp.IsZero() {
+		started := event.Timestamp.Format("2006-01-02T15:04:05.000000-07:00")
+		marker.StartedAt = &started
+	}
+	return marker
 }
 
 func stringPointerOrNil(value string) *string {
@@ -809,7 +881,7 @@ func (b *ProjectionBuilder) attachSubagentRun(parentToolCallID string, run RunTi
 	for _, state := range b.ActiveTurns {
 		for i := range state.ToolCalls {
 			if state.ToolCalls[i].ID == parentToolCallID {
-				state.ToolCalls[i].SubagentRuns = append(state.ToolCalls[i].SubagentRuns, run)
+				state.ToolCalls[i].SubagentRuns = upsertSubagentRun(state.ToolCalls[i].SubagentRuns, run)
 				break
 			}
 		}
@@ -830,10 +902,20 @@ func appendRunToProjection(projection *TurnProjection, parentToolCallID string, 
 	seen[projection] = true
 	for i := range projection.ToolCalls {
 		if projection.ToolCalls[i].ID == parentToolCallID {
-			projection.ToolCalls[i].SubagentRuns = append(projection.ToolCalls[i].SubagentRuns, run)
+			projection.ToolCalls[i].SubagentRuns = upsertSubagentRun(projection.ToolCalls[i].SubagentRuns, run)
 			return
 		}
 	}
+}
+
+func upsertSubagentRun(runs []RunTiming, run RunTiming) []RunTiming {
+	for i := range runs {
+		if runs[i].RunID == run.RunID {
+			runs[i] = run
+			return runs
+		}
+	}
+	return append(runs, run)
 }
 
 func (b *ProjectionBuilder) emitMarker(blockType ContentBlockType, loopID string, content any) TurnProjection {
@@ -955,7 +1037,7 @@ func toolNameForState(state *TurnState, toolCallID string) string {
 	return ""
 }
 
-func (b *ProjectionBuilder) collectLoopUpdates(loopIDs ...string) ProjectionEventResult {
+func (b *ProjectionBuilder) collectLoopUpdates(preserveSequence bool, loopIDs ...string) ProjectionEventResult {
 	seen := make(map[string]bool)
 	updates := make([]ProjectionEventResult, 0, len(loopIDs))
 	for _, loopID := range loopIDs {
@@ -971,7 +1053,9 @@ func (b *ProjectionBuilder) collectLoopUpdates(loopIDs ...string) ProjectionEven
 		}
 		if latest := b.LatestTurns[loopID]; latest != nil {
 			copy := cloneProjection(*latest)
-			copy.Sequence = b.nextSequence()
+			if !preserveSequence {
+				copy.Sequence = b.nextSequence()
+			}
 			b.LatestTurns[loopID] = &copy
 			b.TurnsByID[copy.TurnID] = &copy
 			updates = append(updates, copy)
@@ -1307,6 +1391,29 @@ func (b *ProjectionBuilder) FromHistory(store any, branchTip ...*string) ([]Turn
 	return b.buildTurnsFromEntries(entries, annotations)
 }
 
+// FromHistoryWithEvents returns the same derived socket notifications as
+// OnRecordWithError, alongside the visible history turns.
+func (b *ProjectionBuilder) FromHistoryWithEvents(store any, branchTip ...*string) ([]TurnProjection, []Event, error) {
+	entries, allEntries, annotations, branchSelected, err := historyEntries(store, firstBranchTip(branchTip))
+	if err != nil {
+		return nil, nil, err
+	}
+	entries = mergeChildContinuations(entries, allEntries, branchSelected)
+	turns, err := b.buildTurnsFromEntries(entries, annotations)
+	if err != nil {
+		return nil, nil, err
+	}
+	var uiEvents []Event
+	for _, entry := range entries {
+		for _, event := range EventsFromRecord(entry) {
+			if isRecordUIEvent(event.Type) {
+				uiEvents = append(uiEvents, event)
+			}
+		}
+	}
+	return turns, uiEvents, nil
+}
+
 // Bootstrap rebuilds latest-turn indexes from history and resets transient
 // state.  It does not write history or install routes.
 func (b *ProjectionBuilder) Bootstrap(store any, branchTip ...*string) error {
@@ -1433,39 +1540,62 @@ func (b *ProjectionBuilder) buildTurnsFromEntries(entries []map[string]any, deta
 	}
 	for _, entry := range entries {
 		kind := stringOrDefault(entry["kind"], "message")
+		if kind == "loop_started" || kind == "loop_ended" {
+			for _, event := range EventsFromRecord(entry) {
+				result, err := b.OnEventWithError(event)
+				if err != nil {
+					return nil, err
+				}
+				if turn, ok := result.(TurnProjection); ok {
+					projections = append(projections, turn)
+				}
+			}
+			continue
+		}
+		if kind == "run_end" && asString(entry["status"]) == "waiting_for_input" {
+			pause := mapValue(EventsFromRecord(entry)[0].Payload["pause_tool_data"])
+			if pause != nil && mapValue(pause["source_loop"]) == nil && lastComponent(asString(pause["name"]), ":") == "AskUserQuestion" {
+				if index, ok := lastAssistant["root"]; ok && index >= 0 && index < len(projections) {
+					ApplyAskUserPauseToTurn(&projections[index], pause, asString(pause["tool_call_id"]), "", "", b.displayNameResolver)
+				}
+			}
+			continue
+		}
 		if kind == "planning_enter" {
+			mode := EventsFromRecord(entry)[0].Payload
 			projections = append(projections, HistoryMarker(
-				firstNonEmpty(asString(entry["id"]), b.nextTurnID("planning_enter")),
+				firstNonEmpty(asString(mode["entry_id"]), b.nextTurnID("planning_enter")),
 				b.nextSequence(), stringOrDefault(entry["loop_name"], "root"),
-				ContentModeChange, map[string]string{"from": "executing", "to": "planning"}, nil,
+				ContentModeChange, map[string]string{"from": asString(mode["from"]), "to": asString(mode["to"])}, nil,
 			))
 			continue
 		}
 		if kind == "planning_exit" {
+			mode := EventsFromRecord(entry)[0].Payload
 			projections = append(projections, HistoryMarker(
-				firstNonEmpty(asString(entry["id"]), b.nextTurnID("planning_exit")),
+				firstNonEmpty(asString(mode["entry_id"]), b.nextTurnID("planning_exit")),
 				b.nextSequence(), stringOrDefault(entry["loop_name"], "root"),
-				ContentModeChange, map[string]string{"from": "planning", "to": "executing"}, nil,
+				ContentModeChange, map[string]string{"from": asString(mode["from"]), "to": asString(mode["to"])}, nil,
 			))
 			continue
 		}
 		if kind == "mode_change" {
-			data := mapValue(entry["data"])
+			data := EventsFromRecord(entry)[0].Payload
 			var content map[string]string
-			if data != nil {
+			if mapValue(entry["data"]) != nil {
 				content = b.modeChangeContent(data["from"], data["to"])
 			} else {
 				content = map[string]string{}
 			}
 			projections = append(projections, HistoryMarker(
-				firstNonEmpty(asString(entry["id"]), b.nextTurnID("mode_change")),
+				firstNonEmpty(asString(data["entry_id"]), b.nextTurnID("mode_change")),
 				b.nextSequence(), stringOrDefault(entry["loop_name"], "root"),
 				ContentModeChange, content, nil,
 			))
 			continue
 		}
 		if kind == "workspace_change" {
-			change := mapValue(entry["data"])
+			change := mapValue(EventsFromRecord(entry)[0].Payload["workspace_change"])
 			if change == nil {
 				change = map[string]any{}
 			}
@@ -1476,14 +1606,12 @@ func (b *ProjectionBuilder) buildTurnsFromEntries(entries []map[string]any, deta
 			continue
 		}
 		if kind == "plan_status" {
-			content := valueOr(entry["data"], "")
-			if mapValue(content) == nil {
-				content = ""
-			}
+			events := EventsFromRecord(entry)
+			data := mapValue(events[0].Payload["data"])
 			projections = append(projections, HistoryMarker(
-				firstNonEmpty(asString(entry["id"]), b.nextTurnID("plan_status")),
+				firstNonEmpty(asString(events[0].Payload["id"]), b.nextTurnID("plan_status")),
 				b.nextSequence(), stringOrDefault(entry["loop_name"], "root"),
-				ContentPlanStatus, content, nil,
+				ContentPlanStatus, planStatusContent(data), nil,
 			))
 			continue
 		}
@@ -1523,93 +1651,16 @@ func (b *ProjectionBuilder) buildTurnsFromEntries(entries []map[string]any, deta
 			}
 			continue
 		}
-		if kind == "compaction" {
-			data := mapValue(entry["data"])
-			message := mapValue(entry["message"])
-			if data == nil {
-				data = map[string]any{}
+		if kind == "compaction" || kind == "tool_result_archive" {
+			for _, event := range EventsFromRecord(entry) {
+				result, err := b.OnEventWithError(event)
+				if err != nil {
+					return nil, err
+				}
+				if turn, ok := result.(TurnProjection); ok {
+					projections = append(projections, turn)
+				}
 			}
-			// A failed manual compaction may persist only metadata (no user
-			// message).  It is still a user-visible failed turn: the live error
-			// event has already rendered it, so dropping it on reload would make
-			// the history projection diverge.  Successful metadata-only records
-			// carry no visible summary and remain hidden.
-			failed := data["status"] == "failed" || data["fallback_applied"] == true
-			if message == nil && !failed {
-				continue
-			}
-			compactionID := asString(data["compaction_id"])
-			if compactionID == "" {
-				compactionID = asString(entry["id"])
-			}
-			if compactionID == "" {
-				compactionID = b.nextTurnID("compaction")
-			}
-			status := StatusCompleted
-			if data["status"] == "failed" || data["fallback_applied"] == true {
-				status = StatusFailed
-			}
-			var content any
-			if message != nil {
-				content = message["content"]
-			}
-			// Metadata-only manual failures are emitted live with an explicit
-			// `fallback_applied: false`.  Older writers omitted the field; use the
-			// same concrete false value here so history and streaming serialize the
-			// identical projection instead of nil versus false.
-			rawFallbackApplied, fallbackProvided := data["fallback_applied"]
-			fallbackApplied, fallbackIsBool := rawFallbackApplied.(bool)
-			fallbackValue := rawFallbackApplied
-			if failed && (!fallbackProvided || !fallbackIsBool) {
-				fallbackValue = false
-			} else if fallbackIsBool {
-				fallbackValue = fallbackApplied
-			}
-			turn, err := BuildCompactionTurn(CompactionTurnOptions{
-				Sequence: b.nextSequence(), CompactionID: compactionID,
-				LoopID: stringOrDefault(entry["loop_name"], "root"), Status: status,
-				// The persisted entry timestamp is bookkeeping time, not the
-				// runtime event timestamp; only a real recorded started_at is
-				// exposed, so legacy records keep started_at = null.
-				Timestamp: nil, Content: content,
-				ArchivedFiles: data["archived_files"], ArchivedToolCalls: data["archived_tool_calls"],
-				ArchivedCount: data["archived_count"], TokensBefore: data["tokens_before"], TokensAfter: data["tokens_after"],
-				SavedRatio: data["saved_ratio"], Trigger: data["trigger"], FailureReason: CompactionFailureReason(data), FallbackApplied: fallbackValue,
-				StartedAt: data["started_at"], DurationMS: data["duration_ms"],
-			})
-			if err != nil {
-				return nil, err
-			}
-			projections = append(projections, turn)
-			continue
-		}
-		if kind == "tool_result_archive" {
-			data := mapValue(entry["data"])
-			if data == nil {
-				data = map[string]any{}
-			}
-			compactionID := asString(data["compaction_id"])
-			if compactionID == "" {
-				compactionID = asString(entry["id"])
-			}
-			if compactionID == "" {
-				compactionID = b.nextTurnID("compaction")
-			}
-			files := data["archived_files"]
-			_, _, sourceCount := objectList(files)
-			content := fmt.Sprintf("<compaction-summary>\n已归档 %d 个大型工具结果。\n</compaction-summary>", sourceCount)
-			turn, err := BuildCompactionTurn(CompactionTurnOptions{
-				Sequence: b.nextSequence(), CompactionID: compactionID,
-				LoopID: stringOrDefault(entry["loop_name"], "root"), Status: StatusCompleted,
-				Content: content, ArchivedFiles: files, ArchivedToolCalls: data["archived_tool_calls"],
-				ArchivedCount: data["archived_count"], TokensBefore: data["tokens_before"], TokensAfter: data["tokens_after"],
-				SavedRatio: data["saved_ratio"], Trigger: data["trigger"],
-				StartedAt: data["started_at"], DurationMS: data["duration_ms"],
-			})
-			if err != nil {
-				return nil, err
-			}
-			projections = append(projections, turn)
 			continue
 		}
 		if kind == "child_pause" {
@@ -1643,11 +1694,10 @@ func (b *ProjectionBuilder) buildTurnsFromEntries(entries []map[string]any, deta
 			continue
 		}
 		if kind == "ask_user_answer" {
-			data := mapValue(entry["data"])
-			toolID := ""
-			if data != nil {
-				toolID = asString(data["tool_call_id"])
-			}
+			events := EventsFromRecord(entry)
+			answerEvent := events[0]
+			data := mapValue(answerEvent.Payload["answer_data"])
+			toolID := asString(answerEvent.Payload["tool_call_id"])
 			if toolID != "" {
 				answeredChild[toolID] = true
 			}
@@ -1669,19 +1719,11 @@ func (b *ProjectionBuilder) buildTurnsFromEntries(entries []map[string]any, deta
 			if index, ok := lastAssistant[loopID]; ok && index >= 0 && index < len(projections) {
 				ClearAskUserPause(&projections[index], toolID)
 			}
-			markerID := asString(entry["id"])
+			markerID := asString(answerEvent.Payload["entry_id"])
 			if markerID == "" {
 				markerID = b.nextTurnID("ask_user_answer")
 			}
-			content := any(data)
-			marker := HistoryMarker(markerID, b.nextSequence(), loopID, ContentAskUserAnswer, content, stringPointerOrNil(toolID))
-			if entry["client_request_id"] != nil {
-				marker.ClientRequestID = optionalStringValue(entry["client_request_id"])
-			}
-			// 落盘时间也要带下去：这条标记在消息列表里就是一条用户发言。
-			if timestamp := asString(entry["timestamp"]); timestamp != "" {
-				marker.StartedAt = &timestamp
-			}
+			marker := b.answerMarker(markerID, loopID, toolID, data, optionalStringValue(entry["client_request_id"]), answerEvent)
 			projections = append(projections, marker)
 			continue
 		}
@@ -1915,19 +1957,24 @@ func (b *ProjectionBuilder) buildTurnsFromEntries(entries []map[string]any, deta
 				projections[index].ErrorMessage = optionalStringValue(data["error_message"])
 			}
 		case "run_timing":
-			run, parentToolCallID, ok := runTimingFromAnnotation(annotation, data)
-			if !ok || run.Scope != "subagent" {
+			events := EventsFromRecord(annotation)
+			if len(events) == 0 || events[0].Type != "subagent:timing" {
 				// User-chat spans only feed statistics folding, never the
 				// projection contract.
 				continue
 			}
+			run, ok := events[0].Payload["run"].(RunTiming)
+			if !ok {
+				continue
+			}
+			parentToolCallID := asString(events[0].Payload["parent_fork_tool_call_id"])
 			for i := range projections {
 				matched := false
 				for j := range projections[i].ToolCalls {
 					if projections[i].ToolCalls[j].ID != parentToolCallID {
 						continue
 					}
-					projections[i].ToolCalls[j].SubagentRuns = append(projections[i].ToolCalls[j].SubagentRuns, run)
+					projections[i].ToolCalls[j].SubagentRuns = upsertSubagentRun(projections[i].ToolCalls[j].SubagentRuns, run)
 					matched = true
 					break
 				}
@@ -2525,6 +2572,7 @@ func mergeChildContinuations(primary, all []map[string]any, branchSelected ...bo
 	// record per loop leaks children from abandoned branches into a rewind.
 	associatedLoops := make(map[string]struct{})
 	primaryIDs := make(map[string]struct{})
+	primaryWithoutIDs := make(map[string]struct{})
 	rootForkCalls := make(map[string]struct{})
 	pausedChildLoops := make(map[string]struct{})
 	// Index every persisted entry once.  Child logs can be linked through
@@ -2541,6 +2589,8 @@ func mergeChildContinuations(primary, all []map[string]any, branchSelected ...bo
 		id := asString(entry["id"])
 		if id != "" {
 			primaryIDs[id] = struct{}{}
+		} else if encoded, err := json.Marshal(entry); err == nil {
+			primaryWithoutIDs[string(encoded)] = struct{}{}
 		}
 		loop := stringOrDefault(entry["loop_name"], "root")
 		if loop != "root" {
@@ -2587,9 +2637,6 @@ func mergeChildContinuations(primary, all []map[string]any, branchSelected ...bo
 			}
 		}
 	}
-	if len(childLoops) == 0 {
-		return primary
-	}
 	included := make(map[string]struct{}, len(primaryIDs))
 	for id := range primaryIDs {
 		included[id] = struct{}{}
@@ -2600,6 +2647,11 @@ func mergeChildContinuations(primary, all []map[string]any, branchSelected ...bo
 		parent := asString(entry["parent_id"])
 		loop := stringOrDefault(entry["loop_name"], "root")
 		_, isPrimary := primaryIDs[id]
+		if id == "" {
+			if encoded, err := json.Marshal(entry); err == nil {
+				_, isPrimary = primaryWithoutIDs[string(encoded)]
+			}
+		}
 		_, child := childLoops[loop]
 		_, parentIncluded := included[parent]
 		// The first record in a separate subagent log has no parent_id in the
@@ -2607,7 +2659,8 @@ func mergeChildContinuations(primary, all []map[string]any, branchSelected ...bo
 		// admitted through the normal parent chain.
 		rootlessChild := child && parent == ""
 		_, associated := associatedLoops[loop]
-		if !isPrimary && !(child && (parentIncluded || (rootlessChild && associated))) {
+		if !isPrimary && !(child && (parentIncluded || (rootlessChild && associated))) &&
+			!associatedRuntimeRecord(entry, primaryIDs, rootForkCalls) {
 			continue
 		}
 		merged = append(merged, entry)
@@ -2616,6 +2669,30 @@ func mergeChildContinuations(primary, all []map[string]any, branchSelected ...bo
 		}
 	}
 	return merged
+}
+
+func associatedRuntimeRecord(entry map[string]any, primaryIDs, rootForkCalls map[string]struct{}) bool {
+	kind := asString(entry["kind"])
+	var parentTip, parentCall string
+	switch kind {
+	case "loop_started":
+		spec := mapValue(entry["loop_spec"])
+		parentTip, parentCall = asString(spec["parent_tip"]), asString(spec["parent_tool_call_id"])
+	case "loop_ended":
+		parentTip, parentCall = asString(entry["parent_tip"]), asString(entry["parent_fork_tool_call_id"])
+	case "child_pause":
+		parentTip = asString(entry["parent_tip"])
+		parentCall = asString(mapValue(entry["data"])["parent_fork_tool_call_id"])
+	case "workflow_run_started", "workflow_run_ended":
+		parentTip = asString(entry["parent_tip"])
+	default:
+		return false
+	}
+	if _, ok := primaryIDs[parentTip]; parentTip != "" && ok {
+		return true
+	}
+	_, ok := rootForkCalls[parentCall]
+	return parentCall != "" && ok
 }
 
 // historyToolCalls returns assistant tool-call objects from a persisted entry.

@@ -461,20 +461,6 @@ func BackgroundPromptMany(completions []BackgroundCompletion) string {
 	return strings.Join(append(lines, "</system-reminder>"), "\n")
 }
 
-func (r Redis) publishBackgroundCompleted(ctx context.Context, task BackgroundTask) {
-	completion, ready, err := checkBackgroundTask(task, true)
-	if err != nil || !ready {
-		return
-	}
-	public := backgroundPublic(completion)
-	payload, _ := json.Marshal(map[string]any{
-		"loop_name": "root", "task_ids": []string{task.TaskID}, "count": 1,
-		"task_id": task.TaskID, "command": task.Command, "description": task.Description,
-		"tasks": []map[string]any{public},
-	})
-	_ = r.Publish(ctx, Event{SessionID: task.SessionID, Kind: "bg:tasks_completed", Payload: payload})
-}
-
 func backgroundPublic(completion BackgroundCompletion) map[string]any {
 	task := completion.Task
 	var failure any
@@ -604,10 +590,11 @@ func appendTaskInput(ctx context.Context, writer *sessions.Writer, workspace str
 		message, _ := json.Marshal(map[string]any{"role": "user", "content": BackgroundPrompt(completion),
 			"_display_content": BackgroundPrompt(completion), "_start_reason": "background-completion"})
 		idBytes, _ := json.Marshal(notificationID)
+		public, _ := json.Marshal([]map[string]any{backgroundPublic(completion)})
 		digest := sha256.Sum256([]byte(task.SessionID + ":" + notificationID))
 		entry := sessions.Entry{Kind: "message", ID: "bg:" + hex.EncodeToString(digest[:16]), ParentID: history.ActiveBranch,
 			LoopName: "root", Timestamp: time.Now().UTC().Format(time.RFC3339Nano), Message: message,
-			Extra: map[string]json.RawMessage{"notification_id": idBytes}}
+			Extra: map[string]json.RawMessage{"notification_id": idBytes, "background_tasks": public}}
 		appended, err := writer.Append(ctx, entry)
 		if err != nil {
 			return nil, err
@@ -663,10 +650,15 @@ func (h *RunHandle) TakeBackgroundNotifications(ctx context.Context, workspace, 
 			ids = append(ids, BackgroundNotificationID(completion.Task))
 		}
 		idBytes, _ := json.Marshal(ids)
+		public := make([]map[string]any, 0, len(completions))
+		for _, completion := range completions {
+			public = append(public, backgroundPublic(completion))
+		}
+		publicBytes, _ := json.Marshal(public)
 		digest := sha256.Sum256([]byte(sessionID + ":" + strings.Join(ids, ":")))
 		entry, err := h.writer.Append(ctx, sessions.Entry{Kind: "message", ID: "bg:" + hex.EncodeToString(digest[:16]), ParentID: history.ActiveBranch,
 			LoopName: "root", Timestamp: time.Now().UTC().Format(time.RFC3339Nano), Message: message,
-			Extra: map[string]json.RawMessage{"notification_ids": idBytes}})
+			Extra: map[string]json.RawMessage{"notification_ids": idBytes, "background_tasks": publicBytes}})
 		if err != nil {
 			return nil, err
 		}
@@ -675,9 +667,6 @@ func (h *RunHandle) TakeBackgroundNotifications(ctx context.Context, workspace, 
 	for _, task := range pending {
 		if err := MarkBackgroundNotified(workspace, task); err != nil {
 			return written, err
-		}
-		if len(written) > 0 {
-			h.lease.Redis.publishBackgroundCompleted(ctx, task)
 		}
 	}
 	return written, nil

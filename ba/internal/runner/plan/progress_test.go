@@ -1,0 +1,145 @@
+package plan
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
+)
+
+type memoryPlan struct {
+	content []byte
+	mu      sync.Mutex
+}
+
+func (f *memoryPlan) PlanMutex() *sync.Mutex { return &f.mu }
+
+type lockedPlan struct {
+	memoryPlan
+	writes int
+}
+
+func (f *lockedPlan) WritePlan(ctx context.Context, content []byte) error {
+	f.writes++
+	return f.memoryPlan.WritePlan(ctx, content)
+}
+
+type editingModel struct{ edit func() }
+
+func (m editingModel) Complete(context.Context, llm.Request, func(llm.DeltaEvent)) (llm.Message, error) {
+	m.edit()
+	return statusModel{}.Complete(context.Background(), llm.Request{}, nil)
+}
+
+func (f *memoryPlan) ReadPlan(context.Context) ([]byte, error) { return f.content, nil }
+func (f *memoryPlan) WritePlan(_ context.Context, content []byte) error {
+	f.content = content
+	return nil
+}
+
+type statusModel struct{}
+
+type captureModel struct{ request llm.Request }
+
+func (m *captureModel) Complete(_ context.Context, request llm.Request, _ func(llm.DeltaEvent)) (llm.Message, error) {
+	m.request = request
+	return llm.Message{}, nil
+}
+
+func (statusModel) Complete(context.Context, llm.Request, func(llm.DeltaEvent)) (llm.Message, error) {
+	var call llm.ToolCall
+	call.Function.Name = "update_plan_status"
+	call.Function.Arguments = `{"updates":[{"id":"1.1","status":"done"},{"id":"1.2","status":"done"}]}`
+	return llm.Message{ToolCalls: []llm.ToolCall{call}}, nil
+}
+
+func TestReviewUsesOwnProviderAndClipsHistory(t *testing.T) {
+	files := &memoryPlan{content: []byte("title: T\nobjective: O\nsteps:\n- id: '1'\n  label: L\n")}
+	model := &captureModel{}
+	limit := 123
+	spec := serverapi.RunSpec{Mode: "executing", PlanProgressProvider: serverapi.Provider{
+		Model: "plan-model", MaxTokens: &limit, RequiresReasoningReplay: true, ReplayAssistantReasoningContent: true,
+	}}
+	credential := serverapi.Credential{LLMAPIBase: "https://chat", LLMAPIKey: "chat-key",
+		PlanLLMAPIBase: "https://plan", PlanLLMAPIKey: "plan-key", PlanLLMHeaders: map[string]string{"X-Plan": "yes"}}
+	conversation := []any{
+		map[string]any{"role": "assistant", "content": "thinking", "_reasoning": "private", "tool_calls": []any{map[string]any{"id": "call-1", "function": map[string]any{"arguments": strings.Repeat("a", 2100)}}}},
+		map[string]any{"role": "tool", "tool_call_id": "call-1", "content": []any{map[string]any{"type": "text", "text": strings.Repeat("b", 100)}, map[string]any{"type": "image_url", "image_url": "data:secret"}}},
+	}
+	if _, err := Review(context.Background(), files, model, spec, credential, conversation); err != nil {
+		t.Fatal(err)
+	}
+	request := model.request
+	if request.URL != "https://plan" || request.APIKey != "plan-key" || request.Model != "plan-model" || request.MaxTokens == nil || *request.MaxTokens != limit || request.Headers["X-Plan"] != "yes" {
+		t.Fatalf("wrong plan provider: %+v", request)
+	}
+	assistant := request.Messages[1].(map[string]any)
+	tool := request.Messages[2].(map[string]any)
+	if assistant["_reasoning"] != nil || assistant["reasoning_content"] != "private" || strings.Contains(tool["content"].(string), "data:secret") || !strings.Contains(tool["content"].(string), "[omitted 1 image part(s)]") {
+		t.Fatalf("unclean plan messages: assistant=%v tool=%v", assistant, tool)
+	}
+}
+
+func TestReviewUpdatesChildrenAndRollsUpParent(t *testing.T) {
+	files := &memoryPlan{content: []byte("title: Plan\nobjective: Ship\nsteps:\n    - id: '1'\n      status: running # keep status comment\n      children:\n        - id: '1.1'\n          status: running\n        - id: '1.2'\n          status: pending\n")}
+	spec := serverapi.RunSpec{Mode: "executing", PlanProgressProvider: serverapi.Provider{Model: "tracker"}}
+	record, err := Review(context.Background(), files, statusModel{}, spec, serverapi.Credential{}, nil)
+	if err != nil || record == nil {
+		t.Fatalf("record=%v err=%v", record, err)
+	}
+	var data struct {
+		Statuses map[string]string `json:"statuses"`
+	}
+	if err := json.Unmarshal(record.Extra["data"], &data); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"1", "1.1", "1.2"} {
+		if data.Statuses[id] != "done" {
+			t.Fatalf("missing completed step %s: %v", id, data.Statuses)
+		}
+		if got := Snapshot(context.Background(), files)[id]; got != "done" {
+			t.Fatalf("run_end snapshot lost step %s: %q", id, got)
+		}
+	}
+	output := string(files.content)
+	if !strings.Contains(output, "status: done # keep status comment") || !strings.Contains(output, "\n    - id: '1'") || strings.Index(output, "title:") > strings.Index(output, "steps:") {
+		t.Fatalf("plan field order, comment or indent changed: %s", output)
+	}
+}
+
+func TestReviewSkipsStalePlanAfterForegroundEdit(t *testing.T) {
+	files := &lockedPlan{memoryPlan: memoryPlan{content: []byte("title: P\nobjective: O\nsteps:\n- id: '1.1'\n  label: First\n  status: running\n")}}
+	spec := serverapi.RunSpec{Mode: "executing", PlanProgressProvider: serverapi.Provider{Model: "tracker"}}
+	model := editingModel{edit: func() {
+		files.mu.Lock()
+		files.content = []byte("title: P\nobjective: O\nsteps:\n- id: '1.1'\n  label: Foreground edit\n  status: running\n")
+		files.mu.Unlock()
+	}}
+	record, err := Review(context.Background(), files, model, spec, serverapi.Credential{}, nil)
+	if err != nil || record != nil || files.writes != 0 || !strings.Contains(string(files.content), "Foreground edit") {
+		t.Fatalf("stale review overwrote foreground: record=%v err=%v writes=%d content=%s", record, err, files.writes, files.content)
+	}
+}
+
+func TestReviewDropsSessionImageForNonVisionTracker(t *testing.T) {
+	files := &memoryPlan{content: []byte("title: T\nsteps:\n- id: '1'\n  label: L\n")}
+	model := &captureModel{}
+	conversation := []any{map[string]any{"role": "user", "content": []any{
+		map[string]any{"type": "text", "text": "请按图片执行"},
+		map[string]any{"type": "image_url", "image_url": map[string]any{"url": "/api/sessions/s1/media/asset"}},
+	}}}
+	_, err := Review(context.Background(), files, model, serverapi.RunSpec{Mode: "executing",
+		PlanProgressProvider: serverapi.Provider{Model: "fast", SupportsVision: false}}, serverapi.Credential{}, conversation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := model.request.Messages[1].(map[string]any)
+	parts, ok := user["content"].([]any)
+	if !ok || len(parts) != 1 || parts[0].(map[string]any)["text"] != "请按图片执行" {
+		t.Fatalf("tracker received session image URL: %+v", user)
+	}
+}

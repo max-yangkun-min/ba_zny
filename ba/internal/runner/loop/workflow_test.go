@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
@@ -95,17 +96,59 @@ func TestWorkflowCallbackRunsChildUnderParentWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	kinds := map[string]bool{}
+	var liveWorkflow []projections.Event
 	for _, event := range events {
 		encoded, _ := event.Values["payload"].(string)
 		var value runner.Event
 		if json.Unmarshal([]byte(encoded), &value) == nil {
+			if value.Kind == "workflow:run:start" || value.Kind == "workflow:run:end" ||
+				value.Kind == "agent:start" || value.Kind == "agent:end" {
+				t.Fatalf("workflow fact bypassed durable record: %s", value.Kind)
+			}
 			kinds[value.Kind] = true
+			var record map[string]any
+			if json.Unmarshal(value.Payload, &record) == nil {
+				for _, derived := range projections.EventsFromRecord(record) {
+					kinds[derived.Type] = true
+					if derived.Type == "workflow:run:start" || derived.Type == "workflow:run:end" {
+						liveWorkflow = append(liveWorkflow, derived)
+					}
+				}
+			}
 		}
 	}
 	for _, kind := range []string{"workflow:run:start", "workflow:step", "workflow:run:end", "agent:start", "agent:end"} {
 		if !kinds[kind] {
 			t.Fatalf("missing live event %s: %v", kind, kinds)
 		}
+	}
+	historyTurns, historyEvents, err := projections.NewBuilder(projections.BuilderOptions{}).FromHistoryWithEvents(history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childNotices := map[string]bool{}
+	for _, turn := range historyTurns {
+		for _, block := range turn.Blocks {
+			if content, ok := block.Content.(map[string]any); ok {
+				if name, ok := content["notification_type"].(string); ok {
+					childNotices[name] = true
+				}
+			}
+		}
+	}
+	if !childNotices["agent:start"] || !childNotices["agent:end"] {
+		t.Fatalf("child lifecycle missing from selected history: %v", childNotices)
+	}
+	var historicalWorkflow []projections.Event
+	for _, event := range historyEvents {
+		if event.Type == "workflow:run:start" || event.Type == "workflow:run:end" {
+			historicalWorkflow = append(historicalWorkflow, event)
+		}
+	}
+	left, _ := json.Marshal(liveWorkflow)
+	right, _ := json.Marshal(historicalWorkflow)
+	if string(left) != string(right) {
+		t.Fatalf("workflow live=%s history=%s", left, right)
 	}
 }
 
@@ -170,13 +213,12 @@ func TestCancelledWorkflowPublishesEnd(t *testing.T) {
 	for _, item := range events {
 		encoded, _ := item.Values["payload"].(string)
 		var event runner.Event
-		if json.Unmarshal([]byte(encoded), &event) != nil || event.Kind != "workflow:run:end" {
+		if json.Unmarshal([]byte(encoded), &event) != nil || event.Kind != "workflow_run_ended" {
 			continue
 		}
-		var payload struct {
-			Status string `json:"status"`
-		}
-		if json.Unmarshal(event.Payload, &payload) == nil && payload.Status == "cancelled" {
+		var record map[string]any
+		if json.Unmarshal(event.Payload, &record) == nil && len(projections.EventsFromRecord(record)) == 1 &&
+			projections.EventsFromRecord(record)[0].Payload["status"] == "cancelled" {
 			return
 		}
 	}

@@ -110,6 +110,35 @@ func TestConsumerIdempotentAndStartupReconciliation(t *testing.T) {
 		t.Fatalf("signature=%q err=%v", signature, err)
 	}
 }
+
+func TestManualCompactionKeepsWaitingSessionStatus(t *testing.T) {
+	ctx := context.Background()
+	c, _ := fixture(t)
+	if _, err := c.DB.Exec(`UPDATE sessions SET status='waiting_for_input' WHERE id='s1'`); err != nil {
+		t.Fatal(err)
+	}
+	w, err := sessions.OpenWriter(c.Workspace, "s1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, _ := sessions.RunStartEntry("compact", json.RawMessage(`{"start_reason":"manual-compaction"}`))
+	end, _ := sessions.RunEndEntry("compact", sessions.RunOutcome{Status: "completed", CompactionRun: true})
+	for _, entry := range []sessions.Entry{start, end} {
+		if _, err := w.Append(ctx, entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Consume(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	var status string
+	if err := c.DB.QueryRow(`SELECT status FROM sessions WHERE id='s1'`).Scan(&status); err != nil || status != "waiting_for_input" {
+		t.Fatalf("status=%q err=%v", status, err)
+	}
+}
 func TestConsumerRollsBackBusinessStateWithCursor(t *testing.T) {
 	ctx := context.Background()
 	c, _ := fixture(t)

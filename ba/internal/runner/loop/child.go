@@ -10,6 +10,7 @@ import (
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/hooks"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
@@ -18,23 +19,24 @@ import (
 // so the parent cannot reach a paired step boundary before the child returns.
 // The frozen loop spec remains in the log when a child waits for input.
 type childSpec struct {
-	SessionID       string             `json:"session_id"`
-	UserID          string             `json:"user_id"`
-	Description     string             `json:"description"`
-	Prompt          string             `json:"prompt"`
-	SystemPrompt    string             `json:"system_prompt"`
-	Tools           []json.RawMessage  `json:"tools"`
-	ToolNames       map[string]string  `json:"tool_names"`
-	Provider        serverapi.Provider `json:"provider"`
-	ParentTip       string             `json:"parent_tip"`
-	ParentCallID    string             `json:"parent_tool_call_id"`
-	ParentSummary   string             `json:"parent_summary"`
-	MaxTurns        int                `json:"max_turns"`
-	ChildRunID      string             `json:"child_run_id"`
-	StartedAt       time.Time          `json:"started_at"`
-	SkillID         string             `json:"skill_id,omitempty"`
-	ContextMessages []json.RawMessage  `json:"context_messages,omitempty"`
-	ContextRecords  []json.RawMessage  `json:"context_records,omitempty"`
+	SessionID             string             `json:"session_id"`
+	UserID                string             `json:"user_id"`
+	Description           string             `json:"description"`
+	Prompt                string             `json:"prompt"`
+	SystemPrompt          string             `json:"system_prompt"`
+	Tools                 []json.RawMessage  `json:"tools"`
+	ToolNames             map[string]string  `json:"tool_names"`
+	Provider              serverapi.Provider `json:"provider"`
+	ParentTip             string             `json:"parent_tip"`
+	ParentCallID          string             `json:"parent_tool_call_id"`
+	ParentSummary         string             `json:"parent_summary"`
+	ParentHistorySnapshot []json.RawMessage  `json:"parent_history_snapshot"`
+	MaxTurns              int                `json:"max_turns"`
+	ChildRunID            string             `json:"child_run_id"`
+	StartedAt             time.Time          `json:"started_at"`
+	SkillID               string             `json:"skill_id,omitempty"`
+	ContextMessages       []json.RawMessage  `json:"context_messages,omitempty"`
+	ContextRecords        []json.RawMessage  `json:"context_records,omitempty"`
 }
 
 type childSpecProvider interface {
@@ -70,7 +72,8 @@ func (e *Engine) runChild(ctx context.Context, handle *runner.RunHandle, tool To
 	frozen := childSpec{SessionID: spec.SessionID, UserID: spec.UserID, Description: description, Prompt: prompt, SystemPrompt: resolved.SystemPrompt,
 		Tools: childTools, ToolNames: childNames, Provider: spec.Provider, ParentTip: parentTip, ParentCallID: callID,
 		ParentSummary: parentHistorySummary(parentMessages), MaxTurns: spec.MaxTurns,
-		ChildRunID: childRunID, StartedAt: startedAt, SkillID: skillID,
+		ParentHistorySnapshot: parentHistorySnapshot(parentMessages),
+		ChildRunID:            childRunID, StartedAt: startedAt, SkillID: skillID,
 		ContextMessages: resolved.ContextMessages, ContextRecords: resolved.ContextRecords}
 	if frozen.MaxTurns < 1 {
 		frozen.MaxTurns = 300
@@ -93,6 +96,7 @@ func (e *Engine) runChild(ctx context.Context, handle *runner.RunHandle, tool To
 		return ToolResult{Interrupted: true}
 	}
 	childTip := parentTip
+	contextEntries := make([]sessions.Entry, 0, len(frozen.ContextRecords))
 	for _, raw := range frozen.ContextRecords {
 		var record sessions.Entry
 		if json.Unmarshal(raw, &record) != nil || record.Kind != "context" {
@@ -106,25 +110,34 @@ func (e *Engine) runChild(ctx context.Context, handle *runner.RunHandle, tool To
 			return ToolResult{Interrupted: true}
 		}
 		childTip = written.ID
+		contextEntries = append(contextEntries, written)
 	}
-	e.publishChildEvent(ctx, spec.SessionID, "agent:start", map[string]any{
-		"loop_name": loopName, "skill_id": skillID, "description": description,
-		"prompt": prompt, "parent_fork_tool_call_id": callID,
-		"started_at": startedAt.Format(time.RFC3339Nano), "run_id": childRunID,
-	})
 	messages := childInitialMessages(frozen)
-	result := e.continueChild(ctx, handle, tool, frozen, credential, runID, loopName, childTip, messages, 0)
-	e.finishChild(ctx, handle, spec.SessionID, loopName, childRunID, callID, description, skillID, startedAt, result)
+	if len(contextEntries) > 0 {
+		contextMessages, _ := modelChildHistory(contextEntries, loopName)
+		messages = append(contextMessages, childInitialPrompt(frozen))
+	}
+	result := e.continueChild(ctx, handle, tool, frozen, credential, loopName, childTip, messages, 0)
+	return e.finishChild(ctx, handle, runID, loopName, frozen, result)
+}
+
+func parentHistorySnapshot(messages []any) []json.RawMessage {
+	result := make([]json.RawMessage, 0, len(messages))
+	for _, value := range repairToolSequences(messages) {
+		message, ok := value.(map[string]any)
+		if !ok || message["_context"] == true {
+			continue
+		}
+		encoded, err := json.Marshal(message)
+		if err == nil {
+			result = append(result, encoded)
+		}
+	}
 	return result
 }
 
-func (e *Engine) publishChildEvent(ctx context.Context, sid, kind string, payload map[string]any) {
-	encoded, _ := json.Marshal(payload)
-	_ = e.Redis.Publish(ctx, runner.Event{SessionID: sid, Kind: kind, Payload: encoded})
-}
-
-func (e *Engine) finishChild(ctx context.Context, handle *runner.RunHandle, sid, loopName, childRunID,
-	parentCallID, description, skillID string, startedAt time.Time, result ToolResult) {
+func (e *Engine) finishChild(ctx context.Context, handle *runner.RunHandle, runID, loopName string,
+	frozen childSpec, result ToolResult) ToolResult {
 	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	status := "completed"
@@ -135,30 +148,43 @@ func (e *Engine) finishChild(ctx context.Context, handle *runner.RunHandle, sid,
 	} else if result.IsError {
 		status = "failed"
 	}
-	duration := time.Since(startedAt).Milliseconds()
+	duration := time.Since(frozen.StartedAt).Milliseconds()
 	if duration < 0 {
 		duration = 0
 	}
+	if result.Pause == nil {
+		end, err := sessions.LoopEntry("loop_ended", sessions.LoopBoundary{RunID: runID, LoopName: loopName, ParentLoopName: "root"})
+		if err != nil {
+			return ToolResult{Interrupted: true}
+		}
+		end.Extra["result"], _ = json.Marshal(result.Output)
+		end.Extra["is_error"], _ = json.Marshal(result.IsError)
+		end.Extra["run_status"], _ = json.Marshal(status)
+		end.Extra["child_run_id"], _ = json.Marshal(frozen.ChildRunID)
+		end.Extra["description"], _ = json.Marshal(frozen.Description)
+		end.Extra["skill_id"], _ = json.Marshal(frozen.SkillID)
+		end.Extra["parent_fork_tool_call_id"], _ = json.Marshal(frozen.ParentCallID)
+		end.Extra["parent_tip"], _ = json.Marshal(frozen.ParentTip)
+		end.Extra["run_started_at"], _ = json.Marshal(frozen.StartedAt.Format(time.RFC3339Nano))
+		end.Extra["run_duration_ms"], _ = json.Marshal(duration)
+		if result.IsError {
+			end.Extra["error"], _ = json.Marshal(result.Output)
+		}
+		if _, err := handle.Append(finishCtx, end); err != nil {
+			return ToolResult{Interrupted: true}
+		}
+	}
 	data, _ := json.Marshal(map[string]any{
-		"run_id": childRunID, "node_id": childNodeID(), "scope": "subagent",
+		"run_id": frozen.ChildRunID, "node_id": childNodeID(), "scope": "subagent",
 		"start_reason": "", "anchor_entry_id": childAnchor(handle, loopName),
-		"parent_fork_tool_call_id": parentCallID,
-		"started_at":               startedAt.Format(time.RFC3339Nano), "duration_ms": duration, "status": status,
+		"parent_fork_tool_call_id": frozen.ParentCallID,
+		"started_at":               frozen.StartedAt.Format(time.RFC3339Nano), "duration_ms": duration, "status": status,
 	})
-	_, _ = handle.Append(finishCtx, sessions.Entry{Kind: "run_timing", LoopName: loopName,
-		Extra: map[string]json.RawMessage{"data": data}})
-	e.publishChildEvent(finishCtx, sid, "agent:end", map[string]any{
-		"loop_name": loopName, "run_id": childRunID, "skill_id": skillID, "description": description,
-		"parent_fork_tool_call_id": parentCallID, "ok": !result.IsError,
-		"error": func() any {
-			if result.IsError {
-				return result.Output
-			}
-			return nil
-		}(),
-		"run_started_at": startedAt.Format(time.RFC3339Nano), "run_duration_ms": duration,
-		"run_status": status,
-	})
+	if _, err := handle.Append(finishCtx, sessions.Entry{Kind: "run_timing", LoopName: loopName,
+		Extra: map[string]json.RawMessage{"data": data}}); err != nil {
+		return ToolResult{Interrupted: true}
+	}
+	return result
 }
 
 func childNodeID() string {
@@ -182,40 +208,35 @@ func childAnchor(handle *runner.RunHandle, loopName string) string {
 }
 
 func childInitialMessages(frozen childSpec) []any {
+	message := childInitialPrompt(frozen)
+	messages := make([]any, 0, len(frozen.ContextMessages)+1)
+	for _, raw := range frozen.ContextMessages {
+		var context map[string]any
+		if json.Unmarshal(raw, &context) == nil && context["role"] != nil {
+			messages = append(messages, context)
+		}
+	}
+	return append(messages, message)
+}
+
+func childInitialPrompt(frozen childSpec) map[string]any {
 	content := "# 你的任务\n\n" + frozen.Prompt
 	if frozen.ParentSummary != "" {
 		content = frozen.ParentSummary + "\n\n---\n\n" + content
 	}
-	messages := make([]any, 0, len(frozen.ContextMessages)+1)
-	for _, raw := range frozen.ContextMessages {
-		var message map[string]any
-		if json.Unmarshal(raw, &message) == nil && message["role"] != nil {
-			messages = append(messages, message)
-		}
-	}
-	return append(messages, map[string]any{"role": "user", "content": content})
+	return map[string]any{"role": "user", "content": content}
 }
 
 func (e *Engine) continueChild(ctx context.Context, handle *runner.RunHandle, tool Tool, frozen childSpec,
-	credential serverapi.Credential, runID, loopName, branchTip string, messages []any, startTurn int) (final ToolResult) {
+	credential serverapi.Credential, loopName, branchTip string, messages []any, startTurn int) ToolResult {
 	callID, description := frozen.ParentCallID, frozen.Description
 	childTools := frozen.Tools
-	paused := false
-	defer func() {
-		if paused {
-			return
-		}
-		end, err := sessions.LoopEntry("loop_ended", sessions.LoopBoundary{RunID: runID, LoopName: loopName, ParentLoopName: "root"})
-		if err != nil {
-			final = ToolResult{Interrupted: true}
-			return
-		}
-		end.Extra["result"], _ = json.Marshal(final.Output)
-		end.Extra["is_error"], _ = json.Marshal(final.IsError)
-		if _, err := handle.Append(ctx, end); err != nil {
-			final = ToolResult{Interrupted: true}
-		}
-	}()
+	var executor hooks.Executor
+	if value, ok := tool.(hooks.Executor); ok {
+		executor = value
+	}
+	configs, _ := ctx.Value(hookConfigKey{}).([]json.RawMessage)
+	hookRunner := hooks.New(configs, executor)
 
 	lastOutput := ""
 	for _, item := range messages {
@@ -266,7 +287,10 @@ func (e *Engine) continueChild(ctx context.Context, handle *runner.RunHandle, to
 			} else if strings.HasPrefix(loopName, "workflow:") && name == "builtin:AskUserQuestion" {
 				result = ToolResult{Output: "工作流步骤不能向用户提问", IsError: true}
 			} else {
-				result = tool.Call(ctx, loopName, name, call.ID, arguments)
+				result, arguments = callTool(ctx, tool, hookRunner, frozen.SessionID, loopName, name, call.ID, arguments)
+			}
+			if strings.HasPrefix(loopName, "workflow:") && result.Pause != nil {
+				result = ToolResult{Output: "工作流步骤不能暂停等待用户", IsError: true}
 			}
 			if name == "builtin:BgBash" && !result.IsError && !result.Interrupted {
 				e.publishBackgroundStarted(ctx, frozen.SessionID, loopName, arguments, result)
@@ -285,34 +309,18 @@ func (e *Engine) continueChild(ctx context.Context, handle *runner.RunHandle, to
 					"child_pause_tool_call_id": call.ID, "parent_fork_tool_call_id": callID,
 					"source_loop": pause["source_loop"], "pause_tool_data": pause}
 				raw, _ := json.Marshal(payload)
-				entry := sessions.Entry{Kind: "child_pause", LoopName: "root", Extra: map[string]json.RawMessage{"data": raw}}
+				anchor, _ := json.Marshal(frozen.ParentTip)
+				entry := sessions.Entry{Kind: "child_pause", LoopName: "root",
+					Extra: map[string]json.RawMessage{"data": raw, "parent_tip": anchor}}
 				if _, err := handle.Append(ctx, entry); err != nil {
 					return ToolResult{Interrupted: true}
 				}
-				e.publishChildEvent(ctx, frozen.SessionID, "loop:child_pause", map[string]any{
-					"loop_name": loopName, "child_loop_name": loopName,
-					"child_pause_tool_call_id": call.ID, "parent_loop_name": "root",
-					"parent_fork_tool_call_id": callID, "description": description,
-					"pause_tool_data": pause,
-				})
-				paused = true
 				return ToolResult{Pause: pause}
 			}
-			for _, record := range result.AppendRecords {
-				if record.ID == "" {
-					record.ID = newID("record")
-				}
-				if record.ParentID == "" {
-					record.ParentID = branchTip
-				}
-				if record.LoopName == "" {
-					record.LoopName = loopName
-				}
-				written, err := handle.Append(ctx, record)
-				if err != nil {
-					return ToolResult{Interrupted: true}
-				}
-				branchTip = written.ID
+			branchTip, err = commitToolRecords(ctx, handle, tool, e.Server,
+				serverapi.Lookup{SessionID: frozen.SessionID, UserID: frozen.UserID}, loopName, branchTip, result)
+			if err != nil {
+				return ToolResult{Interrupted: true}
 			}
 			var content any = result.Output
 			if len(result.ExtraContent) > 0 {

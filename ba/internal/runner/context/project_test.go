@@ -73,3 +73,87 @@ func TestProjectDiffMatchesPythonProjector(t *testing.T) {
 		t.Fatalf("diff data=%v content=%v", data, message["content"])
 	}
 }
+
+func TestProjectRehydratesContextAfterCompaction(t *testing.T) {
+	source := map[string]any{"kind": "test", "form": "snapshot", "key": "profile", "version": float64(1)}
+	atom := serverapi.Atom{Name: "profile", Order: 10, Status: "present", Value: &serverapi.ContextValue{
+		Content: "current profile", Source: source, Display: map[string]any{},
+	}}
+	first, err := Project([]serverapi.Atom{atom}, sessions.History{})
+	if err != nil || len(first) != 1 {
+		t.Fatalf("first=%v err=%v", first, err)
+	}
+	compaction := sessions.Entry{Kind: "compaction", ID: "summary", ParentID: first[0].ID,
+		Message: json.RawMessage(`{"role":"user","content":"<compaction-summary>old work</compaction-summary>"}`)}
+	history := sessions.History{Entries: []sessions.Entry{first[0], compaction}, ActiveBranch: compaction.ID}
+	next, err := Project([]serverapi.Atom{atom}, history)
+	if err != nil || len(next) != 1 {
+		t.Fatalf("rehydrated=%v err=%v", next, err)
+	}
+	var data map[string]any
+	if err := json.Unmarshal(next[0].Extra["data"], &data); err != nil || data["reason"] != "rehydrated" {
+		t.Fatalf("rehydration reason=%v err=%v", data, err)
+	}
+}
+
+func TestProjectKeepsContextRetainedOutsideSummaryRange(t *testing.T) {
+	source := map[string]any{"kind": "test", "form": "snapshot", "key": "profile", "version": float64(1)}
+	atom := serverapi.Atom{Name: "profile", Order: 10, Status: "present", Value: &serverapi.ContextValue{
+		Content: "current profile", Source: source, Display: map[string]any{},
+	}}
+	first, err := Project([]serverapi.Atom{atom}, sessions.History{})
+	if err != nil || len(first) != 1 {
+		t.Fatalf("first=%v err=%v", first, err)
+	}
+	first[0].ParentID = "old-user"
+	rangeData := json.RawMessage(`{"summary_range":{"start_entry_id":"old-user","end_entry_id":"old-user"}}`)
+	entries := []sessions.Entry{
+		{Kind: "message", ID: "old-user"}, first[0], {Kind: "message", ID: "current-user", ParentID: first[0].ID},
+		{Kind: "compaction", ID: "summary", ParentID: "current-user",
+			Message: json.RawMessage(`{"role":"user","content":"<compaction-summary>old work</compaction-summary>"}`),
+			Extra:   map[string]json.RawMessage{"data": rangeData}},
+	}
+	next, err := Project([]serverapi.Atom{atom}, sessions.History{Entries: entries, ActiveBranch: "summary"})
+	if err != nil || len(next) != 0 {
+		t.Fatalf("retained context was reinjected: %+v err=%v", next, err)
+	}
+}
+
+func TestProjectRehydratesSnapshotAtCompactionBoundary(t *testing.T) {
+	for _, trigger := range []string{"auto", "manual", "forced_retry"} {
+		t.Run(trigger, func(t *testing.T) {
+			atom := serverapi.Atom{Name: "profile", Status: "present", Value: &serverapi.ContextValue{
+				Content: "runtime profile", Source: map[string]any{"kind": "test", "form": "snapshot", "key": "profile", "version": float64(1)}, Display: map[string]any{},
+			}}
+			first, err := Project([]serverapi.Atom{atom}, sessions.History{})
+			if err != nil || len(first) != 1 {
+				t.Fatalf("first=%v err=%v", first, err)
+			}
+			first[0].ParentID = "old"
+			data, _ := json.Marshal(map[string]any{"trigger": trigger, "summary_range": map[string]string{"start_entry_id": "old", "end_entry_id": first[0].ID}})
+			entries := []sessions.Entry{
+				{Kind: "message", ID: "old"}, first[0],
+				{Kind: "message", ID: "current", ParentID: first[0].ID},
+				{Kind: "compaction", ID: "summary", ParentID: "current", Message: json.RawMessage(`{"role":"assistant","content":"summary"}`), Extra: map[string]json.RawMessage{"data": data}},
+			}
+			history := sessions.History{Entries: entries, ActiveBranch: "summary"}
+			next, err := Project([]serverapi.Atom{atom}, history)
+			want := 1
+			if trigger == "forced_retry" {
+				want = 0
+			}
+			if err != nil || len(next) != want {
+				t.Fatalf("rehydrated=%v want=%d err=%v", next, want, err)
+			}
+			if want == 1 {
+				next[0].ParentID = "summary"
+				history.Entries = append(history.Entries, next[0])
+				history.ActiveBranch = next[0].ID
+				again, err := Project([]serverapi.Atom{atom}, history)
+				if err != nil || len(again) != 0 {
+					t.Fatalf("duplicate rehydration=%v err=%v", again, err)
+				}
+			}
+		})
+	}
+}

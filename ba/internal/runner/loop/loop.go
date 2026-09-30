@@ -15,13 +15,18 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/compaction"
 	contextprojection "github.com/blade-hq/blade-agent/ba/internal/runner/context"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/hooks"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/observability"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/plan"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
@@ -32,6 +37,7 @@ type Server interface {
 	RenderSystemSections(context.Context, serverapi.Lookup, serverapi.RunSpec) (string, error)
 	LoadContextAtoms(context.Context, serverapi.Lookup) ([]serverapi.Atom, error)
 	CommitWorkspaceChange(context.Context, serverapi.Lookup, string) error
+	GetHookConfigs(context.Context, serverapi.Lookup) ([]json.RawMessage, error)
 }
 
 type Model interface {
@@ -47,6 +53,7 @@ type ToolResult struct {
 	AppendRecords []sessions.Entry
 	Interrupted   bool
 	Pause         map[string]any
+	Terminal      map[string]any
 }
 
 type Tool interface {
@@ -55,6 +62,112 @@ type Tool interface {
 }
 
 type ToolFactory func(context.Context, serverapi.RunSpec, serverapi.Credential, map[string]string) (Tool, error)
+
+type cwdStateKey struct{}
+
+type CWDState struct {
+	mu    sync.RWMutex
+	value string
+}
+
+func (s *CWDState) Get() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.value
+}
+
+func (s *CWDState) Set(value string) {
+	s.mu.Lock()
+	s.value = value
+	s.mu.Unlock()
+}
+
+func CWDStateFromContext(ctx context.Context) *CWDState {
+	state, _ := ctx.Value(cwdStateKey{}).(*CWDState)
+	return state
+}
+
+type planLockKey struct{}
+
+// PlanMutexFromContext is shared by every dispatcher opened for one run.
+func PlanMutexFromContext(ctx context.Context) *sync.Mutex {
+	mu, _ := ctx.Value(planLockKey{}).(*sync.Mutex)
+	return mu
+}
+
+type hookConfigKey struct{}
+
+func pausedOutcome(pause map[string]any) sessions.RunOutcome {
+	data, _ := json.Marshal(pause)
+	return sessions.RunOutcome{Status: "waiting_for_input", FinishReason: "ask_user", PauseToolData: data}
+}
+
+func callTool(ctx context.Context, tool Tool, hookRunner *hooks.Runner, sessionID, loopName, name, callID string, args map[string]any) (ToolResult, map[string]any) {
+	return callWithHooks(ctx, hookRunner, sessionID, name, args, func(args map[string]any) ToolResult {
+		return tool.Call(ctx, loopName, name, callID, args)
+	})
+}
+
+func callWithHooks(ctx context.Context, hookRunner *hooks.Runner, sessionID, name string, args map[string]any, run func(map[string]any) ToolResult) (ToolResult, map[string]any) {
+	before := hookRunner.Run(ctx, hooks.Event{Name: "PreToolUse", SessionID: sessionID, ToolName: name, ToolInput: args})
+	if before.ToolInput != nil {
+		args = before.ToolInput
+	}
+	var result ToolResult
+	if before.Decision == "deny" {
+		return ToolResult{Output: before.Reason, IsError: true}, args
+	}
+	result = run(args)
+	if ctx.Err() != nil && !result.Interrupted {
+		return ToolResult{Output: "已停止", IsError: true}, args
+	}
+	if ctx.Err() == nil {
+		after := hookRunner.Run(ctx, hooks.Event{Name: "PostToolUse", SessionID: sessionID, ToolName: name, ToolInput: args, ToolResult: result.Output})
+		if after.Decision == "deny" {
+			// Keep Interrupted: an unknown execution outcome must still stop the run.
+			result = ToolResult{Output: after.Reason, IsError: true, Interrupted: result.Interrupted}
+		} else if after.ToolResult != nil {
+			result.Output = *after.ToolResult
+		}
+	}
+	return result, args
+}
+
+var errWorkspaceCommit = errors.New("workspace change confirmation failed")
+
+// commitToolRecords is the acceptance boundary for tool effects. A denied
+// post-hook result has no records, and in-memory state is applied only after
+// the durable records and workspace confirmation succeed.
+func commitToolRecords(ctx context.Context, handle *runner.RunHandle, tool Tool, server Server,
+	lookup serverapi.Lookup, loopName, branchTip string, result ToolResult) (string, error) {
+	committedWorkspace := false
+	for _, record := range result.AppendRecords {
+		if record.ID == "" {
+			record.ID = newID("record")
+		}
+		if record.ParentID == "" {
+			record.ParentID = branchTip
+		}
+		if record.LoopName == "" {
+			record.LoopName = loopName
+		}
+		written, err := handle.Append(ctx, record)
+		if err != nil {
+			return branchTip, err
+		}
+		branchTip = written.ID
+		if written.Kind == "workspace_change" {
+			if err := server.CommitWorkspaceChange(ctx, lookup, written.ID); err != nil {
+				return branchTip, fmt.Errorf("%w: %v", errWorkspaceCommit, err)
+			}
+			committedWorkspace = true
+		}
+	}
+	if applier, ok := tool.(interface{ ApplyCommitted(ToolResult) }); ok && committedWorkspace {
+		applier.ApplyCommitted(result)
+	}
+	return branchTip, nil
+}
 
 type Engine struct {
 	Redis     runner.Redis
@@ -93,6 +206,8 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		lookup.Input = encoded
 	}
 	var handle *runner.RunHandle
+	var headless bool
+	var outputSchema json.RawMessage
 	started := false
 	stopRenew := func() {}
 	defer func() {
@@ -104,7 +219,15 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			// The error belongs to this session. Keep the process and other runs alive.
 			endCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			if endErr := handle.End(endCtx, "interrupted", "runner_error"); endErr != nil {
+			outcome := sessions.RunOutcome{Status: "interrupted", FinishReason: "runner_error"}
+			// A manual compaction run must not change the session's business status.
+			outcome.CompactionRun = claim.Request.Input != nil && claim.Request.Input.StartReason == "manual-compaction"
+			if headless {
+				outcome.Status = "failed"
+				outcome.StructuredResult = headlessExceptionResult(runErr, outputSchema)
+				runStatus = "failed"
+			}
+			if endErr := handle.EndWithOutcome(endCtx, outcome); endErr != nil {
 				runErr = errors.Join(runErr, endErr)
 			}
 		}
@@ -129,6 +252,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 	if spec.SessionID != lookup.SessionID || spec.UserID != lookup.UserID || len(spec.Raw) == 0 {
 		return errors.New("server returned a mismatched or empty run spec")
 	}
+	headless, outputSchema = spec.Headless, spec.OutputSchema
 	credentials, err := e.Server.GetCredential(ctx, lookup)
 	if err != nil {
 		return err
@@ -144,15 +268,38 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		return err
 	}
 	started = true
+	ctx = context.WithValue(ctx, planLockKey{}, new(sync.Mutex))
+	ctx = context.WithValue(ctx, cwdStateKey{}, &CWDState{value: spec.CWD})
+	workCtx, cancelWork := context.WithCancel(ctx)
+	watchCtx, cancelWatch := context.WithCancel(ctx)
+	var compacting atomic.Bool
+	compact := func(tip, trigger string) (string, error) {
+		compacting.Store(true)
+		defer compacting.Store(false)
+		return compaction.Run(workCtx, e.Workspace, lookup.SessionID, tip,
+			trigger, spec, credentials, e.Model, handle, e.Redis)
+	}
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		handle.WatchStop(watchCtx, claim.Request.RunID, compacting.Load, cancelWork)
+	}()
 	runStarted := time.Now()
 	observability.RunStart()
-	defer func() { observability.RunEnd(runStatus, time.Since(runStarted)) }()
+	defer func() {
+		status := runStatus
+		if runErr != nil && headless {
+			status = "failed"
+		}
+		observability.RunEnd(status, time.Since(runStarted))
+	}()
 	stop := make(chan struct{})
 	done := make(chan struct{})
 	var stopOnce sync.Once
 	stopRenew = func() {
-		stopOnce.Do(func() { close(stop) })
+		stopOnce.Do(func() { close(stop); cancelWatch(); cancelWork() })
 		<-done
+		<-watchDone
 	}
 	go func() {
 		defer close(done)
@@ -168,22 +315,71 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			}
 		}
 	}()
+	if claim.Request.Input != nil && claim.Request.Input.StartReason == "manual-compaction" {
+		_, compactErr := compact(spec.BranchTip, "manual")
+		status, reason := "completed", "completed"
+		if compactErr != nil {
+			if errors.Is(compactErr, context.Canceled) && workCtx.Err() != nil {
+				status, reason = "interrupted", "user_cancel"
+			} else if errors.Is(compactErr, compaction.ErrSkipped) {
+				status, reason = "failed", "compaction_skipped"
+			} else {
+				status, reason = "failed", "compaction_error"
+			}
+		}
+		if workCtx.Err() != nil {
+			_, _, err := handle.DrainRunCommands(ctx, claim.Request.RunID, spec.BranchTip, true)
+			if err != nil {
+				return err
+			}
+		}
+		stopRenew()
+		finished := handle
+		handle = nil
+		err := finished.EndWithOutcome(ctx, sessions.RunOutcome{Status: status, FinishReason: reason, CompactionRun: true})
+		if err == nil {
+			runStatus = status
+		}
+		return err
+	}
 	tool, err := e.NewTools(ctx, spec, credentials, env)
 	if err != nil {
 		return err
 	}
 	defer tool.Close()
+	var hookExecutor hooks.Executor
+	if executor, ok := tool.(hooks.Executor); ok {
+		hookExecutor = executor
+	}
+	hookConfigs, err := e.Server.GetHookConfigs(ctx, lookup)
+	if err != nil {
+		select {
+		case <-time.After(200 * time.Millisecond):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		hookConfigs, err = e.Server.GetHookConfigs(ctx, lookup)
+		if err != nil {
+			stopRenew()
+			finished := handle
+			handle = nil
+			runStatus = "failed"
+			return errors.Join(fmt.Errorf("load hook configs: %w", err), finished.End(ctx, "failed", "hook_config_error"))
+		}
+	}
+	hookRunner := hooks.New(hookConfigs, hookExecutor)
+	workCtx = context.WithValue(workCtx, hookConfigKey{}, hookConfigs)
 	history, err := sessions.ReadRootHistoryAt(e.Workspace, lookup.SessionID)
 	if err != nil {
 		return err
 	}
 	chatInput := claim.Request.Input
-	resumeInput := chatInput
-	if claim.Request.NotificationID != "" {
-		resumeInput = nil // A background notice is not an answer to a child question.
-	}
-	if tip, result, resumed, resumeErr := e.resumeChild(ctx, handle, tool,
-		claim.Request.RunID, lastRootMessageTip(history.Entries), history.Entries, resumeInput); resumed {
+	childContinuation := false
+	if tip, result, resumed, resumeErr := e.resumeChild(workCtx, handle, tool,
+		claim.Request.RunID, lastRootMessageTip(history.ActiveBranchEntries()), history); resumed {
+		// Python resumes the child directly, then the parent with message=None.
+		// Neither continuation runs ChatStart for the original root message.
+		childContinuation = true
 		if resumeErr != nil {
 			return resumeErr
 		}
@@ -194,7 +390,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			stopRenew()
 			finished := handle
 			handle = nil
-			err := finished.End(ctx, "waiting_for_input", "ask_user")
+			err := finished.EndWithOutcome(ctx, pausedOutcome(result.Pause))
 			if err == nil {
 				runStatus = "waiting_for_input"
 			}
@@ -207,11 +403,11 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		spec.BranchTip = tip
 		chatInput = nil // the answer belongs to the child, not a new root turn.
 	}
-	if _, _, _, _, pending := pendingChild(history.Entries); pending > 0 {
+	if _, pendingPause, _, _, pending := pendingChild(history); pending > 0 {
 		stopRenew()
 		finished := handle
 		handle = nil
-		err := finished.End(ctx, "waiting_for_input", "ask_user")
+		err := finished.EndWithOutcome(ctx, pausedOutcome(pendingPause.PauseToolData))
 		if err == nil {
 			runStatus = "waiting_for_input"
 		}
@@ -276,7 +472,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 				return err
 			}
 			entry := sessions.Entry{Kind: "message", ID: newID("msg"), ParentID: branchTip,
-				LoopName: "root", Timestamp: time.Now().UTC().Format(time.RFC3339Nano), Message: raw}
+				LoopName: "root", Timestamp: time.Now().UTC().Format("2006-01-02T15:04:05.000000+00:00"), Message: raw}
 			if input.ClientRequestID != "" {
 				requestID, _ := json.Marshal(input.ClientRequestID)
 				entry.Extra = map[string]json.RawMessage{"client_request_id": requestID}
@@ -290,15 +486,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			history.ActiveBranch = written.ID
 		}
 	}
-	messages := make([]any, 0, len(history.Entries)+1)
-	for _, entry := range history.ActiveBranchEntries() {
-		if (entry.Kind == "message" || entry.Kind == "context") && len(entry.Message) > 0 {
-			var message map[string]any
-			if json.Unmarshal(entry.Message, &message) == nil && message["role"] != nil {
-				messages = append(messages, modelMessage(message))
-			}
-		}
-	}
+	messages := modelHistory(history.ActiveBranchEntries())
 	if len(messages) == 0 {
 		if len(spec.Message) == 0 || string(spec.Message) == "null" {
 			return errors.New("run has no user message")
@@ -309,11 +497,248 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		}
 		messages = append(messages, map[string]any{"role": "user", "content": content})
 	}
+	if !childContinuation && ((len(spec.Message) != 0 && string(spec.Message) != "null") || claim.Request.NotificationID != "") {
+		var content any
+		activeEntries := history.ActiveBranchEntries()
+		for index := len(activeEntries) - 1; index >= 0; index-- {
+			entry := activeEntries[index]
+			if entry.Kind != "message" || entry.LoopName != "root" {
+				continue
+			}
+			var message map[string]any
+			if json.Unmarshal(entry.Message, &message) == nil && message["role"] == "user" {
+				content = message["content"]
+				if runtimeContent, ok := message["_runtime_content"]; ok {
+					content = runtimeContent
+				}
+				break
+			}
+		}
+		if content == nil && claim.Request.NotificationID == "" && len(spec.Message) != 0 {
+			_ = json.Unmarshal(spec.Message, &content)
+		}
+		startHook := hookRunner.Run(ctx, hooks.Event{Name: "ChatStart", SessionID: lookup.SessionID, Message: messageText(content)})
+		if startHook.Decision == "deny" {
+			reason := startHook.Reason
+			if reason == "" {
+				reason = "本条消息被 ChatStart hook 拒绝"
+			}
+			if _, err := appendMessage(ctx, handle, branchTip, map[string]any{"role": "assistant", "content": reason}); err != nil {
+				return err
+			}
+			stopRenew()
+			finished := handle
+			handle = nil
+			err := finished.End(ctx, "completed", "chat_start_denied")
+			if err == nil {
+				runStatus = "completed"
+			}
+			return err
+		}
+	}
 	prompt := spec.SystemPrompt
 	maxTurns := spec.MaxTurns
 	imageCache := map[string]string{}
+	noToolRetries := 0
+	compactedThisRun := false
+	lastOutput := ""
+	var toolCallLog []string
 	if maxTurns < 1 {
 		maxTurns = 300
+	}
+	drainInputs := func() (int, bool, error) {
+		entries, stopped, err := handle.DrainRunCommands(ctx, claim.Request.RunID, branchTip, false)
+		for _, entry := range entries {
+			branchTip = entry.ID
+			var message map[string]any
+			if json.Unmarshal(entry.Message, &message) == nil {
+				messages = append(messages, modelMessage(message))
+			}
+		}
+		if err != nil {
+			// Redis outages leave commands queued, but an invalid command or a
+			// failed durable append must end this owned run visibly.
+			var networkErr net.Error
+			var urlErr *url.Error
+			if !errors.As(err, &networkErr) && !errors.As(err, &urlErr) &&
+				!errors.Is(err, context.DeadlineExceeded) {
+				return len(entries), stopped, err
+			}
+			if e.Logger != nil {
+				e.Logger.Warn("command stream unavailable", "session_id", lookup.SessionID, "error_type", fmt.Sprintf("%T", err))
+			}
+			return len(entries), workCtx.Err() != nil, nil
+		}
+		return len(entries), stopped || workCtx.Err() != nil, nil
+	}
+	rehydrateAfterCompaction := func(compactTip string) error {
+		branchTip = compactTip
+		fresh, err := sessions.ReadRootHistoryAt(e.Workspace, lookup.SessionID)
+		if err != nil {
+			return err
+		}
+		freshAtoms, err := e.Server.LoadContextAtoms(ctx, lookup)
+		if err != nil {
+			freshAtoms = atoms
+		} else {
+			atoms = freshAtoms
+		}
+		rehydrated, err := contextprojection.Project(freshAtoms, fresh)
+		if err != nil {
+			return err
+		}
+		for _, record := range rehydrated {
+			record.ParentID = branchTip
+			written, err := handle.Append(ctx, record)
+			if err != nil {
+				return err
+			}
+			branchTip = written.ID
+			fresh.Entries = append(fresh.Entries, written)
+			fresh.ActiveBranch = written.ID
+		}
+		messages = modelHistory(fresh.ActiveBranchEntries())
+		return nil
+	}
+	// The plan model must never hold up an ordinary LLM/tool step. Keep only
+	// the newest queued conversation, then join the worker before run_end.
+	type reviewRequest struct {
+		conversation []any
+		trigger      string
+	}
+	reviewCtx, cancelReview := context.WithCancel(workCtx)
+	reviewRequests := make(chan reviewRequest, 1)
+	var reviewMu sync.Mutex
+	var reviewResults []sessions.Entry
+	reviewDone := make(chan struct{})
+	files, trackPlan := tool.(plan.Files)
+	trackPlan = trackPlan && spec.Mode == "executing" && spec.PlanProgressProvider.Model != ""
+	go func() {
+		defer close(reviewDone)
+		if !trackPlan {
+			return
+		}
+		for request := range reviewRequests {
+			if reviewCtx.Err() != nil {
+				return
+			}
+			record, err := plan.Review(reviewCtx, files, e.Model, spec, credentials, request.conversation, request.trigger)
+			if err != nil {
+				if e.Logger != nil {
+					e.Logger.Warn("plan review failed", "session_id", lookup.SessionID, "error_type", fmt.Sprintf("%T", err))
+				}
+				continue
+			}
+			if record != nil {
+				reviewMu.Lock()
+				reviewResults = append(reviewResults, *record)
+				reviewMu.Unlock()
+			}
+		}
+	}()
+	reviewClosed := false
+	scheduleReview := func(trigger string) {
+		if !trackPlan || reviewClosed {
+			return
+		}
+		request := reviewRequest{conversation: append([]any(nil), messages...), trigger: trigger}
+		select {
+		case reviewRequests <- request:
+		default:
+			select {
+			case <-reviewRequests:
+			default:
+			}
+			select {
+			case reviewRequests <- request:
+			default:
+			}
+		}
+	}
+	collectReviews := func() error {
+		reviewMu.Lock()
+		pending := reviewResults
+		reviewResults = nil
+		reviewMu.Unlock()
+		for _, record := range pending {
+			record.ID = newID("plan")
+			record.ParentID = branchTip
+			written, err := handle.Append(ctx, record)
+			if err != nil {
+				return err
+			}
+			branchTip = written.ID
+		}
+		return nil
+	}
+	finalizeReviews := func() error {
+		if trackPlan && !reviewClosed {
+			scheduleReview("finalize")
+			close(reviewRequests)
+			reviewClosed = true
+			<-reviewDone
+		}
+		return collectReviews()
+	}
+	defer func() {
+		if runErr != nil && handle != nil && !reviewClosed {
+			_ = finalizeReviews()
+		}
+		cancelReview()
+		if !reviewClosed {
+			close(reviewRequests)
+		}
+		<-reviewDone
+	}()
+	planSnapshot := func() map[string]string {
+		files, ok := tool.(plan.Files)
+		if !ok || spec.Mode != "executing" {
+			return nil
+		}
+		return plan.Snapshot(ctx, files)
+	}
+	endRun := func(outcome sessions.RunOutcome) error {
+		if _, _, err := drainInputs(); err != nil {
+			return err
+		}
+		if err := finalizeReviews(); err != nil {
+			return err
+		}
+		outcome.PlanStatuses = planSnapshot()
+		stopRenew()
+		finished := handle
+		handle = nil
+		err := finished.EndWithOutcome(ctx, outcome)
+		if err == nil {
+			runStatus = outcome.Status
+		}
+		return err
+	}
+	finishAndCompact := func(outcome sessions.RunOutcome) error {
+		if _, _, err := drainInputs(); err != nil {
+			return err
+		}
+		if err := finalizeReviews(); err != nil {
+			return err
+		}
+		outcome.PlanStatuses = planSnapshot()
+		if err := handle.AppendEnd(ctx, outcome); err != nil {
+			return err
+		}
+		runStatus = outcome.Status
+		if !compactedThisRun {
+			if _, err := compact(branchTip, "auto"); err != nil && !errors.Is(err, compaction.ErrSkipped) && e.Logger != nil {
+				e.Logger.Warn("automatic compaction failed", "session_id", lookup.SessionID, "error_type", fmt.Sprintf("%T", err))
+			}
+		}
+		if workCtx.Err() != nil {
+			_, _, _ = handle.DrainRunCommands(ctx, claim.Request.RunID, branchTip, true)
+		}
+		stopRenew()
+		finished := handle
+		handle = nil
+		_ = finished.Close(ctx)
+		return nil
 	}
 	for index := 0; index < maxTurns; index++ {
 		completions, err := handle.TakeBackgroundNotifications(ctx, e.Workspace, lookup.SessionID)
@@ -325,6 +750,31 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			var message map[string]any
 			if json.Unmarshal(entry.Message, &message) == nil {
 				messages = append(messages, modelMessage(message))
+			}
+		}
+		if err := collectReviews(); err != nil {
+			return err
+		}
+		_, stopped, err := drainInputs()
+		if err != nil {
+			return err
+		}
+		if stopped {
+			return endRun(sessions.RunOutcome{Status: "interrupted", FinishReason: "user_stop"})
+		}
+		if spec.CompactionRatio > 0 && !compactedThisRun {
+			if compactTip, compactErr := compact(branchTip, "auto"); compactErr == nil {
+				compactedThisRun = true
+				if err := rehydrateAfterCompaction(compactTip); err != nil {
+					return err
+				}
+			} else if errors.Is(compactErr, context.Canceled) && workCtx.Err() != nil {
+				if _, _, err := handle.DrainRunCommands(ctx, claim.Request.RunID, branchTip, true); err != nil {
+					return err
+				}
+				return endRun(sessions.RunOutcome{Status: "interrupted", FinishReason: "user_stop"})
+			} else if !errors.Is(compactErr, compaction.ErrSkipped) && e.Logger != nil {
+				e.Logger.Warn("pre-request compaction failed", "session_id", lookup.SessionID, "error_type", fmt.Sprintf("%T", compactErr))
 			}
 		}
 		stepStarted := time.Now()
@@ -348,17 +798,19 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			return err
 		}
 		tools := decodeModelTools(spec.Tools)
-		llmCtx, finishLLM := e.Tracing.Start(ctx, "llm.request", "llm.response", lookup.SessionID, claim.Request.RunID,
+		llmCtx, finishLLM := e.Tracing.Start(workCtx, "llm.request", "llm.response", lookup.SessionID, claim.Request.RunID,
 			map[string]any{"model": spec.Provider.Model, "message_count": len(conversation), "tool_count": len(tools)})
 		var deltaSeq uint64
-		answer, err := e.Model.Complete(llmCtx, llm.Request{
+		request := llm.Request{
 			URL: credentials.LLMAPIBase, APIKey: credentials.LLMAPIKey,
 			Model: spec.Provider.Model, Messages: conversation, Tools: tools,
 			Headers: credentials.LLMHeaders, ExtraBody: credentials.LLMExtraBody,
 			MaxTokens: spec.Provider.MaxTokens, Temperature: spec.Provider.Temperature,
 			TopP:           spec.Provider.TopP,
 			ThinkingParams: spec.Provider.ThinkingParams,
-		}, func(delta llm.DeltaEvent) {
+			StreamUsage:    spec.Provider.SupportsStreamUsage,
+		}
+		onDelta := func(delta llm.DeltaEvent) {
 			if delta.Reset {
 				deltaSeq = 0
 				_ = e.Redis.Publish(llmCtx, runner.Event{SessionID: lookup.SessionID,
@@ -369,12 +821,68 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			payload, _ := json.Marshal(map[string]string{"content": delta.Content})
 			_ = e.Redis.Publish(llmCtx, runner.Event{SessionID: lookup.SessionID,
 				Kind: "llm_delta", StepLogSeq: start.LogSeq, DeltaSeq: deltaSeq, Payload: payload})
-		})
+		}
+		answer, err := e.Model.Complete(llmCtx, request, onDelta)
+		overflowFailure := ""
+		traceClosed := false
+		if errors.Is(err, llm.ErrContextLengthExceeded) && workCtx.Err() == nil {
+			finishLLM(map[string]any{"status": "context_overflow"})
+			traceClosed = true
+			compactTip, compactErr := compact(branchTip, "forced_retry")
+			if compactErr == nil {
+				compactedThisRun = true
+				if err = rehydrateAfterCompaction(compactTip); err != nil {
+					return err
+				}
+				retry, prepareErr := prepareConversation(prompt, messages, spec.Provider, e.Workspace, lookup.SessionID, imageCache)
+				if prepareErr != nil {
+					return prepareErr
+				}
+				request.Messages = retry
+				deltaSeq = 0
+				_ = e.Redis.Publish(workCtx, runner.Event{SessionID: lookup.SessionID,
+					Kind: "llm_reset", StepLogSeq: start.LogSeq})
+				llmCtx, finishLLM = e.Tracing.Start(workCtx, "llm.request", "llm.response", lookup.SessionID, claim.Request.RunID,
+					map[string]any{"model": spec.Provider.Model, "message_count": len(retry), "tool_count": len(tools)})
+				traceClosed = false
+				answer, err = e.Model.Complete(llmCtx, request, onDelta)
+				if errors.Is(err, llm.ErrContextLengthExceeded) {
+					overflowFailure = "上下文整理后仍超出模型限制，请开启新会话"
+				}
+			} else {
+				overflowFailure = "当前对话超出模型上下文限制，请开启新会话"
+				if !errors.Is(compactErr, compaction.ErrSkipped) && e.Logger != nil {
+					e.Logger.Warn("forced compaction failed", "session_id", lookup.SessionID, "error_type", fmt.Sprintf("%T", compactErr))
+				}
+			}
+		}
 		if err != nil {
-			finishLLM(map[string]any{"status": "error"})
+			if !traceClosed {
+				finishLLM(map[string]any{"status": "error"})
+			}
+			if overflowFailure != "" && workCtx.Err() == nil {
+				boundary.BranchTip = branchTip
+				endStep, _ := sessions.StepEntry("step_end", boundary)
+				if _, appendErr := handle.Append(ctx, endStep); appendErr != nil {
+					return appendErr
+				}
+				return endRun(sessions.RunOutcome{Status: "failed", FinishReason: "context_length_exceeded", Error: overflowFailure})
+			}
+			if workCtx.Err() != nil {
+				boundary.BranchTip = branchTip
+				endStep, _ := sessions.StepEntry("step_end", boundary)
+				if _, appendErr := handle.Append(ctx, endStep); appendErr != nil {
+					return appendErr
+				}
+				if _, _, drainErr := drainInputs(); drainErr != nil {
+					return drainErr
+				}
+				return endRun(sessions.RunOutcome{Status: "interrupted", FinishReason: "user_stop"})
+			}
 			return err
 		}
 		finishLLM(map[string]any{"status": "ok", "content_len": len([]rune(answer.Content)), "tool_call_count": len(answer.ToolCalls)})
+		lastOutput = answer.Content
 		assistant, err := appendMessage(ctx, handle, branchTip, answer)
 		if err != nil {
 			return err
@@ -382,13 +890,16 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		branchTip = assistant.ID
 		messages = append(messages, map[string]any{"role": answer.Role, "content": answer.Content,
 			"tool_calls": answer.ToolCalls, "_reasoning": answer.Reasoning})
+		var pause map[string]any
+		var terminal map[string]any
+
 		childResults := make(map[string]ToolResult)
 		childStarted := make(map[string]time.Time)
 		pausedChild := false
 		for callIndex, call := range answer.ToolCalls {
 			// Only adjacent forks run together. Earlier tool results must be in
 			// the history summary supplied to a later fork.
-			if spec.ToolNames[call.Function.Name] == "fork:Agent" &&
+			if pause == nil && terminal == nil && spec.ToolNames[call.Function.Name] == "fork:Agent" &&
 				(callIndex == 0 || spec.ToolNames[answer.ToolCalls[callIndex-1].Function.Name] != "fork:Agent") {
 				var children sync.WaitGroup
 				var childMu sync.Mutex
@@ -402,15 +913,16 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 						if json.Unmarshal([]byte(call.Function.Arguments), &childArgs) != nil {
 							childArgs = map[string]any{}
 						}
-						childTool, openErr := e.NewTools(ctx, spec, credentials, env)
-						var result ToolResult
-						if openErr != nil {
-							result = ToolResult{Output: "子智能体执行环境暂不可用", IsError: true}
-						} else {
-							defer childTool.Close()
-							result = e.runChild(ctx, handle, childTool, spec, credentials,
-								claim.Request.RunID, branchTip, messages, call.ID, childArgs)
-						}
+						result, _ := callWithHooks(workCtx, hookRunner, lookup.SessionID, "fork:Agent", childArgs,
+							func(args map[string]any) ToolResult {
+								childTool, openErr := e.NewTools(workCtx, spec, credentials, env)
+								if openErr != nil {
+									return ToolResult{Output: "子智能体执行环境暂不可用", IsError: true}
+								}
+								defer childTool.Close()
+								return e.runChild(workCtx, handle, childTool, spec, credentials,
+									claim.Request.RunID, branchTip, messages, call.ID, args)
+							})
 						childMu.Lock()
 						childResults[call.ID] = result
 						childMu.Unlock()
@@ -427,24 +939,35 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			if displayName == "" {
 				displayName = call.Function.Name
 			}
+			toolCallLog = append(toolCallLog, fmt.Sprintf("%d. %s - %s", len(toolCallLog)+1, displayName, clipText(call.Function.Arguments, 80)))
 			toolStarted := time.Now()
 			if started, ok := childStarted[call.ID]; ok {
 				toolStarted = started
 			}
-			toolCtx, finishTool := e.Tracing.Start(ctx, "tool.start", "tool.end", lookup.SessionID, claim.Request.RunID,
+			toolCtx, finishTool := e.Tracing.Start(workCtx, "tool.start", "tool.end", lookup.SessionID, claim.Request.RunID,
 				map[string]any{"tool_name": displayName, "tool_call_id": call.ID, "argument_keys": argumentKeys(args)})
 			var result ToolResult
-			if name == "" {
+			if workCtx.Err() != nil {
+				result = ToolResult{Output: "已停止", IsError: true}
+			} else if _, launched := childResults[call.ID]; terminal != nil || (pause != nil && !(name == "fork:Agent" && launched)) {
+				message := "已提交最终结果，其余工具未执行"
+				if pause != nil {
+					message = "正在等待用户回答，其余工具未执行"
+				}
+				result = ToolResult{Output: message, IsError: true}
+			} else if name == "" {
 				message := fmt.Sprintf("Tool '%s' is not registered. 请先调用加载工具来激活工具，然后再重试。", call.Function.Name)
 				payload, _ := json.Marshal(map[string]string{"error": message})
 				result = ToolResult{Output: string(payload), IsError: true}
 			} else if name == "fork:Agent" {
 				result = childResults[call.ID]
 			} else if name == "workflow:run" {
-				result = e.runWorkflow(toolCtx, handle, tool, spec, credentials, env,
-					claim.Request.RunID, branchTip, messages, call.ID, args)
+				result, args = callWithHooks(toolCtx, hookRunner, lookup.SessionID, name, args, func(args map[string]any) ToolResult {
+					return e.runWorkflow(toolCtx, handle, tool, spec, credentials, env,
+						claim.Request.RunID, branchTip, messages, call.ID, args)
+				})
 			} else {
-				result = tool.Call(toolCtx, "root", name, call.ID, args)
+				result, args = callTool(toolCtx, tool, hookRunner, lookup.SessionID, "root", name, call.ID, args)
 			}
 			if name == "builtin:BgBash" && !result.IsError && !result.Interrupted {
 				e.publishBackgroundStarted(toolCtx, lookup.SessionID, "root", args, result)
@@ -455,20 +978,21 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			}
 			finishTool(map[string]any{"status": toolStatus, "is_error": result.IsError})
 			if result.Pause != nil {
+				if pause == nil {
+					pause = result.Pause
+				}
 				if name == "fork:Agent" {
 					pausedChild = true
 					if callIndex+1 < len(answer.ToolCalls) && spec.ToolNames[answer.ToolCalls[callIndex+1].Function.Name] == "fork:Agent" {
 						continue
 					}
-				} else {
-					pausedChild = true
 				}
 			}
-			if pausedChild && result.Pause != nil || pausedChild && name != "fork:Agent" {
+			if pausedChild && (result.Pause != nil || name != "fork:Agent") {
 				stopRenew()
 				finished := handle
 				handle = nil
-				err := finished.End(ctx, "waiting_for_input", "ask_user")
+				err := finished.EndWithOutcome(ctx, pausedOutcome(pause))
 				if err == nil {
 					runStatus = "waiting_for_input"
 				}
@@ -477,25 +1001,14 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			if result.Interrupted {
 				return errors.New("tool execution state is unknown")
 			}
-			commitFailed := false
-			for _, record := range result.AppendRecords {
-				if record.ID == "" {
-					record.ID = newID("record")
-				}
-				if record.ParentID == "" {
-					record.ParentID = branchTip
-				}
-				written, err := handle.Append(ctx, record)
-				if err != nil {
+			var commitFailed bool
+			branchTip, err = commitToolRecords(ctx, handle, tool, e.Server, lookup, "root", branchTip, result)
+			if err != nil {
+				if errors.Is(err, errWorkspaceCommit) {
+					result = ToolResult{Output: "工作目录变更未能确认，请检查当前目录后重试", IsError: true}
+					commitFailed = true
+				} else {
 					return err
-				}
-				branchTip = written.ID
-				if written.Kind == "workspace_change" {
-					if err := e.Server.CommitWorkspaceChange(ctx, lookup, written.ID); err != nil {
-						result = ToolResult{Output: "工作目录变更未能确认，请检查当前目录后重试", IsError: true}
-						commitFailed = true
-						break
-					}
 				}
 			}
 			var content any = result.Output
@@ -509,10 +1022,13 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			}
 			if name != "" {
 				message["_duration_ms"] = time.Since(toolStarted).Milliseconds()
-				message["_started_at"] = toolStarted.UTC().Format(time.RFC3339Nano)
+				message["_started_at"] = toolStarted.UTC().Format("2006-01-02T15:04:05.000000+00:00")
 			}
 			if result.IsError {
 				message["_error"] = true
+			}
+			if origin, ok := result.Metadata["skill_origin"].(map[string]any); ok {
+				message["_skill_origin"] = origin
 			}
 			entry, err := appendMessage(ctx, handle, branchTip, message)
 			if err != nil {
@@ -520,20 +1036,23 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			}
 			branchTip = entry.ID
 			messages = append(messages, modelMessage(message))
+			if result.Metadata["workspace_changed"] == true {
+				scheduleReview(displayName)
+			}
+			if result.Pause != nil && pause == nil {
+				pause = result.Pause
+			}
+			if result.Terminal != nil && terminal == nil {
+				terminal = result.Terminal
+			}
 			if commitFailed {
-				stopRenew()
-				if err := handle.End(ctx, "failed", "workspace_commit_failed"); err != nil {
-					return err
-				}
-				handle = nil
-				runStatus = "failed"
-				return nil
+				return endRun(sessions.RunOutcome{Status: "failed", FinishReason: "workspace_commit_failed"})
 			}
 			if pausedChild && (callIndex+1 == len(answer.ToolCalls) || spec.ToolNames[answer.ToolCalls[callIndex+1].Function.Name] != "fork:Agent") {
 				stopRenew()
 				finished := handle
 				handle = nil
-				err := finished.End(ctx, "waiting_for_input", "ask_user")
+				err := finished.EndWithOutcome(ctx, pausedOutcome(pause))
 				if err == nil {
 					runStatus = "waiting_for_input"
 				}
@@ -548,28 +1067,159 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		if _, err = handle.Append(ctx, endStep); err != nil {
 			return err
 		}
-		_ = start // durable step_start is also the delta cursor for future streaming.
+		if workCtx.Err() != nil {
+			if _, _, err := drainInputs(); err != nil {
+				return err
+			}
+			return endRun(sessions.RunOutcome{Status: "interrupted", FinishReason: "user_stop"})
+		}
 		if len(answer.ToolCalls) == 0 {
-			observability.Step("completed", time.Since(stepStarted))
-			stopRenew()
-			finished := handle
-			handle = nil
-			err := finished.End(ctx, "completed", "completed")
+			if shouldReviewText(answer.Content) {
+				scheduleReview("text_output")
+			}
+			if workCtx.Err() != nil {
+				if _, _, err := drainInputs(); err != nil {
+					return err
+				}
+				return endRun(sessions.RunOutcome{Status: "interrupted", FinishReason: "user_stop"})
+			}
+		}
+		_ = start // durable step_start is also the delta cursor for future streaming.
+		if terminal != nil {
+			structured, err := json.Marshal(terminal)
+			if err != nil {
+				return err
+			}
+			status := "completed"
+			if message, _ := terminal["err_msg"].(string); strings.TrimSpace(message) != "" {
+				status = "failed"
+			}
+			observability.Step("terminal_tool", time.Since(stepStarted))
+			return finishAndCompact(sessions.RunOutcome{Status: status, FinishReason: "terminal_tool", StructuredResult: structured})
+		}
+		if pause != nil {
+			pauseData, err := json.Marshal(pause)
+			if err != nil {
+				return err
+			}
+			observability.Step("paused", time.Since(stepStarted))
+			err = endRun(sessions.RunOutcome{Status: "waiting_for_input", FinishReason: "paused", PauseToolData: pauseData})
 			if err == nil {
-				runStatus = "completed"
+				runStatus = "paused"
 			}
 			return err
 		}
+		if len(answer.ToolCalls) == 0 {
+			stopHook := hookRunner.Run(ctx, hooks.Event{Name: "Stop", SessionID: lookup.SessionID, LastText: answer.Content})
+			if stopHook.Decision == "deny" {
+				reminder := map[string]any{"role": "user", "content": stopHook.Reason}
+				entry, err := appendMessage(ctx, handle, branchTip, reminder)
+				if err != nil {
+					return err
+				}
+				branchTip = entry.ID
+				messages = append(messages, reminder)
+				continue
+			}
+			if spec.Headless {
+				noToolRetries++
+				if noToolRetries <= 2 {
+					reminder := map[string]any{"role": "user", "content": "当前是 headless 执行模式，必须调用 submit_result 工具交付最终结果。如果无法完成，请在 err_msg 字段写明原因。"}
+					entry, err := appendMessage(ctx, handle, branchTip, reminder)
+					if err != nil {
+						return err
+					}
+					branchTip = entry.ID
+					messages = append(messages, reminder)
+					if index+1 >= maxTurns {
+						maxTurns = index + 2
+					}
+					continue
+				}
+				result := map[string]any{"description": "提交缺失", "err_msg": "未通过 submit_result 交付最终结果"}
+				if len(spec.OutputSchema) == 0 || string(spec.OutputSchema) == "null" {
+					result["result"] = answer.Content
+				}
+				structured, _ := json.Marshal(result)
+				return finishAndCompact(sessions.RunOutcome{Status: "failed", FinishReason: "missing_result", StructuredResult: structured})
+			}
+			if count, stopped, err := drainInputs(); err != nil {
+				return err
+			} else if stopped {
+				return endRun(sessions.RunOutcome{Status: "interrupted", FinishReason: "user_stop"})
+			} else if count > 0 {
+				if index+1 >= maxTurns {
+					maxTurns = index + 2
+				}
+				observability.Step("supplement", time.Since(stepStarted))
+				continue
+			}
+			observability.Step("completed", time.Since(stepStarted))
+			if workCtx.Err() != nil {
+				if _, _, err := drainInputs(); err != nil {
+					return err
+				}
+				return endRun(sessions.RunOutcome{Status: "interrupted", FinishReason: "user_stop"})
+			}
+			return finishAndCompact(sessions.RunOutcome{Status: "completed", FinishReason: "completed"})
+		}
 		observability.Step("tools", time.Since(stepStarted))
 	}
-	stopRenew()
-	finished := handle
-	handle = nil
-	err = finished.End(ctx, "failed", "max_turns")
-	if err == nil {
-		runStatus = "failed"
+	summary := fmt.Sprintf("⚠️ 因达到 %d 轮执行上限，智能体被中断。\n共记录 %d 次工具调用。", maxTurns, len(toolCallLog))
+	if strings.TrimSpace(lastOutput) != "" {
+		summary += "\n最后输出预览:\n  " + clipText(lastOutput, 500)
 	}
-	return err
+	summary += "\n工具调用记录:"
+	for _, item := range toolCallLog {
+		summary += "\n" + item
+	}
+	if entry, appendErr := appendMessage(ctx, handle, branchTip, map[string]any{"role": "assistant", "content": summary}); appendErr != nil {
+		return appendErr
+	} else {
+		branchTip = entry.ID
+		messages = append(messages, map[string]any{"role": "assistant", "content": summary})
+	}
+	var structured json.RawMessage
+	if headless {
+		structured = headlessEndResult(summary, outputSchema, "")
+	}
+	return endRun(sessions.RunOutcome{Status: "failed", FinishReason: "max_turns", StructuredResult: structured})
+}
+
+func shouldReviewText(output string) bool {
+	text := strings.TrimSpace(output)
+	return utf8.RuneCountInString(text) > 200 && !strings.HasSuffix(text, "?") && !strings.HasSuffix(text, "？")
+}
+
+func clipText(value string, limit int) string {
+	runes := []rune(strings.Join(strings.Fields(value), " "))
+	if len(runes) > limit {
+		return string(runes[:limit]) + "…"
+	}
+	return string(runes)
+}
+
+func headlessEndResult(output string, schema json.RawMessage, diagnostic string) json.RawMessage {
+	message := "未通过 submit_result 交付最终结果"
+	description := "提交缺失"
+	if strings.TrimSpace(output) == "" {
+		message = diagnostic
+	}
+	result := map[string]any{"description": description, "err_msg": message}
+	if len(schema) == 0 || string(schema) == "null" {
+		result["result"] = output
+	}
+	data, _ := json.Marshal(result)
+	return data
+}
+
+func headlessExceptionResult(err error, schema json.RawMessage) json.RawMessage {
+	result := map[string]any{"description": "执行失败", "err_msg": err.Error()}
+	if len(schema) == 0 || string(schema) == "null" {
+		result["result"] = ""
+	}
+	data, _ := json.Marshal(result)
+	return data
 }
 
 func retryablePreclaim(err error) bool {
@@ -609,102 +1259,37 @@ func modelMessage(message map[string]any) map[string]any {
 	return result
 }
 
-func replayReasoning(message map[string]any, provider serverapi.Provider) map[string]any {
-	copyMessage := make(map[string]any, len(message))
-	for key, value := range message {
-		copyMessage[key] = value
-	}
-	message = copyMessage
-	reasoning, _ := message["_reasoning"].(string)
-	delete(message, "_reasoning")
-	if message["role"] != "assistant" || !provider.RequiresReasoningReplay {
-		return message
-	}
-	if provider.ReplayAssistantReasoningContent {
-		if reasoning != "" || message["tool_calls"] != nil {
-			message["reasoning_content"] = reasoning
-		}
-	} else if reasoning != "" {
-		message["reasoning"] = reasoning
-	}
-	return message
-}
-
-// prepareConversation is the final boundary for both root and child model calls.
-// Interrupted tool batches are repaired for the request only; history stays intact.
+// prepareConversation supplies the session-owned image resolver to the shared
+// provider message boundary. Root and child requests use the same conversion.
 func prepareConversation(prompt string, messages []any, provider serverapi.Provider,
 	workspace, sessionID string, imageCache map[string]string) ([]any, error) {
-	conversation := []any{map[string]any{"role": "system", "content": prompt}}
-	for index := 0; index < len(messages); index++ {
-		message, ok := messages[index].(map[string]any)
-		if !ok {
-			conversation = append(conversation, messages[index])
-			continue
-		}
-		if message["role"] == "tool" {
-			// An orphan result cannot be paired by a strict provider.
-			continue
-		}
-		prepared, err := prepareModelImages(message, workspace, sessionID, imageCache)
-		if err != nil {
-			return nil, err
-		}
-		conversation = append(conversation, replayReasoning(prepared, provider))
-		if message["role"] != "assistant" {
-			continue
-		}
-		ids := toolCallIDs(message["tool_calls"])
-		if len(ids) == 0 {
-			continue
-		}
-		paired := make(map[string]bool, len(ids))
-		for index+1 < len(messages) {
-			result, ok := messages[index+1].(map[string]any)
-			if !ok || result["role"] != "tool" {
-				break
+	input := make([]any, 0, len(messages)+1)
+	input = append(input, map[string]any{"role": "system", "content": prompt})
+	input = append(input, messages...)
+	return llm.NormalizeMessages(input, llm.MessageOptions{
+		ReplayReasoning:  provider.RequiresReasoningReplay,
+		ReasoningContent: provider.ReplayAssistantReasoningContent,
+		SupportsVision:   provider.SupportsVision,
+		ResolveImageURL: func(url string) (string, error) {
+			if !strings.HasPrefix(url, "/api/sessions/") {
+				return url, nil
 			}
-			index++
-			id, _ := result["tool_call_id"].(string)
-			if !slices.Contains(ids, id) || paired[id] {
-				continue
+			prefix := "/api/sessions/" + sessionID + "/media/"
+			if !strings.HasPrefix(url, prefix) {
+				return "", errors.New("image belongs to another session")
 			}
-			prepared, err := prepareModelImages(result, workspace, sessionID, imageCache)
+			assetID := strings.TrimPrefix(url, prefix)
+			if encoded := imageCache[assetID]; encoded != "" {
+				return encoded, nil
+			}
+			encoded, err := sessions.ModelImageDataURL(workspace, sessionID, assetID)
 			if err != nil {
-				return nil, err
+				return "", fmt.Errorf("load model image: %w", err)
 			}
-			conversation = append(conversation, replayReasoning(prepared, provider))
-			paired[id] = true
-		}
-		for _, id := range ids {
-			if !paired[id] {
-				conversation = append(conversation, map[string]any{"role": "tool", "tool_call_id": id,
-					"content": "工具没有返回结果（上一轮被中断）。如果仍需要这一步，请重新调用。"})
-			}
-		}
-	}
-	return conversation, nil
-}
-
-func toolCallIDs(value any) []string {
-	var calls []llm.ToolCall
-	switch typed := value.(type) {
-	case []llm.ToolCall:
-		calls = typed
-	case []any:
-		encoded, err := json.Marshal(typed)
-		if err != nil || json.Unmarshal(encoded, &calls) != nil {
-			return nil
-		}
-	default:
-		return nil
-	}
-	ids := make([]string, 0, len(calls))
-	for _, call := range calls {
-		if call.ID != "" {
-			ids = append(ids, call.ID)
-		}
-	}
-	return ids
+			imageCache[assetID] = encoded
+			return encoded, nil
+		},
+	})
 }
 
 func decodeModelTools(rawTools []json.RawMessage) []any {
@@ -718,56 +1303,6 @@ func decodeModelTools(rawTools []json.RawMessage) []any {
 	return tools
 }
 
-func prepareModelImages(message map[string]any, workspace, sessionID string, cache map[string]string) (map[string]any, error) {
-	parts, ok := message["content"].([]any)
-	if !ok {
-		return message, nil
-	}
-	copyMessage := make(map[string]any, len(message))
-	for key, value := range message {
-		copyMessage[key] = value
-	}
-	copyParts := make([]any, len(parts))
-	for index, value := range parts {
-		part, ok := value.(map[string]any)
-		if !ok || part["type"] != "image_url" {
-			copyParts[index] = value
-			continue
-		}
-		imageURL, ok := part["image_url"].(map[string]any)
-		if !ok {
-			copyParts[index] = value
-			continue
-		}
-		url, _ := imageURL["url"].(string)
-		if !strings.HasPrefix(url, "/api/sessions/") {
-			copyParts[index] = value
-			continue
-		}
-		prefix := "/api/sessions/" + sessionID + "/media/"
-		if !strings.HasPrefix(url, prefix) {
-			return nil, errors.New("image belongs to another session")
-		}
-		assetID := strings.TrimPrefix(url, prefix)
-		encoded := cache[assetID]
-		if encoded == "" {
-			var err error
-			encoded, err = sessions.ModelImageDataURL(workspace, sessionID, assetID)
-			if err != nil {
-				return nil, fmt.Errorf("load model image: %w", err)
-			}
-			cache[assetID] = encoded
-		}
-		imagePart := map[string]any{"url": encoded}
-		if detail, ok := imageURL["detail"]; ok {
-			imagePart["detail"] = detail
-		}
-		copyParts[index] = map[string]any{"type": "image_url", "image_url": imagePart}
-	}
-	copyMessage["content"] = copyParts
-	return copyMessage, nil
-}
-
 func appendMessage(ctx context.Context, handle *runner.RunHandle, parent string, message any) (sessions.Entry, error) {
 	raw, err := json.Marshal(message)
 	if err != nil {
@@ -775,7 +1310,7 @@ func appendMessage(ctx context.Context, handle *runner.RunHandle, parent string,
 	}
 	return handle.Append(ctx, sessions.Entry{
 		Kind: "message", ID: newID("msg"), ParentID: parent,
-		LoopName: "root", Timestamp: time.Now().UTC().Format(time.RFC3339Nano), Message: raw,
+		LoopName: "root", Timestamp: time.Now().UTC().Format("2006-01-02T15:04:05.000000+00:00"), Message: raw,
 	})
 }
 
@@ -785,4 +1320,35 @@ func newID(prefix string) string {
 		panic(err)
 	}
 	return prefix + ":" + hex.EncodeToString(data[:])
+}
+
+// messageText mirrors Python's message_text_for_memory: plain text of a user message.
+func messageText(message any) string {
+	switch value := message.(type) {
+	case string:
+		return value
+	case []any:
+		var parts []string
+		for _, item := range value {
+			if part, ok := item.(map[string]any); ok {
+				if text := textField(part); text != "" {
+					parts = append(parts, text)
+				}
+			}
+		}
+		return strings.Join(parts, "\n")
+	case map[string]any:
+		return textField(value)
+	case nil:
+		return ""
+	}
+	return fmt.Sprint(message)
+}
+
+func textField(part map[string]any) string {
+	if text, ok := part["text"].(string); ok && text != "" {
+		return text
+	}
+	text, _ := part["content"].(string)
+	return text
 }

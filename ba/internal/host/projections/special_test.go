@@ -165,6 +165,466 @@ func TestRootAskPauseCompletesTurnAndRestoresJSONAfterAnswer(t *testing.T) {
 	}
 }
 
+func TestRunnerRunEndPauseMatchesHistoryFields(t *testing.T) {
+	at := time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC)
+	pause := map[string]any{"name": "builtin:AskUserQuestion", "tool_call_id": "ask-1",
+		"arguments": map[string]any{"questions": []any{map[string]any{"question": "确认？"}}}}
+	call := map[string]any{"id": "ask-1", "function": map[string]any{"name": "AskUserQuestion", "arguments": `{"questions":[{"question":"确认？"}]}`}}
+	live := NewBuilder(BuilderOptions{})
+	live.OnEvent(testEvent("loop:turn", at, map[string]any{"loop_name": "root", "turn_id": "root-1"}))
+	live.OnEvent(testEvent("llm:response:done", at, map[string]any{"loop_name": "root", "tool_calls": []any{call}}))
+	live.OnEvent(testEvent("run_end", at, map[string]any{"loop_name": "root", "status": "waiting_for_input", "pause_tool_data": pause}))
+	history, err := NewBuilder(BuilderOptions{}).FromHistory([]map[string]any{
+		{"id": "root-1", "kind": "message", "loop_name": "root", "timestamp": at.Format("2006-01-02T15:04:05+00:00"),
+			"message": map[string]any{"role": "assistant", "content": "", "tool_calls": []any{call}}},
+		{"kind": "run_end", "loop_name": "root", "status": "waiting_for_input", "pause_tool_data": pause},
+	})
+	if err != nil || len(history) != 1 || live.LatestTurns["root"] == nil {
+		t.Fatalf("live=%#v history=%#v err=%v", live.LatestTurns["root"], history, err)
+	}
+	liveWire, _ := json.Marshal(live.LatestTurns["root"])
+	historyWire, _ := json.Marshal(history[0])
+	var liveFields, historyFields map[string]any
+	_ = json.Unmarshal(liveWire, &liveFields)
+	_ = json.Unmarshal(historyWire, &historyFields)
+	delete(liveFields, "sequence")
+	delete(historyFields, "sequence")
+	if !reflect.DeepEqual(liveFields, historyFields) {
+		t.Fatalf("run_end pause fields differ: live=%s history=%s", liveWire, historyWire)
+	}
+}
+
+func TestExitPlanModeHistoryKeepsConfirmationResult(t *testing.T) {
+	call := map[string]any{"id": "exit-1", "function": map[string]any{"name": "ExitPlanMode", "arguments": "{}"}}
+	result := `{"status":"awaiting_confirmation","plan":"title: 计划"}`
+	turns, err := NewBuilder(BuilderOptions{}).FromHistory([]map[string]any{
+		{"id": "assistant-1", "kind": "message", "loop_name": "root", "message": map[string]any{
+			"role": "assistant", "content": "", "tool_calls": []any{call},
+		}},
+		{"id": "result-1", "kind": "message", "loop_name": "root", "message": map[string]any{
+			"role": "tool", "tool_call_id": "exit-1", "name": "builtin:ExitPlanMode", "content": result,
+		}},
+		{"kind": "run_end", "loop_name": "root", "status": "waiting_for_input", "pause_tool_data": map[string]any{
+			"name": "builtin:ExitPlanMode", "tool_call_id": "exit-1", "arguments": map[string]any{},
+		}},
+	})
+	if err != nil || len(turns) != 1 || len(turns[0].ToolCalls) != 1 {
+		t.Fatalf("plan history=%+v err=%v", turns, err)
+	}
+	tool := turns[0].ToolCalls[0]
+	if tool.ToolName != "ExitPlanMode" || tool.Status != ToolDone || tool.Result != result {
+		t.Fatalf("plan confirmation tool=%+v", tool)
+	}
+}
+
+func TestRunnerPlanStatusLiveHistoryFieldsMatch(t *testing.T) {
+	at := time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC)
+	data := map[string]any{"plan_yaml": "steps: []\n", "statuses": map[string]any{"1": "done"},
+		"trigger_tool": "builtin:Bash", "source_loop": "root"}
+	entry := map[string]any{"id": "plan-1", "kind": "plan_status", "loop_name": "root", "data": data}
+	live := NewBuilder(BuilderOptions{})
+	result := live.OnEvent(testEvent("plan_status", at, entry))
+	history, err := NewBuilder(BuilderOptions{}).FromHistory([]map[string]any{entry})
+	if err != nil || len(history) != 1 {
+		t.Fatalf("history=%+v err=%v", history, err)
+	}
+	liveWire, _ := json.Marshal(result)
+	historyWire, _ := json.Marshal(history[0])
+	var left, right map[string]any
+	_ = json.Unmarshal(liveWire, &left)
+	_ = json.Unmarshal(historyWire, &right)
+	if !reflect.DeepEqual(left, right) {
+		t.Fatalf("plan status fields differ: live=%s history=%s", liveWire, historyWire)
+	}
+}
+
+func TestDurableAnswerPlanAndTasksMatchHistory(t *testing.T) {
+	base := []map[string]any{
+		{"id": "assistant", "kind": "message", "loop_name": "root", "message": map[string]any{
+			"role": "assistant", "tool_calls": []any{map[string]any{"id": "ask-1", "function": map[string]any{"name": "AskUserQuestion", "arguments": `{}`}}},
+		}},
+		{"id": "pause", "kind": "run_end", "loop_name": "root", "status": "waiting_for_input",
+			"pause_tool_data": map[string]any{"name": "AskUserQuestion", "tool_call_id": "ask-1", "arguments": map[string]any{"questions": []any{map[string]any{"question": "继续？"}}}}},
+	}
+	answer := map[string]any{"id": "answer", "kind": "ask_user_answer", "loop_name": "root", "timestamp": "2026-09-30T09:00:00.000000+00:00",
+		"data": map[string]any{"tool_call_id": "ask-1", "answer": "继续"}}
+	plan := map[string]any{"id": "plan", "kind": "plan_status", "loop_name": "root", "data": map[string]any{
+		"plan_yaml": "title: P\nobjective: O\nsteps:\n- id: '1'\n  label: 处理\n  status: done\n  skill: demo\n  children:\n  - id: '1.1'\n    label: 复核\n    status: running\n", "statuses": map[string]any{"1": "done", "1.1": "running"}}}
+	live := NewBuilder(BuilderOptions{})
+	if err := live.Bootstrap(base[:1]); err != nil {
+		t.Fatal(err)
+	}
+	pauseUpdate, err := live.OnRecordWithError(base[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	answerUpdate, err := live.OnRecordWithError(answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planUpdate, err := live.OnRecordWithError(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, historyEvents, err := NewBuilder(BuilderOptions{}).FromHistoryWithEvents(append(base, answer, plan))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pauseUpdate.Projections) != 1 || len(answerUpdate.Projections) != 2 || len(planUpdate.Projections) != 1 || len(planUpdate.UIEvents) != 1 {
+		t.Fatalf("answer=%+v plan=%+v", answerUpdate, planUpdate)
+	}
+	pauseHistory, err := NewBuilder(BuilderOptions{}).FromHistory(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leftPause, _ := json.Marshal(pauseUpdate.Projections[0])
+	rightPause, _ := json.Marshal(pauseHistory[0])
+	if string(leftPause) != string(rightPause) {
+		t.Fatalf("pause live=%s\nhistory=%s", leftPause, rightPause)
+	}
+	answerMarker := answerUpdate.Projections[len(answerUpdate.Projections)-1]
+	for _, pair := range [][2]any{{answerUpdate.Projections[0], history[0]}, {answerMarker, history[1]}, {planUpdate.Projections[0], history[2]}} {
+		left, _ := json.Marshal(pair[0])
+		right, _ := json.Marshal(pair[1])
+		if string(left) != string(right) {
+			t.Fatalf("live=%s\nhistory=%s", left, right)
+		}
+	}
+	tasks := planUpdate.UIEvents[0]
+	if tasks.Type != "task:updated" || len(historyEvents) != 1 || !reflect.DeepEqual(tasks, historyEvents[0]) {
+		t.Fatalf("task event=%+v", tasks)
+	}
+	items, ok := tasks.Payload["tasks"].([]map[string]any)
+	if !ok || len(items) != 2 || items[0]["id"] != "1" || items[0]["status"] != "done" || items[1]["id"] != "1.1" || items[1]["status"] != "in_progress" {
+		t.Fatalf("task list=%#v", tasks.Payload["tasks"])
+	}
+}
+
+func TestRawAnswerRecordClearsAwaitingAnswer(t *testing.T) {
+	entries := []map[string]any{
+		{"id": "a", "kind": "message", "loop_name": "root", "message": map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"id": "q", "function": map[string]any{"name": "AskUserQuestion", "arguments": `{}`}}}}},
+		{"id": "pause", "kind": "run_end", "status": "waiting_for_input", "pause_tool_data": map[string]any{"name": "AskUserQuestion", "tool_call_id": "q"}},
+	}
+	b := NewBuilder(BuilderOptions{})
+	if err := b.Bootstrap(entries); err != nil {
+		t.Fatal(err)
+	}
+	if b.LatestTurns["root"].ToolCalls[0].Status != ToolAwaitingAnswer {
+		t.Fatal("question was not paused")
+	}
+	answer := map[string]any{"kind": "ask_user_answer", "id": "answer", "loop_name": "root", "data": map[string]any{"tool_call_id": "q", "answer": "yes"}}
+	if _, err := b.OnEventWithError(Event{Type: "ask_user_answer", Payload: answer}); err != nil {
+		t.Fatal(err)
+	}
+	if b.LatestTurns["root"].ToolCalls[0].Status == ToolAwaitingAnswer {
+		t.Fatal("raw answer did not clear awaiting_answer")
+	}
+}
+
+func TestDurableCompactionRecordsMatchHistory(t *testing.T) {
+	for _, entry := range []map[string]any{
+		{"id": "compact-1", "kind": "compaction", "loop_name": "root", "timestamp": "2026-09-30T10:00:00Z",
+			"message": map[string]any{"role": "user", "content": "<compaction-summary>摘要</compaction-summary>"},
+			"data":    map[string]any{"compaction_id": "c1", "tokens_before": 100, "tokens_after": 40, "trigger": "manual", "started_at": "2026-09-30T09:59:00+00:00"}},
+		{"id": "compact-2", "kind": "compaction", "loop_name": "root",
+			"data": map[string]any{"compaction_id": "c2", "status": "failed", "reason": "模型不可用", "trigger": "manual"}},
+		{"id": "compact-3", "kind": "compaction", "loop_name": "root",
+			"message": map[string]any{"role": "user", "content": "<compaction-summary>截断恢复</compaction-summary>"},
+			"data":    map[string]any{"compaction_id": "c3", "fallback_applied": true, "fallback_reason": "连续失败"}},
+		{"id": "archive-4", "kind": "tool_result_archive", "loop_name": "root",
+			"data": map[string]any{"compaction_id": "c4", "archived_files": []any{map[string]any{"relative_path": "a"}}}},
+	} {
+		kind := entry["id"].(string)
+		t.Run(kind, func(t *testing.T) {
+			builder := NewBuilder(BuilderOptions{})
+			if kind == "compact-1" {
+				builder.OnEvent(Event{Type: "compaction:start", Payload: map[string]any{"compaction_id": "c1", "trigger": "manual"}})
+			}
+			live, err := builder.OnRecordWithError(entry)
+			if err != nil || len(live.Projections) != 1 {
+				t.Fatalf("live=%+v err=%v", live, err)
+			}
+			history, err := NewBuilder(BuilderOptions{}).FromHistory([]map[string]any{entry})
+			if err != nil || len(history) != 1 {
+				t.Fatalf("history=%+v err=%v", history, err)
+			}
+			left, _ := json.Marshal(live.Projections[0])
+			right, _ := json.Marshal(history[0])
+			if string(left) != string(right) {
+				t.Fatalf("live=%s\nhistory=%s", left, right)
+			}
+		})
+	}
+}
+
+func TestDurableWorkspaceChangeMatchesHistory(t *testing.T) {
+	entry := map[string]any{"id": "workspace-1", "kind": "workspace_change", "loop_name": "root", "data": map[string]any{"from": "/old", "to": "/new"}}
+	live, err := NewBuilder(BuilderOptions{}).OnRecordWithError(entry)
+	if err != nil || len(live.Projections) != 1 {
+		t.Fatalf("live=%+v err=%v", live, err)
+	}
+	history, err := NewBuilder(BuilderOptions{}).FromHistory([]map[string]any{entry})
+	if err != nil || len(history) != 1 {
+		t.Fatalf("history=%+v err=%v", history, err)
+	}
+	left, _ := json.Marshal(live.Projections[0])
+	right, _ := json.Marshal(history[0])
+	if string(left) != string(right) {
+		t.Fatalf("live=%s\nhistory=%s", left, right)
+	}
+}
+
+func TestDurableChildLifecycleAndTimingMatchHistory(t *testing.T) {
+	start := map[string]any{"kind": "loop_started", "loop_name": "agent:child", "run_id": "chat-1",
+		"loop_spec": map[string]any{"child_run_id": "child-1", "parent_tool_call_id": "fork-1",
+			"description": "检查", "prompt": "检查订单", "started_at": "2026-09-30T09:00:00Z"}}
+	end := map[string]any{"kind": "loop_ended", "loop_name": "agent:child", "run_id": "chat-1",
+		"child_run_id": "child-1", "parent_fork_tool_call_id": "fork-1", "description": "检查",
+		"run_started_at": "2026-09-30T09:00:00Z", "run_duration_ms": 230, "run_status": "completed", "is_error": false}
+	message := map[string]any{"id": "root-1", "kind": "message", "loop_name": "root", "message": map[string]any{
+		"role": "assistant", "content": "", "tool_calls": []any{map[string]any{
+			"id": "fork-1", "function": map[string]any{"name": "Agent", "arguments": "{}"},
+		}},
+	}}
+	timing := map[string]any{"kind": "run_timing", "loop_name": "agent:child", "data": map[string]any{
+		"run_id": "child-1", "scope": "subagent", "parent_fork_tool_call_id": "fork-1",
+		"started_at": "2026-09-30T09:00:00Z", "duration_ms": 230, "status": "completed",
+	}}
+	live := NewBuilder(BuilderOptions{})
+	if err := live.Bootstrap([]map[string]any{message}); err != nil {
+		t.Fatal(err)
+	}
+	started, err := live.OnRecordWithError(start)
+	if err != nil || len(started.Projections) != 1 {
+		t.Fatalf("start=%+v err=%v", started, err)
+	}
+	ended, err := live.OnRecordWithError(end)
+	if err != nil || len(ended.Projections) != 1 {
+		t.Fatalf("end=%+v err=%v", ended, err)
+	}
+	if _, err := live.OnRecordWithError(timing); err != nil {
+		t.Fatal(err)
+	}
+	history, err := NewBuilder(BuilderOptions{}).FromHistory([]map[string]any{message, start, end, timing})
+	if err != nil || len(history) != 3 {
+		t.Fatalf("history=%+v err=%v", history, err)
+	}
+	for _, pair := range [][2]any{{started.Projections[0], history[1]}, {ended.Projections[0], history[2]}, {live.LatestTurns["root"], history[0]}} {
+		left, _ := json.Marshal(pair[0])
+		right, _ := json.Marshal(pair[1])
+		if string(left) != string(right) {
+			t.Fatalf("child live=%s\nhistory=%s", left, right)
+		}
+	}
+}
+
+func TestDurableChildPauseAndResumeMatchHistory(t *testing.T) {
+	base := []map[string]any{
+		{"id": "parent-1", "kind": "message", "loop_name": "root", "message": map[string]any{
+			"role": "assistant", "tool_calls": []any{map[string]any{
+				"id": "fork-1", "function": map[string]any{"name": "Agent", "arguments": "{}"},
+			}},
+		}},
+		{"id": "child-1", "kind": "message", "loop_name": "agent:child", "message": map[string]any{
+			"role": "assistant", "_parent_fork_tool_call_id": "fork-1", "tool_calls": []any{map[string]any{
+				"id": "ask-1", "function": map[string]any{"name": "AskUserQuestion", "arguments": "{}"},
+			}},
+		}},
+	}
+	pause := map[string]any{"id": "pause-1", "kind": "child_pause", "loop_name": "root", "data": map[string]any{
+		"child_loop_name": "agent:child", "child_pause_tool_call_id": "ask-1", "parent_fork_tool_call_id": "fork-1",
+		"pause_tool_data": map[string]any{"name": "AskUserQuestion", "tool_call_id": "ask-1",
+			"arguments":   map[string]any{"questions": []any{map[string]any{"question": "确认？"}}},
+			"source_loop": map[string]any{"name": "agent:child", "description": "检查"}},
+	}}
+	answer := map[string]any{"id": "answer-1", "kind": "ask_user_answer", "loop_name": "agent:child",
+		"data": map[string]any{"tool_call_id": "ask-1", "answer": "是"}}
+	timing := map[string]any{"kind": "run_timing", "loop_name": "agent:child", "data": map[string]any{
+		"run_id": "child-run-1", "scope": "subagent", "parent_fork_tool_call_id": "fork-1",
+		"started_at": "2026-09-30T09:00:00Z", "duration_ms": 140, "status": "paused",
+	}}
+	live := NewBuilder(BuilderOptions{})
+	if err := live.Bootstrap(base); err != nil {
+		t.Fatal(err)
+	}
+	for _, stage := range []struct {
+		name   string
+		record map[string]any
+		all    []map[string]any
+	}{
+		{"paused", pause, append(append([]map[string]any{}, base...), pause)},
+		{"paused_timing", timing, append(append([]map[string]any{}, base...), pause, timing)},
+		{"answered", answer, append(append([]map[string]any{}, base...), pause, timing, answer)},
+	} {
+		if _, err := live.OnRecordWithError(stage.record); err != nil {
+			t.Fatal(err)
+		}
+		history, err := NewBuilder(BuilderOptions{}).FromHistory(stage.all)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, loop := range []string{"root", "agent:child"} {
+			wantID := "parent-1"
+			if loop == "agent:child" {
+				wantID = "child-1"
+			}
+			var historical *TurnProjection
+			for i := range history {
+				if history[i].ID == wantID {
+					historical = &history[i]
+				}
+			}
+			current := live.LatestTurns[loop]
+			if historical == nil || current == nil {
+				t.Fatalf("%s %s current=%+v history=%+v", stage.name, loop, current, history)
+			}
+			left, _ := json.Marshal(current)
+			right, _ := json.Marshal(historical)
+			if string(left) != string(right) {
+				t.Fatalf("%s %s live=%s\nhistory=%s", stage.name, loop, left, right)
+			}
+		}
+	}
+}
+
+func TestDurableWorkflowEndAndBackgroundCompletionEventsMatchHistory(t *testing.T) {
+	for _, record := range []map[string]any{
+		{"kind": "workflow_run_ended", "loop_name": "root", "data": map[string]any{
+			"workflow_run_id": "go-1", "status": "done"}},
+		{"id": "bg-1", "kind": "message", "loop_name": "root", "message": map[string]any{
+			"role": "user", "content": "任务完成", "_start_reason": "background-completion"},
+			"background_tasks": []any{map[string]any{"task_id": "task-1", "status": "succeeded", "output_preview": []any{"ok"}}}},
+	} {
+		live, err := NewBuilder(BuilderOptions{}).OnRecordWithError(record)
+		if err != nil || len(live.UIEvents) != 1 {
+			t.Fatalf("live=%+v err=%v", live, err)
+		}
+		_, historical, err := NewBuilder(BuilderOptions{}).FromHistoryWithEvents([]map[string]any{record})
+		if err != nil || len(historical) != 1 {
+			t.Fatalf("history=%+v err=%v", historical, err)
+		}
+		left, _ := json.Marshal(live.UIEvents[0])
+		right, _ := json.Marshal(historical[0])
+		if string(left) != string(right) {
+			t.Fatalf("live=%s\nhistory=%s", left, right)
+		}
+	}
+}
+
+func TestBatchedBackgroundWakeKeepsPerTaskNotifications(t *testing.T) {
+	record := map[string]any{"id": "wake", "kind": "message", "loop_name": "root", "message": map[string]any{
+		"role": "user", "_start_reason": "background-completion"},
+		"background_tasks": []any{
+			map[string]any{"task_id": "one", "command": "date", "description": "time", "status": "succeeded"},
+			map[string]any{"task_id": "two", "command": "false", "description": "check", "status": "failed"},
+		},
+	}
+	live, err := NewBuilder(BuilderOptions{}).OnRecordWithError(record)
+	if err != nil || len(live.UIEvents) != 2 {
+		t.Fatalf("live=%+v err=%v", live, err)
+	}
+	_, historical, err := NewBuilder(BuilderOptions{}).FromHistoryWithEvents([]map[string]any{record})
+	if err != nil || len(historical) != 2 {
+		t.Fatalf("history=%+v err=%v", historical, err)
+	}
+	for i := range live.UIEvents {
+		left, _ := json.Marshal(live.UIEvents[i])
+		right, _ := json.Marshal(historical[i])
+		if string(left) != string(right) || live.UIEvents[i].Payload["count"] != 1 {
+			t.Fatalf("task %d live=%s history=%s", i, left, right)
+		}
+	}
+}
+
+func TestHistoricalRuntimeFactsFollowSelectedBranch(t *testing.T) {
+	store := sessions.History{Entries: []sessions.Entry{
+		sessionEntry(t, `{"id":"base","kind":"message","loop_name":"root","message":{"role":"user","content":"start"}}`),
+		sessionEntry(t, `{"id":"good","parent_id":"base","kind":"message","loop_name":"root","message":{"role":"assistant","content":"selected"}}`),
+		sessionEntry(t, `{"id":"bad","parent_id":"base","kind":"message","loop_name":"root","message":{"role":"assistant","content":"abandoned"}}`),
+		sessionEntry(t, `{"kind":"rewind_marker","target_id":"good"}`),
+		sessionEntry(t, `{"kind":"workflow_run_ended","parent_tip":"good","loop_name":"root","data":{"workflow_run_id":"go-good","status":"done"}}`),
+		sessionEntry(t, `{"kind":"workflow_run_ended","parent_tip":"bad","loop_name":"root","data":{"workflow_run_id":"go-bad","status":"done"}}`),
+		sessionEntry(t, `{"kind":"loop_started","loop_name":"agent:good","loop_spec":{"child_run_id":"child-good","parent_tip":"good","description":"selected"}}`),
+		sessionEntry(t, `{"kind":"loop_started","loop_name":"agent:bad","loop_spec":{"child_run_id":"child-bad","parent_tip":"bad","description":"abandoned"}}`),
+	}}
+	turns, events, err := NewBuilder(BuilderOptions{}).FromHistoryWithEvents(store)
+	if err != nil || len(events) != 1 || events[0].Payload["workflow_run_id"] != "go-good" {
+		t.Fatalf("selected events=%+v err=%v", events, err)
+	}
+	for _, turn := range turns {
+		if turn.LoopID == "agent:bad" || turn.ID == "bad" {
+			t.Fatalf("abandoned branch leaked: %+v", turn)
+		}
+	}
+	found := false
+	for _, turn := range turns {
+		found = found || turn.LoopID == "agent:good"
+	}
+	if !found {
+		t.Fatalf("selected child start missing: %+v", turns)
+	}
+}
+
+func TestRunnerCompactionLiveHistoryFieldsMatch(t *testing.T) {
+	at := time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC)
+	for _, scenario := range []struct {
+		name    string
+		events  []string
+		message any
+		data    map[string]any
+	}{
+		{"summary", []string{"compaction:start", "compaction:end"},
+			map[string]any{"role": "user", "content": "<compaction-summary>任务摘要</compaction-summary>"},
+			map[string]any{"tokens_before": 100, "tokens_after": 30, "archived_files": []any{}, "trigger": "auto"}},
+		{"manual failure", []string{"compaction:start", "compaction:error"}, nil,
+			map[string]any{"status": "failed", "reason": "摘要生成失败（第 1 次），稍后会自动重试",
+				"fallback_applied": false, "trigger": "manual"}},
+		{"fallback", []string{"compaction:start", "compaction:error", "compaction:end"},
+			map[string]any{"role": "user", "content": "<compaction-summary>已截断早期历史</compaction-summary>"},
+			map[string]any{"tokens_before": 100, "tokens_after": 30, "archived_files": []any{},
+				"fallback_applied": true, "fallback_reason": "摘要连续 3 次生成失败",
+				"reason": "摘要连续 3 次生成失败", "trigger": "forced_retry"}},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			data := map[string]any{"compaction_id": "cmp-1", "started_at": "2026-09-24T00:00:00.000000+00:00", "duration_ms": 35}
+			for key, value := range scenario.data {
+				data[key] = value
+			}
+			live := NewBuilder(BuilderOptions{})
+			for _, event := range scenario.events {
+				payload := map[string]any{"loop_name": "root"}
+				for key, value := range data {
+					payload[key] = value
+				}
+				if message, ok := scenario.message.(map[string]any); ok && event == "compaction:end" {
+					payload["content"] = message["content"]
+				}
+				live.OnEvent(testEvent(event, at, payload))
+			}
+			history, err := NewBuilder(BuilderOptions{}).FromHistory([]map[string]any{{
+				"id": "compact-cmp-1", "kind": "compaction", "loop_name": "root", "message": scenario.message, "data": data,
+			}})
+			if err != nil || len(history) != 1 {
+				t.Fatalf("history=%#v err=%v", history, err)
+			}
+			current := live.TurnsByID["compaction:cmp-1"]
+			if current == nil {
+				t.Fatal("missing live compaction turn")
+			}
+			liveWire, _ := json.Marshal(current)
+			historyWire, _ := json.Marshal(history[0])
+			var liveFields, historyFields map[string]any
+			_ = json.Unmarshal(liveWire, &liveFields)
+			_ = json.Unmarshal(historyWire, &historyFields)
+			delete(liveFields, "sequence")
+			delete(historyFields, "sequence")
+			if !reflect.DeepEqual(liveFields, historyFields) {
+				t.Fatalf("compaction fields differ: live=%s history=%s", liveWire, historyWire)
+			}
+		})
+	}
+}
+
 func TestChildAskPauseCompletesParentTurn(t *testing.T) {
 	b := NewBuilder(BuilderOptions{})
 	at := time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC)

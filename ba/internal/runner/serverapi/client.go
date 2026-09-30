@@ -48,29 +48,36 @@ type Lookup struct {
 }
 
 type RunSpec struct {
-	SessionID       string            `json:"session_id"`
-	UserID          string            `json:"user_id"`
-	Message         json.RawMessage   `json:"message"`
-	Model           string            `json:"model"`
-	Provider        Provider          `json:"provider"`
-	SystemPrompt    string            `json:"system_prompt"`
-	Tools           []json.RawMessage `json:"tools"`
-	ToolSpecs       []json.RawMessage `json:"tool_specs"`
-	ToolNames       map[string]string `json:"tool_names"`
-	RuntimeType     string            `json:"runtime_type"`
-	DaemonID        string            `json:"daemon_id"`
-	CWD             string            `json:"cwd"`
-	RuntimeHome     string            `json:"runtime_home"`
-	PathNamespace   string            `json:"path_namespace"`
-	MaxTurns        int               `json:"max_turns"`
-	SandboxAddress  string            `json:"sandbox_address"`
-	ContainerID     string            `json:"container_id"`
-	BgHostRoot      string            `json:"bg_host_root"`
-	BgContainerRoot string            `json:"bg_container_root"`
-	BranchTip       string            `json:"branch_tip"`
-	Headless        bool              `json:"headless"`
-	OutputSchema    json.RawMessage   `json:"output_schema"`
-	Raw             json.RawMessage   `json:"-"`
+	SessionID             string            `json:"session_id"`
+	UserID                string            `json:"user_id"`
+	Message               json.RawMessage   `json:"message"`
+	Model                 string            `json:"model"`
+	Provider              Provider          `json:"provider"`
+	SystemPrompt          string            `json:"system_prompt"`
+	Tools                 []json.RawMessage `json:"tools"`
+	ToolSpecs             []json.RawMessage `json:"tool_specs"`
+	ToolNames             map[string]string `json:"tool_names"`
+	RuntimeType           string            `json:"runtime_type"`
+	DaemonID              string            `json:"daemon_id"`
+	CWD                   string            `json:"cwd"`
+	RuntimeHome           string            `json:"runtime_home"`
+	PathNamespace         string            `json:"path_namespace"`
+	Mode                  string            `json:"mode"`
+	WorkspaceRoot         string            `json:"workspace_root"`
+	ArtifactsDir          string            `json:"artifacts_dir"`
+	ArtifactsDisplay      string            `json:"artifacts_display"`
+	PlanProgressProvider  Provider          `json:"plan_progress_provider"`
+	MaxTurns              int               `json:"max_turns"`
+	SandboxAddress        string            `json:"sandbox_address"`
+	ContainerID           string            `json:"container_id"`
+	BranchTip             string            `json:"branch_tip"`
+	Headless              bool              `json:"headless"`
+	OutputSchema          json.RawMessage   `json:"output_schema"`
+	SubmitResultValidator json.RawMessage   `json:"submit_result_validator"`
+	CompactionRatio       float64           `json:"compaction_ratio"`
+	BgHostRoot            string            `json:"bg_host_root"`
+	BgContainerRoot       string            `json:"bg_container_root"`
+	Raw                   json.RawMessage   `json:"-"`
 }
 
 type ChildSpec struct {
@@ -90,11 +97,13 @@ type WorkflowRun struct {
 
 type Provider struct {
 	Model                           string         `json:"model"`
+	ContextWindow                   int            `json:"context_window"`
 	EnableThinking                  bool           `json:"enable_thinking"`
 	ThinkingParams                  map[string]any `json:"thinking_params"`
 	RequiresReasoningReplay         bool           `json:"requires_reasoning_replay"`
 	ReplayAssistantReasoningContent bool           `json:"replay_assistant_reasoning_content"`
 	SupportsVision                  bool           `json:"supports_vision"`
+	SupportsStreamUsage             bool           `json:"supports_stream_usage"`
 	ToolResultImageMode             string         `json:"tool_result_image_mode"`
 	MaxTokens                       *int           `json:"max_tokens"`
 	Temperature                     *float64       `json:"temperature"`
@@ -102,11 +111,15 @@ type Provider struct {
 }
 
 type Credential struct {
-	LLMAPIKey     string            `json:"llm_api_key"`
-	LLMAPIBase    string            `json:"llm_api_base"`
-	LLMHeaders    map[string]string `json:"llm_headers"`
-	LLMExtraBody  map[string]any    `json:"llm_extra_body"`
-	BladeAPIToken string            `json:"blade_api_token"`
+	LLMAPIKey        string            `json:"llm_api_key"`
+	LLMAPIBase       string            `json:"llm_api_base"`
+	LLMHeaders       map[string]string `json:"llm_headers"`
+	LLMExtraBody     map[string]any    `json:"llm_extra_body"`
+	PlanLLMAPIKey    string            `json:"plan_llm_api_key"`
+	PlanLLMAPIBase   string            `json:"plan_llm_api_base"`
+	PlanLLMHeaders   map[string]string `json:"plan_llm_headers"`
+	PlanLLMExtraBody map[string]any    `json:"plan_llm_extra_body"`
+	BladeAPIToken    string            `json:"blade_api_token"`
 }
 
 // Atom is a rendered Context contribution. The server owns its domain fetcher;
@@ -339,4 +352,36 @@ func (c *Client) ConvertRichFile(ctx context.Context, lookup Lookup, content []b
 		"X-Runner-Pages": pages, "X-Runner-Image-Preview": preview,
 	}, &value)
 	return value, err
+}
+
+func (c *Client) EnrichBashResult(ctx context.Context, lookup Lookup, command, callID string, payload map[string]any) (map[string]any, error) {
+	callCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	var result struct {
+		Payload map[string]any `json:"payload"`
+	}
+	err := c.post(callCtx, "/internal/runner/enrich-bash-result", map[string]any{
+		"session_id": lookup.SessionID, "user_id": lookup.UserID,
+		"command": command, "tool_call_id": callID, "payload": payload,
+	}, &result)
+	return result.Payload, err
+}
+
+func (c *Client) ValidateSubmitResult(ctx context.Context, lookup Lookup, arguments map[string]any, schema json.RawMessage) (string, error) {
+	var result struct {
+		Error string `json:"error"`
+	}
+	err := c.call(ctx, "validate-submit-result", map[string]any{
+		"session_id": lookup.SessionID, "user_id": lookup.UserID,
+		"arguments": arguments, "output_schema": schema,
+	}, &result)
+	return result.Error, err
+}
+
+func (c *Client) GetHookConfigs(ctx context.Context, lookup Lookup) ([]json.RawMessage, error) {
+	var result struct {
+		Configs []json.RawMessage `json:"configs"`
+	}
+	err := c.call(ctx, "hook-configs", lookup, &result)
+	return result.Configs, err
 }

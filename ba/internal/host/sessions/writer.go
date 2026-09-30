@@ -351,7 +351,7 @@ func (w *Writer) Close() error {
 
 func isRunControl(kind string) bool {
 	switch kind {
-	case "run_start", "run_end", "step_start", "step_end", "loop_started", "loop_ended", "truncate":
+	case "run_start", "run_end", "step_start", "step_end", "loop_started", "loop_ended", "child_pause", "truncate":
 		return true
 	}
 	return false

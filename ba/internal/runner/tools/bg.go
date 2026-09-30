@@ -64,7 +64,7 @@ func (d *Dispatcher) bgBash(ctx context.Context, args map[string]any) loop.ToolR
 	}
 	cwd := textArg(args, "cwd")
 	if cwd == "" {
-		cwd = d.spec.CWD
+		cwd = d.cwd()
 	} else {
 		cwd = d.resolvePath(cwd)
 	}
@@ -139,9 +139,9 @@ func (d *Dispatcher) bgBash(ctx context.Context, args map[string]any) loop.ToolR
 	}
 	created = true
 	response := map[string]any{"task_id": taskID, "status": "running", "description": description, "cwd": cwd}
-	if cwd != d.spec.CWD {
-		response["cwd_reset"] = d.spec.CWD
-		response["cwd_reset_note"] = "工作目录已恢复为 " + d.spec.CWD
+	if cwd != d.cwd() {
+		response["cwd_reset"] = d.cwd()
+		response["cwd_reset_note"] = "工作目录已恢复为 " + d.cwd()
 	}
 	payload, _ := json.Marshal(response)
 	return loop.ToolResult{Output: string(payload), Metadata: map[string]any{"task_id": taskID}}

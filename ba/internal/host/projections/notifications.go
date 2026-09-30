@@ -152,7 +152,11 @@ func (b *ProjectionBuilder) specialNotification(eventType, loopID string, payloa
 			"description":              skillIDValue(description),
 			"parent_fork_tool_call_id": skillIDValue(notificationOptionalString(payload["parent_fork_tool_call_id"])),
 		}
-		turn = BuildSystemNotificationTurn(b.nextSequence(), b.nextTurnID("agent:start"), loopID, eventType, "running", "Agent: "+title, notificationOptionalString(payload["prompt"]), metadata)
+		turnID := notificationString(payload["notification_id"])
+		if turnID == "" {
+			turnID = b.nextTurnID("agent:start")
+		}
+		turn = BuildSystemNotificationTurn(b.nextSequence(), turnID, loopID, eventType, "running", "Agent: "+title, notificationOptionalString(payload["prompt"]), metadata)
 	case "bg:started":
 		taskID := notificationString(payload["task_id"])
 		command := notificationOptionalString(payload["command"])
@@ -210,7 +214,11 @@ func (b *ProjectionBuilder) specialNotification(eventType, loopID string, payloa
 		if runStatus, valid := payload["run_status"].(string); valid {
 			metadata["run_status"] = runStatus
 		}
-		turn = BuildSystemNotificationTurn(b.nextSequence(), b.nextTurnID("agent:end"), loopID, eventType, status, "Agent: "+title, notificationOptionalString(payload["error"]), metadata)
+		turnID := notificationString(payload["notification_id"])
+		if turnID == "" {
+			turnID = b.nextTurnID("agent:end")
+		}
+		turn = BuildSystemNotificationTurn(b.nextSequence(), turnID, loopID, eventType, status, "Agent: "+title, notificationOptionalString(payload["error"]), metadata)
 	default:
 		return nil
 	}

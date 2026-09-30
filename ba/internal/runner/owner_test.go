@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
@@ -219,5 +220,76 @@ func TestRunHandleKeepsCommandsAndEndOnClaimedSession(t *testing.T) {
 		if messages != i {
 			t.Fatalf("%s messages=%d", sid, messages)
 		}
+	}
+}
+
+func TestDrainRunCommandsPreservesLateAppendInput(t *testing.T) {
+	ctx := context.Background()
+	r, done := redisFixture(t)
+	defer done()
+	workspace, _ := historyFixture(t)
+	if _, err := r.SubmitRun(ctx, RunRequest{SessionID: "s1", RunID: "new", UserID: "u", Kind: "start"}); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := r.ClaimNew(ctx, "owner", 1)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("claim=%v err=%v", claims, err)
+	}
+	h, err := r.StartClaim(ctx, workspace, "owner", 1, claims[0], json.RawMessage(`{"model":"test"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close(ctx)
+	oldEnd, _ := sessions.RunEndEntry("old", sessions.RunOutcome{Status: "completed"})
+	if _, err := h.Append(ctx, oldEnd); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.SendCommand(ctx, "s1", Command{ID: "late", Kind: "AppendInput", Payload: json.RawMessage(`{"run_id":"old","message":"继续"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	entries, stopped, err := h.DrainRunCommands(ctx, "new", "", false)
+	if err != nil || stopped || len(entries) != 1 || !strings.Contains(string(entries[0].Message), "继续") {
+		t.Fatalf("late supplement lost: entries=%v stopped=%v err=%v", entries, stopped, err)
+	}
+}
+
+func TestDrainRunCommandsKeepsFutureStopAndDropsEndedStop(t *testing.T) {
+	ctx := context.Background()
+	r, done := redisFixture(t)
+	defer done()
+	workspace, _ := historyFixture(t)
+	if _, err := r.SubmitRun(ctx, RunRequest{SessionID: "s1", RunID: "current", UserID: "u", Kind: "start"}); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := r.ClaimNew(ctx, "owner", 1)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("claim=%v err=%v", claims, err)
+	}
+	h, err := r.StartClaim(ctx, workspace, "owner", 1, claims[0], json.RawMessage(`{"model":"test"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close(ctx)
+	oldEnd, _ := sessions.RunEndEntry("ended", sessions.RunOutcome{Status: "completed"})
+	if _, err := h.Append(ctx, oldEnd); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []Command{
+		{ID: "future-stop", Kind: "StopRun", Payload: json.RawMessage(`{"run_id":"future"}`)},
+		{ID: "ended-stop", Kind: "StopRun", Payload: json.RawMessage(`{"run_id":"ended"}`)},
+	} {
+		if _, err := r.SendCommand(ctx, "s1", command); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, stopped, err := h.DrainRunCommands(ctx, "current", "", false); err != nil || stopped {
+		t.Fatalf("current run stopped=%v err=%v", stopped, err)
+	}
+	pending, err := r.readCommands(ctx, "s1")
+	if err != nil || len(pending) != 1 || pending[0].Command.ID != "future-stop" {
+		t.Fatalf("pending=%v err=%v", pending, err)
+	}
+	if _, stopped, err := h.DrainRunCommands(ctx, "future", "", false); err != nil || !stopped {
+		t.Fatalf("future run stopped=%v err=%v", stopped, err)
 	}
 }

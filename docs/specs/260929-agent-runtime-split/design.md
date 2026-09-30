@@ -260,6 +260,9 @@ runner 通过 server 的 `DaemonCall` 使用现有 `/ws/daemon` 连接与现有 
 - 续传游标是日志 `log_seq`，使用新字段 `after_log_seq`；不复用现有 `after_sequence`（Python SDK 用它发送另一种序号），旧客户端行为不变。
 - 订阅顺序：先订阅 Redis 事件流并记下位置，再从日志补发游标之后的持久事件，最后合并实时事件并按 `log_seq` 去重，避免两步之间的事件丢失。
 - **Redis 恢复后补推已有订阅**：server 为每个有订阅的会话记住最后推送给浏览器的 `log_seq`；Redis 从不可用恢复时，对这些会话从该位置起按日志补推持久事件，再接回实时流。这样 Redis 故障期间结束的 run 也能在已打开的页面上显示出来，不依赖用户刷新或重连。
+- **持久记录与界面事件**：实时流保留原始持久记录及 `log_seq`；实时消费与历史重建对提问回答、计划状态、压缩等记录使用同一转换，派生投影和 `task:updated` 等界面事件。runner 不为已落盘的终态再发一条只有实时流存在的事实事件；压缩进行中的 `compaction:start` 和未落盘的失败提示仍可作为临时事件。
+- 子智能体的 `loop_started`、`loop_ended`、`child_pause` 与 `run_timing`，工作流的 `workflow_run_started` / `workflow_run_ended`，以及后台完成唤醒输入中的任务快照都遵守同一转换：实时与历史产生相同字段的投影或界面事件。子智能体结束、工作流结束和后台完成不另发仅存在于实时流的终态事件。模型增量、工作流步骤/日志与后台任务启动提示表示进行中的状态，可保留临时事件。
+- **计划文件并发**：同一 run 的前台 Write/Edit 和后台计划评审共用会话内 `PLAN.yaml` 互斥锁。评审模型按初始内容判断；模型返回后在锁内重读，内容已变化则丢弃本次判断，避免旧快照覆盖前台修改。
 - 按 CLAUDE.md，续传与撤回未完成输出先做进 SDK（`@blade-hq/agent-client` 的 `AgentSession` 与 `SessionHub` 状态订阅），内置 Web 使用 SDK 的实现。headless 调用属于非交互 run，不在续传范围。
 
 ## 12. 一次性切换
@@ -329,3 +332,18 @@ runner 通过 server 的 `DaemonCall` 使用现有 `/ws/daemon` 连接与现有 
 
 1. #2201 写明「不引入 Redis」；本设计为 runner 与 server 的通信统一引入 Redis。
 2. #2201 要求「每一片只做行为等价移植」并逐步切流；核心循环这一片改为按本设计重新设计，并在一个版本内一次性切换。
+
+## 20. P6 交互与计划进度的评审修正
+
+- 同一模型响应里，`AskUserQuestion` 成功暂停或 `submit_result` 成功提交后，其余工具调用仍各写一条错误结果以完成配对，但不再执行。手动压缩的 `run_start` / `run_end` 标为压缩 run；业务状态投影忽略这组终态，回答查找跳过它，避免待答卡片被压缩覆盖。
+- 回答与故障补投以当前历史分支为准。控制记录没有分支父节点，因此用当前分支的消息和启动时冻结的 `branch_tip` 关联 `run_start` / `run_end`；已回溯的回答不发起新 run。旧 run 结束后才到达的插话留到持有者的配对边界写入；未来 run 的命令保留在命令流。
+- 计划进度使用独立的快速模型 profile。非密钥请求参数冻结在 RunSpec，服务商 URL、密钥、请求头和自由请求体只经 `GetCredential` 返回并留在 runner 内存。工具或文本触发的评审在单个后台 worker 中合并处理；退出前等待队列并做一次 finalize。worker 只计算并写计划文件，日志追加仍由主循环串行完成。模型消息经与主请求相同的推理字段转换，并裁剪工具文本、参数和图片。
+- 规划模式写 `PLAN.yaml` 前校验并编号，编辑后的内容在落盘前校验；不合法的编辑不改变文件。计划进度更新用 `yaml.Node` 改已有 status 节点，保留字段顺序、注释和现有缩进。headless 的模型异常与轮次上限均在 `run_end` 写结构化结果。提交校验的校验器描述只从服务端持久配置读取，调用方不得覆盖。
+
+### P6 线上评审补充：压缩与分支恢复
+
+- Context projector 与模型历史共用 `sessions.FoldCompactionEntries`，规则沿用 Python `ContextBuilder._apply_compaction_folding`：普通压缩移除摘要范围内的快照 Context，由 projector 补发；`forced_retry` 和 diff Context 保留。`VisibleContextEntries` 继续用于压缩预算的当前轮次保留，不再作为 projector 判断已注入的依据。自动、手动和强制重试样本由 Python 对照测试校验，补发后再次投影不重复。
+- 父历史快照的工具配对同时读取内存中的 `[]llm.ToolCall` 和 JSON 恢复后的 `[]any`。只补齐确实缺少的结果，已有成功输出保留；不改变快照存储格式或子循环生命周期。
+- 内部 runner 续跑配置按显式 `branch_tip`（未提供时取活动分支）追溯祖先，只继承锚点属于该分支的最新非手动压缩 `run_start`。初始 run 的空锚点与现有首次运行默认值保持一致，显式输入仍优先。回答分支回退后旧锚点可能已被删除，分支切换时旧锚点可能仍在文件中，两种情况均不得继承。run-spec、Context 和模型凭据查询共用此解析；日志读取与祖先扫描均在现有 worker thread 中执行，不向事件循环加入同步 IO。
+
+本补充不接入生产路径，不改 Python 智能体循环，不新增运行开关或历史格式。真实部署切流与跨进程端到端仍由 P9 验收。

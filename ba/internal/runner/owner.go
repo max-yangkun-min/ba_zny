@@ -63,14 +63,9 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 		return nil, err
 	}
 	if claim.Request.NotificationID != "" && started {
-		entry, appendErr := appendBackgroundInput(ctx, writer, workspace, claim.Request)
+		_, appendErr := appendBackgroundInput(ctx, writer, workspace, claim.Request)
 		if appendErr != nil {
 			return nil, r.failStartedBackground(ctx, writer, claim)
-		}
-		if entry != nil {
-			if task, readErr := ReadBackgroundTask(workspace, claim.Request.SessionID, claim.Request.BackgroundTaskID); readErr == nil {
-				r.publishBackgroundCompleted(ctx, task)
-			}
 		}
 		if err := writer.Close(); err != nil {
 			return nil, err
@@ -133,15 +128,9 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 			return nil, err
 		}
 		if claim.Request.NotificationID != "" {
-			var entry *sessions.Entry
-			if entry, err = appendBackgroundInput(ctx, writer, workspace, claim.Request); err != nil {
+			if _, err = appendBackgroundInput(ctx, writer, workspace, claim.Request); err != nil {
 				_ = lease.Release(ctx)
 				return nil, r.failStartedBackground(ctx, writer, claim)
-			}
-			if entry != nil {
-				if task, readErr := ReadBackgroundTask(workspace, claim.Request.SessionID, claim.Request.BackgroundTaskID); readErr == nil {
-					r.publishBackgroundCompleted(ctx, task)
-				}
 			}
 		}
 	}
@@ -151,19 +140,11 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 	return &RunHandle{writer: writer, lease: lease, ResumeFrom: step, runID: claim.Request.RunID, claimID: claim.ID}, nil
 }
 
+// waitingForAnswer looks only at the active branch: a rewind abandons the
+// later question, even though TruncateTo keeps its run controls.
 func waitingForAnswer(entries []sessions.Entry) bool {
-	for i := len(entries) - 1; i >= 0; i-- {
-		entry := entries[i]
-		if entry.Kind == "run_start" {
-			return false
-		}
-		if entry.Kind == "run_end" {
-			var status string
-			_ = json.Unmarshal(entry.Extra["status"], &status)
-			return status == "waiting_for_input"
-		}
-	}
-	return false
+	latest := sessions.LatestBusinessRun(sessions.AnswerBranchEntries(sessions.HistoryFromEntries(entries)))
+	return latest != nil && sessions.BusinessRunStatus(*latest) == "waiting_for_input"
 }
 
 func (r Redis) failStartedBackground(ctx context.Context, writer *sessions.Writer, claim PendingRun) error {
@@ -274,22 +255,32 @@ func lastStepEnd(entries []sessions.Entry, id string) *sessions.StepBoundary {
 }
 
 func (h *RunHandle) End(ctx context.Context, status, reason string) error {
+	return h.EndWithOutcome(ctx, sessions.RunOutcome{Status: status, FinishReason: reason})
+}
+
+func (h *RunHandle) EndWithOutcome(ctx context.Context, outcome sessions.RunOutcome) error {
+	if err := h.AppendEnd(ctx, outcome); err != nil {
+		return errors.Join(err, h.Close(ctx))
+	}
+	// The durable run_end is authoritative. A Redis release failure expires
+	// with the lease and must not turn a completed run into a failed one.
+	_ = h.Close(ctx)
+	return nil
+}
+
+// AppendEnd persists run_end while retaining the session lock, allowing the
+// caller to finish automatic compaction before another run can start.
+func (h *RunHandle) AppendEnd(ctx context.Context, outcome sessions.RunOutcome) error {
 	if h == nil {
 		return errors.New("run handle is nil")
 	}
-	if status == "" {
+	if outcome.Status == "" {
 		return fmt.Errorf("run status is required")
 	}
-	record, err := sessions.RunEndEntry(h.runID, sessions.RunOutcome{Status: status, FinishReason: reason})
+	record, err := sessions.RunEndEntry(h.runID, outcome)
 	if err != nil {
 		return err
 	}
 	_, err = h.Append(ctx, record)
-	closeErr := h.Close(ctx)
-	if err != nil {
-		return errors.Join(err, closeErr)
-	}
-	// The durable run_end is authoritative. A Redis release failure expires
-	// with the lease and must not turn a completed run into a failed one.
-	return nil
+	return err
 }

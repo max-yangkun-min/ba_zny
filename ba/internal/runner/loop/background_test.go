@@ -7,11 +7,38 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
+
+type wakeHookServer struct{ childServer }
+
+func (wakeHookServer) GetHookConfigs(context.Context, serverapi.Lookup) ([]json.RawMessage, error) {
+	return []json.RawMessage{json.RawMessage(`{"hooks":{"ChatStart":[{"hooks":[{"command":"capture"}]}]}}`)}, nil
+}
+
+type wakeHookTool struct {
+	message string
+	calls   int
+}
+
+func (*wakeHookTool) Close() error { return nil }
+func (*wakeHookTool) Call(context.Context, string, string, string, map[string]any) ToolResult {
+	return ToolResult{}
+}
+func (t *wakeHookTool) ExecuteHook(_ context.Context, _ string, payload string, _ time.Duration) (int, string, error) {
+	var event struct {
+		Message string `json:"message"`
+	}
+	_ = json.Unmarshal([]byte(payload), &event)
+	t.calls++
+	t.message = event.Message
+	return 0, "", nil
+}
 
 type backgroundModel struct{ sawCompletion bool }
 
@@ -23,6 +50,13 @@ func (m *backgroundModel) Complete(_ context.Context, req llm.Request, _ func(ll
 
 func TestBackgroundCompletionWakesEndedRun(t *testing.T) {
 	engine, queue, workspace, _ := childRunFixture(t, false)
+	server := engine.Server.(childServer)
+	server.spec.Message = json.RawMessage(`"old user message"`)
+	engine.Server = wakeHookServer{server}
+	hookTool := &wakeHookTool{}
+	engine.NewTools = func(context.Context, serverapi.RunSpec, serverapi.Credential, map[string]string) (Tool, error) {
+		return hookTool, nil
+	}
 	ctx := context.Background()
 	writer, err := sessions.OpenWriter(workspace, "s1", nil)
 	if err != nil {
@@ -70,6 +104,9 @@ func TestBackgroundCompletionWakesEndedRun(t *testing.T) {
 	}
 	if !model.sawCompletion {
 		t.Fatal("background completion did not reach the resumed model")
+	}
+	if !strings.Contains(hookTool.message, "bg-123") || strings.Contains(hookTool.message, "old user message") {
+		t.Fatalf("ChatStart received %q instead of the completion input", hookTool.message)
 	}
 	entries, err := sessions.Read(filepath.Join(workspace, "s1", ".blade", "history", "session.jsonl"))
 	if err != nil {

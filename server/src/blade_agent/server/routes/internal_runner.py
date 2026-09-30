@@ -16,6 +16,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from blade_agent.host.orchestrator.tool_registry_setup import build_mode_tool_registry
+from blade_agent.host.orchestrator.headless_setup import build_headless_tool_filter, inject_submit_result_tool
+from blade_agent.host.tool_host.headless import build_submit_result_spec, _validate_arguments
+from blade_agent.host.resources.hooks import discover_hook_files
+from blade_agent.host._engine_compaction import resolve_compaction_ratio
 from blade_agent.host.knowledge_base import KnowledgeBaseSelection
 from blade_agent.host.memory import MemoryInjectionCoordinator
 from blade_agent.host.prompting.context_projector import ContextProjector, PriorContextState
@@ -30,6 +34,7 @@ from blade_agent.host.resources.workflow import HARNESS_FILENAME, HARNESS_SOURCE
 from blade_agent.host.llm.client import _reasoning_decision, _resolve_dialect_for
 from blade_agent.host.llm.compat import ReasoningLevel
 from blade_agent.server import deps, service_auth
+from blade_agent.server import headless_validators
 
 router = APIRouter(prefix="/internal/runner", include_in_schema=False)
 
@@ -66,6 +71,56 @@ def _owned_session(engine: Any, lookup: RunLookup) -> Any:
     return session
 
 
+# These fields describe one input, not the configuration of a continuation.
+_RUN_INPUT_FIELDS = {"message", "display_message", "client_request_id", "branch_tip", "start_reason"}
+
+
+def _resolve_run_input(engine: Any, lookup: RunLookup) -> ChatInput:
+    """All continuation queries use explicit fields over the latest frozen run on the selected branch.
+
+    Call from a worker thread: Python HistoryStore drops idless Go controls,
+    so the frozen run_spec must be read from the log itself.
+    """
+    session = _owned_session(engine, lookup)
+    supplied = lookup.input.model_dump(exclude_unset=True) if lookup.input else {}
+    values: dict[str, Any] = {"headless": bool(getattr(session, "is_headless", False))}
+    if supplied.get("message") is None or supplied.get("start_reason", "user") != "user":
+        path = engine.session_manager.history_dir(lookup.session_id) / "session.jsonl"
+        frozen: dict[str, Any] = {}
+        branch_tip = supplied.get("branch_tip")
+        if branch_tip is None:
+            branch_tip = engine.session_manager.history_store(lookup.session_id).active_branch
+        entries: list[dict[str, Any]] = []
+        try:
+            with path.open(encoding="utf-8") as handle:
+                for line in handle:
+                    try:
+                        entry = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue  # Same tolerance as the history reader for a partial row.
+                    entries.append(entry)
+        except FileNotFoundError:
+            pass  # A first run has no frozen configuration yet.
+        by_id = {entry["id"]: entry for entry in entries if entry.get("id")}
+        active_ids: set[str] = set()
+        tip = branch_tip
+        while tip and tip not in active_ids:
+            active_ids.add(tip)
+            tip = by_id.get(tip, {}).get("parent_id")
+        for entry in entries:
+            spec = entry.get("run_spec")
+            if (entry.get("kind") == "run_start" and isinstance(spec, dict)
+                    and spec.get("start_reason") != "manual-compaction"
+                    and (not spec.get("branch_tip") or spec["branch_tip"] in active_ids)):
+                frozen = spec
+        values.update({key: value for key, value in frozen.items()
+                       if key in ChatInput.model_fields and key not in _RUN_INPUT_FIELDS})
+        if not values.get("model_override") and frozen.get("model"):
+            values["model_override"] = frozen["model"]
+    values.update(supplied)
+    return ChatInput.model_validate(values)
+
+
 def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any], Any]:
     session = _owned_session(engine, lookup)
     manager = engine.session_manager
@@ -74,18 +129,22 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
                     if entry.get("kind") == "message"
                     and isinstance(entry.get("message"), dict)
                     and entry["message"].get("role") == "user"), None)
-    input = lookup.input
-    message = input.message if input is not None and input.message is not None else (
+    input = _resolve_run_input(engine, lookup)
+    message = input.message if input.message is not None else (
         stored.get("_runtime_content", stored.get("content")) if stored else None
     )
     if message is None:
         raise HTTPException(409, "会话还没有用户消息")
     mode = manager.mode_manager.get_spec(manager.get_mode(lookup.session_id))
     orchestrator = engine.chat_orchestrator
+    headless = input.headless
+    tool_filter = build_headless_tool_filter(mode.tool_filter) if headless else mode.tool_filter
     tool_registry = build_mode_tool_registry(
-        orchestrator._tool_registry, mode.tool_filter,
+        orchestrator._tool_registry, tool_filter,
         disable_tools=getattr(session, "disable_tools", ()),
     )
+    if headless:
+        inject_submit_result_tool(tool_registry, input.output_schema)
     solution = engine.get_session_solution(lookup.session_id)
     tool_specs = tool_registry.list_tools()
     prompt = orchestrator._build_prompt(
@@ -96,19 +155,19 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
         session_dir=orchestrator._workspace_context(lookup.session_id).host_path,
         tools=tool_specs,
         registry_allowed=solution.skill_tools_enabled if solution else True,
-        headless=input.headless if input else bool(getattr(session, "is_headless", False)),
-        output_schema=input.output_schema if input else None,
+        headless=input.headless,
+        output_schema=input.output_schema,
         builtin_skills=(orchestrator._builtin_skills_resolver(lookup.session_id)
                         if orchestrator._builtin_skills_resolver else orchestrator._builtin_skills),
     )
     config = manager.get_session_config(lookup.session_id)
-    model = (input.model_override if input else None) or mode.model_override or config.model or orchestrator._llm.default_model
+    model = input.model_override or mode.model_override or config.model or orchestrator._llm.default_model
     profile = engine.resolve_model_profile(model)
-    effective_thinking = (input.thinking_override if input and input.thinking_override is not None
+    effective_thinking = (input.thinking_override if input.thinking_override is not None
                           else config.enable_thinking)
     profile = profile.with_request(LLMRequestConfig(
         enable_thinking=effective_thinking,
-        reasoning_level=input.reasoning_level_override if input else None,
+        reasoning_level=input.reasoning_level_override,
     ))
     compat = _resolve_dialect_for(profile, supports_vision=profile.supports_vision).compat
     decision = _reasoning_decision(profile, compat)
@@ -130,11 +189,35 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
         "replay_assistant_reasoning_content": compat.replay_assistant_reasoning_content,
         "context_window": profile.context_window,
         "supports_vision": profile.supports_vision,
+        "supports_stream_usage": compat.supports_stream_usage,
         "tool_result_image_mode": profile.tool_result_image_mode,
         "max_tokens": profile.max_tokens,
         "temperature": profile.temperature,
         "top_p": profile.top_p,
     }
+    plan_profile = getattr(orchestrator, "_plan_progress_profile", None)
+    plan_provider = None
+    if plan_profile is not None:
+        plan_compat = _resolve_dialect_for(plan_profile, supports_vision=plan_profile.supports_vision).compat
+        plan_decision = _reasoning_decision(plan_profile, plan_compat)
+        if plan_decision.wire_value is not None:
+            plan_extra, plan_kwargs = plan_compat.build_thinking_params(
+                plan_profile.enable_thinking, cast(ReasoningLevel | None, plan_decision.level), plan_decision.wire_value,
+            )
+        else:
+            plan_extra, plan_kwargs = plan_compat.build_thinking_params(
+                plan_profile.enable_thinking, cast(ReasoningLevel | None, plan_decision.level),
+            )
+        plan_provider = {
+            "model": plan_profile.model,
+            "max_tokens": plan_profile.max_tokens,
+            "temperature": plan_profile.temperature,
+            "top_p": plan_profile.top_p,
+            "thinking_params": {**plan_extra, **plan_kwargs},
+            "supports_stream_usage": plan_compat.supports_stream_usage,
+            "requires_reasoning_replay": plan_compat.requires_reasoning_replay,
+            "replay_assistant_reasoning_content": plan_compat.replay_assistant_reasoning_content,
+        }
     runtime = deps.get_session_runtime_index().get(lookup.session_id)
     workspace = orchestrator._workspace_context(lookup.session_id)
     tool_schemas = tool_registry.to_llm_schema()
@@ -163,25 +246,34 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
         "cwd": workspace.tool_cwd,
         "runtime_home": workspace.runtime_home,
         "path_namespace": workspace.path_namespace,
+        "mode": manager.get_mode(lookup.session_id),
+        "workspace_root": workspace.tool_cwd,
+        "artifacts_dir": str(manager.artifacts_dir(lookup.session_id)),
+        "artifacts_display": str(manager.artifacts_display_path(lookup.session_id)),
+        "plan_progress_provider": plan_provider,
         "max_turns": orchestrator._resolve_max_turns(mode),
-        "headless": input.headless if input else bool(getattr(session, "is_headless", False)),
-        "branch_tip": (input.branch_tip if input and input.branch_tip is not None
+        "headless": input.headless,
+        "branch_tip": (input.branch_tip if input.branch_tip is not None
                        else manager.history_store(lookup.session_id).active_branch),
-        "start_reason": input.start_reason if input else "user",
-        "client_request_id": input.client_request_id if input else None,
-        "display_message": (input.display_message if input and input.display_message is not None
+        "start_reason": input.start_reason,
+        "client_request_id": input.client_request_id,
+        "display_message": (input.display_message if input.display_message is not None
                             else stored.get("content") if stored else message),
-        "model_override": input.model_override if input else None,
-        "thinking_override": (input.thinking_override if input and input.thinking_override is not None
+        "model_override": input.model_override,
+        "thinking_override": (input.thinking_override if input.thinking_override is not None
                               else config.enable_thinking),
-        "reasoning_level_override": input.reasoning_level_override if input else None,
+        "reasoning_level_override": input.reasoning_level_override,
         "tool_approval_override": None,
-        "output_schema": input.output_schema if input else None,
-        "compaction_ratio": (input.compaction_ratio if input and input.compaction_ratio is not None
-                             else getattr(session, "compaction_ratio", None)),
-        "app_runtime_note": input.app_runtime_note if input else None,
-        "kb_note": input.kb_note if input else None,
-        "room_note": input.room_note if input else None,
+        "output_schema": input.output_schema,
+        "submit_result_validator": headless_validators.load(manager, lookup.session_id) if headless else None,
+        "compaction_ratio": resolve_compaction_ratio(
+            input.compaction_ratio,
+            session,
+            orchestrator._global_compaction_ratio,
+        ),
+        "app_runtime_note": input.app_runtime_note,
+        "kb_note": input.kb_note,
+        "room_note": input.room_note,
     }
     return spec, prompt
 
@@ -247,7 +339,8 @@ async def _assemble_context(
         )
         if loop_name == "root" else PriorContextState()
     )
-    input = lookup.input
+    input = (await asyncio.to_thread(_resolve_run_input, engine, lookup)
+             if loop_name == "root" else lookup.input)
     kb_note = None
     if input and input.kb_note is not None:
         kb_note = KnowledgeBaseSelection(
@@ -567,15 +660,21 @@ async def get_credential(
         manager = engine.session_manager
         mode = manager.mode_manager.get_spec(manager.get_mode(lookup.session_id))
         config = manager.get_session_config(lookup.session_id)
-        model = ((lookup.input.model_override if lookup.input else None)
+        input = _resolve_run_input(engine, lookup)
+        model = (input.model_override
                  or mode.model_override or config.model or engine.chat_orchestrator._llm.default_model)
         profile = engine.resolve_model_profile(model)
+        plan_profile = getattr(engine.chat_orchestrator, "_plan_progress_profile", None)
         env = deps.compose_blade_cli_env(lookup.user_id, session_id=lookup.session_id)
         return {
             "llm_api_key": profile.api_key,
             "llm_api_base": profile.api_base,
             "llm_headers": dict(profile.extra_headers),
             "llm_extra_body": dict(profile.extra_body),
+            "plan_llm_api_key": plan_profile.api_key if plan_profile else None,
+            "plan_llm_api_base": plan_profile.api_base if plan_profile else None,
+            "plan_llm_headers": dict(plan_profile.extra_headers) if plan_profile else {},
+            "plan_llm_extra_body": dict(plan_profile.extra_body) if plan_profile else {},
             "blade_api_token": env.get("BLADE_API_TOKEN"),
         }
     return await asyncio.to_thread(read)
@@ -652,6 +751,74 @@ async def call_platform_tool(
 
 class WorkspaceCommit(RunLookup):
     record_id: str = Field(min_length=1)
+
+
+class BashEnrichment(RunLookup):
+    command: str
+    tool_call_id: str
+    payload: dict[str, Any]
+
+
+@router.post("/enrich-bash-result")
+async def enrich_bash_result(
+    request: BashEnrichment,
+    _service: None = Depends(service_auth.require_service_auth),
+    engine: Any = Depends(deps.get_engine),
+) -> dict[str, Any]:
+    await asyncio.to_thread(_owned_session, engine, request)
+    workspace = await asyncio.to_thread(
+        engine.chat_orchestrator._workspace_context, request.session_id,
+    )
+    context = ToolCallContext(
+        session_id=request.session_id,
+        loop_name="root",
+        cwd=workspace.tool_cwd,
+        workspace_root=str(workspace.host_path),
+        runtime_home=workspace.runtime_home,
+        path_namespace=workspace.path_namespace,
+        tool_call_id=request.tool_call_id,
+    )
+    result = dict(request.payload)
+    await engine._mcp_app_resources.enrich_bash_result(context, request.command, result)
+    return {"payload": result}
+
+
+class SubmitResultValidation(RunLookup):
+    model_config = ConfigDict(extra="forbid")
+
+    arguments: dict[str, Any]
+    output_schema: dict[str, Any] | None = None
+
+
+@router.post("/validate-submit-result")
+async def validate_submit_result(
+    payload: SubmitResultValidation,
+    _service: None = Depends(service_auth.require_service_auth),
+    engine: Any = Depends(deps.get_engine),
+) -> dict[str, str | None]:
+    def check() -> str | None:
+        _owned_session(engine, payload)
+        schema = build_submit_result_spec(payload.output_schema).parameters
+        error = _validate_arguments(payload.arguments, schema)
+        if error or str(payload.arguments.get("err_msg") or "").strip():
+            return error
+        descriptor = headless_validators.load(engine.session_manager, payload.session_id)
+        return headless_validators.validate(payload.arguments, descriptor) if descriptor else None
+
+    return {"error": await asyncio.to_thread(check)}
+
+
+@router.post("/hook-configs")
+async def get_hook_configs(
+    lookup: RunLookup,
+    _service: None = Depends(service_auth.require_service_auth),
+    engine: Any = Depends(deps.get_engine),
+) -> dict[str, Any]:
+    await asyncio.to_thread(_owned_session, engine, lookup)
+    configs = await asyncio.to_thread(
+        lambda: discover_hook_files(engine._resources.store_for(lookup.session_id)),
+    )
+    return {"configs": configs}
 
 
 @router.post("/commit-workspace-change")
