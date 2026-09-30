@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from dataclasses import dataclass
 import inspect
 import logging
 import re
@@ -35,21 +34,12 @@ from blade_agent.core.tracing import TracingLLMClient, build_trace_headers
 
 from .._engine_compaction import resolve_compaction_ratio
 from ..llm import ContextLengthExceeded, OpenAICompatLLMClient
-from ..knowledge_base import KnowledgeBaseSelection
 from ..memory import (
-    MemoryInjectionCoordinator,
     MemoryService,
     MemoryStore,
 )
-from ..paths import with_home_alias
-from ..prompting.assembler import load_context_for_snapshot
-from ..prompting.builtin.knowledge_base_notes import (
-    KNOWLEDGE_BASE_NOTES_ORDER,
-    load_knowledge_base_notes,
-)
 from ..prompting.context_projector import (
     ContextProjector,
-    frozen_contexts_from_values,
 )
 from ..prompting.query import user_query
 from ..prompting.diagnostics import (
@@ -58,23 +48,19 @@ from ..prompting.diagnostics import (
 )
 from ..prompting.types import (
     AssemblyTrace,
-    AssembledContext,
     AssembledPrompt,
     ContextLoadContext,
-    ContextServices,
 )
 from ..sessions import (
     ContextBuilder,
     ModeId,
     ModeManager,
-    ModeSpec,
     SessionManager,
     SessionStatus,
     SessionTemplate,
     TEMPLATES,
     TemplateId,
 )
-from ..sessions.channel_context import ChannelContext
 from ..skills import SkillRegistry
 from ..solutions import (
     Solution,
@@ -86,7 +72,7 @@ from ..solutions import (
 from ..tool_approval import AutoApproveToolApproval
 from ..tool_host import ToolRegistry
 from ..tool_host.session_mcp import load_session_mcp_tools
-from ..user_profile import UserProfileProvider, resolve_user_profile_prompt
+from ..user_profile import UserProfileProvider
 from .chat_compaction import (
     CompactionTaskState,
     ManualCompactionConflictError,
@@ -137,49 +123,21 @@ from .headless_setup import (
 from .multimodal_policy import build_multimodal_policy_async
 from .open_step import open_step
 from .plan_progress import PlanProgressTracker
-from .port_context import build_access_origin
-from .port_context import build_sandbox_port_mappings as build_ports
 from .prompt import (
-    DEFAULT_BASE_PROMPT,
-    DEFAULT_CHILD_AGENT_BASE_PROMPT,
-    DEFAULT_NO_SKILL_BASE_PROMPT,
-    PromptBuildResult,
     PromptBuilder,
-    WorkspaceTreeScanError,
-    build_workspace_tree,
+)
+from .runtime_services import (
+    RuntimeQueryServices,
+    _CONTINUATION_START_REASONS,
+    WorkspaceTreeScan as WorkspaceTreeScan,
+    _scan_workspace_tree as _scan_workspace_tree,
+    _is_plugin_projected_skill as _is_plugin_projected_skill,
+    _reuses_frozen_run_context as _reuses_frozen_run_context,
 )
 from .tool_registry_setup import (
     USER_HIDDEN_TODO_TOOL,
     build_mode_tool_registry as _build_mode_tool_registry,
 )
-
-
-def _is_plugin_projected_skill(
-    meta: Any,
-    session_skill_root: Path,
-    trusted_plugin_names: set[str] | frozenset[str] | None = None,
-) -> bool:
-    """Whether a session Skill belongs to a plugin projection.
-
-    Production callers pass the server-owned plugin inventory.  The marker
-    fallback is retained only for isolated legacy callers that do not have a
-    session inventory (and is never used by the Engine wiring).
-    """
-    if getattr(meta, "source_kind", "host") != "host":
-        return False
-    try:
-        relative = Path(meta.md_path).resolve().relative_to(session_skill_root.resolve())
-    except (OSError, RuntimeError, ValueError):
-        return False
-    if not relative.parts:
-        return False
-    namespace = session_skill_root / relative.parts[0]
-    if trusted_plugin_names is not None:
-        return relative.parts[0] in trusted_plugin_names
-    try:
-        return any(namespace.rglob(".plugin-owner"))
-    except OSError:
-        return False
 
 
 def _resolve_session_solution(
@@ -219,45 +177,7 @@ async def _rehydrate_after_forced_compaction(
     return output.messages
 
 
-_MODE_MAX_TURNS_DEFAULT = int(ModeSpec.__dataclass_fields__["max_turns"].default)
-
-
-@dataclass(frozen=True, slots=True)
-class WorkspaceTreeScan:
-    """一次扫描的完整结果。
-
-    收成一个值是必要的：`tree=None` 既可能是"确认工作区为空"，也可能是"根本
-    没扫"，分开传就分不出来——空工作区会被当成没扫过，在每个工具往返里重扫一遍。
-    """
-
-    tree: str | None
-    scan_failed: bool
-
-
-def _scan_workspace_tree(session_dir: Any) -> WorkspaceTreeScan:
-    """扫描一次工作区目录树。
-
-    扫描失败不能当成"工作区为空"：那会让目录树原子返回 Absent，投影器据此追加
-    一条 removed，等于告诉模型之前那份目录结构不再适用，而实际上只是挂载短暂
-    不可用或权限抖动，下一轮扫描成功后又要重新发布一遍。
-    """
-    try:
-        return WorkspaceTreeScan(build_workspace_tree(Path(session_dir)), False)
-    except WorkspaceTreeScanError:
-        logger.warning("工作区目录树扫描失败，本轮保留上一版", exc_info=True)
-        return WorkspaceTreeScan(None, True)
-
-
-# AskUser 作答续跑和父级等待子智能体后的续跑都属于同一次逻辑运行：它们必须复用
-# 启动时固定的 Context，而不是重新 load。后台唤醒与新的用户任务才是新运行。
-_CONTINUATION_START_REASONS = frozenset({"ask-user-resume", "parent-continuation"})
-
-
-def _reuses_frozen_run_context(load_context: ContextLoadContext) -> bool:
-    return load_context.start_reason in _CONTINUATION_START_REASONS
-
-
-class ChatOrchestrator:
+class ChatOrchestrator(RuntimeQueryServices):
     def __init__(
         self,
         *,
@@ -417,273 +337,6 @@ class ChatOrchestrator:
     ) -> None:
         self._environment_context_commit = commit
 
-    def _workspace_context(self, session_id: str) -> WorkspaceRuntimeContext:
-        if self._workspace_context_resolver is not None:
-            return self._workspace_context_resolver(session_id)
-        host_path = self._session_manager.sandbox_workspace_for_session(session_id)
-        return WorkspaceRuntimeContext(
-            host_path=host_path,
-            tool_cwd=str(host_path),
-            lease_binding="sandbox",
-            validate_host_path=True,
-        )
-
-    def _build_context_services(
-        self,
-        *,
-        session_id: str,
-        user_workspace: Any,
-        user_id: str | None = None,
-        message: Any | None = None,
-        memory_enabled: bool = False,
-        biz_role_owner: str | None = None,
-        registry_token: str | None = None,
-        registry_allowed: bool = True,
-        memory_state: dict[str, Any] | None = None,
-        memory_commit_ref: list[Callable[[], None]] | None = None,
-        app_runtime_note: str | None = None,
-        kb_note: KnowledgeBaseSelection | None = None,
-        room_note: str | None = None,
-        runtime_notes_active: bool = False,
-        channel_context: ChannelContext | None = None,
-    ) -> ContextServices:
-        """Expose the host's domain reads to Context loaders, once per run.
-
-        Loaders never reach into the orchestrator; they call exactly one
-        fetcher from this bag. Blocking reads are offloaded so the parallel
-        gather stays on the event loop.
-        """
-
-        async def load_profile(_ctx: ContextLoadContext) -> str:
-            return await asyncio.to_thread(
-                resolve_user_profile_prompt,
-                self._user_profile_provider,
-                self._user_profile_subject_resolver,
-                session_id,
-            )
-
-        async def load_env_keys(_ctx: ContextLoadContext) -> list[str]:
-            return await asyncio.to_thread(self._resolve_env_keys, session_id)
-
-        async def load_tree(_ctx: ContextLoadContext) -> WorkspaceTreeScan:
-            return await asyncio.to_thread(_scan_workspace_tree, user_workspace)
-
-        async def load_group_workspace(_ctx: ContextLoadContext) -> str | None:
-            return await asyncio.to_thread(self._session_manager.group_workspace_context, session_id)
-
-        services = ContextServices(
-            group_workspace=load_group_workspace,
-            user_profile=load_profile,
-            environment_keys=load_env_keys,
-            workspace_tree=load_tree,
-        )
-
-        async def load_channel_context(_ctx: ContextLoadContext) -> ChannelContext | None:
-            return channel_context
-
-        services = replace(services, channel_context=load_channel_context)
-        connected = self._connected_computers_resolver
-        if connected is not None:
-
-            async def load_connected(_ctx: ContextLoadContext) -> str | None:
-                return await asyncio.to_thread(connected, session_id)
-
-            services = replace(services, connected_computers=load_connected)
-        plugin_mcp = self._plugin_mcp_capabilities_resolver
-        if plugin_mcp is not None:
-
-            async def load_plugin_mcp(_ctx: ContextLoadContext) -> str | None:
-                return await asyncio.to_thread(plugin_mcp, session_id)
-
-            services = replace(services, plugin_mcp_capabilities=load_plugin_mcp)
-        mcp_app_context = self._mcp_app_context_resolver
-        if mcp_app_context is not None:
-
-            async def load_mcp_app_context(
-                _ctx: ContextLoadContext,
-            ) -> str | None:
-                return await asyncio.to_thread(mcp_app_context, session_id)
-
-            services = replace(
-                services, mcp_app_context=load_mcp_app_context
-            )
-        agents_md = self._sandbox_agents_md_resolver
-        if agents_md is not None:
-
-            async def load_agents_md(_ctx: ContextLoadContext) -> str | None:
-                return await agents_md(session_id)
-
-            services = replace(services, sandbox_agents_md=load_agents_md)
-        group_instruction = self._group_instruction_resolver
-        if group_instruction is not None:
-
-            async def load_group_instruction(
-                _ctx: ContextLoadContext,
-            ) -> tuple[str, str] | None:
-                return await asyncio.to_thread(group_instruction, session_id)
-
-            services = replace(
-                services, group_instruction=load_group_instruction
-            )
-        if (
-            memory_enabled
-            and message is not None
-            and self._memory_store is not None
-        ):
-
-            async def load_memory(ctx: ContextLoadContext) -> Any:
-                coordinator = MemoryInjectionCoordinator(
-                    self._memory_store, self._memory_service
-                )
-                query = ctx.user_query or ""
-                result = await asyncio.to_thread(
-                    coordinator.inject_for_chat,
-                    user_id=user_id,
-                    query=query,
-                    biz_role_owner=biz_role_owner,
-                    update_hit_count=False,
-                )
-                if memory_state is not None:
-                    memory_state["injection_result"] = result
-                if memory_commit_ref is not None and result["injected"]:
-                    memory_commit_ref[:] = [
-                        lambda: coordinator.commit_hit_count(result)
-                    ]
-                return result
-
-            services = replace(services, memory_recall=load_memory)
-        if (
-            self._skill_registry is not None
-            and message is not None
-            and registry_allowed
-        ):
-
-            async def load_skill_recommendations(
-                ctx: ContextLoadContext,
-            ) -> list[Any]:
-                if ctx.user_query is None:
-                    return []
-                results = await asyncio.to_thread(
-                    self._skill_registry.auto_search,
-                    message,
-                    session_dir=user_workspace,
-                    registry_token=registry_token,
-                )
-                return [item for item in results if not item.local]
-
-            services = replace(
-                services, skill_recommendations=load_skill_recommendations
-            )
-        if runtime_notes_active:
-
-            async def load_app_runtime(_ctx: ContextLoadContext) -> str | None:
-                return app_runtime_note
-
-            services = replace(
-                services, application_runtime=load_app_runtime
-            )
-
-        if kb_note is not None:
-
-            async def load_kb_notes(
-                _ctx: ContextLoadContext,
-            ) -> KnowledgeBaseSelection:
-                return kb_note
-
-            services = replace(services, knowledge_base_notes=load_kb_notes)
-
-        # 房间现场不随 runtime_notes_active 走：它只在协同空间叫醒智能体时才有值，
-        # 不是一个「本轮注不注运行时说明」的开关问题。
-        if room_note is not None:
-
-            async def load_chat_room(_ctx: ContextLoadContext) -> str | None:
-                return room_note
-
-            services = replace(services, chat_room=load_chat_room)
-        return services
-
-    def _resolve_env_keys(self, session_id: str) -> list[str]:
-        """仅暴露 Bash 作用域的变量名（global 桶 + 会话 runtime_env）。"""
-        if self._environment_context_resolver is not None:
-            try:
-                return list(self._environment_context_resolver(session_id))
-            except Exception:
-                return ["__UNAVAILABLE__"]
-        if self._env_resolver is not None:
-            try:
-                keys = list(self._env_resolver(session_id, None).keys())
-                keys.insert(0, "__FULL_BASELINE__")
-                return keys
-            except Exception:
-                logger.warning(
-                    "env resolver failed while building prompt", exc_info=True
-                )
-        return []
-
-    async def _complete_prompt_assembly(
-        self,
-        prompt: PromptBuildResult,
-        load_context: ContextLoadContext | None = None,
-    ) -> AssembledPrompt:
-        context = prompt.assemble_context
-        system = prompt.assembly
-        if context is None or system is None:
-            if system is not None:
-                return system
-            return AssembledPrompt(
-                system_prompt=prompt.system_prompt,
-                contexts=(),
-                trace=AssemblyTrace(system_sections=(), contexts=()),
-            )
-        reuse_frozen = load_context is not None and _reuses_frozen_run_context(load_context)
-        if reuse_frozen and load_context is not None:
-            from blade_agent.host.prompting.builtin.runtime import load_group_workspace
-            from blade_agent.host.prompting.types import Present
-
-            current_group = await load_group_workspace(load_context)
-            previous_group = load_context.prior.get("chat-group-workspace")
-            if isinstance(current_group, Present) and (
-                previous_group is None or previous_group.value is None
-                or current_group.value.content != previous_group.value.content
-            ):
-                # An explicit move while waiting for an answer starts work in a
-                # different directory. Reload its instructions instead of restoring A.
-                reuse_frozen = False
-        if reuse_frozen and load_context is not None:
-            frozen = list(frozen_contexts_from_values(load_context.prior))
-            # AskUser 的正文沿用原运行快照，但用户可在这次作答里重新声明或清空
-            # 知识库选择；这项显式输入必须覆盖冻结值并进入标准投影。
-            if load_context.services.knowledge_base_notes is not None:
-                frozen = [
-                    item for item in frozen if item.name != "knowledge-base-notes"
-                ]
-                frozen.append(
-                    AssembledContext(
-                        name="knowledge-base-notes",
-                        order=KNOWLEDGE_BASE_NOTES_ORDER,
-                        result=await load_knowledge_base_notes(load_context),
-                        injection_policy="once",
-                    )
-                )
-                frozen.sort(key=lambda item: (item.order, item.name))
-            return AssembledPrompt(
-                system_prompt=system.system_prompt,
-                contexts=tuple(frozen),
-                trace=AssemblyTrace(
-                    system_sections=system.trace.system_sections,
-                    contexts=(),
-                ),
-            )
-        assemble_contexts = getattr(self._prompt_builder, "assemble_contexts", None)
-        if callable(assemble_contexts):
-            return await assemble_contexts(
-                load_context or load_context_for_snapshot(context),
-                system=system,
-            )
-        assemble = getattr(self._prompt_builder, "assemble", None)
-        if callable(assemble):
-            return await assemble(context)
-        return system
 
     def apply_model_config(
         self,
@@ -763,10 +416,6 @@ class ChatOrchestrator:
             event_handler=self._event_handler,
         )
 
-    def _resolve_max_turns(self, mode: ModeSpec) -> int:
-        if mode.max_turns == _MODE_MAX_TURNS_DEFAULT:
-            return self._default_max_turns
-        return mode.max_turns
 
     async def chat(
         self,
@@ -2082,119 +1731,6 @@ class ChatOrchestrator:
             workspace_cwd=artifact_cwd,
         )
 
-    def _build_prompt(
-        self,
-        *,
-        message: Any | None,
-        template: SessionTemplate | None,
-        solution: Solution | None,
-        session_id: str,
-        biz_role_id: str | None = None,
-        mode: ModeSpec,
-        session_user_id: str | None,
-        session_dir: Any,
-        tools: list[Any],
-        registry_allowed: bool = True,
-        builtin_skills: list | None = None,
-        headless: bool = False,
-        output_schema: dict[str, Any] | None = None,
-        compaction_enabled: bool = False,
-        child_agent: bool = False,
-        loop_name: str = "root",
-        child_skill_layer: str | None = None,
-        active_skill_id: str | None = None,
-        active_skill_aliases: tuple[str, ...] = (),
-    ) -> PromptBuildResult:
-        session_skill_root = (
-            self._session_skill_root_resolver(session_id)
-            if self._session_skill_root_resolver is not None
-            else Path(session_dir)
-        )
-        session_skill_display_root = (
-            self._session_skill_display_root_resolver(session_id)
-            if self._session_skill_display_root_resolver is not None
-            else Path(session_dir)
-        )
-        session_skills = (
-            self._skill_registry.get_session_skills(session_skill_root)
-            if self._skill_registry is not None
-            else []
-        )
-        if builtin_skills:
-            seen_ids = {m.skill_id for m in builtin_skills}
-            session_skills = list(builtin_skills) + [
-                m for m in session_skills if m.skill_id not in seen_ids
-            ]
-        workspace_context = self._workspace_context(session_id)
-        pending = self._pending_plugin_config_resolver(session_id) if self._pending_plugin_config_resolver else set()
-        if pending:
-            session_skills = [meta for meta in session_skills if not _is_plugin_projected_skill(meta, session_skill_root, pending)]
-        if workspace_context.path_namespace == "native":
-            trusted_plugin_names = (
-                self._plugin_skill_names_resolver(session_id)
-                if self._plugin_skill_names_resolver is not None
-                else None
-            )
-            session_skills = [
-                meta
-                for meta in session_skills
-                if not _is_plugin_projected_skill(
-                    meta, session_skill_root, trusted_plugin_names
-                )
-            ]
-        cwd_display = with_home_alias(workspace_context.tool_cwd)
-        resolver = self._session_access_host_resolver
-        access_host = resolver(session_id) if resolver is not None else None
-        sandbox_ports = build_ports(
-            self._session_manager,
-            session_id,
-            lambda _session_id: access_host,
-        )
-        from blade_agent.host.instructions.prompt_contribution import (
-            build_instruction_inputs,
-        )
-
-        instruction_config, instruction_inline_sources = build_instruction_inputs(
-            session_id=session_id,
-            session_manager=self._session_manager,
-            workspace=workspace_context,
-            runtime=(
-                self._instruction_runtime_resolver(session_id)
-                if self._instruction_runtime_resolver is not None
-                else None
-            ),
-        )
-        prompt = self._prompt_builder.build_prompt(
-            template=template,
-            solution=solution,
-            biz_role_id=biz_role_id,
-            session_id=session_id,
-            user_id=session_user_id,
-            mode=mode,
-            base_prompt=(DEFAULT_CHILD_AGENT_BASE_PROMPT if child_agent else
-                         DEFAULT_BASE_PROMPT if registry_allowed else DEFAULT_NO_SKILL_BASE_PROMPT),
-            tools=tools,
-            skills=session_skills,
-            cwd=cwd_display,
-            runtime_home=workspace_context.runtime_home,
-            path_namespace=workspace_context.path_namespace,
-            user_workspace=Path(session_dir),
-            session_skill_root=session_skill_root,
-            session_skill_display_root=session_skill_display_root,
-            compaction_enabled=compaction_enabled,
-            sandbox_ports=sandbox_ports,
-            request_origin=build_access_origin(access_host),
-            headless=headless,
-            is_child_agent=child_agent,
-            loop_name=loop_name,
-            child_skill_layer=child_skill_layer,
-            active_skill_id=active_skill_id,
-            active_skill_aliases=active_skill_aliases,
-            output_schema=output_schema,
-            instruction_config=instruction_config,
-            instruction_inline_sources=instruction_inline_sources,
-        )
-        return prompt
 
     async def _maybe_snapshot_skill_files(
         self,

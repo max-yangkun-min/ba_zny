@@ -321,6 +321,13 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 	if err != nil {
 		return err
 	}
+	// Context queries need the keys of this run, not another worker's environment cache.
+	keys := make([]string, 0, len(env))
+	for key := range env {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	lookup.EnvironmentKeys = &keys
 	// Prepare execution before ownership: a temporary outage must leave the
 	// delivery pending, with no run_end or acknowledgement.
 	ctx = context.WithValue(ctx, planLockKey{}, new(sync.Mutex))

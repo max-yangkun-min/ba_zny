@@ -322,6 +322,8 @@ class EngineModelConfigMixin:
         with self._model_config_lock:
             self._config = config
             self._profile = profile
+            # Shared with runner queries so both loops use the same tracker model.
+            self._plan_progress_profile = plan_progress_profile
             # 运行期换配置（管理员保存 / 嵌入方 apply）后基线同步刷新，
             # 不能永远停留在构造时的值。
             self._env_supports_vision = self._vision_baseline_of(config, profile)

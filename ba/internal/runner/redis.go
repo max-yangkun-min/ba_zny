@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -57,6 +58,7 @@ type RunRequest struct {
 }
 
 type ChatInput struct {
+	supplied               map[string]json.RawMessage
 	Message                json.RawMessage `json:"message,omitempty"`
 	DisplayMessage         json.RawMessage `json:"display_message,omitempty"`
 	ClientRequestID        string          `json:"client_request_id,omitempty"`
@@ -72,6 +74,60 @@ type ChatInput struct {
 	KBNote                 json.RawMessage `json:"kb_note,omitempty"`
 	RoomNote               string          `json:"room_note,omitempty"`
 }
+
+// Preserve explicit empty/null overrides when the runner forwards input to
+// Python. omitempty alone would turn a cleared value into an inherited value.
+func (input *ChatInput) UnmarshalJSON(raw []byte) error {
+	type plain ChatInput
+	var value plain
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return err
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	var original, forwarded map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &original); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(encoded, &forwarded); err != nil {
+		return err
+	}
+	// A frozen RunSpec has additional server-owned fields. Retain presence only
+	// for ChatInput fields omitted by the typed encoding, never those extras.
+	fields := reflect.TypeOf(value)
+	for i := 0; i < fields.NumField(); i++ {
+		name := strings.Split(fields.Field(i).Tag.Get("json"), ",")[0]
+		supplied, exists := original[name]
+		if _, present := forwarded[name]; name != "" && exists && !present {
+			if value.supplied == nil {
+				value.supplied = make(map[string]json.RawMessage)
+			}
+			value.supplied[name] = supplied
+		}
+	}
+	*input = ChatInput(value)
+	return nil
+}
+func (input ChatInput) MarshalJSON() ([]byte, error) {
+	type plain ChatInput
+	raw, err := json.Marshal(plain(input))
+	if err != nil {
+		return nil, err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, err
+	}
+	for name, value := range input.supplied {
+		if _, present := fields[name]; !present {
+			fields[name] = value
+		}
+	}
+	return json.Marshal(fields)
+}
+
 type Command struct {
 	ID      string          `json:"id"`
 	Kind    string          `json:"kind"`

@@ -7,7 +7,7 @@ import json
 import shlex
 import shutil
 import uuid
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 import tempfile
 from typing import Any, cast
@@ -34,34 +34,17 @@ from blade_agent.host.resources.workflow import HARNESS_FILENAME, HARNESS_SOURCE
 from blade_agent.host.llm.client import _reasoning_decision, _resolve_dialect_for
 from blade_agent.host.llm.compat import ReasoningLevel
 from blade_agent.server import deps, service_auth
-from blade_agent.server import headless_validators
+from blade_agent.server import runner_validators
+from blade_agent.server.runner_dispatch import ChatInput
 
 router = APIRouter(prefix="/internal/runner", include_in_schema=False)
-
-
-class ChatInput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    message: Any | None = None
-    display_message: Any | None = None
-    client_request_id: str | None = None
-    model_override: str | None = None
-    thinking_override: bool | None = None
-    reasoning_level_override: str | None = None
-    branch_tip: str | None = None
-    headless: bool = False
-    output_schema: dict[str, Any] | None = None
-    compaction_ratio: float | None = None
-    start_reason: str = "user"
-    app_runtime_note: str | None = None
-    kb_note: dict[str, Any] | None = None
-    room_note: str | None = None
 
 
 class RunLookup(BaseModel):
     session_id: str = Field(min_length=1)
     user_id: str = Field(min_length=1)
     input: ChatInput | None = None
+    environment_keys: list[str] | None = None
 
 
 def _owned_session(engine: Any, lookup: RunLookup) -> Any:
@@ -136,32 +119,32 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
     if message is None:
         raise HTTPException(409, "会话还没有用户消息")
     mode = manager.mode_manager.get_spec(manager.get_mode(lookup.session_id))
-    orchestrator = engine.chat_orchestrator
+    runtime_services = engine.runtime_services
     headless = input.headless
     tool_filter = build_headless_tool_filter(mode.tool_filter) if headless else mode.tool_filter
     tool_registry = build_mode_tool_registry(
-        orchestrator._tool_registry, tool_filter,
+        runtime_services._tool_registry, tool_filter,
         disable_tools=getattr(session, "disable_tools", ()),
     )
     if headless:
         inject_submit_result_tool(tool_registry, input.output_schema)
     solution = engine.get_session_solution(lookup.session_id)
     tool_specs = tool_registry.list_tools()
-    prompt = orchestrator._build_prompt(
+    prompt = runtime_services._build_prompt(
         message=message, template=None, solution=solution,
         session_id=lookup.session_id,
         biz_role_id=getattr(session, "biz_role_id", None), mode=mode,
         session_user_id=lookup.user_id,
-        session_dir=orchestrator._workspace_context(lookup.session_id).host_path,
+        session_dir=runtime_services._workspace_context(lookup.session_id).host_path,
         tools=tool_specs,
         registry_allowed=solution.skill_tools_enabled if solution else True,
         headless=input.headless,
         output_schema=input.output_schema,
-        builtin_skills=(orchestrator._builtin_skills_resolver(lookup.session_id)
-                        if orchestrator._builtin_skills_resolver else orchestrator._builtin_skills),
+        builtin_skills=(runtime_services._builtin_skills_resolver(lookup.session_id)
+                        if runtime_services._builtin_skills_resolver else runtime_services._builtin_skills),
     )
     config = manager.get_session_config(lookup.session_id)
-    model = input.model_override or mode.model_override or config.model or orchestrator._llm.default_model
+    model = input.model_override or mode.model_override or config.model or runtime_services._llm.default_model
     profile = engine.resolve_model_profile(model)
     effective_thinking = (input.thinking_override if input.thinking_override is not None
                           else config.enable_thinking)
@@ -195,7 +178,7 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
         "temperature": profile.temperature,
         "top_p": profile.top_p,
     }
-    plan_profile = getattr(orchestrator, "_plan_progress_profile", None)
+    plan_profile = getattr(runtime_services, "_plan_progress_profile", None)
     plan_provider = None
     if plan_profile is not None:
         plan_compat = _resolve_dialect_for(plan_profile, supports_vision=plan_profile.supports_vision).compat
@@ -219,7 +202,7 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
             "replay_assistant_reasoning_content": plan_compat.replay_assistant_reasoning_content,
         }
     runtime = deps.get_session_runtime_index().get(lookup.session_id)
-    workspace = orchestrator._workspace_context(lookup.session_id)
+    workspace = runtime_services._workspace_context(lookup.session_id)
     tool_schemas = tool_registry.to_llm_schema()
     spec = {
         "session_id": lookup.session_id,
@@ -251,7 +234,7 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
         "artifacts_dir": str(manager.artifacts_dir(lookup.session_id)),
         "artifacts_display": str(manager.artifacts_display_path(lookup.session_id)),
         "plan_progress_provider": plan_provider,
-        "max_turns": orchestrator._resolve_max_turns(mode),
+        "max_turns": runtime_services._resolve_max_turns(mode),
         "headless": input.headless,
         "branch_tip": (input.branch_tip if input.branch_tip is not None
                        else manager.history_store(lookup.session_id).active_branch),
@@ -265,11 +248,11 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
         "reasoning_level_override": input.reasoning_level_override,
         "tool_approval_override": None,
         "output_schema": input.output_schema,
-        "submit_result_validator": headless_validators.load(manager, lookup.session_id) if headless else None,
+        "submit_result_validator": runner_validators.load(engine, lookup.session_id) if headless else None,
         "compaction_ratio": resolve_compaction_ratio(
             input.compaction_ratio,
             session,
-            orchestrator._global_compaction_ratio,
+            runtime_services._global_compaction_ratio,
         ),
         "app_runtime_note": input.app_runtime_note,
         "kb_note": input.kb_note,
@@ -318,9 +301,9 @@ async def _assemble_context(
     loop_name: str, branch_tip: str | None, start_reason: str,
 ) -> tuple[Any, ContextBuilder | None]:
     snapshot = getattr(prompt, "assemble_context", None)
+    runtime_services = await asyncio.to_thread(lambda: engine.runtime_services)
     if snapshot is None:
-        return await engine.chat_orchestrator._complete_prompt_assembly(prompt), None
-    orchestrator = engine.chat_orchestrator
+        return await runtime_services._complete_prompt_assembly(prompt), None
     def read_session_context() -> tuple[Any, Any, Any, Any]:
         history_store = engine.session_manager.history_store(lookup.session_id)
         return (
@@ -364,7 +347,7 @@ async def _assemble_context(
         ),
         getattr(session, "biz_role_id", None),
     )
-    services = orchestrator._build_context_services(
+    services = runtime_services._build_context_services(
         session_id=lookup.session_id,
         user_workspace=snapshot.workspace.host_path,
         user_id=lookup.user_id,
@@ -379,8 +362,12 @@ async def _assemble_context(
         runtime_notes_active=start_reason not in {"ask-user-resume", "parent-continuation"},
         channel_context=channel_context,
     )
+    if loop_name == "root" and lookup.environment_keys is not None:
+        async def run_environment_keys(_ctx: ContextLoadContext) -> list[str]:
+            return ["__FULL_BASELINE__", *sorted(set(lookup.environment_keys or []))]
+        services = replace(services, environment_keys=run_environment_keys)
     if loop_name != "root":
-        memory_store = getattr(orchestrator, "_memory_store", None)
+        memory_store = getattr(runtime_services, "_memory_store", None)
 
         async def child_memory(_ctx: ContextLoadContext) -> Any:
             if memory_store is None:
@@ -413,7 +400,7 @@ async def _assemble_context(
         services=services,
         shared=snapshot.shared,
     )
-    assembly = await orchestrator._complete_prompt_assembly(prompt, load)
+    assembly = await runtime_services._complete_prompt_assembly(prompt, load)
     return assembly, builder
 
 
@@ -442,9 +429,9 @@ async def get_child_spec(
         session = _owned_session(engine, lookup)
         manager = engine.session_manager
         mode = manager.mode_manager.get_spec(manager.get_mode(lookup.session_id))
-        orchestrator = engine.chat_orchestrator
+        runtime_services = engine.runtime_services
         registry = build_mode_tool_registry(
-            orchestrator._tool_registry, mode.tool_filter,
+            runtime_services._tool_registry, mode.tool_filter,
             disable_tools=getattr(session, "disable_tools", ()),
         )
         schemas = registry.to_llm_schema()
@@ -462,7 +449,7 @@ async def get_child_spec(
         active_skill_id = None
         aliases: tuple[str, ...] = ()
         if lookup.skill_id:
-            skill_registry = orchestrator._skill_registry
+            skill_registry = runtime_services._skill_registry
             root = manager.sandbox_skill_root(lookup.session_id)
             meta = next((item for item in skill_registry.get_session_skills(root)
                          if lookup.skill_id in item.aliases()), None) if skill_registry else None
@@ -470,12 +457,12 @@ async def get_child_spec(
                 raise HTTPException(404, f"skill '{lookup.skill_id}' is not available in this solution")
             skill_layer = f"<skill-context>\n{Path(meta.md_path).read_text(encoding='utf-8')}\n</skill-context>"
             active_skill_id, aliases = meta.skill_id, meta.aliases()
-        prompt = orchestrator._build_prompt(
+        prompt = runtime_services._build_prompt(
             message=lookup.prompt, template=None, solution=solution,
             session_id=lookup.session_id,
             biz_role_id=getattr(session, "biz_role_id", None), mode=mode,
             session_user_id=lookup.user_id,
-            session_dir=orchestrator._workspace_context(lookup.session_id).host_path,
+            session_dir=runtime_services._workspace_context(lookup.session_id).host_path,
             tools=tool_specs,
             registry_allowed=solution.skill_tools_enabled if solution else True,
             child_agent=True,
@@ -483,8 +470,8 @@ async def get_child_spec(
             child_skill_layer=skill_layer,
             active_skill_id=active_skill_id,
             active_skill_aliases=aliases,
-            builtin_skills=(orchestrator._builtin_skills_resolver(lookup.session_id)
-                            if orchestrator._builtin_skills_resolver else orchestrator._builtin_skills),
+            builtin_skills=(runtime_services._builtin_skills_resolver(lookup.session_id)
+                            if runtime_services._builtin_skills_resolver else runtime_services._builtin_skills),
         )
         return prompt, tools, tool_names
 
@@ -631,18 +618,18 @@ async def render_system_sections(
         session = _owned_session(engine, lookup)
         manager = engine.session_manager
         mode = manager.mode_manager.get_spec(manager.get_mode(lookup.session_id))
-        orchestrator = engine.chat_orchestrator
+        runtime_services = engine.runtime_services
         solution = engine.get_session_solution(lookup.session_id)
-        prompt = orchestrator._build_prompt(
+        prompt = runtime_services._build_prompt(
             message=lookup.message, template=None, solution=solution,
             session_id=lookup.session_id, biz_role_id=getattr(session, "biz_role_id", None),
             mode=mode, session_user_id=lookup.user_id,
-            session_dir=orchestrator._workspace_context(lookup.session_id).host_path,
+            session_dir=runtime_services._workspace_context(lookup.session_id).host_path,
             tools=[ToolSpec(**item) for item in lookup.tool_specs],
             registry_allowed=solution.skill_tools_enabled if solution else True,
             headless=lookup.headless, output_schema=lookup.output_schema,
-            builtin_skills=(orchestrator._builtin_skills_resolver(lookup.session_id)
-                            if orchestrator._builtin_skills_resolver else orchestrator._builtin_skills),
+            builtin_skills=(runtime_services._builtin_skills_resolver(lookup.session_id)
+                            if runtime_services._builtin_skills_resolver else runtime_services._builtin_skills),
         )
         return prompt.system_prompt
 
@@ -662,9 +649,9 @@ async def get_credential(
         config = manager.get_session_config(lookup.session_id)
         input = _resolve_run_input(engine, lookup)
         model = (input.model_override
-                 or mode.model_override or config.model or engine.chat_orchestrator._llm.default_model)
+                 or mode.model_override or config.model or engine.runtime_services._llm.default_model)
         profile = engine.resolve_model_profile(model)
-        plan_profile = getattr(engine.chat_orchestrator, "_plan_progress_profile", None)
+        plan_profile = getattr(engine.runtime_services, "_plan_progress_profile", None)
         env = deps.compose_blade_cli_env(lookup.user_id, session_id=lookup.session_id)
         return {
             "llm_api_key": profile.api_key,
@@ -692,7 +679,7 @@ async def resolve_tool_env(
 ) -> dict[str, dict[str, str]]:
     def read() -> dict[str, dict[str, str]]:
         _owned_session(engine, lookup)
-        resolver = getattr(engine.chat_orchestrator, "_env_resolver", None)
+        resolver = getattr(engine.runtime_services, "_env_resolver", None)
         env = (resolver(lookup.session_id, None, runtime_env=lookup.runtime_env) if callable(resolver)
                else deps.compose_blade_cli_env(lookup.user_id, session_id=lookup.session_id))
         return {"env": {str(key): str(value) for key, value in cast(dict[str, str], env).items()}}
@@ -717,7 +704,7 @@ async def call_platform_tool(
         manager = engine.session_manager
         mode = manager.mode_manager.get_spec(manager.get_mode(payload.session_id))
         return build_mode_tool_registry(
-            engine.chat_orchestrator._tool_registry, mode.tool_filter,
+            engine.runtime_services._tool_registry, mode.tool_filter,
             disable_tools=getattr(session, "disable_tools", ()),
         )
 
@@ -731,15 +718,15 @@ async def call_platform_tool(
     local = payload.name.rsplit(":", 1)[-1]
     if local in {"Bash", "BgBash", "Read", "Write", "Edit", "Ls", "Grep"}:
         raise HTTPException(400, "工具必须由执行环境处理")
-    orchestrator = engine.chat_orchestrator
-    workspace = await asyncio.to_thread(orchestrator._workspace_context, payload.session_id)
+    runtime_services = await asyncio.to_thread(lambda: engine.runtime_services)
+    workspace = await asyncio.to_thread(runtime_services._workspace_context, payload.session_id)
     context = ToolCallContext(
         session_id=payload.session_id, loop_name=payload.loop_name, cwd=workspace.tool_cwd,
         workspace_root=str(workspace.host_path), runtime_home=workspace.runtime_home,
         path_namespace=workspace.path_namespace, tool_call_id=payload.tool_call_id,
     )
     if local == "CD":
-        result = await orchestrator._tool_registry.call_tool_for_runner(
+        result = await runtime_services._tool_registry.call_tool_for_runner(
             payload.name, payload.arguments, context=context,
         )
         change = (result.metadata or {}).get("workspace_change")
@@ -771,7 +758,7 @@ async def enrich_bash_result(
 ) -> dict[str, Any]:
     await asyncio.to_thread(_owned_session, engine, request)
     workspace = await asyncio.to_thread(
-        engine.chat_orchestrator._workspace_context, request.session_id,
+        lambda: engine.runtime_services._workspace_context(request.session_id),
     )
     context = ToolCallContext(
         session_id=request.session_id,
@@ -806,10 +793,14 @@ async def validate_submit_result(
         error = _validate_arguments(payload.arguments, schema)
         if error or str(payload.arguments.get("err_msg") or "").strip():
             return error
-        descriptor = headless_validators.load(engine.session_manager, payload.session_id)
-        return headless_validators.validate(payload.arguments, descriptor) if descriptor else None
+        return None
 
-    return {"error": await asyncio.to_thread(check)}
+    error = await asyncio.to_thread(check)
+    if error or str(payload.arguments.get("err_msg") or "").strip():
+        return {"error": error}
+    return {"error": await runner_validators.validate(
+        engine, payload.session_id, payload.user_id, payload.arguments,
+    )}
 
 
 @router.post("/hook-configs")

@@ -384,6 +384,7 @@ class EngineSessionStateMixin:
         self._env_resolver = resolver
 
     def set_environment_context_resolver(self, resolver: Callable[[str], Sequence[str]] | None) -> None:
+        self._environment_context_resolver = resolver
         self._chat_orchestrator.set_environment_context_resolver(resolver)
 
     def set_environment_context_reset(self, reset: Callable[[str], None] | None) -> None:

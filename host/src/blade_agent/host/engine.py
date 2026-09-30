@@ -182,6 +182,8 @@ class Engine(
         )
         self._workspace = Path(workspace_path).resolve()
         self._config = config
+        # Plan-progress model; apply_model_configs replaces it with the resolved one.
+        self._plan_progress_profile = config.fast_profile()
         self._user_profile_provider = user_profile_provider
         self._user_profile_subject_resolver: Callable[[str], str | None] | None = None
         # 管理员配的沙盒资源上限。刻意不放进 _config：保存模型配置会整体替换 _config，
@@ -452,7 +454,7 @@ class Engine(
             default_max_turns=config.max_turns,
             context_window=profile.context_window,
             event_handler=event_handler,
-            plan_progress_profile=config.fast_profile(),
+            plan_progress_profile=self._plan_progress_profile,
             profile=profile,
             model_profile_resolver=self.resolve_model_profile,
             background_task_drainer=self._build_background_task_drainer(),
@@ -625,6 +627,11 @@ class Engine(
     @property
     def memory_service(self) -> MemoryService | None:
         return self._memory_service
+
+    @property
+    def runtime_services(self) -> Any:
+        from .orchestrator.runtime_services import RuntimeQueryServices
+        return RuntimeQueryServices(self)
 
     @property
     def chat_orchestrator(self) -> ChatOrchestrator:
