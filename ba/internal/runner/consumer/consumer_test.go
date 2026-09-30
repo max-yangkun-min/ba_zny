@@ -222,7 +222,9 @@ func TestConsumerReceivesLiveNotification(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- c.Run(ctx, r) }()
-	deadline := time.Now().Add(time.Second)
+	// Bounded polling: Run reconciles before subscribing, which is slow on a
+	// loaded CI machine. The loop still returns as soon as the state appears.
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		counts, err := client.PubSubNumSub(context.Background(), "runner:events").Result()
 		if err == nil && counts["runner:events"] > 0 {

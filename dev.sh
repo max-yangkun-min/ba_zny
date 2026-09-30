@@ -24,9 +24,15 @@ require_port_free() {  # require_port_free <port> <用途>
     exit 1
   fi
 }
-require_port_free 8020 "Go 网关"
-require_port_free 18020 "后端 uvicorn"
+# 与 start_server.sh 使用同一组端口变量
+PUBLIC_PORT="${BLADE_AGENT_PORT:-8020}"
+INTERNAL_PORT="${BLADE_AGENT_INTERNAL_PORT:-18020}"
+require_port_free "$PUBLIC_PORT" "Go 网关"
+require_port_free "$INTERNAL_PORT" "后端 uvicorn"
 require_port_free 18021 "Go MCP 内部接口"
+require_port_free 16379 "runner Redis"
+require_port_free 18122 "runner 健康检查"
+require_port_free 18123 "runner pprof"
 require_port_free 5927 "前端 vite dev server"
 
 # ── 沙盒镜像（同 start_server.sh；否则默认 :latest 镜像不存在会启动失败） ──
@@ -69,12 +75,11 @@ fi
 
 # ── 清理：只杀本脚本启动的进程树（负 PID = 整个进程组） ──
 BACKEND_PID=""
-GO_PID=""
 FRONTEND_PID=""
 cleanup() {
   echo ""
   echo "stopping..."
-  for _pid in ${BACKEND_PID:-} ${GO_PID:-} ${FRONTEND_PID:-}; do
+  for _pid in ${BACKEND_PID:-} ${FRONTEND_PID:-}; do
     kill -- -"$_pid" 2>/dev/null || kill "$_pid" 2>/dev/null || true
   done
   wait 2>/dev/null || true
@@ -85,12 +90,6 @@ trap cleanup EXIT
 echo "==> uv sync"
 uv sync
 
-# ── CLI 构建（如果存在） ──
-if [ -d builtin/clis/blade-cli ]; then
-  echo "==> build CLI"
-  make -C builtin/clis/blade-cli build-all
-fi
-
 # ── 前端依赖 + 构建 workspace 包 ──
 echo "==> pnpm install"
 (cd web && pnpm install)
@@ -99,18 +98,15 @@ echo "==> build @blade-hq/agent-kit"
 (cd web && pnpm --filter @blade-hq/agent-kit build)
 
 # ── 启动后端（后台） ──
-echo "==> starting backend on :18020"
-uv run uvicorn blade_agent.server.app:create_app --factory --host 127.0.0.1 --port 18020 &
+echo "==> starting backend, Redis and runner"
+./start_server.sh &
 BACKEND_PID=$!
 
-echo "==> starting Go gateway on :8020"
-go run ./ba/cmd/ba serve --listen 0.0.0.0:8020 --internal-listen 127.0.0.1:18021 --dev-fallback http://127.0.0.1:18020 &
-GO_PID=$!
-
+# 等待包含 start_server.sh 里的 CLI 构建与 Redis 镜像拉取；进程退出才算失败。
 echo "==> waiting for backend to be ready..."
 BACKEND_READY=0
-for i in $(seq 1 60); do
-  if curl --noproxy localhost -sf http://localhost:8020/api/health > /dev/null 2>&1; then
+for i in $(seq 1 600); do
+  if curl --noproxy localhost -sf http://localhost:$PUBLIC_PORT/api/health > /dev/null 2>&1; then
     echo "==> backend ready"
     BACKEND_READY=1
     break
@@ -122,30 +118,28 @@ for i in $(seq 1 60); do
   sleep 1
 done
 if [ "$BACKEND_READY" != "1" ]; then
-  echo "ERROR: backend 60s 内未就绪（进程活着但 /api/health 不通），不再继续起前端"
+  echo "ERROR: backend 10 分钟内未就绪（进程活着但 /api/health 不通），不再继续起前端"
   exit 1
 fi
 
 # ── 启动前端 dev server（后台） ──
 echo "==> starting frontend on :5927"
-(cd web/apps/web && pnpm dev) &
+(cd web/apps/web && VITE_BACKEND_URL="${VITE_BACKEND_URL:-http://localhost:$PUBLIC_PORT}" pnpm dev) &
 FRONTEND_PID=$!
 
 echo ""
-echo "✓ backend:  http://localhost:8020"
+echo "✓ backend:  http://localhost:$PUBLIC_PORT"
 echo "✓ frontend: http://localhost:5927  (use this for development)"
 echo "  press Ctrl-C to stop both"
 echo ""
 
 # 任一进程先退出即结束整个脚本（EXIT trap 回收幸存者），不留半残的栈。
 # 不用 `wait -n`：macOS 自带 bash 3.2 不支持；Ctrl-C 由 SIGINT 中断 sleep → trap 清理。
-while kill -0 "$BACKEND_PID" 2>/dev/null && kill -0 "$GO_PID" 2>/dev/null && kill -0 "$FRONTEND_PID" 2>/dev/null; do
+while kill -0 "$BACKEND_PID" 2>/dev/null && kill -0 "$FRONTEND_PID" 2>/dev/null; do
   sleep 2
 done
 if ! kill -0 "$BACKEND_PID" 2>/dev/null; then
     echo "ERROR: backend 已退出，回收前端后结束"
-elif ! kill -0 "$GO_PID" 2>/dev/null; then
-    echo "ERROR: Go 网关已退出，回收其余进程后结束"
 else
   echo "ERROR: frontend 已退出，回收后端后结束"
 fi

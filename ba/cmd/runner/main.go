@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/blade-hq/blade-agent/ba/internal/config"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/loop"
@@ -34,15 +35,26 @@ func main() {
 }
 
 func run() error {
-	workspace := flag.String("workspace", "", "shared workspace path")
-	redisURL := flag.String("redis-url", "", "internal Redis URL")
+	workspace := flag.String("workspace", "", "shared workspace path (default: same WORKSPACE_PATH resolution as the gateway)")
+	redisURL := flag.String("redis-url", os.Getenv("BLADE_RUNNER_REDIS_URL"), "internal Redis URL")
 	serverURL := flag.String("server-url", "", "internal server URL")
-	listen := flag.String("listen", "127.0.0.1:18022", "internal metrics and health address")
-	pprofListen := flag.String("pprof-listen", "127.0.0.1:18023", "internal pprof address")
+	listen := flag.String("listen", "127.0.0.1:18122", "internal metrics and health address")
+	pprofListen := flag.String("pprof-listen", "127.0.0.1:18123", "internal pprof address")
 	userLimit := flag.Int("user-limit", 4, "maximum concurrent sessions per user")
 	flag.Parse()
-	if *workspace == "" || *redisURL == "" || *serverURL == "" || *userLimit < 1 {
-		return fmt.Errorf("--workspace, --redis-url, --server-url, and positive --user-limit are required")
+	if *workspace == "" {
+		cfg, err := config.Load()
+		if err != nil {
+			return err
+		}
+		*workspace = cfg.Workspace
+	}
+	if *redisURL == "" || *serverURL == "" || *userLimit < 1 {
+		return fmt.Errorf("--redis-url, --server-url, and positive --user-limit are required")
+	}
+	// The runner may start before the server has created a fresh workspace.
+	if err := os.MkdirAll(*workspace, 0o755); err != nil {
+		return err
 	}
 	key, err := serviceauth.LoadOrCreate(*workspace)
 	if err != nil {

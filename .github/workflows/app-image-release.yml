@@ -526,6 +526,33 @@ jobs:
             GOLANG_IMAGE=golang:1.24-alpine
             SOURCE_DATE_EPOCH=1704067200
 
+      # Maintenance releases from tags older than the runner have no runner
+      # Dockerfile; skip the runner image instead of failing the release.
+      - name: Check runner support
+        id: runner
+        run: |
+          if [ -f cicd/Dockerfile.runner ]; then echo "enabled=true" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Build and push runner image
+        if: steps.runner.outputs.enabled == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: cicd/Dockerfile.runner
+          secret-files: |
+            "blade_oauth_ssh_key=${{ runner.temp }}/secrets/blade_oauth_ssh_key"
+          platforms: ${{ matrix.platform }}
+          push: true
+          tags: |
+            ${{ env.ALIYUN_REGISTRY }}/${{ env.ALIYUN_NAMESPACE }}/blade-agent-runner:${{ needs.prepare.outputs.release_tag }}-${{ matrix.arch }}
+            ${{ env.GHCR_REGISTRY }}/${{ env.GHCR_NAMESPACE }}/blade-agent-runner:${{ needs.prepare.outputs.release_tag }}-${{ matrix.arch }}
+          labels: |
+            org.opencontainers.image.version=${{ needs.prepare.outputs.release_tag }}
+            org.opencontainers.image.revision=${{ steps.source.outputs.sha }}
+          provenance: false
+          build-args: |
+            GOLANG_IMAGE=golang:1.24-alpine
+
   publish-manifest:
     needs:
       - prepare
@@ -536,6 +563,19 @@ jobs:
       packages: write
     steps:
       - uses: docker/setup-buildx-action@v3
+
+      # Runner support is decided by the release source, not by registry lookups,
+      # so a registry error fails the release instead of skipping the runner.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.source_ref }}
+          sparse-checkout: cicd
+          sparse-checkout-cone-mode: false
+
+      - name: Check runner support
+        id: runner
+        run: |
+          if [ -f cicd/Dockerfile.runner ]; then echo "enabled=true" >> "$GITHUB_OUTPUT"; fi
 
       - name: Login to Aliyun registry
         shell: bash
@@ -584,6 +624,20 @@ jobs:
             -t "${IMAGE}:${RELEASE_TAG}" \
             "${IMAGE}:${RELEASE_TAG}-amd64" \
             "${IMAGE}:${RELEASE_TAG}-arm64"
+
+      - name: Publish runner multi-arch manifests
+        if: steps.runner.outputs.enabled == 'true'
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+        run: |
+          for image in \
+            "${ALIYUN_REGISTRY}/${ALIYUN_NAMESPACE}/blade-agent-runner" \
+            "${GHCR_REGISTRY}/${GHCR_NAMESPACE}/blade-agent-runner"; do
+            docker buildx imagetools create \
+              -t "${image}:${RELEASE_TAG}" \
+              "${image}:${RELEASE_TAG}-amd64" \
+              "${image}:${RELEASE_TAG}-arm64"
+          done
 
   publish-packages:
     needs:

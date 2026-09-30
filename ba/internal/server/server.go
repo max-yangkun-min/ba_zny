@@ -784,7 +784,7 @@ func Run(args []string) error {
 	listen := fs.String("listen", "127.0.0.1:18021", "listen address")
 	internalListen := fs.String("internal-listen", "", "optional loopback MCP bridge address")
 	fallbackURL := fs.String("dev-fallback", "", "development-only upstream URL")
-	runnerMetricsURL := fs.String("runner-metrics-url", "", "optional internal runner /metrics URL")
+	runnerMetricsURL := fs.String("runner-metrics-url", "", "optional comma-separated internal runner /metrics URLs")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -822,8 +822,10 @@ func Run(args []string) error {
 	// own registry, so a multi-worker deployment that only queried
 	// internalPort would silently report a fraction of its traffic.
 	pythonMetricsURLs := metrics.WorkerMetricsURLs("127.0.0.1", pythonPort, metrics.PythonWorkerCount())
-	if *runnerMetricsURL != "" {
-		pythonMetricsURLs = append(pythonMetricsURLs, *runnerMetricsURL)
+	for _, url := range strings.Split(*runnerMetricsURL, ",") {
+		if url = strings.TrimSpace(url); url != "" {
+			pythonMetricsURLs = append(pythonMetricsURLs, url)
+		}
 	}
 	// In local development the fallback may point at a non-default Python
 	// address.  Authentication must be delegated to that same upstream;

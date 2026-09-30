@@ -553,6 +553,10 @@ def test_start_server_forwards_signal_to_wrapper_descendants(
     state_dir = tmp_path / "state"
     state_dir.mkdir()
     _write_executable(bin_dir / "make", "#!/usr/bin/env bash\nexit 0\n")
+    # Keep the test offline: the local Redis container is faked as ready.
+    _write_executable(
+        bin_dir / "docker", '#!/usr/bin/env bash\n[ "$1" = exec ] && echo PONG\nexit 0\n'
+    )
     wrapper = """#!/usr/bin/env bash
 name=$(basename "$0")
 (

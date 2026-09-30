@@ -226,7 +226,11 @@ for ((i = 0; i < python_workers; i++)); do
 done
 
 echo "blade-agent entrypoint: starting Go service on 127.0.0.1:18021" >&2
-ba serve --listen 127.0.0.1:18021 &
+runner_metrics_args=()
+if [[ -n "${BLADE_RUNNER_METRICS_URLS:-}" ]]; then
+    runner_metrics_args=(--runner-metrics-url "$BLADE_RUNNER_METRICS_URLS")
+fi
+ba serve --listen 127.0.0.1:18021 "${runner_metrics_args[@]}" &
 go_pid=$!
 
 # 等所有 uvicorn 真的接受连接再放 nginx 进来。否则启动窗口里 nginx 会把

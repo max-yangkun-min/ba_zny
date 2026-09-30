@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -70,10 +71,24 @@ func NewPythonCollector(urls ...string) *PythonCollector {
 // A worker that fails is skipped rather than failing the scrape: the metrics
 // endpoint must keep reporting the workers that are healthy, and the
 // metrics_merge_total series records which workers were missed.
+// fetchAll scrapes every upstream concurrently, so an unreachable one (for
+// example the idle runner slot) costs one timeout rather than adding up.
 func (c *PythonCollector) fetchAll(ctx context.Context) []string {
-	bodies := make([]string, 0, len(c.urls))
-	for _, url := range c.urls {
-		if body, ok := c.fetch(ctx, url); ok {
+	results := make([]string, len(c.urls))
+	var wg sync.WaitGroup
+	for i, url := range c.urls {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if body, ok := c.fetch(ctx, url); ok {
+				results[i] = body
+			}
+		}()
+	}
+	wg.Wait()
+	bodies := make([]string, 0, len(results))
+	for _, body := range results {
+		if body != "" {
 			bodies = append(bodies, body)
 		}
 	}
