@@ -67,6 +67,7 @@ class SessionSubscribe(BaseModel):
     mode: str = "full"
     event_format: Literal["raw"] = "raw"
     after_sequence: int = Field(default=0, ge=0)
+    after_log_seq: int | None = Field(default=None, ge=0)
     resume: bool = False
 
 
@@ -251,6 +252,9 @@ class RawWireEvent(_AllowExtraModel):
     type: str
     payload: dict[str, Any]
     stream_sequence: int | None = None
+    log_seq: int | None = None
+    step_log_seq: int | None = None
+    delta_seq: int | None = None
 
 
 class TurnEvents(BaseModel):

@@ -34,6 +34,9 @@ function backgroundTaskStatus(payload: Record<string, unknown>): "done" | "error
 }
 
 export interface RawEvent {
+  log_seq?: number
+  step_log_seq?: number
+  delta_seq?: number
   type: string
   payload: Record<string, unknown>
 }

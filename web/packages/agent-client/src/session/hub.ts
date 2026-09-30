@@ -1,3 +1,5 @@
+import { completedBackgroundTask, type BackgroundTaskEvent } from "./background"
+import { LogCursor } from "./log-cursor"
 import type { BladeClient } from "../blade-client"
 import type { PatchEnvelope, TurnProjection } from "../schemas/projection"
 import { AuthBusyReconnect } from "../shared/auth-busy"
@@ -5,38 +7,6 @@ import { acknowledgeTurnEvents, type RawEvent } from "../shared/projection"
 import { AgentSession, type ChatEndPayload, type SessionDetailSnapshot, type SessionRuntime } from "./agent-session"
 import { Emitter } from "./events"
 import type { ConnectionStatus } from "./state"
-
-const BACKGROUND_STATUSES = [
-  "starting",
-  "running",
-  "cancelling",
-  "succeeded",
-  "failed",
-  "cancelled",
-  "lost",
-] as const
-
-type BackgroundStatus = (typeof BACKGROUND_STATUSES)[number]
-
-/** Keep an unknown status honest instead of guessing success. */
-function normalizeBackgroundStatus(value: unknown): BackgroundStatus {
-  return (BACKGROUND_STATUSES as readonly string[]).includes(value as string)
-    ? (value as BackgroundStatus)
-    : "running"
-}
-
-type BackgroundTaskEvent = {
-  id?: string
-  task_id?: string
-  command?: string
-  description?: string
-  status?: string
-  failure_reason?: string | null
-  exit_code?: number | null
-  elapsed_seconds?: number
-  output_lines_count?: number
-  output_preview?: string[]
-}
 
 /**
  * Hub 级事件：服务端推送的会话运行状态，**不论这个会话有没有 AgentSession 实例**都会触发
@@ -100,6 +70,7 @@ export class SessionHub {
   private streamTokens: boolean | null = null
   /** 状态订阅（mode: "status"）的持有计数。 */
   private readonly statusWatchCounts = new Map<string, number>()
+  private readonly statusLogCursors = new Map<string, LogCursor>()
   /** 启动连接门控：扣住期间只登记「需要连接」，放开后连一次。 */
   private connectionHeld = false
   private connectDeferred = false
@@ -161,6 +132,7 @@ export class SessionHub {
         return
       }
       this.statusWatchCounts.delete(sessionId)
+      this.statusLogCursors.delete(sessionId)
       if (!this.sessions.has(sessionId)) {
         // biome-ignore lint/suspicious/noExplicitAny: session:unsubscribe 是后端自定义事件
         ;(this.client.socket() as any).emit("session:unsubscribe", { session_id: sessionId })
@@ -300,8 +272,9 @@ export class SessionHub {
   disposeAll(): void {
     this.authBusyReconnect.cancel()
     this.bootstrapPending.clear()
-    // 状态订阅同样属于旧身份
+    // 状态订阅与其续传游标同样属于旧身份
     this.statusWatchCounts.clear()
+    this.statusLogCursors.clear()
     for (const session of [...this.sessions.values()]) {
       // 换身份后旧会话一律作废，不看还有几方持有
       this.forceRelease(session)
@@ -382,19 +355,34 @@ export class SessionHub {
     ;(this.client.socket() as any).emit("session:unsubscribe", { session_id: session.sessionId })
     // 退订会离开这个会话的所有房间（含状态房间）；仍有状态订阅时补回来。
     if (this.statusWatchCounts.has(session.sessionId)) this.emitStatusSubscribe([session.sessionId])
+    else this.statusLogCursors.delete(session.sessionId)
     return true
+  }
+
+  private statusCursor(sessionId: string): LogCursor {
+    let cursor = this.statusLogCursors.get(sessionId)
+    if (!cursor) {
+      cursor = new LogCursor()
+      this.statusLogCursors.set(sessionId, cursor)
+    }
+    return cursor
   }
 
   private emitStatusSubscribe(sessionIds: string[]): void {
     if (sessionIds.length === 0) return
     // biome-ignore lint/suspicious/noExplicitAny: 后端自定义事件
     const socket = this.client.socket() as any
+    const payload = (sessionId: string) => ({
+      session_id: sessionId,
+      mode: "status",
+      ...this.statusCursor(sessionId).subscription(),
+    })
     if (sessionIds.length === 1) {
-      socket.emit("session:subscribe", { session_id: sessionIds[0], mode: "status" })
+      socket.emit("session:subscribe", payload(sessionIds[0]!))
       return
     }
     socket.emit("session:subscribe_batch", {
-      sessions: sessionIds.map((sessionId) => ({ session_id: sessionId, mode: "status" })),
+      sessions: sessionIds.map(payload),
     })
   }
 
@@ -511,6 +499,23 @@ export class SessionHub {
         acknowledge?: () => void,
       ) => {
         acknowledgeTurnEvents(acknowledge)
+        if (data.session_id && (this.statusWatchCounts.has(data.session_id) || this.sessions.has(data.session_id)) &&
+          data.events?.some((event) => event.type === "log:record")) {
+          const delivery = this.statusCursor(data.session_id).consume(data.events ?? [])
+          for (const event of delivery.events) {
+            if (event.type === "chat:start") {
+              this.hubEmitter.emit("runStarted", { sessionId: data.session_id })
+            } else if (event.type === "chat:end") {
+              this.hubEmitter.emit("runEnded", {
+                sessionId: data.session_id,
+                status: typeof event.payload.status === "string" ? event.payload.status : undefined,
+                queued: false,
+                replayed: data.replayed === true,
+                ...(typeof event.payload.chat_run_id === "string" ? { chatRunId: event.payload.chat_run_id } : {}),
+              })
+            }
+          }
+        }
         for (const session of this.route(data.session_id)) {
           session._handleTurnEvents(data.events ?? [], data.replayed === true)
         }
@@ -644,33 +649,8 @@ export class SessionHub {
       (data: { tasks?: BackgroundTaskEvent[]; session_id?: string }) => {
         for (const session of this.route(data.session_id)) {
           for (const task of data.tasks ?? []) {
-            const taskId =
-              typeof task.id === "string"
-                ? task.id
-                : typeof task.task_id === "string"
-                  ? task.task_id
-                  : ""
-            if (!taskId) continue
-            session._handleBackgroundTask({
-              id: taskId,
-              command: typeof task.command === "string" ? task.command : "",
-              description: typeof task.description === "string" ? task.description : undefined,
-              // Pass the server's status through unchanged. Collapsing it here
-              // made subscribers see a successful-looking "done" for tasks the
-              // REST API correctly reported as cancelled or lost.
-              status: normalizeBackgroundStatus(task.status),
-              failureReason:
-                typeof task.failure_reason === "string" ? task.failure_reason : undefined,
-              exitCode:
-                typeof task.exit_code === "number" || task.exit_code === null
-                  ? task.exit_code
-                  : undefined,
-              elapsedSeconds: typeof task.elapsed_seconds === "number" ? task.elapsed_seconds : 0,
-              output:
-                Array.isArray(task.output_preview) && task.output_preview.length > 0
-                  ? task.output_preview.join("\n")
-                  : undefined,
-            })
+            const completed = completedBackgroundTask(task)
+            if (completed) session._handleBackgroundTask(completed)
           }
         }
       },
