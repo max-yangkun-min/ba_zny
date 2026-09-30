@@ -156,6 +156,18 @@ func applyHistoryWrite(ctx context.Context, w *sessions.Writer, command Command)
 }
 
 func writeTargetPresent(entries []sessions.Entry, write HistoryWrite) bool {
+	if write.TargetID != "" {
+		found := false
+		for _, entry := range entries {
+			if entry.ID == write.TargetID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
 	if write.RunID != "" {
 		found := false
 		for _, entry := range entries {

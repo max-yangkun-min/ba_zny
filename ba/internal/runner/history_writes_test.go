@@ -155,3 +155,68 @@ func TestHistoryWriteKindsDirectAndOwnedMatch(t *testing.T) {
 		})
 	}
 }
+
+func TestHistoryCommandAdvancesOwnedRunParent(t *testing.T) {
+	ctx := context.Background()
+	queue, done := redisFixture(t)
+	defer done()
+	workspace, _ := historyFixture(t)
+	service := HistoryWrites{Workspace: workspace, Queue: queue}
+	writer, err := service.Open(ctx, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	if _, err := writer.Append(ctx, sessions.Entry{Kind: "message", ID: "old"}); err != nil {
+		t.Fatal(err)
+	}
+	tip := "old"
+	if _, err := service.Submit(ctx, "s1", "mode", "AppendRecord", HistoryWrite{BranchTip: &tip, Record: sessions.Entry{Kind: "mode_change", ID: "mode"}}); err != nil {
+		t.Fatal(err)
+	}
+	handle := &RunHandle{writer: writer, lease: Lease{Redis: queue, SessionID: "s1"}}
+	written, stopped, err := handle.DrainRunCommands(ctx, "r", "old", false)
+	if err != nil || stopped || len(written) != 1 || written[0].ID != "mode" {
+		t.Fatalf("written=%+v stopped=%v err=%v", written, stopped, err)
+	}
+	if written[0].ParentID != "old" {
+		t.Fatalf("wrong parent: %+v", written[0])
+	}
+	if _, err := writer.Append(ctx, sessions.Entry{Kind: "message", ID: "next", ParentID: written[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	history, _ := writer.Entries()
+	active := sessions.HistoryFromEntries(history).ActiveBranchEntries()
+	if len(active) != 3 || active[1].Kind != "mode_change" {
+		t.Fatalf("mode fell off branch: %+v", active)
+	}
+}
+
+func TestQueuedTruncateMissingTargetIsAcknowledged(t *testing.T) {
+	ctx := context.Background()
+	queue, done := redisFixture(t)
+	defer done()
+	workspace, _ := historyFixture(t)
+	service := HistoryWrites{Workspace: workspace, Queue: queue}
+	writer, err := service.Open(ctx, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Submit(ctx, "s1", "missing", "Truncate", HistoryWrite{TargetID: "missing"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.DrainIdle(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := queue.readCommands(ctx, "s1")
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("pending=%+v err=%v", pending, err)
+	}
+	history, err := sessions.ReadRootHistoryAt(workspace, "s1")
+	if err != nil || len(history.Entries) != 1 || history.Entries[0].Kind != "history_write_result" {
+		t.Fatalf("history=%+v err=%v", history, err)
+	}
+}

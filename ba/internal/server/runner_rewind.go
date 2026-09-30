@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
@@ -23,8 +24,11 @@ func RewindRunnerSession(ctx context.Context, workspace string, queue runner.Red
 	id := "rewind-" + hex.EncodeToString(nonce[:])
 	writes := runner.HistoryWrites{Workspace: workspace, Queue: queue}
 	entry, err := writes.Submit(ctx, sessionID, id, "Truncate", runner.HistoryWrite{TargetID: targetID})
-	if err != nil || entry.Kind != "" {
+	if err != nil {
 		return entry, err
+	}
+	if entry.Kind != "" {
+		return rewindWriteResult(entry)
 	}
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
@@ -40,7 +44,7 @@ func RewindRunnerSession(ctx context.Context, workspace string, queue runner.Red
 			var commandID string
 			_ = json.Unmarshal(entry.Extra["command_id"], &commandID)
 			if commandID == id {
-				return entry, nil
+				return rewindWriteResult(entry)
 			}
 		}
 		select {
@@ -49,4 +53,11 @@ func RewindRunnerSession(ctx context.Context, workspace string, queue runner.Red
 		case <-ticker.C:
 		}
 	}
+}
+
+func rewindWriteResult(entry sessions.Entry) (sessions.Entry, error) {
+	if entry.Kind != "truncate" {
+		return entry, errors.New("rewind target is no longer available")
+	}
+	return entry, nil
 }

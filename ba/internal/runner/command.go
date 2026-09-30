@@ -53,11 +53,23 @@ func (h *RunHandle) DrainRunCommands(ctx context.Context, runID, parentID string
 			if err != nil {
 				return written, stopped, err
 			}
+			if entry.Kind == "truncate" || entry.Kind == "rewind_marker" {
+				stopped = true
+			}
+			if entry.ID != "" && entry.ID != parentID && !sessions.IsDetachedAnnotation(entry.Kind) {
+				current, err := h.writer.Entries()
+				if err != nil {
+					return written, stopped, err
+				}
+				if sessions.HistoryFromEntries(current).ActiveBranch == entry.ID {
+					written = append(written, entry)
+					parentID = entry.ID
+				}
+			}
 			if err := h.lease.Redis.AckCommand(ctx, h.lease.SessionID, pending.ID); err != nil {
 				return written, stopped, err
 			}
-			if entry.Kind == "truncate" {
-				stopped = true
+			if stopped {
 				break
 			}
 			continue
