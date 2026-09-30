@@ -139,8 +139,12 @@ func TestHandoffRestoresSameRunAndFrozenConfig(t *testing.T) {
 				}
 			}
 			claim := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "r1", Kind: "start", RuntimeEnv: encrypted, Input: &runner.ChatInput{Message: json.RawMessage(`"start"`)}})
+			startsBefore := chatStartsBySource(t)["ui"]
 			if err := engine.Run(context.Background(), claim); err != nil {
 				t.Fatal(err)
+			}
+			if got := chatStartsBySource(t)["ui"]; got != startsBefore+1 {
+				t.Fatalf("initial run started metric=%v, want %v", got, startsBefore+1)
 			}
 			if phase == "file-checkpoints" && server.fileSnapshots != 1 {
 				t.Fatal("handoff took an end snapshot")
@@ -319,6 +323,9 @@ func TestHandoffRestoresSameRunAndFrozenConfig(t *testing.T) {
 			}
 			if model.calls != 2 || server.credentials != 5 {
 				t.Fatal("duplicate resumed")
+			}
+			if got := chatStartsBySource(t)["ui"]; got != startsBefore+1 {
+				t.Fatalf("handoff/resume duplicated started metric: %v, want %v", got, startsBefore+1)
 			}
 		})
 	}

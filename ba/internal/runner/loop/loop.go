@@ -511,7 +511,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		activeHandle.WatchStop(watchCtx, claim.Request.RunID, compacting.Load, func() { stopRequested.Store(true); cancelWork() })
 	}()
 	runStarted := time.Now()
-	observability.RunStart()
+	observability.RunStart(spec.Headless, resuming)
 	defer func() {
 		status := runStatus
 		if runErr != nil && headless {

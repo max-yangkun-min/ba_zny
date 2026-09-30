@@ -26,7 +26,7 @@ func TestRunnerOwnsChatAndStreamMetricFamilies(t *testing.T) {
 		return 0
 	}
 	started, ended, chars, events := counter("blade_agent_chat_started_total"), counter("blade_agent_chat_completed_total"), counter("blade_agent_llm_delta_chars_total"), counter("blade_agent_llm_delta_events_total")
-	RunStart()
+	RunStart(false, false)
 	LLMDelta(5)
 	Stage("build_prompt", time.Millisecond)
 	FirstDelta(time.Millisecond)
@@ -44,5 +44,37 @@ func TestRunnerOwnsChatAndStreamMetricFamilies(t *testing.T) {
 	}
 	if strings.Contains(body, "blade_agent_native_") || strings.Contains(body, "blade_agent_server_") {
 		t.Fatal("runner must not duplicate Python native/server metric families")
+	}
+}
+
+func TestResumeRestoresActiveGaugesWithoutCountingAnotherStart(t *testing.T) {
+	values := func() map[string]float64 {
+		t.Helper()
+		families, err := Registry.Gather()
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := map[string]float64{}
+		for _, family := range families {
+			for _, metric := range family.Metric {
+				result[family.GetName()] += metric.GetGauge().GetValue() + metric.GetCounter().GetValue()
+			}
+		}
+		return result
+	}
+	for _, headless := range []bool{false, true} {
+		before := values()
+		RunStart(headless, true)
+		during := values()
+		RunEnd("completed", time.Millisecond)
+		after := values()
+		if during["blade_agent_chat_started_total"] != before["blade_agent_chat_started_total"] {
+			t.Fatal("resume counted as a new logical run")
+		}
+		for _, name := range []string{"blade_agent_chat_active", "blade_agent_runner_sessions"} {
+			if during[name] != before[name]+1 || after[name] != before[name] {
+				t.Fatalf("resume gauge %s: before=%v active=%v after=%v", name, before[name], during[name], after[name])
+			}
+		}
 	}
 }

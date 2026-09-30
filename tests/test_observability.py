@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from blade_agent.server import observability
 
 
@@ -63,23 +65,26 @@ def test_pyroscope_without_server_address_is_disabled(monkeypatch) -> None:
     assert status["profiling"]["pyroscope_configured"] is False
 
 
-def test_runner_send_keeps_setup_metrics_without_native_source_state() -> None:
+@pytest.mark.parametrize("source", ["ui", "sdk", "untrusted-label"])
+def test_runner_send_keeps_setup_metrics_without_native_source_state(source: str) -> None:
+    safe_source = source if source in {"ui", "sdk"} else "unknown"
     setup_before = observability._registry.get_sample_value("blade_agent_server_chat_setup_duration_seconds_count")
-    started_before = observability._chat_started_total.labels(source="sdk")._value.get()
+    started_before = observability._chat_started_total.labels(source=safe_source)._value.get()
     pending_before = dict(observability._pending_chat_sources)
     for index in range(3):
         observability.observe_chat_send_accepted(
-            session_id=f"runner-setup-{index}", source="sdk", setup_ms=3.0, native=False,
+            session_id=f"runner-setup-{index}", source=source, setup_ms=3.0, native=False,
         )
     assert observability._pending_chat_sources == pending_before
-    assert observability._chat_started_total.labels(source="sdk")._value.get() == started_before
+    assert observability._chat_started_total.labels(source=safe_source)._value.get() == started_before
     assert observability._registry.get_sample_value("blade_agent_server_chat_setup_duration_seconds_count") == setup_before + 3
 
     observability.observe_chat_send_accepted(
-        session_id="native-setup", source="sdk", setup_ms=2.0, native=True,
+        session_id="native-setup", source=source, setup_ms=2.0, native=True,
     )
-    assert observability._pending_chat_sources["native-setup"] == "sdk"
+    assert observability._pending_chat_sources["native-setup"] == safe_source
     observability.observe_chat_event("chat:start", "native-setup", {})
     assert "native-setup" not in observability._pending_chat_sources
-    assert observability._chat_started_total.labels(source="sdk")._value.get() == started_before + 1
+    assert observability._chat_started_total.labels(source=safe_source)._value.get() == started_before + 1
     observability.observe_chat_event("chat:end", "native-setup", {"status": "completed"})
+    assert "untrusted-label" not in observability.render_prometheus_metrics().decode()
