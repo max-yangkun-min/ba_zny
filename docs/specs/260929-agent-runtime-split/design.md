@@ -162,7 +162,7 @@ token 增量、`tool:result:delta` 只进 Redis 事件流，使用独立的顺�
 | CallPlatformTool | 执行留在 server 的工具；server 不可用时直接返回错误结果。工具在 run 中需要写历史的（如 `CD` 的 `workspace_change`，`tool_host/workspace.py:282-304`），server 不自己写，而是把要追加的记录随结果返回，由持有会话的 runner 在配对工具结果之前追加；追加失败按日志写入失败处理（写入器失效、run 中断），不会出现「结果已返回、记录没写」 |
 | ConvertRichFile | PDF 转换；server 不可用时返回错误结果 |
 | ValidateSubmitResult | headless 结构化输出的校验（现 `ChatRequest.submit_result_validator` 是可调用对象） |
-| ResolveToolEnv | 沙盒命令的环境变量；run 开始时获取，run 内缓存。其中不含密钥的、按本次消息确定的运行环境（`runtime_env`，如 `seat_ip`、应用运行变量；现为 server 进程内的 `RuntimeEnvStore`，`deps.py:312-325`）随 RunSpec 冻结进 `run_start`，交接后从日志恢复；只有凭据类变量在交接后重新获取 |
+| ResolveToolEnv | 沙盒命令的环境变量；run 开始时获取，run 内缓存。其中按本次消息确定的运行环境（`runtime_env`，如 `seat_ip`、应用运行变量；现为 server 进程内的 `RuntimeEnvStore`，`deps.py:312-325`）可能含密钥（例如用户设置的 `API_KEY`，`RuntimeEnvStore` 不区分），**不写入 `run_start` 或日志，也不以明文进入 Redis**：server 收到消息时用内部服务密钥做 AES-GCM 加密，随 StartRun 条目交给 runner（解决多 worker 下由哪个 worker 保存的问题）；runner 解密后只存内存；计划内交接时旧 runner 同样加密后放进 `kind=resume` 条目。Redis 与 AOF 中只有密文，密钥不进 Redis。加密约定统一在一处实现：密钥由内部服务密钥经 HKDF 派生（专用标签，不直接复用鉴权密钥），每段密文使用随机 12 字节 nonce 并与密文一起存放，以 `session_id` 与 `run_id` 作为附加认证数据（AAD），密文被挪到其他会话或 run 时解密失败。启动收敛补投的 run（server 写入回答后、投递前崩溃）没有原条目，不带本次运行环境，runner 照常运行，缺少的变量由工具结果体现、智能体自行处理；这一窗口极短，不为它另存加密引用 |
 | DaemonCall | daemon 会话的命令执行与文件读写，由 server 转发给用户电脑 daemon（沿用现有 RPC）；请求带 `session_id`，server 由会话绑定解析 daemon 并核对其 `user_id` 与会话所属用户一致，不以请求里的 daemon 标识作为授权依据 |
 | GetCredential | 网关模式下的用户 PAT；**每个 run 开始时获取一次，只在 runner 内存保留到 run 结束**，因此 server 停机期间 LLM 步骤照常推进 |
 
@@ -204,7 +204,7 @@ sequenceDiagram
 - 交接只在配对边界进行；子智能体对父智能体是一个工具，在它返回之前父会话不会交出。排空不设强制中断上限。
 - 先投递续跑（`kind=resume`，沿用原 `run_id`）再释放锁：新 runner 若先领到续跑而锁尚未释放，按非阻塞加锁稍后重试；续跑不写新的 `run_start`。续跑一旦投递，交接即视为已提交：旧 runner 此后即使在释放锁和租约之前意外退出，新 runner 照常领取并续跑——这时会话已停在配对边界、状态一致，续跑是安全的，属于「意外退出一律中断」的明确例外，不另加提交标记。
 - 交接是协作式的，不能用取消实现：现有取消路径会触发计划进度收尾、多消费一次插话等副作用（`core/runtime/loop.py:1706-1715`）。
-- 续跑前新 runner 重新获取所有只在进程内存里的执行凭据：LLM 凭据（GetCredential）、工具环境变量中的凭据（ResolveToolEnv，含动态生成的 `BLADE_API_TOKEN`）与沙盒 daemon 令牌，这些都不写入日志；不含密钥的本次运行环境（`runtime_env`）从 `run_start` 恢复。
+- 续跑前新 runner 重新获取所有只在进程内存里的执行凭据：LLM 凭据（GetCredential）、工具环境变量中的凭据（ResolveToolEnv，含动态生成的 `BLADE_API_TOKEN`）与沙盒 daemon 令牌，这些都不写入日志；本次运行环境（`runtime_env`）从 `kind=resume` 条目中的密文解密恢复。
 - 续跑（`kind=resume`）是 Go runner 自己的同一 run 恢复路径：读取 `run_start` 快照、最后一个完整 `step_end` 与分支 tip，恢复 step 序号、剩余轮数与上下文，保留原 `run_id`，不走新 run 的开场步骤。现有的 `start_reason="parent-continuation"`（`fork_resume.py:506-535`）是子智能体返回后开启新父循环的路径，不能当作交接原语使用。
 - 等待用户回答提问（含子智能体的暂停）时，run 已以「等待输入」状态结束（与现状一致），runner 不再持有会话，不涉及交接。用户回答时，server 按 4.3 的写入规则把回答写入日志（此时无持有者，持锁直写），再投递 StartRun（`kind=start`），由任意 runner 根据 `loop_started` 等持久记录恢复父智能体与被暂停的子智能体。`run_id` 由提问的工具调用 ID 确定，并写在回答记录里（新协议的回答才带这个字段）；写入与投递分别去重：日志里已有同一回答时不重复写入，但只要还没有该 `run_id` 的 `run_start` 就照常投递（重复投递在领取时按 `run_start` 去重），因此写入回答后、投递前 server 出故障，重试或启动收敛发现「回答记录带 `run_id`、但没有对应 `run_start`」的会话时会补投；切换前写入的旧回答不带这个字段，不参与补投。
 - 切换前正处于子智能体提问暂停的会话：暂停状态只存在 Python 进程内存里（`_fork_pause_registry`），切换后无法恢复，与现在 server 重启后的行为一致——用户回答时提示「上一次等待确认的问题状态已失效，请重新发起该步骤后再继续」（`fork_resume.py:620`），不做迁移。主智能体的提问暂停不受影响（回答后按日志开启新 run）。
@@ -309,7 +309,7 @@ runner 通过 server 的 `DaemonCall` 使用现有 `/ws/daemon` 连接与现有 
 
 - runner 独立容器，不在用户沙盒中，不挂 Docker socket。
 - 模型发起的文件读写与命令一律经执行环境执行（2.1、2.2）。
-- 凭据只经带鉴权的内部查询获取、只存内存。
+- 凭据只经带鉴权的内部查询获取、只存内存；本次运行环境需要跨进程传递，只以内部密钥加密后的密文经 Redis 传递。
 - Redis 只在内部网络可达并启用密码。
 - 沙盒 daemon 只接受带该沙盒专属令牌的请求，防止跨用户执行；沙盒内部进程不是防护对象（CLAUDE.md 信任模型）。
 

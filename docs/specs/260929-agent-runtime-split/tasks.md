@@ -75,7 +75,7 @@
   - _需求：6_
 
 - [ ] 12. 启动入口清单与全部接入（#3157）
-  - 按调用关系列出所有启动入口（`engine.chat`、`engine._chat`、orchestrator 直调、自调用、异步调度），逐项改为 StartRun
+  - 按调用关系列出所有启动入口（`engine.chat`、`engine._chat`、orchestrator 直调、自调用、异步调度），逐项改为 StartRun；server 投递 StartRun 时把本次运行环境 `runtime_env` 加密后随条目附带（加解密实现见任务 14），runner 领取时解密、只存内存
   - 非交互 run：`run_end` 携带终态结果（`status`、`finish_reason`、`structured_result`、`error`），逐一列出看板任务、定时任务、运营分析、headless 的字段映射与超时、取消规则；server 进程内等待后结算；server 启动时把所有仍处于「运行中」的非交互记录一律标记为中断或失败（对应 run 仍在运行则发 StopRun），停机期间已结束的也不补做结算
   - _需求：1、6_
 
@@ -84,7 +84,7 @@
   - _需求：1、3_
 
 - [ ] 14. 计划内升级：排空与配对边界交接（#3159）
-  - SIGTERM 排空、配对边界交接（先投递续跑再释放锁；续跑按 `run_start` 快照与最后一个 `step_end` 恢复同一 run，run_id、step 序号、剩余轮数连续，不复用 parent-continuation；续跑投递后旧 runner 意外退出视为交接已提交；续跑前重新获取 LLM 凭据、工具环境变量与沙盒 daemon 令牌；续跑条目带交接点 `step_end` 的 `log_seq`，日志在其后已有记录则按重复确认）；等待提问回答（含子智能体暂停）时 run 已结束、不需要交接，新 run 可由新 runner 从持久记录恢复
+  - SIGTERM 排空、配对边界交接（先投递续跑再释放锁；续跑按 `run_start` 快照与最后一个 `step_end` 恢复同一 run，run_id、step 序号、剩余轮数连续，不复用 parent-continuation；续跑投递后旧 runner 意外退出视为交接已提交；续跑前重新获取 LLM 凭据、工具环境变量中的凭据与沙盒 daemon 令牌；本次运行环境 `runtime_env` 不重新获取，由旧 runner 加密后放进续跑条目、新 runner 解密恢复（HKDF 派生专用密钥、随机 nonce、`session_id`+`run_id` 作 AAD，Go 与 Python 共用这一套约定并补互通测试；验收覆盖多 worker 下交接后 `runtime_env` 完整）；续跑条目带交接点 `step_end` 的 `log_seq`，日志在其后已有记录则按重复确认）；等待提问回答（含子智能体暂停）时 run 已结束、不需要交接，新 run 可由新 runner 从持久记录恢复
   - runner 崩溃：不自动续跑，会话由 #3158 的孤儿会话检测置为中断；只接管领取者已退出 runner 注册表的消息，其中只有「start 且未写 run_start」可正常开始，其余置为中断
   - 在 box 上用 runner 级测试入口（测试客户端直接投递 StartRun）验证：LLM 流式中、命令执行中、子智能体运行中时分别按部署升级顺序升级 runner，以及在等待提问回答期间升级 runner 后用户回答能由新 runner 正常接续；真实聊天入口的升级验证在 #3161 再做一次
   - _需求：2、3_
