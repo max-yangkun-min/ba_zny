@@ -26,7 +26,7 @@ func SubmitRunnerAnswer(ctx context.Context, workspace string, queue runner.Redi
 	if answerID, _ := answer["tool_call_id"].(string); answerID != toolCallID {
 		return "", errors.New("answer tool_call_id does not match")
 	}
-	writer, err := sessions.OpenWriter(workspace, sessionID, queue.Publisher(sessionID))
+	writer, err := (runner.HistoryWrites{Workspace: workspace, Queue: queue}).Open(ctx, sessionID)
 	if err != nil {
 		return "", err
 	}

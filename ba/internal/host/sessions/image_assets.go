@@ -215,6 +215,19 @@ func migrateImageFile(root *os.Root, name, sessionID string) error {
 	if !hasInlineImages(data, sessionID) {
 		return nil
 	}
+	updated, err := convertImageHistory(root, data, sessionID)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(updated, data) {
+		return atomicImageWrite(root, name, updated)
+	}
+	return nil
+}
+
+// convertImageHistory is shared by offline/lazy migration and locked import.
+// It creates image assets but never writes the JSONL file itself.
+func convertImageHistory(root *os.Root, data []byte, sessionID string) ([]byte, error) {
 	var output bytes.Buffer
 	changed := false
 	for _, line := range bytes.SplitAfter(data, []byte("\n")) {
@@ -231,12 +244,12 @@ func migrateImageFile(root *os.Root, name, sessionID string) error {
 		}
 		updated, err := externalizeImageValue(root, sessionID, value)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if updated {
-			encoded, e := json.Marshal(value)
-			if e != nil {
-				return e
+			encoded, err := json.Marshal(value)
+			if err != nil {
+				return nil, err
 			}
 			output.Write(encoded)
 			output.WriteByte('\n')
@@ -246,9 +259,9 @@ func migrateImageFile(root *os.Root, name, sessionID string) error {
 		}
 	}
 	if changed {
-		return atomicImageWrite(root, name, output.Bytes())
+		return output.Bytes(), nil
 	}
-	return nil
+	return data, nil
 }
 
 func openImageHistoryLock(root *os.Root, name string) (*os.File, error) {

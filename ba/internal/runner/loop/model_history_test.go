@@ -137,6 +137,24 @@ func TestParentHistorySnapshotKeepsSuccessfulToolResults(t *testing.T) {
 	}
 }
 
+func TestChildImageFilterIsOnlyAppliedToModelContext(t *testing.T) {
+	image := json.RawMessage(`{"role":"tool","tool_call_id":"read","content":[{"type":"text","text":"识别结果"},{"type":"image_url","image_url":{"url":"data:image/png;base64,abc"}}]}`)
+	entries := []sessions.Entry{{Kind: "message", ID: "read", LoopName: "agent:1", Message: image}}
+	filter, count := sessions.ChildImageFilter(entries)
+	if count != 1 {
+		t.Fatal(count)
+	}
+	entries = append(entries, filter)
+	_, messages := modelChildHistory(entries, "agent:1")
+	encoded, _ := json.Marshal(messages)
+	if bytes.Contains(encoded, []byte("image_url")) || !bytes.Contains(encoded, []byte("识别结果")) {
+		t.Fatalf("messages=%s", encoded)
+	}
+	if !bytes.Contains(entries[0].Message, []byte("image_url")) {
+		t.Fatal("history image changed")
+	}
+}
+
 func TestTopicAssetDisplayReferencesDoNotEnterModelMessage(t *testing.T) {
 	entries := []sessions.Entry{{Kind: "message", ID: "u", Message: json.RawMessage(`{"role":"user","content":"review this","topic_asset_refs":[{"topic_id":"topic","path":"report.txt"}]}`)}}
 	messages := modelHistory(entries)

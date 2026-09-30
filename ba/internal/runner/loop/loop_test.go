@@ -1255,3 +1255,64 @@ func TestPostHookDeniedCDHasNoCommittedEffect(t *testing.T) {
 		t.Fatalf("denied CD retained effects: %+v applied=%v", result, tool.applied)
 	}
 }
+
+type imageFilterTool struct{}
+
+func (imageFilterTool) Call(context.Context, string, string, string, map[string]any) ToolResult {
+	return ToolResult{Output: "filtered", AppendRecords: []sessions.Entry{{Kind: "model_image_filter", EntryIDs: []string{"child-1"}}}}
+}
+func (imageFilterTool) Close() error { return nil }
+
+// Detached annotations from tools must not join the branch chain, otherwise
+// history lists them twice while the live stream publishes them once.
+func TestToolDetachedAnnotationDoesNotAdvanceBranch(t *testing.T) {
+	ctx := context.Background()
+	server := miniredis.RunT(t)
+	queue := runner.Redis{Client: redis.NewClient(&redis.Options{Addr: server.Addr()})}
+	defer queue.Client.Close()
+	if err := queue.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	workspace := t.TempDir()
+	for _, path := range []string{filepath.Join(workspace, "s1", ".blade", "history"), filepath.Join(workspace, "s1", "workspace")} {
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := queue.SubmitRun(ctx, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "run-1", Kind: "start"}); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := queue.ClaimNew(ctx, "runner-1", 1)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("claims=%v err=%v", claims, err)
+	}
+	engine := Engine{Redis: queue, Server: fakeServer{spec: serverapi.RunSpec{
+		SessionID: "s1", UserID: "alice", Message: json.RawMessage(`"hello"`),
+		Provider: serverapi.Provider{Model: "model"}, ToolNames: map[string]string{"Bash": "platform:Filter"},
+		Raw: json.RawMessage(`{"session_id":"s1","user_id":"alice"}`), MaxTurns: 3,
+	}}, Model: &unregisteredModel{}, NewTools: func(context.Context, serverapi.RunSpec, serverapi.Credential, map[string]string) (Tool, error) {
+		return imageFilterTool{}, nil
+	}, Workspace: workspace, RunnerID: "runner-1", UserLimit: 1}
+	if err := engine.Run(ctx, claims[0]); err != nil {
+		t.Fatal(err)
+	}
+	history, err := sessions.ReadRootHistoryAt(workspace, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	filters := 0
+	for _, entry := range history.ActiveBranchEntries() {
+		if entry.Kind == "model_image_filter" {
+			filters++
+		}
+	}
+	if filters != 1 {
+		t.Fatalf("filter listed %d times: %#v", filters, history.Entries)
+	}
+}
+
+type doneModel struct{}
+
+func (doneModel) Complete(context.Context, llm.Request, func(llm.DeltaEvent)) (llm.Message, error) {
+	return llm.Message{Role: "assistant", Content: "done"}, nil
+}

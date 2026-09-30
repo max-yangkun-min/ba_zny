@@ -17,6 +17,7 @@ const interruptedToolContent = `{"error": "执行已被中止（用户选择了�
 // _entries_to_messages. Keep folding before filtering child records: a
 // compaction range can start or end on a child entry.
 func modelHistory(entries []sessions.Entry) []any {
+	entries = sessions.FilterModelImages(entries)
 	deprecated := deprecatedHistoryIDs(entries)
 	entries = foldPlanningEntries(entries)
 	entries = restoreArchivedResults(entries)
@@ -34,6 +35,7 @@ func modelHistory(entries []sessions.Entry) []any {
 // records before the initial user prompt and converts child interaction records
 // with include_non_root_synthetic=true.
 func modelChildHistory(entries []sessions.Entry, loopName string) (contextMessages, interactionMessages []any) {
+	entries = sessions.FilterModelImages(entries)
 	var contexts, interactions []sessions.Entry
 	for _, entry := range entries {
 		if entry.LoopName != loopName {

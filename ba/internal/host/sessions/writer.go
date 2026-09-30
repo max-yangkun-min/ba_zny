@@ -26,14 +26,15 @@ var publishFailures = promauto.NewCounter(prometheus.CounterOpts{
 type Publisher func(context.Context, Entry) error
 
 type Writer struct {
-	mu      sync.Mutex
-	root    *os.Root
-	lock    *os.File
-	next    uint64
-	epoch   uint64
-	publish Publisher
-	closed  bool
-	failed  bool
+	sessionID string
+	mu        sync.Mutex
+	root      *os.Root
+	lock      *os.File
+	next      uint64
+	epoch     uint64
+	publish   Publisher
+	closed    bool
+	failed    bool
 }
 
 // OpenWriter takes the session's sidecar lock for the writer's whole lifetime.
@@ -57,7 +58,7 @@ func OpenWriter(workspace, sessionID string, publish Publisher) (*Writer, error)
 		root.Close()
 		return nil, err
 	}
-	w := &Writer{root: root, lock: lock, publish: publish}
+	w := &Writer{root: root, lock: lock, publish: publish, sessionID: sessionID}
 	if err = w.repairAndLoad(); err != nil {
 		w.Close()
 		return nil, err
@@ -230,6 +231,11 @@ func (w *Writer) publishBestEffort(ctx context.Context, entry Entry) {
 // TruncateTo keeps the target's ancestor chain, headers and annotations. The
 // control record and retained lines are installed in one atomic replacement.
 func (w *Writer) TruncateTo(ctx context.Context, target string) (Entry, error) {
+	return w.TruncateWithCommand(ctx, target, "")
+}
+
+// TruncateWithCommand stores the command receipt in the same atomic replacement.
+func (w *Writer) TruncateWithCommand(ctx context.Context, target, commandID string) (Entry, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed || w.failed {
@@ -289,6 +295,9 @@ func (w *Writer) TruncateTo(ctx context.Context, target string) (Entry, error) {
 		}
 	}
 	meta := map[string]any{"kind": "truncate", "epoch": w.epoch + 1, "previous_high_log_seq": w.next, "log_seq": w.next + 1, "target_id": target}
+	if commandID != "" {
+		meta["command_id"] = commandID
+	}
 	control, err := json.Marshal(meta)
 	if err != nil {
 		return Entry{}, err
@@ -327,6 +336,9 @@ func (w *Writer) TruncateTo(ctx context.Context, target string) (Entry, error) {
 	w.next++
 	w.epoch++
 	entry := Entry{Kind: "truncate", LogSeq: w.next, TargetID: target, Extra: map[string]json.RawMessage{}}
+	if commandID != "" {
+		entry.Extra["command_id"], _ = json.Marshal(commandID)
+	}
 	// Keep an empty root target in the published record, same as the durable row.
 	entry.Extra["target_id"], _ = json.Marshal(target)
 	entry.Extra["epoch"], _ = json.Marshal(w.epoch)

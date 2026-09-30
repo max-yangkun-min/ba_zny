@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -50,10 +51,17 @@ func TestRunnerAnswerWriteThenDeliveryRecovery(t *testing.T) {
 	if err = w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	dead := runner.Redis{Client: redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})}
-	defer dead.Client.Close()
+	server := miniredis.RunT(t)
+	queue := runner.Redis{Client: redis.NewClient(&redis.Options{Addr: server.Addr()})}
+	defer queue.Client.Close()
+	if err := queue.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Fail only delivery, after backlog has been read and answer persisted.
+	hook := &answerDeliveryFailure{fail: true}
+	queue.Client.(*redis.Client).AddHook(hook)
 	answer := map[string]any{"tool_call_id": "q1", "answer": "选 A"}
-	runID, err := SubmitRunnerAnswer(ctx, workspace, dead, "s1", "u1", "q1", answer)
+	runID, err := SubmitRunnerAnswer(ctx, workspace, queue, "s1", "u1", "q1", answer)
 	if err == nil || runID == "" {
 		t.Fatalf("expected delivery failure after durable answer, run=%q err=%v", runID, err)
 	}
@@ -64,16 +72,7 @@ func TestRunnerAnswerWriteThenDeliveryRecovery(t *testing.T) {
 	if len(history.Entries) != 6 || history.Entries[5].Kind != "ask_user_answer" {
 		t.Fatalf("answer not durable: %+v", history.Entries)
 	}
-	server, err := miniredis.Run()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer server.Close()
-	queue := runner.Redis{Client: redis.NewClient(&redis.Options{Addr: server.Addr()})}
-	defer queue.Client.Close()
-	if err := queue.Init(ctx); err != nil {
-		t.Fatal(err)
-	}
+	hook.fail = false
 	count, err := RecoverRunnerAnswer(ctx, workspace, queue, "s1", "u1")
 	if err != nil || count != 1 {
 		t.Fatalf("recovery count=%d err=%v", count, err)
@@ -322,8 +321,29 @@ func TestRunnerAnswerKeepsOldChildQuestionExpired(t *testing.T) {
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
 	}
-	_, err = SubmitRunnerAnswer(ctx, workspace, runner.Redis{}, "s1", "alice", "q-old", map[string]any{"tool_call_id": "q-old", "answer": "yes"})
+	server := miniredis.RunT(t)
+	queue := runner.Redis{Client: redis.NewClient(&redis.Options{Addr: server.Addr()})}
+	defer queue.Client.Close()
+	_, err = SubmitRunnerAnswer(ctx, workspace, queue, "s1", "alice", "q-old", map[string]any{"tool_call_id": "q-old", "answer": "yes"})
 	if !errors.Is(err, ErrOldChildQuestion) {
 		t.Fatalf("old child error=%v", err)
 	}
+}
+
+// Redis transport failure after a durable answer, rather than before backlog drain.
+type answerDeliveryFailure struct{ fail bool }
+
+func (h *answerDeliveryFailure) DialHook(next redis.DialHook) redis.DialHook {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) { return next(ctx, network, addr) }
+}
+func (h *answerDeliveryFailure) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		if h.fail && (cmd.Name() == "evalsha" || cmd.Name() == "eval") {
+			return errors.New("delivery unavailable")
+		}
+		return next(ctx, cmd)
+	}
+}
+func (h *answerDeliveryFailure) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
 }

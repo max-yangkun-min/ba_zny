@@ -58,6 +58,9 @@ func TestStartClaimDecisionTable(t *testing.T) {
 				}
 			}
 			if tt.stepEnded {
+				if _, err = w.Append(ctx, sessions.Entry{ID: "tip", Kind: "message", Message: json.RawMessage(`{"role":"assistant","content":"step"}`)}); err != nil {
+					t.Fatal(err)
+				}
 				previous, _ := sessions.StepEntry("step_end", sessions.StepBoundary{RunID: "r1", StepIndex: 2, TurnLimit: 5})
 				if _, err = w.Append(ctx, previous); err != nil {
 					t.Fatal(err)
@@ -291,5 +294,59 @@ func TestDrainRunCommandsKeepsFutureStopAndDropsEndedStop(t *testing.T) {
 	}
 	if _, stopped, err := h.DrainRunCommands(ctx, "future", "", false); err != nil || !stopped {
 		t.Fatalf("future run stopped=%v err=%v", stopped, err)
+	}
+}
+
+// A rewind queued during a planned handoff is drained by the new owner. The
+// resume must stop instead of continuing from the removed handoff tip.
+func TestResumeStopsWhenDrainedRewindRemovesHandoffTip(t *testing.T) {
+	ctx := context.Background()
+	r, done := redisFixture(t)
+	defer done()
+	workspace, root := historyFixture(t)
+	w, err := sessions.OpenWriter(workspace, "s1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, _ := sessions.RunStartEntry("r1", json.RawMessage(`{"model":"test"}`))
+	step, _ := sessions.StepEntry("step_end", sessions.StepBoundary{RunID: "r1", StepIndex: 1, TurnLimit: 5, TurnID: "turn", BranchTip: "tip"})
+	var handoff uint64
+	for _, entry := range []sessions.Entry{
+		{ID: "u1", Kind: "message", Message: json.RawMessage(`{"role":"user","content":"hello"}`)},
+		start,
+		{ID: "tip", ParentID: "u1", Kind: "message", Message: json.RawMessage(`{"role":"assistant","content":"step"}`)},
+		step,
+	} {
+		written, err := w.Append(ctx, entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		handoff = written.LogSeq
+	}
+	if err = w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := json.Marshal(HistoryWrite{TargetID: "u1"})
+	if _, err = r.SendCommand(ctx, "s1", Command{ID: "rewind-1", Kind: "Truncate", Payload: payload}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = r.SubmitRun(ctx, RunRequest{SessionID: "s1", RunID: "r1", UserID: "u1", Kind: "resume", HandoffLogSeq: handoff}); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := r.ClaimNew(ctx, "new", 1)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("claims=%v err=%v", claims, err)
+	}
+	h, err := r.StartClaim(ctx, workspace, "new", 1, claims[0], nil)
+	if err != nil || h != nil {
+		t.Fatalf("handle=%v err=%v", h, err)
+	}
+	entries, err := sessions.Read(filepath.Join(root, "session.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := entries[len(entries)-1]
+	if last.Kind != "run_end" || string(last.Extra["finish_reason"]) != `"user_stop"` {
+		t.Fatalf("last=%+v", last)
 	}
 }

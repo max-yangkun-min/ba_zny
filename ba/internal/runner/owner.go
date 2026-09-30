@@ -18,7 +18,7 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 	if claim.Request.RunID == "" || claim.Request.UserID == "" || (claim.Request.Kind != "start" && claim.Request.Kind != "resume") {
 		return nil, errors.New("run identifiers and start or resume kind are required")
 	}
-	writer, err := sessions.OpenWriter(workspace, claim.Request.SessionID, r.Publisher(claim.Request.SessionID))
+	writer, err := (HistoryWrites{Workspace: workspace, Queue: r}).Open(ctx, claim.Request.SessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +76,7 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 	// Duplicates are acknowledged without touching the run: the original may
 	// still be running or handing off. Only a reclaimed delivery (its claimant
 	// left the registry) that is still the latest intent means a crash.
-	var duplicate, interrupt bool
+	var duplicate, interrupt, rewound bool
 	switch claim.Request.Kind {
 	case "start":
 		duplicate = started && !claim.Reclaimed
@@ -86,10 +86,18 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 		atHandoff := kind == "step_end" && seq == claim.Request.HandoffLogSeq
 		duplicate = !atHandoff
 		interrupt = atHandoff && claim.Reclaimed
+		// A rewind drained by Open may have cut the handoff tip off the active
+		// branch. Continuing would append to a removed node, so stop the run.
+		rewound = atHandoff && !interrupt && step != nil && step.BranchTip != "" &&
+			!onActiveBranch(entries, step.BranchTip)
 	}
-	if ended || duplicate || interrupt {
-		if !ended && interrupt {
-			record, _ := sessions.RunEndEntry(claim.Request.RunID, sessions.RunOutcome{Status: "interrupted", FinishReason: "runner_lost"})
+	if ended || duplicate || interrupt || rewound {
+		if !ended && (interrupt || rewound) {
+			reason := "runner_lost"
+			if rewound {
+				reason = "user_stop"
+			}
+			record, _ := sessions.RunEndEntry(claim.Request.RunID, sessions.RunOutcome{Status: "interrupted", FinishReason: reason})
 			if _, err = writer.Append(ctx, record); err != nil {
 				writer.Close()
 				return nil, err
@@ -170,6 +178,15 @@ func ReadResume(workspace string, claim PendingRun) (json.RawMessage, *sessions.
 	return nil, nil, errors.New("resume requires run_start in history")
 }
 
+func onActiveBranch(entries []sessions.Entry, id string) bool {
+	for _, entry := range sessions.HistoryFromEntries(entries).ActiveBranchEntries() {
+		if entry.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
 // waitingForAnswer looks only at the active branch: a rewind abandons the
 // later question, even though TruncateTo keeps its run controls.
 func waitingForAnswer(entries []sessions.Entry) bool {
@@ -197,7 +214,7 @@ func quoted(s string) json.RawMessage { raw, _ := json.Marshal(s); return raw }
 // FailClaim records a rejected delivery under the same history lock as normal
 // runs, then acknowledges it. A transient write failure leaves it recoverable.
 func (r Redis) FailClaim(ctx context.Context, workspace string, claim PendingRun, reason string) error {
-	writer, err := sessions.OpenWriter(workspace, claim.Request.SessionID, r.Publisher(claim.Request.SessionID))
+	writer, err := (HistoryWrites{Workspace: workspace, Queue: r}).Open(ctx, claim.Request.SessionID)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			// A deleted session has no history in which to record a failure.

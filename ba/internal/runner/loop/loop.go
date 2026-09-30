@@ -146,7 +146,8 @@ func commitToolRecords(ctx context.Context, handle *runner.RunHandle, tool Tool,
 		if record.ID == "" {
 			record.ID = newID("record")
 		}
-		if record.ParentID == "" {
+		detached := sessions.IsDetachedAnnotation(record.Kind)
+		if record.ParentID == "" && !detached {
 			record.ParentID = branchTip
 		}
 		if record.LoopName == "" {
@@ -156,7 +157,9 @@ func commitToolRecords(ctx context.Context, handle *runner.RunHandle, tool Tool,
 		if err != nil {
 			return branchTip, err
 		}
-		branchTip = written.ID
+		if !detached {
+			branchTip = written.ID
+		}
 		if written.Kind == "workspace_change" {
 			if err := server.CommitWorkspaceChange(ctx, lookup, written.ID); err != nil {
 				return branchTip, fmt.Errorf("%w: %v", errWorkspaceCommit, err)
@@ -369,6 +372,24 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		return err
 	}
 	started = true
+	history, err := sessions.ReadRootHistoryAt(e.Workspace, lookup.SessionID)
+	if err != nil {
+		return err
+	}
+	explicitTip := claim.Request.Input != nil && claim.Request.Input.BranchTip != ""
+	if claim.Request.NotificationID != "" || (!resuming && !explicitTip) {
+		// GetRunSpec froze the tip before StartClaim drained queued writes or
+		// appended a background completion. Without an explicit tip from the
+		// caller, the freshly read log tip is the active branch for every path.
+		spec.BranchTip = history.ActiveBranch
+	}
+	// Selection and validity are separate: a caller may select an existing
+	// inactive branch, but no path may append to a tip removed by the drain.
+	if spec.BranchTip != "" && !slices.ContainsFunc(history.Entries, func(entry sessions.Entry) bool {
+		return entry.ID == spec.BranchTip
+	}) {
+		return fmt.Errorf("run branch tip %q no longer exists", spec.BranchTip)
+	}
 	if needsTools && !resuming {
 		tool, err = e.NewTools(ctx, spec, credentials, env)
 		if err != nil {
@@ -470,10 +491,6 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 	}
 	hookRunner := hooks.New(hookConfigs, hookExecutor)
 	workCtx = context.WithValue(workCtx, hookConfigKey{}, hookConfigs)
-	history, err := sessions.ReadRootHistoryAt(e.Workspace, lookup.SessionID)
-	if err != nil {
-		return err
-	}
 	chatInput := claim.Request.Input
 	if resuming {
 		chatInput = nil
@@ -521,11 +538,6 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			runStatus = "waiting_for_input"
 		}
 		return err
-	}
-	if claim.Request.NotificationID != "" {
-		// StartClaim appends the completion after GetRunSpec. Its frozen branch
-		// tip therefore predates this input; use the freshly read log tip.
-		spec.BranchTip = history.ActiveBranch
 	}
 	if spec.BranchTip != "" {
 		history.ActiveBranch = spec.BranchTip
@@ -795,6 +807,17 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		return nil
 	}
 	finalizeReviews := func() error {
+		if handle.Rewound() {
+			// A rewind moved the branch: a plan update appended now would hang
+			// off the abandoned tip and undo the rewind, so drop pending reviews.
+			if !reviewClosed {
+				cancelReview()
+				close(reviewRequests)
+				reviewClosed = true
+				<-reviewDone
+			}
+			return nil
+		}
 		if trackPlan && !reviewClosed {
 			scheduleReview("finalize")
 			close(reviewRequests)
@@ -849,7 +872,8 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			return err
 		}
 		runStatus = outcome.Status
-		if !compactedThisRun {
+		// After a rewind, compacting the old tip would reactivate the abandoned branch.
+		if !compactedThisRun && !handle.Rewound() {
 			if _, err := compact(branchTip, "auto"); err != nil && !errors.Is(err, compaction.ErrSkipped) && e.Logger != nil {
 				e.Logger.Warn("automatic compaction failed", "session_id", lookup.SessionID, "error_type", fmt.Sprintf("%T", err))
 			}
