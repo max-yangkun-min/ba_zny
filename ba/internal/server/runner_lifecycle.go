@@ -56,21 +56,7 @@ type RunnerMaintenance struct {
 }
 
 func (m *RunnerMaintenance) DrainIdle(ctx context.Context) error {
-	rows, err := m.Consumer.DB.QueryContext(ctx, `SELECT id FROM sessions`)
-	if err != nil {
-		return err
-	}
-	var ids []string
-	for rows.Next() {
-		var sid string
-		if err = rows.Scan(&sid); err != nil {
-			rows.Close()
-			return err
-		}
-		ids = append(ids, sid)
-	}
-	err = rows.Err()
-	rows.Close()
+	ids, err := m.Writes.Queue.PendingCommandSessions(ctx)
 	if err != nil {
 		return err
 	}

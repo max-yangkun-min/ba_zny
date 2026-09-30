@@ -2,8 +2,12 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -79,8 +83,15 @@ func TestRunnerMaintenanceDrainsHistoryWithoutNewRun(t *testing.T) {
 	if _, err = writes.Submit(ctx, "s1", "late-finalize", "AppendRecord", runner.HistoryWrite{Record: sessions.Entry{Kind: "post_chat_followup"}}); err != nil {
 		t.Fatal(err)
 	}
-	owner.Close()
 	m := RunnerMaintenance{Consumer: c, Writes: writes}
+	if err = m.DrainIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := owner.Entries()
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("busy owner was changed: entries=%v err=%v", entries, err)
+	}
+	owner.Close()
 	if err = m.DrainIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -99,5 +110,32 @@ func TestRunnerMaintenanceDrainsHistoryWithoutNewRun(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("drained records=%d", count)
+	}
+}
+
+func TestRunnerMaintenanceSkipsHistoriesWithoutPendingCommands(t *testing.T) {
+	c, writes := finalizationFixture(t)
+	ctx := context.Background()
+	// XDEL leaves an empty stream. Neither it nor sessions without a stream
+	// should cause a history open, file repair or sidecar lock creation.
+	id, err := writes.Queue.SendCommand(ctx, "s1", runner.Command{ID: "done", Kind: "AppendRecord", Payload: json.RawMessage(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = writes.Queue.AckCommand(ctx, "s1", id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.DB.Exec(`INSERT INTO sessions(id,status) VALUES('old-without-workspace','completed')`); err != nil {
+		t.Fatal(err)
+	}
+	m := RunnerMaintenance{Consumer: c, Writes: writes}
+	if err = m.DrainIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"session.jsonl", ".session.jsonl.lock"} {
+		_, err = os.Stat(filepath.Join(c.Workspace, "s1", ".blade", "history", name))
+		if !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("empty backlog touched %s: %v", name, err)
+		}
 	}
 }
