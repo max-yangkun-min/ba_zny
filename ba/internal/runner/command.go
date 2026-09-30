@@ -55,6 +55,7 @@ func (h *RunHandle) DrainRunCommands(ctx context.Context, runID, parentID string
 			}
 			if entry.Kind == "truncate" || entry.Kind == "rewind_marker" {
 				stopped = true
+				h.rewound = true
 			}
 			if entry.ID != "" && entry.ID != parentID && !sessions.IsDetachedAnnotation(entry.Kind) {
 				current, err := h.writer.Entries()

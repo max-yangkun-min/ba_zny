@@ -393,7 +393,13 @@ type RunHandle struct {
 	// held, in case the first acknowledgement after run_start failed. Otherwise
 	// the delivery could later be reclaimed and treated as a lost runner.
 	claimID string
+	// rewound is set when a truncate or rewind marker moved the branch during
+	// this run; branch-advancing finalization must then be skipped.
+	rewound bool
 }
+
+// Rewound reports whether a rewind moved the conversation during this run.
+func (h *RunHandle) Rewound() bool { return h != nil && h.rewound }
 
 func (h *RunHandle) Entries() ([]sessions.Entry, error) {
 	if h == nil || h.writer == nil {

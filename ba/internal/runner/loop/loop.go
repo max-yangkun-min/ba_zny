@@ -758,6 +758,17 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		return nil
 	}
 	finalizeReviews := func() error {
+		if handle.Rewound() {
+			// A rewind moved the branch: a plan update appended now would hang
+			// off the abandoned tip and undo the rewind, so drop pending reviews.
+			if !reviewClosed {
+				cancelReview()
+				close(reviewRequests)
+				reviewClosed = true
+				<-reviewDone
+			}
+			return nil
+		}
 		if trackPlan && !reviewClosed {
 			scheduleReview("finalize")
 			close(reviewRequests)
