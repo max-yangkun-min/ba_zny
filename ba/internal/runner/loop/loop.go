@@ -146,7 +146,8 @@ func commitToolRecords(ctx context.Context, handle *runner.RunHandle, tool Tool,
 		if record.ID == "" {
 			record.ID = newID("record")
 		}
-		if record.ParentID == "" {
+		detached := sessions.IsDetachedAnnotation(record.Kind)
+		if record.ParentID == "" && !detached {
 			record.ParentID = branchTip
 		}
 		if record.LoopName == "" {
@@ -156,7 +157,9 @@ func commitToolRecords(ctx context.Context, handle *runner.RunHandle, tool Tool,
 		if err != nil {
 			return branchTip, err
 		}
-		branchTip = written.ID
+		if !detached {
+			branchTip = written.ID
+		}
 		if written.Kind == "workspace_change" {
 			if err := server.CommitWorkspaceChange(ctx, lookup, written.ID); err != nil {
 				return branchTip, fmt.Errorf("%w: %v", errWorkspaceCommit, err)
