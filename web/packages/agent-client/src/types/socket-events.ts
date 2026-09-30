@@ -204,6 +204,7 @@ export namespace SessionSubscribePayloadSchema {
   export type Mode = string
   export type EventFormat = "raw"
   export type AfterSequence = number
+  export type AfterLogSeq = (number | null)
   export type Resume = boolean
 
   export interface SessionSubscribePayload {
@@ -211,6 +212,7 @@ export namespace SessionSubscribePayloadSchema {
   mode?: Mode
   event_format?: EventFormat
   after_sequence?: AfterSequence
+  after_log_seq?: AfterLogSeq
   resume?: Resume
   [k: string]: unknown
   }
@@ -227,6 +229,7 @@ export namespace SessionSubscribeBatchPayloadSchema {
   export type Mode = string
   export type EventFormat = "raw"
   export type AfterSequence = number
+  export type AfterLogSeq = (number | null)
   export type Resume = boolean
 
   export interface SessionSubscribeBatchPayload {
@@ -238,6 +241,7 @@ export namespace SessionSubscribeBatchPayloadSchema {
   mode?: Mode
   event_format?: EventFormat
   after_sequence?: AfterSequence
+  after_log_seq?: AfterLogSeq
   resume?: Resume
   [k: string]: unknown
   }
@@ -454,6 +458,9 @@ export namespace TurnEventsPayloadSchema {
   export type SessionId = string
   export type Type = string
   export type StreamSequence = (number | null)
+  export type LogSeq = (number | null)
+  export type StepLogSeq = (number | null)
+  export type DeltaSeq = (number | null)
   export type Events = RawWireEvent[]
 
   export interface TurnEventsPayload {
@@ -465,6 +472,9 @@ export namespace TurnEventsPayloadSchema {
   type: Type
   payload: Payload
   stream_sequence?: StreamSequence
+  log_seq?: LogSeq
+  step_log_seq?: StepLogSeq
+  delta_seq?: DeltaSeq
   [k: string]: unknown
   }
   export interface Payload {

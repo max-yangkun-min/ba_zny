@@ -1432,6 +1432,18 @@ describe("AgentSession + SessionHub", () => {
     expect(socket.emittedEvents("chat:send")).toHaveLength(1)
   })
 
+  it("runner 日志订阅的整理结束通知同样解除手动整理占位", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+
+    await expect(session.compact()).resolves.toMatchObject({ status: "accepted" })
+    expect(session.getState().compactionPending).toBe(true)
+    socket.fire("turn:events", { session_id: "s1", events: [{ type: "log:record", log_seq: 5, payload: { events: [
+      { type: "log:notification", payload: { event: { type: "compaction:end", payload: { compaction_id: "cmp-1" } } } },
+    ] } }] })
+    expect(session.getState().compactionPending).toBe(false)
+  })
+
   it("手动整理被服务端拒绝后清除占位", async () => {
     const socket = new FakeSocket()
     socket.ackResponses["chat:compact"] = { status: "error", message: "会话正在执行回溯" }

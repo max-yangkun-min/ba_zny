@@ -518,3 +518,188 @@ describe("鉴权忙碌重试", () => {
     }
   })
 })
+
+describe("runner log subscriptions (production Python events have no cursor)", () => {
+  it("AgentSession sends the durable cursor only after a valid record and restores canonical turns", async () => {
+    const socket = new FakeSocket()
+    const { client, getSessionTurnsPage } = makeClient(socket)
+    const hub = new SessionHub(client)
+    const session = await hub.connect("log-full")
+    expect(socket.subscribes("log-full")[0].data).not.toHaveProperty("after_log_seq")
+    const finalTurn = makeTurn({ turn_id: "persisted", blocks: [textBlock("完整回复")] })
+    socket.fire("turn:events", {
+      session_id: "log-full",
+      events: [{ type: "log:record", log_seq: 7, payload: { events: [
+        { type: "turn:snapshot", payload: { turn: finalTurn } },
+      ] } }],
+    })
+    expect(session.getState().turns).toEqual([finalTurn])
+    await session._rejoinAfterReconnect()
+    const joins = socket.subscribes("log-full").filter((entry) => (entry.data as { resume?: boolean }).resume)
+    expect(joins.at(-1)?.data).toHaveProperty("after_log_seq", 7)
+    getSessionTurnsPage.mockResolvedValue({ turns: [finalTurn], nextBefore: null, currentMode: "executing" })
+    socket.fire("turn:events", {
+      session_id: "log-full",
+      events: [{ type: "loop:turn", payload: { loop_name: "root", turn: 1, turn_id: "temporary" } },
+        { type: "llm:content:delta", payload: { loop_name: "root", content: "未完成输出" } }],
+    })
+    await settle()
+    expect(session.getState().turns.some((turn) => turn.turn_id === "temporary")).toBe(true)
+    socket.fire("turn:events", { session_id: "log-full", events: [{ type: "log:retract", payload: {} }] })
+    await settle()
+    expect(session.getState().turns).toEqual([finalTurn])
+    const reads = getSessionTurnsPage.mock.calls.length
+    socket.fire("turn:events", { session_id: "log-full", events: [{ type: "log:record", log_seq: 20,
+      payload: { events: [], epoch: 1 } }] })
+    await settle()
+    expect(getSessionTurnsPage.mock.calls.length).toBeGreaterThan(reads)
+    // A failed epoch reload is retried on the next delivery.
+    getSessionTurnsPage.mockRejectedValueOnce(new Error("offline"))
+    socket.fire("turn:events", { session_id: "log-full", events: [{ type: "log:record", log_seq: 21,
+      payload: { events: [], epoch: 2 } }] })
+    await settle()
+    const failed = getSessionTurnsPage.mock.calls.length
+    socket.fire("turn:events", { session_id: "log-full", events: [{ type: "log:record", log_seq: 22,
+      payload: { events: [] } }] })
+    await settle()
+    expect(getSessionTurnsPage.mock.calls.length).toBe(failed + 1)
+    socket.fire("turn:events", { session_id: "log-full", events: [{ type: "log:record", log_seq: 23,
+      payload: { events: [] } }] })
+    await settle()
+    expect(getSessionTurnsPage.mock.calls.length).toBe(failed + 1)
+  })
+
+  it.each([
+    { outcome: "success", newer: "epoch" },
+    { outcome: "false", newer: "epoch" },
+    { outcome: "false", newer: "epoch", retryFails: true },
+    { outcome: "throw", newer: "retract" },
+    { outcome: "false", newer: "none" },
+    { outcome: "throw", newer: "none" },
+  ] satisfies Array<{ outcome: "success" | "false" | "throw"; newer: "epoch" | "retract" | "none"; retryFails?: boolean }>)("reload $outcome with $newer pending (retry failure: $retryFails) preserves progress without spinning", async ({ outcome, newer, retryFails = false }) => {
+    const socket = new FakeSocket()
+    const oldTurn = makeTurn({ turn_id: "removed", blocks: [textBlock("旧分支")] })
+    const { client, getSessionTurnsPage } = makeClient(socket, { turns: [oldTurn] })
+    const session = await new SessionHub(client).connect("log-reload")
+    const latestTurn = makeTurn({ turn_id: "latest", blocks: [textBlock("新分支")] })
+    getSessionTurnsPage.mockResolvedValue({ turns: [latestTurn], nextBefore: null, currentMode: "executing" })
+    let finish: () => void = () => undefined
+    const reload = vi.spyOn(session, "reloadHistory")
+    if (outcome === "throw") {
+      reload.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+        finish = () => reject(new Error("reload failed"))
+      }))
+    } else {
+      // Real REST failures become false inside replaceFromHistory.
+      getSessionTurnsPage.mockImplementationOnce(() => new Promise((resolve, reject) => {
+        finish = () => outcome === "false" ? reject(new Error("offline"))
+          : resolve({ turns: [oldTurn], nextBefore: null, currentMode: "executing" })
+      }))
+    }
+    if (retryFails) getSessionTurnsPage.mockRejectedValueOnce(new Error("still offline"))
+    socket.fire("turn:events", { session_id: "log-reload", events: [{ type: "log:retract", payload: {} }] })
+    await settle()
+    if (newer !== "none") {
+      socket.fire("turn:events", { session_id: "log-reload", events: [newer === "epoch"
+        ? { type: "log:record", log_seq: 20, payload: { events: [], epoch: 1 } }
+        : { type: "log:retract", payload: {} }] })
+    }
+    expect(reload).toHaveBeenCalledTimes(1)
+    finish()
+    await settle()
+    expect(reload).toHaveBeenCalledTimes(newer === "none" ? 1 : 2)
+    expect(session.getState().turns).toEqual(newer === "none" || retryFails ? [oldTurn] : [latestTurn])
+    // Failure of the current target waits for a delivery; it never retries itself.
+    socket.fire("turn:events", { session_id: "log-reload", events: [{ type: "log:record", log_seq: 21, payload: { events: [] } }] })
+    await settle()
+    expect(reload).toHaveBeenCalledTimes(retryFails ? 3 : 2)
+    expect(session.getState().turns).toEqual([latestTurn])
+    session.dispose()
+  })
+
+  it.each(["token", "baseUrl"] as const)("does not continue an old identity's pending reload after changing $0", async (identity) => {
+    const socket = new FakeSocket()
+    const { client: stub, getSessionTurnsPage } = makeClient(socket)
+    const client = new BladeClient({ baseUrl: "http://test.local", token: "old", fetchImpl: async () => Response.json({ items: [] }) })
+    Object.assign(client.sessions, stub.sessions)
+    vi.spyOn(client, "socket").mockReturnValue(socket as unknown as ReturnType<BladeClient["socket"]>)
+    const oldSession = await client.hub.connect("same-id")
+    const reload = vi.spyOn(oldSession, "reloadHistory")
+    let fail: () => void = () => undefined
+    getSessionTurnsPage.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+      fail = () => reject(new Error("old request failed"))
+    }))
+    const retract = { session_id: "same-id", events: [{ type: "log:retract", payload: {} }] }
+    socket.fire("turn:events", retract)
+    await settle()
+    socket.fire("turn:events", retract)
+    if (identity === "token") client.setToken("new")
+    else client.setBaseUrl("http://new.local")
+    const newSession = await client.hub.connect("same-id")
+    expect(oldSession.isDisposed).toBe(true)
+    expect(newSession).not.toBe(oldSession)
+    const reads = getSessionTurnsPage.mock.calls.length
+    fail()
+    await settle()
+    expect(reload).toHaveBeenCalledTimes(1)
+    expect(getSessionTurnsPage).toHaveBeenCalledTimes(reads)
+    expect(newSession.getState().turns).toEqual([])
+    socket.fire("turn:events", retract)
+    await settle()
+    expect(getSessionTurnsPage).toHaveBeenCalledTimes(reads + 1)
+    client.hub.disposeAll()
+  })
+
+  it("SessionHub preserves independent cursors in batch status reconnect and avoids duplicate terminal events", () => {
+    const socket = new FakeSocket()
+    const hub = new SessionHub(makeClient(socket).client)
+    const ended = vi.fn()
+    hub.on("runEnded", ended)
+    hub.watchStatus("log-a")
+    hub.watchStatus("log-b")
+    const event = { session_id: "log-a", replayed: true, events: [{ type: "log:record", log_seq: 12,
+      payload: { events: [{ type: "chat:end", payload: { status: "completed" } }] } }] }
+    socket.fire("turn:events", event)
+    socket.fire("turn:events", event)
+    socket.fire("turn:events", { session_id: "log-b", events: [{ type: "log:record", log_seq: 30,
+      payload: { events: [] } }] })
+    expect(ended).toHaveBeenCalledOnce()
+    expect(ended.mock.calls[0][0]).toMatchObject({ sessionId: "log-a", replayed: true })
+    socket.fire("connect")
+    const batch = socket.emitted.filter((entry) => entry.event === "session:subscribe_batch").at(-1)
+    expect(batch?.data).toEqual({ sessions: [
+      { session_id: "log-a", mode: "status", after_log_seq: 12 },
+      { session_id: "log-b", mode: "status", after_log_seq: 30 },
+    ] })
+  })
+})
+
+it("runner durable notifications update side data without duplicating turns or restarting a completed run", async () => {
+  const socket = new FakeSocket()
+  const hub = new SessionHub(makeClient(socket).client)
+  const session = await hub.connect("log-notification")
+  const background = vi.fn()
+  const tasks = vi.fn()
+  session.on("backgroundTask", background)
+  session.on("taskListUpdated", tasks)
+  const workspace = vi.fn()
+  session.on("workspaceChanged", workspace)
+  const finalTurn = makeTurn({ turn_id: "final", blocks: [textBlock("已完成")] })
+  socket.fire("turn:events", { session_id: "log-notification", events: [{
+    type: "log:record", log_seq: 18, payload: { events: [
+      { type: "turn:snapshot", payload: { turn: finalTurn } },
+      { type: "log:notification", payload: { event: { type: "task:updated", payload: { tasks: [{ id: "task-1" }] } } } },
+      { type: "log:notification", payload: { event: { type: "bg:tasks_completed", payload: {
+        tasks: [{ task_id: "bg-1", status: "cancelled", failure_reason: "用户停止", exit_code: null }],
+      } } } },
+      { type: "log:notification", payload: { event: { type: "workspace:changed", payload: {
+        paths: ["a.txt"], workspace_change: { to: "/workspace/project" },
+      } } } },
+    ] },
+  }] })
+  expect(session.getState().turns).toEqual([finalTurn])
+  expect(session.getState().isStreaming).toBe(false)
+  expect(tasks).toHaveBeenCalledWith({ tasks: [{ id: "task-1" }] })
+  expect(background.mock.calls[0][0]).toMatchObject({ id: "bg-1", status: "cancelled", exitCode: null })
+  expect(workspace).toHaveBeenCalledWith({ paths: ["a.txt"], workspacePath: "/workspace/project" })
+})

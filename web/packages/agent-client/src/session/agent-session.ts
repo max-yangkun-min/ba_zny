@@ -1,3 +1,5 @@
+import { completedBackgroundTask, type BackgroundTaskEvent } from "./background"
+import { LogCursor } from "./log-cursor"
 import type { TopicAssetRef } from "../schemas/topic-assets"
 import {
   acceptedPostChatFollowupCompletesLatestRun,
@@ -256,6 +258,10 @@ export function sessionStatusFromChatEnd(status: string | undefined): SessionSta
   return "completed"
 }
 
+function isCompactionFinished(type: string): boolean {
+  return type === "compaction:end" || type === "compaction:error" || type === "compaction:abort"
+}
+
 function extractTerminalChatEndStatus(events: RawEvent[]): string | null {
   for (let i = events.length - 1; i >= 0; i--) {
     const event = events[i]
@@ -274,6 +280,7 @@ function extractTerminalChatEndStatus(events: RawEvent[]): string | null {
  * 状态完全归属实例：同一页面创建多个 AgentSession 互不干扰。
  */
 export class AgentSession {
+  private readonly logCursor = new LogCursor()
   readonly sessionId: string
 
   private state: SessionState
@@ -351,6 +358,10 @@ export class AgentSession {
   private getAppContext: AttachAppOptions["getContext"] | null = null
   private sendPending = false
   private manualCompactionPending = false
+  /** Reload requests from retracts/epoch changes; done only when a reload started after the latest one succeeds. */
+  private epochReloadRequested = 0
+  private epochReloadDone = 0
+  private epochReloadRunning = false
 
   /** 手动整理的在途标记，同时写进状态（界面据此保持「正在整理」，见 SessionState.compactionPending）。 */
   private setManualCompactionPending(pending: boolean): void {
@@ -1382,14 +1393,68 @@ export class AgentSession {
     this.applyTurn(turn)
   }
 
+  private runEpochReload(): void {
+    if (this.disposed || this.epochReloadRunning || this.epochReloadDone >= this.epochReloadRequested) return
+    const target = this.epochReloadRequested
+    this.epochReloadRunning = true
+    void this.reloadHistory()
+      .then((replaced) => { if (replaced) this.epochReloadDone = Math.max(this.epochReloadDone, target) })
+      .catch(() => undefined)
+      .finally(() => {
+        this.epochReloadRunning = false
+        // A newer request still needs an attempt even if this one failed.
+        // Never retry the same failed target without another delivery.
+        if (this.epochReloadRequested > target) this.runEpochReload()
+      })
+  }
+
   /** @internal 历史回放通道（event_format: raw）。 */
-  _handleTurnEvents(events: RawEvent[], replayed = false): void {
+  _handleTurnEvents(incoming: RawEvent[], replayed = false): void {
+    const delivery = this.logCursor.consume(incoming)
+    let events = delivery.events
+    if (delivery.reload) {
+      // Drop the transient builder and let REST replace its uncommitted output.
+      // Capture the reload boundary before processing newer live events.
+      this.projectionBuilder.reset()
+      this.pendingTurnPatches.clear()
+      this.epochReloadRequested += 1
+    }
+    // The cursor has already accepted the new epoch, so a failed reload is
+    // retried on the next delivery instead of being lost.
+    this.runEpochReload()
+    for (const event of events) {
+      if (event.type === "log:notification") {
+        const notification = event.payload.event as RawEvent
+        if (isCompactionFinished(notification.type)) {
+          this.setManualCompactionPending(false)
+        } else if (notification.type === "workspace:changed") {
+          const change = notification.payload.workspace_change as { to?: unknown } | undefined
+          const paths = Array.isArray(notification.payload.paths)
+            ? notification.payload.paths.filter((path): path is string => typeof path === "string")
+            : []
+          this.emitter.emit("workspaceChanged", {
+            ...(paths.length ? { paths } : {}),
+            ...(typeof change?.to === "string" && change.to ? { workspacePath: change.to } : {}),
+          })
+        } else if (notification.type === "task:updated" && Array.isArray(notification.payload.tasks)) {
+          this._handleTaskUpdated(notification.payload.tasks)
+        } else if (notification.type === "bg:tasks_completed" && Array.isArray(notification.payload.tasks)) {
+          for (const task of notification.payload.tasks as BackgroundTaskEvent[]) {
+            const completed = completedBackgroundTask(task)
+            if (completed) this._handleBackgroundTask(completed)
+          }
+        } else {
+          this.applyWorkflowEvents([notification])
+        }
+      }
+      if (event.type === "turn:snapshot") {
+        this.applyTurn(event.payload.turn as unknown as TurnProjection,
+          replayed ? (this.subscriptionReplaySource ?? "bootstrap_replay") : "live")
+      }
+    }
+    events = events.filter((event) => event.type !== "turn:snapshot" && event.type !== "log:notification")
     if (!events.length) return
-    if (events.some((event) =>
-      event.type === "compaction:end" ||
-      event.type === "compaction:error" ||
-      event.type === "compaction:abort"
-    )) {
+    if (events.some((event) => isCompactionFinished(event.type))) {
       this.setManualCompactionPending(false)
     }
     // Commands are transport semantics, not display semantics. Consume the
@@ -2287,6 +2352,7 @@ export class AgentSession {
           session_id: this.sessionId,
           event_format: "raw",
           resume: true,
+          ...this.logCursor.subscription(),
           ...(streamTokens === null ? {} : { internal_stream_tokens: streamTokens }),
         },
         5_000,
