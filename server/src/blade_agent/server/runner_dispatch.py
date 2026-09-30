@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 from typing import Any, Literal
 import uuid
@@ -114,8 +115,13 @@ class RunTimeout(TimeoutError):
 
 class _LogTail:
     def __init__(self, path: Path, run_id: str, *, compaction: bool = False) -> None:
-        self.path, self.run_id, self.offset = path, run_id, 0
+        self.path, self.run_id = path, run_id
         self.compaction = compaction
+        self.file_identity: tuple[int, int] | None = None
+        self._reset()
+
+    def _reset(self) -> None:
+        self.offset = 0
         self.compaction_record: dict[str, Any] | None = None
         self.active = False
         self.started: RunState | None = None
@@ -157,6 +163,13 @@ class _LogTail:
     def terminal(self) -> RunResult | None:
         try:
             with self.path.open("rb") as stream:
+                # Rewind atomically replaces the log, possibly with a file as
+                # long as the old offset. Stat this fd, not the replaceable path.
+                stat = os.fstat(stream.fileno())
+                identity = (stat.st_dev, stat.st_ino)
+                if self.file_identity != identity or stat.st_size < self.offset:
+                    self._reset()
+                self.file_identity = identity
                 stream.seek(self.offset)
                 while line := stream.readline():
                     if not line.endswith(b"\n"):

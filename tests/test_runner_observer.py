@@ -1,6 +1,7 @@
 """S1 ordinary observers do not acquire ownership of an independently running task."""
 import asyncio
 import json
+import os
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -8,6 +9,131 @@ import pytest
 
 from blade_agent.host.runner_port import RunResult, RunState, RunTicket
 from blade_agent.server import runner_dispatch as dispatch
+
+
+def _jsonl(*records):
+    return b"".join(json.dumps(record, ensure_ascii=False).encode() + b"\n" for record in records)
+
+
+@pytest.mark.asyncio
+async def test_observer_follows_atomic_replacement_and_partial_utf8(tmp_path, monkeypatch):
+    path = tmp_path / "session.jsonl"
+    start = {"kind": "run_start", "run_id": "r", "log_seq": 1}
+    old = _jsonl(start, {"kind": "message", "message": {"content": "old" * 1000}})
+    path.write_bytes(old)
+    # TruncateWithCommand retains controls, rewrites the selected branch, and
+    # appends its receipt in a new file. Its size need not shrink.
+    replacement = _jsonl(start, {"kind": "truncate", "log_seq": 3},
+                         {"kind": "run_end", "run_id": "other", "status": "failed"})
+    terminal = _jsonl({"kind": "run_end", "run_id": "r", "status": "interrupted",
+                       "finish_reason": "stopped", "output": "回溯🙂"})
+    cut = terminal.index("🙂".encode()) + 2
+    polls = 0
+
+    async def advance(_delay):
+        nonlocal polls
+        polls += 1
+        if polls == 1:
+            temporary = tmp_path / ".session.jsonl.truncate.tmp"
+            temporary.write_bytes(replacement)
+            os.replace(temporary, path)
+        elif polls == 2:
+            with path.open("ab") as stream:
+                stream.write(terminal[:cut])
+        elif polls == 3:
+            with path.open("ab") as stream:
+                stream.write(terminal[cut:])
+        else:
+            pytest.fail("observer skipped the replacement's matching terminal")
+
+    monkeypatch.setattr(dispatch.asyncio, "sleep", advance)
+    result = await dispatch.observe_run_end(RunTicket("s", "r"), path)
+    assert result.status == "interrupted"
+    assert result.output == "回溯🙂"
+    assert polls == 3
+
+
+@pytest.mark.parametrize("extra", [0, 100], ids=["same-size", "longer"])
+@pytest.mark.parametrize("kind", ["run_end", "run_rejected"])
+def test_tail_finds_terminal_before_old_offset_in_replacement(tmp_path, extra, kind):
+    path = tmp_path / "session.jsonl"
+    old = _jsonl({"kind": "message", "message": {"content": "old" * 100}})
+    path.write_bytes(old)
+    tail = dispatch._LogTail(path, "r")
+    assert tail.terminal() is None
+    terminal = _jsonl({"kind": kind, "run_id": "r", "status": "interrupted", "finish_reason": "stopped"})
+    temporary = tmp_path / ".session.jsonl.truncate.tmp"
+    temporary.write_bytes(terminal + b" " * (len(old) - len(terminal) - 1 + extra) + b"\n")
+    os.replace(temporary, path)
+    if kind == "run_rejected":
+        with pytest.raises(dispatch.RunRejectedError):
+            tail.terminal()
+    else:
+        result = tail.terminal()
+        assert result is not None and result.status == "interrupted"
+
+
+def test_tail_uses_open_file_identity_during_path_replacement(tmp_path, monkeypatch):
+    path = tmp_path / "session.jsonl"
+    old = _jsonl({"kind": "message", "message": {"content": "old" * 100}})
+    path.write_bytes(old)
+    tail = dispatch._LogTail(path, "r")
+    assert tail.terminal() is None
+    terminal = _jsonl({"kind": "run_end", "run_id": "r", "status": "interrupted", "finish_reason": "stopped"})
+    temporary = tmp_path / ".session.jsonl.truncate.tmp"
+    temporary.write_bytes(terminal + b" " * (len(old) - len(terminal) - 1) + b"\n")
+    original_open = Path.open
+    replaced = False
+
+    def open_then_replace(self, *args, **kwargs):
+        nonlocal replaced
+        stream = original_open(self, *args, **kwargs)
+        if self == path and not replaced:
+            replaced = True
+            os.replace(temporary, path)
+        return stream
+
+    monkeypatch.setattr(Path, "open", open_then_replace)
+    # This poll still owns the old inode. Pairing its offset with path.stat()
+    # would remember the new inode and skip its same-length terminal forever.
+    assert tail.terminal() is None
+    result = tail.terminal()
+    assert result is not None and result.status == "interrupted"
+
+
+@pytest.mark.parametrize("rewrite", ["replace", "shrink"])
+def test_tail_rebuilds_observation_state_after_rewrite(tmp_path, rewrite):
+    path = tmp_path / "session.jsonl"
+    start = {"kind": "run_start", "run_id": "r", "log_seq": 5,
+             "run_spec": {"tool_names": {"submit": "headless:submit_result"}}}
+    path.write_bytes(_jsonl(
+        start,
+        {"kind": "message", "message": {"role": "assistant", "tool_calls": [
+            {"id": "call", "function": {"name": "submit", "arguments": '{"result_path":"old.yaml"}'}}]}},
+        {"kind": "message", "message": {"role": "tool", "tool_call_id": "call", "content": '{"status":"submitted"}'}},
+        {"kind": "compaction", "id": "removed-compaction"},
+    ))
+    tail = dispatch._LogTail(path, "r", compaction=True)
+    assert tail.terminal() is None
+    assert tail.submitted_arguments == {"result_path": "old.yaml"}
+    assert tail.compaction_record is not None
+    # Rewind retains run controls while removing branch messages. Replaying
+    # the retained start must not resurrect a removed submission/compaction.
+    replacement = _jsonl(start, {"kind": "truncate", "log_seq": 6})
+    before = path.stat()
+    if rewrite == "replace":
+        temporary = tmp_path / ".session.jsonl.truncate.tmp"
+        temporary.write_bytes(replacement)
+        os.replace(temporary, path)
+    else:
+        path.write_bytes(replacement)
+        after = path.stat()
+        assert (before.st_dev, before.st_ino) == (after.st_dev, after.st_ino)
+    assert tail.terminal() is None
+    assert tail.started == RunState("", "r", "running", 5)
+    assert tail.active
+    assert tail.calls == {} and tail.tool_names == {"submit": "headless:submit_result"}
+    assert tail.submitted_arguments is None and tail.compaction_record is None
 
 
 @pytest.mark.asyncio
