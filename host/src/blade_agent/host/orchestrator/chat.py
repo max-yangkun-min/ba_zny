@@ -34,6 +34,7 @@ from blade_agent.core.tracing import TracingLLMClient, build_trace_headers
 
 from .._engine_compaction import resolve_compaction_ratio
 from ..llm import ContextLengthExceeded, OpenAICompatLLMClient
+from ..topic_assets import normalize_topic_asset_refs
 from ..memory import (
     MemoryService,
     MemoryStore,
@@ -110,7 +111,8 @@ from .chat_solution_setup import (
     build_virtual_solution_from_session_setup_snapshot,
 )
 from .chat_tracing import finish_chat_tracing
-from .chat_types import ChatRequest, ChatResult, WorkspaceRuntimeContext
+from .chat_types import ChatRequest, ChatResult
+from ..workspace_context import WorkspaceRuntimeContext
 from .headless_setup import (
     HEADLESS_TERMINAL_TOOLS,
     build_headless_end_result,
@@ -931,6 +933,8 @@ class ChatOrchestrator(RuntimeQueryServices):
                 "content": display_content,
                 "_display_content": display_content,
             }
+            if request.topic_asset_refs:
+                stored_user_message["topic_asset_refs"] = [ref.to_dict() for ref in normalize_topic_asset_refs(request.topic_asset_refs)]
             if request.start_reason == "background-completion":
                 stored_user_message["_start_reason"] = request.start_reason
             if runtime_content != display_content:
@@ -997,6 +1001,8 @@ class ChatOrchestrator(RuntimeQueryServices):
                 memory_commit_ref=memory_commit_ref,
                 app_runtime_note=request.app_runtime_note,
                 kb_note=request.kb_note,
+                topic_asset_refs=request.topic_asset_refs,
+                topic_asset_note=request.topic_asset_note,
                 room_note=request.room_note,
                 runtime_notes_active=runtime_notes_active,
                 channel_context=channel_context,
@@ -1060,6 +1066,7 @@ class ChatOrchestrator(RuntimeQueryServices):
                     request.session_id,
                     entry_id=current_turn_start_entry_id,
                     display_content=display_content,
+                    topic_asset_refs=[ref.to_dict() for ref in normalize_topic_asset_refs(request.topic_asset_refs)],
                     start_reason=request.start_reason,
                     client_request_id=request.client_request_id,
                     chat_run_id=chat_run_id,

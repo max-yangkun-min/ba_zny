@@ -1,3 +1,4 @@
+import type { Editor } from "@tiptap/react"
 // @vitest-environment jsdom
 
 import { act } from "react"
@@ -74,13 +75,14 @@ import { bootstrapBladeClient } from "../../agent/bootstrap"
 import { BladeClientProvider } from "../../agent/provider"
 import { HomeInput } from "./HomeInput"
 
-bootstrapBladeClient({ baseUrl: "http://localhost" })
+const testClient = bootstrapBladeClient({ baseUrl: "http://localhost" })
 
 let container: HTMLDivElement
 let root: Root
 
 beforeEach(() => {
   modelState.loading = false
+  vi.spyOn(testClient.chatGroups, "list").mockResolvedValue([{ id: "g1", name: "季度计划", instructions: "", created_at: "", updated_at: "", session_count: 0, member_count: 1, role: "viewer", initiator: "ui", workspace_path: "" }])
   container = document.createElement("div")
   document.body.appendChild(container)
   root = createRoot(container)
@@ -143,4 +145,26 @@ describe("HomeInput 回车发送", () => {
     expect(onSend).toHaveBeenCalledTimes(1)
     expect(onSend.mock.calls[0]?.[0]).toBe("帮我整理本周的报销单")
   })
+})
+
+
+it("the home composer sends selected topic pills once and allows removing them", async () => {
+  const onSend = vi.fn<OnSend>(async () => undefined)
+  const element = await renderInput(onSend)
+  await vi.waitFor(() => expect(container.querySelector('option[value="g1"]')).not.toBeNull())
+  const select = container.querySelector<HTMLSelectElement>('[aria-label="选择主题"]')!
+  act(() => { select.value = "g1"; select.dispatchEvent(new Event("change", { bubbles: true })) })
+  const editor = (element as HTMLElement & { editor: Editor }).editor
+  const ref = { topic_id: "g1", path: "报告.md" }
+  act(() => editor.commands.setContent({ type: "doc", content: [{ type: "paragraph", content: [{ type: "topicAssetMention", attrs: ref }, { type: "text", text: " 总结" }] }] }))
+  expect(element.querySelector(".topic-asset-mention-pill")).not.toBeNull()
+  await pressEnter(element)
+  expect(onSend.mock.calls[0]?.[9]).toMatchObject({ chatGroupId: "g1", topicAssetRefs: [ref] })
+  expect(element.querySelector(".topic-asset-mention-pill")).toBeNull()
+  act(() => editor.commands.setContent("继续"))
+  await pressEnter(element)
+  expect(onSend.mock.calls[1]?.[9]).toMatchObject({ chatGroupId: "g1", topicAssetRefs: undefined })
+  act(() => editor.commands.setContent({ type: "doc", content: [{ type: "paragraph", content: [{ type: "topicAssetMention", attrs: ref }] }] }))
+  act(() => editor.commands.deleteRange({ from: 1, to: 2 }))
+  expect(element.querySelector(".topic-asset-mention-pill")).toBeNull()
 })

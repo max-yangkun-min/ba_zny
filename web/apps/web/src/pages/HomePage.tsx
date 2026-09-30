@@ -53,6 +53,8 @@ export function HomePage() {
               reasoningLevel,
               onUploadProgress,
               kbIds: extras?.kbIds,
+              topicAssetRefs: extras?.topicAssetRefs,
+              chatGroupId: extras?.chatGroupId,
             })
           }
         />

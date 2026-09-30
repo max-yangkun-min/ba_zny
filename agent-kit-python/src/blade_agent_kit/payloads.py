@@ -16,6 +16,11 @@ class AskUserAnswerPayload(TypedDict, total=False):
     answer: str
 
 
+class TopicAssetRefPayload(TypedDict):
+    topic_id: str
+    path: str
+
+
 class ChatSendPayload(TypedDict):
     session_id: str
     message: str | list[dict[str, Any]]
@@ -29,6 +34,7 @@ class ChatSendPayload(TypedDict):
     replay_decision: NotRequired[Literal["keep_replay", "continue_replay"]]
     runtime_env: NotRequired[dict[str, str]]
     app_context: NotRequired[dict[str, Any]]
+    topic_asset_refs: NotRequired[list[TopicAssetRefPayload]]
 
 
 class CreateSessionPayload(TypedDict, total=False):

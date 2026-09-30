@@ -39,3 +39,6 @@ export type { ChatCompletionTool, LlmChatOptions, LlmToolCall } from "./hooks/us
 // ============================== Markdown ==============================
 export { MarkdownContent } from "./chat/markdown/MarkdownContent"
 export type { MarkdownContentProps } from "./chat/markdown/MarkdownContent"
+
+export { TopicAssetSubmitDialog, useTopicAssetSubmissionAccess } from "./components/TopicAssetSubmitDialog"
+export type { TopicAssetSubmitDialogProps } from "./components/TopicAssetSubmitDialog"

@@ -72,7 +72,7 @@ class SessionRow(Base):
 
 
 class ChatGroupRow(Base):
-    """Owner-scoped groups used by ordinary chat sessions."""
+    """Shared topics; user_id records the creator, never authorization."""
 
     __tablename__ = "chat_groups"
     __table_args__ = (sa.Index("idx_chat_groups_user_updated", "user_id", "updated_at"),)
@@ -83,6 +83,57 @@ class ChatGroupRow(Base):
     name = sa.Column(sa.Text, nullable=False)
     instructions = sa.Column(sa.Text, nullable=False, server_default="")
     created_at = sa.Column(sa.Text, nullable=False)
+    updated_at = sa.Column(sa.Text, nullable=False)
+
+
+class ChatGroupMemberRow(Base):
+    __tablename__ = "chat_group_member"
+    __table_args__ = (
+        sa.CheckConstraint("role IN ('owner', 'editor', 'viewer')", name="ck_topic_member_role"),
+        sa.Index("idx_topic_member_user", "user_id", "group_id"),
+        sa.Index("idx_topic_single_owner", "group_id", unique=True,
+                 sqlite_where=sa.text("role = 'owner'"), postgresql_where=sa.text("role = 'owner'")),
+    )
+
+    group_id = sa.Column(sa.Text, sa.ForeignKey("chat_groups.id", ondelete="CASCADE"), primary_key=True)
+    user_id = sa.Column(sa.Text, primary_key=True)
+    role = sa.Column(sa.Text, nullable=False)
+    added_by = sa.Column(sa.Text, nullable=False)
+    added_at = sa.Column(sa.Text, nullable=False)
+
+
+class ChatGroupTaskRow(Base):
+    __tablename__ = "chat_group_task"
+    __table_args__ = (
+        sa.UniqueConstraint("group_id", "number", name="uq_topic_task_number"),
+        sa.CheckConstraint("status IN ('todo', 'doing', 'done')", name="ck_topic_task_status"),
+    )
+
+    id = sa.Column(sa.Text, primary_key=True)
+    group_id = sa.Column(sa.Text, sa.ForeignKey("chat_groups.id", ondelete="CASCADE"), nullable=False)
+    number = sa.Column(sa.Integer, nullable=False)
+    title = sa.Column(sa.Text, nullable=False)
+    description = sa.Column(sa.Text, nullable=False, server_default="")
+    owner_user_id = sa.Column(sa.Text, nullable=False)
+    due_date = sa.Column(sa.Text, nullable=True)
+    status = sa.Column(sa.Text, nullable=False, server_default="todo")
+    session_id = sa.Column(sa.Text, nullable=True)
+    created_by = sa.Column(sa.Text, nullable=False)
+    created_at = sa.Column(sa.Text, nullable=False)
+    updated_at = sa.Column(sa.Text, nullable=False)
+
+
+class ChatGroupAssetRow(Base):
+    """Platform-owned files. Go topic assets uses this same portable schema."""
+    __tablename__ = "chat_group_asset"
+
+    group_id = sa.Column(sa.Text, sa.ForeignKey("chat_groups.id", ondelete="CASCADE"), primary_key=True)
+    path = sa.Column(sa.Text, primary_key=True)
+    size = sa.Column(sa.Integer, nullable=False)
+    sha256 = sa.Column(sa.Text, nullable=False)
+    submitted_by = sa.Column(sa.Text, nullable=False)
+    session_id = sa.Column(sa.Text, nullable=True)
+    message = sa.Column(sa.Text, nullable=False, server_default="")
     updated_at = sa.Column(sa.Text, nullable=False)
 
 

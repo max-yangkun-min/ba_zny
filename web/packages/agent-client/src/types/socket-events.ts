@@ -40,6 +40,12 @@ export namespace ChatSendPayloadSchema {
   export type CompactionRatio = (number | null)
   export type NativeApprovalPolicy = (("unlessTrusted" | "never") | null)
   export type KbIds = (number[] | null)
+  /**
+   * @maxItems 20
+   */
+  export type TopicAssetRefs = []|[TopicAssetRef]|[TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]
+  export type TopicId = string
+  export type Path = string
   export type QueueWhenRunning = boolean
 
   export interface ChatSendPayload {
@@ -60,6 +66,7 @@ export namespace ChatSendPayloadSchema {
   compaction_ratio?: CompactionRatio
   native_approval_policy?: NativeApprovalPolicy
   kb_ids?: KbIds
+  topic_asset_refs?: TopicAssetRefs
   queue_when_running?: QueueWhenRunning
   [k: string]: unknown
   }
@@ -70,6 +77,11 @@ export namespace ChatSendPayloadSchema {
   from_step?: FromStep
   quotes?: Quotes
   deprecate_entry_ids?: DeprecateEntryIds
+  [k: string]: unknown
+  }
+  export interface TopicAssetRef {
+  topic_id: TopicId
+  path: Path
   [k: string]: unknown
   }
 }

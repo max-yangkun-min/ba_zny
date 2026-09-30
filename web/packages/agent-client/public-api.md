@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 90 个公开声明。
+共 100 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -243,6 +243,80 @@ tokenStorage: TokenStorageMode | undefined
 chatErrorForDisplay: (message: string, developer?: boolean) => string
 ```
 
+## `ChatGroup` (interface)
+
+```ts
+created_at: string
+id: string
+initiator: "ui" | "sdk" | null
+instructions: string
+member_count: number
+name: string
+role: ChatGroupRole
+session_count: number
+updated_at: string
+workspace_path: string
+```
+
+## `ChatGroupAsset` (interface)
+
+```ts
+is_dir: boolean
+message: string
+path: string
+session_id: string | null
+sha256: string
+size: number
+submitted_by: string
+submitted_by_name: string
+updated_at: string
+```
+
+## `ChatGroupAssetList` (interface)
+
+```ts
+group_id: string
+items: ChatGroupAsset[]
+```
+
+## `ChatGroupMember` (interface)
+
+```ts
+added_at: string
+added_by: string
+display_name: string | null
+role: ChatGroupRole
+user_id: string
+username: string
+```
+
+## `ChatGroupRole` (type)
+
+```ts
+export type ChatGroupRole = "owner" | "editor" | "viewer"
+```
+
+## `ChatGroupTask` (interface)
+
+```ts
+agent_started: boolean
+can_open_session: boolean
+created_at: string
+created_by: string
+description: string
+due_date: string | null
+group_id: string
+id: string
+number: number
+owner_display_name: string
+owner_left: boolean
+owner_user_id: string
+session_id: string | null
+status: "done" | "todo" | "doing"
+title: string
+updated_at: string
+```
+
 ## `ChatMessage` (interface)
 
 ```ts
@@ -262,6 +336,7 @@ role: "error" | "user" | "assistant" | "tool"
 status: "streaming" | "completed" | "paused" | "failed" | "interrupted" | undefined
 timestamp: string | undefined
 tool_calls: ToolCallInfo[] | undefined
+topic_asset_refs: TopicAssetRef[] | undefined
 ```
 
 ## `CommandHandler` (type)
@@ -288,6 +363,16 @@ export type ConnectionStatus = "connecting" | "connected" | "reconnecting" | "di
 
 ```ts
 contentPreview: (content: MessageContent, maxLen?: number) => string
+```
+
+## `CreateChatGroupTask` (interface)
+
+```ts
+description: string | undefined
+due_date: string | null | undefined
+owner_user_id: string
+start_agent: boolean | undefined
+title: string
 ```
 
 ## `CreateSessionRequest` (interface)
@@ -491,6 +576,12 @@ mount: (target: HTMLElement, data: T) => MountResult<T>
 export type MountResult<T> = undefined | (() => void) | MountHandle<T>
 ```
 
+## `normalizeTopicAssetRefs` (function)
+
+```ts
+normalizeTopicAssetRefs: (value: unknown) => TopicAssetRef[]
+```
+
 ## `PaginatedSessionsResult` (interface)
 
 ```ts
@@ -616,6 +707,7 @@ queueWhenRunning: boolean | undefined
 reasoningLevel: string | undefined
 replayDecision: "keep_replay" | "continue_replay" | undefined
 thinkingOverride: boolean | undefined
+topicAssetRefs: TopicAssetRef[] | undefined
 whatif: { from_step: number; quotes: Array<Record<string, unknown>>; deprecate_entry_ids: string[]; } | undefined
 ```
 
@@ -965,10 +1057,27 @@ result: unknown
 status: "done" | "error" | "cancelled" | "awaiting_answer" | "pending" | undefined
 ```
 
+## `TopicAssetRef` (interface)
+
+```ts
+path: string
+topic_id: string
+```
+
 ## `transformSlashCommand` (function)
 
 ```ts
 transformSlashCommand: (skillName: string, rawInput: string, { local, installed }?: SkillMentionAvailability) => string
+```
+
+## `UpdateChatGroupTask` (interface)
+
+```ts
+description: string | undefined
+due_date: string | null | undefined
+owner_user_id: string | undefined
+status: "done" | "todo" | "doing" | undefined
+title: string | undefined
 ```
 
 ## `UploadFileEntry` (type)

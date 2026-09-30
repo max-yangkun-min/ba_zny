@@ -30,6 +30,7 @@ export function FolderNode({
   sessionId,
   readOnly,
   onShareFile,
+  onSubmitTopicAsset,
   allowDelete,
   listDir,
   queryKeyScope,
@@ -186,6 +187,7 @@ export function FolderNode({
               sessionId={sessionId}
               readOnly={readOnly}
               onShareFile={onShareFile}
+              onSubmitTopicAsset={onSubmitTopicAsset}
               allowDelete={allowDelete}
               listDir={listDir}
               queryKeyScope={queryKeyScope}
@@ -212,6 +214,7 @@ function LazyDirChildren({
   sessionId,
   readOnly,
   onShareFile,
+  onSubmitTopicAsset,
   allowDelete,
   listDir,
   queryKeyScope,
@@ -261,6 +264,7 @@ function LazyDirChildren({
             sessionId={sessionId}
             readOnly={readOnly}
             onShareFile={onShareFile}
+            onSubmitTopicAsset={onSubmitTopicAsset}
             allowDelete={allowDelete}
             listDir={listDir}
             queryKeyScope={queryKeyScope}
@@ -277,6 +281,7 @@ function LazyDirChildren({
             sessionId={sessionId}
             readOnly={readOnly}
             onShareFile={onShareFile}
+            onSubmitTopicAsset={onSubmitTopicAsset}
             allowDelete={allowDelete}
           />
         ),

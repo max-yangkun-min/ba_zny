@@ -634,9 +634,12 @@ def test_turns_locate_window_matches_python_handler(tmp_path: Path) -> None:
     )
     history_store = engine.session_manager.history_store(session_id)
     # 一串联的根循环发言，保证投影里有多轮可以定位。
+    # 引用只属于用户发言：缺失/null 都投影为 null，显式 [] 保持为空列表。
+    # 同时在 assistant 原始消息放同名字段，确保两种实现都不会把它当作用户引用。
+    asset_refs = [{"topic_id": "topic-parity", "path": "reports/季度总结.txt"}]
     entries = []
     parent = ""
-    for index in range(6):
+    for index in range(8):
         role = "user" if index % 2 == 0 else "assistant"
         entry = {
             "id": f"turn-{index}",
@@ -645,12 +648,28 @@ def test_turns_locate_window_matches_python_handler(tmp_path: Path) -> None:
             "loop_name": "root",
             "message": {"role": role, "content": f"消息 {index}"},
         }
+        if index in (1, 6):
+            entry["message"]["topic_asset_refs"] = asset_refs
+        elif index in (2, 3):
+            entry["message"]["topic_asset_refs"] = None
+        elif index in (4, 5):
+            entry["message"]["topic_asset_refs"] = []
         entries.append(entry)
         parent = entry["id"]
     for entry in entries:
         history_store.append(entry)
 
     projected = ProjectionBuilder().from_history(history_store)
+    assert [(turn.role, turn.topic_asset_refs) for turn in projected] == [
+        ("user", None),
+        ("assistant", None),
+        ("user", None),
+        ("assistant", None),
+        ("user", []),
+        ("assistant", None),
+        ("user", asset_refs),
+        ("assistant", None),
+    ]
     turn_ids = [turn.turn_id for turn in projected]
     assert len(turn_ids) >= 4, f"用例前提：至少 4 轮，实际 {turn_ids}"
 

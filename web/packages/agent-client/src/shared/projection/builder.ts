@@ -1,3 +1,4 @@
+import { normalizeTopicAssetRefs } from "../../schemas/topic-assets"
 import type { MemoryRef, RunTiming, TurnProjection } from "../../schemas/projection"
 import {
   applyAskUserPauseToTurn,
@@ -679,6 +680,7 @@ export class ClientProjectionBuilder {
       role: "user",
       status: "completed",
       blocks: [{ type: "text", content: displayContent }],
+      topic_asset_refs: normalizeTopicAssetRefs(payload.topic_asset_refs),
       tool_calls: [],
       model: null,
       usage: null,

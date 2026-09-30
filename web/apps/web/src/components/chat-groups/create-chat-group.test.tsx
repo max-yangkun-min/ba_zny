@@ -42,7 +42,7 @@ afterEach(() => {
   container.remove()
 })
 
-describe("创建聊天分组", () => {
+describe("创建聊天主题", () => {
   it("提交名称和可选指令，并明示指令对全部会话可见", async () => {
     const onOpenChange = vi.fn()
     const onCreated = vi.fn().mockResolvedValue(undefined)
@@ -56,7 +56,7 @@ describe("创建聊天分组", () => {
       )
     })
 
-    expect(document.body.textContent).toContain("分组指令会被该分组下的全部会话看到")
+    expect(document.body.textContent).toContain("主题介绍会提供给协作者在该主题下的助手对话作为上下文")
     const name = document.body.querySelector<HTMLInputElement>('input[maxlength="80"]')
     const instructions = document.body.querySelector<HTMLTextAreaElement>("textarea")
     const form = document.body.querySelector<HTMLFormElement>("form")

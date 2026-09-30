@@ -92,7 +92,7 @@ export type {
   SessionPluginConfigUpdate,
 } from "./resources/sessions"
 export { ChatGroupsResource } from "./resources/chat-groups"
-export type { ChatGroup } from "./resources/chat-groups"
+export type { ChatGroup, ChatGroupRole, ChatGroupMember, ChatGroupTask, CreateChatGroupTask, UpdateChatGroupTask, ChatGroupAsset, ChatGroupAssetList } from "./resources/chat-groups"
 export { PluginsResource } from "./resources/plugins"
 export type { PluginCatalogEntry } from "./resources/plugins"
 export type { SiteVisitsResource, SiteVisitsSummary } from "./resources/site-visits"
@@ -220,3 +220,6 @@ export { isOomText, OOM_MESSAGE } from "./shared/oom"
 export { createSocket } from "./socket"
 export type { CreateSocketOptions, TypedSocket } from "./socket"
 export type { AsrAudioPayload } from "./types/socket-events"
+
+export { normalizeTopicAssetRefs } from "./schemas/topic-assets"
+export type { TopicAssetRef } from "./schemas/topic-assets"

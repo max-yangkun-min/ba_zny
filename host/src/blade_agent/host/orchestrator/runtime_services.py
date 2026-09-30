@@ -9,6 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 from ..knowledge_base import KnowledgeBaseSelection
+from ..topic_assets import TopicAssetSelection, load_topic_asset_directory, normalize_topic_asset_refs, resolve_topic_asset_refs
 from ..memory import (
     MemoryInjectionCoordinator,
 )
@@ -209,6 +210,8 @@ class RuntimeQueryServices:
         memory_commit_ref: list[Callable[[], None]] | None = None,
         app_runtime_note: str | None = None,
         kb_note: KnowledgeBaseSelection | None = None,
+        topic_asset_refs: list[dict[str, str]] | None = None,
+        topic_asset_note: TopicAssetSelection | None = None,
         room_note: str | None = None,
         runtime_notes_active: bool = False,
         channel_context: ChannelContext | None = None,
@@ -239,7 +242,33 @@ class RuntimeQueryServices:
                 self._session_manager.group_workspace_context, session_id
             )
 
+        async def load_assets(_ctx: ContextLoadContext) -> str | None:
+            if _ctx.snapshot and _ctx.snapshot.workspace.path_namespace != "sandbox":
+                return None
+            return await asyncio.to_thread(load_topic_asset_directory, self._session_manager.workspace, session_id, user_id)
+
+        async def load_asset_refs(ctx: ContextLoadContext) -> TopicAssetSelection:
+            if ctx.snapshot and ctx.snapshot.workspace.path_namespace != "sandbox":
+                return TopicAssetSelection()
+            if topic_asset_note is not None:
+                return topic_asset_note
+            if not runtime_notes_active:
+                previous = ctx.prior.get("topic-asset-references")
+                if previous and previous.value:
+                    return TopicAssetSelection.from_dict({"refs": previous.value.source.data.get("refs"), "content": previous.value.content})
+                return TopicAssetSelection()
+            if not topic_asset_refs:
+                return TopicAssetSelection()
+            try:
+                return await asyncio.to_thread(resolve_topic_asset_refs, self._session_manager.workspace, session_id, user_id, topic_asset_refs)
+            except Exception:
+                # A failed new selection must never restore a previous message's selection.
+                refs = normalize_topic_asset_refs(topic_asset_refs)
+                return TopicAssetSelection(refs, "该资产已不可访问" if refs else "")
+
         services = ContextServices(
+            topic_assets=load_assets,
+            topic_asset_references=load_asset_refs,
             group_workspace=load_group_workspace,
             user_profile=load_profile,
             environment_keys=load_env_keys,
@@ -414,6 +443,10 @@ class RuntimeQueryServices:
                 reuse_frozen = False
         if reuse_frozen and load_context is not None:
             frozen = list(frozen_contexts_from_values(load_context.prior))
+            from blade_agent.host.prompting.builtin.topic_assets import load_topic_assets
+            frozen = [item for item in frozen if item.name != "chat-group-assets"]
+            frozen.append(AssembledContext(name="chat-group-assets", order=346,
+                result=await load_topic_assets(load_context), update_format="diff"))
             # AskUser 的正文沿用原运行快照，但用户可在这次作答里重新声明或清空
             # 知识库选择；这项显式输入必须覆盖冻结值并进入标准投影。
             if load_context.services.knowledge_base_notes is not None:
@@ -428,7 +461,7 @@ class RuntimeQueryServices:
                         injection_policy="once",
                     )
                 )
-                frozen.sort(key=lambda item: (item.order, item.name))
+            frozen.sort(key=lambda item: (item.order, item.name))
             return AssembledPrompt(
                 system_prompt=system.system_prompt,
                 contexts=tuple(frozen),
@@ -439,10 +472,13 @@ class RuntimeQueryServices:
             )
         assemble_contexts = getattr(self._prompt_builder, "assemble_contexts", None)
         if callable(assemble_contexts):
-            return await cast(Any, assemble_contexts)(
+            from blade_agent.host.prompting.builtin.topic_assets import clear_failed_selection
+
+            assembly = await cast(Any, assemble_contexts)(
                 load_context or load_context_for_snapshot(context),
                 system=system,
             )
+            return clear_failed_selection(assembly)
         assemble = getattr(self._prompt_builder, "assemble", None)
         if callable(assemble):
             return await cast(Awaitable[AssembledPrompt], assemble(context))

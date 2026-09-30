@@ -641,6 +641,7 @@ func TestOrdinaryChatPersistsPairedSteps(t *testing.T) {
 	}
 	request := runner.RunRequest{SessionID: "s1", RunID: "r1", UserID: "alice", Kind: "start", Input: &runner.ChatInput{
 		Message: json.RawMessage(`"new request"`), DisplayMessage: json.RawMessage(`"shown request"`), ClientRequestID: "req-1", BranchTip: "user-1",
+		TopicAssetRefs: json.RawMessage(`[{"topic_id":"topic","path":"report.md"}]`),
 	}}
 	if _, err := queue.SubmitRun(ctx, request); err != nil {
 		t.Fatal(err)
@@ -699,6 +700,9 @@ func TestOrdinaryChatPersistsPairedSteps(t *testing.T) {
 		_ = json.Unmarshal(entry.Extra["client_request_id"], &id)
 		if id == "req-1" {
 			userCount++
+			if !strings.Contains(string(entry.Message), `"topic_asset_refs":[{"topic_id":"topic","path":"report.md"}]`) {
+				t.Fatalf("topic asset display identity lost: %s", entry.Message)
+			}
 			if !strings.Contains(string(entry.Message), `"_runtime_content":"new request"`) {
 				t.Fatalf("runtime user input lost: %s", entry.Message)
 			}

@@ -511,6 +511,7 @@ def build_turns_from_history(
                 loop_id=loop_id,
                 role="user",
                 status="completed",
+                topic_asset_refs=message.get("topic_asset_refs"),
                 blocks=[ContentBlock(type="text", content=display_content)] + (
                     [ContentBlock(
                         type="system_notification",

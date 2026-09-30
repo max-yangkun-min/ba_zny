@@ -1,3 +1,6 @@
+import type { TopicAssetRef } from "@blade-hq/agent-client"
+import { TopicAssetMention, isTopicAssetSuggestionItem } from "./extensions/topic-asset-mention"
+import { getTopicAssetSuggestionItems } from "./lib/topic-asset-suggestions"
 import { useDismissSkillSuggestionsOnModeChange } from "./use-dismiss-skill-suggestions-on-mode-change"
 import { EditorContent, type Editor as TiptapEditor, useEditor } from "@tiptap/react"
 import StarterKit from "@tiptap/starter-kit"
@@ -74,6 +77,8 @@ import { toKbSuggestionItems } from "./lib/kb-suggestions"
 import { useVoiceInput } from "./voice/use-voice-input"
 import {
   buildEditorDocumentWithKbMentions,
+  buildEditorDocumentWithMentions,
+  collectTopicAssetMentions,
   collectKbMentions,
   findLeadingSkillMention,
   serializeEditorContent,
@@ -200,6 +205,7 @@ function replaceEditorText(
   editor: TiptapEditor | null,
   text: string,
   kbMentions: KbMentionRef[] = [],
+  topicAssetRefs: TopicAssetRef[] = [],
 ) {
   if (!editor) {
     return
@@ -211,7 +217,7 @@ function replaceEditorText(
     return
   }
 
-  editor.commands.setContent(buildEditorDocumentWithKbMentions(text, kbMentions))
+  editor.commands.setContent(buildEditorDocumentWithMentions(text, kbMentions, topicAssetRefs))
   editor.commands.focus("end")
 }
 
@@ -1078,6 +1084,16 @@ export function ChatInput({
   const connectionStatus = useComposerConnection(activeSessionId)
   const loadKnowledgeBases = useKnowledgeBaseLoader()
   const inputHistory = useInputHistory(activeSessionId)
+  const queuedTopicRefs = useComposerChannels((state) => activeSessionId ? state.topicAssetReferences[activeSessionId] : undefined)
+  const getTopicSuggestions = useEffectEvent(async (query: string) => {
+    if (!activeSessionId) return []
+    try {
+      const detail = await client.sessions.getSession(activeSessionId)
+      return detail.runtime_type === "sandbox" ? getTopicAssetSuggestionItems(client, detail.chat_group_id, query) : []
+    } catch {
+      return [{ kind: "topicAssetError" as const, message: "主题资产暂时无法加载，请重新输入 @ 重试" }]
+    }
+  })
   const getSessionId = useEffectEvent(() => activeSessionId)
   const handleSlashCommand = useEffectEvent((commandId: string) => onCommand?.(commandId))
   // 知识库候选（blade_hub /api/kb）：和首页输入框同一份数据、同一套过滤，进 `@` 菜单单独一组。
@@ -1208,6 +1224,7 @@ export function ChatInput({
           // 打字，菜单就永远空着知识库那组，得关掉重开或改查询词才能看见。
           items: async ({ query }) => {
             const kbPromise = getKbSuggestionItems()
+            const topicsPromise = getTopicSuggestions(query)
             // 文件那路单独起、不等知识库——避免下面「先等知识库超时结论」的
             // await 把文件候选也拖着一起等（Promise 已经在跑，await 只是稍后
             // 才去取结果，不影响它何时真正完成）。
@@ -1222,7 +1239,7 @@ export function ChatInput({
               }
             })
             const files = await filesPromise
-            return [...kbs, ...files]
+            return [...kbs, ...await topicsPromise, ...files]
           },
           command: ({ editor: suggestionEditor, props, range }) => {
             const item = props as unknown as MentionSuggestionItem
@@ -1230,7 +1247,9 @@ export function ChatInput({
               .chain()
               .focus()
               .insertContentAt(range, [
-                isKbSuggestionItem(item)
+                isTopicAssetSuggestionItem(item)
+                  ? { type: "topicAssetMention", attrs: { topic_id: item.topic_id, path: item.path } }
+                  : isKbSuggestionItem(item)
                   ? { type: "kbMention", attrs: { kbId: item.kbId, name: item.name } }
                   : { type: "fileMention", attrs: { name: item.name, path: item.path } },
                 {
@@ -1317,6 +1336,7 @@ export function ChatInput({
       }),
       WorkflowMention,
       KbMention,
+      TopicAssetMention,
       SkillMention.configure({
         suggestion: {
           char: "/",
@@ -1467,7 +1487,7 @@ export function ChatInput({
             }
 
             event.preventDefault()
-            replaceEditorText(editorRef.current, previousEntry.text, previousEntry.kbMentions)
+            replaceEditorText(editorRef.current, previousEntry.text, previousEntry.kbMentions, previousEntry.topicAssetRefs)
             return true
           }
 
@@ -1478,7 +1498,7 @@ export function ChatInput({
             }
 
             event.preventDefault()
-            replaceEditorText(editorRef.current, nextEntry.text, nextEntry.kbMentions)
+            replaceEditorText(editorRef.current, nextEntry.text, nextEntry.kbMentions, nextEntry.topicAssetRefs)
             return true
           }
 
@@ -1714,8 +1734,8 @@ export function ChatInput({
     // 避免字段丢失。
     if (isStreaming) {
       const json = editor?.getJSON()
-      if (composerAttachments.length > 0 || collectKbMentions(json).length > 0) {
-        notifyChat(environment, "info", "当前回复尚未结束，带附件或知识库引用的消息请等待本轮结束后再发送")
+      if (composerAttachments.length > 0 || collectKbMentions(json).length > 0 || collectTopicAssetMentions(json).length > 0) {
+        notifyChat(environment, "info", "当前回复尚未结束，带附件或引用的消息请等待本轮结束后再发送")
         return
       }
     }
@@ -1754,6 +1774,11 @@ export function ChatInput({
       const skill = findLeadingSkillMention(json)
       const kbMentions = collectKbMentions(json)
       const kbIds = kbMentions.map((item) => item.kbId)
+      const topicAssetRefs = collectTopicAssetMentions(json)
+      if (topicAssetRefs.length > 20) {
+        notifyChat(environment, "error", "每条消息最多引用 20 个主题资产")
+        return
+      }
       const text = skill
         ? transformSlashCommand(skill.skillId, rawText, {
             local: skill.local,
@@ -1928,6 +1953,7 @@ export function ChatInput({
             thinkingAvailable ? selectedReasoningLevel || undefined : undefined,
           // 只有用户显式 @ 知识库才传选择；纯文本不附加知识库指令。
           kbIds: kbIds.length > 0 ? kbIds : undefined,
+          topicAssetRefs: topicAssetRefs.length > 0 ? topicAssetRefs : undefined,
         })
       } catch (error) {
         notifyChat(environment, "error", error instanceof Error ? error.message : "发送失败，请重试")
@@ -1952,13 +1978,23 @@ export function ChatInput({
         composerChannels.consumePendingContexts(activeSessionId)
       }
       if (text.trim()) {
-        inputHistory.addEntry(text, kbMentions)
+        inputHistory.addEntry(text, kbMentions, topicAssetRefs)
       }
     } finally {
       submittingRef.current = false
       setIsSubmitting(false)
     }
   }
+
+  useEffect(() => {
+    if (!editor || !activeSessionId || !queuedTopicRefs?.length) return
+    const existing = collectTopicAssetMentions(editor.getJSON())
+    const refs = composerChannels.consumeTopicAssetReferences(activeSessionId)
+      .filter((ref) => !existing.some((item) => item.topic_id === ref.topic_id && item.path === ref.path))
+    if (refs.length) editor.chain().focus("end").insertContent(refs.flatMap((ref) => [
+      { type: "topicAssetMention", attrs: ref }, { type: "text", text: " " },
+    ])).run()
+  }, [editor, activeSessionId, queuedTopicRefs])
 
   const removeAttachment = (id: string) => {
     setComposerAttachments((prev) => prev.filter((attachment) => attachment.id !== id))

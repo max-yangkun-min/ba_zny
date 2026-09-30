@@ -81,6 +81,8 @@ type RunSpec struct {
 	CompactionRatio       float64           `json:"compaction_ratio"`
 	BgHostRoot            string            `json:"bg_host_root"`
 	BgContainerRoot       string            `json:"bg_container_root"`
+	TopicAssetRefs        json.RawMessage   `json:"topic_asset_refs,omitempty"`
+	TopicAssetNote        json.RawMessage   `json:"topic_asset_note,omitempty"`
 	Raw                   json.RawMessage   `json:"-"`
 }
 

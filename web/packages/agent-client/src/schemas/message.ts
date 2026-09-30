@@ -112,6 +112,7 @@ export interface ChatMessage {
   /** Entry kind from backend -- present for non-message entries like mode changes. */
   kind?: string
   /** Memory references injected into this turn's context */
+  topic_asset_refs?: import("./topic-assets").TopicAssetRef[]
   memory_refs?: MemoryRefInfo[]
   /** Raw projection blocks for block-level UI rendering. */
   blocks?: ContentBlock[]

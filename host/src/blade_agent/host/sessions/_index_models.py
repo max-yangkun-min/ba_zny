@@ -79,6 +79,8 @@ class ChatGroup:
     updated_at: datetime
     session_count: int = 0
     initiator: str | None = None
+    role: str = "owner"
+    member_count: int = 1
 
 
 @dataclass(frozen=True, slots=True)

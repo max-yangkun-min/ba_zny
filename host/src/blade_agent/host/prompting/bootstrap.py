@@ -69,6 +69,8 @@ def build_prompt_registry(
         register_prompt_sections as register_tool_sections,
     )
 
+    from blade_agent.host.prompting.builtin.topic_assets import register_prompt_sections as register_topic_assets
+
     registry = PromptRegistry()
     register_platform_sections(
         registry,
@@ -81,6 +83,7 @@ def build_prompt_registry(
     register_skill_sections(registry)
     register_instruction_sections(registry)
     register_runtime_sections(registry)
+    register_topic_assets(registry)
     register_connected_computers_sections(registry)
     register_plugin_mcp_sections(registry)
     register_sandbox_description_sections(registry)

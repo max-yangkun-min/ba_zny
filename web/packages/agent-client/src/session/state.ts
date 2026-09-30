@@ -1,3 +1,4 @@
+import type { TopicAssetRef } from "../schemas/topic-assets"
 import type { ChatMessage, CompactionInfo, MessageContent, ToolCallInfo } from "../schemas/message"
 import { normalizeMessageContent } from "../schemas/message-utils"
 import type { ContentBlock, PatchEnvelope, TurnProjection } from "../schemas/projection"
@@ -424,6 +425,7 @@ function projectionToMessage(turn: TurnProjection): ChatMessage | null {
     ...(typeof turn.duration_ms === "number" ? { duration_ms: turn.duration_ms } : {}),
     ...(turn.started_at ? { timestamp: turn.started_at } : {}),
     ...(turn.memory_refs?.length ? { memory_refs: turn.memory_refs } : {}),
+    ...(turn.topic_asset_refs?.length ? { topic_asset_refs: turn.topic_asset_refs } : {}),
   }
 }
 
@@ -820,6 +822,7 @@ export function addUserMessage(
   state: SessionState,
   content: MessageContent,
   clientRequestId?: string,
+  topicAssetRefs?: TopicAssetRef[],
 ): SessionState {
   localTurnCounter += 1
   const turnId = `local-user-${clientRequestId ?? `${Date.now()}-${localTurnCounter}`}`
@@ -831,6 +834,7 @@ export function addUserMessage(
     // client_render_id（= 乐观 turn 自己的 turn_id）保持同一个值，
     // 消费方才能拿它当"确认前后不变"的稳定标识使用。
     client_render_id: turnId,
+    ...(topicAssetRefs?.length ? { topic_asset_refs: topicAssetRefs } : {}),
     loop_id: "root",
     role: "user",
     status: "streaming",

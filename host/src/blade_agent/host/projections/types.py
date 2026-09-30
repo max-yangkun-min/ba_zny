@@ -135,6 +135,7 @@ class TurnProjection(BaseModel):
     display_summary: str | None = None
     sources: list[Any] | None = None
     client_request_id: str | None = None
+    topic_asset_refs: list[dict[str, str]] | None = None
     compaction_id: str | None = None
     summary_preview: str | None = None
     summary_full: str | None = None

@@ -15,6 +15,7 @@ export interface TreeNodeProps {
   selectedPath?: string
   sessionId: string
   readOnly: boolean
+  onSubmitTopicAsset?: (path: string) => void
   onShareFile?: (path: string, name: string) => Promise<void>
   allowDelete: boolean
 }

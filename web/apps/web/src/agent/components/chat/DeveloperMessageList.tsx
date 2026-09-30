@@ -351,6 +351,7 @@ function UserEvent({ turn }: { turn: TurnProjection }) {
           entry_id: turn.turn_id,
           status: turn.status,
           loop_name: turn.loop_id,
+          topic_asset_refs: turn.topic_asset_refs ?? undefined,
         }}
       />
     </div>

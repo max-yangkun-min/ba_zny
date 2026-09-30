@@ -383,7 +383,7 @@ async def test_context_atoms_return_loader_result_without_projecting(monkeypatch
     snapshot = SimpleNamespace(workspace=SimpleNamespace(host_path=tmp_path), shared={})
     prompt = SimpleNamespace(assemble_context=snapshot)
     monkeypatch.setattr(internal_runner, "_run_spec_and_prompt", lambda *_args: (
-        {"message": "hello", "branch_tip": None, "client_request_id": None, "start_reason": "user"}, prompt,
+        {"message": "hello", "branch_tip": None, "client_request_id": None, "start_reason": "user", "topic_asset_note": None}, prompt,
     ))
     monkeypatch.setattr(internal_runner, "ContextBuilder", lambda _: object())
     monkeypatch.setattr(internal_runner.ContextProjector, "prior_state", lambda self, **_kw: SimpleNamespace(values={}))

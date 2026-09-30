@@ -24,13 +24,13 @@ export function SidebarViewMenu({ view, onChange, allExpanded, onToggleGroups, o
     </DropdownMenuTrigger>
     <DropdownMenuContent align="end" collisionPadding={8} className="w-52">
       <DropdownMenuSub>
-        <DropdownMenuSubTrigger><ListFilter />显示方式<span className="ml-auto text-xs text-muted-foreground">{{ groups: "按分组", time: "按时间", flat: "不分组" }[view.display]}</span></DropdownMenuSubTrigger>
+        <DropdownMenuSubTrigger><ListFilter />显示方式<span className="ml-auto text-xs text-muted-foreground">{{ groups: "按主题", time: "按时间", flat: "平铺" }[view.display]}</span></DropdownMenuSubTrigger>
         <DropdownMenuPortal container={portalContainer}>
           <DropdownMenuSubContent collisionPadding={8}>
             <DropdownMenuRadioGroup value={view.display} onValueChange={(display) => onChange({ display: display as SidebarDisplay })}>
-              <DropdownMenuRadioItem value="groups">按分组</DropdownMenuRadioItem>
+              <DropdownMenuRadioItem value="groups">按主题</DropdownMenuRadioItem>
               <DropdownMenuRadioItem value="time">按时间</DropdownMenuRadioItem>
-              <DropdownMenuRadioItem value="flat">不分组</DropdownMenuRadioItem>
+              <DropdownMenuRadioItem value="flat">平铺</DropdownMenuRadioItem>
             </DropdownMenuRadioGroup>
           </DropdownMenuSubContent>
         </DropdownMenuPortal>
@@ -45,9 +45,9 @@ export function SidebarViewMenu({ view, onChange, allExpanded, onToggleGroups, o
       </DropdownMenuSub>
       <DropdownMenuSeparator />
       {view.display === "groups" ? <DropdownMenuItem onSelect={onToggleGroups}>
-        {allExpanded ? <FolderClosed /> : <Folder />}{allExpanded ? "收起全部分组" : "展开全部分组"}
+        {allExpanded ? <FolderClosed /> : <Folder />}{allExpanded ? "收起全部主题" : "展开全部主题"}
       </DropdownMenuItem> : null}
-      <DropdownMenuItem onSelect={onCreateGroup}><Plus />新建分组</DropdownMenuItem>
+      <DropdownMenuItem onSelect={onCreateGroup}><Plus />新建主题</DropdownMenuItem>
     </DropdownMenuContent>
   </DropdownMenu>
 }

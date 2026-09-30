@@ -1,7 +1,7 @@
 import { DropdownMenuItem } from "@blade-hq/ui/composites/dropdown-menu"
 import { cn } from "@/lib/utils"
 import { useQueryClient } from "@tanstack/react-query"
-import { Copy, Download, Link2, Loader2, Pencil, Trash2 } from "lucide-react"
+import { Copy, Download, Link2, Loader2, Pencil, Trash2, Upload } from "lucide-react"
 import { toast } from "sonner"
 import { getAuthedUrl } from "../../../api/client"
 import * as sessionsApi from "../../../api/sessions"
@@ -28,6 +28,7 @@ export function FileNode({
   sessionId,
   readOnly,
   onShareFile,
+  onSubmitTopicAsset,
   allowDelete,
 }: TreeNodeProps & { entry: FileEntry }) {
   const downloadUrl = getAuthedUrl(`/api/sessions/${sessionId}/files/${encodeURIComponent(entry.path)}`)
@@ -142,6 +143,7 @@ export function FileNode({
           <Loader2 size={12} className="ml-auto shrink-0 animate-spin text-muted-foreground" />
         ) : null}
         <TreeRowMenu disabled={activeAction !== null || isOpening || isRenaming} label={entry.name}>
+          {onSubmitTopicAsset ? <DropdownMenuItem onSelect={() => onSubmitTopicAsset(entry.path)}><Upload size={14} />提交到资产</DropdownMenuItem> : null}
           {!readOnly ? (
             <>
               <DropdownMenuItem onSelect={() => {

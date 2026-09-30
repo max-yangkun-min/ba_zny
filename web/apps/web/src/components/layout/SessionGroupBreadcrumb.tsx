@@ -8,6 +8,7 @@ export function SessionGroupBreadcrumb({ className = "" }: { className?: string 
   const groupId = useSessionDetail(activeSessionId)?.chat_group_id ?? null
   const groupQuery = useQuery({
     queryKey: ["chat-groups"],
+    refetchOnWindowFocus: true,
     queryFn: chatGroupsApi.listChatGroups,
     enabled: Boolean(groupId),
   })
@@ -20,14 +21,14 @@ export function SessionGroupBreadcrumb({ className = "" }: { className?: string 
       className={`flex min-w-0 shrink items-center gap-1 text-[13px] text-muted-foreground ${className}`}
     >
       <Link href="/chat" className="shrink-0 transition-colors hover:text-foreground">
-        分组
+        主题
       </Link>
       <span aria-hidden="true" className="text-[15px] leading-none">›</span>
       <Link
         href={`/chat/groups/${group.id}`}
         className="max-w-[min(28vw,240px)] truncate transition-colors hover:text-foreground"
-        aria-label={`返回分组：${group.name}`}
-        title={`返回分组：${group.name}`}
+        aria-label={`返回主题：${group.name}`}
+        title={`返回主题：${group.name}`}
       >
         {group.name}
       </Link>

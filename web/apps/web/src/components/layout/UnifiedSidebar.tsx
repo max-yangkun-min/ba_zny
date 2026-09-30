@@ -63,11 +63,11 @@ const SIDEBAR_PRIMARY_TEXT_CLASS = "text-[14px]"
 const SIDEBAR_NAV_ITEM_CLASS =
   "flex items-center gap-[11px] rounded-[9px] px-[9px] py-[9px] text-[14px] transition-colors"
 interface GroupSidebarItemProps {
-  group: { id: string; name: string; session_count: number }
+  group: { id: string; name: string; session_count: number; member_count: number }
   expanded: boolean
   onToggle: () => void
   onDropSession: (sessionId: string) => Promise<void>
-  /** 正在这个分组下建会话的分组 id，null 表示没有在建的。建会话要等一次请求
+  /** 正在这个主题下建会话的主题 id，null 表示没有在建的。建会话要等一次请求
    *  再跳转，同一时刻只放一行出去——两行同时在飞会各建出一个空会话，两个完成
    *  回调还会抢着把用户带走。 */
   creatingGroupId: string | null
@@ -136,7 +136,7 @@ function GroupSidebarItem({ group, expanded, onToggle, onDropSession, creatingGr
             .finally(() => setLoading(false))
         }}
       >
-        <button type="button" onClick={onToggle} aria-label={expanded ? `收起分组 ${group.name}` : `展开分组 ${group.name}`} aria-expanded={expanded} className="grid h-8 w-7 shrink-0 place-items-center rounded-md hover:bg-sidebar-item-active">
+        <button type="button" onClick={onToggle} aria-label={expanded ? `收起主题 ${group.name}` : `展开主题 ${group.name}`} aria-expanded={expanded} className="grid h-8 w-7 shrink-0 place-items-center rounded-md hover:bg-sidebar-item-active">
           <ChevronRight size={13} className={cn("transition-transform", expanded && "rotate-90")} />
         </button>
         <button
@@ -148,11 +148,12 @@ function GroupSidebarItem({ group, expanded, onToggle, onDropSession, creatingGr
             onToggle()
             void navigate(`/chat/groups/${group.id}`)
           }}
-          aria-label={`${expanded ? "收起" : "展开"}分组 ${group.name}，并查看分组详情`}
+          aria-label={`${expanded ? "收起" : "展开"}主题 ${group.name}，并查看主题详情`}
           className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-1 text-left hover:bg-sidebar-item-active"
         >
           <Folder size={15} className="shrink-0" />
           <span className="min-w-0 flex-1 truncate">{group.name}</span>
+          <span className="shrink-0 pr-1 text-[11px] text-muted-foreground">{group.member_count} 人</span>
         </button>
         {/* 悬停才出现的行内操作，浮在标题右端（见 app.css 的 .hover-row）。 */}
         <HoverRowActions className="pr-1" visible={creating} inlineOnTouch>
@@ -166,8 +167,8 @@ function GroupSidebarItem({ group, expanded, onToggle, onDropSession, creatingGr
               )
             }}
             className="grid h-7 w-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-item-active hover:text-foreground disabled:opacity-60"
-            title="在此分组新建会话"
-            aria-label={`在分组 ${group.name} 中新建会话`}
+            title="在此主题新建会话"
+            aria-label={`在主题 ${group.name} 中新建会话`}
           >
             {creating ? <Loader2 size={14} className="animate-spin" /> : <MessageSquarePlus size={14} />}
           </button>
@@ -232,6 +233,7 @@ export function UnifiedSidebar({
   const [historyOpen, setHistoryOpen] = useState(false)
   const { data: chatGroupsData, isPending: chatGroupsPending, isError: chatGroupsError, refetch: refetchChatGroups } = useQuery({
     queryKey: ["chat-groups"],
+    refetchOnWindowFocus: true,
     queryFn: chatGroupsApi.listChatGroups,
     enabled: Boolean(user),
   })
@@ -398,6 +400,7 @@ export function UnifiedSidebar({
     return <HomeSessionItem
       compact
       showInitiator
+      topicLabel={chatGroupsData?.find((group) => group.id === displaySession.chat_group_id)?.name ?? "未关联主题"}
       key={session.id}
       session={displaySession}
       isActive={location === `/chat/${session.id}`}
@@ -442,7 +445,7 @@ export function UnifiedSidebar({
   const conversationList = (
       <section className="group/history flex min-h-0 flex-1 flex-col">
         <div className="flex h-9 shrink-0 items-center justify-between px-2 text-[14px] font-medium text-sidebar-foreground">
-          <span>对话</span>
+          <span>我的会话</span>
           {isVisible ? <SidebarViewMenu view={view} onChange={updateView}
             allExpanded={chatGroups.length > 0 && chatGroups.every((group) => expandedGroupIds.has(group.id))}
             onToggleGroups={() => setExpandedGroupIds(chatGroups.every((group) => expandedGroupIds.has(group.id)) ? new Set() : new Set(chatGroups.map((group) => group.id)))}
@@ -455,8 +458,8 @@ export function UnifiedSidebar({
               {group.sessions.map(renderGroupSession)}
             </div>)}
             {chatGroupsPending || chatGroupsError || chatGroups.length > 0 ? <div className="mb-2 @max-[176px]:hidden">
-              <div className="px-2 pb-1 text-[11px] font-normal text-muted-foreground">我的分组</div>
-        {chatGroupsPending ? <p className="px-2 text-[12px] text-muted-foreground">加载分组中…</p> : chatGroupsError ? <div className="px-2 text-[12px] text-muted-foreground"><p>分组加载失败</p><button type="button" onClick={() => void refetchChatGroups()} className="mt-1 rounded border border-border px-2 py-1">重试</button></div> : chatGroups.length ? <div className="space-y-0.5">
+              <div className="px-2 pb-1 text-[11px] font-normal text-muted-foreground">主题</div>
+        {chatGroupsPending ? <p className="px-2 text-[12px] text-muted-foreground">加载主题中…</p> : chatGroupsError ? <div className="px-2 text-[12px] text-muted-foreground"><p>主题加载失败</p><button type="button" onClick={() => void refetchChatGroups()} className="mt-1 rounded border border-border px-2 py-1">重试</button></div> : chatGroups.length ? <div className="space-y-0.5">
           {chatGroups.map((group) => <GroupSidebarItem
             key={group.id}
             group={group}
@@ -474,7 +477,7 @@ export function UnifiedSidebar({
             showSdk={view.showSdk}
             renderSession={renderGroupSession}
           />)}
-        </div> : <p className="px-2 text-[12px] text-muted-foreground">暂无分组</p>}
+        </div> : <p className="px-2 text-[12px] text-muted-foreground">暂无主题</p>}
             </div> : null}
           </> : null}
           {isPending ? (
@@ -496,7 +499,7 @@ export function UnifiedSidebar({
             <div className="space-y-2">
               {visibleSessionCount === 0 ? (
                 <div className={`px-2 py-2 text-muted-foreground ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>
-                  {view.display === "groups" ? "暂无未分组会话" : "当前筛选下暂无会话"}
+                  {view.display === "groups" ? "暂无未关联主题会话" : "当前筛选下暂无会话"}
                 </div>
               ) : (
                 <>
@@ -521,14 +524,14 @@ export function UnifiedSidebar({
               ) : null}
             </div>
           ) : (
-            <div className={`px-2 py-2 text-muted-foreground ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>{view.display === "groups" ? "暂无未分组会话" : "当前筛选下暂无会话"}</div>
+            <div className={`px-2 py-2 text-muted-foreground ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>{view.display === "groups" ? "暂无未关联主题会话" : "当前筛选下暂无会话"}</div>
           )}
         </div>
       </section>
   )
 
   if (mode === "rail") {
-    // 排版和颜色分开：分组行要把颜色换成自己的选中态，排版得跟旁边那些按钮一致。
+    // 排版和颜色分开：主题行要把颜色换成自己的选中态，排版得跟旁边那些按钮一致。
     const railButtonLayoutClass =
       "flex h-9 w-full items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
     const railButtonClass = cn(
@@ -634,7 +637,7 @@ export function UnifiedSidebar({
     // @container：面板拖到极窄时，文字截断到只剩一两像素会裂成看不出字形的残片
     // （比整行换行更难看）。低于阈值直接不渲染文字/徽标，只留图标，跟折叠态的
     // 纯图标 rail 视觉呼应，而不是硬挤出截断到快消失的文字。挂在整个侧栏根节点，
-    // 下面 nav 的导航项、分组区块的错误态文案都吃同一个容器宽度。
+    // 下面 nav 的导航项、主题区块的错误态文案都吃同一个容器宽度。
     <aside className="@container flex h-full w-full flex-col border-r border-sidebar-border bg-sidebar-bg px-2.5 py-3">
       <div className="flex items-center justify-between gap-2 px-1 pb-3">
         <div className="flex min-w-0 flex-1 items-center gap-1.5">

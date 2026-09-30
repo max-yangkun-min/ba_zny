@@ -1,3 +1,4 @@
+import type { TopicAssetRef } from "../schemas/topic-assets"
 import type { BladeClient } from "../blade-client"
 import type { ChatEndPayload, ChatSendPayload, ChatStartPayload, SystemErrorPayload } from "../types/socket-events"
 import { isRecord } from "../shared/type-guards"
@@ -8,6 +9,8 @@ export interface HeadlessRunOptions {
   schema?: JsonSchemaObject | null
   model?: string | null
   timeoutMs?: number
+  /** Assets explicitly selected for this message in a topic-linked session. */
+  topicAssetRefs?: TopicAssetRef[]
 }
 
 export interface HeadlessRunInSessionResult<T = unknown> {
@@ -77,6 +80,7 @@ export class HeadlessResource {
     options: HeadlessRunOptions,
     returnEnvelope: boolean,
   ): Promise<T | string | HeadlessRunInSessionResult<T>> {
+    if ((options.topicAssetRefs?.length ?? 0) > 20) throw new HeadlessError("每条消息最多引用 20 个主题资产")
     const timeoutMs = options.timeoutMs ?? 300_000
     const session_id = sessionId
     const socket = this.client.socket()
@@ -199,6 +203,7 @@ export class HeadlessResource {
           headless: true,
           output_schema: options.schema ?? null,
           model: options.model ?? null,
+          topic_asset_refs: options.topicAssetRefs as ChatSendPayload["topic_asset_refs"],
         },
         (response) => {
           if (response.status === "accepted") return

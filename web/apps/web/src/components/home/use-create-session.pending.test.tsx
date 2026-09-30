@@ -106,6 +106,7 @@ beforeEach(() => {
     pendingComputers: [],
     configuring: null,
   })
+  socketSend.mockResolvedValue(true)
   apiFetch.mockResolvedValue({ session_id: "s-new" })
   prepareSessionPluginConfig.mockResolvedValue({
     plugin: "demo-login",
@@ -442,5 +443,32 @@ describe("建完分组会话之后要不要进去", () => {
     expect(registerCreatedSession).toHaveBeenCalledWith(
       expect.objectContaining({ id: "s-new", chat_group_id: "g1" }),
     )
+  })
+})
+
+describe("first-message topic references", () => {
+  it("keeps references and the same private session when the first send is rejected", async () => {
+    const topicAssetRefs = [{ topic_id: "g1", path: "report.md" }]
+    const params = { ...baseParams(), chatGroupId: "g1", topicAssetRefs }
+    socketSend.mockResolvedValueOnce(false).mockResolvedValue(true)
+    await act(async () => {
+      await expect(createSession(params)).rejects.toThrow("消息未发送")
+    })
+    expect(navigate).not.toHaveBeenCalled()
+    let result: unknown
+    await act(async () => { result = await createSession(params) })
+    expect(result).toEqual({ status: "sent", sessionId: "s-new" })
+    expect(apiFetch).toHaveBeenCalledTimes(1)
+    expect(socketSend.mock.calls[0]?.[4]).toMatchObject({ topicAssetRefs })
+    expect(socketSend.mock.calls[1]?.[4]).toMatchObject({ topicAssetRefs })
+  })
+
+  it("does not reuse a deferred session when the selected topic changes", async () => {
+    socketSend.mockResolvedValue(false)
+    await act(async () => { await expect(createSession({ ...baseParams(), chatGroupId: "g1" })).rejects.toThrow("消息未发送") })
+    socketSend.mockResolvedValue(true)
+    await act(async () => { await createSession({ ...baseParams(), chatGroupId: "g2" }) })
+    expect(apiFetch).toHaveBeenCalledTimes(2)
+    expect(socketSend.mock.calls[1]?.[4]).toMatchObject({ topicAssetRefs: undefined })
   })
 })

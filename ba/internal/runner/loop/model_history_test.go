@@ -136,3 +136,18 @@ func TestParentHistorySnapshotKeepsSuccessfulToolResults(t *testing.T) {
 		}
 	}
 }
+
+func TestTopicAssetDisplayReferencesDoNotEnterModelMessage(t *testing.T) {
+	entries := []sessions.Entry{{Kind: "message", ID: "u", Message: json.RawMessage(`{"role":"user","content":"review this","topic_asset_refs":[{"topic_id":"topic","path":"report.txt"}]}`)}}
+	messages := modelHistory(entries)
+	if len(messages) != 1 {
+		t.Fatal(messages)
+	}
+	message := messages[0].(map[string]any)
+	if _, exists := message["topic_asset_refs"]; exists {
+		t.Fatal("historical display refs leaked into LLM input")
+	}
+	if message["content"] != "review this" {
+		t.Fatal(message)
+	}
+}

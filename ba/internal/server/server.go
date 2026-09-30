@@ -35,6 +35,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessionconsole"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/blade-hq/blade-agent/ba/internal/host/topicassets"
 	"github.com/blade-hq/blade-agent/ba/internal/host/userprefs"
 	"github.com/blade-hq/blade-agent/ba/internal/host/workspace"
 	"github.com/blade-hq/blade-agent/ba/internal/metrics"
@@ -212,6 +213,13 @@ var routes = []route{
 	{path: "/api/sessions/{session_id}/history", methods: []string{http.MethodGet}},
 	{path: "/api/sessions/{session_id}/media/{asset_id}", methods: []string{http.MethodGet}},
 	{path: "/api/search", methods: []string{http.MethodGet}},
+	{path: topicAssetsPath, methods: []string{http.MethodGet}},
+	{path: topicAssetFilePath, methods: []string{http.MethodGet, http.MethodDelete}},
+	{path: topicAssetUploadPath, methods: []string{http.MethodPost}},
+	{path: topicAssetFoldersPath, methods: []string{http.MethodPost}},
+	{path: topicAgentFilesPath, methods: []string{http.MethodGet, http.MethodPost}},
+	{path: topicAgentContentPath, methods: []string{http.MethodGet}},
+	{path: topicAgentSubmitPath, methods: []string{http.MethodPost}},
 	{path: "/api/sessions/{session_id}/ls", methods: []string{http.MethodGet}, acceptTrailingSlash: true},
 	{path: "/api/sessions/{session_id}/ls/{workspace_path...}", methods: []string{http.MethodGet}},
 	{path: "/api/sessions/{session_id}/files/{file_path...}/rename", methods: []string{http.MethodPost}, nginxMethods: []string{http.MethodGet, http.MethodPut, http.MethodDelete, http.MethodPost}},
@@ -1028,6 +1036,17 @@ func Run(args []string) error {
 		workspaceRead.Resolver.AllowUserHome = allowSessionLocalRoot
 		workspaceWrite.Resolver.AllowUserHome = allowSessionLocalRoot
 	}
+	topicSessionFiles := workspaceRead.Resolver
+	if versionResolver.usesBladeOS() {
+		// Topic submit establishes exact session ownership itself. Preserve
+		// the local deployment's explicit false policy/.root fallback below.
+		topicSessionFiles.AllowUserHome = func(context.Context) bool { return true }
+	}
+	topicAssetHandler := (&TopicAssetHandlers{
+		Store: topicassets.NewStore(database, driver == sessions.PostgreSQL, configuration.Workspace),
+		Auth:  authClient, SessionFiles: topicSessionFiles,
+		CheckWorkspaceVersion: fileHistoryLoader.WorkspaceVersion,
+	}).Handler()
 	checkpointHandler, err := NewCheckpointHandler(NewFileCheckpointLoader(configuration.Workspace))
 	if err != nil {
 		return fmt.Errorf("configure checkpoint handler: %w", err)
@@ -1112,6 +1131,8 @@ func Run(args []string) error {
 	}
 	for i := range activeRoutes {
 		switch activeRoutes[i].path {
+		case topicAssetsPath, topicAssetFilePath, topicAssetUploadPath, topicAssetFoldersPath, topicAgentFilesPath, topicAgentContentPath, topicAgentSubmitPath:
+			activeRoutes[i].handler = topicAssetHandler
 		case "/api/sessions/console", "/api/sessions/console/sandboxes", "/api/sessions/console/users", "/api/sessions/console/snapshot", "/api/sessions/console/{console_id}/series":
 			activeRoutes[i].handler = consoleHandler
 		case extraInfoByTaskPath, extraInfoPostPath, extraInfoGetPath:

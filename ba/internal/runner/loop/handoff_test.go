@@ -20,11 +20,12 @@ import (
 
 type handoffServer struct {
 	childServer
-	env         map[string]string
-	storeEnv    map[string]string
-	credentials int
-	failPath    string
-	lookups     []serverapi.Lookup
+	env            map[string]string
+	storeEnv       map[string]string
+	credentials    int
+	failPath       string
+	lookups        []serverapi.Lookup
+	contextLookups []serverapi.Lookup
 }
 
 func (s *handoffServer) GetRunSpec(ctx context.Context, lookup serverapi.Lookup) (serverapi.RunSpec, error) {
@@ -34,6 +35,11 @@ func (s *handoffServer) GetRunSpec(ctx context.Context, lookup serverapi.Lookup)
 	}
 	return s.childServer.GetRunSpec(ctx, lookup)
 }
+func (s *handoffServer) LoadContextAtoms(ctx context.Context, lookup serverapi.Lookup) ([]serverapi.Atom, error) {
+	s.contextLookups = append(s.contextLookups, lookup)
+	return s.childServer.LoadContextAtoms(ctx, lookup)
+}
+
 func (s *handoffServer) ResolveToolEnv(_ context.Context, lookup serverapi.Lookup) (map[string]string, error) {
 	if s.failPath == "tool-env" {
 		return nil, &serverapi.StatusError{Code: 503}
@@ -92,6 +98,9 @@ func TestHandoffRestoresSameRunAndFrozenConfig(t *testing.T) {
 			server.spec.Model = "frozen-model"
 			server.spec.ClientRequestID = "channel-request"
 			server.spec.StartReason = "ask-user-resume"
+			frozenRefs := json.RawMessage(`[{"topic_id":"topic","path":"报告.md"}]`)
+			frozenNote := json.RawMessage(`{"refs":[{"topic_id":"topic","path":"报告.md"}],"content":"frozen asset metadata"}`)
+			server.spec.TopicAssetRefs, server.spec.TopicAssetNote = frozenRefs, frozenNote
 			server.spec.Raw, _ = json.Marshal(server.spec)
 			engine.Server = server
 			model := &handoffModel{engine: engine, atModel: phase != "tool"}
@@ -146,6 +155,8 @@ func TestHandoffRestoresSameRunAndFrozenConfig(t *testing.T) {
 			}
 			// A fresh server config must not replace the run snapshot.
 			server.spec.Model = "changed-model"
+			server.spec.TopicAssetRefs = json.RawMessage(`[]`)
+			server.spec.TopicAssetNote = json.RawMessage(`{"refs":[],"content":"changed asset metadata"}`)
 			server.spec.MaxTurns = 100
 			server.spec.SandboxAddress, server.spec.ContainerID, server.spec.DaemonID = "new-address", "new-container", "new-daemon"
 			// Each preparation failure leaves the delivery, lock and lease untouched.
@@ -206,6 +217,9 @@ func TestHandoffRestoresSameRunAndFrozenConfig(t *testing.T) {
 				if spec.SandboxAddress != "new-address" || spec.ContainerID != "new-container" || spec.DaemonID != "new-daemon" || spec.Model != "frozen-model" || spec.MaxTurns != 5 || credential.LLMAPIKey != "fresh" || !reflect.DeepEqual(received, expectedToolEnv) {
 					t.Errorf("restore: model=%s turns=%d env=%v", spec.Model, spec.MaxTurns, received)
 				}
+				if !bytes.Equal(spec.TopicAssetRefs, frozenRefs) || !bytes.Equal(spec.TopicAssetNote, frozenNote) {
+					t.Errorf("handoff replaced the frozen topic selection: refs=%s note=%s", spec.TopicAssetRefs, spec.TopicAssetNote)
+				}
 				return tool, nil
 			}, ServiceKey: key, Workspace: workspace, RunnerID: "runner-2", UserLimit: 2}
 			if err := resumed.Run(context.Background(), resume); err != nil {
@@ -221,6 +235,18 @@ func TestHandoffRestoresSameRunAndFrozenConfig(t *testing.T) {
 				}
 				if input.ClientRequestID != "channel-request" || input.StartReason != "ask-user-resume" || input.ModelOverride != "frozen-model" {
 					t.Fatalf("lost frozen input: %+v", input)
+				}
+			}
+			if len(server.contextLookups) != 2 {
+				t.Fatalf("context loads=%d, want initial and resumed", len(server.contextLookups))
+			}
+			for _, lookup := range append(server.lookups[1:], server.contextLookups...) {
+				var input runner.ChatInput
+				if err := json.Unmarshal(lookup.Input, &input); err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(input.TopicAssetRefs, frozenRefs) || !bytes.Equal(input.TopicAssetNote, frozenNote) {
+					t.Fatalf("context/prepare lost frozen assets: refs=%s note=%s", input.TopicAssetRefs, input.TopicAssetNote)
 				}
 			}
 			entries, err := sessions.Read(filepath.Join(workspace, "s1", ".blade", "history", "session.jsonl"))

@@ -303,6 +303,22 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 	if spec.SessionID != lookup.SessionID || spec.UserID != lookup.UserID || len(spec.Raw) == 0 {
 		return errors.New("server returned a mismatched or empty run spec")
 	}
+	// GetRunSpec has authorized and frozen this message's asset selection.
+	// Every later Context load, including post-compaction rehydration, must
+	// use that snapshot instead of resolving the original references again.
+	// Keep claim.Request.Input unchanged: it owns display/new-message scope.
+	frozenInput := runner.ChatInput{}
+	if len(lookup.Input) > 0 {
+		if err := json.Unmarshal(lookup.Input, &frozenInput); err != nil {
+			return err
+		}
+	}
+	frozenInput.TopicAssetRefs = spec.TopicAssetRefs
+	frozenInput.TopicAssetNote = spec.TopicAssetNote
+	lookup.Input, err = json.Marshal(frozenInput)
+	if err != nil {
+		return err
+	}
 	headless, outputSchema = spec.Headless, spec.OutputSchema
 	credentials, err := e.Server.GetCredential(ctx, lookup)
 	if err != nil {
@@ -557,6 +573,15 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 				}
 			}
 			message := map[string]any{"role": "user", "content": displayContent, "_display_content": displayContent}
+			// Only the normalized identities are historical display metadata.
+			// Frozen authoritative content stays in run_start's Raw RunSpec.
+			refs := spec.TopicAssetRefs
+			if len(refs) == 0 {
+				refs = input.TopicAssetRefs
+			}
+			if len(refs) > 0 && string(refs) != "null" {
+				message["topic_asset_refs"] = refs
+			}
 			if !reflect.DeepEqual(runtimeContent, displayContent) {
 				message["_runtime_content"] = runtimeContent
 			}

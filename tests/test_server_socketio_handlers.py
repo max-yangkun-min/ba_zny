@@ -3687,6 +3687,7 @@ class _KbEngine(_FakeEngine):
             {
                 "message": message,
                 "kb_note": kwargs.get("kb_note"),
+                "topic_asset_refs": kwargs.get("topic_asset_refs"),
                 "askuser_answer": kwargs.get("askuser_answer"),
             }
         )
@@ -3973,3 +3974,14 @@ async def test_chat_send_socket_closed_is_silent(
         for record in caplog.records
         if record.levelno >= logging.WARNING and "chat_send" in record.getMessage()
     ]
+
+
+@pytest.mark.asyncio
+async def test_chat_send_forwards_topic_asset_refs_without_prompt_rewrite(monkeypatch):
+    engine = _KbEngine()
+    refs = [{"topic_id": "topic", "path": "report.txt"}]
+    await _run_kb_chat_send(monkeypatch, engine, {"session_id": "session01", "message": "read it", "topic_asset_refs": refs})
+    await _run_kb_chat_send(monkeypatch, engine, {"session_id": "session01", "message": "next"})
+    assert engine.kb_calls[0]["topic_asset_refs"] == refs
+    assert engine.kb_calls[0]["message"] == "read it"
+    assert engine.kb_calls[1]["topic_asset_refs"] is None

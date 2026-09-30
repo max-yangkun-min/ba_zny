@@ -24,6 +24,7 @@ from blade_agent.core.tracing import (
 from .fork_pause import ChildPauseState, build_child_pause_entry
 from .memory import MemoryInjectionCoordinator, MemoryStore
 from .knowledge_base import KnowledgeBaseSelection
+from .topic_assets import TopicAssetSelection, load_topic_asset_directory
 from .orchestrator.port_context import build_access_origin, build_sandbox_port_mappings
 from .orchestrator.prompt import DEFAULT_CHILD_AGENT_BASE_PROMPT
 from .orchestrator.run_timing import record_run_timing
@@ -389,11 +390,26 @@ async def spawn_fork_agent(
     async def _load_child_agents_md(_ctx: Any) -> str | None:
         return sandbox_agents_md
 
+    async def _load_child_topic_assets(_ctx: Any) -> str | None:
+        if request.context.path_namespace != "sandbox":
+            return None
+        return await asyncio.to_thread(load_topic_asset_directory, session_manager.workspace, session_id, session_info.user_id)
+
+    async def _load_child_topic_asset_refs(_ctx: Any) -> TopicAssetSelection:
+        if request.context.path_namespace != "sandbox":
+            return TopicAssetSelection()
+        value = root_prior.values.get("topic-asset-references") if root_prior else None
+        if value and value.value:
+            return TopicAssetSelection.from_dict({"refs": value.value.source.data.get("refs"), "content": value.value.content})
+        return TopicAssetSelection()
+
     async def _load_child_knowledge_bases(_ctx: Any) -> KnowledgeBaseSelection:
         assert root_kb_selection is not None
         return root_kb_selection
 
     child_services = ContextServices(
+        topic_assets=_load_child_topic_assets,
+        topic_asset_references=_load_child_topic_asset_refs,
         memory_recall=(
             _load_child_memory
             if memory_store is not None and memory_enabled

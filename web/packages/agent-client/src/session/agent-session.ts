@@ -1,3 +1,4 @@
+import type { TopicAssetRef } from "../schemas/topic-assets"
 import {
   acceptedPostChatFollowupCompletesLatestRun,
   ClientProjectionBuilder,
@@ -136,6 +137,8 @@ export interface SendOptions {
   replayDecision?: "keep_replay" | "continue_replay"
   /** 用户显式选择的知识库 id；后端将元信息作为 once Context 提供给模型。 */
   kbIds?: number[]
+  /** Explicit topic assets for this message only. */
+  topicAssetRefs?: TopicAssetRef[]
   /**
    * 声明"会话在跑就把这条消息放进等待队列"。默认不排队、运行中直接报错：
    * 是否真的入队由服务端按运行状态判定（等待回答时发送即作答，不会被误排队）。
@@ -326,6 +329,7 @@ export class AgentSession {
   private pendingReplayMessage: MessageContent | null = null
   private pendingReplayMode: string | undefined
   private pendingReplayKbIds: number[] | undefined
+  private pendingReplayTopicAssetRefs: TopicAssetRef[] | undefined
   private recentChatEndAt = 0
   /**
    * 最近一次已经通过 `error` 事件投递过的服务端失败（`message` + `code`）。
@@ -888,7 +892,7 @@ export class AgentSession {
     let optimisticAskAnswer: AskUserAnswerData | undefined
     let previousAskAnswer: AskUserAnswerData | undefined
     this.update((state) => {
-      const next = addUserMessage(state, content, clientRequestId)
+      const next = addUserMessage(state, content, clientRequestId, options.topicAssetRefs)
       optimisticTurnId = next.turns.at(-1)?.turn_id ?? null
       return next
     })
@@ -907,6 +911,7 @@ export class AgentSession {
       this.pendingReplayMessage = content
       this.pendingReplayMode = options.mode
       this.pendingReplayKbIds = options.kbIds
+      this.pendingReplayTopicAssetRefs = options.topicAssetRefs
     }
     this.pendingChatRequestId = clientRequestId
     const payload = {
@@ -922,6 +927,7 @@ export class AgentSession {
       replay_decision: options.replayDecision,
       app_context: appContext,
       kb_ids: options.kbIds,
+      topic_asset_refs: options.topicAssetRefs,
       // 运行中提交不必由客户端挑命令：服务端按会话运行状态决定直接执行还是入队。
       queue_when_running: options.queueWhenRunning === true,
     }
@@ -1044,6 +1050,7 @@ export class AgentSession {
     this.pendingReplayMessage = null
     this.pendingReplayMode = undefined
     this.pendingReplayKbIds = undefined
+    this.pendingReplayTopicAssetRefs = undefined
     this.update((current) => {
       // withTurns 第一个参数要传已经去掉这条乐观 turn 的 current（而不是原始
       // current）：withTurns 内部会把"这批 incoming 没认领的本地乐观 turn"
@@ -1589,9 +1596,11 @@ export class AgentSession {
     const message = this.pendingReplayMessage ?? data.actual_message ?? ""
     const mode = this.pendingReplayMode
     const kbIds = this.pendingReplayKbIds
+    const topicAssetRefs = this.pendingReplayTopicAssetRefs
     this.pendingReplayMessage = null
     this.pendingReplayMode = undefined
     this.pendingReplayKbIds = undefined
+    this.pendingReplayTopicAssetRefs = undefined
     const respond = (decision: "keep_replay" | "continue_replay") => {
       void this.runtime
         .emitWithAck(
@@ -1602,6 +1611,7 @@ export class AgentSession {
             mode,
             replay_decision: decision,
             kb_ids: kbIds,
+            topic_asset_refs: topicAssetRefs,
           },
           30_000,
         )

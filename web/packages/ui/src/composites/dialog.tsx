@@ -1,4 +1,5 @@
 import type * as React from "react"
+import { forwardRef } from "react"
 import { Dialog as DialogPrimitive } from "radix-ui"
 import { X } from "lucide-react"
 
@@ -11,12 +12,15 @@ export { Dialog, DialogClose, DialogPortal, DialogTrigger } from "#components/di
 // 产品弹窗外观：卡片底 + 细边框 + 浮层阴影 + 12px 圆角，遮罩压暗并模糊背景，开合时长跟随
 // 产品动效 token。模态只挂弹层根（见 lib/overlay-container.ts）。
 
-export function DialogOverlay({
-  className,
-  ...props
-}: React.ComponentProps<typeof DialogPrimitive.Overlay>) {
+// Radix Portal attaches a ref to its child. React 18 needs explicit forwarding;
+// passing ref through a plain function only works in React 19.
+export const DialogOverlay = forwardRef<
+  React.ElementRef<typeof DialogPrimitive.Overlay>,
+  React.ComponentPropsWithoutRef<typeof DialogPrimitive.Overlay>
+>(function DialogOverlay({ className, ...props }, ref) {
   return (
     <DialogPrimitive.Overlay
+      ref={ref}
       data-slot="dialog-overlay"
       className={cn(
         "fixed inset-0 z-50 bg-black/45 backdrop-blur-sm duration-(--motion-duration-fast) data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0",
@@ -25,7 +29,7 @@ export function DialogOverlay({
       {...props}
     />
   )
-}
+})
 
 export function DialogContent({
   className,

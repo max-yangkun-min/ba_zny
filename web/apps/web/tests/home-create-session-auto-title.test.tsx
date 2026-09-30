@@ -69,6 +69,7 @@ describe("home session auto title", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.apiFetch.mockResolvedValue({ session_id: "session-1" })
+    mocks.send.mockResolvedValue(true)
     createSession = null
     container = document.createElement("div")
     document.body.appendChild(container)

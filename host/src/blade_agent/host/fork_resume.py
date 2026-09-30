@@ -20,7 +20,8 @@ from ._engine_helpers import (
 )
 from .fork_pause import ChildPauseState, build_child_pause_entry
 from .knowledge_base import KnowledgeBaseSelection
-from .orchestrator import ChatRequest, ChatResult
+from .topic_assets import TopicAssetSelection
+from .orchestrator.chat_types import ChatRequest, ChatResult
 from .sessions import SessionStatus, is_daemon_backed
 from .sessions.activity_lease import sandbox_activity
 from .sessions.console_selection import load_history_with_selection
@@ -90,6 +91,8 @@ class ForkResumeMixin:
         app_runtime_note: str | None = None,
         room_note: str | None = None,
         kb_note: KnowledgeBaseSelection | None = None,
+        topic_asset_refs: list[dict[str, str]] | None = None,
+        topic_asset_note: TopicAssetSelection | None = None,
     ) -> ChatResult:
         self.ensure_daemon_session_path(session_id)
         session = self._get_existing_modern_session(session_id)
@@ -97,6 +100,8 @@ class ForkResumeMixin:
         runtime_binding = (
             runtime_index.get(session_id) if runtime_index is not None else None
         )
+        if topic_asset_refs and runtime_binding is not None and runtime_binding.runtime_type != "sandbox":
+            raise ValueError("主题资产引用仅支持沙盒会话")
         if runtime_binding is None or not is_daemon_backed(runtime_binding.runtime_type):
             await self.ensure_user_home_async(session.user_id)
         self._remember_session_event_handler(session_id, event_handler)
@@ -263,6 +268,8 @@ class ForkResumeMixin:
                     app_runtime_note=app_runtime_note,
                     room_note=room_note,
                     kb_note=kb_note,
+                    topic_asset_refs=topic_asset_refs,
+                    topic_asset_note=topic_asset_note,
                 ),
                 event_handler=event_handler,
             )
