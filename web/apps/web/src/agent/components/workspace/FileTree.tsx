@@ -1,7 +1,9 @@
+import { TopicAssetSubmitDialog, useTopicAssetSubmissionAccess } from "@blade-hq/agent-react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Loader2 } from "lucide-react"
 import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { toast } from "sonner"
+import { topicAssetsKey } from "@/components/chat-groups/topic-utils"
 import * as sessionsApi from "../../api/sessions"
 import { apiFetchText } from "../../api/client"
 import { openSessionFileInPreview } from "../../lib/open-session-file"
@@ -49,6 +51,9 @@ export function FileTree({
   listDir = (sessionId, dirPath) => sessionsApi.listDir(sessionId, dirPath),
   queryKeyScope,
 }: FileTreeProps) {
+  const topicAccess = useTopicAssetSubmissionAccess(readOnly ? null : sessionId)
+  const topicId = topicAccess.data?.id
+  const [topicSubmitPath, setTopicSubmitPath] = useState<string | null>(null)
   const pushArtifact = useUiStore((state) => state.pushArtifact)
   const [internalExpandedDirs, setInternalExpandedDirs] = useState<Set<string>>(
     () => new Set(defaultExpandedDirs ?? [rootPath]),
@@ -195,6 +200,8 @@ export function FileTree({
   }
 
   return (
+    <>
+    {topicSubmitPath && topicId ? <TopicAssetSubmitDialog key={`${sessionId}:${topicSubmitPath}`} sessionId={sessionId} topicId={topicId} path={topicSubmitPath} onClose={() => setTopicSubmitPath(null)} onSubmitted={() => { toast.success("已提交到主题资产"); void queryClient.invalidateQueries({ queryKey: topicAssetsKey(topicId) }) }} /> : null}
     <AIFileTree
       expanded={expandedDirs}
       onExpandedChange={handleExpandedChange}
@@ -217,6 +224,7 @@ export function FileTree({
             sessionId={sessionId}
             readOnly={readOnly}
             onShareFile={onShareFile}
+            onSubmitTopicAsset={topicAccess.data ? setTopicSubmitPath : undefined}
             allowDelete={allowDelete}
             listDir={listDir}
             queryKeyScope={queryKeyScope}
@@ -233,10 +241,12 @@ export function FileTree({
             sessionId={sessionId}
             readOnly={readOnly}
             onShareFile={onShareFile}
+            onSubmitTopicAsset={topicAccess.data ? setTopicSubmitPath : undefined}
             allowDelete={allowDelete}
           />
         ),
       )}
     </AIFileTree>
+    </>
   )
 }

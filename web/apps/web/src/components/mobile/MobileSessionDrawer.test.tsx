@@ -6,9 +6,9 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 /**
- * 移动端抽屉的分组行也有「在此分组新建会话」：桌面侧栏有的动作，窄屏下不能没有。
+ * 移动端抽屉的主题行也有「在此主题新建会话」：桌面侧栏有的动作，窄屏下不能没有。
  * 「进入」那一步的判断在共享 helper 里（见 use-create-session 的测试），这里测的
- * 是抽屉这一侧的接线——建会话用点中的分组、关抽屉、跳到新会话。
+ * 是抽屉这一侧的接线——建会话用点中的主题、关抽屉、跳到新会话。
  */
 
 // use-create-session 的依赖链会读系统主题偏好，jsdom 里没有 matchMedia。
@@ -83,7 +83,7 @@ beforeEach(() => {
     enter("s-new")
   })
   // 抽屉的 go() 会等一帧再导航（让关闭动画先画出来）。这里只记下来不执行：
-  // 「新建会话」这条路不该依赖这一帧，而点分组名那条要能验证它确实延后了。
+  // 「新建会话」这条路不该依赖这一帧，而点主题名那条要能验证它确实延后了。
   queuedFrames.length = 0
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
     queuedFrames.push(callback)
@@ -124,8 +124,8 @@ function button(label: string) {
   )
 }
 
-describe("移动端抽屉的分组行", () => {
-  it("点分组名：先关抽屉，导航延到下一帧", async () => {
+describe("移动端抽屉的主题行", () => {
+  it("点主题名：先关抽屉，导航延到下一帧", async () => {
     await renderDrawer()
 
     await act(async () => {
@@ -145,11 +145,11 @@ describe("移动端抽屉的分组行", () => {
     expect(navigate).toHaveBeenCalledWith("/chat/groups/g1")
   })
 
-  it("点新建会话：在该分组下建会话、关抽屉、进入它", async () => {
+  it("点新建会话：在该主题下建会话、关抽屉、进入它", async () => {
     await renderDrawer()
 
     await act(async () => {
-      button("在分组 BA 开发 中新建会话")?.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+      button("在主题 BA 开发 中新建会话")?.dispatchEvent(new MouseEvent("click", { bubbles: true }))
       await Promise.resolve()
     })
 
@@ -166,23 +166,23 @@ describe("移动端抽屉的分组行", () => {
     await renderDrawer()
 
     await act(async () => {
-      button("在分组 BA 开发 中新建会话")?.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+      button("在主题 BA 开发 中新建会话")?.dispatchEvent(new MouseEvent("click", { bubbles: true }))
       await Promise.resolve()
     })
 
     expect(navigate).not.toHaveBeenCalled()
     expect(onOpenChange).not.toHaveBeenCalled()
-    expect(button("在分组 BA 开发 中新建会话")?.hasAttribute("disabled")).toBe(false)
+    expect(button("在主题 BA 开发 中新建会话")?.hasAttribute("disabled")).toBe(false)
   })
 })
 
 
 it("移动端文件夹沿用桌面的 SDK 显示偏好", async () => {
   await renderDrawer()
-  expect(button("在分组 SDK 文件夹 中新建会话")).toBeUndefined()
-  expect(button("在分组 BA 开发 中新建会话")).toBeDefined()
+  expect(button("在主题 SDK 文件夹 中新建会话")).toBeUndefined()
+  expect(button("在主题 BA 开发 中新建会话")).toBeDefined()
   act(() => useSidebarViewStore.getState().update("user-1", { showSdk: true }))
-  expect(button("在分组 SDK 文件夹 中新建会话")).toBeDefined()
+  expect(button("在主题 SDK 文件夹 中新建会话")).toBeDefined()
   act(() => useSidebarViewStore.getState().update("user-1", { showSdk: false }))
-  expect(button("在分组 SDK 文件夹 中新建会话")).toBeUndefined()
+  expect(button("在主题 SDK 文件夹 中新建会话")).toBeUndefined()
 })

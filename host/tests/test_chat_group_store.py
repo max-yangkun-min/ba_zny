@@ -62,7 +62,7 @@ def test_group_creation_rejects_solution_and_template_inputs(tmp_path):
         {"solution_identity": SessionSolutionIdentity.from_snapshot("custom")},
         {"template_id": "ship_attack"},
     ):
-        with pytest.raises(ValueError, match="不能加入聊天分组"):
+        with pytest.raises(ValueError, match="不能加入主题"):
             index.create("s1", "标题", user_id="user-a", chat_group_id=group.id, **options)
         assert index.get("s1") is None
 

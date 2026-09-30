@@ -93,6 +93,15 @@ export function UserMessageBubble({ message, className }: UserMessageProps) {
     contexts: textContexts,
   } = extractTextAttachments(message.content)
   const trimmedClean = cleanText.trim()
+  const topicAssetPills = message.topic_asset_refs?.length ? (
+    <div className="flex max-w-full flex-wrap justify-end gap-1.5" aria-label="引用的主题资产">
+      {message.topic_asset_refs.map((ref) => (
+        <span key={`${ref.topic_id}:${ref.path}`} title={ref.path} className="max-w-full truncate rounded-full border border-border bg-muted px-2.5 py-1 text-xs text-foreground">
+          主题资产 · {ref.path}
+        </span>
+      ))}
+    </div>
+  ) : null
 
   // what-if 重跑 prompt：压成小徽章 + 步骤跳转 chip + 用户真正输入气泡。
   // 只有在没有附件/图片时走这条快路——有附件说明是混合消息，保留完整渲染。
@@ -108,6 +117,7 @@ export function UserMessageBubble({ message, className }: UserMessageProps) {
     return (
       <div part="user-row" className="blade-chat-user-row flex justify-end">
         <div className="blade-chat-user-col group flex max-w-[72%] flex-col items-end gap-2">
+          {topicAssetPills}
           <WhatIfUserBubble parsed={whatifParsed} />
           {whatifParsed.userText && (
             <MessageActions
@@ -261,6 +271,7 @@ export function UserMessageBubble({ message, className }: UserMessageProps) {
           />
         )}
         <MessageContextPills contexts={textContexts} />
+        {topicAssetPills}
         {trimmedClean && (
           // 原型：不对称圆角（指向发送侧的一角收窄），无边框、无内阴影。
           customBubble != null ? customBubble : <div

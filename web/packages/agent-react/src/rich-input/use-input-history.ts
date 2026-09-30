@@ -1,3 +1,4 @@
+import { normalizeTopicAssetRefs, type TopicAssetRef } from "@blade-hq/agent-client"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import type { KbMentionRef } from "./lib/composer-content"
 
@@ -8,6 +9,7 @@ const MAX_HISTORY_ENTRIES = 50
 export interface InputHistoryEntry {
   text: string
   kbMentions: KbMentionRef[]
+  topicAssetRefs?: TopicAssetRef[]
 }
 
 function getStorageKey(sessionId: string | null) {
@@ -50,7 +52,7 @@ function readEntries(storageKey: string | null): InputHistoryEntry[] {
     // 兼容——sessionStorage 只活在这一个标签页，丢掉几条历史比继续装作能用更安全。
     return parsed
       .filter(isHistoryEntry)
-      .map((entry) => ({ text: entry.text, kbMentions: entry.kbMentions ?? [] }))
+      .map((entry) => ({ text: entry.text, kbMentions: entry.kbMentions ?? [], topicAssetRefs: normalizeTopicAssetRefs(entry.topicAssetRefs) }))
       .slice(0, MAX_HISTORY_ENTRIES)
   } catch {
     return []
@@ -85,13 +87,13 @@ export function useInputHistory(sessionId: string | null) {
   )
 
   const addEntry = useCallback(
-    (value: string, kbMentions: KbMentionRef[] = []) => {
+    (value: string, kbMentions: KbMentionRef[] = [], topicAssetRefs: TopicAssetRef[] = []) => {
       if (!value.trim()) {
         return
       }
 
       setEntries((prev) => {
-        const nextEntries = [{ text: value, kbMentions }, ...prev].slice(0, MAX_HISTORY_ENTRIES)
+        const nextEntries = [{ text: value, kbMentions, topicAssetRefs }, ...prev].slice(0, MAX_HISTORY_ENTRIES)
         persistEntries(nextEntries)
         return nextEntries
       })

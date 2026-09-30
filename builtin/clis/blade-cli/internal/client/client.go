@@ -220,8 +220,12 @@ func (c *Client) getToWriterWithTimeout(
 		return c.handle(resp, err)
 	}
 	defer resp.RawBody().Close()
-	if handleErr := c.handle(resp, nil); handleErr != nil {
-		return handleErr
+	if resp.StatusCode() < 200 || resp.StatusCode() >= 300 {
+		body, readErr := io.ReadAll(io.LimitReader(resp.RawBody(), 64<<10))
+		if readErr != nil {
+			return newError(ErrNetwork, "read error response: %v", readErr)
+		}
+		return c.handleStatus(resp.StatusCode(), string(body))
 	}
 	if _, copyErr := io.Copy(destination, resp.RawBody()); copyErr != nil {
 		return newError(ErrInput, "write downloaded file: %v", copyErr)
@@ -345,6 +349,53 @@ func (c *Client) PostMultipart(
 	return c.handle(resp, err)
 }
 
+// PostMultipartReader streams one already-open file without retaining its bytes.
+func (c *Client) PostMultipartReader(path string, query, fields map[string]string, fieldName, fileName string, source io.Reader, out any, timeout time.Duration) error {
+	bodyReader, bodyWriter := io.Pipe()
+	writer := multipart.NewWriter(bodyWriter)
+	contentType := writer.FormDataContentType()
+	done := make(chan error, 1)
+	go func() {
+		for key, value := range fields {
+			if err := writer.WriteField(key, value); err != nil {
+				_ = bodyWriter.CloseWithError(err)
+				done <- err
+				return
+			}
+		}
+		part, err := writer.CreateFormFile(fieldName, filepath.Base(fileName))
+		if err == nil {
+			_, err = io.Copy(part, source)
+		}
+		if err == nil {
+			err = writer.Close()
+		}
+		_ = bodyWriter.CloseWithError(err)
+		done <- err
+	}()
+	rest := resty.New().SetBaseURL(c.URL).SetHeader("Authorization", "Bearer "+c.Token).
+		SetHeader("Accept", "application/json").SetHeader("X-Blade-Client", "blade-cli").SetTimeout(timeout)
+	req := rest.R().SetBody(bodyReader).SetHeader("Content-Type", contentType)
+	for key, value := range query {
+		if value != "" {
+			req.SetQueryParam(key, value)
+		}
+	}
+	if out != nil {
+		req.SetResult(out)
+	}
+	resp, err := req.Post(path)
+	_ = bodyReader.Close()
+	writeErr := <-done
+	if err = c.handle(resp, err); err != nil {
+		return err
+	}
+	if writeErr != nil {
+		return newError(ErrInput, "prepare upload: %v", writeErr)
+	}
+	return nil
+}
+
 type MultipartFile struct {
 	Name string
 	Path string
@@ -444,8 +495,11 @@ func (c *Client) handle(resp *resty.Response, err error) error {
 	if err != nil {
 		return newError(ErrNetwork, "network: %v", err)
 	}
-	code := resp.StatusCode()
-	body := errorMessage(resp.String())
+	return c.handleStatus(resp.StatusCode(), resp.String())
+}
+
+func (c *Client) handleStatus(code int, rawBody string) error {
+	body := errorMessage(rawBody)
 	switch {
 	case code >= 200 && code < 300:
 		return nil

@@ -10,7 +10,8 @@ import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { TurnProjection } from "@/agent/schemas/projection"
-import { BladeApiError } from "@blade-hq/agent-client"
+import { BladeApiError, BladeClient } from "@blade-hq/agent-client"
+import { BladeProvider } from "@blade-hq/agent-react"
 import { registerAppMirrorPopup } from "@/components/app-mirror/popup-registry"
 
 // 这个 jsdom 版本给的 localStorage 只有壳、没有可用方法，ui-store 在模块顶层就要读它/
@@ -96,6 +97,12 @@ const APP_MIRROR_LABEL = "电脑镜像"
 let container: HTMLDivElement
 let root: Root
 let queryClient: QueryClient
+// Match the application root provider. These panel tests use sessions without topics.
+const bladeClient = new BladeClient({
+  baseUrl: "https://blade.test",
+  token: "test-token",
+  fetchImpl: async (input) => Response.json(String(input).endsWith("/api/chat-groups") ? [] : { runtime_type: "sandbox", chat_group_id: null }),
+})
 
 // 会话运行状态来自 AgentSession：用只读的静态会话灌历史与流式标记（不连 socket、不发请求）。
 const seededTurns = new Map<string, TurnProjection[]>()
@@ -151,11 +158,13 @@ function seedMessagesWithToolCommands(sessionId: string, commands: string[]) {
 async function renderPanel(workspace = false, workspaceInitialTab: string | null = workspace ? "files" : null) {
   const content = (
     <QueryClientProvider client={queryClient}>
+      <BladeProvider client={bladeClient}>
       <RightPanel
         workspaceMode={workspace}
         workspaceInitialTab={workspaceInitialTab ?? undefined}
         extraTabs={workspace ? [{ id: "git", label: "版本记录", render: () => null }] : undefined}
       />
+      </BladeProvider>
     </QueryClientProvider>
   )
   await act(async () => {

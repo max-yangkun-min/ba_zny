@@ -272,3 +272,40 @@ describe("富输入接住页面协作", () => {
     }
   })
 })
+
+describe("topic reference lifetime in the shared composer", () => {
+  beforeEach(() => {
+    // jsdom has no layout APIs for a text Range; ProseMirror scrolls to restored pills.
+    Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value: () => [] })
+    Object.defineProperty(Range.prototype, "getBoundingClientRect", { configurable: true, value: () => new DOMRect() })
+  })
+  it("inserts before navigation, restores a rejected send, and does not inherit on the next send", async () => {
+    const { queueTopicAssetReference } = await import("../../src/rich-input/lib/topic-asset-suggestions")
+    const { composerChannels } = await import("../../src/chat/runtime/composer-channels")
+    composerChannels.reset()
+    const refs = [{ topic_id: "g1", path: "outputs/report.md" }]
+    queueTopicAssetReference("s-topic", refs[0])
+    const fake = registerFakeSession("s-topic")
+    const onSend = vi.fn<(...args: unknown[]) => boolean>().mockReturnValueOnce(false).mockReturnValue(true)
+    const services: RichInputServices = {
+      useConnection: connected,
+      useModelCatalog: () => ({ models: [{ id: "m", label: "Model" }], defaultModel: "m", thinkingAvailable: false, unavailableProviderIds: [], unavailableModelIds: [], isLoading: false, isFetching: false, refresh: async () => {} }),
+    }
+    try {
+      render(<ChatInput sessionId="s-topic" onSend={onSend} onStop={() => {}} isStreaming={false} inputLabel="输入消息" />, services)
+      await vi.waitFor(() => expect(container.querySelector(".topic-asset-mention-pill")).not.toBeNull())
+      await pressEnter()
+      expect(onSend.mock.calls[0]?.[1]).toMatchObject({ topicAssetRefs: refs })
+      expect(container.querySelector(".topic-asset-mention-pill")).not.toBeNull()
+      await pressEnter()
+      expect(onSend.mock.calls[1]?.[1]).toMatchObject({ topicAssetRefs: refs })
+      await vi.waitFor(() => expect(container.querySelector(".topic-asset-mention-pill")).toBeNull())
+      act(() => composerChannels.addDraftAppend("s-topic", "继续"))
+      await pressEnter()
+      expect(onSend.mock.calls[2]?.[1]).toMatchObject({ topicAssetRefs: undefined })
+    } finally {
+      fake.dispose()
+      composerChannels.reset()
+    }
+  })
+})

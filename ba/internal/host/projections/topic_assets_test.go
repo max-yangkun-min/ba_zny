@@ -1,0 +1,72 @@
+package projections
+
+import (
+	"encoding/json"
+	"reflect"
+	"testing"
+)
+
+func TestHistoryTopicAssetReferencesPreserveDisplayIdentity(t *testing.T) {
+	refs := []any{map[string]any{"topic_id": "topic", "path": "docs/report.txt", "content": "untrusted ignored"}}
+	turns, err := NewBuilder(BuilderOptions{}).FromHistory([]map[string]any{{"kind": "message", "id": "user1", "message": map[string]any{"role": "user", "content": "review this", "topic_asset_refs": refs}}})
+	if err != nil || len(turns) != 1 {
+		t.Fatal(turns, err)
+	}
+	if len(turns[0].TopicAssetRefs) != 1 || turns[0].TopicAssetRefs[0].Path != "docs/report.txt" {
+		t.Fatal(turns[0].TopicAssetRefs)
+	}
+	raw, err := json.Marshal(turns[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire map[string]any
+	json.Unmarshal(raw, &wire)
+	got := wire["topic_asset_refs"].([]any)[0].(map[string]any)
+	if len(got) != 2 || got["topic_id"] != "topic" {
+		t.Fatal(got)
+	}
+}
+
+func TestHistoryTopicAssetReferenceNullAndEmptyWireParity(t *testing.T) {
+	for _, test := range []struct{ name, message, want string }{
+		{"missing", `{"role":"user","content":"hello"}`, `null`},
+		{"null", `{"role":"user","content":"hello","topic_asset_refs":null}`, `null`},
+		{"empty", `{"role":"user","content":"hello","topic_asset_refs":[]}`, `[]`},
+		{"selected", `{"role":"user","content":"hello","topic_asset_refs":[{"topic_id":"topic","path":"report.md"}]}`, `[{"topic_id":"topic","path":"report.md"}]`},
+		{"assistant_missing", `{"role":"assistant","content":"hello"}`, `null`},
+		{"assistant_ignores_refs", `{"role":"assistant","content":"hello","topic_asset_refs":[{"topic_id":"topic","path":"report.md"}]}`, `null`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var message map[string]any
+			if err := json.Unmarshal([]byte(test.message), &message); err != nil {
+				t.Fatal(err)
+			}
+			turns, err := NewBuilder(BuilderOptions{}).FromHistory([]map[string]any{{"kind": "message", "id": "message1", "message": message}})
+			if err != nil || len(turns) != 1 {
+				t.Fatal(turns, err)
+			}
+			encoded, err := json.Marshal(turns[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wire map[string]json.RawMessage
+			if err = json.Unmarshal(encoded, &wire); err != nil {
+				t.Fatal(err)
+			}
+			got, exists := wire["topic_asset_refs"]
+			var gotValue, wantValue any
+			if !exists {
+				t.Fatalf("missing topic_asset_refs: %s", encoded)
+			}
+			if err := json.Unmarshal(got, &gotValue); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal([]byte(test.want), &wantValue); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(gotValue, wantValue) {
+				t.Fatalf("topic_asset_refs=%s exists=%t want=%s; wire=%s", got, exists, test.want, encoded)
+			}
+		})
+	}
+}

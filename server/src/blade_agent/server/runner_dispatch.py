@@ -12,7 +12,7 @@ from typing import Any
 import uuid
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
 
 from .runtime_env_crypto import encrypt_runtime_env
 from . import service_auth
@@ -34,7 +34,19 @@ class ChatInput(BaseModel):
     start_reason: str = "user"
     app_runtime_note: str | None = None
     kb_note: dict[str, Any] | None = None
+    topic_asset_refs: list[dict[str, str]] = Field(default_factory=list, max_length=20)
+    topic_asset_note: dict[str, Any] | None = None
     room_note: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize_declared_topic_assets(self, serializer: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # Match Go's optional raw-message fields: absent stays absent, while
+        # explicitly supplied empty selections and null notes survive.
+        data = serializer(self)
+        for name in ("topic_asset_refs", "topic_asset_note"):
+            if name not in self.model_fields_set:
+                data.pop(name, None)
+        return data
 
 
 _ADD_PENDING = """

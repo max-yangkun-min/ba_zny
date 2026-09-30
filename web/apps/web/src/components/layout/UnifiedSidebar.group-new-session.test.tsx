@@ -6,8 +6,8 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 /**
- * 分组行上的「新建会话」：点一下要在这个分组下开一个会话、把用户送进这个新会话，
- * 而不是把他丢到分组详情页自己找输入框。
+ * 主题行上的「新建会话」：点一下要在这个主题下开一个会话、把用户送进这个新会话，
+ * 而不是把他丢到主题详情页自己找输入框。
  */
 
 // use-create-session 的依赖链会读系统主题偏好，jsdom 里没有 matchMedia。
@@ -129,13 +129,13 @@ async function renderSidebar() {
 
 function newSessionButton(name: string) {
   return [...document.querySelectorAll("button")].find(
-    (button) => button.getAttribute("aria-label") === `在分组 ${name} 中新建会话`,
+    (button) => button.getAttribute("aria-label") === `在主题 ${name} 中新建会话`,
   )
 }
 
 function groupExpanded(name: string): string | null {
   const arrow = [...document.querySelectorAll("button")].find((button) =>
-    button.getAttribute("aria-label")?.endsWith(`分组 ${name}`),
+    button.getAttribute("aria-label")?.endsWith(`主题 ${name}`),
   )
   return arrow?.getAttribute("aria-expanded") ?? null
 }
@@ -147,16 +147,16 @@ async function clickNewSession(name: string) {
   })
 }
 
-describe("侧栏分组行新建会话", () => {
-  it("在该分组下建会话并进入它", async () => {
+describe("侧栏主题行新建会话", () => {
+  it("在该主题下建会话并进入它", async () => {
     await renderSidebar()
 
     await clickNewSession("BA 开发")
 
-    // 建会话落到点的那一行所属的分组，不是别的分组
+    // 建会话落到点的那一行所属的主题，不是别的主题
     expect(createSessionInGroupAndEnter).toHaveBeenCalledWith("g1", expect.any(Function))
     expect(navigate).toHaveBeenCalledWith("/chat/s-new")
-    // 「新建会话」不是"去分组管理页"
+    // 「新建会话」不是"去主题管理页"
     expect(navigate).not.toHaveBeenCalledWith("/chat/groups/g1")
     // 不动用户在侧栏里的展开偏好
     expect(groupExpanded("BA 开发")).toBe("false")
@@ -172,7 +172,7 @@ describe("侧栏分组行新建会话", () => {
     expect(newSessionButton("BA 开发")?.hasAttribute("disabled")).toBe(false)
   })
 
-  it("一次只放一行出去：建会话期间其它分组的按钮一起禁用", async () => {
+  it("一次只放一行出去：建会话期间其它主题的按钮一起禁用", async () => {
     // tsconfig 的 lib 还没到 es2024，拿不到 Promise.withResolvers。
     let finishCreate: (() => void) | undefined
     createSessionInGroupAndEnter.mockImplementation(async (_groupId, enter) => {

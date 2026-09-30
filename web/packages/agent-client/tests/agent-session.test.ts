@@ -2382,3 +2382,35 @@ describe("历史里的指令补投", () => {
     expect(received).toHaveLength(1)
   })
 })
+
+
+describe("topic asset message scope", () => {
+  it("sends explicit refs and projects optimistic, streaming and history pills without inheriting them", async () => {
+    const socket = new FakeSocket()
+    const refs = [{ topic_id: "g1", path: "reports/a.md" }]
+    const client = makeClient(socket)
+    const session = await new SessionHub(client).connect("s-topic")
+    await session.send("@reports/a.md summarize", { topicAssetRefs: refs })
+    expect(socket.emittedEvents("chat:send").at(-1)?.data).toMatchObject({ topic_asset_refs: refs })
+    expect(session.getState().messages.at(-1)?.topic_asset_refs).toEqual(refs)
+    socket.fire("turn:events", { session_id: "s-topic", events: [{ type: "user:message", payload: { entry_id: "u-topic", content: "@reports/a.md summarize", topic_asset_refs: refs } }] })
+    expect(session.getState().messages.at(-1)?.topic_asset_refs).toEqual(refs)
+    socket.fire("chat:end", { session_id: "s-topic", status: "completed" })
+    await session.send("next message")
+    expect(socket.emittedEvents("chat:send").at(-1)?.data).toMatchObject({ message: "next message", topic_asset_refs: undefined })
+    const historyClient = makeClient(new FakeSocket(), { "s-history": [makeTurn({ turn_id: "u-history", role: "user", blocks: [textBlock("summarize")], topic_asset_refs: refs })] })
+    const history = await new SessionHub(historyClient).connect("s-history")
+    expect(history.getState().messages[0]?.topic_asset_refs).toEqual(refs)
+  })
+
+  it("resends the original structured refs through replay mismatch decisions", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    const refs = [{ topic_id: "g1", path: "a.txt" }]
+    session.on("replayMismatch", ({ respond }) => respond("keep_replay"))
+    await session.send("@a.txt inspect", { topicAssetRefs: refs })
+    socket.fire("replay:input_mismatch", { session_id: "s1", actual_message: "@a.txt inspect", expected_message: "old" })
+    await Promise.resolve()
+    expect(socket.emittedEvents("chat:send").at(-1)?.data).toMatchObject({ topic_asset_refs: refs, replay_decision: "keep_replay" })
+  })
+})

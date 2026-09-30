@@ -527,7 +527,7 @@ function SessionRow({
                     onChange={(event) => setDeleteWorkspace(event.target.checked)}
                     className="mt-0.5"
                   />
-                  <span>{session.chat_group_id ? "同时删除工作文件；如果使用分组共享目录，其他会话也会失去这些文件" : "同时删除这个会话在“智能助手工作空间”中的文件"}</span>
+                  <span>{session.chat_group_id ? "同时删除工作文件；如果使用此主题的私人工作目录，你的其他会话也会失去这些文件" : "同时删除这个会话在“智能助手工作空间”中的文件"}</span>
                 </label>
               ) : null}
               {deleteError ? (

@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 37 个公开声明。
+共 40 个公开声明。
 
 ## `AskUserQuestionData` (interface)
 
@@ -331,6 +331,22 @@ sessionId: string | undefined
 toolCall: ToolCallInfo
 ```
 
+## `TopicAssetSubmitDialog` (function)
+
+```ts
+TopicAssetSubmitDialog: ({ sessionId, topicId, path, onClose, onSubmitted }: TopicAssetSubmitDialogProps) => JSX.Element
+```
+
+## `TopicAssetSubmitDialogProps` (interface)
+
+```ts
+onClose: () => void
+onSubmitted: (() => void) | undefined
+path: string
+sessionId: string
+topicId: string
+```
+
 ## `useAgentSession` (function)
 
 ```ts
@@ -385,5 +401,11 @@ unsupportedReason: string | null
 
 ```ts
 message: ChatMessage
+```
+
+## `useTopicAssetSubmissionAccess` (function)
+
+```ts
+useTopicAssetSubmissionAccess: (sessionId: string | null) => { data: ChatGroup | null | undefined; error: Error | null; }
 ```
 

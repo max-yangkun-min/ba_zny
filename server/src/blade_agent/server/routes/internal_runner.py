@@ -21,6 +21,7 @@ from blade_agent.host.tool_host.headless import build_submit_result_spec, _valid
 from blade_agent.host.resources.hooks import discover_hook_files
 from blade_agent.host._engine_compaction import resolve_compaction_ratio
 from blade_agent.host.knowledge_base import KnowledgeBaseSelection
+from blade_agent.host.topic_assets import TopicAssetSelection, normalize_topic_asset_refs, resolve_topic_asset_refs
 from blade_agent.host.memory import MemoryInjectionCoordinator
 from blade_agent.host.prompting.context_projector import ContextProjector, PriorContextState
 from blade_agent.host.prompting.query import user_query
@@ -55,7 +56,7 @@ def _owned_session(engine: Any, lookup: RunLookup) -> Any:
 
 
 # These fields describe one input, not the configuration of a continuation.
-_RUN_INPUT_FIELDS = {"message", "display_message", "client_request_id", "branch_tip", "start_reason"}
+_RUN_INPUT_FIELDS = {"message", "display_message", "client_request_id", "branch_tip", "start_reason", "topic_asset_refs"}
 
 
 def _resolve_run_input(engine: Any, lookup: RunLookup) -> ChatInput:
@@ -204,6 +205,16 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
     runtime = deps.get_session_runtime_index().get(lookup.session_id)
     workspace = runtime_services._workspace_context(lookup.session_id)
     tool_schemas = tool_registry.to_llm_schema()
+    topic_asset_note = input.topic_asset_note
+    if topic_asset_note is None and input.start_reason == "user" and input.message is not None:
+        if input.topic_asset_refs and workspace.path_namespace == "sandbox":
+            try:
+                topic_asset_note = resolve_topic_asset_refs(manager.workspace, lookup.session_id, lookup.user_id, input.topic_asset_refs).to_dict()
+            except Exception:
+                refs = normalize_topic_asset_refs(input.topic_asset_refs)
+                topic_asset_note = TopicAssetSelection(refs, "该资产已不可访问" if refs else "").to_dict()
+        else:
+            topic_asset_note = TopicAssetSelection().to_dict()
     spec = {
         "session_id": lookup.session_id,
         "user_id": lookup.user_id,
@@ -256,6 +267,8 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
         ),
         "app_runtime_note": input.app_runtime_note,
         "kb_note": input.kb_note,
+        "topic_asset_refs": [ref.to_dict() for ref in normalize_topic_asset_refs(input.topic_asset_refs)],
+        "topic_asset_note": topic_asset_note,
         "room_note": input.room_note,
     }
     return spec, prompt
@@ -272,6 +285,8 @@ async def load_context_atoms(
     engine: Any = Depends(deps.get_engine),
 ) -> dict[str, Any]:
     spec, prompt = await asyncio.to_thread(_run_spec_and_prompt, engine, lookup)
+    frozen_input = (lookup.input or ChatInput()).model_copy(update={"topic_asset_note": spec["topic_asset_note"]})
+    lookup = lookup.model_copy(update={"input": frozen_input})
     assembly, _ = await _assemble_context(
         engine, lookup, prompt, spec["message"], "root", spec["branch_tip"], spec["start_reason"]
     )
@@ -324,19 +339,23 @@ async def _assemble_context(
     )
     input = (await asyncio.to_thread(_resolve_run_input, engine, lookup)
              if loop_name == "root" else lookup.input)
+    topic_asset_note = TopicAssetSelection.from_dict(input.topic_asset_note) if input and input.topic_asset_note is not None else None
     kb_note = None
     if input and input.kb_note is not None:
         kb_note = KnowledgeBaseSelection(
             kb_ids=tuple(input.kb_note.get("kb_ids", ())),
             content=str(input.kb_note.get("content", "")),
         )
-    elif loop_name != "root":
+    if loop_name != "root":
         root_prior = await asyncio.to_thread(
             ContextProjector().prior_state,
             context_builder=builder, branch_tip=None, loop_name="root",
         )
+        root_assets = root_prior.values.get("topic-asset-references")
+        topic_asset_note = (TopicAssetSelection.from_dict({"refs": root_assets.value.source.data.get("refs"), "content": root_assets.value.content})
+                            if root_assets and root_assets.value else TopicAssetSelection())
         root_kb = root_prior.values.get("knowledge-base-notes")
-        if root_kb and root_kb.value and isinstance(root_kb.value.content, str):
+        if kb_note is None and root_kb and root_kb.value and isinstance(root_kb.value.content, str):
             ids = root_kb.value.source.data.get("kb_ids")
             if isinstance(ids, list) and all(isinstance(item, int) and item > 0 for item in ids):
                 kb_note = KnowledgeBaseSelection(kb_ids=cast(tuple[int, ...], tuple(ids)), content=root_kb.value.content)
@@ -358,6 +377,8 @@ async def _assemble_context(
         registry_allowed=solution.skill_tools_enabled if solution else True,
         app_runtime_note=input.app_runtime_note if input else None,
         kb_note=kb_note,
+        topic_asset_refs=input.topic_asset_refs if input else None,
+        topic_asset_note=topic_asset_note,
         room_note=input.room_note if input else None,
         runtime_notes_active=start_reason not in {"ask-user-resume", "parent-continuation"},
         channel_context=channel_context,
@@ -386,6 +407,8 @@ async def _assemble_context(
             group_instruction=services.group_instruction,
             plugin_mcp_capabilities=services.plugin_mcp_capabilities,
             knowledge_base_notes=services.knowledge_base_notes,
+            topic_assets=services.topic_assets,
+            topic_asset_references=services.topic_asset_references,
         )
     load = ContextLoadContext(
         snapshot=snapshot,

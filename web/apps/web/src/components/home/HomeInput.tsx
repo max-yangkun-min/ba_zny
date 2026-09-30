@@ -1,3 +1,5 @@
+import type { TopicAssetRef } from "@blade-hq/agent-client"
+import { TopicAssetMention, isTopicAssetSuggestionItem, getTopicAssetSuggestionItems, buildEditorDocumentWithMentions, collectTopicAssetMentions, retainTopicAssetMentions } from "@blade-hq/agent-react/rich-input"
 import {
   ATTACHMENT_SIZE_LIMIT_BYTES,
   FileCompletionMenu,
@@ -12,7 +14,6 @@ import {
   notifyWhenKbSuggestionsArriveLate,
   fetchKnowledgeBases,
   useKnowledgeBases,
-  buildEditorDocumentWithKbMentions,
   collectKbMentions,
   type KbMentionRef,
   ModelSelector,
@@ -75,7 +76,7 @@ import {
 } from "lucide-react"
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
-import { useQueryClient } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import {
   ComposerAttachmentViewport,
@@ -140,6 +141,7 @@ function replaceEditorText(
   editor: TiptapEditor | null,
   text: string,
   kbMentions: KbMentionRef[] = [],
+  topicAssetRefs: TopicAssetRef[] = [],
 ) {
   if (!editor) {
     return
@@ -151,7 +153,7 @@ function replaceEditorText(
     return
   }
 
-  editor.commands.setContent(buildEditorDocumentWithKbMentions(text, kbMentions))
+  editor.commands.setContent(buildEditorDocumentWithMentions(text, kbMentions, topicAssetRefs))
   editor.commands.focus("end")
 }
 
@@ -184,6 +186,8 @@ function isKeyboardComposing(event: KeyboardEvent) {
 /** 除正文和附件外随首条消息一起发出的内容；目前只有 @ 的知识库。 */
 export interface HomeSendExtras {
   kbIds?: number[]
+  topicAssetRefs?: TopicAssetRef[]
+  chatGroupId?: string
 }
 
 const BASE_PLACEHOLDER = "描述你想完成的任务...  @引用文件或知识库，/调用技能"
@@ -204,6 +208,10 @@ export function HomeInput({
   const [oversizedFiles, setOversizedFiles] = useState<OversizedFileInfo[]>([])
   const [isPlanningMode, setIsPlanningMode] = useState(false)
   const client = useBladeClient()
+  const [selectedTopicId, setSelectedTopicId] = useState("")
+  const topicId = isAppDevMode ? "" : selectedTopicId
+  const topics = useQuery({ queryKey: ["chat-groups"], refetchOnWindowFocus: true, queryFn: () => client.chatGroups.list(), enabled: !isAppDevMode })
+  const getTopicSuggestions = useEffectEvent((query: string) => getTopicAssetSuggestionItems(client, topicId, query))
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [uploadProgress, setUploadProgress] = useState<number | null>(null)
   const { isLoading: isModelLoading } = useModelConfig()
@@ -334,6 +342,7 @@ export function HomeInput({
           // 那边挂的）补进去，不然用户 @ 之后不再打字就永远看不到知识库分组。
           items: async ({ query }) => {
             const kbPromise = getKbSuggestionItems()
+            const topicsPromise = getTopicSuggestions(query)
             // 文件那路单独起、不等知识库——避免下面「先等知识库超时结论」的
             // await 把文件候选也拖着一起等（Promise 已经在跑，await 只是稍后
             // 才去取结果，不影响它何时真正完成）。
@@ -348,7 +357,7 @@ export function HomeInput({
               }
             })
             const files = await filesPromise
-            return [...kbs, ...files]
+            return [...kbs, ...await topicsPromise, ...files]
           },
           command: ({ editor: suggestionEditor, props, range }) => {
             const item = props as unknown as MentionSuggestionItem
@@ -356,7 +365,9 @@ export function HomeInput({
               .chain()
               .focus()
               .insertContentAt(range, [
-                isKbSuggestionItem(item)
+                isTopicAssetSuggestionItem(item)
+                  ? { type: "topicAssetMention", attrs: { topic_id: item.topic_id, path: item.path } }
+                  : isKbSuggestionItem(item)
                   ? { type: "kbMention", attrs: { kbId: item.kbId, name: item.name } }
                   : { type: "fileMention", attrs: { name: item.name, path: item.path } },
                 {
@@ -442,6 +453,7 @@ export function HomeInput({
       }),
       WorkflowMention,
       KbMention,
+      TopicAssetMention,
       SkillMention.configure({
         suggestion: {
           char: "/",
@@ -578,7 +590,7 @@ export function HomeInput({
             }
 
             event.preventDefault()
-            replaceEditorText(editorRef.current, previousEntry.text, previousEntry.kbMentions)
+            replaceEditorText(editorRef.current, previousEntry.text, previousEntry.kbMentions, previousEntry.topicAssetRefs)
             return true
           }
 
@@ -589,7 +601,7 @@ export function HomeInput({
             }
 
             event.preventDefault()
-            replaceEditorText(editorRef.current, nextEntry.text, nextEntry.kbMentions)
+            replaceEditorText(editorRef.current, nextEntry.text, nextEntry.kbMentions, nextEntry.topicAssetRefs)
             return true
           }
 
@@ -612,6 +624,16 @@ export function HomeInput({
       },
     },
   })
+
+  const previousTopicId = useRef(topicId)
+  useEffect(() => {
+    if (!editor || previousTopicId.current === topicId) return
+    previousTopicId.current = topicId
+    const doc = editor.getJSON()
+    if (collectTopicAssetMentions(doc).some((ref) => ref.topic_id !== topicId)) {
+      editor.commands.setContent(retainTopicAssetMentions(doc, topicId || null))
+    }
+  }, [editor, topicId])
 
   useDismissSkillSuggestionsOnModeChange(editor)
 
@@ -788,6 +810,9 @@ export function HomeInput({
     const skill = findLeadingSkillMention(json)
     const kbMentions = collectKbMentions(json)
     const kbIds = kbMentions.map((item) => item.kbId)
+    const topicAssetRefs = collectTopicAssetMentions(json)
+    if (topicAssetRefs.length > 20) { toast.error("每条消息最多引用 20 个主题资产"); return }
+    if (topicAssetRefs.some((ref) => ref.topic_id !== topicId)) { toast.error("引用来自其他主题，请移除后重新选择"); return }
     const text = (
       skill
         ? transformSlashCommand(skill.skillId, rawText, {
@@ -825,7 +850,7 @@ export function HomeInput({
         thinkingAvailable && selectedReasoningLevel ? true : undefined,
         thinkingAvailable ? selectedReasoningLevel || undefined : undefined,
         (progress) => setUploadProgress(progress),
-        kbIds.length > 0 ? { kbIds } : undefined,
+        { kbIds: kbIds.length > 0 ? kbIds : undefined, topicAssetRefs: topicAssetRefs.length > 0 ? topicAssetRefs : undefined, chatGroupId: topicId || undefined },
       )
       if (outcome?.status === "discarded") return
       if (outcome?.status === "deferred") {
@@ -835,7 +860,7 @@ export function HomeInput({
         return
       }
       if (text) {
-        inputHistory.addEntry(text, kbMentions)
+        inputHistory.addEntry(text, kbMentions, topicAssetRefs)
       }
       editorRef.current?.commands.clearContent()
       syncValue("")
@@ -916,6 +941,14 @@ export function HomeInput({
           </div>
         )}
 
+        {!isAppDevMode ? <div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
+          <label htmlFor="home-topic-select">主题</label>
+          <select id="home-topic-select" aria-label="选择主题" value={selectedTopicId} disabled={isSubmitting || topics.isLoading} onChange={(event) => setSelectedTopicId(event.target.value)} className="max-w-60 rounded-md border border-border bg-background px-2 py-1 text-foreground">
+            <option value="">不关联主题</option>
+            {topics.data?.map((topic) => <option key={topic.id} value={topic.id}>{topic.name}</option>)}
+          </select>
+          {topics.isError ? <button type="button" className="underline" onClick={() => void topics.refetch()}>主题加载失败，重试</button> : null}
+        </div> : null}
         <EditorContent editor={editor} className="w-full bg-transparent" />
 
         <div className="flex items-center justify-between gap-4">

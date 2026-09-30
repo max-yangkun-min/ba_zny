@@ -459,6 +459,7 @@ def _queued_message_text(
     runtime_env: Any,
     app_context: Any,
     output_schema: Any,
+    topic_asset_refs: list[dict[str, str]] | None = None,
 ) -> str | None:
     """运行中提交时这条消息能否改成排队，返回可入队的正文，不能则返回 None。
 
@@ -477,7 +478,7 @@ def _queued_message_text(
         return None
     if askuser_answer or whatif or replay_decision or runtime_env or app_context:
         return None
-    if output_schema or kb_ids or kb_selection_declared:
+    if output_schema or kb_ids or kb_selection_declared or topic_asset_refs:
         return None
     if not isinstance(message, str) or not message.strip():
         return None
@@ -549,6 +550,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
         replay_decision = data.get("replay_decision")
         runtime_env = data.get("runtime_env")  # optional: 会话级临时环境变量，如 {"SEAT_IP": "..."}
         app_context = data.get("app_context")
+        topic_asset_refs = data.get("topic_asset_refs", [])
         raw_kb_ids = data.get("kb_ids")
         kb_ids: list[int] = (
             list(dict.fromkeys(raw_kb_ids)) if isinstance(raw_kb_ids, list) else []
@@ -888,6 +890,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     whatif=whatif,
                     replay_decision=replay_decision,
                     kb_ids=kb_ids,
+                    topic_asset_refs=topic_asset_refs,
                     kb_selection_declared=kb_selection_declared,
                     runtime_env=runtime_env,
                     app_context=app_context,
@@ -1062,6 +1065,8 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                 runtime_binding = await asyncio.to_thread(
                     get_session_runtime_index().get_including_closed, session_id
                 )
+                if topic_asset_refs and runtime_binding is not None and runtime_binding.runtime_type != "sandbox":
+                    raise RuntimeError("主题资产引用仅支持沙盒会话")
                 if runtime_binding is not None and runtime_binding.runtime_state != "active":
                     raise RuntimeError("会话正在关闭或已删除")
                 if (
@@ -1292,6 +1297,8 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                 )
                 if runtime_notes:
                     chat_kwargs["display_message"] = display_message
+                if topic_asset_refs:
+                    chat_kwargs["topic_asset_refs"] = topic_asset_refs
                 if kb_ids:
                     # 显式选择是普通 once Context；搜索由模型通过 blade CLI 发起。
                     kb_started = time.monotonic()

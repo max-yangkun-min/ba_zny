@@ -1796,6 +1796,7 @@ func (b *ProjectionBuilder) buildTurnsFromEntries(entries []map[string]any, deta
 			delete(pendingMemory, loopID)
 			display := valueOr(message["_display_content"], valueOr(message["content"], ""))
 			turn := TurnProjection{ID: entryID, Sequence: b.nextSequence(), TurnID: entryID, LoopID: loopID, Kind: KindMessage, Role: RoleUser, Status: StatusCompleted, Blocks: []ContentBlock{{Type: ContentText, Content: display}}, ToolCalls: []ToolCallProjection{}, DurationMS: nil, StartedAt: optionalStringValue(entry["timestamp"]), ClientRequestID: optionalStringValue(entry["client_request_id"])}
+			turn.TopicAssetRefs = topicAssetRefs(message["topic_asset_refs"])
 			if message["_start_reason"] == "background-completion" {
 				turn.Blocks = append(turn.Blocks, ContentBlock{Type: ContentSystemNotification, Content: map[string]any{"notification_type": "bg:wakeup"}})
 			}

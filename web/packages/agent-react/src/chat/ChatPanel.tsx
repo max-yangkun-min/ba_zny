@@ -296,6 +296,7 @@ export function ChatPanel({
         thinkingOverride: options?.thinkingOverride,
         reasoningLevel: options?.reasoningLevel,
         kbIds: options?.kbIds,
+        topicAssetRefs: options?.topicAssetRefs,
         queueWhenRunning: options?.queueWhenRunning,
       })
     },

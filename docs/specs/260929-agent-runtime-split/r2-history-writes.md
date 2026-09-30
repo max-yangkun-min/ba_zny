@@ -10,6 +10,8 @@ Related to #3149、#3161。依据 design §4.3 与 P9-plan §6。准备阶段不
 
 `TruncateWithCommand` 将 command_id 与 epoch/high-water 放在同一次原子替换中。`DrainRunCommands` 在配对边界处理历史命令，Truncate 停止当前推进；`WatchStop` 在自动压缩期间先取消压缩。未接生产的 `RewindRunnerSession` 使用同一服务，等待命令回执并补处理释放锁之后的积压。`SubmitRunnerAnswer` 先 Open 排积压再检查待答问题，忙时让调用方重试（回答需要同步完成校验，不能作为未经校验的通用记录投递）。
 
+运行起点的「选择」与「有效性」是两条规则，统一在 StartClaim 排空后、打开新运行工具和任何分支写入前处理，普通运行和手动整理不各自打补丁：默认起点与后台通知使用新活跃 tip；显式起点保留调用方选择（包括仍存在的非活跃分支），但非空 tip 必须存在于排空后的日志。已删除起点立即报错，沿用已有 interrupted run_end 收尾，不追加用户/Context/压缩记录；手动整理的 run_end 保持 compaction_run，不能改业务运行状态。handoff 仍由 StartClaim 校验冻结 tip 属于活跃链，再经过同一存在性检查。矩阵回归覆盖普通/手动整理 × AppendRecord/Truncate/rewind_marker × 默认/有效显式/已删除显式起点，以及清空历史和锁/租约释放。
+
 `DrainIdle(ctx,sid)` 是 R4 daemon worker 扫描器的单会话工作函数：忙则跳过，无持有者则持锁处理；本 PR 不创建扫描器。非历史命令保留给其目标 run。扫描候选由 R4 从 Redis 积压获得，不能用 lease 决定可写性。Redis 读取失败时新持锁者不跳过积压直写；已持锁 run 的正常日志追加仍不依赖 Redis 发布成功。
 
 R4 消费者遇到 truncate 沿用 `consumer.Consumer.RebuildTx` 重建派生数据；收尾提交时传来源 run_id、原分支 tip、稳定业务 command_id。删除/回收/重建/导入须在同一把非阻塞锁里执行，不能先探锁、放锁、再删除。替换文件不能删除旁路锁文件。
@@ -58,5 +60,7 @@ S1 还须逐入口规范化并接线，R4 启动 daemon 单点扫描、收尾事
 `Writer.ImportHistory` 只能在已持锁 writer 上调用，session_id 由 OpenWriter 固定路径绑定，不接受另一个会话 ID。输入为根 JSONL 与 agent-*.jsonl 的字节，不接受包内路径/锁文件。复用 `convertImageHistory`（从既有 migrateImageFile 原样提取的转换体），同时转换根与旧子日志；原读取迁移的触发、锁和原子写策略保持不变。导入只替换目标 JSONL/子日志，不删旁路锁；追加 truncate 纪元记录，序号高水位取目标旧水位、导入记录与物理行号的最大值。损坏完整行原样保留，残缺尾行按 writer 规则丢弃；已完整但无换行的末行补换行。错误后不允许启动部分导入目标，由导入路由按原失败清理语义处理。
 
 `ChildImageFilter` 从当前记录生成 model_image_filter(entry_ids)，重复请求只包含尚未过滤的图片。`RunHandle.FilterChildImages` 由持有者追加记录，平台工具也可返回同一记录到 pending_history_entries。`FilterModelImages` 只在 Go 的 modelHistory/modelChildHistory 构造模型输入时运行，按原投标函数的图片类型、子 loop 前缀与 tool role 过滤，保留文本和原提示；只作用于明确列出的记录，未来图片不受影响。UI/REST 历史和图片资产不变，这是监工允许的历史显示差异（原实现会让历史图片消失，新实现保留显示）。
+
+图片过滤注解按目标 entry_ids 生效，不按注解自身的 loop_name 或子循环暂停序号限界。子循环回答恢复时，先保留完整会话中的过滤注解，再切出暂停点以前的子循环交互，由同一模型投影应用；暂停后追加的过滤同样生效，不新增持久状态，也不改变子分支尖端或原始图片。回归覆盖 root 注解在暂停前/后写入、无 loop_name/子 loop 注解在暂停后写入，以及恢复后新读图片仍可进入模型。
 
 S1 替换 smart_bid 的两个脚本调用时，通过已授权的内部平台工具请求或工具 pending record 调用上述函数，脚本不读取/写回 session.jsonl。当前两个调用保留是准备阶段的硬边界，不能在准备阶段把原业务效果提前取消。S1 导入路由锁内调用 ImportHistory 后失效 history cache 并触发 RebuildTx；读取路径删除 lazy migration。离线命令与导入使用同一个转换体，不恢复读时写文件。

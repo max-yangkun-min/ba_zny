@@ -118,3 +118,6 @@ export type { SessionBranchPickerProps } from "./components/SessionBranchPicker"
 export { MessageImage, type MessageImageProps } from "./components/MessageImage"
 
 export { BackgroundWakeNotice } from "./components/BackgroundWakeNotice"
+
+export { TopicAssetSubmitDialog, useTopicAssetSubmissionAccess } from "./components/TopicAssetSubmitDialog"
+export type { TopicAssetSubmitDialogProps } from "./components/TopicAssetSubmitDialog"

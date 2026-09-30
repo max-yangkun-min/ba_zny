@@ -1,4 +1,4 @@
-import type { SkillMentionAvailability } from "@blade-hq/agent-client"
+import { normalizeTopicAssetRefs, type TopicAssetRef, type SkillMentionAvailability } from "@blade-hq/agent-client"
 
 /**
  * 输入框（tiptap）文档的最小结构，以及把它翻译成待发送文本的规则。
@@ -39,6 +39,11 @@ export function serializeEditorContent(node: EditorJSON | null | undefined): str
     return name ? `运行工作流 ${name}` : ""
   }
 
+  if (node.type === "topicAssetMention") {
+    const path = typeof node.attrs?.path === "string" ? node.attrs.path : ""
+    return path ? `@${path}` : ""
+  }
+
   if (node.type === "kbMention") {
     // 用户原话里保留「@库名」就够了，库 id 单独走 kb_ids 字段随消息发给后端。
     const name = kbMentionName(node)
@@ -73,6 +78,8 @@ function scanLeadingSkillMention(
   if (node.type === "hardBreak" || node.type === "fileMention" || node.type === "workflowMention") {
     return { skill: null, seenContent: true }
   }
+
+  if (node.type === "topicAssetMention") return { skill: null, seenContent }
 
   if (node.type === "kbMention") {
     // 「@知识库 /技能 …」里技能仍算开头：知识库药丸只是圈定检索范围，不是正文。
@@ -209,4 +216,51 @@ function buildLineContentWithKbMentions(
     content.push({ type: "text", text: line.slice(cursor) })
   }
   return content
+}
+
+/** Asset identity travels separately; no metadata or retrieval instruction enters the user's text. */
+export function collectTopicAssetMentions(node: EditorJSON | null | undefined): TopicAssetRef[] {
+  const refs: unknown[] = []
+  const visit = (current: EditorJSON | null | undefined) => {
+    if (!current) return
+    if (current.type === "topicAssetMention") refs.push(current.attrs)
+    for (const child of current.content ?? []) visit(child)
+  }
+  visit(node)
+  return normalizeTopicAssetRefs(refs)
+}
+
+export function buildEditorDocumentWithMentions(text: string, kbMentions: readonly KbMentionRef[] = [], topicAssetRefs: readonly TopicAssetRef[] = []): EditorJSON {
+  const doc = buildEditorDocumentWithKbMentions(text, kbMentions)
+  const replace = (node: EditorJSON): EditorJSON[] => {
+    if (node.type !== "text") return [{ ...node, ...(node.content ? { content: node.content.flatMap(replace) } : {}) }]
+    let nodes: EditorJSON[] = [node]
+    for (const ref of topicAssetRefs) {
+      nodes = nodes.flatMap((part) => {
+        if (part.type !== "text" || !part.text) return [part]
+        const marker = `@${ref.path}`
+        const index = part.text.indexOf(marker)
+        if (index < 0) return [part]
+        return [
+          ...(index ? [{ type: "text", text: part.text.slice(0, index) }] : []),
+          { type: "topicAssetMention", attrs: { topic_id: ref.topic_id, path: ref.path } },
+          ...(index + marker.length < part.text.length ? [{ type: "text", text: part.text.slice(index + marker.length) }] : []),
+        ]
+      })
+    }
+    return nodes
+  }
+  return replace(doc)[0]
+}
+
+/** Switching the explicitly selected topic must not leave pills from the previous one. */
+export function retainTopicAssetMentions(node: EditorJSON, topicId: string | null): EditorJSON {
+  return {
+    ...node,
+    ...(node.content ? {
+      content: node.content
+        .filter((child) => child.type !== "topicAssetMention" || child.attrs?.topic_id === topicId)
+        .map((child) => retainTopicAssetMentions(child, topicId)),
+    } : {}),
+  }
 }

@@ -33,7 +33,7 @@ export type ChatViewClassNames = Partial<{
 
 /** 输入框提交时的附加项（模型、推理档位、知识库等由富输入给出）。 */
 export interface ChatSendOptions
-  extends Pick<ChatSendExtras, "thinkingOverride" | "reasoningLevel" | "kbIds" | "queueWhenRunning"> {
+  extends Pick<ChatSendExtras, "thinkingOverride" | "reasoningLevel" | "kbIds" | "topicAssetRefs" | "queueWhenRunning"> {
   /** 附件实际上传到的会话（首页新建会话时由输入框给出）。 */
   targetSessionId?: string
   /** 本条消息用的模型；null 表示沿用会话已保存的模型。 */

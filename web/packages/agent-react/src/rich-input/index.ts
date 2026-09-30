@@ -46,3 +46,6 @@ export * from "./voice/VoiceWaveform"
 export * from "./voice/use-tiptap-voice-input"
 export * from "./voice/use-voice-input"
 export * from "./voice/voice-input-support"
+
+export * from "./extensions/topic-asset-mention"
+export * from "./lib/topic-asset-suggestions"

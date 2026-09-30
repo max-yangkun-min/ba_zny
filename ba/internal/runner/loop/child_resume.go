@@ -121,6 +121,12 @@ func (e *Engine) resumeChild(ctx context.Context, handle *runner.RunHandle, tool
 		}
 	}
 	for _, entry := range history.Entries {
+		// Image filters target entry IDs across loops, including filters written
+		// after this child paused. Keep them for the shared model projection.
+		if entry.Kind == "model_image_filter" {
+			childEntries = append(childEntries, entry)
+			continue
+		}
 		if entry.LoopName != loopName || entry.LogSeq > pause.Sequence {
 			continue
 		}

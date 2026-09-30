@@ -6,13 +6,13 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 /**
- * 分组标题的点击行为：一次点击要同时开合和跳转。
+ * 主题标题的点击行为：一次点击要同时开合和跳转。
  *
  * 之前标题是个 `<Link>`，点它只跳走、不会开合，想开合只能去够左边那个
  * 28px 的箭头按钮——点击面积太小，用户够不着。
  */
 
-// 侧栏分组行的「新建会话」把 use-create-session 拉进了 UnifiedSidebar 的依赖链，
+// 侧栏主题行的「新建会话」把 use-create-session 拉进了 UnifiedSidebar 的依赖链，
 // 那条链会读系统主题偏好，而 jsdom 里没有 matchMedia。
 vi.hoisted(() => {
   Object.defineProperty(window, "matchMedia", {
@@ -105,7 +105,7 @@ beforeEach(() => {
   locationRef.value = "/chat"
   navigate.mockClear()
   // 展开状态存在 localStorage 里（readExpandedGroupIds），不清的话上一条用例
-  // 展开过的分组会带进下一条，开局就不是"全部收起"。
+  // 展开过的主题会带进下一条，开局就不是"全部收起"。
   window.localStorage.clear()
   sidebarSessions.items = []
   sidebarSessions.total = null
@@ -134,7 +134,7 @@ async function renderSidebar() {
       </QueryClientProvider>,
     )
   })
-  // 分组列表来自 useQuery，要等它 resolve 后重新渲染出来才能点到标题。
+  // 主题列表来自 useQuery，要等它 resolve 后重新渲染出来才能点到标题。
   await act(async () => {
     await queryClient.refetchQueries()
     await new Promise((resolve) => setTimeout(resolve, 0))
@@ -143,19 +143,19 @@ async function renderSidebar() {
 }
 
 /**
- * 按 aria-label 找分组标题按钮。
+ * 按 aria-label 找主题标题按钮。
  *
- * 每次从 `document` 现查，不用 render 时抓到的引用：分组是异步渲染出来的，
+ * 每次从 `document` 现查，不用 render 时抓到的引用：主题是异步渲染出来的，
  * 抓早了会拿到一个还没长出这一行的旧快照。
  */
 function groupTitleButton(name: string) {
   return [...document.querySelectorAll("button")].find((button) =>
-    button.getAttribute("aria-label")?.includes(`分组 ${name}，并查看分组详情`),
+    button.getAttribute("aria-label")?.includes(`主题 ${name}，并查看主题详情`),
   )
 }
 
 /**
- * 读分组的展开状态。
+ * 读主题的展开状态。
  *
  * 用 `aria-expanded` 判断开合，不靠会话区里的文案：那块文案取决于 sessions
  * 查询是否 resolve（"加载中…" / "暂无会话" / "加载失败"），拿它当断言会把
@@ -163,13 +163,13 @@ function groupTitleButton(name: string) {
  */
 function groupExpanded(name: string): string | null {
   const arrow = [...document.querySelectorAll("button")].find((button) =>
-    button.getAttribute("aria-label")?.endsWith(`分组 ${name}`),
+    button.getAttribute("aria-label")?.endsWith(`主题 ${name}`),
   )
   return arrow?.getAttribute("aria-expanded") ?? null
 }
 
-describe("侧栏分组标题点击", () => {
-  it("点标题既展开分组又跳转到分组详情", async () => {
+describe("侧栏主题标题点击", () => {
+  it("点标题既展开主题又跳转到主题详情", async () => {
     await renderSidebar()
     expect(groupExpanded("BA 开发")).toBe("false")
 
@@ -183,7 +183,7 @@ describe("侧栏分组标题点击", () => {
     expect(navigate).toHaveBeenCalledWith("/chat/groups/g1")
   })
 
-  it("再点一次收起分组，但仍会跳转到分组详情", async () => {
+  it("再点一次收起主题，但仍会跳转到主题详情", async () => {
     await renderSidebar()
     const clickTitle = async () => {
       await act(async () => {
@@ -200,14 +200,14 @@ describe("侧栏分组标题点击", () => {
 
     // 收起
     expect(groupExpanded("BA 开发")).toBe("false")
-    // 但标题点击依然要跳转——用户点的就是"这个分组"
+    // 但标题点击依然要跳转——用户点的就是"这个主题"
     expect(navigate).toHaveBeenCalledWith("/chat/groups/g1")
   })
 
   it("折叠箭头仍然只开合、不跳转", async () => {
     await renderSidebar()
     const arrow = [...document.querySelectorAll("button")].find((button) =>
-      button.getAttribute("aria-label") === "展开分组 BA 开发",
+      button.getAttribute("aria-label") === "展开主题 BA 开发",
     )
     expect(arrow).toBeTruthy()
 
@@ -244,12 +244,12 @@ it("直达旧会话时直接显示当前会话，不等侧栏翻到它所在的�
 })
 
 
-it("统一列表过滤 SDK 并在不同显示方式中保留分组与置顶会话", async () => {
+it("统一列表过滤 SDK 并在不同显示方式中保留主题与置顶会话", async () => {
   const base = { status: "completed" as const, created_at: "2026-09-18T00:00:00Z", updated_at: "2026-09-18T00:00:00Z", template_id: "default" as const }
   sidebarSessions.items = [
     { ...base, id: "pin", intent: "置顶任务", is_pinned: true, chat_group_id: "g1" },
-    { ...base, id: "group-ui", intent: "分组任务", chat_group_id: "g1", initiator: "ui" },
-    { ...base, id: "group-sdk", intent: "SDK 分组任务", chat_group_id: "g1", initiator: "sdk" },
+    { ...base, id: "group-ui", intent: "主题任务", chat_group_id: "g1", initiator: "ui" },
+    { ...base, id: "group-sdk", intent: "SDK 主题任务", chat_group_id: "g1", initiator: "sdk" },
     { ...base, id: "recent", intent: "最近任务" },
     { ...base, id: "sdk", intent: "SDK 任务", initiator: "sdk" },
   ]

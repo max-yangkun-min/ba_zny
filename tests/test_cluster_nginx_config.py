@@ -964,3 +964,25 @@ def test_runtime_nginx_routes_ws_daemon_through_a_substituted_upstream() -> None
     location = template.split("location = /ws/daemon", 1)[1].split("\n        }", 1)[0]
     assert "${BLADE_AGENT_DAEMON_UPSTREAM}" in location
     assert "blade_agent_daemon_worker" not in location
+
+
+@pytest.mark.parametrize(
+    ("path", "upstream"),
+    [
+        (r"^/api/chat-groups/[^/]+/assets/?$", "$ba_get"),
+        (r"^/api/chat-groups/[^/]+/assets/file/?$", "$ba_delete_get"),
+        (r"^/api/chat-groups/[^/]+/assets/upload/?$", "$ba_post"),
+        (r"^/api/chat-groups/[^/]+/assets/folders/?$", "$ba_post"),
+        (r"^/api/topic-agent/files/?$", "$ba_get_post"),
+        (r"^/api/topic-agent/files/content/?$", "$ba_get"),
+        (r"^/api/topic-agent/files/submit/?$", "$ba_post"),
+    ],
+)
+def test_topic_asset_routes_reach_go_in_shipped_nginx(path: str, upstream: str) -> None:
+    # Direct Go handler tests do not cover the deployed Python fallback router.
+    routes = RUNTIME_GO_ROUTES.read_text(encoding="utf-8")
+    block = _location_block(routes, f"location ~ {path}")
+    assert f"proxy_pass {upstream};" in block
+    assert "include /etc/nginx/blade-agent-proxy.conf;" in block
+    maps = RUNTIME_GO_ROUTE_MAPS.read_text(encoding="utf-8")
+    assert f"map $request_method {upstream} {{" in maps

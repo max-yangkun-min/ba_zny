@@ -296,6 +296,7 @@ type TurnProjection struct {
 	DisplaySummary        *string            `json:"display_summary"`
 	Sources               []any              `json:"sources"`
 	ClientRequestID       *string            `json:"client_request_id"`
+	TopicAssetRefs        []TopicAssetRef    `json:"topic_asset_refs"`
 	CompactionID          *string            `json:"compaction_id"`
 	SummaryPreview        *string            `json:"summary_preview"`
 	SummaryFull           *string            `json:"summary_full"`
@@ -813,4 +814,31 @@ func (p *PatchEnvelope) UnmarshalJSON(data []byte) error {
 	}
 	*p = PatchEnvelope(x)
 	return nil
+}
+
+// TopicAssetRef is historical display identity, never an authorization grant.
+type TopicAssetRef struct {
+	TopicID string `json:"topic_id"`
+	Path    string `json:"path"`
+}
+
+func topicAssetRefs(value any) []TopicAssetRef {
+	items, ok := value.([]any)
+	// Match Python's canonical optional-field serialization: missing/null is
+	// null, while an explicit empty selection remains an empty array.
+	if !ok || items == nil {
+		return nil
+	}
+	refs := make([]TopicAssetRef, 0, len(items))
+	for _, item := range items {
+		data := mapValue(item)
+		topicID, name := asString(data["topic_id"]), asString(data["path"])
+		if topicID != "" && name != "" {
+			refs = append(refs, TopicAssetRef{TopicID: topicID, Path: name})
+		}
+		if len(refs) == 20 {
+			break
+		}
+	}
+	return refs
 }

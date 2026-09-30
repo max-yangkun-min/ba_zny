@@ -279,6 +279,43 @@ class BladeAgentClient:
         query = "?delete_workspace=true" if delete_workspace else ""
         return await self._rest.delete_json(f"/api/chat-groups/{group_id}{query}")
 
+    async def list_topic_members(self, group_id: str) -> list[dict[str, Any]]:
+        return await self._rest.get_json(f"/api/chat-groups/{group_id}/members")
+
+    async def add_topic_members(
+        self, group_id: str, user_ids: list[str], *, role: str = "editor"
+    ) -> list[dict[str, Any]]:
+        return await self._rest.post_json(
+            f"/api/chat-groups/{group_id}/members", json={"user_ids": user_ids, "role": role}
+        )
+
+    async def update_topic_member(self, group_id: str, user_id: str, *, role: str) -> dict[str, Any]:
+        return await self._rest.patch_json(f"/api/chat-groups/{group_id}/members/{quote(user_id, safe='')}", json={"role": role})
+
+    async def remove_topic_member(self, group_id: str, user_id: str) -> dict[str, Any]:
+        """Remove a collaborator, or leave by supplying your own user ID."""
+        return await self._rest.delete_json(f"/api/chat-groups/{group_id}/members/{quote(user_id, safe='')}")
+
+    async def list_topic_tasks(self, group_id: str) -> list[dict[str, Any]]:
+        """Task session_id is present only for the session's owner."""
+        return await self._rest.get_json(f"/api/chat-groups/{group_id}/tasks")
+
+    async def create_topic_task(
+        self, group_id: str, title: str, *, owner_user_id: str,
+        description: str = "", due_date: str | None = None, start_agent: bool = False,
+    ) -> dict[str, Any]:
+        return await self._rest.post_json(f"/api/chat-groups/{group_id}/tasks", json={
+            "title": title, "description": description, "owner_user_id": owner_user_id,
+            "due_date": due_date, "start_agent": start_agent,
+        })
+
+    async def update_topic_task(self, group_id: str, task_id: str, **changes: Any) -> dict[str, Any]:
+        """Update supplied fields; due_date=None explicitly clears the date."""
+        return await self._rest.patch_json(f"/api/chat-groups/{group_id}/tasks/{task_id}", json=changes)
+
+    async def delete_topic_task(self, group_id: str, task_id: str) -> dict[str, Any]:
+        return await self._rest.delete_json(f"/api/chat-groups/{group_id}/tasks/{task_id}")
+
     async def move_session_to_group(self, session_id: str, group_id: str | None) -> Session:
         """Switch the idle sandbox session's directory without moving files."""
         payload = await self._rest.patch_json(
@@ -383,11 +420,14 @@ class BladeAgentClient:
         message: str | list[dict[str, Any]],
         *,
         app_context: dict[str, Any] | None = None,
+        topic_asset_refs: list[dict[str, str]] | None = None,
         **opts: Any,
     ) -> AsyncIterator[Event]:
         payload: dict[str, Any] = {"session_id": session_id, "message": message}
         if app_context is not None:
             payload["app_context"] = app_context
+        if topic_asset_refs is not None:
+            payload["topic_asset_refs"] = topic_asset_refs
         payload.update(opts)
         return self._socket.chat(session_id, cast(ChatSendPayload, payload))
 
@@ -412,6 +452,8 @@ class BladeAgentClient:
             payload["compaction_ratio"] = opts.compaction_ratio
         if opts.model is not None:
             payload["model"] = opts.model
+        if opts.topic_asset_refs is not None:
+            payload["topic_asset_refs"] = opts.topic_asset_refs
         if opts.app_context is not None:
             payload["app_context"] = opts.app_context
         try:

@@ -159,6 +159,18 @@ async def test_spawn_fork_agent_injects_workspace_info_and_keeps_child_context_o
     )
     for entry in kb_projection.history_entries:
         session_manager.history_store(session_id).append(entry)
+    asset_content = "Frozen topic asset metadata with blade topic files get report.txt"
+    asset_projection = ContextProjector().project(
+        session_id=session_id, context_builder=session_manager.context_builder(session_id),
+        expected=(AssembledContext(name="topic-asset-references", order=369,
+            result=Present(ContextValue(content=asset_content,
+                source=ContextSource(kind="topic-asset-references", form="snapshot", key="message-selection",
+                    data={"refs": [{"topic_id": "topic", "path": "report.txt"}], "replace_contribution": True}),
+                display={}))),), branch_tip=None,
+    )
+    for entry in asset_projection.history_entries:
+        session_manager.history_store(session_id).append(entry)
+
     user_workspace = session_manager.user_workspace(session_id)
     prompt_builder = _RecordingPromptBuilder()
     tool_registry = _ToolRegistryStub()
@@ -208,6 +220,7 @@ async def test_spawn_fork_agent_injects_workspace_info_and_keeps_child_context_o
     assert "当前工作目录: $HOME/智能助手工作空间/session-1" in child_user_prompt
     assert "Docker 沙盒" in child_user_prompt
     assert kb_content in child_user_prompt
+    assert asset_content in child_user_prompt
     assert child_user_prompt.index("<workspace-info>") < child_user_prompt.index(
         "# 你的任务"
     )

@@ -689,13 +689,33 @@ def test_existing_groups_are_classified_once_from_all_members(tmp_path: Path, mi
                 WHERE initiator IN ('sdk', 'ui')""")
             conn.exec_driver_sql("ALTER TABLE sessions DROP COLUMN initiator")
         if migration == "sqlite-legacy-groups":
-            from blade_agent.host.db_models import ChatGroupRow
+            from blade_agent.host.db_models import (
+                ChatGroupAssetRow,
+                ChatGroupMemberRow,
+                ChatGroupRow,
+                ChatGroupTaskRow,
+            )
 
+            # These tables did not exist in the pre-topic schema. Keeping them
+            # while renaming their parent would retarget their FKs to the old
+            # table, an artificial downgrade state no historical database had.
+            topic_tables = (
+                ChatGroupMemberRow.__table__,
+                ChatGroupTaskRow.__table__,
+                ChatGroupAssetRow.__table__,
+            )
+            for table in topic_tables:
+                table.drop(conn)
+            conn.exec_driver_sql(
+                "DELETE FROM session_index_migrations WHERE name = 'chat-group-members-v1'"
+            )
             conn.exec_driver_sql("ALTER TABLE chat_groups RENAME TO chat_projects")
             conn.exec_driver_sql("DROP INDEX idx_chat_groups_user_updated")
             conn.exec_driver_sql("ALTER TABLE sessions RENAME COLUMN chat_group_id TO chat_project_id")
             # Startup create_all creates the destination before copying old rows.
             ChatGroupRow.__table__.create(conn)
+            for table in topic_tables:
+                table.create(conn)
     if migration.startswith("sqlite"):
         SessionIndex(tmp_path)
     else:
@@ -704,6 +724,9 @@ def test_existing_groups_are_classified_once_from_all_members(tmp_path: Path, mi
         with index._sessionmaker.kw["bind"].begin() as conn:
             with Operations.context(MigrationContext.configure(conn)):
                 upgrade()
+    # Engine initializes the group store after SessionIndex has imported the
+    # legacy rows; the store then performs the one-time owner migration.
+    store = ChatGroupStore(tmp_path)
     assert {g.name: g.initiator for g in store.list("user")} == {
         "sdk": "sdk", "mixed": None, "unknown": None, "unset": None, "empty": None,
     }

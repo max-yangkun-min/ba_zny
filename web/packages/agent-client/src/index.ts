@@ -105,3 +105,8 @@ export {
 } from "./schemas/message-utils"
 export type { SkillMentionAvailability } from "./schemas/message-utils"
 export { userFacingErrorText } from "./shared/oom"
+
+export { normalizeTopicAssetRefs } from "./schemas/topic-assets"
+export type { TopicAssetRef } from "./schemas/topic-assets"
+
+export type { ChatGroup, ChatGroupRole, ChatGroupMember, ChatGroupTask, CreateChatGroupTask, UpdateChatGroupTask, ChatGroupAsset, ChatGroupAssetList } from "./resources/chat-groups"

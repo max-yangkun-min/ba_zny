@@ -9,12 +9,13 @@ from typing import TYPE_CHECKING, Any
 
 from blade_agent.core.events import EventHandler
 
-from .orchestrator import ChatResult
+from .orchestrator.chat_types import ChatResult
 
 if TYPE_CHECKING:
     from blade_agent.core.protocols.tool_host import ToolApproval
 
     from .knowledge_base import KnowledgeBaseSelection
+    from .topic_assets import TopicAssetSelection
 
     from .engine import Engine
 
@@ -47,6 +48,8 @@ class ChatService:
         start_reason: str = "user",
         app_runtime_note: str | None = None,
         kb_note: KnowledgeBaseSelection | None = None,
+        topic_asset_refs: list[dict[str, str]] | None = None,
+        topic_asset_note: TopicAssetSelection | None = None,
         room_note: str | None = None,
     ) -> ChatResult:
         return await self._engine._chat(
@@ -68,6 +71,8 @@ class ChatService:
             start_reason=start_reason,
             app_runtime_note=app_runtime_note,
             kb_note=kb_note,
+            topic_asset_refs=topic_asset_refs,
+            topic_asset_note=topic_asset_note,
             room_note=room_note,
         )
 

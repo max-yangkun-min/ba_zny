@@ -1,3 +1,4 @@
+import type { TopicAssetRef } from "@blade-hq/agent-client"
 import {
   apiFetch,
   buildMessageContent,
@@ -47,6 +48,7 @@ export interface CreateSessionParams {
   onUploadProgress?: (progress: number) => void
   /** 输入框里 @ 的知识库 id，随首条消息发给后端做预检索。 */
   kbIds?: number[]
+  topicAssetRefs?: TopicAssetRef[]
   chatGroupId?: string
 }
 
@@ -206,13 +208,14 @@ export function useCreateSession() {
       reasoningLevel,
       onUploadProgress,
       kbIds,
+      topicAssetRefs,
       chatGroupId,
     }: CreateSessionParams) => {
       const identity = captureCreateIdentity()
       if (!identity) return { status: "discarded" as const }
       const intent = ""
       const mode = isPlanningMode ? "planning" : "executing"
-      const key = draftKey(text, attachments)
+      const key = JSON.stringify([draftKey(text, attachments), chatGroupId ?? null, topicAssetRefs ?? []])
       const reusable =
         staged.current?.key === key &&
         staged.current.identity.userId === identity.userId &&
@@ -369,15 +372,18 @@ export function useCreateSession() {
           connectors.setPendingPlugins([])
         }
         ensureCreateIdentity(identity)
-        staged.current = null
-        navigate(sessionPath)
-        // 进入会话的路由还没来得及持有实例时，sendSessionMessage 会临时持有一份、等就绪再发。
-        void sendSessionMessage(sessionId, message, mode, undefined, {
+        // Keep the staged session and reference identities until the server accepts the first send.
+        const accepted = await sendSessionMessage(sessionId, message, mode, undefined, {
           model: model || undefined,
           thinkingOverride: thinkingEnabled,
           reasoningLevel,
           kbIds,
+          topicAssetRefs,
         })
+        ensureCreateIdentity(identity)
+        if (!accepted) throw new Error("消息未发送，请重试；已保留当前草稿和会话")
+        staged.current = null
+        navigate(sessionPath)
         return { status: "sent" as const, sessionId }
       } catch (error) {
         if (error instanceof CreateIdentityChanged) {

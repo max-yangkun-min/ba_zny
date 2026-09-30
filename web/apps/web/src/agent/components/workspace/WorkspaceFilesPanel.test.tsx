@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { BladeClient } from "@blade-hq/agent-client"
+import { BladeProvider } from "@blade-hq/agent-react"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { expect, it, vi } from "vitest"
@@ -35,6 +37,12 @@ it("toggles hidden files in root and expanded directories without mixing cached 
       : entries
   })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } } })
+  // The real app provides the SDK client at its root; this session is not linked to a topic.
+  const bladeClient = new BladeClient({
+    baseUrl: "https://blade.test",
+    token: "test-token",
+    fetchImpl: async (input) => Response.json(String(input).endsWith("/api/chat-groups") ? [] : { runtime_type: "sandbox", chat_group_id: null }),
+  })
   const container = document.createElement("div")
   document.body.appendChild(container)
   const root = createRoot(container)
@@ -42,7 +50,9 @@ it("toggles hidden files in root and expanded directories without mixing cached 
     await act(async () => {
       root.render(
         <QueryClientProvider client={client}>
-          <WorkspaceFilesPanel sessionId="hidden-files" expandedDirs={new Set([".", "src"])} />
+          <BladeProvider client={bladeClient}>
+            <WorkspaceFilesPanel sessionId="hidden-files" expandedDirs={new Set([".", "src"])} />
+          </BladeProvider>
         </QueryClientProvider>,
       )
     })

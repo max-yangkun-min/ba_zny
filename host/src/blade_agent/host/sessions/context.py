@@ -444,6 +444,7 @@ class ContextBuilder:
             if isinstance(message, dict):
                 copied = dict(message)
                 copied.pop("_display_content", None)
+                copied.pop("topic_asset_refs", None)
                 runtime_content = copied.pop("_runtime_content", None)
                 if runtime_content is not None:
                     copied["content"] = runtime_content

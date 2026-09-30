@@ -1,3 +1,4 @@
+import { normalizeTopicAssetRefs, type TopicAssetRef } from "@blade-hq/agent-client"
 /**
  * 输入框与界面其它部分之间的通道（按会话）：待发送的上下文、追加到输入框的文字、代发请求、
  * 下一条消息的模型草稿、回退后的草稿。卡片、预览、方案页面往里放，输入框（轻输入与富输入）
@@ -23,6 +24,7 @@ export interface SendRequestSignal {
 }
 
 export interface ComposerChannelsState {
+  topicAssetReferences: Record<string, TopicAssetRef[]>
   pendingContexts: Record<string, PendingContextSignal[]>
   draftAppends: Record<string, DraftAppendSignal[]>
   sendRequests: Record<string, SendRequestSignal[]>
@@ -45,6 +47,7 @@ function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T
 }
 
 let state: ComposerChannelsState = {
+  topicAssetReferences: {},
   pendingContexts: {},
   draftAppends: {},
   sendRequests: {},
@@ -60,15 +63,19 @@ function setState(update: (current: ComposerChannelsState) => ComposerChannelsSt
   for (const listener of [...listeners]) listener()
 }
 
-function consume<K extends "pendingContexts" | "draftAppends" | "sendRequests">(key: K, sessionId: string) {
+function consume<K extends "pendingContexts" | "draftAppends" | "sendRequests" | "topicAssetReferences">(key: K, sessionId: string) {
   const signals = state[key][sessionId] ?? []
   if (signals.length === 0) return [] as unknown as ComposerChannelsState[K][string]
-  setState((current) => ({ ...current, [key]: withoutKey(current[key], sessionId) }))
+  setState((current) => ({ ...current, [key]: withoutKey<unknown>(current[key], sessionId) }))
   return signals as ComposerChannelsState[K][string]
 }
 
 export const composerChannels = {
   getState: () => state,
+  addTopicAssetReference(sessionId: string, ref: TopicAssetRef) {
+    setState((current) => ({ ...current, topicAssetReferences: { ...current.topicAssetReferences, [sessionId]: normalizeTopicAssetRefs([...(current.topicAssetReferences[sessionId] ?? []), ref]) } }))
+  },
+  consumeTopicAssetReferences: (sessionId: string) => consume("topicAssetReferences", sessionId),
   subscribe(listener: () => void): () => void {
     listeners.add(listener)
     return () => {
@@ -160,6 +167,7 @@ export const composerChannels = {
   clearSession(sessionId: string) {
     setState((current) => ({
       ...current,
+      topicAssetReferences: withoutKey(current.topicAssetReferences, sessionId),
       pendingContexts: withoutKey(current.pendingContexts, sessionId),
       draftAppends: withoutKey(current.draftAppends, sessionId),
       sendRequests: withoutKey(current.sendRequests, sessionId),
@@ -168,7 +176,7 @@ export const composerChannels = {
 
   /** 换身份：清空全部通道。 */
   reset() {
-    setState(() => ({ pendingContexts: {}, draftAppends: {}, sendRequests: {}, modelDrafts: {}, rewindDrafts: {} }))
+    setState(() => ({ topicAssetReferences: {}, pendingContexts: {}, draftAppends: {}, sendRequests: {}, modelDrafts: {}, rewindDrafts: {} }))
   },
 }
 

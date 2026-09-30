@@ -538,7 +538,7 @@ class Engine(
         group_id = (
             getattr(info, "chat_group_id", None) if info is not None else None
         )
-        if not group_id:
+        if not group_id or not getattr(info, "user_id", None):
             return None
         group = self._chat_group_store.get(
             str(group_id), getattr(info, "user_id", None)
