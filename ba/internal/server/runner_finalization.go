@@ -1,0 +1,333 @@
+package server
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/blade-hq/blade-agent/ba/internal/runner"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/consumer"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
+)
+
+// NewRunnerConsumer provides the server's concrete derived-state transaction.
+// History projections are read from logs; only the rebuildable search cache is
+// persisted in SQL. Nothing calls this constructor from production yet.
+func NewRunnerConsumer(db *sql.DB, workspace string, postgres bool) consumer.Consumer {
+	c := consumer.Consumer{DB: db, Workspace: workspace, Postgres: postgres}
+	c.ApplyTx = func(ctx context.Context, tx *sql.Tx, sid string, entry sessions.Entry) error {
+		if entry.Kind == "run_start" && sessions.BusinessRunStatus(entry) != "" {
+			// Match SessionIndex.update_status: a new business run invalidates
+			// the prior answer even if its own followup later fails or is empty.
+			_, err := tx.ExecContext(ctx, `UPDATE sessions SET feedback_eligible_entry_id=NULL WHERE id=`+sqlBind(postgres, 1), sid)
+			return err
+		}
+		if entry.Kind != "rewind_marker" && entry.Kind != "run_end" {
+			return nil
+		}
+		history, err := sessions.ReadRootMetadataAt(workspace, sid)
+		if err != nil {
+			return err
+		}
+		var prefix []sessions.Entry
+		for _, e := range history.Entries {
+			if e.LogSeq > entry.LogSeq {
+				break
+			}
+			prefix = append(prefix, e)
+		}
+		status := "created"
+		if control := sessions.ActiveBusinessRun(sessions.HistoryFromEntries(prefix)); control != nil {
+			status = sessions.BusinessRunStatus(*control)
+		}
+		// Rewind invalidates feedback even if both branches have the same status.
+		// For run_end, only correct a physical tail from an abandoned branch.
+		_, err = tx.ExecContext(ctx, `UPDATE sessions SET status=`+sqlBind(postgres, 1)+`,feedback_eligible_entry_id=NULL WHERE id=`+sqlBind(postgres, 2)+` AND (status<>`+sqlBind(postgres, 3)+` OR `+sqlBind(postgres, 4)+`='rewind_marker')`, status, sid, status, entry.Kind)
+		return err
+	}
+	c.RebuildTx = func(ctx context.Context, tx *sql.Tx, sid string, h sessions.History) error {
+		status := "created"
+		if control := sessions.ActiveBusinessRun(h); control != nil {
+			status = sessions.BusinessRunStatus(*control)
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE sessions SET status=`+sqlBind(postgres, 1)+`,feedback_eligible_entry_id=NULL WHERE id=`+sqlBind(postgres, 2), status, sid)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `DELETE FROM session_search_documents WHERE session_id=`+sqlBind(postgres, 1), sid)
+		return err
+	}
+	return c
+}
+
+func sqlBind(pg bool, n int) string {
+	if pg {
+		return fmt.Sprintf("$%d", n)
+	}
+	return "?"
+}
+
+var ErrMemoryNotReady = consumer.ErrFinalizationDeferred
+
+type memoryOperation struct {
+	Action         string  `json:"action"`
+	Type           string  `json:"type"`
+	Content        string  `json:"content"`
+	SourceSession  string  `json:"source_session"`
+	UserID         *string `json:"user_id"`
+	Scope          string  `json:"scope"`
+	Owner          string  `json:"owner"`
+	SkillName      *string `json:"skill_name"`
+	Topic          *string `json:"topic"`
+	Reason         *string `json:"write_reason"`
+	TargetMemoryID *int64  `json:"target_memory_id"`
+	TargetMem0ID   *string `json:"target_mem0_id,omitempty"`
+	LegacyID       *int64  `json:"legacy_id"`
+}
+
+type finalizationData struct {
+	Title            string            `json:"title"`
+	ProjectID        *int64            `json:"project_id"`
+	ProjectTitle     string            `json:"project_title"`
+	UserID           string            `json:"user_entry_id"`
+	AssistantID      string            `json:"assistant_entry_id"`
+	FeedbackEligible bool              `json:"feedback_eligible"`
+	MemoryOperations []memoryOperation `json:"memory_operations"`
+}
+
+// NewRunnerFinalizer wires computed output to CAS titles, feedback, canonical
+// memory rows and R2 history writes. Generate is the Python business query;
+// it must use generate_finalization and return computed output only.
+func NewRunnerFinalizer(c consumer.Consumer, writes runner.HistoryWrites, generate func(context.Context, consumer.Finalization) (consumer.FinalizationResult, error)) consumer.Finalizer {
+	f := consumer.Finalizer{Consumer: c, Writes: writes}
+	f.Generate = func(ctx context.Context, job consumer.Finalization) (consumer.FinalizationResult, error) {
+		source, err := finalizationSource(c, job)
+		if err != nil {
+			return consumer.FinalizationResult{}, err
+		}
+		if !source.branchCurrent || (job.Task == "memory" && !source.runCurrent) {
+			return consumer.FinalizationResult{}, nil
+		}
+		if job.Task == "memory" {
+			history, err := sessions.ReadRootMetadataAt(c.Workspace, job.SessionID)
+			if err != nil {
+				return consumer.FinalizationResult{}, err
+			}
+			latest := sessions.ActiveBusinessRun(history)
+			if latest != nil && latest.Kind == "run_start" {
+				return consumer.FinalizationResult{}, ErrMemoryNotReady
+			}
+			guard, err := sessions.TryHistoryGuard(c.Workspace, job.SessionID)
+			if errors.Is(err, sessions.ErrHistoryBusy) {
+				return consumer.FinalizationResult{}, ErrMemoryNotReady
+			}
+			if err != nil {
+				return consumer.FinalizationResult{}, err
+			}
+			guard.Close()
+			pending, err := runner.HasPendingBackground(c.Workspace, job.SessionID)
+			if err != nil {
+				return consumer.FinalizationResult{}, err
+			}
+			if pending {
+				return consumer.FinalizationResult{}, ErrMemoryNotReady
+			}
+		}
+		job.Entries = append([]sessions.Entry(nil), job.Entries...)
+		if err := sessions.MaterializeRootEntriesAt(c.Workspace, job.SessionID, job.Entries); err != nil {
+			return consumer.FinalizationResult{}, err
+		}
+		return generate(ctx, job)
+	}
+	f.Filter = func(ctx context.Context, job consumer.Finalization, out consumer.FinalizationResult) (consumer.FinalizationResult, error) {
+		source, err := finalizationSource(c, job)
+		if err != nil {
+			return out, err
+		}
+		if !source.branchCurrent || (job.Task == "memory" && !source.runCurrent) {
+			return consumer.FinalizationResult{}, nil
+		}
+		var data finalizationData
+		if len(out.Data) == 0 {
+			return out, nil
+		}
+		if err = json.Unmarshal(out.Data, &data); err != nil {
+			return out, err
+		}
+		if !source.runCurrent || (data.AssistantID != "" && (source.latestUser != data.UserID || source.latestAssistant != data.AssistantID)) {
+			// Titles still use the original branch and SQL CAS. Suggestions and
+			// feedback belong only to the current business run and exchange.
+			out.Records = nil
+			data.AssistantID = ""
+			if !source.runCurrent {
+				data.MemoryOperations = nil
+				out.NextTask = ""
+			}
+			out.Data, err = json.Marshal(data)
+		}
+		return out, err
+	}
+	f.ApplyTx = func(ctx context.Context, tx *sql.Tx, job consumer.Finalization, out consumer.FinalizationResult) error {
+		if len(out.Data) == 0 {
+			return nil
+		}
+		var data finalizationData
+		if err := json.Unmarshal(out.Data, &data); err != nil {
+			return err
+		}
+		b := func(n int) string { return sqlBind(c.Postgres, n) }
+		now := time.Now().UTC().Format(time.RFC3339Nano)
+		source, err := finalizationSource(c, job)
+		if err != nil {
+			return err
+		}
+		if !source.branchCurrent || (job.Task == "memory" && !source.runCurrent) {
+			return nil
+		}
+		if data.Title != "" {
+			if _, err := tx.ExecContext(ctx, `UPDATE sessions SET intent=`+b(1)+` WHERE id=`+b(2)+` AND (intent='' OR intent IS NULL)`, data.Title, job.SessionID); err != nil {
+				return err
+			}
+		}
+		if data.ProjectID != nil && data.ProjectTitle != "" {
+			if _, err := tx.ExecContext(ctx, `UPDATE agent_board_project SET name=`+b(1)+` WHERE id=`+b(2)+` AND name=''`, data.ProjectTitle, *data.ProjectID); err != nil {
+				return err
+			}
+		}
+		// A message-less new run still supersedes feedback and memory. This
+		// source check and the SQL commit share the history guard in Process.
+		if !source.runCurrent {
+			return nil
+		}
+		if data.AssistantID != "" && source.latestUser == data.UserID && source.latestAssistant == data.AssistantID {
+			var eligible any
+			if data.FeedbackEligible {
+				eligible = data.AssistantID
+			}
+			if _, err = tx.ExecContext(ctx, `UPDATE sessions SET feedback_eligible_entry_id=`+b(1)+` WHERE id=`+b(2), eligible, job.SessionID); err != nil {
+				return err
+			}
+		}
+		temporaryIDs := map[int64]int64{}
+		for index, op := range data.MemoryOperations {
+			if op.TargetMemoryID != nil && *op.TargetMemoryID < 0 {
+				id, ok := temporaryIDs[*op.TargetMemoryID]
+				if !ok {
+					return errors.New("staged memory target does not exist")
+				}
+				op.TargetMemoryID = &id
+			}
+			if op.SourceSession != job.SessionID {
+				return errors.New("memory source does not match finalization")
+			}
+			if op.LegacyID != nil { // Existing fallback extraction merges content in place.
+				if _, err = tx.ExecContext(ctx, `UPDATE memories SET content=`+b(1)+`,updated_at=`+b(2)+` WHERE id=`+b(3), op.Content, now, *op.LegacyID); err != nil {
+					return err
+				}
+				continue
+			}
+			if op.Action == "legacy_add" && op.Scope == "" {
+				op.Scope = "user"
+				if op.UserID != nil {
+					op.Owner = *op.UserID
+				}
+			}
+			recordType := "memory"
+			if op.Action == "skill_comment" {
+				recordType = "skill_comment"
+				op.Scope = "skill_comment"
+				if op.SkillName != nil {
+					op.Owner = *op.SkillName
+				}
+			}
+			// MemoryService.replace_memory captures the old vector before add,
+			// since add's eviction may remove its canonical target row.
+			op.TargetMem0ID = nil
+			if op.Action == "replace" && op.TargetMemoryID != nil {
+				var old sql.NullString
+				err = tx.QueryRowContext(ctx, `SELECT mem0_id FROM memories WHERE id=`+b(1)+` AND scope=`+b(2)+` AND owner=`+b(3), *op.TargetMemoryID, op.Scope, op.Owner).Scan(&old)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+				if old.Valid && old.String != "" {
+					op.TargetMem0ID = &old.String
+				}
+			}
+			var id int64
+			err = tx.QueryRowContext(ctx, `INSERT INTO memories(type,content,source_session,user_id,skill_name,created_at,updated_at,record_type,scope,owner,topic,write_reason) VALUES(`+b(1)+`,`+b(2)+`,`+b(3)+`,`+b(4)+`,`+b(5)+`,`+b(6)+`,`+b(7)+`,`+b(8)+`,`+b(9)+`,`+b(10)+`,`+b(11)+`,`+b(12)+`) RETURNING id`, op.Type, op.Content, job.SessionID, op.UserID, op.SkillName, now, now, recordType, op.Scope, op.Owner, op.Topic, op.Reason).Scan(&id)
+			if err != nil {
+				return err
+			}
+			temporaryIDs[-int64(index+1)] = id
+			if err = evictFinalizationMemories(ctx, tx, c.Postgres, op.UserID, time.Now().UTC()); err != nil {
+				return err
+			}
+			if op.Action == "replace" && op.TargetMemoryID != nil {
+				if _, err = tx.ExecContext(ctx, `UPDATE memories SET disabled=`+b(1)+`,superseded_by=`+b(2)+`,updated_at=`+b(3)+` WHERE id=`+b(4)+` AND scope=`+b(5)+` AND owner=`+b(6), true, id, now, *op.TargetMemoryID, op.Scope, op.Owner); err != nil {
+					return err
+				}
+			}
+			// External vector effects have their own durable progress. S1 must drain
+			// this queue through the existing memory service, keyed by canonical ID.
+			if recordType == "memory" && op.Action != "legacy_add" {
+				payload, _ := json.Marshal(op)
+				if _, err = tx.ExecContext(ctx, `INSERT INTO session_memory_index_pending(memory_id,payload) VALUES(`+b(1)+`,`+b(2)+`) ON CONFLICT(memory_id) DO NOTHING`, id, string(payload)); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	return f
+}
+
+type finalizationSourceState struct {
+	branchCurrent, runCurrent   bool
+	latestUser, latestAssistant string
+}
+
+func finalizationSource(c consumer.Consumer, job consumer.Finalization) (finalizationSourceState, error) {
+	h, err := sessions.ReadRootMetadataAt(c.Workspace, job.SessionID)
+	if err != nil {
+		return finalizationSourceState{}, err
+	}
+	// Branch ancestry permits source titles to fill an empty name, but only
+	// the current business run can set feedback or apply its memory snapshot.
+	// Message-less runs must invalidate both even when exchange IDs are equal.
+	latest := sessions.ActiveBusinessRun(h)
+	var rid string
+	if latest != nil {
+		_ = json.Unmarshal(latest.Extra["run_id"], &rid)
+	}
+	active := h.ActiveBranchEntries()
+	current := job.BranchTip == "" && h.ActiveBranch == ""
+	latestUser, latestAssistant := sessions.LatestRootExchangeIDs(active)
+	for _, e := range active {
+		if e.ID == job.BranchTip {
+			current = true
+		}
+	}
+	return finalizationSourceState{branchCurrent: current, runCurrent: rid == job.RunID, latestUser: latestUser, latestAssistant: latestAssistant}, nil
+}
+
+// RunnerFinalizationQuery is satisfied by serverapi.Client. S1 supplies the
+// existing service-authenticated query client; no public handler is exposed.
+type RunnerFinalizationQuery interface {
+	GenerateFinalization(context.Context, any, any) error
+}
+
+func NewRunnerFinalizerWithQuery(c consumer.Consumer, writes runner.HistoryWrites, query RunnerFinalizationQuery) consumer.Finalizer {
+	return NewRunnerFinalizer(c, writes, func(ctx context.Context, job consumer.Finalization) (consumer.FinalizationResult, error) {
+		var result consumer.FinalizationResult
+		err := query.GenerateFinalization(ctx, job, &result)
+		var status *serverapi.StatusError
+		if errors.As(err, &status) && status.Code == 409 {
+			return result, ErrMemoryNotReady
+		}
+		return result, err
+	})
+}

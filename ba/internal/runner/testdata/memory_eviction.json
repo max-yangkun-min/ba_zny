@@ -1,0 +1,55 @@
+{
+  "limit": 100,
+  "now": "2026-09-30T12:00:00+00:00",
+  "cases": [
+    {
+      "name": "fresh",
+      "hit_count": null,
+      "last_hit_at": null,
+      "created_at": "2026-09-30T12:00:00+00:00",
+      "score": 0.6
+    },
+    {
+      "name": "age",
+      "hit_count": 0,
+      "last_hit_at": null,
+      "created_at": "2026-08-16T12:00:00+00:00",
+      "score": 0.3
+    },
+    {
+      "name": "hit-cap",
+      "hit_count": 15,
+      "last_hit_at": null,
+      "created_at": "2026-08-16T12:00:00+00:00",
+      "score": 0.7
+    },
+    {
+      "name": "recent",
+      "hit_count": 0,
+      "last_hit_at": "2026-09-30T12:00:00+00:00",
+      "created_at": "2026-08-16T12:00:00+00:00",
+      "score": 0.475
+    },
+    {
+      "name": "old",
+      "hit_count": 5,
+      "last_hit_at": "2026-08-21T12:00:00+00:00",
+      "created_at": "2026-06-02T12:00:00+00:00",
+      "score": 0.4
+    },
+    {
+      "name": "half-recency",
+      "hit_count": 2,
+      "last_hit_at": "2026-09-15T12:00:00+00:00",
+      "created_at": "2026-08-16T12:00:00+00:00",
+      "score": 0.46
+    },
+    {
+      "name": "future",
+      "hit_count": 0,
+      "last_hit_at": "2026-10-01T12:00:00+00:00",
+      "created_at": "2026-10-01T12:00:00+00:00",
+      "score": 0.6144444444444445
+    }
+  ]
+}
