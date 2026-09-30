@@ -25,6 +25,7 @@ from blade_agent.server.deps import get_engine, get_user_db
 from blade_agent.server.routes import sessions as sessions_routes
 
 from tests.projection_fixtures import event
+from tests._helpers.history import bind_offline_history
 
 
 @pytest.mark.asyncio
@@ -333,7 +334,31 @@ async def test_route_proxy_relays_browser_ack_for_first_token_frame(
     assert await forwarding is None
 
 
+def _prepare_parity_history(
+    workspace: Path, skills: Path, *, user_id: str, session_id: str,
+    intent: str, entries: list[dict[str, Any]],
+) -> tuple[Any, str, Any]:
+    """Write real fixture JSONL without requiring a live runner service.
+
+    Only input construction uses the explicit test writer. The Go REST handler,
+    local/routed SocketBridge and SDK still project this same on-disk history.
+    Async tests run this synchronous setup in a worker thread.
+    """
+    workspace.mkdir()
+    skills.mkdir()
+    create_app(workspace=workspace, skills_path=skills)
+    engine = get_engine()
+    bind_offline_history(engine.session_manager)
+    get_user_db().ensure_casdoor_user(user_id, user_id)
+    session_id = engine.create_session(intent, session_id=session_id, user_id=user_id)
+    history_store = engine.session_manager.history_store(session_id)
+    for entry in entries:
+        history_store.append(entry)
+    return engine, session_id, history_store
+
+
 @pytest.mark.process
+@pytest.mark.usefixtures("offline_model_metadata")
 @pytest.mark.asyncio
 async def test_routed_context_raw_event_matches_history_projection(
     tmp_path: Path,
@@ -381,27 +406,20 @@ async def test_routed_context_raw_event_matches_history_projection(
 
     workspace = tmp_path / "workspace"
     skills = tmp_path / "skills"
-    workspace.mkdir()
-    skills.mkdir()
-    create_app(workspace=workspace, skills_path=skills)
-    engine = get_engine()
     user_id = "context-parity-user"
-    get_user_db().ensure_casdoor_user(user_id, user_id)
-    session_id = engine.create_session(
-        "context parity",
-        session_id="context-parity-session",
-        user_id=user_id,
+    engine, session_id, _ = await asyncio.to_thread(
+        _prepare_parity_history, workspace, skills, user_id=user_id,
+        session_id="context-parity-session", intent="context parity",
+        entries=_context_parity_entries(),
     )
-    history_store = engine.session_manager.history_store(session_id)
-    for entry in _context_parity_entries():
-        history_store.append(entry)
 
     # Keep the Python payload as a compatibility oracle for the generated
     # fixture, then replace it with the response from the migrated Go handler.
-    expected_history = engine.get_messages(session_id)
+    expected_history = await asyncio.to_thread(engine.get_messages, session_id)
     go_history_path = tmp_path / "go-messages.json"
     repo_root = Path(__file__).resolve().parents[1]
-    go_result = subprocess.run(
+    go_result = await asyncio.to_thread(
+        subprocess.run,
         [
             "go",
             "test",
@@ -589,7 +607,8 @@ async def test_routed_context_raw_event_matches_history_projection(
         context_payload(turn) for turn in historical_contexts
     ]
 
-    sdk_result = subprocess.run(
+    sdk_result = await asyncio.to_thread(
+        subprocess.run,
         [
             "pnpm",
             "--dir",
@@ -609,6 +628,7 @@ async def test_routed_context_raw_event_matches_history_projection(
 
 # Executes the real Go endpoint in subprocesses, including cold compilation.
 @pytest.mark.process
+@pytest.mark.usefixtures("offline_model_metadata")
 def test_turns_locate_window_matches_python_handler(tmp_path: Path) -> None:
     """Go 的定位窗口必须与 Python handler 逐字段一致（#2865）。
 
@@ -621,18 +641,7 @@ def test_turns_locate_window_matches_python_handler(tmp_path: Path) -> None:
     """
     workspace = tmp_path / "workspace"
     skills = tmp_path / "skills"
-    workspace.mkdir()
-    skills.mkdir()
-    create_app(workspace=workspace, skills_path=skills)
-    engine = get_engine()
     user_id = "turns-parity-user"
-    get_user_db().ensure_casdoor_user(user_id, user_id)
-    session_id = engine.create_session(
-        "turns parity",
-        session_id="turns-parity-session",
-        user_id=user_id,
-    )
-    history_store = engine.session_manager.history_store(session_id)
     # 一串联的根循环发言，保证投影里有多轮可以定位。
     # 引用只属于用户发言：缺失/null 都投影为 null，显式 [] 保持为空列表。
     # 同时在 assistant 原始消息放同名字段，确保两种实现都不会把它当作用户引用。
@@ -656,8 +665,10 @@ def test_turns_locate_window_matches_python_handler(tmp_path: Path) -> None:
             entry["message"]["topic_asset_refs"] = []
         entries.append(entry)
         parent = entry["id"]
-    for entry in entries:
-        history_store.append(entry)
+    _, session_id, history_store = _prepare_parity_history(
+        workspace, skills, user_id=user_id,
+        session_id="turns-parity-session", intent="turns parity", entries=entries,
+    )
 
     projected = ProjectionBuilder().from_history(history_store)
     assert [(turn.role, turn.topic_asset_refs) for turn in projected] == [
