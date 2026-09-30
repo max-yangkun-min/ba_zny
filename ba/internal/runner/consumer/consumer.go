@@ -38,6 +38,8 @@ func (c Consumer) bind(n int) string {
 func (c Consumer) EnsureSchema(ctx context.Context) error {
 	for _, query := range []string{
 		`CREATE TABLE IF NOT EXISTS session_event_progress (session_id TEXT PRIMARY KEY, log_seq BIGINT NOT NULL, byte_offset BIGINT NOT NULL, physical_line BIGINT NOT NULL, file_id TEXT NOT NULL, consumed_at TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS session_pending_finalization (session_id TEXT NOT NULL, run_id TEXT NOT NULL, payload TEXT NOT NULL, result TEXT NOT NULL DEFAULT '', PRIMARY KEY(session_id,run_id))`,
+		`CREATE TABLE IF NOT EXISTS session_run_waiters (session_id TEXT NOT NULL, run_id TEXT NOT NULL, owner TEXT NOT NULL, interrupted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(session_id,run_id))`,
 		`CREATE TABLE IF NOT EXISTS session_event_scan (id INTEGER PRIMARY KEY CHECK (id=1), scanned_at TEXT NOT NULL)`,
 	} {
 		if _, err := c.DB.ExecContext(ctx, query); err != nil {
@@ -106,10 +108,13 @@ func (c Consumer) Consume(ctx context.Context, sid string) error {
 				break
 			}
 			if entry.Kind == "run_start" || entry.Kind == "run_end" {
-				if err = c.apply(ctx, tx, sid, entry); err != nil {
+				if err = c.applyState(ctx, tx, sid, entry); err != nil {
 					return err
 				}
 			}
+		}
+		if err = c.pruneFinalizations(ctx, tx, sid, history); err != nil {
+			return err
 		}
 		if c.RebuildTx != nil {
 			if err = c.RebuildTx(ctx, tx, sid, history); err != nil {
@@ -150,6 +155,16 @@ func (c Consumer) Consume(ctx context.Context, sid string) error {
 	return tx.Commit()
 }
 func (c Consumer) apply(ctx context.Context, tx *sql.Tx, sid string, e sessions.Entry) error {
+	if err := c.applyState(ctx, tx, sid, e); err != nil {
+		return err
+	}
+	if e.Kind == "run_end" && sessions.BusinessRunStatus(e) != "" {
+		return c.enqueueFinalization(ctx, tx, sid, e)
+	}
+	return nil
+}
+
+func (c Consumer) applyState(ctx context.Context, tx *sql.Tx, sid string, e sessions.Entry) error {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	switch e.Kind {
 	case "run_start":
@@ -188,9 +203,7 @@ func (c Consumer) apply(ctx context.Context, tx *sql.Tx, sid string, e sessions.
 // previous complete scan. The checkpoint is the scan start, so writes during
 // this scan are considered again at the next start.
 func (c Consumer) Reconcile(ctx context.Context) error {
-	if err := c.EnsureSchema(ctx); err != nil {
-		return err
-	}
+	// Schema preparation belongs to the daemon worker, before scanning.
 	started := time.Now().UTC()
 	var since string
 	err := c.DB.QueryRowContext(ctx, `SELECT scanned_at FROM session_event_scan WHERE id=1`).Scan(&since)

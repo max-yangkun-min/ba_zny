@@ -1,0 +1,124 @@
+package consumer
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"testing"
+
+	"github.com/alicebob/miniredis/v2"
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/blade-hq/blade-agent/ba/internal/runner"
+	"github.com/redis/go-redis/v9"
+)
+
+func endedRun(t *testing.T, c Consumer, runID string) {
+	t.Helper()
+	w, err := sessions.OpenWriter(c.Workspace, "s1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, _ := sessions.RunStartEntry(runID, json.RawMessage(`{"mode":"executing","runtime_type":"daemon"}`))
+	if _, err = w.Append(context.Background(), start); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = w.Append(context.Background(), sessions.Entry{Kind: "message", ID: runID + "-assistant", Message: json.RawMessage(`{"role":"assistant","content":"done"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	end, _ := sessions.RunEndEntry(runID, sessions.RunOutcome{Status: "completed", PlanStatuses: map[string]string{"1": "done"}})
+	if _, err = w.Append(context.Background(), end); err != nil {
+		t.Fatal(err)
+	}
+	if err = w.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFinalizationTransactionRecoveryAndWaiterExclusion(t *testing.T) {
+	c, _ := fixture(t)
+	ctx := context.Background()
+	endedRun(t, c, "r1")
+	c.ApplyTx = func(context.Context, *sql.Tx, string, sessions.Entry) error {
+		return errors.New("crash before progress commit")
+	}
+	if err := c.Consume(ctx, "s1"); err == nil {
+		t.Fatal("expected rollback")
+	}
+	var count int
+	if err := c.DB.QueryRow(`SELECT COUNT(*) FROM session_pending_finalization`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("pending=%d err=%v", count, err)
+	}
+	c.ApplyTx = nil
+	if err := c.Consume(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	endedRun(t, c, "r2")
+	if _, err := c.DB.Exec(`INSERT INTO session_run_waiters(session_id,run_id,owner) VALUES('s1','r2','board')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Consume(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	var payload string
+	if err := c.DB.QueryRow(`SELECT payload FROM session_pending_finalization`).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	var job Finalization
+	if err := json.Unmarshal([]byte(payload), &job); err != nil {
+		t.Fatal(err)
+	}
+	if job.RunID != "r1" || job.BranchTip != "r1-assistant" || string(job.RunEnd.Extra["plan_statuses"]) != `{"1":"done"}` {
+		t.Fatalf("snapshot=%+v", job)
+	}
+	if err := c.DB.QueryRow(`SELECT COUNT(*) FROM session_pending_finalization`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("pending=%d err=%v", count, err)
+	}
+}
+
+func TestFinalizerReusesResultAndHistoryCommandAfterFailedCommit(t *testing.T) {
+	c, _ := fixture(t)
+	ctx := context.Background()
+	endedRun(t, c, "r1")
+	if err := c.Consume(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	r := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: r.Addr()})
+	defer client.Close()
+	generated, applied := 0, 0
+	f := Finalizer{Consumer: c, Writes: runner.HistoryWrites{Workspace: c.Workspace, Queue: runner.Redis{Client: client}},
+		Generate: func(_ context.Context, job Finalization) (FinalizationResult, error) {
+			generated++
+			return FinalizationResult{Records: []sessions.Entry{{Kind: "post_chat_followup", Extra: map[string]json.RawMessage{"data": json.RawMessage(`{"assistant_entry_id":"r1-assistant","recaption":"done"}`)}}}}, nil
+		},
+		ApplyTx: func(context.Context, *sql.Tx, Finalization, FinalizationResult) error {
+			applied++
+			if applied == 1 {
+				return errors.New("crash after append")
+			}
+			return nil
+		}}
+	if err := f.Drain(ctx); err == nil {
+		t.Fatal("expected business failure")
+	}
+	if err := f.Drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	history, err := sessions.ReadRootHistoryAt(c.Workspace, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, e := range history.Entries {
+		if e.Kind == "post_chat_followup" {
+			count++
+		}
+	}
+	if generated != 1 || applied != 2 || count != 1 {
+		t.Fatalf("generated=%d applied=%d records=%d", generated, applied, count)
+	}
+}
