@@ -46,6 +46,13 @@ def try_history_guard(path: Path) -> Iterator[bool]:
     A busy session yields False. Do not call a Go history operation while held:
     Go would attempt to acquire this same lock again in another process.
     """
+    if os.name == "nt":
+        from .history_guard_windows import try_history_guard as windows_guard
+
+        with windows_guard(path) as acquired:
+            yield acquired
+        return
+
     import fcntl
 
     fd = _open_history_lock(path)
