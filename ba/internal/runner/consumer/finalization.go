@@ -11,9 +11,12 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 )
 
+var ErrFinalizationDeferred = errors.New("finalization is waiting for the existing memory review policy")
+
 // Finalization freezes the source branch and plan snapshot. Generation must
 // use these records, never the next run's conversation or the server's PLAN.yaml.
 type Finalization struct {
+	RunSpec   json.RawMessage  `json:"run_spec"`
 	SessionID string           `json:"session_id"`
 	RunID     string           `json:"run_id"`
 	Task      string           `json:"task,omitempty"`
@@ -70,7 +73,7 @@ func (c Consumer) enqueueFinalization(ctx context.Context, tx *sql.Tx, sid strin
 		return nil
 	}
 	source := sessions.HistoryFromEntries(prefix)
-	job := Finalization{SessionID: sid, RunID: runID, BranchTip: source.ActiveBranch, RunEnd: end, Entries: source.ActiveBranchEntries()}
+	job := Finalization{SessionID: sid, RunID: runID, BranchTip: source.ActiveBranch, RunEnd: end, RunSpec: start.Extra["run_spec"], Entries: source.ActiveBranchEntries()}
 	data, err := json.Marshal(job)
 	if err != nil {
 		return err
@@ -281,7 +284,7 @@ func (f Finalizer) Drain(ctx context.Context) error {
 	}
 	var failures []error
 	for _, job := range jobs {
-		if err = f.Process(ctx, job[0], job[1]); err != nil {
+		if err = f.Process(ctx, job[0], job[1]); err != nil && !errors.Is(err, ErrFinalizationDeferred) {
 			failures = append(failures, fmt.Errorf("finalize %s/%s: %w", job[0], job[1], err))
 		}
 	}

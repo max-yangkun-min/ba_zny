@@ -1,0 +1,286 @@
+"""Compute restartable run finalization without writing history or business rows.
+
+S1 calls this behind an authenticated internal query. The Go Finalizer stores
+its result before committing effects. No route or worker is registered here.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any, cast
+
+from blade_agent.core.protocols.history import HistoryStore
+from blade_agent.core.runtime.types import LLMRequestConfig
+from blade_agent.host._engine_helpers import (
+    _latest_root_exchange_ids,
+    _memory_visible_message,
+    _title_generation_locked,
+    generate_conversation_followup,
+)
+from blade_agent.host.eval_headers import build_eval_headers
+from blade_agent.host.memory import (
+    MemoryManagerAgent, MemoryManagerContext, is_low_value_session,
+    extract_memories, dedupe_memories, should_start_memory_review,
+)
+from blade_agent.host.memory import has_explicit_memory_request
+from blade_agent.host.memory.manager import _decode_tool_call
+from blade_agent.host.memory.service import MemoryService
+from blade_agent.host.sessions.context import ContextBuilder
+from blade_agent.host.solutions import build_biz_role_owner
+
+
+class MemoryReviewNotReady(RuntimeError):
+    """Keep the durable memory task until the existing idle policy permits it."""
+
+
+class _Snapshot:
+    def __init__(self, entries: list[dict[str, Any]]) -> None:
+        self._entries = entries
+
+    def entries(self, *, branch_tip: str | None = None) -> list[dict[str, Any]]:
+        return self._entries
+
+    def deprecated_ids(self, *, branch_tip: str | None = None) -> frozenset[str]:
+        ids: set[str] = set()
+        for entry in self._entries:
+            if entry.get("kind") == "mark_deprecated":
+                ids.update(entry.get("entry_ids") or ())
+            elif entry.get("kind") == "restore_deprecated":
+                ids.difference_update(entry.get("entry_ids") or ())
+        return frozenset(ids)
+
+
+class _StagedMemory:
+    """Use the existing manager's decisions and validation, stage its writes."""
+    def __init__(self) -> None:
+        self.operations: list[dict[str, Any]] = []
+
+    def _add(self, action: str, kwargs: dict[str, Any]) -> int:
+        self.operations.append({"action": action, **kwargs})
+        # Model-visible temporary IDs are local to this generated result.
+        return -len(self.operations)
+
+    def add_memory(self, **kwargs: Any) -> int:
+        return self._add("add", kwargs)
+
+    def replace_memory(self, **kwargs: Any) -> int:
+        return self._add("replace", kwargs)
+
+    def add_skill_comment(self, **kwargs: Any) -> int:
+        return self._add("skill_comment", kwargs)
+
+
+class _MemoryQueryLLM:
+    """Preload manager searches in a thread before its synchronous tool dispatch."""
+    def __init__(self, llm: Any, context: MemoryManagerContext) -> None:
+        self.llm, self.context = llm, context
+        self.manager: _MemoryManager | None = None
+
+    async def complete(self, *args: Any, **kwargs: Any) -> Any:
+        response = await self.llm.complete(*args, **kwargs)
+        assert self.manager is not None
+        self.manager.searches.clear()
+        for call in response.get("tool_calls") or ():
+            name, params = _decode_tool_call(call)
+            if name != "search_memory":
+                continue
+            try:
+                payload = await asyncio.to_thread(
+                    MemoryManagerAgent._search, self.manager, params, self.context, set()
+                )
+            except Exception as error:
+                payload = {"ok": False, "error": str(error)}
+            self.manager.searches[json.dumps(params, sort_keys=True)] = payload
+        return response
+
+
+class _MemoryManager(MemoryManagerAgent):
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.searches: dict[str, dict[str, Any]] = {}
+
+    def _search(self, args: dict[str, Any], context: MemoryManagerContext,
+                candidate_ids: set[int]) -> dict[str, Any]:
+        payload = self.searches[json.dumps(args, sort_keys=True)]
+        candidate_ids.update(int(item["memory_id"]) for item in payload.get("items", ()))
+        return payload
+
+
+async def generate_finalization(engine: Any, job: dict[str, Any]) -> dict[str, Any]:
+    sid = job["session_id"]
+    session = await asyncio.to_thread(engine.get_session, sid)
+    if session is None:
+        return {}
+    entries = job["entries"]
+    messages = await asyncio.to_thread(lambda: [
+        _memory_visible_message(entry["message"]) for entry in entries
+        if isinstance(entry.get("message"), dict)
+    ])
+    result: dict[str, Any] = {"records": [], "data": {}}
+    end = job["run_end"]
+    user_id, assistant_id = await asyncio.to_thread(_latest_root_exchange_ids, entries)
+    config = LLMRequestConfig(model=end.get("model") or None)
+    llm = await asyncio.to_thread(engine._get_session_llm, sid, config.model)
+    if job.get("task") != "memory" and end["status"] == "completed" and user_id and assistant_id:
+        conversation = await asyncio.to_thread(
+            ContextBuilder(cast(HistoryStore, _Snapshot(entries))).build_llm_context
+        )
+        statuses = end.get("plan_statuses") or {}
+        if statuses:
+            counts = {status: sum(value == status for value in statuses.values())
+                      for status in ("pending", "running", "done", "failed")}
+            conversation.append({"role": "user", "content": (
+                "<plan-status>当前计划步骤状态仅用于结果资格判断："
+                + ", ".join(f"{status}={count}" for status, count in counts.items() if count)
+                + "</plan-status>"
+            )})
+        needs_title = not bool((session.intent or "").strip()) and not await asyncio.to_thread(_title_generation_locked, entries)
+        project = await asyncio.to_thread(_unnamed_project, session, sid)
+        kwargs: dict[str, Any] = {}
+        if project is not None:
+            kwargs["needs_project_title"] = True
+        followup = await generate_conversation_followup(
+            llm, conversation, needs_title=needs_title, llm_config=config, **kwargs
+        )
+        if project is not None and followup.get("project_title"):
+            result["data"].update(project_id=project.id, project_title=followup["project_title"])
+        data = {key: followup[key] for key in (
+            "recaption", "suggestions", "final_artifacts", "feedback_eligible"
+        ) if key in followup}
+        if needs_title and followup.get("title"):
+            result["data"]["title"] = followup["title"]
+            data["auto_title_generated"] = True
+        valid_followup = bool(data.get("recaption") or data.get("suggestions")
+                              or data.get("final_artifacts") or data.get("feedback_eligible"))
+        if valid_followup or data.get("auto_title_generated"):
+            data.update(console_cwd=job.get("run_spec", {}).get("cwd", ""))
+            if valid_followup:
+                data.update(assistant_entry_id=assistant_id, feedback_scope="latest_result")
+            result["records"].append({"kind": "post_chat_followup", "loop_name": "root", "data": data})
+        if valid_followup:
+            result["data"]["assistant_entry_id"] = assistant_id
+            result["data"]["feedback_eligible"] = followup.get("feedback_eligible") is True
+    if engine._memory_store is None or not session.memory_enabled or await asyncio.to_thread(is_low_value_session, messages):
+        return result
+    if job.get("task") != "memory":
+        result["next_task"] = "memory"
+        return result
+    pending = {"messages": messages, "last_user_message_at": end.get("timestamp"),
+               "force_review": has_explicit_memory_request(messages)}
+    decision = should_start_memory_review(pending)
+    if not decision.should_review:
+        raise MemoryReviewNotReady(decision.reason)
+    if engine._memory_service is not None:
+        context = MemoryManagerContext(
+            session_id=sid, user_id=session.user_id,
+            biz_role_owner=build_biz_role_owner(session.solution_id, session.biz_role_id),
+            skill_names=(), messages=tuple(messages),
+        )
+        staged = _StagedMemory()
+        query_llm = _MemoryQueryLLM(llm, context)
+        manager = _MemoryManager(
+            llm=query_llm, service=cast(MemoryService, staged), store=engine._memory_store,
+            config=LLMRequestConfig(extra_headers=build_eval_headers(
+                sid, call_role="meta:memory", user_id=session.user_id)),
+        )
+        query_llm.manager = manager
+        await manager.run(context)
+        result["data"]["memory_operations"] = staged.operations
+    else:
+        operations: list[dict[str, Any]] = []
+        extracted = await extract_memories(engine._profile, messages, llm_client=llm)
+        by_type: dict[str, list[dict[str, str]]] = {}
+        for item in extracted:
+            by_type.setdefault(item["type"], []).append(item)
+        for memory_type, batch in by_type.items():
+            candidates = await asyncio.to_thread(engine._memory_store.find_dedupe_candidates,
+                user_id=session.user_id, skill_name=None, type=memory_type)
+            matches = await dedupe_memories(engine._profile, batch, candidates, llm_client=llm) if candidates else []
+            mapping = {item["new_index"]: item for item in matches}
+            ids = {item["id"] for item in candidates}
+            updated: set[int] = set()
+            for index, item in enumerate(batch):
+                match = mapping.get(index)
+                op = {"action": "legacy_add", "type": item["type"], "content": item["content"],
+                      "source_session": sid, "user_id": session.user_id}
+                if match and match["duplicate"] and match["match_id"] in ids and match["match_id"] not in updated:
+                    op.update(legacy_id=match["match_id"], content=match["merged_content"])
+                    updated.add(match["match_id"])
+                operations.append(op)
+        result["data"]["memory_operations"] = operations
+    return result
+
+
+def _unnamed_project(session: Any, sid: str) -> Any:
+    if session.solution_id != "app-dev":
+        return None
+    from .deps import get_agent_board_store_optional
+    store = get_agent_board_store_optional()
+    project = store.get_by_session(sid) if store is not None else None
+    return project if project is not None and not project.name else None
+
+
+async def drain_memory_indexes(db: Any, service: Any) -> int:
+    """Canonical memory IDs are stable; vector progress is separate from run progress.
+
+    mem0 search only accepts IDs referenced by canonical rows, so a vector add
+    followed by SQL rollback leaves an invisible orphan rather than a second
+    user-visible memory. The external orphan-cleanup failure window needs its
+    own storage fault exercise before S1.
+    """
+    from .runner_lifecycle import require_daemon
+    import sqlalchemy as sa
+    require_daemon()
+
+    def drain() -> int:
+        count = 0
+        with db.connect() as conn:
+            ids = conn.execute(sa.text("SELECT memory_id FROM session_memory_index_pending")).scalars().all()
+        for memory_id in ids:
+            with db.begin() as conn:
+                query = "SELECT payload FROM session_memory_index_pending WHERE memory_id=:id"
+                if db.dialect.name == "postgresql":
+                    query += " FOR UPDATE"
+                payload = conn.execute(sa.text(query), {"id": memory_id}).scalar_one_or_none()
+                if payload is None:
+                    continue
+                op = json.loads(payload)
+                row = conn.execute(sa.text("SELECT mem0_id,disabled FROM memories WHERE id=:id"), {"id": memory_id}).first()
+                if row is not None and not row.disabled and not row.mem0_id:
+                    mem0_id = service._add_to_mem0(**{key: op.get(key) for key in (
+                        "type", "content", "source_session", "user_id", "scope", "owner", "topic"
+                    )})
+                    if not mem0_id:
+                        raise RuntimeError("memory index did not return an ID")
+                    conn.execute(sa.text("UPDATE memories SET mem0_id=:mid WHERE id=:id"), {"mid": mem0_id, "id": memory_id})
+                    if op.get("target_memory_id") is not None:
+                        old = conn.execute(sa.text("SELECT mem0_id FROM memories WHERE id=:id"), {"id": op["target_memory_id"]}).scalar_one_or_none()
+                        if old:
+                            try:
+                                service._client.delete(old)
+                            except Exception:
+                                pass  # Preserve existing replace_memory best-effort deletion.
+                conn.execute(sa.text("DELETE FROM session_memory_index_pending WHERE memory_id=:id"), {"id": memory_id})
+                count += 1
+        return count
+    return await asyncio.to_thread(drain)
+
+
+def create_finalization_router() -> Any:
+    """Unregistered until S1; reuse internal service auth and the existing Engine."""
+    from fastapi import APIRouter, Depends, HTTPException
+    from . import deps, service_auth
+    router = APIRouter(prefix="/internal/runner", include_in_schema=False,
+                       dependencies=[Depends(service_auth.require_service_auth)])
+
+    @router.post("/finalization/generate")
+    async def generate(payload: dict[str, Any]) -> dict[str, Any]:
+        if (not payload.get("session_id") or not payload.get("run_id")
+                or payload.get("run_end", {}).get("run_id") != payload["run_id"]
+                or payload.get("task", "") not in {"", "memory"}):
+            raise HTTPException(422, "Invalid finalization source")
+        try:
+            return await generate_finalization(deps.get_engine(), payload)
+        except MemoryReviewNotReady as error:
+            raise HTTPException(409, str(error)) from error
+    return router
