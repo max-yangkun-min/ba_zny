@@ -1,0 +1,345 @@
+{
+  "baseline_commit": "51c285823bb5d2f0e671a6f4e6d36217f53d8a97",
+  "runs": [
+    {
+      "session_id": "s1",
+      "user_id": "alice",
+      "run_id": "r1",
+      "kind": "start",
+      "input": {
+        "message": [
+          {
+            "type": "text",
+            "text": "检查报告"
+          }
+        ],
+        "display_message": "检查报告",
+        "client_request_id": "request-1",
+        "model_override": "model",
+        "thinking_override": false,
+        "reasoning_level_override": "low",
+        "branch_tip": "u1",
+        "headless": true,
+        "output_schema": {
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string"
+            }
+          }
+        },
+        "compaction_ratio": 0.75,
+        "start_reason": "user",
+        "app_runtime_note": "应用",
+        "kb_note": {
+          "name": "知识库"
+        },
+        "room_note": "房间"
+      }
+    },
+    {
+      "session_id": "s1",
+      "user_id": "alice",
+      "run_id": "r1",
+      "kind": "resume",
+      "handoff_log_seq": 4,
+      "runtime_env": "opaque-ciphertext"
+    }
+  ],
+  "commands": [
+    {
+      "id": "input-1",
+      "kind": "AppendInput",
+      "payload": {
+        "run_id": "r1",
+        "message": "补充要求"
+      }
+    },
+    {
+      "id": "stop-1",
+      "kind": "StopRun",
+      "payload": {
+        "run_id": "r1"
+      }
+    },
+    {
+      "id": "cancel-1",
+      "kind": "CancelCompaction",
+      "payload": {
+        "run_id": "r1"
+      }
+    }
+  ],
+  "lookup": {
+    "session_id": "s1",
+    "user_id": "alice",
+    "input": {
+      "message": [
+        {
+          "type": "text",
+          "text": "检查报告"
+        }
+      ],
+      "display_message": "检查报告",
+      "client_request_id": "request-1",
+      "model_override": "model",
+      "thinking_override": false,
+      "reasoning_level_override": "low",
+      "branch_tip": "u1",
+      "headless": true,
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "answer": {
+            "type": "string"
+          }
+        }
+      },
+      "compaction_ratio": 0.75,
+      "start_reason": "user",
+      "app_runtime_note": "应用",
+      "kb_note": {
+        "name": "知识库"
+      },
+      "room_note": "房间"
+    },
+    "runtime_env": null
+  },
+  "run_spec": {
+    "session_id": "s1",
+    "user_id": "alice",
+    "message": [
+      {
+        "type": "text",
+        "text": "检查报告"
+      }
+    ],
+    "model": "model",
+    "provider": {
+      "model": "model",
+      "context_window": 64000,
+      "supports_vision": true,
+      "supports_stream_usage": true
+    },
+    "system_prompt": "处理报告",
+    "tools": [],
+    "tool_names": {},
+    "runtime_type": "sandbox",
+    "cwd": "/workspace",
+    "mode": "executing",
+    "max_turns": 30,
+    "branch_tip": "u1",
+    "headless": true,
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "answer": {
+          "type": "string"
+        }
+      }
+    },
+    "compaction_ratio": 0.75
+  },
+  "records": [
+    {
+      "kind": "run_start",
+      "log_seq": 1,
+      "run_id": "r1",
+      "run_spec": {
+        "session_id": "s1",
+        "user_id": "alice",
+        "message": [
+          {
+            "type": "text",
+            "text": "检查报告"
+          }
+        ],
+        "model": "model",
+        "provider": {
+          "model": "model",
+          "context_window": 64000,
+          "supports_vision": true,
+          "supports_stream_usage": true
+        },
+        "system_prompt": "处理报告",
+        "tools": [],
+        "tool_names": {},
+        "runtime_type": "sandbox",
+        "cwd": "/workspace",
+        "mode": "executing",
+        "max_turns": 30,
+        "branch_tip": "u1",
+        "headless": true,
+        "output_schema": {
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string"
+            }
+          }
+        },
+        "compaction_ratio": 0.75
+      }
+    },
+    {
+      "kind": "message",
+      "log_seq": 2,
+      "id": "u1",
+      "loop_name": "root",
+      "message": {
+        "role": "user",
+        "content": "检查报告"
+      }
+    },
+    {
+      "kind": "step_start",
+      "log_seq": 3,
+      "run_id": "r1",
+      "step_index": 0,
+      "turn_limit": 30,
+      "turn_id": "t1",
+      "branch_tip": "u1"
+    },
+    {
+      "kind": "step_end",
+      "log_seq": 4,
+      "run_id": "r1",
+      "step_index": 0,
+      "turn_limit": 29,
+      "turn_id": "t1",
+      "branch_tip": "u1"
+    },
+    {
+      "kind": "run_end",
+      "log_seq": 5,
+      "run_id": "r1",
+      "status": "completed",
+      "finish_reason": "terminal_tool",
+      "structured_result": {
+        "answer": "已检查",
+        "err_msg": ""
+      }
+    }
+  ],
+  "events": [
+    {
+      "session_id": "s1",
+      "produced_at": "2026-09-30T00:00:00Z",
+      "log_seq": 1,
+      "kind": "run_start",
+      "payload": {
+        "kind": "run_start",
+        "log_seq": 1,
+        "run_id": "r1",
+        "run_spec": {
+          "session_id": "s1",
+          "user_id": "alice",
+          "message": [
+            {
+              "type": "text",
+              "text": "检查报告"
+            }
+          ],
+          "model": "model",
+          "provider": {
+            "model": "model",
+            "context_window": 64000,
+            "supports_vision": true,
+            "supports_stream_usage": true
+          },
+          "system_prompt": "处理报告",
+          "tools": [],
+          "tool_names": {},
+          "runtime_type": "sandbox",
+          "cwd": "/workspace",
+          "mode": "executing",
+          "max_turns": 30,
+          "branch_tip": "u1",
+          "headless": true,
+          "output_schema": {
+            "type": "object",
+            "properties": {
+              "answer": {
+                "type": "string"
+              }
+            }
+          },
+          "compaction_ratio": 0.75
+        }
+      }
+    },
+    {
+      "session_id": "s1",
+      "produced_at": "2026-09-30T00:00:00Z",
+      "log_seq": 2,
+      "kind": "message",
+      "payload": {
+        "kind": "message",
+        "log_seq": 2,
+        "id": "u1",
+        "loop_name": "root",
+        "message": {
+          "role": "user",
+          "content": "检查报告"
+        }
+      }
+    },
+    {
+      "session_id": "s1",
+      "produced_at": "2026-09-30T00:00:00Z",
+      "log_seq": 3,
+      "kind": "step_start",
+      "payload": {
+        "kind": "step_start",
+        "log_seq": 3,
+        "run_id": "r1",
+        "step_index": 0,
+        "turn_limit": 30,
+        "turn_id": "t1",
+        "branch_tip": "u1"
+      }
+    },
+    {
+      "session_id": "s1",
+      "produced_at": "2026-09-30T00:00:00Z",
+      "log_seq": 4,
+      "kind": "step_end",
+      "payload": {
+        "kind": "step_end",
+        "log_seq": 4,
+        "run_id": "r1",
+        "step_index": 0,
+        "turn_limit": 29,
+        "turn_id": "t1",
+        "branch_tip": "u1"
+      }
+    },
+    {
+      "session_id": "s1",
+      "produced_at": "2026-09-30T00:00:00Z",
+      "log_seq": 5,
+      "kind": "run_end",
+      "payload": {
+        "kind": "run_end",
+        "log_seq": 5,
+        "run_id": "r1",
+        "status": "completed",
+        "finish_reason": "terminal_tool",
+        "structured_result": {
+          "answer": "已检查",
+          "err_msg": ""
+        }
+      }
+    },
+    {
+      "session_id": "s1",
+      "produced_at": "2026-09-30T00:00:00Z",
+      "kind": "llm_delta",
+      "step_log_seq": 3,
+      "delta_seq": 1,
+      "payload": {
+        "content": "检查"
+      }
+    }
+  ]
+}

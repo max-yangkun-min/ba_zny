@@ -1,0 +1,17 @@
+{
+  "baseline_commit": "51c285823bb5d2f0e671a6f4e6d36217f53d8a97",
+  "records": [
+    {
+      "kind": "run_end",
+      "log_seq": 6,
+      "run_id": "r2",
+      "status": "failed",
+      "finish_reason": "chat_start_denied",
+      "structured_result": {
+        "description": "提交缺失",
+        "err_msg": "未通过 submit_result 交付最终结果",
+        "result": "blocked"
+      }
+    }
+  ]
+}

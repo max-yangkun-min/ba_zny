@@ -615,9 +615,14 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			stopRenew()
 			finished := handle
 			handle = nil
-			err := finished.End(ctx, "completed", "chat_start_denied")
+			outcome := sessions.RunOutcome{Status: "completed", FinishReason: "chat_start_denied"}
+			if headless {
+				outcome.Status = "failed"
+				outcome.StructuredResult = headlessEndResult(reason, outputSchema, "")
+			}
+			err := finished.EndWithOutcome(ctx, outcome)
 			if err == nil {
-				runStatus = "completed"
+				runStatus = outcome.Status
 			}
 			return err
 		}
