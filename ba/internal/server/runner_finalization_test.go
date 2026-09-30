@@ -290,3 +290,74 @@ func TestRunnerEndAfterRewindKeepsSelectedBranchState(t *testing.T) {
 		t.Fatalf("status=%s finalization=%s", status, rid)
 	}
 }
+
+func TestRunnerFinalizationChecksLatestUserBeforeAssistantArrives(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		content      json.RawMessage
+		wantFollowup bool
+	}{
+		{"user-text", json.RawMessage(`"new question"`), false},
+		{"user-parts", json.RawMessage(`[{"type":"text","text":"new question"}]`), false},
+		{"system-notification", json.RawMessage(`"<system-notification>background done</system-notification>"`), true},
+		{"system-reminder-parts", json.RawMessage(`[{"type":"text","text":" <system-reminder>remember context</system-reminder> "}]`), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, writes := finalizationFixture(t)
+			ctx := context.Background()
+			w, err := sessions.OpenWriter(c.Workspace, "s1", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			start, _ := sessions.RunStartEntry("r1", json.RawMessage(`{"branch_tip":""}`))
+			end, _ := sessions.RunEndEntry("r1", sessions.RunOutcome{Status: "completed"})
+			for _, e := range []sessions.Entry{start,
+				{Kind: "message", ID: "user1", LoopName: "root", Message: json.RawMessage(`{"role":"user","content":"first question"}`)},
+				{Kind: "message", ID: "assistant1", ParentID: "user1", LoopName: "root", Message: json.RawMessage(`{"role":"assistant","content":"first answer"}`)}, end} {
+				if _, err = w.Append(ctx, e); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w.Close()
+			if err = c.Consume(ctx, "s1"); err != nil {
+				t.Fatal(err)
+			}
+			f := NewRunnerFinalizer(c, writes, func(context.Context, consumer.Finalization) (consumer.FinalizationResult, error) {
+				// The followup request was made before the next input. Its old
+				// assistant is still the last assistant while the next LLM waits.
+				w, err := sessions.OpenWriter(c.Workspace, "s1", nil)
+				if err != nil {
+					return consumer.FinalizationResult{}, err
+				}
+				defer w.Close()
+				message, _ := json.Marshal(map[string]any{"role": "user", "content": tc.content})
+				_, err = w.Append(ctx, sessions.Entry{Kind: "message", ID: "user2", ParentID: "assistant1", LoopName: "root", Message: message})
+				return consumer.FinalizationResult{Records: []sessions.Entry{{Kind: "post_chat_followup"}}, Data: json.RawMessage(`{"title":"kept title","user_entry_id":"user1","assistant_entry_id":"assistant1","feedback_eligible":true}`)}, err
+			})
+			if err = f.Process(ctx, "s1", "r1"); err != nil {
+				t.Fatal(err)
+			}
+			var title string
+			var feedback sql.NullString
+			if err = c.DB.QueryRow(`SELECT intent,feedback_eligible_entry_id FROM sessions WHERE id='s1'`).Scan(&title, &feedback); err != nil {
+				t.Fatal(err)
+			}
+			if title != "kept title" || feedback.Valid != tc.wantFollowup {
+				t.Fatalf("title=%q feedback=%+v", title, feedback)
+			}
+			h, err := sessions.ReadRootMetadataAt(c.Workspace, "s1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			followups := 0
+			for _, e := range h.Entries {
+				if e.Kind == "post_chat_followup" {
+					followups++
+				}
+			}
+			if (followups == 1) != tc.wantFollowup {
+				t.Fatalf("followups=%d want=%v", followups, tc.wantFollowup)
+			}
+		})
+	}
+}

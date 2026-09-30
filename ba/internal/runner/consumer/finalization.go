@@ -151,7 +151,7 @@ type Finalizer struct {
 	Filter   func(context.Context, Finalization, FinalizationResult) (FinalizationResult, error)
 }
 
-// Process handles a single job. PG row locks serialize competing workers.
+// Process handles a single job. PG row locks serialize competing effects.
 // The computed result is committed before effects: recovery reuses it, even
 // when generation would produce a different title or memory on a second call.
 func (f Finalizer) Process(ctx context.Context, sid, runID string) error {
@@ -226,6 +226,13 @@ func (f Finalizer) readJob(ctx context.Context, tx *sql.Tx, sid, runID string) (
 	if err != nil {
 		return job, output, false, err
 	}
+	return decodeFinalization(sid, runID, payload, result)
+}
+
+func decodeFinalization(sid, runID, payload, result string) (Finalization, FinalizationResult, bool, error) {
+	var job Finalization
+	var output FinalizationResult
+	var err error
 	if err = json.Unmarshal([]byte(payload), &job); err != nil {
 		return job, output, false, err
 	}
@@ -240,12 +247,18 @@ func (f Finalizer) readJob(ctx context.Context, tx *sql.Tx, sid, runID string) (
 }
 
 func (f Finalizer) generateResult(ctx context.Context, sid, runID string) error {
-	tx, err := f.DB.BeginTx(ctx, nil)
+	// Generation performs no durable effects and may wait on a model for a long
+	// time. Never retain a transaction/connection here: SQLite has one pooled
+	// connection, and PostgreSQL should not retain row locks across model calls.
+	var payload, result string
+	err := f.DB.QueryRowContext(ctx, `SELECT payload,result FROM session_pending_finalization WHERE session_id=`+f.bind(1)+` AND run_id=`+f.bind(2), sid, runID).Scan(&payload, &result)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	job, _, ready, err := f.readJob(ctx, tx, sid, runID)
+	job, _, ready, err := decodeFinalization(sid, runID, payload, result)
 	if err != nil || job.RunID == "" {
 		return err
 	}
@@ -260,10 +273,11 @@ func (f Finalizer) generateResult(ctx context.Context, sid, runID string) error 
 	if err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE session_pending_finalization SET result=`+f.bind(1)+` WHERE session_id=`+f.bind(2)+` AND run_id=`+f.bind(3), string(data), sid, runID); err != nil {
-		return err
-	}
-	return tx.Commit()
+	// Another worker may have generated this phase, advanced it to memory, or
+	// pruned the source meanwhile. First committed result wins; stale pure work
+	// is discarded without changing the new phase or resurrecting a deleted job.
+	_, err = f.DB.ExecContext(ctx, `UPDATE session_pending_finalization SET result=`+f.bind(1)+` WHERE session_id=`+f.bind(2)+` AND run_id=`+f.bind(3)+` AND payload=`+f.bind(4)+` AND result=''`, string(data), sid, runID, payload)
+	return err
 }
 
 // Drain is an explicit daemon-only startup/periodic unit, never auto-started.

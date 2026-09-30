@@ -90,7 +90,7 @@ class _MemoryQueryLLM:
                 )
             except Exception as error:
                 payload = {"ok": False, "error": str(error)}
-            self.manager.searches[json.dumps(params, sort_keys=True)] = self.manager.overlay(payload, params)
+            self.manager.searches[json.dumps(params, sort_keys=True)] = payload
         return response
 
 
@@ -130,7 +130,7 @@ class _MemoryManager(MemoryManagerAgent):
 
     def _search(self, args: dict[str, Any], context: MemoryManagerContext,
                 candidate_ids: set[int]) -> dict[str, Any]:
-        payload = self.searches[json.dumps(args, sort_keys=True)]
+        payload = self.overlay(self.searches[json.dumps(args, sort_keys=True)], args)
         candidate_ids.update(int(item["memory_id"]) for item in payload.get("items", ()))
         return payload
 
@@ -187,6 +187,7 @@ async def generate_finalization(engine: Any, job: dict[str, Any]) -> dict[str, A
                 data.update(assistant_entry_id=assistant_id, feedback_scope="latest_result")
             result["records"].append({"kind": "post_chat_followup", "loop_name": "root", "data": data})
         if valid_followup:
+            result["data"]["user_entry_id"] = user_id
             result["data"]["assistant_entry_id"] = assistant_id
             result["data"]["feedback_eligible"] = followup.get("feedback_eligible") is True
     if engine._memory_store is None or not session.memory_enabled or await asyncio.to_thread(is_low_value_session, messages):
@@ -194,6 +195,8 @@ async def generate_finalization(engine: Any, job: dict[str, Any]) -> dict[str, A
     if job.get("task") != "memory":
         result["next_task"] = "memory"
         return result
+    # The existing pending-memory policy starts its idle window at run end.
+    # Keep that recorded time across retries, rather than restarting the clock.
     pending = {"messages": messages, "last_user_message_at": end.get("timestamp"),
                "force_review": has_explicit_memory_request([
                    _memory_visible_message(entry["message"]) for entry in entries

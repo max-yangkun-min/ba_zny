@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
@@ -155,5 +156,117 @@ func TestFinalizationConsumptionDoesNotReopenOldExternalResults(t *testing.T) {
 	var jobs int
 	if err = c.DB.QueryRow(`SELECT COUNT(*) FROM session_pending_finalization`).Scan(&jobs); err != nil || jobs != 1 {
 		t.Fatalf("jobs=%d err=%v", jobs, err)
+	}
+}
+
+func TestSQLiteSlowGenerationReleasesSingleConnection(t *testing.T) {
+	// fixture uses the production SQLiteDSN and one pooled connection.
+	c, _ := fixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	endedRun(t, c, "r1")
+	if err := c.Consume(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	f := Finalizer{Consumer: c, Generate: func(ctx context.Context, _ Finalization) (FinalizationResult, error) {
+		close(entered)
+		select {
+		case <-release:
+			return FinalizationResult{}, nil
+		case <-ctx.Done():
+			return FinalizationResult{}, ctx.Err()
+		}
+	}, ApplyTx: func(context.Context, *sql.Tx, Finalization, FinalizationResult) error { return nil }}
+	done := make(chan error, 1)
+	go func() { done <- f.Process(ctx, "s1", "r1") }()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("generator did not enter")
+	}
+	endedRun(t, c, "r2")
+	err := c.Consume(ctx, "s1")
+	close(release)
+	if err != nil {
+		t.Errorf("slow generation blocked event consumption on the shared connection: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGenerationDoesNotOverwriteNewPhase(t *testing.T) {
+	c, _ := fixture(t)
+	ctx := context.Background()
+	endedRun(t, c, "r1")
+	if err := c.Consume(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	f := Finalizer{Consumer: c, Generate: func(ctx context.Context, job Finalization) (FinalizationResult, error) {
+		// Another pure generator won, committed followup and advanced the task
+		// while this model request was in flight.
+		job.Task = "memory"
+		payload, _ := json.Marshal(job)
+		_, err := c.DB.ExecContext(ctx, `UPDATE session_pending_finalization SET payload=?,result=''`, string(payload))
+		return FinalizationResult{Data: json.RawMessage(`{"stale":true}`)}, err
+	}}
+	if err := f.generateResult(ctx, "s1", "r1"); err != nil {
+		t.Fatal(err)
+	}
+	var payload, result string
+	if err := c.DB.QueryRow(`SELECT payload,result FROM session_pending_finalization`).Scan(&payload, &result); err != nil {
+		t.Fatal(err)
+	}
+	var job Finalization
+	_ = json.Unmarshal([]byte(payload), &job)
+	if job.Task != "memory" || result != "" {
+		t.Fatalf("stale generation overwrote next phase: task=%s result=%s", job.Task, result)
+	}
+}
+
+func TestFinalizationKeepsRunEndTimeForMemoryIdleWindow(t *testing.T) {
+	c, _ := fixture(t)
+	ctx := context.Background()
+	w, err := sessions.OpenWriter(c.Workspace, "s1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, _ := sessions.RunStartEntry("r1", json.RawMessage(`{"mode":"executing"}`))
+	end, _ := sessions.RunEndEntry("r1", sessions.RunOutcome{Status: "completed"})
+	finished, err := time.Parse(time.RFC3339Nano, end.Timestamp)
+	if err != nil || finished.Location() != time.UTC {
+		t.Fatalf("run_end finish time=%q err=%v", end.Timestamp, err)
+	}
+	for _, e := range []sessions.Entry{start,
+		{Kind: "message", ID: "u1", LoopName: "root", Timestamp: "2026-09-30T14:00:00Z", Message: json.RawMessage(`{"role":"user","content":"analyse the full report"}`)},
+		{Kind: "message", ID: "a1", ParentID: "u1", LoopName: "root", Message: json.RawMessage(`{"role":"assistant","content":"done"}`)}, end} {
+		if _, err = w.Append(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.Close()
+	if err = c.Consume(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	var payload string
+	if err = c.DB.QueryRow(`SELECT payload FROM session_pending_finalization`).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	var job Finalization
+	if err = json.Unmarshal([]byte(payload), &job); err != nil {
+		t.Fatal(err)
+	}
+	if job.RunEnd.Timestamp != end.Timestamp {
+		t.Fatal("persisted finish time changed in finalization payload")
+	}
+	found := false
+	for _, e := range job.Entries {
+		if e.ID == "u1" {
+			found = e.Timestamp == "2026-09-30T14:00:00Z"
+		}
+	}
+	if !found {
+		t.Fatal("source user time lost from finalization payload")
 	}
 }

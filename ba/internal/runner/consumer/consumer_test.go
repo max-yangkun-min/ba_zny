@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/alicebob/miniredis/v2"
+	"github.com/blade-hq/blade-agent/ba/internal/db"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/redis/go-redis/v9"
 	"os"
@@ -27,10 +28,15 @@ func fixture(t *testing.T) (Consumer, string) {
 	if err := os.MkdirAll(filepath.Join(workspace, "s1", "workspace"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "events.db"))
+	dsn, err := db.SQLiteDSN(filepath.Join(t.TempDir(), "events.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
 	t.Cleanup(func() { db.Close() })
 	for _, q := range []string{`CREATE TABLE sessions(id TEXT PRIMARY KEY,status TEXT NOT NULL,updated_at TEXT NOT NULL,workspace_path TEXT)`, `INSERT INTO sessions VALUES('s1','completed','','/workspace')`, `CREATE TABLE session_search_documents(session_id TEXT PRIMARY KEY,history_signature TEXT NOT NULL)`, `INSERT INTO session_search_documents VALUES('s1','old')`} {
 		if _, err = db.Exec(q); err != nil {

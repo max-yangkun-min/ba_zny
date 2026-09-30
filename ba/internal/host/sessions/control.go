@@ -110,10 +110,15 @@ func RunEndEntry(runID string, outcome RunOutcome) (Entry, error) {
 	default:
 		return Entry{}, fmt.Errorf("unsupported run_end status %q", outcome.Status)
 	}
-	return controlEntry("run_end", struct {
+	entry, err := controlEntry("run_end", struct {
 		RunID string `json:"run_id"`
 		RunOutcome
 	}{runID, outcome})
+	// Memory review's idle window starts when the run ends, not when its user
+	// input arrived. Persist that clock once so delayed finalization/restarts
+	// do not start a fresh window or immediately review a long-running task.
+	entry.Timestamp = time.Now().UTC().Format(time.RFC3339Nano)
+	return entry, err
 }
 
 // BusinessRunStatus ignores compaction controls, which do not change the

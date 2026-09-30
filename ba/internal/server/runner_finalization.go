@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
@@ -85,6 +86,7 @@ type finalizationData struct {
 	Title            string            `json:"title"`
 	ProjectID        string            `json:"project_id"`
 	ProjectTitle     string            `json:"project_title"`
+	UserID           string            `json:"user_entry_id"`
 	AssistantID      string            `json:"assistant_entry_id"`
 	FeedbackEligible bool              `json:"feedback_eligible"`
 	MemoryOperations []memoryOperation `json:"memory_operations"`
@@ -96,7 +98,7 @@ type finalizationData struct {
 func NewRunnerFinalizer(c consumer.Consumer, writes runner.HistoryWrites, generate func(context.Context, consumer.Finalization) (consumer.FinalizationResult, error)) consumer.Finalizer {
 	f := consumer.Finalizer{Consumer: c, Writes: writes}
 	f.Generate = func(ctx context.Context, job consumer.Finalization) (consumer.FinalizationResult, error) {
-		current, _, err := finalizationSource(c, job)
+		current, _, _, err := finalizationSource(c, job)
 		if err != nil {
 			return consumer.FinalizationResult{}, err
 		}
@@ -142,7 +144,7 @@ func NewRunnerFinalizer(c consumer.Consumer, writes runner.HistoryWrites, genera
 		return generate(ctx, job)
 	}
 	f.Filter = func(ctx context.Context, job consumer.Finalization, out consumer.FinalizationResult) (consumer.FinalizationResult, error) {
-		current, latest, err := finalizationSource(c, job)
+		current, latestUser, latestAssistant, err := finalizationSource(c, job)
 		if err != nil {
 			return out, err
 		}
@@ -156,7 +158,7 @@ func NewRunnerFinalizer(c consumer.Consumer, writes runner.HistoryWrites, genera
 		if err = json.Unmarshal(out.Data, &data); err != nil {
 			return out, err
 		}
-		if data.AssistantID != "" && latest != data.AssistantID {
+		if data.AssistantID != "" && (latestUser != data.UserID || latestAssistant != data.AssistantID) {
 			// Keep the original source's title/memory; old suggestions and feedback
 			// must not become the next exchange's results.
 			out.Records = nil
@@ -175,7 +177,7 @@ func NewRunnerFinalizer(c consumer.Consumer, writes runner.HistoryWrites, genera
 		}
 		b := func(n int) string { return sqlBind(c.Postgres, n) }
 		now := time.Now().UTC().Format(time.RFC3339Nano)
-		current, latest, err := finalizationSource(c, job)
+		current, latestUser, latestAssistant, err := finalizationSource(c, job)
 		if err != nil {
 			return err
 		}
@@ -192,7 +194,7 @@ func NewRunnerFinalizer(c consumer.Consumer, writes runner.HistoryWrites, genera
 				return err
 			}
 		}
-		if data.AssistantID != "" && latest == data.AssistantID {
+		if data.AssistantID != "" && latestUser == data.UserID && latestAssistant == data.AssistantID {
 			var eligible any
 			if data.FeedbackEligible {
 				eligible = data.AssistantID
@@ -258,27 +260,58 @@ func NewRunnerFinalizer(c consumer.Consumer, writes runner.HistoryWrites, genera
 	return f
 }
 
-func finalizationSource(c consumer.Consumer, job consumer.Finalization) (bool, string, error) {
+func finalizationSource(c consumer.Consumer, job consumer.Finalization) (bool, string, string, error) {
 	h, err := sessions.ReadRootMetadataAt(c.Workspace, job.SessionID)
 	if err != nil {
-		return false, "", err
+		return false, "", "", err
 	}
 	active := h.ActiveBranchEntries()
 	current := job.BranchTip == "" && h.ActiveBranch == ""
-	latest := ""
+	latestUser, latestAssistant := "", ""
 	for _, e := range active {
 		if e.ID == job.BranchTip {
 			current = true
 		}
 		if e.Kind == "message" && (e.LoopName == "" || e.LoopName == "root") {
-			var msg struct{ Role string }
+			var msg struct {
+				Role    string
+				Content json.RawMessage
+			}
 			_ = json.Unmarshal(e.Message, &msg)
-			if msg.Role == "assistant" {
-				latest = e.ID
+			if msg.Role == "user" && !internalFinalizationInput(msg.Content) {
+				latestUser, latestAssistant = e.ID, ""
+			} else if msg.Role == "assistant" {
+				latestAssistant = e.ID
 			}
 		}
 	}
-	return current, latest, nil
+	return current, latestUser, latestAssistant, nil
+}
+
+// Keep the exchange boundary aligned with Python _latest_root_exchange_ids:
+// background/system inputs do not replace a user's exchange.
+func internalFinalizationInput(content json.RawMessage) bool {
+	var text string
+	if json.Unmarshal(content, &text) != nil {
+		var parts []struct{ Type, Text string }
+		if json.Unmarshal(content, &parts) != nil {
+			return false
+		}
+		var texts []string
+		for _, part := range parts {
+			if part.Type == "text" && strings.TrimSpace(part.Text) != "" {
+				texts = append(texts, strings.TrimSpace(part.Text))
+			}
+		}
+		text = strings.Join(texts, "\n")
+	}
+	text = strings.ToLower(strings.TrimSpace(text))
+	for _, tag := range []string{"system-reminder", "system-notification"} {
+		if strings.HasPrefix(text, "<"+tag+">") && strings.HasSuffix(text, "</"+tag+">") {
+			return true
+		}
+	}
+	return false
 }
 
 // RunnerFinalizationQuery is satisfied by serverapi.Client. S1 supplies the

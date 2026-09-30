@@ -82,6 +82,56 @@ async def test_business_and_interrupt_marker_rollback_together(lifecycle_db, tmp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("lifecycle_db", ["sqlite"], indirect=True)
+@pytest.mark.parametrize("first", ["settle", "interrupt"])
+async def test_sqlite_settlement_and_restart_interruption_share_write_lock(
+    lifecycle_db, tmp_path, monkeypatch, first,
+):
+    monkeypatch.setattr(lifecycle, "is_multi_worker", lambda: False)
+    with lifecycle_db.begin() as conn:
+        conn.execute(sa.text("INSERT INTO session_run_waiters VALUES('s','r','board','waiting')"))
+        conn.execute(sa.text("INSERT INTO business VALUES('board','running')"))
+    history = tmp_path / "history"
+    history.write_text('{"kind":"run_end","run_id":"r","status":"completed"}\n')
+    entered, release = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+    state = "completed" if first == "settle" else "interrupted"
+
+    def claim_business(conn, owner, ticket):
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(5)
+        conn.execute(sa.text("UPDATE business SET state=:state"), {"state": state})
+
+    async def run(action, db, callback):
+        if action == "settle":
+            return await lifecycle.settle_waited_run(db, lifecycle.RunTicket("s", "r"), callback)
+        return await lifecycle.interrupt_waited_runs(db, None, lambda sid: history, callback)
+
+    # A second connection must fail at lock acquisition before reading waiting.
+    # This exercises the real SQLite busy timeout without scheduling sleeps.
+    competing = sa.create_engine(str(lifecycle_db.url), connect_args={"timeout": 0.05})
+    pending = asyncio.create_task(run(first, lifecycle_db, claim_business))
+    other = "interrupt" if first == "settle" else "settle"
+    unexpected = []
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        with pytest.raises(sa.exc.OperationalError, match="locked"):
+            await run(other, competing, lambda *args: unexpected.append(True))
+    finally:
+        release.set()
+        await pending
+        competing.dispose()
+    assert not unexpected
+    assert not await run(other, lifecycle_db, lambda *args: unexpected.append(True))
+    assert not unexpected
+    with lifecycle_db.connect() as conn:
+        assert conn.execute(sa.text("SELECT state FROM business")).scalar_one() == state
+        assert conn.execute(sa.text("SELECT state FROM session_run_waiters")).scalar_one() == (
+            "settled" if first == "settle" else "interrupted"
+        )
+
+
+@pytest.mark.asyncio
 async def test_daemon_preparation_and_io_leave_event_loop(tmp_path, monkeypatch):
     event_thread = threading.get_ident()
     monkeypatch.setattr(lifecycle, "is_multi_worker", lambda: True)

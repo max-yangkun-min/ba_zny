@@ -79,6 +79,8 @@ async def interrupt_waited_runs(
         active: list[RunTicket] = []
         count = 0
         with db.begin() as conn:
+            if db.dialect.name == "sqlite":
+                conn.exec_driver_sql("BEGIN IMMEDIATE")
             query = "SELECT session_id,run_id,owner,state FROM session_run_waiters WHERE state!='settled'"
             if db.dialect.name == "postgresql":
                 query += " FOR UPDATE"
@@ -133,6 +135,8 @@ async def settle_waited_run(
     """
     def settle() -> bool:
         with db.begin() as conn:
+            if db.dialect.name == "sqlite":
+                conn.exec_driver_sql("BEGIN IMMEDIATE")
             query = "SELECT owner,state FROM session_run_waiters WHERE session_id=:sid AND run_id=:rid"
             if db.dialect.name == "postgresql":
                 query += " FOR UPDATE"
