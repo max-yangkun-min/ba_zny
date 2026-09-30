@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/alicebob/miniredis/v2"
@@ -120,5 +122,38 @@ func TestFinalizerReusesResultAndHistoryCommandAfterFailedCommit(t *testing.T) {
 	}
 	if generated != 1 || applied != 2 || count != 1 {
 		t.Fatalf("generated=%d applied=%d records=%d", generated, applied, count)
+	}
+}
+
+func TestFinalizationConsumptionDoesNotReopenOldExternalResults(t *testing.T) {
+	c, root := fixture(t)
+	if err := os.MkdirAll(filepath.Join(root, "tool-results"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "tool-results", "old")
+	if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w, err := sessions.OpenWriter(c.Workspace, "s1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = w.Append(context.Background(), sessions.Entry{Kind: "message", ID: "old", Message: json.RawMessage(`{"role":"tool","content":"__FILE__:old"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	if err = c.Consume(context.Background(), "s1"); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, []byte{0xff}, 0600); err != nil {
+		t.Fatal(err)
+	}
+	endedRun(t, c, "r1")
+	if err = c.Consume(context.Background(), "s1"); err != nil {
+		t.Fatal(err)
+	}
+	var jobs int
+	if err = c.DB.QueryRow(`SELECT COUNT(*) FROM session_pending_finalization`).Scan(&jobs); err != nil || jobs != 1 {
+		t.Fatalf("jobs=%d err=%v", jobs, err)
 	}
 }

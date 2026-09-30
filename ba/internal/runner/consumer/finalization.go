@@ -16,13 +16,14 @@ var ErrFinalizationDeferred = errors.New("finalization is waiting for the existi
 // Finalization freezes the source branch and plan snapshot. Generation must
 // use these records, never the next run's conversation or the server's PLAN.yaml.
 type Finalization struct {
-	RunSpec   json.RawMessage  `json:"run_spec"`
-	SessionID string           `json:"session_id"`
-	RunID     string           `json:"run_id"`
-	Task      string           `json:"task,omitempty"`
-	BranchTip string           `json:"branch_tip"`
-	RunEnd    sessions.Entry   `json:"run_end"`
-	Entries   []sessions.Entry `json:"entries"`
+	RunStartLogSeq uint64           `json:"run_start_log_seq"`
+	RunSpec        json.RawMessage  `json:"run_spec"`
+	SessionID      string           `json:"session_id"`
+	RunID          string           `json:"run_id"`
+	Task           string           `json:"task,omitempty"`
+	BranchTip      string           `json:"branch_tip"`
+	RunEnd         sessions.Entry   `json:"run_end"`
+	Entries        []sessions.Entry `json:"entries"`
 }
 
 func (c Consumer) enqueueFinalization(ctx context.Context, tx *sql.Tx, sid string, end sessions.Entry) error {
@@ -39,7 +40,7 @@ func (c Consumer) enqueueFinalization(ctx context.Context, tx *sql.Tx, sid strin
 	if waited > 0 {
 		return nil
 	}
-	history, err := sessions.ReadRootHistoryAt(c.Workspace, sid)
+	history, err := sessions.ReadRootMetadataAt(c.Workspace, sid)
 	if err != nil {
 		return err
 	}
@@ -73,7 +74,20 @@ func (c Consumer) enqueueFinalization(ctx context.Context, tx *sql.Tx, sid strin
 		return nil
 	}
 	source := sessions.HistoryFromEntries(prefix)
-	job := Finalization{SessionID: sid, RunID: runID, BranchTip: source.ActiveBranch, RunEnd: end, RunSpec: start.Extra["run_spec"], Entries: source.ActiveBranchEntries()}
+	active := source.ActiveBranchEntries()
+	contributed := false
+	for _, entry := range active {
+		if entry.Kind == "message" && entry.LogSeq > start.LogSeq && (entry.LoopName == "" || entry.LoopName == "root") {
+			contributed = true
+			break
+		}
+	}
+	// A rewind can occur before run_end. Its abandoned messages must not be
+	// replaced with the older branch's conversation when registering work.
+	if !contributed {
+		return nil
+	}
+	job := Finalization{SessionID: sid, RunID: runID, BranchTip: source.ActiveBranch, RunEnd: end, RunSpec: start.Extra["run_spec"], RunStartLogSeq: start.LogSeq, Entries: active}
 	data, err := json.Marshal(job)
 	if err != nil {
 		return err
@@ -160,18 +174,9 @@ func (f Finalizer) Process(ctx context.Context, sid, runID string) error {
 			return err
 		}
 	}
-	job, output, found, err := f.readJob(ctx, tx, sid, runID)
-	if err != nil || !found {
+	job, output, ready, err := f.readJob(ctx, tx, sid, runID)
+	if err != nil || !ready {
 		return err
-	}
-	// Another worker can advance follow-up to the memory phase between our
-	// generation and effect transactions. Leave the new ungenerated phase alone.
-	var saved string
-	if err = tx.QueryRowContext(ctx, `SELECT result FROM session_pending_finalization WHERE session_id=`+f.bind(1)+` AND run_id=`+f.bind(2), sid, runID).Scan(&saved); err != nil {
-		return err
-	}
-	if saved == "" {
-		return nil
 	}
 	if f.Filter != nil {
 		output, err = f.Filter(ctx, job, output)
@@ -227,7 +232,11 @@ func (f Finalizer) readJob(ctx context.Context, tx *sql.Tx, sid, runID string) (
 	if result != "" {
 		err = json.Unmarshal([]byte(result), &output)
 	}
-	return job, output, true, err
+	if err == nil && (job.SessionID != sid || job.RunID != runID) {
+		err = errors.New("stored finalization source does not match its key")
+	}
+	// ready distinguishes a persisted empty result from a new memory phase.
+	return job, output, result != "", err
 }
 
 func (f Finalizer) generateResult(ctx context.Context, sid, runID string) error {
@@ -236,15 +245,11 @@ func (f Finalizer) generateResult(ctx context.Context, sid, runID string) error 
 		return err
 	}
 	defer tx.Rollback()
-	job, _, found, err := f.readJob(ctx, tx, sid, runID)
-	if err != nil || !found {
+	job, _, ready, err := f.readJob(ctx, tx, sid, runID)
+	if err != nil || job.RunID == "" {
 		return err
 	}
-	var result string
-	if err = tx.QueryRowContext(ctx, `SELECT result FROM session_pending_finalization WHERE session_id=`+f.bind(1)+` AND run_id=`+f.bind(2), sid, runID).Scan(&result); err != nil {
-		return err
-	}
-	if result != "" {
+	if ready {
 		return nil
 	}
 	output, err := f.Generate(ctx, job)

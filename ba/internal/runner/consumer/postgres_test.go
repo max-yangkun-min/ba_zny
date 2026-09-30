@@ -3,6 +3,8 @@ package consumer
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -100,5 +102,86 @@ func TestPostgresConcurrentConsumeAndFinalization(t *testing.T) {
 	var calls int
 	if err := c.DB.QueryRow(`SELECT calls FROM effects`).Scan(&calls); err != nil || calls != 1 {
 		t.Fatalf("calls=%d err=%v", calls, err)
+	}
+}
+
+func TestPostgresMemoryPhaseSurvivesConcurrentWorkers(t *testing.T) {
+	c := pgFixture(t)
+	ctx := context.Background()
+	endedRun(t, c, "r1")
+	if err := c.Consume(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	f := Finalizer{Consumer: c, Generate: func(_ context.Context, job Finalization) (FinalizationResult, error) {
+		if job.Task == "memory" {
+			return FinalizationResult{}, ErrFinalizationDeferred
+		}
+		return FinalizationResult{NextTask: "memory"}, nil
+	}, ApplyTx: func(context.Context, *sql.Tx, Finalization, FinalizationResult) error { return nil }}
+	var wg sync.WaitGroup
+	failures := make(chan error, 8)
+	for range 8 {
+		wg.Add(1)
+		go func() { defer wg.Done(); failures <- f.Process(ctx, "s1", "r1") }()
+	}
+	wg.Wait()
+	close(failures)
+	for err := range failures {
+		if err != nil && !errors.Is(err, ErrFinalizationDeferred) {
+			t.Fatal(err)
+		}
+	}
+	var payload, result string
+	if err := c.DB.QueryRow(`SELECT payload,result FROM session_pending_finalization`).Scan(&payload, &result); err != nil {
+		t.Fatal(err)
+	}
+	var job Finalization
+	if err := json.Unmarshal([]byte(payload), &job); err != nil {
+		t.Fatal(err)
+	}
+	if job.Task != "memory" || result != "" {
+		t.Fatalf("phase=%q result=%q", job.Task, result)
+	}
+}
+
+func TestPostgresSlowGenerationDoesNotBlockEventConsumption(t *testing.T) {
+	c := pgFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	endedRun(t, c, "r1")
+	if err := c.Consume(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	f := Finalizer{Consumer: c, Generate: func(ctx context.Context, _ Finalization) (FinalizationResult, error) {
+		close(entered)
+		select {
+		case <-release:
+			return FinalizationResult{}, nil
+		case <-ctx.Done():
+			return FinalizationResult{}, ctx.Err()
+		}
+	}, ApplyTx: func(context.Context, *sql.Tx, Finalization, FinalizationResult) error { return nil }}
+	done := make(chan error, 1)
+	go func() { done <- f.Process(ctx, "s1", "r1") }()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("generator did not enter")
+	}
+	endedRun(t, c, "r2")
+	consumed := make(chan error, 1)
+	go func() { consumed <- c.Consume(ctx, "s1") }()
+	select {
+	case err := <-consumed:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-ctx.Done():
+		t.Error("slow model blocked progress")
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
