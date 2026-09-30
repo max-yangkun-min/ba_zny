@@ -318,7 +318,7 @@ class _Starter:
         self.calls: list[tuple[str | None, dict[str, object]]] = []
         self.result = {"status": "accepted"} if result is ... else result
 
-    async def __call__(self, sid, data):  # noqa: ANN001, ANN204
+    async def __call__(self, sid, data, *, queued_item=None):  # noqa: ANN001, ANN204
         self.calls.append((sid, dict(data)))
         return self.result
 
@@ -338,7 +338,7 @@ async def test_dispatch_starts_the_head_without_a_client_connection(
     assert starter.calls == [
         (
             None,
-            {"session_id": SESSION, "message": "B", "queue_item_id": started.id},
+            {"session_id": SESSION, "message": "B"},
         )
     ]
     assert _contents(store.snapshot(SESSION)) == [("C", "pending")]
@@ -518,7 +518,7 @@ async def test_concurrent_dispatch_waits_for_first_start(service, store) -> None
     release = asyncio.Event()
     calls = []
 
-    async def starter(_sid, payload):
+    async def starter(_sid, payload, *, queued_item=None):
         calls.append(payload["message"])
         entered.set()
         await release.wait()

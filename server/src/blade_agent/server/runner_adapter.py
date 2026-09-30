@@ -8,7 +8,7 @@ import uuid
 from typing import Any
 
 from blade_agent.host._engine_helpers import extract_message_text
-from blade_agent.host.runner_port import RunnerRequest, RunResult, RunState, RunTicket, UNSET
+from blade_agent.host.runner_port import RunnerRequest, RunResult, RunState, RunTicket, RunDeliveryRejected, UNSET
 
 from .runner_client import RunnerInternalClient
 from .runner_dispatch import ChatInput, observe_compaction_end, observe_run_end, observe_run_start, stop_run, submit_run, wait_run_end, _ADD_COMMAND
@@ -106,7 +106,9 @@ class RunnerAdapter:
         if topic_asset_refs is not UNSET:
             raise ValueError("主题资产引用必须作为新消息发送，不能改为立即补充")
         command = {"id": command_id or uuid.uuid4().hex, "kind": "AppendInput", "payload": payload}
-        await self.redis.eval(_ADD_COMMAND, 1, f"sess:{{{ticket.session_id}}}:cmd", json.dumps(command, ensure_ascii=False))
+        accepted = await self.redis.eval(_ADD_COMMAND, 1, f"sess:{{{ticket.session_id}}}:cmd", json.dumps(command, ensure_ascii=False))
+        if accepted is None:
+            raise RunDeliveryRejected(ticket)
 
     async def maintain_session(self, session_id: str, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
         return await self.client.request("history/" + operation, {"session_id": session_id, **payload}, timeout=None)

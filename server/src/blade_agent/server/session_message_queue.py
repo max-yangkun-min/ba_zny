@@ -11,6 +11,13 @@
    权威快照；广播失败不回滚已经成立的事实。
 3. **没有内存兜底**。写库失败就是失败，不允许"写库失败仍算入队成功"——那会让用户
    以为消息已经排上队，而服务重启后它根本不存在。
+
+恢复边界（只使用现有状态、版本和 claim token）：
+- 已确认入 Redis：保持 claimed/delivering，等待持久回执，不重复发送。
+- 明确未投递或 run_rejected：仅本次版本可退回 pending；启动失败暂停等待用户重试。
+- 发送结果未知：保持不可变 payload，记录 error；维护周期先对账再领取一次同 ID 重投。
+- 回执已消费 / 后续 attempt 已领取：旧失败补偿无效，不改状态或 revision。
+- 普通 observer 取消：不停止 run，不把已接纳的消息退回等待。
 """
 
 from __future__ import annotations
@@ -20,7 +27,7 @@ import logging
 import inspect
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol, cast
@@ -29,7 +36,9 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session, sessionmaker
 
 from blade_agent.host import db
+from blade_agent.host._async_io import run_sync_cancellation_safe
 from blade_agent.host.db_models import SessionServiceRoute
+from blade_agent.host.runner_port import RunAcceptedError, RunDeliveryRejected, RunRejectedError
 
 from .db_models import QueuedChatMessageRow, SessionMessageQueueRow
 
@@ -50,9 +59,9 @@ PAUSE_REASON_SERVER_RESTART = "server_restart"
 # 这一轮没有留下终态（chat:end 丢失等）：不知道它算不算正常结束，暂停等用户确认。
 PAUSE_REASON_RUN_UNKNOWN = "run_unknown"
 
-RunStarter = Callable[
-    [str | None, dict[str, object]], Awaitable[dict[str, object] | None]
-]
+class RunStarter(Protocol):
+    async def __call__(self, sid: str | None, data: dict[str, object], *,
+                       queued_item: QueuedMessage | None = None) -> dict[str, object] | None: ...
 SnapshotBroadcaster = Callable[["QueueSnapshot"], Awaitable[None]]
 
 
@@ -569,6 +578,7 @@ class SessionMessageQueueStore:
                 .values(
                     status=STATUS_DELIVERING,
                     target_run_id=target_run_id,
+                    error=None,
                     version=QueuedChatMessageRow.version + 1,
                     updated_at=now,
                 )
@@ -577,31 +587,80 @@ class SessionMessageQueueStore:
             session.commit()
             return self._snapshot(session, session_id)
 
-    def revert_claim(
-        self, session_id: str, item_id: str, *, error: str
-    ) -> QueueSnapshot:
-        """领取后启动失败：把条目退回等待，并保留失败原因。"""
+    def recover_attempt(
+        self, item: QueuedMessage, *, error: str, rejected: bool,
+    ) -> tuple[QueueSnapshot, bool]:
+        """Only the failed attempt can change its row; a receipt always wins.
+
+        Explicit rejection -> pending, editable again.
+        Unknown delivery -> same immutable claimed/delivering row, retryable.
+        Receipt/new attempt -> no change, including no revision bump.
+        """
+        if item.status not in {STATUS_CLAIMED, STATUS_DELIVERING}:
+            raise ValueError("only an in-flight queue attempt can be recovered")
         now = _now_iso()
         with self._sessions() as session:
-            self._lock(session, session_id)
-            session.execute(
+            self._lock(session, item.session_id)
+            result = session.execute(
                 sa.update(QueuedChatMessageRow)
                 .where(
-                    QueuedChatMessageRow.id == item_id,
-                    QueuedChatMessageRow.session_id == session_id,
-                    QueuedChatMessageRow.status == STATUS_CLAIMED,
+                    QueuedChatMessageRow.id == item.id,
+                    QueuedChatMessageRow.session_id == item.session_id,
+                    QueuedChatMessageRow.status == item.status,
+                    QueuedChatMessageRow.version == item.version,
+                    QueuedChatMessageRow.execution_id == item.execution_id,
+                    QueuedChatMessageRow.target_run_id == item.target_run_id,
                 )
                 .values(
-                    status=STATUS_PENDING,
-                    execution_id=None,
+                    status=STATUS_PENDING if rejected else item.status,
+                    execution_id=None if rejected else item.execution_id,
+                    target_run_id=None if rejected else item.target_run_id,
                     error=error,
                     version=QueuedChatMessageRow.version + 1,
                     updated_at=now,
                 )
             )
-            self._bump_revision(session, session_id, now)
+            changed = db.rowcount(result) == 1
+            if changed:
+                self._bump_revision(session, item.session_id, now)
             session.commit()
-            return self._snapshot(session, session_id)
+            return self._snapshot(session, item.session_id), changed
+
+    def retry_failed_attempt(self, item: QueuedMessage) -> QueuedMessage | None:
+        """Lease one retry by version; successful sending waits for its receipt.
+
+        The returned descriptor retains the previous error to identify an
+        uncertain earlier send. The database error is cleared before the retry,
+        so another maintenance tick cannot send again while this attempt waits.
+        """
+        if item.error is None or item.status not in {STATUS_CLAIMED, STATUS_DELIVERING}:
+            return None
+        now = _now_iso()
+        with self._sessions() as session:
+            self._lock(session, item.session_id)
+            result = session.execute(sa.update(QueuedChatMessageRow).where(
+                QueuedChatMessageRow.id == item.id,
+                QueuedChatMessageRow.session_id == item.session_id,
+                QueuedChatMessageRow.status == item.status,
+                QueuedChatMessageRow.version == item.version,
+                QueuedChatMessageRow.execution_id == item.execution_id,
+                QueuedChatMessageRow.target_run_id == item.target_run_id,
+                QueuedChatMessageRow.error.is_not(None),
+            ).values(error=None, version=QueuedChatMessageRow.version + 1, updated_at=now))
+            if db.rowcount(result) != 1:
+                return None
+            self._bump_revision(session, item.session_id, now)
+            session.commit()
+        return replace(item, version=item.version + 1, updated_at=now)
+
+    def failed_attempts(self, session_id: str) -> list[QueuedMessage]:
+        with self._sessions() as session:
+            rows = session.query(QueuedChatMessageRow).filter(
+                QueuedChatMessageRow.session_id == session_id,
+                QueuedChatMessageRow.status.in_((STATUS_CLAIMED, STATUS_DELIVERING)),
+                QueuedChatMessageRow.error.is_not(None),
+            ).order_by(QueuedChatMessageRow.position.asc()).all()
+            return [_to_message(row) for row in rows]
 
     def finish_claim(self, session_id: str, item_id: str) -> None:
         """已运行条目退出恢复集合，无论成功或失败都不能在重启后重跑。"""
@@ -991,6 +1050,57 @@ class SessionMessageQueueService:
             except Exception:
                 log.warning("failed to clear consumed channel context for %s", session_id, exc_info=True)
 
+    async def recover_claim(self, item: QueuedMessage, error: BaseException, *, message: str | None = None) -> None:
+        # A durable run_rejected resolves even an earlier uncertain submission.
+        # A rejection of a retry's new send does not resolve its previous send.
+        rejected = isinstance(error, RunRejectedError) or (
+            item.error is None and not isinstance(error, (RunAcceptedError, asyncio.CancelledError))
+        )
+        message = message or ("消息未能开始，请稍后重试" if rejected else "暂时无法确认消息是否已送达，正在重试")
+        snapshot, changed = await run_sync_cancellation_safe(
+            self._store.recover_attempt, item, error=message, rejected=rejected,
+        )
+        if changed and rejected:
+            snapshot = await run_sync_cancellation_safe(
+                self._store.set_paused, item.session_id, paused=True,
+                reason=PAUSE_REASON_RUN_FAILED, only_if_active=True,
+            )
+        await self._broadcast(snapshot)
+
+    async def append_notification(self, session_id: str, message: str) -> None:
+        """A notification has a durable owner before checking the current run."""
+        request_id = "notification:" + uuid.uuid4().hex
+        snapshot = await run_sync_cancellation_safe(
+            self._store.enqueue, session_id, message, client_request_id=request_id,
+        )
+        item = next(item for item in snapshot.items if item.client_request_id == request_id)
+        await self._broadcast(snapshot)
+        try:
+            await self.deliver(session_id, item.id, expected_version=item.version)
+        except QueueConflict:
+            # The previously observed run can end, or a different run can win
+            # admission. The same row then goes through normal queue dispatch.
+            self.request_dispatch(session_id)
+        except Exception:
+            log.warning("notification retained for retry: session=%s item=%s", session_id, item.id, exc_info=True)
+            self.request_dispatch(session_id)
+
+    async def _send_attempt(self, item: QueuedMessage) -> None:
+        assert self._input_sender is not None and item.target_run_id is not None
+        try:
+            await self._input_sender(item.session_id, item.target_run_id, item.id, item.content)
+        except BaseException as error:
+            # An explicit refusal of the first send proves no command exists.
+            # After an uncertain send, keep the payload immutable on every retry.
+            rejected = isinstance(error, RunDeliveryRejected) and item.error is None
+            snapshot, _ = await run_sync_cancellation_safe(
+                self._store.recover_attempt, item,
+                error=("消息未能送达，请重试" if rejected else "暂时无法确认消息是否已送达，正在重试"),
+                rejected=rejected,
+            )
+            await self._broadcast(snapshot)
+            raise
+
     async def deliver(
         self,
         session_id: str,
@@ -1020,11 +1130,12 @@ class SessionMessageQueueService:
             target_run_id=run_id,
         )
         if self._input_sender is not None and run_id is not None:
-            delivered = self._store.item(session_id, item_id)
-            if delivered is not None:
-                # Queue ID is the durable deduplication key. Consumption is
-                # confirmed by the runner's history receipt, never Redis enqueue.
-                await self._input_sender(session_id, run_id, item_id, delivered.content)
+            assert item is not None  # The versioned transition succeeded.
+            delivered = replace(item, status=STATUS_DELIVERING, target_run_id=run_id,
+                                version=item.version + 1, error=None)
+            # Keep the attempt descriptor frozen even if a receipt races us.
+            # Queue ID is the deduplication key, never Redis enqueue success.
+            await self._send_attempt(delivered)
         await self._broadcast(snapshot)
         return snapshot
 
@@ -1078,19 +1189,41 @@ class SessionMessageQueueService:
             self._dispatching.discard(session_id)
 
     async def _dispatch_next(self, session_id: str) -> QueuedMessage | None:
+        # Maintenance invokes this at its existing cadence. Reconcile first so
+        # receipts settle accepted work before any failed attempt is retried.
+        if self._receipt_reconciler is not None:
+            await self._receipt_reconciler(session_id)
+        failed = await asyncio.to_thread(self._store.failed_attempts, session_id)
+        if self._input_sender is not None:
+            for previous in failed:
+                if previous.status != STATUS_DELIVERING or previous.target_run_id is None:
+                    continue
+                retry = await run_sync_cancellation_safe(self._store.retry_failed_attempt, previous)
+                if retry is not None:
+                    try:
+                        await self._send_attempt(retry)
+                    except Exception:
+                        log.warning("supplement retry deferred: session=%s item=%s", session_id, retry.id, exc_info=True)
         if self._run_starter is None:
             return None
         if self._store.is_paused(session_id):
             return None
         if await self.is_run_active(session_id):
             return None
-        item = self._store.claim_next(session_id)
+        item = None
+        for previous in failed:
+            if previous.status == STATUS_CLAIMED:
+                item = await run_sync_cancellation_safe(self._store.retry_failed_attempt, previous)
+                if item is not None:
+                    break
+        if item is None:
+            item = self._store.claim_next(session_id)
         if item is None:
             return None
         try:
             await self._broadcast(self._store.snapshot(session_id))
             if self._store.is_paused(session_id):
-                self._store.revert_claim(session_id, item.id, error="")
+                self._store.recover_attempt(item, error="", rejected=item.error is None)
                 await self._broadcast(self._store.snapshot(session_id))
                 return None
             result = await self._run_starter(
@@ -1098,23 +1231,24 @@ class SessionMessageQueueService:
                 {
                     "session_id": session_id,
                     "message": item.content,
-                    "queue_item_id": item.id,
                     **(
                         {"client_request_id": item.client_request_id}
                         if item.client_request_id
                         else {}
                     ),
                 },
+                queued_item=item,
             )
         except asyncio.CancelledError:
-            self._store.revert_claim(session_id, item.id, error="")
+            await self.recover_claim(item, asyncio.CancelledError())
             self._store.set_paused(session_id, paused=True, reason=PAUSE_REASON_USER_STOP)
             raise
         except Exception as exc:
             log.warning(
                 "failed to start queued message for %s", session_id, exc_info=True
             )
-            result = {"status": "error", "message": str(exc)}
+            await self.recover_claim(item, exc)
+            return None
         if isinstance(result, dict) and result.get("status") == "accepted":
             return item
         # 没启动起来：把条目退回等待，不能让等待消息消失。
@@ -1124,13 +1258,10 @@ class SessionMessageQueueService:
         if not reason:
             # ``chat:send`` 在会话已被占用时返回 None：这是并发争用，不是失败，
             # 不暂停队列——占用方结束时还会再触发一次调度。
-            snapshot = self._store.revert_claim(session_id, item.id, error="")
+            snapshot, _ = self._store.recover_attempt(item, error="", rejected=item.error is None)
             await self._broadcast(snapshot)
             return None
-        snapshot = self._store.revert_claim(session_id, item.id, error=reason)
-        log.warning("queued message %s failed to start: %s", item.id, reason)
-        await self._broadcast(snapshot)
-        await self.pause_if_active(session_id, reason=PAUSE_REASON_RUN_FAILED)
+        await self.recover_claim(item, RuntimeError("queue admission did not complete"), message=reason)
         return None
 
     async def on_run_finished(

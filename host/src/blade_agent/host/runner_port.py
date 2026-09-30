@@ -36,6 +36,15 @@ class RunDeliveryError(RunAcceptedError):
     """The delivery reply was lost; do not roll back prepared business context."""
 
 
+class RunDeliveryRejected(RuntimeError):
+    """Redis explicitly declined the delivery without writing the request."""
+    status_code = 503
+
+    def __init__(self, ticket: RunTicket) -> None:
+        super().__init__("运行队列暂时已满，请稍后重试")
+        self.ticket = ticket
+
+
 class RunObservationError(RunAcceptedError):
     """The run is accepted but this process can no longer observe it."""
 

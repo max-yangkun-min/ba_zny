@@ -54,6 +54,7 @@ from blade_agent.server.routes.app_cli import (
 from blade_agent.host.knowledge_base import build_clear_selection
 from blade_agent.server.knowledge_context import build_knowledge_note
 from blade_agent.server.session_message_queue import (
+    QueuedMessage,
     active_chat_run_id,
     clear_active_chat_run,
     new_chat_run_id,
@@ -497,13 +498,16 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
     """
 
     @sio.on("chat:send")  # type: ignore[misc]
-    async def chat_send(sid: str | None, data: dict[str, Any]) -> dict[str, Any] | None:
+    async def chat_send(
+        sid: str | None, data: dict[str, Any], *, queued_item: QueuedMessage | None = None,
+    ) -> dict[str, Any] | None:
         # ``sid is None`` 表示这一轮由服务端发起（会话消息队列在当前任务结束后
         # 接续下一条等待消息）：没有连接可鉴权、可回执，鉴权在入队时已经做过。
         server_initiated = sid is None
-        queue_item_id = data.get("queue_item_id") if server_initiated else None
-        if not isinstance(queue_item_id, str) or not queue_item_id:
-            queue_item_id = None
+        # The queue passes its immutable claim in a Python-only keyword. JSON
+        # fields and connected clients can never grant claim ownership.
+        queued_item = queued_item if server_initiated else None
+        queue_item_id = queued_item.id if queued_item is not None else None
         started = time.monotonic()
         setup_timing: dict[str, float] = {}
         raw_session_id = data.get("session_id") if isinstance(data, dict) else None
@@ -540,6 +544,11 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
         data = payload.model_dump(mode="python", exclude_none=True)
         session_id = data.get("session_id", "")
         message = data.get("message", "")
+        if queued_item is not None and (
+            queued_item.session_id != session_id or queued_item.content != message
+            or queued_item.status != "claimed" or not queued_item.execution_id
+        ):
+            raise ValueError("invalid queue claim")
         client_request_id = data.get("client_request_id")
         askuser_answer = data.get("askuser_answer")
         mode = data.get("mode")  # optional: "planning" | "executing"
@@ -1050,7 +1059,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
             pending_memory: dict[str, Any] | None = None
             # 队列用这个标识把"立即补充"绑定到具体一轮，避免投递给旧运行的补充
             # 被后一轮误消费。必须在 engine._chat 之前登记，补充才能找到它。
-            queue_run_id = new_chat_run_id()
+            queue_run_id = (queued_item.execution_id if queued_item is not None else None) or new_chat_run_id()
             register_active_chat_run(session_id, queue_run_id)
             run_terminal_status: str | None = None
             legacy_finalization = False
@@ -1063,6 +1072,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
             run_prestep_timing: dict[str, float] = {}
             run_started = time.monotonic()
             explicit_terminal_payload: dict[str, Any] | None = None
+            queue_error: BaseException | None = None
             try:
                 runtime_binding = await asyncio.to_thread(
                     get_session_runtime_index().get_including_closed, session_id
@@ -1378,7 +1388,8 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                             room=shared_viewer_room(session_id),
                         )
                 raise
-            except LegacySessionLayoutError:
+            except LegacySessionLayoutError as e:
+                queue_error = e
                 log.warning("legacy session layout rejected for session %s", session_id)
                 if not legacy_finalization:
                     await _reply(sio, "chat:error", {
@@ -1408,6 +1419,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                         room=shared_viewer_room(session_id),
                     )
             except Exception as e:
+                queue_error = e
                 log.exception("engine.chat failed for session %s", session_id)
                 if not legacy_finalization:
                     await _reply(sio, "system:error", {
@@ -1471,6 +1483,8 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                             await _handoff_to_queue(session_id, queue_run_id, run_terminal_status)
                     else:
                         clear_active_chat_run(session_id, queue_run_id)
+                        if queued_item is not None and queue_error is not None and not legacy_finalization:
+                            await get_session_message_queue().recover_claim(queued_item, queue_error)
         reservation_ready: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         run_allowed = asyncio.Event()
 

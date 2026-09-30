@@ -233,7 +233,7 @@ async def test_headless_owner_rejection_settles_without_fabricating_run_end(entr
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("queue_id", [None, "", 42, "owned-queue-id"])
-async def test_internal_queue_command_id_requires_nonempty_string(entry, queue_id):
+async def test_payload_cannot_supply_internal_queue_command_id(entry, queue_id):
     entry.engine._chat = AsyncMock(return_value=RunResult(status="completed", finish_reason="stop"))
     reply = await entry.handle(None, {
         "session_id": "s", "message": "work", "queue_item_id": queue_id,
@@ -242,12 +242,9 @@ async def test_internal_queue_command_id_requires_nonempty_string(entry, queue_i
     assert reply == {"status": "accepted"}
     await entry.background["s"]
     kwargs = entry.engine._chat.await_args.kwargs
-    if queue_id == "owned-queue-id":
-        assert kwargs["input_command_id"] == queue_id
-        entry.queue.finish_claim.assert_awaited_once_with("s", queue_id)
-    else:
-        assert "input_command_id" not in kwargs
-        entry.queue.finish_claim.assert_not_called()
+    assert "input_command_id" not in kwargs
+    entry.queue.finish_claim.assert_not_called()
+
 
 
 @pytest.mark.asyncio

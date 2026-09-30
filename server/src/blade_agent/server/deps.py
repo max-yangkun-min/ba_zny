@@ -984,8 +984,8 @@ def get_background_sessions() -> dict[str, asyncio.Task]:
 
 
 async def append_pending_user_message(session_id: str, message: str) -> None:
-    """内部通知等来源的补充消息：交给当前运行消费，不转化为普通排队任务。"""
-    await get_engine().append_user_input(session_id, message)
+    """Persist internal notifications before selecting the current run or queue."""
+    await get_session_message_queue().append_notification(session_id, message)
 
 
 def get_runtime_env_store() -> RuntimeEnvStore:

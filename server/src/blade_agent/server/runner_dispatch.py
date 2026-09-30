@@ -10,7 +10,7 @@ import uuid
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
 
-from blade_agent.host.runner_port import RunResult, RunState, RunTicket, RunDeliveryError, RunRejectedError
+from blade_agent.host.runner_port import RunResult, RunState, RunTicket, RunDeliveryError, RunDeliveryRejected, RunRejectedError
 
 from .runtime_env_crypto import encrypt_runtime_secrets
 from . import service_auth
@@ -51,11 +51,11 @@ class ChatInput(BaseModel):
 
 
 _ADD_PENDING = """
-if redis.call('XLEN',KEYS[1]) >= 10000 then return redis.error_reply('runner queue full') end
+if redis.call('XLEN',KEYS[1]) >= 10000 then return false end
 return redis.call('XADD',KEYS[1],'*','payload',ARGV[1])
 """
 _ADD_COMMAND = """
-if redis.call('XLEN',KEYS[1]) >= 1000 then return redis.error_reply('runner queue full') end
+if redis.call('XLEN',KEYS[1]) >= 1000 then return false end
 return redis.call('XADD',KEYS[1],'*','payload',ARGV[1])
 """
 
@@ -89,9 +89,11 @@ async def submit_run(
 
     ticket, payload = await asyncio.to_thread(prepare)
     try:
-        await transport.eval(_ADD_PENDING, 1, "runs:pending", payload)
+        accepted = await transport.eval(_ADD_PENDING, 1, "runs:pending", payload)
     except Exception as error:
         raise RunDeliveryError(ticket, error) from error
+    if accepted is None:
+        raise RunDeliveryRejected(ticket)
     return ticket
 
 
@@ -99,7 +101,9 @@ async def stop_run(transport: Any, ticket: RunTicket) -> None:
     # StopRun must never cancel a later run of the same session.
     payload = json.dumps({"id": uuid.uuid4().hex, "kind": "StopRun",
                           "payload": {"run_id": ticket.run_id}})
-    await transport.eval(_ADD_COMMAND, 1, f"sess:{{{ticket.session_id}}}:cmd", payload)
+    accepted = await transport.eval(_ADD_COMMAND, 1, f"sess:{{{ticket.session_id}}}:cmd", payload)
+    if accepted is None:
+        raise RunDeliveryRejected(ticket)
 
 
 class RunTimeout(TimeoutError):
