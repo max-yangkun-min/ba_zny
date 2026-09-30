@@ -9,20 +9,21 @@ from typing import Iterator
 
 
 def _open_history_lock(path: Path):
+    import ntsecuritycon
     import pywintypes
     import win32con
     import win32file
     import winerror
 
     directory_flags = (
-        win32con.FILE_FLAG_OPEN_REPARSE_POINT | win32con.FILE_FLAG_BACKUP_SEMANTICS
+        win32file.FILE_FLAG_OPEN_REPARSE_POINT | win32con.FILE_FLAG_BACKUP_SEMANTICS
     )
 
     def open_directory(directory: Path):
         # Deny write/delete sharing while opening descendants: a checked parent
         # must not be renamed or changed into a junction before the leaf opens.
         return win32file.CreateFile(
-            str(directory), win32con.FILE_READ_ATTRIBUTES, win32con.FILE_SHARE_READ,
+            str(directory), ntsecuritycon.FILE_READ_ATTRIBUTES, win32con.FILE_SHARE_READ,
             None, win32con.OPEN_EXISTING, directory_flags, None,
         )
 
@@ -50,7 +51,7 @@ def _open_history_lock(path: Path):
             str(path.with_name(f".{path.name}.lock")),
             win32con.GENERIC_READ | win32con.GENERIC_WRITE,
             win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE | win32con.FILE_SHARE_DELETE,
-            None, win32con.OPEN_ALWAYS, win32con.FILE_FLAG_OPEN_REPARSE_POINT, None,
+            None, win32con.OPEN_ALWAYS, win32file.FILE_FLAG_OPEN_REPARSE_POINT, None,
         )
         try:
             attributes = win32file.GetFileInformationByHandle(handle)[0]

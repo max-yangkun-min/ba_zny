@@ -15,10 +15,9 @@ def win32_api(monkeypatch):
         def __init__(self, code):
             self.winerror = code
 
+    # Match pywin32's module exports; these two flags are not in win32con.
     constants = SimpleNamespace(
-        FILE_FLAG_OPEN_REPARSE_POINT=0x00200000,
         FILE_FLAG_BACKUP_SEMANTICS=0x02000000,
-        FILE_READ_ATTRIBUTES=0x80,
         FILE_SHARE_READ=1, FILE_SHARE_WRITE=2, FILE_SHARE_DELETE=4,
         OPEN_EXISTING=3, OPEN_ALWAYS=4,
         FILE_ATTRIBUTE_REPARSE_POINT=0x400, FILE_ATTRIBUTE_DIRECTORY=0x10,
@@ -58,6 +57,7 @@ def win32_api(monkeypatch):
             raise WindowsError(state.error)
 
     api = SimpleNamespace(
+        FILE_FLAG_OPEN_REPARSE_POINT=0x00200000,
         CreateFile=create_file, CreateDirectory=mkdir,
         GetFileInformationByHandle=attributes,
         GetFileType=lambda _: 1, FILE_TYPE_DISK=1,
@@ -69,6 +69,7 @@ def win32_api(monkeypatch):
     ))
     monkeypatch.setitem(sys.modules, "win32con", constants)
     monkeypatch.setitem(sys.modules, "win32file", api)
+    monkeypatch.setitem(sys.modules, "ntsecuritycon", SimpleNamespace(FILE_READ_ATTRIBUTES=0x80))
     monkeypatch.setitem(sys.modules, "winerror", SimpleNamespace(
         ERROR_FILE_NOT_FOUND=2, ERROR_PATH_NOT_FOUND=3,
         ERROR_ALREADY_EXISTS=183, ERROR_LOCK_VIOLATION=33,

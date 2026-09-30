@@ -27,6 +27,24 @@ PROBE: Path
 
 
 class HistoryGuardInterop(unittest.TestCase):
+    def test_pywin32_file_api_exports(self):
+        import ntsecuritycon
+        import pywintypes
+        import win32con
+        import win32file
+
+        # These constants intentionally come from different pywin32 modules.
+        self.assertEqual(ntsecuritycon.FILE_READ_ATTRIBUTES, 0x80)
+        self.assertEqual(win32file.FILE_FLAG_OPEN_REPARSE_POINT, 0x00200000)
+        self.assertEqual(win32con.FILE_FLAG_BACKUP_SEMANTICS, 0x02000000)
+        self.assertEqual(win32con.LOCKFILE_EXCLUSIVE_LOCK | win32con.LOCKFILE_FAIL_IMMEDIATELY, 3)
+        for name in (
+            "CreateFile", "CreateDirectory", "GetFileInformationByHandle",
+            "GetFileType", "LockFileEx", "UnlockFileEx",
+        ):
+            self.assertTrue(callable(getattr(win32file, name)), name)
+        self.assertEqual((pywintypes.OVERLAPPED().Offset, pywintypes.OVERLAPPED().OffsetHigh), (0, 0))
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="history-guard-")
         self.addCleanup(temporary.cleanup)
