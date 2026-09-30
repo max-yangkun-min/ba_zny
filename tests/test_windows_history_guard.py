@@ -133,8 +133,11 @@ def test_windows_guard_uses_go_byte_range_and_only_lock_conflict_is_busy(monkeyp
             acquire()
         assert caught.value.winerror == error
     lock = win32_api.calls[0]
-    assert lock[:5] == ("lock", handle, 3, 0, 1)
+    # pywin32 omits Win32's reserved parameter: the two integers are low/high.
+    assert lock[:5] == ("lock", handle, 3, 1, 0)
     assert (lock[5].Offset, lock[5].OffsetHigh) == (0, 0)
+    if error is None:
+        assert win32_api.calls[1] == ("unlock", handle, 1, 0, lock[5])
     assert [call[0] for call in win32_api.calls] == (
         ["lock", "unlock", "close"] if error is None else ["lock", "close"]
     )

@@ -75,9 +75,10 @@ def try_history_guard(path: Path) -> Iterator[bool]:
     overlap = pywintypes.OVERLAPPED()  # Offset zero, matching Go's [0, 1) lock.
     try:
         try:
+            # pywin32 takes length low/high; it supplies Win32's reserved=0.
             win32file.LockFileEx(
                 handle, win32con.LOCKFILE_EXCLUSIVE_LOCK | win32con.LOCKFILE_FAIL_IMMEDIATELY,
-                0, 1, overlap,
+                1, 0, overlap,
             )
         except pywintypes.error as exc:
             if exc.winerror != winerror.ERROR_LOCK_VIOLATION:
@@ -87,6 +88,6 @@ def try_history_guard(path: Path) -> Iterator[bool]:
         try:
             yield True
         finally:
-            win32file.UnlockFileEx(handle, 0, 1, overlap)
+            win32file.UnlockFileEx(handle, 1, 0, overlap)
     finally:
         handle.Close()

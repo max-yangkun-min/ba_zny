@@ -90,8 +90,11 @@ class HistoryGuardInterop(unittest.TestCase):
             overlap = pywintypes.OVERLAPPED()
             overlap.Offset = 1
             try:
-                win32file.LockFileEx(other, 3, 0, 1, overlap)
-                win32file.UnlockFileEx(other, 0, 1, overlap)
+                win32file.LockFileEx(
+                    other, win32con.LOCKFILE_EXCLUSIVE_LOCK | win32con.LOCKFILE_FAIL_IMMEDIATELY,
+                    1, 0, overlap,
+                )
+                win32file.UnlockFileEx(other, 1, 0, overlap)
             finally:
                 other.Close()
 
