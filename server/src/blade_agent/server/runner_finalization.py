@@ -148,9 +148,9 @@ async def generate_finalization(engine: Any, job: dict[str, Any]) -> dict[str, A
     result: dict[str, Any] = {"records": [], "data": {}}
     end = job["run_end"]
     user_id, assistant_id = await asyncio.to_thread(_latest_root_exchange_ids, entries)
-    config = LLMRequestConfig(model=end.get("model") or None)
-    llm = await asyncio.to_thread(engine._get_session_llm, sid, config.model)
     if job.get("task") != "memory" and end["status"] == "completed" and user_id and assistant_id:
+        config = LLMRequestConfig(model=end.get("model") or None)
+        llm = await asyncio.to_thread(engine._get_session_llm, sid, config.model)
         conversation = await asyncio.to_thread(
             ContextBuilder(cast(HistoryStore, _Snapshot(entries))).build_llm_context
         )

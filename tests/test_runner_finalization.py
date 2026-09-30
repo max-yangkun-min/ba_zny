@@ -49,6 +49,66 @@ async def test_followup_uses_frozen_daemon_plan_and_source_conversation(monkeypa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status,task,roles", [
+    ("failed", "", ("user", "assistant")),
+    ("interrupted", "", ("user", "assistant")),
+    ("waiting_for_input", "", ("user", "assistant")),
+    ("completed", "", ()),
+    ("completed", "", ("user",)),
+    ("completed", "", ("assistant",)),
+    ("completed", "memory", ("user", "assistant")),
+], ids=["failed", "interrupted", "waiting", "empty", "no-assistant", "no-user", "memory-disabled"])
+async def test_noop_finalization_does_not_resolve_removed_run_model(status, task, roles):
+    source = job(task=task)
+    source["run_end"]["status"] = status
+    source["entries"] = [entry for entry in source["entries"] if entry["message"]["role"] in roles]
+    engine = fixture_engine()
+    def removed_model(*args):
+        raise ValueError("recorded run model is no longer configured")
+    engine._get_session_llm = removed_model
+    assert await finalization.generate_finalization(engine, source) == {"records": [], "data": {}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("age,ready", [(0, False), (20, True)], ids=["deferred", "ready"])
+async def test_memory_resolves_only_its_own_client(age, ready):
+    event_thread = threading.get_ident()
+    calls = []
+    class LLM:
+        async def complete(self, *args, **kwargs):
+            return {"role": "assistant", "content": "no memory needed"}
+    def get_llm(sid, model=None):
+        assert threading.get_ident() != event_thread
+        if model is not None:
+            raise ValueError("recorded run model is no longer configured")
+        calls.append(sid)
+        return LLM()
+    engine = fixture_engine(memory=True)
+    engine._get_session_llm = get_llm
+    if ready:
+        result = await finalization.generate_finalization(engine, job(task="memory", age=age))
+        assert result == {"records": [], "data": {"memory_operations": []}}
+        assert calls == ["s"]
+    else:
+        with pytest.raises(finalization.MemoryReviewNotReady, match="idle_window"):
+            await finalization.generate_finalization(engine, job(task="memory", age=age))
+        assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_completed_followup_still_requires_recorded_run_model():
+    event_thread = threading.get_ident()
+    def get_llm(sid, model):
+        assert threading.get_ident() != event_thread
+        assert (sid, model) == ("s", "model")
+        raise ValueError("recorded run model is no longer configured")
+    engine = fixture_engine()
+    engine._get_session_llm = get_llm
+    with pytest.raises(ValueError, match="no longer configured"):
+        await finalization.generate_finalization(engine, job())
+
+
+@pytest.mark.asyncio
 async def test_followup_does_not_wait_for_memory_idle_window(monkeypatch):
     async def followup(*args, **kwargs):
         return {"recaption": "完成"}

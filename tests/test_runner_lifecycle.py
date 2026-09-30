@@ -149,6 +149,22 @@ async def test_daemon_preparation_and_io_leave_event_loop(tmp_path, monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_schema_timeout_does_not_prepare_on_http_worker(tmp_path, monkeypatch):
+    from functools import partial
+    from blade_agent.host.worker_roles import prepare_once
+    monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "0")
+    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon")
+    # Exercise the real timeout callback without sleeping or changing the
+    # general prepare_once fallback used for other shared resources.
+    monkeypatch.setattr(lifecycle, "prepare_once", partial(prepare_once, wait_seconds=0))
+    calls = []
+    with pytest.raises(RuntimeError, match="daemon"):
+        await lifecycle.prepare_runner_schema(tmp_path, lambda: calls.append("schema"))
+    assert calls == []
+    assert not (tmp_path / ".blade" / "ready-runner-event-schema-v1.json").exists()
+
+
+@pytest.mark.asyncio
 async def test_waiter_registered_before_r3_delivery(lifecycle_db, monkeypatch):
     async def submit(engine, transport, **kwargs):
         def check():
