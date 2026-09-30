@@ -211,6 +211,14 @@ class JsonlHistoryStore(HistoryStore):
             exists = False
         else:
             exists = True
+        try:
+            history_text = history_bytes.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            if exc.reason != "unexpected end of data":
+                raise
+            # An unlocked read can stop in a writer's final UTF-8 character.
+            # Decode only complete lines; corruption before the tail still fails.
+            history_text = history_bytes[:history_bytes.rfind(b"\n") + 1].decode("utf-8")
         self._raw_entries = []
         self._annotations = []
         self._by_id = {}
@@ -218,7 +226,7 @@ class JsonlHistoryStore(HistoryStore):
         self._active_branch = None
         self._deprecated_ids = set()
         for line_number, line in enumerate(
-            history_bytes.decode("utf-8").splitlines(),
+            history_text.splitlines(),
             start=1,
         ):
             line = line.strip()

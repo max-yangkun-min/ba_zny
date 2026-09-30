@@ -86,6 +86,69 @@ def test_guard_is_nonblocking_and_readers_do_not_take_it(tmp_path):
         assert third
 
 
+@pytest.mark.parametrize(
+    ("text", "byte_count"),
+    [("中文", 1), ("中文", 2), ("😀", 1), ("😀", 2), ("😀", 3)],
+    ids=["chinese-1", "chinese-2", "emoji-1", "emoji-2", "emoji-3"],
+)
+def test_reader_ignores_incomplete_utf8_append_until_complete(tmp_path, text, byte_count):
+    path = _seed(tmp_path)
+    entry = {"kind": "message", "id": "after", "parent_id": "before", "message": {
+        "role": "assistant", "content": text,
+    }}
+    appended = (json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8")
+    split_at = appended.index(text.encode("utf-8")) + byte_count
+
+    with try_history_guard(path) as acquired:
+        assert acquired
+        with path.open("ab") as writer:
+            writer.write(appended[:split_at])
+        partial = path.read_bytes()
+
+        store = JsonlHistoryStore(tmp_path / "s")
+        assert store.active_branch == "before"
+        assert [entry["id"] for entry in store.entries()] == ["before"]
+        assert path.read_bytes() == partial
+
+        with path.open("ab") as writer:
+            writer.write(appended[split_at:])
+        complete = path.read_bytes()
+        assert store.load()
+        assert store.active_branch == "after"
+        assert store.entries()[-1]["message"]["content"] == text
+        assert path.read_bytes() == complete
+
+
+def test_reader_keeps_complete_utf8_json_without_final_newline(tmp_path):
+    path = _seed(tmp_path)
+    entry = {"kind": "message", "id": "after", "parent_id": "before", "message": {
+        "role": "assistant", "content": "中文😀",
+    }}
+    with path.open("ab") as writer:
+        writer.write(json.dumps(entry, ensure_ascii=False).encode("utf-8"))
+    original = path.read_bytes()
+
+    store = JsonlHistoryStore(tmp_path / "s")
+    assert store.active_branch == "after"
+    assert store.entries()[-1]["message"]["content"] == "中文😀"
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    "corruption", [b"\xe4\n", b"\xff", b"\xff\n\xe4"],
+    ids=["incomplete-character-in-complete-line", "invalid-tail-byte", "invalid-before-tail"],
+)
+def test_reader_still_rejects_corrupt_utf8(tmp_path, corruption):
+    path = _seed(tmp_path)
+    with path.open("ab") as writer:
+        writer.write(corruption)
+    original = path.read_bytes()
+
+    with pytest.raises(UnicodeDecodeError):
+        JsonlHistoryStore(tmp_path / "s")
+    assert path.read_bytes() == original
+
+
 def test_guard_rejects_symlink_directory_and_lock(tmp_path):
     outside = tmp_path / "outside"
     outside.mkdir()
