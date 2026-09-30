@@ -79,3 +79,24 @@ async def test_existing_memory_manager_stages_writes_and_queries_off_loop():
     op = result["data"]["memory_operations"][0]
     assert op["action"] == "replace" and op["target_memory_id"] == 10
     assert op["source_session"] == "s" and op["content"] == "新经验"
+
+
+@pytest.mark.asyncio
+async def test_memory_search_sees_earlier_staged_write():
+    def call(name, args):
+        return {"id": name, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
+    responses = iter([
+        {"role": "assistant", "tool_calls": [call("write_memory", {"scope": "user", "owner": "u", "content": "初稿"})]},
+        {"role": "assistant", "tool_calls": [call("search_memory", {"scope": "user", "owner": "u", "query": "初稿"})]},
+        {"role": "assistant", "tool_calls": [call("write_memory", {"scope": "user", "owner": "u", "action": "replace", "target_memory_id": -1, "content": "修订经验"})]},
+        {"role": "assistant", "tool_calls": [call("finish", {"reason": "done"})]},
+    ])
+    class LLM:
+        async def complete(self, *args, **kwargs):
+            return next(responses)
+    engine = fixture_engine(memory=True, llm=LLM())
+    engine._memory_store.list_page = lambda *args, **kwargs: ([], 0)
+    result = await finalization.generate_finalization(engine, job(task="memory", age=20))
+    ops = result["data"]["memory_operations"]
+    assert len(ops) == 2 and ops[1]["target_memory_id"] == -1
+    assert ops[1]["content"] == "修订经验"

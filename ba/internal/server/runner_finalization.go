@@ -19,6 +19,29 @@ import (
 // persisted in SQL. Nothing calls this constructor from production yet.
 func NewRunnerConsumer(db *sql.DB, workspace string, postgres bool) consumer.Consumer {
 	c := consumer.Consumer{DB: db, Workspace: workspace, Postgres: postgres}
+	c.ApplyTx = func(ctx context.Context, tx *sql.Tx, sid string, entry sessions.Entry) error {
+		if entry.Kind != "rewind_marker" && entry.Kind != "run_end" {
+			return nil
+		}
+		history, err := sessions.ReadRootMetadataAt(workspace, sid)
+		if err != nil {
+			return err
+		}
+		var prefix []sessions.Entry
+		for _, e := range history.Entries {
+			if e.LogSeq > entry.LogSeq {
+				break
+			}
+			prefix = append(prefix, e)
+		}
+		status := "created"
+		if control := sessions.ActiveBusinessRun(sessions.HistoryFromEntries(prefix)); control != nil {
+			status = sessions.BusinessRunStatus(*control)
+		}
+		// Only correct the physical tail when it belongs to an abandoned branch.
+		_, err = tx.ExecContext(ctx, `UPDATE sessions SET status=`+sqlBind(postgres, 1)+`,feedback_eligible_entry_id=NULL WHERE id=`+sqlBind(postgres, 2)+` AND status<>`+sqlBind(postgres, 3), status, sid, status)
+		return err
+	}
 	c.RebuildTx = func(ctx context.Context, tx *sql.Tx, sid string, h sessions.History) error {
 		status := "created"
 		if control := sessions.ActiveBusinessRun(h); control != nil {
@@ -81,7 +104,7 @@ func NewRunnerFinalizer(c consumer.Consumer, writes runner.HistoryWrites, genera
 			return consumer.FinalizationResult{}, nil
 		}
 		if job.Task == "memory" {
-			history, err := sessions.ReadRootHistoryAt(c.Workspace, job.SessionID)
+			history, err := sessions.ReadRootMetadataAt(c.Workspace, job.SessionID)
 			if err != nil {
 				return consumer.FinalizationResult{}, err
 			}
@@ -111,6 +134,10 @@ func NewRunnerFinalizer(c consumer.Consumer, writes runner.HistoryWrites, genera
 			if pending {
 				return consumer.FinalizationResult{}, ErrMemoryNotReady
 			}
+		}
+		job.Entries = append([]sessions.Entry(nil), job.Entries...)
+		if err := sessions.MaterializeRootEntriesAt(c.Workspace, job.SessionID, job.Entries); err != nil {
+			return consumer.FinalizationResult{}, err
 		}
 		return generate(ctx, job)
 	}
@@ -174,7 +201,15 @@ func NewRunnerFinalizer(c consumer.Consumer, writes runner.HistoryWrites, genera
 				return err
 			}
 		}
-		for _, op := range data.MemoryOperations {
+		temporaryIDs := map[int64]int64{}
+		for index, op := range data.MemoryOperations {
+			if op.TargetMemoryID != nil && *op.TargetMemoryID < 0 {
+				id, ok := temporaryIDs[*op.TargetMemoryID]
+				if !ok {
+					return errors.New("staged memory target does not exist")
+				}
+				op.TargetMemoryID = &id
+			}
 			if op.SourceSession != job.SessionID {
 				return errors.New("memory source does not match finalization")
 			}
@@ -203,6 +238,7 @@ func NewRunnerFinalizer(c consumer.Consumer, writes runner.HistoryWrites, genera
 			if err != nil {
 				return err
 			}
+			temporaryIDs[-int64(index+1)] = id
 			if op.Action == "replace" && op.TargetMemoryID != nil {
 				if _, err = tx.ExecContext(ctx, `UPDATE memories SET disabled=`+b(1)+`,superseded_by=`+b(2)+`,updated_at=`+b(3)+` WHERE id=`+b(4)+` AND scope=`+b(5)+` AND owner=`+b(6), true, id, now, *op.TargetMemoryID, op.Scope, op.Owner); err != nil {
 					return err
@@ -223,7 +259,7 @@ func NewRunnerFinalizer(c consumer.Consumer, writes runner.HistoryWrites, genera
 }
 
 func finalizationSource(c consumer.Consumer, job consumer.Finalization) (bool, string, error) {
-	h, err := sessions.ReadRootHistoryAt(c.Workspace, job.SessionID)
+	h, err := sessions.ReadRootMetadataAt(c.Workspace, job.SessionID)
 	if err != nil {
 		return false, "", err
 	}

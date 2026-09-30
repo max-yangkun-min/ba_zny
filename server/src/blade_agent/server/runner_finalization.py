@@ -90,7 +90,7 @@ class _MemoryQueryLLM:
                 )
             except Exception as error:
                 payload = {"ok": False, "error": str(error)}
-            self.manager.searches[json.dumps(params, sort_keys=True)] = payload
+            self.manager.searches[json.dumps(params, sort_keys=True)] = self.manager.overlay(payload, params)
         return response
 
 
@@ -98,6 +98,35 @@ class _MemoryManager(MemoryManagerAgent):
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self.searches: dict[str, dict[str, Any]] = {}
+        self.staged = kwargs["service"]
+
+    def overlay(self, payload: dict[str, Any], params: dict[str, Any]) -> dict[str, Any]:
+        if not payload.get("ok"):
+            return payload
+        # A later search in the same manager run sees its earlier staged writes,
+        # just as it would after the existing service committed those writes.
+        items = {item["memory_id"]: item for item in payload.get("items", ())}
+        for index, op in enumerate(self.staged.operations, 1):
+            if op["action"] == "replace":
+                if params.get("include_disabled") and op["target_memory_id"] in items:
+                    items[op["target_memory_id"]] = {**items[op["target_memory_id"]], "disabled": True}
+                else:
+                    items.pop(op["target_memory_id"], None)
+            record_type = "skill_comment" if op["action"] == "skill_comment" else "memory"
+            scope = "skill_comment" if record_type == "skill_comment" else op["scope"]
+            owner = op.get("skill_name") if record_type == "skill_comment" else op["owner"]
+            if (record_type, scope, owner) == ((params.get("record_type") or "memory"), params.get("scope"), params.get("owner")):
+                items = {-index: {"memory_id": -index, "record_type": record_type,
+                                 "scope": scope, "owner": owner, "topic": op.get("topic"),
+                                 "content": op["content"], "disabled": False}, **items}
+        candidates = list(items.values())
+        query, topic = str(params.get("query") or "").lower(), params.get("topic")
+        matching = [item for item in candidates if (not query or query in item["content"].lower())
+                    and (not topic or topic == item.get("topic"))]
+        # Reuse the existing search's broad fallback when no exact match remains.
+        payload = dict(payload)
+        payload["items"] = (matching or candidates)[:int(params.get("limit") or 8)]
+        return payload
 
     def _search(self, args: dict[str, Any], context: MemoryManagerContext,
                 candidate_ids: set[int]) -> dict[str, Any]:
@@ -166,10 +195,15 @@ async def generate_finalization(engine: Any, job: dict[str, Any]) -> dict[str, A
         result["next_task"] = "memory"
         return result
     pending = {"messages": messages, "last_user_message_at": end.get("timestamp"),
-               "force_review": has_explicit_memory_request(messages)}
+               "force_review": has_explicit_memory_request([
+                   _memory_visible_message(entry["message"]) for entry in entries
+                   if isinstance(entry.get("message"), dict)
+                   and entry.get("log_seq", 0) > job.get("run_start_log_seq", 0)
+               ])}
     decision = should_start_memory_review(pending)
     if not decision.should_review:
         raise MemoryReviewNotReady(decision.reason)
+    llm = await asyncio.to_thread(engine._get_session_llm, sid)
     if engine._memory_service is not None:
         context = MemoryManagerContext(
             session_id=sid, user_id=session.user_id,

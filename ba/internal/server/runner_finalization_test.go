@@ -232,3 +232,61 @@ func TestPostgresRunnerFinalizationAtomicEffects(t *testing.T) {
 		t.Fatalf("generated=%d", generated)
 	}
 }
+
+func TestRunnerMemoryReplacementResolvesStagedIDs(t *testing.T) {
+	c, writes := finalizationFixture(t)
+	ctx := context.Background()
+	appendFinalizationRun(t, c, "r1", true)
+	if err := c.Consume(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	f := NewRunnerFinalizer(c, writes, func(context.Context, consumer.Finalization) (consumer.FinalizationResult, error) {
+		return consumer.FinalizationResult{Data: json.RawMessage(`{"memory_operations":[{"action":"add","type":"experience","content":"初稿","source_session":"s1","user_id":"u","scope":"user","owner":"u"},{"action":"replace","target_memory_id":-1,"type":"experience","content":"修订经验","source_session":"s1","user_id":"u","scope":"user","owner":"u"}]}`)}, nil
+	})
+	if err := f.Process(ctx, "s1", "r1"); err != nil {
+		t.Fatal(err)
+	}
+	var active int
+	var content string
+	if err := c.DB.QueryRow(`SELECT COUNT(*) FROM memories WHERE NOT disabled`).Scan(&active); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.DB.QueryRow(`SELECT content FROM memories WHERE NOT disabled`).Scan(&content); err != nil {
+		t.Fatal(err)
+	}
+	if active != 1 || content != "修订经验" {
+		t.Fatalf("active=%d content=%s", active, content)
+	}
+}
+
+func TestRunnerEndAfterRewindKeepsSelectedBranchState(t *testing.T) {
+	c, _ := finalizationFixture(t)
+	ctx := context.Background()
+	w, err := sessions.OpenWriter(c.Workspace, "s1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start1, _ := sessions.RunStartEntry("r1", json.RawMessage(`{"branch_tip":""}`))
+	end1, _ := sessions.RunEndEntry("r1", sessions.RunOutcome{Status: "waiting_for_input"})
+	start2, _ := sessions.RunStartEntry("r2", json.RawMessage(`{"branch_tip":"old"}`))
+	end2, _ := sessions.RunEndEntry("r2", sessions.RunOutcome{Status: "completed"})
+	for _, e := range []sessions.Entry{start1, {Kind: "message", ID: "old", Message: json.RawMessage(`{"role":"assistant","content":"question"}`)}, end1, start2, {Kind: "message", ID: "abandoned", ParentID: "old", Message: json.RawMessage(`{"role":"assistant","content":"abandoned"}`)}, {Kind: "rewind_marker", TargetID: "old"}, end2} {
+		if _, err = w.Append(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.Close()
+	if err = c.Consume(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	var status, rid string
+	if err = c.DB.QueryRow(`SELECT status FROM sessions`).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if err = c.DB.QueryRow(`SELECT run_id FROM session_pending_finalization`).Scan(&rid); err != nil {
+		t.Fatal(err)
+	}
+	if status != "waiting_for_input" || rid != "r1" {
+		t.Fatalf("status=%s finalization=%s", status, rid)
+	}
+}
