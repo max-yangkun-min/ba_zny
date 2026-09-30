@@ -115,7 +115,7 @@ func normalizeMessage(original map[string]any, options MessageOptions) (map[stri
 				}
 				continue
 			}
-			if typeName != "image_url" || options.ResolveImageURL == nil {
+			if typeName != "image_url" {
 				clean = append(clean, part)
 				continue
 			}
@@ -125,15 +125,19 @@ func normalizeMessage(original map[string]any, options MessageOptions) (map[stri
 				continue
 			}
 			url, _ := image["url"].(string)
-			resolved, err := options.ResolveImageURL(url)
-			if err != nil {
-				return nil, err
+			if options.ResolveImageURL != nil {
+				resolved, err := options.ResolveImageURL(url)
+				if err != nil {
+					return nil, err
+				}
+				url = resolved
 			}
-			copyImage := make(map[string]any, len(image))
-			for key, value := range image {
-				copyImage[key] = value
+			// Match ImageAssetStore.materialize: display metadata belongs to
+			// history. Strict providers accept only URL and optional detail.
+			copyImage := map[string]any{"url": url}
+			if detail, present := image["detail"]; present {
+				copyImage["detail"] = detail
 			}
-			copyImage["url"] = resolved
 			clean = append(clean, map[string]any{"type": "image_url", "image_url": copyImage})
 		}
 		if len(clean) == 0 {

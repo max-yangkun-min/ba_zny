@@ -1,6 +1,10 @@
 package llm
 
 import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -47,5 +51,53 @@ func TestNormalizeMessagesCleansImagesAndRepairsToolCalls(t *testing.T) {
 	parts = withVision[0].(map[string]any)["content"].([]any)
 	if len(parts) != 2 || parts[1].(map[string]any)["image_url"].(map[string]any)["url"] != "data:image/png;base64,abc" {
 		t.Fatalf("vision image not resolved: %+v", parts)
+	}
+}
+
+func TestNormalizeImagesKeepsOnlyProviderFieldsWithoutMutatingHistory(t *testing.T) {
+	for _, resolve := range []bool{false, true} {
+		for _, url := range []string{"data:image/png;base64,AAA", "https://images.example.test/one.png", "/api/sessions/s1/media/one"} {
+			t.Run(fmt.Sprintf("resolve=%v/%s", resolve, url), func(t *testing.T) {
+				image := map[string]any{"url": url, "detail": "high", "source_path": "report.png", "width": 640, "height": 480}
+				history := []any{map[string]any{"role": "user", "content": []any{map[string]any{"type": "image_url", "image_url": image, "display": "history only"}}}}
+				before, _ := json.Marshal(history)
+				options := MessageOptions{SupportsVision: true}
+				expectedURL := url
+				if resolve {
+					expectedURL = "data:image/png;base64,RESOLVED"
+					options.ResolveImageURL = func(got string) (string, error) {
+						if got != url {
+							t.Fatalf("url=%s", got)
+						}
+						return expectedURL, nil
+					}
+				}
+				prepared, err := NormalizeMessages(history, options)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := []any{map[string]any{"role": "user", "content": []any{map[string]any{"type": "image_url", "image_url": map[string]any{"url": expectedURL, "detail": "high"}}}}}
+				if !reflect.DeepEqual(prepared, want) {
+					t.Fatalf("provider=%+v", prepared)
+				}
+				// The provider and history must not alias either level of the image part.
+				part := prepared[0].(map[string]any)["content"].([]any)[0].(map[string]any)
+				part["image_url"].(map[string]any)["detail"] = "low"
+				after, _ := json.Marshal(history)
+				if !bytes.Equal(before, after) {
+					t.Fatalf("history changed: %s -> %s", before, after)
+				}
+			})
+		}
+	}
+	for _, detail := range []map[string]any{{"url": "https://images.example.test/plain.png"}, {"url": "https://images.example.test/plain.png", "detail": nil}} {
+		history := []any{map[string]any{"role": "user", "content": []any{map[string]any{"type": "image_url", "image_url": detail}}}}
+		prepared, err := NormalizeMessages(history, MessageOptions{SupportsVision: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(prepared, history) {
+			t.Fatalf("optional detail presence changed: %+v", prepared)
+		}
 	}
 }
