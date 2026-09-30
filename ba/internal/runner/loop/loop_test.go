@@ -1306,3 +1306,72 @@ func TestToolDetachedAnnotationDoesNotAdvanceBranch(t *testing.T) {
 		t.Fatalf("filter listed %d times: %#v", filters, history.Entries)
 	}
 }
+
+type doneModel struct{}
+
+func (doneModel) Complete(context.Context, llm.Request, func(llm.DeltaEvent)) (llm.Message, error) {
+	return llm.Message{Role: "assistant", Content: "done"}, nil
+}
+
+// GetRunSpec reads the tip before StartClaim drains queued writes. Without an
+// explicit tip from the caller, new records must follow the drained tip.
+func TestRunUsesBranchTipAfterDrainingQueuedWrites(t *testing.T) {
+	ctx := context.Background()
+	server := miniredis.RunT(t)
+	queue := runner.Redis{Client: redis.NewClient(&redis.Options{Addr: server.Addr()})}
+	defer queue.Client.Close()
+	if err := queue.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	workspace := t.TempDir()
+	for _, path := range []string{filepath.Join(workspace, "s1", ".blade", "history"), filepath.Join(workspace, "s1", "workspace")} {
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writer, err := sessions.OpenWriter(workspace, "s1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Append(ctx, sessions.Entry{ID: "m1", Kind: "message", Message: json.RawMessage(`{"role":"user","content":"old"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	tip := "m1"
+	payload, _ := json.Marshal(runner.HistoryWrite{BranchTip: &tip, Record: sessions.Entry{ID: "m2", Kind: "message",
+		Message: json.RawMessage(`{"role":"assistant","content":"queued"}`)}})
+	if _, err := queue.SendCommand(ctx, "s1", runner.Command{ID: "cmd-1", Kind: "AppendRecord", Payload: payload}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := queue.SubmitRun(ctx, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "run-1", Kind: "start"}); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := queue.ClaimNew(ctx, "runner-1", 1)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("claims=%v err=%v", claims, err)
+	}
+	engine := Engine{Redis: queue, Server: fakeServer{spec: serverapi.RunSpec{
+		SessionID: "s1", UserID: "alice", Message: json.RawMessage(`"hello"`), BranchTip: "m1",
+		Provider: serverapi.Provider{Model: "model"}, Raw: json.RawMessage(`{"session_id":"s1","user_id":"alice"}`), MaxTurns: 2,
+	}}, Model: doneModel{}, NewTools: func(context.Context, serverapi.RunSpec, serverapi.Credential, map[string]string) (Tool, error) {
+		return changeTool{}, nil
+	}, Workspace: workspace, RunnerID: "runner-1", UserLimit: 1}
+	if err := engine.Run(ctx, claims[0]); err != nil {
+		t.Fatal(err)
+	}
+	history, err := sessions.ReadRootHistoryAt(workspace, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range history.Entries {
+		if entry.Kind == "message" && strings.Contains(string(entry.Message), `"done"`) {
+			if entry.ParentID != "m2" {
+				t.Fatalf("new record parent=%q, want m2", entry.ParentID)
+			}
+			return
+		}
+	}
+	t.Fatal("missing new assistant record")
+}

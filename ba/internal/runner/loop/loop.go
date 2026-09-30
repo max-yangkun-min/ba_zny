@@ -502,9 +502,11 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		}
 		return err
 	}
-	if claim.Request.NotificationID != "" {
-		// StartClaim appends the completion after GetRunSpec. Its frozen branch
-		// tip therefore predates this input; use the freshly read log tip.
+	explicitTip := claim.Request.Input != nil && claim.Request.Input.BranchTip != ""
+	if claim.Request.NotificationID != "" || (!resuming && !childContinuation && !explicitTip) {
+		// GetRunSpec froze the tip before StartClaim drained queued writes or
+		// appended a background completion. Without an explicit tip from the
+		// caller, the freshly read log tip is the active branch.
 		spec.BranchTip = history.ActiveBranch
 	}
 	if spec.BranchTip != "" {
@@ -826,7 +828,8 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			return err
 		}
 		runStatus = outcome.Status
-		if !compactedThisRun {
+		// After a rewind, compacting the old tip would reactivate the abandoned branch.
+		if !compactedThisRun && !handle.Rewound() {
 			if _, err := compact(branchTip, "auto"); err != nil && !errors.Is(err, compaction.ErrSkipped) && e.Logger != nil {
 				e.Logger.Warn("automatic compaction failed", "session_id", lookup.SessionID, "error_type", fmt.Sprintf("%T", err))
 			}
