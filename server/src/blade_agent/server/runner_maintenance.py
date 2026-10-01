@@ -82,7 +82,14 @@ async def session_maintenance(payload: dict[str, Any], request: Request) -> dict
             await asyncio.to_thread(reset_skills)
             return {}
         if operation == "checkpoint":
-            return await engine._prepare_checkpoint_owned(sid, payload)
+            try:
+                return await engine._prepare_checkpoint_owned(sid, payload)
+            except ValueError as error:
+                # Match the public checkout contract for an unknown node or
+                # invalid position; this is not a writer ownership conflict.
+                raise HTTPException(400, str(error)) from error
+            except RuntimeError as error:
+                raise HTTPException(500, str(error)) from error
         if operation == "purge":
             # Only metadata for an already deleted session may be purged. The
             # Go writer deletes history; Python never removes its lock inode.

@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/consumer"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
 // RegisterRunnerHistoryHandlers registers complete operations. A writer never
@@ -106,6 +108,13 @@ func RegisterRunnerHistoryHandlers(mux *http.ServeMux, writes runner.HistoryWrit
 			}
 			var sid string
 			_ = json.Unmarshal(request["session_id"], &sid)
+			writeError := func(err error) {
+				if operation == "checkpoint" {
+					writeRunnerCheckpointError(w, sid, err)
+					return
+				}
+				writeRunnerError(w, err)
+			}
 			var writer *sessions.Writer
 			var err error
 			if operation == "purge" {
@@ -124,7 +133,7 @@ func RegisterRunnerHistoryHandlers(mux *http.ServeMux, writes runner.HistoryWrit
 				writer, err = openRunnerMaintenanceWriter(r.Context(), writes, sid, operation == "checkpoint" || operation == "delete")
 			}
 			if err != nil {
-				writeRunnerError(w, err)
+				writeError(err)
 				return
 			}
 			defer writer.Close()
@@ -141,7 +150,7 @@ func RegisterRunnerHistoryHandlers(mux *http.ServeMux, writes runner.HistoryWrit
 				return
 			}
 			if err = query.SessionMaintenance(context.WithoutCancel(r.Context()), request, &result); err != nil {
-				writeRunnerError(w, err)
+				writeError(err)
 				return
 			}
 			switch operation {
@@ -175,7 +184,7 @@ func RegisterRunnerHistoryHandlers(mux *http.ServeMux, writes runner.HistoryWrit
 				err = c.Consume(context.WithoutCancel(r.Context()), sid)
 			}
 			if err != nil {
-				writeRunnerError(w, err)
+				writeError(err)
 				return
 			}
 			if result.Result != nil {
@@ -186,6 +195,26 @@ func RegisterRunnerHistoryHandlers(mux *http.ServeMux, writes runner.HistoryWrit
 		})
 	}
 
+}
+
+func writeRunnerCheckpointError(w http.ResponseWriter, sessionID string, err error) {
+	// Keep the cause in server diagnostics. An unclassified callback/storage
+	// failure is not an invalid user checkpoint and must not become HTTP 400.
+	log.Printf("runner checkpoint failed for session %q: %v", sessionID, err)
+	status := http.StatusInternalServerError
+	var upstream *serverapi.StatusError
+	if errors.As(err, &upstream) {
+		switch upstream.Code {
+		case 400, 404, 409, 422, 503, 504:
+			status = upstream.Code
+		}
+	}
+	if errors.Is(err, sessions.ErrHistoryBusy) {
+		status = http.StatusConflict
+	} else if errors.Is(err, context.DeadlineExceeded) {
+		status = http.StatusGatewayTimeout
+	}
+	writeHistoryJSON(w, status, map[string]any{"error": err.Error()})
 }
 
 func decodeRunnerRequest(w http.ResponseWriter, r *http.Request, target any) bool {

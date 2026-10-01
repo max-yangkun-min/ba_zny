@@ -7,6 +7,8 @@ import json
 import uuid
 from typing import Any
 
+import httpx
+
 from blade_agent.host._engine_helpers import extract_message_text
 from blade_agent.host.runner_port import RunnerRequest, RunResult, RunState, RunTicket, RunDeliveryRejected, UNSET
 
@@ -111,7 +113,26 @@ class RunnerAdapter:
             raise RunDeliveryRejected(ticket)
 
     async def maintain_session(self, session_id: str, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
-        return await self.client.request("history/" + operation, {"session_id": session_id, **payload}, timeout=None)
+        try:
+            return await self.client.request("history/" + operation, {"session_id": session_id, **payload}, timeout=None)
+        except httpx.HTTPStatusError as error:
+            if operation != "checkpoint":
+                raise
+            from fastapi import HTTPException
+            # Internal responses can contain paths, SQL errors or callback
+            # details. Preserve the status, but expose only these public reasons.
+            reasons = {
+                400: "回溯位置不存在或参数无效",
+                404: "找不到会话或回溯位置",
+                409: "会话正在执行其他操作，请稍后重试",
+                422: "回溯参数无效",
+                503: "回溯服务暂时不可用，请稍后重试",
+                504: "回溯操作超时，请刷新会话后重试",
+            }
+            status = error.response.status_code
+            if status not in reasons:
+                status = 500
+            raise HTTPException(status, reasons.get(status, "回溯操作失败，请刷新会话后重试")) from error
 
     async def observe_compaction(self, ticket: RunTicket) -> dict[str, Any]:
         return await observe_compaction_end(ticket, self.history_path(ticket.session_id))
