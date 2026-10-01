@@ -17,3 +17,5 @@ box 的真实公开 trigger 在 `SessionManager.create_session` 写 Go 历史时
 验证覆盖实际独立 Engine → run-spec、无缓存 binding、非法/缺失标记及软链接、错误容器标签/名字/挂载拒绝、并发重复收尾和取消等待；另以 daemon 生产 TCP handler（内存连接）执行真实 Bash 写入 Unicode YAML，明确不等于 Docker 或部署端到端验收。旧 HEAD 的同一回归失败，新实现通过。
 
 范围限制：原有启动清理在冷 Engine 上删除历史会话时，不会主动重建 provider 清理临时目录/容器；它仍依赖已有孤儿清理。这个既有启动恢复问题本次不扩展处理。
+
+同一回归又验证出 BgBash 的路径契约：临时 provider 实际挂载 `<批次>/.agent/bg_tasks` 到 `/var/blade/bg`，但旧 RunSpec 使用普通用户 Home 的 bg_logs 路径。正式 run-spec 现在在取得选中 provider 的 binding 后，直接取其已有 background host/container root；没有另设运营特例路径。实际容器构造参数验证临时、普通持久和 Home volume 三种布局，真实生产后台 wrapper 写入 YAML、日志和 result.json 后由 BgStore 读取成功。测试用宿主路径重现挂载映射，不冒充真实 Docker 验收。

@@ -536,7 +536,14 @@ async def get_run_spec(
         # Neither endpoint nor container identity comes from the run payload.
         runtime = await asyncio.to_thread(engine._execution_runtime.runtime_for_session, lookup.session_id)
         binding = await runtime.sandbox.provider.get_runner_binding()
-        spec.update(sandbox_address=binding.sandbox_address, container_id=binding.container_id)
+        def background_paths() -> tuple[str, str]:
+            provider = runtime.sandbox.provider
+            return str(provider.background_host_root()), provider._background_container_root()
+        bg_host_root, bg_container_root = await asyncio.to_thread(background_paths)
+        spec.update(
+            sandbox_address=binding.sandbox_address, container_id=binding.container_id,
+            bg_host_root=bg_host_root, bg_container_root=bg_container_root,
+        )
     return spec
 
 

@@ -129,13 +129,18 @@ async def test_platform_registry_scope_is_concurrent_and_does_not_leak(monkeypat
 @pytest.mark.asyncio
 async def test_run_spec_uses_live_binding_and_leaves_daemon_native_unchanged(monkeypatch):
     bindings = [SandboxExecutionBinding("127.0.0.1:10001", "container-a"), SandboxExecutionBinding("127.0.0.1:10002", "container-b")]
-    provider = SimpleNamespace(get_runner_binding=AsyncMock(side_effect=bindings))
+    provider = SimpleNamespace(
+        get_runner_binding=AsyncMock(side_effect=bindings),
+        background_host_root=lambda: Path("/host/bg"),
+        _background_container_root=lambda: "/sandbox/bg",
+    )
     engine = SimpleNamespace(get_session=lambda _: SimpleNamespace(user_id="alice"), _pre_chat_resource_sync=AsyncMock(), _execution_runtime=SimpleNamespace(runtime_for_session=lambda _: SimpleNamespace(sandbox=SimpleNamespace(provider=provider))))
     monkeypatch.setattr(internal_runner, "_run_spec", lambda *_: {"runtime_type": "sandbox"})
     lookup = internal_runner.RunLookup(session_id="s1", user_id="alice")
     for binding in bindings:
         assert await internal_runner.get_run_spec(lookup, None, engine) == {
-            "runtime_type": "sandbox", "sandbox_address": binding.sandbox_address, "container_id": binding.container_id}
+            "runtime_type": "sandbox", "sandbox_address": binding.sandbox_address, "container_id": binding.container_id,
+            "bg_host_root": "/host/bg", "bg_container_root": "/sandbox/bg"}
     for runtime_type in ("daemon", "native"):
         monkeypatch.setattr(internal_runner, "_run_spec", lambda *_: {"runtime_type": runtime_type, "daemon_id": "device"})
         assert await internal_runner.get_run_spec(lookup, None, engine) == {"runtime_type": runtime_type, "daemon_id": "device"}
