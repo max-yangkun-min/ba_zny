@@ -669,9 +669,12 @@ async def stop_session(
     if not await _is_native_session(session_id):
         adapter = get_runner_adapter()
         state = await adapter.state(session_id)
-        if state.running and state.ticket is not None:
+        ticket = state.ticket if state.running else None
+        if state.maintenance_run_id:
+            ticket = RunTicket(session_id, state.maintenance_run_id)
+        if ticket is not None:
             request_task_session_stop(session_id)
-            await adapter.stop(state.ticket)
+            await adapter.stop(ticket)
             return {"status": "stopping", "message": "Stop request accepted"}
         if verified_queued_cancelled:
             return {

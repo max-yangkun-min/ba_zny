@@ -84,7 +84,7 @@ async def test_run_manual_compaction_happy_path_returns_compaction_result(tmp_pa
 @pytest.mark.asyncio
 async def test_run_manual_compaction_can_trigger_without_waiting(tmp_path):
     engine, port = _manual_engine(tmp_path)
-    assert await engine.run_manual_compaction("s1", wait=False) == {"status": "accepted"}
+    assert await engine.run_manual_compaction("s1", wait=False) == {"status": "accepted", "run_id": port.submit.return_value.run_id}
     request = port.submit.await_args.args[0]
     assert request.input["start_reason"] == "manual-compaction" and request.input["message"] is None
     port.observe_compaction.assert_not_awaited()
@@ -227,3 +227,33 @@ async def test_runner_state_exposes_real_lock_without_changing_business_status()
         "^Test(S1RunnerStateReportsOwnedPreparationWithoutMutatingHistory|ManualCompactionStateKeepsBusinessStatusAndSeparateTicket)$",
         package="./internal/server",
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("reason", "status"), [("busy", 409), ("invalid_request", 500)])
+async def test_public_rest_manual_admission_rejection_keeps_conflict(tmp_path, monkeypatch, reason, status):
+    import httpx
+    from fastapi import FastAPI
+
+    engine, port = _manual_engine(tmp_path)
+    ticket = port.submit.return_value
+    await asyncio.to_thread(engine.session_manager.history_store("s1").append, {
+        "kind": "run_rejected", "run_id": ticket.run_id,
+        "start_reason": "manual-compaction", "reason": reason,
+    })
+
+    async def observe(accepted):
+        return await runner_dispatch.observe_compaction_end(
+            accepted, engine.session_manager.history_dir("s1") / "session.jsonl",
+        )
+
+    port.observe_compaction.side_effect = observe
+    monkeypatch.setattr(session_routes, "get_engine", lambda: engine)
+    app = FastAPI()
+    app.include_router(session_routes.router)
+    app.dependency_overrides[session_routes.get_current_user_id] = lambda: "user-1"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="http://public") as public:
+        response = await public.post("/api/sessions/s1/compact")
+    assert response.status_code == status, response.text
+    port.submit.assert_awaited_once()
+    port.observe_compaction.assert_awaited_once_with(ticket)

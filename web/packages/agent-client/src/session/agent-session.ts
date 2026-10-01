@@ -258,6 +258,12 @@ export function sessionStatusFromChatEnd(status: string | undefined): SessionSta
   return "completed"
 }
 
+interface ManualCompactionRequest {
+  runId: string | null
+  finishedBeforeAck: Set<string>
+  ack: Promise<Record<string, unknown>>
+}
+
 function isCompactionFinished(type: string): boolean {
   return type === "compaction:end" || type === "compaction:error" || type === "compaction:abort"
 }
@@ -358,16 +364,25 @@ export class AgentSession {
   private disposed = false
   private getAppContext: AttachAppOptions["getContext"] | null = null
   private sendPending = false
-  private manualCompactionPending = false
+  private manualCompactionRequest: ManualCompactionRequest | null = null
   /** Reload requests from retracts/epoch changes; done only when a reload started after the latest one succeeds. */
   private epochReloadRequested = 0
   private epochReloadDone = 0
   private epochReloadRunning = false
 
   /** 手动整理的在途标记，同时写进状态（界面据此保持「正在整理」，见 SessionState.compactionPending）。 */
-  private setManualCompactionPending(pending: boolean): void {
-    this.manualCompactionPending = pending
+  private setManualCompactionRequest(request: ManualCompactionRequest | null): void {
+    this.manualCompactionRequest = request
+    const pending = request !== null
     if (this.state.compactionPending !== pending) this.update((s) => ({ ...s, compactionPending: pending }))
+  }
+
+  private handleManualCompactionFinished(event: RawEvent): void {
+    const request = this.manualCompactionRequest
+    const runId = event.payload.run_id
+    if (!request || !isCompactionFinished(event.type) || typeof runId !== "string" || !runId) return
+    if (request.runId === null) request.finishedBeforeAck.add(runId)
+    else if (request.runId === runId) this.setManualCompactionRequest(null)
   }
   /** 最近一次还在等服务端结果的发送请求 id；排队中断的 chat:end 据此判断回滚是否过期。 */
   private pendingChatRequestId: string | null = null
@@ -698,7 +713,7 @@ export class AgentSession {
       (this.state.isStreaming && options.queueWhenRunning !== true) ||
       this.state.activeCompaction ||
       this.sendPending ||
-      this.manualCompactionPending
+      this.manualCompactionRequest
     ) {
       this.update((s) =>
         addErrorMessage(s, "当前回复尚未结束或对话正在整理，请稍后再发送。"),
@@ -865,7 +880,7 @@ export class AgentSession {
     if (
       (this.state.isStreaming && options.queueWhenRunning !== true) ||
       this.state.activeCompaction ||
-      this.manualCompactionPending
+      this.manualCompactionRequest
     ) {
       this.update((s) =>
         addErrorMessage(s, "当前回复尚未结束或对话正在整理，请稍后再发送。"),
@@ -1097,25 +1112,63 @@ export class AgentSession {
   }
 
   /** 停止当前回复。 */
-  stop(): Promise<Record<string, unknown>> {
-    return this.runtime
-      .emitWithAck("chat:stop", { session_id: this.sessionId }, 35_000)
-      .then((response) => {
-        const result = response ?? {}
-        if (result.status !== "accepted") this.setManualCompactionPending(false)
-        return result
-      })
+  async stop(): Promise<Record<string, unknown>> {
+    const request = this.manualCompactionRequest
+    if (request) {
+      // Reuse the existing bounded ACK wait. Never cancel a different run just
+      // because this request has not received its server-owned ID yet.
+      const ack = await request.ack
+      if (ack.status !== "accepted") return ack
+      if (this.manualCompactionRequest !== request) return { status: "idle" }
+      return await this.runtime.emitWithAck("chat:stop", {
+        session_id: this.sessionId,
+        chat_run_id: request.runId,
+      }, 35_000) ?? {}
+    }
+    return await this.runtime.emitWithAck("chat:stop", { session_id: this.sessionId }, 35_000) ?? {}
   }
 
   /** 手动触发上下文压缩。 */
   compact(): Promise<Record<string, unknown>> {
-    if (this.state.isStreaming || this.state.activeCompaction || this.manualCompactionPending) {
+    if (this.state.isStreaming || this.state.activeCompaction || this.manualCompactionRequest) {
       return Promise.resolve({
         status: "error",
         message: "当前回复尚未结束或对话正在整理，请稍后再试。",
       })
     }
-    this.setManualCompactionPending(true)
+    const request: ManualCompactionRequest = {
+      runId: null,
+      finishedBeforeAck: new Set(),
+      ack: Promise.resolve()
+        .then(() => this.runtime.emitWithAck("chat:compact", { session_id: this.sessionId }, 30_000))
+        .then((response) => {
+          const result = response ?? {}
+          if (result.status !== "accepted") {
+            if (this.manualCompactionRequest === request) this.setManualCompactionRequest(null)
+            return result
+          }
+          if (typeof result.run_id !== "string" || !result.run_id) {
+            throw new AgentSessionError("整理请求确认缺少 run_id，无法确认运行状态")
+          }
+          request.runId = result.run_id
+          if (request.finishedBeforeAck.has(request.runId) && this.manualCompactionRequest === request) {
+            this.setManualCompactionRequest(null)
+          }
+          request.finishedBeforeAck.clear()
+          return result
+        })
+        .catch((error) => {
+          if (this.manualCompactionRequest === request) this.setManualCompactionRequest(null)
+          throw error
+        })
+        .finally(() => {
+          if ((!this.manualCompactionRequest || this.manualCompactionRequest === request) &&
+              this.state.activeCompaction?.compaction_id === "pending-manual-compaction") {
+            this.update((state) => ({ ...state, activeCompaction: null }))
+          }
+        }),
+    }
+    this.setManualCompactionRequest(request)
     this.update((state) => ({
       ...state,
       activeCompaction: {
@@ -1125,23 +1178,7 @@ export class AgentSession {
         trigger: "manual",
       },
     }))
-    return this.runtime
-      .emitWithAck("chat:compact", { session_id: this.sessionId }, 30_000)
-      .then((response) => {
-        const result = response ?? {}
-        // Only accepted promises a later compaction event.
-        if (result.status !== "accepted") this.setManualCompactionPending(false)
-        return result
-      })
-      .catch((error) => {
-        this.setManualCompactionPending(false)
-        throw error
-      })
-      .finally(() => {
-        if (this.state.activeCompaction?.compaction_id === "pending-manual-compaction") {
-          this.update((state) => ({ ...state, activeCompaction: null }))
-        }
-      })
+    return request.ack
   }
 
   /**
@@ -1449,7 +1486,7 @@ export class AgentSession {
       if (event.type === "log:notification") {
         const notification = event.payload.event as RawEvent
         if (isCompactionFinished(notification.type)) {
-          this.setManualCompactionPending(false)
+          this.handleManualCompactionFinished(notification)
         } else if (notification.type === "workspace:changed") {
           const change = notification.payload.workspace_change as { to?: unknown } | undefined
           const paths = Array.isArray(notification.payload.paths)
@@ -1480,9 +1517,7 @@ export class AgentSession {
     }
     events = events.filter((event) => event.type !== "turn:snapshot" && event.type !== "log:notification" && !event.type.startsWith("replay:"))
     if (!events.length) return
-    if (events.some((event) => isCompactionFinished(event.type))) {
-      this.setManualCompactionPending(false)
-    }
+    for (const event of events) this.handleManualCompactionFinished(event)
     // Commands are transport semantics, not display semantics. Consume the
     // canonical raw delivery before projection so standalone commands (no
     // tool_call_id/display owner) still reach the host page. If a visible

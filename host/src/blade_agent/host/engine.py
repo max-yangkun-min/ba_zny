@@ -61,7 +61,7 @@ from ._engine_skills import EngineSkillMixin
 from .execution import SessionExecutionRuntime
 from .execution.workspace_lease import WorkspaceLeaseRegistry
 from .fork_resume import ForkResumeMixin
-from .runner_port import RunnerPort, RunnerRequest
+from .runner_port import RunRejectedError, RunnerPort, RunnerRequest
 from .llm import EngineConfig, PayloadLoggingLLMClient
 from .memory import (
     LexicalMemoryService,
@@ -945,8 +945,13 @@ class Engine(
             session_id, session.user_id, {"message": None, "start_reason": "manual-compaction"},
         ))
         if wait:
-            return await self.runner.observe_compaction(ticket)
-        return {"status": "accepted"}
+            try:
+                return await self.runner.observe_compaction(ticket)
+            except RunRejectedError as exc:
+                if exc.status_code == 409:
+                    raise ManualCompactionConflictError(str(exc)) from exc
+                raise
+        return {"status": "accepted", "run_id": ticket.run_id}
 
     def answer_agent_question(
         self, session_id: str, agent_id: str, answer: str

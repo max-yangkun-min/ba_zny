@@ -105,7 +105,7 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 			if rewound {
 				reason = "user_stop"
 			}
-			record, _ := sessions.RunEndEntry(claim.Request.RunID, sessions.RunOutcome{Status: "interrupted", FinishReason: reason})
+			record, _ := sessions.RunEndEntry(claim.Request.RunID, sessions.RunOutcome{Status: "interrupted", FinishReason: reason, CompactionRun: manualRunStarted(entries, claim.Request.RunID)})
 			if _, err = writer.Append(ctx, record); err != nil {
 				writer.Close()
 				return nil, err
@@ -118,9 +118,7 @@ func (r Redis) StartClaim(ctx context.Context, workspace, runnerID string, limit
 		return nil, r.AckRun(ctx, claim.ID)
 	}
 	if expected := claim.Request.ExpectedAdmissionLogSeq; expected != nil && *expected != sessions.AdmissionLogSeq(sessions.HistoryFromEntries(entries)) {
-		receipt := sessions.Entry{Kind: "run_rejected", Timestamp: time.Now().UTC().Format(time.RFC3339Nano), Extra: map[string]json.RawMessage{
-			"run_id": quoted(claim.Request.RunID), "reason": quoted("busy"),
-		}}
+		receipt := rejectedRunEntry(claim.Request, "busy")
 		if _, err := writer.Append(ctx, receipt); err != nil {
 			_ = writer.Close()
 			return nil, err
@@ -266,7 +264,13 @@ func (r Redis) FailClaim(ctx context.Context, workspace string, claim PendingRun
 		return err
 	}
 	started, ended := runState(entries, claim.Request.RunID)
-	if !ended {
+	manualRequest := claim.Request.Input != nil && claim.Request.Input.StartReason == "manual-compaction"
+	if !ended && !started && manualRequest {
+		// Preparation failed before admission: there is no run to start/end.
+		if _, err := writer.Append(ctx, rejectedRunEntry(claim.Request, reason)); err != nil {
+			return err
+		}
+	} else if !ended {
 		if !started {
 			spec, _ := json.Marshal(map[string]string{"session_id": claim.Request.SessionID, "user_id": claim.Request.UserID})
 			start, err := sessions.RunStartEntry(claim.Request.RunID, spec)
@@ -277,7 +281,9 @@ func (r Redis) FailClaim(ctx context.Context, workspace string, claim PendingRun
 				return err
 			}
 		}
-		end, err := sessions.RunEndEntry(claim.Request.RunID, sessions.RunOutcome{Status: "failed", FinishReason: reason})
+		end, err := sessions.RunEndEntry(claim.Request.RunID, sessions.RunOutcome{
+			Status: "failed", FinishReason: reason, CompactionRun: manualRunStarted(entries, claim.Request.RunID),
+		})
 		if err != nil {
 			return err
 		}
@@ -290,6 +296,38 @@ func (r Redis) FailClaim(ctx context.Context, workspace string, claim PendingRun
 	}
 	return r.AckRun(ctx, claim.ID)
 }
+
+// Manual ownership comes from the admitted run, never the current delivery's
+// guessed type; recovery can omit or replace its input envelope.
+func manualRunStarted(entries []sessions.Entry, id string) bool {
+	for _, entry := range entries {
+		if entry.Kind != "run_start" {
+			continue
+		}
+		var runID string
+		_ = json.Unmarshal(entry.Extra["run_id"], &runID)
+		if runID != id {
+			continue
+		}
+		var spec struct {
+			StartReason string `json:"start_reason"`
+		}
+		_ = json.Unmarshal(entry.Extra["run_spec"], &spec)
+		return spec.StartReason == "manual-compaction"
+	}
+	return false
+}
+
+func rejectedRunEntry(request RunRequest, reason string) sessions.Entry {
+	entry := sessions.Entry{Kind: "run_rejected", Timestamp: time.Now().UTC().Format(time.RFC3339Nano), Extra: map[string]json.RawMessage{
+		"run_id": quoted(request.RunID), "reason": quoted(reason),
+	}}
+	if request.Input != nil && request.Input.StartReason != "" {
+		entry.Extra["start_reason"] = quoted(request.Input.StartReason)
+	}
+	return entry
+}
+
 func runState(entries []sessions.Entry, id string) (bool, bool) {
 	var started, ended bool
 	for _, e := range entries {

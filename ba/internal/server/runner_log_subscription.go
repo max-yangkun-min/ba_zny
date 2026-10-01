@@ -48,6 +48,14 @@ func (r *RunnerLogReader) Read(ctx context.Context, after uint64) ([]map[string]
 	records := make([]map[string]any, 0, len(all))
 	pending := make([]map[string]any, 0)
 	controls := map[uint64]map[string]any{}
+	manualRuns := map[string]bool{}
+	manualTerminals := map[string]bool{}
+	activeManualRun := ""
+	notification := func(kind string, payload map[string]any) map[string]any {
+		return map[string]any{"type": "log:notification", "payload": map[string]any{
+			"event": map[string]any{"type": kind, "payload": payload},
+		}}
+	}
 	for _, entry := range all {
 		data, err := json.Marshal(entry)
 		if err != nil {
@@ -60,7 +68,48 @@ func (r *RunnerLogReader) Read(ctx context.Context, after uint64) ([]map[string]
 		// Marshal intentionally omits synthetic sequence numbers in old logs.
 		record["log_seq"] = entry.LogSeq
 		records = append(records, record)
+		runID, _ := record["run_id"].(string)
+		if entry.Kind == "run_start" {
+			activeManualRun = ""
+			if spec, ok := record["run_spec"].(map[string]any); ok && spec["start_reason"] == "manual-compaction" {
+				manualRuns[runID] = true
+				activeManualRun = runID
+			}
+		}
+		if (entry.Kind == "compaction" || entry.Kind == "tool_result_archive") && activeManualRun != "" {
+			for _, event := range projections.EventsFromRecord(record) {
+				if event.Type == "compaction:end" || event.Type == "compaction:error" || event.Type == "compaction:abort" {
+					event.Payload["run_id"] = activeManualRun
+					manualTerminals[activeManualRun] = true
+					if entry.LogSeq > after {
+						controls[entry.LogSeq] = notification(event.Type, event.Payload)
+					}
+				}
+			}
+		}
+		if entry.Kind == "run_end" && runID == activeManualRun {
+			activeManualRun = ""
+		}
 		if entry.LogSeq > after {
+			// Admission rejection never creates a business run. Both this receipt
+			// and an admitted manual run's durable end settle the accepted ticket,
+			// including runner loss before a compaction record could be written.
+			if entry.Kind == "run_rejected" && record["start_reason"] == "manual-compaction" {
+				controls[entry.LogSeq] = notification("compaction:error", map[string]any{
+					"run_id": runID, "trigger": "manual", "reason": record["reason"], "admitted": false,
+				})
+			} else if entry.Kind == "run_end" && manualRuns[runID] && !manualTerminals[runID] {
+				kind := "compaction:end"
+				if record["status"] == "failed" {
+					kind = "compaction:error"
+				}
+				if record["status"] == "interrupted" {
+					kind = "compaction:abort"
+				}
+				controls[entry.LogSeq] = notification(kind, map[string]any{
+					"run_id": runID, "trigger": "manual", "reason": record["finish_reason"],
+				})
+			}
 			if status := sessions.BusinessRunStatus(entry); status != "" {
 				if status == "invalid" {
 					return nil, fmt.Errorf("invalid business control at log_seq %d", entry.LogSeq)
@@ -146,9 +195,12 @@ func (r *RunnerLogReader) Read(ctx context.Context, after uint64) ([]map[string]
 						}
 					case "task:updated", "workflow:run:start", "workflow:run:end", "bg:tasks_completed",
 						"compaction:end", "compaction:error", "compaction:abort", "workspace:changed":
-						events = append(events, map[string]any{"type": "log:notification", "payload": map[string]any{
-							"event": map[string]any{"type": event.Type, "payload": event.Payload},
-						}})
+						// Manual terminals are control notifications, including on
+						// archived branches and status-only subscriptions.
+						if (record["kind"] == "compaction" || record["kind"] == "tool_result_archive") && controls[record["log_seq"].(uint64)] != nil {
+							continue
+						}
+						events = append(events, notification(event.Type, event.Payload))
 					}
 				}
 			}

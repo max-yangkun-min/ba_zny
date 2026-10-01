@@ -183,7 +183,7 @@ class _LogTail:
                         continue
                     self.observe_submission(record)
                     if record.get("kind") == "run_rejected" and record.get("run_id") == self.run_id:
-                        raise RunRejectedError(RunTicket("", self.run_id))
+                        raise RunRejectedError(RunTicket("", self.run_id), reason=str(record.get("reason") or "unknown"))
                     if (record.get("kind") == "run_end" and record.get("run_id") == self.run_id
                             and (self.compaction or not record.get("compaction_run"))):
                         return RunResult.from_record(record)
@@ -209,7 +209,7 @@ async def observe_run_end(
     try:
         return await _observe_tail(tail, timeout=timeout)
     except RunRejectedError as error:
-        raise RunRejectedError(ticket) from error
+        raise RunRejectedError(ticket, reason=error.reason) from error
     except TimeoutError as error:
         raise RunTimeout(tail.submitted_arguments) from error
 
@@ -220,7 +220,7 @@ async def observe_run_start(ticket: RunTicket, history_path: Path) -> RunState |
         try:
             result = await asyncio.to_thread(tail.terminal)
         except RunRejectedError as error:
-            raise RunRejectedError(ticket) from error
+            raise RunRejectedError(ticket, reason=error.reason) from error
         if tail.started is not None:
             return RunState(ticket.session_id, ticket.run_id, "running", tail.started.log_seq)
         if result is not None:
@@ -247,7 +247,7 @@ async def observe_compaction_end(ticket: RunTicket, history_path: Path) -> dict[
     try:
         result = await _observe_tail(tail)
     except RunRejectedError as error:
-        raise RunRejectedError(ticket) from error
+        raise RunRejectedError(ticket, reason=error.reason) from error
     record = tail.compaction_record or {}
     data = dict(record.get("data") or {})
     if result.finish_reason == "compaction_skipped":

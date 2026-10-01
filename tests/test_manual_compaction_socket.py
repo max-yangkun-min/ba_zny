@@ -50,14 +50,14 @@ async def manual_socket(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_public_manual_compaction_ack_only_waits_for_actual_submission(manual_socket):
     result = await manual_socket.handle("socket", {"session_id": "s1"})
-    assert result == {"status": "accepted"}
+    assert result["status"] == "accepted"
     assert manual_socket.calls == [{"session_id": "s1"}, {"session_id": "s1", "include_pending": True}]
     manual_socket.redis.eval.assert_awaited_once()
     payload = json.loads(manual_socket.redis.eval.await_args.args[-1])
     assert payload["session_id"] == "s1" and payload["user_id"] == "user-1"
     assert payload["input"] == {"message": None, "start_reason": "manual-compaction"}
     assert payload["expected_admission_log_seq"] == 8
-    assert payload["kind"] == "start" and payload["run_id"]
+    assert payload["kind"] == "start" and payload["run_id"] == result["run_id"]
     manual_socket.sio.emit.assert_not_awaited()
 
 
@@ -150,3 +150,83 @@ async def test_public_compaction_socket_wire_receives_ack_before_sdk_deadline(ma
         await manual_socket.sio.shutdown()
         server.should_exit = True
         await asyncio.wait_for(task, 5)
+
+
+@pytest.fixture(scope="module")
+def manual_stop_binary(tmp_path_factory):
+    import os
+    from pathlib import Path
+    import subprocess
+
+    configured = os.environ.get("BLADE_MANUAL_STOP_BINARY")
+    if configured:
+        return Path(configured)
+    binary = tmp_path_factory.mktemp("manual-stop-go") / "server.test"
+    result = subprocess.run(["go", "test", "-p", "1", "-c", "-o", str(binary), "./internal/server"],
+                            cwd=Path(__file__).parents[1] / "ba", capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr
+    return binary
+
+
+@pytest.mark.process
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entrypoint", ["socket", "rest"])
+async def test_public_manual_stop_reaches_real_runner_abort(manual_socket, manual_stop_binary, tmp_path, monkeypatch, entrypoint):
+    import asyncio
+    import os
+    from fastapi import FastAPI
+    from redis.asyncio import Redis
+    from blade_agent.server.routes import sessions
+
+    ready = tmp_path / "ready.json"
+    process = await asyncio.create_subprocess_exec(
+        str(manual_stop_binary), "-test.run=^TestManualPublicStopFixture$", "-test.v",
+        env={**os.environ, "BLADE_MANUAL_STOP_READY": str(ready)},
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    )
+    redis = None
+    client = None
+    try:
+        async with asyncio.timeout(10):
+            while not ready.exists():
+                if process.returncode is not None:
+                    stdout, stderr = await process.communicate()
+                    pytest.fail(stdout.decode() + stderr.decode())
+                await asyncio.sleep(.01)
+        config = json.loads(ready.read_text())
+        await manual_socket.client.close()
+        client = RunnerInternalClient(config["url"])
+        manual_socket.client = client
+        redis = Redis.from_url("redis://" + config["redis"], decode_responses=True)
+        adapter = RunnerAdapter(manual_socket.engine, redis, client, None)
+        manual_socket.engine.set_runner(adapter)
+        monkeypatch.setattr(handlers, "get_runner_adapter", lambda: adapter)
+        monkeypatch.setattr(handlers, "get_background_sessions", lambda: {})
+        monkeypatch.setattr(handlers, "request_task_session_stop", lambda session_id: None)
+        monkeypatch.setattr(handlers, "get_session_message_queue", lambda: SimpleNamespace(pause_if_active=AsyncMock()))
+        state = await adapter.state("s1")
+        assert not state.running and state.maintenance_run_id == "manual"
+        if entrypoint == "socket":
+            reply = await manual_socket.sio.handlers["/"]["chat:stop"]("socket", {"session_id": "s1"})
+        else:
+            monkeypatch.setattr(sessions, "get_engine", lambda: manual_socket.engine)
+            monkeypatch.setattr(sessions, "get_socketio_server", lambda: manual_socket.sio)
+            app = FastAPI()
+            app.include_router(sessions.router)
+            app.dependency_overrides[sessions.get_current_auth] = lambda: SimpleNamespace(user_id="user-1")
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://public") as public:
+                response = await public.post("/api/sessions/s1/stop")
+                assert response.status_code == 200, response.text
+                reply = response.json()
+        assert reply["status"] == "stopping"
+        stdout, stderr = await asyncio.wait_for(process.communicate(), 10)
+        assert process.returncode == 0, stdout.decode() + stderr.decode()
+        assert "--- PASS: TestManualPublicStopFixture" in stdout.decode()
+    finally:
+        if client is not None:
+            await client.close()
+        if redis is not None:
+            await redis.aclose()
+        if process.returncode is None:
+            process.kill()
+            await process.wait()

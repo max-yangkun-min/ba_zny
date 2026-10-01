@@ -16,11 +16,13 @@ class RunTicket:
 
 
 class RunRejectedError(RuntimeError):
-    """The runner declined a stale admission; no run was started."""
+    """The runner durably declined admission; no run was started."""
     status_code = 409
 
-    def __init__(self, ticket: RunTicket) -> None:
-        super().__init__("会话正在执行其他操作，请稍后重试")
+    def __init__(self, ticket: RunTicket, *, reason: str = "busy") -> None:
+        self.reason = reason
+        self.status_code = 409 if reason == "busy" else 500
+        super().__init__("会话正在执行其他操作，请稍后重试" if reason == "busy" else "运行未能开始，请稍后重试")
         self.ticket = ticket
 
 

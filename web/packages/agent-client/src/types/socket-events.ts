@@ -627,11 +627,13 @@ export type ChatStopAck = ChatStopAckSchema.ChatStopAck
 
 export namespace ChatCompactAckSchema {
   export type Status = string
+  export type RunId = (string | null)
   export type Message = (string | null)
   export type Code = (string | number | null)
 
   export interface ChatCompactAck {
   status: Status
+  run_id?: RunId
   message?: Message
   code?: Code
   [k: string]: unknown

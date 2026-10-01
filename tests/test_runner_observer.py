@@ -203,13 +203,15 @@ async def test_manual_compaction_observer_reads_its_compaction_terminal(tmp_path
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("observer", [dispatch.observe_run_start, dispatch.observe_run_end])
-async def test_rejected_admission_is_409_without_a_fake_run_terminal(tmp_path, observer):
+@pytest.mark.parametrize("observer", [dispatch.observe_run_start, dispatch.observe_run_end, dispatch.observe_compaction_end])
+@pytest.mark.parametrize(("reason", "status"), [("busy", 409), ("invalid_request", 500), ("unknown", 500)])
+async def test_rejected_admission_preserves_reason_without_a_fake_run_terminal(tmp_path, observer, reason, status):
     from blade_agent.host.runner_port import RunRejectedError
     path = tmp_path / "log"
-    path.write_text(json.dumps({"kind": "run_rejected", "run_id": "r", "reason": "busy", "log_seq": 1}) + "\n")
+    path.write_text(json.dumps({"kind": "run_rejected", "run_id": "r", "reason": reason, "log_seq": 1}) + "\n")
     with pytest.raises(RunRejectedError) as caught:
         await observer(RunTicket("s", "r"), path)
-    assert caught.value.status_code == 409
+    assert caught.value.status_code == status
+    assert caught.value.reason == reason
     assert caught.value.ticket == RunTicket("s", "r")
     assert "run_end" not in path.read_text()

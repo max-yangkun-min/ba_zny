@@ -273,6 +273,7 @@ class TurnTiming(BaseModel):
 
 class ChatCompactAck(_AllowExtraModel):
     status: str
+    run_id: str | None = None
     message: str | None = None
     code: str | int | None = None
 

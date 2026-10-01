@@ -27,7 +27,7 @@ class FakeSocket {
     "session:subscribe": { ok: true, is_running: false },
     "chat:send": { status: "accepted" },
     "chat:stop": { status: "idle" },
-    "chat:compact": { status: "accepted" },
+    "chat:compact": { status: "accepted", run_id: "manual-run-1" },
   }
   ackErrors: Record<string, Error | undefined> = {}
   beforeAck: ((event: string, data: unknown) => void) | null = null
@@ -1426,7 +1426,7 @@ describe("AgentSession + SessionHub", () => {
     expect(session.getState().compactionPending).toBe(true)
     socket.fire("turn:events", {
       session_id: "s1",
-      events: [{ type: "compaction:end", payload: { compaction_id: "cmp-1", trigger: "manual" } }],
+      events: [{ type: "compaction:end", payload: { compaction_id: "cmp-1", trigger: "manual", run_id: "manual-run-1" } }],
     })
     expect(session.getState().compactionPending).toBe(false)
     await session.send("整理结束后可以发送")
@@ -1588,9 +1588,205 @@ describe("AgentSession + SessionHub", () => {
     await expect(session.compact()).resolves.toMatchObject({ status: "accepted" })
     expect(session.getState().compactionPending).toBe(true)
     socket.fire("turn:events", { session_id: "s1", events: [{ type: "log:record", log_seq: 5, payload: { events: [
-      { type: "log:notification", payload: { event: { type: "compaction:end", payload: { compaction_id: "cmp-1" } } } },
+      { type: "log:notification", payload: { event: { type: "compaction:end", payload: { compaction_id: "cmp-1", run_id: "manual-run-1" } } } },
     ] } }] })
     expect(session.getState().compactionPending).toBe(false)
+  })
+
+  it.each(["compaction:end", "compaction:error", "compaction:abort"])(
+    "manual %s before the ACK is matched to its accepted run",
+    async (type) => {
+      const socket = new FakeSocket()
+      const session = await new SessionHub(makeClient(socket)).connect("s1")
+      socket.beforeAck = (event) => {
+        if (event !== "chat:compact") return
+        socket.fire("turn:events", { session_id: "s1", events: [{
+          type: "log:record", log_seq: 1, payload: { kind: "run_rejected", events: [{
+            type: "log:notification", payload: { event: {
+              type, payload: { run_id: "manual-run-1", trigger: "manual", reason: "busy" },
+            } },
+          }] },
+        }] })
+        expect(session.getState().compactionPending).toBe(true)
+      }
+      await expect(session.compact()).resolves.toMatchObject({ status: "accepted", run_id: "manual-run-1" })
+      expect(session.getState().compactionPending).toBe(false)
+      expect(session.getState().activeCompaction).toBeNull()
+      session.dispose()
+    },
+  )
+
+  it.each(["compaction:end", "compaction:error", "compaction:abort"])(
+    "manual %s after the ACK ignores unrelated runs and repeated replay",
+    async (type) => {
+      const socket = new FakeSocket()
+      const session = await new SessionHub(makeClient(socket)).connect("s1")
+      let seq = 0
+      const deliver = (runId?: string, replayed = false, repeat = false) => socket.fire("turn:events", {
+        session_id: "s1", replayed, events: [{ type: "log:record", log_seq: repeat ? seq : ++seq,
+          payload: { kind: "run_end", events: [{ type: "log:notification", payload: { event: {
+            type, payload: { run_id: runId, trigger: "manual", compaction_id: "independent-summary-id" },
+          } } }] } }],
+      })
+      await session.compact()
+      deliver("another-client-run")
+      deliver()
+      expect(session.getState().compactionPending).toBe(true)
+      deliver("manual-run-1")
+      expect(session.getState().compactionPending).toBe(false)
+      socket.ackResponses["chat:compact"] = { status: "accepted", run_id: "manual-run-2" }
+      socket.beforeAck = (event) => {
+        if (event === "chat:compact") deliver("manual-run-1", true)
+      }
+      await session.compact()
+      expect(session.getState().compactionPending).toBe(true)
+      deliver("manual-run-1", true, true)
+      expect(session.getState().compactionPending).toBe(true)
+      deliver("manual-run-2", true)
+      expect(session.getState().compactionPending).toBe(false)
+      session.dispose()
+    },
+  )
+
+  it("two clients compacting the same session settle only their own ticket", async () => {
+    const left = new FakeSocket()
+    const right = new FakeSocket()
+    right.ackResponses["chat:compact"] = { status: "accepted", run_id: "manual-run-2" }
+    const first = await new SessionHub(makeClient(left)).connect("s1")
+    const second = await new SessionHub(makeClient(right)).connect("s1")
+    await Promise.all([first.compact(), second.compact()])
+    const deliver = (runId: string, seq: number) => {
+      for (const socket of [left, right]) socket.fire("turn:events", { session_id: "s1", events: [{
+        type: "log:record", log_seq: seq, payload: { kind: "run_rejected", events: [{
+          type: "log:notification", payload: { event: {
+            type: "compaction:error", payload: { run_id: runId, reason: "busy", trigger: "manual" },
+          } },
+        }] },
+      }] })
+    }
+    deliver("manual-run-1", 1)
+    expect(first.getState().compactionPending).toBe(false)
+    expect(second.getState().compactionPending).toBe(true)
+    deliver("manual-run-2", 2)
+    expect(second.getState().compactionPending).toBe(false)
+    first.dispose()
+    second.dispose()
+  })
+
+  it("a terminal before the manual ACK makes its waiting cancel idle", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    socket.beforeAck = (event) => {
+      if (event !== "chat:compact") return
+      socket.fire("turn:events", { session_id: "s1", events: [{
+        type: "compaction:end", payload: { run_id: "manual-run-1", compaction_id: "summary-id" },
+      }] })
+    }
+    const compacting = session.compact()
+    const stopping = session.stop()
+    await compacting
+    await expect(stopping).resolves.toEqual({ status: "idle" })
+    expect(socket.emittedEvents("chat:stop")).toHaveLength(0)
+    expect(session.getState().compactionPending).toBe(false)
+    session.dispose()
+  })
+
+  it("reconnect resumes the durable cursor while manual admission is pending", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    await session.compact()
+    socket.fire("turn:events", { session_id: "s1", events: [
+      { type: "log:record", log_seq: 8, payload: { kind: "message", events: [] } },
+    ] })
+    socket.beforeAck = (event, data) => {
+      if (event !== "session:subscribe") return
+      expect(data).toMatchObject({ after_log_seq: 8 })
+      socket.fire("turn:events", { session_id: "s1", replayed: true, events: [{
+        type: "log:record", log_seq: 9, payload: { kind: "run_rejected", events: [{
+          type: "log:notification", payload: { event: {
+            type: "compaction:error", payload: { run_id: "manual-run-1", trigger: "manual", reason: "busy" },
+          } },
+        }] },
+      }] })
+    }
+    socket.fire("disconnect")
+    expect(session.getState().compactionPending).toBe(true)
+    socket.fire("connect")
+    await vi.waitFor(() => expect(session.getState().compactionPending).toBe(false))
+    session.dispose()
+  })
+
+  it("manual cancellation waits for the existing ACK and targets only its run", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    socket.deferAcks = true
+    const compacting = session.compact()
+    const stopping = session.stop()
+    await Promise.resolve()
+    expect(socket.emittedEvents("chat:stop")).toHaveLength(0)
+    socket.flushNextAck()
+    await compacting
+    await vi.waitFor(() => expect(socket.emittedEvents("chat:stop")).toHaveLength(1))
+    expect(socket.emittedEvents("chat:stop")[0]?.data).toEqual({ session_id: "s1", chat_run_id: "manual-run-1" })
+    socket.flushNextAck()
+    await expect(stopping).resolves.toEqual({ status: "idle" })
+    expect(session.getState().compactionPending).toBe(true)
+    socket.fire("turn:events", { session_id: "s1", events: [{
+      type: "compaction:abort", payload: { run_id: "manual-run-1", compaction_id: "summary-id" },
+    }] })
+    expect(session.getState().compactionPending).toBe(false)
+    session.dispose()
+  })
+
+  it.each(["accepted", "idle", "error"])("stop ACK %s cannot finalize manual compaction", async (status) => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    await session.compact()
+    socket.ackResponses["chat:stop"] = { status }
+    await session.stop()
+    expect(socket.emittedEvents("chat:stop")[0]?.data).toMatchObject({ chat_run_id: "manual-run-1" })
+    expect(session.getState().compactionPending).toBe(true)
+    session.dispose()
+  })
+
+  it("a rejected manual ACK never turns a pending cancel into a session-wide stop", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    socket.deferAcks = true
+    socket.ackResponses["chat:compact"] = { status: "error", message: "busy" }
+    const compacting = session.compact()
+    const stopping = session.stop()
+    await Promise.resolve()
+    socket.flushNextAck()
+    await expect(compacting).resolves.toMatchObject({ status: "error" })
+    await expect(stopping).resolves.toMatchObject({ status: "error" })
+    expect(socket.emittedEvents("chat:stop")).toHaveLength(0)
+    expect(session.getState().compactionPending).toBe(false)
+    session.dispose()
+  })
+
+  it("an uncertain manual ACK rejects cancellation without guessing a run", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    socket.ackErrors["chat:compact"] = new Error("operation has timed out")
+    const compacting = session.compact()
+    const stopping = session.stop()
+    await expect(compacting).rejects.toThrow("operation has timed out")
+    await expect(stopping).rejects.toThrow("operation has timed out")
+    expect(socket.emittedEvents("chat:stop")).toHaveLength(0)
+    expect(session.getState().compactionPending).toBe(false)
+    expect(socket.emittedEvents("chat:compact")).toHaveLength(1)
+    session.dispose()
+  })
+
+  it("an accepted manual ACK without its run ID is a protocol failure", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    socket.ackResponses["chat:compact"] = { status: "accepted" }
+    await expect(session.compact()).rejects.toThrow("run_id")
+    expect(session.getState().compactionPending).toBe(false)
+    expect(session.getState().activeCompaction).toBeNull()
+    session.dispose()
   })
 
   it("手动整理被服务端拒绝后清除占位", async () => {

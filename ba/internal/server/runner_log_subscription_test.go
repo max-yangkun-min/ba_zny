@@ -136,7 +136,7 @@ func TestRunnerLogReplayNotificationAndCompactionControls(t *testing.T) {
 			}
 		}
 	}
-	if notifications != 1 {
+	if notifications != 2 {
 		t.Fatalf("notifications=%d records=%v", notifications, records)
 	}
 	turns := replayTurns(records)
