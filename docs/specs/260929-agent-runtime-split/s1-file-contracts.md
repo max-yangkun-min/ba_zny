@@ -15,3 +15,9 @@
 只有成功 Write 创建 artifact：工作区内使用相对路径；sandbox home 使用可打开的绝对路径；native 工作区外与 container-only 路径不发；所有位置的 `PLAN.yaml` 不发。二进制 Office/PDF/图片仅带类型和路径，文本带原内容；隐藏文件是否打开继续由已有 UI 规则决定。Edit 原来没有 artifact 事件，仍只刷新文件。失败写入不生成 artifact 或 workspace change。container-only 路径也沿用旧的跳过 tags 例外。
 
 既有 `artifact:created` payload 作为工具结果的私有 metadata 随同一条 durable message 保存，root/child 共用结果边界。`EventsFromRecord` 对实时读取和重连读取产生同一事件，SDK 把原 socket 与 durable notification 接到同一个 mapper；重复送达使用已有 log cursor 去重。历史 bootstrap/reconnect 沿用原来仅实时揭示预览的语义：`replayed` artifact 只刷新文件，不打开旧产物或改变当前预览。没有增加公共事件字段、事件类型、独立写入记录或新状态。实际 Engine → Dispatcher → 文件执行适配器 → history reader 的 fixture 同时交给 SDK 与内置 Web 测试，验证工具结果先可见、CSV 自动预览、真实重连不抢预览、隐藏/代码/非当前会话沿用原显示规则。
+
+## 订阅对账不重新订阅
+
+`log:retract` 表示当前订阅要求丢弃临时投影并以 REST 对账，不是重新订阅请求。SDK 将历史窗口重载与公开 `reloadHistory()` 的运行状态校准分开：内部 retract / epoch 对账仅重载历史；用户显式重载仍校准运行状态。否则 `retract → reloadHistory → session:subscribe → retract` 会不断替换订阅，把正在生成的 artifact 当成回放，既阻止自动预览又反复请求历史。
+
+验收覆盖初次 retract 对账尚未返回时的实时 Write、重复送达、显式重载及真正重连。对账保留 timeline/paging 失效与较新实时内容，旧 artifact 仍只刷新文件；不放宽 `replayed` 预览守卫，不增加服务端状态或 Socket 协议字段。

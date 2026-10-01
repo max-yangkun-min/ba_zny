@@ -1658,6 +1658,79 @@ describe("AgentSession + SessionHub", () => {
     session.dispose()
   })
 
+  it("log reconciliation keeps the subscription while a live Write overtakes history", async () => {
+    const fixture = JSON.parse(readFileSync(new URL(
+      "../../../../ba/internal/runner/testdata/artifact_events.json", import.meta.url,
+    ), "utf8")) as { records: Array<{ log_seq: number; events: RawEvent[] }> }
+    const records = fixture.records.map((record) => ({ type: "log:record", log_seq: record.log_seq, payload: record }))
+    const turns = fixture.records.flatMap((record) => record.events
+      .filter((event) => event.type === "turn:snapshot")
+      .map((event) => event.payload.turn as unknown as TurnProjection))
+    const socket = new FakeSocket()
+    const history: Record<string, TurnProjection[]> = {}
+    const client = makeClient(socket, history)
+    let releaseHistory!: () => void
+    const historyGate = new Promise<void>((resolve) => { releaseHistory = resolve })
+    let historyStarted!: () => void
+    const historyPending = new Promise<void>((resolve) => { historyStarted = resolve })
+    let reads = 0
+    vi.mocked(client.sessions.getSessionTurnsPage).mockImplementation(async () => {
+      const page = projectedPage(history.s1 ?? [])
+      if (++reads === 2) {
+        historyStarted()
+        await historyGate
+      }
+      return page
+    })
+    let subscriptions = 0
+    socket.beforeAck = (event) => {
+      if (event !== "session:subscribe") return
+      subscriptions += 1
+      // RunnerLogSubscriptions replaces every subscription and starts it with
+      // a retract and replay. Bound a regression so it cannot starve this test.
+      if (subscriptions > 6) return
+      socket.fire("turn:events", { session_id: "s1", replayed: true,
+        events: [{ type: "log:retract", payload: {} }, ...(history.s1 ? records : [])] })
+    }
+    const hub = new SessionHub(client)
+    const artifacts: AgentSessionEvents["artifact"][] = []
+    const session = await hub.connect("s1", { setup: (created) => {
+      created.on("artifact", (event) => artifacts.push(event))
+    } })
+    try {
+      await historyPending
+      history.s1 = turns
+      socket.fire("turn:events", { session_id: "s1", replayed: false, events: records })
+      socket.fire("turn:events", { session_id: "s1", replayed: false, events: records })
+      expect(artifacts).toHaveLength(1)
+      expect(session.getState().turns).toEqual(turns)
+      releaseHistory()
+      await sleep(0)
+      expect(subscriptions).toBe(1)
+      expect(session.getState().turns).toEqual(turns)
+
+      // User-requested reload still checks running state once; its server
+      // retract must not restart that public operation or reopen old artifacts.
+      expect(await session.reloadHistory()).toBe(true)
+      await sleep(0)
+      expect(subscriptions).toBe(2)
+      expect(artifacts).toHaveLength(1)
+
+      socket.disconnect()
+      socket.connect()
+      await sleep(0)
+      expect(subscriptions).toBe(3)
+      expect(socket.emittedEvents("session:subscribe").at(-1)?.data).toMatchObject({
+        after_log_seq: fixture.records.at(-1)?.log_seq,
+      })
+      expect(artifacts).toHaveLength(1)
+      expect(session.getState().turns).toEqual(turns)
+    } finally {
+      releaseHistory()
+      hub.disposeAll()
+    }
+  })
+
   it("replay playback lifecycle ends without overwriting its durable snapshot", async () => {
     const socket = new FakeSocket()
     const hub = new SessionHub(makeClient(socket))

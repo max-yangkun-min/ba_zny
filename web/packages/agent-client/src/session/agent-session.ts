@@ -581,6 +581,12 @@ export class AgentSession {
    * chat:end 会让界面停在「运行中」）。
    */
   async reloadHistory(): Promise<boolean> {
+    const replaced = await this.reloadHistoryWindow()
+    await this.refreshRunningState().catch(() => undefined)
+    return replaced
+  }
+
+  private async reloadHistoryWindow(): Promise<boolean> {
     if (this.disposed) return false
     this.invalidateTimeline()
     this.invalidateOlderPaging()
@@ -590,9 +596,7 @@ export class AgentSession {
       loadingOlder: false,
       timelineRevision: state.timelineRevision + 1,
     }))
-    const replaced = await this.replaceFromHistory()
-    await this.refreshRunningState().catch(() => undefined)
-    return replaced
+    return this.replaceFromHistory()
   }
 
   /**
@@ -1445,7 +1449,9 @@ export class AgentSession {
     if (this.disposed || this.epochReloadRunning || this.epochReloadDone >= this.epochReloadRequested) return
     const target = this.epochReloadRequested
     this.epochReloadRunning = true
-    void this.reloadHistory()
+    // A subscription retract already belongs to the active log stream. Do not
+    // resubscribe while reconciling it: a new subscription emits another retract.
+    void this.reloadHistoryWindow()
       .then((replaced) => { if (replaced) this.epochReloadDone = Math.max(this.epochReloadDone, target) })
       .catch(() => undefined)
       .finally(() => {
