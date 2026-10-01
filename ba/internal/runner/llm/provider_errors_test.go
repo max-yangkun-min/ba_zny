@@ -1,10 +1,14 @@
 package llm
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -43,6 +47,76 @@ func TestSafeProviderGuidanceNeverCopiesErrorText(t *testing.T) {
 		got := SafeProviderErrorMessage(fmt.Errorf("private-marker: %w", tc.err))
 		if !strings.Contains(got, tc.guidance) || tc.guidance == "" && got != "" || strings.Contains(got, "private-marker") {
 			t.Fatalf("unsafe guidance=%q", got)
+		}
+	}
+}
+
+// All successful-HTTP error envelopes retain the same strict classifiers as
+// failed HTTP responses, without inventing a 400/429 status from arbitrary JSON.
+func TestInBandProviderErrorsUseSharedClassification(t *testing.T) {
+	for _, wire := range []string{"sse", "json", "nonstream"} {
+		for _, tc := range []struct {
+			name, body, guidance string
+			overflow, retry      bool
+		}{
+			{"overflow", `{"type":"invalid_request_error","code":"context_length_exceeded","message":"too many tokens"}`, "", true, false},
+			{"code-only", `{"code":"context_length_exceeded","message":"rate limit"}`, "", false, false},
+			{"wording-only", `{"message":"Maximum context length exceeded"}`, "", false, false},
+			{"rate-limit", `{"message":"rate limit reached"}`, "", false, true},
+			{"cooldown", `{"message":"model cooldown"}`, "", false, true},
+			{"authentication", `{"type":"authentication_error","message":"rate limit; raw-private-diagnostic; api-secret; Bearer header-secret"}`, "管理员密钥", false, false},
+			{"billing", `{"message":"quota exceeded; rate limit; raw-private-diagnostic"}`, "余额不足", false, false},
+			{"model", `{"code":"model_not_found","message":"cooldown; raw-private-diagnostic"}`, "模型未开放或不存在", false, false},
+			{"unknown", `{"message":"invalid schema; raw-private-diagnostic"}`, "", false, false},
+			{"malformed-error", `[]`, "", false, false},
+			{"image-wording", `{"message":"does not support image input"}`, "", false, false},
+		} {
+			t.Run(wire+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				var calls atomic.Int32
+				endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if calls.Add(1) == 1 {
+						if wire == "sse" {
+							fmt.Fprintf(w, "data: {\"error\":%s}\n\n", tc.body)
+						} else {
+							fmt.Fprintf(w, `{"error":%s}`, tc.body)
+						}
+						return
+					}
+					if wire == "nonstream" {
+						fmt.Fprint(w, `{"choices":[{"message":{"content":"recovered"}}]}`)
+					} else {
+						fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"recovered\"}}]}\n\ndata: [DONE]\n\n")
+					}
+				}))
+				defer endpoint.Close()
+				request := Request{URL: endpoint.URL, Model: "m", ModelAuthMode: "fixed_key", APIKey: "api-secret", Headers: map[string]string{"Authorization": "Bearer header-secret"}}
+				if wire == "nonstream" {
+					request.ExtraBody = map[string]any{"stream": false}
+				}
+				resets := 0
+				message, err := New().Complete(context.Background(), request, func(delta DeltaEvent) {
+					if delta.Reset {
+						resets++
+					}
+				})
+				if tc.retry {
+					if err != nil || calls.Load() != 2 || resets != 1 || message.Content != "recovered" {
+						t.Fatalf("retry: calls=%d resets=%d message=%+v err=%v", calls.Load(), resets, message, err)
+					}
+					return
+				}
+				if err == nil || calls.Load() != 1 || resets != 0 || errors.Is(err, ErrContextLengthExceeded) != tc.overflow || errors.Is(err, ErrImageInputUnsupported) {
+					t.Fatalf("classification: calls=%d resets=%d err=%v", calls.Load(), resets, err)
+				}
+				if strings.Contains(err.Error(), "api-secret") || strings.Contains(err.Error(), "header-secret") {
+					t.Fatalf("credentials reached provider error: %v", err)
+				}
+				guidance := SafeProviderErrorMessage(err)
+				if !strings.Contains(guidance, tc.guidance) || tc.guidance == "" && guidance != "" || strings.Contains(guidance, "raw-private-diagnostic") {
+					t.Fatalf("guidance=%q want=%q", guidance, tc.guidance)
+				}
+			})
 		}
 	}
 }

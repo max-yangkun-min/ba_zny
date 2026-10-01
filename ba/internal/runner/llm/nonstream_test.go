@@ -198,8 +198,13 @@ func TestNonStreamFallbackSharesTotalRetryBudget(t *testing.T) {
 			if body["stream"] != false || body["reasoning_effort"] != "medium" {
 				t.Errorf("retry policy=%v", body)
 			}
-			w.WriteHeader(503)
-			fmt.Fprint(w, `{"error":{"message":"temporarily unavailable"}}`)
+			if calls == 3 {
+				// An in-band JSON rate limit shares the budget with both fallbacks.
+				fmt.Fprint(w, `{"error":{"message":"rate limit reached"}}`)
+			} else {
+				w.WriteHeader(503)
+				fmt.Fprint(w, `{"error":{"message":"temporarily unavailable"}}`)
+			}
 		}
 	}))
 	defer endpoint.Close()

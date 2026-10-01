@@ -25,6 +25,10 @@ func TestProviderContextOverflowCompactsBeforeRetry(t *testing.T) {
 		overflow bool
 	}{
 		{"structured-413", 413, `{"error":{"type":"invalid_request_error","code":"context_length_exceeded","message":"too many tokens"}}`, true},
+		{"structured-sse-200", 200, "data: {\"error\":{\"type\":\"invalid_request_error\",\"code\":\"context_length_exceeded\",\"message\":\"too many tokens\"}}\n\n", true},
+		{"structured-json-200", 200, `{"error":{"type":"invalid_request_error","code":"context_length_exceeded","message":"too many tokens"}}`, true},
+		{"message-sse-200", 200, "data: {\"error\":{\"message\":\"Maximum context length exceeded\"}}\n\n", false},
+		{"code-only-json-200", 200, `{"error":{"code":"context_length_exceeded","message":"too many tokens"}}`, false},
 		{"message-400", 400, `{"error":{"message":"Maximum context length exceeded"}}`, true},
 		{"message-413", 413, `{"error":{"message":"Maximum context length exceeded"}}`, false},
 		{"code-only-413", 413, `{"error":{"code":"context_length_exceeded","message":"too many tokens"}}`, false},
@@ -47,6 +51,9 @@ func TestProviderContextOverflowCompactsBeforeRetry(t *testing.T) {
 				}
 				if chats.Add(1) == 1 {
 					w.WriteHeader(tc.status)
+					if tc.name == "structured-sse-200" {
+						fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"abandoned-overflow-call\",\"function\":{\"name\":\"Write\",\"arguments\":\"{\"}}]}}]}\n\n")
+					}
 					fmt.Fprint(w, tc.body)
 					return
 				}
@@ -68,6 +75,11 @@ func TestProviderContextOverflowCompactsBeforeRetry(t *testing.T) {
 				}
 				if got := s1ChatStatus(t, s1ChatRecords(t, workspace)); got != "completed" {
 					t.Fatalf("status=%s", got)
+				}
+				for _, record := range s1ChatRecords(t, workspace) {
+					if strings.Contains(string(record.Message), "abandoned-overflow-call") {
+						t.Fatal("abandoned overflow attempt reached durable history")
+					}
 				}
 			} else if err == nil || chats.Load() != 1 || summaries.Load() != 0 {
 				t.Fatalf("non-overflow retried or compacted: chats=%d summaries=%d err=%v", chats.Load(), summaries.Load(), err)

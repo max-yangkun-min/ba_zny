@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 	"time"
 
@@ -13,17 +14,12 @@ import (
 
 var errNonStreamResponse = errors.New("LLM returned a JSON completion for a streaming request")
 
-type providerStreamError struct{ message string }
-
-func (e *providerStreamError) Error() string { return "LLM stream error: " + e.message }
-
 func needsNonStreamFallback(err error) bool {
 	if errors.Is(err, errNonStreamResponse) {
 		return true
 	}
 	var httpError *providerHTTPError
-	var streamError *providerStreamError
-	return (errors.As(err, &httpError) || errors.As(err, &streamError)) &&
+	return errors.As(err, &httpError) &&
 		strings.Contains(strings.ToLower(err.Error()), "provider returned an empty response")
 }
 
@@ -44,7 +40,7 @@ func readCompletion(reader io.Reader, req Request, started time.Time, onDelta fu
 		return Message{}, fmt.Errorf("invalid LLM JSON completion: %w", err)
 	}
 	if len(response.Error) > 0 && string(response.Error) != "null" {
-		return Message{}, &providerStreamError{message: string(response.Error)}
+		return Message{}, providerResponseError(req, http.StatusOK, `{"error":`+string(response.Error)+`}`)
 	}
 	if response.Choices == nil {
 		return Message{}, errors.New("LLM JSON completion has no choices")

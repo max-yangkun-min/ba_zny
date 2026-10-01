@@ -390,14 +390,7 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 	if response.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
 		message := strings.TrimSpace(string(body))
-		if imageInputUnsupportedResponse(response.StatusCode, message) {
-			markModelTextOnly(req.URL, req.Model, req.VisionOverrideEpoch)
-			return Message{}, ErrImageInputUnsupported
-		}
-		if contextOverflowResponse(response.StatusCode, message) {
-			return Message{}, fmt.Errorf("%w: %s", ErrContextLengthExceeded, message)
-		}
-		return Message{}, &providerHTTPError{status: response.StatusCode, message: message, authMode: req.ModelAuthMode}
+		return Message{}, providerResponseError(req, response.StatusCode, message)
 	}
 	reader := bufio.NewReader(response.Body)
 	// A few OpenAI-compatible gateways return a JSON completion despite a
@@ -453,7 +446,7 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 		}
 		if len(frame.Error) > 0 && string(frame.Error) != "null" {
 			message, _ := stream.finish(time.Now())
-			return message, &providerStreamError{message: string(frame.Error)}
+			return message, providerResponseError(req, response.StatusCode, data)
 		}
 		timer.Reset(idle)
 		if len(frame.Usage) > 0 {

@@ -3,10 +3,25 @@ package llm
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"strings"
 )
+
+// HTTP failures, SSE error frames and JSON errors share the same envelope
+// classifiers. Keep the actual HTTP status: a 200 error must not acquire the
+// broader message-only context/image rejection rules reserved for 400/404.
+func providerResponseError(req Request, status int, body string) error {
+	if imageInputUnsupportedResponse(status, body) {
+		markModelTextOnly(req.URL, req.Model, req.VisionOverrideEpoch)
+		return ErrImageInputUnsupported
+	}
+	if contextOverflowResponse(status, body) {
+		return fmt.Errorf("%w: %s", ErrContextLengthExceeded, body)
+	}
+	return &providerHTTPError{status: status, message: body, authMode: req.ModelAuthMode}
+}
 
 type providerErrorDetails struct {
 	Code    string `json:"code"`
