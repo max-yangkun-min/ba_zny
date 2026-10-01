@@ -416,6 +416,8 @@ func (s *Server) dispatchRuntime(req request) response {
 		return response{OK: true, Result: map[string]bool{"written": written}}
 	case "read_text":
 		return s.readTextRequest(req.Params)
+	case "read_file_chunk":
+		return s.readFileChunkRequest(req.Params)
 	case "read_file":
 		var params readFileParams
 		if err := json.Unmarshal(req.Params, &params); err != nil {

@@ -127,3 +127,24 @@ def test_daemon_call_rejects_binding_to_other_users_device() -> None:
     })
     assert response.status_code == 404
     assert registry.calls == []
+
+
+def test_pdf_chunk_call_preserves_ownership_and_runtime_generation() -> None:
+    client, registry = client_for()
+    response = client.post("/internal/daemon/call", json={
+        "session_id": "session-1", "user_id": "alice", "method": "read_file_chunk",
+        "params": {"path": r"C:\Users\alice\large.pdf", "offset": 0, "length": 262144, "agent_access": True},
+    })
+    assert response.status_code == 200
+    params = registry.calls[0][2]
+    assert params["runtime_session_id"] == "session-1"
+    assert params["runtime_generation"] == 7
+    assert params["path"] == r"C:\Users\alice\large.pdf"
+    for user, device in (("bob", "device-1"), ("alice", "other-device")):
+        client, registry = client_for(daemon_id=device)
+        denied = client.post("/internal/daemon/call", json={
+            "session_id": "session-1", "user_id": user, "method": "read_file_chunk",
+            "params": {"path": "/private/file.pdf", "offset": 0, "length": 262144, "agent_access": True},
+        })
+        assert denied.status_code == 404
+        assert registry.calls == []

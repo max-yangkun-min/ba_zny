@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import errno
+import hashlib
 import json
 import os
 import shlex
 import shutil
 import uuid
+from contextlib import ExitStack
 from dataclasses import asdict, replace
 from pathlib import Path
 import tempfile
@@ -17,6 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from blade_agent.host.run_credentials import scoped_run_registry_token
+from blade_agent.host._async_io import run_sync_cancellation_safe
 from blade_agent.host.checkpoints import SKILL_EDITOR_SOLUTION_ID, is_file_checkpoints_enabled
 from blade_agent.host.sessions.history_writes import capture_pending_history_records
 from blade_agent.host.sessions.history import DETACHED_ANNOTATION_KINDS
@@ -1133,29 +1137,60 @@ async def convert_rich_file(
     await asyncio.to_thread(_owned_session, engine, RunLookup(session_id=session_id, user_id=user_id))
     if request.headers.get("content-type") != "application/pdf":
         raise HTTPException(400, "只支持 PDF 转换")
-    if request.headers.get("content-length") and int(request.headers["content-length"]) > 20 * 1024 * 1024:
-        raise HTTPException(413, "PDF 文件过大")
-    data = await request.body()
-    def convert() -> dict[str, Any]:
+    try:
+        expected_size = int(request.headers["content-length"])
+    except (KeyError, ValueError) as exc:
+        raise HTTPException(400, "缺少有效的 PDF 文件长度") from exc
+    checksum = request.headers.get("X-Runner-Content-SHA256", "")
+    if expected_size < 0 or len(checksum) != 64 or any(c not in "0123456789abcdef" for c in checksum):
+        raise HTTPException(400, "PDF 文件长度或校验信息无效")
+
+    def convert(path: Path) -> dict[str, Any]:
         from blade_agent.host.tool_host._artifact_helpers import render_pdf_pages_as_data_urls
         from blade_agent.host.tool_host._document_readers import read_document
         from blade_agent.host.tool_host.file_ops import _pdf_text_effectively_empty
 
-        if len(data) > 20 * 1024 * 1024:
-            raise HTTPException(413, "PDF 文件过大")
-        with tempfile.TemporaryDirectory(prefix="runner-pdf-") as directory:
-            path = Path(directory) / "document.pdf"
-            path.write_bytes(data)
-            content, metadata = read_document(path, pages=pages)
-            if image_preview and pages and _pdf_text_effectively_empty(content):
-                urls, total_pages = render_pdf_pages_as_data_urls(path, pages=pages)
-                if urls:
-                    return {
-                        "content": content, "metadata": metadata,
-                        "extra_content": [{"type": "image_url", "image_url": {"url": url}}
-                                          for url in urls],
-                        "total_pages": total_pages, "preview_pages": len(urls),
-                    }
-            return {"content": content, "metadata": metadata}
+        content, metadata = read_document(path, pages=pages)
+        if image_preview and pages and _pdf_text_effectively_empty(content):
+            urls, total_pages = render_pdf_pages_as_data_urls(path, pages=pages)
+            if urls:
+                return {
+                    "content": content, "metadata": metadata,
+                    "extra_content": [{"type": "image_url", "image_url": {"url": url}}
+                                      for url in urls],
+                    "total_pages": total_pages, "preview_pages": len(urls),
+                }
+        return {"content": content, "metadata": metadata}
 
-    return await asyncio.to_thread(convert)
+    # Register resources in the worker before returning them. Cancellation even
+    # during creation waits for that worker, then closes the same ExitStack.
+    resources = ExitStack()
+    try:
+        def open_input():
+            directory = resources.enter_context(tempfile.TemporaryDirectory(prefix="runner-pdf-"))
+            path = Path(directory) / "document.pdf"
+            return path, resources.enter_context(path.open("wb"))
+
+        path, target = await run_sync_cancellation_safe(open_input)
+        digest = hashlib.sha256()
+        received = 0
+
+        def write_chunk(chunk: bytes) -> None:
+            target.write(chunk)
+            digest.update(chunk)
+
+        async for chunk in request.stream():
+            received += len(chunk)
+            if received > expected_size:
+                raise HTTPException(400, "PDF 文件长度不匹配")
+            await run_sync_cancellation_safe(write_chunk, chunk)
+        await run_sync_cancellation_safe(target.close)
+        if received != expected_size or digest.hexdigest() != checksum:
+            raise HTTPException(400, "PDF 文件不完整或读取期间已改变")
+        return await run_sync_cancellation_safe(convert, path)
+    except OSError as exc:
+        if exc.errno in {errno.ENOSPC, errno.EDQUOT}:
+            raise HTTPException(507, "临时存储空间不足，无法读取 PDF") from exc
+        raise
+    finally:
+        await run_sync_cancellation_safe(resources.close)

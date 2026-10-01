@@ -658,17 +658,17 @@ func (d *Dispatcher) read(ctx context.Context, callID string, args map[string]an
 	default:
 		return d.readPlainPage(ctx, path, args)
 	}
-	data, err := d.readBytes(ctx, path)
-	if err != nil {
-		if errors.Is(err, execution.ErrResultUnknown) {
-			return toolError("电脑连接中断，结果未知；请先检查状态：" + err.Error())
-		}
-		return environmentError(err)
-	}
 	if ext == ".pdf" {
+		ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
+		defer cancel()
+		stream, err := d.execution.ReadFileStream(ctx, d.resolvePath(path))
+		if err != nil {
+			return environmentError(err)
+		}
+		defer stream.Close()
 		pages := textArg(args, "pages")
 		imagePreview := d.spec.Provider.SupportsVision && d.spec.Provider.ToolResultImageMode != "disabled"
-		value, err := d.api.ConvertRichFile(ctx, d.lookup, data, pages, imagePreview)
+		value, err := d.api.ConvertRichFile(ctx, d.lookup, stream, stream.Size, stream.SHA256, pages, imagePreview)
 		if err != nil {
 			return toolError("PDF 转换不可用：" + err.Error())
 		}
@@ -695,6 +695,13 @@ func (d *Dispatcher) read(ctx context.Context, callID string, args map[string]an
 			offset = int(number)
 		}
 		return formatPDFRead(path, value.Content, value.Metadata, pages, offset)
+	}
+	data, err := d.readBytes(ctx, path)
+	if err != nil {
+		if errors.Is(err, execution.ErrResultUnknown) {
+			return toolError("电脑连接中断，结果未知；请先检查状态：" + err.Error())
+		}
+		return environmentError(err)
 	}
 	return d.readImage(path, ext, data)
 }

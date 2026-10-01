@@ -272,13 +272,17 @@ func (c *Client) post(ctx context.Context, path string, input, output any) error
 	return nil
 }
 
-func (c *Client) postBinary(ctx context.Context, path string, content []byte, headers map[string]string, output any) error {
+func (c *Client) postBinary(ctx context.Context, path string, content io.Reader, size int64, headers map[string]string, output any) error {
 	started := time.Now()
 	status := "error"
 	defer func() { observability.ServerQuery(path, status, time.Since(started)) }()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(content))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, content)
 	if err != nil {
 		return err
+	}
+	req.ContentLength = size
+	if size == 0 {
+		req.Body = http.NoBody
 	}
 	req.Header.Set("Content-Type", "application/pdf")
 	req.Header.Set("Authorization", serviceauth.Bearer(c.key))
@@ -455,7 +459,7 @@ type RichFileResult struct {
 	PreviewPages int               `json:"preview_pages"`
 }
 
-func (c *Client) ConvertRichFile(ctx context.Context, lookup Lookup, content []byte, pages string, imagePreview bool) (RichFileResult, error) {
+func (c *Client) ConvertRichFile(ctx context.Context, lookup Lookup, content io.Reader, size int64, checksum, pages string, imagePreview bool) (RichFileResult, error) {
 	callCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
 	var value RichFileResult
@@ -463,9 +467,10 @@ func (c *Client) ConvertRichFile(ctx context.Context, lookup Lookup, content []b
 	if imagePreview {
 		preview = "true"
 	}
-	err := c.postBinary(callCtx, "/internal/runner/convert-rich-file", content, map[string]string{
+	err := c.postBinary(callCtx, "/internal/runner/convert-rich-file", content, size, map[string]string{
 		"X-Runner-Session-ID": lookup.SessionID, "X-Runner-User-ID": lookup.UserID,
 		"X-Runner-Pages": pages, "X-Runner-Image-Preview": preview,
+		"X-Runner-Content-SHA256": checksum,
 	}, &value)
 	return value, err
 }
