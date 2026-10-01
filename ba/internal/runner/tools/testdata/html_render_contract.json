@@ -1,0 +1,1082 @@
+[
+  {
+    "name": "default-fragment",
+    "arguments": {
+      "html": "<main>销售摘要😀</main>"
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<script src=\"/tailwindcss.js\"></script>\n</head>\n<body class=\"bg-white text-slate-900\">\n<main>销售摘要😀</main>\n</body>\n</html>",
+            "target": "inline",
+            "height": 360
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "preview-title-height",
+    "arguments": {
+      "html": " \n<main>销售摘要</main>\t",
+      "target": " preview ",
+      "title": " 销售看板 ",
+      "height": 420,
+      "description": "看板"
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<script src=\"/tailwindcss.js\"></script>\n</head>\n<body class=\"bg-white text-slate-900\">\n<main>销售摘要</main>\n</body>\n</html>",
+            "target": "preview",
+            "height": 420,
+            "title": "销售看板"
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "full-document-head",
+    "arguments": {
+      "html": "<!doctype html><html><head class=\"x\"><title>报告</title></head><body>正文</body></html>"
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "<!doctype html><html><head class=\"x\">\n<script src=\"/tailwindcss.js\"></script>\n<title>报告</title></head><body>正文</body></html>",
+            "target": "inline",
+            "height": 360
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "uppercase-unicode-head",
+    "arguments": {
+      "html": "中文😀<HEAD data-name=\"İ\">标题</HEAD>"
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "中文😀<HEAD data-name=\"İ\">标\n<script src=\"/tailwindcss.js\"></script>\n题</HEAD>",
+            "target": "inline",
+            "height": 360
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "legacy-lowercase-expansion",
+    "arguments": {
+      "html": "İ<HEAD>报告</HEAD>"
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "İ<HEAD>报\n<script src=\"/tailwindcss.js\"></script>\n告</HEAD>",
+            "target": "inline",
+            "height": 360
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "legacy-header-substring",
+    "arguments": {
+      "html": "<header>报告</header>"
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "<header>\n<script src=\"/tailwindcss.js\"></script>\n报告</header>",
+            "target": "inline",
+            "height": 360
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "unterminated-head-wraps",
+    "arguments": {
+      "html": "<head"
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<script src=\"/tailwindcss.js\"></script>\n</head>\n<body class=\"bg-white text-slate-900\">\n<head\n</body>\n</html>",
+            "target": "inline",
+            "height": 360
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "already-injected",
+    "arguments": {
+      "html": "<main><script src=\"/tailwindcss.js\"></script>好</main>"
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "<main><script src=\"/tailwindcss.js\"></script>好</main>",
+            "target": "inline",
+            "height": 360
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "script-match-is-literal",
+    "arguments": {
+      "html": "<head><script src='/tailwindcss.js'></script></head>"
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "<head>\n<script src=\"/tailwindcss.js\"></script>\n<script src='/tailwindcss.js'></script></head>",
+            "target": "inline",
+            "height": 360
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "html-untouched",
+    "arguments": {
+      "html": "<main onclick=\"alert(1)\"><script>window.x = \"&<>\";</script></main>",
+      "width": 999
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<script src=\"/tailwindcss.js\"></script>\n</head>\n<body class=\"bg-white text-slate-900\">\n<main onclick=\"alert(1)\"><script>window.x = \"&<>\";</script></main>\n</body>\n</html>",
+            "target": "inline",
+            "height": 360
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "unicode-strip",
+    "arguments": {
+      "html": "\u001c <div> 好 </div>　\u001f",
+      "title": "\u001c标题\u001f",
+      "target": "\u001cinline\u001f"
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<script src=\"/tailwindcss.js\"></script>\n</head>\n<body class=\"bg-white text-slate-900\">\n<div> 好 </div>\n</body>\n</html>",
+            "target": "inline",
+            "height": 360,
+            "title": "标题"
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "html-missing",
+    "arguments": {},
+    "result": {
+      "is_error": true,
+      "payload": {
+        "error": "html 参数必填"
+      }
+    }
+  },
+  {
+    "name": "html-null",
+    "arguments": {
+      "html": null
+    },
+    "result": {
+      "is_error": true,
+      "payload": {
+        "error": "html 参数必填"
+      }
+    }
+  },
+  {
+    "name": "html-number",
+    "arguments": {
+      "html": 42
+    },
+    "result": {
+      "is_error": true,
+      "payload": {
+        "error": "html 参数必填"
+      }
+    }
+  },
+  {
+    "name": "html-blank",
+    "arguments": {
+      "html": " \n\u001c"
+    },
+    "result": {
+      "is_error": true,
+      "payload": {
+        "error": "html 参数必填"
+      }
+    }
+  },
+  {
+    "name": "height-minimum",
+    "arguments": {
+      "html": "<p>x</p>",
+      "height": 120
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<script src=\"/tailwindcss.js\"></script>\n</head>\n<body class=\"bg-white text-slate-900\">\n<p>x</p>\n</body>\n</html>",
+            "target": "inline",
+            "height": 120
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "height-maximum",
+    "arguments": {
+      "html": "<p>x</p>",
+      "height": 800
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<script src=\"/tailwindcss.js\"></script>\n</head>\n<body class=\"bg-white text-slate-900\">\n<p>x</p>\n</body>\n</html>",
+            "target": "inline",
+            "height": 800
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "height-below",
+    "arguments": {
+      "html": "<p>x</p>",
+      "height": 119
+    },
+    "result": {
+      "is_error": true,
+      "payload": {
+        "error": "height 必须大于等于 120"
+      }
+    }
+  },
+  {
+    "name": "height-above",
+    "arguments": {
+      "html": "<p>x</p>",
+      "height": 801
+    },
+    "result": {
+      "is_error": true,
+      "payload": {
+        "error": "height 必须小于等于 800"
+      }
+    }
+  },
+  {
+    "name": "height-null",
+    "arguments": {
+      "html": "<p>x</p>",
+      "height": null
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<script src=\"/tailwindcss.js\"></script>\n</head>\n<body class=\"bg-white text-slate-900\">\n<p>x</p>\n</body>\n</html>",
+            "target": "inline",
+            "height": 360
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "height-empty",
+    "arguments": {
+      "html": "<p>x</p>",
+      "height": ""
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<script src=\"/tailwindcss.js\"></script>\n</head>\n<body class=\"bg-white text-slate-900\">\n<p>x</p>\n</body>\n</html>",
+            "target": "inline",
+            "height": 360
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "height-spaces",
+    "arguments": {
+      "html": "<p>x</p>",
+      "height": " 360 "
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<script src=\"/tailwindcss.js\"></script>\n</head>\n<body class=\"bg-white text-slate-900\">\n<p>x</p>\n</body>\n</html>",
+            "target": "inline",
+            "height": 360
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "height-unicode-digits",
+    "arguments": {
+      "html": "<p>x</p>",
+      "height": "４２０"
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<script src=\"/tailwindcss.js\"></script>\n</head>\n<body class=\"bg-white text-slate-900\">\n<p>x</p>\n</body>\n</html>",
+            "target": "inline",
+            "height": 420
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "height-astral-digits",
+    "arguments": {
+      "html": "<p>x</p>",
+      "height": "𝟛𝟞𝟘"
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<script src=\"/tailwindcss.js\"></script>\n</head>\n<body class=\"bg-white text-slate-900\">\n<p>x</p>\n</body>\n</html>",
+            "target": "inline",
+            "height": 360
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "height-arabic-digits",
+    "arguments": {
+      "html": "<p>x</p>",
+      "height": "٤٢٠"
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<script src=\"/tailwindcss.js\"></script>\n</head>\n<body class=\"bg-white text-slate-900\">\n<p>x</p>\n</body>\n</html>",
+            "target": "inline",
+            "height": 420
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "height-separator",
+    "arguments": {
+      "html": "<p>x</p>",
+      "height": "3_60"
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<script src=\"/tailwindcss.js\"></script>\n</head>\n<body class=\"bg-white text-slate-900\">\n<p>x</p>\n</body>\n</html>",
+            "target": "inline",
+            "height": 360
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "height-plus",
+    "arguments": {
+      "html": "<p>x</p>",
+      "height": "+420"
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<script src=\"/tailwindcss.js\"></script>\n</head>\n<body class=\"bg-white text-slate-900\">\n<p>x</p>\n</body>\n</html>",
+            "target": "inline",
+            "height": 420
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "height-leading-zero",
+    "arguments": {
+      "html": "<p>x</p>",
+      "height": "000420"
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<script src=\"/tailwindcss.js\"></script>\n</head>\n<body class=\"bg-white text-slate-900\">\n<p>x</p>\n</body>\n</html>",
+            "target": "inline",
+            "height": 420
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "height-float",
+    "arguments": {
+      "html": "<p>x</p>",
+      "height": 420.9
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<script src=\"/tailwindcss.js\"></script>\n</head>\n<body class=\"bg-white text-slate-900\">\n<p>x</p>\n</body>\n</html>",
+            "target": "inline",
+            "height": 420
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "height-float-max",
+    "arguments": {
+      "html": "<p>x</p>",
+      "height": 800.9
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<script src=\"/tailwindcss.js\"></script>\n</head>\n<body class=\"bg-white text-slate-900\">\n<p>x</p>\n</body>\n</html>",
+            "target": "inline",
+            "height": 800
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "height-float-below",
+    "arguments": {
+      "html": "<p>x</p>",
+      "height": 119.9
+    },
+    "result": {
+      "is_error": true,
+      "payload": {
+        "error": "height 必须大于等于 120"
+      }
+    }
+  },
+  {
+    "name": "height-numeric-string-float",
+    "arguments": {
+      "html": "<p>x</p>",
+      "height": "420.0"
+    },
+    "result": {
+      "is_error": true,
+      "payload": {
+        "error": "height 必须是整数"
+      }
+    }
+  },
+  {
+    "name": "height-invalid-string",
+    "arguments": {
+      "html": "<p>x</p>",
+      "height": "large"
+    },
+    "result": {
+      "is_error": true,
+      "payload": {
+        "error": "height 必须是整数"
+      }
+    }
+  },
+  {
+    "name": "height-whitespace",
+    "arguments": {
+      "html": "<p>x</p>",
+      "height": " "
+    },
+    "result": {
+      "is_error": true,
+      "payload": {
+        "error": "height 必须是整数"
+      }
+    }
+  },
+  {
+    "name": "height-control-whitespace",
+    "arguments": {
+      "html": "<p>x</p>",
+      "height": "\u001c360"
+    },
+    "result": {
+      "is_error": true,
+      "payload": {
+        "error": "height 必须是整数"
+      }
+    }
+  },
+  {
+    "name": "height-double-separator",
+    "arguments": {
+      "html": "<p>x</p>",
+      "height": "3__60"
+    },
+    "result": {
+      "is_error": true,
+      "payload": {
+        "error": "height 必须是整数"
+      }
+    }
+  },
+  {
+    "name": "height-bool",
+    "arguments": {
+      "html": "<p>x</p>",
+      "height": true
+    },
+    "result": {
+      "is_error": true,
+      "payload": {
+        "error": "height 必须大于等于 120"
+      }
+    }
+  },
+  {
+    "name": "height-false",
+    "arguments": {
+      "html": "<p>x</p>",
+      "height": false
+    },
+    "result": {
+      "is_error": true,
+      "payload": {
+        "error": "height 必须大于等于 120"
+      }
+    }
+  },
+  {
+    "name": "height-list",
+    "arguments": {
+      "html": "<p>x</p>",
+      "height": []
+    },
+    "result": {
+      "is_error": true,
+      "payload": {
+        "error": "height 必须是整数"
+      }
+    }
+  },
+  {
+    "name": "height-object",
+    "arguments": {
+      "html": "<p>x</p>",
+      "height": {}
+    },
+    "result": {
+      "is_error": true,
+      "payload": {
+        "error": "height 必须是整数"
+      }
+    }
+  },
+  {
+    "name": "height-overflow",
+    "arguments": {
+      "html": "<p>x</p>",
+      "height": "9999999999999999999999999999999999999999"
+    },
+    "result": {
+      "is_error": true,
+      "payload": {
+        "error": "height 必须小于等于 800"
+      }
+    }
+  },
+  {
+    "name": "height-negative-overflow",
+    "arguments": {
+      "html": "<p>x</p>",
+      "height": "-9999999999999999999999999999999999999999"
+    },
+    "result": {
+      "is_error": true,
+      "payload": {
+        "error": "height 必须大于等于 120"
+      }
+    }
+  },
+  {
+    "name": "target-invalid",
+    "arguments": {
+      "html": "<p>x</p>",
+      "target": "modal"
+    },
+    "result": {
+      "is_error": true,
+      "payload": {
+        "error": "target 必须是 inline 或 preview"
+      }
+    }
+  },
+  {
+    "name": "target-case-sensitive",
+    "arguments": {
+      "html": "<p>x</p>",
+      "target": "Inline"
+    },
+    "result": {
+      "is_error": true,
+      "payload": {
+        "error": "target 必须是 inline 或 preview"
+      }
+    }
+  },
+  {
+    "name": "target-null",
+    "arguments": {
+      "html": "<p>x</p>",
+      "target": null
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<script src=\"/tailwindcss.js\"></script>\n</head>\n<body class=\"bg-white text-slate-900\">\n<p>x</p>\n</body>\n</html>",
+            "target": "inline",
+            "height": 360
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "target-empty",
+    "arguments": {
+      "html": "<p>x</p>",
+      "target": ""
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<script src=\"/tailwindcss.js\"></script>\n</head>\n<body class=\"bg-white text-slate-900\">\n<p>x</p>\n</body>\n</html>",
+            "target": "inline",
+            "height": 360
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "target-spaces",
+    "arguments": {
+      "html": "<p>x</p>",
+      "target": "\t "
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<script src=\"/tailwindcss.js\"></script>\n</head>\n<body class=\"bg-white text-slate-900\">\n<p>x</p>\n</body>\n</html>",
+            "target": "inline",
+            "height": 360
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "target-zero",
+    "arguments": {
+      "html": "<p>x</p>",
+      "target": 0
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<script src=\"/tailwindcss.js\"></script>\n</head>\n<body class=\"bg-white text-slate-900\">\n<p>x</p>\n</body>\n</html>",
+            "target": "inline",
+            "height": 360
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "target-false",
+    "arguments": {
+      "html": "<p>x</p>",
+      "target": false
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<script src=\"/tailwindcss.js\"></script>\n</head>\n<body class=\"bg-white text-slate-900\">\n<p>x</p>\n</body>\n</html>",
+            "target": "inline",
+            "height": 360
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "target-empty-list",
+    "arguments": {
+      "html": "<p>x</p>",
+      "target": []
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<script src=\"/tailwindcss.js\"></script>\n</head>\n<body class=\"bg-white text-slate-900\">\n<p>x</p>\n</body>\n</html>",
+            "target": "inline",
+            "height": 360
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "target-empty-object",
+    "arguments": {
+      "html": "<p>x</p>",
+      "target": {}
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<script src=\"/tailwindcss.js\"></script>\n</head>\n<body class=\"bg-white text-slate-900\">\n<p>x</p>\n</body>\n</html>",
+            "target": "inline",
+            "height": 360
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "target-true",
+    "arguments": {
+      "html": "<p>x</p>",
+      "target": true
+    },
+    "result": {
+      "is_error": true,
+      "payload": {
+        "error": "target 必须是 inline 或 preview"
+      }
+    }
+  },
+  {
+    "name": "target-nonzero",
+    "arguments": {
+      "html": "<p>x</p>",
+      "target": 1
+    },
+    "result": {
+      "is_error": true,
+      "payload": {
+        "error": "target 必须是 inline 或 preview"
+      }
+    }
+  },
+  {
+    "name": "target-list",
+    "arguments": {
+      "html": "<p>x</p>",
+      "target": [
+        "inline"
+      ]
+    },
+    "result": {
+      "is_error": true,
+      "payload": {
+        "error": "target 必须是 inline 或 preview"
+      }
+    }
+  },
+  {
+    "name": "title-blank",
+    "arguments": {
+      "html": "<p>x</p>",
+      "title": "  "
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<script src=\"/tailwindcss.js\"></script>\n</head>\n<body class=\"bg-white text-slate-900\">\n<p>x</p>\n</body>\n</html>",
+            "target": "inline",
+            "height": 360
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "title-number",
+    "arguments": {
+      "html": "<p>x</p>",
+      "title": 123
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<script src=\"/tailwindcss.js\"></script>\n</head>\n<body class=\"bg-white text-slate-900\">\n<p>x</p>\n</body>\n</html>",
+            "target": "inline",
+            "height": 360
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "title-null",
+    "arguments": {
+      "html": "<p>x</p>",
+      "title": null
+    },
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "resourceHTML": "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<script src=\"/tailwindcss.js\"></script>\n</head>\n<body class=\"bg-white text-slate-900\">\n<p>x</p>\n</body>\n</html>",
+            "target": "inline",
+            "height": 360
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "ascii-limit",
+    "arguments": {
+      "html": "x"
+    },
+    "html_repeat": 204800,
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "target": "inline",
+            "height": 360,
+            "resourceHTML_sha256": "ca7d851be950c7e377f3fb324dbbbdf2ea7ce59d66b7f9359c8b2e4e4ca94b35"
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "ascii-over-limit",
+    "arguments": {
+      "html": "x"
+    },
+    "html_repeat": 204801,
+    "result": {
+      "is_error": true,
+      "payload": {
+        "error": "html 不能超过 200KB"
+      }
+    }
+  },
+  {
+    "name": "unicode-limit",
+    "arguments": {
+      "html": "😀"
+    },
+    "html_repeat": 51200,
+    "result": {
+      "is_error": false,
+      "payload": {
+        "message": "已渲染 HTML。",
+        "_meta": {
+          "ui": {
+            "target": "inline",
+            "height": 360,
+            "resourceHTML_sha256": "0c190c80296efa5bfd90c4fbe078791c0e484b009c78384eec864ee145e018a6"
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "unicode-over-limit",
+    "arguments": {
+      "html": "😀"
+    },
+    "html_repeat": 51201,
+    "result": {
+      "is_error": true,
+      "payload": {
+        "error": "html 不能超过 200KB"
+      }
+    }
+  },
+  {
+    "name": "size-before-trimming",
+    "arguments": {
+      "html": " x"
+    },
+    "html_repeat": 102401,
+    "result": {
+      "is_error": true,
+      "payload": {
+        "error": "html 不能超过 200KB"
+      }
+    }
+  },
+  {
+    "name": "html-error-precedence",
+    "arguments": {
+      "html": "",
+      "target": "modal",
+      "height": 1
+    },
+    "result": {
+      "is_error": true,
+      "payload": {
+        "error": "html 参数必填"
+      }
+    }
+  },
+  {
+    "name": "target-error-precedence",
+    "arguments": {
+      "html": "<p>x</p>",
+      "target": "modal",
+      "height": 1
+    },
+    "result": {
+      "is_error": true,
+      "payload": {
+        "error": "target 必须是 inline 或 preview"
+      }
+    }
+  }
+]

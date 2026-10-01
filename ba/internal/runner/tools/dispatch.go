@@ -167,6 +167,8 @@ func (d *Dispatcher) call(ctx context.Context, loopName, name, callID string, ar
 		return d.ls(ctx, callID, args)
 	case "Grep":
 		return d.grep(ctx, callID, args)
+	case "RenderHtml":
+		return renderHTML(args)
 	case "AskUserQuestion":
 		return askUserQuestion(callID, args)
 	case "ExitPlanMode":
