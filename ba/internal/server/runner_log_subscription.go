@@ -74,6 +74,8 @@ func (r *RunnerLogReader) Read(ctx context.Context, after uint64) ([]map[string]
 				}
 				controls[entry.LogSeq] = map[string]any{"type": name, "payload": map[string]any{
 					"status": status, "chat_run_id": record["run_id"], "pause_tool_data": record["pause_tool_data"],
+					"result": record["structured_result"], "finish_reason": record["finish_reason"],
+					"output": record["output"], "duration_ms": record["duration_ms"],
 				}}
 			}
 			pending = append(pending, record)

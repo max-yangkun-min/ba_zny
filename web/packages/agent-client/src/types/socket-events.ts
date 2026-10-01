@@ -89,9 +89,11 @@ export type ChatSendPayload = ChatSendPayloadSchema.ChatSendPayload
 
 export namespace ChatStopPayloadSchema {
   export type SessionId = string
+  export type ChatRunId = (string | null)
 
   export interface ChatStopPayload {
   session_id: SessionId
+  chat_run_id?: ChatRunId
   [k: string]: unknown
   }
 }
@@ -416,11 +418,13 @@ export type MCPAppChangedPayload = MCPAppChangedPayloadSchema.MCPAppChangedPaylo
 
 export namespace SystemErrorPayloadSchema {
   export type Message = string
+  export type ChatRunId = (string | null)
   export type SessionId = (string | null)
   export type Code = (string | number | null)
 
   export interface SystemErrorPayload {
   message: Message
+  chat_run_id?: ChatRunId
   session_id?: SessionId
   code?: Code
   detail?: Detail
@@ -593,11 +597,13 @@ export type AgentBoardFileOpPayload = AgentBoardFileOpPayloadSchema.AgentBoardFi
 
 export namespace ChatSendAckSchema {
   export type Status = string
+  export type ChatRunId = (string | null)
   export type Message = (string | null)
   export type Code = (string | number | null)
 
   export interface ChatSendAck {
   status: Status
+  chat_run_id?: ChatRunId
   message?: Message
   code?: Code
   [k: string]: unknown

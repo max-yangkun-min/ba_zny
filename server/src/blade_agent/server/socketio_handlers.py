@@ -24,6 +24,7 @@ from blade_agent.host.llm import ProviderLLMError
 from blade_agent.host.sandbox import SandboxError
 from blade_agent.host.sandbox._daemon_client import SandboxDaemonError
 from blade_agent.host.sessions import SessionStatus, is_daemon_backed
+from blade_agent.host.runner_port import RunTicket
 from blade_agent.host.sessions.compaction import CompactionSkipped
 from blade_agent.server.asr import AsrBridge, AsrCallbacks, build_asr_bridge
 from blade_agent.server.asr.factory import AsrProviderNotConfigured, resolve_asr_provider
@@ -77,6 +78,7 @@ from blade_agent.server.routes._agent_board_task_runs import (
 )
 from blade_agent.server.session_service_routes import current_service_url_from_env
 from blade_agent.server.session_message_queue import PAUSE_REASON_USER_STOP
+from blade_agent.server.session_message_queue import active_chat_run_id
 from blade_agent.server.search_index_runtime import (
     schedule_search_index_rebuild_async,
 )
@@ -713,7 +715,7 @@ async def stop_session(
     if active_bridge is not None and not active_bridge.chat_ended:
         engine.session_manager.index.update_status(session_id, SessionStatus.INTERRUPTED)
         active_bridge.on_event(
-            Event(type="chat:end", session_id=session_id, payload={"status": "interrupted"})
+            Event(type="chat:end", session_id=session_id, payload={"status": "interrupted", "chat_run_id": active_chat_run_id(session_id)})
         )
     task.cancel()
     # The task owns its cleanup in `_run().finally`.  A stop acknowledgement
@@ -726,7 +728,7 @@ async def stop_session(
 
 def register_handlers(sio: socketio.AsyncServer) -> None:
     """Register all Socket.IO event handlers."""
-    from blade_agent.server.socketio_chat_handlers import register_chat_send_handler
+    from blade_agent.server.socketio_chat_handlers import _chat_send_lock, register_chat_send_handler
     from blade_agent.server.socketio_queue_handlers import register_queue_handlers
 
     workspace_watchers = WorkspaceWatcherRegistry(
@@ -1319,7 +1321,8 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             return {"status": "error", "message": "Access denied for session"}
         owned_here, owner_service_url = await _is_session_owned_by_current_service(session_id)
         if not owned_here:
-            await _cancel_pending_proxied_chat_sends(sio, session_id, sid)
+            if payload.chat_run_id is None:
+                await _cancel_pending_proxied_chat_sends(sio, session_id, sid)
             log_socket_session_route(
                 event="chat:stop",
                 session_id=session_id,
@@ -1372,6 +1375,19 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         if not await _require_session_owner(sio, sid, session_id):
             await sio.emit("system:error", {"message": "Access denied for session"}, to=sid)
             return {"status": "error", "message": "Access denied for session"}
+        if payload.chat_run_id is not None:
+            if not await _is_native_session(session_id):
+                # A timed-out SDK call must never stop the next run or pause its
+                # queue. Go also retains a stop that arrives before this run.
+                await get_runner_adapter().stop(RunTicket(session_id, payload.chat_run_id))
+                return {"status": "stopping", "chat_run_id": payload.chat_run_id}
+            # Native cancellation is session-scoped at the daemon. Serialize
+            # identity validation and the existing stop acknowledgement with
+            # native chat admission; stop_session never joins task cleanup.
+            async with _chat_send_lock(session_id):
+                if active_chat_run_id(session_id) != payload.chat_run_id:
+                    return {"status": "idle"}
+                return await stop_session(session_id, sio=sio, sid=sid)
         return await stop_session(session_id, sio=sio, sid=sid)
     @sio.on("chat:compact")  # type: ignore[misc]
     async def chat_compact(sid: str, data: dict[str, Any]) -> dict[str, Any] | Any:

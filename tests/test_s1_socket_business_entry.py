@@ -75,10 +75,12 @@ async def test_entry_dispatches_explicit_owner_without_old_bridge(entry, headles
     entry.engine._chat = AsyncMock(side_effect=chat)
     reply = await entry.handle(None, dict(session_id="s", message="work", headless=headless,
                                           runtime_env={"JOB": "one"}, topic_asset_refs=[]))
-    assert reply == {"status": "accepted"}
+    assert reply["status"] == "accepted"
+    assert isinstance(reply["chat_run_id"], str)
     task = entry.background["s"]
     await task
     entry.engine._chat.assert_awaited_once()
+    assert entry.engine._chat.await_args.kwargs["run_id"] == reply["chat_run_id"]
     entry.engine.take_pending_session_title.assert_not_called()
     entry.engine.take_pending_memory_extraction.assert_not_called()
     entry.bridge.assert_not_called()
@@ -149,15 +151,16 @@ async def test_native_path_preserves_history_and_terminal_without_runner(monkeyp
     await handlers._run_native_chat(
         sio=SimpleNamespace(), engine=engine, bridge=SimpleNamespace(on_event=events.append),
         session_id="s", message="hello", daemon_id="daemon", runtime_id="codex",
-        thread_id=None, runtime_generation=1, native_approval_policy=None,
+        thread_id=None, runtime_generation=1, native_approval_policy=None, chat_run_id="ack-run",
     )
     assert [record["message"]["role"] for record in writes] == ["user", "assistant"]
     assert writes[1]["message"]["content"] == "native answer"
-    assert any(event.type == "chat:start" for event in events)
+    assert any(event.type == "chat:start" and event.payload["chat_run_id"] == "ack-run" for event in events)
     terminal = [event for event in events if event.type == "chat:end"]
     assert bool(terminal) is (status != "paused")
     if terminal:
         assert terminal[-1].payload["status"] == status
+        assert terminal[-1].payload["chat_run_id"] == "ack-run"
 
 
 @pytest.mark.parametrize("refs", [[], [{"topic_id": "t", "path": "report.txt"}]])
@@ -220,13 +223,16 @@ async def test_headless_owner_rejection_settles_without_fabricating_run_end(entr
         raise RunRejectedError(ticket)
 
     entry.engine._chat = AsyncMock(side_effect=rejected)
-    assert await entry.handle(None, dict(session_id="s", message="work", headless=True)) == {"status": "accepted"}
+    reply = await entry.handle(None, dict(session_id="s", message="work", headless=True))
+    assert reply["status"] == "accepted"
     await entry.background["s"]
     with entry.db.connect() as conn:
         assert conn.execute(sa.text("SELECT state FROM session_run_waiters")).scalar_one() == "settled"
     entry.engine.stop.assert_not_called()
     entry.engine.session_manager.index.update_status.assert_not_called()
     entry.queue.on_run_finished.assert_not_called()
+    errors = [call.args[1] for call in entry.sio.emit.call_args_list if call.args[0] == "system:error"]
+    assert len(errors) == 1 and errors[0]["chat_run_id"] == reply["chat_run_id"]
     assert not any(call.args[0] == "chat:end" for call in entry.sio.emit.call_args_list)
     assert "s" not in entry.background
 
@@ -238,10 +244,13 @@ async def test_payload_cannot_supply_internal_queue_command_id(entry, queue_id):
     reply = await entry.handle(None, {
         "session_id": "s", "message": "work", "queue_item_id": queue_id,
         "input_command_id": "ignored-payload-id", "command_id": "ignored-command-id",
+        "chat_run_id": "client-run", "run_id": "client-run",
     })
-    assert reply == {"status": "accepted"}
+    assert reply["status"] == "accepted"
+    assert isinstance(reply["chat_run_id"], str)
     await entry.background["s"]
     kwargs = entry.engine._chat.await_args.kwargs
+    assert kwargs["run_id"] == reply["chat_run_id"] != "client-run"
     assert "input_command_id" not in kwargs
     entry.queue.finish_claim.assert_not_called()
 

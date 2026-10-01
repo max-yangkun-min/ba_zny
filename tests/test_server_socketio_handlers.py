@@ -833,7 +833,8 @@ async def test_chat_send_admission_failure_preserves_mode_and_history(
     response = await sio.handlers["/"]["chat:send"](
         "sid-1", {"session_id": "session01", "message": "继续执行", "mode": "executing"},
     )
-    assert response == {"status": "accepted"}
+    assert response["status"] == "accepted"
+    assert isinstance(response["chat_run_id"], str)
     await background["session01"]
     engine._chat.assert_awaited_once()
     assert engine._chat.await_args.kwargs["mode_override"] == "executing"
@@ -1890,7 +1891,8 @@ async def test_chat_send_while_paused_and_waiting_for_input_runs(
         {"session_id": "session01", "message": "第二个选项", "queue_when_running": True},
     )
 
-    assert response == {"status": "accepted"}
+    assert response["status"] == "accepted"
+    assert isinstance(response["chat_run_id"], str)
     assert await wait_until(lambda: bool(engine.chat_calls))
     assert [call["message"] for call in engine.chat_calls] == ["第二个选项"]
     assert queue_service.snapshot("session01").items == []
@@ -1941,7 +1943,8 @@ async def test_chat_send_while_waiting_for_input_runs_instead_of_queueing(
         {"session_id": "session01", "message": "选第二个", "queue_when_running": True},
     )
 
-    assert response == {"status": "accepted"}
+    assert response["status"] == "accepted"
+    assert isinstance(response["chat_run_id"], str)
     assert await wait_until(lambda: bool(engine.chat_calls))
     assert [call["message"] for call in engine.chat_calls] == ["选第二个"]
     assert queue_service.snapshot("session01").items == []
@@ -1973,7 +1976,8 @@ async def test_chat_send_while_waiting_for_input_keeps_older_queue_items(
         {"session_id": "session01", "message": "选第二个", "queue_when_running": True},
     )
 
-    assert response == {"status": "accepted"}
+    assert response["status"] == "accepted"
+    assert isinstance(response["chat_run_id"], str)
     assert await wait_until(lambda: bool(engine.chat_calls))
     assert [call["message"] for call in engine.chat_calls] == ["选第二个"]
     # 旧条目留在队列里等调度，没有被这条作答挤掉、也没被误消费。

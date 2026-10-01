@@ -376,3 +376,134 @@ async def test_existing_resolver_observes_share_membership_and_owner_changes(
         await handlers._resolve_session_access_level(sio, "socket", "session01")
         == "viewer"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("current_run", ["", "old", "next"])
+async def test_sdk_stop_uses_requested_run_without_touching_queue_or_observer(monkeypatch, current_run):
+    from blade_agent.host.runner_port import RunTicket
+
+    sio = socketio.AsyncServer(async_mode="asgi")
+    sio.emit = AsyncMock()
+    adapter = SimpleNamespace(
+        state=AsyncMock(return_value=RunState("session01", current_run, "running" if current_run else "idle")),
+        stop=AsyncMock(),
+    )
+    pause = AsyncMock()
+    board_stop = Mock()
+    monkeypatch.setattr(handlers, "get_runner_adapter", lambda: adapter)
+    monkeypatch.setattr(handlers, "_is_native_session", AsyncMock(return_value=False))
+    monkeypatch.setattr(handlers, "_is_session_owned_by_current_service", AsyncMock(return_value=(True, None)))
+    monkeypatch.setattr(handlers, "_require_session_owner", AsyncMock(return_value=True))
+    monkeypatch.setattr(handlers, "get_session_message_queue", lambda: SimpleNamespace(pause_if_active=pause, set_run_starter=Mock()))
+    monkeypatch.setattr(handlers, "request_task_session_stop", board_stop)
+    observer = asyncio.create_task(asyncio.Event().wait())
+    monkeypatch.setattr(handlers, "get_background_sessions", lambda: {"session01": observer})
+    handlers.register_handlers(sio)
+    try:
+        result = await sio.handlers["/"]["chat:stop"]("socket1", {"session_id": "session01", "chat_run_id": "old"})
+        assert result == {"status": "stopping", "chat_run_id": "old"}
+        adapter.stop.assert_awaited_once_with(RunTicket("session01", "old"))
+        adapter.state.assert_not_awaited()
+        pause.assert_not_awaited()
+        board_stop.assert_not_called()
+        assert not observer.cancelling()
+        sio.emit.assert_not_awaited()
+    finally:
+        observer.cancel()
+        await asyncio.gather(observer, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_sdk_targeted_stop_requires_owner_and_preserves_proxy_send(monkeypatch):
+    sio = socketio.AsyncServer(async_mode="asgi")
+    sio.emit = AsyncMock()
+    adapter = SimpleNamespace(stop=AsyncMock())
+    monkeypatch.setattr(handlers, "get_runner_adapter", lambda: adapter)
+    route = AsyncMock(return_value=(True, None))
+    monkeypatch.setattr(handlers, "_is_session_owned_by_current_service", route)
+    monkeypatch.setattr(handlers, "_require_session_owner", AsyncMock(return_value=False))
+    cancel_sends = AsyncMock()
+    monkeypatch.setattr(handlers, "_cancel_pending_proxied_chat_sends", cancel_sends)
+    proxy = SimpleNamespace(chat_stop=AsyncMock(return_value={"status": "stopping"}))
+    monkeypatch.setattr(handlers, "_socket_session_route_proxy", proxy)
+    handlers.register_handlers(sio)
+    request = {"session_id": "session01", "chat_run_id": "old"}
+    reply = await sio.handlers["/"]["chat:stop"]("socket1", request)
+    assert reply["status"] == "error"
+    adapter.stop.assert_not_awaited()
+    route.return_value = (False, "http://owner")
+    await sio.handlers["/"]["chat:stop"]("socket1", request)
+    assert proxy.chat_stop.await_args.kwargs["payload"] == request
+    cancel_sends.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_native_targeted_stop_cannot_cancel_replacement(monkeypatch):
+    sio = socketio.AsyncServer(async_mode="asgi")
+    sio.emit = AsyncMock()
+    monkeypatch.setattr(handlers, "_is_session_owned_by_current_service", AsyncMock(return_value=(True, None)))
+    monkeypatch.setattr(handlers, "_require_session_owner", AsyncMock(return_value=True))
+    monkeypatch.setattr(handlers, "_is_native_session", AsyncMock(return_value=True))
+    monkeypatch.setattr(handlers, "active_chat_run_id", lambda sid: "next")
+    stop = AsyncMock()
+    monkeypatch.setattr(handlers, "stop_session", stop)
+    handlers.register_handlers(sio)
+    reply = await sio.handlers["/"]["chat:stop"]("socket1", {"session_id": "session01", "chat_run_id": "old"})
+    assert reply == {"status": "idle"}
+    stop.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_native_targeted_stop_serializes_with_replacement_admission(monkeypatch):
+    from blade_agent.server.socketio_chat_handlers import _chat_send_lock
+
+    sio = socketio.AsyncServer(async_mode="asgi")
+    sio.emit = AsyncMock()
+    monkeypatch.setattr(handlers, "_is_session_owned_by_current_service", AsyncMock(return_value=(True, None)))
+    monkeypatch.setattr(handlers, "_require_session_owner", AsyncMock(return_value=True))
+    monkeypatch.setattr(handlers, "_is_native_session", AsyncMock(return_value=True))
+    current = "old"
+    monkeypatch.setattr(handlers, "active_chat_run_id", lambda sid: current)
+    native = SimpleNamespace(runtime_type="native", daemon_id="daemon", runtime_generation=1)
+    monkeypatch.setattr(handlers, "get_session_runtime_index", lambda: SimpleNamespace(get=lambda sid: native))
+    queue = SimpleNamespace(pause_if_active=AsyncMock(), set_run_starter=Mock())
+    monkeypatch.setattr(handlers, "get_session_message_queue", lambda: queue)
+    monkeypatch.setattr(handlers, "request_task_session_stop", Mock())
+    monkeypatch.setattr(handlers, "get_engine", lambda: SimpleNamespace())
+    monkeypatch.delitem(handlers._active_socket_bridges, "session01", raising=False)
+    entered, release, cleanup, admitted = (asyncio.Event() for _ in range(4))
+    async def daemon_stop(*args, **kwargs):
+        entered.set()
+        await release.wait()
+        return {}
+    monkeypatch.setattr(handlers, "get_daemon_registry", lambda: SimpleNamespace(send_request=daemon_stop))
+    async def native_run():
+        try:
+            await asyncio.Event().wait()
+        finally:
+            # Queue dispatch during cleanup uses the same admission lock.
+            async with _chat_send_lock("session01"):
+                cleanup.set()
+    task = asyncio.create_task(native_run())
+    await asyncio.sleep(0)
+    monkeypatch.setattr(handlers, "get_background_sessions", lambda: {"session01": task})
+    handlers.register_handlers(sio)
+    stop = asyncio.create_task(sio.handlers["/"]["chat:stop"]("socket1", {"session_id": "session01", "chat_run_id": "old"}))
+    await entered.wait()
+    async def replacement():
+        nonlocal current
+        async with _chat_send_lock("session01"):
+            current = "next"
+            admitted.set()
+    next_chat = asyncio.create_task(replacement())
+    await asyncio.sleep(0)
+    assert not admitted.is_set()
+    release.set()
+    assert (await asyncio.wait_for(stop, 1))["status"] == "stopping"
+    await asyncio.wait_for(asyncio.gather(next_chat, cleanup.wait()), 1)
+    await asyncio.gather(task, return_exceptions=True)
+    # Repeating an old timeout after replacement cannot invoke native_cancel.
+    reply = await sio.handlers["/"]["chat:stop"]("socket1", {"session_id": "session01", "chat_run_id": "old"})
+    assert reply == {"status": "idle"}
+    assert queue.pause_if_active.await_count == 1

@@ -155,7 +155,7 @@ async def test_chat_send_emits_chat_error_for_legacy_session(
     sio.get_session = fake_get_session  # type: ignore[method-assign]
     sio.emit = fake_emit  # type: ignore[method-assign]
 
-    await sio.handlers["/"]["chat:send"](
+    reply = await sio.handlers["/"]["chat:send"](
         "sid-1",
         {"session_id": "session01", "message": "hello"},
     )
@@ -170,6 +170,7 @@ async def test_chat_send_emits_chat_error_for_legacy_session(
                 "message": "session uses a legacy layout and cannot be opened",
                 "session_id": "session01",
                 "code": "legacy_session_layout",
+                "chat_run_id": reply["chat_run_id"],
             },
             None,
             "session01",

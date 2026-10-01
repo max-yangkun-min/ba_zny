@@ -306,6 +306,7 @@ async def _run_native_chat(
     display_message: Any = None,
     context_note: str | None = None,
     client_request_id: str | None = None,
+    chat_run_id: str | None = None,
 ) -> None:
     raw_message, _ = _extract_text_from_message(message)
     display_raw, _ = _extract_text_from_message(display_message if display_message is not None else message)
@@ -316,7 +317,7 @@ async def _run_native_chat(
     }, timeout=35)
     if not opened.get("ok"):
         raise RuntimeError("会话执行环境正在关闭或已变化")
-    run_id = f"native:{int(time.time() * 1000)}"
+    run_id = chat_run_id or f"native:{int(time.time() * 1000)}"
     bridge.on_event(Event(
         type="chat:start",
         session_id=session_id,
@@ -1054,12 +1055,14 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     room=shared_viewer_room(session_id),
                 )
 
+        # The ACK and all lifecycle events identify the same server-owned run.
+        queue_run_id = (queued_item.execution_id if queued_item is not None else None) or new_chat_run_id()
+
         async def _run() -> None:
             pending_title: dict[str, Any] | None = None
             pending_memory: dict[str, Any] | None = None
             # 队列用这个标识把"立即补充"绑定到具体一轮，避免投递给旧运行的补充
             # 被后一轮误消费。必须在 engine._chat 之前登记，补充才能找到它。
-            queue_run_id = (queued_item.execution_id if queued_item is not None else None) or new_chat_run_id()
             register_active_chat_run(session_id, queue_run_id)
             run_terminal_status: str | None = None
             legacy_finalization = False
@@ -1120,6 +1123,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                         display_message=display_message,
                         context_note=(computer_context if isinstance(computer_context, str) and not computer_context.startswith("__") else None),
                         client_request_id=client_request_id if isinstance(client_request_id, str) else None,
+                        chat_run_id=queue_run_id,
                     )
                     return
                 if should_update_model and model_override is not None:
@@ -1375,6 +1379,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     chat_end_payload = {
                         "session_id": session_id,
                         "status": "interrupted",
+                        "chat_run_id": queue_run_id,
                     }
                     explicit_terminal_payload = chat_end_payload
                     await schedule_search_index_rebuild_async(session_id)
@@ -1392,9 +1397,10 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                 queue_error = e
                 log.warning("legacy session layout rejected for session %s", session_id)
                 if not legacy_finalization:
-                    await _reply(sio, "chat:error", {
+                    await _reply(sio, "system:error" if headless else "chat:error", {
                         "message": "session uses a legacy layout and cannot be opened",
                         "session_id": session_id, "code": "legacy_session_layout",
+                        "chat_run_id": queue_run_id,
                     }, room=session_id)
                     return
                 await _reply(sio,
@@ -1406,7 +1412,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     },
                     room=session_id,
                 )
-                chat_end_payload = {"session_id": session_id, "status": "failed"}
+                chat_end_payload = {"session_id": session_id, "status": "failed", "chat_run_id": queue_run_id}
                 explicit_terminal_payload = chat_end_payload
                 await schedule_search_index_rebuild_async(session_id)
                 await _reply(sio, "chat:end", chat_end_payload, room=session_id)
@@ -1424,6 +1430,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                 if not legacy_finalization:
                     await _reply(sio, "system:error", {
                         "message": _safe_error_message(e), "session_id": session_id,
+                        "chat_run_id": queue_run_id,
                     }, room=session_id)
                     return
                 assert bridge is not None
@@ -1442,7 +1449,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     {"message": _safe_error_message(e), "session_id": session_id},
                     room=session_id,
                 )
-                chat_end_payload = {"session_id": session_id, "status": "failed"}
+                chat_end_payload = {"session_id": session_id, "status": "failed", "chat_run_id": queue_run_id}
                 explicit_terminal_payload = chat_end_payload
                 await schedule_search_index_rebuild_async(session_id)
                 await _reply(sio, "chat:end", chat_end_payload, room=session_id)
@@ -1543,6 +1550,6 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
             return {"status": "error", "message": message, "code": 409}
         run_allowed.set()
         _untrack_pending_chat_send(session_id, request_task)
-        return {"status": "accepted"}
+        return {"status": "accepted", "chat_run_id": queue_run_id}
 
     return chat_send

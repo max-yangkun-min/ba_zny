@@ -56,6 +56,7 @@ class ChatAppend(BaseModel):
 
 class ChatStop(BaseModel):
     session_id: str = Field(min_length=1)
+    chat_run_id: str | None = Field(default=None, min_length=1)
 
 
 class ChatCompact(BaseModel):
@@ -234,6 +235,7 @@ class MCPAppChanged(_AllowExtraModel):
 
 class SystemError(_AllowExtraModel):
     message: str
+    chat_run_id: str | None = None
     session_id: str | None = None
     code: str | int | None = None
     detail: Any = None
@@ -277,6 +279,7 @@ class ChatCompactAck(_AllowExtraModel):
 
 class ChatSendAck(_AllowExtraModel):
     status: str
+    chat_run_id: str | None = None
     message: str | None = None
     code: str | int | None = None
 

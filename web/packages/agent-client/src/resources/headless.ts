@@ -1,7 +1,9 @@
 import type { TopicAssetRef } from "../schemas/topic-assets"
 import type { BladeClient } from "../blade-client"
-import type { ChatEndPayload, ChatSendPayload, ChatStartPayload, SystemErrorPayload } from "../types/socket-events"
+import type { ChatEndPayload, ChatSendPayload, ChatStartPayload, SystemErrorPayload, TurnEventsPayload } from "../types/socket-events"
 import { isRecord } from "../shared/type-guards"
+import { LogCursor } from "../session/log-cursor"
+import { acknowledgeTurnEvents, type RawEvent } from "../shared/projection"
 
 export type JsonSchemaObject = Record<string, unknown>
 
@@ -32,6 +34,8 @@ export class HeadlessError extends Error {
 const SYSTEM_ERROR_CHAT_END_GRACE_MS = 1_000
 
 export class HeadlessResource {
+  private readonly subscriptions = new Map<string, Set<LogCursor>>()
+
   constructor(private client: BladeClient) {}
 
   async run<T = unknown>(prompt: string, options: HeadlessRunOptions & { schema: JsonSchemaObject }): Promise<T>
@@ -85,116 +89,137 @@ export class HeadlessResource {
     const session_id = sessionId
     const socket = this.client.socket()
     await ensureSocketConnected(socket, timeoutMs, { session_id })
+    const cursor = new LogCursor()
+    const subscriptions = this.subscriptions.get(session_id) ?? new Set<LogCursor>()
+    subscriptions.add(cursor)
+    this.subscriptions.set(session_id, subscriptions)
 
     return new Promise<T | string | HeadlessRunInSessionResult<T>>((resolve, reject) => {
       let settled = false
+      let stopRequested = false
       let stopSent = false
       let started = false
       let chatRunId: string | null = null
       let systemErrorTimeout: ReturnType<typeof setTimeout> | null = null
+      // Durable catch-up may arrive before chat:send's ACK. Only its server
+      // assigned run ID decides which buffered lifecycle belongs to this call.
+      const beforeAck = new Map<string, RawEvent[]>()
       const timeout = setTimeout(() => {
         fail(new HeadlessError(`headless run timed out after ${timeoutMs}ms`, { session_id, chat_run_id: chatRunId }))
       }, timeoutMs)
 
+      const stopOwnedRun = () => {
+        if (!stopRequested || stopSent || chatRunId === null) return
+        stopSent = true
+        socket.emit("chat:stop", { session_id, chat_run_id: chatRunId }, () => undefined)
+      }
       const cleanup = (sendStop: boolean) => {
         clearTimeout(timeout)
-        if (systemErrorTimeout) {
-          clearTimeout(systemErrorTimeout)
-          systemErrorTimeout = null
-        }
+        if (systemErrorTimeout) clearTimeout(systemErrorTimeout)
+        systemErrorTimeout = null
         socket.off("chat:start", onChatStart)
         socket.off("chat:end", onChatEnd)
         socket.off("system:error", onSystemError)
-        if (sendStop && !stopSent) {
-          stopSent = true
-          socket.emit("chat:stop", { session_id }, () => undefined)
+        socket.off("turn:events", onTurnEvents)
+        socket.off("connect", subscribe)
+        beforeAck.clear()
+        stopRequested = sendStop
+        stopOwnedRun()
+        subscriptions.delete(cursor)
+        if (subscriptions.size === 0) {
+          this.subscriptions.delete(session_id)
+          socket.emit("session:unsubscribe", { session_id })
         }
-        socket.emit("session:unsubscribe", { session_id })
       }
 
       const finish = (value: T | string) => {
         if (settled) return
         settled = true
         cleanup(false)
-        if (returnEnvelope) {
-          resolve({ session_id, chat_run_id: chatRunId, result: value })
+        resolve(returnEnvelope ? { session_id, chat_run_id: chatRunId, result: value } : value)
+      }
+      const rejectRun = (error: unknown, sendStop = false) => {
+        if (settled) return
+        settled = true
+        cleanup(sendStop)
+        reject(error)
+      }
+      const fail = (error: unknown) => rejectRun(error, true)
+
+      const accept = (event: RawEvent) => {
+        if (settled) return
+        const payload = event.payload
+        if (event.type === "chat:start") {
+          started = true
           return
         }
-        resolve(value)
-      }
-      const fail = (error: unknown) => {
-        if (settled) return
-        settled = true
-        cleanup(true)
-        reject(error)
-      }
-      const failWithoutStop = (error: unknown) => {
-        if (settled) return
-        settled = true
-        cleanup(false)
-        reject(error)
-      }
-      const rejectAfterChatEnd = (error: unknown) => {
-        if (settled) return
-        settled = true
-        cleanup(false)
-        reject(error)
-      }
-
-      function onChatStart(payload: ChatStartPayload) {
-        if (payload.session_id && payload.session_id !== session_id) return
-        started = true
-      }
-
-      function onSystemError(payload: SystemErrorPayload) {
-        if (payload.session_id !== session_id) return
-        if (!started) {
-          failWithoutStop(new HeadlessError(payload.message || "headless run failed", {
-            session_id,
-            chat_run_id: chatRunId,
-            event: payload,
-          }))
+        if (event.type === "system:error") {
+          const error = new HeadlessError(String(payload.message || "headless run failed"), {
+            session_id, chat_run_id: chatRunId, event: payload,
+          })
+          if (!started) {
+            rejectRun(error)
+          } else {
+            if (systemErrorTimeout) clearTimeout(systemErrorTimeout)
+            systemErrorTimeout = setTimeout(() => fail(error), SYSTEM_ERROR_CHAT_END_GRACE_MS)
+          }
           return
         }
-        if (systemErrorTimeout) {
-          clearTimeout(systemErrorTimeout)
-        }
-        systemErrorTimeout = setTimeout(() => {
-          systemErrorTimeout = null
-          fail(new HeadlessError(payload.message || "headless run failed", {
-            session_id,
-            chat_run_id: chatRunId,
-            event: payload,
-          }))
-        }, SYSTEM_ERROR_CHAT_END_GRACE_MS)
-      }
-
-      function onChatEnd(payload: ChatEndPayload) {
-        if (payload.session_id && payload.session_id !== session_id) return
-        chatRunId = typeof payload.chat_run_id === "string" ? payload.chat_run_id : chatRunId
-        const result = payload.result
-        if (payload.status === "failed") {
-          rejectAfterChatEnd(new HeadlessError(errorMessageFromResult(result) ?? "headless run failed", {
-            session_id,
-            chat_run_id: chatRunId,
-            event: payload,
+        if (event.type !== "chat:end") return
+        if (payload.status !== "completed") {
+          rejectRun(new HeadlessError(errorMessageFromResult(payload.result) ?? `headless run ${String(payload.status || "failed")}`, {
+            session_id, chat_run_id: chatRunId, event: payload,
           }))
           return
         }
         try {
-          finish(normalizeResult<T>(result, Boolean(options.schema)))
+          finish(normalizeResult<T>(payload.result, Boolean(options.schema)))
         } catch (error) {
-          rejectAfterChatEnd(error)
+          rejectRun(error)
         }
+      }
+      const observe = (type: string, payload: Record<string, unknown>) => {
+        if (settled || (payload.session_id && payload.session_id !== session_id)) return
+        const runId = payload.chat_run_id
+        if (typeof runId !== "string" || !runId) return
+        const event = { type, payload }
+        if (chatRunId === null) {
+          const pending = beforeAck.get(runId) ?? []
+          pending.push(event)
+          beforeAck.set(runId, pending)
+        } else if (runId === chatRunId) {
+          accept(event)
+        }
+      }
+      function onChatStart(payload: ChatStartPayload) { observe("chat:start", payload) }
+      function onChatEnd(payload: ChatEndPayload) { observe("chat:end", payload) }
+      function onSystemError(payload: SystemErrorPayload) { observe("system:error", payload) }
+      function onTurnEvents(data: TurnEventsPayload, acknowledge?: () => void) {
+        acknowledgeTurnEvents(acknowledge)
+        if (data.session_id !== session_id) return
+        for (const event of cursor.consume(data.events.map((event) => ({
+          ...event, log_seq: event.log_seq ?? undefined,
+          step_log_seq: event.step_log_seq ?? undefined, delta_seq: event.delta_seq ?? undefined,
+        }))).events) {
+          if (["chat:start", "chat:end", "system:error"].includes(event.type)) observe(event.type, event.payload)
+        }
+      }
+      function subscribe() {
+        if (settled) return
+        // Socket.IO has one subscription per session. The oldest active
+        // observer owns catch-up; each call independently deduplicates it.
+        const after = Math.min(...[...subscriptions].map((item) => item.subscription().after_log_seq ?? 0))
+        socket.emit("session:subscribe", {
+          session_id, event_format: "raw", ...(after > 0 ? { after_log_seq: after } : {}),
+        })
       }
 
       socket.on("chat:start", onChatStart)
       socket.on("chat:end", onChatEnd)
       socket.on("system:error", onSystemError)
-      socket.emit("session:subscribe", {
-        session_id,
-        event_format: "raw",
-      })
+      socket.on("turn:events", onTurnEvents)
+      socket.on("connect", subscribe)
+      subscribe()
       socket.emit(
         "chat:send",
         {
@@ -206,10 +231,24 @@ export class HeadlessResource {
           topic_asset_refs: options.topicAssetRefs as ChatSendPayload["topic_asset_refs"],
         },
         (response) => {
-          if (response.status === "accepted") return
-          rejectAfterChatEnd(
-            new HeadlessError(response.message ?? "headless run was not accepted", response),
-          )
+          if (response?.status !== "accepted") {
+            rejectRun(new HeadlessError(response?.message ?? "headless run was not accepted", response))
+            return
+          }
+          if (typeof response.chat_run_id !== "string" || !response.chat_run_id) {
+            rejectRun(new HeadlessError("headless run acknowledgement has no run ID", response))
+            return
+          }
+          chatRunId = response.chat_run_id
+          // A cancellation/timeout can win before the ACK. Never fall back to
+          // a session-wide stop: the late ACK identifies exactly our run.
+          if (settled) {
+            stopOwnedRun()
+            return
+          }
+          const pending = beforeAck.get(chatRunId) ?? []
+          beforeAck.clear()
+          for (const event of pending) accept(event)
         },
       )
     })
