@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from blade_agent.host.operations_analytics import OperationsAnalyticsStore, prepare_workspace
+from blade_agent.host._async_io import run_async_cancellation_safe, run_sync_cancellation_safe
 from blade_agent.server import headless_validators
 from blade_agent.server.runner_business import new_ticket, settle_owned_run
 from blade_agent.server.runner_dispatch import RunTimeout, operations_result_path
@@ -81,7 +82,7 @@ class OperationsAnalyticsRunner:
         self.timeout_seconds = timeout_seconds
 
     async def __call__(self, batch_id: str, analyst_user_id: str) -> None:
-        batch = self.store.get_batch(batch_id)
+        batch = await asyncio.to_thread(self.store.get_batch, batch_id)
         if batch is None:
             raise KeyError(batch_id)
         analyst_user_id = analyst_user_id.strip()
@@ -89,12 +90,10 @@ class OperationsAnalyticsRunner:
             reason = f"运营分析批次 {batch_id} 无法获取分析智能体身份，未找到可用管理员访问令牌"
             logger.error(reason)
             raise RuntimeError(reason)
-        source = self.source_workspace.resolve()
+        source = await asyncio.to_thread(self.source_workspace.resolve)
         temp_parent = source / ".operations-analytics"
-        temp_parent.mkdir(parents=True, exist_ok=True)
         session_id = f"ops-analytics-{batch_id}"
         output = temp_parent / session_id
-        await asyncio.to_thread(_reset_output_dir, output)
         ticket = new_ticket(session_id)
         owner = f"analytics:{batch_id}"
         settlement_status, settlement_error = "failed", None
@@ -102,10 +101,15 @@ class OperationsAnalyticsRunner:
         submitted_path: Path | None = None
         runtime = self.engine._execution_runtime
         manager = self.engine._session_manager
-        provider = self.engine.create_temporary_sandbox_provider(output, session_id)
-        runtime.register_sandbox_provider(session_id, provider)
-        try:
-            batch_started_at = datetime.fromisoformat(str(batch.started_at))
+        registered = False
+        def prepare(batch_started_at: datetime) -> tuple[dict[str, Any], str]:
+            # Keep SQL, filesystem and the synchronous runner history facade
+            # together off-loop. Cancellation waits for this unit before cleanup.
+            nonlocal registered
+            _reset_output_dir(output)
+            provider = self.engine.create_temporary_sandbox_provider(output, session_id)
+            runtime.register_sandbox_provider(session_id, provider)
+            registered = True
             since = None
             if str(batch.trigger_type) == "daily":
                 prior = self.store.latest_successful_batch()
@@ -118,8 +122,7 @@ class OperationsAnalyticsRunner:
                 start=datetime.fromisoformat(str(getattr(batch, "analysis_start", None))) if getattr(batch, "analysis_start", None) else None,
                 end=datetime.fromisoformat(str(getattr(batch, "analysis_end", None))) if getattr(batch, "analysis_end", None) else None,
             )
-            preparation = await asyncio.to_thread(
-                prepare_workspace,
+            preparation = prepare_workspace(
                 source,
                 output,
                 labels=self.store.existing_tags(),
@@ -168,9 +171,13 @@ class OperationsAnalyticsRunner:
             descriptor = {"type": "operations_analytics", "params": {
                 "output_dir": str(output), "container_dir": provider.CONTAINER_SESSION_DIR,
             }}
-            await asyncio.to_thread(headless_validators.save, manager, session_id, descriptor)
+            headless_validators.save(manager, session_id, descriptor)
 
-            prompt = await asyncio.to_thread(load_analyst_prompt, self.prompt_path)
+            return descriptor, load_analyst_prompt(self.prompt_path)
+
+        try:
+            batch_started_at = datetime.fromisoformat(str(batch.started_at))
+            descriptor, prompt = await run_sync_cancellation_safe(prepare, batch_started_at)
             result = None
             submitted_arguments = None
             try:
@@ -189,7 +196,7 @@ class OperationsAnalyticsRunner:
                 descriptor=descriptor, result=result, submitted_arguments=submitted_arguments,
                 started_at=batch_started_at.timestamp(),
             )
-            raw = await asyncio.to_thread(submitted_path.read_text, encoding="utf-8")
+            raw = await run_sync_cancellation_safe(submitted_path.read_text, encoding="utf-8")
             settlement_status = "completed"
         except asyncio.CancelledError:
             settlement_status, settlement_error = "interrupted", "scheduler stopped"
@@ -212,13 +219,14 @@ class OperationsAnalyticsRunner:
                 self.store.finish_batch_in_transaction(conn, batch_id, status=status, error=error)
 
             try:
-                await settle_owned_run(self.engine, ticket, owner, settle)
+                await run_async_cancellation_safe(settle_owned_run(self.engine, ticket, owner, settle))
             finally:
-                runtime.clear_sandbox_provider(session_id)
-                try:
-                    await runtime.drop_session_async(session_id)
-                finally:
-                    await asyncio.to_thread(manager.delete_session, session_id)
-                    await asyncio.to_thread(shutil.rmtree, output, ignore_errors=True)
+                if registered:
+                    runtime.clear_sandbox_provider(session_id)
+                    try:
+                        await run_async_cancellation_safe(runtime.drop_session_async(session_id))
+                    finally:
+                        await run_sync_cancellation_safe(manager.delete_session, session_id)
+                        await run_sync_cancellation_safe(shutil.rmtree, output, ignore_errors=True)
             if parse_errors:
                 raise RuntimeError(parse_errors[0])

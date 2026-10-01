@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import asyncio
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -265,3 +267,87 @@ async def test_runner_persists_prepared_failure_events(tmp_path: Path, monkeypat
             "error_summary": "command failed",
         }
     ]
+
+@pytest.mark.asyncio
+async def test_runner_session_creation_obeys_real_sync_runner_transport_guard(tmp_path: Path, monkeypatch) -> None:
+    import httpx
+    from blade_agent.server import runner_client
+
+    store, engine = _Store(tmp_path), _Engine(tmp_path)
+    client = runner_client.RunnerInternalClient("http://runner.invalid")
+    monkeypatch.setattr(runner_client.service_auth, "_load_or_create_key", lambda: b"test-only-key")
+    monkeypatch.setattr(runner_client, "internal_client", lambda **_kwargs: httpx.Client(
+        transport=httpx.MockTransport(lambda _request: httpx.Response(200, json={})),
+    ))
+    original = engine._session_manager.create_session
+
+    def create(session_id, intent, **kwargs):
+        # Exercise the actual event-loop guard that failed on box, with an
+        # in-process HTTP transport rather than any real credentials/network.
+        client.request_sync("history/append", {"session_id": session_id})
+        original(session_id, intent, **kwargs)
+
+    monkeypatch.setattr(engine._session_manager, "create_session", create)
+    monkeypatch.setattr(module, "load_analyst_prompt", lambda _path: "prompt")
+    try:
+        await module.OperationsAnalyticsRunner(engine, store, source_workspace=tmp_path)("batch-real-guard", "owner")
+    finally:
+        await client.close()
+    assert store.status == "completed" and engine._execution_runtime.dropped
+
+
+@pytest.mark.asyncio
+async def test_runner_preparation_io_runs_off_loop(tmp_path: Path, monkeypatch) -> None:
+    store, engine = _Store(tmp_path), _Engine(tmp_path)
+    loop_thread = threading.get_ident()
+    seen: set[str] = set()
+    for owner, name in (
+        (store, "get_batch"), (store, "select_session_ids"), (store, "existing_tags"),
+        (store, "record_failure_events"), (engine, "create_temporary_sandbox_provider"),
+        (engine, "resolve_model_profile"), (engine._session_manager, "create_session"),
+        (engine._session_manager, "delete_session"),
+    ):
+        original = getattr(owner, name)
+
+        def checked(*args, _function=original, _name=name, **kwargs):
+            assert threading.get_ident() != loop_thread, f"{_name} blocked the event loop"
+            seen.add(_name)
+            return _function(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, checked)
+    monkeypatch.setattr(module, "load_analyst_prompt", lambda _path: "prompt")
+    await module.OperationsAnalyticsRunner(engine, store, source_workspace=tmp_path)("batch-off-loop", "owner")
+    assert len(seen) == 8
+
+
+@pytest.mark.asyncio
+async def test_runner_cancel_waits_for_preparation_before_cleanup(tmp_path: Path, monkeypatch) -> None:
+    from unittest.mock import AsyncMock
+
+    store, engine = _Store(tmp_path), _Engine(tmp_path)
+    entered, release = threading.Event(), threading.Event()
+    original = engine._session_manager.create_session
+
+    def create(session_id, intent, **kwargs):
+        entered.set()
+        assert release.wait(3), "test did not release preparation"
+        original(session_id, intent, **kwargs)
+        (Path(kwargs["workspace_path"]) / "created-last").write_text("fixture")
+
+    monkeypatch.setattr(engine._session_manager, "create_session", create)
+    monkeypatch.setattr(module, "load_analyst_prompt", lambda _path: "prompt")
+    engine.chat = AsyncMock()
+    task = asyncio.create_task(module.OperationsAnalyticsRunner(engine, store, source_workspace=tmp_path)("batch-cancel-prepare", "owner"))
+    try:
+        assert await asyncio.to_thread(entered.wait, 3)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done(), "cleanup raced a still-running preparation thread"
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    engine.chat.assert_not_awaited()
+    assert store.status == "interrupted"
+    assert engine._execution_runtime.dropped
+    assert engine.created_root is not None and not engine.created_root.exists()
