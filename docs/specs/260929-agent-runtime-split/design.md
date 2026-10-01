@@ -64,8 +64,9 @@ runner 自己不按模型给出的路径读写共享卷；共享卷上的路径�
 
 | 工具 | 执行位置 | server 升级期间 |
 |---|---|---|
-| Bash、BgBash、Write、Edit、Ls、Grep | 执行环境（沙盒 daemon / 用户电脑 daemon） | 沙盒会话照常；daemon 会话得到错误结果 |
-| Read（纯文本） | 执行环境 | 同上 |
+| Bash、Write、Edit、Ls、Grep | 执行环境（沙盒 daemon / 用户电脑 daemon） | 沙盒会话照常；daemon 会话得到错误结果 |
+| BgBash | 既有支持后台任务的沙盒执行环境 | 沙盒会话照常 |
+| Read（纯文本） | 执行环境 | 同 Bash |
 | Read（图片） | 执行环境读字节，runner 做模型能力判断、缩放与资产外置（与现有 `tool_host/file_ops.py:715-845` 语义一致） | 沙盒会话照常 |
 | Read（PDF） | 执行环境读字节，交给 server 转换（现有转换能力留在 server） | 得到错误结果 |
 | Read（Office） | 在执行环境调用 `officecli view`（与现状一致，含旧格式提示与截断语义） | 同 Bash |
@@ -75,6 +76,13 @@ runner 自己不按模型给出的路径读写共享卷；共享卷上的路径�
 | ReadSkill、CD、WebSearch、WebFetch、会话 MCP 工具 | server | 得到错误结果 |
 
 升级时 runner 只在配对边界交接，不会重做已开始的工具，因此不需要为这些工具定义幂等或恢复策略。
+
+这里沿用各执行环境已有的能力范围：用户电脑的 `DaemonSandboxProvider` 从未实现
+`BackgroundProvider`，旧 `Sandbox.start_background` 也会明确拒绝；Docker 沙盒内部的
+驻留 daemon 与用户电脑 daemon 不同，不借此次切流增加后者的后台生命周期。
+Windows daemon 的 Grep、Office、hook 在切流前已使用 POSIX helper，本期没有新增其
+PowerShell 兼容能力。Bash/BgBash 的每次环境按会话快照 → description → 调用 env 合并，
+只传本次执行副本；后台启动仍最后设置平台自己的 `BLADE_BG_ROOT`。
 
 ## 3. Redis 的用法
 

@@ -223,6 +223,10 @@ func (d *Dispatcher) bash(ctx context.Context, callID string, args map[string]an
 	if command == "" {
 		return toolError("command 参数必填")
 	}
+	env, err := d.commandEnv(args)
+	if err != nil {
+		return toolError(err.Error())
+	}
 	timeout := 120 * time.Second
 	if value, ok := args["timeout"].(float64); ok && value > 0 {
 		timeout = time.Duration(value) * time.Millisecond
@@ -235,7 +239,7 @@ func (d *Dispatcher) bash(ctx context.Context, callID string, args map[string]an
 		cwd = d.cwd()
 	}
 	var output strings.Builder
-	result, err := d.execution.Execute(ctx, execution.Command{Text: command, CWD: cwd, Env: d.env, Timeout: timeout}, func(data []byte) {
+	result, err := d.execution.Execute(ctx, execution.Command{Text: command, CWD: cwd, Env: env, Timeout: timeout}, func(data []byte) {
 		output.Write(data)
 	})
 	if err != nil {

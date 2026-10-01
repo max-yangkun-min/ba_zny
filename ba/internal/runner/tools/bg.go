@@ -47,6 +47,10 @@ func (d *Dispatcher) bgBash(ctx context.Context, args map[string]any) loop.ToolR
 	if command == "" {
 		return toolError("command 参数必填")
 	}
+	env, err := d.commandEnv(args)
+	if err != nil {
+		return toolError(err.Error())
+	}
 	if d.spec.BgHostRoot == "" || d.spec.BgContainerRoot == "" {
 		return toolError("后台任务存储暂不可用")
 	}
@@ -122,10 +126,6 @@ func (d *Dispatcher) bgBash(ctx context.Context, args map[string]any) loop.ToolR
 	launch := "command -v setsid >/dev/null 2>&1 && command -v bash >/dev/null 2>&1 && test -x /var/blade/_bg_wrapper.sh && test -r " + monitorPath + " || exit 1; " +
 		"setsid /var/blade/_bg_wrapper.sh " + shellQuote(taskID) + " " + shellQuote(nonce) + " " + shellQuote(cwd) + " </dev/null >/dev/null 2>&1 & " +
 		"setsid bash " + monitorPath + " </dev/null >/dev/null 2>&1 &"
-	env := make(map[string]string, len(d.env)+1)
-	for key, value := range d.env {
-		env[key] = value
-	}
 	env["BLADE_BG_ROOT"] = d.spec.BgContainerRoot
 	result, err := d.execution.Execute(ctx, execution.Command{Text: launch, CWD: cwd, Env: env, Timeout: 10 * time.Second}, nil)
 	if err != nil || result.ExitCode == nil {
