@@ -14,6 +14,7 @@ import socketio  # type: ignore[import-untyped]
 
 from .errors import BladeChatError
 from .events import ChatEnd, Event, RawEvent, SystemError
+from ._log_cursor import LogCursor
 from .payloads import ChatSendPayload
 
 logger = logging.getLogger(__name__)
@@ -78,6 +79,7 @@ class SocketClient:
             else float(os.environ.get("BLADE_AGENT_SOCKET_RECONNECT_GRACE_SECS", "30"))
         )
         self._disconnect_task: asyncio.Task[None] | None = None
+        self._pending_stops: set[asyncio.Task[None]] = set()
 
     async def connect(self) -> Any:
         async with self._connect_lock:
@@ -124,9 +126,12 @@ class SocketClient:
     def chat(self, session_id: str, send_payload: ChatSendPayload) -> AsyncIterator[Event]:
         return EventSubscription(self, session_id, send_payload=send_payload)
 
-    async def stop(self, session_id: str) -> dict[str, Any]:
+    async def stop(self, session_id: str, *, chat_run_id: str | None = None) -> dict[str, Any]:
         sio = await self.connect()
-        response = await sio.call("chat:stop", {"session_id": session_id}, timeout=35)
+        payload = {"session_id": session_id}
+        if chat_run_id is not None:
+            payload["chat_run_id"] = chat_run_id
+        response = await sio.call("chat:stop", payload, timeout=35)
         return response if isinstance(response, dict) else {}
 
     def _track(self, stream: EventSubscription) -> None:
@@ -145,6 +150,7 @@ class SocketClient:
             sio.on(event_name, self._make_dispatcher(event_name, factory))
         sio.on("turn:events", self._dispatch_raw_events)
         sio.on("system:error", self._dispatch_error)
+        sio.on("chat:error", self._dispatch_error)
         # 传输层断开（server 重启、网络中断等）必须唤醒所有挂在 queue.get() 上的
         # 迭代器，否则 async for 会永久阻塞——server 不会再发任何 chat:end，
         # routing 表里的订阅也不会自然消化。
@@ -166,10 +172,16 @@ class SocketClient:
             return
         try:
             for subs in list(self._subs.values()):
-                for stream in list(subs):
-                    await self._sio.emit(
-                        "session:subscribe", stream._subscribe_payload(resume=True)
-                    )
+                streams = [stream for stream in subs if not stream._closed]
+                if not streams:
+                    continue
+                # The server has one subscription per socket/session. Resume
+                # from the oldest local cursor; every stream deduplicates its
+                # own overlap, so a newer observer cannot skip a peer's gap.
+                stream = min(streams, key=lambda item: item._cursor.sequence)
+                payload = stream._subscribe_payload(resume=True)
+                payload["after_sequence"] = min(item._last_stream_sequence for item in streams)
+                await stream._emit_ack("session:subscribe", payload)
         except Exception:
             logger.warning("socket reconnect subscription restore failed", exc_info=True)
             return
@@ -216,19 +228,8 @@ class SocketClient:
         bucket = self._subs.get(session_id)
         if not bucket:
             return
-        events = [
-            event
-            for item in raw_events
-            if isinstance(item, dict)
-            if (event := RawEvent.from_wire(session_id, item)) is not None
-            # chat:end also has a dedicated typed event that terminates the
-            # iterator. Keep the raw copy for browser projection consumers,
-            # but do not yield it twice from the Python SDK.
-            if event.kind != "chat:end"
-        ]
-        for stream in bucket:
-            for event in events:
-                stream._enqueue(event)
+        for stream in list(bucket):
+            stream._enqueue_wire(raw_events)
 
     def _dispatch_error(self, data: Any) -> None:
         if not isinstance(data, dict):
@@ -240,11 +241,9 @@ class SocketClient:
             for stream in bucket:
                 stream._enqueue_error(event)
             return
-        # server 端 chat:send / session:subscribe 校验失败的 system:error 不带
-        # session_id（如 "Missing session_id or message"、"Access denied"）。
-        # 折中策略：只有一个活跃订阅时归属唯一，路由给它避免 async for 永远阻塞；
-        # 多个并发订阅时无法分辨归属，广播会让无关流被一起杀掉，只能 logger.warning
-        # 记日志，由调用方靠超时感知。
+        # Observer-only subscriptions can still receive a session-less error.
+        # Chat sends use their ACK for validation failures and a run ID for
+        # asynchronous failures; an unscoped error cannot terminate that run.
         active = [s for subs in self._subs.values() for s in subs]
         if len(active) == 1:
             active[0]._enqueue_error(event)
@@ -268,14 +267,18 @@ class EventSubscription:
         self._started = False
         self._finished = False
         self._iterator: AsyncIterator[Event] | None = None
-        # 仅当我们被 server 明确拒绝（收到 system:error）时为 True。close 时
-        # 用它判断是否需要发 chat:stop：未被拒绝 = server 可能已起后台任务
-        # （含 chat:send 已被接受但 turn:start 还没回的竞态窗口），需要 stop；
-        # 被拒绝 = 没有属于我们的后台任务，发 stop 反而会把同 session 上别的
-        # 正在跑的 chat 杀掉。
+        # Only a rejected chat:send ACK means no run was accepted. Runtime
+        # errors remain scoped to the accepted run and can be stopped safely.
         self._rejected = False
         self._sio: Any | None = None
         self._last_stream_sequence = 0
+        self._cursor = LogCursor()
+        self._chat_run_id: str | None = None
+        self._send_ack_pending = send_payload is not None
+        self._pending_lifecycle: list[Event | _ErrorItem] = []
+        self._stop_requested = False
+        self._stop_sent = False
+        self._ack_waiter: asyncio.Future[dict[str, Any]] | None = None
 
     def _subscribe_payload(self, *, resume: bool = False) -> dict[str, Any]:
         payload = {
@@ -285,6 +288,8 @@ class EventSubscription:
         }
         if resume:
             payload["resume"] = True
+        if self._cursor.sequence:
+            payload["after_log_seq"] = self._cursor.sequence
         return payload
 
     async def __aenter__(self) -> EventSubscription:
@@ -305,7 +310,10 @@ class EventSubscription:
     async def close(self, *, send_stop: bool = True) -> None:
         if self._closed:
             return
+        self._stop_requested = send_stop and self._send_payload is not None and not self._finished and not self._rejected
         self._closed = True
+        if self._ack_waiter is not None and not self._ack_waiter.done():
+            self._ack_waiter.set_result({})
         # 先从路由表摘出去，dispatcher 不再投递；再唤醒阻塞中的 _iterate()；
         # 最后发 unsubscribe / stop。
         self._client._untrack(self)
@@ -322,31 +330,26 @@ class EventSubscription:
             # 反向抹掉调用方关心的真实退出原因（BladeChatError("socket disconnected")
             # 或用户 cancel）。整段 emit 都做 best-effort，异常吞掉只记日志。
             try:
-                if (
-                    send_stop
-                    and self._send_payload is not None
-                    and not self._rejected
-                    and not self._finished
-                ):
-                    await self._sio.emit("chat:stop", {"session_id": self.session_id})
-                await self._sio.emit("session:unsubscribe", {"session_id": self.session_id})
+                await self._stop_owned_run()
+                if self.session_id not in self._client._subs:
+                    await self._sio.emit("session:unsubscribe", {"session_id": self.session_id})
             except Exception as exc:
                 logger.debug("ignore emit failure during close for session %s: %s", self.session_id, exc)
 
     async def _iterate(self) -> AsyncIterator[Event]:
-        await self._start()
         try:
+            await self._start()
             while True:
                 item = await self._queue.get()
                 if isinstance(item, _ClosedSentinel):
                     return
                 if isinstance(item, _ErrorItem):
-                    self._rejected = True
                     yield item.event
                     raise BladeChatError(item.event.message)
-                yield item
                 if isinstance(item, ChatEnd):
                     self._finished = True
+                yield item
+                if isinstance(item, ChatEnd):
                     return
         finally:
             await self.close(send_stop=True)
@@ -363,7 +366,7 @@ class EventSubscription:
         self._client._track(self)
         try:
             subscribe_started = time.monotonic()
-            await self._sio.emit(
+            await self._emit_ack(
                 "session:subscribe",
                 self._subscribe_payload(),
             )
@@ -372,22 +375,103 @@ class EventSubscription:
                 self.session_id,
                 (time.monotonic() - subscribe_started) * 1000.0,
             )
+            if self._closed:
+                return
             if self._send_payload is not None:
                 send_started = time.monotonic()
-                await self._sio.emit("chat:send", dict(self._send_payload))
+                await self._emit_ack("chat:send", dict(self._send_payload))
                 _socket_trace(
                     "socket client chat_send session=%s emit_ms=%.3f total_start_ms=%.3f",
                     self.session_id,
                     (time.monotonic() - send_started) * 1000.0,
                     (time.monotonic() - started) * 1000.0,
                 )
-        except Exception:
-            self._client._untrack(self)
-            self._closed = True
+        except BaseException:
+            await self.close(send_stop=True)
             raise
+
+    async def _emit_ack(self, name: str, payload: dict[str, Any]) -> dict[str, Any]:
+        assert self._sio is not None
+        future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
+        self._ack_waiter = future
+        acknowledged = False
+
+        def received(response: Any = None) -> None:
+            nonlocal acknowledged
+            if acknowledged:
+                return
+            acknowledged = True
+            result = response if isinstance(response, dict) else {}
+            if name == "chat:send":
+                run_id = result.get("chat_run_id")
+                self._send_ack_pending = False
+                if result.get("status") == "error" or result.get("ok") is False:
+                    self._rejected = True
+                elif isinstance(run_id, str) and run_id:
+                    self._chat_run_id = run_id
+                    pending, self._pending_lifecycle = self._pending_lifecycle, []
+                    for item in pending:
+                        if isinstance(item, _ErrorItem):
+                            self._enqueue_error(item.event)
+                        else:
+                            self._enqueue(item)
+                    if self._stop_requested and not self._stop_sent:
+                        task = asyncio.create_task(self._stop_owned_run())
+                        self._client._pending_stops.add(task)
+                        task.add_done_callback(self._client._pending_stops.discard)
+                else:
+                    self._rejected = True
+                    result = {"status": "error", "message": "chat:send acknowledgment missing chat_run_id"}
+            if not future.done():
+                future.set_result(result)
+
+        # Keep the callback live after cancellation/timeout so an accepted run
+        # whose ACK arrives late can still receive exactly one targeted stop.
+        try:
+            await self._sio.emit(name, payload, callback=received)
+            result = await asyncio.wait_for(asyncio.shield(future), timeout=35)
+        finally:
+            if self._ack_waiter is future:
+                self._ack_waiter = None
+        if result.get("status") == "error" or result.get("ok") is False:
+            raise BladeChatError(str(result.get("message") or result.get("error") or f"{name} rejected"))
+        return result
+
+    async def _stop_owned_run(self) -> None:
+        if not self._stop_requested or self._stop_sent or self._chat_run_id is None or self._sio is None:
+            return
+        self._stop_sent = True
+        try:
+            await self._sio.emit("chat:stop", {"session_id": self.session_id, "chat_run_id": self._chat_run_id})
+        except Exception:
+            logger.debug("targeted stop failed for session %s", self.session_id, exc_info=True)
+
+    def _enqueue_wire(self, events: list[Any]) -> None:
+        for item in self._cursor.consume(events):
+            event = RawEvent.from_wire(self.session_id, item)
+            if event is None:
+                continue
+            payload = {**event.payload, "session_id": self.session_id}
+            if event.kind == "chat:end":
+                self._enqueue(ChatEnd.from_payload(payload))
+            elif event.kind in {"system:error", "chat:error"}:
+                self._enqueue_error(SystemError.from_payload(payload))
+            else:
+                self._enqueue(event)
+
+    def _accept_lifecycle(self, event: Event) -> bool:
+        if self._send_payload is None:
+            return True
+        run_id = (event.payload if isinstance(event, RawEvent) else event.raw).get("chat_run_id")
+        if self._send_ack_pending:
+            self._pending_lifecycle.append(_ErrorItem(event) if isinstance(event, SystemError) else event)
+            return False
+        return self._chat_run_id is not None and run_id == self._chat_run_id
 
     def _enqueue(self, event: Event) -> None:
         if self._closed:
+            return
+        if (isinstance(event, ChatEnd) or event.kind == "chat:start") and not self._accept_lifecycle(event):
             return
         stream_sequence = event.raw.get("stream_sequence")
         if isinstance(stream_sequence, int):
@@ -399,14 +483,17 @@ class EventSubscription:
     def _enqueue_error(self, event: SystemError) -> None:
         if self._closed:
             return
+        if not self._accept_lifecycle(event):
+            return
         self._queue.put_nowait(_ErrorItem(event))
 
     def _enqueue_disconnect(self) -> None:
         if self._closed:
             return
-        # 把传输层断开当作 SystemError 投递，迭代器抛 BladeChatError 退出；
-        # 走 _ErrorItem 路径会自动标记 _rejected=True，close() 不再尝试发
-        # chat:stop（连接已断，emit 也会失败）。
+        if self._ack_waiter is not None and not self._ack_waiter.done():
+            self._ack_waiter.set_exception(BladeChatError("socket disconnected"))
+        # Transport failure bypasses the run filter and wakes every iterator;
+        # close still attempts only the accepted run's targeted stop.
         self._queue.put_nowait(
             _ErrorItem(
                 SystemError(

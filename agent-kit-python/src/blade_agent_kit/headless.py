@@ -6,6 +6,7 @@ import asyncio
 from typing import TYPE_CHECKING, Any
 
 from .events import ChatEnd, SystemError
+from .errors import BladeChatError
 
 if TYPE_CHECKING:
     from .client import BladeAgentClient
@@ -53,9 +54,9 @@ class HeadlessRunner:
                 detail={"session_id": session_id},
             ) from exc
 
-        if event.status == "failed":
+        if event.status != "completed":
             raise HeadlessError(
-                _error_message_from_result(event.result) or "headless run failed",
+                _error_message_from_result(event.result) or f"headless run {event.status or 'failed'}",
                 detail=event.raw,
             )
         return _normalize_result(event.result, has_schema=output_schema is not None)
@@ -88,6 +89,11 @@ class HeadlessRunner:
                     )
             except StopAsyncIteration:
                 break
+            except BladeChatError as exc:
+                raise HeadlessError(
+                    pending_system_error.message if pending_system_error else str(exc),
+                    detail=pending_system_error.raw if pending_system_error else {"session_id": session_id},
+                ) from exc
             except TimeoutError as exc:
                 raise HeadlessError(
                     pending_system_error.message if pending_system_error else "headless run failed",
