@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shlex
 import shutil
 import uuid
@@ -37,7 +38,7 @@ from blade_agent.host.resources.runtime import _drain
 from blade_agent.host.resources.workflow import HARNESS_FILENAME, HARNESS_SOURCE, discover_workflows, read_flow_inputs
 from blade_agent.host.llm.client import _reasoning_decision, _resolve_dialect_for
 from blade_agent.host.llm.compat import ReasoningLevel
-from blade_agent.host.llm.config import USER_ID_HEADER
+from blade_agent.host.llm.config import USER_ID_HEADER, LLMProfile
 from blade_agent.host.orchestrator.multimodal_policy import build_multimodal_policy
 from blade_agent.server import deps, service_auth
 from blade_agent.server import runner_validators
@@ -190,55 +191,9 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
     ))
     multimodal = build_multimodal_policy(profile=profile, llm_config=LLMRequestConfig(model=model, api_key=profile.api_key))
     profile = replace(profile, supports_vision=multimodal.supports_image_input)
-    compat = _resolve_dialect_for(profile, supports_vision=profile.supports_vision).compat
-    decision = _reasoning_decision(profile, compat)
-    if decision.wire_value is not None:
-        thinking_extra, thinking_kwargs = compat.build_thinking_params(
-            profile.enable_thinking, cast(ReasoningLevel | None, decision.level), decision.wire_value,
-        )
-    else:
-        thinking_extra, thinking_kwargs = compat.build_thinking_params(
-            profile.enable_thinking, cast(ReasoningLevel | None, decision.level),
-        )
-    # Do not freeze headers, URL userinfo or free-form provider body fields:
-    # all can carry credentials. GetCredential returns them for run memory only.
-    provider = {
-        "model": profile.model,
-        "enable_thinking": profile.enable_thinking,
-        "thinking_params": {**thinking_extra, **thinking_kwargs},
-        "requires_reasoning_replay": compat.requires_reasoning_replay,
-        "replay_assistant_reasoning_content": compat.replay_assistant_reasoning_content,
-        "context_window": profile.context_window,
-        "supports_vision": profile.supports_vision,
-        "supports_stream_usage": compat.supports_stream_usage,
-        "tool_result_image_mode": profile.tool_result_image_mode,
-        "max_tokens": profile.max_tokens,
-        "temperature": profile.temperature,
-        "top_p": profile.top_p,
-    }
+    provider = _runner_provider(profile)
     plan_profile = getattr(runtime_services, "_plan_progress_profile", None)
-    plan_provider = None
-    if plan_profile is not None:
-        plan_compat = _resolve_dialect_for(plan_profile, supports_vision=plan_profile.supports_vision).compat
-        plan_decision = _reasoning_decision(plan_profile, plan_compat)
-        if plan_decision.wire_value is not None:
-            plan_extra, plan_kwargs = plan_compat.build_thinking_params(
-                plan_profile.enable_thinking, cast(ReasoningLevel | None, plan_decision.level), plan_decision.wire_value,
-            )
-        else:
-            plan_extra, plan_kwargs = plan_compat.build_thinking_params(
-                plan_profile.enable_thinking, cast(ReasoningLevel | None, plan_decision.level),
-            )
-        plan_provider = {
-            "model": plan_profile.model,
-            "max_tokens": plan_profile.max_tokens,
-            "temperature": plan_profile.temperature,
-            "top_p": plan_profile.top_p,
-            "thinking_params": {**plan_extra, **plan_kwargs},
-            "supports_stream_usage": plan_compat.supports_stream_usage,
-            "requires_reasoning_replay": plan_compat.requires_reasoning_replay,
-            "replay_assistant_reasoning_content": plan_compat.replay_assistant_reasoning_content,
-        }
+    plan_provider = _runner_provider(plan_profile) if plan_profile is not None else None
     runtime = deps.get_session_runtime_index().get(lookup.session_id)
     workspace = runtime_services._workspace_context(lookup.session_id)
     tool_schemas = tool_registry.to_llm_schema()
@@ -310,6 +265,42 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
         "room_note": input.room_note,
     }
     return spec, prompt
+
+
+def _runner_provider(profile: LLMProfile) -> dict[str, Any]:
+    """Freeze one provider policy for root, child, plan and compaction requests."""
+    compat = _resolve_dialect_for(profile, supports_vision=profile.supports_vision).compat
+    decision = _reasoning_decision(profile, compat)
+    if decision.wire_value is not None:
+        thinking_extra, thinking_kwargs = compat.build_thinking_params(
+            profile.enable_thinking, cast(ReasoningLevel | None, decision.level), decision.wire_value,
+        )
+    else:
+        thinking_extra, thinking_kwargs = compat.build_thinking_params(
+            profile.enable_thinking, cast(ReasoningLevel | None, decision.level),
+        )
+    # config.py already loads the deployment .env. Honor an explicit false
+    # policy, but retain Go's secure default when the setting is absent/unknown.
+    ssl_verify = os.environ.get("SSL_VERIFY", "").strip().lower()
+    # URL, headers and free-form body fields can contain secrets; keep them
+    # in GetCredential, never in the durable provider policy.
+    return {
+        "model": profile.model,
+        "enable_thinking": profile.enable_thinking,
+        "thinking_params": {**thinking_extra, **thinking_kwargs},
+        "requires_reasoning_replay": compat.requires_reasoning_replay,
+        "replay_assistant_reasoning_content": compat.replay_assistant_reasoning_content,
+        "replay_reasoning_details": compat.replay_reasoning_details,
+        "request_timeout_seconds": profile.request_timeout_seconds,
+        "verify_tls": ssl_verify not in {"false", "0", "no", "off"},
+        "context_window": profile.context_window,
+        "supports_vision": profile.supports_vision,
+        "supports_stream_usage": compat.supports_stream_usage,
+        "tool_result_image_mode": profile.tool_result_image_mode,
+        "max_tokens": profile.max_tokens,
+        "temperature": profile.temperature,
+        "top_p": profile.top_p,
+    }
 
 
 def _run_spec(engine: Any, lookup: RunLookup) -> dict[str, Any]:

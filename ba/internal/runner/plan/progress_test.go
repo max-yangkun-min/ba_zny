@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
@@ -62,7 +63,7 @@ func TestReviewUsesOwnProviderAndClipsHistory(t *testing.T) {
 	model := &captureModel{}
 	limit := 123
 	spec := serverapi.RunSpec{Mode: "executing", PlanProgressProvider: serverapi.Provider{
-		Model: "plan-model", MaxTokens: &limit, RequiresReasoningReplay: true, ReplayAssistantReasoningContent: true,
+		Model: "plan-model", RequestTimeoutSeconds: 42, VerifyTLS: new(bool), SupportsStreamUsage: true, MaxTokens: &limit, RequiresReasoningReplay: true, ReplayAssistantReasoningContent: true,
 	}}
 	credential := serverapi.Credential{LLMAPIBase: "https://chat", LLMAPIKey: "chat-key",
 		PlanLLMAPIBase: "https://plan", PlanLLMAPIKey: "plan-key", PlanLLMHeaders: map[string]string{"X-Plan": "yes"}}
@@ -74,6 +75,9 @@ func TestReviewUsesOwnProviderAndClipsHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := model.request
+	if request.RequestTimeout != 42*time.Second || request.VerifyTLS == nil || *request.VerifyTLS || !request.StreamUsage {
+		t.Fatalf("plan lost policy: %+v", request)
+	}
 	if request.URL != "https://plan" || request.APIKey != "plan-key" || request.Model != "plan-model" || request.MaxTokens == nil || *request.MaxTokens != limit || request.Headers["X-Plan"] != "yes" {
 		t.Fatalf("wrong plan provider: %+v", request)
 	}
@@ -153,5 +157,20 @@ func TestReviewDropsSessionImageForNonVisionTracker(t *testing.T) {
 	}
 	if conversation[0].(map[string]any)["content"].([]any)[1].(map[string]any)["image_url"] == nil {
 		t.Fatal("normalization removed historical image")
+	}
+}
+
+func TestReviewPreservesOpaqueReasoningDetails(t *testing.T) {
+	files := &memoryPlan{content: []byte("title: T\nsteps:\n- id: '1'\n  label: L\n")}
+	model := &captureModel{}
+	spec := serverapi.RunSpec{Mode: "executing", PlanProgressProvider: serverapi.Provider{Model: "plan", RequiresReasoningReplay: true, ReplayAssistantReasoningContent: true, ReplayReasoningDetails: true}}
+	details := []any{map[string]any{"type": "reasoning.encrypted", "data": "opaque", "signature": "signed"}}
+	if _, err := Review(context.Background(), files, model, spec, serverapi.Credential{}, []any{map[string]any{"role": "assistant", "content": "answer", "_reasoning": "visible", "_reasoning_details": details}}); err != nil {
+		t.Fatal(err)
+	}
+	assistant := model.request.Messages[1].(map[string]any)
+	raw, _ := json.Marshal(assistant["reasoning_details"])
+	if string(raw) != `[{"data":"opaque","signature":"signed","type":"reasoning.encrypted"}]` || assistant["reasoning_content"] != nil || assistant["_reasoning_details"] != nil {
+		t.Fatalf("plan replay=%s message=%#v", raw, assistant)
 	}
 }

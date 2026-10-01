@@ -255,10 +255,10 @@ func (e *Engine) continueChild(ctx context.Context, handle *runner.RunHandle, to
 			return ToolResult{Output: "子智能体消息准备失败", IsError: true}
 		}
 		tools := decodeModelTools(childTools)
-		answer, err := e.Model.Complete(ctx, llm.Request{URL: credential.LLMAPIBase, APIKey: credential.LLMAPIKey,
-			Model: frozen.Provider.Model, Messages: conversation, Tools: tools, Headers: credential.LLMHeaders,
-			ExtraBody: credential.LLMExtraBody, MaxTokens: frozen.Provider.MaxTokens, Temperature: frozen.Provider.Temperature,
-			TopP: frozen.Provider.TopP, ThinkingParams: frozen.Provider.ThinkingParams}, nil)
+		answer, err := e.Model.Complete(ctx, frozen.Provider.Request(llm.Request{
+			URL: credential.LLMAPIBase, APIKey: credential.LLMAPIKey,
+			Messages: conversation, Tools: tools, Headers: credential.LLMHeaders,
+			ExtraBody: credential.LLMExtraBody}), nil)
 		if err == nil && strings.TrimSpace(answer.Content) == "" && len(answer.ToolCalls) == 0 {
 			err = errors.New("模型未返回有效内容，请重试")
 		}

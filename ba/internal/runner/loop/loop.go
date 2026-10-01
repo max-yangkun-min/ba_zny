@@ -1158,15 +1158,11 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		llmCtx, finishLLM := e.Tracing.Start(workCtx, "llm.request", "llm.response", lookup.SessionID, claim.Request.RunID,
 			map[string]any{"model": spec.Provider.Model, "message_count": len(conversation), "tool_count": len(tools)})
 		var deltaSeq uint64
-		request := llm.Request{
+		request := spec.Provider.Request(llm.Request{
 			URL: credentials.LLMAPIBase, APIKey: credentials.LLMAPIKey,
-			Model: spec.Provider.Model, Messages: conversation, Tools: tools,
+			Messages: conversation, Tools: tools,
 			Headers: credentials.LLMHeaders, ExtraBody: credentials.LLMExtraBody,
-			MaxTokens: spec.Provider.MaxTokens, Temperature: spec.Provider.Temperature,
-			TopP:           spec.Provider.TopP,
-			ThinkingParams: spec.Provider.ThinkingParams,
-			StreamUsage:    spec.Provider.SupportsStreamUsage,
-		}
+		})
 		onDelta := func(delta llm.DeltaEvent) {
 			if delta.Reset {
 				deltaSeq = 0
@@ -1257,8 +1253,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			return err
 		}
 		branchTip = assistant.ID
-		messages = append(messages, map[string]any{"role": answer.Role, "content": answer.Content,
-			"tool_calls": answer.ToolCalls, "_reasoning": answer.Reasoning})
+		messages = append(messages, modelMessage(answerMessage(answer)))
 		var pause map[string]any
 		var terminal map[string]any
 
@@ -1643,7 +1638,7 @@ func argumentKeys(arguments map[string]any) []string {
 // OpenAI message fields; in particular _error and timing are projection data.
 func modelMessage(message map[string]any) map[string]any {
 	result := make(map[string]any)
-	for _, key := range []string{"role", "content", "tool_calls", "tool_call_id", "name", "_reasoning"} {
+	for _, key := range []string{"role", "content", "tool_calls", "tool_call_id", "name", "_reasoning", "_reasoning_details", "reasoning_details"} {
 		if value, ok := message[key]; ok {
 			result[key] = value
 		}
@@ -1661,30 +1656,27 @@ func prepareConversation(prompt string, messages []any, provider serverapi.Provi
 	input := make([]any, 0, len(messages)+1)
 	input = append(input, map[string]any{"role": "system", "content": prompt})
 	input = append(input, messages...)
-	return llm.NormalizeMessages(input, llm.MessageOptions{
-		ReplayReasoning:  provider.RequiresReasoningReplay,
-		ReasoningContent: provider.ReplayAssistantReasoningContent,
-		SupportsVision:   provider.SupportsVision,
-		ResolveImageURL: func(url string) (string, error) {
-			if !strings.HasPrefix(url, "/api/sessions/") {
-				return url, nil
-			}
-			prefix := "/api/sessions/" + sessionID + "/media/"
-			if !strings.HasPrefix(url, prefix) {
-				return "", errors.New("image belongs to another session")
-			}
-			assetID := strings.TrimPrefix(url, prefix)
-			if encoded := imageCache[assetID]; encoded != "" {
-				return encoded, nil
-			}
-			encoded, err := sessions.ModelImageDataURL(workspace, sessionID, assetID)
-			if err != nil {
-				return "", fmt.Errorf("load model image: %w", err)
-			}
-			imageCache[assetID] = encoded
+	options := provider.MessageOptions()
+	options.ResolveImageURL = func(url string) (string, error) {
+		if !strings.HasPrefix(url, "/api/sessions/") {
+			return url, nil
+		}
+		prefix := "/api/sessions/" + sessionID + "/media/"
+		if !strings.HasPrefix(url, prefix) {
+			return "", errors.New("image belongs to another session")
+		}
+		assetID := strings.TrimPrefix(url, prefix)
+		if encoded := imageCache[assetID]; encoded != "" {
 			return encoded, nil
-		},
-	})
+		}
+		encoded, err := sessions.ModelImageDataURL(workspace, sessionID, assetID)
+		if err != nil {
+			return "", fmt.Errorf("load model image: %w", err)
+		}
+		imageCache[assetID] = encoded
+		return encoded, nil
+	}
+	return llm.NormalizeMessages(input, options)
 }
 
 func decodeModelTools(rawTools []json.RawMessage) []any {

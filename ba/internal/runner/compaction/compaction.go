@@ -294,10 +294,9 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 	}
 	headers["X-Session-ID"], headers["X-Eval-Session-ID"], headers["X-Eval-Call-Role"] = sessionID, sessionID, "compaction"
 	for attempts := 0; attempts < 3; attempts++ {
-		answer, err := model.Complete(ctx, llm.Request{URL: credential.LLMAPIBase, APIKey: credential.LLMAPIKey,
-			Model: spec.Provider.Model, Messages: summaryMessages, Headers: headers, ExtraBody: credential.LLMExtraBody,
-			MaxTokens: spec.Provider.MaxTokens, Temperature: spec.Provider.Temperature, TopP: spec.Provider.TopP,
-			StreamUsage: spec.Provider.SupportsStreamUsage, ThinkingParams: spec.Provider.ThinkingParams}, nil)
+		answer, err := model.Complete(ctx, spec.Provider.Request(llm.Request{
+			URL: credential.LLMAPIBase, APIKey: credential.LLMAPIKey,
+			Messages: summaryMessages, Headers: headers, ExtraBody: credential.LLMExtraBody}), nil)
 		if err != nil {
 			return summaryFailed(err)
 		}

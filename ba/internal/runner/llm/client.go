@@ -25,6 +25,7 @@ var ErrIdle = errors.New("LLM produced no output before the idle timeout")
 var ErrContextLengthExceeded = errors.New("LLM context length exceeded")
 
 var errIncompleteStream = errors.New("LLM stream ended without DONE or finish_reason")
+var errEmptyResponse = errors.New("LLM returned an empty response (no content or tool calls)")
 
 const responseMaxRetries = 3
 
@@ -38,20 +39,21 @@ type ToolCall struct {
 }
 
 type Message struct {
-	Role             string          `json:"role"`
-	Content          string          `json:"content"`
-	ToolCalls        []ToolCall      `json:"tool_calls,omitempty"`
-	Reasoning        string          `json:"_reasoning,omitempty"`
-	Usage            map[string]any  `json:"_usage,omitempty"`
-	Blocks           []ResponseBlock `json:"_blocks,omitempty"`
-	Model            string          `json:"model,omitempty"`
-	StartedAt        string          `json:"_started_at,omitempty"`
-	DurationMS       *int64          `json:"_duration_ms,omitempty"`
-	FirstTokenMS     *int64          `json:"_first_token_ms,omitempty"`
-	StreamDurationMS *int64          `json:"_stream_duration_ms,omitempty"`
-	Error            bool            `json:"_error,omitempty"`
-	Interrupted      bool            `json:"_interrupted,omitempty"`
-	ErrorMessage     string          `json:"_error_message,omitempty"`
+	Role             string           `json:"role"`
+	Content          string           `json:"content"`
+	ToolCalls        []ToolCall       `json:"tool_calls,omitempty"`
+	Reasoning        string           `json:"_reasoning,omitempty"`
+	ReasoningDetails []map[string]any `json:"_reasoning_details,omitempty"`
+	Usage            map[string]any   `json:"_usage,omitempty"`
+	Blocks           []ResponseBlock  `json:"_blocks,omitempty"`
+	Model            string           `json:"model,omitempty"`
+	StartedAt        string           `json:"_started_at,omitempty"`
+	DurationMS       *int64           `json:"_duration_ms,omitempty"`
+	FirstTokenMS     *int64           `json:"_first_token_ms,omitempty"`
+	StreamDurationMS *int64           `json:"_stream_duration_ms,omitempty"`
+	Error            bool             `json:"_error,omitempty"`
+	Interrupted      bool             `json:"_interrupted,omitempty"`
+	ErrorMessage     string           `json:"_error_message,omitempty"`
 }
 
 type DeltaEvent struct {
@@ -79,17 +81,57 @@ type Request struct {
 	TopP           *float64
 	ThinkingParams map[string]any
 	StreamUsage    bool
+	// RequestTimeout applies separately to each attempt. Zero defaults to 300s.
+	RequestTimeout time.Duration
+	// TLS verification is disabled only by an explicit false.
+	VerifyTLS *bool
 }
 
 type Client struct {
 	HTTP        *http.Client
 	IdleTimeout time.Duration
+
+	insecureHTTPOnce  sync.Once
+	insecureHTTP      *http.Client
+	insecureHTTPError error
 }
 
 func New() *Client {
 	return &Client{HTTP: &http.Client{Transport: &http.Transport{
 		MaxIdleConns: 300, MaxIdleConnsPerHost: 300, IdleConnTimeout: 90 * time.Second,
 	}}, IdleTimeout: 15 * time.Minute}
+}
+
+func (c *Client) httpClient(verifyTLS *bool) (*http.Client, error) {
+	base := c.HTTP
+	if base == nil {
+		base = http.DefaultClient
+	}
+	if verifyTLS == nil || *verifyTLS {
+		return base, nil
+	}
+	// Configure one reusable opt-out transport without changing the verified
+	// client's transport or TLS config while other requests are using them.
+	c.insecureHTTPOnce.Do(func() {
+		roundTripper := base.Transport
+		if roundTripper == nil {
+			roundTripper = http.DefaultTransport
+		}
+		transport, ok := roundTripper.(*http.Transport)
+		if !ok {
+			c.insecureHTTPError = fmt.Errorf("cannot disable TLS verification for HTTP transport %T", roundTripper)
+			return
+		}
+		transport = transport.Clone()
+		if transport.TLSClientConfig == nil {
+			transport.TLSClientConfig = &tls.Config{}
+		}
+		transport.TLSClientConfig.InsecureSkipVerify = true // Explicit provider configuration.
+		client := *base
+		client.Transport = transport
+		c.insecureHTTP = &client
+	})
+	return c.insecureHTTP, c.insecureHTTPError
 }
 
 // Complete gives transient provider failures one shared retry budget, with
@@ -100,12 +142,25 @@ func (c *Client) Complete(ctx context.Context, req Request, onDelta func(DeltaEv
 	observability.LLMStart()
 	defer observability.LLMEnd()
 	started := time.Now()
+	timeout := req.RequestTimeout
+	if timeout <= 0 {
+		timeout = 300 * time.Second
+	}
 	for attempt := 0; ; attempt++ {
-		message, err := c.completeOnce(ctx, req, onDelta, started)
+		attemptCtx, cancel := context.WithTimeout(ctx, timeout)
+		message, err := c.completeOnce(attemptCtx, req, onDelta, started)
+		if attemptCtx.Err() != nil {
+			err = attemptCtx.Err()
+		}
+		cancel()
 		if ctx.Err() != nil {
 			err = ctx.Err()
+		} else if err == nil && message.Content == "" && len(message.ToolCalls) == 0 {
+			// Match the provider contract before repairing Qwen inline tools:
+			// reasoning by itself is not a usable completed response.
+			err = errEmptyResponse
 		}
-		if err != nil && attempt < responseMaxRetries && retryableProviderError(err) {
+		if err != nil && ctx.Err() == nil && attempt < responseMaxRetries && retryableProviderError(err) {
 			timer := time.NewTimer(time.Second << attempt)
 			select {
 			case <-ctx.Done():
@@ -144,7 +199,7 @@ func retryableProviderError(err error) bool {
 	if errors.Is(err, context.Canceled) {
 		return false
 	}
-	if errors.Is(err, ErrIdle) || errors.Is(err, errIncompleteStream) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+	if errors.Is(err, ErrIdle) || errors.Is(err, errIncompleteStream) || errors.Is(err, errEmptyResponse) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true
 	}
 	var status *providerHTTPError
@@ -290,7 +345,11 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 	for name, value := range req.Headers {
 		request.Header.Set(name, value)
 	}
-	response, err := c.HTTP.Do(request)
+	client, err := c.httpClient(req.VerifyTLS)
+	if err != nil {
+		return Message{}, err
+	}
+	response, err := client.Do(request)
 	if err != nil {
 		return Message{}, idleError(ctx, &mu, &stalled, err)
 	}
@@ -322,10 +381,11 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 			Choices []struct {
 				FinishReason string `json:"finish_reason"`
 				Delta        struct {
-					Content          string `json:"content"`
-					ReasoningContent string `json:"reasoning_content"`
-					Reasoning        string `json:"reasoning"`
-					Thinking         string `json:"thinking"`
+					Content          string           `json:"content"`
+					ReasoningContent string           `json:"reasoning_content"`
+					Reasoning        string           `json:"reasoning"`
+					Thinking         string           `json:"thinking"`
+					ReasoningDetails []map[string]any `json:"reasoning_details"`
 					ToolCalls        []struct {
 						Index    int    `json:"index"`
 						ID       string `json:"id"`
@@ -355,12 +415,7 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 		}
 		finished = finished || frame.Choices[0].FinishReason != ""
 		delta := frame.Choices[0].Delta
-		for _, value := range []string{delta.ReasoningContent, delta.Reasoning, delta.Thinking} {
-			if value != "" {
-				stream.appendText("thinking", value)
-				break
-			}
-		}
+		stream.appendReasoning([]string{delta.ReasoningContent, delta.Reasoning, delta.Thinking}, delta.ReasoningDetails)
 		if delta.Content != "" {
 			observability.LLMDelta(len([]rune(delta.Content)))
 			stream.appendText("text", delta.Content)

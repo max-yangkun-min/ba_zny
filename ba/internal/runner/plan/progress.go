@@ -107,18 +107,16 @@ func Review(ctx context.Context, files Files, model Model, spec serverapi.RunSpe
 		messages = append(messages, map[string]any{"role": "user", "content": "根据以上对话进展，判断 plan 中哪些 step 的状态发生了变化。"})
 	}
 	// Plan review uses text evidence; never forward session media URLs.
-	providerMessages, err := llm.NormalizeMessages(messages, llm.MessageOptions{
-		ReplayReasoning:  provider.RequiresReasoningReplay,
-		ReasoningContent: provider.ReplayAssistantReasoningContent,
-	})
+	options := provider.MessageOptions()
+	options.SupportsVision = false
+	providerMessages, err := llm.NormalizeMessages(messages, options)
 	if err != nil {
 		return nil, err
 	}
-	response, err := model.Complete(ctx, llm.Request{URL: credential.PlanLLMAPIBase, APIKey: credential.PlanLLMAPIKey,
-		Model: provider.Model, Messages: providerMessages, Tools: []any{statusTool},
-		Headers: credential.PlanLLMHeaders, ExtraBody: credential.PlanLLMExtraBody,
-		MaxTokens: provider.MaxTokens, Temperature: provider.Temperature, TopP: provider.TopP,
-		ThinkingParams: provider.ThinkingParams, StreamUsage: provider.SupportsStreamUsage}, nil)
+	response, err := model.Complete(ctx, provider.Request(llm.Request{
+		URL: credential.PlanLLMAPIBase, APIKey: credential.PlanLLMAPIKey,
+		Messages: providerMessages, Tools: []any{statusTool},
+		Headers: credential.PlanLLMHeaders, ExtraBody: credential.PlanLLMExtraBody}), nil)
 	if err != nil || len(response.ToolCalls) == 0 {
 		return nil, nil
 	}

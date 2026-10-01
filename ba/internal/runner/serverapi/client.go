@@ -150,6 +150,9 @@ type Provider struct {
 	EnableThinking                  bool           `json:"enable_thinking"`
 	ThinkingParams                  map[string]any `json:"thinking_params"`
 	RequiresReasoningReplay         bool           `json:"requires_reasoning_replay"`
+	ReplayReasoningDetails          bool           `json:"replay_reasoning_details"`
+	RequestTimeoutSeconds           float64        `json:"request_timeout_seconds"`
+	VerifyTLS                       *bool          `json:"verify_tls"`
 	ReplayAssistantReasoningContent bool           `json:"replay_assistant_reasoning_content"`
 	SupportsVision                  bool           `json:"supports_vision"`
 	SupportsStreamUsage             bool           `json:"supports_stream_usage"`

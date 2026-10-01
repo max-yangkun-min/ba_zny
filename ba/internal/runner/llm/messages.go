@@ -9,10 +9,11 @@ import (
 // MessageOptions describes the provider-facing form of one request. Image URLs
 // in session history are resolved only for a model that can accept images.
 type MessageOptions struct {
-	ReplayReasoning  bool
-	ReasoningContent bool
-	SupportsVision   bool
-	ResolveImageURL  func(string) (string, error)
+	ReplayReasoning        bool
+	ReplayReasoningDetails bool
+	ReasoningContent       bool
+	SupportsVision         bool
+	ResolveImageURL        func(string) (string, error)
 }
 
 // NormalizeMessages is the only boundary from conversation messages to
@@ -75,7 +76,7 @@ func normalizeMessage(original map[string]any, options MessageOptions) (map[stri
 	case "system", "developer", "user":
 		keys = []string{"role", "content"}
 	case "assistant":
-		keys = []string{"role", "content", "tool_calls", "_reasoning"}
+		keys = []string{"role", "content", "tool_calls", "_reasoning", "_reasoning_details", "reasoning_details"}
 	case "tool":
 		keys = []string{"role", "content", "tool_call_id", "name"}
 	default:
@@ -146,7 +147,7 @@ func normalizeMessage(original map[string]any, options MessageOptions) (map[stri
 			message["content"] = clean
 		}
 	}
-	return PrepareMessage(message, options.ReplayReasoning, options.ReasoningContent), nil
+	return PrepareMessage(message, options.ReplayReasoning, options.ReasoningContent, options.ReplayReasoningDetails), nil
 }
 
 func toolCallIDs(value any) []string {
@@ -179,14 +180,24 @@ func toolCallIDs(value any) []string {
 
 // PrepareMessage removes history-only reasoning and applies the provider's
 // reasoning replay dialect before an OpenAI-compatible request.
-func PrepareMessage(original map[string]any, replay, reasoningContent bool) map[string]any {
+func PrepareMessage(original map[string]any, replay, reasoningContent, replayDetails bool) map[string]any {
 	message := make(map[string]any, len(original))
 	for key, value := range original {
 		message[key] = value
 	}
 	reasoning, _ := message["_reasoning"].(string)
 	delete(message, "_reasoning")
+	details := reasoningDetails(message["_reasoning_details"])
+	if len(details) == 0 {
+		details = reasoningDetails(message["reasoning_details"])
+	}
+	delete(message, "_reasoning_details")
+	delete(message, "reasoning_details")
 	if message["role"] != "assistant" || !replay {
+		return message
+	}
+	if replayDetails && len(details) > 0 {
+		message["reasoning_details"] = mergeReasoningDetails(nil, details)
 		return message
 	}
 	if reasoningContent {

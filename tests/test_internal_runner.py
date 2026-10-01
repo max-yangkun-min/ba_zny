@@ -80,6 +80,9 @@ def test_get_run_spec_excludes_credentials(monkeypatch, tmp_path) -> None:
     monkeypatch.delenv("BLADE_CHECKPOINTS_ENABLED")
     assert internal_runner._run_spec(engine, internal_runner.RunLookup(session_id="s1", user_id="alice"))["file_checkpoints_enabled"] is False
     assert spec["provider"]["model"] == "model"
+    assert spec["provider"]["request_timeout_seconds"] == 300.0
+    assert spec["provider"]["replay_reasoning_details"] is False
+    assert spec["plan_progress_provider"]["request_timeout_seconds"] == 300.0
     assert spec["plan_progress_provider"]["model"] == "fast-model"
     assert spec["plan_progress_provider"]["max_tokens"] == 512
     assert "secret" not in str(spec)
@@ -792,3 +795,23 @@ async def test_board_runner_validator_uses_authoritative_workspace_and_git(monke
     run.session_id = "another"
     with pytest.raises(ValueError, match="失效"):
         runner_validators.load(engine, "s1")
+
+
+@pytest.mark.usefixtures("offline_model_metadata")
+@pytest.mark.parametrize("ssl_value,verify", [(None, True), ("true", True), ("false", False), ("0", False), ("on", True), ("invalid", True)])
+def test_runner_provider_freezes_transport_and_reasoning_policy(monkeypatch, ssl_value, verify):
+    from blade_agent.host.llm.config import EngineConfig
+
+    if ssl_value is None:
+        monkeypatch.delenv("SSL_VERIFY", raising=False)
+    else:
+        monkeypatch.setenv("SSL_VERIFY", ssl_value)
+    monkeypatch.setenv("LLM_REQUEST_TIMEOUT_SECONDS", "42")
+    profile = EngineConfig(model="anthropic/claude", base_url="https://openrouter.ai/api/v1").create_profile()
+    policy = internal_runner._runner_provider(profile)
+    assert policy["request_timeout_seconds"] == 42
+    assert policy["verify_tls"] is verify
+    assert policy["replay_reasoning_details"] is True
+    assert policy["requires_reasoning_replay"] is True
+    assert "api_key" not in policy
+    assert "api_base" not in policy
