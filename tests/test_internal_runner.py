@@ -188,6 +188,32 @@ async def test_plan_progress_uses_separate_frozen_credentials(monkeypatch, tmp_p
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("base,overrides,expected", [
+    ("https://openrouter.ai/api/v1", {}, {"provider": {"order": ["preferred"]}}),
+    ("https://OPENROUTER.AI/api/v1", {"provider": {"order": ["override"]}}, {"provider": {"order": ["override"]}}),
+    ("http://127.0.0.1:12345/v1", {"other": 7}, {"other": 7}),
+])
+async def test_runner_credentials_preserve_provider_order(monkeypatch, tmp_path, base, overrides, expected):
+    monkeypatch.setattr(deps, "compose_blade_cli_env", lambda *_args, **_kwargs: {})
+    manager = SimpleNamespace(
+        mode_manager=SimpleNamespace(get_spec=lambda _: SimpleNamespace(model_override=None)),
+        get_mode=lambda _, **_kw: "executing", get_session_config=lambda _: SimpleNamespace(model="m"),
+        history_dir=lambda _: tmp_path, history_store=lambda _: SimpleNamespace(active_branch=None),
+    )
+    profile = LLMProfile(model="m", api_base=base, provider_order=["preferred"], extra_body=overrides,
+                         enable_thinking=False)
+    engine = SimpleNamespace(
+        get_session=lambda _: SimpleNamespace(user_id="alice"), session_manager=manager,
+        runtime_services=SimpleNamespace(_llm=SimpleNamespace(default_model="m"), _plan_progress_profile=profile),
+        resolve_model_profile=lambda _: profile,
+    )
+    result = await internal_runner.get_credential(internal_runner.RunLookup(session_id="s1", user_id="alice"), None, engine)
+    for key in ("llm_extra_body", "plan_llm_extra_body"):
+        assert result[key] == expected
+    assert profile.extra_body == overrides
+
+
+@pytest.mark.asyncio
 async def test_operations_validator_rebuilds_from_session_and_preserves_result(tmp_path) -> None:
     output = tmp_path / "output"
     output.mkdir()
@@ -815,3 +841,38 @@ def test_runner_provider_freezes_transport_and_reasoning_policy(monkeypatch, ssl
     assert policy["requires_reasoning_replay"] is True
     assert "api_key" not in policy
     assert "api_base" not in policy
+
+
+@pytest.mark.parametrize("dialect,level,mapping,advertised,chosen", [
+    ("openai_reasoning_effort", "max", {}, "low, medium, high", "high"),
+    ("openrouter_reasoning", "max", {"high": "advanced", "max": "maximum"}, "advanced, maximum", "advanced"),
+    ("deepseek_thinking", "minimal", {}, "high", "high"),
+    ("zai_thinking", "MAX", {"HIGH": "advanced", "max": "maximum"}, "advanced. received: maximum", "advanced"),
+    ("openai_reasoning_effort", None, {}, "low or high", "high"),
+    ("qwen_enable_thinking", "max", {}, "high", "high"),
+    ("sglang_chat_template", "max", {}, "high", "high"),
+])
+def test_runner_reasoning_candidates_match_python_request_builder(dialect, level, mapping, advertised, chosen):
+    from blade_agent.host.llm.client import _build_request_kwargs, _reasoning_fallback, _resolve_dialect_for
+
+    profile = LLMProfile(model="fixture", api_base="http://127.0.0.1", thinking_request_format=dialect,
+                         enable_thinking=True, reasoning_level=level, reasoning_effort_map=mapping)
+    compat = _resolve_dialect_for(profile, supports_vision=False).compat
+    decision = _reasoning_fallback(profile, Exception("Valid levels: " + advertised))
+    assert decision is not None and decision.wire_value == chosen
+    kwargs, options = _build_request_kwargs(profile, [], None, compat, decision)
+    expected = {key: value for key, value in kwargs.items()
+                if key not in {"model", "messages", "stream", "stream_options"}}
+    expected.update(options.get("extra_body", {}))
+    policy = internal_runner._runner_provider(profile)
+    candidate = next(item for item in policy["reasoning_fallbacks"] if item["value"] == chosen)
+    assert candidate["thinking_params"] == expected
+    if mapping:
+        assert mapping.get("max") not in {item["value"] for item in policy["reasoning_fallbacks"]}
+
+
+@pytest.mark.parametrize("enabled,level", [(False, "high"), (True, "off")])
+def test_runner_does_not_fallback_when_thinking_disabled(enabled, level):
+    profile = LLMProfile(model="fixture", api_base="http://127.0.0.1", enable_thinking=enabled,
+                         reasoning_level=level, thinking_request_format="openai_reasoning_effort")
+    assert internal_runner._runner_provider(profile)["reasoning_fallbacks"] == []

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/observability"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
 )
@@ -145,21 +146,24 @@ type WorkflowRun struct {
 }
 
 type Provider struct {
-	Model                           string         `json:"model"`
-	ContextWindow                   int            `json:"context_window"`
-	EnableThinking                  bool           `json:"enable_thinking"`
-	ThinkingParams                  map[string]any `json:"thinking_params"`
-	RequiresReasoningReplay         bool           `json:"requires_reasoning_replay"`
-	ReplayReasoningDetails          bool           `json:"replay_reasoning_details"`
-	RequestTimeoutSeconds           float64        `json:"request_timeout_seconds"`
-	VerifyTLS                       *bool          `json:"verify_tls"`
-	ReplayAssistantReasoningContent bool           `json:"replay_assistant_reasoning_content"`
-	SupportsVision                  bool           `json:"supports_vision"`
-	SupportsStreamUsage             bool           `json:"supports_stream_usage"`
-	ToolResultImageMode             string         `json:"tool_result_image_mode"`
-	MaxTokens                       *int           `json:"max_tokens"`
-	Temperature                     *float64       `json:"temperature"`
-	TopP                            *float64       `json:"top_p"`
+	Model                           string                  `json:"model"`
+	ContextWindow                   int                     `json:"context_window"`
+	EnableThinking                  bool                    `json:"enable_thinking"`
+	ThinkingParams                  map[string]any          `json:"thinking_params"`
+	ReasoningFallbacks              []llm.ReasoningFallback `json:"reasoning_fallbacks"`
+	RequiresReasoningReplay         bool                    `json:"requires_reasoning_replay"`
+	ReplayReasoningDetails          bool                    `json:"replay_reasoning_details"`
+	RequestTimeoutSeconds           float64                 `json:"request_timeout_seconds"`
+	VerifyTLS                       *bool                   `json:"verify_tls"`
+	ReplayAssistantReasoningContent bool                    `json:"replay_assistant_reasoning_content"`
+	SupportsVision                  bool                    `json:"supports_vision"`
+	SupportsStreamUsage             bool                    `json:"supports_stream_usage"`
+	ToolResultImageMode             string                  `json:"tool_result_image_mode"`
+	MaxTokens                       *int                    `json:"max_tokens"`
+	MaxTokensField                  string                  `json:"max_tokens_field"`
+	ToolChoice                      string                  `json:"tool_choice"`
+	Temperature                     *float64                `json:"temperature"`
+	TopP                            *float64                `json:"top_p"`
 }
 
 type Credential struct {

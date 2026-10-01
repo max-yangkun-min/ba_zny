@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // MessageOptions describes the provider-facing form of one request. Image URLs
@@ -13,6 +14,7 @@ type MessageOptions struct {
 	ReplayReasoningDetails bool
 	ReasoningContent       bool
 	SupportsVision         bool
+	ToolResultImageMode    string
 	ResolveImageURL        func(string) (string, error)
 }
 
@@ -42,6 +44,7 @@ func NormalizeMessages(messages []any, options MessageOptions) ([]any, error) {
 			continue
 		}
 		paired := make(map[string]bool, len(ids))
+		var toolImages []any
 		for index+1 < len(messages) {
 			following, ok := messages[index+1].(map[string]any)
 			if !ok || following["role"] != "tool" {
@@ -56,6 +59,7 @@ func NormalizeMessages(messages []any, options MessageOptions) ([]any, error) {
 			if err != nil {
 				return nil, err
 			}
+			toolImages = append(toolImages, placeToolImages(tool, options)...)
 			result = append(result, tool)
 			paired[id] = true
 		}
@@ -65,8 +69,38 @@ func NormalizeMessages(messages []any, options MessageOptions) ([]any, error) {
 					"content": "工具没有返回结果（上一轮被中断）。如果仍需要这一步，请重新调用。"})
 			}
 		}
+		if len(toolImages) > 0 {
+			result = append(result, map[string]any{"role": "user", "content": append([]any{
+				map[string]any{"type": "text", "text": "<system-reminder>\n<tool-observation>\n以下图片来自上一条工具调用结果，不是用户的新请求。\n请把它当作当前任务的观察材料，继续完成当前任务，不要重新开始。\n</tool-observation>\n</system-reminder>"},
+			}, toolImages...)})
+		}
 	}
 	return result, nil
+}
+
+// Tool results stay contiguous (including repaired missing results). Providers
+// using user_message receive one observation after the complete tool batch.
+func placeToolImages(message map[string]any, options MessageOptions) []any {
+	parts, ok := message["content"].([]any)
+	if !ok || options.SupportsVision && options.ToolResultImageMode == "inline" {
+		return nil
+	}
+	var text []string
+	var images []any
+	for _, raw := range parts {
+		part, _ := raw.(map[string]any)
+		switch part["type"] {
+		case "text":
+			value, _ := part["text"].(string)
+			text = append(text, value)
+		case "image", "image_url":
+			if options.SupportsVision && (options.ToolResultImageMode == "" || options.ToolResultImageMode == "user_message") {
+				images = append(images, part)
+			}
+		}
+	}
+	message["content"] = strings.Join(text, "\n")
+	return images
 }
 
 func normalizeMessage(original map[string]any, options MessageOptions) (map[string]any, error) {
@@ -104,7 +138,7 @@ func normalizeMessage(original map[string]any, options MessageOptions) (map[stri
 				clean = append(clean, part)
 				continue
 			}
-			if !options.SupportsVision {
+			if !options.SupportsVision || role == "tool" && options.ToolResultImageMode == "disabled" {
 				if role == "user" {
 					path := "直接上传的图片"
 					if image, ok := part["image_url"].(map[string]any); ok {

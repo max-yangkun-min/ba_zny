@@ -52,7 +52,7 @@ func (tool *strictImageTool) Call(context.Context, string, string, string, map[s
 // a real child receives a tool image. Both then hit a strict HTTP provider using
 // the actual streaming client, rather than inspecting an injected model input.
 func TestS1StrictImageProviderAcceptsRootAndChildHistory(t *testing.T) {
-	for _, input := range []string{"upload", "inline", "base64", "child"} {
+	for _, input := range []string{"upload", "inline", "base64", "child", "root-tool"} {
 		t.Run(input, func(t *testing.T) {
 			engine, queue, workspace, _ := childRunFixture(t, false)
 			var rootCalls, childCalls, images atomic.Int32
@@ -74,6 +74,10 @@ func TestS1StrictImageProviderAcceptsRootAndChildHistory(t *testing.T) {
 						part, ok := raw.(map[string]any)
 						if !ok || part["type"] != "image_url" {
 							continue
+						}
+						if message["role"] == "tool" {
+							http.Error(w, "images must be observations in a user message", 400)
+							return
 						}
 						image, _ := part["image_url"].(map[string]any)
 						for key := range image {
@@ -107,8 +111,12 @@ func TestS1StrictImageProviderAcceptsRootAndChildHistory(t *testing.T) {
 					if childCalls.Add(1) == 1 {
 						delta = map[string]any{"tool_calls": []any{map[string]any{"index": 0, "id": "read-image", "type": "function", "function": map[string]any{"name": "Read", "arguments": "{}"}}}}
 					}
-				} else if rootCalls.Add(1) == 1 && input == "child" {
-					delta = map[string]any{"tool_calls": []any{map[string]any{"index": 0, "id": "child-image", "type": "function", "function": map[string]any{"name": "Agent", "arguments": `{"description":"read chart","prompt":"inspect chart"}`}}}}
+				} else if rootCalls.Add(1) == 1 {
+					if input == "child" {
+						delta = map[string]any{"tool_calls": []any{map[string]any{"index": 0, "id": "child-image", "type": "function", "function": map[string]any{"name": "Agent", "arguments": `{"description":"read chart","prompt":"inspect chart"}`}}}}
+					} else if input == "root-tool" {
+						delta = map[string]any{"tool_calls": []any{map[string]any{"index": 0, "id": "root-image", "type": "function", "function": map[string]any{"name": "Read", "arguments": `{}`}}}}
+					}
 				}
 				data, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": delta}}})
 				w.Header().Set("Content-Type", "text/event-stream")
@@ -117,9 +125,10 @@ func TestS1StrictImageProviderAcceptsRootAndChildHistory(t *testing.T) {
 			defer endpoint.Close()
 			service := strictImageServer{childServer: engine.Server.(childServer), url: endpoint.URL + "/v1"}
 			service.spec.Provider.SupportsVision = true
+			service.spec.ToolNames["Read"] = "builtin:Read"
 			engine.Server, engine.Model = service, llm.New()
 			tool := &strictImageTool{}
-			if input == "child" {
+			if input == "child" || input == "root-tool" {
 				asset, err := sessions.PrepareRunnerImage(workspace, "s1", imageFilterPNG("chart"))
 				if err != nil {
 					t.Fatal(err)
@@ -188,6 +197,15 @@ func TestS1StrictImageProviderAcceptsRootAndChildHistory(t *testing.T) {
 			}
 			if retained != 1 {
 				t.Fatalf("durable images=%d", retained)
+			}
+			if input == "root-tool" {
+				claim := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "image-reload", Kind: "start", Input: &runner.ChatInput{Message: json.RawMessage(`"continue"`)}})
+				if err := engine.Run(context.Background(), claim); err != nil {
+					t.Fatal(err)
+				}
+				if images.Load() != 2 || rootCalls.Load() != 3 {
+					t.Fatalf("reloaded tool observation: images=%d requests=%d", images.Load(), rootCalls.Load())
+				}
 			}
 		})
 	}

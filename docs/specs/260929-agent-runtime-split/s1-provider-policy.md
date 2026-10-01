@@ -2,7 +2,7 @@
 
 ## 不变量与所有权
 
-本轮四条 review 指向同一个边界：Python 解析有效 profile/dialect，RunSpec 冻结非敏感 provider policy，Go 的所有 LLM 调用统一消费 policy。Go llm 拥有一次逻辑请求内的流累积、有限重试与请求 transport；业务 loop 不重新解释 provider 策略，也不重放已经执行过的工具。
+Provider 迁移沿同一个边界收口：Python 解析有效 profile/dialect，RunSpec 冻结非敏感 provider policy，Go 的所有 LLM 调用统一消费 policy。Go llm 拥有一次逻辑请求内的流累积、有限重试与请求 transport；业务 loop 不重新解释 provider 策略，也不重放已经执行过的工具。
 
 | 契约 | Python 原实现 | Go 迁移缺口 | 本轮收口 |
 | --- | --- | --- | --- |
@@ -12,6 +12,27 @@
 | 超时 | profile 接收 `LLM_REQUEST_TIMEOUT_SECONDS`（默认 300s） | Go 只有 15min idle | RunSpec 传 timeout；每 attempt 独立 deadline；父取消立即停止，仍保留 idle 检查 |
 
 TLS 默认有意与旧 Python 不同：旧 Python 未设置时默认 false；Go 未设置、true 或不可识别值仍保持证书验证，不能以恢复兼容为由新增弱默认。已有 `.env` 明确写 false 视作显式配置。实现不修改部署环境或任何实际安全设置。
+
+## 请求构建完整对照
+
+以保留的 Python `_build_request_kwargs` 为基线；同一 `Provider.Request` 被 root、child、plan review 和 compaction 消费，不分别解释配置。
+
+| 旧请求字段/配置 | Go 请求入口与语义 |
+| --- | --- |
+| model、messages、tools、stream | 有效模型、规范化消息和当次工具；无工具时省略 tools，沿用 SSE 请求 |
+| supports_stream_usage | supports_stream_usage → stream_options.include_usage；显式 false 省略 |
+| max_tokens、max_tokens_field | 正数才发送；auto/空值按 compat 选择 max_tokens 或 max_completion_tokens，显式配置优先 |
+| tool_choice、send_tool_choice | omit 默认省略；旧 send_tool_choice=true 转 auto；仅有工具且方言支持时发送，DeepSeek 等保持省略 |
+| temperature、top_p | 未配置省略，显式 0 保留 |
+| thinking 参数 | 继续由现有 compat.build_thinking_params 编译，包含启用/关闭和显式 reasoning 映射 |
+| PROVIDER_ORDER | credential 按旧 openrouter.ai 条件合成 provider.order；root 和 plan 各自使用有效 profile |
+| extra_body | credential 传递管理员自由覆盖，最终 body 对所有键 last-wins，不静默跳过 model/messages/tools/stream；不新增非流式响应实现或承诺矛盾配置可用 |
+
+消息转换继续只修改请求副本：tool_result_image_mode 经 Provider.MessageOptions 进入 NormalizeMessages，user_message 在完整工具结果批次后追加图片观察，inline 保留多模态工具结果，disabled/无视觉能力保留文本；tool_call_id、文本/图片顺序和持久历史不变。
+
+unsupported reasoning 的恢复也在同一请求边界完成：Python 用旧 compat 编译有限候选及档位距离，Go 仅从 HTTP 400 明示的 valid levels 中选最近候选、等距偏高。每次 Complete 最多修正一次，计入既有三次重试预算；取消立即停止后续发送，不改冻结 Provider，不执行工具或重新查询配置。未知错误、未广告的档位和 thinking 关闭不降级。
+
+`tests/test_runner_provider_process.py` 用旧 Python builder 生成预期，真实 Go Provider.Request/LLM HTTP 请求逐字段比对普通/无工具、采样零值、字段/工具选择、OpenRouter、管理员覆盖，以及 reasoning fallback。`s1_image_provider_test.go` 以严格 HTTP provider 验证 root/child 工具图片和历史续跑；消息单测覆盖 user_message/inline/disabled × vision、有多个工具及缺失结果的批次、请求副本不污染历史。旧 builder 的所有请求字段均在以上矩阵覆盖，保留的有意策略差异仅为前述 TLS 安全默认。
 
 ## 数据边界
 

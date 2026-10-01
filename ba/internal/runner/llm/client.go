@@ -69,18 +69,21 @@ type DeltaEvent struct {
 }
 
 type Request struct {
-	URL            string
-	APIKey         string
-	Model          string
-	Messages       []any
-	Tools          []any
-	Headers        map[string]string
-	ExtraBody      map[string]any
-	MaxTokens      *int
-	Temperature    *float64
-	TopP           *float64
-	ThinkingParams map[string]any
-	StreamUsage    bool
+	URL                string
+	APIKey             string
+	Model              string
+	Messages           []any
+	Tools              []any
+	Headers            map[string]string
+	ExtraBody          map[string]any
+	MaxTokens          *int
+	MaxTokensField     string
+	ToolChoice         string
+	Temperature        *float64
+	TopP               *float64
+	ThinkingParams     map[string]any
+	ReasoningFallbacks []ReasoningFallback
+	StreamUsage        bool
 	// RequestTimeout applies separately to each attempt. Zero defaults to 300s.
 	RequestTimeout time.Duration
 	// TLS verification is disabled only by an explicit false.
@@ -146,6 +149,7 @@ func (c *Client) Complete(ctx context.Context, req Request, onDelta func(DeltaEv
 	if timeout <= 0 {
 		timeout = 300 * time.Second
 	}
+	reasoningFallbackUsed := false
 	for attempt := 0; ; attempt++ {
 		attemptCtx, cancel := context.WithTimeout(ctx, timeout)
 		message, err := c.completeOnce(attemptCtx, req, onDelta, started)
@@ -159,6 +163,17 @@ func (c *Client) Complete(ctx context.Context, req Request, onDelta func(DeltaEv
 			// Match the provider contract before repairing Qwen inline tools:
 			// reasoning by itself is not a usable completed response.
 			err = errEmptyResponse
+		}
+		if err != nil && ctx.Err() == nil && attempt < responseMaxRetries && !reasoningFallbackUsed {
+			if params, ok := reasoningFallback(req.ReasoningFallbacks, err); ok {
+				req.ThinkingParams = params
+				reasoningFallbackUsed = true
+				observability.LLMRetry()
+				if onDelta != nil {
+					onDelta(DeltaEvent{Reset: true})
+				}
+				continue
+			}
 		}
 		if err != nil && ctx.Err() == nil && attempt < responseMaxRetries && retryableProviderError(err) {
 			timer := time.NewTimer(time.Second << attempt)
@@ -295,9 +310,15 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 	}
 	if len(req.Tools) == 0 {
 		delete(payload, "tools")
+	} else if req.ToolChoice != "" && req.ToolChoice != "omit" {
+		payload["tool_choice"] = req.ToolChoice
 	}
 	if req.MaxTokens != nil && *req.MaxTokens > 0 {
-		payload["max_tokens"] = *req.MaxTokens
+		field := req.MaxTokensField
+		if field == "" {
+			field = "max_tokens"
+		}
+		payload[field] = *req.MaxTokens
 	}
 	if req.Temperature != nil {
 		payload["temperature"] = *req.Temperature
@@ -309,9 +330,8 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 		payload[key] = value
 	}
 	for key, value := range req.ExtraBody {
-		if key == "model" || key == "messages" || key == "tools" || key == "stream" {
-			continue
-		}
+		// Preserve the administrator's final override, as in the Python
+		// request builder. This does not add a non-streaming response path.
 		payload[key] = value
 	}
 	body, err := json.Marshal(payload)

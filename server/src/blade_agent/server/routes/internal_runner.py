@@ -37,7 +37,7 @@ from blade_agent.host.resources.limits import LIMITS
 from blade_agent.host.resources.runtime import _drain
 from blade_agent.host.resources.workflow import HARNESS_FILENAME, HARNESS_SOURCE, discover_workflows, read_flow_inputs
 from blade_agent.host.llm.client import _reasoning_decision, _resolve_dialect_for
-from blade_agent.host.llm.compat import ReasoningLevel
+from blade_agent.host.llm.compat import REASONING_LEVELS, OpenAICompat, ReasoningLevel, normalize_reasoning_level
 from blade_agent.host.llm.config import USER_ID_HEADER, LLMProfile
 from blade_agent.host.orchestrator.multimodal_policy import build_multimodal_policy
 from blade_agent.server import deps, service_auth
@@ -282,12 +282,16 @@ def _runner_provider(profile: LLMProfile) -> dict[str, Any]:
     # config.py already loads the deployment .env. Honor an explicit false
     # policy, but retain Go's secure default when the setting is absent/unknown.
     ssl_verify = os.environ.get("SSL_VERIFY", "").strip().lower()
+    tool_choice = profile.tool_choice or "omit"
+    if tool_choice == "omit" and profile.send_tool_choice:
+        tool_choice = "auto"
     # URL, headers and free-form body fields can contain secrets; keep them
     # in GetCredential, never in the durable provider policy.
     return {
         "model": profile.model,
         "enable_thinking": profile.enable_thinking,
         "thinking_params": {**thinking_extra, **thinking_kwargs},
+        "reasoning_fallbacks": _runner_reasoning_fallbacks(profile, compat),
         "requires_reasoning_replay": compat.requires_reasoning_replay,
         "replay_assistant_reasoning_content": compat.replay_assistant_reasoning_content,
         "replay_reasoning_details": compat.replay_reasoning_details,
@@ -298,9 +302,42 @@ def _runner_provider(profile: LLMProfile) -> dict[str, Any]:
         "supports_stream_usage": compat.supports_stream_usage,
         "tool_result_image_mode": profile.tool_result_image_mode,
         "max_tokens": profile.max_tokens,
+        "max_tokens_field": compat.max_tokens_field if profile.max_tokens_field in {"", "auto"} else profile.max_tokens_field,
+        "tool_choice": tool_choice if compat.supports_tool_choice else "omit",
         "temperature": profile.temperature,
         "top_p": profile.top_p,
     }
+
+
+def _runner_reasoning_fallbacks(profile: LLMProfile, compat: OpenAICompat) -> list[dict[str, Any]]:
+    # Freeze bounded request alternatives using the same dialect compiler as
+    # the Python client. Go selects only values explicitly advertised by a 400.
+    requested = normalize_reasoning_level(profile.reasoning_level) or "medium"
+    if not profile.enable_thinking or requested == "off":
+        return []
+    rejected = _reasoning_decision(profile).wire_value
+    mapped = {value: level for key, value in profile.reasoning_effort_map.items()
+              if value and (level := normalize_reasoning_level(key)) is not None}
+    choices = dict.fromkeys([*REASONING_LEVELS[1:], *mapped])
+    target = REASONING_LEVELS.index(requested)
+    result = []
+    for value in choices:
+        level = mapped.get(value) or normalize_reasoning_level(value)
+        if level is None or level == "off" or value == rejected:
+            continue
+        rank = REASONING_LEVELS.index(level)
+        extra, kwargs = compat.build_thinking_params(True, level, value)
+        result.append({"value": value, "preference": abs(rank - target) * len(REASONING_LEVELS) - rank,
+                       "thinking_params": {**extra, **kwargs}})
+    return result
+
+
+def _runner_extra_body(profile: LLMProfile) -> dict[str, Any]:
+    body: dict[str, Any] = {}
+    if profile.provider_order and "openrouter.ai" in profile.api_base.lower():
+        body["provider"] = {"order": list(profile.provider_order)}
+    body.update(profile.extra_body)
+    return body
 
 
 def _run_spec(engine: Any, lookup: RunLookup) -> dict[str, Any]:
@@ -801,11 +838,11 @@ async def get_credential(
             "llm_api_key": profile.api_key,
             "llm_api_base": profile.api_base,
             "llm_headers": dict(profile.extra_headers),
-            "llm_extra_body": dict(profile.extra_body),
+            "llm_extra_body": _runner_extra_body(profile),
             "plan_llm_api_key": plan_profile.api_key if plan_profile else None,
             "plan_llm_api_base": plan_profile.api_base if plan_profile else None,
             "plan_llm_headers": dict(plan_profile.extra_headers) if plan_profile else {},
-            "plan_llm_extra_body": dict(plan_profile.extra_body) if plan_profile else {},
+            "plan_llm_extra_body": _runner_extra_body(plan_profile) if plan_profile else {},
             "blade_api_token": env.get("BLADE_API_TOKEN"),
         }
     return await asyncio.to_thread(read)
