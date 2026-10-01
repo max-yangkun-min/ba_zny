@@ -8,6 +8,8 @@
 
 验收使用 Python 旧 validator 与 Go 共用的静态样例、公开工具调用的零写入/有效反馈、路径矩阵、真实 sandbox TCP/xattr 和 native wire 例外。未新增 Python 回调、额外元数据 RPC、状态机或通用工具框架。
 
+规划模式的 Write/Edit 除了校验根目录 `PLAN.yaml` 与候选内容，最终写入也必须共用 confined mutation。runner 通过执行适配器的 `WriteWorkspaceFile` 传既有 `write_file` 的 `root` 与 `agent_access=false`，由实际文件所在端解析父路径并拒绝最终符号链接；不会先跟随链接改写再等 ExitPlanMode 拒绝。普通执行模式仍走原 agent-access 写入，native 同样复用其已有 confined API，不增加 RPC、路径状态或 runner 侧远端 realpath 猜测。
+
 ## 成功结果与预览的完整审计
 
 以 `FileToolProvider` 的 Write/Edit 分支为清单，统一恢复返回值与副作用：Write 保留字符数、可见性提示、规划解析反馈或技能反馈；Edit 保留替换数、校验和与技能反馈。Read 与 Edit 使用 UTF-8 errors=replace 解码后的同一全文 MD5；Edit 先校验原文再归一化内容及 old/new 的 CRLF。Office Read 的命令路径也先经过同一个 runtime resolver，随后才 shell quote，避免 `$HOME` 被当作字面文件名。

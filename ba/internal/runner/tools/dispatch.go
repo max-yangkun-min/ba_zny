@@ -401,8 +401,11 @@ func (d *Dispatcher) readBytes(ctx context.Context, path string) ([]byte, error)
 	return d.execution.ReadFile(ctx, d.resolvePath(path), 20<<20)
 }
 
-func (d *Dispatcher) writeBytes(ctx context.Context, path string, content []byte) error {
-	return d.execution.WriteFile(ctx, d.resolvePath(path), content)
+func (d *Dispatcher) writeBytes(ctx context.Context, path string, content []byte, tags ...string) error {
+	if d.spec.Mode == "planning" {
+		return d.execution.WriteWorkspaceFile(ctx, d.resolvePath(path), d.workspaceRoot(), content, tags...)
+	}
+	return d.execution.WriteFile(ctx, d.resolvePath(path), content, tags...)
 }
 
 func (d *Dispatcher) resolvePath(path string) string {
@@ -470,7 +473,7 @@ func (d *Dispatcher) write(ctx context.Context, callID string, args map[string]a
 	if d.artifactFilePath(path) != "" {
 		tags = d.writeFileTags(args["tags"])
 	}
-	if err := d.execution.WriteFile(ctx, d.resolvePath(path), []byte(content), tags...); err != nil {
+	if err := d.writeBytes(ctx, path, []byte(content), tags...); err != nil {
 		return environmentError(err)
 	}
 	output := fmt.Sprintf("已写入 %d 字符到 %s", len([]rune(content)), d.resolvePath(path))

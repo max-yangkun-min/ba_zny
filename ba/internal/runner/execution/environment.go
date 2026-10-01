@@ -49,6 +49,7 @@ type Environment interface {
 	ReadText(context.Context, string, int, int) (TextPage, error)
 	ReadWorkspaceFile(context.Context, string, string, int) ([]byte, error)
 	WriteFile(context.Context, string, []byte, ...string) error
+	WriteWorkspaceFile(context.Context, string, string, []byte, ...string) error
 	List(context.Context, string) ([]FileEntry, error)
 	Stat(context.Context, string) (FileInfo, error)
 	Close() error
