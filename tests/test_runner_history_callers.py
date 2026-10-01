@@ -134,6 +134,25 @@ def test_reader_keeps_complete_utf8_json_without_final_newline(tmp_path):
     assert path.read_bytes() == original
 
 
+@pytest.mark.parametrize("separator", ["\u0085", "\u2028", "\u2029"])
+@pytest.mark.parametrize("line_ending", ["\n", "\r\n", ""])
+def test_reader_keeps_unicode_separators_inside_json_strings(tmp_path, separator, line_ending):
+    path = _seed(tmp_path)
+    content = f"技能{separator}推荐"
+    entry = {"kind": "context", "id": "ctx:after", "parent_id": "before",
+             "message": {"role": "user", "content": content}}
+    with path.open("ab") as writer:
+        writer.write((json.dumps(entry, ensure_ascii=False) + line_ending).encode("utf-8"))
+    original = path.read_bytes()
+
+    store = JsonlHistoryStore(tmp_path / "s")
+    assert store.active_branch == "ctx:after"
+    assert store.branches == ["ctx:after"]
+    assert [item["id"] for item in store.entries()] == ["before", "ctx:after"]
+    assert store.entries()[-1]["message"]["content"] == content
+    assert path.read_bytes() == original
+
+
 @pytest.mark.parametrize(
     "corruption", [b"\xe4\n", b"\xff", b"\xff\n\xe4"],
     ids=["incomplete-character-in-complete-line", "invalid-tail-byte", "invalid-before-tail"],

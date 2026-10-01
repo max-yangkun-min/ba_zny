@@ -225,8 +225,10 @@ class JsonlHistoryStore(HistoryStore):
         self._ordered_ids = []
         self._active_branch = None
         self._deprecated_ids = set()
+        # JSONL uses LF record boundaries. Unicode separators (such as U+0085)
+        # are valid JSON string content, not additional history records.
         for line_number, line in enumerate(
-            history_text.splitlines(),
+            history_text.split("\n"),
             start=1,
         ):
             line = line.strip()

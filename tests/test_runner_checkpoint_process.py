@@ -90,7 +90,8 @@ async def checkpoint_service(tmp_path, monkeypatch, checkpoint_binary):
         runner_client._client.event_hooks["response"].append(record_error)
         async with httpx.AsyncClient(base_url=python_url) as public, httpx.AsyncClient(base_url=go_url) as history:
             yield SimpleNamespace(public=public, history=history, manager=manager,
-                                  user=user, assistant=assistant, errors=errors, engine=engine)
+                                  user=user, assistant=assistant, errors=errors, engine=engine,
+                                  runner_client=runner_client)
     finally:
         if runner_client is not None:
             await runner_client.close()
@@ -170,3 +171,32 @@ async def test_public_checkout_keeps_internal_failure_500_without_exposing_its_b
     assert fixture.errors[0][0] == 500
     assert "fixture-private" in fixture.errors[0][1]
     assert fixture.manager.history_store("s1").active_branch == fixture.assistant
+
+
+@pytest.mark.parametrize("content", ["技能推荐内容", "技能推荐\u0085内容"])
+async def test_public_switch_branch_restores_context_tip(checkpoint_service, content):
+    fixture = checkpoint_service
+    context_id = "ctx:skill-recommendations"
+    await fixture.runner_client.request("history/write", {
+        "session_id": "s1", "command_id": "context-branch", "kind": "AppendRecord",
+        "write": {"branch_tip": fixture.assistant, "record": {
+            "kind": "context", "id": context_id, "parent_id": fixture.user,
+            "loop_name": "root", "message": {"role": "user", "content": content},
+            "source": {"kind": "skill-recommendations", "form": "snapshot", "key": "recall"},
+            "data": {"contribution_name": "skill-recommendations", "action": "published"},
+        }},
+    })
+    headers = {"Authorization": "Bearer fixture"}
+    response = await fixture.history.get("/api/sessions/s1/history", headers=headers)
+    assert response.status_code == 200, response.text
+    new_tip = response.json()["active_branch"]
+    assert new_tip == context_id
+    assert new_tip in response.json()["branches"]
+    assert any(node["id"] == new_tip and node["kind"] == "context" for node in response.json()["nodes"])
+    for tip in (fixture.assistant, new_tip):
+        response = await fixture.public.post("/api/sessions/s1/switch-branch", json={"checkpoint_id": tip})
+        assert response.status_code == 200, (response.text, fixture.errors)
+        assert response.json()["leaf_id"] == tip
+    store = fixture.manager.history_store("s1")
+    assert store.active_branch == new_tip
+    assert store.entries()[-1]["message"]["content"] == content
