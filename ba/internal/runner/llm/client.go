@@ -105,14 +105,18 @@ type Client struct {
 }
 
 func New() *Client {
-	return &Client{HTTP: &http.Client{Transport: &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		// Bound connection setup separately from a long provider response.
-		DialContext:         (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
-		TLSHandshakeTimeout: 10 * time.Second,
-		ForceAttemptHTTP2:   true,
-		MaxIdleConns:        300, MaxIdleConnsPerHost: 300, IdleConnTimeout: 90 * time.Second,
-	}}, IdleTimeout: 15 * time.Minute}
+	return &Client{HTTP: &http.Client{
+		// Keep provider credentials and request bodies at the configured URL.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Transport: &http.Transport{
+			Proxy: http.ProxyFromEnvironment,
+			// Bound connection setup separately from a long provider response.
+			DialContext:         (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
+			TLSHandshakeTimeout: 10 * time.Second,
+			ForceAttemptHTTP2:   true,
+			MaxIdleConns:        300, MaxIdleConnsPerHost: 300, IdleConnTimeout: 90 * time.Second,
+		},
+	}, IdleTimeout: 15 * time.Minute}
 }
 
 func (c *Client) httpClient(verifyTLS *bool) (*http.Client, error) {

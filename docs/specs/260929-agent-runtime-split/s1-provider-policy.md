@@ -23,6 +23,12 @@ TLS 默认有意与旧 Python 不同：旧 Python 未设置时默认 false；Go 
 
 验证使用本地 HTTP 持续分片 SSE、JSON 和 JSON fallback（总时长超过缩短后的 profile timeout）、停滞的响应头/响应体/400 错误体、真实 HTTP transport 加 net.Pipe 的上传背压、各阶段父取消，以及 root/child 中失败 attempt 的工具不执行、不入历史。TLS 停滞测试分别覆盖验证与显式 opt-out，构造器固定 10s，测试只缩短握手阶段以验证四次重试，保留代理/HTTP2/连接复用回归。
 
+## Provider 重定向边界
+
+旧 Python 显式提供 `httpx.AsyncClient`，其 `follow_redirects` 默认 false；AsyncOpenAI 保留该 client，BA 的 streaming/non-streaming `post` 未传重定向覆盖。Go `New()` 因此用标准 `CheckRedirect` 返回 `http.ErrUseLastResponse`，让 3xx 留在原有 provider 错误处理边界，不能把自定义认证头、会话标识或 307/308 的请求体转发到 Location。TLS opt-out 复制整个 http.Client，保留同一重定向策略。
+
+验证仅用本地双服务器和合成标记：旧 Go 对 307/308 确实向不同端口转发自定义 API key 与完整请求体，原 Python SDK 对两种状态均返回原 3xx 且目标零请求；修复后的 HTTP、受信 TLS 和 TLS opt-out 也均为目标零请求，200 正常完成，HTTP/2 与代理回归不变。
+
 ## 请求构建完整对照
 
 以保留的 Python `_build_request_kwargs` 为基线；同一 `Provider.Request` 被 root、child、plan review 和 compaction 消费，不分别解释配置。
