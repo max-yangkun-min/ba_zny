@@ -152,11 +152,12 @@ func (c *Client) Complete(ctx context.Context, req Request, onDelta func(DeltaEv
 		timeout = 300 * time.Second
 	}
 	reasoningFallbackUsed := false
+	nonStreamFallbackUsed := false
 	for attempt := 0; ; attempt++ {
 		attemptStarted := time.Now()
 		var captured attemptRequest
 		attemptCtx, cancel := context.WithTimeout(ctx, timeout)
-		message, err := c.completeOnce(attemptCtx, req, onDelta, started, &captured)
+		message, err := c.completeOnce(attemptCtx, req, onDelta, started, &captured, nonStreamFallbackUsed)
 		if attemptCtx.Err() != nil {
 			err = attemptCtx.Err()
 		}
@@ -171,6 +172,14 @@ func (c *Client) Complete(ctx context.Context, req Request, onDelta func(DeltaEv
 		c.observeAttempt(ctx, req, captured, message, err, attemptStarted, attempt, reasoningFallbackUsed)
 		if ctx.Err() != nil {
 			err = ctx.Err()
+		}
+		if err != nil && ctx.Err() == nil && attempt < responseMaxRetries && !nonStreamFallbackUsed && needsNonStreamFallback(err) {
+			nonStreamFallbackUsed = true
+			observability.LLMRetry()
+			if onDelta != nil {
+				onDelta(DeltaEvent{Reset: true})
+			}
+			continue
 		}
 		if err != nil && ctx.Err() == nil && attempt < responseMaxRetries && !reasoningFallbackUsed {
 			if params, ok := reasoningFallback(req.ReasoningFallbacks, err); ok {
@@ -303,7 +312,7 @@ func redactProviderError(req Request, err error) error {
 	return redactedProviderError{message: clean, cause: err}
 }
 
-func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(DeltaEvent), started time.Time, captured *attemptRequest) (Message, error) {
+func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(DeltaEvent), started time.Time, captured *attemptRequest, nonStream bool) (Message, error) {
 	if err := ctx.Err(); err != nil {
 		return Message{}, err
 	}
@@ -311,9 +320,9 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 		return Message{}, errors.New("LLM URL and model are required")
 	}
 	payload := map[string]any{
-		"model": req.Model, "messages": req.Messages, "tools": req.Tools, "stream": true,
+		"model": req.Model, "messages": req.Messages, "tools": req.Tools, "stream": !nonStream,
 	}
-	if req.StreamUsage {
+	if req.StreamUsage && !nonStream {
 		payload["stream_options"] = map[string]any{"include_usage": true}
 	}
 	if len(req.Tools) == 0 {
@@ -339,9 +348,10 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 	}
 	for key, value := range req.ExtraBody {
 		// Preserve the administrator's final override, as in the Python
-		// request builder. This does not add a non-streaming response path.
+		// request builder, including the explicit non-stream fallback.
 		payload[key] = value
 	}
+	streaming := payload["stream"] != false
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return Message{}, err
@@ -375,7 +385,11 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 		return Message{}, err
 	}
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Accept", "text/event-stream")
+	if streaming {
+		request.Header.Set("Accept", "text/event-stream")
+	} else {
+		request.Header.Set("Accept", "application/json")
+	}
 	if req.APIKey != "" {
 		request.Header.Set("Authorization", "Bearer "+req.APIKey)
 	}
@@ -400,8 +414,23 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 		}
 		return Message{}, &providerHTTPError{status: response.StatusCode, message: message}
 	}
+	reader := bufio.NewReader(response.Body)
+	// A few OpenAI-compatible gateways return a JSON completion despite a
+	// streaming request. Detect the actual envelope, even without its header.
+	for {
+		first, peekErr := reader.Peek(1)
+		if peekErr != nil || !strings.ContainsRune(" \t\r\n", rune(first[0])) {
+			break
+		}
+		_, _ = reader.ReadByte()
+	}
+	first, _ := reader.Peek(1)
+	if !streaming || (len(first) == 1 && first[0] == '{') {
+		message, completionErr := readCompletion(reader, req.Model, started, onDelta, captured, streaming)
+		return message, idleError(ctx, &mu, &stalled, completionErr)
+	}
 	stream := newStreamAccumulator(req.Model, started, onDelta)
-	scanner := bufio.NewScanner(response.Body)
+	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 4096), 4<<20)
 	finished := false
 	for scanner.Scan() {
@@ -442,7 +471,7 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 		}
 		if len(frame.Error) > 0 && string(frame.Error) != "null" {
 			message, _ := stream.finish(time.Now())
-			return message, fmt.Errorf("LLM stream error: %s", frame.Error)
+			return message, &providerStreamError{message: string(frame.Error)}
 		}
 		timer.Reset(idle)
 		if len(frame.Usage) > 0 {

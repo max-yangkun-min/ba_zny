@@ -26,13 +26,19 @@ TLS 默认有意与旧 Python 不同：旧 Python 未设置时默认 false；Go 
 | temperature、top_p | 未配置省略，显式 0 保留 |
 | thinking 参数 | 继续由现有 compat.build_thinking_params 编译，包含启用/关闭和显式 reasoning 映射 |
 | PROVIDER_ORDER | credential 按旧 openrouter.ai 条件合成 provider.order；root 和 plan 各自使用有效 profile |
-| extra_body | credential 传递管理员自由覆盖，最终 body 对所有键 last-wins，不静默跳过 model/messages/tools/stream；不新增非流式响应实现或承诺矛盾配置可用 |
+| extra_body | credential 传递管理员自由覆盖，最终 body 对所有键 last-wins，不静默跳过 model/messages/tools/stream；显式 stream:false 直接解析 JSON，矛盾的管理员覆盖仍按原顺序处理 |
 
 消息转换继续只修改请求副本：tool_result_image_mode 经 Provider.MessageOptions 进入 NormalizeMessages，user_message 在完整工具结果批次后追加图片观察，inline 保留多模态工具结果，disabled/无视觉能力保留文本；tool_call_id、文本/图片顺序和持久历史不变。工具 name 仅供历史展示，请求侧 role=tool 只保留 role/content/tool_call_id，真实 root/child HTTP 严格校验该边界。
 
 unsupported reasoning 的恢复也在同一请求边界完成：Python 用旧 compat 编译有限候选及档位距离，Go 仅从 HTTP 400 明示的 valid levels 中选最近候选、等距偏高。每次 Complete 最多修正一次，计入既有三次重试预算；取消立即停止后续发送，不改冻结 Provider，不执行工具或重新查询配置。未知错误、未广告的档位和 thinking 关闭不降级。
 
 `tests/test_runner_provider_process.py` 用旧 Python builder 生成预期，真实 Go Provider.Request/LLM HTTP 请求逐字段比对普通/无工具、采样零值、字段/工具选择、OpenRouter、管理员覆盖，以及 reasoning fallback。`s1_image_provider_test.go` 以严格 HTTP provider 验证 root/child 工具图片和历史续跑；消息单测覆盖 user_message/inline/disabled × vision、有多个工具及缺失结果的批次、请求副本不污染历史。旧 builder 的所有请求字段均在以上矩阵覆盖，保留的有意策略差异仅为前述 TLS 安全默认。
+
+## 非流式恢复
+
+实际响应为 JSON completion，或 provider HTTP/SSE 错误明确包含旧条件 `provider returned an empty response` 时，同一次 Complete 最多切换一次非流式模式。该次真实请求继续计入既有四次发送总预算，与 reasoning 修正和临时错误共用；无额外重试层，取消不再发起 fallback。普通完成但无内容的 SSE、未完成流、未知错误不触发格式切换。下一模型轮仍从配置的原模式开始。
+
+fallback 对照旧 `_chat_completion_non_stream`：先设置 stream:false、去掉默认 stream_options，再应用管理员 extra_body 的最终覆盖；显式配置 stream:false 的首请求直接按 JSON 读取。非流式文本、reasoning/details、工具及 usage 复用现有响应累积器，形成相同 typed events/blocks 和持久历史。失败或被替换的首响应不执行工具；真实 Engine 回归验证工具只执行一次，续轮和历史中只有最终有效结果。每次 HTTP 仍恰好一条 payload/metric；实际 JSON/错误触发、共享预算、永久失败、取消与空 reasoning-only 均由本地 HTTP 回归覆盖。
 
 ## 数据边界
 
