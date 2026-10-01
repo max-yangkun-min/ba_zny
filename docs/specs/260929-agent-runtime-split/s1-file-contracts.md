@@ -7,3 +7,11 @@
 - `Write.tags` 复用文件管理已有正规化，空结果默认为 `AI 生成`。sandbox adapter 在现有 `write_file` 请求中携带可选 tags，Linux 沙盒执行端在同次调用中写 xattr；Edit 不发送 tags，保留原标签。native adapter 不发送此字段，不要求用户电脑升级，也不增加其标签能力。xattr 不支持或权限不足仍按旧行为尽力处理，其他错误正常反馈。
 
 验收使用 Python 旧 validator 与 Go 共用的静态样例、公开工具调用的零写入/有效反馈、路径矩阵、真实 sandbox TCP/xattr 和 native wire 例外。未新增 Python 回调、额外元数据 RPC、状态机或通用工具框架。
+
+## 成功结果与预览的完整审计
+
+以 `FileToolProvider` 的 Write/Edit 分支为清单，统一恢复返回值与副作用：Write 保留字符数、可见性提示、规划解析反馈或技能反馈；Edit 保留替换数、校验和与技能反馈。Read 与 Edit 使用 UTF-8 errors=replace 解码后的同一全文 MD5；Edit 先校验原文再归一化内容及 old/new 的 CRLF。Office Read 的命令路径也先经过同一个 runtime resolver，随后才 shell quote，避免 `$HOME` 被当作字面文件名。
+
+只有成功 Write 创建 artifact：工作区内使用相对路径；sandbox home 使用可打开的绝对路径；native 工作区外与 container-only 路径不发；所有位置的 `PLAN.yaml` 不发。二进制 Office/PDF/图片仅带类型和路径，文本带原内容；隐藏文件是否打开继续由已有 UI 规则决定。Edit 原来没有 artifact 事件，仍只刷新文件。失败写入不生成 artifact 或 workspace change。container-only 路径也沿用旧的跳过 tags 例外。
+
+既有 `artifact:created` payload 作为工具结果的私有 metadata 随同一条 durable message 保存，root/child 共用结果边界。`EventsFromRecord` 对实时读取和重连读取产生同一事件，SDK 把原 socket 与 durable notification 接到同一个 mapper；重复送达使用已有 log cursor 去重。历史 bootstrap/reconnect 沿用原来仅实时揭示预览的语义：`replayed` artifact 只刷新文件，不打开旧产物或改变当前预览。没有增加公共事件字段、事件类型、独立写入记录或新状态。实际 Engine → Dispatcher → 文件执行适配器 → history reader 的 fixture 同时交给 SDK 与内置 Web 测试，验证工具结果先可见、CSV 自动预览、真实重连不抢预览、隐藏/代码/非当前会话沿用原显示规则。

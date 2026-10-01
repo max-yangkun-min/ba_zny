@@ -1,18 +1,25 @@
 package tools
 
 import (
-	"crypto/md5"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
 
 	"github.com/blade-hq/blade-agent/ba/internal/runner/loop"
+	textunicode "golang.org/x/text/encoding/unicode"
 )
+
+// Match Python's read_file UTF-8 errors="replace" before hashing or editing.
+func decodeFileText(data []byte) string {
+	content, _ := textunicode.UTF8.NewDecoder().String(string(data))
+	return content
+}
 
 // Python's sandbox Read returns a checksum of the whole file even when the
 // requested page is small. Keep that marker and the line numbering in sync.
 func formatPlainRead(path, content string, offset, limit int) loop.ToolResult {
+	content = decodeFileText([]byte(content))
 	lines := strings.Split(content, "\n")
 	if content == "" {
 		lines = nil
@@ -43,9 +50,9 @@ func formatPlainRead(path, content string, offset, limit int) loop.ToolResult {
 	if guidance := largeTextGuidance(path, output, len(lines), false); guidance != nil {
 		return *guidance
 	}
-	checksum := fmt.Sprintf("%x", md5.Sum([]byte(content)))
-	return loop.ToolResult{Output: output + "\n\n[checksum: " + checksum + "]", Metadata: map[string]any{
-		"checksum": checksum, "total_lines": len(lines),
+	sum := checksum(content)
+	return loop.ToolResult{Output: output + "\n\n[checksum: " + sum + "]", Metadata: map[string]any{
+		"checksum": sum, "total_lines": len(lines),
 	}}
 }
 

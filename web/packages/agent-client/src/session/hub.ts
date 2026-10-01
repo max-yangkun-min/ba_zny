@@ -686,19 +686,8 @@ export class SessionHub {
     data: Record<string, unknown> & { session_id?: string },
     kind: "created" | "updated",
   ): void {
-    const filePath = typeof data.file_path === "string" ? data.file_path : ""
-    if (!filePath) return
     for (const session of this.route(data.session_id)) {
-      session._handleWorkspaceFilesChanged(filePath)
-      session._handleArtifact({
-        filePath,
-        contentType: typeof data.content_type === "string" ? data.content_type : "",
-        title: typeof data.title === "string" ? data.title : filePath,
-        content: typeof data.content === "string" ? data.content : "",
-        oldString: typeof data.old_string === "string" ? data.old_string : undefined,
-        newString: typeof data.new_string === "string" ? data.new_string : undefined,
-        kind,
-      })
+      session._handleArtifact(data, kind)
     }
   }
 }

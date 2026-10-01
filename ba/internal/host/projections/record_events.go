@@ -43,7 +43,7 @@ func (b *ProjectionBuilder) OnRecordWithError(entry map[string]any, sessionID ..
 
 func isRecordUIEvent(name string) bool {
 	switch name {
-	case "task:updated", "workflow:run:start", "workflow:run:end", "bg:tasks_completed":
+	case "task:updated", "workflow:run:start", "workflow:run:end", "bg:tasks_completed", "artifact:created":
 		return true
 	}
 	return false
@@ -127,7 +127,7 @@ func EventsFromRecord(entry map[string]any) []Event {
 		return []Event{event(name, payload)}
 	case "message":
 		message := mapValue(entry["message"])
-		if message["role"] == "tool" && message["_workspace_changed"] == true {
+		if message["role"] == "tool" && message["_error"] != true && message["_workspace_changed"] == true {
 			name := asString(message["name"])
 			payload := map[string]any{
 				"loop_name": loop, "tool_call_id": message["tool_call_id"],
@@ -138,7 +138,13 @@ func EventsFromRecord(entry map[string]any) []Event {
 			}
 			// File mutations refresh the tree but never change the session cwd.
 			// Only a workspace_change record carries that separate operation.
-			return []Event{event("workspace:changed", payload)}
+			events := []Event{event("workspace:changed", payload)}
+			if artifact := mapValue(message["_artifact"]); artifact != nil {
+				artifact = cloneObject(artifact)
+				artifact["loop_name"], artifact["durable"] = loop, true
+				events = append(events, event("artifact:created", artifact))
+			}
+			return events
 		}
 		if asString(message["_start_reason"]) != "background-completion" {
 			return nil

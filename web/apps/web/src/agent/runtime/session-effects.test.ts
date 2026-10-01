@@ -3,6 +3,7 @@
  * 经 socket 事件驱动，断言内置 Web 自己的界面动作（预览面板、面板未读、计划揭示、统计失效）。
  * 用例从旧 event-bridge.test.ts 的会话部分移过来。
  */
+import { readFileSync } from "node:fs"
 import { BladeClient, SessionHub, type AgentSession, type TurnProjection } from "@blade-hq/agent-client/internal"
 import { QueryClient } from "@tanstack/react-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -234,6 +235,81 @@ describe("HTML 文件局部编辑预览", () => {
       })
       expect(useUiStore.getState().artifacts.find((target) => target.key === "notes.md"))
         .toMatchObject({ type: "diff", content: "new", oldContent: "old" })
+    } finally {
+      useUiStore.getState().clearArtifacts()
+    }
+  })
+})
+
+describe("durable file artifact previews", () => {
+  it.each(["live", "bootstrap", "reconnect"] as const)("real Go Write preserves preview selection during %s delivery", async (source) => {
+    const fixture = JSON.parse(readFileSync(new URL(
+      "../../../../../../ba/internal/runner/testdata/artifact_events.json", import.meta.url,
+    ), "utf8")) as {
+      records: Array<{ log_seq: number; events: Array<{ type: string; payload: { turn?: TurnProjection } }> }>
+      expected_artifact: { file_path: string; title: string; content: string }
+    }
+    const history = fixture.records.flatMap((record) => record.events.flatMap((event) =>
+      event.type === "turn:snapshot" && event.payload.turn ? [event.payload.turn] : []))
+    const socket = new FakeSocket()
+    const events = fixture.records.map((record) => ({ type: "log:record", log_seq: record.log_seq, payload: record }))
+    const replayOnSubscribe = (event: string) => {
+      if (event === "session:subscribe") socket.fire("turn:events", { session_id: "s1", replayed: true, events })
+    }
+    if (source === "bootstrap") socket.beforeAck = replayOnSubscribe
+    useSessionStore.getState().setActiveSession("s1")
+    useUiStore.getState().clearArtifacts()
+    useUiStore.getState().upsertArtifact({ type: "markdown", key: "current.md", title: "Current", content: "Selected preview" })
+    useUiStore.setState({ filePreviewVisible: true, rightPanelCollapsed: false })
+    const selected = useUiStore.getState().artifacts[0]
+    try {
+      const { session } = await connectWithEffects("s1", { history, socket })
+      if (source === "live") socket.fire("turn:events", { session_id: "s1", events })
+      if (source === "reconnect") {
+        socket.beforeAck = replayOnSubscribe
+        await session._rejoinAfterReconnect()
+      }
+      if (source === "live") {
+        expect(useUiStore.getState().artifacts).toHaveLength(2)
+        expect(useUiStore.getState().artifacts[useUiStore.getState().activeArtifactIndex]).toMatchObject({
+          key: fixture.expected_artifact.file_path, type: "csv",
+          title: fixture.expected_artifact.title, content: fixture.expected_artifact.content,
+        })
+      } else {
+        expect(useUiStore.getState().artifacts).toEqual([selected])
+        expect(useUiStore.getState().activeArtifactIndex).toBe(0)
+        expect(useUiStore.getState().rightPanelUnreadTabs).not.toContain("files")
+      }
+    } finally {
+      useUiStore.getState().clearArtifacts()
+      useUiStore.setState({ filePreviewVisible: false })
+    }
+  })
+
+  it.each([
+    { path: "docs/report.md", active: true, visible: true },
+    { path: ".cache/report.md", active: true, visible: false },
+    { path: "src/app.ts", active: true, visible: false },
+    { path: "docs/report.md", active: false, visible: false },
+  ])("$path in active session=$active preserves preview eligibility", async ({ path, active, visible }) => {
+    const sessionId = "durable-artifact-preview"
+    const { socket } = await connectWithEffects(sessionId)
+    if (!active) useSessionStore.getState().setActiveSession("other-session")
+    useUiStore.getState().clearArtifacts()
+    try {
+      const record = { type: "log:record", log_seq: 1, payload: { kind: "message", events: [
+        { type: "log:notification", payload: { event: { type: "artifact:created", payload: {
+          file_path: path, content_type: "markdown", title: "Report", content: "# Report",
+        } } } },
+      ] } }
+      socket.fire("turn:events", { session_id: sessionId, events: [record] })
+      const artifacts = useUiStore.getState().artifacts
+      expect(artifacts).toHaveLength(visible ? 1 : 0)
+      if (visible) expect(artifacts[0]).toMatchObject({
+        key: path, type: "markdown", title: "Report", content: "# Report",
+      })
+      socket.fire("turn:events", { session_id: sessionId, replayed: true, events: [record] })
+      expect(useUiStore.getState().artifacts).toBe(artifacts)
     } finally {
       useUiStore.getState().clearArtifacts()
     }

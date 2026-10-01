@@ -194,7 +194,7 @@ func (r *RunnerLogReader) Read(ctx context.Context, after uint64) ([]map[string]
 							events = append(events, map[string]any{"type": event.Type, "payload": event.Payload})
 						}
 					case "task:updated", "workflow:run:start", "workflow:run:end", "bg:tasks_completed",
-						"compaction:end", "compaction:error", "compaction:abort", "workspace:changed":
+						"compaction:end", "compaction:error", "compaction:abort", "workspace:changed", "artifact:created":
 						// Manual terminals are control notifications, including on
 						// archived branches and status-only subscriptions.
 						if (record["kind"] == "compaction" || record["kind"] == "tool_result_archive") && controls[record["log_seq"].(uint64)] != nil {

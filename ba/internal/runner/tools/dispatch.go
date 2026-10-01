@@ -3,7 +3,7 @@ package tools
 
 import (
 	"context"
-	"crypto/sha256"
+	"crypto/md5"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -452,15 +452,28 @@ func (d *Dispatcher) write(ctx context.Context, callID string, args map[string]a
 	if err != nil {
 		return toolError(err.Error())
 	}
-	if err := d.execution.WriteFile(ctx, d.resolvePath(path), []byte(content), d.writeFileTags(args["tags"])...); err != nil {
+	var tags []string
+	if d.artifactFilePath(path) != "" {
+		tags = d.writeFileTags(args["tags"])
+	}
+	if err := d.execution.WriteFile(ctx, d.resolvePath(path), []byte(content), tags...); err != nil {
 		return environmentError(err)
 	}
-	output := "已写入文件: " + path
+	output := fmt.Sprintf("已写入 %d 字符到 %s", len([]rune(content)), d.resolvePath(path))
+	if guidance := d.fileVisibilityGuidance(path); guidance != "" {
+		output += "\n\n" + guidance
+	}
+	if d.spec.Mode == "planning" {
+		feedback = planWriteFeedback(content)
+	}
 	if feedback != "" {
 		output += "\n\n" + feedback
 	}
 	metadata := d.fileChangeMetadata(path)
 	metadata["chars_written"] = len([]rune(content))
+	if artifact := d.fileArtifact(path, content); artifact != nil {
+		metadata["artifact"] = artifact
+	}
 	return loop.ToolResult{Output: output, Metadata: metadata}
 }
 
@@ -553,10 +566,12 @@ func (d *Dispatcher) edit(ctx context.Context, callID string, args map[string]an
 	if err != nil {
 		return environmentError(err)
 	}
-	content := strings.ReplaceAll(string(data), "\r\n", "\n")
-	if expected := textArg(args, "expected_checksum"); expected != "" && expected != checksum(content) {
+	current := decodeFileText(data)
+	if expected := textArg(args, "expected_checksum"); expected != "" && expected != checksum(current) {
 		return toolError("文件内容已变化，请重新读取后编辑")
 	}
+	content := strings.ReplaceAll(current, "\r\n", "\n")
+	replacements := 0
 	for _, item := range edits {
 		edit, ok := item.(map[string]any)
 		if !ok {
@@ -567,6 +582,8 @@ func (d *Dispatcher) edit(ctx context.Context, callID string, args map[string]an
 		if !oldOK || !newOK || old == "" {
 			return toolError("edit 必须有非空 old_text 和字符串 new_text")
 		}
+		old = strings.ReplaceAll(old, "\r\n", "\n")
+		newText = strings.ReplaceAll(newText, "\r\n", "\n")
 		count := strings.Count(content, old)
 		if count == 0 {
 			return toolError("在文件中未找到 old_text")
@@ -577,8 +594,10 @@ func (d *Dispatcher) edit(ctx context.Context, callID string, args map[string]an
 		}
 		if all {
 			content = strings.ReplaceAll(content, old, newText)
+			replacements += count
 		} else {
 			content = strings.Replace(content, old, newText, 1)
+			replacements++
 		}
 	}
 	if d.spec.Mode == "planning" {
@@ -593,7 +612,7 @@ func (d *Dispatcher) edit(ctx context.Context, callID string, args map[string]an
 	if err := d.writeBytes(ctx, path, []byte(content)); err != nil {
 		return environmentError(err)
 	}
-	output := "已编辑文件: " + path
+	output := fmt.Sprintf("已更新 %s，完成 %d 处替换。[checksum: %s]", d.fileBasename(path), replacements, checksum(content))
 	if feedback != "" {
 		output += "\n\n" + feedback
 	}
@@ -603,7 +622,7 @@ func (d *Dispatcher) edit(ctx context.Context, callID string, args map[string]an
 }
 
 func checksum(content string) string {
-	digest := sha256.Sum256([]byte(content))
+	digest := md5.Sum([]byte(content))
 	return hex.EncodeToString(digest[:])
 }
 
@@ -673,7 +692,8 @@ func (d *Dispatcher) readOffice(ctx context.Context, callID, path, ext string) l
 	if ext == ".doc" || ext == ".ppt" || ext == ".xls" || ext == ".xlsb" {
 		return officeGuidance(path, ext, "", "", true)
 	}
-	outline := d.command(ctx, "OFFICECLI_NO_AUTO_RESIDENT=1 officecli view "+shellQuote(path)+" outline", "", 120*time.Second)
+	resolved := d.resolvePath(path)
+	outline := d.command(ctx, "OFFICECLI_NO_AUTO_RESIDENT=1 officecli view "+shellQuote(resolved)+" outline", "", 120*time.Second)
 	if outline.Interrupted {
 		return outline
 	}
@@ -685,7 +705,7 @@ func (d *Dispatcher) readOffice(ctx context.Context, callID, path, ext string) l
 		}
 		return officeGuidance(path, ext, "", preview, !missing)
 	}
-	preview := d.command(ctx, "OFFICECLI_NO_AUTO_RESIDENT=1 officecli view "+shellQuote(path)+" text --max-lines 200", "", 120*time.Second)
+	preview := d.command(ctx, "OFFICECLI_NO_AUTO_RESIDENT=1 officecli view "+shellQuote(resolved)+" text --max-lines 200", "", 120*time.Second)
 	if preview.Interrupted {
 		return preview
 	}

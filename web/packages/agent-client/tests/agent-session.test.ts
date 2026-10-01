@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { BladeClient } from "../src/blade-client"
 import type { TurnProjection } from "../src/schemas/projection"
@@ -5,6 +6,7 @@ import type { ReplaySpeed, ReplayState } from "../src/schemas/session"
 import { AgentSession } from "../src/session/agent-session"
 import type { AgentSessionEvents } from "../src/session/events"
 import { SessionHub } from "../src/session/hub"
+import type { RawEvent } from "../src/shared/projection"
 import { makePatch, makeTurn, textBlock } from "./factories"
 import runnerStream from "../../../../ba/internal/runner/testdata/stream_presentation.json"
 
@@ -1530,6 +1532,129 @@ describe("AgentSession + SessionHub", () => {
     socket.fire("turn:events", { session_id: "s1", events: [record] })
     expect(refreshed).toEqual([{ paths: ["docs/file.txt"] }])
     expect(session.getState().turns).toEqual([durable])
+    session.dispose()
+  })
+
+  it.each(["created", "updated"] as const)("socket and durable artifact:%s share payload mapping and session isolation", async (kind) => {
+    const socket = new FakeSocket()
+    const hub = new SessionHub(makeClient(socket))
+    const session = await hub.connect("s1")
+    const other = await hub.connect("other")
+    const received: unknown[] = []
+    const otherArtifact = vi.fn()
+    const otherWorkspace = vi.fn()
+    session.on("workspaceChanged", (event) => received.push(event))
+    session.on("artifact", (event) => received.push(event))
+    other.on("artifact", otherArtifact)
+    other.on("workspaceChanged", otherWorkspace)
+    const payload = {
+      file_path: "docs/report.md", content_type: "markdown", title: "Report", content: "# Report",
+      ...(kind === "updated" ? { old_string: "before", new_string: "after" } : {}),
+    }
+    const expected = [
+      { filePath: "docs/report.md" },
+      {
+        filePath: "docs/report.md", contentType: "markdown", title: "Report", content: "# Report", kind,
+        oldString: kind === "updated" ? "before" : undefined,
+        newString: kind === "updated" ? "after" : undefined,
+      },
+    ]
+    socket.fire(`artifact:${kind}`, { session_id: "s1", ...payload })
+    expect(received).toEqual(expected)
+    received.length = 0
+    const record = { type: "log:record", log_seq: 1, payload: { kind: "message", events: [
+      { type: "log:notification", payload: { event: { type: `artifact:${kind}`, payload } } },
+    ] } }
+    socket.fire("turn:events", { session_id: "s1", events: [record] })
+    socket.fire("turn:events", { session_id: "s1", replayed: true, events: [record] })
+    expect(received).toEqual(expected)
+    expect(otherArtifact).not.toHaveBeenCalled()
+    expect(otherWorkspace).not.toHaveBeenCalled()
+    expect(session.getState().turns).toEqual([])
+    expect(session.getState().isStreaming).toBe(false)
+    hub.disposeAll()
+  })
+
+  it.each(["socket", "durable"] as const)("%s artifacts preserve defaults and ignore missing file paths", async (source) => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    const artifact = vi.fn()
+    const workspace = vi.fn()
+    session.on("artifact", artifact)
+    session.on("workspaceChanged", workspace)
+    let sequence = 0
+    const send = (payload: Record<string, unknown>) => {
+      if (source === "socket") socket.fire("artifact:created", { session_id: "s1", ...payload })
+      else socket.fire("turn:events", { session_id: "s1", events: [{
+        type: "log:record", log_seq: ++sequence, payload: { events: [
+          { type: "log:notification", payload: { event: { type: "artifact:created", payload } } },
+        ] },
+      }] })
+    }
+    send({})
+    send({ file_path: "" })
+    expect(artifact).not.toHaveBeenCalled()
+    expect(workspace).not.toHaveBeenCalled()
+    send({ file_path: "notes.txt" })
+    expect(workspace).toHaveBeenCalledWith({ filePath: "notes.txt" })
+    expect(artifact).toHaveBeenCalledWith({
+      filePath: "notes.txt", contentType: "", title: "notes.txt", content: "", kind: "created",
+      oldString: undefined, newString: undefined,
+    })
+    session.dispose()
+  })
+
+  it.each(["live", "bootstrap", "reconnect"] as const)("real Go Write refreshes files without historical preview effects (%s)", async (source) => {
+    const fixture = JSON.parse(readFileSync(new URL(
+      "../../../../ba/internal/runner/testdata/artifact_events.json", import.meta.url,
+    ), "utf8")) as {
+      records: Array<{ log_seq: number; events: RawEvent[] }>
+      expected_artifact: { file_path: string; content_type: string; title: string; content: string }
+    }
+    const turns = fixture.records.flatMap((record) => record.events
+      .filter((event) => event.type === "turn:snapshot")
+      .map((event) => event.payload.turn as unknown as TurnProjection))
+    const socket = new FakeSocket()
+    const history: Record<string, TurnProjection[]> = source === "live" ? {} : { s1: turns }
+    const received: AgentSessionEvents["artifact"][] = []
+    const changes: AgentSessionEvents["workspaceChanged"][] = []
+    const events = fixture.records.map((record) => ({ type: "log:record", log_seq: record.log_seq, payload: record }))
+    const replayOnSubscribe = (event: string) => {
+      if (event === "session:subscribe") socket.fire("turn:events", { session_id: "s1", replayed: true, events })
+    }
+    if (source === "bootstrap") socket.beforeAck = replayOnSubscribe
+    const session = await new SessionHub(makeClient(socket, history)).connect("s1", { setup: (created) => {
+      created.on("workspaceChanged", (event) => changes.push(event))
+      created.on("artifact", (event) => {
+        expect(created.getState().turns.some((turn) => turn.tool_calls.some((call) =>
+          call.tool_name.endsWith("Write") && call.status === "done"))).toBe(true)
+        expect(changes.at(-1)).toEqual({ filePath: event.filePath })
+        received.push(event)
+      })
+    } })
+    history.s1 = turns
+    if (source === "live") socket.fire("turn:events", { session_id: "s1", events })
+    if (source === "reconnect") {
+      socket.beforeAck = replayOnSubscribe
+      await session._rejoinAfterReconnect()
+    }
+    const expected = fixture.expected_artifact
+    expect(received).toEqual(source === "live" ? [{
+      filePath: expected.file_path, contentType: expected.content_type, title: expected.title,
+      content: expected.content, kind: "created", oldString: undefined, newString: undefined,
+    }] : [])
+    expect(changes).toContainEqual({ filePath: expected.file_path })
+    expect(session.getState().turns).toEqual(turns)
+    expect(session.getState().isStreaming).toBe(false)
+    const refreshes = changes.length
+    await session._rejoinAfterReconnect()
+    expect(socket.emittedEvents("session:subscribe").at(-1)?.data).toMatchObject({
+      after_log_seq: fixture.records.at(-1)?.log_seq,
+    })
+    socket.fire("turn:events", { session_id: "s1", replayed: true, events })
+    expect(received).toHaveLength(source === "live" ? 1 : 0)
+    expect(changes).toHaveLength(refreshes)
+    expect(session.getState().turns).toEqual(turns)
     session.dispose()
   })
 

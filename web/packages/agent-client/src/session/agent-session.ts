@@ -1497,6 +1497,8 @@ export class AgentSession {
         const notification = event.payload.event as RawEvent
         if (isCompactionFinished(notification.type)) {
           this.handleManualCompactionFinished(notification)
+        } else if (notification.type === "artifact:created" || notification.type === "artifact:updated") {
+          this._handleArtifact(notification.payload, notification.type === "artifact:created" ? "created" : "updated", replayed)
         } else if (notification.type === "workspace:changed") {
           const change = notification.payload.workspace_change as { to?: unknown } | undefined
           const paths = Array.isArray(notification.payload.paths)
@@ -1831,8 +1833,21 @@ export class AgentSession {
   }
 
   /** @internal */
-  _handleArtifact(event: AgentSessionEvents["artifact"]): void {
-    this.emitter.emit("artifact", event)
+  _handleArtifact(data: Record<string, unknown>, kind: "created" | "updated", replayed = false): void {
+    const filePath = typeof data.file_path === "string" ? data.file_path : ""
+    if (!filePath) return
+    this._handleWorkspaceFilesChanged(filePath)
+    // Subscription catch-up refreshes files without reopening old previews.
+    if (replayed) return
+    this.emitter.emit("artifact", {
+      filePath,
+      contentType: typeof data.content_type === "string" ? data.content_type : "",
+      title: typeof data.title === "string" ? data.title : filePath,
+      content: typeof data.content === "string" ? data.content : "",
+      oldString: typeof data.old_string === "string" ? data.old_string : undefined,
+      newString: typeof data.new_string === "string" ? data.new_string : undefined,
+      kind,
+    })
   }
 
   /** @internal 加入房间的应答里带 is_running，据此校准流式状态。 */
