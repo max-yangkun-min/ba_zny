@@ -80,3 +80,4 @@ Go 回归比较补推的快照与 REST 同一 projector 输出，检查重试、
 - owner ACK 不阻塞订阅或聊天；只在对应 assistant 已持久后，经现有 R2 `history/write` 提交 `turn_timing` 注解，使用稳定 `turn_timing:<turn_id>` command_id。多 owner/worker 竞争由 R2 保留第一个接受的命令，不以晚到回执覆写；新 turn 的回执不能写到旧/其他 turn。客户端继续复用原 Socket ACK，无新增 SDK/API 版本协议。
 - 计时只有 first-delta/reset 解析时间、ACK 一次复验权限；空闲 poll 不新增查询。每 Socket 最多一个未回执计时 callback，最多缓存 512 个 turn 候选、128 个有 5 秒上限的异步计时任务；资源不足时放弃可选指标，关闭/断线清理观察与任务，不 StopRun。规范历史注解由唯一 Go writer 完成，失败不影响聊天；同步时钟和真实多机网络性能仍须在部署验收中检查。
 - 普通 Write/Edit/Bash 的文件变化从已持久 tool message 的 `_workspace_changed`/`_changed_paths` 派生 `workspace:changed`，在含工具结果的 snapshot 后通知文件树。此消息不携带 CD 的 `workspace_change`，不改变 cwd。
+- Provider 的 429/5xx、连接/读取失败、idle 与真实断流统一在 Go Client 的单层预算内处理：初次请求加最多 3 次重试，退避 1/2/4 秒。认证、余额/配额耗尽、模型不存在、400/Context 超限、TLS 校验失败和调用方取消不重试。正常 EOF 前有 `finish_reason` 或已有 `[DONE]` 都算明确完成；两者均缺才是断流。退避可取消，只有实际开始下一次请求前才发既有 Reset；退避中取消保留当前 partial，重试后仅保留最后尝试的内容、工具与计时，不重放上一轮已执行工具。真实 HTTP 与根/子循环回归覆盖混合错误共用次数、终止形式、取消及历史收敛。

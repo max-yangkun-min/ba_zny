@@ -124,7 +124,7 @@ func TestStreamIdleRetryDiscardsAbandonedBlocksAndTiming(t *testing.T) {
 			resets++
 		}
 	}
-	if resets != 1 || events[len(events)-2].StartedAt != message.StartedAt {
+	if resets != 3 || attempts.Load() != 4 || events[len(events)-2].StartedAt != message.StartedAt {
 		t.Fatalf("retry timing/reset: events=%v message=%+v", events, message)
 	}
 	if message.FirstTokenMS == nil || *message.FirstTokenMS < 20 || message.StartedAt != events[0].StartedAt {

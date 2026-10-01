@@ -5,11 +5,14 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -20,6 +23,10 @@ import (
 
 var ErrIdle = errors.New("LLM produced no output before the idle timeout")
 var ErrContextLengthExceeded = errors.New("LLM context length exceeded")
+
+var errIncompleteStream = errors.New("LLM stream ended without DONE or finish_reason")
+
+const responseMaxRetries = 3
 
 type ToolCall struct {
 	ID       string `json:"id"`
@@ -85,30 +92,102 @@ func New() *Client {
 	}}, IdleTimeout: 15 * time.Minute}
 }
 
-// Complete retries exactly once when a provider leaves the stream idle. A
-// A retried attempt is discarded and its overlay reset. A final failure returns
-// only that attempt's partial message so the loop can persist visible output as
-// failed/interrupted without executing any unfinished tool calls.
+// Complete gives transient provider failures one shared retry budget, with
+// 1/2/4 second backoff. A retried attempt is discarded and its overlay reset.
+// A final failure returns only that attempt's partial message for the loop to
+// persist as failed/interrupted without executing any unfinished tool calls.
 func (c *Client) Complete(ctx context.Context, req Request, onDelta func(DeltaEvent)) (Message, error) {
 	observability.LLMStart()
 	defer observability.LLMEnd()
 	started := time.Now()
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := 0; ; attempt++ {
 		message, err := c.completeOnce(ctx, req, onDelta, started)
-		if !errors.Is(err, ErrIdle) || attempt == 1 {
-			if err != nil {
-				observability.LLMError()
-			} else {
-				message = patchQwen35InlineTools(message, req.Model)
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		if err != nil && attempt < responseMaxRetries && retryableProviderError(err) {
+			timer := time.NewTimer(time.Second << attempt)
+			select {
+			case <-ctx.Done():
+				err = ctx.Err()
+			case <-timer.C:
 			}
-			return message, redactProviderError(req, err)
+			timer.Stop()
+			if ctx.Err() == nil {
+				observability.LLMRetry()
+				if onDelta != nil {
+					onDelta(DeltaEvent{Reset: true})
+				}
+				continue
+			}
+			err = ctx.Err()
 		}
-		observability.LLMRetry()
-		if onDelta != nil {
-			onDelta(DeltaEvent{Reset: true})
+		if err != nil {
+			observability.LLMError()
+		} else {
+			message = patchQwen35InlineTools(message, req.Model)
 		}
+		return message, redactProviderError(req, err)
 	}
-	return Message{}, ErrIdle
+}
+
+type providerHTTPError struct {
+	status  int
+	message string
+}
+
+func (e *providerHTTPError) Error() string {
+	return fmt.Sprintf("LLM HTTP %d: %s", e.status, e.message)
+}
+
+func retryableProviderError(err error) bool {
+	if errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, ErrIdle) || errors.Is(err, errIncompleteStream) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var status *providerHTTPError
+	if errors.As(err, &status) {
+		if status.status != http.StatusTooManyRequests && status.status < 500 {
+			return false
+		}
+		// Preserve Python's permanent-error precedence, including providers
+		// that report exhausted quota as 429 or bad credentials as 5xx.
+		var body struct {
+			Error struct {
+				Code    string `json:"code"`
+				Type    string `json:"type"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		_ = json.Unmarshal([]byte(status.message), &body)
+		code := strings.ToLower(body.Error.Code)
+		if code == "" {
+			code = strings.ToLower(body.Error.Type)
+		}
+		message := strings.ToLower(body.Error.Message)
+		if message == "" {
+			message = strings.ToLower(status.message)
+		}
+		return code != "context_length_exceeded" && !strings.Contains(code, "authentication") &&
+			!strings.Contains(message, "unauthorized") && !strings.Contains(message, "insufficient balance") &&
+			!(strings.Contains(message, "quota") && strings.Contains(message, "exceed")) &&
+			!strings.Contains(code, "model_not_found") && !strings.Contains(message, "model not found")
+	}
+	// url.Error implements net.Error even for invalid URLs and certificate
+	// failures. Inspect its cause rather than retrying every HTTP client error.
+	var requestError *url.Error
+	if errors.As(err, &requestError) {
+		err = requestError.Err
+	}
+	var certificateError *tls.CertificateVerificationError
+	var tlsHeaderError tls.RecordHeaderError
+	if errors.As(err, &certificateError) || errors.As(err, &tlsHeaderError) {
+		return false
+	}
+	var networkError net.Error
+	return errors.As(err, &networkError)
 }
 
 type redactedProviderError struct {
@@ -147,6 +226,9 @@ func redactProviderError(req Request, err error) error {
 }
 
 func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(DeltaEvent), started time.Time) (Message, error) {
+	if err := ctx.Err(); err != nil {
+		return Message{}, err
+	}
 	if req.URL == "" || req.Model == "" {
 		return Message{}, errors.New("LLM URL and model are required")
 	}
@@ -219,11 +301,12 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 		if response.StatusCode == http.StatusBadRequest && contextOverflowResponse(message) {
 			return Message{}, fmt.Errorf("%w: %s", ErrContextLengthExceeded, message)
 		}
-		return Message{}, fmt.Errorf("LLM HTTP %d: %s", response.StatusCode, message)
+		return Message{}, &providerHTTPError{status: response.StatusCode, message: message}
 	}
 	stream := newStreamAccumulator(req.Model, started, onDelta)
 	scanner := bufio.NewScanner(response.Body)
 	scanner.Buffer(make([]byte, 4096), 4<<20)
+	finished := false
 	for scanner.Scan() {
 		line := scanner.Text()
 		if !strings.HasPrefix(line, "data:") {
@@ -237,7 +320,8 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 			Error   json.RawMessage `json:"error"`
 			Usage   map[string]any  `json:"usage"`
 			Choices []struct {
-				Delta struct {
+				FinishReason string `json:"finish_reason"`
+				Delta        struct {
 					Content          string `json:"content"`
 					ReasoningContent string `json:"reasoning_content"`
 					Reasoning        string `json:"reasoning"`
@@ -269,6 +353,7 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 		if len(frame.Choices) == 0 {
 			continue
 		}
+		finished = finished || frame.Choices[0].FinishReason != ""
 		delta := frame.Choices[0].Delta
 		for _, value := range []string{delta.ReasoningContent, delta.Reasoning, delta.Thinking} {
 			if value != "" {
@@ -288,7 +373,10 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 	if err = scanner.Err(); err != nil {
 		return message, idleError(ctx, &mu, &stalled, err)
 	}
-	return message, errors.New("LLM stream ended without DONE")
+	if finished {
+		return stream.finish(time.Now())
+	}
+	return message, errIncompleteStream
 }
 
 func contextOverflowResponse(body string) bool {
