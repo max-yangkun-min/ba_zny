@@ -44,6 +44,10 @@ class ControlledSocket:
         elif callback:
             callback({"ok": True})
 
+    async def disconnect(self):
+        self.emits.append(("disconnect", {}))
+        self.connected = False
+
     def raw(self, sid, *events, replayed=False):
         self.handlers["turn:events"]({"session_id": sid, "events": list(events), "replayed": replayed})
 
@@ -242,6 +246,101 @@ async def test_external_close_during_send_ack_keeps_late_stop_callback():
     fake.acks[0]({"status": "accepted", "chat_run_id": "run-1"})
     await asyncio.gather(*client._socket._pending_stops)
     assert fake.stops() == [{"session_id": "s1", "chat_run_id": "run-1"}]
+
+
+@pytest.mark.asyncio
+async def test_client_close_keeps_connection_until_all_same_session_acks_are_stopped():
+    client, fake = clients()
+    fake.auto_ack = False
+    streams = [client.chat("s1", message) for message in ("first", "second")]
+    pending = [asyncio.create_task(anext(stream)) for stream in streams]
+    assert [await fake.sent.get(), await fake.sent.get()] == ["run-1", "run-2"]
+    # A previous caller cancellation removes its stream from _subs; the
+    # client's shutdown still owns that in-flight ACK on this connection.
+    pending[0].cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pending[0]
+    closing = asyncio.create_task(client._socket.close())
+    await asyncio.sleep(0)
+    assert fake.connected and not closing.done()
+    with pytest.raises(BladeChatError, match="closing"):
+        await anext(client.chat("s1", "cannot start during shutdown"))
+    fake.acks[1]({"status": "accepted", "chat_run_id": "run-2"})
+    await asyncio.sleep(0)
+    assert fake.connected and not closing.done()
+    fake.acks[0]({"status": "accepted", "chat_run_id": "run-1"})
+    await closing
+    with pytest.raises(StopAsyncIteration):
+        await pending[1]
+    assert sorted(fake.stops(), key=lambda value: value["chat_run_id"]) == [
+        {"session_id": "s1", "chat_run_id": "run-1"},
+        {"session_id": "s1", "chat_run_id": "run-2"},
+    ]
+    assert fake.emits[-1] == ("disconnect", {})
+
+
+@pytest.mark.asyncio
+async def test_client_close_with_known_id_sends_stop_before_disconnect():
+    client, fake = clients()
+    stream = client.chat("s1", "task")
+    await stream.__aenter__()
+    await client._socket.close()
+    assert fake.stops() == [{"session_id": "s1", "chat_run_id": "run-1"}]
+    assert fake.emits[-1] == ("disconnect", {})
+
+
+@pytest.mark.asyncio
+async def test_lost_ack_close_uses_original_deadline_and_warns_without_guessing(monkeypatch, caplog):
+    from blade_agent_kit import _socket
+    monkeypatch.setattr(_socket, "_ACK_TIMEOUT_SECONDS", 0.05)
+    client, fake = clients()
+    fake.auto_ack = False
+    stream = client.chat("s1", "task")
+    pending = asyncio.create_task(anext(stream))
+    await fake.sent.get()
+    await stream.close()
+    with pytest.raises(StopAsyncIteration):
+        await pending
+    # The send budget is already exhausted. close must not grant another 35s.
+    stream._send_ack_deadline = asyncio.get_running_loop().time() - 1
+    await asyncio.wait_for(client._socket.close(), timeout=0.2)
+    assert not fake.connected and not fake.stops()
+    assert "run acceptance and targeted stop are unconfirmed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_client_close_handles_late_rejection_without_stop():
+    client, fake = clients()
+    fake.auto_ack = False
+    stream = client.chat("s1", "task")
+    pending = asyncio.create_task(anext(stream))
+    await fake.sent.get()
+    closing = asyncio.create_task(client._socket.close())
+    await asyncio.sleep(0)
+    fake.acks[0]({"status": "error", "message": "busy"})
+    await closing
+    await asyncio.gather(pending, return_exceptions=True)
+    assert not fake.connected and not fake.stops()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_client_close_finishes_bounded_cleanup_before_disconnect():
+    client, fake = clients()
+    fake.auto_ack = False
+    stream = client.chat("s1", "task")
+    pending = asyncio.create_task(anext(stream))
+    await fake.sent.get()
+    closing = asyncio.create_task(client._socket.close())
+    await asyncio.sleep(0)
+    closing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await closing
+    assert fake.connected
+    fake.acks[0]({"status": "accepted", "chat_run_id": "run-1"})
+    await client._socket.close()
+    await asyncio.gather(pending, return_exceptions=True)
+    assert fake.stops() == [{"session_id": "s1", "chat_run_id": "run-1"}]
+    assert fake.emits[-1] == ("disconnect", {})
 
 
 @pytest.mark.asyncio
