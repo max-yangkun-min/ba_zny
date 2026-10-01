@@ -810,8 +810,8 @@ class SessionManager:
                 self._history_cache.move_to_end(session_id)
                 return store
 
-        # 先取内容摘要再加载：加载与取摘要之间若发生写入，stat 会变化，下一次调用
-        # 依然判定为未命中，不会把陈旧内容当成新快照。
+        # 摘要和 store 自己的读取前签名都不能领先于快照；并发写入时允许多一次
+        # 未命中，不能用加载后的 stat 把陈旧内容标成新快照。
         loaded_digest = history_content_digest(session_file)
         store = JsonlHistoryStore(
             self.session_root(session_id),
@@ -819,7 +819,7 @@ class SessionManager:
             session_id=session_id,
             history_writer=self._history_writer,
         )
-        loaded_signature = history_stat_signature(session_file)
+        loaded_signature = store.source_signature
         loaded_size = (
             int(loaded_signature.partition(":")[0])
             if loaded_signature != "missing"

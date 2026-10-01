@@ -235,10 +235,6 @@ func TestImageMigrationDetectsOnlyImageSources(t *testing.T) {
 			if got := hasInlineImages([]byte(tc.value+"\n"), "session"); got != tc.want {
 				t.Fatalf("JSONL candidate: got %v want %v", got, tc.want)
 			}
-			history := History{Entries: []Entry{{Message: json.RawMessage(tc.value)}}}
-			if got := HistoryNeedsImageMigration(history, "session"); got != tc.want {
-				t.Fatalf("loaded history: got %v want %v", got, tc.want)
-			}
 		})
 	}
 }

@@ -143,8 +143,8 @@ func openMediaHistoryRoot(workspace, sessionID string) (*os.Root, error) {
 	return root, nil
 }
 
-// MigrateImages is deliberately lazy: no startup workspace scan and no marker
-// which could incorrectly suppress migration after an imported history changes.
+// MigrateImages is an offline operation; HTTP readers must not call it while
+// a runner can hold the same sidecar lock for an entire run.
 func MigrateImages(workspace, sessionID string, includeSubagents bool) error {
 	root, err := openMediaHistoryRoot(workspace, sessionID)
 	if errors.Is(err, os.ErrNotExist) {
@@ -225,7 +225,7 @@ func migrateImageFile(root *os.Root, name, sessionID string) error {
 	return nil
 }
 
-// convertImageHistory is shared by offline/lazy migration and locked import.
+// convertImageHistory is shared by offline migration and locked import.
 // It creates image assets but never writes the JSONL file itself.
 func convertImageHistory(root *os.Root, data []byte, sessionID string) ([]byte, error) {
 	var output bytes.Buffer
@@ -445,34 +445,6 @@ func atomicImageWrite(root *os.Root, name string, data []byte) error {
 		return closeErr
 	}
 	return renameImageFile(root, temp, name)
-}
-
-// Inspect the already-loaded bytes. Ordinary history reads do not incur a second
-// filesystem scan just to find out that migration has already completed.
-func HistoryNeedsImageMigration(history History, sessionID string) bool {
-	check := func(entries []Entry) bool {
-		for _, entry := range entries {
-			values := []json.RawMessage{entry.Message}
-			for _, value := range entry.Extra {
-				values = append(values, value)
-			}
-			for _, value := range values {
-				if hasInlineImages(value, sessionID) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	if check(history.Entries) {
-		return true
-	}
-	for _, entries := range history.Subagents {
-		if check(entries) {
-			return true
-		}
-	}
-	return false
 }
 
 func exposeUserImageReferences(node map[string]any) bool {

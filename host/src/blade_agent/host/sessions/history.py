@@ -205,9 +205,15 @@ class JsonlHistoryStore(HistoryStore):
         # Readers may race appends but never take the run-long writer lock,
         # migrate images, repair a tail, or rewrite any bytes.
         try:
-            history_bytes = self._session_file.read_bytes()
+            with self._session_file.open("rb") as handle:
+                # Capture the opened file before reading. An append or atomic
+                # replacement must not label older bytes with a newer signature.
+                stat = os.fstat(handle.fileno())
+                source_signature = f"{stat.st_size}:{stat.st_mtime_ns}"
+                history_bytes = handle.read()
         except FileNotFoundError:
             history_bytes = b""
+            source_signature = "missing"
             exists = False
         else:
             exists = True
@@ -247,7 +253,7 @@ class JsonlHistoryStore(HistoryStore):
             self._raw_entries.append(raw)
             self._apply_loaded_entry(raw)
         self._dir_ensured = exists
-        self._source_signature = history_stat_signature(self._session_file)
+        self._source_signature = source_signature
         return exists
 
     def append(self, entry: Entry, *, branch_tip: str | None = None) -> str:

@@ -851,3 +851,43 @@ def test_history_store_cache_evicts_by_total_file_size(tmp_path: Path) -> None:
     oversized = manager.history_store("s2")
     assert manager.history_store("s2") is oversized
     assert list(manager._history_cache) == ["s2"]
+
+
+def test_history_store_cache_keeps_signature_from_loaded_bytes(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    from blade_agent.host.sessions.history import history_stat_signature
+    from blade_agent.host.sessions.manager import SessionManager
+
+    manager = SessionManager(tmp_path / "workspace")
+    session_file = manager.history_dir("s1") / "session.jsonl"
+    session_file.parent.mkdir(parents=True)
+    session_file.write_text(
+        '{"kind":"message","id":"first","message":{"role":"user","content":"before"}}\n',
+        encoding="utf-8",
+    )
+    original_signature = history_stat_signature(session_file)
+    apply = JsonlHistoryStore._apply_loaded_entry
+    changed = False
+
+    def apply_and_append(self, raw):
+        nonlocal changed
+        apply(self, raw)
+        if not changed:
+            changed = True
+            with session_file.open("a", encoding="utf-8") as handle:
+                handle.write(
+                    '{"kind":"message","id":"later","parent_id":"first",'
+                    '"message":{"role":"assistant","content":"after"}}\n'
+                )
+
+    monkeypatch.setattr(JsonlHistoryStore, "_apply_loaded_entry", apply_and_append)
+    snapshot = manager.history_store("s1")
+    assert snapshot.active_branch == "first"
+    assert manager._history_cache["s1"][1] == original_signature
+    assert snapshot.source_signature == original_signature
+    assert original_signature != history_stat_signature(session_file)
+    refreshed = manager.history_store("s1")
+    assert refreshed is not snapshot
+    assert refreshed.active_branch == "later"
+    assert manager.history_store("s1") is refreshed
