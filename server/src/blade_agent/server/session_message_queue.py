@@ -18,6 +18,8 @@
 - 发送结果未知：保持不可变 payload，记录 error；维护周期先对账再领取一次同 ID 重投。
 - 回执已消费 / 后续 attempt 已领取：旧失败补偿无效，不改状态或 revision。
 - 普通 observer 取消：不停止 run，不把已接纳的消息退回等待。
+- 立即补充的查询与状态变更在 worker 读写数据库；开始变更后，发送或精确补偿
+  与原 loop 广播作为一次取消安全操作完成，再向 producer 传播取消。
 """
 
 from __future__ import annotations
@@ -36,7 +38,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session, sessionmaker
 
 from blade_agent.host import db
-from blade_agent.host._async_io import run_sync_cancellation_safe
+from blade_agent.host._async_io import run_async_cancellation_safe, run_sync_cancellation_safe
 from blade_agent.host.db_models import SessionServiceRoute
 from blade_agent.host.runner_port import RunAcceptedError, RunDeliveryRejected, RunRejectedError
 
@@ -1114,30 +1116,34 @@ class SessionMessageQueueService:
         if run_id is None and (self._run_id_resolver is not None or not await self.is_run_active(session_id)):
             raise QueueConflict(
                 "当前没有正在执行的任务，无法立即补充",
-                self._store.snapshot(session_id),
+                await asyncio.to_thread(self._store.snapshot, session_id),
             )
-        item = self._store.item(session_id, item_id)
+        item = await asyncio.to_thread(self._store.item, session_id, item_id)
         if item is not None and item.client_request_id and self._request_context is not None:
             if await self._request_context.exists(session_id, item.client_request_id):
                 raise QueueConflict(
                     "这条渠道消息需要在下一轮单独处理，不能立即补充",
-                    self._store.snapshot(session_id),
+                    await asyncio.to_thread(self._store.snapshot, session_id),
                 )
-        snapshot = self._store.deliver(
-            session_id,
-            item_id,
-            expected_version=expected_version,
-            target_run_id=run_id,
-        )
-        if self._input_sender is not None and run_id is not None:
-            assert item is not None  # The versioned transition succeeded.
-            delivered = replace(item, status=STATUS_DELIVERING, target_run_id=run_id,
-                                version=item.version + 1, error=None)
-            # Keep the attempt descriptor frozen even if a receipt races us.
-            # Queue ID is the deduplication key, never Redis enqueue success.
-            await self._send_attempt(delivered)
-        await self._broadcast(snapshot)
-        return snapshot
+
+        async def commit_and_send() -> QueueSnapshot:
+            snapshot = await asyncio.to_thread(
+                self._store.deliver, session_id, item_id,
+                expected_version=expected_version, target_run_id=run_id,
+            )
+            if self._input_sender is not None and run_id is not None:
+                assert item is not None  # The versioned transition succeeded.
+                delivered = replace(item, status=STATUS_DELIVERING, target_run_id=run_id,
+                                    version=item.version + 1, error=None)
+                # Keep the attempt descriptor frozen even if a receipt races us.
+                # Queue ID is the deduplication key, never Redis enqueue success.
+                await self._send_attempt(delivered)
+            await self._broadcast(snapshot)
+            return snapshot
+
+        # A cancelled thread await can still commit delivering. Finish sending
+        # or recording its retryable failure before releasing the producer.
+        return await run_async_cancellation_safe(commit_and_send())
 
     async def pause(self, session_id: str, *, reason: str) -> QueueSnapshot:
         snapshot = self._store.set_paused(session_id, paused=True, reason=reason)
