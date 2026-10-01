@@ -43,13 +43,9 @@ func (d *Dispatcher) bgBash(ctx context.Context, args map[string]any) loop.ToolR
 	if d.spec.RuntimeType != "sandbox" {
 		return toolError("后台命令仅支持沙盒会话")
 	}
-	command := textArg(args, "command")
-	if command == "" {
-		return toolError("command 参数必填")
-	}
-	env, err := d.commandEnv(args)
+	command, cwd, env, err := d.bashInput(ctx, args)
 	if err != nil {
-		return toolError(err.Error())
+		return environmentError(err)
 	}
 	if d.spec.BgHostRoot == "" || d.spec.BgContainerRoot == "" {
 		return toolError("后台任务存储暂不可用")
@@ -65,12 +61,6 @@ func (d *Dispatcher) bgBash(ctx context.Context, args map[string]any) loop.ToolR
 	if message := runner.CheckBackgroundAdmission(d.spec.BgHostRoot, ""); message != "" {
 		payload, _ := json.Marshal(map[string]string{"error": message})
 		return loop.ToolResult{Output: string(payload), IsError: true}
-	}
-	cwd := textArg(args, "cwd")
-	if cwd == "" {
-		cwd = d.cwd()
-	} else {
-		cwd = d.resolvePath(cwd)
 	}
 	description := textArg(args, "description")
 	root, err := os.OpenRoot(d.spec.BgHostRoot)

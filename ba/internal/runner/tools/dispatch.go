@@ -135,6 +135,11 @@ func (d *Dispatcher) call(ctx context.Context, loopName, name, callID string, ar
 			local = tail
 		}
 	}
+	var inputErr error
+	args, inputErr = d.repairFileArgs(ctx, local, args)
+	if inputErr != nil {
+		return environmentError(inputErr)
+	}
 	switch local {
 	case "Bash":
 		return d.bash(ctx, callID, args)
@@ -219,13 +224,9 @@ func fileArg(args map[string]any) string {
 	return textArg(args, "path")
 }
 func (d *Dispatcher) bash(ctx context.Context, callID string, args map[string]any) loop.ToolResult {
-	command := textArg(args, "command")
-	if command == "" {
-		return toolError("command 参数必填")
-	}
-	env, err := d.commandEnv(args)
+	command, cwd, env, err := d.bashInput(ctx, args)
 	if err != nil {
-		return toolError(err.Error())
+		return environmentError(err)
 	}
 	timeout := 120 * time.Second
 	if value, ok := args["timeout"].(float64); ok && value > 0 {
@@ -233,10 +234,6 @@ func (d *Dispatcher) bash(ctx context.Context, callID string, args map[string]an
 	}
 	if timeout > 30*time.Minute {
 		timeout = 30 * time.Minute
-	}
-	cwd := textArg(args, "cwd")
-	if cwd == "" {
-		cwd = d.cwd()
 	}
 	var output strings.Builder
 	result, err := d.execution.Execute(ctx, execution.Command{Text: command, CWD: cwd, Env: env, Timeout: timeout}, func(data []byte) {
