@@ -28,7 +28,20 @@ func RegisterRunnerMaintenanceHandlers(mux *http.ServeMux, c consumer.Consumer, 
 		})
 	}
 	var ready atomic.Bool
-	register("prepare", func(ctx context.Context) error { ready.Store(false); return c.EnsureSchema(ctx) })
+	prepareSchema := func(ctx context.Context) error {
+		// HTTP workers may reach prepare_once's timeout fallback together.
+		// Reuse the maintenance lock: PostgreSQL catalog creation is not
+		// concurrent-safe merely because the DDL says IF NOT EXISTS.
+		maintenanceMu.Lock()
+		defer maintenanceMu.Unlock()
+		return c.EnsureSchema(ctx)
+	}
+	register("prepare", func(ctx context.Context) error {
+		ready.Store(false)
+		return prepareSchema(ctx)
+	})
+	// A late HTTP fallback prepares only DDL, never resets daemon recovery.
+	register("prepare-schema", prepareSchema)
 	register("activate", func(context.Context) error { ready.Store(true); return nil })
 	mux.HandleFunc("POST /api/internal/runner/maintenance/status", func(w http.ResponseWriter, r *http.Request) {
 		writeHistoryJSON(w, http.StatusOK, map[string]any{"ready": ready.Load()})

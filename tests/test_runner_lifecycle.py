@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 import sqlalchemy as sa
 
+from blade_agent.host import worker_roles
 from blade_agent.server import runner_lifecycle as lifecycle
 
 
@@ -150,20 +151,158 @@ async def test_daemon_preparation_and_io_leave_event_loop(tmp_path, monkeypatch)
     assert calls == ["schema"]
 
 
+@pytest.fixture
+def preparation_clock(monkeypatch):
+    """Advance only the real prepare_once poll clock, never asyncio's clock."""
+    clock = SimpleNamespace(elapsed=0.0, polls=0, on_poll=lambda: None)
+    def sleep(seconds):
+        clock.elapsed = round(clock.elapsed + seconds, 5)
+        clock.polls += 1
+        assert clock.polls <= 102
+        clock.on_poll()
+    monkeypatch.setattr(worker_roles, "time", SimpleNamespace(
+        monotonic=lambda: clock.elapsed, time=lambda: 123.0, sleep=sleep,
+    ))
+    return clock
+
+
 @pytest.mark.asyncio
-async def test_schema_timeout_does_not_prepare_on_http_worker(tmp_path, monkeypatch):
-    from functools import partial
-    from blade_agent.host.worker_roles import prepare_once
+async def test_schema_timeout_prepares_on_http_worker(tmp_path, monkeypatch, preparation_clock, caplog):
     monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "0")
     monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon")
-    # Exercise the real timeout callback without sleeping or changing the
-    # general prepare_once fallback used for other shared resources.
-    monkeypatch.setattr(lifecycle, "prepare_once", partial(prepare_once, wait_seconds=0))
+    event_thread = threading.get_ident()
     calls = []
-    with pytest.raises(RuntimeError, match="daemon"):
-        await lifecycle.prepare_runner_schema(tmp_path, lambda: calls.append("schema"))
-    assert calls == []
+    def prepare():
+        assert threading.get_ident() != event_thread
+        calls.append("schema")
+    await lifecycle.prepare_runner_schema(tmp_path, prepare)
+    assert calls == ["schema"]
+    assert preparation_clock.elapsed == pytest.approx(worker_roles.DEFAULT_WAIT_SECONDS)
+    assert preparation_clock.polls > 0
+    assert "preparing it in this worker instead" in caplog.text
+    # A fallback must not impersonate the daemon's published marker.
     assert not (tmp_path / ".blade" / "ready-runner-event-schema-v1.json").exists()
+    with pytest.raises(RuntimeError, match="daemon"):
+        await lifecycle.run_daemon_unit(lambda: pytest.fail("HTTP ran global maintenance"))
+
+
+@pytest.mark.asyncio
+async def test_schema_timeout_preserves_preparation_error(tmp_path, monkeypatch, preparation_clock):
+    monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "0")
+    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon")
+    failure = OSError("schema database unavailable")
+    calls = []
+    def prepare():
+        calls.append("schema")
+        raise failure
+    with pytest.raises(OSError, match="schema database unavailable") as caught:
+        await lifecycle.prepare_runner_schema(tmp_path, prepare)
+    assert caught.value is failure
+    assert calls == ["schema"]
+    assert not (tmp_path / ".blade" / "ready-runner-event-schema-v1.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_schema_waits_for_daemon_marker_without_local_prepare(tmp_path, monkeypatch, preparation_clock):
+    monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "0")
+    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon")
+    calls = []
+    def daemon_prepares():
+        # The peer finishes during the first poll; use the actual daemon helper
+        # to publish its marker rather than hand-writing a fake ready file.
+        monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "1")
+        try:
+            worker_roles.prepare_once(workspace_root=tmp_path, key="runner-event-schema-v1",
+                                      prepare=lambda: calls.append("daemon"))
+        finally:
+            monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "0")
+    preparation_clock.on_poll = daemon_prepares
+    await lifecycle.prepare_runner_schema(tmp_path, lambda: calls.append("http"))
+    await lifecycle.prepare_runner_schema(tmp_path, lambda: calls.append("http-restart"))
+    assert calls == ["daemon"]
+    assert preparation_clock.polls == 1
+    marker = json.loads((tmp_path / ".blade" / "ready-runner-event-schema-v1.json").read_text())
+    assert marker["key"] == "runner-event-schema-v1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("daemon", [True, False], ids=["daemon", "http-timeout"])
+async def test_lifecycle_schema_preparation_keeps_recovery_owned_by_daemon(
+    tmp_path, monkeypatch, preparation_clock, daemon,
+):
+    monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "1" if daemon else "0")
+    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon")
+    calls, ready_polls = [], []
+    def request_sync(operation):
+        calls.append(operation)
+    async def request(operation, **kwargs):
+        calls.append(operation)
+        # Go is available before recovery is ready. The HTTP worker must
+        # still wait after preparing schema, without taking over activation.
+        return {"ready": calls.count("maintenance/status") >= 3}
+    async def sleep(seconds):
+        ready_polls.append(seconds)
+    async def interrupt(*args):
+        calls.append("interrupt")
+    monkeypatch.setattr(lifecycle.asyncio, "sleep", sleep)
+    monkeypatch.setattr(lifecycle, "interrupt_waited_runs", interrupt)
+    owner = lifecycle.RunnerLifecycle(SimpleNamespace(
+        client=SimpleNamespace(request=request, request_sync=request_sync),
+        engine=SimpleNamespace(session_manager=SimpleNamespace(workspace=tmp_path)),
+        db=None, redis=None, history_path=None,
+    ))
+    await owner.prepare()
+    assert calls[:2] == ["maintenance/status", "maintenance/prepare" if daemon else "maintenance/prepare-schema"]
+    assert calls[2:] == (["interrupt", "maintenance/reconcile", "maintenance/recover-answers", "maintenance/activate"]
+                         if daemon else ["maintenance/status", "maintenance/status"])
+    assert ready_polls == ([] if daemon else [0.1])
+    assert preparation_clock.polls == (0 if daemon else 100)
+
+
+@pytest.mark.asyncio
+async def test_schema_timeout_peer_can_arrive_after_daemon_activation(
+    tmp_path, monkeypatch, preparation_clock,
+):
+    monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "0")
+    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon")
+    loop = asyncio.get_running_loop()
+    peer_waiting, send_peer = asyncio.Event(), threading.Event()
+    ready = False
+    operations = []
+    def request_sync(operation):
+        nonlocal ready
+        operations.append(operation)
+        loop.call_soon_threadsafe(peer_waiting.set)
+        assert send_peer.wait(3)
+        if operation == "maintenance/prepare":
+            ready = False
+        else:
+            assert operation == "maintenance/prepare-schema"
+    async def request(operation, **kwargs):
+        assert operation == "maintenance/status"
+        if operations:
+            assert ready, "late HTTP preparation reset daemon recovery readiness"
+        return {"ready": ready}
+    owner = lifecycle.RunnerLifecycle(SimpleNamespace(
+        client=SimpleNamespace(request=request, request_sync=request_sync),
+        engine=SimpleNamespace(session_manager=SimpleNamespace(workspace=tmp_path)),
+    ))
+    peer = asyncio.create_task(owner.prepare())
+    try:
+        await asyncio.wait_for(peer_waiting.wait(), 3)
+        assert preparation_clock.elapsed == worker_roles.DEFAULT_WAIT_SECONDS
+        # The slow daemon completes after the peer has timed out and chosen
+        # its fallback, but before that fallback reaches the Go handler.
+        with monkeypatch.context() as daemon:
+            daemon.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "1")
+            await lifecycle.prepare_runner_schema(tmp_path, lambda: None)
+        assert (tmp_path / ".blade" / "ready-runner-event-schema-v1.json").exists()
+        ready = True  # daemon recovery/Activate finished
+    finally:
+        send_peer.set()
+        await asyncio.wait_for(peer, 3)
+    assert ready
+    assert operations == ["maintenance/prepare-schema"]
 
 
 @pytest.mark.asyncio

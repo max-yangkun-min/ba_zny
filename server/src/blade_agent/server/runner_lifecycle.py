@@ -24,12 +24,9 @@ def require_daemon() -> None:
 
 
 async def prepare_runner_schema(workspace: Path, prepare: Callable[[], None]) -> None:
-    """S1 supplies Go EnsureSchema through the internal service. No peer fallback."""
+    """Prepare through Go, retaining prepare_once's bounded local fallback."""
     def single_point() -> None:
-        def owned() -> None:
-            require_daemon()
-            prepare()
-        prepare_once(workspace_root=workspace, key="runner-event-schema-v1", prepare=owned)
+        prepare_once(workspace_root=workspace, key="runner-event-schema-v1", prepare=prepare)
     await run_sync_cancellation_safe(single_point)
 
 
@@ -167,11 +164,13 @@ class RunnerLifecycle:
     async def prepare(self) -> None:
         client = self.adapter.client
         await self._wait_go_available()
+        owns_recovery = not is_multi_worker() or is_daemon_worker()
+        prepare_operation = "prepare" if owns_recovery else "prepare-schema"
         await prepare_runner_schema(
             self.adapter.engine.session_manager.workspace,
-            lambda: client.request_sync("maintenance/prepare"),
+            lambda: client.request_sync("maintenance/" + prepare_operation),
         )
-        if is_multi_worker() and not is_daemon_worker():
+        if not owns_recovery:
             async with asyncio.timeout(60):
                 while not (await client.request("maintenance/status")).get("ready"):
                     await asyncio.sleep(0.1)
