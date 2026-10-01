@@ -97,6 +97,7 @@ class OperationsAnalyticsRunner:
         ticket = new_ticket(session_id)
         owner = f"analytics:{batch_id}"
         settlement_status, settlement_error = "failed", None
+        business_error: BaseException | None = None
         raw: str | None = None
         submitted_path: Path | None = None
         runtime = self.engine._execution_runtime
@@ -198,10 +199,12 @@ class OperationsAnalyticsRunner:
             )
             raw = await run_sync_cancellation_safe(submitted_path.read_text, encoding="utf-8")
             settlement_status = "completed"
-        except asyncio.CancelledError:
+        except asyncio.CancelledError as exc:
+            business_error = exc
             settlement_status, settlement_error = "interrupted", "scheduler stopped"
             raise
         except Exception as exc:
+            business_error = exc
             settlement_error = str(exc)
             raise
         finally:
@@ -218,15 +221,27 @@ class OperationsAnalyticsRunner:
                         parse_errors.append(error)
                 self.store.finish_batch_in_transaction(conn, batch_id, status=status, error=error)
 
-            try:
-                await run_async_cancellation_safe(settle_owned_run(self.engine, ticket, owner, settle))
-            finally:
+            async def cleanup() -> None:
                 if registered:
                     runtime.clear_sandbox_provider(session_id)
                     try:
-                        await run_async_cancellation_safe(runtime.drop_session_async(session_id))
+                        await runtime.drop_session_async(session_id)
                     finally:
-                        await run_sync_cancellation_safe(manager.delete_session, session_id)
-                        await run_sync_cancellation_safe(shutil.rmtree, output, ignore_errors=True)
+                        try:
+                            await asyncio.to_thread(manager.delete_session, session_id)
+                        finally:
+                            await asyncio.to_thread(shutil.rmtree, output, ignore_errors=True)
+
+            try:
+                try:
+                    await run_async_cancellation_safe(settle_owned_run(self.engine, ticket, owner, settle))
+                finally:
+                    # One owner drains the whole sequence. Re-raising cancel
+                    # between individual steps would skip the remaining cleanup.
+                    await run_async_cancellation_safe(cleanup())
+            except (Exception, asyncio.CancelledError):
+                if business_error is None:
+                    raise
+                logger.exception("operations analytics cleanup failed while preserving the business error: %s", batch_id)
             if parse_errors:
                 raise RuntimeError(parse_errors[0])
