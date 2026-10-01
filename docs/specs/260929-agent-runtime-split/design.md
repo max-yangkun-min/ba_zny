@@ -177,6 +177,8 @@ token 增量、`tool:result:delta` 只进 Redis 事件流，使用独立的顺�
 | DaemonCall | daemon 会话的命令执行与文件读写，由 server 转发给用户电脑 daemon（沿用现有 RPC）；请求带 `session_id`，server 由会话绑定解析 daemon 并核对其 `user_id` 与会话所属用户一致，不以请求里的 daemon 标识作为授权依据 |
 | GetCredential | 网关模式下的用户 PAT；**每个 run 开始时获取一次，只在 runner 内存保留到 run 结束**，因此 server 停机期间 LLM 步骤照常推进 |
 
+GetRunSpec 在本地编译模型思考参数时，明确不支持的关闭开关或档位返回 HTTP 422，复用 runner 的非重试输入错误结算：普通请求写 `failed` / `invalid_request` 终态并确认投递，之后可提交合法请求。仅转换 `_reasoning_decision` 的确定性校验错误；其他查询故障仍为服务端错误，429 / 5xx 保留领取前重试。内部 HTTP 错误正文不写入历史；不增加取消状态机或新的错误传输协议。
+
 **RunSpec**：以现有 `ChatRequest`（`orchestrator/chat_types.py:14-40`）与各启动入口的参数为基线，逐字段标明：可冻结的数据、密钥引用、可调用对象（改为 server 查询）。RunSpec 总是由 server 按会话元数据生成，因此切换前的历史会话无需旧的 `run_start` 也能继续对话。
 
 **事件（runner → server，经 Redis）**：运行生命周期、流式增量、持久记录通知、压缩、状态迁移、工具副作用、子智能体与暂停、计划进度、LLM 用量。

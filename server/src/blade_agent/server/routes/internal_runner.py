@@ -41,6 +41,7 @@ from blade_agent.host.resources.workflow import HARNESS_FILENAME, HARNESS_SOURCE
 from blade_agent.host.llm.client import _profile_supports_image_input_fast, _reasoning_decision, _resolve_dialect_for
 from blade_agent.host.llm.compat import REASONING_LEVELS, OpenAICompat, ReasoningLevel, normalize_reasoning_level
 from blade_agent.host.llm.config import USER_ID_HEADER, LLMProfile
+from blade_agent.host.llm.errors import LLMError
 from blade_agent.host.llm.model_capabilities import get_model_vision_override_epoch
 from blade_agent.host.orchestrator.multimodal_policy import build_multimodal_policy
 from blade_agent.server import deps, service_auth
@@ -336,7 +337,12 @@ def _runner_provider(profile: LLMProfile) -> dict[str, Any]:
     """Freeze one provider policy for root, child, plan and compaction requests."""
     supports_vision = _profile_supports_image_input_fast(profile)
     compat = _resolve_dialect_for(profile, supports_vision=supports_vision).compat
-    decision = _reasoning_decision(profile, compat)
+    try:
+        decision = _reasoning_decision(profile, compat)
+    except LLMError as error:
+        # This local compiler only rejects unsupported reasoning selections.
+        # A client error settles the delivery instead of retrying it as an outage.
+        raise HTTPException(422, str(error)) from error
     if decision.wire_value is not None:
         thinking_extra, thinking_kwargs = compat.build_thinking_params(
             profile.enable_thinking, cast(ReasoningLevel | None, decision.level), decision.wire_value,
