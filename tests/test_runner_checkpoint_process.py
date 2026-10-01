@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import socket
 import subprocess
+import threading
 from types import SimpleNamespace
 
 from fastapi import FastAPI
@@ -15,6 +16,7 @@ import pytest_asyncio
 import uvicorn
 
 from blade_agent.host.sessions import SessionManager
+from blade_agent.host.checkpoints import FileSnapshotStore
 from blade_agent.host.sessions.image_migration import try_history_guard
 from blade_agent.server import deps, runner_maintenance, service_auth
 from blade_agent.server.routes import sessions
@@ -200,3 +202,177 @@ async def test_public_switch_branch_restores_context_tip(checkpoint_service, con
     store = fixture.manager.history_store("s1")
     assert store.active_branch == new_tip
     assert store.entries()[-1]["message"]["content"] == content
+
+
+def _install_file_snapshots(fixture, monkeypatch):
+    event_loop_thread = threading.get_ident()
+
+    def active(_sid):
+        assert threading.get_ident() != event_loop_thread
+        return True
+
+    monkeypatch.setattr(fixture.engine, "_file_checkpoints_active", active)
+    files = fixture.manager.sandbox_workspace_for_session("s1") / "skill_data"
+    files.mkdir(parents=True, exist_ok=True)
+    source = files / "SKILL.md"
+    snapshots = FileSnapshotStore(fixture.manager.blade_meta_dir("s1") / "file-snapshots")
+    source.write_text("target content", encoding="utf-8")
+    snapshots.snapshot(files, fixture.user)
+    source.write_text("later content", encoding="utf-8")
+    snapshots.snapshot(files, fixture.assistant)
+    source.write_text("kept working files", encoding="utf-8")
+    return files, snapshots
+
+
+def _snapshot_bytes(fixture):
+    root = fixture.manager.blade_meta_dir("s1") / "file-snapshots"
+    return {str(path.relative_to(root)): path.read_bytes() for path in root.rglob("*") if path.is_file()}
+
+
+@pytest.mark.parametrize("mode", ["conversation", "both"])
+async def test_linear_truncate_io_failure_preserves_target_and_future_snapshots(checkpoint_service, monkeypatch, mode):
+    fixture = checkpoint_service
+    _, snapshots = _install_file_snapshots(fixture, monkeypatch)
+    before = _snapshot_bytes(fixture)
+    history_path = fixture.manager.history_dir("s1") / "session.jsonl"
+    history_before = history_path.read_bytes()
+    prepare = fixture.engine._prepare_checkpoint_owned
+
+    async def fail_truncate(*args):
+        result = await prepare(*args)
+        # The real Go writer cannot remove a nonempty staging directory. This
+        # fails before its atomic replacement while keeping history readable.
+        staging = history_path.parent / ".session.jsonl.truncate.tmp"
+        staging.mkdir()
+        (staging / "blocker").write_text("fault injection", encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(fixture.engine, "_prepare_checkpoint_owned", fail_truncate)
+    response = await fixture.public.post("/api/sessions/s1/checkout", json={
+        "checkpoint_id": fixture.assistant, "position": "before", "mode": mode, "linear": True,
+    })
+    assert response.status_code == 500, (response.text, fixture.errors)
+    assert history_path.read_bytes() == history_before
+    assert snapshots.has_manifest(fixture.user)
+    assert snapshots.has_manifest(fixture.assistant)
+    assert _snapshot_bytes(fixture) == before
+
+
+async def test_linear_commit_then_resnapshot_and_prune(checkpoint_service, monkeypatch, tmp_path):
+    fixture = checkpoint_service
+    _, snapshots = _install_file_snapshots(fixture, monkeypatch)
+    response = await fixture.public.post("/api/sessions/s1/checkout", json={
+        "checkpoint_id": fixture.assistant, "position": "before", "mode": "conversation", "linear": True,
+    })
+    assert response.status_code == 200, (response.text, fixture.errors)
+    assert response.json()["branch_tip"] == fixture.user
+    assert fixture.manager.history_store("s1").active_branch == fixture.user
+    assert not snapshots.has_manifest(fixture.assistant)
+    restored = tmp_path / "restore-probe"
+    snapshots.restore(restored, [fixture.user])
+    assert (restored / "SKILL.md").read_text(encoding="utf-8") == "kept working files"
+
+
+@pytest.mark.parametrize("failure", ["resnapshot", "prune"])
+async def test_checkpoint_cleanup_failure_reports_committed_history(checkpoint_service, monkeypatch, failure, tmp_path):
+    from blade_agent.host.checkpoints import file_snapshots
+
+    fixture = checkpoint_service
+    _, snapshots = _install_file_snapshots(fixture, monkeypatch)
+    before = _snapshot_bytes(fixture)
+    resets = []
+    monkeypatch.setattr(fixture.engine, "reset_environment_context", lambda sid: resets.append(sid))
+    if failure == "resnapshot":
+        finish = file_snapshots._finish_temp
+        target_manifest = snapshots._manifest_path(fixture.user)
+
+        def fail_replace(source, destination):
+            if destination == target_manifest:
+                raise OSError("fixture-private-disk-error-before-replace")
+            return finish(source, destination)
+
+        monkeypatch.setattr(file_snapshots, "_finish_temp", fail_replace)
+    else:
+        def fail_prune(*_args):
+            raise OSError("fixture-private-disk-error-pruning")
+
+        monkeypatch.setattr(FileSnapshotStore, "prune_keys", fail_prune)
+    response = await fixture.public.post("/api/sessions/s1/checkout", json={
+        "checkpoint_id": fixture.assistant, "position": "before", "mode": "conversation", "linear": True,
+    })
+    assert response.status_code == 200, (response.text, fixture.errors)
+    result = response.json()
+    assert result["branch_tip"] == fixture.user
+    assert result["history_committed"] is True
+    assert result["file_checkpoint_cleanup_failed"] is True
+    assert "历史已回溯" in result["warning"]
+    assert "fixture-private" not in response.text
+    assert fixture.manager.history_store("s1").active_branch == fixture.user
+    assert snapshots.has_manifest(fixture.assistant)
+    assert resets == ["s1"]
+    if failure == "resnapshot":
+        after = _snapshot_bytes(fixture)
+        assert {key: after[key] for key in before} == before
+        assert all(key.startswith("blobs/") for key in after.keys() - before.keys())
+        restored = tmp_path / "restore-after-resnapshot-failure"
+        snapshots.restore(restored, [fixture.user])
+        assert (restored / "SKILL.md").read_text(encoding="utf-8") == "target content"
+        snapshots.restore(restored, [fixture.assistant])
+        assert (restored / "SKILL.md").read_text(encoding="utf-8") == "later content"
+    else:
+        restored = tmp_path / "restore-after-prune-failure"
+        snapshots.restore(restored, [fixture.user])
+        assert (restored / "SKILL.md").read_text(encoding="utf-8") == "kept working files"
+
+
+@pytest.mark.parametrize("caller", ["public-disconnect", "facade-cancel"])
+async def test_checkpoint_commit_cancellation_keeps_writer_until_cleanup_finishes(checkpoint_service, monkeypatch, caller):
+    fixture = checkpoint_service
+    _, snapshots = _install_file_snapshots(fixture, monkeypatch)
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+    prune = FileSnapshotStore.prune_keys
+    resets = []
+    monkeypatch.setattr(fixture.engine, "reset_environment_context", lambda sid: resets.append(sid))
+
+    def hold_prune(store, keys):
+        entered.set()
+        assert release.wait(10), "test did not release cleanup worker"
+        try:
+            prune(store, keys)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(FileSnapshotStore, "prune_keys", hold_prune)
+    payload = {"checkpoint_id": fixture.assistant, "position": "before", "mode": "conversation", "linear": True}
+    if caller == "public-disconnect":
+        task = asyncio.create_task(fixture.public.post("/api/sessions/s1/checkout", json=payload))
+    else:
+        task = asyncio.create_task(fixture.engine.checkout("s1", fixture.assistant, "before", mode="conversation", linear=True))
+    history_path = fixture.manager.history_dir("s1") / "session.jsonl"
+    try:
+        async with asyncio.timeout(10):
+            while not entered.is_set():
+                await asyncio.sleep(0.01)
+        assert fixture.manager.history_store("s1").active_branch == fixture.user
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.sleep(0.05)
+        with try_history_guard(history_path) as acquired:
+            assert not acquired, "caller cancellation released the writer during snapshot cleanup"
+        assert not finished.is_set()
+        assert snapshots.has_manifest(fixture.assistant)
+    finally:
+        release.set()
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    async with asyncio.timeout(10):
+        while True:
+            with try_history_guard(history_path) as acquired:
+                if acquired:
+                    break
+            await asyncio.sleep(0.01)
+    assert finished.is_set()
+    assert not snapshots.has_manifest(fixture.assistant)
+    assert resets == ["s1"]

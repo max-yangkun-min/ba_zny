@@ -31,6 +31,7 @@ from blade_agent.core.tracing import (
 )
 
 from ._chat_service import ChatService as _ChatService
+from ._async_io import run_sync_cancellation_safe
 from ._engine_background import EngineBackgroundMixin
 from ._engine_computer import EngineComputerMixin
 from ._engine_helpers import (
@@ -1143,42 +1144,61 @@ class Engine(
     async def _prepare_checkpoint_owned(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         # The Go caller holds the history writer throughout file restoration
         # and applies the returned history change before releasing that lock.
-        store = await asyncio.to_thread(self._session_manager.history_store, session_id)
         checkpoint_id = str(payload.get("checkpoint_id") or "")
         position = str(payload.get("position") or "before")
         mode = str(payload.get("mode") or "conversation")
         linear = bool(payload.get("linear")) and mode != "code"
         switching = bool(payload.get("switch"))
-        if switching and checkpoint_id not in set(store.branches):
-            raise ValueError(f"Branch tip '{checkpoint_id}' not found")
-        target = checkpoint_id if switching else await asyncio.to_thread(store.resolve_checkout_target, checkpoint_id, position)
+        def prepare() -> tuple[str | None, str | None, list[str], str]:
+            store = self._session_manager.history_store(session_id)
+            if switching and checkpoint_id not in set(store.branches):
+                raise ValueError(f"Branch tip '{checkpoint_id}' not found")
+            target = checkpoint_id if switching else store.resolve_checkout_target(checkpoint_id, position)
+            removed: list[str] = []
+            if linear:
+                keep = set(store.ancestor_chain_ids(target))
+                removed = [entry["id"] for entry in store.all_entries(materialize_external=False)
+                           if entry.get("id") and entry["id"] not in keep]
+            content = ""
+            if mode != "code" and not switching and position == "before":
+                source = next((entry for entry in store.all_entries() if entry.get("id") == checkpoint_id), {})
+                content = extract_message_text(source.get("message", {}).get("content", ""))
+            return target, store.active_branch, removed, content
+
+        target, active_tip, removed, content = await asyncio.to_thread(prepare)
         restored = False
         if mode in {"both", "code"}:
             restored = await self._restore_skill_files(session_id, target)
         if mode == "code" and restored:
-            await self._resnapshot_current_tip(session_id, store.active_branch)
-        if linear:
-            def removed_entries() -> list[str]:
-                keep = set(store.ancestor_chain_ids(target))
-                return [entry["id"] for entry in store.all_entries(materialize_external=False)
-                        if entry.get("id") and entry["id"] not in keep]
-            removed = await asyncio.to_thread(removed_entries)
-            if removed and self._file_checkpoints_active(session_id):
-                await asyncio.to_thread(self._file_snapshot_store(session_id).prune_keys, removed)
-            if not restored:
-                await self._resnapshot_current_tip(session_id, target)
+            await self._resnapshot_current_tip(session_id, active_tip)
         result: dict[str, Any] = {"id": checkpoint_id, "position": position,
-            "branch_tip": store.active_branch if mode == "code" else target,
+            "branch_tip": active_tip if mode == "code" else target,
             "mode": mode, "files_restored": restored, "linear": linear}
         if switching:
             result = {"id": checkpoint_id, "leaf_id": checkpoint_id}
         elif mode != "code":
-            entries = await asyncio.to_thread(store.all_entries)
-            source = next((entry for entry in entries if entry.get("id") == checkpoint_id), {})
-            result["content"] = extract_message_text(source.get("message", {}).get("content", "")) if position == "before" else ""
-        self.reset_environment_context(session_id)
+            result["content"] = content
+        if not linear:
+            self.reset_environment_context(session_id)
         return {"result": result, "linear": linear, "target_id": target or "",
+                "cleanup": {"prune_keys": removed, "resnapshot": not restored, "tip": target} if linear else None,
                 "record": {"kind": "rewind_marker", "target_id": target} if mode != "code" and not linear else {}}
+
+    async def _finalize_checkpoint_owned(self, session_id: str, cleanup: dict[str, Any]) -> None:
+        # Invoked only after Go commits history, while it still owns that writer.
+        # A failed atomic resnapshot leaves the previous target intact; keep all
+        # abandoned snapshots until the new target has been safely captured.
+        try:
+            if cleanup.get("resnapshot"):
+                await self._resnapshot_current_tip(session_id, cleanup.get("tip"), strict=True)
+
+            def prune() -> None:
+                if self._file_checkpoints_active(session_id):
+                    self._file_snapshot_store(session_id).prune_keys(cleanup.get("prune_keys") or [])
+
+            await run_sync_cancellation_safe(prune)
+        finally:
+            self.reset_environment_context(session_id)
 
     def list_resumable_sessions(self) -> list[SessionInfo]:
         return self._session_manager.index.list_resumable()

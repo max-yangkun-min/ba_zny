@@ -90,6 +90,9 @@ async def session_maintenance(payload: dict[str, Any], request: Request) -> dict
                 raise HTTPException(400, str(error)) from error
             except RuntimeError as error:
                 raise HTTPException(500, str(error)) from error
+        if operation == "checkpoint-finalize":
+            await engine._finalize_checkpoint_owned(sid, payload.get("cleanup") or {})
+            return {"ok": True}
         if operation == "purge":
             # Only metadata for an already deleted session may be purged. The
             # Go writer deletes history; Python never removes its lock inode.

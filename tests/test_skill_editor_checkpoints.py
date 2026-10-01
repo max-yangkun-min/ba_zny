@@ -92,6 +92,8 @@ class _FixtureMaintenancePort:
                 await asyncio.to_thread(store.truncate_to, prepared["target_id"] or None)
             elif prepared["record"]:
                 await asyncio.to_thread(store.append, prepared["record"])
+            if prepared.get("cleanup") is not None:
+                await Engine._finalize_checkpoint_owned(self.engine, session_id, prepared["cleanup"])
             return prepared["result"]
         try:
             return await run_async_cancellation_safe(perform())

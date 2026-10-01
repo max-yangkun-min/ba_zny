@@ -139,11 +139,12 @@ func RegisterRunnerHistoryHandlers(mux *http.ServeMux, writes runner.HistoryWrit
 			defer writer.Close()
 			request["operation"], _ = json.Marshal(operation)
 			var result struct {
-				Deleted  bool           `json:"deleted"`
-				Result   map[string]any `json:"result"`
-				Record   sessions.Entry `json:"record"`
-				TargetID string         `json:"target_id"`
-				Linear   bool           `json:"linear"`
+				Deleted  bool            `json:"deleted"`
+				Result   map[string]any  `json:"result"`
+				Record   sessions.Entry  `json:"record"`
+				TargetID string          `json:"target_id"`
+				Linear   bool            `json:"linear"`
+				Cleanup  json.RawMessage `json:"cleanup"`
 			}
 			if query == nil {
 				http.Error(w, "maintenance callback unavailable", http.StatusServiceUnavailable)
@@ -178,6 +179,23 @@ func RegisterRunnerHistoryHandlers(mux *http.ServeMux, writes runner.HistoryWrit
 					_, err = writer.TruncateTo(context.WithoutCancel(r.Context()), result.TargetID)
 				} else if result.Record.Kind != "" {
 					_, err = writer.Append(context.WithoutCancel(r.Context()), result.Record)
+				}
+				if err == nil && (result.Linear || result.Record.Kind != "") && len(result.Cleanup) > 0 && string(result.Cleanup) != "null" {
+					var finalized struct {
+						OK bool `json:"ok"`
+					}
+					cleanupErr := query.SessionMaintenance(context.WithoutCancel(r.Context()), map[string]json.RawMessage{
+						"session_id": request["session_id"], "operation": json.RawMessage(`"checkpoint-finalize"`), "cleanup": result.Cleanup,
+					}, &finalized)
+					if cleanupErr != nil || !finalized.OK {
+						log.Printf("runner checkpoint committed but snapshot cleanup failed for session %q: %v", sid, cleanupErr)
+						if result.Result == nil {
+							result.Result = make(map[string]any)
+						}
+						result.Result["history_committed"] = true
+						result.Result["file_checkpoint_cleanup_failed"] = true
+						result.Result["warning"] = "历史已回溯，文件快照整理未完成，请刷新后检查当前文件。"
+					}
 				}
 			}
 			if err == nil && operation != "delete" && operation != "purge" {

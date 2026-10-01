@@ -38,7 +38,7 @@ class CheckpointHelperMixin:
         return self.get_session_sandbox(session_id) / "skill_data"
 
     async def _resnapshot_current_tip(
-        self, session_id: str, tip: str | None
+        self, session_id: str, tip: str | None, *, strict: bool = False
     ) -> None:
         """Re-capture skill_data/ under the current tip after a files-only restore.
 
@@ -47,13 +47,12 @@ class CheckpointHelperMixin:
         Overwrite it so continuing from this tip — and any later rewind back to
         it — reflects the files the user actually continued from.
         """
-        if not self._file_checkpoints_active(session_id):
-            return
         try:
-            snapshot_store = self._file_snapshot_store(session_id)
-            skill_data_dir = self._skill_data_dir(session_id)
-
             def _resnapshot() -> None:
+                if not self._file_checkpoints_active(session_id):
+                    return
+                snapshot_store = self._file_snapshot_store(session_id)
+                skill_data_dir = self._skill_data_dir(session_id)
                 history_store = self._session_manager.history_store(session_id)
                 snapshot_store.snapshot(
                     skill_data_dir,
@@ -67,6 +66,8 @@ class CheckpointHelperMixin:
 
             await run_sync_cancellation_safe(_resnapshot)
         except Exception:
+            if strict:
+                raise
             logger.warning(
                 "resnapshot after code restore failed session=%s",
                 session_id,
@@ -82,12 +83,11 @@ class CheckpointHelperMixin:
         rather than report false success. Emits ``workspace:changed`` so the
         frontend file panels refetch.
         """
-        if not self._file_checkpoints_active(session_id):
-            return False
-        snapshot_store = self._file_snapshot_store(session_id)
-        skill_data_dir = self._skill_data_dir(session_id)
-
         def _restore() -> bool:
+            if not self._file_checkpoints_active(session_id):
+                return False
+            snapshot_store = self._file_snapshot_store(session_id)
+            skill_data_dir = self._skill_data_dir(session_id)
             store = self._session_manager.history_store(session_id)
             keys = [*store.ancestor_chain_ids(target), ROOT_SNAPSHOT_KEY]
             return snapshot_store.restore(skill_data_dir, keys)
