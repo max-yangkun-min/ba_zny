@@ -21,6 +21,9 @@ func TestTransportPolicyTLSIsolationAndReuse(t *testing.T) {
 	var mu sync.Mutex
 	connections := map[string]bool{}
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor != 2 {
+			t.Errorf("provider HTTP/2 disabled: %s", r.Proto)
+		}
 		_, _ = io.Copy(io.Discard, r.Body)
 		requests.Add(1)
 		mu.Lock()
@@ -29,6 +32,7 @@ func TestTransportPolicyTLSIsolationAndReuse(t *testing.T) {
 		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n")
 	}))
 	server.Config.ErrorLog = log.New(io.Discard, "", 0)
+	server.EnableHTTP2 = true
 	server.StartTLS()
 	defer server.Close()
 	client := New()

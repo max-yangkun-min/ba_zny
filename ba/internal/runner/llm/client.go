@@ -105,8 +105,12 @@ type Client struct {
 
 func New() *Client {
 	return &Client{HTTP: &http.Client{Transport: &http.Transport{
-		Proxy:        http.ProxyFromEnvironment,
-		MaxIdleConns: 300, MaxIdleConnsPerHost: 300, IdleConnTimeout: 90 * time.Second,
+		Proxy: http.ProxyFromEnvironment,
+		// Bound connection setup separately from a long provider response.
+		DialContext:         (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
+		TLSHandshakeTimeout: 10 * time.Second,
+		ForceAttemptHTTP2:   true,
+		MaxIdleConns:        300, MaxIdleConnsPerHost: 300, IdleConnTimeout: 90 * time.Second,
 	}}, IdleTimeout: 15 * time.Minute}
 }
 
