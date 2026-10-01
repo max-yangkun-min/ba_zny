@@ -58,7 +58,11 @@ func (d *Dispatcher) ReadInputAttachment(ctx context.Context, path string) ([]by
 		}
 	}
 	const limit = 10 * 1024 * 1024
-	data, err := d.execution.ReadFile(ctx, d.resolvePath(path), limit+1)
+	root := d.spec.WorkspaceRoot
+	if root == "" {
+		root = d.cwd()
+	}
+	data, err := d.execution.ReadWorkspaceFile(ctx, d.resolvePath(path), root, limit+1)
 	if err != nil {
 		return nil, err
 	}
