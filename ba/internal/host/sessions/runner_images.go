@@ -17,6 +17,9 @@ import (
 
 	_ "golang.org/x/image/bmp"
 	"golang.org/x/image/draw"
+	"golang.org/x/image/riff"
+	"golang.org/x/image/vp8"
+	"golang.org/x/image/vp8l"
 	_ "golang.org/x/image/webp"
 	_ "image/gif"
 )
@@ -37,12 +40,26 @@ func PrepareRunnerImage(workspace, sessionID string, raw []byte) (RunnerImage, e
 	if len(raw) > 10*1024*1024 {
 		return RunnerImage{}, errors.New("image exceeds 10 MB")
 	}
+	// Check the header before the decoder can allocate its pixel buffer. The
+	// compressed byte limit alone does not bound a historical image's dimensions.
+	config, format, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil {
+		return RunnerImage{}, err
+	}
+	if !validRunnerImageDimensions(config.Width, config.Height) {
+		return RunnerImage{}, errors.New("invalid image dimensions")
+	}
+	if format == "webp" {
+		if err = validateRunnerWebPDimensions(raw, config); err != nil {
+			return RunnerImage{}, err
+		}
+	}
 	imageValue, format, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
 		return RunnerImage{}, err
 	}
 	original := imageValue.Bounds()
-	if original.Dx() <= 0 || original.Dy() <= 0 || int64(original.Dx())*int64(original.Dy()) > 50_000_000 {
+	if !validRunnerImageDimensions(original.Dx(), original.Dy()) {
 		return RunnerImage{}, errors.New("invalid image dimensions")
 	}
 	encoded := raw
@@ -80,6 +97,54 @@ func PrepareRunnerImage(workspace, sessionID string, raw []byte) (RunnerImage, e
 		return RunnerImage{}, err
 	}
 	return RunnerImage{asset, resized.Width, resized.Height, original.Dx(), original.Dy()}, nil
+}
+
+func validRunnerImageDimensions(width, height int) bool {
+	return width > 0 && height > 0 && width <= 50_000_000/height
+}
+
+// WebP DecodeConfig can return the VP8X canvas before inspecting the actual
+// frame. Validate that frame's header too, without decoding pixels or alpha.
+func validateRunnerWebPDimensions(raw []byte, canvas image.Config) error {
+	_, chunks, err := riff.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	for {
+		id, size, data, err := chunks.Next()
+		if err != nil {
+			return err
+		}
+		var width, height int
+		switch id {
+		case riff.FourCC{'V', 'P', '8', ' '}:
+			if uint64(size) > uint64(len(raw)) {
+				return io.ErrUnexpectedEOF
+			}
+			decoder := vp8.NewDecoder()
+			decoder.Init(data, int(size))
+			header, err := decoder.DecodeFrameHeader()
+			if err != nil {
+				return err
+			}
+			width, height = header.Width, header.Height
+		case riff.FourCC{'V', 'P', '8', 'L'}:
+			config, err := vp8l.DecodeConfig(data)
+			if err != nil {
+				return err
+			}
+			width, height = config.Width, config.Height
+		default:
+			continue
+		}
+		if !validRunnerImageDimensions(width, height) {
+			return errors.New("invalid image dimensions")
+		}
+		if width != canvas.Width || height != canvas.Height {
+			return errors.New("webp frame dimensions do not match canvas")
+		}
+		return nil
+	}
 }
 
 func writeRunnerImageFile(root *os.Root, name string, data []byte) error {
