@@ -65,7 +65,7 @@ func TestPayloadObservationFixture(t *testing.T) {
 			return
 		}
 		if body["model"] == "http-error" {
-			http.Error(w, "bad provider-secret", 400)
+			http.Error(w, "bad provider-secret custom-token-marker prefixed-token-marker", 400)
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -77,7 +77,7 @@ func TestPayloadObservationFixture(t *testing.T) {
 		}
 		if body["model"] == "sse-error" {
 			write(map[string]any{"content": "partial"}, "")
-			fmt.Fprint(w, "data: {\"error\":{\"message\":\"bad provider-secret\"}}\n\n")
+			fmt.Fprint(w, "data: {\"error\":{\"message\":\"bad provider-secret custom-token-marker prefixed-token-marker\"}}\n\n")
 			return
 		}
 		if body["model"] == "cancel" {
@@ -180,7 +180,7 @@ func TestPayloadObservationFixture(t *testing.T) {
 			defer cancel()
 			go func() { <-cancelled; cancel() }()
 		}
-		if _, err := model.Complete(requestCtx, llm.Request{URL: endpoint.URL, APIKey: "provider-secret", Model: name, Messages: []any{map[string]any{"role": "user", "content": "failure fixture"}}}, nil); err == nil {
+		if _, err := model.Complete(requestCtx, llm.Request{URL: endpoint.URL, APIKey: "provider-secret", Headers: map[string]string{"api-key": "custom-token-marker", "X-Custom-Auth": "Token prefixed-token-marker"}, Model: name, Messages: []any{map[string]any{"role": "user", "content": "failure fixture"}}}, nil); err == nil {
 			t.Fatalf("%s succeeded", name)
 		}
 	}

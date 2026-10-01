@@ -271,12 +271,12 @@ func redactProviderError(req Request, err error) error {
 		return nil
 	}
 	secrets := []string{req.APIKey}
-	for name, value := range req.Headers {
-		if strings.EqualFold(name, "Authorization") || strings.EqualFold(name, "X-Api-Key") {
-			secrets = append(secrets, value)
-			if parts := strings.Fields(value); len(parts) == 2 {
-				secrets = append(secrets, parts[1])
-			}
+	for _, value := range req.Headers {
+		// Provider authentication may use any configured header name. Redact
+		// its value only in diagnostics; classifiers still inspect the cause.
+		secrets = append(secrets, value)
+		if parts := strings.Fields(value); len(parts) == 2 {
+			secrets = append(secrets, parts[1])
 		}
 	}
 	sort.Slice(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })

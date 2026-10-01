@@ -64,7 +64,7 @@ func TestInBandProviderErrorsUseSharedClassification(t *testing.T) {
 			{"wording-only", `{"message":"Maximum context length exceeded"}`, "", false, false},
 			{"rate-limit", `{"message":"rate limit reached"}`, "", false, true},
 			{"cooldown", `{"message":"model cooldown"}`, "", false, true},
-			{"authentication", `{"type":"authentication_error","message":"rate limit; raw-private-diagnostic; api-secret; Bearer header-secret"}`, "管理员密钥", false, false},
+			{"authentication", `{"type":"authentication_error","message":"rate limit; raw-private-diagnostic; api-secret; Bearer header-secret; custom-secret; prefixed-secret; 1"}`, "管理员密钥", false, false},
 			{"billing", `{"message":"quota exceeded; rate limit; raw-private-diagnostic"}`, "余额不足", false, false},
 			{"model", `{"code":"model_not_found","message":"cooldown; raw-private-diagnostic"}`, "模型未开放或不存在", false, false},
 			{"unknown", `{"message":"invalid schema; raw-private-diagnostic"}`, "", false, false},
@@ -90,7 +90,11 @@ func TestInBandProviderErrorsUseSharedClassification(t *testing.T) {
 					}
 				}))
 				defer endpoint.Close()
-				request := Request{URL: endpoint.URL, Model: "m", ModelAuthMode: "fixed_key", APIKey: "api-secret", Headers: map[string]string{"Authorization": "Bearer header-secret"}}
+				request := Request{URL: endpoint.URL, Model: "m", ModelAuthMode: "fixed_key", APIKey: "api-secret", Headers: map[string]string{
+					"Authorization": "Bearer header-secret", "api-key": "custom-secret",
+					"X-Custom-Auth": "Token prefixed-secret",
+					"X-Short":       "1", "X-Common": "authentication_error", "X-Retry": "rate limit",
+				}}
 				if wire == "nonstream" {
 					request.ExtraBody = map[string]any{"stream": false}
 				}
@@ -109,8 +113,10 @@ func TestInBandProviderErrorsUseSharedClassification(t *testing.T) {
 				if err == nil || calls.Load() != 1 || resets != 0 || errors.Is(err, ErrContextLengthExceeded) != tc.overflow || errors.Is(err, ErrImageInputUnsupported) {
 					t.Fatalf("classification: calls=%d resets=%d err=%v", calls.Load(), resets, err)
 				}
-				if strings.Contains(err.Error(), "api-secret") || strings.Contains(err.Error(), "header-secret") {
-					t.Fatalf("credentials reached provider error: %v", err)
+				for _, secret := range []string{"api-secret", "header-secret", "custom-secret", "prefixed-secret", "1", "authentication_error", "rate limit"} {
+					if strings.Contains(err.Error(), secret) {
+						t.Fatalf("credentials reached provider error: %v", err)
+					}
 				}
 				guidance := SafeProviderErrorMessage(err)
 				if !strings.Contains(guidance, tc.guidance) || tc.guidance == "" && guidance != "" || strings.Contains(guidance, "raw-private-diagnostic") {

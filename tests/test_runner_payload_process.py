@@ -114,8 +114,12 @@ async def test_runner_attempts_are_readable_in_debug_and_metrics(tmp_path, monke
             assert image.content == variant.read_bytes()
         encoded = json.dumps(details)
         assert "provider-secret" not in encoded and "data:image/" not in encoded
+        assert "custom-token-marker" not in encoded
+        assert "prefixed-token-marker" not in encoded
         assert "Authorization" not in encoded
         assert "provider-secret" not in str(metrics)
+        assert "custom-token-marker" not in str(metrics)
+        assert "prefixed-token-marker" not in str(metrics)
         assert all(item["cached_tokens"] == 3 for item in metrics if item["error"] is None)
         now = datetime.now(timezone.utc)
         stats = store.query_cache_stats(start=(now - timedelta(days=1)).isoformat(), end=(now + timedelta(days=1)).isoformat(), interval="1h", source="ui")

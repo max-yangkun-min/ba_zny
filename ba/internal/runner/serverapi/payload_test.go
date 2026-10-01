@@ -132,7 +132,7 @@ func TestPayloadObservationNeverSendsCredentialHeadersOrSecretURL(t *testing.T) 
 	}))
 	defer reporting.Close()
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "provider-secret header-secret URL-user URL-password query-secret fragment-secret", 400)
+		http.Error(w, "provider-secret header-secret custom-token-marker prefixed-token-marker URL-user URL-password query-secret fragment-secret", 400)
 	}))
 	defer provider.Close()
 	api, err := New(reporting.URL, make([]byte, 32))
@@ -144,14 +144,14 @@ func TestPayloadObservationNeverSendsCredentialHeadersOrSecretURL(t *testing.T) 
 	ctx := llm.WithCallIdentity(context.Background(), llm.CallIdentity{SessionID: "s1", UserID: "u", RunID: "run", LoopName: "root", Source: "sdk"})
 	ctx = WithRegistryToken(ctx, "s1", "registry-secret")
 	endpoint := strings.Replace(provider.URL, "http://", "http://URL-user:URL-password@", 1) + "?token=query-secret#fragment-secret"
-	_, err = model.Complete(ctx, llm.Request{URL: endpoint, Model: "m", APIKey: "provider-secret", Headers: map[string]string{"Authorization": "Bearer header-secret"}}, nil)
+	_, err = model.Complete(ctx, llm.Request{URL: endpoint, Model: "m", APIKey: "provider-secret", Headers: map[string]string{"Authorization": "Bearer header-secret", "api-key": "custom-token-marker", "X-Custom-Auth": "Token prefixed-token-marker"}}, nil)
 	if err == nil {
 		t.Fatal("expected provider failure")
 	}
 	mu.Lock()
 	defer mu.Unlock()
 	raw, _ := json.Marshal(received)
-	for _, secret := range []string{"provider-secret", "header-secret", "URL-user", "URL-password", "query-secret", "fragment-secret", "registry-secret", "Authorization", "registry_token"} {
+	for _, secret := range []string{"provider-secret", "header-secret", "custom-token-marker", "prefixed-token-marker", "URL-user", "URL-password", "query-secret", "fragment-secret", "registry-secret", "Authorization", "registry_token"} {
 		if strings.Contains(string(raw), secret) {
 			t.Fatalf("observation leaked %s", secret)
 		}
