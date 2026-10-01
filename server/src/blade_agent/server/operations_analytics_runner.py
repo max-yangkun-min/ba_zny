@@ -103,10 +103,11 @@ class OperationsAnalyticsRunner:
         runtime = self.engine._execution_runtime
         manager = self.engine._session_manager
         registered = False
+        provider = None
         def prepare(batch_started_at: datetime) -> tuple[dict[str, Any], str]:
             # Keep SQL, filesystem and the synchronous runner history facade
             # together off-loop. Cancellation waits for this unit before cleanup.
-            nonlocal registered
+            nonlocal registered, provider
             _reset_output_dir(output)
             provider = self.engine.create_temporary_sandbox_provider(output, session_id)
             runtime.register_sandbox_provider(session_id, provider)
@@ -223,14 +224,21 @@ class OperationsAnalyticsRunner:
 
             async def cleanup() -> None:
                 if registered:
+                    assert provider is not None
                     runtime.clear_sandbox_provider(session_id)
                     try:
                         await runtime.drop_session_async(session_id)
                     finally:
                         try:
-                            await asyncio.to_thread(manager.delete_session, session_id)
+                            # The callback worker may own the only cached runtime.
+                            # The original provider also discovers its exact batch
+                            # container before releasing the prepared files.
+                            await provider.stop()
                         finally:
-                            await asyncio.to_thread(shutil.rmtree, output, ignore_errors=True)
+                            try:
+                                await asyncio.to_thread(manager.delete_session, session_id)
+                            finally:
+                                await asyncio.to_thread(shutil.rmtree, output, ignore_errors=True)
 
             try:
                 try:

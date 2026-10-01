@@ -83,6 +83,7 @@ from .docker_runtime import (
     load_current_container_mounts,
     resolve_container_user,
     resolve_mount_source,
+    resolve_host_bind_path,
     safe_resolve_dir,
 )
 from .local import DEFAULT_MAX_PIPE_CAPTURE_BYTES
@@ -526,7 +527,19 @@ class DockerSandboxProvider(
         先逐个删除容器，删除成功后才从状态中移除。
         删除失败的容器保留在 _containers 中，由 reap_orphans 兜底。
         """
+        import docker.errors
+
         try:
+            if not self._is_persistent:
+                # A different HTTP worker may have created this batch's sandbox.
+                client = await _to_thread(self._get_client)
+                containers = await _to_thread(client.containers.list, all=True, filters={"label": [
+                    f"{LABEL_SESSION}={self._session_id}", f"{LABEL_PERSISTENT}=false",
+                ]})
+                for container in containers:
+                    sandbox_type = str((container.labels or {}).get(LABEL_TYPE) or "")
+                    await _to_thread(self._validate_temporary_container, container, sandbox_type)
+                    self._containers[sandbox_type] = container
             for sandbox_type in list(self._containers):
                 container = self._containers[sandbox_type]
                 try:
@@ -539,7 +552,10 @@ class DockerSandboxProvider(
                         self._container_locks.pop(sandbox_type, None)
                         self._image_digests.pop(sandbox_type, None)
                         continue
-                    await _to_thread(container.remove, force=True)
+                    try:
+                        await _to_thread(container.remove, force=True)
+                    except docker.errors.NotFound:
+                        pass  # Another cleanup worker already removed this exact container.
                     logger.info(
                         "已停止容器: id=%s, session=%s, type=%s",
                         container.short_id,
@@ -569,6 +585,29 @@ class DockerSandboxProvider(
     async def disconnect(self) -> None:
         """Release provider resources without closing the process-shared client."""
         await self._close_daemon_clients()
+
+    def _validate_temporary_container(self, container: Any, sandbox_type: str) -> None:
+        """Never adopt or remove another runtime under a matching Docker name."""
+        labels = container.labels or {}
+        if (container.name != self._build_container_name(sandbox_type)
+                or labels.get(LABEL_SESSION) != self._session_id
+                or labels.get(LABEL_PERSISTENT) != "false"
+                or labels.get(LABEL_TYPE) != sandbox_type):
+            raise SandboxCreateError("临时分析沙盒身份不匹配")
+        if self._user_home_host_path is not None:
+            expected = {CONTAINER_HOME: str(resolve_host_bind_path(
+                self._user_home_host_path, self._get_client(), "user_home_host_path",
+            ))}
+        else:
+            root = resolve_host_bind_path(self._root, self._get_client(), "workspace")
+            expected = {
+                str(Path(self.CONTAINER_SESSION_DIR).parent): str(root.parent),
+                CONTAINER_HOME: str(root / ".root"),
+            }
+        mounts = {item.get("Destination"): item for item in container.attrs.get("Mounts", [])}
+        if any(mounts.get(path, {}).get("Source") != source
+               or mounts.get(path, {}).get("RW") is not True for path, source in expected.items()):
+            raise SandboxCreateError("临时分析沙盒工作区挂载不匹配")
 
     # ------------------------------------------------------------------
     # 容器生命周期
@@ -693,6 +732,8 @@ class DockerSandboxProvider(
             container_was_running = False
             try:
                 container = await _to_thread(client.containers.get, name)
+                if not self._is_persistent:
+                    await _to_thread(self._validate_temporary_container, container, sandbox_type)
                 container_was_running = container.status == "running"
                 # Keep the historical module-level predicate as the first gate:
                 # embedders and tests monkeypatch it to disable mount validation.
@@ -1091,7 +1132,10 @@ class DockerSandboxProvider(
             except SandboxCreateError as exc:
                 cause = exc.__cause__
                 if isinstance(cause, docker.errors.APIError) and "Conflict" in str(cause):
-                    return await _to_thread(client.containers.get, name), False
+                    container = await _to_thread(client.containers.get, name)
+                    if not self._is_persistent:
+                        await _to_thread(self._validate_temporary_container, container, sandbox_type)
+                    return container, False
                 raise
 
     async def _install_sandbox_cli_assets(

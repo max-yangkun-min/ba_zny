@@ -66,6 +66,9 @@ class _Store:
 class _Provider:
     CONTAINER_SESSION_DIR = "/root/智能助手工作空间/ops"
 
+    async def stop(self) -> None:
+        self.stopped = True
+
 
 class _Runtime:
     def __init__(self) -> None:
@@ -149,6 +152,7 @@ async def test_runner_cleans_ephemeral_sandbox_and_uses_workspace_mount(tmp_path
     await runner("batch-1", "owner")
 
     assert engine._execution_runtime.dropped is True
+    assert engine._execution_runtime.provider.stopped is True
     assert engine._session_manager.workspace_path == str(engine.created_root)
     assert engine.created_root is not None and not engine.created_root.exists()
     assert store.raw == "批次: {}\n"

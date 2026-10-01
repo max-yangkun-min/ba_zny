@@ -71,10 +71,7 @@ class DockerFileDaemonMixin:
         async with (persistent_container_lock(self._user_id),
                     user_port_lifecycle_lock(self._port_lock_root, self._user_id)):
             client = await _to_thread(self._get_client)
-            cached = self._containers.get("default")
-            identity = self._build_container_name("default") if self._is_persistent else (cached.id if cached else "")
-            if not identity:
-                raise SandboxDaemonError("sandbox execution binding is not prepared")
+            identity = self._build_container_name("default")
             try:
                 container = await _to_thread(client.containers.get, identity)
                 await _to_thread(container.reload)
@@ -82,6 +79,12 @@ class DockerFileDaemonMixin:
                 raise SandboxDaemonError("sandbox execution container is unavailable") from error
             if container.status != "running":
                 raise SandboxDaemonError("sandbox execution container is not running")
+            if not self._is_persistent:
+                from .docker import SandboxCreateError
+                try:
+                    await _to_thread(self._validate_temporary_container, container, "default")
+                except SandboxCreateError as error:
+                    raise SandboxDaemonError(str(error)) from error
             await self._ping_runner_daemon(container)
             return self._runner_binding(container)
 

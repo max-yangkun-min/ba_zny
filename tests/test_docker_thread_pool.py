@@ -117,6 +117,7 @@ _NON_DOCKER_TARGETS = {
     # 就是一次 Docker 往返，归 Docker 池。
     "get_process_docker_client": "docker",
     "self._get_client": "docker",
+    "self._validate_temporary_container": "docker",  # inspects server mounts to resolve bind sources
     "read_persistent_container_version": "docker",  # inspects the user's container
     "resolve_newest_local_sandbox_image": "docker",
     "self._cache_image_digest": "docker",

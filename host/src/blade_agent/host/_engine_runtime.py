@@ -660,6 +660,12 @@ class EngineRuntimeMixin:
         if daemon_provider is not None:
             return daemon_provider
 
+        from .operations_analytics.runtime import temporary_workspace
+
+        temporary_root = temporary_workspace(self._session_manager, session_id, session)
+        if temporary_root is not None:
+            return self.create_temporary_sandbox_provider(temporary_root, session_id)
+
         sandbox_ports = (
             [
                 (int(port["host_port"]), int(port["container_port"]))
