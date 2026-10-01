@@ -73,7 +73,7 @@ func TestProviderDetailsReplayAfterToolAndHistoryReload(t *testing.T) {
 		if !reflect.DeepEqual(message["_reasoning_details"], want) {
 			t.Fatalf("history=%#v", message)
 		}
-		replay, err := prepareConversation("system", []any{modelMessage(message)}, policy, workspace, "s1", map[string]string{})
+		replay, err := prepareConversation("system", []any{modelMessage(message)}, policy, "", workspace, "s1", map[string]string{})
 		if err != nil {
 			t.Fatal(err)
 		}

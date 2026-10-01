@@ -253,7 +253,7 @@ func (e *Engine) continueChild(ctx context.Context, handle *runner.RunHandle, to
 	imageCache := map[string]string{}
 	for turn := startTurn; turn < frozen.MaxTurns; turn++ {
 		conversation, err := prepareConversation(frozen.SystemPrompt, messages, frozen.Provider,
-			e.Workspace, frozen.SessionID, imageCache)
+			credential.LLMAPIBase, e.Workspace, frozen.SessionID, imageCache)
 		if err != nil {
 			return ToolResult{Output: "子智能体消息准备失败", IsError: true}
 		}

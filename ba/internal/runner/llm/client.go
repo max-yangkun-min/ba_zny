@@ -69,22 +69,23 @@ type DeltaEvent struct {
 }
 
 type Request struct {
-	URL                string
-	APIKey             string
-	Model              string
-	Messages           []any
-	Tools              []any
-	Headers            map[string]string
-	ExtraBody          map[string]any
-	MaxTokens          *int
-	MaxTokensField     string
-	ToolChoice         string
-	Temperature        *float64
-	TopP               *float64
-	ThinkingParams     map[string]any
-	ReasoningFallbacks []ReasoningFallback
-	PayloadImageRefs   map[string]string
-	StreamUsage        bool
+	VisionOverrideEpoch string
+	URL                 string
+	APIKey              string
+	Model               string
+	Messages            []any
+	Tools               []any
+	Headers             map[string]string
+	ExtraBody           map[string]any
+	MaxTokens           *int
+	MaxTokensField      string
+	ToolChoice          string
+	Temperature         *float64
+	TopP                *float64
+	ThinkingParams      map[string]any
+	ReasoningFallbacks  []ReasoningFallback
+	PayloadImageRefs    map[string]string
+	StreamUsage         bool
 	// RequestTimeout applies separately to each attempt. Zero defaults to 300s.
 	RequestTimeout time.Duration
 	// TLS verification is disabled only by an explicit false.
@@ -410,7 +411,11 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 	if response.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
 		message := strings.TrimSpace(string(body))
-		if response.StatusCode == http.StatusBadRequest && contextOverflowResponse(message) {
+		if imageInputUnsupportedResponse(response.StatusCode, message) {
+			markModelTextOnly(req.URL, req.Model, req.VisionOverrideEpoch)
+			return Message{}, ErrImageInputUnsupported
+		}
+		if contextOverflowResponse(response.StatusCode, message) {
 			return Message{}, fmt.Errorf("%w: %s", ErrContextLengthExceeded, message)
 		}
 		return Message{}, &providerHTTPError{status: response.StatusCode, message: message}
@@ -502,7 +507,7 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 	return message, errIncompleteStream
 }
 
-func contextOverflowResponse(body string) bool {
+func contextOverflowResponse(status int, body string) bool {
 	var value struct {
 		Error struct {
 			Code    string `json:"code"`
@@ -511,8 +516,12 @@ func contextOverflowResponse(body string) bool {
 		} `json:"error"`
 	}
 	_ = json.Unmarshal([]byte(body), &value)
-	if strings.EqualFold(value.Error.Code, "context_length_exceeded") {
+	if strings.EqualFold(value.Error.Code, "context_length_exceeded") &&
+		(status == http.StatusBadRequest || strings.EqualFold(value.Error.Type, "invalid_request_error")) {
 		return true
+	}
+	if status != http.StatusBadRequest {
+		return false
 	}
 	message := strings.ToLower(value.Error.Message)
 	if message == "" {

@@ -20,7 +20,7 @@ func TestProviderPolicyWireAndRequest(t *testing.T) {
 	if request.RequestTimeout != 42500*time.Millisecond || request.VerifyTLS == nil || *request.VerifyTLS || !request.StreamUsage || request.Model != "m" || request.URL != "endpoint" || request.APIKey != "secret" || len(request.Messages) != 1 {
 		t.Fatalf("request=%+v", request)
 	}
-	options := provider.MessageOptions()
+	options := provider.MessageOptions("")
 	if !options.ReplayReasoning || !options.ReplayReasoningDetails || options.ToolResultImageMode != "inline" {
 		t.Fatalf("options=%+v", options)
 	}

@@ -9,6 +9,7 @@ import (
 // and conversation inputs remain request-local and are never part of policy.
 func (p Provider) Request(request llm.Request) llm.Request {
 	request.Model = p.Model
+	request.VisionOverrideEpoch = p.VisionOverrideEpoch
 	request.MaxTokens, request.Temperature, request.TopP = p.MaxTokens, p.Temperature, p.TopP
 	request.MaxTokensField, request.ToolChoice = p.MaxTokensField, p.ToolChoice
 	request.ThinkingParams, request.StreamUsage = p.ThinkingParams, p.SupportsStreamUsage
@@ -18,9 +19,9 @@ func (p Provider) Request(request llm.Request) llm.Request {
 	return request
 }
 
-func (p Provider) MessageOptions() llm.MessageOptions {
+func (p Provider) MessageOptions(apiBase string) llm.MessageOptions {
 	return llm.MessageOptions{ReplayReasoning: p.RequiresReasoningReplay,
 		ReplayReasoningDetails: p.ReplayReasoningDetails,
 		ToolResultImageMode:    p.ToolResultImageMode,
-		ReasoningContent:       p.ReplayAssistantReasoningContent, SupportsVision: p.SupportsVision}
+		ReasoningContent:       p.ReplayAssistantReasoningContent, SupportsVision: p.SupportsVision && llm.ModelSupportsImageInput(apiBase, p.Model, p.VisionOverrideEpoch)}
 }

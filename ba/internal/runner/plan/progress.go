@@ -113,7 +113,7 @@ func Review(ctx context.Context, files Files, model Model, spec serverapi.RunSpe
 		messages = append(messages, map[string]any{"role": "user", "content": "根据以上对话进展，判断 plan 中哪些 step 的状态发生了变化。"})
 	}
 	// Plan review uses text evidence; never forward session media URLs.
-	options := provider.MessageOptions()
+	options := provider.MessageOptions(credential.PlanLLMAPIBase)
 	options.SupportsVision = false
 	providerMessages, err := llm.NormalizeMessages(messages, options)
 	if err != nil {

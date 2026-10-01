@@ -37,9 +37,10 @@ from blade_agent.core.runtime.types import ToolCallContext, ToolSpec, LLMRequest
 from blade_agent.host.resources.limits import LIMITS
 from blade_agent.host.resources.runtime import _drain
 from blade_agent.host.resources.workflow import HARNESS_FILENAME, HARNESS_SOURCE, discover_workflows, read_flow_inputs
-from blade_agent.host.llm.client import _reasoning_decision, _resolve_dialect_for
+from blade_agent.host.llm.client import _profile_supports_image_input_fast, _reasoning_decision, _resolve_dialect_for
 from blade_agent.host.llm.compat import REASONING_LEVELS, OpenAICompat, ReasoningLevel, normalize_reasoning_level
 from blade_agent.host.llm.config import USER_ID_HEADER, LLMProfile
+from blade_agent.host.llm.model_capabilities import get_model_vision_override_epoch
 from blade_agent.host.orchestrator.multimodal_policy import build_multimodal_policy
 from blade_agent.server import deps, service_auth
 from blade_agent.server import runner_validators
@@ -281,7 +282,8 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
 
 def _runner_provider(profile: LLMProfile) -> dict[str, Any]:
     """Freeze one provider policy for root, child, plan and compaction requests."""
-    compat = _resolve_dialect_for(profile, supports_vision=profile.supports_vision).compat
+    supports_vision = _profile_supports_image_input_fast(profile)
+    compat = _resolve_dialect_for(profile, supports_vision=supports_vision).compat
     decision = _reasoning_decision(profile, compat)
     if decision.wire_value is not None:
         thinking_extra, thinking_kwargs = compat.build_thinking_params(
@@ -310,7 +312,8 @@ def _runner_provider(profile: LLMProfile) -> dict[str, Any]:
         "request_timeout_seconds": profile.request_timeout_seconds,
         "verify_tls": ssl_verify not in {"false", "0", "no", "off"},
         "context_window": profile.context_window,
-        "supports_vision": profile.supports_vision,
+        "supports_vision": supports_vision,
+        "vision_override_epoch": get_model_vision_override_epoch(profile.api_base, profile.model),
         "supports_stream_usage": compat.supports_stream_usage,
         "tool_result_image_mode": profile.tool_result_image_mode,
         "max_tokens": profile.max_tokens,

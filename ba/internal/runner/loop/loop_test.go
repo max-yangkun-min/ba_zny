@@ -1031,7 +1031,7 @@ func TestModelImagesRejectCrossSessionAsset(t *testing.T) {
 	message := map[string]any{"role": "user", "content": []any{map[string]any{
 		"type": "image_url", "image_url": map[string]any{"url": "/api/sessions/other/media/" + strings.Repeat("a", 64)},
 	}}}
-	if _, err := prepareConversation("system", []any{message}, serverapi.Provider{SupportsVision: true}, t.TempDir(), "s1", map[string]string{}); err == nil {
+	if _, err := prepareConversation("system", []any{message}, serverapi.Provider{SupportsVision: true}, "", t.TempDir(), "s1", map[string]string{}); err == nil {
 		t.Fatal("runner accepted an image reference from another session")
 	}
 }
@@ -1040,7 +1040,7 @@ func TestReasoningReplayKeepsHistoryForLaterSteps(t *testing.T) {
 	original := map[string]any{"role": "assistant", "content": "", "tool_calls": []any{map[string]any{"id": "call-1"}}, "_reasoning": "check first"}
 	provider := serverapi.Provider{RequiresReasoningReplay: true, ReplayAssistantReasoningContent: true}
 	for i := 0; i < 2; i++ {
-		conversation, err := prepareConversation("system", []any{original}, provider, t.TempDir(), "s1", map[string]string{})
+		conversation, err := prepareConversation("system", []any{original}, provider, "", t.TempDir(), "s1", map[string]string{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1049,7 +1049,7 @@ func TestReasoningReplayKeepsHistoryForLaterSteps(t *testing.T) {
 			t.Fatalf("step %d: prepared=%#v original=%#v", i, prepared, original)
 		}
 	}
-	conversation, err := prepareConversation("system", []any{map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"id": "call-2"}}}}, provider, t.TempDir(), "s1", map[string]string{})
+	conversation, err := prepareConversation("system", []any{map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"id": "call-2"}}}}, provider, "", t.TempDir(), "s1", map[string]string{})
 	if err != nil {
 		t.Fatal(err)
 	}

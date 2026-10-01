@@ -78,3 +78,16 @@ Python 接收后在线程解析 JSON、验证所属用户并构造记录，仅�
 - TLS 默认/true拒绝本地自签，显式false成功，连接复用与并发策略隔离
 - 每attempt deadline、默认300s、父取消、真实SSE body中断后重试、503/timeout/空完成共享有限budget、失败attempt内容/details/tool不串流
 - Python RunSpec 不包含credentials，环境timeout及SSL配置矩阵
+
+## Provider 拒图与上下文错误分类
+
+沿用 Python 两条已存在的控制信号，不按 HTTP 状态粗略合并：
+
+- 400 的结构化 `context_length_exceeded` 或旧 message 启发式，以及任意状态下同时包含 `invalid_request_error` + `context_length_exceeded` 的结构化错误，进入既有强制压缩与同 step 重试。非 400 的普通文字/孤立 code 不触发压缩。
+- 只有 400/404 的旧「不支持 image input」文字将 endpoint/model 标记为 text-only，并立即结束当前请求；不盲重发同一图片 payload。下一次 root/child 消息规范化先应用该结论，再决定是否读取历史图片，历史及原图保持原样。
+
+Python 现有 override clear 函数同时旋转非敏感 `vision_override_epoch`，稳定读取与 mark 不旋转；RunSpec 仅冻结 token，不包含 endpoint、凭据或 provider 正文。Go 负面观察按规范化 endpoint/model/token 隔离，跨同一进程内的 run/client 生效；同一 frozen root/child 共用结论。管理员配置重载和目录正向跃迁沿原有 clear 路径产生新 token，新 run 可重新发送图片，旧 run 的 snapshot 不被修改。Python worker 各有稳定 token，故与原有进程内 cache 一样不跨 Python worker 强制传播；反复读同一 worker 不会丢失降级。
+
+Go 使用最多 256 条 FIFO 负面观察，限制长期运行和多次 reset 的内存；淘汰只使较旧模型重新尝试，不修改持久配置。没有新增网络 callback、缓存服务、持久能力注册表或重试层。已知 DeepSeek-v4 文本模型继续复用 Python 原有 fast guard 编译 policy。
+
+验证：实际 HTTP → Engine 的 413 结构化错误在旧代码只有一次失败请求，修复后恰好 chat→summary→compacted chat；非 400 文字/孤立 code 不压缩。root/child 的 400/404 拒图在旧分类 overlay 下失败，修复后当次不重发，下个 run/client 去掉历史图片，模型/endpoint/token 隔离且 reset 恢复，持久图片仍保留。Python 测试覆盖稳定读取、mark 不旋转、全局/单模型 clear、无本地负面观察时 clear 仍旋转、DeepSeek guard 和 policy 无凭据。

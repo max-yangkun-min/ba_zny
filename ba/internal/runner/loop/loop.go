@@ -1203,7 +1203,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		if err != nil {
 			return err
 		}
-		conversation, err := prepareConversation(prompt, messages, spec.Provider, e.Workspace, lookup.SessionID, imageCache)
+		conversation, err := prepareConversation(prompt, messages, spec.Provider, credentials.LLMAPIBase, e.Workspace, lookup.SessionID, imageCache)
 		if err != nil {
 			return err
 		}
@@ -1241,7 +1241,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 				if err = rehydrateAfterCompaction(compactTip); err != nil {
 					return err
 				}
-				retry, prepareErr := prepareConversation(prompt, messages, spec.Provider, e.Workspace, lookup.SessionID, imageCache)
+				retry, prepareErr := prepareConversation(prompt, messages, spec.Provider, credentials.LLMAPIBase, e.Workspace, lookup.SessionID, imageCache)
 				if prepareErr != nil {
 					return prepareErr
 				}
@@ -1706,11 +1706,11 @@ func modelMessage(message map[string]any) map[string]any {
 // prepareConversation supplies the session-owned image resolver to the shared
 // provider message boundary. Root and child requests use the same conversion.
 func prepareConversation(prompt string, messages []any, provider serverapi.Provider,
-	workspace, sessionID string, imageCache map[string]string) ([]any, error) {
+	apiBase, workspace, sessionID string, imageCache map[string]string) ([]any, error) {
 	input := make([]any, 0, len(messages)+1)
 	input = append(input, map[string]any{"role": "system", "content": prompt})
 	input = append(input, messages...)
-	options := provider.MessageOptions()
+	options := provider.MessageOptions(apiBase)
 	options.ResolveImageURL = func(url string) (string, error) {
 		if !strings.HasPrefix(url, "/api/sessions/") {
 			return url, nil
