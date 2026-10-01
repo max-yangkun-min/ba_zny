@@ -26,6 +26,8 @@ class _SocketRelay:
         self.client_emits: list[tuple[str, dict[str, Any]]] = []
         self.event_format: str | None = None
         self._main_room = session_id
+        self.chat_run_id = "contract-run-1"
+        self.chat_sent = asyncio.Event()
 
     def on(self, event: str, handler: Callable[[Any], None]) -> None:
         self.handlers[event] = handler
@@ -41,12 +43,21 @@ class _SocketRelay:
         event: str,
         payload: dict[str, Any],
         room: str | None = None,
+        callback: Callable[[dict[str, Any]], None] | None = None,
         **_kwargs: Any,
     ) -> None:
         if room is None:
             self.client_emits.append((event, payload))
             if event == "session:subscribe":
                 self.event_format = payload.get("event_format")
+                if callback is not None:
+                    callback({"ok": True})
+            elif event == "chat:send":
+                # Native and runner chat sends both return the server-owned
+                # run ID. The bridge's terminal event must carry that same ID.
+                if callback is not None:
+                    callback({"status": "accepted", "chat_run_id": self.chat_run_id})
+                self.chat_sent.set()
             return
         if room == self._main_room:
             handler = self.handlers.get(event)
@@ -69,14 +80,16 @@ async def test_server_raw_events_match_python_sdk_contract() -> None:
             kinds.append(event.kind)
 
     task = asyncio.create_task(collect())
-    await asyncio.sleep(0)
+    await asyncio.wait_for(relay.chat_sent.wait(), timeout=1)
     assert relay.event_format == "raw"
 
     bridge = SocketBridge(relay, "session-1")
     bridge.on_event(Event(type="loop:turn", session_id="session-1", payload={}))
     bridge.on_event(Event(type="llm:response:done", session_id="session-1", payload={}))
     bridge.on_event(
-        Event(type="chat:end", session_id="session-1", payload={"status": "completed"})
+        Event(type="chat:end", session_id="session-1", payload={
+            "status": "completed", "chat_run_id": relay.chat_run_id,
+        })
     )
     await task
 
