@@ -448,12 +448,20 @@ func (d *Dispatcher) write(ctx context.Context, callID string, args map[string]a
 			return toolError(err.Error())
 		}
 	}
-	if err := d.writeBytes(ctx, path, []byte(content)); err != nil {
+	feedback, err := d.skillFileFeedback(path, content)
+	if err != nil {
+		return toolError(err.Error())
+	}
+	if err := d.execution.WriteFile(ctx, d.resolvePath(path), []byte(content), d.writeFileTags(args["tags"])...); err != nil {
 		return environmentError(err)
 	}
-	return loop.ToolResult{Output: "已写入文件: " + path, Metadata: map[string]any{
-		"path": d.resolvePath(path), "chars_written": len([]rune(content)), "workspace_changed": true,
-	}}
+	output := "已写入文件: " + path
+	if feedback != "" {
+		output += "\n\n" + feedback
+	}
+	metadata := d.fileChangeMetadata(path)
+	metadata["chars_written"] = len([]rune(content))
+	return loop.ToolResult{Output: output, Metadata: metadata}
 }
 
 func (d *Dispatcher) ls(ctx context.Context, callID string, args map[string]any) loop.ToolResult {
@@ -578,12 +586,20 @@ func (d *Dispatcher) edit(ctx context.Context, callID string, args map[string]an
 			return toolError(err.Error() + "\n已回滚本次编辑。")
 		}
 	}
+	feedback, err := d.skillFileFeedback(path, content)
+	if err != nil {
+		return toolError(err.Error() + "\n已回滚本次编辑。")
+	}
 	if err := d.writeBytes(ctx, path, []byte(content)); err != nil {
 		return environmentError(err)
 	}
-	return loop.ToolResult{Output: "已编辑文件: " + path, Metadata: map[string]any{
-		"path": d.resolvePath(path), "checksum": checksum(content), "workspace_changed": true,
-	}}
+	output := "已编辑文件: " + path
+	if feedback != "" {
+		output += "\n\n" + feedback
+	}
+	metadata := d.fileChangeMetadata(path)
+	metadata["checksum"] = checksum(content)
+	return loop.ToolResult{Output: output, Metadata: metadata}
 }
 
 func checksum(content string) string {

@@ -38,7 +38,7 @@ func (f *fakeEnvironment) ReadFile(_ context.Context, path string, _ int) ([]byt
 	f.path = path
 	return []byte("old"), f.fileErr
 }
-func (f *fakeEnvironment) WriteFile(_ context.Context, path string, _ []byte) error {
+func (f *fakeEnvironment) WriteFile(_ context.Context, path string, _ []byte, _ ...string) error {
 	f.path = path
 	return f.fileErr
 }

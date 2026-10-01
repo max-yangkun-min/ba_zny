@@ -27,7 +27,7 @@ func (e *backgroundExecution) Execute(_ context.Context, command execution.Comma
 func (*backgroundExecution) ReadFile(context.Context, string, int) ([]byte, error) {
 	return nil, nil
 }
-func (*backgroundExecution) WriteFile(context.Context, string, []byte) error { return nil }
+func (*backgroundExecution) WriteFile(context.Context, string, []byte, ...string) error { return nil }
 func (*backgroundExecution) List(context.Context, string) ([]execution.FileEntry, error) {
 	return nil, nil
 }

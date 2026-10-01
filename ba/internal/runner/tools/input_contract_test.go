@@ -27,7 +27,7 @@ func (e *inputExecution) ReadFile(_ context.Context, name string, _ int) ([]byte
 	e.paths = append(e.paths, name)
 	return []byte("old"), nil
 }
-func (e *inputExecution) WriteFile(_ context.Context, name string, _ []byte) error {
+func (e *inputExecution) WriteFile(_ context.Context, name string, _ []byte, _ ...string) error {
 	e.paths = append(e.paths, name)
 	return nil
 }

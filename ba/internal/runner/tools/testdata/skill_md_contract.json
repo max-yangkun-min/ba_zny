@@ -1,0 +1,722 @@
+[
+  {
+    "name": "valid_minimal",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "valid_crlf",
+    "content": "---\r\nname: sample_skill\r\ndescription: A useful skill\r\n---\r\n\r\n## 何时使用\r\n\r\nWhen requested.\r\n\r\n## 执行流程\r\n\r\n```mermaid\r\nflowchart TD\r\nA[开始] --> B[完成]\r\n```\r\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "valid_no_final_newline",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "frontmatter_empty_file",
+    "content": "",
+    "error": "SKILL.md 缺少 YAML frontmatter。"
+  },
+  {
+    "name": "frontmatter_missing",
+    "content": "## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md 缺少 YAML frontmatter。"
+  },
+  {
+    "name": "frontmatter_leading_blank",
+    "content": "\n---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md 缺少 YAML frontmatter。"
+  },
+  {
+    "name": "frontmatter_leading_bom",
+    "content": "﻿---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md 缺少 YAML frontmatter。"
+  },
+  {
+    "name": "frontmatter_delimiter_comment",
+    "content": "--- # frontmatter\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md 缺少 YAML frontmatter。"
+  },
+  {
+    "name": "frontmatter_whitespace_delimiters",
+    "content": " \t--- \t\nname: sample_skill\ndescription: A useful skill\n \t--- \t\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "frontmatter_missing_end",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md 的 YAML frontmatter 未正确结束。"
+  },
+  {
+    "name": "frontmatter_end_comment",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n--- # end\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md 的 YAML frontmatter 未正确结束。"
+  },
+  {
+    "name": "frontmatter_yaml_syntax",
+    "content": "---\nname: [unterminated\ndescription: useful\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md 的 YAML frontmatter 不合法："
+  },
+  {
+    "name": "frontmatter_yaml_bad_quotes",
+    "content": "---\nname: sample\ndescription: \"reply \"meow\"\"\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md 的 YAML frontmatter 不合法："
+  },
+  {
+    "name": "frontmatter_yaml_unknown_alias",
+    "content": "---\nname: *missing\ndescription: useful\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md 的 YAML frontmatter 不合法："
+  },
+  {
+    "name": "frontmatter_yaml_unknown_tag",
+    "content": "---\nname: !custom sample\ndescription: useful\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md 的 YAML frontmatter 不合法："
+  },
+  {
+    "name": "frontmatter_nonmapping_empty",
+    "content": "---\n\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md 的 YAML frontmatter 必须是对象。"
+  },
+  {
+    "name": "frontmatter_nonmapping_null",
+    "content": "---\nnull\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md 的 YAML frontmatter 必须是对象。"
+  },
+  {
+    "name": "frontmatter_nonmapping_scalar",
+    "content": "---\nsample\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md 的 YAML frontmatter 必须是对象。"
+  },
+  {
+    "name": "frontmatter_nonmapping_sequence",
+    "content": "---\n[name, description]\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md 的 YAML frontmatter 必须是对象。"
+  },
+  {
+    "name": "frontmatter_empty_mapping",
+    "content": "---\n{}\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 name 必须是非空字符串。"
+  },
+  {
+    "name": "frontmatter_flow_mapping",
+    "content": "---\n{name: sample_skill, description: useful}\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "frontmatter_comments_extra_fields",
+    "content": "---\n# comment\nname: sample_skill\ndescription: A useful skill\nversion: 1\nenabled: true\ntags: [a, b]\nconfig: {size: 2}\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "frontmatter_yaml_document_end",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n...\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "frontmatter_aliases",
+    "content": "---\nname: &label sample_skill\ndescription: *label\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "frontmatter_merge_mapping",
+    "content": "---\ndefaults: &defaults\n  name: sample_skill\n  description: useful\n<<: *defaults\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "frontmatter_duplicate_name_last_wins",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\nname: final_name\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 final_name\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "frontmatter_duplicate_name_last_invalid",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\nname: null\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 name 必须是非空字符串。"
+  },
+  {
+    "name": "name_missing",
+    "content": "---\ndescription: useful\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 name 必须是非空字符串。"
+  },
+  {
+    "name": "name_empty",
+    "content": "---\nname: \"\"\ndescription: useful\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 name 必须是非空字符串。"
+  },
+  {
+    "name": "name_whitespace",
+    "content": "---\nname: \" \\t \"\ndescription: useful\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 name 必须是非空字符串。"
+  },
+  {
+    "name": "name_null",
+    "content": "---\nname: null\ndescription: useful\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 name 必须是非空字符串。"
+  },
+  {
+    "name": "name_implicit_null",
+    "content": "---\nname: \ndescription: useful\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 name 必须是非空字符串。"
+  },
+  {
+    "name": "name_integer",
+    "content": "---\nname: 123\ndescription: useful\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 name 必须是非空字符串。"
+  },
+  {
+    "name": "name_float",
+    "content": "---\nname: 1.5\ndescription: useful\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 name 必须是非空字符串。"
+  },
+  {
+    "name": "name_boolean_true",
+    "content": "---\nname: true\ndescription: useful\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 name 必须是非空字符串。"
+  },
+  {
+    "name": "name_boolean_false",
+    "content": "---\nname: false\ndescription: useful\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 name 必须是非空字符串。"
+  },
+  {
+    "name": "name_yaml11_on",
+    "content": "---\nname: on\ndescription: useful\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 name 必须是非空字符串。"
+  },
+  {
+    "name": "name_yaml11_yes",
+    "content": "---\nname: yes\ndescription: useful\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 name 必须是非空字符串。"
+  },
+  {
+    "name": "name_yaml11_off",
+    "content": "---\nname: off\ndescription: useful\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 name 必须是非空字符串。"
+  },
+  {
+    "name": "name_yaml11_no",
+    "content": "---\nname: no\ndescription: useful\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 name 必须是非空字符串。"
+  },
+  {
+    "name": "name_list",
+    "content": "---\nname: [sample]\ndescription: useful\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 name 必须是非空字符串。"
+  },
+  {
+    "name": "name_mapping",
+    "content": "---\nname: {value: sample}\ndescription: useful\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 name 必须是非空字符串。"
+  },
+  {
+    "name": "name_date",
+    "content": "---\nname: 2026-10-01\ndescription: useful\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 name 必须是非空字符串。"
+  },
+  {
+    "name": "name_timestamp",
+    "content": "---\nname: 2026-10-01T01:02:03Z\ndescription: useful\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 name 必须是非空字符串。"
+  },
+  {
+    "name": "name_binary",
+    "content": "---\nname: !!binary c2FtcGxl\ndescription: useful\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 name 必须是非空字符串。"
+  },
+  {
+    "name": "name_quoted_numeric",
+    "content": "---\nname: \"123\"\ndescription: useful\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 123\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "name_quoted_on",
+    "content": "---\nname: \"on\"\ndescription: useful\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 on\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "name_quoted_yes",
+    "content": "---\nname: 'yes'\ndescription: useful\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 yes\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "name_quoted_date",
+    "content": "---\nname: \"2026-10-01\"\ndescription: useful\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 2026-10-01\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "name_quoted_timestamp",
+    "content": "---\nname: \"2026-10-01T01:02:03Z\"\ndescription: useful\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 2026-10-01T01:02:03Z\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "name_explicit_string",
+    "content": "---\nname: !!str on\ndescription: useful\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 on\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "name_folded",
+    "content": "---\nname: >-\n  a useful\n  skill\ndescription: useful\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 a useful skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "name_literal",
+    "content": "---\nname: |-\n  a useful\n  skill\ndescription: useful\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 a useful\nskill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "name_yaml11_y_is_string",
+    "content": "---\nname: y\ndescription: useful\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 y\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "description_missing",
+    "content": "---\nname: sample_skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 description 必须是非空字符串。"
+  },
+  {
+    "name": "description_empty",
+    "content": "---\ndescription: \"\"\nname: sample_skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 description 必须是非空字符串。"
+  },
+  {
+    "name": "description_whitespace",
+    "content": "---\ndescription: \" \\t \"\nname: sample_skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 description 必须是非空字符串。"
+  },
+  {
+    "name": "description_null",
+    "content": "---\ndescription: null\nname: sample_skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 description 必须是非空字符串。"
+  },
+  {
+    "name": "description_implicit_null",
+    "content": "---\ndescription: \nname: sample_skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 description 必须是非空字符串。"
+  },
+  {
+    "name": "description_integer",
+    "content": "---\ndescription: 123\nname: sample_skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 description 必须是非空字符串。"
+  },
+  {
+    "name": "description_float",
+    "content": "---\ndescription: 1.5\nname: sample_skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 description 必须是非空字符串。"
+  },
+  {
+    "name": "description_boolean_true",
+    "content": "---\ndescription: true\nname: sample_skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 description 必须是非空字符串。"
+  },
+  {
+    "name": "description_boolean_false",
+    "content": "---\ndescription: false\nname: sample_skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 description 必须是非空字符串。"
+  },
+  {
+    "name": "description_yaml11_on",
+    "content": "---\ndescription: on\nname: sample_skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 description 必须是非空字符串。"
+  },
+  {
+    "name": "description_yaml11_yes",
+    "content": "---\ndescription: yes\nname: sample_skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 description 必须是非空字符串。"
+  },
+  {
+    "name": "description_yaml11_off",
+    "content": "---\ndescription: off\nname: sample_skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 description 必须是非空字符串。"
+  },
+  {
+    "name": "description_yaml11_no",
+    "content": "---\ndescription: no\nname: sample_skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 description 必须是非空字符串。"
+  },
+  {
+    "name": "description_list",
+    "content": "---\ndescription: [sample]\nname: sample_skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 description 必须是非空字符串。"
+  },
+  {
+    "name": "description_mapping",
+    "content": "---\ndescription: {value: sample}\nname: sample_skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 description 必须是非空字符串。"
+  },
+  {
+    "name": "description_date",
+    "content": "---\ndescription: 2026-10-01\nname: sample_skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 description 必须是非空字符串。"
+  },
+  {
+    "name": "description_timestamp",
+    "content": "---\ndescription: 2026-10-01T01:02:03Z\nname: sample_skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 description 必须是非空字符串。"
+  },
+  {
+    "name": "description_binary",
+    "content": "---\ndescription: !!binary c2FtcGxl\nname: sample_skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 description 必须是非空字符串。"
+  },
+  {
+    "name": "description_quoted_numeric",
+    "content": "---\ndescription: \"123\"\nname: sample_skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "description_quoted_on",
+    "content": "---\ndescription: \"on\"\nname: sample_skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "description_quoted_yes",
+    "content": "---\ndescription: 'yes'\nname: sample_skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "description_quoted_date",
+    "content": "---\ndescription: \"2026-10-01\"\nname: sample_skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "description_quoted_timestamp",
+    "content": "---\ndescription: \"2026-10-01T01:02:03Z\"\nname: sample_skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "description_explicit_string",
+    "content": "---\ndescription: !!str on\nname: sample_skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "description_folded",
+    "content": "---\ndescription: >-\n  a useful\n  skill\nname: sample_skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "description_literal",
+    "content": "---\ndescription: |-\n  a useful\n  skill\nname: sample_skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "description_yaml11_y_is_string",
+    "content": "---\ndescription: y\nname: sample_skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "name_trimmed_in_feedback",
+    "content": "---\nname: \"  示例 skill  \"\ndescription: \"  useful  \"\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 示例 skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "name_validation_precedes_description",
+    "content": "---\nname: null\ndescription: null\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md frontmatter 中的 name 必须是非空字符串。"
+  },
+  {
+    "name": "chapters_both_missing",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n",
+    "error": "SKILL.md 缺少必选章节：## 何时使用。"
+  },
+  {
+    "name": "chapter_when_missing",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md 缺少必选章节：## 何时使用。"
+  },
+  {
+    "name": "chapter_workflow_missing",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nUse this.\n",
+    "error": "SKILL.md 缺少必选章节：## 执行流程。"
+  },
+  {
+    "name": "chapter_when_wrong_level",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n# 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md 缺少必选章节：## 何时使用。"
+  },
+  {
+    "name": "chapter_when_missing_space",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n##何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md 缺少必选章节：## 何时使用。"
+  },
+  {
+    "name": "chapter_when_indented",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n ## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md 缺少必选章节：## 何时使用。"
+  },
+  {
+    "name": "chapter_when_extra_text",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用 notes\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md 缺少必选章节：## 何时使用。"
+  },
+  {
+    "name": "chapter_workflow_at_eof_without_newline",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\nUse.\n## 执行流程",
+    "error": "SKILL.md 缺少必选章节：## 执行流程。"
+  },
+  {
+    "name": "chapter_workflow_at_eof_with_newline",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\nUse.\n## 执行流程\n",
+    "error": "SKILL.md 的 ## 执行流程 章节必须包含 Mermaid 代码块。"
+  },
+  {
+    "name": "chapter_trailing_whitespace",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用 \t\n\nWhen requested.\n\n## 执行流程 \t\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "chapter_empty_when_allowed",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\n## 执行流程\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "chapter_workflow_before_when",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 执行流程\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n\n## 何时使用\nUse.\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "chapter_workflow_subheading",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n### Details\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "chapter_first_duplicate_workflow_used",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\nUse.\n## 执行流程\nNo diagram.\n## 执行流程\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md 的 ## 执行流程 章节必须包含 Mermaid 代码块。"
+  },
+  {
+    "name": "mermaid_missing",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\nNo diagram.\n",
+    "error": "SKILL.md 的 ## 执行流程 章节必须包含 Mermaid 代码块。"
+  },
+  {
+    "name": "mermaid_only_in_when",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n\n## 执行流程\nNo diagram.\n",
+    "error": "SKILL.md 的 ## 执行流程 章节必须包含 Mermaid 代码块。"
+  },
+  {
+    "name": "mermaid_only_in_next_section",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\nNo diagram.\n\n## 注意事项\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md 的 ## 执行流程 章节必须包含 Mermaid 代码块。"
+  },
+  {
+    "name": "mermaid_unclosed",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n",
+    "error": "SKILL.md 的 ## 执行流程 章节必须包含 Mermaid 代码块。"
+  },
+  {
+    "name": "mermaid_wrong_case_fence",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```Mermaid\nflowchart TD\nA-->B\n```\n",
+    "error": "SKILL.md 的 ## 执行流程 章节必须包含 Mermaid 代码块。"
+  },
+  {
+    "name": "mermaid_tilde_fence",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n~~~mermaid\nflowchart TD\nA[开始] --> B[完成]\n~~~\n",
+    "error": "SKILL.md 的 ## 执行流程 章节必须包含 Mermaid 代码块。"
+  },
+  {
+    "name": "mermaid_fence_extra_language",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid extra\nflowchart TD\nA-->B\n```\n",
+    "error": "SKILL.md 的 ## 执行流程 章节必须包含 Mermaid 代码块。"
+  },
+  {
+    "name": "mermaid_fence_whitespace",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid \t\nflowchart TD\nA-->B\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "mermaid_inline_fence_allowed",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\nPrefix ```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "mermaid_indented_fence_allowed",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n    ```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "mermaid_blank_block",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\n\n \t\n\n```\n",
+    "error": "SKILL.md 的 Mermaid 代码块必须以合法的 flowchart 方向开头（如 TD、LR、TB、RL）。"
+  },
+  {
+    "name": "mermaid_sequence_not_flowchart",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nsequenceDiagram\nA->>B: hi\n```\n",
+    "error": "SKILL.md 的 Mermaid 代码块必须以合法的 flowchart 方向开头（如 TD、LR、TB、RL）。"
+  },
+  {
+    "name": "mermaid_graph_not_flowchart",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\ngraph TD\nA-->B\n```\n",
+    "error": "SKILL.md 的 Mermaid 代码块必须以合法的 flowchart 方向开头（如 TD、LR、TB、RL）。"
+  },
+  {
+    "name": "mermaid_comment_before_flowchart",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\n%% comment\nflowchart TD\nA-->B\n```\n",
+    "error": "SKILL.md 的 Mermaid 代码块必须以合法的 flowchart 方向开头（如 TD、LR、TB、RL）。"
+  },
+  {
+    "name": "mermaid_init_before_flowchart",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\n%%{init: {}}%%\nflowchart TD\nA-->B\n```\n",
+    "error": "SKILL.md 的 Mermaid 代码块必须以合法的 flowchart 方向开头（如 TD、LR、TB、RL）。"
+  },
+  {
+    "name": "mermaid_direction_tb",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TB\nA-->B\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TB"
+  },
+  {
+    "name": "mermaid_direction_td",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA-->B\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "mermaid_direction_bt",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart BT\nA-->B\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart BT"
+  },
+  {
+    "name": "mermaid_direction_lr",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart LR\nA-->B\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart LR"
+  },
+  {
+    "name": "mermaid_direction_rl",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart RL\nA-->B\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart RL"
+  },
+  {
+    "name": "mermaid_direction_missing",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart\nA-->B\n```\n",
+    "error": "SKILL.md 的 Mermaid 代码块必须以合法的 flowchart 方向开头（如 TD、LR、TB、RL）。"
+  },
+  {
+    "name": "mermaid_direction_lowercase",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart td\nA-->B\n```\n",
+    "error": "SKILL.md 的 Mermaid 代码块必须以合法的 flowchart 方向开头（如 TD、LR、TB、RL）。"
+  },
+  {
+    "name": "mermaid_direction_invalid",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart ZZ\nA-->B\n```\n",
+    "error": "SKILL.md 的 Mermaid 代码块必须以合法的 flowchart 方向开头（如 TD、LR、TB、RL）。"
+  },
+  {
+    "name": "mermaid_direction_suffix",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TDextra\nA-->B\n```\n",
+    "error": "SKILL.md 的 Mermaid 代码块必须以合法的 flowchart 方向开头（如 TD、LR、TB、RL）。"
+  },
+  {
+    "name": "mermaid_direction_underscore",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD_more\nA-->B\n```\n",
+    "error": "SKILL.md 的 Mermaid 代码块必须以合法的 flowchart 方向开头（如 TD、LR、TB、RL）。"
+  },
+  {
+    "name": "mermaid_direction_unicode_suffix",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD图\nA-->B\n```\n",
+    "error": "SKILL.md 的 Mermaid 代码块必须以合法的 flowchart 方向开头（如 TD、LR、TB、RL）。"
+  },
+  {
+    "name": "mermaid_direction_punctuation_boundary",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD;\nA-->B\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD;"
+  },
+  {
+    "name": "mermaid_first_line_whitespace",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\n\n \t\n  flowchart\tLR  \nA-->B\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart\tLR"
+  },
+  {
+    "name": "mermaid_first_line_inline_nodes",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD; A-->B\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD; A-->B"
+  },
+  {
+    "name": "mermaid_header_without_nodes_allowed",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "mermaid_nonflow_then_valid",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nsequenceDiagram\nA->>B: hi\n```\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "mermaid_nonflow_quote_then_valid",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nsequenceDiagram\nA[\"ignored\"]\n```\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "mermaid_two_nonflow_blocks",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nsequenceDiagram\n```\n```mermaid\nflowchart ZZ\n```\n",
+    "error": "SKILL.md 的 Mermaid 代码块必须以合法的 flowchart 方向开头（如 TD、LR、TB、RL）。"
+  },
+  {
+    "name": "mermaid_valid_then_quoted_ignored",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n\n```mermaid\nflowchart LR\nA[\"ignored\"]\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "mermaid_quoted_then_valid_rejected",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart LR\nA[\"bad\"]\n```\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n",
+    "error": "SKILL.md 的 Mermaid 节点文本不能直接包含英文双引号。请改用中文引号（如 B[回复“喵”]），或去掉引号。"
+  },
+  {
+    "name": "quote_guard_square",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[reply \"meow\"]\n```\n",
+    "error": "SKILL.md 的 Mermaid 节点文本不能直接包含英文双引号。请改用中文引号（如 B[回复“喵”]），或去掉引号。"
+  },
+  {
+    "name": "quote_guard_round",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA(reply \"meow\")\n```\n",
+    "error": "SKILL.md 的 Mermaid 节点文本不能直接包含英文双引号。请改用中文引号（如 B[回复“喵”]），或去掉引号。"
+  },
+  {
+    "name": "quote_guard_curly",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA{reply \"meow\"}\n```\n",
+    "error": "SKILL.md 的 Mermaid 节点文本不能直接包含英文双引号。请改用中文引号（如 B[回复“喵”]），或去掉引号。"
+  },
+  {
+    "name": "quote_guard_escaped_ascii",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[reply \\\"meow\\\"]\n```\n",
+    "error": "SKILL.md 的 Mermaid 节点文本不能直接包含英文双引号。请改用中文引号（如 B[回复“喵”]），或去掉引号。"
+  },
+  {
+    "name": "quote_guard_comment",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\n%% A[\"comment\"]\n```\n",
+    "error": "SKILL.md 的 Mermaid 节点文本不能直接包含英文双引号。请改用中文引号（如 B[回复“喵”]），或去掉引号。"
+  },
+  {
+    "name": "quote_guard_allows_chinese",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[回复“喵”]\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "quote_guard_allows_single_quotes",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[reply 'meow']\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "quote_guard_allows_html_entity",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[reply &quot;meow&quot;]\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "quote_guard_allows_edge_text",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA -->|\"meow\"| B\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "quote_guard_allows_outside_node",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\n%% \"comment\"\nA-->B\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "quote_guard_allows_multiline_node",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[reply\n\"meow\"\n]\n```\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  },
+  {
+    "name": "quote_guard_in_other_section_ignored",
+    "content": "---\nname: sample_skill\ndescription: A useful skill\n---\n\n## 何时使用\n\nWhen requested.\n\n## 执行流程\n\n```mermaid\nflowchart TD\nA[开始] --> B[完成]\n```\n\n## 注意事项\nA[\"ignored\"]\n",
+    "feedback": "解析结果: 技能名称 sample_skill\n- 已识别必选章节：何时使用、执行流程\n- 已检测 Mermaid flowchart TD"
+  }
+]

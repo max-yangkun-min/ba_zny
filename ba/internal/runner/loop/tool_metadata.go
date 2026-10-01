@@ -9,7 +9,5 @@ func applyWorkspaceMetadata(message, metadata map[string]any) {
 	message["_workspace_changed"] = true
 	if paths, ok := metadata["changed_paths"]; ok {
 		message["_changed_paths"] = paths
-	} else if path, ok := metadata["path"].(string); ok && path != "" {
-		message["_changed_paths"] = []string{path}
 	}
 }

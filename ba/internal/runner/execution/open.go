@@ -93,10 +93,14 @@ func (s *sandbox) ReadFile(ctx context.Context, path string, maxBytes int) ([]by
 	return base64.StdEncoding.DecodeString(value.Content)
 }
 
-func (s *sandbox) WriteFile(ctx context.Context, path string, content []byte) error {
-	_, err := s.client.Call(ctx, "write-"+newID(), "write_file", map[string]any{
+func (s *sandbox) WriteFile(ctx context.Context, path string, content []byte, tags ...string) error {
+	params := map[string]any{
 		"path": path, "content_base64": base64.StdEncoding.EncodeToString(content), "agent_access": true,
-	}, nil)
+	}
+	if len(tags) > 0 {
+		params["tags"] = tags
+	}
+	_, err := s.client.Call(ctx, "write-"+newID(), "write_file", params, nil)
 	return err
 }
 
@@ -199,7 +203,7 @@ func (d *desktop) ReadFile(ctx context.Context, path string, maxBytes int) ([]by
 	return base64.StdEncoding.DecodeString(value.Content)
 }
 
-func (d *desktop) WriteFile(ctx context.Context, path string, content []byte) error {
+func (d *desktop) WriteFile(ctx context.Context, path string, content []byte, _ ...string) error {
 	_, err := d.call(ctx, "write_file", map[string]any{
 		"path": path, "content_base64": base64.StdEncoding.EncodeToString(content), "agent_access": true,
 	}, 120*time.Second)

@@ -84,12 +84,13 @@ type response struct {
 }
 
 type writeFileParams struct {
-	Exclusive     bool    `json:"exclusive,omitempty"`
-	Mode          *uint32 `json:"mode,omitempty"`
-	Path          string  `json:"path"`
-	Root          string  `json:"root,omitempty"`
-	AgentAccess   bool    `json:"agent_access,omitempty"`
-	ContentBase64 string  `json:"content_base64"`
+	Tags          []string `json:"tags,omitempty"`
+	Exclusive     bool     `json:"exclusive,omitempty"`
+	Mode          *uint32  `json:"mode,omitempty"`
+	Path          string   `json:"path"`
+	Root          string   `json:"root,omitempty"`
+	AgentAccess   bool     `json:"agent_access,omitempty"`
+	ContentBase64 string   `json:"content_base64"`
 }
 
 type readFileParams struct {
@@ -1035,6 +1036,9 @@ func (s *Server) writeFileResult(params writeFileParams) (bool, error) {
 		if err := os.Chmod(path, mode); err != nil {
 			return false, err
 		}
+	}
+	if err := setFileTags(path, params.Tags); err != nil {
+		return false, err
 	}
 	return true, nil
 }
