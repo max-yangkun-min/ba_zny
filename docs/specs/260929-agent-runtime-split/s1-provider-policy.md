@@ -34,6 +34,14 @@ unsupported reasoning 的恢复也在同一请求边界完成：Python 用旧 co
 
 `tests/test_runner_provider_process.py` 用旧 Python builder 生成预期，真实 Go Provider.Request/LLM HTTP 请求逐字段比对普通/无工具、采样零值、字段/工具选择、OpenRouter、管理员覆盖，以及 reasoning fallback。`s1_image_provider_test.go` 以严格 HTTP provider 验证 root/child 工具图片和历史续跑；消息单测覆盖 user_message/inline/disabled × vision、有多个工具及缺失结果的批次、请求副本不污染历史。旧 builder 的所有请求字段均在以上矩阵覆盖，保留的有意策略差异仅为前述 TLS 安全默认。
 
+## 响应字段与工具关联
+
+SSE 与 JSON 共用旧 OpenAICompat 的响应思考字段，按 reasoning、reasoning_content、reasoning_text、thinking 取首个非空字符串；没有配置过的别名不加入。原始 reasoning_details 的加密内容、签名及未知字段仍原样保留，展示字段与重放字段分别沿现有边界处理。
+
+工具 ID 唯一性按旧 repair_messages 的当前请求历史范围处理：新响应的每个 stream index 首次取得非空 ID 时，若与该请求历史或本次其他调用冲突，就分配新 ID。后续同 index 分片保留已分配的 ID；UI created/arguments、blocks、assistant tool_calls 和实际执行/结果共用它。每个 attempt 使用独立临时集合，失败重试的调用既不执行也不占用后续 attempt 的 ID。child 按自己的请求历史应用相同逻辑；Qwen 已有 XML 工具补丁同样检查其生成 ID 的跨轮碰撞。唯一的原始 ID 不变，不新增跨 run 注册表或持久计数状态。
+
+真实严格 provider + Engine 验证 root/child、SSE/JSON、同轮重复与跨轮复用、签名保留、工具结果一一配对；重复分片和 retry reset 的实时 ID 与最终历史一致。旧代码在四条 root/child 链路均被 provider 以 duplicate tool-call ID 拒绝，新增修复后完成，失败 attempt 的工具仍不进入执行或成功历史。
+
 ## 非流式恢复
 
 实际响应为 JSON completion，或 provider HTTP/SSE 错误明确包含旧条件 `provider returned an empty response` 时，同一次 Complete 最多切换一次非流式模式。该次真实请求继续计入既有四次发送总预算，与 reasoning 修正和临时错误共用；无额外重试层，取消不再发起 fallback。普通完成但无内容的 SSE、未完成流、未知错误不触发格式切换。下一模型轮仍从配置的原模式开始。

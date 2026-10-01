@@ -32,16 +32,17 @@ type streamAccumulator struct {
 	reasoning    strings.Builder
 	blocks       []*streamBlock
 	calls        map[int]*streamToolCall
+	usedToolIDs  map[string]bool
 	started      time.Time
 	first        time.Time
 	firstEmitted bool
 	onDelta      func(DeltaEvent)
 }
 
-func newStreamAccumulator(model string, started time.Time, onDelta func(DeltaEvent)) *streamAccumulator {
+func newStreamAccumulator(model string, started time.Time, onDelta func(DeltaEvent), messages []any) *streamAccumulator {
 	return &streamAccumulator{
 		message: Message{Role: "assistant", Model: model, StartedAt: started.UTC().Format(time.RFC3339Nano)},
-		started: started, calls: map[int]*streamToolCall{}, onDelta: onDelta,
+		started: started, calls: map[int]*streamToolCall{}, onDelta: onDelta, usedToolIDs: priorToolCallIDs(messages),
 	}
 }
 
@@ -99,8 +100,10 @@ func (s *streamAccumulator) appendTool(index int, id, kind, name, arguments stri
 		call = &streamToolCall{call: ToolCall{Type: "function"}}
 		s.calls[index] = call
 	}
-	if id != "" {
-		call.call.ID = id
+	if id != "" && call.call.ID == "" {
+		// Allocate once per stream index, before publishing the first event. Later
+		// fragments may repeat the provider's duplicate ID and must not undo it.
+		call.call.ID = uniqueToolCallID(id, s.usedToolIDs)
 	}
 	if kind != "" {
 		call.call.Type = kind
@@ -165,4 +168,35 @@ func (s *streamAccumulator) finish(finished time.Time) (Message, error) {
 		message.Blocks = append(message.Blocks, wire)
 	}
 	return message, invalid
+}
+
+// The scope is this request's selected conversation, as in repair_messages.
+// Failed attempts create a fresh set; no cross-run or cross-child registry.
+func priorToolCallIDs(messages []any) map[string]bool {
+	seen := map[string]bool{}
+	for _, raw := range messages {
+		message, ok := raw.(map[string]any)
+		if !ok || message["role"] != "assistant" {
+			continue
+		}
+		for _, id := range toolCallIDs(message["tool_calls"]) {
+			seen[id] = true
+		}
+	}
+	return seen
+}
+
+func uniqueToolCallID(id string, seen map[string]bool) string {
+	for seen[id] {
+		id = "call_" + randomRequestID()
+	}
+	seen[id] = true
+	return id
+}
+
+func requestMessages(req Request) []any {
+	if messages, ok := req.ExtraBody["messages"].([]any); ok {
+		return messages
+	}
+	return req.Messages
 }

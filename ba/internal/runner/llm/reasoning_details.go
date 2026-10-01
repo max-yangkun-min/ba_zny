@@ -1,5 +1,19 @@
 package llm
 
+// Provider response fields and their priority match OpenAICompat.reasoning_fields.
+// reasoning_details remain opaque and are not renamed or reconstructed.
+type responseReasoning struct {
+	Reasoning        string           `json:"reasoning"`
+	ReasoningContent string           `json:"reasoning_content"`
+	ReasoningText    string           `json:"reasoning_text"`
+	Thinking         string           `json:"thinking"`
+	ReasoningDetails []map[string]any `json:"reasoning_details"`
+}
+
+func (r responseReasoning) values() []string {
+	return []string{r.Reasoning, r.ReasoningContent, r.ReasoningText, r.Thinking}
+}
+
 // mergeReasoningDetails follows the existing Python block-index contract.
 // Text/signature/encrypted fragments are opaque strings; unknown fields and
 // unindexed blocks stay intact rather than being rebuilt from visible text.

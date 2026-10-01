@@ -27,19 +27,16 @@ func needsNonStreamFallback(err error) bool {
 		strings.Contains(strings.ToLower(err.Error()), "provider returned an empty response")
 }
 
-func readCompletion(reader io.Reader, model string, started time.Time, onDelta func(DeltaEvent), captured *attemptRequest, streaming bool) (Message, error) {
+func readCompletion(reader io.Reader, req Request, started time.Time, onDelta func(DeltaEvent), captured *attemptRequest, streaming bool) (Message, error) {
 	var response struct {
 		Error   json.RawMessage `json:"error"`
 		Usage   map[string]any  `json:"usage"`
 		Choices []struct {
 			FinishReason string `json:"finish_reason"`
 			Message      struct {
-				Content          string           `json:"content"`
-				ReasoningContent string           `json:"reasoning_content"`
-				Reasoning        string           `json:"reasoning"`
-				Thinking         string           `json:"thinking"`
-				ReasoningDetails []map[string]any `json:"reasoning_details"`
-				ToolCalls        []ToolCall       `json:"tool_calls"`
+				Content string `json:"content"`
+				responseReasoning
+				ToolCalls []ToolCall `json:"tool_calls"`
 			} `json:"message"`
 		} `json:"choices"`
 	}
@@ -57,7 +54,7 @@ func readCompletion(reader io.Reader, model string, started time.Time, onDelta f
 		// response that will be replaced by the non-stream request.
 		onDelta = nil
 	}
-	stream := newStreamAccumulator(model, started, onDelta)
+	stream := newStreamAccumulator(req.Model, started, onDelta, requestMessages(req))
 	stream.message.Usage = response.Usage
 	if len(response.Choices) > 0 {
 		choice := response.Choices[0]
@@ -65,7 +62,7 @@ func readCompletion(reader io.Reader, model string, started time.Time, onDelta f
 		message := choice.Message
 		// Match the streaming boundary: reasoning alone is not a usable answer.
 		if message.Content != "" || len(message.ToolCalls) > 0 {
-			stream.appendReasoning([]string{message.ReasoningContent, message.Reasoning, message.Thinking}, message.ReasoningDetails)
+			stream.appendReasoning(message.values(), message.ReasoningDetails)
 			if message.Content != "" {
 				observability.LLMDelta(len([]rune(message.Content)))
 				stream.appendText("text", message.Content)

@@ -149,7 +149,7 @@ func BenchmarkStreamAccumulatorContent(b *testing.B) {
 	b.SetBytes(64 << 10)
 	b.ReportAllocs()
 	for b.Loop() {
-		stream := newStreamAccumulator("model", time.Now(), nil)
+		stream := newStreamAccumulator("model", time.Now(), nil, nil)
 		for range 2048 {
 			stream.appendText("text", fragment)
 		}

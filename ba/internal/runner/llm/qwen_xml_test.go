@@ -60,7 +60,7 @@ func TestQwenInlineXMLProviderRepairBoundaries(t *testing.T) {
 			if call.Function.Name != "Write" || arguments["content"] != `{"name":"demo"}` || arguments["env"].(map[string]any)["COUNT"] != float64(2) || !reflect.DeepEqual(arguments["tags"], []any{"one", "two"}) {
 				t.Fatalf("parameter types changed: %v", arguments)
 			}
-			if !reflect.DeepEqual(patchQwen35InlineTools(message, tc.model), message) {
+			if !reflect.DeepEqual(patchQwen35InlineTools(message, tc.model, nil), message) {
 				t.Fatal("patch is not idempotent")
 			}
 			if tc.name == "content" {

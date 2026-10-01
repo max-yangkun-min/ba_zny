@@ -16,7 +16,7 @@ var qwenToolBlock = regexp.MustCompile(`(?is)<tool_call>\s*(.*?)\s*</tool_call>`
 var qwenFunctionBlock = regexp.MustCompile(`(?is)<function=([A-Za-z_][\w:.-]*)>\s*(.*?)\s*</function>`)
 var qwenParameterBlock = regexp.MustCompile(`(?is)<parameter=([A-Za-z_][\w:.-]*)>\s*(.*?)\s*</parameter>`)
 
-func patchQwen35InlineTools(message Message, model string) Message {
+func patchQwen35InlineTools(message Message, model string, messages []any) Message {
 	if !strings.Contains(strings.ToLower(model), "qwen3.5") || len(message.ToolCalls) != 0 {
 		return message
 	}
@@ -27,6 +27,7 @@ func patchQwen35InlineTools(message Message, model string) Message {
 	if !strings.Contains(strings.ToLower(source), "<tool_call>") {
 		return message
 	}
+	seenIDs := priorToolCallIDs(messages)
 	var calls []ToolCall
 	var ordered []ResponseBlock
 	cursor := 0
@@ -50,7 +51,7 @@ func patchQwen35InlineTools(message Message, model string) Message {
 			}
 			identity, _ := json.Marshal(map[string]any{"name": function[1], "arguments": arguments, "index": len(calls)})
 			digest := sha1.Sum(identity)
-			call := ToolCall{ID: "inline_xml_" + hex.EncodeToString(digest[:8]), Type: "function"}
+			call := ToolCall{ID: uniqueToolCallID("inline_xml_"+hex.EncodeToString(digest[:8]), seenIDs), Type: "function"}
 			call.Function.Name, call.Function.Arguments = function[1], string(encoded)
 			calls = append(calls, call)
 			ordered = append(ordered, ResponseBlock{"type": "tool_call", "id": call.ID, "name": call.Function.Name, "arguments": call.Function.Arguments})

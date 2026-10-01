@@ -212,7 +212,7 @@ func (c *Client) Complete(ctx context.Context, req Request, onDelta func(DeltaEv
 		if err != nil {
 			observability.LLMError()
 		} else {
-			message = patchQwen35InlineTools(message, req.Model)
+			message = patchQwen35InlineTools(message, req.Model, requestMessages(req))
 		}
 		return message, redactProviderError(req, err)
 	}
@@ -426,10 +426,10 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 	}
 	first, _ := reader.Peek(1)
 	if !streaming || (len(first) == 1 && first[0] == '{') {
-		message, completionErr := readCompletion(reader, req.Model, started, onDelta, captured, streaming)
+		message, completionErr := readCompletion(reader, req, started, onDelta, captured, streaming)
 		return message, idleError(ctx, &mu, &stalled, completionErr)
 	}
-	stream := newStreamAccumulator(req.Model, started, onDelta)
+	stream := newStreamAccumulator(req.Model, started, onDelta, requestMessages(req))
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 4096), 4<<20)
 	finished := false
@@ -448,12 +448,9 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 			Choices []struct {
 				FinishReason string `json:"finish_reason"`
 				Delta        struct {
-					Content          string           `json:"content"`
-					ReasoningContent string           `json:"reasoning_content"`
-					Reasoning        string           `json:"reasoning"`
-					Thinking         string           `json:"thinking"`
-					ReasoningDetails []map[string]any `json:"reasoning_details"`
-					ToolCalls        []struct {
+					Content string `json:"content"`
+					responseReasoning
+					ToolCalls []struct {
 						Index    int    `json:"index"`
 						ID       string `json:"id"`
 						Type     string `json:"type"`
@@ -485,7 +482,7 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 			captured.finishReason = frame.Choices[0].FinishReason
 		}
 		delta := frame.Choices[0].Delta
-		stream.appendReasoning([]string{delta.ReasoningContent, delta.Reasoning, delta.Thinking}, delta.ReasoningDetails)
+		stream.appendReasoning(delta.values(), delta.ReasoningDetails)
 		if delta.Content != "" {
 			observability.LLMDelta(len([]rune(delta.Content)))
 			stream.appendText("text", delta.Content)
