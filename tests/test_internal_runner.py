@@ -115,9 +115,10 @@ def test_get_run_spec_excludes_credentials(monkeypatch, tmp_path) -> None:
     frozen = {**overridden, "output_schema": schema, "app_runtime_note": "frozen note"}
     (tmp_path / "session.jsonl").write_text(
         json.dumps({"kind": "message", "id": "previous", "parent_id": None}) + "\n"
+        + json.dumps({"kind": "run_start", "run_id": "original", "run_spec": frozen}) + "\n"
         + json.dumps({"kind": "message", "id": "tip", "parent_id": "previous"}) + "\n"
-        + json.dumps({"kind": "run_start", "run_spec": frozen}) + "\n"
-        + json.dumps({"kind": "run_start", "run_spec": {
+        + json.dumps({"kind": "run_end", "run_id": "original", "status": "completed"}) + "\n"
+        + json.dumps({"kind": "run_start", "run_id": "compact", "run_spec": {
             "start_reason": "manual-compaction", "headless": False,
         }}) + "\n", encoding="utf-8",
     )
@@ -714,21 +715,24 @@ async def test_system_sections_only_rebuilds_prompt(monkeypatch) -> None:
 @pytest.mark.parametrize("keep_old_answer", [False, True], ids=["rewind", "switch"])
 def test_continuation_ignores_frozen_runs_on_abandoned_answer_branch(tmp_path, explicit_branch, keep_old_answer):
     schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
-    frozen = {"branch_tip": "question", "model": "original-model", "headless": True,
+    frozen = {"branch_tip": None, "model": "original-model", "headless": True,
               "output_schema": schema, "thinking_override": False,
               "app_runtime_note": "original note", "start_reason": "user"}
     entries = [
+        {"kind": "run_start", "run_id": "original", "run_spec": frozen},
         {"kind": "message", "id": "question", "parent_id": None},
-        {"kind": "run_start", "run_spec": frozen},
+        {"kind": "run_end", "run_id": "original", "status": "waiting_for_input"},
         # TruncateTo keeps these controls even though the old answer is removed.
-        {"kind": "run_start", "run_spec": {"branch_tip": "discarded-answer", "model": "wrong-model",
+        {"kind": "run_start", "run_id": "discarded", "run_spec": {"branch_tip": "discarded-answer", "model": "wrong-model",
                                              "headless": False, "output_schema": None,
                                              "app_runtime_note": "discarded note"}},
+        {"kind": "run_end", "run_id": "discarded", "status": "completed"},
+        {"kind": "rewind_marker", "target_id": "question"},
         {"kind": "ask_user_answer", "id": "new-answer", "parent_id": "question"},
-        {"kind": "run_start", "run_spec": {"branch_tip": "new-answer", "start_reason": "manual-compaction"}},
+        {"kind": "run_start", "run_id": "compact", "run_spec": {"branch_tip": "new-answer", "start_reason": "manual-compaction"}},
     ]
     if keep_old_answer:
-        entries.insert(2, {"kind": "ask_user_answer", "id": "discarded-answer", "parent_id": "question"})
+        entries.insert(3, {"kind": "ask_user_answer", "id": "discarded-answer", "parent_id": "question"})
     (tmp_path / "session.jsonl").write_text("".join(json.dumps(entry) + "\n" for entry in entries))
     engine = SimpleNamespace(
         get_session=lambda _: SimpleNamespace(user_id="alice", is_headless=False),

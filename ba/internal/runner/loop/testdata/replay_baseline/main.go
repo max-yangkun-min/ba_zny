@@ -54,6 +54,9 @@ type recordingModel struct {
 	childMessages []any
 	tools         []any
 	childTools    []any
+	model         string
+	thinking      map[string]any
+	headless      bool
 }
 
 func (m *recordingModel) Complete(_ context.Context, request llm.Request, _ func(llm.DeltaEvent)) (llm.Message, error) {
@@ -61,6 +64,12 @@ func (m *recordingModel) Complete(_ context.Context, request llm.Request, _ func
 	if m.calls == 1 {
 		m.messages = request.Messages
 		m.tools = request.Tools
+		m.model, m.thinking = request.Model, request.ThinkingParams
+		if m.headless {
+			call := llm.ToolCall{ID: "submit-fixture", Type: "function"}
+			call.Function.Name, call.Function.Arguments = "submit_result", `{"result":"done","description":"done","err_msg":""}`
+			return llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{call}}, nil
+		}
 		if m.child {
 			call := llm.ToolCall{ID: "fork-fixture", Type: "function"}
 			call.Function.Name = "Agent"
@@ -85,6 +94,9 @@ func (m *recordingModel) Complete(_ context.Context, request llm.Request, _ func
 type noTools struct{ inputRoot, cwd string }
 
 func (noTools) Call(_ context.Context, _ string, name, id string, args map[string]any) loop.ToolResult {
+	if name == "headless:submit_result" {
+		return loop.ToolResult{Output: "submitted", Terminal: args}
+	}
 	if name == "builtin:AskUserQuestion" {
 		return loop.ToolResult{Output: "waiting", Pause: map[string]any{"name": name, "tool_call_id": id, "arguments": args}}
 	}
@@ -131,8 +143,33 @@ func run() error {
 		Input                                                                      *runner.ChatInput
 		Child                                                                      bool
 		PauseChild                                                                 bool
+		HistoryAction, Target                                                      string
+		Records                                                                    []sessions.Entry
 	}
 	if err := json.NewDecoder(os.Stdin).Decode(&input); err != nil {
+		return err
+	}
+	if input.HistoryAction != "" {
+		writer, err := sessions.OpenWriter(input.Workspace, input.SessionID, nil)
+		if err != nil {
+			return err
+		}
+		defer writer.Close()
+		ctx := context.Background()
+		switch input.HistoryAction {
+		case "truncate":
+			_, err = writer.TruncateTo(ctx, input.Target)
+		case "select":
+			_, err = writer.Append(ctx, sessions.Entry{Kind: "rewind_marker", TargetID: input.Target})
+		case "append":
+			for _, entry := range input.Records {
+				if _, err = writer.Append(ctx, entry); err != nil {
+					break
+				}
+			}
+		default:
+			return fmt.Errorf("unknown history action %q", input.HistoryAction)
+		}
 		return err
 	}
 	key, err := hex.DecodeString(input.Key)
@@ -179,7 +216,7 @@ func run() error {
 	if len(claims) != 1 {
 		return fmt.Errorf("expected one claim, got %d", len(claims))
 	}
-	model := &recordingModel{output: input.Output, prompt: childPrompt, child: input.Child, pauseChild: input.PauseChild}
+	model := &recordingModel{output: input.Output, prompt: childPrompt, child: input.Child, pauseChild: input.PauseChild, headless: spec.Headless}
 	engine := loop.Engine{Redis: queue, Server: queryServer{Client: query, spec: spec}, Model: model,
 		NewTools: func(context.Context, serverapi.RunSpec, serverapi.Credential, map[string]string) (loop.Tool, error) {
 			return noTools{inputRoot: input.InputWorkspace, cwd: spec.CWD}, nil
@@ -197,5 +234,5 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	return json.NewEncoder(os.Stdout).Encode(map[string]any{"messages": model.messages, "child_messages": model.childMessages, "tools": model.tools, "child_tools": model.childTools, "records": records, "pending_questions": sessions.PendingQuestions(history)})
+	return json.NewEncoder(os.Stdout).Encode(map[string]any{"model": model.model, "thinking": model.thinking, "messages": model.messages, "child_messages": model.childMessages, "tools": model.tools, "child_tools": model.childTools, "records": records, "pending_questions": sessions.PendingQuestions(history)})
 }

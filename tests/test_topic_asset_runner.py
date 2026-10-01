@@ -26,6 +26,7 @@ def test_runner_resume_freezes_note_and_new_message_clears(tmp_path):
         json.dumps(
             {
                 "kind": "run_start",
+                "run_id": "original",
                 "run_spec": {
                     "message": "first",
                     "start_reason": "user",

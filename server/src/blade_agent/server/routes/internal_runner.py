@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from blade_agent.host.run_credentials import scoped_run_registry_token
 from blade_agent.host.checkpoints import SKILL_EDITOR_SOLUTION_ID, is_file_checkpoints_enabled
 from blade_agent.host.sessions.history_writes import capture_pending_history_records
+from blade_agent.host.sessions.history import DETACHED_ANNOTATION_KINDS
 from blade_agent.host.orchestrator.tool_registry_setup import build_mode_tool_registry
 from blade_agent.host.orchestrator.headless_setup import build_headless_tool_filter, inject_submit_result_tool
 from blade_agent.host.tool_host.headless import build_submit_result_spec, _validate_arguments
@@ -82,6 +83,68 @@ def _owned_session(engine: Any, lookup: RunLookup) -> Any:
 _RUN_INPUT_FIELDS = {"message", "display_message", "client_request_id", "branch_tip", "start_reason", "topic_asset_refs", "mode_override", "whatif", "command_id"}
 
 
+def _branch_run_spec(entries: list[dict[str, Any]], branch_tip: str | None) -> dict[str, Any]:
+    """Select a run by its persisted descendants, not its shared pre-run tip.
+
+    The single Go writer serializes run intervals. Rewind/truncate retain their
+    controls, so only nodes on the selected parent chain establish ownership.
+    A run with no nodes can still supply configuration on its unchanged tip,
+    but a later branch selection discards that otherwise unanchored intent.
+    """
+    by_id = {entry["id"]: entry for entry in entries if entry.get("id")}
+    active_ids: set[str] = set()
+    tip = branch_tip
+    while tip and tip not in active_ids:
+        active_ids.add(tip)
+        tip = by_id.get(tip, {}).get("parent_id")
+    starts: dict[int, dict[str, Any]] = {}
+    emitted: set[int] = set()
+    selected: set[int] = set()
+    anchors: dict[int, str | None] = {}
+    stepped: set[int] = set()
+    non_branch = DETACHED_ANNOTATION_KINDS | {"session_header", "loop_started", "loop_ended", "run_rejected"}
+    current: int | None = None
+    selection = -1
+    for index, entry in enumerate(entries):
+        kind = entry.get("kind")
+        if kind == "run_start":
+            current = index if entry.get("run_id") else None
+            if current is not None:
+                starts[index] = entry
+                spec = entry.get("run_spec")
+                anchors[index] = spec.get("branch_tip") if isinstance(spec, dict) else None
+        elif kind in {"rewind_marker", "truncate"}:
+            current = None
+            selection = index
+        elif kind == "run_end":
+            if current is not None and entry.get("run_id") == starts[current].get("run_id"):
+                current = None
+        elif kind in {"step_start", "step_end"}:
+            if current is not None and entry.get("run_id") == starts[current].get("run_id"):
+                if kind == "step_start" and current not in stepped:
+                    # Admission can drain a queued branch change after RunSpec
+                    # was frozen; the first step records the actual start tip.
+                    anchors[current] = entry.get("branch_tip")
+                    stepped.add(current)
+                elif entry.get("branch_tip") != anchors[current]:
+                    emitted.add(current)
+        elif (current is not None and entry.get("id")
+              and kind not in non_branch):
+            emitted.add(current)
+            if entry["id"] in active_ids:
+                selected.add(current)
+    for index, entry in reversed(starts.items()):
+        spec = entry.get("run_spec")
+        if not isinstance(spec, dict) or spec.get("start_reason") == "manual-compaction":
+            continue
+        if index in selected or (
+            index not in emitted and index > selection
+            and (anchors[index] or None) == (branch_tip or None)
+        ):
+            return spec
+    return {}
+
+
 def _resolve_run_input(engine: Any, lookup: RunLookup) -> ChatInput:
     """All continuation queries use explicit fields over the latest frozen run on the selected branch.
 
@@ -93,7 +156,6 @@ def _resolve_run_input(engine: Any, lookup: RunLookup) -> ChatInput:
     values: dict[str, Any] = {"headless": bool(getattr(session, "is_headless", False))}
     if supplied.get("message") is None or supplied.get("start_reason", "user") != "user":
         path = engine.session_manager.history_dir(lookup.session_id) / "session.jsonl"
-        frozen: dict[str, Any] = {}
         branch_tip = supplied.get("branch_tip")
         if branch_tip is None:
             branch_tip = engine.session_manager.history_store(lookup.session_id).active_branch
@@ -105,21 +167,11 @@ def _resolve_run_input(engine: Any, lookup: RunLookup) -> ChatInput:
                         entry = json.loads(line)
                     except json.JSONDecodeError:
                         continue  # Same tolerance as the history reader for a partial row.
-                    entries.append(entry)
+                    if isinstance(entry, dict):
+                        entries.append(entry)
         except FileNotFoundError:
             pass  # A first run has no frozen configuration yet.
-        by_id = {entry["id"]: entry for entry in entries if entry.get("id")}
-        active_ids: set[str] = set()
-        tip = branch_tip
-        while tip and tip not in active_ids:
-            active_ids.add(tip)
-            tip = by_id.get(tip, {}).get("parent_id")
-        for entry in entries:
-            spec = entry.get("run_spec")
-            if (entry.get("kind") == "run_start" and isinstance(spec, dict)
-                    and spec.get("start_reason") != "manual-compaction"
-                    and (not spec.get("branch_tip") or spec["branch_tip"] in active_ids)):
-                frozen = spec
+        frozen = _branch_run_spec(entries, branch_tip)
         values.update({key: value for key, value in frozen.items()
                        if key in ChatInput.model_fields and key not in _RUN_INPUT_FIELDS})
         if not values.get("model_override") and frozen.get("model"):

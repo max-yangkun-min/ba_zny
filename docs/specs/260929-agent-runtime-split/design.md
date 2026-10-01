@@ -356,6 +356,6 @@ runner 通过 server 的 `DaemonCall` 使用现有 `/ws/daemon` 连接与现有 
 
 - Context projector 与模型历史共用 `sessions.FoldCompactionEntries`，规则沿用 Python `ContextBuilder._apply_compaction_folding`：普通压缩移除摘要范围内的快照 Context，由 projector 补发；`forced_retry` 和 diff Context 保留。`VisibleContextEntries` 继续用于压缩预算的当前轮次保留，不再作为 projector 判断已注入的依据。自动、手动和强制重试样本由 Python 对照测试校验，补发后再次投影不重复。
 - 父历史快照的工具配对同时读取内存中的 `[]llm.ToolCall` 和 JSON 恢复后的 `[]any`。只补齐确实缺少的结果，已有成功输出保留；不改变快照存储格式或子循环生命周期。
-- 内部 runner 续跑配置按显式 `branch_tip`（未提供时取活动分支）追溯祖先，只继承锚点属于该分支的最新非手动压缩 `run_start`。初始 run 的空锚点与现有首次运行默认值保持一致，显式输入仍优先。回答分支回退后旧锚点可能已被删除，分支切换时旧锚点可能仍在文件中，两种情况均不得继承。run-spec、Context 和模型凭据查询共用此解析；日志读取与祖先扫描均在现有 worker thread 中执行，不向事件循环加入同步 IO。
+- 内部 runner 续跑配置按显式 `branch_tip`（未提供时取活动分支）追溯祖先，以祖先节点实际所属的非手动压缩 run 选择冻结配置。`run_start.branch_tip` 是运行前锚点，兄弟 run 可以共用，不能单凭它属于祖先链就继承。利用单写者已有的 `run_start` / 同 `run_id` 的 `run_end` 区间关联普通历史节点；下一次 start、rewind / truncate 截断所属区间，旁注不作为所属证据。部分回退仍保留所属节点时沿用该 run；没有产生节点的 run 只有在最后一次分支选择之后开始、实际起点恰为当前所选 tip、且后续 step 控制没有推进证据时才沿用；实际起点优先使用首个 `step_start.branch_tip`，没有 step 时使用冻结锚点，以覆盖领取前排空写入后刷新 tip 的情况。旧历史没有有效 run 控制（包括缺少 `run_id` 的不完整 start）时仍使用会话默认配置，不推测运行归属，显式输入（包括 false / null）优先。run-spec、Context 和模型凭据查询共用此解析；仍在 worker thread 中一次读日志、线性扫描，不增加 IO 或持久状态，不把凭据写入 RunSpec。Go writer / loop → Python Engine → Go 模型请求的回归覆盖两种 headless 方向、显式选择、保留兄弟分支、线性回退及 run 中途回退。
 
 本补充不接入生产路径，不改 Python 智能体循环，不新增运行开关或历史格式。真实部署切流与跨进程端到端仍由 P9 验收。
