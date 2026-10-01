@@ -92,6 +92,7 @@ func (c *Client) GetExecutionBinding(ctx context.Context, lookup Lookup) (Execut
 }
 
 type RunSpec struct {
+	EnforceNoSpacePaths    *bool             `json:"enforce_no_space_paths,omitempty"`
 	MCPToolSnapshot        json.RawMessage   `json:"mcp_tool_snapshot,omitempty"`
 	FileCheckpointsEnabled bool              `json:"file_checkpoints_enabled"`
 	ClientRequestID        string            `json:"client_request_id"`

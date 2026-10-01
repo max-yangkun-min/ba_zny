@@ -69,7 +69,7 @@ func TestBashRejectsInvalidCallEnvironmentBeforeExecution(t *testing.T) {
 			if background {
 				name = "BgBash"
 			}
-			result := d.Call(context.Background(), "root", name, "bad", map[string]any{"command": "echo test", "env": raw})
+			result := d.Call(context.Background(), "root", name, "bad", map[string]any{"description": "fixture command", "command": "echo test", "env": raw})
 			if !result.IsError || environment.command.Text != "" {
 				t.Fatalf("invalid env %v reached execution: result=%+v", raw, result)
 			}
@@ -109,8 +109,8 @@ func TestDaemonBashForwardsCallEnvironmentThroughExistingRPC(t *testing.T) {
 	}
 	defer environment.Close()
 	d := &Dispatcher{execution: environment, spec: spec, env: map[string]string{"KEEP": "base", "REPLACE": "base"}}
-	result := d.Call(context.Background(), "root", "bash:Bash", "call", map[string]any{"command": "echo test", "env": map[string]any{"REPLACE": "call"}})
-	if result.IsError || result.Interrupted || !reflect.DeepEqual(sent, map[string]string{"KEEP": "base", "REPLACE": "call"}) {
+	result := d.Call(context.Background(), "root", "bash:Bash", "call", map[string]any{"description": "fixture command", "command": "echo test", "env": map[string]any{"REPLACE": "call"}})
+	if result.IsError || result.Interrupted || !reflect.DeepEqual(sent, map[string]string{"KEEP": "base", "REPLACE": "call", "BLADE_TOOL_DESCRIPTION": "fixture command"}) {
 		t.Fatalf("result=%+v daemon env=%v", result, sent)
 	}
 }

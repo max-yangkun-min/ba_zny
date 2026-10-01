@@ -22,6 +22,7 @@ from blade_agent.host.sessions.history_writes import capture_pending_history_rec
 from blade_agent.host.orchestrator.tool_registry_setup import build_mode_tool_registry
 from blade_agent.host.orchestrator.headless_setup import build_headless_tool_filter, inject_submit_result_tool
 from blade_agent.host.tool_host.headless import build_submit_result_spec, _validate_arguments
+from blade_agent.host.tool_host.bash import enforce_no_space_paths
 from blade_agent.host.resources.hooks import discover_hook_files
 from blade_agent.host._engine_compaction import resolve_compaction_ratio
 from blade_agent.host.knowledge_base import KnowledgeBaseSelection
@@ -214,6 +215,7 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
         "message": message,
         "model": model,
         "provider": provider,
+        "enforce_no_space_paths": enforce_no_space_paths(),
         "system_prompt": prompt.system_prompt,
         "tools": tool_schemas,
         "tool_specs": [asdict(tool) for tool in tool_specs],

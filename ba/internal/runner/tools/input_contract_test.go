@@ -41,7 +41,7 @@ func TestPlanningBashRejectsMutatingAndRedirectedCommands(t *testing.T) {
 		t.Run(command, func(t *testing.T) {
 			e := &inputExecution{}
 			d := &Dispatcher{execution: e, spec: serverapi.RunSpec{Mode: "planning", CWD: "/workspace"}}
-			r := d.Call(context.Background(), "root", "bash:Bash", "call", map[string]any{"command": command})
+			r := d.Call(context.Background(), "root", "bash:Bash", "call", map[string]any{"description": "fixture command", "command": command})
 			if !r.IsError || e.command.Text != "" {
 				t.Fatalf("planning command reached execution: %q %+v", command, r)
 			}
@@ -75,7 +75,7 @@ func TestBashRelativeCWDUsesSessionDirectory(t *testing.T) {
 	} {
 		e := &inputExecution{}
 		d := &Dispatcher{execution: e, spec: serverapi.RunSpec{CWD: tc.cwd, RuntimeHome: tc.home, PathNamespace: tc.namespace}}
-		r := d.Call(context.Background(), "root", "bash:Bash", "call", map[string]any{"command": "echo test", "cwd": tc.raw})
+		r := d.Call(context.Background(), "root", "bash:Bash", "call", map[string]any{"description": "fixture command", "command": "echo test", "cwd": tc.raw})
 		if r.IsError || e.command.CWD != tc.want {
 			t.Fatalf("cwd=%q want=%q result=%+v", e.command.CWD, tc.want, r)
 		}
@@ -129,7 +129,7 @@ func TestPlanningReconstructionDoesNotExecuteSubstitutions(t *testing.T) {
 	marker := filepath.Join(root, "must-not-exist")
 	query := "$(touch " + marker + ")"
 	d := &Dispatcher{spec: serverapi.RunSpec{Mode: "planning", CWD: root}}
-	command, _, _, err := d.bashInput(context.Background(), map[string]any{"command": "blade kb search " + shellQuote(query)})
+	command, _, _, err := d.bashInput(context.Background(), map[string]any{"description": "fixture command", "command": "blade kb search " + shellQuote(query)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestToolInputRepairCoversFileToolsAndQuotedBash(t *testing.T) {
 		e := &inputExecution{}
 		d := &Dispatcher{execution: e, spec: serverapi.RunSpec{Model: model, CWD: "/workspace"}}
 		command := `cat '目录 A/报告 Q1.txt'; echo '中文 A'`
-		r := d.Call(context.Background(), "root", "Bash", "call", map[string]any{"command": command, "cwd": "sub"})
+		r := d.Call(context.Background(), "root", "Bash", "call", map[string]any{"description": "fixture command", "command": command, "cwd": "sub"})
 		want := command
 		if model == "qwen3.5/proxy" {
 			want = `cat '目录A/报告Q1.txt'; echo '中文 A'`
@@ -202,7 +202,7 @@ func TestQwenForegroundAndBackgroundRespectOriginalPathAtExplicitCWD(t *testing.
 		for _, exists := range []bool{false, true} {
 			e := &inputExecution{existing: map[string]bool{"/workspace/sub/报告 Q1/a.txt": exists}}
 			d := &Dispatcher{execution: e, workspace: t.TempDir(), spec: serverapi.RunSpec{Model: "qwen3.5", RuntimeType: "sandbox", CWD: "/workspace", SessionID: "s1", UserID: "alice", BgHostRoot: filepath.Join(t.TempDir(), "bg"), BgContainerRoot: "/var/blade/bg"}}
-			args := map[string]any{"command": "cat '报告 Q1/a.txt'", "cwd": "sub"}
+			args := map[string]any{"description": "fixture command", "command": "cat '报告 Q1/a.txt'", "cwd": "sub"}
 			name := "Bash"
 			if background {
 				name = "BgBash"

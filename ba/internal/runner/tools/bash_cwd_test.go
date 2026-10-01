@@ -36,7 +36,7 @@ func TestBashRefreshesAuthoritativeCWDBeforeNextFileTool(t *testing.T) {
 			api, _ := serverapi.New(endpoint.URL, make([]byte, 32))
 			environment := &cwdChangingExecution{code: exit}
 			d := &Dispatcher{api: api, execution: environment, spec: serverapi.RunSpec{CWD: "/workspace/old"}, lookup: serverapi.Lookup{SessionID: "s1", UserID: "alice"}}
-			result := d.Call(context.Background(), "root", "builtin:Bash", "command", map[string]any{"command": "blade project create"})
+			result := d.Call(context.Background(), "root", "builtin:Bash", "command", map[string]any{"description": "fixture command", "command": "blade project create"})
 			if result.IsError != (exit != 0) || calls != 1 || d.cwd() != "/workspace/created-project" || result.Metadata["workspace_changed"] != true {
 				t.Fatalf("result=%+v cwd=%q calls=%d", result, d.cwd(), calls)
 			}

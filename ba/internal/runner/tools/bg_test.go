@@ -86,7 +86,7 @@ func TestBgBashReturnsPythonLimitResultWithoutLaunching(t *testing.T) {
 	exec := &backgroundExecution{}
 	d := &Dispatcher{workspace: workspace, spec: serverapi.RunSpec{SessionID: "s1", UserID: "alice", RuntimeType: "sandbox",
 		CWD: "/root/workspace", BgHostRoot: root, BgContainerRoot: "/var/blade/bg"}, execution: exec}
-	result := d.bgBash(context.Background(), map[string]any{"command": "sleep 1"})
+	result := d.bgBash(context.Background(), map[string]any{"description": "fixture command", "command": "sleep 1"})
 	if !result.IsError || exec.command.Text != "" {
 		t.Fatalf("result=%+v launch=%+v", result, exec.command)
 	}
