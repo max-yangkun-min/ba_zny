@@ -648,6 +648,11 @@ func (d *Dispatcher) read(ctx context.Context, callID string, args map[string]an
 	case ".doc", ".ppt", ".xls", ".xlsb", ".docx", ".pptx", ".xlsx":
 		return d.readOffice(ctx, callID, path, ext)
 	}
+	switch ext {
+	case ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp":
+	default:
+		return d.readPlainPage(ctx, path, args)
+	}
 	data, err := d.readBytes(ctx, path)
 	if err != nil {
 		if errors.Is(err, execution.ErrResultUnknown) {
@@ -686,18 +691,7 @@ func (d *Dispatcher) read(ctx context.Context, callID string, args map[string]an
 		}
 		return formatPDFRead(path, value.Content, value.Metadata, pages, offset)
 	}
-	if ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".gif" || ext == ".webp" || ext == ".bmp" {
-		return d.readImage(path, ext, data)
-	}
-	offset := 1
-	if value, ok := args["offset"].(float64); ok && value > 0 {
-		offset = int(value)
-	}
-	limit := 2000
-	if value, ok := args["limit"].(float64); ok && value > 0 {
-		limit = int(value)
-	}
-	return formatPlainRead(path, string(data), offset, limit)
+	return d.readImage(path, ext, data)
 }
 
 func (d *Dispatcher) readOffice(ctx context.Context, callID, path, ext string) loop.ToolResult {
