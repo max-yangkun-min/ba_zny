@@ -19,6 +19,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/loop"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
+	"github.com/blade-hq/blade-agent/ba/internal/server"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -114,6 +115,7 @@ func TestPermanentWorkspaceChangeUpdatesAllConsumersOnlyAfterConfirmation(t *tes
 				t.Fatal(err)
 			}
 			var primary, observer *Dispatcher
+			liveReader := &server.RunnerLogReader{Workspace: workspace, SessionID: "s1"}
 			commitCalls := 0
 			apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
@@ -126,6 +128,10 @@ func TestPermanentWorkspaceChangeUpdatesAllConsumersOnlyAfterConfirmation(t *tes
 					_, _ = w.Write([]byte(`{"result":{"output":"changed","metadata":{"workspace_change":{"to":"/workspace/new"}}},"append_records":[{"kind":"workspace_change","data":{"from":"/workspace/old","to":"/workspace/new"}}]}`))
 				case "/internal/runner/commit-workspace-change":
 					commitCalls++
+					before, readErr := liveReader.Read(ctx, 0)
+					if readErr != nil || workspaceSelectionCount(before) != 0 {
+						t.Errorf("unconfirmed live workspace selection count=%d err=%v", workspaceSelectionCount(before), readErr)
+					}
 					if primary.cwd() != "/workspace/old" || primary.workspaceRoot() != "/workspace/old" {
 						t.Error("workspace changed before server confirmation")
 					}
@@ -217,6 +223,16 @@ func TestPermanentWorkspaceChangeUpdatesAllConsumersOnlyAfterConfirmation(t *tes
 				t.Fatalf("run failed before opening tools: %v", err)
 			}
 			model.afterCD()
+			wantSelections := 0
+			if outcome == "accepted" {
+				wantSelections = 1
+			}
+			for _, reader := range []*server.RunnerLogReader{liveReader, {Workspace: workspace, SessionID: "s1"}} {
+				records, readErr := reader.Read(ctx, 0)
+				if readErr != nil || workspaceSelectionCount(records) != wantSelections {
+					t.Errorf("workspace selections=%d want=%d err=%v", workspaceSelectionCount(records), wantSelections, readErr)
+				}
+			}
 			if (commitCalls == 0) != (outcome == "post-hook-denied" || outcome == "tool-rejected") {
 				t.Fatalf("commit calls=%d", commitCalls)
 			}
@@ -243,6 +259,28 @@ func TestPermanentWorkspaceChangeUpdatesAllConsumersOnlyAfterConfirmation(t *tes
 			}
 		})
 	}
+}
+
+func workspaceSelectionCount(records []map[string]any) int {
+	count := 0
+	for _, record := range records {
+		events, _ := record["events"].([]map[string]any)
+		for _, event := range events {
+			if event["type"] != "log:notification" {
+				continue
+			}
+			payload, _ := event["payload"].(map[string]any)
+			inner, _ := payload["event"].(map[string]any)
+			if inner["type"] != "workspace:changed" {
+				continue
+			}
+			data, _ := inner["payload"].(map[string]any)
+			if change, _ := data["workspace_change"].(map[string]any); change != nil {
+				count++
+			}
+		}
+	}
+	return count
 }
 
 func TestOrdinaryCWDUpdateCannotSelectWorkspace(t *testing.T) {

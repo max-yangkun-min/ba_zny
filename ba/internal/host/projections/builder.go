@@ -1595,7 +1595,11 @@ func (b *ProjectionBuilder) buildTurnsFromEntries(entries []map[string]any, deta
 			continue
 		}
 		if kind == "workspace_change" {
-			change := mapValue(EventsFromRecord(entry)[0].Payload["workspace_change"])
+			events := EventsFromRecord(entry)
+			if len(events) == 0 {
+				continue
+			}
+			change := mapValue(events[0].Payload["workspace_change"])
 			if change == nil {
 				change = map[string]any{}
 			}
@@ -1788,6 +1792,13 @@ func (b *ProjectionBuilder) buildTurnsFromEntries(entries []map[string]any, deta
 					sourceLoop = SourceLoopFor(loopID, b.LoopDescriptions)
 				}
 				AttachToolResultToProjectionWithSource(&projections[index], toolID, result, duration, parallel, truthyValue(message["_error"]), sourceLoop, startedAt)
+			}
+			for _, event := range EventsFromRecord(entry) {
+				if event.Type == "workspace:changed" {
+					if change := mapValue(event.Payload["workspace_change"]); change != nil {
+						projections = append(projections, b.workspaceChangeNotification(loopID, change, asString(event.Payload["entry_id"])))
+					}
+				}
 			}
 			continue
 		}

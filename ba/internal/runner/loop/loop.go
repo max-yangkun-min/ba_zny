@@ -164,7 +164,7 @@ var errWorkspaceCommit = errors.New("workspace change confirmation failed")
 // post-hook result has no records, and in-memory state is applied only after
 // the durable records and workspace confirmation succeed.
 func commitToolRecords(ctx context.Context, handle *runner.RunHandle, tool Tool, server Server,
-	lookup serverapi.Lookup, loopName, branchTip string, result ToolResult) (string, error) {
+	lookup serverapi.Lookup, loopName, branchTip string, result *ToolResult) (string, error) {
 	committedWorkspace := false
 	for _, record := range result.AppendRecords {
 		if record.ID == "" {
@@ -177,6 +177,14 @@ func commitToolRecords(ctx context.Context, handle *runner.RunHandle, tool Tool,
 		if record.LoopName == "" {
 			record.LoopName = loopName
 		}
+		if record.Kind == "workspace_change" {
+			if record.Extra == nil {
+				record.Extra = make(map[string]json.RawMessage)
+			}
+			// This is the server's durable input to the commit request. Only
+			// the later successful tool result may announce a selected workspace.
+			record.Extra["requires_confirmation"] = json.RawMessage(`true`)
+		}
 		written, err := handle.Append(ctx, record)
 		if err != nil {
 			return branchTip, err
@@ -188,11 +196,21 @@ func commitToolRecords(ctx context.Context, handle *runner.RunHandle, tool Tool,
 			if err := server.CommitWorkspaceChange(ctx, lookup, written.ID); err != nil {
 				return branchTip, fmt.Errorf("%w: %v", errWorkspaceCommit, err)
 			}
+			var change map[string]any
+			if err := json.Unmarshal(written.Extra["data"], &change); err != nil {
+				return branchTip, fmt.Errorf("%w: invalid workspace record", errWorkspaceCommit)
+			}
+			if result.Metadata == nil {
+				result.Metadata = make(map[string]any)
+			}
+			result.Metadata["workspace_changed"] = true
+			result.Metadata["workspace_change"] = change
+			result.Metadata["workspace_change_entry_id"] = written.ID
 			committedWorkspace = true
 		}
 	}
 	if applier, ok := tool.(interface{ ApplyCommitted(ToolResult) }); ok && committedWorkspace {
-		applier.ApplyCommitted(result)
+		applier.ApplyCommitted(*result)
 	}
 	return branchTip, nil
 }
@@ -1409,7 +1427,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 				return errors.New("tool execution state is unknown")
 			}
 			var commitFailed bool
-			branchTip, err = commitToolRecords(ctx, handle, tool, e.Server, lookup, "root", branchTip, result)
+			branchTip, err = commitToolRecords(ctx, handle, tool, e.Server, lookup, "root", branchTip, &result)
 			if err != nil {
 				if errors.Is(err, errWorkspaceCommit) {
 					result = ToolResult{Output: "工作目录变更未能确认，请检查当前目录后重试", IsError: true}

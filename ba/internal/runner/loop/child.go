@@ -332,7 +332,7 @@ func (e *Engine) continueChild(ctx context.Context, handle *runner.RunHandle, to
 				return ToolResult{Pause: pause}
 			}
 			branchTip, err = commitToolRecords(ctx, handle, tool, e.Server,
-				serverapi.Lookup{SessionID: frozen.SessionID, UserID: frozen.UserID}, loopName, branchTip, result)
+				serverapi.Lookup{SessionID: frozen.SessionID, UserID: frozen.UserID}, loopName, branchTip, &result)
 			if err != nil {
 				return ToolResult{Interrupted: true}
 			}

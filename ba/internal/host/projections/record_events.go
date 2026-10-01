@@ -136,8 +136,13 @@ func EventsFromRecord(entry map[string]any) []Event {
 			if paths := anySlice(message["_changed_paths"]); len(paths) > 0 {
 				payload["paths"] = paths
 			}
-			// File mutations refresh the tree but never change the session cwd.
-			// Only a workspace_change record carries that separate operation.
+			// The runner adds this receipt only after the server confirms the
+			// permanent CD. Ordinary file mutations only refresh the tree.
+			if id := asString(message["_workspace_change_entry_id"]); id != "" {
+				if change := mapValue(message["_workspace_change"]); change != nil {
+					payload["workspace_change"], payload["entry_id"] = change, id
+				}
+			}
 			events := []Event{event("workspace:changed", payload)}
 			if artifact := mapValue(message["_artifact"]); artifact != nil {
 				artifact = cloneObject(artifact)
@@ -229,6 +234,9 @@ func EventsFromRecord(entry map[string]any) []Event {
 		base["entry"] = entry
 		return []Event{event("context:entry", base)}
 	case "workspace_change":
+		if entry["requires_confirmation"] == true {
+			return nil
+		}
 		base["workspace_change"], base["entry_id"], base["durable"] = entry["data"], entry["id"], true
 		return []Event{event("workspace:changed", base)}
 	case "planning_enter", "planning_exit", "mode_change":

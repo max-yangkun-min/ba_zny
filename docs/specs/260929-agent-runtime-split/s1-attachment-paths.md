@@ -19,3 +19,5 @@
 `workspace:CD` 沿用旧领域语义：永久选择整个独立会话的 workspace，影响后续文件树、预览、计划和附件；它不是 Bash 内的临时 cd。已有 `commitToolRecords` 先追加 durable workspace_change，再要求 server 的 `CommitWorkspaceChange` 明确返回 `ok=true`，之后才原子更新同一共享 CWDState 的 cwd/root。工具失败、hook 拒绝、HTTP 异常以及 false/缺失确认都不会提前改变 root；未确认结果使用既有失败终态和提示。
 
 所有 Dispatcher 读取同一 workspace root，覆盖附件 confined read、文件 changed_paths 和 PLAN.yaml；Python Context 的既有查询继续从已提交 session workspace 获取目录。StepBoundary 同时快照 cwd/root，handoff 后恢复已确认根；旧记录缺 root 时沿 frozen RunSpec，不能从临时 cwd 推导新根。真实 Engine→HTTP 提交矩阵与 Engine→Redis handoff→新 Engine 回归覆盖确认顺序、拒绝、不扩大临时目录以及同一 run 根不倒退。
+
+Go 的准备记录带 `requires_confirmation=true`，它是 server 校验请求的持久输入，不投影成 UI 已切换。只有明确确认之后，成功 tool result 才携带同一记录的 `workspace_change` 和原 entry_id；live R5 与历史重载统一从这个结果派生既有 `workspace:changed`，失败结果不会发布切换。旧/native 无标记的已提交 workspace_change 保留原语义。实际 RunnerLogReader 回归在 HTTP 确认回调内读到准备记录时断言零切换，成功后 live/reload 各一次，拒绝或未确认后始终为零。
