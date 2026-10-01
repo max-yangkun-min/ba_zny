@@ -54,12 +54,14 @@ func (s *sandbox) Execute(ctx context.Context, cmd Command, onOutput func([]byte
 	}
 	callCtx, cancel := context.WithTimeout(ctx, cmd.Timeout+time.Minute)
 	defer cancel()
+	output := commandOutput{emit: onOutput}
 	raw, err := s.client.Call(callCtx, "cmd-"+id, "execute_command", map[string]any{
 		"execution_id": id, "command": cmd.Text, "cwd": cmd.CWD,
 		"timeout_sec": cmd.Timeout.Seconds(), "env": cmd.Env, "agent_access": true,
+		"max_output_bytes": maxCommandOutputBytes,
 	}, func(encoded string) {
-		if data, decodeErr := base64.StdEncoding.DecodeString(encoded); decodeErr == nil && onOutput != nil {
-			onOutput(data)
+		if data, decodeErr := base64.StdEncoding.DecodeString(encoded); decodeErr == nil {
+			output.write(data)
 		}
 	})
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
@@ -76,7 +78,7 @@ func (s *sandbox) Execute(ctx context.Context, cmd Command, onOutput func([]byte
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return CommandResult{}, errors.New("命令结果格式无效")
 	}
-	return result, nil
+	return output.finish(result), nil
 }
 
 func (s *sandbox) ReadFile(ctx context.Context, path string, maxBytes int) ([]byte, error) {
@@ -178,6 +180,7 @@ func (d *desktop) Execute(ctx context.Context, cmd Command, _ func([]byte)) (Com
 	raw, err := d.call(callCtx, "execute_command", map[string]any{
 		"execution_id": id, "command": cmd.Text, "cwd": cmd.CWD,
 		"timeout_sec": cmd.Timeout.Seconds(), "env": cmd.Env, "agent_access": true,
+		"max_output_bytes": maxCommandOutputBytes,
 	}, cmd.Timeout+10*time.Second)
 	if err != nil {
 		return CommandResult{}, resultUnknown{err}
@@ -186,7 +189,7 @@ func (d *desktop) Execute(ctx context.Context, cmd Command, _ func([]byte)) (Com
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return CommandResult{}, errors.New("命令结果格式无效")
 	}
-	return result, nil
+	return (&commandOutput{}).finish(result), nil
 }
 
 func (d *desktop) ReadFile(ctx context.Context, path string, maxBytes int) ([]byte, error) {
