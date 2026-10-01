@@ -670,7 +670,7 @@ func (d *Dispatcher) read(ctx context.Context, callID string, args map[string]an
 		imagePreview := d.spec.Provider.SupportsVision && d.spec.Provider.ToolResultImageMode != "disabled"
 		value, err := d.api.ConvertRichFile(ctx, d.lookup, stream, stream.Size, stream.SHA256, pages, imagePreview)
 		if err != nil {
-			return toolError("PDF 转换不可用：" + err.Error())
+			return environmentError(fmt.Errorf("PDF 转换不可用：%w", err))
 		}
 		if len(value.ExtraContent) > 0 {
 			parts := make([]any, 0, len(value.ExtraContent))
