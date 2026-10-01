@@ -36,6 +36,8 @@ unsupported reasoning 的恢复也在同一请求边界完成：Python 用旧 co
 
 ## 数据边界
 
+运行归属通过内存 `CallIdentity` 传递 session/user/run/loop/parent/source/call_role，不塞入静态凭据或新增历史事件。root 沿现有 headless→sdk、其他→ui 规则；child 保留当前 run、使用自己的 loop 和父 agent，plan/compaction 保留 agent 身份、分别使用 meta:plan/compaction。每次实际 provider attempt 集中生成旧 eval headers 和 session_id/x-session-affinity/x-session-id 别名，x-client-request-id 每次重新生成；运行归属按不区分大小写覆盖静态同名头，内部 X-Trace-* 不出站。配置 map 与父 context 不变，Root/child/plan/compaction 均用真实 HTTP 验证。
+
 - Python `_runner_provider` 同时构建 root 和 plan policy，URL、headers、API key、free-form extra body 继续仅由 credential 接口提供，不进入 RunSpec。
 - Go `Provider.Request` 统一 root、child、plan、compaction 的模型/采样/stream usage/TLS/timeout；`Provider.MessageOptions` 统一回放开关。Compaction 请求仍只接受整理好的文本。
 - details 保留未知字段、加密块、格式与签名。仅按旧 Python 规则合并同 index 的 text/summary/data/signature 字符串片段；无 index 的块保持顺序，重复同值片段不重复追加。展示文字来自 text/summary，不能替代原始块。

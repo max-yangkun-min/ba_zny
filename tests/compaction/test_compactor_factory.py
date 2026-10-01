@@ -83,14 +83,14 @@ def _wire(binary, provider, *, reject=False):
 
 
 @pytest.mark.process
-@pytest.mark.parametrize("dialect,enabled,expected", [
-    ("openai_reasoning_effort", True, {"reasoning_effort": "low"}),
-    ("openai_reasoning_effort", False, {"reasoning_effort": "none"}),
-    ("zai_thinking", True, {"thinking": {"type": "enabled", "clear_thinking": False}}),
-    ("deepseek_thinking", True, {"thinking": {"type": "enabled"}}),
-    ("qwen_enable_thinking", False, {"enable_thinking": False}),
+@pytest.mark.parametrize("dialect,enabled,expected,token_field", [
+    ("openai_reasoning_effort", True, {"reasoning_effort": "low"}, "max_completion_tokens"),
+    ("openai_reasoning_effort", False, {"reasoning_effort": "none"}, "max_completion_tokens"),
+    ("zai_thinking", True, {"thinking": {"type": "enabled", "clear_thinking": False}}, "max_tokens"),
+    ("deepseek_thinking", True, {"thinking": {"type": "enabled"}}, "max_tokens"),
+    ("qwen_enable_thinking", False, {"enable_thinking": False}, "max_tokens"),
 ])
-def test_compaction_wire_preserves_resolved_thinking_and_profile(query_provider, wire_binary, dialect, enabled, expected):
+def test_compaction_wire_preserves_resolved_thinking_and_profile(query_provider, wire_binary, dialect, enabled, expected, token_field):
     profile = LLMProfile(model="target-model", enable_thinking=True, reasoning_level="low",
                          thinking_request_format=dialect, model_capabilities_resolved=True,
                          context_window=64, context_window_source="configured", max_tokens=321,
@@ -102,12 +102,19 @@ def test_compaction_wire_preserves_resolved_thinking_and_profile(query_provider,
     request = result["requests"][0]
     assert {key: request.get(key) for key in expected} == expected
     assert request["model"] == "target-model"
-    assert request["max_tokens"] == 321
+    assert request[token_field] == 321
+    assert ("max_tokens" if token_field == "max_completion_tokens" else "max_completion_tokens") not in request
     assert request["temperature"] == 0.4 and request["top_p"] == 0.8
     assert request["custom_body"] is True
     headers = {key.lower(): value for key, value in result["headers"][0].items()}
     assert headers["x-eval-call-role"] == ["compaction"]
     assert headers["x-eval-session-id"] == ["s1"]
+    assert headers["x-eval-agent-id"] == ["main"]
+    assert headers["x-eval-agent-kind"] == ["main"]
+    assert headers["x-eval-agent-name"] == ["blade_agent"]
+    assert headers["x-user-id"] == ["alice"]
+    assert headers["session_id"] == headers["x-session-affinity"] == headers["x-session-id"] == ["s1"]
+    assert len(headers["x-client-request-id"][0]) == 32
     assert headers["x-custom"] == ["preserved"]
     assert result["original_headers"]["X-Eval-Call-Role"] == "chat"
     summaries = [entry for entry in result["history"] if entry["kind"] == "compaction"]

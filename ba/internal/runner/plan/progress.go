@@ -50,6 +50,12 @@ const prompt = `你是 plan 进度追踪器。请结合完整对话上下文，�
 // Review returns a durable plan_status entry after the file write. A missing
 // plan, unavailable tracker model, or failed review leaves the run untouched.
 func Review(ctx context.Context, files Files, model Model, spec serverapi.RunSpec, credential serverapi.Credential, conversation []any, triggerTool ...string) (*sessions.Entry, error) {
+	identity := llm.CallIdentityFromContext(ctx)
+	identity.CallRole = "meta:plan"
+	if identity.SessionID == "" {
+		identity.SessionID, identity.UserID = spec.SessionID, spec.UserID
+	}
+	ctx = llm.WithCallIdentity(ctx, identity)
 	provider := spec.PlanProgressProvider
 	if files == nil || model == nil || spec.Mode != "executing" || provider.Model == "" {
 		return nil, nil

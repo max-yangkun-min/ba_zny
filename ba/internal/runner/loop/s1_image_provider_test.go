@@ -25,7 +25,10 @@ type strictImageServer struct {
 }
 
 func (s strictImageServer) GetCredential(context.Context, serverapi.Lookup) (serverapi.Credential, error) {
-	return serverapi.Credential{LLMAPIBase: s.url}, nil
+	return serverapi.Credential{LLMAPIBase: s.url, LLMHeaders: map[string]string{
+		"x-SESSION-id": "stale", "X-EVAL-AGENT-ID": "stale", "X-user-ID": "stale",
+		"SESSION_ID": "stale", "X-Trace-Chat-Run-Id": "internal-only", "X-Custom": "preserved",
+	}}, nil
 }
 func (s strictImageServer) GetChildSpec(context.Context, serverapi.Lookup, string, string, string) (serverapi.ChildSpec, error) {
 	return serverapi.ChildSpec{SystemPrompt: "child prompt", ToolNames: map[string]string{"Read": "builtin:Read"}, Tools: []json.RawMessage{json.RawMessage(`{"type":"function","function":{"name":"Read"}}`)}}, nil
@@ -67,6 +70,17 @@ func TestS1StrictImageProviderAcceptsRootAndChildHistory(t *testing.T) {
 				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 					http.Error(w, err.Error(), 400)
 					return
+				}
+				if r.Header.Get("X-Session-ID") != "s1" || r.Header.Get("Session_id") != "s1" || r.Header.Get("X-Session-Affinity") != "s1" || r.Header.Get("X-User-ID") != "alice" || r.Header.Get("X-Eval-Session-ID") != "s1" || r.Header.Get("X-Eval-Agent-Name") != "blade_agent" || r.Header.Get("X-Eval-Call-Role") != "main" || r.Header.Get("X-Client-Request-ID") == "" || r.Header.Get("X-Custom") != "preserved" || r.Header.Get("X-Trace-Chat-Run-Id") != "" {
+					t.Error("provider lost runtime attribution or leaked internal trace")
+				}
+				isChild := request.Messages[0]["content"] == "child prompt"
+				if isChild {
+					if !strings.HasPrefix(r.Header.Get("X-Eval-Agent-ID"), "agent:") || r.Header.Get("X-Eval-Parent-Agent-ID") != "main" || r.Header.Get("X-Eval-Agent-Kind") != "fork" {
+						t.Error("child attribution lost")
+					}
+				} else if r.Header.Get("X-Eval-Agent-ID") != "main" || r.Header.Get("X-Eval-Agent-Kind") != "main" || r.Header.Get("X-Eval-Parent-Agent-ID") != "" {
+					t.Error("root attribution lost")
 				}
 				for _, message := range request.Messages {
 					if message["role"] == "tool" && message["name"] != nil {

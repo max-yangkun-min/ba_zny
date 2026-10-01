@@ -92,6 +92,12 @@ func (e *compactionEvent) finishError(err error, reason string, persisted bool) 
 // normal. A manual skip is recorded as a failed compaction for live/history
 // parity with the existing manual action.
 func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, spec serverapi.RunSpec, credential serverapi.Credential, model Model, writer Writer, queue runner.Redis) (newTip string, runErr error) {
+	identity := llm.CallIdentityFromContext(ctx)
+	identity.CallRole = "compaction"
+	if identity.SessionID == "" {
+		identity.SessionID, identity.UserID = sessionID, spec.UserID
+	}
+	ctx = llm.WithCallIdentity(ctx, identity)
 	id := newID()
 	started := time.Now()
 	startedAt := started.UTC().Format(time.RFC3339Nano)
@@ -292,7 +298,6 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 	for key, value := range credential.LLMHeaders {
 		headers[key] = value
 	}
-	headers["X-Session-ID"], headers["X-Eval-Session-ID"], headers["X-Eval-Call-Role"] = sessionID, sessionID, "compaction"
 	for attempts := 0; attempts < 3; attempts++ {
 		answer, err := model.Complete(ctx, spec.Provider.Request(llm.Request{
 			URL: credential.LLMAPIBase, APIKey: credential.LLMAPIKey,

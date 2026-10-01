@@ -230,6 +230,9 @@ func childInitialPrompt(frozen childSpec) map[string]any {
 
 func (e *Engine) continueChild(ctx context.Context, handle *runner.RunHandle, tool Tool, frozen childSpec,
 	credential serverapi.Credential, loopName, branchTip string, messages []any, startTurn int) ToolResult {
+	identity := llm.CallIdentityFromContext(ctx)
+	identity.ParentLoopName, identity.LoopName, identity.CallRole = identity.LoopName, loopName, "main"
+	ctx = llm.WithCallIdentity(ctx, identity)
 	callID, description := frozen.ParentCallID, frozen.Description
 	childTools := frozen.Tools
 	var executor hooks.Executor

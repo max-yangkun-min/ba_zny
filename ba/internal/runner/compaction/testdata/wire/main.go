@@ -74,7 +74,8 @@ func run() error {
 	}
 	spec := serverapi.RunSpec{Provider: input.Provider, CompactionRatio: 0.5, ArtifactsDir: filepath.Join(workspace, "artifacts")}
 	credential := serverapi.Credential{LLMAPIBase: server.URL, LLMAPIKey: "test-key", LLMHeaders: map[string]string{"X-Custom": "preserved", "X-Eval-Call-Role": "chat"}, LLMExtraBody: map[string]any{"custom_body": true}}
-	newTip, runErr := compaction.Run(context.Background(), workspace, "s1", tip, "manual", spec, credential, llm.New(), writer, runner.Redis{})
+	ctx := llm.WithCallIdentity(context.Background(), llm.CallIdentity{SessionID: "s1", UserID: "alice", RunID: "compaction-run", LoopName: "root", Source: "sdk", CallRole: "main"})
+	newTip, runErr := compaction.Run(ctx, workspace, "s1", tip, "manual", spec, credential, llm.New(), writer, runner.Redis{})
 	writer.Close()
 	history, err := sessions.ReadRootHistoryAt(workspace, "s1")
 	if err != nil {

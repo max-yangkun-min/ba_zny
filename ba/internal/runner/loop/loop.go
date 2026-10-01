@@ -493,6 +493,12 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			snapshotFiles(spec.BranchTip)
 		}
 	}
+	identity := llm.CallIdentity{SessionID: lookup.SessionID, UserID: lookup.UserID,
+		RunID: claim.Request.RunID, LoopName: "root", CallRole: "main", Source: "ui"}
+	if spec.Headless {
+		identity.Source = "sdk"
+	}
+	ctx = llm.WithCallIdentity(ctx, identity)
 	workCtx, cancelWork := context.WithCancel(ctx)
 	var stopRequested atomic.Bool
 	runCancelled = func() bool { return stopRequested.Load() || ctx.Err() != nil }

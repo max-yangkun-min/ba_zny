@@ -362,7 +362,7 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 	if req.APIKey != "" {
 		request.Header.Set("Authorization", "Bearer "+req.APIKey)
 	}
-	for name, value := range req.Headers {
+	for name, value := range providerHeaders(ctx, req.Headers) {
 		request.Header.Set(name, value)
 	}
 	client, err := c.httpClient(req.VerifyTLS)
