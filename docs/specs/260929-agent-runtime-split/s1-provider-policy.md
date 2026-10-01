@@ -44,6 +44,16 @@ unsupported reasoning 的恢复也在同一请求边界完成：Python 用旧 co
 - 失败 attempt 的内容/工具/details 只属于该 attempt；重试重置 overlay，不进入下一次请求，也不执行工具。最终失败保留现有中断历史路径。
 - 不新增 provider 支持，不新增重试层、跨 provider fallback、配置变量、SDK 字段或历史格式迁移。
 
+## 业务请求快照与指标
+
+每个真实 provider attempt 完成后，Go LLM 边界用同一 CallIdentity 上报实际请求、响应摘要/usage、错误、开始结束时间和耗时。root、child、plan、compaction 共用；HTTP 失败、流中错误、取消及重试各自记录，不按 token 上报。根 runner 启动时注入现有 service-auth client，单次上报使用独立的 500ms deadline，无重试、无 Go 队列或持久 outbox；上报不可用、超时或服务升级只告警错误类型，不改变模型结果。500ms 是每 attempt 附加的 HTTP 等待上限，日志仍按旧契约 best-effort，不承诺零耗时或服务故障期间不丢观察记录。
+
+Python 接收后在线程解析 JSON、验证所属用户并构造记录，仅在 event loop 向既有 PayloadLogStore 入队；原 worker 负责 SQL/文件事务。继续保持每 `(session, loop)` 一份最新 LlmPayload 和所有 LlmCallMetric，正文仅放 workspace/.payloads，数据库正文列保持 NULL，不写普通历史或沙盒挂载目录。API accepted 只表示受理，测试等待该 worker 完成后查询实际 debug API 和统计数据。
+
+请求快照不包含 credential headers；URL 去除 userinfo/query/fragment，错误清洗已知模型 key、认证 header 值及 URL 中的凭据。正常图片复用原 `/api/sessions/{id}/media/{asset}?variant=model-v1` 引用并从公共媒体接口验证模型字节，不再上报或重复存 base64。实际 provider 请求不受日志引用替换影响。
+
+验证包括：真实 Go root/child/plan/compaction 及 HTTP/SSE 失败、取消/重试共 10 个请求对应 10 条 metrics、5 个最新 payload；旧绕过观察的代码 overlay 产生 0 条 metrics 而失败。故障测试测得单次上报超时约 0.5s、两次 attempt 含既有 1s 退避共约 2s；授权准备受控阻塞时 asyncio 仍响应，SQL 和文件写均在线程执行。
+
 ## 验证
 
 真实红测：原实现 SSE 原始 details 丢失、RunSpec timeout 字段缺失；本地自签服务器显式 false 仍拒绝、请求无 deadline、完成空响应未重试。

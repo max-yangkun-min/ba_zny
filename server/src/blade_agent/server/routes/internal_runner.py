@@ -45,8 +45,18 @@ from blade_agent.server import deps, service_auth
 from blade_agent.server import runner_validators
 from blade_agent.server.runner_mcp import install_mcp_snapshot
 from blade_agent.server.runner_dispatch import ChatInput
+from blade_agent.server.runner_payloads import enqueue_attempt
 
 router = APIRouter(prefix="/internal/runner", include_in_schema=False)
+
+
+@router.post("/llm-attempt")
+async def record_llm_attempt(
+    request: Request,
+    _service: None = Depends(service_auth.require_service_auth),
+    engine: Any = Depends(deps.get_engine),
+) -> dict[str, bool]:
+    return await enqueue_attempt(await request.body(), engine)
 
 
 class RunLookup(BaseModel):
@@ -318,17 +328,20 @@ def _runner_reasoning_fallbacks(profile: LLMProfile, compat: OpenAICompat) -> li
     if not profile.enable_thinking or requested == "off":
         return []
     rejected = _reasoning_decision(profile).wire_value
-    mapped = {value: level for key, value in profile.reasoning_effort_map.items()
-              if value and (level := normalize_reasoning_level(key)) is not None}
-    choices = dict.fromkeys([*REASONING_LEVELS[1:], *mapped])
+    mapped: dict[str, ReasoningLevel] = {}
+    for key, value in profile.reasoning_effort_map.items():
+        normalized = normalize_reasoning_level(key)
+        if value and normalized is not None:
+            mapped[value] = normalized
+    choices: list[str] = list(dict.fromkeys([*REASONING_LEVELS[1:], *mapped]))
     target = REASONING_LEVELS.index(requested)
     result = []
     for value in choices:
-        level = mapped.get(value) or normalize_reasoning_level(value)
-        if level is None or level == "off" or value == rejected:
+        candidate_level: ReasoningLevel | None = mapped.get(value) or normalize_reasoning_level(value)
+        if candidate_level is None or candidate_level == "off" or value == rejected:
             continue
-        rank = REASONING_LEVELS.index(level)
-        extra, kwargs = compat.build_thinking_params(True, level, value)
+        rank = REASONING_LEVELS.index(candidate_level)
+        extra, kwargs = compat.build_thinking_params(True, candidate_level, value)
         result.append({"value": value, "preference": abs(rank - target) * len(REASONING_LEVELS) - rank,
                        "thinking_params": {**extra, **kwargs}})
     return result

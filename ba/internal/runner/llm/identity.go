@@ -81,10 +81,7 @@ func providerHeaders(ctx context.Context, configured map[string]string) map[stri
 		}
 	}
 	if sessionID != "" {
-		var id [16]byte
-		_, _ = rand.Read(id[:])
-		id[6], id[8] = (id[6]&0x0f)|0x40, (id[8]&0x3f)|0x80
-		runtime["x-client-request-id"] = hex.EncodeToString(id[:])
+		runtime["x-client-request-id"] = randomRequestID()
 		runtime["session_id"], runtime["x-session-affinity"], runtime["x-session-id"] = sessionID, sessionID, sessionID
 	}
 	result := make(map[string]string, len(configured)+len(runtime))
@@ -101,4 +98,11 @@ func providerHeaders(ctx context.Context, configured map[string]string) map[stri
 		}
 	}
 	return result
+}
+
+func randomRequestID() string {
+	var id [16]byte
+	_, _ = rand.Read(id[:])
+	id[6], id[8] = (id[6]&0x0f)|0x40, (id[8]&0x3f)|0x80
+	return hex.EncodeToString(id[:])
 }

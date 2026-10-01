@@ -83,6 +83,7 @@ type Request struct {
 	TopP               *float64
 	ThinkingParams     map[string]any
 	ReasoningFallbacks []ReasoningFallback
+	PayloadImageRefs   map[string]string
 	StreamUsage        bool
 	// RequestTimeout applies separately to each attempt. Zero defaults to 300s.
 	RequestTimeout time.Duration
@@ -93,6 +94,7 @@ type Request struct {
 type Client struct {
 	HTTP        *http.Client
 	IdleTimeout time.Duration
+	Observe     func(context.Context, Attempt) error
 
 	insecureHTTPOnce  sync.Once
 	insecureHTTP      *http.Client
@@ -151,8 +153,10 @@ func (c *Client) Complete(ctx context.Context, req Request, onDelta func(DeltaEv
 	}
 	reasoningFallbackUsed := false
 	for attempt := 0; ; attempt++ {
+		attemptStarted := time.Now()
+		var captured attemptRequest
 		attemptCtx, cancel := context.WithTimeout(ctx, timeout)
-		message, err := c.completeOnce(attemptCtx, req, onDelta, started)
+		message, err := c.completeOnce(attemptCtx, req, onDelta, started, &captured)
 		if attemptCtx.Err() != nil {
 			err = attemptCtx.Err()
 		}
@@ -163,6 +167,10 @@ func (c *Client) Complete(ctx context.Context, req Request, onDelta func(DeltaEv
 			// Match the provider contract before repairing Qwen inline tools:
 			// reasoning by itself is not a usable completed response.
 			err = errEmptyResponse
+		}
+		c.observeAttempt(ctx, req, captured, message, err, attemptStarted, attempt, reasoningFallbackUsed)
+		if ctx.Err() != nil {
+			err = ctx.Err()
 		}
 		if err != nil && ctx.Err() == nil && attempt < responseMaxRetries && !reasoningFallbackUsed {
 			if params, ok := reasoningFallback(req.ReasoningFallbacks, err); ok {
@@ -295,7 +303,7 @@ func redactProviderError(req Request, err error) error {
 	return redactedProviderError{message: clean, cause: err}
 }
 
-func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(DeltaEvent), started time.Time) (Message, error) {
+func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(DeltaEvent), started time.Time, captured *attemptRequest) (Message, error) {
 	if err := ctx.Err(); err != nil {
 		return Message{}, err
 	}
@@ -338,6 +346,15 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 	if err != nil {
 		return Message{}, err
 	}
+	if c.Observe != nil {
+		captured.body, captured.model = body, req.Model
+		if model, ok := payload["model"].(string); ok {
+			captured.model = model
+		}
+		if len(req.PayloadImageRefs) > 0 {
+			captured.body, _ = json.Marshal(referencePayload(payload, req.PayloadImageRefs))
+		}
+	}
 	streamCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	idle := c.IdleTimeout
@@ -365,6 +382,7 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 	for name, value := range providerHeaders(ctx, req.Headers) {
 		request.Header.Set(name, value)
 	}
+	captured.url, captured.id = request.URL.String(), request.Header.Get("x-client-request-id")
 	client, err := c.httpClient(req.VerifyTLS)
 	if err != nil {
 		return Message{}, err
@@ -434,6 +452,9 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 			continue
 		}
 		finished = finished || frame.Choices[0].FinishReason != ""
+		if frame.Choices[0].FinishReason != "" {
+			captured.finishReason = frame.Choices[0].FinishReason
+		}
 		delta := frame.Choices[0].Delta
 		stream.appendReasoning([]string{delta.ReasoningContent, delta.Reasoning, delta.Thinking}, delta.ReasoningDetails)
 		if delta.Content != "" {

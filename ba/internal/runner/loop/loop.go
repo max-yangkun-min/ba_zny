@@ -1168,6 +1168,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			URL: credentials.LLMAPIBase, APIKey: credentials.LLMAPIKey,
 			Messages: conversation, Tools: tools,
 			Headers: credentials.LLMHeaders, ExtraBody: credentials.LLMExtraBody,
+			PayloadImageRefs: payloadImageRefs(lookup.SessionID, imageCache),
 		})
 		onDelta := func(delta llm.DeltaEvent) {
 			if delta.Reset {
@@ -1683,6 +1684,18 @@ func prepareConversation(prompt string, messages []any, provider serverapi.Provi
 		return encoded, nil
 	}
 	return llm.NormalizeMessages(input, options)
+}
+
+// Reuse the debug payload image contract without copying model binaries.
+func payloadImageRefs(sessionID string, cache map[string]string) map[string]string {
+	if len(cache) == 0 {
+		return nil
+	}
+	refs := make(map[string]string, len(cache))
+	for asset, wire := range cache {
+		refs[wire] = "/api/sessions/" + sessionID + "/media/" + asset + "?variant=model-v1"
+	}
+	return refs
 }
 
 func decodeModelTools(rawTools []json.RawMessage) []any {

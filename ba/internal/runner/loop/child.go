@@ -261,7 +261,8 @@ func (e *Engine) continueChild(ctx context.Context, handle *runner.RunHandle, to
 		answer, err := e.Model.Complete(ctx, frozen.Provider.Request(llm.Request{
 			URL: credential.LLMAPIBase, APIKey: credential.LLMAPIKey,
 			Messages: conversation, Tools: tools, Headers: credential.LLMHeaders,
-			ExtraBody: credential.LLMExtraBody}), nil)
+			PayloadImageRefs: payloadImageRefs(frozen.SessionID, imageCache),
+			ExtraBody:        credential.LLMExtraBody}), nil)
 		if err == nil && strings.TrimSpace(answer.Content) == "" && len(answer.ToolCalls) == 0 {
 			err = errors.New("模型未返回有效内容，请重试")
 		}
