@@ -9,6 +9,7 @@ import (
 // and conversation inputs remain request-local and are never part of policy.
 func (p Provider) Request(request llm.Request) llm.Request {
 	request.Model = p.Model
+	request.ModelAuthMode = p.ModelAuthMode
 	request.VisionOverrideEpoch = p.VisionOverrideEpoch
 	request.MaxTokens, request.Temperature, request.TopP = p.MaxTokens, p.Temperature, p.TopP
 	request.MaxTokensField, request.ToolChoice = p.MaxTokensField, p.ToolChoice

@@ -131,3 +131,14 @@ def test_runner_provider_freezes_image_policy_and_reset_epoch():
     assert original["vision_override_epoch"] == epoch
     assert "private-marker" not in str(restored)
     assert profile.api_base not in str(restored)
+
+
+@pytest.mark.parametrize("auth_mode", ["auto", "current_user", "fixed_key", "none"])
+def test_runner_provider_freezes_only_auth_mode_for_safe_guidance(auth_mode):
+    provider = _runner_provider(LLMProfile(
+        model="vision", model_auth_mode=auth_mode,
+        api_key="private-marker", api_base="https://provider.test/v1",
+    ))
+    assert provider["model_auth_mode"] == auth_mode
+    assert "private-marker" not in str(provider)
+    assert "https://provider.test/v1" not in str(provider)

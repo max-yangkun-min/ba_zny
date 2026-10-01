@@ -91,3 +91,11 @@ Python 现有 override clear 函数同时旋转非敏感 `vision_override_epoch`
 Go 使用最多 256 条 FIFO 负面观察，限制长期运行和多次 reset 的内存；淘汰只使较旧模型重新尝试，不修改持久配置。没有新增网络 callback、缓存服务、持久能力注册表或重试层。已知 DeepSeek-v4 文本模型继续复用 Python 原有 fast guard 编译 policy。
 
 验证：实际 HTTP → Engine 的 413 结构化错误在旧代码只有一次失败请求，修复后恰好 chat→summary→compacted chat；非 400 文字/孤立 code 不压缩。root/child 的 400/404 拒图在旧分类 overlay 下失败，修复后当次不重发，下个 run/client 去掉历史图片，模型/endpoint/token 隔离且 reset 恢复，持久图片仍保留。Python 测试覆盖稳定读取、mark 不旋转、全局/单模型 clear、无本地负面观察时 clear 仍旋转、DeepSeek guard 和 policy 无凭据。
+
+## 相邻 provider 错误归一化
+
+有限契约扫查同时恢复旧 Python 的错误类别优先级：authentication → billing → model_not_found → rate_limit → upstream_unavailable。识别 rate limit/cooldown 文字不限定于 429，故 400/403/422 也使用现有重试预算；普通 400/403/422 不重试，401/402/404 和余额/配额/模型永久错误仍优先，不增加发送次数或独立 retry 层。code/type/message 在一处解析，图片、上下文、重试分类复用解析结果。
+
+运行终止与 headless `err_msg` 仅使用旧类别对应的固定安全提示；token 无效、管理员密钥无效、余额不足、模型不可用、频率限制、上游/连接失败及拒图可区分。非敏感 `model_auth_mode` 冻结在 policy，仅区分账号令牌与管理员密钥指导；原始 provider 正文、URL、key、认证 headers 均不拼接到用户提示。其他运行错误保持原来的兜底，不创建通用错误注册表。
+
+真实 HTTP→Engine 覆盖 400/403/422 首次限流后恢复、持续限流最多四次、永久错误优先级、普通/headless 的认证/余额/模型/图片提示，以及原始诊断不进入任何持久历史。旧实现 overlay 对这些正例失败；新实现通过。既有 HTTP、SSE、reasoning/非流式 fallback 的共享预算回归一起执行。

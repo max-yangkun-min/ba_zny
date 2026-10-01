@@ -333,7 +333,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			// The error belongs to this session. Keep the process and other runs alive.
 			endCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			outcome := sessions.RunOutcome{Status: runStatus, FinishReason: "runner_error"}
+			outcome := sessions.RunOutcome{Status: runStatus, FinishReason: "runner_error", Error: llm.SafeProviderErrorMessage(runErr)}
 			// A manual compaction run must not change the session's business status.
 			outcome.CompactionRun = claim.Request.Input != nil && claim.Request.Input.StartReason == "manual-compaction"
 			if headless {
@@ -1651,7 +1651,10 @@ func headlessEndResult(output string, schema json.RawMessage, diagnostic string)
 }
 
 func headlessExceptionResult(err error, schema json.RawMessage) json.RawMessage {
-	message := "服务暂时不可用，请稍后重试。"
+	message := llm.SafeProviderErrorMessage(err)
+	if message == "" {
+		message = "服务暂时不可用，请稍后重试。"
+	}
 	if errors.Is(err, llm.ErrContextLengthExceeded) {
 		message = "当前对话超出模型上下文限制，请开启新会话"
 	}

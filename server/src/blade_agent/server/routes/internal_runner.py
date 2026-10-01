@@ -303,6 +303,7 @@ def _runner_provider(profile: LLMProfile) -> dict[str, Any]:
     # in GetCredential, never in the durable provider policy.
     return {
         "model": profile.model,
+        "model_auth_mode": profile.model_auth_mode,
         "enable_thinking": profile.enable_thinking,
         "thinking_params": {**thinking_extra, **thinking_kwargs},
         "reasoning_fallbacks": _runner_reasoning_fallbacks(profile, compat),

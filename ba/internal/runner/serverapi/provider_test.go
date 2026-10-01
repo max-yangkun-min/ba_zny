@@ -13,11 +13,11 @@ import (
 
 func TestProviderPolicyWireAndRequest(t *testing.T) {
 	var provider Provider
-	if err := json.Unmarshal([]byte(`{"model":"m","request_timeout_seconds":42.5,"verify_tls":false,"replay_reasoning_details":true,"requires_reasoning_replay":true,"supports_stream_usage":true,"tool_result_image_mode":"inline"}`), &provider); err != nil {
+	if err := json.Unmarshal([]byte(`{"model":"m","model_auth_mode":"fixed_key","request_timeout_seconds":42.5,"verify_tls":false,"replay_reasoning_details":true,"requires_reasoning_replay":true,"supports_stream_usage":true,"tool_result_image_mode":"inline"}`), &provider); err != nil {
 		t.Fatal(err)
 	}
 	request := provider.Request(llm.Request{URL: "endpoint", APIKey: "secret", Messages: []any{"message"}})
-	if request.RequestTimeout != 42500*time.Millisecond || request.VerifyTLS == nil || *request.VerifyTLS || !request.StreamUsage || request.Model != "m" || request.URL != "endpoint" || request.APIKey != "secret" || len(request.Messages) != 1 {
+	if request.ModelAuthMode != "fixed_key" || request.RequestTimeout != 42500*time.Millisecond || request.VerifyTLS == nil || *request.VerifyTLS || !request.StreamUsage || request.Model != "m" || request.URL != "endpoint" || request.APIKey != "secret" || len(request.Messages) != 1 {
 		t.Fatalf("request=%+v", request)
 	}
 	options := provider.MessageOptions("")

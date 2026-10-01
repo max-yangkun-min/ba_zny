@@ -147,6 +147,7 @@ type WorkflowRun struct {
 }
 
 type Provider struct {
+	ModelAuthMode                   string                  `json:"model_auth_mode"`
 	VisionOverrideEpoch             string                  `json:"vision_override_epoch"`
 	Model                           string                  `json:"model"`
 	ContextWindow                   int                     `json:"context_window"`

@@ -70,6 +70,7 @@ type DeltaEvent struct {
 
 type Request struct {
 	VisionOverrideEpoch string
+	ModelAuthMode       string
 	URL                 string
 	APIKey              string
 	Model               string
@@ -221,8 +222,9 @@ func (c *Client) Complete(ctx context.Context, req Request, onDelta func(DeltaEv
 }
 
 type providerHTTPError struct {
-	status  int
-	message string
+	authMode string
+	status   int
+	message  string
 }
 
 func (e *providerHTTPError) Error() string {
@@ -238,31 +240,8 @@ func retryableProviderError(err error) bool {
 	}
 	var status *providerHTTPError
 	if errors.As(err, &status) {
-		if status.status != http.StatusTooManyRequests && status.status < 500 {
-			return false
-		}
-		// Preserve Python's permanent-error precedence, including providers
-		// that report exhausted quota as 429 or bad credentials as 5xx.
-		var body struct {
-			Error struct {
-				Code    string `json:"code"`
-				Type    string `json:"type"`
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		_ = json.Unmarshal([]byte(status.message), &body)
-		code := strings.ToLower(body.Error.Code)
-		if code == "" {
-			code = strings.ToLower(body.Error.Type)
-		}
-		message := strings.ToLower(body.Error.Message)
-		if message == "" {
-			message = strings.ToLower(status.message)
-		}
-		return code != "context_length_exceeded" && !strings.Contains(code, "authentication") &&
-			!strings.Contains(message, "unauthorized") && !strings.Contains(message, "insufficient balance") &&
-			!(strings.Contains(message, "quota") && strings.Contains(message, "exceed")) &&
-			!strings.Contains(code, "model_not_found") && !strings.Contains(message, "model not found")
+		category := providerErrorCategory(status.status, status.message)
+		return category == "rate_limit" || category == "upstream_unavailable"
 	}
 	// url.Error implements net.Error even for invalid URLs and certificate
 	// failures. Inspect its cause rather than retrying every HTTP client error.
@@ -418,7 +397,7 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 		if contextOverflowResponse(response.StatusCode, message) {
 			return Message{}, fmt.Errorf("%w: %s", ErrContextLengthExceeded, message)
 		}
-		return Message{}, &providerHTTPError{status: response.StatusCode, message: message}
+		return Message{}, &providerHTTPError{status: response.StatusCode, message: message, authMode: req.ModelAuthMode}
 	}
 	reader := bufio.NewReader(response.Body)
 	// A few OpenAI-compatible gateways return a JSON completion despite a
@@ -508,25 +487,15 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 }
 
 func contextOverflowResponse(status int, body string) bool {
-	var value struct {
-		Error struct {
-			Code    string `json:"code"`
-			Type    string `json:"type"`
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	_ = json.Unmarshal([]byte(body), &value)
-	if strings.EqualFold(value.Error.Code, "context_length_exceeded") &&
-		(status == http.StatusBadRequest || strings.EqualFold(value.Error.Type, "invalid_request_error")) {
+	value := errorDetails(body)
+	if strings.EqualFold(value.Code, "context_length_exceeded") &&
+		(status == http.StatusBadRequest || strings.EqualFold(value.Type, "invalid_request_error")) {
 		return true
 	}
 	if status != http.StatusBadRequest {
 		return false
 	}
-	message := strings.ToLower(value.Error.Message)
-	if message == "" {
-		message = strings.ToLower(body)
-	}
+	message := strings.ToLower(value.Message)
 	for _, keyword := range []string{"context length", "maximum context length", "context_length_exceeded"} {
 		if strings.Contains(message, keyword) {
 			return true

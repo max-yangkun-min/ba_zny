@@ -1,7 +1,6 @@
 package llm
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -55,16 +54,7 @@ func imageInputUnsupportedResponse(status int, message string) bool {
 	if status != http.StatusBadRequest && status != http.StatusNotFound {
 		return false
 	}
-	var body struct {
-		Error struct {
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	_ = json.Unmarshal([]byte(message), &body)
-	if strings.TrimSpace(body.Error.Message) != "" {
-		message = body.Error.Message
-	}
-	lowered := strings.ToLower(message)
+	lowered := strings.ToLower(errorDetails(message).Message)
 	return strings.Contains(lowered, "no endpoints found that support image input") ||
 		strings.Contains(lowered, "does not support image input") ||
 		strings.Contains(lowered, "image input") && strings.Contains(lowered, "not support")
