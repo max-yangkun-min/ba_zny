@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/loop"
@@ -35,6 +36,27 @@ func (d *Dispatcher) readImage(path, _ string, data []byte) loop.ToolResult {
 // ReadInputAttachment uses the same bound execution and live cwd as tools.
 // The caller owns image normalization; this boundary never reads host paths.
 func (d *Dispatcher) ReadInputAttachment(ctx context.Context, path string) ([]byte, error) {
+	// Markers are external input, unlike an explicit model Read tool call.
+	// Validate in the bound filesystem namespace before resolvePath expands it.
+	candidate := path
+	windows := d.spec.PathNamespace == "native" && (strings.Contains(d.cwd(), `\`) || len(d.cwd()) >= 2 && d.cwd()[1] == ':')
+	if windows {
+		candidate = strings.ReplaceAll(candidate, `\`, "/")
+		if strings.Contains(candidate, ":") {
+			return nil, fmt.Errorf("attachment must use a workspace-relative path")
+		}
+	}
+	if candidate == "" || strings.HasPrefix(candidate, "/") || candidate == "$HOME" || strings.HasPrefix(candidate, "$HOME/") {
+		return nil, fmt.Errorf("attachment must use a workspace-relative path")
+	}
+	for _, component := range strings.Split(candidate, "/") {
+		if windows {
+			component = strings.TrimRight(component, " ")
+		}
+		if component == ".." {
+			return nil, fmt.Errorf("attachment must use a workspace-relative path")
+		}
+	}
 	const limit = 10 * 1024 * 1024
 	data, err := d.execution.ReadFile(ctx, d.resolvePath(path), limit+1)
 	if err != nil {
