@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from typing import Any
 
 from blade_agent.core.events import EventHandler
@@ -15,6 +17,8 @@ from .orchestrator.replay import (
     run_replay_slice,
     update_replay_speed,
 )
+
+log = logging.getLogger(__name__)
 
 
 class EngineReplayMixin:
@@ -106,7 +110,24 @@ class EngineReplayMixin:
         }
 
     async def run_replay_turn(self, session_id: str, user_message: Any, *, event_handler: EventHandler | None = None) -> dict[str, object] | None:
-        result = await self.runner.maintain_session(session_id, "replay", {"message": user_message})
+        operation = asyncio.create_task(self.runner.maintain_session(session_id, "replay", {"message": user_message}))
+        try:
+            result = await asyncio.shield(operation)
+        except asyncio.CancelledError:
+            # Keep the request alive until Go releases its writer. A stop can
+            # reach the callback before it registers the playback task; retry
+            # that registration window against this same outstanding request.
+            try:
+                while not operation.done():
+                    stopped = await self.runner.maintain_session(session_id, "replay-stop", {})
+                    if stopped.get("stopped"):
+                        break
+                    await asyncio.wait({operation}, timeout=.025)
+            except Exception:
+                # An uncertain stop is not completion. Keep the original
+                # operation and its busy task until the owner really returns.
+                log.warning("replay stop could not be confirmed: session=%s", session_id, exc_info=True)
+            result = await asyncio.shield(operation)
         if result.get("interrupted"):
             return {"_interrupted": True}
         return result.get("replay_state")

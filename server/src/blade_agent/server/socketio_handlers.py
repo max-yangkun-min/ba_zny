@@ -107,6 +107,9 @@ from blade_agent.server.workspace_watchers import (
 log = logging.getLogger(__name__)
 _SOCKET_TRACE_ENABLED = os.environ.get("BLADE_SOCKETIO_TRACE", "1") not in {"0", "false", "False"}
 _finalizing_chat_tasks: set[asyncio.Task[Any]] = set()
+# The existing background task owns replay preparation and the Go maintenance
+# response. Keep its request identity even when the user exits replay mode.
+_replay_chat_tasks: dict[asyncio.Task[Any], tuple[str, str | None]] = {}
 _queued_chat_send_tasks: dict[str, set[asyncio.Task[Any]]] = {}
 _verified_queued_chat_send_tasks: set[asyncio.Task[Any]] = set()
 _pending_chat_send_ownership: dict[
@@ -667,6 +670,8 @@ async def stop_session(
             cancelled_client_request_ids,
         )
     if not await _is_native_session(session_id):
+        if task is not None and task in _replay_chat_tasks:
+            return await _stop_replay_chat_task(task)
         adapter = get_runner_adapter()
         state = await adapter.state(session_id)
         ticket = state.ticket if state.running else None
@@ -728,6 +733,21 @@ async def stop_session(
     return {
         "status": "stopping",
         "message": "Stop request accepted but cleanup is still running",
+    }
+
+
+async def _stop_replay_chat_task(task: asyncio.Task[Any]) -> dict[str, Any]:
+    run_id, request_id = _replay_chat_tasks[task]
+    if not task.done() and not task.cancelling():
+        task.cancel()
+    # Do not release the accepted task or its session while Go still owns the
+    # writer. A slow callback remains busy and continues cleanup after this ACK.
+    done, _ = await asyncio.wait({task}, timeout=5)
+    if not done:
+        return {"status": "stopping", "chat_run_id": run_id}
+    return {
+        "status": "stopped", "chat_run_id": run_id,
+        "cancelled_client_request_ids": [request_id] if request_id else [],
     }
 
 def register_handlers(sio: socketio.AsyncServer) -> None:
@@ -1380,6 +1400,10 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             await sio.emit("system:error", {"message": "Access denied for session"}, to=sid)
             return {"status": "error", "message": "Access denied for session"}
         if payload.chat_run_id is not None:
+            task = get_background_sessions().get(session_id)
+            replay_request = _replay_chat_tasks.get(task) if task is not None else None
+            if task is not None and replay_request is not None and replay_request[0] == payload.chat_run_id:
+                return await _stop_replay_chat_task(task)
             if not await _is_native_session(session_id):
                 # A timed-out SDK call must never stop the next run or pause its
                 # queue. Go also retains a stop that arrives before this run.

@@ -1244,6 +1244,11 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                             run_terminal_status = "interrupted" if replay_state.get("_interrupted") else "completed"
                             return
                 run_prestep_timing["replay_gate_ms"] = (time.monotonic() - replay_started) * 1000.0
+                # A replay which exhausted its source or was explicitly exited
+                # now submits an ordinary runner request with its own stop path.
+                replay_task = asyncio.current_task()
+                if replay_task is not None:
+                    socketio_handlers._replay_chat_tasks.pop(replay_task, None)
 
                 chat_kwargs = {
                     "askuser_answer": askuser_answer if has_resume_payload else None,
@@ -1508,6 +1513,15 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
 
         task = asyncio.create_task(_run_reserved())
         bg[session_id] = task
+
+        def _release_replay_task(done_task: asyncio.Task[None]) -> None:
+            socketio_handlers._replay_chat_tasks.pop(done_task, None)
+            if bg.get(session_id) is done_task:
+                bg.pop(session_id, None)
+
+        if replay_state.get("status") == "replay" and replay_decision != "continue_replay":
+            socketio_handlers._replay_chat_tasks[task] = (queue_run_id, client_request_id)
+            task.add_done_callback(_release_replay_task)
 
         def _settle_reservation_if_task_stops(done_task: asyncio.Task[None]) -> None:
             if reservation_ready.done():

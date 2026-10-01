@@ -1125,7 +1125,17 @@ export class AgentSession {
         chat_run_id: request.runId,
       }, 35_000) ?? {}
     }
-    return await this.runtime.emitWithAck("chat:stop", { session_id: this.sessionId }, 35_000) ?? {}
+    const response = await this.runtime.emitWithAck("chat:stop", { session_id: this.sessionId }, 35_000) ?? {}
+    const cancelled = response.cancelled_client_request_ids
+    if (response.status === "stopped" && Array.isArray(cancelled) &&
+        this.pendingChatRequestId !== null && cancelled.includes(this.pendingChatRequestId)) {
+      // Replay can be stopped before any playback event exists. Only settle
+      // the acknowledged request; an older stop must not clear a newer send.
+      this.pendingChatRequestId = null
+      this.update((state) => ({ ...withoutOptimisticUserTurns(state, cancelled), isStreaming: false }))
+      this.applyDesiredStreamTokens()
+    }
+    return response
   }
 
   /** 手动触发上下文压缩。 */
