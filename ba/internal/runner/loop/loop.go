@@ -69,8 +69,16 @@ type ToolFactory func(context.Context, serverapi.RunSpec, serverapi.Credential, 
 type cwdStateKey struct{}
 
 type CWDState struct {
-	mu    sync.RWMutex
-	value string
+	mu            sync.RWMutex
+	value         string
+	workspaceRoot string
+}
+
+func NewCWDState(cwd, workspaceRoot string) *CWDState {
+	if workspaceRoot == "" {
+		workspaceRoot = cwd
+	}
+	return &CWDState{value: cwd, workspaceRoot: workspaceRoot}
 }
 
 func (s *CWDState) Get() string {
@@ -82,6 +90,20 @@ func (s *CWDState) Get() string {
 func (s *CWDState) Set(value string) {
 	s.mu.Lock()
 	s.value = value
+	s.mu.Unlock()
+}
+
+// Paths snapshots both values together. An ordinary cwd refresh never widens
+// the workspace boundary; only a confirmed permanent CD can select a new root.
+func (s *CWDState) Paths() (cwd, workspaceRoot string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.value, s.workspaceRoot
+}
+
+func (s *CWDState) CommitWorkspace(value string) {
+	s.mu.Lock()
+	s.value, s.workspaceRoot = value, value
 	s.mu.Unlock()
 }
 
@@ -335,8 +357,14 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		}
 		spec.Raw = frozen
 		spec.BranchTip = boundary.BranchTip
+		if spec.WorkspaceRoot == "" {
+			spec.WorkspaceRoot = spec.CWD
+		}
 		if boundary.CWD != "" {
 			spec.CWD = boundary.CWD
+		}
+		if boundary.WorkspaceRoot != "" {
+			spec.WorkspaceRoot = boundary.WorkspaceRoot
 		}
 		// Keep all input options from this run, including channel identity and
 		// continuation reason. The original message is already in history.
@@ -408,7 +436,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 	// Prepare execution before ownership: a temporary outage must leave the
 	// delivery pending, with no run_end or acknowledgement.
 	ctx = context.WithValue(ctx, planLockKey{}, new(sync.Mutex))
-	ctx = context.WithValue(ctx, cwdStateKey{}, &CWDState{value: spec.CWD})
+	ctx = context.WithValue(ctx, cwdStateKey{}, NewCWDState(spec.CWD, spec.WorkspaceRoot))
 	var tool Tool
 	needsTools := resuming || claim.Request.Input == nil || claim.Request.Input.StartReason != "manual-compaction"
 	defer func() {
@@ -1049,9 +1077,10 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			if err := collectReviews(); err != nil {
 				return err
 			}
+			cwd, workspaceRoot := CWDStateFromContext(ctx).Paths()
 			state := sessions.StepBoundary{RunID: claim.Request.RunID, StepIndex: index - 1, TurnLimit: maxTurns, TurnID: lastTurnID,
 				BranchTip: branchTip, SystemPrompt: prompt, Compacted: compactedThisRun,
-				NoToolRetries: noToolRetries, LastOutput: lastOutput, ToolCallLog: toolCallLog, CWD: CWDStateFromContext(ctx).Get()}
+				NoToolRetries: noToolRetries, LastOutput: lastOutput, ToolCallLog: toolCallLog, CWD: cwd, WorkspaceRoot: workspaceRoot}
 			record, err := sessions.StepEntry("step_end", state)
 			if err != nil {
 				return err

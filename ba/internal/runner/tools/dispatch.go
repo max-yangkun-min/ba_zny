@@ -60,6 +60,18 @@ func (d *Dispatcher) cwd() string {
 	return d.spec.CWD
 }
 
+func (d *Dispatcher) workspaceRoot() string {
+	if d.cwdState != nil {
+		if _, root := d.cwdState.Paths(); root != "" {
+			return root
+		}
+	}
+	if d.spec.WorkspaceRoot != "" {
+		return d.spec.WorkspaceRoot
+	}
+	return d.spec.CWD
+}
+
 // ApplyCommitted runs only after the workspace_change record is durable and
 // the server has confirmed it. A denied hook result never reaches this point.
 func (d *Dispatcher) ApplyCommitted(result loop.ToolResult) {
@@ -69,9 +81,9 @@ func (d *Dispatcher) ApplyCommitted(result loop.ToolResult) {
 		return
 	}
 	if d.cwdState != nil {
-		d.cwdState.Set(target)
+		d.cwdState.CommitWorkspace(target)
 	} else {
-		d.spec.CWD = target
+		d.spec.CWD, d.spec.WorkspaceRoot = target, target
 	}
 }
 

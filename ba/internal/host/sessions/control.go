@@ -17,6 +17,7 @@ type StepBoundary struct {
 	TurnID        string   `json:"turn_id"`
 	BranchTip     string   `json:"branch_tip"`
 	CWD           string   `json:"cwd,omitempty"`
+	WorkspaceRoot string   `json:"workspace_root,omitempty"`
 	SystemPrompt  string   `json:"system_prompt,omitempty"`
 	Compacted     bool     `json:"compacted,omitempty"`
 	NoToolRetries int      `json:"no_tool_retries,omitempty"`

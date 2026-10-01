@@ -10,6 +10,12 @@
 
 ## 符号链接目标
 
-后续补齐了旧 Python `resolve()` 后必须仍位于 session root 下的约束。附件走执行适配器的 `ReadWorkspaceFile`，复用既有 `read_file` RPC 的 `root` 和 `agent_access=false`，由实际文件所在端解析符号链接并校验 canonical target；显式 Read 工具仍走原来的 agent access。固定 root 使用 RunSpec.WorkspaceRoot，不能因 Bash cd 改变而放宽；缺省才用运行工作目录。
+后续补齐了旧 Python `resolve()` 后必须仍位于 session root 下的约束。附件走执行适配器的 `ReadWorkspaceFile`，复用既有 `read_file` RPC 的 `root` 和 `agent_access=false`，由实际文件所在端解析符号链接并校验 canonical target；显式 Read 工具仍走原来的 agent access。root 由 RunSpec.WorkspaceRoot 初始化，缺省用初始 cwd；普通 Bash cd、临时 cwd 或 cwd 刷新不能放宽它。
 
 实际 sandbox TCP 回归证明：同一外部链接在显式工具读取下可读，在附件的 confined 请求下被拒绝，目录链接同样拒绝，指向根内文件的链接可读。desktop proxy 的 Windows 路径请求也保留 root 和 agent_access=false。不引入新 RPC 或 runner 侧假定远端文件系统的本地 realpath。
+
+## 永久切换 workspace
+
+`workspace:CD` 沿用旧领域语义：永久选择整个独立会话的 workspace，影响后续文件树、预览、计划和附件；它不是 Bash 内的临时 cd。已有 `commitToolRecords` 先追加 durable workspace_change，再要求 server 的 `CommitWorkspaceChange` 明确返回 `ok=true`，之后才原子更新同一共享 CWDState 的 cwd/root。工具失败、hook 拒绝、HTTP 异常以及 false/缺失确认都不会提前改变 root；未确认结果使用既有失败终态和提示。
+
+所有 Dispatcher 读取同一 workspace root，覆盖附件 confined read、文件 changed_paths 和 PLAN.yaml；Python Context 的既有查询继续从已提交 session workspace 获取目录。StepBoundary 同时快照 cwd/root，handoff 后恢复已确认根；旧记录缺 root 时沿 frozen RunSpec，不能从临时 cwd 推导新根。真实 Engine→HTTP 提交矩阵与 Engine→Redis handoff→新 Engine 回归覆盖确认顺序、拒绝、不扩大临时目录以及同一 run 根不倒退。

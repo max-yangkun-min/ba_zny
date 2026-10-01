@@ -383,9 +383,15 @@ func (c *Client) CommitWorkspaceChange(ctx context.Context, lookup Lookup, recor
 	var value struct {
 		OK bool `json:"ok"`
 	}
-	return c.call(ctx, "commit-workspace-change", map[string]any{
+	if err := c.call(ctx, "commit-workspace-change", map[string]any{
 		"session_id": lookup.SessionID, "user_id": lookup.UserID, "record_id": recordID,
-	}, &value)
+	}, &value); err != nil {
+		return err
+	}
+	if !value.OK {
+		return errors.New("workspace change was not confirmed")
+	}
+	return nil
 }
 
 func (c *Client) GetCredential(ctx context.Context, lookup Lookup) (Credential, error) {

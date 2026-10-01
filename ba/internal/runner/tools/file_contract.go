@@ -35,10 +35,7 @@ func (d *Dispatcher) writeFileTags(value any) []string {
 func (d *Dispatcher) fileChangeMetadata(filename string) map[string]any {
 	resolved := d.resolvePath(filename)
 	metadata := map[string]any{"path": resolved, "workspace_changed": true}
-	root := d.spec.WorkspaceRoot
-	if root == "" {
-		root = d.cwd()
-	}
+	root := d.workspaceRoot()
 	windows := d.windowsFilePaths()
 	if windows {
 		resolved = strings.ReplaceAll(resolved, `\`, "/")
