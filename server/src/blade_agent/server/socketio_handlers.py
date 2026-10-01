@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import socketio
+from fastapi import HTTPException
 
 from blade_agent.core.events import Event
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
@@ -24,7 +25,7 @@ from blade_agent.host.llm import ProviderLLMError
 from blade_agent.host.sandbox import SandboxError
 from blade_agent.host.sandbox._daemon_client import SandboxDaemonError
 from blade_agent.host.sessions import SessionStatus, is_daemon_backed
-from blade_agent.host.runner_port import RunTicket
+from blade_agent.host.runner_port import RunDeliveryError, RunDeliveryRejected, RunRejectedError, RunTicket
 from blade_agent.host.sessions.compaction import CompactionSkipped
 from blade_agent.server.asr import AsrBridge, AsrCallbacks, build_asr_bridge
 from blade_agent.server.asr.factory import AsrProviderNotConfigured, resolve_asr_provider
@@ -1404,22 +1405,10 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             return {"status": "error", "message": msg}
         engine = get_engine()
 
-        session = engine.get_session(session_id)
-        runtime_binding = get_session_runtime_index().get(session_id)
-        bridge = SocketBridge(
-            sio,
-            session_id,
-            is_session_shared=lambda sid: bool((shared_session := engine.get_session(sid)) and shared_session.shared),
-            solution_id=getattr(session, "solution_id", None),
-            template_id=getattr(session, "template_id", None),
-            workspace_watchable_resolver=lambda _session_id: (
-                runtime_binding is None or not is_daemon_backed(runtime_binding.runtime_type)
-            ),
-        )
         try:
-            result = await engine.run_manual_compaction(
-                session_id, event_handler=bridge, wait=False
-            )
+            # Manual compaction is owned by the Go runner. R5 projects its
+            # durable lifecycle; this handler only acknowledges submission.
+            result = await engine.run_manual_compaction(session_id, wait=False)
             # is_dataclass narrow 到 instance|type，asdict 只接受 instance
             if is_dataclass(result) and not isinstance(result, type):
                 return asdict(result)
@@ -1428,6 +1417,18 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             return {"status": "skipped", "message": f"无需整理：{exc}"}
         except ManualCompactionConflictError as exc:
             return {"status": "error", "message": str(exc), "code": exc.status_code}
+        except (RunDeliveryRejected, RunRejectedError) as exc:
+            return {"status": "error", "message": str(exc), "code": exc.status_code}
+        except HTTPException as exc:
+            return {"status": "error", "message": exc.detail, "code": exc.status_code}
+        except RunDeliveryError:
+            log.exception("manual compaction delivery uncertain: session=%s", session_id)
+            return {"status": "error", "message": "暂时无法确认整理请求，请稍后查看会话进度。", "code": "delivery_unknown"}
+        except Exception:
+            # Unhandled Socket.IO exceptions never send an ACK. Do not turn a
+            # failed state query/preparation into the SDK's 30-second timeout.
+            log.exception("manual compaction submission failed: session=%s", session_id)
+            return {"status": "error", "message": "整理暂时无法启动，请稍后重试。", "code": 503}
 
     # ---- 语音识别（豆包 Seed-ASR）流式桥接 ----
 
