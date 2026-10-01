@@ -88,13 +88,14 @@ func policyResponse(body string) *http.Response {
 	return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}
 }
 
-func TestTransportPolicyDefaultAttemptDeadline(t *testing.T) {
+func TestTransportPolicyDefaultInactivityTimeout(t *testing.T) {
 	client := New()
+	if timeout, err := client.inactivityTimeout(0); timeout != 300*time.Second || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("default inactivity timeout=%v error=%v", timeout, err)
+	}
 	client.HTTP.Transport = policyRoundTripper(func(r *http.Request) (*http.Response, error) {
-		deadline, ok := r.Context().Deadline()
-		remaining := time.Until(deadline)
-		if !ok || remaining <= 299*time.Second || remaining > 300*time.Second {
-			t.Errorf("default request deadline=%v remaining=%v", ok, remaining)
+		if deadline, ok := r.Context().Deadline(); ok {
+			t.Errorf("inactivity policy imposed a total request deadline: %v", deadline)
 		}
 		return policyResponse("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n"), nil
 	})
@@ -103,18 +104,14 @@ func TestTransportPolicyDefaultAttemptDeadline(t *testing.T) {
 	}
 }
 
-func TestTransportPolicyFreshDeadlinePerAttempt(t *testing.T) {
+func TestTransportPolicyFreshInactivityTimeoutPerAttempt(t *testing.T) {
 	client := New()
 	attempts, resets := 0, 0
 	var previous context.Context
 	client.HTTP.Transport = policyRoundTripper(func(r *http.Request) (*http.Response, error) {
 		attempts++
-		deadline, ok := r.Context().Deadline()
-		if !ok {
-			return nil, errors.New("attempt has no request deadline")
-		}
-		if time.Until(deadline) <= 0 || time.Until(deadline) > 50*time.Millisecond {
-			t.Errorf("attempt %d did not receive a fresh deadline: %v", attempts, time.Until(deadline))
+		if _, ok := r.Context().Deadline(); ok {
+			t.Error("attempt has a total request deadline")
 		}
 		if attempts == 1 {
 			previous = r.Context()
@@ -136,7 +133,7 @@ func TestTransportPolicyFreshDeadlinePerAttempt(t *testing.T) {
 	}
 }
 
-func TestTransportPolicyDeadlineCancelsSSEBodyWithoutReplayingTools(t *testing.T) {
+func TestTransportPolicyInactivityCancelsSSEBodyWithoutReplayingTools(t *testing.T) {
 	var attempts atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
@@ -224,16 +221,13 @@ func TestTransportPolicyCompletedEmptyRetries(t *testing.T) {
 	}
 }
 
-func TestTransportPolicyEmptyAndDeadlineShareRetryBudget(t *testing.T) {
+func TestTransportPolicyEmptyAndInactivityShareRetryBudget(t *testing.T) {
 	client := New()
 	attempts, resets := 0, 0
 	client.HTTP.Transport = policyRoundTripper(func(r *http.Request) (*http.Response, error) {
 		attempts++
 		switch attempts {
 		case 2:
-			if _, ok := r.Context().Deadline(); !ok {
-				return nil, errors.New("attempt has no request deadline")
-			}
 			<-r.Context().Done()
 			return nil, r.Context().Err()
 		case 3:

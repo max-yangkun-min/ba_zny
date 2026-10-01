@@ -9,9 +9,19 @@ Provider 迁移沿同一个边界收口：Python 解析有效 profile/dialect，
 | 结构化推理 | `compat.replay_reasoning_details`；按 index 合并原始 details；历史存 `_reasoning_details` | RunSpec、流解析、历史到请求白名单、root 内存消息均丢失 | 原始块进入 Message/历史；统一 NormalizeMessages 按 dialect 回放；有原始块不再用纯文本 reasoning 替代 |
 | TLS | `get_ssl_verify()` 消费已加载 `.env`/环境变量 | Go transport 始终验证 | RunSpec 明确传验证策略；只有显式 false/0/no/off 关闭；独立复用的 transport，不修改共享默认配置 |
 | 完成空响应 | 正常完成但无 content/tool 时进入同一 3 次重试 budget | Go 将 DONE/finish + 空内容判成功 | llm.Complete 判空；reasoning-only 也无有效回答；与 429/5xx/断流共用 4 次总 attempt |
-| 超时 | profile 接收 `LLM_REQUEST_TIMEOUT_SECONDS`（默认 300s） | Go 只有 15min idle | RunSpec 传 timeout；每 attempt 独立 deadline；父取消立即停止，仍保留 idle 检查 |
+| 超时 | `httpx.Timeout(profile timeout, connect=10)`；read/write/pool 各自计时 | Go 原有总 attempt deadline 会中断持续输出 | RunSpec 传无进展超时；TCP/TLS 各限 10s；每 attempt 独立 watchdog；父取消立即停止 |
 
 TLS 默认有意与旧 Python 不同：旧 Python 未设置时默认 false；Go 未设置、true 或不可识别值仍保持证书验证，不能以恢复兼容为由新增弱默认。已有 `.env` 明确写 false 视作显式配置。实现不修改部署环境或任何实际安全设置。
+
+## 连接与无进展超时
+
+`New()` 用标准 `net.Dialer.Timeout=10s` 和 `http.Transport.TLSHandshakeTimeout=10s` 分别限制 TCP/DNS 与 TLS 握手。它们不是合计 10s；代理 CONNECT 仍沿 Go transport 自身的限制。保留环境代理、连接复用和独立 TLS opt-out clone；显式 `ForceAttemptHTTP2=true` 防止自定义 DialContext 关闭已有 HTTP/2。
+
+每次 attempt 复用一个可取消的无进展 watchdog，取 profile timeout（默认 300s）和原 IdleTimeout（默认 15min）的较短值。它在 `Do` 之前开始，request body 向 transport 提供字节、请求写入回调、首个响应字节、完整响应头，以及原始 response body 的每次非空读取都会刷新。SSE/JSON 解析缓冲之后不再单独刷新，持续收到半行 SSE 或不完整 JSON 也不会因总时长超过 profile timeout 而被重试。所有退出路径统一归一化超时，包括非 200 响应体；profile 限制返回 DeadlineExceeded，较短 IdleTimeout 返回 ErrIdle，父取消优先。过期回调在锁内重新核对最新进展时间，避免已排队的旧回调取消刚恢复的请求。
+
+这仍是应用可观察进展策略，不宣称逐操作等同 httpx：上传读取及写入回调不是 socket 最终写完；响应头只有首字节和完整头两个进展点；解析和回调耗时计入 watchdog。profile timeout 小于 10s 时也可提前取消连接阶段。`MaxConnsPerHost=0` 不设置连接数上限，因此不新增 httpx 式 pool acquire timeout；不包装共享 HTTP/2 socket，不增加 transport cache。Go 保持同一 4 次 attempt budget，不复制 Python SDK 内嵌重试层。
+
+验证使用本地 HTTP 持续分片 SSE、JSON 和 JSON fallback（总时长超过缩短后的 profile timeout）、停滞的响应头/响应体/400 错误体、真实 HTTP transport 加 net.Pipe 的上传背压、各阶段父取消，以及 root/child 中失败 attempt 的工具不执行、不入历史。TLS 停滞测试分别覆盖验证与显式 opt-out，构造器固定 10s，测试只缩短握手阶段以验证四次重试，保留代理/HTTP2/连接复用回归。
 
 ## 请求构建完整对照
 
@@ -32,7 +42,7 @@ TLS 默认有意与旧 Python 不同：旧 Python 未设置时默认 false；Go 
 
 unsupported reasoning 的恢复也在同一请求边界完成：Python 用旧 compat 编译有限候选及档位距离，Go 仅从 HTTP 400 明示的 valid levels 中选最近候选、等距偏高。每次 Complete 最多修正一次，计入既有三次重试预算；取消立即停止后续发送，不改冻结 Provider，不执行工具或重新查询配置。未知错误、未广告的档位和 thinking 关闭不降级。
 
-`tests/test_runner_provider_process.py` 用旧 Python builder 生成预期，真实 Go Provider.Request/LLM HTTP 请求逐字段比对普通/无工具、采样零值、字段/工具选择、OpenRouter、管理员覆盖，以及 reasoning fallback。`s1_image_provider_test.go` 以严格 HTTP provider 验证 root/child 工具图片和历史续跑；消息单测覆盖 user_message/inline/disabled × vision、有多个工具及缺失结果的批次、请求副本不污染历史。旧 builder 的所有请求字段均在以上矩阵覆盖，保留的有意策略差异仅为前述 TLS 安全默认。
+`tests/test_runner_provider_process.py` 用旧 Python builder 生成预期，真实 Go Provider.Request/LLM HTTP 请求逐字段比对普通/无工具、采样零值、字段/工具选择、OpenRouter、管理员覆盖，以及 reasoning fallback。`s1_image_provider_test.go` 以严格 HTTP provider 验证 root/child 工具图片和历史续跑；消息单测覆盖 user_message/inline/disabled × vision、有多个工具及缺失结果的批次、请求副本不污染历史。旧 builder 的所有请求字段均在以上矩阵覆盖；TLS 默认与超时/重试策略的已知差异见前述说明。
 
 ## 响应字段与工具关联
 
@@ -76,7 +86,7 @@ Python 接收后在线程解析 JSON、验证所属用户并构造记录，仅�
 - SSE 多块/分片 index/unknown fields/signature/encrypted → tool round → JSONL → history reload → 下次 payload 精确相等；strict dialect不转发 details
 - root/child/plan/compaction均消费同一 policy；child工具后原始details回放
 - TLS 默认/true拒绝本地自签，显式false成功，连接复用与并发策略隔离
-- 每attempt deadline、默认300s、父取消、真实SSE body中断后重试、503/timeout/空完成共享有限budget、失败attempt内容/details/tool不串流
+- 每 attempt 无进展超时、默认300s、持续半帧/JSON 不受总时长限制、父取消、真实SSE body停滞后重试、503/timeout/空完成共享有限budget、失败attempt内容/details/tool不串流
 - Python RunSpec 不包含credentials，环境timeout及SSL配置矩阵
 
 ## Provider 拒图与上下文错误分类

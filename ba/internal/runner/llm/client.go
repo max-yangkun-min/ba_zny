@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"sort"
 	"strings"
@@ -87,7 +88,7 @@ type Request struct {
 	ReasoningFallbacks  []ReasoningFallback
 	PayloadImageRefs    map[string]string
 	StreamUsage         bool
-	// RequestTimeout applies separately to each attempt. Zero defaults to 300s.
+	// RequestTimeout bounds inactivity within each attempt. Zero defaults to 300s.
 	RequestTimeout time.Duration
 	// TLS verification is disabled only by an explicit false.
 	VerifyTLS *bool
@@ -154,21 +155,12 @@ func (c *Client) Complete(ctx context.Context, req Request, onDelta func(DeltaEv
 	observability.LLMStart()
 	defer observability.LLMEnd()
 	started := time.Now()
-	timeout := req.RequestTimeout
-	if timeout <= 0 {
-		timeout = 300 * time.Second
-	}
 	reasoningFallbackUsed := false
 	nonStreamFallbackUsed := false
 	for attempt := 0; ; attempt++ {
 		attemptStarted := time.Now()
 		var captured attemptRequest
-		attemptCtx, cancel := context.WithTimeout(ctx, timeout)
-		message, err := c.completeOnce(attemptCtx, req, onDelta, started, &captured, nonStreamFallbackUsed)
-		if attemptCtx.Err() != nil {
-			err = attemptCtx.Err()
-		}
-		cancel()
+		message, err := c.completeOnce(ctx, req, onDelta, started, &captured, nonStreamFallbackUsed)
 		if ctx.Err() != nil {
 			err = ctx.Err()
 		} else if err == nil && message.Content == "" && len(message.ToolCalls) == 0 {
@@ -297,7 +289,7 @@ func redactProviderError(req Request, err error) error {
 	return redactedProviderError{message: clean, cause: err}
 }
 
-func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(DeltaEvent), started time.Time, captured *attemptRequest, nonStream bool) (Message, error) {
+func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(DeltaEvent), started time.Time, captured *attemptRequest, nonStream bool) (result Message, resultErr error) {
 	if err := ctx.Err(); err != nil {
 		return Message{}, err
 	}
@@ -352,22 +344,67 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 	}
 	streamCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	idle := c.IdleTimeout
-	if idle <= 0 {
-		idle = 15 * time.Minute
-	}
+	timeout, timeoutErr := c.inactivityTimeout(req.RequestTimeout)
 	var mu sync.Mutex
-	stalled := false
-	timer := time.AfterFunc(idle, func() {
+	stalled, completed := false, false
+	deadline := time.Now().Add(timeout)
+	var timer *time.Timer
+	mu.Lock()
+	timer = time.AfterFunc(timeout, func() {
 		mu.Lock()
+		defer mu.Unlock()
+		if completed || stalled {
+			return
+		}
+		// Reset can race an already queued callback. Recheck progress under
+		// the same lock before cancelling a still-active provider request.
+		if remaining := time.Until(deadline); remaining > 0 {
+			timer.Reset(remaining)
+			return
+		}
 		stalled = true
-		mu.Unlock()
 		cancel()
 	})
-	defer timer.Stop()
+	mu.Unlock()
+	defer func() {
+		mu.Lock()
+		defer mu.Unlock()
+		completed = true
+		timer.Stop()
+		if ctx.Err() != nil {
+			resultErr = ctx.Err()
+		} else if stalled {
+			resultErr = timeoutErr
+		}
+	}()
+	progress := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if !stalled && !completed {
+			deadline = time.Now().Add(timeout)
+			timer.Reset(timeout)
+		}
+	}
+	streamCtx = httptrace.WithClientTrace(streamCtx, &httptrace.ClientTrace{
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err == nil {
+				progress()
+			}
+		},
+		GotFirstResponseByte: progress,
+	})
 	request, err := http.NewRequestWithContext(streamCtx, http.MethodPost, strings.TrimRight(req.URL, "/")+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
 		return Message{}, err
+	}
+	request.Body = progressReadCloser{ReadCloser: request.Body, progress: progress}
+	getBody := request.GetBody
+	request.GetBody = func() (io.ReadCloser, error) {
+		body, err := getBody()
+		if err != nil {
+			return nil, err
+		}
+		return progressReadCloser{ReadCloser: body, progress: progress}, nil
 	}
 	request.Header.Set("Content-Type", "application/json")
 	if streaming {
@@ -388,8 +425,10 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		return Message{}, idleError(ctx, &mu, &stalled, err)
+		return Message{}, err
 	}
+	progress()
+	response.Body = progressReadCloser{ReadCloser: response.Body, progress: progress}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
@@ -409,7 +448,7 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 	first, _ := reader.Peek(1)
 	if !streaming || (len(first) == 1 && first[0] == '{') {
 		message, completionErr := readCompletion(reader, req, started, onDelta, captured, streaming)
-		return message, idleError(ctx, &mu, &stalled, completionErr)
+		return message, completionErr
 	}
 	stream := newStreamAccumulator(req.Model, started, onDelta, requestMessages(req))
 	scanner := bufio.NewScanner(reader)
@@ -452,7 +491,6 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 			message, _ := stream.finish(time.Now())
 			return message, providerResponseError(req, response.StatusCode, data)
 		}
-		timer.Reset(idle)
 		if len(frame.Usage) > 0 {
 			stream.message.Usage = frame.Usage
 		}
@@ -475,7 +513,7 @@ func (c *Client) completeOnce(ctx context.Context, req Request, onDelta func(Del
 	}
 	message, _ := stream.finish(time.Now())
 	if err = scanner.Err(); err != nil {
-		return message, idleError(ctx, &mu, &stalled, err)
+		return message, err
 	}
 	if finished {
 		return stream.finish(time.Now())
@@ -508,12 +546,31 @@ func contextOverflowResponse(status int, body string) bool {
 	return false
 }
 
-func idleError(ctx context.Context, mu *sync.Mutex, stalled *bool, err error) error {
-	mu.Lock()
-	wasIdle := *stalled
-	mu.Unlock()
-	if wasIdle && ctx.Err() == nil {
-		return ErrIdle
+func (c *Client) inactivityTimeout(requestTimeout time.Duration) (time.Duration, error) {
+	if requestTimeout <= 0 {
+		requestTimeout = 300 * time.Second
 	}
-	return err
+	idle := c.IdleTimeout
+	if idle <= 0 {
+		idle = 15 * time.Minute
+	}
+	if idle < requestTimeout {
+		return idle, ErrIdle
+	}
+	return requestTimeout, context.DeadlineExceeded
+}
+
+// Observe bytes before SSE/JSON buffering so partial frames keep the attempt
+// alive. Upload reads measure bytes supplied to net/http, not socket writes.
+type progressReadCloser struct {
+	io.ReadCloser
+	progress func()
+}
+
+func (r progressReadCloser) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
+	if n > 0 {
+		r.progress()
+	}
+	return n, err
 }

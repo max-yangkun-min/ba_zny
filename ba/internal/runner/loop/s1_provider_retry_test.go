@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
@@ -39,8 +40,9 @@ func (tool *retryTrackingTool) Call(_ context.Context, _, _, id string, _ map[st
 func (*retryTrackingTool) Close() error { return nil }
 
 func TestS1ProviderRetryDoesNotReplayTools(t *testing.T) {
-	for _, child := range []bool{false, true} {
-		t.Run(fmt.Sprintf("child=%v", child), func(t *testing.T) {
+	for _, test := range []struct{ child, stall bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
+		child := test.child
+		t.Run(fmt.Sprintf("child=%v/stall=%v", child, test.stall), func(t *testing.T) {
 			var attempts, parentCalls atomic.Int32
 			endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var request struct {
@@ -67,13 +69,16 @@ func TestS1ProviderRetryDoesNotReplayTools(t *testing.T) {
 				}
 				if attempt != 2 {
 					fmt.Fprint(w, "data: [DONE]\n\n")
+				} else if test.stall {
+					w.(http.Flusher).Flush()
+					<-r.Context().Done()
 				}
 			}))
 			defer endpoint.Close()
 			engine, queue, workspace, _ := childRunFixture(t, false)
 			engine.Model = llm.New()
 			engine.Server = retryChildServer{s1HTTPModelServer{url: endpoint.URL, fakeServer: fakeServer{spec: serverapi.RunSpec{
-				SessionID: "s1", UserID: "alice", MaxTurns: 5, Provider: serverapi.Provider{Model: "test"},
+				SessionID: "s1", UserID: "alice", MaxTurns: 5, Provider: serverapi.Provider{Model: "test", RequestTimeoutSeconds: 0.2},
 				SystemPrompt: "root prompt", ToolNames: map[string]string{"Write": "file_ops:Write", "Agent": "fork:Agent"},
 				Raw: json.RawMessage(`{"session_id":"s1","user_id":"alice"}`),
 			}}}}
@@ -82,7 +87,9 @@ func TestS1ProviderRetryDoesNotReplayTools(t *testing.T) {
 				return tool, nil
 			}
 			claim := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "retry", Kind: "start"})
-			if err := engine.Run(context.Background(), claim); err != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := engine.Run(ctx, claim); err != nil {
 				t.Fatal(err)
 			}
 			tool.mu.Lock()
