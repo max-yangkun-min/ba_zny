@@ -28,7 +28,7 @@ TLS 默认有意与旧 Python 不同：旧 Python 未设置时默认 false；Go 
 | PROVIDER_ORDER | credential 按旧 openrouter.ai 条件合成 provider.order；root 和 plan 各自使用有效 profile |
 | extra_body | credential 传递管理员自由覆盖，最终 body 对所有键 last-wins，不静默跳过 model/messages/tools/stream；不新增非流式响应实现或承诺矛盾配置可用 |
 
-消息转换继续只修改请求副本：tool_result_image_mode 经 Provider.MessageOptions 进入 NormalizeMessages，user_message 在完整工具结果批次后追加图片观察，inline 保留多模态工具结果，disabled/无视觉能力保留文本；tool_call_id、文本/图片顺序和持久历史不变。
+消息转换继续只修改请求副本：tool_result_image_mode 经 Provider.MessageOptions 进入 NormalizeMessages，user_message 在完整工具结果批次后追加图片观察，inline 保留多模态工具结果，disabled/无视觉能力保留文本；tool_call_id、文本/图片顺序和持久历史不变。工具 name 仅供历史展示，请求侧 role=tool 只保留 role/content/tool_call_id，真实 root/child HTTP 严格校验该边界。
 
 unsupported reasoning 的恢复也在同一请求边界完成：Python 用旧 compat 编译有限候选及档位距离，Go 仅从 HTTP 400 明示的 valid levels 中选最近候选、等距偏高。每次 Complete 最多修正一次，计入既有三次重试预算；取消立即停止后续发送，不改冻结 Provider，不执行工具或重新查询配置。未知错误、未广告的档位和 thinking 关闭不降级。
 

@@ -112,7 +112,7 @@ func normalizeMessage(original map[string]any, options MessageOptions) (map[stri
 	case "assistant":
 		keys = []string{"role", "content", "tool_calls", "_reasoning", "_reasoning_details", "reasoning_details"}
 	case "tool":
-		keys = []string{"role", "content", "tool_call_id", "name"}
+		keys = []string{"role", "content", "tool_call_id"}
 	default:
 		return nil, fmt.Errorf("unsupported conversation role %q", role)
 	}

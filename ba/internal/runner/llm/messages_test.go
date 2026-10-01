@@ -110,7 +110,7 @@ func TestToolImagePlacementPreservesBatchAndHistory(t *testing.T) {
 					map[string]any{"role": "assistant", "content": "", "tool_calls": []any{map[string]any{"id": "a"}, map[string]any{"id": "b"}, map[string]any{"id": "missing"}}},
 				}
 				for _, id := range []string{"a", "b"} {
-					messages = append(messages, map[string]any{"role": "tool", "tool_call_id": id, "content": []any{
+					messages = append(messages, map[string]any{"role": "tool", "name": "Read", "tool_call_id": id, "content": []any{
 						map[string]any{"type": "text", "text": id + " first"},
 						map[string]any{"type": "image_url", "image_url": map[string]any{"url": "asset:" + id, "source_path": "file"}},
 						map[string]any{"type": "text", "text": id + " last"},
@@ -137,6 +137,9 @@ func TestToolImagePlacementPreservesBatchAndHistory(t *testing.T) {
 					message := prepared[i+1].(map[string]any)
 					if message["role"] != "tool" || message["tool_call_id"] != id {
 						t.Fatalf("tool pairing=%+v", prepared)
+					}
+					if message["name"] != nil {
+						t.Fatalf("history tool name leaked: %v", message)
 					}
 					if inline {
 						if len(message["content"].([]any)) != 3 {

@@ -69,6 +69,10 @@ func TestS1StrictImageProviderAcceptsRootAndChildHistory(t *testing.T) {
 					return
 				}
 				for _, message := range request.Messages {
+					if message["role"] == "tool" && message["name"] != nil {
+						http.Error(w, "tool message name is history metadata", 400)
+						return
+					}
 					parts, _ := message["content"].([]any)
 					for _, raw := range parts {
 						part, ok := raw.(map[string]any)
