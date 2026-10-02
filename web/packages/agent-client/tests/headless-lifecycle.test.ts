@@ -16,6 +16,7 @@ function harness() {
     },
     off(name: string, handler: Handler) { handlers.get(name)?.delete(handler) },
     emit: vi.fn((name: string, _payload: unknown, callback?: (payload: unknown) => void) => {
+      if (name === "chat:stop") callback?.({ status: "stopping" })
       if (name === "chat:send") {
         acknowledge = callback
         if (callback) acknowledgements.push(callback)
@@ -91,11 +92,11 @@ describe("headless durable lifecycle", () => {
     // A different run starting must not change the timeout's stop target.
     h.record(1, "next", "running")
     await vi.advanceTimersByTimeAsync(15)
-    await rejected
     if (late) {
       expect(h.stops()).toEqual([])
       h.ack()
     }
+    await rejected
     expect(h.stops()).toHaveLength(1)
     expect(h.stops()[0]?.[1]).toEqual({ session_id: "s1", chat_run_id: "mine" })
     h.ack()
@@ -233,10 +234,10 @@ describe("headless durable lifecycle", () => {
     await h.ready()
     h.emit("system:error", { session_id: "s1", message: "validation error before ACK" })
     await vi.advanceTimersByTimeAsync(15)
-    await rejected
     const ack = accepted ? { status: "accepted", chat_run_id: "mine" } : undefined
     h.ackAt(0, ack)
     h.ackAt(0, ack)
+    await rejected
     expect(h.stops()).toHaveLength(accepted ? 1 : 0)
     if (accepted) expect(h.stops()[0]?.[1]).toEqual({ session_id: "s1", chat_run_id: "mine" })
   })
