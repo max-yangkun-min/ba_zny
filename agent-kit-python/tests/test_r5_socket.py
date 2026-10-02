@@ -11,7 +11,7 @@ from blade_agent_kit._log_cursor import LogCursor
 from blade_agent_kit._socket import SocketClient
 from blade_agent_kit.client import BladeAgentClient
 from blade_agent_kit.errors import BladeChatError
-from blade_agent_kit.events import ChatEnd
+from blade_agent_kit.events import ChatEnd, SystemError
 from blade_agent_kit.headless import HeadlessError
 from blade_agent_kit.models import Session
 from blade_agent_kit.types import RunOptions
@@ -183,6 +183,140 @@ async def test_rejected_or_malformed_ack_never_stops_an_unrelated_run():
         with pytest.raises(BladeChatError):
             await task
         assert not fake.stops()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply", [None, {}], ids=["empty-ack", "empty-object"])
+async def test_pre_run_validation_error_is_yielded_before_empty_ack_failure(reply):
+    client, fake = clients()
+    fake.auto_ack = False
+    stream = client.chat("s1", "task")
+    pending = asyncio.create_task(anext(stream))
+    await fake.sent.get()
+    # Stale lifecycle/error records can precede this request's rejection.
+    fake.end("s1", 1, "old-run")
+    fake.handlers["system:error"]({"session_id": "s1", "chat_run_id": "old-run", "message": "old error"})
+    error = {"session_id": "s1", "message": "Invalid runtime_env: expected a flat string-to-string object"}
+    fake.handlers["system:error"](error)
+    fake.acks[0](reply)
+    event = await pending
+    assert isinstance(event, SystemError) and event.raw == error
+    assert stream._rejected and not stream._pending_lifecycle
+    with pytest.raises(BladeChatError, match="Invalid runtime_env"):
+        await anext(stream)
+    assert not fake.stops() and not client._socket._subs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [
+    {"session_id": "s1", "chat_run_id": "other-run", "message": "foreign run"},
+    {"session_id": "other-session", "message": "foreign session"},
+    {"message": "unscoped error"},
+], ids=["foreign-run", "foreign-session", "unscoped"])
+async def test_empty_ack_does_not_adopt_unrelated_buffered_error(error):
+    client, fake = clients()
+    fake.auto_ack = False
+    stream = client.chat("s1", "task")
+    pending = asyncio.create_task(anext(stream))
+    await fake.sent.get()
+    fake.handlers["system:error"](error)
+    fake.acks[0](None)
+    with pytest.raises(BladeChatError, match="acknowledgment missing chat_run_id"):
+        await pending
+    assert stream._rejected and not stream._pending_lifecycle
+    assert not fake.stops()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply, message", [
+    ({"status": "accepted"}, "acknowledgment missing chat_run_id"),
+    ({"status": "error", "message": "ACK rejection"}, "ACK rejection"),
+], ids=["malformed-accepted", "explicit-rejection"])
+async def test_nonempty_ack_is_not_replaced_by_buffered_validation_error(reply, message):
+    client, fake = clients()
+    fake.auto_ack = False
+    stream = client.chat("s1", "task")
+    pending = asyncio.create_task(anext(stream))
+    await fake.sent.get()
+    fake.handlers["system:error"]({"session_id": "s1", "message": "buffered validation error"})
+    fake.acks[0](reply)
+    with pytest.raises(BladeChatError, match=message):
+        await pending
+    assert stream._rejected and not stream._pending_lifecycle
+    assert not fake.stops()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("headless", [False, True], ids=["run", "headless"])
+async def test_public_run_preserves_pre_run_validation_error(headless):
+    client, fake = clients()
+    fake.auto_ack = False
+    client.create_session = AsyncMock(return_value=Session(id="s1", intent="", template_id=None, created_at="", raw={}))
+    task = asyncio.create_task(client.headless.run("task", timeout_secs=1) if headless
+                               else client.run("s1", "task", RunOptions(timeout_secs=1)))
+    await fake.sent.get()
+    fake.handlers["system:error"]({"session_id": "s1", "message": "Invalid runtime_env"})
+    fake.acks[0](None)
+    with pytest.raises(HeadlessError if headless else BladeChatError, match="Invalid runtime_env"):
+        await task
+    assert not fake.stops() and not client._socket._subs
+
+
+@pytest.mark.asyncio
+async def test_pre_run_rejection_does_not_fail_an_accepted_same_session_chat():
+    client, fake = clients()
+    accepted = client.chat("s1", "first")
+    await accepted.__aenter__()
+    fake.auto_ack = False
+    rejected = client.chat("s1", "invalid second request")
+    pending = asyncio.create_task(anext(rejected))
+    await fake.sent.get()
+    await fake.sent.get()
+    fake.handlers["system:error"]({"session_id": "s1", "message": "Invalid runtime_env"})
+    fake.acks[1](None)
+    assert isinstance(await pending, SystemError)
+    with pytest.raises(BladeChatError, match="Invalid runtime_env"):
+        await anext(rejected)
+    assert not any(name == "session:unsubscribe" for name, _ in fake.emits)
+    fake.end("s1", 1, "run-1", result={"answer": "first"})
+    assert isinstance(await anext(accepted), ChatEnd)
+    await accepted.close()
+    assert not fake.stops()
+
+
+@pytest.mark.asyncio
+async def test_accepted_ack_drops_runless_error_and_keeps_matching_error():
+    client, fake = clients()
+    def before_ack(sid, rid):
+        fake.handlers["system:error"]({"session_id": sid, "message": "another request rejected"})
+        fake.handlers["system:error"]({"session_id": sid, "chat_run_id": "other-run", "message": "foreign run"})
+        fake.handlers["system:error"]({"session_id": sid, "chat_run_id": rid, "message": "preparation failed"})
+    fake.before_ack = before_ack
+    stream = client.chat("s1", "task")
+    event = await anext(stream)
+    assert isinstance(event, SystemError) and event.message == "preparation failed"
+    assert not stream._rejected and not stream._pending_lifecycle
+    with pytest.raises(BladeChatError, match="preparation failed"):
+        await anext(stream)
+    assert fake.stops() == [{"session_id": "s1", "chat_run_id": "run-1"}]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_send_clears_late_validation_rejection_without_stop():
+    client, fake = clients()
+    fake.auto_ack = False
+    stream = client.chat("s1", "task")
+    pending = asyncio.create_task(anext(stream))
+    await fake.sent.get()
+    fake.handlers["system:error"]({"session_id": "s1", "message": "Invalid runtime_env"})
+    pending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    size = stream._queue.qsize()
+    fake.acks[0](None)
+    assert stream._rejected and not stream._pending_lifecycle
+    assert stream._queue.qsize() == size
+    assert not fake.stops() and not client._socket._pending_chat_acks
 
 
 @pytest.mark.asyncio
