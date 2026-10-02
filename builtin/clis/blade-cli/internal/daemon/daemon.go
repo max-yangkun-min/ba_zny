@@ -1178,7 +1178,7 @@ func (s *Server) removePath(params pathOperationParams) error {
 	if err != nil {
 		return err
 	}
-	if filepath.Clean(path) == filepath.Clean(root) || filepath.Clean(path) == canonicalRoot {
+	if sameRemovalPath(path, root) || sameRemovalPath(path, canonicalRoot) {
 		return errors.New("cannot remove workspace root")
 	}
 	info, err := os.Lstat(path)
@@ -1189,6 +1189,14 @@ func (s *Server) removePath(params pathOperationParams) error {
 		return os.RemoveAll(path)
 	}
 	return os.Remove(path)
+}
+
+func sameRemovalPath(path, root string) bool {
+	// Match containment's platform case rules and the existing Windows prefix
+	// normalization without following the mutation's symlink leaf.
+	path = normalizeRuntimeCanonicalPath(path)
+	root = normalizeRuntimeCanonicalPath(root)
+	return path == root || (runtime.GOOS == "windows" && strings.EqualFold(path, root))
 }
 
 func (s *Server) renamePath(params pathOperationParams) error {
