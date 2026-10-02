@@ -23,6 +23,15 @@ type MessageOptions struct {
 // interrupted tool batches without changing the durable conversation.
 func NormalizeMessages(messages []any, options MessageOptions) ([]any, error) {
 	result := make([]any, 0, len(messages))
+	seenIDs := make(map[string]bool)
+	reservedIDs := make(map[string]bool)
+	for _, raw := range messages {
+		if message, ok := raw.(map[string]any); ok && message["role"] == "assistant" {
+			for _, id := range toolCallIDs(message["tool_calls"]) {
+				reservedIDs[id] = true
+			}
+		}
+	}
 	for index := 0; index < len(messages); index++ {
 		message, ok := messages[index].(map[string]any)
 		if !ok {
@@ -39,7 +48,7 @@ func NormalizeMessages(messages []any, options MessageOptions) ([]any, error) {
 		if message["role"] != "assistant" {
 			continue
 		}
-		ids := toolCallIDs(message["tool_calls"])
+		ids, renames := normalizeToolCallIDs(prepared, seenIDs, reservedIDs)
 		if len(ids) == 0 {
 			continue
 		}
@@ -51,14 +60,18 @@ func NormalizeMessages(messages []any, options MessageOptions) ([]any, error) {
 				break
 			}
 			index++
-			id, _ := following["tool_call_id"].(string)
-			if !slices.Contains(ids, id) || paired[id] {
+			originalID, _ := following["tool_call_id"].(string)
+			queue := renames[originalID]
+			if len(queue) == 0 {
 				continue
 			}
+			id := queue[0]
+			renames[originalID] = queue[1:]
 			tool, err := normalizeMessage(following, options)
 			if err != nil {
 				return nil, err
 			}
+			tool["tool_call_id"] = id
 			toolImages = append(toolImages, placeToolImages(tool, options)...)
 			result = append(result, tool)
 			paired[id] = true
@@ -75,7 +88,118 @@ func NormalizeMessages(messages []any, options MessageOptions) ([]any, error) {
 			}, toolImages...)})
 		}
 	}
-	return result, nil
+	return mergeAdjacentUsers(result), nil
+}
+
+// Reserve existing IDs before allocating replacements so a repaired call never
+// takes an ID belonging to a later call. Result queues are local to one batch.
+func normalizeToolCallIDs(message map[string]any, seen, reserved map[string]bool) ([]string, map[string][]string) {
+	ids := toolCallIDs(message["tool_calls"])
+	renames := make(map[string][]string, len(ids))
+	changed := false
+	for order, original := range ids {
+		id := original
+		if seen[id] {
+			for suffix := order; ; suffix++ {
+				id = fmt.Sprintf("%s_%d", original, suffix)
+				if !seen[id] && !reserved[id] {
+					break
+				}
+			}
+			changed = true
+		}
+		ids[order] = id
+		seen[id] = true
+		renames[original] = append(renames[original], id)
+	}
+	if !changed {
+		return ids, renames
+	}
+	index := 0
+	rewrite := func(call map[string]any) map[string]any {
+		id, _ := call["id"].(string)
+		if id == "" {
+			return call
+		}
+		finalID := ids[index]
+		index++
+		if id == finalID {
+			return call
+		}
+		copyCall := make(map[string]any, len(call))
+		for key, value := range call {
+			copyCall[key] = value
+		}
+		copyCall["id"] = finalID
+		return copyCall
+	}
+	switch calls := message["tool_calls"].(type) {
+	case []any:
+		cloned := slices.Clone(calls)
+		for i, raw := range cloned {
+			if call, ok := raw.(map[string]any); ok {
+				cloned[i] = rewrite(call)
+			}
+		}
+		message["tool_calls"] = cloned
+	case []map[string]any:
+		cloned := slices.Clone(calls)
+		for i, call := range cloned {
+			cloned[i] = rewrite(call)
+		}
+		message["tool_calls"] = cloned
+	case []ToolCall:
+		cloned := slices.Clone(calls)
+		for i, call := range cloned {
+			if call.ID != "" {
+				cloned[i].ID = ids[index]
+				index++
+			}
+		}
+		message["tool_calls"] = cloned
+	}
+	return ids, renames
+}
+
+// Merge after tool image placement so the observation stays after every result
+// and joins any following context contributions and user input in their order.
+func mergeAdjacentUsers(messages []any) []any {
+	result := messages[:0]
+	for _, raw := range messages {
+		message := raw.(map[string]any)
+		if message["role"] == "user" {
+			if message["content"] == nil {
+				message["content"] = ""
+			}
+			if len(result) > 0 {
+				previous := result[len(result)-1].(map[string]any)
+				if previous["role"] == "user" {
+					first, firstText := previous["content"].(string)
+					second, secondText := message["content"].(string)
+					if firstText && secondText {
+						separator := ""
+						if first != "" && second != "" {
+							separator = "\n\n"
+						}
+						previous["content"] = first + separator + second
+					} else {
+						parts := make([]any, 0)
+						for _, content := range []any{previous["content"], message["content"]} {
+							if values, ok := content.([]any); ok {
+								parts = append(parts, values...)
+							} else {
+								parts = append(parts, map[string]any{"type": "text", "text": fmt.Sprint(content)})
+							}
+						}
+						previous["content"] = parts
+					}
+					continue
+				}
+			}
+		}
+		result = append(result, message)
+	}
+	return result
 }
 
 // Tool results stay contiguous (including repaired missing results). Providers
@@ -175,7 +299,7 @@ func normalizeMessage(original map[string]any, options MessageOptions) (map[stri
 			}
 			clean = append(clean, map[string]any{"type": "image_url", "image_url": copyImage})
 		}
-		if len(clean) == 0 {
+		if len(clean) == 0 && role != "user" {
 			message["content"] = ""
 		} else {
 			message["content"] = clean

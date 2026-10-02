@@ -673,19 +673,22 @@ func TestOrdinaryChatPersistsPairedSteps(t *testing.T) {
 	if model.calls != 2 || tool.calls != 1 {
 		t.Fatalf("model=%d tool=%d", model.calls, tool.calls)
 	}
-	last, _ := model.firstMessages[len(model.firstMessages)-1].(map[string]any)
-	if last["role"] != "user" || last["content"] != "new request" {
-		t.Fatalf("model did not see this run's input: %#v", last)
+	if len(model.firstMessages) != 2 {
+		t.Fatalf("model should see system and one merged user message: %#v", model.firstMessages)
+	}
+	last, _ := model.firstMessages[1].(map[string]any)
+	wantContent := "hi\n\nRefresh reason: this context key is provided for the first time.\n" +
+		"Current context snapshot. This snapshot supersedes earlier snapshots with the same context key.\n\n" +
+		"profile context\n\nnew request"
+	if last["role"] != "user" || last["content"] != wantContent {
+		t.Fatalf("model lost ordered history, context, or input: %#v", last)
 	}
 	for _, item := range model.firstMessages {
 		message, _ := item.(map[string]any)
-		if message["content"] == "other branch" {
+		content, _ := message["content"].(string)
+		if strings.Contains(content, "other branch") {
 			t.Fatalf("model saw a sibling branch: %#v", model.firstMessages)
 		}
-	}
-	contextMessage, _ := model.firstMessages[len(model.firstMessages)-2].(map[string]any)
-	if contextMessage["role"] != "user" || !strings.Contains(contextMessage["content"].(string), "profile context") {
-		t.Fatalf("model did not see context before input: %#v", contextMessage)
 	}
 	entries, err := sessions.Read(filepath.Join(root, "session.jsonl"))
 	if err != nil {
