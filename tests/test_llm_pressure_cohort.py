@@ -1,18 +1,13 @@
 """Keep benchmark first-token IDs aligned without changing the load."""
 
 import json
-from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
 
 import pytest
 
-from blade_agent.core.runtime.loop import agent_loop
-from blade_agent.core.runtime.types import LLMRequestConfig
-from blade_agent.server.bridge import SocketBridge
 from blade_agent_kit._socket import SocketClient
 
-from _core_loop_helpers import _EventRecorder, _FakeLLM, _ToolCaller, _context
 from llm_pressure_test import hit_service as bench
 
 
@@ -57,13 +52,11 @@ def turn(turn_id, *, loop_name="root"):
 
 
 def decode_wire_batch(wires):
-    events = []
-    stream = Mock()
-    stream._enqueue.side_effect = events.append
     socket = SocketClient("http://unused", token="unused")
-    socket._subs["session-1"] = {stream}
+    stream = socket.subscribe("session-1")
+    socket._track(stream)
     socket._dispatch_raw_events({"session_id": "session-1", "events": wires})
-    return events
+    return [stream._queue.get_nowait() for _ in range(stream._queue.qsize())]
 
 
 def finished():
@@ -139,29 +132,22 @@ async def test_missing_first_token_id_stays_null(monkeypatch, turn_id):
 
 
 @pytest.mark.asyncio
-async def test_real_python_loop_bridge_and_sdk_preserve_turn_association(monkeypatch):
-    class StreamingLLM(_FakeLLM):
-        async def complete(self, messages, *, on_delta, **kwargs):
-            on_delta({"content": "first"})
-            on_delta({"content": "later"})
-            return {"role": "assistant", "content": "firstlater"}
-
-    recorder = _EventRecorder()
-    await agent_loop(
-        llm=StreamingLLM([]), llm_config=LLMRequestConfig(model="fake-model"),
-        system_prompt="system", history=[], call_tool=_ToolCaller(lambda *_: None),
-        resolve_tool_name=lambda name: name,
-        context=replace(_context(recorder), turn_id_factory=lambda index: f"runtime-turn-{index}"),
-        max_turns=1, event_handler=recorder,
-    )
-    produced = [event for event in recorder.events if event.type in {"loop:turn", "llm:content:delta"}]
-    assert produced[0].type == "loop:turn"
-    expected_id = produced[0].payload["turn_id"]
-    assert isinstance(expected_id, str) and expected_id
-    assert all("turn_id" not in event.payload for event in produced[1:])
-    bridge = SocketBridge(Mock(), "session-1")
-    decoded = decode_wire_batch([bridge._to_wire_event(event) for event in produced])
-    assert all("turn_id" not in event.payload for event in decoded[1:])
+async def test_go_producer_fixture_and_sdk_preserve_turn_association(monkeypatch):
+    # Verified by Go's TestStreamPresentationMatchesSharedWire and
+    # TestRunnerStreamPresentationMatchesFixtureAndREST producer tests.
+    fixture_path = Path(__file__).resolve().parents[1] / "ba/internal/runner/testdata/stream_presentation.json"
+    fixture = json.loads(fixture_path.read_text())
+    wires = fixture["wire"]
+    assert wires[0]["type"] == "loop:turn"
+    expected_id = wires[0]["payload"]["turn_id"]
+    # The first projected delta includes loop:turn; later deltas stand alone.
+    batches = [wires[:2], *[[wire] for wire in wires[2:]]]
+    envelopes = [{
+        "type": "log:delta", "step_log_seq": 1, "delta_seq": index,
+        "payload": {"events": batch},
+    } for index, batch in enumerate(batches, 1)]
+    decoded = decode_wire_batch([*envelopes, *envelopes])
+    assert [event.raw for event in decoded] == wires
     install_client(monkeypatch, [[
         *[(float(index), event) for index, event in enumerate(decoded, 1)],
         (10.0, finished()),
@@ -169,7 +155,7 @@ async def test_real_python_loop_bridge_and_sdk_preserve_turn_association(monkeyp
 
     result = await run_worker(measure_start=0.0, deadline=10.0)
 
-    assert result.first_token_samples_ms == [2000.0]
+    assert result.first_token_samples_ms == [4000.0]
     assert result.first_token_turn_ids == [expected_id]
 
 
