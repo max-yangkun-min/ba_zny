@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"path"
 	"path/filepath"
 	"strconv"
@@ -226,6 +227,15 @@ func environmentError(err error) loop.ToolResult {
 		return loop.ToolResult{Interrupted: true}
 	}
 	return toolError(err.Error())
+}
+
+// A missing commit acknowledgement must not look like a safe-to-retry write.
+func fileMutationError(err error) loop.ToolResult {
+	result := environmentError(err)
+	if !result.Interrupted && errors.Is(err, execution.ErrResultUnknown) {
+		result.Output = "文件写入结果未知，文件可能已更新；请先检查内容再决定是否重试：" + err.Error()
+	}
+	return result
 }
 func textArg(args map[string]any, key string) string {
 	value, _ := args[key].(string)
@@ -478,7 +488,7 @@ func (d *Dispatcher) write(ctx context.Context, callID string, args map[string]a
 		tags = d.writeFileTags(args["tags"])
 	}
 	if err := d.writeBytes(ctx, path, []byte(content), tags...); err != nil {
-		return environmentError(err)
+		return fileMutationError(err)
 	}
 	output := fmt.Sprintf("已写入 %d 字符到 %s", len([]rune(content)), d.resolvePath(path))
 	if guidance := d.fileVisibilityGuidance(filePath, root); guidance != "" {
@@ -626,7 +636,12 @@ func (d *Dispatcher) edit(ctx context.Context, callID string, args map[string]an
 	if !ok || len(edits) == 0 {
 		return toolError("edits 参数必填")
 	}
-	data, err := d.readBytes(ctx, path)
+	stream, err := d.execution.ReadFileStream(ctx, d.resolvePath(path))
+	if err != nil {
+		return environmentError(err)
+	}
+	defer stream.Close()
+	data, err := io.ReadAll(stream)
 	if err != nil {
 		return environmentError(err)
 	}
@@ -678,7 +693,7 @@ func (d *Dispatcher) edit(ctx context.Context, callID string, args map[string]an
 		return toolError(err.Error() + "\n已回滚本次编辑。")
 	}
 	if err := d.writeBytes(ctx, path, []byte(content)); err != nil {
-		return environmentError(err)
+		return fileMutationError(err)
 	}
 	output := fmt.Sprintf("已更新 %s，完成 %d 处替换。[checksum: %s]", d.fileBasename(path), replacements, checksum(content))
 	if feedback != "" {

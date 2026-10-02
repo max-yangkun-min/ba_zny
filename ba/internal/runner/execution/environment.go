@@ -47,6 +47,7 @@ type Environment interface {
 	EnsureRunning(context.Context) error
 	Execute(context.Context, Command, func([]byte)) (CommandResult, error)
 	ReadFile(context.Context, string, int) ([]byte, error)
+	ReadFileStream(context.Context, string) (*FileStream, error)
 	ReadText(context.Context, string, int, int) (TextPage, error)
 	ReadWorkspaceFile(context.Context, string, string, int) ([]byte, error)
 	WriteFile(context.Context, string, []byte, ...string) error

@@ -11,15 +11,15 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 )
 
-func TestSandboxPlanningWriteUsesExistingConfinedRPC(t *testing.T) {
+func TestSandboxPlanningWritePreservesConfinedParams(t *testing.T) {
 	ok := true
-	var params map[string]any
+	recorder := &fileWriteRecorder{}
 	address := fakeDaemon(t, func(request map[string]any) []Frame {
-		if request["method"] != "write_file" || request["token"] != "sandbox-secret" {
+		if request["token"] != "sandbox-secret" {
 			t.Errorf("unexpected request=%v", request)
 		}
-		params = request["params"].(map[string]any)
-		return []Frame{{ID: request["id"].(string), Type: "result", OK: &ok, Result: json.RawMessage(`{"written":true}`)}}
+		reply := recorder.reply(t, request["method"].(string), request["params"].(map[string]any))
+		return []Frame{{ID: request["id"].(string), Type: "result", OK: &ok, Result: reply}}
 	})
 	client, err := Dial(context.Background(), address, "sandbox-secret")
 	if err != nil {
@@ -30,7 +30,8 @@ func TestSandboxPlanningWriteUsesExistingConfinedRPC(t *testing.T) {
 	if err := s.WriteWorkspaceFile(context.Background(), "/workspace/PLAN.yaml", "/workspace", []byte("plan"), "AI 生成"); err != nil {
 		t.Fatal(err)
 	}
-	if params["path"] != "/workspace/PLAN.yaml" || params["root"] != "/workspace" || params["agent_access"] != false || params["content_base64"] != "cGxhbg==" || !reflect.DeepEqual(params["tags"], []any{"AI 生成"}) {
+	params := recorder.params
+	if params["path"] != "/workspace/PLAN.yaml" || params["root"] != "/workspace" || params["agent_access"] != false || string(recorder.content) != "plan" || !reflect.DeepEqual(params["tags"], []any{"AI 生成"}) {
 		t.Fatalf("confined write=%v", params)
 	}
 	if err := s.WriteWorkspaceFile(context.Background(), "PLAN.yaml", "", []byte("plan")); err == nil {
@@ -38,19 +39,16 @@ func TestSandboxPlanningWriteUsesExistingConfinedRPC(t *testing.T) {
 	}
 }
 
-func TestDesktopPlanningWriteUsesExistingConfinedRPC(t *testing.T) {
-	var params map[string]any
+func TestDesktopPlanningWritePreservesConfinedParams(t *testing.T) {
+	recorder := &fileWriteRecorder{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var call map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&call); err != nil {
 			t.Error(err)
 		}
-		if call["method"] != "write_file" {
-			t.Errorf("method=%v", call["method"])
-		}
-		params = call["params"].(map[string]any)
+		reply := recorder.reply(t, call["method"].(string), call["params"].(map[string]any))
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"result":{"ok":true,"result":{"written":true}}}`))
+		_, _ = w.Write([]byte(`{"result":{"ok":true,"result":` + string(reply) + `}}`))
 	}))
 	defer server.Close()
 	api, err := serverapi.New(server.URL, make([]byte, 32))
@@ -61,7 +59,8 @@ func TestDesktopPlanningWriteUsesExistingConfinedRPC(t *testing.T) {
 	if err := d.WriteWorkspaceFile(context.Background(), `C:\work\PLAN.yaml`, `C:\work`, []byte("plan"), "ignored-native-tag"); err != nil {
 		t.Fatal(err)
 	}
-	if params["path"] != `C:\work\PLAN.yaml` || params["root"] != `C:\work` || params["agent_access"] != false || params["content_base64"] != "cGxhbg==" || params["tags"] != nil {
+	params := recorder.params
+	if params["path"] != `C:\work\PLAN.yaml` || params["root"] != `C:\work` || params["agent_access"] != false || string(recorder.content) != "plan" || params["tags"] != nil {
 		t.Fatalf("native confined write=%v", params)
 	}
 	if err := d.WriteWorkspaceFile(context.Background(), "PLAN.yaml", " ", []byte("plan")); err == nil {

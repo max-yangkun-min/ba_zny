@@ -245,6 +245,7 @@ func (s *Server) fenceRuntime(params runtimeFenceParams) (map[string]any, error)
 	}
 	idle := gate.idle
 	gate.mu.Unlock()
+	s.abortRuntimeFileWrites(params.RuntimeSessionID)
 	s.stopMu.RUnlock()
 	stopReadLocked = false
 	executions := s.cancelOlderRuntimeExecutions(params.runtimeScope)
@@ -465,7 +466,7 @@ func (s *Server) admitRuntimeRequest(req request) (func(), error) {
 	}
 	var paths []string
 	switch req.Method {
-	case "write_file", "create_directory", "remove_directory", "remove_path", "transfer_pull", "transfer_push":
+	case "write_file", "begin_file_write", "create_directory", "remove_directory", "remove_path", "transfer_pull", "transfer_push":
 		paths = []string{params.Path}
 	case "rename_path":
 		paths = []string{params.Source, params.Target}
@@ -499,14 +500,14 @@ func (s *Server) admitRuntimeRequest(req request) (func(), error) {
 
 // Atomic create-only publication avoids clobbering user content between a
 // path_info check and write_file. Hard-link publication never replaces a target.
-func writeRuntimeFile(path string, data []byte, mode os.FileMode) (bool, error) {
+func writeRuntimeFile(path string, source io.Reader, size int64, mode os.FileMode) (bool, error) {
 	file, err := os.CreateTemp(filepath.Dir(path), ".blade-asset-")
 	if err != nil {
 		return false, err
 	}
 	defer os.Remove(file.Name())
 	if err = file.Chmod(mode); err == nil {
-		_, err = file.Write(data)
+		_, err = io.CopyN(file, source, size)
 	}
 	if err == nil {
 		err = file.Sync()

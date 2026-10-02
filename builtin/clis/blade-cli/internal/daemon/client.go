@@ -288,6 +288,8 @@ func (c *Client) connectAndRun(ctx context.Context, cfg ClientConfig) error {
 		return fmt.Errorf("websocket dial: %w", err)
 	}
 	defer conn.Close()
+	owner := &fileWriteOwner{}
+	defer c.server.closeFileWriteOwner(owner)
 	closeWatch := make(chan struct{})
 	defer close(closeWatch)
 	go func() {
@@ -342,7 +344,7 @@ func (c *Client) connectAndRun(ctx context.Context, cfg ClientConfig) error {
 			// RPC 请求（有 id + method 字段）
 			if _, hasID := msg["id"]; hasID {
 				if _, hasMethod := msg["method"]; hasMethod {
-					go c.handleRPCRequest(msgBytes)
+					go c.handleRPCRequest(msgBytes, conn, owner)
 				}
 			}
 		}
@@ -436,11 +438,12 @@ func (c *Client) updateAllowedPaths(paths []string) {
 	c.server.mu.Unlock()
 }
 
-func (c *Client) handleRPCRequest(raw []byte) {
+func (c *Client) handleRPCRequest(raw []byte, conn *websocket.Conn, owner *fileWriteOwner) {
 	var req request
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return
 	}
+	req.writeOwner = owner
 
 	var idMsg struct {
 		ID string `json:"id"`
@@ -460,14 +463,21 @@ func (c *Client) handleRPCRequest(raw []byte) {
 		fmt.Fprintf(os.Stderr, "[rpc] %s %s FAIL: %s (%v)\n", req.Method, summary, resp.Error, elapsed.Round(time.Millisecond))
 	}
 
-	writeErr := c.writeJSON(map[string]any{
-		"type":   "response",
-		"id":     idMsg.ID,
-		"ok":     resp.OK,
-		"result": resp.Result,
-		"error":  resp.Error,
-		"code":   resp.Code,
-	})
+	// A request and its reply belong to the connection that admitted it. Never
+	// send a late result on a replacement connection after reconnecting.
+	c.mu.Lock()
+	writeErr := errors.New("daemon connection was replaced")
+	if c.conn == conn {
+		writeErr = conn.WriteJSON(map[string]any{
+			"type":   "response",
+			"id":     idMsg.ID,
+			"ok":     resp.OK,
+			"result": resp.Result,
+			"error":  resp.Error,
+			"code":   resp.Code,
+		})
+	}
+	c.mu.Unlock()
 	if resp.afterWrite != nil {
 		resp.afterWrite(writeErr)
 	}
