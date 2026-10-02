@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -26,7 +27,9 @@ def entry(monkeypatch, tmp_path):
         get_session=lambda sid: session,
         session_manager=SimpleNamespace(index=SimpleNamespace(get=lambda sid: session, update_status=Mock())),
         get_mode=lambda sid: "executing", ensure_user_home_async=AsyncMock(),
-        get_session_sandbox=lambda sid: None, runner=SimpleNamespace(db=database),
+        get_session_sandbox=lambda sid: None, runner=SimpleNamespace(
+            db=database, stop=AsyncMock(), history_path=lambda sid: tmp_path / f"{sid}.jsonl",
+        ),
         stop=AsyncMock(), take_pending_session_title=Mock(), take_pending_memory_extraction=Mock(),
     )
     queue = SimpleNamespace(
@@ -54,6 +57,14 @@ def entry(monkeypatch, tmp_path):
                            handle=handle, bridge=bridge, db=database)
 
 
+def _append_terminal(entry, ticket, kind="run_end"):
+    with entry.engine.runner.history_path(ticket.session_id).open("a") as stream:
+        stream.write(json.dumps({
+            "kind": kind, "run_id": ticket.run_id,
+            "status": "completed", "finish_reason": "stop",
+        }) + "\n")
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("headless", [False, True])
 async def test_entry_dispatches_explicit_owner_without_old_bridge(entry, headless):
@@ -70,6 +81,7 @@ async def test_entry_dispatches_explicit_owner_without_old_bridge(entry, headles
             with entry.db.begin() as conn:
                 conn.execute(sa.text("INSERT INTO session_run_waiters VALUES(:sid,:rid,:owner,'waiting')"),
                              dict(sid=sid, rid=kwargs["run_id"], owner=kwargs["run_owner"]))
+            _append_terminal(entry, RunTicket(sid, kwargs["run_id"]))
         return result
 
     entry.engine._chat = AsyncMock(side_effect=chat)
@@ -220,6 +232,7 @@ async def test_headless_owner_rejection_settles_without_fabricating_run_end(entr
         with entry.db.begin() as conn:
             conn.execute(sa.text("INSERT INTO session_run_waiters VALUES(:sid,:rid,:owner,'waiting')"),
                          dict(sid=sid, rid=ticket.run_id, owner=kwargs["run_owner"]))
+        _append_terminal(entry, ticket, kind="run_rejected")
         raise RunRejectedError(ticket)
 
     entry.engine._chat = AsyncMock(side_effect=rejected)
@@ -270,3 +283,47 @@ async def test_internal_queue_dispatch_never_proxies_as_client_when_owner_change
     entry.engine._chat.assert_not_called()
     proxy.assert_not_called()
     assert entry.background == {}
+
+
+@pytest.mark.asyncio
+async def test_headless_cancellation_retains_owner_until_durable_terminal(entry):
+    from blade_agent.server.runner_lifecycle import get_owned_run_settlements
+
+    started = asyncio.Event()
+    manager = get_owned_run_settlements(entry.engine.runner)
+    manager.grace_seconds = 0.02
+    manager.retry_seconds = 0.01
+    tickets = []
+
+    async def chat(sid, message, **kwargs):
+        ticket = RunTicket(sid, kwargs["run_id"])
+        tickets.append(ticket)
+        with entry.db.begin() as conn:
+            conn.execute(sa.text("INSERT INTO session_run_waiters VALUES(:sid,:rid,:owner,'waiting')"), {
+                "sid": sid, "rid": ticket.run_id, "owner": kwargs["run_owner"],
+            })
+        started.set()
+        await asyncio.Event().wait()
+
+    entry.engine._chat = chat
+    await entry.handle(None, dict(session_id="s", message="work", headless=True))
+    task = entry.background["s"]
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    with entry.db.connect() as conn:
+        assert conn.execute(sa.text("SELECT state FROM session_run_waiters")).scalar_one() == "waiting"
+    assert entry.background["s"] is task
+    assert entry.engine.runner.stop.await_count >= 1
+    entry.queue.on_run_finished.assert_not_awaited()
+    _append_terminal(entry, tickets[0])
+    async with asyncio.timeout(3):
+        while manager.tasks:
+            await asyncio.sleep(0.01)
+    with entry.db.connect() as conn:
+        assert conn.execute(sa.text("SELECT state FROM session_run_waiters")).scalar_one() == "settled"
+    assert "s" not in entry.background
+    assert not any(call.args[0] == "chat:end" for call in entry.sio.emit.call_args_list)
+    entry.engine.session_manager.index.update_status.assert_not_called()
+    entry.queue.on_run_finished.assert_not_awaited()

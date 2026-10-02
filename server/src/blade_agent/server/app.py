@@ -453,9 +453,30 @@ async def _run_startup_operations_analytics_session_cleanup() -> None:
             for info in manager.index.list_all()
             if info.is_headless and info.id.startswith("ops-analytics-")
         ]
+        from .operations_analytics_runner import cleanup_analytics_session
+        from .runner_lifecycle import get_owned_run_settlements
+        import sqlalchemy as sa
+
+        def cleanup_ready(session_id: str) -> bool:
+            with engine.runner.db.connect() as conn:
+                rows = conn.execute(sa.text(
+                    "SELECT run_id,state FROM session_run_waiters WHERE session_id=:sid"
+                ), {"sid": session_id}).all()
+            # Settled already proves either a durable terminal or definitive
+            # no-delivery. The latter correctly has no run terminal to reread.
+            # The Go deletion writer still excludes any active execution.
+            return all(state == "settled" for _run_id, state in rows)
+
+        owned = get_owned_run_settlements(engine.runner)
         for info in stale:
             try:
-                await engine.delete_session_async(info.id)
+                # The winner owns any in-process cleanup. Surviving metadata
+                # discovers a crash after its SQL commit, never an active run.
+                if any(ticket.session_id == info.id for ticket in owned.tasks):
+                    continue
+                if not await asyncio.to_thread(cleanup_ready, info.id):
+                    continue
+                await cleanup_analytics_session(engine, info.id)
             except Exception:  # noqa: BLE001 — one stale row must not block startup
                 logger.warning(
                     "startup operations analytics session cleanup failed: %s",
@@ -911,12 +932,20 @@ def create_app(
         try:
             yield
         finally:
-            await runner_lifecycle.close()
+            # Stop producers before draining owners, while runner maintenance
+            # and transports can still stop runs and publish terminal records.
+            scheduler.stop()
+            operations_analytics_scheduler.stop()
+            await _cancel_and_await(scheduler_task)
+            await _cancel_and_await(operations_analytics_task)
             # Prevent startup recovery from registering a new chat while the
             # ordinary chat registry is being drained.
             await _cancel_and_await(startup_agent_board_recovery_task)
             await _cancel_and_await(startup_operations_analytics_session_cleanup_task)
             await _shutdown_active_chats(engine)
+            await scheduler.shutdown()
+            await operations_analytics_scheduler.shutdown()
+            await runner_lifecycle.close()
             await _cancel_and_await(startup_search_reconciliation_task)
             await search_index_runtime.stop()
             await _cancel_and_await(event_loop_lag_task)
@@ -940,10 +969,6 @@ def create_app(
                 get_computer_transfer_store().discard_all()
             except (AssertionError, Exception):  # noqa: BLE001
                 pass
-            await scheduler.shutdown()
-            await _cancel_and_await(scheduler_task)
-            await operations_analytics_scheduler.shutdown()
-            await _cancel_and_await(operations_analytics_task)
             if trends_rollup_task is not None:
                 await _cancel_and_await(trends_rollup_task)
             await _cancel_and_await(flush_task)

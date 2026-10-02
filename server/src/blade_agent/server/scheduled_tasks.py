@@ -520,14 +520,21 @@ class ScheduledTaskStore:
     def mark_running_interrupted(self, finished_at: datetime | None = None) -> int:
         finish = finished_at or _now()
         with self._lock, self._session() as s:
-            result = s.execute(
-                sa.update(ScheduledTaskRunRow)
-                .where(
-                    ScheduledTaskRunRow.status == RUNNING_STATUS,
-                    ScheduledTaskRunRow.finished_at.is_(None),
-                )
-                .values(status="interrupted", finished_at=_iso(finish))
+            statement = sa.update(ScheduledTaskRunRow).where(
+                ScheduledTaskRunRow.status == RUNNING_STATUS,
+                ScheduledTaskRunRow.finished_at.is_(None),
             )
+            # Runner startup owns registered runs until their exact terminal
+            # record arrives. Store-only callers may not have runner tables.
+            if sa.inspect(s.connection()).has_table("session_run_waiters"):
+                waiters = sa.table(
+                    "session_run_waiters", sa.column("owner"), sa.column("session_id"),
+                )
+                statement = statement.where(~sa.exists(sa.select(1).where(
+                    waiters.c.owner == sa.literal("scheduler:") + ScheduledTaskRunRow.id,
+                    waiters.c.session_id == ScheduledTaskRunRow.session_id,
+                )))
+            result = s.execute(statement.values(status="interrupted", finished_at=_iso(finish)))
             s.commit()
         return db.rowcount(result)
 

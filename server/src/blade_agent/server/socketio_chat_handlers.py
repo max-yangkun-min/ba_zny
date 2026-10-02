@@ -1373,7 +1373,8 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                 observed_end = True
             except asyncio.CancelledError:
                 if not legacy_finalization:
-                    # Cancelling this observer is not a request to stop the run.
+                    # Interactive observers only detach. Explicit headless
+                    # owners transfer their stop/settlement in finally.
                     raise
                 await engine.stop(session_id)
                 assert bridge is not None
@@ -1468,21 +1469,8 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     )
             finally:
                 current_task = asyncio.current_task()
-                try:
-                    if owner is not None and not legacy_finalization:
-                        await settle_owned_run(engine, ticket, owner, lambda conn, owner, ticket: None)
-                    if legacy_finalization:
-                        assert bridge is not None
-                        terminal_payload = bridge.last_chat_end_payload or explicit_terminal_payload
-                        run_terminal_status = _terminal_status(terminal_payload)
-                        observed_end = terminal_payload is not None
-                        if terminal_payload is not None:
-                            remember_raw_terminal_event(session_id, terminal_payload)
-                        await _finalize_post_chat_followup(sio, engine, session_id, pending_title)
-                        await engine.finalize_pending_memory_extraction(session_id, pending_memory)
-                        if hasattr(engine, "release_session_runtime_after_chat"):
-                            await engine.release_session_runtime_after_chat(session_id)
-                finally:
+
+                async def cleanup() -> None:
                     if _active_socket_bridges.get(session_id) is bridge:
                         _active_socket_bridges.pop(session_id, None)
                     if bg.get(session_id) is current_task:
@@ -1497,6 +1485,29 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                         clear_active_chat_run(session_id, queue_run_id)
                         if queued_item is not None and queue_error is not None and not legacy_finalization:
                             await get_session_message_queue().recover_claim(queued_item, queue_error)
+
+                if owner is not None and not legacy_finalization:
+                    # The managed owner survives caller cancellation and only
+                    # releases local/queue state after durable terminal proof.
+                    await settle_owned_run(
+                        engine, ticket, owner, lambda conn, owner, ticket: None,
+                        after_settle=cleanup,
+                    )
+                else:
+                    try:
+                        if legacy_finalization:
+                            assert bridge is not None
+                            terminal_payload = bridge.last_chat_end_payload or explicit_terminal_payload
+                            run_terminal_status = _terminal_status(terminal_payload)
+                            observed_end = terminal_payload is not None
+                            if terminal_payload is not None:
+                                remember_raw_terminal_event(session_id, terminal_payload)
+                            await _finalize_post_chat_followup(sio, engine, session_id, pending_title)
+                            await engine.finalize_pending_memory_extraction(session_id, pending_memory)
+                            if hasattr(engine, "release_session_runtime_after_chat"):
+                                await engine.release_session_runtime_after_chat(session_id)
+                    finally:
+                        await cleanup()
         reservation_ready: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         run_allowed = asyncio.Event()
 

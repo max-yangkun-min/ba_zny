@@ -41,7 +41,7 @@ class SchedulerService:
 
     async def run(self) -> None:
         try:
-            self._store.mark_running_interrupted(_now())
+            await asyncio.to_thread(self._store.mark_running_interrupted, _now())
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -168,7 +168,7 @@ class SchedulerService:
         finally:
             await settle_owned_run(
                 self._engine, ticket, owner,
-                lambda conn, _owner, _ticket: self._store.finish_run_in_transaction(
+                lambda conn, _owner, _ticket, status=status, error=error: self._store.finish_run_in_transaction(
                     conn, task.user_id, run.id, status=status, error=error,
                 ),
             )

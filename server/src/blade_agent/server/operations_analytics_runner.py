@@ -11,6 +11,7 @@ from typing import Any
 
 from blade_agent.host.operations_analytics import OperationsAnalyticsStore, prepare_workspace
 from blade_agent.host._async_io import run_async_cancellation_safe, run_sync_cancellation_safe
+from blade_agent.host.operations_analytics.runtime import stop_temporary_provider
 from blade_agent.server import headless_validators
 from blade_agent.server.runner_business import new_ticket, settle_owned_run
 from blade_agent.server.runner_dispatch import RunTimeout, operations_result_path
@@ -63,6 +64,11 @@ def _reset_output_dir(output: Path) -> None:
     output.mkdir(parents=True)
 
 
+async def cleanup_analytics_session(engine: Any, session_id: str) -> None:
+    """Use the same Go-guarded delete callback for live and startup cleanup."""
+    await engine.runner.maintain_session(session_id, "delete", {})
+
+
 class OperationsAnalyticsRunner:
     """Prepare materials, run a headless analyst, ingest and clean up."""
 
@@ -102,16 +108,15 @@ class OperationsAnalyticsRunner:
         submitted_path: Path | None = None
         runtime = self.engine._execution_runtime
         manager = self.engine._session_manager
-        registered = False
         provider = None
+        session_created = False
         def prepare(batch_started_at: datetime) -> tuple[dict[str, Any], str]:
             # Keep SQL, filesystem and the synchronous runner history facade
             # together off-loop. Cancellation waits for this unit before cleanup.
-            nonlocal registered, provider
+            nonlocal provider, session_created
             _reset_output_dir(output)
             provider = self.engine.create_temporary_sandbox_provider(output, session_id)
             runtime.register_sandbox_provider(session_id, provider)
-            registered = True
             since = None
             if str(batch.trigger_type) == "daily":
                 prior = self.store.latest_successful_batch()
@@ -144,6 +149,11 @@ class OperationsAnalyticsRunner:
                     for failure in scan.failures
                 ],
             )
+            descriptor = {"type": "operations_analytics", "params": {
+                "output_dir": str(output), "container_dir": provider.CONTAINER_SESSION_DIR,
+            }}
+            # Persist identity before create_session's history write can fail.
+            headless_validators.save(manager, session_id, descriptor)
             manager.create_session(
                 session_id,
                 "运营分析批次",
@@ -157,6 +167,7 @@ class OperationsAnalyticsRunner:
                 ba_version=None,
                 sandbox_version=None,
             )
+            session_created = True
             resolve_api_key = getattr(runtime, "_resolve_session_api_key", None)
             if callable(resolve_api_key):
                 profile = self.engine.resolve_model_profile(self.engine.model)
@@ -169,11 +180,6 @@ class OperationsAnalyticsRunner:
                     )
                     logger.error(reason)
                     raise RuntimeError(reason)
-
-            descriptor = {"type": "operations_analytics", "params": {
-                "output_dir": str(output), "container_dir": provider.CONTAINER_SESSION_DIR,
-            }}
-            headless_validators.save(manager, session_id, descriptor)
 
             return descriptor, load_analyst_prompt(self.prompt_path)
 
@@ -210,12 +216,15 @@ class OperationsAnalyticsRunner:
             raise
         finally:
             parse_errors: list[str] = []
+            # The bounded join may return before durable terminal proof. Freeze
+            # the already-validated result and original outcome for its owner.
+            snapshot = (settlement_status, settlement_error, raw, submitted_path)
 
             def settle(conn, _owner, _ticket):
-                status, error = settlement_status, settlement_error
-                if raw is not None:
+                status, error, result_yaml, source_path = snapshot
+                if result_yaml is not None:
                     parsed = self.store.ingest_yaml(
-                        batch_id, raw, source_path=submitted_path, connection=conn,
+                        batch_id, result_yaml, source_path=source_path, connection=conn,
                     )
                     if parsed.fatal_error:
                         status, error = "failed", parsed.fatal_error
@@ -223,33 +232,29 @@ class OperationsAnalyticsRunner:
                 self.store.finish_batch_in_transaction(conn, batch_id, status=status, error=error)
 
             async def cleanup() -> None:
-                if registered:
-                    assert provider is not None
+                nonlocal session_created
+                if session_created or await asyncio.to_thread(self.engine.get_session, session_id) is not None:
+                    session_created = True
+                    await cleanup_analytics_session(self.engine, session_id)
+                    return
+                # Preparation failed before session creation or run admission.
+                # Only this owner can hold these local, never-submitted files.
+                if provider is not None:
+                    await stop_temporary_provider(provider)
                     runtime.clear_sandbox_provider(session_id)
-                    try:
-                        await runtime.drop_session_async(session_id)
-                    finally:
-                        try:
-                            # The callback worker may own the only cached runtime.
-                            # The original provider also discovers its exact batch
-                            # container before releasing the prepared files.
-                            await provider.stop()
-                        finally:
-                            try:
-                                await asyncio.to_thread(manager.delete_session, session_id)
-                            finally:
-                                await asyncio.to_thread(shutil.rmtree, output, ignore_errors=True)
+                def remove_unsubmitted() -> None:
+                    if output.exists():
+                        shutil.rmtree(output)
+                    (manager.blade_meta_dir(session_id) / "headless-validator.json").unlink(missing_ok=True)
+                await asyncio.to_thread(remove_unsubmitted)
 
             try:
-                try:
-                    await run_async_cancellation_safe(settle_owned_run(self.engine, ticket, owner, settle))
-                finally:
-                    # One owner drains the whole sequence. Re-raising cancel
-                    # between individual steps would skip the remaining cleanup.
-                    await run_async_cancellation_safe(cleanup())
+                await run_async_cancellation_safe(settle_owned_run(
+                    self.engine, ticket, owner, settle, after_settle=cleanup,
+                ))
             except (Exception, asyncio.CancelledError):
                 if business_error is None:
                     raise
-                logger.exception("operations analytics cleanup failed while preserving the business error: %s", batch_id)
+                logger.exception("operations analytics settlement failed while preserving the business error: %s", batch_id)
             if parse_errors:
                 raise RuntimeError(parse_errors[0])

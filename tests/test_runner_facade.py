@@ -110,3 +110,45 @@ async def test_dispatch_preserves_declared_context_and_keeps_secrets_outside_inp
 
 # Plain child answers are selected by Go controls in the adapter, rather than a
 # second Python DAG scanner; real transport coverage is in adapter_admission.
+
+
+@pytest.mark.asyncio
+async def test_repeated_cancellation_waits_for_owned_stop_delivery(port):
+    observing, stopping, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    async def observe(*args, **kwargs):
+        observing.set()
+        await asyncio.Future()
+    async def stop(ticket):
+        assert ticket == RunTicket("s", "fixed")
+        stopping.set()
+        await release.wait()
+    port.wait_end.side_effect = observe
+    port.stop.side_effect = stop
+    task = asyncio.create_task(_Facade(port)._chat("s", "work", run_id="fixed", run_owner="board:1"))
+    await asyncio.wait_for(observing.wait(), 2)
+    task.cancel()
+    await asyncio.wait_for(stopping.wait(), 2)
+    for _ in range(3):
+        task.cancel()
+        await asyncio.sleep(0)
+    assert not task.done()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 2)
+    port.stop.assert_awaited_once_with(RunTicket("s", "fixed"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [TimeoutError("deadline"), OSError("history unavailable")])
+async def test_owned_observation_errors_stop_ticket_but_preserve_original_failure(port, error):
+    port.wait_end.side_effect = error
+    port.stop.side_effect = OSError("stop delivery uncertain")
+    expected = TimeoutError if isinstance(error, TimeoutError) else RunObservationError
+    with pytest.raises(expected) as caught:
+        await _Facade(port)._chat("s", "work", run_id="fixed", run_owner="scheduler:1")
+    if expected is TimeoutError:
+        assert caught.value is error
+    else:
+        assert caught.value.__cause__ is error
+    assert "StopRun failed: OSError" in caught.value.__notes__
+    port.stop.assert_awaited_once_with(RunTicket("s", "fixed"))

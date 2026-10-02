@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -105,7 +106,7 @@ async def test_interrupted_owner_cannot_late_settle_or_run_business_callback(bus
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("outcome", ["completed", "paused", "failed", "cancelled", "submit_failed", "rejected"])
-async def test_scheduler_explicit_owner_atomic_outcomes(business_db, outcome):
+async def test_scheduler_explicit_owner_atomic_outcomes(business_db, tmp_path, outcome):
     path, engine = business_db
     store = ScheduledTaskStore(path)
     task = store.create("u", title="Report", prompt="Make report", cron="* * * * *", skip_confirmations=True)
@@ -121,13 +122,18 @@ async def test_scheduler_explicit_owner_atomic_outcomes(business_db, outcome):
             raise RuntimeError("pre-registration preparation failed")
         waiter(engine, ticket, kwargs["run_owner"])
         submitted.append(ticket)
+        record = ({"kind": "run_rejected", "run_id": ticket.run_id} if outcome == "rejected"
+                  else {"kind": "run_end", "run_id": ticket.run_id, "status": outcome, "finish_reason": "stop"})
+        (tmp_path / sid).write_text(json.dumps(record) + "\n")
         if outcome == "rejected":
             raise RunRejectedError(ticket)
         if outcome == "cancelled":
             raise asyncio.CancelledError
         return RunResult(status=outcome, finish_reason="stop", output="explanation")
 
-    facade = SimpleNamespace(chat=chat, runner=SimpleNamespace(db=engine))
+    async def stop(ticket):
+        pytest.fail("terminal fixture must not send StopRun")
+    facade = SimpleNamespace(chat=chat, runner=SimpleNamespace(db=engine, history_path=lambda sid: tmp_path / sid, stop=stop))
     service = SchedulerService(store=store, engine=facade)
     if outcome == "cancelled":
         with pytest.raises(asyncio.CancelledError):

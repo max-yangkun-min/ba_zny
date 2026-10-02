@@ -6,7 +6,7 @@ box 的真实公开 trigger 在 `SessionManager.create_session` 写 Go 历史时
 
 验证使用实际 `RunnerInternalClient.request_sync` 的事件循环守卫与隔离 HTTP transport 复现原错误；另检查全部准备/删除入口不在主 loop，并用事件栅栏验证取消期间 loop 可响应、未开始模型请求、准备完成后无残留目录。保留原成功、超时已提交结果、过期结果拒绝、身份缺失及失败事件入库回归。
 
-资源收尾也作为一个 cancellation-safe 单元：退出 runtime、删除临时会话、移除批次文件全部结束后才传播取消，避免在单个删除步骤之后重抛而跳过剩余清理。嵌套 finally 保证删除失败仍尝试移除临时文件；已有业务异常保持原样传播，收尾异常另行记录。阶段栅栏覆盖 runtime 退出中重复取消、会话删除线程中取消，以及业务失败后的清理取消。
+资源收尾现由 [非交互运行取消与收尾所有权](s1-owned-run-cancellation.md) 的 terminal-gated continuation 统一持有：只有同一运行的持久终态或明确未投递证据，才允许 SQL 结算与后续清理。取消只结束有界调用方等待；容器或文件删除失败保留会话身份重试，不再用嵌套 finally 提前删掉恢复依据。
 
 ## 跨 worker 的临时执行环境
 
@@ -16,6 +16,6 @@ box 的真实公开 trigger 在 `SessionManager.create_session` 写 Go 历史时
 
 验证覆盖实际独立 Engine → run-spec、无缓存 binding、非法/缺失标记及软链接、错误容器标签/名字/挂载拒绝、并发重复收尾和取消等待；另以 daemon 生产 TCP handler（内存连接）执行真实 Bash 写入 Unicode YAML，明确不等于 Docker 或部署端到端验收。旧 HEAD 的同一回归失败，新实现通过。
 
-范围限制：原有启动清理在冷 Engine 上删除历史会话时，不会主动重建 provider 清理临时目录/容器；它仍依赖已有孤儿清理。这个既有启动恢复问题本次不扩展处理。
+启动清理与在线清理现在共用 Go writer 保护的删除回调：冷 Engine 按现有 validator 与确定性容器身份重建临时 provider，确认容器清理、移除输出后才删除会话元数据。未结算 waiter 保留给终态观察者；结算后进程中断留下的会话可在启动时继续幂等清理。
 
 同一回归又验证出 BgBash 的路径契约：临时 provider 实际挂载 `<批次>/.agent/bg_tasks` 到 `/var/blade/bg`，但旧 RunSpec 使用普通用户 Home 的 bg_logs 路径。正式 run-spec 现在在取得选中 provider 的 binding 后，直接取其已有 background host/container root；没有另设运营特例路径。实际容器构造参数验证临时、普通持久和 Home volume 三种布局，真实生产后台 wrapper 写入 YAML、日志和 result.json 后由 BgStore 读取成功。测试用宿主路径重现挂载映射，不冒充真实 Docker 验收。
