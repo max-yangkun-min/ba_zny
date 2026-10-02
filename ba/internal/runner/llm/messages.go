@@ -48,7 +48,7 @@ func NormalizeMessages(messages []any, options MessageOptions) ([]any, error) {
 		if message["role"] != "assistant" {
 			continue
 		}
-		ids, renames := normalizeToolCallIDs(prepared, seenIDs, reservedIDs)
+		ids, renames := normalizeToolCallIDs(prepared, index, seenIDs, reservedIDs)
 		if len(ids) == 0 {
 			continue
 		}
@@ -93,10 +93,9 @@ func NormalizeMessages(messages []any, options MessageOptions) ([]any, error) {
 
 // Reserve existing IDs before allocating replacements so a repaired call never
 // takes an ID belonging to a later call. Result queues are local to one batch.
-func normalizeToolCallIDs(message map[string]any, seen, reserved map[string]bool) ([]string, map[string][]string) {
+func normalizeToolCallIDs(message map[string]any, messageIndex int, seen, reserved map[string]bool) ([]string, map[string][]string) {
 	ids := toolCallIDs(message["tool_calls"])
 	renames := make(map[string][]string, len(ids))
-	changed := false
 	for order, original := range ids {
 		id := original
 		if seen[id] {
@@ -106,23 +105,38 @@ func normalizeToolCallIDs(message map[string]any, seen, reserved map[string]bool
 					break
 				}
 			}
-			changed = true
 		}
 		ids[order] = id
 		seen[id] = true
 		renames[original] = append(renames[original], id)
 	}
-	if !changed {
-		return ids, renames
-	}
 	index := 0
-	rewrite := func(call map[string]any) map[string]any {
-		id, _ := call["id"].(string)
-		if id == "" {
+	var normalizedIDs []string
+	normalizeID := func(original string, order int) string {
+		var id string
+		if original != "" {
+			id = ids[index]
+			index++
+		} else {
+			// Anonymous results cannot be correlated with these calls. Leave
+			// them out of renames so the caller supplies interrupted results.
+			base := fmt.Sprintf("call_%d_%d", messageIndex, order)
+			id = base
+			for suffix := 0; seen[id] || reserved[id]; suffix++ {
+				id = fmt.Sprintf("%s_%d", base, suffix)
+			}
+			seen[id] = true
+		}
+		normalizedIDs = append(normalizedIDs, id)
+		return id
+	}
+	rewrite := func(call map[string]any, order int) map[string]any {
+		value, present := call["id"]
+		id, isString := value.(string)
+		if call == nil || present && !isString {
 			return call
 		}
-		finalID := ids[index]
-		index++
+		finalID := normalizeID(id, order)
 		if id == finalID {
 			return call
 		}
@@ -138,27 +152,24 @@ func normalizeToolCallIDs(message map[string]any, seen, reserved map[string]bool
 		cloned := slices.Clone(calls)
 		for i, raw := range cloned {
 			if call, ok := raw.(map[string]any); ok {
-				cloned[i] = rewrite(call)
+				cloned[i] = rewrite(call, i)
 			}
 		}
 		message["tool_calls"] = cloned
 	case []map[string]any:
 		cloned := slices.Clone(calls)
 		for i, call := range cloned {
-			cloned[i] = rewrite(call)
+			cloned[i] = rewrite(call, i)
 		}
 		message["tool_calls"] = cloned
 	case []ToolCall:
 		cloned := slices.Clone(calls)
 		for i, call := range cloned {
-			if call.ID != "" {
-				cloned[i].ID = ids[index]
-				index++
-			}
+			cloned[i].ID = normalizeID(call.ID, i)
 		}
 		message["tool_calls"] = cloned
 	}
-	return ids, renames
+	return normalizedIDs, renames
 }
 
 // Merge after tool image placement so the observation stays after every result
