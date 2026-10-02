@@ -1174,7 +1174,11 @@ func (s *Server) removePath(params pathOperationParams) error {
 	if err != nil {
 		return err
 	}
-	if filepath.Clean(path) == filepath.Clean(root) {
+	canonicalRoot, err := canonicalRuntimePath(root)
+	if err != nil {
+		return err
+	}
+	if filepath.Clean(path) == filepath.Clean(root) || filepath.Clean(path) == canonicalRoot {
 		return errors.New("cannot remove workspace root")
 	}
 	info, err := os.Lstat(path)
