@@ -253,3 +253,41 @@ def test_lifespan_waits_for_observer_shutdown_without_stopping_run(
     offline_runner_boundary.close.assert_awaited_once()
     offline_runner_boundary.client.close.assert_awaited_once()
     offline_runner_boundary.transport.aclose.assert_awaited_once()
+
+
+def test_lifespan_drains_owned_work_before_runner_transports(
+    tmp_path: Path, monkeypatch, offline_runner_boundary,
+) -> None:
+    order = []
+
+    async def idle():
+        await asyncio.Future()
+
+    def service(name):
+        async def shutdown():
+            assert "runner-close" not in order
+            assert "redis-close" not in order
+            order.append(name + "-drain")
+        return SimpleNamespace(
+            run=idle, stop=lambda: order.append(name + "-stop"), shutdown=shutdown,
+        )
+
+    monkeypatch.setattr(app_module, "get_scheduler", lambda: scheduled)
+    monkeypatch.setattr(app_module, "get_operations_analytics_scheduler", lambda: analytics)
+    scheduled, analytics = service("scheduler"), service("analytics")
+
+    async def observers(_engine):
+        assert "scheduler-stop" in order and "analytics-stop" in order
+        assert "runner-close" not in order
+        order.append("observer-drain")
+
+    monkeypatch.setattr(app_module, "_shutdown_active_chats", observers)
+    offline_runner_boundary.close.side_effect = lambda: order.append("runner-close")
+    offline_runner_boundary.client.close.side_effect = lambda: order.append("client-close")
+    offline_runner_boundary.transport.aclose.side_effect = lambda: order.append("redis-close")
+    with _make_client(tmp_path):
+        pass
+    assert order.index("observer-drain") < order.index("runner-close")
+    assert order.index("scheduler-drain") < order.index("runner-close")
+    assert order.index("analytics-drain") < order.index("runner-close")
+    assert order.index("runner-close") < order.index("client-close") < order.index("redis-close")

@@ -61,12 +61,12 @@ return redis.call('XADD',KEYS[1],'*','payload',ARGV[1])
 """
 
 
-async def submit_run(
+async def prepare_run_delivery(
     engine: Any, transport: Any, *, session_id: str, user_id: str,
     input: ChatInput, runtime_env: dict[str, str] | None = None, run_id: str | None = None,
     registry_token: str | None = None, expected_admission_log_seq: int | None = None,
-) -> RunTicket:
-    """Only a successfully queued delivery is accepted; it is not a run_start."""
+) -> tuple[RunTicket, str]:
+    """Build the immutable envelope before registering a business waiter."""
     def prepare() -> tuple[RunTicket, str]:
         session = engine.get_session(session_id)
         if session is None or session.user_id != user_id:
@@ -88,7 +88,11 @@ async def submit_run(
         )
         return ticket, json.dumps(payload, ensure_ascii=False)
 
-    ticket, payload = await asyncio.to_thread(prepare)
+    return await asyncio.to_thread(prepare)
+
+
+async def deliver_run(transport: Any, ticket: RunTicket, payload: str) -> RunTicket:
+    """A cancelled/lost Redis reply is uncertain, never a rejected delivery."""
     try:
         accepted = await transport.eval(_ADD_PENDING, 1, "runs:pending", payload)
     except Exception as error:
@@ -98,11 +102,29 @@ async def submit_run(
     return ticket
 
 
+async def submit_run(
+    engine: Any, transport: Any, *, session_id: str, user_id: str,
+    input: ChatInput, runtime_env: dict[str, str] | None = None, run_id: str | None = None,
+    registry_token: str | None = None, expected_admission_log_seq: int | None = None,
+) -> RunTicket:
+    """Only a successfully queued delivery is accepted; it is not a run_start."""
+    ticket, payload = await prepare_run_delivery(
+        engine, transport, session_id=session_id, user_id=user_id, input=input,
+        runtime_env=runtime_env, run_id=run_id, registry_token=registry_token,
+        expected_admission_log_seq=expected_admission_log_seq,
+    )
+    return await deliver_run(transport, ticket, payload)
+
+
+STOP_DELIVERY_TIMEOUT = 5.0
+
+
 async def stop_run(transport: Any, ticket: RunTicket) -> None:
     # StopRun must never cancel a later run of the same session.
     payload = json.dumps({"id": uuid.uuid4().hex, "kind": "StopRun",
                           "payload": {"run_id": ticket.run_id}})
-    accepted = await transport.eval(_ADD_COMMAND, 1, f"sess:{{{ticket.session_id}}}:cmd", payload)
+    async with asyncio.timeout(STOP_DELIVERY_TIMEOUT):
+        accepted = await transport.eval(_ADD_COMMAND, 1, f"sess:{{{ticket.session_id}}}:cmd", payload)
     if accepted is None:
         raise RunDeliveryRejected(ticket)
 
@@ -231,15 +253,12 @@ async def observe_run_start(ticket: RunTicket, history_path: Path) -> RunState |
 async def wait_run_end(
     transport: Any, ticket: RunTicket, history_path: Path, *, timeout: float | None = None,
 ) -> RunResult:
-    """Explicit noninteractive owners stop their run on timeout/cancellation."""
-    try:
-        return await observe_run_end(ticket, history_path, timeout=timeout)
-    except (TimeoutError, asyncio.CancelledError) as error:
-        try:
-            await asyncio.shield(stop_run(transport, ticket))
-        except Exception as stop_error:
-            error.add_note(f"StopRun failed: {type(stop_error).__name__}")
-        raise
+    """Observe an owned run; its business settlement retains terminal ownership.
+
+    The host facade requests StopRun across the whole submission/observation
+    scope. Cancellation does not certify that the runner has stopped.
+    """
+    return await observe_run_end(ticket, history_path, timeout=timeout)
 
 
 async def observe_compaction_end(ticket: RunTicket, history_path: Path) -> dict[str, Any]:

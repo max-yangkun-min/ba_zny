@@ -288,3 +288,73 @@ async def test_temporary_validation_matches_real_container_creation(tmp_path, mo
     bg = configured["volumes"][str(provider.background_host_root())] if not mounted_home else None
     if bg is not None:
         assert bg["bind"] == provider._background_container_root()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["container", "output"])
+async def test_guarded_delete_retains_identity_on_failure_and_retries(tmp_path, monkeypatch, failure):
+    from fastapi import HTTPException
+    from blade_agent.host.operations_analytics import runtime as runtime_module
+    from blade_agent.server import runner_maintenance
+    from blade_agent.server.operations_analytics_runner import cleanup_analytics_session
+
+    engine, session_id, original = _prepare(tmp_path)
+    original.root.mkdir(parents=True, exist_ok=True)
+    cold = _make_engine(tmp_path)._create_sandbox_provider(session_id=session_id)
+    container = _container(cold)
+    current = _attach(monkeypatch, [cold], container)
+    monkeypatch.setattr(engine, "create_temporary_sandbox_provider", Mock(return_value=cold))
+    monkeypatch.setattr(runner_maintenance.deps, "get_engine", lambda: engine)
+    removed = []
+    async def delete_owned(sid, **_kwargs):
+        assert not original.root.exists(), "output must disappear before session identity"
+        removed.append(sid)
+        return await asyncio.to_thread(engine.session_manager.index.delete, sid)
+    monkeypatch.setattr(engine, "_delete_session_owned", delete_owned)
+    async def maintain(sid, operation, payload):
+        return await runner_maintenance.session_maintenance({"session_id": sid, "operation": operation, **payload}, None)
+    monkeypatch.setattr(engine, "_runner", SimpleNamespace(maintain_session=maintain))
+    if failure == "container":
+        container.remove.side_effect = docker.errors.APIError("removal failed")
+        error = HTTPException
+    else:
+        original_remove = runtime_module.shutil.rmtree
+        monkeypatch.setattr(runtime_module.shutil, "rmtree", Mock(side_effect=OSError("output busy")))
+        error = OSError
+    with pytest.raises(error):
+        await cleanup_analytics_session(engine, session_id)
+    assert engine.get_session(session_id) is not None and original.root.exists()
+    assert not removed
+    if failure == "container":
+        assert cold._containers and current
+        container.remove.side_effect = lambda **_kwargs: current.clear()
+    else:
+        monkeypatch.setattr(runtime_module.shutil, "rmtree", original_remove)
+    await cleanup_analytics_session(engine, session_id)
+    assert engine.get_session(session_id) is None and not original.root.exists()
+    assert removed == [session_id]
+    calls = engine.create_temporary_sandbox_provider.call_count
+    await cleanup_analytics_session(engine, session_id)
+    assert engine.create_temporary_sandbox_provider.call_count == calls
+    assert removed == [session_id]
+
+
+@pytest.mark.asyncio
+async def test_guarded_delete_rejects_invalid_analytics_identity(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+    from blade_agent.server import runner_maintenance
+
+    engine, session_id, provider = _prepare(tmp_path)
+    marker = engine.session_manager.blade_meta_dir(session_id) / "headless-validator.json"
+    marker.unlink()
+    delete = AsyncMock()
+    create = Mock()
+    monkeypatch.setattr(engine, "_delete_session_owned", delete)
+    monkeypatch.setattr(engine, "create_temporary_sandbox_provider", create)
+    monkeypatch.setattr(runner_maintenance.deps, "get_engine", lambda: engine)
+    with pytest.raises(HTTPException) as error:
+        await runner_maintenance.session_maintenance({"operation": "delete", "session_id": session_id}, None)
+    assert error.value.status_code == 409
+    assert engine.get_session(session_id) is not None
+    create.assert_not_called()
+    delete.assert_not_awaited()

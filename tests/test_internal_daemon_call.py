@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from types import SimpleNamespace
 
 from fastapi import FastAPI
@@ -53,7 +54,8 @@ def test_daemon_call_forwards_provider_methods_without_changing_results() -> Non
     client, registry = client_for()
     for method in (
         "session_runtime_fence", "init_session", "prepare_execution",
-        "execute_command", "cancel_execution", "read_file", "write_file",
+        "execute_command", "cancel_execution", "read_file", "write_file", "read_file_chunk",
+        "begin_file_write", "write_file_chunk", "commit_file_write", "abort_file_write",
         "terminal_session_start", "terminal_session_poll", "terminal_session_stop",
     ):
         params = {"runtime_session_id": "session-1", "path": "note.txt"}
@@ -65,7 +67,7 @@ def test_daemon_call_forwards_provider_methods_without_changing_results() -> Non
         if method == "execute_command":
             expected["env"] = {"BLADE_API_URL": "https://blade.example"}
         assert response.json() == {"result": {"ok": True, "result": {"method": method, "params": expected}}}
-    assert len(registry.calls) == 10
+    assert len(registry.calls) == 15
     assert registry.calls[0] == ("device-1", "session_runtime_fence", {**params, "runtime_generation": 7}, 8)
 
 
@@ -126,6 +128,39 @@ def test_daemon_call_rejects_binding_to_other_users_device() -> None:
         "session_id": "session-1", "user_id": "alice", "method": "read_file",
     })
     assert response.status_code == 404
+    assert registry.calls == []
+
+
+def test_daemon_call_file_transfer_preserves_payload_and_uses_bound_generation() -> None:
+    client, registry = client_for()
+    content = base64.b64encode(b"x" * (256 * 1024)).decode("ascii")
+    stages = (
+        ("read_file_chunk", {"path": r"C:\work\报告.csv", "offset": 0, "length": 256 * 1024}),
+        ("begin_file_write", {"path": r"C:\work\报告.csv", "root": r"C:\work", "agent_access": False,
+                              "size": 256 * 1024, "sha256": "a" * 64}),
+        ("write_file_chunk", {"write_id": "opaque-id", "offset": 0, "content_base64": content}),
+        ("commit_file_write", {"write_id": "opaque-id"}),
+        ("abort_file_write", {"write_id": "opaque-id"}),
+    )
+    for method, params in stages:
+        response = client.post("/internal/daemon/call", json={
+            "session_id": "session-1", "user_id": "alice", "method": method,
+            "params": {**params, "runtime_generation": 999}, "timeout": 8,
+        })
+        assert response.status_code == 200
+        expected = {**params, "runtime_session_id": "session-1", "runtime_generation": 7}
+        assert registry.calls[-1] == ("device-1", method, expected, 8)
+        assert response.json() == {"result": {"ok": True, "result": {"method": method, "params": expected}}}
+
+
+def test_daemon_call_file_transfer_rejects_cross_session_scope() -> None:
+    client, registry = client_for()
+    for method in ("read_file_chunk", "begin_file_write", "write_file_chunk", "commit_file_write", "abort_file_write"):
+        response = client.post("/internal/daemon/call", json={
+            "session_id": "session-1", "user_id": "alice", "method": method,
+            "params": {"runtime_session_id": "another-session", "write_id": "opaque-id"},
+        })
+        assert response.status_code == 403
     assert registry.calls == []
 
 

@@ -440,11 +440,11 @@ class EventSubscription:
                 self._client._pending_chat_acks.discard(self)
                 run_id = result.get("chat_run_id")
                 self._send_ack_pending = False
+                pending, self._pending_lifecycle = self._pending_lifecycle, []
                 if result.get("status") == "error" or result.get("ok") is False:
                     self._rejected = True
                 elif isinstance(run_id, str) and run_id:
                     self._chat_run_id = run_id
-                    pending, self._pending_lifecycle = self._pending_lifecycle, []
                     for item in pending:
                         if isinstance(item, _ErrorItem):
                             self._enqueue_error(item.event)
@@ -456,8 +456,19 @@ class EventSubscription:
                         task.add_done_callback(self._client._pending_stops.discard)
                 else:
                     self._rejected = True
-                    result = {"status": "error", "message": "chat:send acknowledgment missing chat_run_id"}
-                    logger.warning("chat:send acknowledgment missing run ID for session %s; targeted stop is unconfirmed", self.session_id)
+                    # Pre-run validation can emit a scoped error and return no
+                    # ACK payload. Preserve yield-then-raise through the queue;
+                    # an error from another accepted run cannot reject this one.
+                    rejection = next((item for item in pending
+                                      if not result and isinstance(item, _ErrorItem)
+                                      and item.event.session_id == self.session_id
+                                      and not item.event.raw.get("chat_run_id")), None)
+                    if rejection is not None:
+                        if not self._closed:
+                            self._queue.put_nowait(rejection)
+                    else:
+                        result = {"status": "error", "message": "chat:send acknowledgment missing chat_run_id"}
+                        logger.warning("chat:send acknowledgment missing run ID for session %s; targeted stop is unconfirmed", self.session_id)
             if not future.done():
                 future.set_result(result)
 

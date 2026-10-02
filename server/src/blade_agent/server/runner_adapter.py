@@ -20,6 +20,11 @@ class RunnerAdapter:
     def __init__(self, engine: Any, redis: Any, client: RunnerInternalClient, db: Any) -> None:
         self.engine, self.redis, self.client, self.db = engine, redis, client, db
 
+    @property
+    def owned_runs(self):
+        from .runner_lifecycle import get_owned_run_settlements
+        return get_owned_run_settlements(self)
+
     def history_path(self, session_id: str) -> Path:
         return self.engine.session_manager.history_dir(session_id) / "session.jsonl"
 
@@ -53,6 +58,8 @@ class RunnerAdapter:
                 user_id=request.user_id, owner=owner, input=data,
                 runtime_env=request.runtime_env, run_id=request.run_id,
                 registry_token=request.registry_bearer, expected_admission_log_seq=admission_version,
+                not_delivered=self.owned_runs.confirm_not_delivered,
+                delivery_started=self.owned_runs.delivery_started,
             )
         return await submit_run(
             self.engine, self.redis, session_id=request.session_id, user_id=request.user_id,
@@ -70,7 +77,7 @@ class RunnerAdapter:
         return await wait_run_end(self.redis, ticket, self.history_path(ticket.session_id), timeout=timeout)
 
     async def answer(self, request: RunnerRequest, answer: dict[str, Any], *, owner: str | None = None) -> RunTicket:
-        # The answer operation owns both its history append and deduplicated delivery.
+        # Go prepares the answer history; this adapter owns the subsequent delivery.
         result = await self.client.request("answer", {
             "session_id": request.session_id, "user_id": request.user_id,
             "answer": answer, "run_id": request.run_id or "",
@@ -98,6 +105,9 @@ class RunnerAdapter:
                         result.get("pending_child_question"))
 
     async def stop(self, ticket: RunTicket) -> None:
+        owned = getattr(self, "_owned_run_settlements", None)
+        if owned is not None and ticket in owned.not_delivered:
+            return
         if ticket.run_id == "replay":
             await self.client.request("history/replay-stop", {"session_id": ticket.session_id}, timeout=None)
             return

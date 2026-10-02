@@ -59,7 +59,7 @@ func TestFileChangeMetadataUsesRuntimeWorkspace(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := &Dispatcher{spec: serverapi.RunSpec{CWD: tc.cwd, WorkspaceRoot: tc.root, PathNamespace: tc.namespace, RuntimeHome: "/home/alice"}}
-			metadata := d.fileChangeMetadata(tc.filename)
+			metadata := d.fileChangeMetadata(tc.filename, d.workspaceRoot())
 			if metadata["workspace_changed"] != true || metadata["path"] != d.resolvePath(tc.filename) {
 				t.Fatalf("metadata=%v", metadata)
 			}

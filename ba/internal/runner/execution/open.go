@@ -97,13 +97,12 @@ func (s *sandbox) ReadFile(ctx context.Context, path string, maxBytes int) ([]by
 
 func (s *sandbox) WriteFile(ctx context.Context, path string, content []byte, tags ...string) error {
 	params := map[string]any{
-		"path": path, "content_base64": base64.StdEncoding.EncodeToString(content), "agent_access": true,
+		"path": path, "agent_access": true,
 	}
 	if len(tags) > 0 {
 		params["tags"] = tags
 	}
-	_, err := s.client.Call(ctx, "write-"+newID(), "write_file", params, nil)
-	return err
+	return s.writeFile(ctx, params, content)
 }
 
 func (s *sandbox) List(ctx context.Context, path string) ([]FileEntry, error) {
@@ -157,14 +156,17 @@ func (d *desktop) call(ctx context.Context, method string, params any, timeout t
 		return nil, resultUnknown{err}
 	}
 	var reply struct {
-		OK     bool            `json:"ok"`
+		OK     *bool           `json:"ok"`
 		Result json.RawMessage `json:"result"`
 		Error  string          `json:"error"`
 	}
 	if err := json.Unmarshal(raw, &reply); err != nil {
-		return nil, err
+		return nil, resultUnknown{err}
 	}
-	if !reply.OK {
+	if reply.OK == nil {
+		return nil, resultUnknown{errors.New("invalid daemon reply")}
+	}
+	if !*reply.OK {
 		return nil, errors.New(reply.Error)
 	}
 	return reply.Result, nil
@@ -207,10 +209,7 @@ func (d *desktop) ReadFile(ctx context.Context, path string, maxBytes int) ([]by
 }
 
 func (d *desktop) WriteFile(ctx context.Context, path string, content []byte, _ ...string) error {
-	_, err := d.call(ctx, "write_file", map[string]any{
-		"path": path, "content_base64": base64.StdEncoding.EncodeToString(content), "agent_access": true,
-	}, 120*time.Second)
-	return err
+	return d.writeFile(ctx, map[string]any{"path": path, "agent_access": true}, content)
 }
 
 func (d *desktop) List(ctx context.Context, path string) ([]FileEntry, error) {

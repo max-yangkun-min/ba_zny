@@ -56,6 +56,7 @@ class WorkerResult:
     create_ms: float | None
     first_event_samples_ms: list[float]
     first_token_samples_ms: list[float]
+    first_token_turn_ids: list[str | None]
     chats_started: int
     chats_completed: int
     events_total: int
@@ -483,6 +484,7 @@ async def _prepare_worker(
             create_ms=round((time.monotonic() - start) * 1000.0, 3),
             first_event_samples_ms=[],
             first_token_samples_ms=[],
+            first_token_turn_ids=[],
             chats_started=0,
             chats_completed=0,
             events_total=0,
@@ -584,6 +586,7 @@ async def _worker_chat_existing(
     async with BladeAgentClient(base_url, token=token) as client:
         first_event_samples_ms: list[float] = []
         first_token_samples_ms: list[float] = []
+        first_token_turn_ids: list[str | None] = []
         events_total = 0
         turn_patches = 0
         tool_patches = 0
@@ -596,10 +599,16 @@ async def _worker_chat_existing(
             nonlocal events_total, turn_patches, tool_patches, error
             first_event_seen = False
             first_token_seen = False
+            # Content deltas identify their loop; loop:turn owns the turn ID.
+            turn_ids_by_loop: dict[str, str | None] = {}
             terminal_status: str | None = None
             try:
                 async for event in client.chat(session_id, prompt, model=model):
                     now = time.monotonic()
+                    if isinstance(event, RawEvent) and event.kind == "loop:turn":
+                        loop_name = str(event.payload.get("loop_name") or "root")
+                        turn_id = event.payload.get("turn_id")
+                        turn_ids_by_loop[loop_name] = turn_id if isinstance(turn_id, str) and turn_id else None
                     if now >= measure_start:
                         if measured_chat and not first_event_seen:
                             first_event_samples_ms.append(round((now - start) * 1000.0, 3))
@@ -613,6 +622,8 @@ async def _worker_chat_existing(
                             and event.payload.get("content")
                         ):
                             first_token_samples_ms.append(round((now - start) * 1000.0, 3))
+                            loop_name = str(event.payload.get("loop_name") or "root")
+                            first_token_turn_ids.append(turn_ids_by_loop.get(loop_name))
                             first_token_seen = True
                         if isinstance(event, TurnPatch):
                             turn_patches += 1
@@ -664,6 +675,7 @@ async def _worker_chat_existing(
             create_ms=create_ms,
             first_event_samples_ms=first_event_samples_ms,
             first_token_samples_ms=first_token_samples_ms,
+            first_token_turn_ids=first_token_turn_ids,
             chats_started=chats_started,
             chats_completed=chats_completed,
             events_total=events_total,
@@ -693,6 +705,7 @@ async def _worker_idle(
         create_ms=item.create_ms,
         first_event_samples_ms=[],
         first_token_samples_ms=[],
+        first_token_turn_ids=[],
         chats_started=0,
         chats_completed=0,
         events_total=0,

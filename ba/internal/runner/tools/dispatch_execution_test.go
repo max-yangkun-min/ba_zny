@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -84,8 +85,8 @@ func TestFileToolsResolveAfterCDAndGrepFiltersPaths(t *testing.T) {
 		t.Fatalf("windows path=%q", got)
 	}
 }
-func (f *fakeEnvironment) Stat(context.Context, string) (execution.FileInfo, error) {
-	return execution.FileInfo{}, f.fileErr
+func (f *fakeEnvironment) Stat(_ context.Context, path string) (execution.FileInfo, error) {
+	return execution.FileInfo{CanonicalPath: filepath.Clean(path)}, f.fileErr
 }
 
 func TestDispatchExecutionUncertainty(t *testing.T) {

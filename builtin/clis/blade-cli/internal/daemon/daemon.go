@@ -64,6 +64,13 @@ type Server struct {
 	terminalSessions        map[string]*terminalSession
 	captureMu               sync.Mutex
 	captureTasks            map[string]*captureTask
+	fileWriteMu             sync.Mutex
+	fileWrites              map[string]*pendingFileWrite
+	fileWriteDir            string
+	fileWriteNow            func() time.Time
+	fileWriteStopped        bool
+	fileWriteActive         int
+	fileWriteIdle           chan struct{}
 }
 
 const sandboxMetaRoot = "/opt/blade/sandbox-meta"
@@ -71,8 +78,9 @@ const cancelledPreparationTTL = 30 * time.Second
 const maxCancelledPreparations = 1024
 
 type request struct {
-	Method string          `json:"method"`
-	Params json.RawMessage `json:"params,omitempty"`
+	writeOwner *fileWriteOwner
+	Method     string          `json:"method"`
+	Params     json.RawMessage `json:"params,omitempty"`
 }
 
 type response struct {
@@ -314,6 +322,8 @@ func (s *Server) runWithTCP(ctx context.Context, address, token string) error {
 
 func (s *Server) handleConn(conn net.Conn) {
 	defer conn.Close()
+	owner := &fileWriteOwner{}
+	defer s.closeFileWriteOwner(owner)
 	reader := bufio.NewReader(conn)
 	dec := json.NewDecoder(reader)
 	for {
@@ -325,6 +335,7 @@ func (s *Server) handleConn(conn net.Conn) {
 			_ = writeResponse(conn, response{OK: false, Error: err.Error(), Code: "bad_request"})
 			return
 		}
+		req.writeOwner = owner
 		resp := s.dispatch(req)
 		err := writeResponse(conn, resp)
 		if resp.afterWrite != nil {
@@ -351,6 +362,10 @@ func writeResponse(w io.Writer, resp response) error {
 }
 
 func (s *Server) dispatch(req request) response {
+	switch req.Method {
+	case "begin_file_write", "write_file_chunk", "commit_file_write", "abort_file_write":
+		return s.fileWriteRequest(req)
+	}
 	if req.Method == "session_runtime_fence" {
 		var params runtimeFenceParams
 		if err := json.Unmarshal(req.Params, &params); err != nil {
@@ -460,7 +475,11 @@ func (s *Server) dispatchRuntime(req request) response {
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			return response{OK: false, Error: err.Error(), Code: "bad_params"}
 		}
-		path, err := s.resolveProjectPath(params.Path, params.Root, false)
+		path, err := s.resolveFilePath(params.Path, params.Root, false, params.AgentAccess)
+		if err != nil {
+			return errorResponse(err)
+		}
+		canonicalPath, err := canonicalRuntimePath(path)
 		if err != nil {
 			return errorResponse(err)
 		}
@@ -471,14 +490,10 @@ func (s *Server) dispatchRuntime(req request) response {
 				Result: map[string]any{
 					"exists":         false,
 					"is_dir":         false,
-					"canonical_path": "",
+					"canonical_path": canonicalPath,
 				},
 			}
 		}
-		if err != nil {
-			return errorResponse(err)
-		}
-		canonicalPath, err := filepath.EvalSymlinks(path)
 		if err != nil {
 			return errorResponse(err)
 		}
@@ -999,6 +1014,14 @@ func (s *Server) writeFile(params writeFileParams) error {
 }
 
 func (s *Server) writeFileResult(params writeFileParams) (bool, error) {
+	data, err := base64.StdEncoding.DecodeString(params.ContentBase64)
+	if err != nil {
+		return false, fmt.Errorf("decode content: %w", err)
+	}
+	return s.writeFileFromReader(params, bytes.NewReader(data), int64(len(data)))
+}
+
+func (s *Server) writeFileFromReader(params writeFileParams, source io.Reader, size int64) (bool, error) {
 	path, err := s.resolveFileMutationPath(
 		params.Path,
 		params.Root,
@@ -1016,10 +1039,6 @@ func (s *Server) writeFileResult(params writeFileParams) (bool, error) {
 			return false, fmt.Errorf("inspect write path: %w", inspectErr)
 		}
 	}
-	data, err := base64.StdEncoding.DecodeString(params.ContentBase64)
-	if err != nil {
-		return false, fmt.Errorf("decode content: %w", err)
-	}
 	mode := os.FileMode(0o644)
 	if params.Mode != nil {
 		if *params.Mode & ^uint32(0o777) != 0 {
@@ -1031,10 +1050,19 @@ func (s *Server) writeFileResult(params writeFileParams) (bool, error) {
 		return false, fmt.Errorf("mkdir parent: %w", err)
 	}
 	if params.Exclusive {
-		return writeRuntimeFile(path, data, mode)
+		return writeRuntimeFile(path, source, size, mode)
 	}
-	if err := os.WriteFile(path, data, mode); err != nil {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	if err != nil {
 		return false, err
+	}
+	_, err = io.CopyN(file, source, size)
+	closeErr := file.Close()
+	if err != nil {
+		return false, err
+	}
+	if closeErr != nil {
+		return false, closeErr
 	}
 	if params.Mode != nil {
 		if err := os.Chmod(path, mode); err != nil {
@@ -1176,7 +1204,11 @@ func (s *Server) removePath(params pathOperationParams) error {
 	if err != nil {
 		return err
 	}
-	if filepath.Clean(path) == filepath.Clean(root) {
+	canonicalRoot, err := canonicalRuntimePath(root)
+	if err != nil {
+		return err
+	}
+	if sameRemovalPath(path, root) || sameRemovalPath(path, canonicalRoot) {
 		return errors.New("cannot remove workspace root")
 	}
 	info, err := os.Lstat(path)
@@ -1187,6 +1219,14 @@ func (s *Server) removePath(params pathOperationParams) error {
 		return os.RemoveAll(path)
 	}
 	return os.Remove(path)
+}
+
+func sameRemovalPath(path, root string) bool {
+	// Match containment's platform case rules and the existing Windows prefix
+	// normalization without following the mutation's symlink leaf.
+	path = normalizeRuntimeCanonicalPath(path)
+	root = normalizeRuntimeCanonicalPath(root)
+	return path == root || (runtime.GOOS == "windows" && strings.EqualFold(path, root))
 }
 
 func (s *Server) renamePath(params pathOperationParams) error {

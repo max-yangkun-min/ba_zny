@@ -188,7 +188,7 @@ func TestPermanentWorkspaceChangeUpdatesAllConsumersOnlyAfterConfirmation(t *tes
 					if dispatcher.cwd() != want || dispatcher.workspaceRoot() != want || dispatcher.planPath() != want+"/PLAN.yaml" {
 						t.Errorf("cwd=%s root=%s plan=%s", dispatcher.cwd(), dispatcher.workspaceRoot(), dispatcher.planPath())
 					}
-					metadata := dispatcher.fileChangeMetadata("docs/report.txt")
+					metadata := dispatcher.fileChangeMetadata("docs/report.txt", dispatcher.workspaceRoot())
 					if !reflect.DeepEqual(metadata["changed_paths"], []string{"docs/report.txt"}) || metadata["path"] != want+"/docs/report.txt" {
 						t.Errorf("metadata=%v", metadata)
 					}
@@ -290,7 +290,7 @@ func TestOrdinaryCWDUpdateCannotSelectWorkspace(t *testing.T) {
 	if d.cwd() != "/workspace/other" || d.workspaceRoot() != "/workspace/old" || d.planPath() != "/workspace/old/PLAN.yaml" {
 		t.Fatalf("cwd=%s root=%s plan=%s", d.cwd(), d.workspaceRoot(), d.planPath())
 	}
-	if _, present := d.fileChangeMetadata("report.txt")["changed_paths"]; present {
+	if _, present := d.fileChangeMetadata("report.txt", d.workspaceRoot())["changed_paths"]; present {
 		t.Fatal("ordinary cwd became workspace root")
 	}
 }

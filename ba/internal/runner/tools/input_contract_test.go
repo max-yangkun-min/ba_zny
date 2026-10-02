@@ -21,7 +21,7 @@ type inputExecution struct {
 }
 
 func (e *inputExecution) Stat(_ context.Context, name string) (execution.FileInfo, error) {
-	return execution.FileInfo{Exists: e.existing[name], Size: 3}, nil
+	return execution.FileInfo{Exists: e.existing[name], Size: 3, CanonicalPath: filepath.Clean(name)}, nil
 }
 func (e *inputExecution) ReadFile(_ context.Context, name string, _ int) ([]byte, error) {
 	e.paths = append(e.paths, name)

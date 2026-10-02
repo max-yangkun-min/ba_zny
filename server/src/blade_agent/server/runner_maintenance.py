@@ -65,6 +65,17 @@ async def session_maintenance(payload: dict[str, Any], request: Request) -> dict
                     _replay_tasks.pop(sid, None)
                 await observer.close()
         if operation == "delete":
+            if sid.startswith("ops-analytics-"):
+                from blade_agent.host.operations_analytics.runtime import prepare_session_delete
+                # Live settlement and startup both enter this callback under
+                # Go's writer. Recheck here so a duplicate never repeats cleanup.
+                session = await asyncio.to_thread(engine.get_session, sid)
+                if session is None:
+                    return {"deleted": False}
+                expected_group = payload.get("expected_chat_group_id")
+                if expected_group is not None and getattr(session, "chat_group_id", None) != expected_group:
+                    raise ValueError("Session group changed")
+                await prepare_session_delete(engine, sid, session)
             return {"deleted": await engine._delete_session_owned(
                 sid, expected_chat_group_id=payload.get("expected_chat_group_id"),
                 runtime_generation=payload.get("runtime_generation"),

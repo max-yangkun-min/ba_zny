@@ -7,6 +7,7 @@ from dataclasses import asdict, is_dataclass
 from typing import Any
 
 from blade_agent.core.events import emit
+from ._async_io import run_async_cancellation_safe
 from ._engine_helpers import extract_message_text
 from .runner_port import RunResult, RunTicket, RunnerRequest, UNSET, RunAcceptedError, RunObservationError, RunRejectedError
 from .sessions import is_daemon_backed
@@ -91,7 +92,11 @@ class ForkResumeMixin:
         except (asyncio.CancelledError, TimeoutError, RunAcceptedError) as error:
             if run_owner is not None and run_id is not None:
                 try:
-                    await asyncio.shield(self.runner.stop(RunTicket(session_id, run_id)))
+                    await run_async_cancellation_safe(self.runner.stop(RunTicket(session_id, run_id)))
+                except asyncio.CancelledError:
+                    # Repeated cancellation has drained the bounded stop unit;
+                    # retain the original timeout/cancellation below.
+                    pass
                 except Exception as stop_error:
                     error.add_note(f"StopRun failed: {type(stop_error).__name__}")
             raise

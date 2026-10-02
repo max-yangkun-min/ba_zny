@@ -170,13 +170,20 @@ async def test_finalizer_waits_for_http_ready_and_close_cancels_owned_calls(monk
 async def test_register_cancel_waits_for_db_thread_before_caller_settlement(tmp_path):
     import sqlalchemy as sa
     from blade_agent.server.runner_dispatch import ChatInput
+    from blade_agent.server import service_auth
+    service_auth.configure(tmp_path)
     db = sa.create_engine(f"sqlite:///{tmp_path / 'waiters.db'}")
     with db.begin() as conn:
         conn.execute(sa.text("CREATE TABLE session_run_waiters(session_id TEXT,run_id TEXT,owner TEXT,state TEXT DEFAULT 'waiting',PRIMARY KEY(session_id,run_id))"))
     entered, release = threading.Event(), threading.Event()
+    lookups = []
     def get_session(_):
-        entered.set()
-        assert release.wait(3)
+        lookups.append(True)
+        if len(lookups) == 2:
+            # Envelope preparation is read-only; cancellation must drain the
+            # later registration worker that can commit a durable waiter.
+            entered.set()
+            assert release.wait(3)
         return SimpleNamespace(user_id="alice")
     redis = SimpleNamespace(eval=AsyncMock())
     engine = SimpleNamespace(get_session=get_session)
@@ -301,3 +308,40 @@ async def test_python_readiness_uses_internal_factory_and_configured_worker_port
     await owner._wait_python_ready()
     assert requests == ["http://127.0.0.1:18027/healthz"]
     assert len(clients) == 1 and clients[0].is_closed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_board_background_cleanup_cold_lookup_is_off_loop_and_drained(cancel):
+    from blade_agent.host._engine_background import EngineBackgroundMixin
+
+    entered, release = threading.Event(), threading.Event()
+    event_thread = threading.get_ident()
+    stopped = AsyncMock()
+
+    class ColdEngine(EngineBackgroundMixin):
+        def _get_bg_manager(self, session_id):
+            assert session_id == "owned-session"
+            assert threading.get_ident() != event_thread
+            entered.set()
+            assert release.wait(2)
+            return SimpleNamespace(stop_all=stopped)
+
+    pending = asyncio.create_task(ColdEngine().stop_all_background_tasks("owned-session"))
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        if cancel:
+            pending.cancel()
+            await asyncio.sleep(0)
+            pending.cancel()
+        assert not pending.done()
+        stopped.assert_not_awaited()
+    finally:
+        release.set()
+    if cancel:
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        stopped.assert_not_awaited()
+    else:
+        await pending
+        stopped.assert_awaited_once()

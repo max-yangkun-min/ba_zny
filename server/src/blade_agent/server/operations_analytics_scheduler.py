@@ -14,6 +14,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 
 from blade_agent.host.operations_analytics import OperationsAnalyticsStore
+from blade_agent.host._async_io import run_sync_cancellation_safe
 
 logger = logging.getLogger(__name__)
 TICK_SECONDS = 60.0
@@ -58,14 +59,25 @@ class OperationsAnalyticsScheduler:
         analysis_start: datetime | None = None,
         analysis_end: datetime | None = None,
     ) -> str | None:
-        batch = self.store.acquire_batch(
-            trigger_type,
-            self.owner,
-            now=now,
-            ba_version=self.ba_version,
-            sandbox_version=self.sandbox_version,
-            analysis_start=analysis_start, analysis_end=analysis_end,
-        )
+        batch = None
+        def acquire() -> None:
+            nonlocal batch
+            batch = self.store.acquire_batch(
+                trigger_type, self.owner, now=now,
+                ba_version=self.ba_version, sandbox_version=self.sandbox_version,
+                analysis_start=analysis_start, analysis_end=analysis_end,
+            )
+        try:
+            await run_sync_cancellation_safe(acquire)
+        except asyncio.CancelledError:
+            # No runner task exists yet. Wait for acquisition before releasing
+            # exactly its never-submitted lease, including repeated cancellation.
+            if batch is not None:
+                await run_sync_cancellation_safe(
+                    self.store.release_lease, str(batch.id), self.owner,
+                    status="interrupted", error="scheduler stopped",
+                )
+            raise
         if batch is None:
             return None
         batch_id = str(batch.id)
@@ -112,15 +124,15 @@ class OperationsAnalyticsScheduler:
                 result = self.runner(batch_id, self._analyst_user_ids.get(batch_id, self.owner))
                 if inspect.isawaitable(result):
                     await result
-                self.store.release_lease(batch_id, self.owner, status="completed")
+                await asyncio.to_thread(self.store.release_lease, batch_id, self.owner, status="completed")
             else:
-                self.store.release_lease(batch_id, self.owner, status="failed", error="分析执行器尚未接入")
+                await asyncio.to_thread(self.store.release_lease, batch_id, self.owner, status="failed", error="分析执行器尚未接入")
         except asyncio.CancelledError:
-            self.store.release_lease(batch_id, self.owner, status="interrupted", error="scheduler stopped")
+            await asyncio.to_thread(self.store.release_lease, batch_id, self.owner, status="interrupted", error="scheduler stopped")
             raise
         except Exception as exc:
             logger.exception("operations analytics batch failed: %s", batch_id)
-            self.store.release_lease(batch_id, self.owner, status="failed", error=str(exc))
+            await asyncio.to_thread(self.store.release_lease, batch_id, self.owner, status="failed", error=str(exc))
         finally:
             self._analyst_user_ids.pop(batch_id, None)
             heartbeat.cancel()
@@ -130,7 +142,7 @@ class OperationsAnalyticsScheduler:
         interval = max(1.0, self.store.lease_seconds / 3)
         while True:
             await asyncio.sleep(interval)
-            if not self.store.heartbeat(batch_id, self.owner):
+            if not await asyncio.to_thread(self.store.heartbeat, batch_id, self.owner):
                 logger.warning("lost operations analytics lease: %s", batch_id)
                 if parent is not None:
                     parent.cancel()
@@ -142,7 +154,7 @@ class OperationsAnalyticsScheduler:
     async def run(self) -> None:
         # Only this process's owner is eligible for recovery. Other instances'
         # leases remain untouched and can continue or expire naturally.
-        self.store.recover_owner(self.owner)
+        await asyncio.to_thread(self.store.recover_owner, self.owner)
         while not self._stop.is_set():
             try:
                 await self.tick()

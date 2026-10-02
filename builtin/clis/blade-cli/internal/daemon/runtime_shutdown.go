@@ -33,6 +33,7 @@ func (s *Server) shutdownRuntimeProcesses(ctx context.Context) error {
 	}
 	s.stopping = true
 	s.stopMu.Unlock()
+	s.stopPendingFileWrites()
 	s.runningMu.Lock()
 	s.prepared = nil
 	s.preparedScopes = nil
@@ -45,6 +46,11 @@ func (s *Server) shutdownRuntimeProcesses(ctx context.Context) error {
 		go execution.terminate()
 	}
 	if err := s.stopAllNativeRuntimes(ctx); err != nil {
+		return err
+	}
+	// Request process cancellation before waiting on a taken local file commit;
+	// blocked filesystem IO must not consume the deadline before those signals.
+	if err := s.shutdownFileWrites(ctx); err != nil {
 		return err
 	}
 	for _, execution := range executions {
@@ -149,6 +155,9 @@ func (s *Server) resumeAfterConfirmedRollback() {
 	s.quiesced = false
 	s.stopping = false
 	s.stopMu.Unlock()
+	s.fileWriteMu.Lock()
+	s.fileWriteStopped = false
+	s.fileWriteMu.Unlock()
 	s.shutdownMu.Unlock()
 	if s.reconnectAfterRollback != nil {
 		s.reconnectAfterRollback()

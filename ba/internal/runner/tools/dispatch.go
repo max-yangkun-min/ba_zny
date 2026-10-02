@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"path"
 	"path/filepath"
 	"strconv"
@@ -226,6 +227,15 @@ func environmentError(err error) loop.ToolResult {
 		return loop.ToolResult{Interrupted: true}
 	}
 	return toolError(err.Error())
+}
+
+// A missing commit acknowledgement must not look like a safe-to-retry write.
+func fileMutationError(err error) loop.ToolResult {
+	result := environmentError(err)
+	if !result.Interrupted && errors.Is(err, execution.ErrResultUnknown) {
+		result.Output = "文件写入结果未知，文件可能已更新；请先检查内容再决定是否重试：" + err.Error()
+	}
+	return result
 }
 func textArg(args map[string]any, key string) string {
 	value, _ := args[key].(string)
@@ -465,19 +475,23 @@ func (d *Dispatcher) write(ctx context.Context, callID string, args map[string]a
 			return toolError(err.Error())
 		}
 	}
-	feedback, err := d.skillFileFeedback(path, content)
+	filePath, root, err := d.fileMutationPaths(ctx, path)
+	if err != nil {
+		return environmentError(err)
+	}
+	feedback, err := d.skillFileFeedback(filePath, content)
 	if err != nil {
 		return toolError(err.Error())
 	}
 	var tags []string
-	if d.artifactFilePath(path) != "" {
+	if d.artifactFilePath(filePath, root) != "" {
 		tags = d.writeFileTags(args["tags"])
 	}
 	if err := d.writeBytes(ctx, path, []byte(content), tags...); err != nil {
-		return environmentError(err)
+		return fileMutationError(err)
 	}
 	output := fmt.Sprintf("已写入 %d 字符到 %s", len([]rune(content)), d.resolvePath(path))
-	if guidance := d.fileVisibilityGuidance(path); guidance != "" {
+	if guidance := d.fileVisibilityGuidance(filePath, root); guidance != "" {
 		output += "\n\n" + guidance
 	}
 	if d.spec.Mode == "planning" {
@@ -486,9 +500,9 @@ func (d *Dispatcher) write(ctx context.Context, callID string, args map[string]a
 	if feedback != "" {
 		output += "\n\n" + feedback
 	}
-	metadata := d.fileChangeMetadata(path)
+	metadata := d.fileChangeMetadata(filePath, root)
 	metadata["chars_written"] = len([]rune(content))
-	if artifact := d.fileArtifact(path, content); artifact != nil {
+	if artifact := d.fileArtifact(filePath, root, content); artifact != nil {
 		metadata["artifact"] = artifact
 	}
 	return loop.ToolResult{Output: output, Metadata: metadata}
@@ -523,6 +537,9 @@ func (d *Dispatcher) grep(ctx context.Context, callID string, args map[string]an
 		"status=$?; [ \"$status\" -eq 1 ] && exit 0; exit \"$status\"; else " +
 		"grep -RHIn -F --exclude-dir='.*' -- " + quotedPattern + " " + quotedPath + "; " +
 		"status=$?; [ \"$status\" -eq 1 ] && exit 0; exit \"$status\"; fi"
+	if d.windowsFilePaths() {
+		command = windowsGrepCommand(pattern, resolved)
+	}
 	result := d.command(ctx, command, "", 60*time.Second)
 	if result.IsError || result.Interrupted {
 		return result
@@ -532,7 +549,16 @@ func (d *Dispatcher) grep(ctx context.Context, callID string, args map[string]an
 		if line == "" {
 			continue
 		}
+		// Skip the drive-letter colon, but retain it in the returned path.
+		prefix := ""
+		if d.windowsFilePaths() {
+			line = strings.TrimSuffix(line, "\r")
+			if len(line) >= 2 && line[1] == ':' {
+				prefix, line = line[:2], line[2:]
+			}
+		}
 		parts := strings.SplitN(line, ":", 3)
+		parts[0] = prefix + parts[0]
 		if len(parts) != 3 || include != "" && !strings.Contains(parts[0], include) {
 			continue
 		}
@@ -549,6 +575,37 @@ func (d *Dispatcher) grep(ctx context.Context, callID string, args map[string]an
 	}
 	return loop.ToolResult{Output: "搜索路径: " + displayPath + "\n" + string(encoded)}
 }
+
+// Windows daemon commands run in Windows PowerShell, which need not have rg
+// or GNU grep installed. Use literal cmdlet arguments rather than native argv.
+func windowsGrepCommand(pattern, filename string) string {
+	// PowerShell treats smart single quotes as string delimiters too.
+	escape := strings.NewReplacer("'", "''", "‘", "‘‘", "’", "’’", "‚", "‚‚", "‛", "‛‛")
+	quote := func(value string) string { return "'" + escape.Replace(value) + "'" }
+	return `$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding; try {
+$root = Get-Item -LiteralPath ` + quote(filename) + ` -Force;
+& {
+    if ($root.PSIsContainer) {
+        Get-ChildItem -LiteralPath $root.FullName -Recurse -File -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName.Substring($root.FullName.Length) -notmatch '(^|[\\/])\.' }
+    } else { $root }
+} | ForEach-Object {
+    try {
+        $stream = [IO.File]::OpenRead($_.FullName);
+        try {
+            $buffer = New-Object byte[] 8192;
+            $count = $stream.Read($buffer, 0, $buffer.Length);
+        } finally { $stream.Dispose() }
+        if ([Array]::IndexOf($buffer, [byte]0, 0, $count) -ge 0) { return }
+        Select-String -LiteralPath $_.FullName -Pattern ` + quote(pattern) + ` -SimpleMatch -CaseSensitive -Encoding UTF8 -ErrorAction SilentlyContinue |
+            ForEach-Object { '{0}:{1}:{2}' -f $_.Path, $_.LineNumber, $_.Line }
+    } catch [System.IO.IOException], [System.UnauthorizedAccessException] {
+        # Match local filesystem search: skip unreadable files.
+    }
+}; exit 0
+} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 2 }`
+}
+
 func shellQuote(value string) string {
 	if value == "" {
 		return "''"
@@ -579,7 +636,12 @@ func (d *Dispatcher) edit(ctx context.Context, callID string, args map[string]an
 	if !ok || len(edits) == 0 {
 		return toolError("edits 参数必填")
 	}
-	data, err := d.readBytes(ctx, path)
+	stream, err := d.execution.ReadFileStream(ctx, d.resolvePath(path))
+	if err != nil {
+		return environmentError(err)
+	}
+	defer stream.Close()
+	data, err := io.ReadAll(stream)
 	if err != nil {
 		return environmentError(err)
 	}
@@ -622,18 +684,22 @@ func (d *Dispatcher) edit(ctx context.Context, callID string, args map[string]an
 			return toolError(err.Error() + "\n已回滚本次编辑。")
 		}
 	}
-	feedback, err := d.skillFileFeedback(path, content)
+	filePath, root, err := d.fileMutationPaths(ctx, path)
+	if err != nil {
+		return environmentError(err)
+	}
+	feedback, err := d.skillFileFeedback(filePath, content)
 	if err != nil {
 		return toolError(err.Error() + "\n已回滚本次编辑。")
 	}
 	if err := d.writeBytes(ctx, path, []byte(content)); err != nil {
-		return environmentError(err)
+		return fileMutationError(err)
 	}
 	output := fmt.Sprintf("已更新 %s，完成 %d 处替换。[checksum: %s]", d.fileBasename(path), replacements, checksum(content))
 	if feedback != "" {
 		output += "\n\n" + feedback
 	}
-	metadata := d.fileChangeMetadata(path)
+	metadata := d.fileChangeMetadata(filePath, root)
 	metadata["checksum"] = checksum(content)
 	return loop.ToolResult{Output: output, Metadata: metadata}
 }

@@ -5,8 +5,7 @@ or passing an event callback never classifies an interactive run as a waiter.
 """
 from __future__ import annotations
 
-import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 import json
 from typing import Any
@@ -21,7 +20,7 @@ from blade_agent.host.operations_analytics.store import OperationsAnalyticsStore
 from blade_agent.host.runner_port import RunTicket
 
 from .db_models import ScheduledTaskRunRow as ScheduledTaskRun
-from .runner_lifecycle import settle_waited_run
+from .runner_lifecycle import get_owned_run_settlements
 from .scheduled_tasks import ScheduledTaskStore
 
 Settlement = Callable[[sa.Connection, str, RunTicket], None]
@@ -99,30 +98,13 @@ def interrupt_business(conn: sa.Connection, owner: str, ticket: RunTicket) -> No
 
 async def settle_owned_run(
     engine: Any, ticket: RunTicket, owner: str, callback: Settlement,
+    *, after_settle: Callable[[], Awaitable[None]] | None = None,
 ) -> bool:
-    """Settle or fail a pre-admission business row, without overriding interruption.
+    """Transfer settlement/cleanup to the ticket's terminal-gated owner.
 
-    A failure before waiter registration still owns the existing business row.
-    Once any waiter marker exists, only R4 may decide whether it can settle.
+    False means pending or lost ownership, never permission for caller cleanup.
+    Preparation failures without a waiter can still finish immediately.
     """
-    db = engine.runner.db
-
-    def owned_callback(conn, actual_owner, actual_ticket):
-        if actual_owner != owner:
-            raise ValueError("runner waiter belongs to a different business owner")
-        callback(conn, actual_owner, actual_ticket)
-
-    if await settle_waited_run(db, ticket, owned_callback):
-        return True
-
-    def finish_unsubmitted() -> bool:
-        with db.begin() as conn:
-            marker = conn.execute(sa.text(
-                "SELECT state FROM session_run_waiters WHERE session_id=:sid AND run_id=:rid"
-            ), {"sid": ticket.session_id, "rid": ticket.run_id}).first()
-            if marker is not None:
-                return False
-            callback(conn, owner, ticket)
-            return True
-
-    return await asyncio.to_thread(finish_unsubmitted)
+    return await get_owned_run_settlements(engine.runner).settle(
+        ticket, owner, callback, after_settle=after_settle,
+    )
