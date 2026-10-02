@@ -33,9 +33,10 @@ type FileEntry struct {
 }
 
 type FileInfo struct {
-	Exists bool  `json:"exists"`
-	IsDir  bool  `json:"is_dir"`
-	Size   int64 `json:"size"`
+	Exists        bool   `json:"exists"`
+	IsDir         bool   `json:"is_dir"`
+	Size          int64  `json:"size"`
+	CanonicalPath string `json:"canonical_path"`
 }
 
 // Environment belongs to one session. Execute streams decoded bytes and only

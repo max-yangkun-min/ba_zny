@@ -458,7 +458,11 @@ func (s *Server) dispatchRuntime(req request) response {
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			return response{OK: false, Error: err.Error(), Code: "bad_params"}
 		}
-		path, err := s.resolveProjectPath(params.Path, params.Root, false)
+		path, err := s.resolveFilePath(params.Path, params.Root, false, params.AgentAccess)
+		if err != nil {
+			return errorResponse(err)
+		}
+		canonicalPath, err := canonicalRuntimePath(path)
 		if err != nil {
 			return errorResponse(err)
 		}
@@ -469,14 +473,10 @@ func (s *Server) dispatchRuntime(req request) response {
 				Result: map[string]any{
 					"exists":         false,
 					"is_dir":         false,
-					"canonical_path": "",
+					"canonical_path": canonicalPath,
 				},
 			}
 		}
-		if err != nil {
-			return errorResponse(err)
-		}
-		canonicalPath, err := filepath.EvalSymlinks(path)
 		if err != nil {
 			return errorResponse(err)
 		}

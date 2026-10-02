@@ -16,8 +16,8 @@ func (d *Dispatcher) fileBasename(filename string) string {
 	return path.Base(filename)
 }
 
-func (d *Dispatcher) artifactFilePath(filename string) string {
-	if relative, ok := d.fileChangeMetadata(filename)["changed_paths"].([]string); ok && len(relative) > 0 {
+func (d *Dispatcher) artifactFilePath(filename, root string) string {
+	if relative, ok := d.fileChangeMetadata(filename, root)["changed_paths"].([]string); ok && len(relative) > 0 {
 		return relative[0]
 	}
 	// Only the sandbox workspace and home are mapped to the file panel.
@@ -35,8 +35,8 @@ func (d *Dispatcher) artifactFilePath(filename string) string {
 	return ""
 }
 
-func (d *Dispatcher) fileArtifact(filename, content string) map[string]any {
-	filePath := d.artifactFilePath(filename)
+func (d *Dispatcher) fileArtifact(filename, root, content string) map[string]any {
+	filePath := d.artifactFilePath(filename, root)
 	title := d.fileBasename(filename)
 	if filePath == "" || title == "PLAN.yaml" {
 		return nil
@@ -73,10 +73,10 @@ var artifactContentTypes = map[string]string{
 	".pptm": "application/vnd.ms-powerpoint.presentation.macroenabled.12",
 }
 
-func (d *Dispatcher) fileVisibilityGuidance(filename string) string {
+func (d *Dispatcher) fileVisibilityGuidance(filename, root string) string {
 	resolved := d.resolvePath(filename)
 	var guidance []string
-	if _, inside := d.fileChangeMetadata(filename)["changed_paths"]; !inside {
+	if _, inside := d.fileChangeMetadata(filename, root)["changed_paths"]; !inside {
 		if d.spec.PathNamespace != "native" && strings.HasPrefix(resolved, "/root/") {
 			guidance = append(guidance, "提示：该文件位于当前工作空间之外。请告知用户在文件面板切换到“我的文件”，并前往 "+resolved+" 查看。")
 		} else {

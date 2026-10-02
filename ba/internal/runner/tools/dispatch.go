@@ -465,19 +465,23 @@ func (d *Dispatcher) write(ctx context.Context, callID string, args map[string]a
 			return toolError(err.Error())
 		}
 	}
-	feedback, err := d.skillFileFeedback(path, content)
+	filePath, root, err := d.fileMutationPaths(ctx, path)
+	if err != nil {
+		return environmentError(err)
+	}
+	feedback, err := d.skillFileFeedback(filePath, content)
 	if err != nil {
 		return toolError(err.Error())
 	}
 	var tags []string
-	if d.artifactFilePath(path) != "" {
+	if d.artifactFilePath(filePath, root) != "" {
 		tags = d.writeFileTags(args["tags"])
 	}
 	if err := d.writeBytes(ctx, path, []byte(content), tags...); err != nil {
 		return environmentError(err)
 	}
 	output := fmt.Sprintf("已写入 %d 字符到 %s", len([]rune(content)), d.resolvePath(path))
-	if guidance := d.fileVisibilityGuidance(path); guidance != "" {
+	if guidance := d.fileVisibilityGuidance(filePath, root); guidance != "" {
 		output += "\n\n" + guidance
 	}
 	if d.spec.Mode == "planning" {
@@ -486,9 +490,9 @@ func (d *Dispatcher) write(ctx context.Context, callID string, args map[string]a
 	if feedback != "" {
 		output += "\n\n" + feedback
 	}
-	metadata := d.fileChangeMetadata(path)
+	metadata := d.fileChangeMetadata(filePath, root)
 	metadata["chars_written"] = len([]rune(content))
-	if artifact := d.fileArtifact(path, content); artifact != nil {
+	if artifact := d.fileArtifact(filePath, root, content); artifact != nil {
 		metadata["artifact"] = artifact
 	}
 	return loop.ToolResult{Output: output, Metadata: metadata}
@@ -622,7 +626,11 @@ func (d *Dispatcher) edit(ctx context.Context, callID string, args map[string]an
 			return toolError(err.Error() + "\n已回滚本次编辑。")
 		}
 	}
-	feedback, err := d.skillFileFeedback(path, content)
+	filePath, root, err := d.fileMutationPaths(ctx, path)
+	if err != nil {
+		return environmentError(err)
+	}
+	feedback, err := d.skillFileFeedback(filePath, content)
 	if err != nil {
 		return toolError(err.Error() + "\n已回滚本次编辑。")
 	}
@@ -633,7 +641,7 @@ func (d *Dispatcher) edit(ctx context.Context, callID string, args map[string]an
 	if feedback != "" {
 		output += "\n\n" + feedback
 	}
-	metadata := d.fileChangeMetadata(path)
+	metadata := d.fileChangeMetadata(filePath, root)
 	metadata["checksum"] = checksum(content)
 	return loop.ToolResult{Output: output, Metadata: metadata}
 }
