@@ -1150,7 +1150,10 @@ async def convert_rich_file(
         from blade_agent.host.tool_host._document_readers import read_document
         from blade_agent.host.tool_host.file_ops import _pdf_text_effectively_empty
 
-        content, metadata = read_document(path, pages=pages)
+        try:
+            content, metadata = read_document(path, pages=pages)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
         if image_preview and pages and _pdf_text_effectively_empty(content):
             urls, total_pages = render_pdf_pages_as_data_urls(path, pages=pages)
             if urls:

@@ -11,11 +11,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 from starlette.requests import Request
 from starlette.requests import ClientDisconnect
 
 from blade_agent.host.tool_host import _document_readers, _artifact_helpers
+from blade_agent.server import deps, service_auth
 from blade_agent.server.routes import internal_runner
 
 ENGINE = SimpleNamespace(get_session=lambda _: SimpleNamespace(user_id="alice"))
@@ -69,6 +71,25 @@ def temporary_inputs(monkeypatch, tmp_path):
 
     monkeypatch.setattr(internal_runner.tempfile, "TemporaryDirectory", create)
     return created
+
+
+@pytest.fixture
+def conversion_client():
+    app = FastAPI()
+    app.include_router(internal_runner.router)
+    app.dependency_overrides[deps.get_engine] = lambda: ENGINE
+    app.dependency_overrides[service_auth.require_service_auth] = lambda: None
+    with TestClient(app, raise_server_exceptions=False) as client:
+        yield client
+
+
+def post_pdf(client, path, *, pages="1"):
+    return client.post("/internal/runner/convert-rich-file", content=path.read_bytes(), headers={
+        "Content-Type": "application/pdf",
+        "X-Runner-Session-ID": "s1", "X-Runner-User-ID": "alice",
+        "X-Runner-Pages": pages, "X-Runner-Image-Preview": "true",
+        "X-Runner-Content-SHA256": file_digest(path),
+    })
 
 
 @pytest.fixture(scope="module")
@@ -133,16 +154,60 @@ async def test_small_pdf_and_disabled_vision_keep_existing_results(pdf_sources, 
     assert all(not path.exists() for path in temporary_inputs)
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("pages", ["1-21", ",".join(["1"] * 21), "0", "2-1"], ids=["range-limit", "duplicate-limit", "zero", "reversed"])
-async def test_pdf_selection_rejections_are_unchanged(pdf_sources, temporary_inputs, pages):
-    request, source = pdf_request(pdf_sources["small"], pages=pages)
-    try:
-        with pytest.raises(ValueError):
-            await internal_runner.convert_rich_file(request, engine=ENGINE)
-    finally:
-        source.close()
-    assert all(not path.exists() for path in temporary_inputs)
+@pytest.mark.parametrize(("pages", "detail"), [
+    ("1-21", "页码范围 1-21 超过单次请求上限 20 页。"),
+    (",".join(["1"] * 21), "请求页数超过上限 20 页。"),
+    ("0", "页码必须从 1 开始。"), ("2-1", "页码范围无效。"),
+], ids=["range-limit", "duplicate-limit", "zero", "reversed"])
+def test_pdf_selection_rejections_preserve_detail_over_http(
+    pdf_sources, temporary_inputs, conversion_client, pages, detail,
+):
+    response = post_pdf(conversion_client, pdf_sources["small"], pages=pages)
+    assert response.status_code == 400
+    assert response.json() == {"detail": detail}
+    assert temporary_inputs and all(not path.exists() for path in temporary_inputs)
+
+
+@pytest.mark.parametrize(("error", "status"), [
+    (ValueError("invalid PDF"), 400),
+    (RuntimeError("converter failed"), 500),
+    (OSError(errno.EIO, "read failed"), 500),
+], ids=["document-input", "internal", "io"])
+def test_pdf_conversion_failure_response(
+    pdf_sources, temporary_inputs, conversion_client, monkeypatch, error, status,
+):
+    def fail(*_args, **_kwargs):
+        raise error
+    monkeypatch.setattr(_document_readers, "read_document", fail)
+    response = post_pdf(conversion_client, pdf_sources["small"])
+    assert response.status_code == status
+    if status == 400:
+        assert response.json() == {"detail": "invalid PDF"}
+    else:
+        assert response.text == "Internal Server Error"
+    assert temporary_inputs and all(not path.exists() for path in temporary_inputs)
+
+
+@pytest.mark.parametrize("stage", ["temporary-file", "preview"])
+def test_pdf_non_document_value_error_stays_internal(
+    pdf_sources, temporary_inputs, conversion_client, monkeypatch, stage,
+):
+    def fail(*_args, **_kwargs):
+        raise ValueError("internal failure")
+    if stage == "temporary-file":
+        original_open = Path.open
+        def open_path(path, *args, **kwargs):
+            if path.name == "document.pdf":
+                fail()
+            return original_open(path, *args, **kwargs)
+        monkeypatch.setattr(Path, "open", open_path)
+    else:
+        monkeypatch.setattr(_document_readers, "read_document", lambda *_a, **_kw: ("", {}))
+        monkeypatch.setattr(_artifact_helpers, "render_pdf_pages_as_data_urls", fail)
+    response = post_pdf(conversion_client, pdf_sources["small"])
+    assert response.status_code == 500
+    assert response.text == "Internal Server Error"
+    assert temporary_inputs and all(not path.exists() for path in temporary_inputs)
 
 
 @pytest.mark.asyncio
@@ -208,7 +273,6 @@ async def test_pdf_io_and_conversion_errors_clean_input(tmp_path, temporary_inpu
         def fail(*_args, **_kwargs):
             raise ValueError("invalid PDF")
         monkeypatch.setattr(_document_readers, "read_document", fail)
-        error = ValueError
     else:
         original = Path.open
         class FailingOutput:
@@ -226,12 +290,14 @@ async def test_pdf_io_and_conversion_errors_clean_input(tmp_path, temporary_inpu
             file = original(p, *args, **kwargs)
             return FailingOutput(file) if p.name == "document.pdf" else file
         monkeypatch.setattr(Path, "open", open_path)
-        error = HTTPException
     try:
-        with pytest.raises(error) as caught:
+        with pytest.raises(HTTPException) as caught:
             await internal_runner.convert_rich_file(request, engine=ENGINE)
         if stage == "write":
             assert caught.value.status_code == 507
+        else:
+            assert caught.value.status_code == 400
+            assert caught.value.detail == "invalid PDF"
     finally:
         source.close()
     assert temporary_inputs and all(not path.exists() for path in temporary_inputs)

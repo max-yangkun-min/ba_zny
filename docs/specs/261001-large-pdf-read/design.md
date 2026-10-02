@@ -17,6 +17,7 @@
 5. `Environment.ReadFileStream` 在两个 adapter 共用一个惰性 reader。仅一个请求在途，内存不随总文件大小累积。关闭或取消 reader 停止后续请求和正在等待的 RPC；没有远端临时文件或持久句柄需要释放。
 6. runner 通过既有 authenticated `ConvertRichFile` HTTP 请求发送 reader、准确 Content-Length 和 SHA-256。PDF 整步沿用 120 秒预算。Python 校验身份和输入声明后逐块写临时文件，验证长度/哈希成功才转换。创建、写入、关闭、清理和转换都离开 event loop；ExitStack 与已有 cancellation-safe helper 保持资源所有权，取消不会先删仍被 worker 使用的文件。
 7. 转换继续使用原 `read_document` 和 `render_pdf_pages_as_data_urls`：文字按请求顺序保留重复页，最多 20 个选择项；扫描预览排序/去重、最多两张、base64 总预算 384 KiB。原页码、总页数、无 pages、非视觉模型、metadata 和错误语义不重新实现。
+8. `read_document` 对无效页码或文档抛出的 `ValueError` 在转换路由映射为 HTTP 400，并原样保留 `detail`。页码解析器和 20 项上限不改；临时文件或预览渲染器的 `ValueError`、转换内部 `RuntimeError` 和普通 I/O 故障仍为 HTTP 500，磁盘空间不足沿用 507。此映射修复配套 box 验收发现的错误详情丢失；基线也未捕获解析异常，不将它归因为本次流式传输的新回归。
 
 ## 资源边界与未解决的限制
 
@@ -45,3 +46,7 @@ daemon 测试覆盖 >20 MiB 文件的完整字节身份、256 KiB 块界、真�
 - 使用仓库 `_compile_modules` 相同的 Cython 3.2.9 / setuptools 80.9.0 设置，将两个变更路由编译为 `.so` 后显式加载；同样 74 项通过，测试前后均确认 `internal_runner` 与 `internal_daemon_call` 从 `.so` 加载。不是仅编译 smoke，也不是全镜像所有模块的 native 验收。
 - 额外将实际 26,885,030 字节原回归样本送进新 `internal_runner.so`：原 SHA-256 `eb22b95fc3f81f22ab6fb914cded7460bb28dcf35110c45431d0abc3e84c5397`，`pages="1"` 返回 `total_pages=4` / 一张预览。
 - 修改路由 Pyright 为零错误，相关 Ruff 与 `git diff --check` 通过。以上均为未发布工作树的云端证据，最终 commit 的 box 验收尚未执行。
+
+### 页码错误详情补充验证（2026-10-01）
+
+配套 box 验收发现 `0`、`2-1` 和 21 个重复选择项返回通用 HTTP 500；新增 ASGI HTTP 测试先重现此问题，再验证路由将文档 `ValueError` 映射为 400 并保留原文，临时文件也已删除。`1-21` 同样验证原上限提示；内部错误、普通 I/O 错误及临时文件/预览渲染器的 `ValueError` 仍返回 500。恢复的 `f38bfc0170191401e12b8041d5fc757524079692` 源码加此未发布修改后，三文件 79 项源码测试及加载新编译 `.so` 的相同 79 项均通过，包含大 PDF、取消和 507 清理；Ruff、Pyright 通过。此补充尚未代替最终镜像的端到端验收。
