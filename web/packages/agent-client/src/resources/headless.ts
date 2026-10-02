@@ -32,6 +32,21 @@ export class HeadlessError extends Error {
 }
 
 const SYSTEM_ERROR_CHAT_END_GRACE_MS = 1_000
+// The owner proxy allows 30s per call; use the existing SDK stop ACK budget.
+const CLEANUP_ACK_TIMEOUT_MS = 35_000
+
+type AckOutcome<T = unknown> = { status: "received"; ack: T }
+  | { status: "unconfirmed"; reason: "ack_timeout" | "disconnected" | "emit_failed"; error?: unknown }
+
+type StopDelivery = {
+  status: "confirmed" | "unconfirmed"
+  phase: "send_ack" | "stop_ack"
+  chat_run_id: string | null
+  reason?: string
+  late?: boolean
+  ack?: unknown
+  error?: unknown
+}
 
 export class HeadlessResource {
   private readonly subscriptions = new Map<string, Set<LogCursor>>()
@@ -96,8 +111,11 @@ export class HeadlessResource {
 
     return new Promise<T | string | HeadlessRunInSessionResult<T>>((resolve, reject) => {
       let settled = false
-      let stopRequested = false
-      let stopSent = false
+      let cleanupPromise: Promise<void> | undefined
+      let stopAttempt: Promise<StopDelivery> | undefined
+      let handleLateAck: ((response: unknown) => void) | undefined
+      let acknowledgeSend: (response: unknown) => void = () => undefined
+      const sendAck = new Promise<unknown>((resolveAck) => { acknowledgeSend = resolveAck })
       let started = false
       let chatRunId: string | null = null
       let systemErrorTimeout: ReturnType<typeof setTimeout> | null = null
@@ -108,41 +126,117 @@ export class HeadlessResource {
         fail(new HeadlessError(`headless run timed out after ${timeoutMs}ms`, { session_id, chat_run_id: chatRunId }))
       }, timeoutMs)
 
-      const stopOwnedRun = () => {
-        if (!stopRequested || stopSent || chatRunId === null) return
-        stopSent = true
-        socket.emit("chat:stop", { session_id, chat_run_id: chatRunId }, () => undefined)
+      const stopOwnedRun = (runId: string, deadline: number): Promise<StopDelivery> => {
+        stopAttempt ??= (async (): Promise<StopDelivery> => {
+          const stopped = await waitForCleanupAck(socket, deadline, (ack) => {
+            socket.emit("chat:stop", { session_id, chat_run_id: runId }, ack)
+          })
+          if (stopped.status !== "received") return { ...stopped, phase: "stop_ack", chat_run_id: runId }
+          const ack = stopped.ack
+          // Native ACKs omit the run ID. An explicit different ID is not ours.
+          const confirmed = isRecord(ack)
+            && ack.ok !== false
+            && (!Object.hasOwn(ack, "chat_run_id") || ack.chat_run_id === runId)
+            && typeof ack.status === "string"
+            && ["stopping", "stopped", "idle", "done", "interrupted"].includes(ack.status)
+          return {
+            status: confirmed ? "confirmed" : "unconfirmed", phase: "stop_ack", chat_run_id: runId,
+            ...(confirmed ? {} : { reason: "invalid_stop_ack" }), ack,
+          }
+        })().finally(releaseSubscription).catch((error): StopDelivery => ({
+          status: "unconfirmed", phase: "stop_ack", chat_run_id: runId, reason: "cleanup_failed", error,
+        }))
+        return stopAttempt
       }
-      const cleanup = (sendStop: boolean) => {
-        clearTimeout(timeout)
-        if (systemErrorTimeout) clearTimeout(systemErrorTimeout)
-        systemErrorTimeout = null
-        socket.off("chat:start", onChatStart)
-        socket.off("chat:end", onChatEnd)
-        socket.off("system:error", onSystemError)
-        socket.off("turn:events", onTurnEvents)
-        socket.off("connect", subscribe)
-        beforeAck.clear()
-        stopRequested = sendStop
-        stopOwnedRun()
-        subscriptions.delete(cursor)
-        if (subscriptions.size === 0) {
+      const cancelRun = async (deadline: number): Promise<StopDelivery> => {
+        if (chatRunId === null) {
+          // Send-ACK waiting and stop delivery share one cleanup deadline.
+          // Keep the subscription so the owner proxy can finish both calls.
+          const sent = await waitForCleanupAck(socket, deadline, (ack) => { void sendAck.then(ack) })
+          if (sent.status !== "received") return { ...sent, phase: "send_ack", chat_run_id: null }
+          const runId = acceptedRunId(sent.ack)
+          if (runId === null) {
+            return { status: "unconfirmed", phase: "send_ack", chat_run_id: null, reason: "no_accepted_run", ack: sent.ack }
+          }
+          chatRunId = runId
+        }
+        const attempt = stopOwnedRun(chatRunId, deadline)
+        const stopped = await waitForCleanupAck<StopDelivery>(socket, deadline, (ack) => { void attempt.then(ack) })
+        return stopped.status === "received" ? stopped.ack : { ...stopped, phase: "stop_ack", chat_run_id: chatRunId }
+      }
+      const releaseSubscription = () => {
+        const current = this.subscriptions.get(session_id)
+        current?.delete(cursor)
+        if (current?.size === 0) {
           this.subscriptions.delete(session_id)
+          // Unsubscribe destroys the owner proxy, including pending calls.
+          // A positive stop ACK confirms delivery, not durable termination.
           socket.emit("session:unsubscribe", { session_id })
         }
+      }
+      const reportDelivery = (error: unknown, delivery: StopDelivery) => {
+        // Keep the original error identity, message, and existing detail.
+        let detailUpdated = true
+        try {
+          if (error instanceof HeadlessError && isRecord(error.detail)) error.detail.stop_delivery = delivery
+        } catch {
+          // A caller may freeze the detail after receiving the initial error.
+          detailUpdated = false
+        }
+        if (delivery.status !== "confirmed" || !detailUpdated) {
+          console.warn(delivery.status !== "confirmed"
+            ? "[agent-client] headless stop delivery unconfirmed; the run may still be active"
+            : "[agent-client] late headless stop delivery confirmed; error detail is read-only", { session_id, ...delivery })
+        }
+      }
+      const cleanup = (error?: unknown): Promise<void> => {
+        // One operation owns stop delivery and final subscription release.
+        // Never retry StopRun: every invocation allocates a new command UUID.
+        cleanupPromise ??= (async () => {
+          clearTimeout(timeout)
+          if (systemErrorTimeout) clearTimeout(systemErrorTimeout)
+          systemErrorTimeout = null
+          socket.off("chat:start", onChatStart)
+          socket.off("chat:end", onChatEnd)
+          socket.off("system:error", onSystemError)
+          socket.off("turn:events", onTurnEvents)
+          socket.off("connect", subscribe)
+          beforeAck.clear()
+          if (error !== undefined) {
+            const deadline = Date.now() + CLEANUP_ACK_TIMEOUT_MS
+            // Take ticket ownership in the ACK callback, before a same-turn
+            // peer completion can release the owner route. The stop operation
+            // exclusively releases this lease, including at the deadline.
+            handleLateAck = (ack) => {
+              const runId = acceptedRunId(ack)
+              if (runId === null || !socket.connected || stopAttempt) return
+              const late = Date.now() >= deadline
+              const current = this.subscriptions.get(session_id) ?? new Set<LogCursor>()
+              current.add(cursor)
+              this.subscriptions.set(session_id, current)
+              void stopOwnedRun(runId, late ? Date.now() + CLEANUP_ACK_TIMEOUT_MS : deadline).then((delivery) => {
+                if (late) reportDelivery(error, { ...delivery, late: true })
+              }).catch((error) => {
+                console.warn("[agent-client] late headless stop cleanup failed", { session_id, chat_run_id: runId, error })
+              })
+            }
+            reportDelivery(error, await cancelRun(deadline))
+          }
+          // A pending late attempt owns its lease even after caller timeout.
+          if (!stopAttempt) releaseSubscription()
+        })()
+        return cleanupPromise
       }
 
       const finish = (value: T | string) => {
         if (settled) return
         settled = true
-        cleanup(false)
-        resolve(returnEnvelope ? { session_id, chat_run_id: chatRunId, result: value } : value)
+        void cleanup().then(() => resolve(returnEnvelope ? { session_id, chat_run_id: chatRunId, result: value } : value), reject)
       }
       const rejectRun = (error: unknown, sendStop = false) => {
         if (settled) return
         settled = true
-        cleanup(sendStop)
-        reject(error)
+        void cleanup(sendStop ? error : undefined).then(() => reject(error), () => reject(error))
       }
       const fail = (error: unknown) => rejectRun(error, true)
 
@@ -239,6 +333,12 @@ export class HeadlessResource {
           topic_asset_refs: options.topicAssetRefs as ChatSendPayload["topic_asset_refs"],
         },
         (response) => {
+          acknowledgeSend(response)
+          // Take late-ticket ownership before another decoded event can run.
+          if (settled) {
+            handleLateAck?.(response)
+            return
+          }
           if (response?.status !== "accepted") {
             const validationError = beforeAck.get("")?.[0]
             if ((response == null || (isRecord(response) && Object.keys(response).length === 0)) && validationError) {
@@ -253,12 +353,6 @@ export class HeadlessResource {
             return
           }
           chatRunId = response.chat_run_id
-          // A cancellation/timeout can win before the ACK. Never fall back to
-          // a session-wide stop: the late ACK identifies exactly our run.
-          if (settled) {
-            stopOwnedRun()
-            return
-          }
           const pending = beforeAck.get(chatRunId) ?? []
           beforeAck.clear()
           for (const event of pending) accept(event)
@@ -319,5 +413,38 @@ function ensureSocketConnected(
     socket.on("connect", onConnect)
     socket.on("connect_error", onConnectError)
     socket.connect()
+  })
+}
+
+function acceptedRunId(ack: unknown): string | null {
+  return isRecord(ack) && ack.status === "accepted" && typeof ack.chat_run_id === "string" && ack.chat_run_id
+    ? ack.chat_run_id : null
+}
+
+/** Wait only while connected: never queue a stop for an unrelated reconnect. */
+function waitForCleanupAck<T = unknown>(
+  socket: ReturnType<BladeClient["socket"]>,
+  deadline: number,
+  request: (acknowledge: (response: T) => void) => void,
+): Promise<AckOutcome<T>> {
+  if (!socket.connected) return Promise.resolve({ status: "unconfirmed", reason: "disconnected" })
+  if (Date.now() >= deadline) return Promise.resolve({ status: "unconfirmed", reason: "ack_timeout" })
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => finish({ status: "unconfirmed", reason: "ack_timeout" }), Math.max(0, deadline - Date.now()))
+    let finished = false
+    const finish = (outcome: AckOutcome<T>) => {
+      if (finished) return
+      finished = true
+      clearTimeout(timer)
+      socket.off("disconnect", onDisconnect)
+      resolve(outcome)
+    }
+    const onDisconnect = () => finish({ status: "unconfirmed", reason: "disconnected" })
+    socket.on("disconnect", onDisconnect)
+    try {
+      request((ack) => finish({ status: "received", ack }))
+    } catch (error) {
+      finish({ status: "unconfirmed", reason: "emit_failed", error })
+    }
   })
 }

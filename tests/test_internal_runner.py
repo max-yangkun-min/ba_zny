@@ -830,7 +830,11 @@ async def test_board_runner_validator_uses_authoritative_workspace_and_git(monke
 
 
 @pytest.mark.usefixtures("offline_model_metadata")
-@pytest.mark.parametrize("ssl_value,verify", [(None, True), ("true", True), ("false", False), ("0", False), ("on", True), ("invalid", True)])
+@pytest.mark.parametrize("ssl_value,verify", [
+    (None, False), ("", False), ("invalid", False),
+    ("false", False), ("0", False), ("no", False), ("off", False), (" FALSE ", False),
+    ("true", True), ("1", True), ("yes", True), ("on", True), (" TRUE ", True),
+])
 def test_runner_provider_freezes_transport_and_reasoning_policy(monkeypatch, ssl_value, verify):
     from blade_agent.host.llm.config import EngineConfig
 

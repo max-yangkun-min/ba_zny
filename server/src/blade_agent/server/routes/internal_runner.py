@@ -6,7 +6,6 @@ import asyncio
 import errno
 import hashlib
 import json
-import os
 import shlex
 import shutil
 import uuid
@@ -44,7 +43,7 @@ from blade_agent.host.resources.runtime import _drain
 from blade_agent.host.resources.workflow import HARNESS_FILENAME, HARNESS_SOURCE, discover_workflows, read_flow_inputs
 from blade_agent.host.llm.client import _profile_supports_image_input_fast, _reasoning_decision, _resolve_dialect_for
 from blade_agent.host.llm.compat import REASONING_LEVELS, OpenAICompat, ReasoningLevel, normalize_reasoning_level
-from blade_agent.host.llm.config import USER_ID_HEADER, LLMProfile
+from blade_agent.host.llm.config import USER_ID_HEADER, LLMProfile, get_ssl_verify
 from blade_agent.host.llm.errors import LLMError
 from blade_agent.host.llm.model_capabilities import get_model_vision_override_epoch
 from blade_agent.host.orchestrator.multimodal_policy import build_multimodal_policy
@@ -355,9 +354,6 @@ def _runner_provider(profile: LLMProfile) -> dict[str, Any]:
         thinking_extra, thinking_kwargs = compat.build_thinking_params(
             profile.enable_thinking, cast(ReasoningLevel | None, decision.level),
         )
-    # config.py already loads the deployment .env. Honor an explicit false
-    # policy, but retain Go's secure default when the setting is absent/unknown.
-    ssl_verify = os.environ.get("SSL_VERIFY", "").strip().lower()
     tool_choice = profile.tool_choice or "omit"
     if tool_choice == "omit" and profile.send_tool_choice:
         tool_choice = "auto"
@@ -373,7 +369,7 @@ def _runner_provider(profile: LLMProfile) -> dict[str, Any]:
         "replay_assistant_reasoning_content": compat.replay_assistant_reasoning_content,
         "replay_reasoning_details": compat.replay_reasoning_details,
         "request_timeout_seconds": profile.request_timeout_seconds,
-        "verify_tls": ssl_verify not in {"false", "0", "no", "off"},
+        "verify_tls": get_ssl_verify(),
         "context_window": profile.context_window,
         "supports_vision": supports_vision,
         "vision_override_epoch": get_model_vision_override_epoch(profile.api_base, profile.model),

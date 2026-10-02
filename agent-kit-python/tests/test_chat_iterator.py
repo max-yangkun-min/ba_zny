@@ -45,6 +45,8 @@ class FakeSocket:
             response = {"ok": True}
             if event_name == "chat:send":
                 response = self.send_reply or {"status": "accepted", "chat_run_id": "run-" + payload["session_id"]}
+            elif event_name == "chat:stop":
+                response = {"status": "stopping", "chat_run_id": payload["chat_run_id"]}
             callback(response)
 
     def trigger(self, event_name: str, payload: dict[str, Any]) -> None:

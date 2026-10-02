@@ -81,6 +81,7 @@ class RunnerAdapter:
         result = await self.client.request("answer", {
             "session_id": request.session_id, "user_id": request.user_id,
             "answer": answer, "run_id": request.run_id or "",
+            "resume_on_restart": owner is None,
         })
         if request.run_id and result["run_id"] != request.run_id:
             from fastapi import HTTPException

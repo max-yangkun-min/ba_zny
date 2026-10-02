@@ -22,7 +22,9 @@
 
 明确队列拒绝、刚登记后尚未开始投递的取消，通过本进程未投递证据复用同一 SQL CAS。证据只能由本次真正新建的 waiter 得到；同 ticket 的旧投递可能成功，新重试被拒绝不能推翻旧投递。开始 Redis eval 即清除未投递证据；eval 取消、断线或 ACK 丢失均视为不确定。
 
-Go answer 端点只准备回答历史，显式 owner UUID 的回答不由通用回答恢复自动投递；仍沿用准备、登记、投递的边界，没有增加新的回答恢复协议。
+Go answer 端点只准备回答历史；run_id 的形式不能区分交互与非交互所有权，普通 Socket.IO 和浏览器扩展也会指定 run_id。Python 在准备请求中传 `resume_on_restart = (owner is None)`，Go 与回答一起原子持久化该可选布尔值。只有显式 true 的回答可以按原 run_id 自动恢复；false、null 或格式错误都不恢复。旧记录缺少字段时保留确定性 answerRunID 的既有规则，不猜测旧自定义 ID 的所有权。
+
+重复准备只返回原回答的 run_id、branch_tip、admission_log_seq，不追加回答、不改变首次持久化的恢复分类。恢复投递沿用该回答的 entry ID 与 log sequence 作为现有 BranchTip/ExpectedAdmissionLogSeq；其他历史、回答或新运行抢先时由原 admission 检查拒绝，既有 detached annotations 和无边界事件不新增限制。非交互回答始终沿用准备、登记 waiter、投递的边界，崩溃或取消后不会被通用回答恢复自动启动；没有新增 SQL 状态或恢复框架。
 
 ## 重启与关闭
 

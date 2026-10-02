@@ -7,11 +7,13 @@ Provider 迁移沿同一个边界收口：Python 解析有效 profile/dialect，
 | 契约 | Python 原实现 | Go 迁移缺口 | 本轮收口 |
 | --- | --- | --- | --- |
 | 结构化推理 | `compat.replay_reasoning_details`；按 index 合并原始 details；历史存 `_reasoning_details` | RunSpec、流解析、历史到请求白名单、root 内存消息均丢失 | 原始块进入 Message/历史；统一 NormalizeMessages 按 dialect 回放；有原始块不再用纯文本 reasoning 替代 |
-| TLS | `get_ssl_verify()` 消费已加载 `.env`/环境变量 | Go transport 始终验证 | RunSpec 明确传验证策略；只有显式 false/0/no/off 关闭；独立复用的 transport，不修改共享默认配置 |
+| TLS | `get_ssl_verify()` 消费已加载 `.env`/环境变量 | Go transport 始终验证 | RunSpec 冻结共享 `get_ssl_verify()` 结果；Go 仅在收到明确的 `false` 时使用独立复用的 transport，不修改共享默认配置 |
 | 完成空响应 | 正常完成但无 content/tool 时进入同一 3 次重试 budget | Go 将 DONE/finish + 空内容判成功 | llm.Complete 判空；reasoning-only 也无有效回答；与 429/5xx/断流共用 4 次总 attempt |
 | 超时 | `httpx.Timeout(profile timeout, connect=10)`；read/write/pool 各自计时 | Go 原有总 attempt deadline 会中断持续输出 | RunSpec 传无进展超时；TCP/TLS 各限 10s；每 attempt 独立 watchdog；父取消立即停止 |
 
-TLS 默认有意与旧 Python 不同：旧 Python 未设置时默认 false；Go 未设置、true 或不可识别值仍保持证书验证，不能以恢复兼容为由新增弱默认。已有 `.env` 明确写 false 视作显式配置。实现不修改部署环境或任何实际安全设置。
+TLS 沿用 README、`.env.example` 与 Python LLM 的既有部署配置语义，不在切流时引入不同默认值：`get_ssl_verify()` 对 `true/1/yes/on`（忽略大小写与两侧空白）返回 true，未设置、空值及其他值返回 false。配置是部署级，没有 provider/model 覆盖；进程环境优先，已有 `.env` 加载不覆盖进程环境。生产环境仍建议显式设置 `SSL_VERIFY=true`。
+
+Go 客户端本身的安全默认保持不变：`VerifyTLS` 未指定或为 true 时验证证书；仅在 RunSpec 冻结策略明确传入 false 时选择隔离的非校验 transport。实现不修改部署环境或任何实际安全设置。CD 复制与工作目录提交不属于本次 TLS 修复范围。
 
 ## 连接与无进展超时
 
@@ -48,7 +50,7 @@ TLS 默认有意与旧 Python 不同：旧 Python 未设置时默认 false；Go 
 
 unsupported reasoning 的恢复也在同一请求边界完成：Python 用旧 compat 编译有限候选及档位距离，Go 仅从 HTTP 400 明示的 valid levels 中选最近候选、等距偏高。每次 Complete 最多修正一次，计入既有三次重试预算；取消立即停止后续发送，不改冻结 Provider，不执行工具或重新查询配置。未知错误、未广告的档位和 thinking 关闭不降级。
 
-`tests/test_runner_provider_process.py` 用旧 Python builder 生成预期，真实 Go Provider.Request/LLM HTTP 请求逐字段比对普通/无工具、采样零值、字段/工具选择、OpenRouter、管理员覆盖，以及 reasoning fallback。`s1_image_provider_test.go` 以严格 HTTP provider 验证 root/child 工具图片和历史续跑；消息单测覆盖 user_message/inline/disabled × vision、有多个工具及缺失结果的批次、请求副本不污染历史。旧 builder 的所有请求字段均在以上矩阵覆盖；TLS 默认与超时/重试策略的已知差异见前述说明。
+`tests/test_runner_provider_process.py` 用旧 Python builder 生成预期，真实 Go Provider.Request/LLM HTTP 请求逐字段比对普通/无工具、采样零值、字段/工具选择、OpenRouter、管理员覆盖，以及 reasoning fallback。`s1_image_provider_test.go` 以严格 HTTP provider 验证 root/child 工具图片和历史续跑；消息单测覆盖 user_message/inline/disabled × vision、有多个工具及缺失结果的批次、请求副本不污染历史。旧 builder 的所有请求字段均在以上矩阵覆盖；TLS 配置统一使用旧 helper，超时/重试策略的已知差异见前述说明。
 
 ## 响应字段与工具关联
 
@@ -91,7 +93,7 @@ Python 接收后在线程解析 JSON、验证所属用户并构造记录，仅�
 回归矩阵：
 - SSE 多块/分片 index/unknown fields/signature/encrypted → tool round → JSONL → history reload → 下次 payload 精确相等；strict dialect不转发 details
 - root/child/plan/compaction均消费同一 policy；child工具后原始details回放
-- TLS 默认/true拒绝本地自签，显式false成功，连接复用与并发策略隔离
+- Go 客户端未指定策略/true 拒绝本地自签，明确 false 成功，连接复用与并发策略隔离；Python RunSpec 对未设置/空/未知/真假值及大小写/空白使用共享 helper，真实 loopback 自签名 TLS 对比验证请求效果
 - 每 attempt 无进展超时、默认300s、持续半帧/JSON 不受总时长限制、父取消、真实SSE body停滞后重试、503/timeout/空完成共享有限budget、失败attempt内容/details/tool不串流
 - Python RunSpec 不包含credentials，环境timeout及SSL配置矩阵
 

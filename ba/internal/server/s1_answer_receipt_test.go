@@ -28,14 +28,14 @@ func TestPreparedAnswerReceiptKeepsNewTipAndRejectsLaterChanges(t *testing.T) {
 			}
 			writer.Close()
 			answer := map[string]any{"tool_call_id": "q", "answer": "yes"}
-			receipt, err := PrepareRunnerAnswer(ctx, c.Workspace, writes.Queue, "s1", "u", "q", answer, "fixed-answer-run")
+			receipt, err := PrepareRunnerAnswer(ctx, c.Workspace, writes.Queue, "s1", "u", "q", answer, "fixed-answer-run", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if receipt.RunID != "fixed-answer-run" || receipt.BranchTip == "" || receipt.BranchTip == "old-client-tip" || receipt.AdmissionLogSeq == 0 {
 				t.Fatalf("receipt omitted answer: %+v", receipt)
 			}
-			duplicate, err := PrepareRunnerAnswer(ctx, c.Workspace, writes.Queue, "s1", "u", "q", answer, "fixed-answer-run")
+			duplicate, err := PrepareRunnerAnswer(ctx, c.Workspace, writes.Queue, "s1", "u", "q", answer, "fixed-answer-run", nil)
 			if err != nil || duplicate != receipt {
 				t.Fatalf("unstable receipt: %+v %v", duplicate, err)
 			}
