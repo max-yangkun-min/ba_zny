@@ -75,10 +75,11 @@ func RegisterRunnerHistoryHandlers(mux *http.ServeMux, writes runner.HistoryWrit
 	})
 	mux.HandleFunc("POST /api/internal/runner/answer", func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
-			SessionID string         `json:"session_id"`
-			UserID    string         `json:"user_id"`
-			RunID     string         `json:"run_id"`
-			Answer    map[string]any `json:"answer"`
+			SessionID       string         `json:"session_id"`
+			UserID          string         `json:"user_id"`
+			RunID           string         `json:"run_id"`
+			Answer          map[string]any `json:"answer"`
+			ResumeOnRestart *bool          `json:"resume_on_restart"`
 		}
 		if !decodeRunnerRequest(w, r, &request) {
 			return
@@ -93,7 +94,7 @@ func RegisterRunnerHistoryHandlers(mux *http.ServeMux, writes runner.HistoryWrit
 			return
 		}
 		prepared, err := PrepareRunnerAnswer(r.Context(), writes.Workspace, writes.Queue,
-			request.SessionID, request.UserID, toolCallID, request.Answer, request.RunID)
+			request.SessionID, request.UserID, toolCallID, request.Answer, request.RunID, request.ResumeOnRestart)
 		if err != nil {
 			writeRunnerError(w, err)
 			return

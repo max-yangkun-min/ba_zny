@@ -21,7 +21,8 @@ var ErrOldChildQuestion = errors.New("上一次等待确认的问题状态已失
 // Retrying is safe independently at the write and delivery boundaries.
 func SubmitRunnerAnswer(ctx context.Context, workspace string, queue runner.Redis, sessionID, userID, toolCallID string, answer map[string]any) (string, error) {
 
-	prepared, err := PrepareRunnerAnswer(ctx, workspace, queue, sessionID, userID, toolCallID, answer, "")
+	resumeOnRestart := true
+	prepared, err := PrepareRunnerAnswer(ctx, workspace, queue, sessionID, userID, toolCallID, answer, "", &resumeOnRestart)
 	if err != nil {
 		return "", err
 	}
@@ -43,8 +44,9 @@ type PreparedRunnerAnswer struct {
 
 // PrepareRunnerAnswer owns the durable append only. The Python facade then
 // registers an explicit business owner, if any, and submits the full input and
-// encrypted runtime secrets using this run ID. Startup repairs the small gap.
-func PrepareRunnerAnswer(ctx context.Context, workspace string, queue runner.Redis, sessionID, userID, toolCallID string, answer map[string]any, requestedRunID string) (PreparedRunnerAnswer, error) {
+// encrypted runtime secrets using this run ID. Only interactive answers opt in
+// to startup delivery; owned answers retain their business cancellation policy.
+func PrepareRunnerAnswer(ctx context.Context, workspace string, queue runner.Redis, sessionID, userID, toolCallID string, answer map[string]any, requestedRunID string, resumeOnRestart *bool) (PreparedRunnerAnswer, error) {
 	if sessionID == "" || userID == "" || toolCallID == "" {
 		return PreparedRunnerAnswer{}, errors.New("answer identifiers are required")
 	}
@@ -125,8 +127,12 @@ func PrepareRunnerAnswer(ctx context.Context, workspace string, queue runner.Red
 				break
 			}
 		}
+		extra := map[string]json.RawMessage{"data": data, "run_id": mustJSON(runID)}
+		if resumeOnRestart != nil {
+			extra["resume_on_restart"], _ = json.Marshal(*resumeOnRestart)
+		}
 		written, err := writer.Append(ctx, sessions.Entry{Kind: "ask_user_answer", ID: answerID,
-			ParentID: parent, LoopName: pending.LoopName, Extra: map[string]json.RawMessage{"data": data, "run_id": mustJSON(runID)}})
+			ParentID: parent, LoopName: pending.LoopName, Extra: extra})
 		if err != nil {
 			writer.Close()
 			return PreparedRunnerAnswer{}, err
@@ -176,9 +182,9 @@ func hasRunStartOnBranch(history sessions.History, runID string, active []sessio
 	return false
 }
 
-// RecoverRunnerAnswer resubmits only new-protocol answers with a recorded
-// run_id and no matching run_start. Call it once per session during server
-// startup convergence; legacy answers have no run_id and are ignored.
+// RecoverRunnerAnswer resubmits interactive answers with no matching run_start.
+// Unclassified records retain the legacy deterministic-ID rule; owned or
+// malformed classifications never opt into startup delivery.
 func RecoverRunnerAnswer(ctx context.Context, workspace string, queue runner.Redis, sessionID, userID string) (int, error) {
 	history, err := sessions.ReadRootHistoryAt(workspace, sessionID)
 	if err != nil {
@@ -200,13 +206,22 @@ func RecoverRunnerAnswer(ctx context.Context, workspace string, queue runner.Red
 			return count, fmt.Errorf("invalid answer record for %s", sessionID)
 		}
 		toolCallID, _ := answer["tool_call_id"].(string)
-		if toolCallID == "" || runID != answerRunID(toolCallID, entry.ID) || hasRunStartOnBranch(history, runID, entries) {
+		if toolCallID == "" || hasRunStartOnBranch(history, runID, entries) {
+			continue
+		}
+		if raw, exists := entry.Extra["resume_on_restart"]; exists {
+			var resumeOnRestart bool
+			if json.Unmarshal(raw, &resumeOnRestart) != nil || !resumeOnRestart {
+				continue
+			}
+		} else if runID != answerRunID(toolCallID, entry.ID) {
 			continue
 		}
 		text, _ := answer["answer"].(string)
 		message, _ := json.Marshal(text)
 		if _, err := queue.SubmitRun(ctx, runner.RunRequest{SessionID: sessionID, UserID: userID, RunID: runID,
-			Kind: "start", Input: &runner.ChatInput{Message: message, StartReason: "ask-user-resume"}}); err != nil {
+			ExpectedAdmissionLogSeq: &entry.LogSeq,
+			Kind:                    "start", Input: &runner.ChatInput{Message: message, BranchTip: entry.ID, StartReason: "ask-user-resume"}}); err != nil {
 			return count, err
 		}
 		count++
