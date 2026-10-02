@@ -593,28 +593,30 @@ def board_run_after_settle(
         nonlocal cleanup_done, workspace_done, synced, published, notified, settled
         if settled is None:
             settled = await asyncio.to_thread(store.get_task_run, run_id)
-        if settled is None:
+        settled_run = settled
+        if settled_run is None:
             return
-        if not settled.state.is_terminal:
+        if not settled_run.state.is_terminal:
             raise RuntimeError("board cleanup requires a settled task run")
+        session_id = settled_run.session_id
         async def cleanup() -> None:
             nonlocal cleanup_done, workspace_done
             if not cleanup_done:
-                if settled.session_id:
+                if session_id:
                     async with asyncio.timeout(30):
-                        await engine.stop_all_background_tasks(settled.session_id)
+                        await engine.stop_all_background_tasks(session_id)
                 cleanup_done = True
             if not workspace_done:
-                if after_settle is not None and settled.state == AgentBoardTaskRunState.SUCCEEDED:
+                if after_settle is not None and settled_run.state == AgentBoardTaskRunState.SUCCEEDED:
                     await after_settle()
                 workspace_done = True
 
-        cleaned = await _guarded_board_cleanup(settled, ticket, cleanup)
-        if get_background_sessions().get(settled.session_id) is background:
-            get_background_sessions().pop(settled.session_id, None)
+        cleaned = await _guarded_board_cleanup(settled_run, ticket, cleanup)
+        if session_id and get_background_sessions().get(session_id) is background:
+            get_background_sessions().pop(session_id, None)
         if not cleaned:
             return  # A newer task generation or session turn owns these resources.
-        task = await asyncio.to_thread(store.get_task, settled.task_id, settled.project_id)
+        task = await asyncio.to_thread(store.get_task, settled_run.task_id, settled_run.project_id)
         if task is None:
             return
         if not synced:
@@ -679,18 +681,19 @@ async def _guarded_board_cleanup(
         return marker is None or (marker.owner == f"board:{run.id}" and marker.state == "settled")
 
     async def guarded() -> bool:
-        if not run.session_id:
+        session_id = run.session_id
+        if not session_id:
             if not await asyncio.to_thread(still_owned):
                 return False
             await cleanup()
             return True
         # The only authority needed is this exact session's writer sidecar.
-        async with idle_user_histories(run.session_id, lambda _: [
-            (run.session_id, engine.runner.history_path(run.session_id)),
+        async with idle_user_histories(session_id, lambda _: [
+            (session_id, engine.runner.history_path(session_id)),
         ]) as idle:
             if not idle:
                 raise RuntimeError("board session is busy; retry cleanup after its writer releases")
-            if skip_managed and _has_local_settlement(run.session_id):
+            if skip_managed and _has_local_settlement(session_id):
                 return False
             if not await asyncio.to_thread(still_owned):
                 return False
@@ -727,29 +730,32 @@ async def _cleanup_settled_task_runs(daemon_id: str | None) -> int:
                     or _has_local_settlement(run.session_id)):
                 continue
 
-            def read_ticket():
+            settled_run = run
+            session_id = run.session_id
+
+            def read_ticket() -> RunTicket | None:
                 with get_engine().runner.db.connect() as conn:
                     row = conn.execute(sa.text(
                         "SELECT session_id,run_id FROM session_run_waiters "
                         "WHERE owner=:owner AND session_id=:sid AND state='settled'"
-                    ), {"owner": f"board:{run.id}", "sid": run.session_id}).first()
+                    ), {"owner": f"board:{settled_run.id}", "sid": session_id}).first()
                     return RunTicket(row.session_id, row.run_id) if row else None
 
             ticket = await asyncio.to_thread(read_ticket)
             if ticket is None:
                 continue
             try:
-                workspace = TaskWorkspace.from_json(run.execution_json)
+                workspace = TaskWorkspace.from_json(settled_run.execution_json)
                 runtime = await project_runtime(project.id, project.user_id)
 
                 async def cleanup() -> None:
                     async with asyncio.timeout(30):
-                        await get_engine().stop_all_background_tasks(run.session_id)
-                    if (run.state == AgentBoardTaskRunState.SUCCEEDED
-                            and runtime.host_home is not None and _workspace_is_scaffolding(run)):
+                        await get_engine().stop_all_background_tasks(session_id)
+                    if (settled_run.state == AgentBoardTaskRunState.SUCCEEDED
+                            and runtime.host_home is not None and _workspace_is_scaffolding(settled_run)):
                         await asyncio.to_thread(cleanup_task_workspace, workspace, user_home=runtime.host_home)
 
-                if await _guarded_board_cleanup(run, ticket, cleanup, skip_managed=True):
+                if await _guarded_board_cleanup(settled_run, ticket, cleanup, skip_managed=True):
                     cleaned += 1
             except Exception:
                 logger.warning("[agent-board] defer settled run cleanup: run=%d", run.id, exc_info=True)

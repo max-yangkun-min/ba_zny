@@ -1201,6 +1201,31 @@ async def test_starting_business_row_without_waiter_is_failed_not_requeued(tmp_p
     restart.assert_not_called()
 
 
+@pytest.mark.asyncio
+async def test_settled_cleanup_without_session_keeps_notifications(tmp_path, monkeypatch):
+    store, project_id, task_id = _task_store(tmp_path)
+    run = store.create_task_run(task_id, project_id)
+    assert run is not None
+    store.claim_task_run(run.id)
+    store.finish_task_run(run.id, state=AgentBoardTaskRunState.FAILED)
+    engine = SimpleNamespace(stop_all_background_tasks=AsyncMock())
+    background = Mock(wraps={})
+    monkeypatch.setattr(task_run_routes, "get_engine", lambda: engine)
+    monkeypatch.setattr(task_run_routes, "get_agent_board_store", lambda: store)
+    monkeypatch.setattr(task_run_routes, "get_background_sessions", lambda: background)
+
+    complete = task_run_routes.board_run_after_settle(
+        run.id, ticket=RunTicket("", "never-submitted"),
+    )
+    await complete()
+
+    background.get.assert_called_once_with("")
+    background.pop.assert_not_called()
+    engine.stop_all_background_tasks.assert_not_awaited()
+    task_run_routes.emit_board_task_changed.assert_awaited_once()
+    task_run_routes.notify_origin_session.assert_awaited_once()
+
+
 def _owned_board(tmp_path, monkeypatch):
     from blade_agent.server.runner_lifecycle import get_owned_run_settlements
 
