@@ -143,6 +143,104 @@ describe("headless durable lifecycle", () => {
     expect(h.stops()).toEqual([])
   })
 
+  it.each([undefined, null, {}])("preserves scoped validation error on empty ACK %j", async (ack) => {
+    const h = harness()
+    const result = h.resource.runInSession("s1", "work")
+    const error = { session_id: "s1", message: "Invalid runtime_env" }
+    const rejected = expect(result).rejects.toMatchObject({
+      name: "HeadlessError", message: error.message,
+      detail: { session_id: "s1", chat_run_id: null, event: error },
+    })
+    await h.ready()
+    h.emit("system:error", { session_id: "s1", chat_run_id: "other", message: "wrong run" })
+    h.emit("system:error", error)
+    h.emit("system:error", { session_id: "s1", message: "later error" })
+    // An error alone cannot settle an accepted peer or this unacknowledged call.
+    expect(h.socket.emit.mock.calls.filter(([event]) => event === "session:unsubscribe")).toHaveLength(0)
+    h.ackAt(0, ack)
+    await rejected
+    expect(h.stops()).toEqual([])
+    expect(h.socket.emit.mock.calls.filter(([event]) => event === "session:unsubscribe")).toHaveLength(1)
+  })
+
+  it.each([
+    { session_id: "s1", chat_run_id: "other", message: "wrong run" },
+    { session_id: "other-session", message: "wrong session" },
+    { message: "unscoped error" },
+    { session_id: "s1", chat_run_id: 42, message: "malformed run identity" },
+  ])("does not adopt unrelated validation error %j", async (error) => {
+    const h = harness()
+    const result = h.resource.runInSession("s1", "work")
+    const rejected = expect(result).rejects.toThrow("headless run was not accepted")
+    await h.ready()
+    h.emit("system:error", error)
+    h.ackAt(0, undefined)
+    await rejected
+    expect(h.stops()).toEqual([])
+  })
+
+  it.each([
+    { ack: { status: "error", message: "ACK rejection" }, message: "ACK rejection" },
+    { ack: { status: "accepted" }, message: "headless run acknowledgement has no run ID" },
+    { ack: { ok: true }, message: "headless run was not accepted" },
+  ])("retains nonempty ACK precedence for $ack", async ({ ack, message }) => {
+    const h = harness()
+    const result = h.resource.runInSession("s1", "work")
+    const rejected = expect(result).rejects.toThrow(message)
+    await h.ready()
+    h.emit("system:error", { session_id: "s1", message: "buffered validation error" })
+    h.ackAt(0, ack)
+    await rejected
+    expect(h.stops()).toEqual([])
+  })
+
+  it("drops runless errors on an accepted ACK and after acceptance", async () => {
+    const h = harness()
+    const result = h.resource.runInSession("s1", "work")
+    await h.ready()
+    h.emit("system:error", { session_id: "s1", message: "another request rejected" })
+    h.ack()
+    h.emit("system:error", { session_id: "s1", message: "later request rejected" })
+    h.record(1, "mine", "running")
+    h.record(2, "mine", "completed", { result: "done" })
+    expect(await result).toBe("done")
+    expect(h.stops()).toEqual([])
+  })
+
+  it("keeps an accepted same-session peer alive through validation rejection", async () => {
+    const h = harness()
+    const first = h.resource.runInSession("s1", "first")
+    await h.ready()
+    h.ackAt(0, { status: "accepted", chat_run_id: "first" })
+    h.record(1, "first", "running")
+    const second = h.resource.runInSession("s1", "invalid request")
+    const rejected = expect(second).rejects.toThrow("Invalid runtime_env")
+    await h.ready()
+    h.emit("system:error", { session_id: "s1", message: "Invalid runtime_env" })
+    h.ackAt(1, undefined)
+    await rejected
+    expect(h.socket.emit.mock.calls.filter(([event]) => event === "session:unsubscribe")).toHaveLength(0)
+    h.record(2, "first", "completed", { result: "first result" })
+    expect(await first).toBe("first result")
+    expect(h.stops()).toEqual([])
+  })
+
+  it.each([false, true])("timeout clears validation errors before a late accepted ACK=%s", async (accepted) => {
+    vi.useFakeTimers()
+    const h = harness()
+    const result = h.resource.runInSession("s1", "work", { timeoutMs: 15 })
+    const rejected = expect(result).rejects.toThrow("timed out")
+    await h.ready()
+    h.emit("system:error", { session_id: "s1", message: "validation error before ACK" })
+    await vi.advanceTimersByTimeAsync(15)
+    await rejected
+    const ack = accepted ? { status: "accepted", chat_run_id: "mine" } : undefined
+    h.ackAt(0, ack)
+    h.ackAt(0, ack)
+    expect(h.stops()).toHaveLength(accepted ? 1 : 0)
+    if (accepted) expect(h.stops()[0]?.[1]).toEqual({ session_id: "s1", chat_run_id: "mine" })
+  })
+
   it.each(["rejected", "interrupted"])("a second %s call cannot unsubscribe the first", async (outcome) => {
     const h = harness()
     const first = h.resource.runInSession("s1", "first")

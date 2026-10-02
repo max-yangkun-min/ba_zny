@@ -181,8 +181,16 @@ export class HeadlessResource {
       const observe = (type: string, payload: Record<string, unknown>) => {
         if (settled || (payload.session_id && payload.session_id !== session_id)) return
         const runId = payload.chat_run_id
-        if (typeof runId !== "string" || !runId) return
         const event = { type, payload }
+        if (typeof runId !== "string" || !runId) {
+          // Pre-run validation has no run ID. Keep its first scoped error in
+          // the existing ACK buffer; only an empty ACK may consume this entry.
+          if (!runId && chatRunId === null && type === "system:error"
+            && payload.session_id === session_id && !beforeAck.has("")) {
+            beforeAck.set("", [event])
+          }
+          return
+        }
         if (chatRunId === null) {
           const pending = beforeAck.get(runId) ?? []
           pending.push(event)
@@ -232,6 +240,11 @@ export class HeadlessResource {
         },
         (response) => {
           if (response?.status !== "accepted") {
+            const validationError = beforeAck.get("")?.[0]
+            if ((response == null || (isRecord(response) && Object.keys(response).length === 0)) && validationError) {
+              accept(validationError)
+              return
+            }
             rejectRun(new HeadlessError(response?.message ?? "headless run was not accepted", response))
             return
           }
