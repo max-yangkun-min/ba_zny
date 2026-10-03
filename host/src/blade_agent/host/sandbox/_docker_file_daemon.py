@@ -64,29 +64,42 @@ class DockerFileDaemonMixin:
         await self._ensure_daemon_started(container)
         return self._runner_binding(container)
 
-    async def read_runner_binding(self) -> SandboxExecutionBinding:
-        """Validate the current endpoint without waking or rebuilding a sandbox."""
+    async def read_runner_binding(self, *, admitted: bool = False) -> SandboxExecutionBinding:
+        """Read only; admitted persistent callers must continuously own history.
+
+        StartClaim already holds this session's history writer. Destructive
+        changes to its already-prepared persistent container require every
+        indexed user session to be idle. This read can therefore skip unrelated
+        preparation, provided the caller checks the authenticated current
+        container ID against its prepared container ID.
+        Generic and temporary reads retain the lifecycle and port locks.
+        """
+        if admitted and self._is_persistent:
+            return await self._read_current_runner_binding()
         from ._docker_persistent import persistent_container_lock
         from .port_lifecycle_lock import user_port_lifecycle_lock
         async with (persistent_container_lock(self._user_id),
                     user_port_lifecycle_lock(self._port_lock_root, self._user_id)):
-            client = await _to_thread(self._get_client)
-            identity = self._build_container_name("default")
+            return await self._read_current_runner_binding()
+
+    async def _read_current_runner_binding(self) -> SandboxExecutionBinding:
+        client = await _to_thread(self._get_client)
+        identity = self._build_container_name("default")
+        try:
+            container = await _to_thread(client.containers.get, identity)
+            await _to_thread(container.reload)
+        except Exception as error:
+            raise SandboxDaemonError("sandbox execution container is unavailable") from error
+        if container.status != "running":
+            raise SandboxDaemonError("sandbox execution container is not running")
+        if not self._is_persistent:
+            from .docker import SandboxCreateError
             try:
-                container = await _to_thread(client.containers.get, identity)
-                await _to_thread(container.reload)
-            except Exception as error:
-                raise SandboxDaemonError("sandbox execution container is unavailable") from error
-            if container.status != "running":
-                raise SandboxDaemonError("sandbox execution container is not running")
-            if not self._is_persistent:
-                from .docker import SandboxCreateError
-                try:
-                    await _to_thread(self._validate_temporary_container, container, "default")
-                except SandboxCreateError as error:
-                    raise SandboxDaemonError(str(error)) from error
-            await self._ping_runner_daemon(container)
-            return self._runner_binding(container)
+                await _to_thread(self._validate_temporary_container, container, "default")
+            except SandboxCreateError as error:
+                raise SandboxDaemonError(str(error)) from error
+        await self._ping_runner_daemon(container)
+        return self._runner_binding(container)
 
     def _runner_binding(self, container: object) -> SandboxExecutionBinding:
         container_id = container.id

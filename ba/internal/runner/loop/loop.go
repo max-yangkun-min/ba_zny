@@ -479,6 +479,11 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		if fresh.RuntimeType != spec.RuntimeType {
 			return errors.New("mismatched runtime binding")
 		}
+		// Tool environment was prepared for this exact sandbox before claim.
+		// A replacement needs a new preparation attempt before opening tools.
+		if spec.RuntimeType == "sandbox" && fresh.ContainerID != spec.ContainerID {
+			return &PreclaimError{Err: errors.New("prepared sandbox binding changed")}
+		}
 		spec.SandboxAddress, spec.ContainerID, spec.DaemonID = fresh.SandboxAddress, fresh.ContainerID, fresh.DaemonID
 		if needsTools {
 			var openErr error
