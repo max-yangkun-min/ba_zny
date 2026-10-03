@@ -153,7 +153,7 @@ func TestNormalizeRetainedIDlessCallsReserveFutureIDs(t *testing.T) {
 	}
 }
 
-func TestNormalizeRetainedIDlessCallsDoNotRepairMalformedIDs(t *testing.T) {
+func TestNormalizeRetainedNonStringIDsUseAnonymousRepair(t *testing.T) {
 	for _, value := range []any{nil, 42, false, []any{}, map[string]any{"id": "nested"}} {
 		for _, shape := range []string{"any", "maps"} {
 			malformed := idlessCall("absent")
@@ -169,10 +169,10 @@ func TestNormalizeRetainedIDlessCallsDoNotRepairMalformedIDs(t *testing.T) {
 			if err := json.Unmarshal(encoded, &calls); err != nil {
 				t.Fatal(err)
 			}
-			if !bytes.Equal(idlessJSON(t, malformed), idlessJSON(t, calls[0])) || calls[1] != nil {
-				t.Fatalf("out-of-scope malformed shape repaired: %s", encoded)
+			if calls[0].(map[string]any)["id"] != "call_0_0" || calls[1] != nil {
+				t.Fatalf("non-string ID was not repaired, or null call changed: %s", encoded)
 			}
-			if ids := toolCallIDs(got[0].(map[string]any)["tool_calls"]); !reflect.DeepEqual(ids, []string{"call_0_2", "valid"}) || len(got) != 3 || got[1].(map[string]any)["content"] != "KEEP" {
+			if ids := toolCallIDs(got[0].(map[string]any)["tool_calls"]); !reflect.DeepEqual(ids, []string{"call_0_0", "call_0_2", "valid"}) || len(got) != 4 || got[1].(map[string]any)["content"] != "KEEP" {
 				t.Fatalf("mixed valid/missing handling failed: %v", got)
 			}
 			if !bytes.Equal(before, idlessJSON(t, input)) {
@@ -190,5 +190,76 @@ func TestNormalizeRetainedIDlessErrorDoesNotMutateInput(t *testing.T) {
 	}
 	if !bytes.Equal(before, idlessJSON(t, input)) {
 		t.Fatal("error path mutated input")
+	}
+}
+
+func TestNormalizeRetainedNonStringIDCollisionsAndResults(t *testing.T) {
+	for _, value := range []any{nil, 42, true, []any{"x"}, map[string]any{"id": "x"}} {
+		for _, shape := range []string{"any", "maps"} {
+			call := idlessCall("absent")
+			call["id"] = value
+			input := []any{idlessAssistant(shape, call, idlessCall("call_0_0")),
+				map[string]any{"role": "tool", "tool_call_id": value, "content": "ANONYMOUS_DROP"},
+				idlessResult("call_0_0_0", "GUESSED_DROP"), idlessResult("call_0_0", "KEEP"),
+				idlessAssistant(shape, idlessCall("call_0_0_0")), idlessResult("call_0_0_0", "LATER_KEEP")}
+			before := idlessJSON(t, input)
+			got, err := NormalizeMessages(input, MessageOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wire := idlessJSON(t, got)
+			if bytes.Contains(wire, []byte("ANONYMOUS_DROP")) || bytes.Contains(wire, []byte("GUESSED_DROP")) {
+				t.Fatalf("invented result mapping: %s", wire)
+			}
+			if !bytes.Contains(wire, []byte("LATER_KEEP")) {
+				t.Fatal("valid later result lost")
+			}
+			if ids := toolCallIDs(got[0].(map[string]any)["tool_calls"]); !reflect.DeepEqual(ids, []string{"call_0_0_1", "call_0_0"}) {
+				t.Fatalf("collision allocation=%v", ids)
+			}
+			if !bytes.Equal(before, idlessJSON(t, input)) {
+				t.Fatal("history mutated")
+			}
+			again, err := NormalizeMessages(got, MessageOptions{})
+			if err != nil || !reflect.DeepEqual(got, again) {
+				t.Fatalf("not idempotent: %v", err)
+			}
+		}
+	}
+}
+
+func TestNormalizeRetainedFunctionEnvelopePythonParity(t *testing.T) {
+	for _, shape := range []string{"any", "maps"} {
+		for _, tc := range []struct {
+			name     string
+			function any
+		}{
+			{"absent", nil}, {"null", nil}, {"boolean", false}, {"number", 42}, {"string", "Read"}, {"array", []any{}}, {"object", map[string]any{}},
+		} {
+			t.Run(shape+"/"+tc.name, func(t *testing.T) {
+				call := idlessCall("valid")
+				call["function"] = tc.function
+				if tc.name == "absent" {
+					delete(call, "function")
+				}
+				input := []any{idlessAssistant(shape, call), idlessResult("valid", "KEEP")}
+				before := idlessJSON(t, input)
+				got, err := NormalizeMessages(input, MessageOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var wire []map[string]any
+				if err = json.Unmarshal(idlessJSON(t, got), &wire); err != nil {
+					t.Fatal(err)
+				}
+				function := wire[0]["tool_calls"].([]any)[0].(map[string]any)["function"]
+				if !reflect.DeepEqual(function, map[string]any{"name": "", "arguments": "{}"}) {
+					t.Fatalf("wrong envelope: %v", function)
+				}
+				if !bytes.Equal(before, idlessJSON(t, input)) {
+					t.Fatal("history mutated")
+				}
+			})
+		}
 	}
 }

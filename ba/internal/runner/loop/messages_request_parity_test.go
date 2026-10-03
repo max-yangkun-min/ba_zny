@@ -359,3 +359,50 @@ func paritySemanticArguments(t *testing.T, messages []map[string]any) []map[stri
 	}
 	return copy
 }
+
+func TestRequestNormalizationNonStringIDsStrictProvider(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		id   any
+	}{
+		{"null", nil}, {"number", float64(42)}, {"boolean", true}, {"array", []any{"x"}}, {"object", map[string]any{"id": "x"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			call := map[string]any{"id": tc.id, "type": "function", "function": map[string]any{"name": "Read", "arguments": "{}"}}
+			messages := []map[string]any{{"role": "user", "content": "read"}, {"role": "assistant", "content": "", "tool_calls": []any{call}},
+				{"role": "tool", "tool_call_id": tc.id, "content": "ANONYMOUS_DROP"}, {"role": "user", "content": "continue"}}
+			entries := make([]sessions.Entry, len(messages))
+			for i, m := range messages {
+				entries[i] = sessions.Entry{Kind: "message", ID: fmt.Sprintf("id_case_%d", i), LoopName: "root", LogSeq: uint64(i + 1), Message: parityJSON(t, m)}
+				if i > 0 {
+					entries[i].ParentID = entries[i-1].ID
+				}
+			}
+			before := parityJSON(t, entries)
+			wire := parityHTTP(t, "id_"+tc.name, modelHistory(entries), "text")
+			if !bytes.Equal(before, parityJSON(t, entries)) {
+				t.Fatal("history mutated")
+			}
+			if bytes.Contains(parityJSON(t, wire), []byte("ANONYMOUS_DROP")) {
+				t.Fatal("anonymous result invented")
+			}
+			calls, results := 0, 0
+			var id string
+			for _, m := range wire {
+				if list, ok := m["tool_calls"].([]any); ok {
+					calls += len(list)
+					id = list[0].(map[string]any)["id"].(string)
+				}
+				if m["role"] == "tool" {
+					results++
+					if m["tool_call_id"] != id || !strings.Contains(m["content"].(string), "没有返回结果") {
+						t.Fatalf("wrong synthetic result: %v", m)
+					}
+				}
+			}
+			if calls != 1 || results != 1 || id == "" {
+				t.Fatalf("lost repaired call: %v", wire)
+			}
+		})
+	}
+}

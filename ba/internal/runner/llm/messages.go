@@ -144,20 +144,22 @@ func normalizeToolCalls(message map[string]any, messageIndex int, seen, reserved
 		if _, present := copyCall["type"]; !present {
 			copyCall["type"] = "function"
 		}
-		if function, ok := call["function"].(map[string]any); ok && function != nil {
-			arguments, err := normalizeToolArguments(function["arguments"])
-			if err != nil {
-				return nil, err
-			}
-			copyFunction := maps.Clone(function)
-			copyFunction["arguments"] = arguments
-			copyCall["function"] = copyFunction
+		function, _ := call["function"].(map[string]any)
+		copyFunction := maps.Clone(function)
+		if copyFunction == nil {
+			copyFunction = make(map[string]any)
 		}
-		value, present := call["id"]
-		id, isString := value.(string)
-		if !present || isString {
-			copyCall["id"] = normalizeID(id, order)
+		if _, present := copyFunction["name"]; !present {
+			copyFunction["name"] = ""
 		}
+		arguments, err := normalizeToolArguments(copyFunction["arguments"])
+		if err != nil {
+			return nil, err
+		}
+		copyFunction["arguments"] = arguments
+		copyCall["function"] = copyFunction
+		id, _ := call["id"].(string)
+		copyCall["id"] = normalizeID(id, order)
 		return copyCall, nil
 	}
 	switch calls := message["tool_calls"].(type) {
