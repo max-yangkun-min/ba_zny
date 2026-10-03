@@ -631,12 +631,13 @@ async def test_export_then_import_round_trips_workspace_and_metadata_separately(
             # perform this conversion. The Go operation has lock tests.
             assert session_id == "session-b"
             history_dir = target_metadata_root / "history"
-            for relative, data in assets.items():
+            for relative, stream in assets.items():
                 target = history_dir / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(data)
+                with target.open("wb") as output:
+                    shutil.copyfileobj(stream, output)
             image_store = ImageAssetStore(target_sandbox, history_dir)
-            converted = [image_store.externalize(json.loads(line)) for line in history.splitlines() if line]
+            converted = [image_store.externalize(json.loads(line)) for line in history.read().splitlines() if line]
             (history_dir / "session.jsonl").write_text(
                 "".join(json.dumps(entry) + "\n" for entry in converted)
             )

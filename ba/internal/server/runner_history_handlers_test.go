@@ -3,7 +3,6 @@ package server
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -82,8 +81,8 @@ func TestRunnerImportAssetsAndResetUseOwnedWriter(t *testing.T) {
 	query := maintenanceQueryFunc(func(ctx context.Context, in, out any) error { return json.Unmarshal([]byte(`{}`), out) })
 	mux := http.NewServeMux()
 	RegisterRunnerHistoryHandlers(mux, writes, c, query)
-	history := base64.StdEncoding.EncodeToString([]byte("{\"kind\":\"session_header\",\"id\":\"s1\"}\n"))
-	input := map[string]any{"session_id": "s1", "history": history, "assets": map[string]string{"tool-results/payload.txt": base64.StdEncoding.EncodeToString([]byte("payload"))}}
+	archive := writeHistoryImportStage(t, c.Workspace, "s1", 7)
+	input := map[string]any{"session_id": "s1", "archive": archive}
 	raw, _ := json.Marshal(input)
 	response := httptest.NewRecorder()
 	mux.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/internal/runner/history/import", bytes.NewReader(raw)))
@@ -91,7 +90,7 @@ func TestRunnerImportAssetsAndResetUseOwnedWriter(t *testing.T) {
 		t.Fatalf("import: %d %s", response.Code, response.Body.String())
 	}
 	root := filepath.Join(c.Workspace, "s1", ".blade", "history")
-	if body, err := os.ReadFile(filepath.Join(root, "tool-results", "payload.txt")); err != nil || string(body) != "payload" {
+	if body, err := os.ReadFile(filepath.Join(root, "tool-results", "payload.txt")); err != nil || string(body) != "xxxxxxx" {
 		t.Fatalf("asset: %s %v", body, err)
 	}
 	response = httptest.NewRecorder()

@@ -45,28 +45,13 @@ func RegisterRunnerHistoryHandlers(mux *http.ServeMux, writes runner.HistoryWrit
 	})
 	mux.HandleFunc("POST /api/internal/runner/history/import", func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
-			SessionID string            `json:"session_id"`
-			History   []byte            `json:"history"`
-			Children  map[string][]byte `json:"children"`
-			Assets    map[string][]byte `json:"assets"`
+			SessionID string `json:"session_id"`
+			Archive   string `json:"archive"`
 		}
 		if !decodeRunnerRequest(w, r, &request) {
 			return
 		}
-		writer, err := writes.Open(r.Context(), request.SessionID)
-		if err != nil {
-			writeRunnerError(w, err)
-			return
-		}
-		defer writer.Close()
-		if err = writer.ImportAssets(request.Assets); err != nil {
-			writeRunnerError(w, err)
-			return
-		}
-		entry, err := writer.ImportHistory(r.Context(), request.History, request.Children)
-		if err == nil {
-			err = c.Consume(r.Context(), request.SessionID)
-		}
+		entry, err := importRunnerHistory(r.Context(), writes, c, request.SessionID, request.Archive)
 		if err != nil {
 			writeRunnerError(w, err)
 			return
@@ -324,4 +309,24 @@ func openRunnerMaintenanceWriter(ctx context.Context, writes runner.HistoryWrite
 			}
 		}
 	}
+}
+
+// Close the source before sending any response so the synchronous caller can
+// unlink its staging file. A lost caller never invalidates an already-open fd.
+func importRunnerHistory(ctx context.Context, writes runner.HistoryWrites, c consumer.Consumer, sessionID, archive string) (sessions.Entry, error) {
+	source, err := sessions.OpenHistoryImportArchive(writes.Workspace, sessionID, archive)
+	if err != nil {
+		return sessions.Entry{}, err
+	}
+	defer source.Close()
+	writer, err := writes.Open(ctx, sessionID)
+	if err != nil {
+		return sessions.Entry{}, err
+	}
+	defer writer.Close()
+	entry, err := writer.ImportArchive(ctx, source)
+	if err == nil {
+		err = c.Consume(ctx, sessionID)
+	}
+	return entry, err
 }

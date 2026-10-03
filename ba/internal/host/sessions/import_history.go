@@ -1,11 +1,14 @@
 package sessions
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -116,4 +119,88 @@ func (w *Writer) ImportHistory(ctx context.Context, data []byte, children map[st
 		w.publishBestEffort(ctx, receipt)
 	}
 	return receipt, nil
+}
+
+// OpenHistoryImportArchive pins one server-staged source before opening a writer.
+// The request only names a random file beneath its own session metadata root.
+func OpenHistoryImportArchive(workspace, sessionID, name string) (*os.File, error) {
+	if err := validateHistorySessionID(sessionID); err != nil {
+		return nil, err
+	}
+	const prefix = ".history-import-"
+	if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".zip") {
+		return nil, ErrPathOutsideRoot
+	}
+	token := strings.TrimSuffix(strings.TrimPrefix(name, prefix), ".zip")
+	if decoded, err := hex.DecodeString(token); err != nil || len(decoded) != 16 || token != strings.ToLower(token) {
+		return nil, ErrPathOutsideRoot
+	}
+	return OpenRegularNoFollow(workspace, filepath.Join(sessionID, ".blade", name))
+}
+
+type importContextReader struct {
+	ctx    context.Context
+	source io.Reader
+}
+
+func (r importContextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.source.Read(p)
+}
+
+// ImportArchive keeps assets streamed; root and child normalization deliberately
+// retain ImportHistory's existing in-memory behavior and writer-owned semantics.
+func (w *Writer) ImportArchive(ctx context.Context, source *os.File) (Entry, error) {
+	info, err := source.Stat()
+	if err != nil {
+		return Entry{}, err
+	}
+	archive, err := zip.NewReader(source, info.Size())
+	if err != nil {
+		return Entry{}, err
+	}
+	var history []byte
+	children := make(map[string][]byte)
+	seen := make(map[string]bool)
+	for _, member := range archive.File {
+		if err := ctx.Err(); err != nil {
+			return Entry{}, err
+		}
+		name := member.Name
+		if seen[name] || !member.Mode().IsRegular() {
+			return Entry{}, ErrPathOutsideRoot
+		}
+		seen[name] = true
+		input, err := member.Open()
+		if err != nil {
+			return Entry{}, err
+		}
+		stream := importContextReader{ctx: ctx, source: input}
+		switch {
+		case name == "session.jsonl":
+			history, err = io.ReadAll(stream)
+		case strings.HasPrefix(name, "subagents/"):
+			child := strings.TrimPrefix(name, "subagents/")
+			if filepath.Base(child) != child || strings.ContainsAny(child, `/\`) || !strings.HasPrefix(child, "agent-") || !strings.HasSuffix(child, ".jsonl") {
+				err = ErrPathOutsideRoot
+			} else {
+				children[child], err = io.ReadAll(stream)
+			}
+		default:
+			err = w.ImportAsset(name, stream)
+		}
+		err = errors.Join(err, input.Close())
+		if err != nil {
+			return Entry{}, err
+		}
+	}
+	if !seen["session.jsonl"] {
+		return Entry{}, errors.New("import archive has no root history")
+	}
+	if err := ctx.Err(); err != nil {
+		return Entry{}, err
+	}
+	return w.ImportHistory(ctx, history, children)
 }
