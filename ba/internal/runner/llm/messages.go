@@ -1,8 +1,10 @@
 package llm
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -23,6 +25,15 @@ type MessageOptions struct {
 // interrupted tool batches without changing the durable conversation.
 func NormalizeMessages(messages []any, options MessageOptions) ([]any, error) {
 	result := make([]any, 0, len(messages))
+	seenIDs := make(map[string]bool)
+	reservedIDs := make(map[string]bool)
+	for _, raw := range messages {
+		if message, ok := raw.(map[string]any); ok && message["role"] == "assistant" {
+			for _, id := range toolCallIDs(message["tool_calls"]) {
+				reservedIDs[id] = true
+			}
+		}
+	}
 	for index := 0; index < len(messages); index++ {
 		message, ok := messages[index].(map[string]any)
 		if !ok {
@@ -39,7 +50,10 @@ func NormalizeMessages(messages []any, options MessageOptions) ([]any, error) {
 		if message["role"] != "assistant" {
 			continue
 		}
-		ids := toolCallIDs(message["tool_calls"])
+		ids, renames, err := normalizeToolCalls(prepared, index, seenIDs, reservedIDs)
+		if err != nil {
+			return nil, err
+		}
 		if len(ids) == 0 {
 			continue
 		}
@@ -51,14 +65,18 @@ func NormalizeMessages(messages []any, options MessageOptions) ([]any, error) {
 				break
 			}
 			index++
-			id, _ := following["tool_call_id"].(string)
-			if !slices.Contains(ids, id) || paired[id] {
+			originalID, _ := following["tool_call_id"].(string)
+			queue := renames[originalID]
+			if len(queue) == 0 {
 				continue
 			}
+			id := queue[0]
+			renames[originalID] = queue[1:]
 			tool, err := normalizeMessage(following, options)
 			if err != nil {
 				return nil, err
 			}
+			tool["tool_call_id"] = id
 			toolImages = append(toolImages, placeToolImages(tool, options)...)
 			result = append(result, tool)
 			paired[id] = true
@@ -75,7 +93,178 @@ func NormalizeMessages(messages []any, options MessageOptions) ([]any, error) {
 			}, toolImages...)})
 		}
 	}
-	return result, nil
+	return mergeAdjacentUsers(result), nil
+}
+
+// Reserve existing IDs before allocating replacements so a repaired call never
+// takes an ID belonging to a later call. Result queues are local to one batch.
+func normalizeToolCalls(message map[string]any, messageIndex int, seen, reserved map[string]bool) ([]string, map[string][]string, error) {
+	ids := toolCallIDs(message["tool_calls"])
+	renames := make(map[string][]string, len(ids))
+	for order, original := range ids {
+		id := original
+		if seen[id] {
+			for suffix := order; ; suffix++ {
+				id = fmt.Sprintf("%s_%d", original, suffix)
+				if !seen[id] && !reserved[id] {
+					break
+				}
+			}
+		}
+		ids[order] = id
+		seen[id] = true
+		renames[original] = append(renames[original], id)
+	}
+	index := 0
+	var normalizedIDs []string
+	normalizeID := func(original string, order int) string {
+		var id string
+		if original != "" {
+			id = ids[index]
+			index++
+		} else {
+			// Anonymous results cannot be correlated with these calls. Leave
+			// them out of renames so the caller supplies interrupted results.
+			base := fmt.Sprintf("call_%d_%d", messageIndex, order)
+			id = base
+			for suffix := 0; seen[id] || reserved[id]; suffix++ {
+				id = fmt.Sprintf("%s_%d", base, suffix)
+			}
+			seen[id] = true
+		}
+		normalizedIDs = append(normalizedIDs, id)
+		return id
+	}
+	rewrite := func(call map[string]any, order int) (map[string]any, error) {
+		if call == nil {
+			return nil, nil
+		}
+		copyCall := maps.Clone(call)
+		delete(copyCall, "display_name")
+		if _, present := copyCall["type"]; !present {
+			copyCall["type"] = "function"
+		}
+		function, _ := call["function"].(map[string]any)
+		copyFunction := maps.Clone(function)
+		if copyFunction == nil {
+			copyFunction = make(map[string]any)
+		}
+		if _, present := copyFunction["name"]; !present {
+			copyFunction["name"] = ""
+		}
+		arguments, err := normalizeToolArguments(copyFunction["arguments"])
+		if err != nil {
+			return nil, err
+		}
+		copyFunction["arguments"] = arguments
+		copyCall["function"] = copyFunction
+		id, _ := call["id"].(string)
+		copyCall["id"] = normalizeID(id, order)
+		return copyCall, nil
+	}
+	switch calls := message["tool_calls"].(type) {
+	case []any:
+		cloned := slices.Clone(calls)
+		for i, raw := range cloned {
+			if call, ok := raw.(map[string]any); ok {
+				var err error
+				cloned[i], err = rewrite(call, i)
+				if err != nil {
+					return nil, nil, err
+				}
+			}
+		}
+		message["tool_calls"] = cloned
+	case []map[string]any:
+		cloned := slices.Clone(calls)
+		for i, call := range cloned {
+			var err error
+			cloned[i], err = rewrite(call, i)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+		message["tool_calls"] = cloned
+	case []ToolCall:
+		cloned := slices.Clone(calls)
+		for i, call := range cloned {
+			cloned[i].ID = normalizeID(call.ID, i)
+			arguments, _ := normalizeToolArguments(call.Function.Arguments)
+			cloned[i].Function.Arguments = arguments.(string)
+		}
+		message["tool_calls"] = cloned
+	}
+	return normalizedIDs, renames, nil
+}
+
+// Partial stream arguments are retained in history. Repair the request copy,
+// preserving malformed text so the model can decide whether to retry it.
+func normalizeToolArguments(value any) (any, error) {
+	switch arguments := value.(type) {
+	case nil:
+		return "{}", nil
+	case map[string]any:
+		encoded, err := json.Marshal(arguments)
+		if err != nil {
+			return nil, fmt.Errorf("encode tool call arguments: %w", err)
+		}
+		return string(encoded), nil
+	case string:
+		if arguments == "" {
+			return "{}", nil
+		}
+		if !json.Valid([]byte(arguments)) {
+			encoded, _ := json.Marshal(map[string]any{
+				"error":                        "你的工具调用参数 JSON 格式错误，无法解析。原始参数保存在 original_malformed_arguments 中，请检查并重新发起正确的工具调用。",
+				"original_malformed_arguments": arguments,
+			})
+			return string(encoded), nil
+		}
+	default:
+		return "{}", nil
+	}
+	return value, nil
+}
+
+// Merge after tool image placement so the observation stays after every result
+// and joins any following context contributions and user input in their order.
+func mergeAdjacentUsers(messages []any) []any {
+	result := messages[:0]
+	for _, raw := range messages {
+		message := raw.(map[string]any)
+		if message["role"] == "user" {
+			if message["content"] == nil {
+				message["content"] = ""
+			}
+			if len(result) > 0 {
+				previous := result[len(result)-1].(map[string]any)
+				if previous["role"] == "user" {
+					first, firstText := previous["content"].(string)
+					second, secondText := message["content"].(string)
+					if firstText && secondText {
+						separator := ""
+						if first != "" && second != "" {
+							separator = "\n\n"
+						}
+						previous["content"] = first + separator + second
+					} else {
+						parts := make([]any, 0)
+						for _, content := range []any{previous["content"], message["content"]} {
+							if values, ok := content.([]any); ok {
+								parts = append(parts, values...)
+							} else {
+								parts = append(parts, map[string]any{"type": "text", "text": fmt.Sprint(content)})
+							}
+						}
+						previous["content"] = parts
+					}
+					continue
+				}
+			}
+		}
+		result = append(result, message)
+	}
+	return result
 }
 
 // Tool results stay contiguous (including repaired missing results). Providers
@@ -121,6 +310,10 @@ func normalizeMessage(original map[string]any, options MessageOptions) (map[stri
 		if value, ok := original[key]; ok {
 			message[key] = value
 		}
+	}
+	// The Python request boundary filled absent/null content for every role.
+	if message["content"] == nil {
+		message["content"] = ""
 	}
 	if runtime, ok := original["_runtime_content"]; ok && role == "user" {
 		message["content"] = runtime
@@ -175,7 +368,7 @@ func normalizeMessage(original map[string]any, options MessageOptions) (map[stri
 			}
 			clean = append(clean, map[string]any{"type": "image_url", "image_url": copyImage})
 		}
-		if len(clean) == 0 {
+		if len(clean) == 0 && role != "user" {
 			message["content"] = ""
 		} else {
 			message["content"] = clean

@@ -3,6 +3,7 @@ package plan
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -141,10 +142,18 @@ func TestReviewDropsSessionImageForNonVisionTracker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(model.request.Messages) != 2 {
+		t.Fatalf("tracker should see system and one merged user message: %+v", model.request.Messages)
+	}
 	user := model.request.Messages[1].(map[string]any)
 	parts, ok := user["content"].([]any)
-	if !ok || len(parts) != 2 || parts[0].(map[string]any)["text"] != "请按图片执行" {
-		t.Fatalf("tracker lost original input or nonvision notice: %+v", user)
+	want := []any{
+		map[string]any{"type": "text", "text": "请按图片执行"},
+		map[string]any{"type": "text", "text": "[图片未发送给模型: 直接上传的图片]\n原因: 当前模型不支持图片输入。图片已保存到工作区路径: 直接上传的图片"},
+		map[string]any{"type": "text", "text": "根据以上对话进展，判断 plan 中哪些 step 的状态发生了变化。"},
+	}
+	if user["role"] != "user" || !ok || !reflect.DeepEqual(parts, want) {
+		t.Fatalf("tracker lost ordered input, image warning, or instruction: %+v", user)
 	}
 	for _, raw := range parts {
 		part := raw.(map[string]any)

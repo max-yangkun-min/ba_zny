@@ -70,7 +70,7 @@ func TestFileToolsResolveAfterCDAndGrepFiltersPaths(t *testing.T) {
 	if env.path != "/workspace/project/notes.txt" {
 		t.Fatalf("edit path=%q", env.path)
 	}
-	env.commandOutput = "/workspace/project/notes.txt:1:needle\n/workspace/project/other.txt:1:needle\n"
+	env.commandOutput = "/workspace/project/notes.txt\x001:needle\n/workspace/project/other.txt\x001:needle\n"
 	grepResult := d.grep(ctx, "grep", map[string]any{"pattern": "needle", "path": ".", "include": "notes"})
 	if !strings.Contains(env.command.Text, "/workspace/project") || !strings.Contains(grepResult.Output, "notes.txt") || strings.Contains(grepResult.Output, "other.txt") {
 		t.Fatalf("grep command=%q", env.command.Text)

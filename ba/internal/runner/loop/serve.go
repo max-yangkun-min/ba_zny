@@ -70,20 +70,43 @@ func (e *Engine) Serve(ctx context.Context) error {
 						return
 					}
 					err := e.Run(context.Background(), claim)
-					if err == nil || errors.Is(err, context.Canceled) {
+					var pending *PreclaimError
+					var permanent *PermanentError
+					isPending, isPermanent := errors.As(err, &pending), errors.As(err, &permanent)
+					// A dependency may cancel preparation while Serve is still live.
+					// Only an owned run's cancellation has already settled its delivery.
+					if err == nil || (errors.Is(err, context.Canceled) && !isPending && !isPermanent) {
 						return
 					}
 					// Provider and tool errors can include credential-bearing URLs.
 					logger.Error("run failed", "session_id", claim.Request.SessionID, "run_id", claim.Request.RunID, "error_type", fmt.Sprintf("%T", err))
-					var permanent *PermanentError
-					if errors.As(err, &permanent) {
-						if endErr := e.Redis.FailClaim(context.Background(), e.Workspace, claim, "invalid_request"); endErr != nil {
+					if isPermanent {
+						// Keep the rejection decision: retry only its idempotent durable
+						// write/ack, not preparation or execution of the rejected request.
+						for {
+							if ctx.Err() != nil {
+								returnClaim(claim)
+								return
+							}
+							endErr := e.Redis.FailClaim(context.Background(), e.Workspace, claim, "invalid_request")
+							if endErr == nil {
+								return
+							}
 							logger.Error("failed to close invalid run", "session_id", claim.Request.SessionID, "error_type", fmt.Sprintf("%T", endErr))
+							if !retryablePreclaim(endErr) {
+								// An invalid history still needs repair/recovery; never ack it
+								// without a durable result or loop forever on corrupt data.
+								return
+							}
+							select {
+							case <-ctx.Done():
+								returnClaim(claim)
+								return
+							case <-time.After(3 * time.Second):
+							}
 						}
-						return
 					}
-					var pending *PreclaimError
-					if !errors.As(err, &pending) {
+					if !isPending {
 						return
 					}
 					select {

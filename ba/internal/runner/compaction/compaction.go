@@ -150,9 +150,11 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 	if planningActive(active) {
 		return "", ErrSkipped
 	}
-	active = sessions.VisibleContextEntries(active)
+	// Folding moves a summary before its retained suffix. Keep active in log
+	// order so rewrites still invalidate earlier provider usage baselines.
+	visible := sessions.VisibleContextEntries(active)
 	archivedReplacements := make(map[string]string)
-	for _, entry := range active {
+	for _, entry := range visible {
 		if entry.Kind != "tool_result_archive" {
 			continue
 		}
@@ -167,7 +169,7 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 		}
 	}
 	conversation := make([]item, 0)
-	for _, entry := range active {
+	for _, entry := range visible {
 		if entry.Kind != "message" && entry.Kind != "context" && entry.Kind != "compaction" {
 			continue
 		}

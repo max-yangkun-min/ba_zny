@@ -533,9 +533,9 @@ func (d *Dispatcher) grep(ctx context.Context, callID string, args map[string]an
 	include := textArg(args, "include")
 	quotedPattern, quotedPath := shellQuote(pattern), shellQuote(resolved)
 	command := "if command -v rg >/dev/null 2>&1; then " +
-		"rg --with-filename --line-number --no-heading --color never --no-ignore --glob '!.*' -F -e " + quotedPattern + " -- " + quotedPath + "; " +
+		"rg --null --with-filename --line-number --no-heading --color never --no-ignore --glob '!.*' -F -e " + quotedPattern + " -- " + quotedPath + "; " +
 		"status=$?; [ \"$status\" -eq 1 ] && exit 0; exit \"$status\"; else " +
-		"grep -RHIn -F --exclude-dir='.*' -- " + quotedPattern + " " + quotedPath + "; " +
+		"grep -RHIn -F --null --exclude-dir='.*' -- " + quotedPattern + " " + quotedPath + "; " +
 		"status=$?; [ \"$status\" -eq 1 ] && exit 0; exit \"$status\"; fi"
 	if d.windowsFilePaths() {
 		command = windowsGrepCommand(pattern, resolved)
@@ -558,6 +558,15 @@ func (d *Dispatcher) grep(ctx context.Context, callID string, args map[string]an
 			}
 		}
 		parts := strings.SplitN(line, ":", 3)
+		if !d.windowsFilePaths() {
+			// Both POSIX producers separate filenames with NUL, so colons
+			// in a filename cannot be mistaken for the line number.
+			filename, match, ok := strings.Cut(line, "\x00")
+			if !ok {
+				continue
+			}
+			parts = append([]string{filename}, strings.SplitN(match, ":", 2)...)
+		}
 		parts[0] = prefix + parts[0]
 		if len(parts) != 3 || include != "" && !strings.Contains(parts[0], include) {
 			continue

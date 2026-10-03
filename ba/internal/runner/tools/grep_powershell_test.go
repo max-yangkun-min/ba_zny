@@ -47,7 +47,7 @@ func TestGrepWindowsCommandAndMatches(t *testing.T) {
 
 func TestGrepKeepsPOSIXCommand(t *testing.T) {
 	for _, namespace := range []string{"sandbox", "native"} {
-		env := &fakeEnvironment{finalOutput: "/workspace/notes.txt:2:needle\n"}
+		env := &fakeEnvironment{finalOutput: "/workspace/notes.txt\x002:needle\n"}
 		d := &Dispatcher{execution: env, spec: serverapi.RunSpec{PathNamespace: namespace, CWD: "/workspace"}}
 		result := d.grep(context.Background(), "call", map[string]any{"pattern": "needle"})
 		if result.IsError || !strings.HasPrefix(env.command.Text, "if command -v rg ") || !strings.Contains(env.command.Text, "grep -RHIn -F") {

@@ -431,6 +431,13 @@ func walkExportRoot(root, archive string, required, workspace bool, excludedRoot
 		}
 		rel, _ := filepath.Rel(root, path)
 		parts := strings.Split(filepath.ToSlash(rel), "/")
+		// Import sources are temporary metadata, never part of an export.
+		if len(parts) == 1 && strings.HasSuffix(archive, "/.blade") && strings.HasPrefix(entry.Name(), ".history-import-") && strings.HasSuffix(entry.Name(), ".zip") {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		// The workspace root is user data; .blade and the metadata filename are
 		// platform-owned and are emitted from their authoritative roots below.
 		if workspace && parts[0] == "session_metadata.json" {

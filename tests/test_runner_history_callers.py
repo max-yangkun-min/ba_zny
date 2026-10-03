@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import asyncio
-import base64
+import io
+import zipfile
 import importlib.util
 import json
 from pathlib import Path
@@ -185,23 +186,27 @@ def test_guard_rejects_symlink_directory_and_lock(tmp_path):
 
 def test_manager_import_is_one_operation_and_invalidates_even_on_error(tmp_path):
     manager = SessionManager(tmp_path)
+    manager.blade_meta_dir("s").mkdir(parents=True)
     calls = []
 
-    def write(*args):
-        calls.append(args)
+    def write(sid, operation, payload):
+        calls.append((sid, operation, payload))
+        with zipfile.ZipFile(manager.blade_meta_dir(sid) / payload["archive"]) as archive:
+            assert archive.read("session.jsonl") == b"root"
+            assert archive.read("subagents/agent-a.jsonl") == b"child"
+            assert archive.read("media/x") == b"asset"
         raise OSError("failed import")
 
     manager.set_history_writer(write)
     manager._history_cache["s"] = (None, "", "", 0)
     with pytest.raises(OSError):
-        manager.import_history("s", b"root", children={"agent-a.jsonl": b"child"}, assets={"media/x": b"asset"})
+        manager.import_history("s", io.BytesIO(b"root"), children={"agent-a.jsonl": io.BytesIO(b"child")}, assets={"media/x": io.BytesIO(b"asset")})
     assert "s" not in manager._history_cache
     assert len(calls) == 1
     sid, operation, payload = calls[0]
     assert (sid, operation) == ("s", "import")
-    assert base64.b64decode(payload["history"]) == b"root"
-    assert base64.b64decode(payload["children"]["agent-a.jsonl"]) == b"child"
-    assert base64.b64decode(payload["assets"]["media/x"]) == b"asset"
+    assert list(payload) == ["archive"]
+    assert not list(manager.blade_meta_dir("s").glob(".history-import-*"))
 
 
 @pytest.mark.asyncio

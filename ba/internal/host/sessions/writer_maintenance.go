@@ -6,42 +6,39 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 )
 
-// ImportAssets writes only archived history assets under the same held lock.
-func (w *Writer) ImportAssets(assets map[string][]byte) error {
+// ImportAsset streams an archived history asset under the held writer lock.
+func (w *Writer) ImportAsset(name string, data io.Reader) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed || w.failed {
 		return os.ErrClosed
 	}
-	for name, data := range assets {
-		name = filepath.ToSlash(name)
-		if !filepath.IsLocal(name) || strings.Contains(name, "\\") || (!strings.HasPrefix(name, "media/") && !strings.HasPrefix(name, "tool-results/")) || strings.HasSuffix(name, ".lock") {
-			return ErrPathOutsideRoot
-		}
-		parts := strings.Split(name, "/")
-		for i := 1; i < len(parts); i++ {
-			path := strings.Join(parts[:i], "/")
-			if err := w.root.Mkdir(path, 0700); err != nil && !errors.Is(err, os.ErrExist) {
-				return err
-			}
-			info, err := w.root.Lstat(path)
-			if err != nil {
-				return err
-			}
-			if info.Mode()&os.ModeSymlink != 0 {
-				return ErrPathOutsideRoot
-			}
-		}
-		if err := atomicImageWrite(w.root, name, data); err != nil {
+	name = filepath.ToSlash(name)
+	if path.Clean(name) != name || !filepath.IsLocal(name) || strings.Contains(name, "\\") || (!strings.HasPrefix(name, "media/") && !strings.HasPrefix(name, "tool-results/")) || strings.HasSuffix(name, ".lock") {
+		return ErrPathOutsideRoot
+	}
+	parts := strings.Split(name, "/")
+	for i := 1; i < len(parts); i++ {
+		path := strings.Join(parts[:i], "/")
+		if err := w.root.Mkdir(path, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 			return err
 		}
+		info, err := w.root.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return ErrPathOutsideRoot
+		}
 	}
-	return nil
+	return atomicImageWriteReader(w.root, name, data)
 }
 
 // ClearContents keeps the sidecar inode and directory alive for lock waiters.

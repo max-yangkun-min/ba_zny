@@ -145,7 +145,6 @@ func (h *RunHandle) DrainRunCommands(ctx context.Context, runID, parentID string
 			if len(payload.TopicAssetRefs) > 0 {
 				return written, stopped, errors.New("topic asset references require a new message, not AppendInput")
 			}
-			_, wasString := content.(string)
 			if h.PrepareInput != nil {
 				content, err = h.PrepareInput(ctx, content)
 				if err != nil {
@@ -155,21 +154,13 @@ func (h *RunHandle) DrainRunCommands(ctx context.Context, runID, parentID string
 			display := content
 			if value, ok := content.(string); ok {
 				content = "<user-supplement>" + value + "</user-supplement>"
-			} else if parts, ok := content.([]any); ok && wasString && len(parts) > 0 {
-				// Keep prepared display images, while retaining the existing model
-				// distinction between an initial message and a plain-text supplement.
-				copyParts := append([]any(nil), parts...)
-				if first, ok := parts[0].(map[string]any); ok && first["type"] == "text" {
-					copyFirst := map[string]any{}
-					for key, value := range first {
-						copyFirst[key] = value
-					}
-					if text, ok := first["text"].(string); ok {
-						copyFirst["text"] = "<user-supplement>" + text + "</user-supplement>"
-					}
-					copyParts[0] = copyFirst
-				}
-				content = copyParts
+			} else if parts, ok := content.([]any); ok {
+				// Enclose the whole prepared supplement, including images, without
+				// changing the parts retained in display content.
+				wrapped := make([]any, 0, len(parts)+2)
+				wrapped = append(wrapped, map[string]any{"type": "text", "text": "<user-supplement>"})
+				wrapped = append(wrapped, parts...)
+				content = append(wrapped, map[string]any{"type": "text", "text": "</user-supplement>"})
 			}
 			message, _ := json.Marshal(map[string]any{"role": "user", "content": content, "_display_content": display})
 			record = sessions.Entry{Kind: "message", ID: "supplement-" + command.ID, ParentID: parentID,

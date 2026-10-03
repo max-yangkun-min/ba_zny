@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-import base64
+import zipfile
 import hashlib
 import json
 import os
@@ -16,7 +16,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from collections.abc import Callable
-from typing import Any
+from typing import Any, BinaryIO
 
 import sqlalchemy as sa
 import yaml
@@ -845,23 +845,37 @@ class SessionManager:
         self._history_cache.pop(session_id, None)
 
     def import_history(
-        self, session_id: str, history: bytes, *,
-        children: dict[str, bytes] | None = None,
-        assets: dict[str, bytes] | None = None,
+        self, session_id: str, history: BinaryIO, *,
+        children: dict[str, BinaryIO] | None = None,
+        assets: dict[str, BinaryIO] | None = None,
     ) -> None:
-        """Replace root, child logs and their assets in one writer operation."""
+        """Stage streams for the single Go-owned history import operation."""
         if self._history_writer is None:
             raise RuntimeError("Import requires the R2 history writer")
-        def encode(values: dict[str, bytes]) -> dict[str, str]:
-            return {key: base64.b64encode(value).decode("ascii") for key, value in values.items()}
+        stage = self.blade_meta_dir(session_id) / f".history-import-{uuid4().hex}.zip"
+        created = False
         try:
-            self._history_writer(session_id, "import", {
-                "history": base64.b64encode(history).decode("ascii"),
-                "children": encode(children or {}), "assets": encode(assets or {}),
-            })
+            # One source descriptor stays readable if the RPC loses its caller.
+            # Never expose a caller-selected path or a large JSON byte payload.
+            fd = os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            created = True
+            with os.fdopen(fd, "wb") as output, zipfile.ZipFile(output, "w") as archive:
+                streams = {"session.jsonl": history}
+                streams.update({f"subagents/{name}": stream for name, stream in (children or {}).items()})
+                streams.update(assets or {})
+                for name, stream in streams.items():
+                    with archive.open(name, "w", force_zip64=True) as target:
+                        shutil.copyfileobj(stream, target)
+            self._history_writer(session_id, "import", {"archive": stage.name})
         finally:
-            # Failed imports can have changed files too. Never reuse old views.
             self.invalidate_history_cache(session_id)
+            if created:
+                try:
+                    stage.unlink(missing_ok=True)
+                except OSError:
+                    # A disconnected reader may still hold the file on Windows.
+                    # Cleanup must not hide the import result; never truncate it.
+                    logger.warning("Unable to remove history import staging file %s", stage, exc_info=True)
 
     def reset_history(self, session_id: str, *, clear_skills: bool = True) -> None:
         """Recreate the test history without ever deleting its lock sidecar."""
