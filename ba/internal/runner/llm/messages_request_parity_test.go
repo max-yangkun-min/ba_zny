@@ -25,10 +25,11 @@ func TestRequestParityArguments(t *testing.T) {
 			want string
 		}{
 			{"object", map[string]any{"path": "文档<&>", "count": float64(2)}, "object"},
+			{"array", []any{}, "{}"}, {"number", float64(42), "{}"}, {"boolean", true, "{}"},
 			{"missing", nil, "{}"}, {"empty", "", "{}"}, {"partial", `{"path":`, "partial"},
 			{"valid", ` { "path": "a" } `, ` { "path": "a" } `}, {"valid_scalar", "null", "null"},
 		} {
-			if shape == "typed" && (tc.name == "object" || tc.name == "missing") {
+			if shape == "typed" && (tc.name == "object" || tc.name == "missing" || tc.name == "array" || tc.name == "number" || tc.name == "boolean") {
 				continue
 			}
 			t.Run(shape+"/"+tc.name, func(t *testing.T) {

@@ -218,6 +218,8 @@ func normalizeToolArguments(value any) (any, error) {
 			})
 			return string(encoded), nil
 		}
+	default:
+		return "{}", nil
 	}
 	return value, nil
 }

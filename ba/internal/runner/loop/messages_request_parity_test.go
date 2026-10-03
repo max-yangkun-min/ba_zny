@@ -25,7 +25,7 @@ func TestRequestNormalizationStrictProviderBoundary(t *testing.T) {
 		"valid_control", "user_content_missing", "user_content_null",
 		"assistant_content_missing", "assistant_content_null", "tool_content_missing", "tool_content_null",
 		"arguments_dict", "arguments_empty", "arguments_missing", "arguments_null", "arguments_malformed",
-		"display_name", "type_missing",
+		"display_name", "type_missing", "arguments_array", "arguments_number", "arguments_boolean",
 	} {
 		t.Run(name, func(t *testing.T) {
 			function := map[string]any{"name": "Read", "arguments": `{"path":"notes.txt"}`}
@@ -46,6 +46,12 @@ func TestRequestNormalizationStrictProviderBoundary(t *testing.T) {
 				delete(tool, "content")
 			case "tool_content_null":
 				tool["content"] = nil
+			case "arguments_array":
+				function["arguments"] = []any{}
+			case "arguments_number":
+				function["arguments"] = float64(42)
+			case "arguments_boolean":
+				function["arguments"] = true
 			case "arguments_dict":
 				function["arguments"] = map[string]any{"path": "中文<&>.txt", "nested": map[string]any{"n": 1}}
 			case "arguments_empty":
@@ -96,7 +102,7 @@ func TestRequestNormalizationStrictProviderBoundary(t *testing.T) {
 				if !reflect.DeepEqual(parsed, map[string]any{"path": "中文<&>.txt", "nested": map[string]any{"n": float64(1)}}) {
 					t.Fatalf("object arguments changed: %s", arguments)
 				}
-			case "arguments_empty", "arguments_missing", "arguments_null":
+			case "arguments_empty", "arguments_missing", "arguments_null", "arguments_array", "arguments_number", "arguments_boolean":
 				if !reflect.DeepEqual(parsed, map[string]any{}) {
 					t.Fatalf("empty arguments = %s; want {}", arguments)
 				}
