@@ -135,7 +135,7 @@ def test_daemon_call_file_transfer_preserves_payload_and_uses_bound_generation()
     client, registry = client_for()
     content = base64.b64encode(b"x" * (256 * 1024)).decode("ascii")
     stages = (
-        ("read_file_chunk", {"path": r"C:\work\报告.csv", "offset": 0, "max_bytes": 256 * 1024}),
+        ("read_file_chunk", {"path": r"C:\work\报告.csv", "offset": 0, "length": 256 * 1024}),
         ("begin_file_write", {"path": r"C:\work\报告.csv", "root": r"C:\work", "agent_access": False,
                               "size": 256 * 1024, "sha256": "a" * 64}),
         ("write_file_chunk", {"write_id": "opaque-id", "offset": 0, "content_base64": content}),
@@ -162,3 +162,24 @@ def test_daemon_call_file_transfer_rejects_cross_session_scope() -> None:
         })
         assert response.status_code == 403
     assert registry.calls == []
+
+
+def test_pdf_chunk_call_preserves_ownership_and_runtime_generation() -> None:
+    client, registry = client_for()
+    response = client.post("/internal/daemon/call", json={
+        "session_id": "session-1", "user_id": "alice", "method": "read_file_chunk",
+        "params": {"path": r"C:\Users\alice\large.pdf", "offset": 0, "length": 262144, "agent_access": True},
+    })
+    assert response.status_code == 200
+    params = registry.calls[0][2]
+    assert params["runtime_session_id"] == "session-1"
+    assert params["runtime_generation"] == 7
+    assert params["path"] == r"C:\Users\alice\large.pdf"
+    for user, device in (("bob", "device-1"), ("alice", "other-device")):
+        client, registry = client_for(daemon_id=device)
+        denied = client.post("/internal/daemon/call", json={
+            "session_id": "session-1", "user_id": user, "method": "read_file_chunk",
+            "params": {"path": "/private/file.pdf", "offset": 0, "length": 262144, "agent_access": True},
+        })
+        assert denied.status_code == 404
+        assert registry.calls == []

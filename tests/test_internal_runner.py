@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 from pathlib import Path
 import json
@@ -671,6 +672,7 @@ def test_convert_rich_file_accepts_binary_body(monkeypatch, tmp_path) -> None:
         "Authorization": f"Bearer {key}", "Content-Type": "application/pdf",
         "X-Runner-Session-ID": "s1", "X-Runner-User-ID": "alice",
         "X-Runner-Pages": "1",
+        "X-Runner-Content-SHA256": hashlib.sha256(b"%PDF-sample").hexdigest(),
     })
     assert response.status_code == 200
     assert response.json()["content"] == "pdf text"
