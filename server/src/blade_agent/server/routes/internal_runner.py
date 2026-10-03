@@ -654,7 +654,7 @@ async def get_execution_binding(
         from blade_agent.host.sandbox._daemon_client import SandboxDaemonError
         try:
             runtime = await asyncio.to_thread(engine._execution_runtime.runtime_for_session, lookup.session_id)
-            current = await runtime.sandbox.provider.read_runner_binding()
+            current = await runtime.sandbox.provider.read_runner_binding(admitted=True)
         except (OSError, TimeoutError, SandboxDaemonError) as error:
             raise HTTPException(503, "沙盒执行环境暂不可用") from error
         return {"runtime_type": kind, "sandbox_address": current.sandbox_address, "container_id": current.container_id}

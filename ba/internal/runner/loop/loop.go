@@ -294,6 +294,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		}
 	}
 	stopRenew := func() {}
+	var observedStop *runner.PendingCommand // Read only after stopRenew joins WatchStop.
 	runCancelled := func() bool { return ctx.Err() != nil }
 	afterSnapshotOutcome := func(outcome sessions.RunOutcome) sessions.RunOutcome {
 		if runCancelled() && !outcome.CompactionRun {
@@ -304,17 +305,21 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 	}
 	endOwned := func(endCtx context.Context, owned *runner.RunHandle, outcome sessions.RunOutcome) error {
 		snapshotCurrent(owned)
-		outcome = afterSnapshotOutcome(outcome)
 		if state := CWDStateFromContext(ctx); state != nil {
 			cwd := state.Get()
 			outcome.WorkspaceCWD = &cwd
 		}
 		stopRenew()
+		outcome = afterSnapshotOutcome(outcome)
+		var stopErr error
+		if observedStop != nil {
+			stopErr = owned.RecordObservedStop(endCtx, *observedStop)
+		}
 		err := owned.EndWithOutcome(endCtx, outcome)
 		if err == nil {
 			runStatus = outcome.Status
 		}
-		return err
+		return errors.Join(stopErr, err)
 	}
 	var handle *runner.RunHandle
 	var headless bool
@@ -479,6 +484,11 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		if fresh.RuntimeType != spec.RuntimeType {
 			return errors.New("mismatched runtime binding")
 		}
+		// Tool environment was prepared for this exact sandbox before claim.
+		// A replacement needs a new preparation attempt before opening tools.
+		if spec.RuntimeType == "sandbox" && fresh.ContainerID != spec.ContainerID {
+			return &PreclaimError{Err: errors.New("prepared sandbox binding changed")}
+		}
 		spec.SandboxAddress, spec.ContainerID, spec.DaemonID = fresh.SandboxAddress, fresh.ContainerID, fresh.DaemonID
 		if needsTools {
 			var openErr error
@@ -560,7 +570,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 	activeHandle := handle
 	go func() {
 		defer close(watchDone)
-		activeHandle.WatchStop(watchCtx, claim.Request.RunID, compacting.Load, func() { stopRequested.Store(true); cancelWork() })
+		observedStop = activeHandle.WatchStop(watchCtx, claim.Request.RunID, compacting.Load, func() { stopRequested.Store(true); cancelWork() })
 	}()
 	runStarted := time.Now()
 	observability.RunStart(spec.Headless, resuming)
