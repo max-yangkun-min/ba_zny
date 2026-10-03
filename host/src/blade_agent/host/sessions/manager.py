@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 import time
 from uuid import uuid4
 from collections import OrderedDict
@@ -138,6 +139,8 @@ class SessionManager:
         ] = (
             OrderedDict()
         )
+        self._history_cache_lock = threading.Lock()
+        self._history_cache_generation = 0
         self._history_cache_max = 32
         # 线上历史反序列化后约占文件体积的 3.14 倍。限制文件总量至
         # 80 MB，使缓存常驻内存通常落在约 250 MB 内；单个超大历史不缓存。
@@ -165,8 +168,10 @@ class SessionManager:
 
     def set_history_writer(self, writer: HistoryWrite) -> None:
         """Bind the server-owned R2 transport before accepting session writes."""
-        self._history_writer = writer
-        self._history_cache.clear()
+        with self._history_cache_lock:
+            self._history_writer = writer
+            self._history_cache.clear()
+            self._history_cache_generation += 1
 
     def set_default_model(self, model: str) -> None:
         """Update the model used by sessions created without an explicit choice."""
@@ -798,51 +803,69 @@ class SessionManager:
         # 缓存命中要同时确认 stat 与内容：只用文件大小会漏掉同尺寸改写，只用
         # size+mtime 也会在同一时间戳粒度内漏掉（truncate、导入覆盖、原地改写）。
         # 摘要在确认命中时才计算，因此追加写入这类未命中路径不会多读文件（#2581 D）。
-        current_signature = history_stat_signature(session_file)
+        while True:
+            # Only process-local cache bookkeeping is locked; history I/O must
+            # not block other sessions, invalidation, or writer replacement.
+            with self._history_cache_lock:
+                cached = self._history_cache.get(session_id)
+                generation = self._history_cache_generation
+                writer = self._history_writer
+            current_signature = history_stat_signature(session_file)
+            if cached is not None:
+                store, cached_signature, cached_digest, _cached_size = cached
+                if (
+                    cached_signature == current_signature
+                    and history_content_digest(session_file) == cached_digest
+                ):
+                    with self._history_cache_lock:
+                        if (
+                            generation != self._history_cache_generation
+                            or self._history_cache.get(session_id) is not cached
+                        ):
+                            continue
+                        self._history_cache.move_to_end(session_id)
+                        return store
 
-        cached = self._history_cache.get(session_id)
-        if cached is not None:
-            store, cached_signature, cached_digest, _cached_size = cached
-            if (
-                cached_signature == current_signature
-                and history_content_digest(session_file) == cached_digest
-            ):
+            # 摘要和 store 自己的读取前签名都不能领先于快照；并发写入时允许多一次
+            # 未命中，不能用加载后的 stat 把陈旧内容标成新快照。
+            loaded_digest = history_content_digest(session_file)
+            store = JsonlHistoryStore(
+                self.session_root(session_id),
+                history_dir=self.history_dir(session_id),
+                session_id=session_id,
+                history_writer=writer,
+            )
+            loaded_signature = store.source_signature
+            loaded_size = (
+                int(loaded_signature.partition(":")[0])
+                if loaded_signature != "missing"
+                else 0
+            )
+            with self._history_cache_lock:
+                # Invalidation can happen during a miss too. Never republish a
+                # snapshot (or writer binding) loaded before that invalidation.
+                if generation != self._history_cache_generation:
+                    continue
+                self._history_cache[session_id] = (
+                    store, loaded_signature, loaded_digest, loaded_size
+                )
                 self._history_cache.move_to_end(session_id)
+                cached_bytes = sum(item[3] for item in self._history_cache.values())
+                while (
+                    len(self._history_cache) > self._history_cache_max
+                    or (
+                        len(self._history_cache) > 1
+                        and cached_bytes > self._history_cache_budget_bytes
+                    )
+                ):
+                    _, evicted = self._history_cache.popitem(last=False)
+                    cached_bytes -= evicted[3]
                 return store
 
-        # 摘要和 store 自己的读取前签名都不能领先于快照；并发写入时允许多一次
-        # 未命中，不能用加载后的 stat 把陈旧内容标成新快照。
-        loaded_digest = history_content_digest(session_file)
-        store = JsonlHistoryStore(
-            self.session_root(session_id),
-            history_dir=self.history_dir(session_id),
-            session_id=session_id,
-            history_writer=self._history_writer,
-        )
-        loaded_signature = store.source_signature
-        loaded_size = (
-            int(loaded_signature.partition(":")[0])
-            if loaded_signature != "missing"
-            else 0
-        )
-        self._history_cache[session_id] = (
-            store, loaded_signature, loaded_digest, loaded_size
-        )
-        self._history_cache.move_to_end(session_id)
-        cached_bytes = sum(item[3] for item in self._history_cache.values())
-        while (
-            len(self._history_cache) > self._history_cache_max
-            or (
-                len(self._history_cache) > 1
-                and cached_bytes > self._history_cache_budget_bytes
-            )
-        ):
-            _, evicted = self._history_cache.popitem(last=False)
-            cached_bytes -= evicted[3]
-        return store
-
     def invalidate_history_cache(self, session_id: str) -> None:
-        self._history_cache.pop(session_id, None)
+        with self._history_cache_lock:
+            self._history_cache.pop(session_id, None)
+            self._history_cache_generation += 1
 
     def import_history(
         self, session_id: str, history: BinaryIO, *,
