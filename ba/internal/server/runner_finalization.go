@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
@@ -16,14 +17,57 @@ import (
 
 // NewRunnerConsumer provides the server's concrete derived-state transaction.
 // History projections are read from logs; only the rebuildable search cache is
-// persisted in SQL. Nothing calls this constructor from production yet.
+// persisted in SQL. The internal runner service installs this transaction.
 func NewRunnerConsumer(db *sql.DB, workspace string, postgres bool) consumer.Consumer {
 	c := consumer.Consumer{DB: db, Workspace: workspace, Postgres: postgres}
 	c.ApplyTx = func(ctx context.Context, tx *sql.Tx, sid string, entry sessions.Entry) error {
+		if entry.Kind == "step_start" {
+			var ids []int64
+			if raw := entry.Extra["memory_hit_ids"]; len(raw) > 0 {
+				if err := json.Unmarshal(raw, &ids); err != nil {
+					return err
+				}
+			}
+			seen := map[int64]bool{}
+			for _, id := range ids {
+				if id <= 0 || seen[id] {
+					continue
+				}
+				seen[id] = true
+				if _, err := tx.ExecContext(ctx, `UPDATE memories SET hit_count=hit_count+1,last_hit_at=`+sqlBind(postgres, 1)+` WHERE id=`+sqlBind(postgres, 2), time.Now().UTC().Format(time.RFC3339Nano), id); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		if entry.Kind == "planning_summary" {
+			var message struct {
+				Content string `json:"content"`
+			}
+			if err := json.Unmarshal(entry.Message, &message); err != nil {
+				return err
+			}
+			summary := strings.TrimSpace(message.Content)
+			summary = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(summary, "<planning-summary>"), "</planning-summary>"))
+			_, err := tx.ExecContext(ctx, `UPDATE sessions SET plan_summary=`+sqlBind(postgres, 1)+` WHERE id=`+sqlBind(postgres, 2), summary, sid)
+			return err
+		}
 		if entry.Kind == "run_start" && sessions.BusinessRunStatus(entry) != "" {
 			// Match SessionIndex.update_status: a new business run invalidates
 			// the prior answer even if its own followup later fails or is empty.
-			_, err := tx.ExecContext(ctx, `UPDATE sessions SET feedback_eligible_entry_id=NULL WHERE id=`+sqlBind(postgres, 1), sid)
+			var spec struct {
+				Headless bool `json:"headless"`
+			}
+			if raw := entry.Extra["run_spec"]; len(raw) > 0 {
+				if err := json.Unmarshal(raw, &spec); err != nil {
+					return err
+				}
+			}
+			initiator := "ui"
+			if spec.Headless {
+				initiator = "sdk"
+			}
+			_, err := tx.ExecContext(ctx, `UPDATE sessions SET feedback_eligible_entry_id=NULL,initiator=COALESCE(initiator,`+sqlBind(postgres, 1)+`) WHERE id=`+sqlBind(postgres, 2), initiator, sid)
 			return err
 		}
 		if entry.Kind != "rewind_marker" && entry.Kind != "run_end" {

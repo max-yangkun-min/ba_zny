@@ -771,11 +771,61 @@ func TestChildLoopRecordsAndPairsParentCall(t *testing.T) {
 	}
 }
 
+// parallelChildBarrier holds both child model requests until the test has
+// observed them. A serialized implementation cannot pass by merely creating
+// two completed child records after one another.
+type parallelChildBarrier struct {
+	delegate Model
+	started  chan string
+	release  chan struct{}
+}
+
+func (m parallelChildBarrier) Complete(ctx context.Context, req llm.Request, onDelta func(llm.DeltaEvent)) (llm.Message, error) {
+	isChild := len(req.Messages) > 0 && strings.Contains(req.Messages[0].(map[string]any)["content"].(string), "child prompt")
+	if isChild {
+		encoded, _ := json.Marshal(req.Messages)
+		prompt := "find it"
+		if strings.Contains(string(encoded), "draft it") {
+			prompt = "draft it"
+		}
+		select {
+		case m.started <- prompt:
+		case <-ctx.Done():
+			return llm.Message{}, ctx.Err()
+		}
+		select {
+		case <-m.release:
+		case <-ctx.Done():
+			return llm.Message{}, ctx.Err()
+		}
+	}
+	return m.delegate.Complete(ctx, req, onDelta)
+}
+
 func TestParallelChildrenShareOrderedHistory(t *testing.T) {
 	engine, queue, workspace, model := childRunFixture(t, false)
 	model.parallel = true
 	claim := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "r1", Kind: "start"})
-	if err := engine.Run(context.Background(), claim); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	started := make(chan string, 2)
+	release := make(chan struct{})
+	engine.Model = parallelChildBarrier{delegate: model, started: started, release: release}
+	finished := make(chan error, 1)
+	go func() { finished <- engine.Run(ctx, claim) }()
+	seen := map[string]bool{}
+	for len(seen) < 2 {
+		select {
+		case prompt := <-started:
+			seen[prompt] = true
+		case err := <-finished:
+			t.Fatalf("run ended before both children were active: %v (started=%v)", err, seen)
+		case <-ctx.Done():
+			t.Fatalf("children did not run concurrently: %v", seen)
+		}
+	}
+	close(release)
+	if err := <-finished; err != nil {
 		t.Fatal(err)
 	}
 	entries, err := sessions.Read(filepath.Join(workspace, "s1", ".blade", "history", "session.jsonl"))
@@ -793,6 +843,67 @@ func TestParallelChildrenShareOrderedHistory(t *testing.T) {
 	}
 	if loops != 2 || ended != 2 || model.childCalls != 2 {
 		t.Fatalf("parallel children: started=%d ended=%d calls=%d", loops, ended, model.childCalls)
+	}
+}
+
+func TestAdjacentForksKeepValidChildAndInvalidArguments(t *testing.T) {
+	for _, test := range []struct{ name, arguments string }{
+		{"malformed-json", `{"prompt":]}`},
+		{"non-object", `[]`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			engine, queue, workspace, _ := childRunFixture(t, false)
+			model := &orderedParentModel{calls: []llm.ToolCall{
+				orderedToolCall("valid-child", "Agent", `{"description":"research","prompt":"find it"}`),
+				orderedToolCall("invalid-child", "Agent", test.arguments),
+			}}
+			engine.Model = model
+			claim := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "r1", Kind: "start"})
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			// The valid fork starts a goroutine before the parent rejects the
+			// next fork. Both result writes must use the same mutex; Wait only
+			// orders the later reads, not these two writes, even on a fast run.
+			if err := engine.Run(ctx, claim); err != nil {
+				t.Fatal(err)
+			}
+			entries, err := sessions.Read(filepath.Join(workspace, "s1", ".blade", "history", "session.jsonl"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			started, ended := 0, 0
+			type toolMessage struct {
+				Role       string `json:"role"`
+				ToolCallID string `json:"tool_call_id"`
+				Content    string `json:"content"`
+				IsError    bool   `json:"_error"`
+			}
+			var results []toolMessage
+			for _, entry := range entries {
+				if entry.Kind == "loop_started" {
+					started++
+				}
+				if entry.Kind == "loop_ended" {
+					ended++
+				}
+				if entry.Kind == "message" && entry.LoopName == "root" {
+					var message toolMessage
+					if err := json.Unmarshal(entry.Message, &message); err != nil {
+						t.Fatal(err)
+					}
+					if message.Role == "tool" {
+						results = append(results, message)
+					}
+				}
+			}
+			if started != 1 || ended != 1 || model.chatCalls != 3 {
+				t.Fatalf("only the valid child should execute: started=%d ended=%d model calls=%d", started, ended, model.chatCalls)
+			}
+			if len(results) != 2 || results[0].ToolCallID != "valid-child" || results[0].Content != "done" || results[0].IsError ||
+				results[1].ToolCallID != "invalid-child" || !results[1].IsError || !strings.Contains(results[1].Content, "Invalid arguments for tool 'Agent'") {
+				t.Fatalf("fork results must remain paired and ordered: %+v", results)
+			}
+		})
 	}
 }
 

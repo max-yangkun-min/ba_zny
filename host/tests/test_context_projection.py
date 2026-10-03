@@ -10,15 +10,20 @@ from typing import Any
 
 import pytest
 
+from tests._helpers.history import bind_offline_history
+from tests._helpers.replay import (
+    go_replay_baseline_binary as go_replay_baseline_binary,
+    make_context_engine, run_go_context_turn, run_go_context_test,
+)
+
 from blade_agent.core.events import Event
-from blade_agent.core.runtime.types import AgentLoopResult, ToolSpec
+from blade_agent.core.runtime.types import ToolSpec
 from blade_agent.host.llm.compat import DEFAULT_COMPAT
 from blade_agent.host.llm.messages import prepare_messages_for_request
 from blade_agent.host.instructions.reader import LocalInstructionFileSystem
 from blade_agent.host.instructions.types import InstructionDiscoveryConfig
 from blade_agent.host.network_env import NetworkEnv
-from blade_agent.host.orchestrator import ChatOrchestrator, ChatRequest, PromptBuilder
-from blade_agent.host.orchestrator.chat_hooks import ForcedCompactionContextRehydrator
+from blade_agent.host.orchestrator import PromptBuilder
 from blade_agent.host.orchestrator.open_step import open_step
 from blade_agent.host.projections import ProjectionBuilder
 from blade_agent.host.prompting.context_projector import (
@@ -57,9 +62,7 @@ from blade_agent.host.sessions.compaction import (
 from blade_agent.host.sessions.compaction.archive import Archiver
 from blade_agent.host.sessions.compaction.cut_point import find_cut_point
 from blade_agent.host.sessions.compaction.summarizer import Summarizer
-from blade_agent.host.solutions import SolutionRegistry
 from blade_agent.host.skills.registry import SkillMeta
-from blade_agent.host.tool_host import ToolRegistry
 
 
 def _value(content: str) -> ContextValue:
@@ -115,7 +118,7 @@ def test_context_lifecycle_matrix_covers_tool_result_and_refresh(
     key: str,
 ) -> None:
     """All durable Context contributors share one projector state machine."""
-    store = JsonlHistoryStore(tmp_path / name)
+    store = JsonlHistoryStore(tmp_path / name, local_writes=True)
     builder = ContextBuilder(store)
     projector = ContextProjector()
     order = {"agent-instructions": 100, "skill-catalog": 200, "runtime-context": 300}[name]
@@ -266,7 +269,7 @@ async def test_real_prompt_contributor_changes_publish_on_next_user_input(
     def context_for(assembly: AssembledPrompt) -> AssembledContext:
         return next(item for item in assembly.contexts if item.name == contributor)
 
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     context_builder = ContextBuilder(store)
     projector = ContextProjector()
     first = await open_step(
@@ -374,7 +377,7 @@ async def test_real_prompt_contributor_changes_publish_on_next_user_input(
 
 
 def test_projector_state_machine_and_context_history_shape(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     builder = ContextBuilder(store)
     projector = ContextProjector()
 
@@ -512,7 +515,7 @@ def test_context_internal_marker_is_not_sent_to_provider() -> None:
 
 
 def test_projector_queries_visible_history_once_per_projection(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     delegate = ContextBuilder(store)
 
     class CountingContextBuilder:
@@ -566,7 +569,7 @@ def test_projector_queries_visible_history_once_per_projection(tmp_path: Path) -
 
 
 def test_projector_distinguishes_same_key_with_different_kinds(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     builder = ContextBuilder(store)
     projector = ContextProjector()
 
@@ -636,7 +639,7 @@ def test_projector_distinguishes_same_key_with_different_kinds(tmp_path: Path) -
 def test_projector_rehydrates_only_from_visible_history_and_respects_branch_tip(
     tmp_path: Path,
 ) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     builder = ContextBuilder(store)
     projector = ContextProjector()
     initial = projector.project(
@@ -715,7 +718,7 @@ async def test_rewind_reprojects_current_instruction_file_from_selected_branch(
     workspace.mkdir()
     instructions = workspace / "AGENTS.md"
     instructions.write_text("authoritative version one", encoding="utf-8")
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     context_builder = ContextBuilder(store)
     projector = ContextProjector()
     prompt_builder = PromptBuilder()
@@ -831,7 +834,7 @@ async def test_rewind_reprojects_current_instruction_file_from_selected_branch(
 async def test_open_step_persists_contexts_before_direct_user_on_real_parent_chain(
     tmp_path: Path,
 ) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     builder = ContextBuilder(store)
     projector = ContextProjector()
     contexts = tuple(
@@ -917,7 +920,7 @@ async def test_open_step_persists_contexts_before_direct_user_on_real_parent_cha
         False,
     ]
 
-    continuation_store = JsonlHistoryStore(tmp_path / "continuation")
+    continuation_store = JsonlHistoryStore(tmp_path / "continuation", local_writes=True)
     continuation = await open_step(
         session_id="session-2",
         assemble=assemble,
@@ -978,11 +981,15 @@ async def test_open_step_projects_and_builds_history_off_event_loop() -> None:
     assert history_threads and history_threads[0] != event_loop_thread
 
 
+@pytest.mark.process
 @pytest.mark.asyncio
 async def test_chat_orchestrator_opens_contexts_before_user_on_real_jsonl_chain(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, go_replay_baseline_binary: Path,
 ) -> None:
+    # Keep the ordering and trace assertions through real Python Context queries
+    # and the Go writer; the removed Python decision_trace callback is not used.
+    from dataclasses import asdict
+
     registry = PromptRegistry()
     system_render_count = 0
 
@@ -997,252 +1004,59 @@ async def test_chat_orchestrator_opens_contexts_before_user_on_real_jsonl_chain(
     registry.section(name="test-system", order=100, render=render_system)
     registry.context(name="test-context", order=100, render=render_context)
     prompt_builder = PromptBuilder(registry=registry.freeze())
-    session_manager = SessionManager(
-        tmp_path / "workspace",
-        default_model="test-model",
-    )
-    session_id = "session-atomic"
-    session_manager.create_session(session_id, "intent", user_id="user-1")
-    captured: dict[str, Any] = {}
+    assembled = []
+    actual_assemble = prompt_builder.assemble_contexts
 
-    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
-        captured.update(kwargs)
-        await kwargs["system_prompt_resolver"]()
-        await kwargs["system_prompt_resolver"]()
-        kwargs["on_entry"]({"role": "assistant", "content": "done"})
-        return AgentLoopResult(output="done", turns_used=1)
+    async def capture_assembly(*args, **kwargs):
+        result = await actual_assemble(*args, **kwargs)
+        assembled.append(result)
+        return result
 
-    monkeypatch.setattr(
-        "blade_agent.host.orchestrator.chat.agent_loop",
-        fake_agent_loop,
-    )
-    orchestrator = ChatOrchestrator(
-        llm=type("LLM", (), {"default_model": "test-model"})(),
-        session_manager=session_manager,
-        tool_registry=ToolRegistry(),
-        prompt_builder=prompt_builder,
-        solution_registry=SolutionRegistry.scan_builtin(),
-    )
-
-    result = await orchestrator.chat(ChatRequest(session_id=session_id, message="hello"))
-    chain = session_manager.history_store(session_id).entries()
-
-    assert result.output == "done"
-    assert system_render_count == 2
-    assert [entry["kind"] for entry in chain] == [
-        "context",
-        "message",
-        "message",
-    ]
+    monkeypatch.setattr(prompt_builder, "assemble_contexts", capture_assembly)
+    manager = SessionManager(tmp_path / "workspace", default_model="test-model")
+    bind_offline_history(manager)
+    manager.create_session("session-atomic", "intent", user_id="user-1")
+    engine = make_context_engine(tmp_path, manager, prompt_builder=prompt_builder)
+    result = await run_go_context_turn(engine, go_replay_baseline_binary, "session-atomic", "hello", "done", monkeypatch)
+    chain = manager.history_store("session-atomic").entries()
+    # RunSpec, execution-bound system sections, and Context-atoms each render
+    # once across the new service boundary; no model-step re-render occurs.
+    assert system_render_count == 3
+    assert [entry["kind"] for entry in chain] == ["context", "message", "message"]
     assert chain[1]["parent_id"] == chain[0]["id"]
     assert chain[2]["parent_id"] == chain[1]["id"]
-    assert [message.get("_context", False) for message in captured["history"]] == [
-        True,
-        False,
+    assert chain[2]["message"]["content"] == "done"
+    # Normalized provider messages do not expose _entry_id, but content/order
+    # must still match the actual persisted Context -> direct user chain.
+    assert [message["content"] for message in result["messages"]] == [
+        "system", chain[0]["message"]["content"], "hello",
     ]
-    assert [message["_entry_id"] for message in captured["history"]] == [
-        chain[0]["id"],
-        chain[1]["id"],
-    ]
-    assert captured["decision_trace_resolver"]() == {
-        "assembly": {
-            "system_sections": [
-                {
-                    "name": "test-system",
-                    "order": 100,
-                    "status": "included",
-                    "chars": len("system"),
-                }
-            ],
-            "contexts": [
-                {
-                    "name": "test-context",
-                    "order": 100,
-                    "status": "present",
-                    "chars": len("chat baseline"),
-                    "source_kind": "test-context",
-                    "source_form": "snapshot",
-                    "source_key": "test-baseline",
-                    "error_code": None,
-                    "injection_policy": "refresh",
-                }
-            ],
-        },
-        "projection": {
-            "contexts": [
-                {
-                    "name": "test-context",
-                    "order": 100,
-                    "action": "published",
-                    "reason": "initial",
-                    "revision": chain[0]["data"]["revision"],
-                    "visible_entry_id": None,
-                    "supersedes_entry_id": None,
-                    "entry_id": chain[0]["id"],
-                }
-            ],
-            "errors": [],
-        },
-    }
+    assert len(assembled) == 1
+    trace = asdict(assembled[0].trace)
+    assert trace["system_sections"] == ({"name": "test-system", "order": 100, "status": "included", "chars": len("system")},)
+    assert trace["contexts"] == ({
+        "name": "test-context", "order": 100, "status": "present", "chars": len("chat baseline"),
+        "source_kind": "test-context", "source_form": "snapshot", "source_key": "test-baseline",
+        "error_code": None, "injection_policy": "refresh",
+    },)
+    assert chain[0]["data"]["action"] == "published"
+    assert chain[0]["data"]["reason"] == "initial"
+    assert chain[0]["data"]["contribution_name"] == "test-context"
+    assert chain[0]["data"]["order"] == 100
 
 
+@pytest.mark.process
 @pytest.mark.asyncio
-async def test_forced_rehydrator_keeps_user_turn_context_after_tool_result(
-    tmp_path: Path,
-) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
-    builder = ContextBuilder(store)
-    projector = ContextProjector()
-    initial = projector.project(
-        session_id="session-1",
-        context_builder=builder,
-        expected=_expected(Present(_value("runtime-v1"))),
-        branch_tip=None,
-    )
-    tip = _append_projection(store, initial.history_entries, None)
-    user_id = store.append(
-        {"kind": "message", "message": {"role": "user", "content": "run"}},
-        branch_tip=tip,
-    )
-    assistant_id = store.append(
-        {
-            "kind": "message",
-            "message": {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {
-                        "id": "call-1",
-                        "type": "function",
-                        "function": {"name": "Bash", "arguments": "{}"},
-                    }
-                ],
-            },
-        },
-        branch_tip=user_id,
-    )
-    tool_id = store.append(
-        {
-            "kind": "message",
-            "message": {
-                "role": "tool",
-                "tool_call_id": "call-1",
-                "content": "done",
-            },
-        },
-        branch_tip=assistant_id,
-    )
-
-    tip_ref: list[str | None] = [tool_id]
-    rehydrator = ForcedCompactionContextRehydrator(
-        session_id="session-1",
-        history_store=store,
-        context_builder=builder,
-        projector=projector,
-        current_branch_tip_ref=tip_ref,
-        assembly=_assembly(*_expected(Present(_value("runtime-v1")))),
-    )
-    output = await rehydrator.rehydrate_messages(
-        [
-            {"role": "system", "content": "system"},
-            *builder.build_llm_context(branch_tip=tool_id),
-        ]
-    )
-    chain = store.entries(branch_tip=tip_ref[0])
-    assert chain[-1]["id"] == tool_id
-    assert chain[-1]["parent_id"] == assistant_id
-    context_messages = [message for message in output.messages if message.get("_context")]
-    assert len(context_messages) == 1
-    assert "runtime-v1" in context_messages[0]["content"]
-    assert "runtime-v2" not in str(output.messages)
+async def test_forced_rehydrator_keeps_user_turn_context_after_tool_result() -> None:
+    # Same invariant now executes the owning Go projector/model-history path.
+    await run_go_context_test("^TestS1FrozenContextKeepsToolChain$/tool-tip$")
 
 
+@pytest.mark.process
 @pytest.mark.asyncio
-async def test_forced_rehydrate_rebuilds_archive_only_tip_with_context_builder(
-    tmp_path: Path,
-) -> None:
-    store = JsonlHistoryStore(tmp_path / "archive-only")
-    builder = ContextBuilder(store)
-    projector = ContextProjector()
-    initial = projector.project(
-        session_id="session-1",
-        context_builder=builder,
-        expected=_expected(Present(_value("stable context"))),
-        branch_tip=None,
-    )
-    context_id = _append_projection(store, initial.history_entries, None)
-    user_id = store.append(
-        {"kind": "message", "message": {"role": "user", "content": "request"}},
-        branch_tip=context_id,
-    )
-    assistant_id = store.append(
-        {
-            "kind": "message",
-            "message": {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {
-                        "id": "call-1",
-                        "type": "function",
-                        "function": {"name": "Read", "arguments": "{}"},
-                    }
-                ],
-            },
-        },
-        branch_tip=user_id,
-    )
-    tool_id = store.append(
-        {
-            "kind": "message",
-            "message": {
-                "role": "tool",
-                "tool_call_id": "call-1",
-                "content": "very large tool result",
-            },
-        },
-        branch_tip=assistant_id,
-    )
-    archive_id = store.append(
-        {
-            "kind": "tool_result_archive",
-            "data": {
-                "archived_tool_calls": [
-                    {
-                        "entry_id": tool_id,
-                        "tool_call_id": "call-1",
-                        "replacement_content": "[archived tool result]",
-                    }
-                ]
-            },
-        },
-        branch_tip=tool_id,
-    )
-
-    tip_ref: list[str | None] = [archive_id]
-    rehydrator = ForcedCompactionContextRehydrator(
-        session_id="session-1",
-        history_store=store,
-        context_builder=builder,
-        projector=projector,
-        current_branch_tip_ref=tip_ref,
-        assembly=_assembly(*_expected(Present(_value("stable context")))),
-    )
-    output = await rehydrator.rehydrate_messages(
-        [{"role": "system", "content": "system"}],
-    )
-
-    assert tip_ref[0] == archive_id
-    assert any(message.get("_context") for message in output.messages)
-    tool_messages = [message for message in output.messages if message.get("role") == "tool"]
-    assert tool_messages == [
-        {
-            "role": "tool",
-            "tool_call_id": "call-1",
-            "content": "[archived tool result]",
-            "_entry_id": tool_id,
-        }
-    ]
+async def test_forced_rehydrate_rebuilds_archive_only_tip_with_context_builder() -> None:
+    # Same invariant now executes the owning Go projector/model-history path.
+    await run_go_context_test("^TestS1FrozenContextKeepsToolChain$/archive-tip$")
 
 
 def test_context_messages_do_not_create_compaction_turns_or_summary_text() -> None:
@@ -1271,7 +1085,7 @@ def test_context_messages_do_not_create_compaction_turns_or_summary_text() -> No
 
 
 def test_forced_compaction_keeps_context_before_current_user(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "forced-context-order")
+    store = JsonlHistoryStore(tmp_path / "forced-context-order", local_writes=True)
     context_id = store.append(
         {
             "kind": "context",
@@ -1344,7 +1158,7 @@ class _CapturingSummarizer:
 async def test_compactor_folds_context_but_excludes_it_from_summary_input(
     tmp_path: Path,
 ) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     builder = ContextBuilder(store)
     projector = ContextProjector()
     initial = projector.project(
@@ -1451,7 +1265,7 @@ async def test_retired_identities_are_tombstoned_once_then_stay_quiet(
         RETIRED_CONTRIBUTION_NAMES,
     )
 
-    store = JsonlHistoryStore(tmp_path / "legacy")
+    store = JsonlHistoryStore(tmp_path / "legacy", local_writes=True)
     context_builder = ContextBuilder(store)
     projector = ContextProjector()
 
@@ -1506,7 +1320,7 @@ async def test_legacy_workspace_snapshot_is_preserved_when_discovery_fails(
     tmp_path: Path,
 ) -> None:
     """升级首轮扫描失败时保留旧快照，不能丢掉其中的工作区说明。"""
-    store = JsonlHistoryStore(tmp_path / "legacy-project")
+    store = JsonlHistoryStore(tmp_path / "legacy-project", local_writes=True)
     tip = store.append(
         {
             "kind": "context",
@@ -1585,7 +1399,7 @@ async def test_successful_workspace_scan_retires_legacy_mixed_snapshot(
         "form": "instructions",
         "key": "workspace",
     }
-    store = JsonlHistoryStore(tmp_path / "legacy-workspace")
+    store = JsonlHistoryStore(tmp_path / "legacy-workspace", local_writes=True)
     tip = store.append(
         {
             "kind": "context",
@@ -1694,7 +1508,7 @@ async def test_retired_identities_produce_nothing_for_new_sessions(
         RETIRED_CONTRIBUTION_NAMES,
     )
 
-    store = JsonlHistoryStore(tmp_path / "fresh")
+    store = JsonlHistoryStore(tmp_path / "fresh", local_writes=True)
     projector = ContextProjector()
     projection = projector.project(
         session_id="fresh-session",

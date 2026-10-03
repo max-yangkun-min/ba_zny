@@ -43,7 +43,7 @@ func (b *ProjectionBuilder) OnRecordWithError(entry map[string]any, sessionID ..
 
 func isRecordUIEvent(name string) bool {
 	switch name {
-	case "task:updated", "workflow:run:start", "workflow:run:end", "bg:tasks_completed":
+	case "task:updated", "workflow:run:start", "workflow:run:end", "bg:tasks_completed", "artifact:created":
 		return true
 	}
 	return false
@@ -64,6 +64,18 @@ func EventsFromRecord(entry map[string]any) []Event {
 		return Event{Type: name, Payload: payload, Timestamp: at}
 	}
 	switch kind {
+	case "tool_bridge":
+		data := mapValue(entry["data"])
+		bridge := mapValue(data["bridge"])
+		deliveryID, _ := entry["id"].(string)
+		action, _ := bridge["action"].(string)
+		if deliveryID == "" || action == "" {
+			return nil
+		}
+		return []Event{event("loop:tool_bridge", map[string]any{
+			"loop_name": loop, "delivery_id": deliveryID,
+			"tool_call_id": data["tool_call_id"], "bridge": bridge,
+		})}
 	case "loop_started":
 		spec := mapValue(entry["loop_spec"])
 		if loop == "root" || spec == nil || asString(spec["child_run_id"]) == "" {
@@ -115,6 +127,30 @@ func EventsFromRecord(entry map[string]any) []Event {
 		return []Event{event(name, payload)}
 	case "message":
 		message := mapValue(entry["message"])
+		if message["role"] == "tool" && message["_error"] != true && message["_workspace_changed"] == true {
+			name := asString(message["name"])
+			payload := map[string]any{
+				"loop_name": loop, "tool_call_id": message["tool_call_id"],
+				"tool_name": name, "function": map[string]any{"name": name}, "durable": true,
+			}
+			if paths := anySlice(message["_changed_paths"]); len(paths) > 0 {
+				payload["paths"] = paths
+			}
+			// The runner adds this receipt only after the server confirms the
+			// permanent CD. Ordinary file mutations only refresh the tree.
+			if id := asString(message["_workspace_change_entry_id"]); id != "" {
+				if change := mapValue(message["_workspace_change"]); change != nil {
+					payload["workspace_change"], payload["entry_id"] = change, id
+				}
+			}
+			events := []Event{event("workspace:changed", payload)}
+			if artifact := mapValue(message["_artifact"]); artifact != nil {
+				artifact = cloneObject(artifact)
+				artifact["loop_name"], artifact["durable"] = loop, true
+				events = append(events, event("artifact:created", artifact))
+			}
+			return events
+		}
 		if asString(message["_start_reason"]) != "background-completion" {
 			return nil
 		}
@@ -198,6 +234,9 @@ func EventsFromRecord(entry map[string]any) []Event {
 		base["entry"] = entry
 		return []Event{event("context:entry", base)}
 	case "workspace_change":
+		if entry["requires_confirmation"] == true {
+			return nil
+		}
 		base["workspace_change"], base["entry_id"], base["durable"] = entry["data"], entry["id"], true
 		return []Event{event("workspace:changed", base)}
 	case "planning_enter", "planning_exit", "mode_change":

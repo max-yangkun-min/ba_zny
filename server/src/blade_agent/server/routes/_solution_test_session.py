@@ -44,34 +44,14 @@ def reset_solution_test_state(
     复制 ``skill_data/``;SOLUTION test 由本端点后续的
     ``copy_solution_name_to_test_session`` + ``resync_test_session_solution`` 负责。
     """
-    import shutil
-
-    from blade_agent.host.sessions import SessionStatus
-
     session = engine.get_session(session_id)
     if session is None:
         return False
 
-    history_dir = engine._session_manager.history_dir(session_id)
-    skills_dir = engine._session_manager.sandbox_skill_root(session_id)
-
-    if history_dir.exists():
-        shutil.rmtree(history_dir)
-    history_dir.mkdir(parents=True, exist_ok=True)
-
+    engine._session_manager.reset_history(session_id, clear_skills=clear_skills)
     if clear_skills:
-        if skills_dir.exists():
-            shutil.rmtree(skills_dir)
-        skills_dir.mkdir(parents=True, exist_ok=True)
-
-    config = engine._session_manager.get_session_config(session_id)
-    history = engine._session_manager.history_store(session_id)
-    history.create_header(
-        session_id=session_id,
-        model=config.model,
-        intent=session.intent,
-    )
-    engine._session_manager.index.update_status(session_id, SessionStatus.CREATED)
+        skills_dir = engine._session_manager.sandbox_skill_root(session_id)
+        engine.skill_registry.invalidate_session_skills(skills_dir)
     return True
 
 

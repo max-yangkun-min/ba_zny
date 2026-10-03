@@ -92,6 +92,12 @@ func (e *compactionEvent) finishError(err error, reason string, persisted bool) 
 // normal. A manual skip is recorded as a failed compaction for live/history
 // parity with the existing manual action.
 func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, spec serverapi.RunSpec, credential serverapi.Credential, model Model, writer Writer, queue runner.Redis) (newTip string, runErr error) {
+	identity := llm.CallIdentityFromContext(ctx)
+	identity.CallRole = "compaction"
+	if identity.SessionID == "" {
+		identity.SessionID, identity.UserID = sessionID, spec.UserID
+	}
+	ctx = llm.WithCallIdentity(ctx, identity)
 	id := newID()
 	started := time.Now()
 	startedAt := started.UTC().Format(time.RFC3339Nano)
@@ -127,6 +133,9 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 		events.finishError(runErr, reason, failedPersisted)
 
 	}()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if spec.CompactionRatio <= 0 || spec.CompactionRatio >= 1 {
 		return "", ErrSkipped
 	}
@@ -141,9 +150,11 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 	if planningActive(active) {
 		return "", ErrSkipped
 	}
-	active = sessions.VisibleContextEntries(active)
+	// Folding moves a summary before its retained suffix. Keep active in log
+	// order so rewrites still invalidate earlier provider usage baselines.
+	visible := sessions.VisibleContextEntries(active)
 	archivedReplacements := make(map[string]string)
-	for _, entry := range active {
+	for _, entry := range visible {
 		if entry.Kind != "tool_result_archive" {
 			continue
 		}
@@ -158,7 +169,7 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 		}
 	}
 	conversation := make([]item, 0)
-	for _, entry := range active {
+	for _, entry := range visible {
 		if entry.Kind != "message" && entry.Kind != "context" && entry.Kind != "compaction" {
 			continue
 		}
@@ -267,7 +278,7 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 			return "", stateErr
 		}
 		failureReason = fmt.Sprintf("摘要生成失败（第 %d 次），稍后会自动重试", failures)
-		slog.Warn("compaction summary failed", "session_id", sessionID, "compaction_id", id, "failures", failures, "error", cause)
+		slog.Warn("compaction summary failed", "session_id", sessionID, "compaction_id", id, "failures", failures, "error_type", fmt.Sprintf("%T", cause))
 		if failures >= 3 && trigger == "forced_retry" {
 			tip, fallbackErr := commitTruncationFallback(ctx, branchTip, id, trigger, startedAt, started,
 				before, startID, endID, failures, spec.Provider.SupportsVision, archive, writer, statePath)
@@ -285,10 +296,14 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 	if err != nil {
 		return "", err
 	}
+	headers := make(map[string]string, len(credential.LLMHeaders)+3)
+	for key, value := range credential.LLMHeaders {
+		headers[key] = value
+	}
 	for attempts := 0; attempts < 3; attempts++ {
-		answer, err := model.Complete(ctx, llm.Request{URL: credential.LLMAPIBase, APIKey: credential.LLMAPIKey,
-			Model: spec.Provider.Model, Messages: summaryMessages, Headers: credential.LLMHeaders, ExtraBody: credential.LLMExtraBody,
-			ThinkingParams: spec.Provider.ThinkingParams}, nil)
+		answer, err := model.Complete(ctx, spec.Provider.Request(llm.Request{
+			URL: credential.LLMAPIBase, APIKey: credential.LLMAPIKey,
+			Messages: summaryMessages, Headers: headers, ExtraBody: credential.LLMExtraBody}), nil)
 		if err != nil {
 			return summaryFailed(err)
 		}
@@ -343,7 +358,13 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 	message, _ := json.Marshal(map[string]any{"role": "user", "content": content})
 	record := sessions.Entry{Kind: "compaction", ID: "compact-" + id, ParentID: branchTip,
 		LoopName: "root", Message: message, Extra: map[string]json.RawMessage{"data": data}}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if err := archive.commit(); err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	if err := resetFailureCount(statePath); err != nil {
@@ -359,7 +380,15 @@ func Run(ctx context.Context, workspace, sessionID, branchTip, trigger string, s
 
 func commitInlineArchive(ctx context.Context, branchTip, id, trigger, startedAt string,
 	started time.Time, before, after int, archive *archivePlan, writer Writer, statePath string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		archive.discard()
+		return "", err
+	}
 	if err := archive.commit(); err != nil {
+		archive.discard()
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
 		archive.discard()
 		return "", err
 	}

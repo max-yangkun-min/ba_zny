@@ -291,12 +291,18 @@ func TestProjectionBuilderProjectsContextEntryLiveAndHistory(t *testing.T) {
 	if turn.Kind != KindContext || turn.Role != RoleSystem || turn.ContextAction == nil || *turn.ContextAction != ContextPublished || turn.ContextContent != "诊断内容" {
 		t.Fatalf("unexpected live context projection=%#v", turn)
 	}
+	if turn.DurationMS == nil || *turn.DurationMS != 0 {
+		t.Fatalf("context duration must match Python zero, got %v", turn.DurationMS)
+	}
 	if len(turn.Sources) != 1 || turn.Sources[0] != "safe" {
 		t.Fatalf("sources not copied=%#v", turn.Sources)
 	}
 	history, err := NewBuilder(BuilderOptions{}).FromHistory([]map[string]any{entry})
 	if err != nil || len(history) != 1 {
 		t.Fatalf("history context=%#v err=%v", history, err)
+	}
+	if history[0].DurationMS == nil || *history[0].DurationMS != 0 {
+		t.Fatal("history context duration is not zero")
 	}
 	if history[0].Kind != KindContext || history[0].TurnID != "ctx-1" || history[0].ContextName == nil || *history[0].ContextName != "工作目录" {
 		t.Fatalf("unexpected history context=%#v", history[0])

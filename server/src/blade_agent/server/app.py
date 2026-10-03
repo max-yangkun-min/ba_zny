@@ -199,30 +199,13 @@ APP_DEV_PORT_RECONCILE_INTERVAL_SECONDS = 60.0
 PAT_ENSURE_INTERVAL_SECONDS = 3600.0
 
 
-def _active_chat_session_ids(engine: Any) -> set[str]:
-    active = {
-        session_id
-        for session_id, task in get_background_sessions().items()
-        if not task.done()
-    }
-    active.update(
-        session_id
-        for session_id, task in engine.chat_orchestrator.running_tasks.items()
-        if not task.done()
-    )
-    return active
-
-
 async def _shutdown_active_chats(engine: Any) -> None:
-    """Settle chats before the app closes the stores they need for cleanup."""
-    background_tasks = {
-        task for task in get_background_sessions().values() if not task.done()
-    }
-    for task in background_tasks:
+    """Detach process-local observers. Interactive runs are owned by the runner."""
+    tasks = {task for task in get_background_sessions().values() if not task.done()}
+    for task in tasks:
         task.cancel()
-    await engine.chat_orchestrator.stop_all_and_wait()
-    if background_tasks:
-        await asyncio.gather(*background_tasks, return_exceptions=True)
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def _resolve_repo_root() -> Path:
@@ -470,9 +453,30 @@ async def _run_startup_operations_analytics_session_cleanup() -> None:
             for info in manager.index.list_all()
             if info.is_headless and info.id.startswith("ops-analytics-")
         ]
+        from .operations_analytics_runner import cleanup_analytics_session
+        from .runner_lifecycle import get_owned_run_settlements
+        import sqlalchemy as sa
+
+        def cleanup_ready(session_id: str) -> bool:
+            with engine.runner.db.connect() as conn:
+                rows = conn.execute(sa.text(
+                    "SELECT run_id,state FROM session_run_waiters WHERE session_id=:sid"
+                ), {"sid": session_id}).all()
+            # Settled already proves either a durable terminal or definitive
+            # no-delivery. The latter correctly has no run terminal to reread.
+            # The Go deletion writer still excludes any active execution.
+            return all(state == "settled" for _run_id, state in rows)
+
+        owned = get_owned_run_settlements(engine.runner)
         for info in stale:
             try:
-                await engine.delete_session_async(info.id)
+                # The winner owns any in-process cleanup. Surviving metadata
+                # discovers a crash after its SQL commit, never an active run.
+                if any(ticket.session_id == info.id for ticket in owned.tasks):
+                    continue
+                if not await asyncio.to_thread(cleanup_ready, info.id):
+                    continue
+                await cleanup_analytics_session(engine, info.id)
             except Exception:  # noqa: BLE001 — one stale row must not block startup
                 logger.warning(
                     "startup operations analytics session cleanup failed: %s",
@@ -804,17 +808,13 @@ def create_app(
         except Exception:
             logger.warning("startup PAT ensure failed (non-fatal)", exc_info=True)
         mark_lifespan_stage("pat_ensure")
-        route_store = get_session_service_route_store()
-        if route_store is not None:
-            interrupted = route_store.interrupt_stale_local_chats(
-                service_url=current_service_url_from_env(),
-                active_session_ids=_active_chat_session_ids(engine),
-            )
-            logger.info(
-                "startup stale chat recovery finished: interrupted=%d",
-                interrupted,
-            )
-        mark_lifespan_stage("stale_chat_recovery")
+        from .deps import get_runner_adapter, get_runner_redis
+        from .runner_lifecycle import RunnerLifecycle
+        # Redis is mandatory for the atomic switch. No Python fallback exists.
+        get_runner_redis()
+        runner_lifecycle = RunnerLifecycle(get_runner_adapter())
+        await runner_lifecycle.prepare()
+        mark_lifespan_stage("runner_recovery")
         # 队列恢复：保留等待消息与暂停状态，不自动续跑。重启前无法确认是否已被
         # 智能体接收的补充条目退回等待，由用户决定是否继续。
         try:
@@ -928,14 +928,24 @@ def create_app(
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
 
+        runner_lifecycle.start()
         try:
             yield
         finally:
+            # Stop producers before draining owners, while runner maintenance
+            # and transports can still stop runs and publish terminal records.
+            scheduler.stop()
+            operations_analytics_scheduler.stop()
+            await _cancel_and_await(scheduler_task)
+            await _cancel_and_await(operations_analytics_task)
             # Prevent startup recovery from registering a new chat while the
             # ordinary chat registry is being drained.
             await _cancel_and_await(startup_agent_board_recovery_task)
             await _cancel_and_await(startup_operations_analytics_session_cleanup_task)
             await _shutdown_active_chats(engine)
+            await scheduler.shutdown()
+            await operations_analytics_scheduler.shutdown()
+            await runner_lifecycle.close()
             await _cancel_and_await(startup_search_reconciliation_task)
             await search_index_runtime.stop()
             await _cancel_and_await(event_loop_lag_task)
@@ -959,13 +969,13 @@ def create_app(
                 get_computer_transfer_store().discard_all()
             except (AssertionError, Exception):  # noqa: BLE001
                 pass
-            await scheduler.shutdown()
-            await _cancel_and_await(scheduler_task)
-            await operations_analytics_scheduler.shutdown()
-            await _cancel_and_await(operations_analytics_task)
             if trends_rollup_task is not None:
                 await _cancel_and_await(trends_rollup_task)
             await _cancel_and_await(flush_task)
+            from .socketio_handlers import close_runner_log_subscriptions
+            await close_runner_log_subscriptions()
+            await get_runner_adapter().client.close()
+            await get_runner_redis().aclose()
             await close_license_client()
             await close_auth()
             engine._network_monitor.stop()
@@ -1137,6 +1147,10 @@ def create_app(
     app.include_router(internal_auth.router)
     app.include_router(internal_daemon_call.router)
     app.include_router(internal_runner.router)
+    from .runner_maintenance import router as runner_maintenance_router
+    app.include_router(runner_maintenance_router)
+    from .runner_finalization import create_finalization_router
+    app.include_router(create_finalization_router())
     app.include_router(auth.router, prefix="/api/auth")
     app.include_router(extension_auth.router)
     app.include_router(sdk_auth.router)

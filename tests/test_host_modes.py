@@ -4,7 +4,7 @@ from blade_agent.host.sessions import JsonlHistoryStore, ModeId, ModeManager
 
 
 def test_mode_manager_infers_planning_and_executing(tmp_path):
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     manager = ModeManager()
 
     assert manager.get_mode(store) == "executing"
@@ -17,7 +17,7 @@ def test_mode_manager_infers_planning_and_executing(tmp_path):
 
 
 def test_mode_manager_prefers_latest_mode_change_in_mixed_history(tmp_path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     manager = ModeManager()
 
     store.append({"kind": "planning_enter"})

@@ -32,7 +32,9 @@ import (
 )
 
 type Server interface {
+	SnapshotSkillFiles(context.Context, serverapi.Lookup, *string) error
 	GetRunSpec(context.Context, serverapi.Lookup) (serverapi.RunSpec, error)
+	GetExecutionBinding(context.Context, serverapi.Lookup) (serverapi.ExecutionBinding, error)
 	GetCredential(context.Context, serverapi.Lookup) (serverapi.Credential, error)
 	ResolveToolEnv(context.Context, serverapi.Lookup) (map[string]string, error)
 	RenderSystemSections(context.Context, serverapi.Lookup, serverapi.RunSpec) (string, error)
@@ -67,8 +69,16 @@ type ToolFactory func(context.Context, serverapi.RunSpec, serverapi.Credential, 
 type cwdStateKey struct{}
 
 type CWDState struct {
-	mu    sync.RWMutex
-	value string
+	mu            sync.RWMutex
+	value         string
+	workspaceRoot string
+}
+
+func NewCWDState(cwd, workspaceRoot string) *CWDState {
+	if workspaceRoot == "" {
+		workspaceRoot = cwd
+	}
+	return &CWDState{value: cwd, workspaceRoot: workspaceRoot}
 }
 
 func (s *CWDState) Get() string {
@@ -80,6 +90,20 @@ func (s *CWDState) Get() string {
 func (s *CWDState) Set(value string) {
 	s.mu.Lock()
 	s.value = value
+	s.mu.Unlock()
+}
+
+// Paths snapshots both values together. An ordinary cwd refresh never widens
+// the workspace boundary; only a confirmed permanent CD can select a new root.
+func (s *CWDState) Paths() (cwd, workspaceRoot string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.value, s.workspaceRoot
+}
+
+func (s *CWDState) CommitWorkspace(value string) {
+	s.mu.Lock()
+	s.value, s.workspaceRoot = value, value
 	s.mu.Unlock()
 }
 
@@ -140,7 +164,7 @@ var errWorkspaceCommit = errors.New("workspace change confirmation failed")
 // post-hook result has no records, and in-memory state is applied only after
 // the durable records and workspace confirmation succeed.
 func commitToolRecords(ctx context.Context, handle *runner.RunHandle, tool Tool, server Server,
-	lookup serverapi.Lookup, loopName, branchTip string, result ToolResult) (string, error) {
+	lookup serverapi.Lookup, loopName, branchTip string, result *ToolResult) (string, error) {
 	committedWorkspace := false
 	for _, record := range result.AppendRecords {
 		if record.ID == "" {
@@ -153,6 +177,14 @@ func commitToolRecords(ctx context.Context, handle *runner.RunHandle, tool Tool,
 		if record.LoopName == "" {
 			record.LoopName = loopName
 		}
+		if record.Kind == "workspace_change" {
+			if record.Extra == nil {
+				record.Extra = make(map[string]json.RawMessage)
+			}
+			// This is the server's durable input to the commit request. Only
+			// the later successful tool result may announce a selected workspace.
+			record.Extra["requires_confirmation"] = json.RawMessage(`true`)
+		}
 		written, err := handle.Append(ctx, record)
 		if err != nil {
 			return branchTip, err
@@ -164,11 +196,21 @@ func commitToolRecords(ctx context.Context, handle *runner.RunHandle, tool Tool,
 			if err := server.CommitWorkspaceChange(ctx, lookup, written.ID); err != nil {
 				return branchTip, fmt.Errorf("%w: %v", errWorkspaceCommit, err)
 			}
+			var change map[string]any
+			if err := json.Unmarshal(written.Extra["data"], &change); err != nil {
+				return branchTip, fmt.Errorf("%w: invalid workspace record", errWorkspaceCommit)
+			}
+			if result.Metadata == nil {
+				result.Metadata = make(map[string]any)
+			}
+			result.Metadata["workspace_changed"] = true
+			result.Metadata["workspace_change"] = change
+			result.Metadata["workspace_change_entry_id"] = written.ID
 			committedWorkspace = true
 		}
 	}
 	if applier, ok := tool.(interface{ ApplyCommitted(ToolResult) }); ok && committedWorkspace {
-		applier.ApplyCommitted(result)
+		applier.ApplyCommitted(*result)
 	}
 	return branchTip, nil
 }
@@ -205,7 +247,21 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 	runStatus := "interrupted"
 	ctx, finishTrace := e.Tracing.Start(ctx, "chat.start", "chat.end", claim.Request.SessionID, claim.Request.RunID, nil)
 	defer func() { finishTrace(map[string]any{"status": runStatus}) }()
-	lookup := serverapi.Lookup{SessionID: claim.Request.SessionID, UserID: claim.Request.UserID}
+	lookup := serverapi.Lookup{SessionID: claim.Request.SessionID, UserID: claim.Request.UserID, Resume: claim.Request.Kind == "resume"}
+	var secrets serviceauth.RuntimeSecrets
+	if claim.Request.RuntimeEnv != "" {
+		var err error
+		secrets, err = serviceauth.DecryptRuntimeSecrets(e.ServiceKey, lookup.SessionID, claim.Request.RunID, claim.Request.RuntimeEnv)
+		if err != nil {
+			return &PermanentError{Err: err}
+		}
+	}
+	lookup.RegistryToken = secrets.RegistryToken
+	ctx = serverapi.WithRegistryToken(ctx, lookup.SessionID, secrets.RegistryToken)
+	if secrets.RuntimeEnv == nil {
+		secrets.RuntimeEnv = map[string]string{}
+	}
+	runtimeEnv := secrets.RuntimeEnv
 	if claim.Request.Input != nil {
 		encoded, err := json.Marshal(claim.Request.Input)
 		if err != nil {
@@ -213,13 +269,64 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		}
 		lookup.Input = encoded
 	}
+	var checkpointsEnabled bool
+	snapshotFiles := func(tip string) {
+		if !checkpointsEnabled {
+			return
+		}
+		var key *string
+		if tip != "" {
+			key = &tip
+		}
+		// A cancelled model/tool must still capture its final files. Do not
+		// detach a timed-out copy while releasing the owning history lock.
+		if err := e.Server.SnapshotSkillFiles(context.WithoutCancel(ctx), lookup, key); err != nil && e.Logger != nil {
+			e.Logger.Warn("skill file snapshot failed", "session_id", lookup.SessionID, "error_type", fmt.Sprintf("%T", err))
+		}
+	}
+	snapshotCurrent := func(owned *runner.RunHandle) {
+		if !checkpointsEnabled || owned == nil {
+			return
+		}
+		entries, err := owned.Entries()
+		if err == nil {
+			snapshotFiles(sessions.HistoryFromEntries(entries).ActiveBranch)
+		}
+	}
+	stopRenew := func() {}
+	var observedStop *runner.PendingCommand // Read only after stopRenew joins WatchStop.
+	runCancelled := func() bool { return ctx.Err() != nil }
+	afterSnapshotOutcome := func(outcome sessions.RunOutcome) sessions.RunOutcome {
+		if runCancelled() && !outcome.CompactionRun {
+			outcome.Status, outcome.FinishReason = "interrupted", "user_stop"
+			outcome.StructuredResult, outcome.PauseToolData = nil, nil
+		}
+		return outcome
+	}
+	endOwned := func(endCtx context.Context, owned *runner.RunHandle, outcome sessions.RunOutcome) error {
+		snapshotCurrent(owned)
+		if state := CWDStateFromContext(ctx); state != nil {
+			cwd := state.Get()
+			outcome.WorkspaceCWD = &cwd
+		}
+		stopRenew()
+		outcome = afterSnapshotOutcome(outcome)
+		var stopErr error
+		if observedStop != nil {
+			stopErr = owned.RecordObservedStop(endCtx, *observedStop)
+		}
+		err := owned.EndWithOutcome(endCtx, outcome)
+		if err == nil {
+			runStatus = outcome.Status
+		}
+		return errors.Join(stopErr, err)
+	}
 	var handle *runner.RunHandle
 	var headless bool
 	var outputSchema json.RawMessage
 	started := false
-	stopRenew := func() {}
 	defer func() {
-		stopRenew()
+		defer func() { stopRenew() }()
 		if recovered := recover(); recovered != nil {
 			runErr = fmt.Errorf("run panic: %v", recovered)
 		}
@@ -231,7 +338,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			// The error belongs to this session. Keep the process and other runs alive.
 			endCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			outcome := sessions.RunOutcome{Status: "interrupted", FinishReason: "runner_error"}
+			outcome := sessions.RunOutcome{Status: runStatus, FinishReason: "runner_error", Error: llm.SafeProviderErrorMessage(runErr)}
 			// A manual compaction run must not change the session's business status.
 			outcome.CompactionRun = claim.Request.Input != nil && claim.Request.Input.StartReason == "manual-compaction"
 			if headless {
@@ -239,7 +346,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 				outcome.StructuredResult = headlessExceptionResult(runErr, outputSchema)
 				runStatus = "failed"
 			}
-			if endErr := handle.EndWithOutcome(endCtx, outcome); endErr != nil {
+			if endErr := endOwned(endCtx, handle, outcome); endErr != nil {
 				runErr = errors.Join(runErr, endErr)
 			}
 		}
@@ -273,8 +380,14 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		}
 		spec.Raw = frozen
 		spec.BranchTip = boundary.BranchTip
+		if spec.WorkspaceRoot == "" {
+			spec.WorkspaceRoot = spec.CWD
+		}
 		if boundary.CWD != "" {
 			spec.CWD = boundary.CWD
+		}
+		if boundary.WorkspaceRoot != "" {
+			spec.WorkspaceRoot = boundary.WorkspaceRoot
 		}
 		// Keep all input options from this run, including channel identity and
 		// continuation reason. The original message is already in history.
@@ -288,11 +401,12 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		if err != nil {
 			return err
 		}
+		ctx = serverapi.WithMCPToolSnapshot(ctx, lookup.SessionID, spec.MCPToolSnapshot)
 		fresh, err := e.Server.GetRunSpec(ctx, lookup)
 		if err != nil {
 			return err
 		}
-		if fresh.SessionID != spec.SessionID || fresh.UserID != spec.UserID {
+		if fresh.SessionID != spec.SessionID || fresh.UserID != spec.UserID || fresh.RuntimeType != spec.RuntimeType {
 			return errors.New("mismatched runtime binding")
 		}
 		spec.BgHostRoot, spec.BgContainerRoot = fresh.BgHostRoot, fresh.BgContainerRoot
@@ -306,6 +420,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 	if spec.SessionID != lookup.SessionID || spec.UserID != lookup.UserID || len(spec.Raw) == 0 {
 		return errors.New("server returned a mismatched or empty run spec")
 	}
+	ctx = serverapi.WithMCPToolSnapshot(ctx, lookup.SessionID, spec.MCPToolSnapshot)
 	// GetRunSpec has authorized and frozen this message's asset selection.
 	// Every later Context load, including post-compaction rehydration, must
 	// use that snapshot instead of resolving the original references again.
@@ -322,17 +437,11 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 	if err != nil {
 		return err
 	}
+	checkpointsEnabled = spec.FileCheckpointsEnabled && (claim.Request.Input == nil || claim.Request.Input.StartReason != "manual-compaction")
 	headless, outputSchema = spec.Headless, spec.OutputSchema
 	credentials, err := e.Server.GetCredential(ctx, lookup)
 	if err != nil {
 		return err
-	}
-	var runtimeEnv map[string]string
-	if claim.Request.RuntimeEnv != "" {
-		runtimeEnv, err = serviceauth.DecryptRuntimeEnv(e.ServiceKey, lookup.SessionID, claim.Request.RunID, claim.Request.RuntimeEnv)
-		if err != nil {
-			return err
-		}
 	}
 	envLookup := lookup
 	envLookup.RuntimeEnv = runtimeEnv
@@ -350,28 +459,66 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 	// Prepare execution before ownership: a temporary outage must leave the
 	// delivery pending, with no run_end or acknowledgement.
 	ctx = context.WithValue(ctx, planLockKey{}, new(sync.Mutex))
-	ctx = context.WithValue(ctx, cwdStateKey{}, &CWDState{value: spec.CWD})
+	ctx = context.WithValue(ctx, cwdStateKey{}, NewCWDState(spec.CWD, spec.WorkspaceRoot))
 	var tool Tool
 	needsTools := resuming || claim.Request.Input == nil || claim.Request.Input.StartReason != "manual-compaction"
-	// A resume opens its execution channel before owning the handoff, so a
-	// transient failure keeps it retryable. A new start opens it only after
-	// StartClaim has enforced the per-user limit.
-	if needsTools && resuming {
-		tool, err = e.NewTools(ctx, spec, credentials, env)
-		if err != nil {
-			return &PreclaimError{Err: err}
+	defer func() {
+		if tool != nil {
+			_ = tool.Close()
 		}
-		defer tool.Close()
-	}
+	}()
 	// Only ciphertext is transported; runtimeEnv and refreshed credentials stay in memory.
-	if e.draining.Load() {
-		return errDraining
-	}
-	handle, err = e.Redis.StartClaim(ctx, e.Workspace, e.RunnerID, e.UserLimit, claim, spec.Raw)
+	handle, err = e.Redis.StartClaim(ctx, e.Workspace, e.RunnerID, e.UserLimit, claim, spec.Raw, func(prepareCtx context.Context, lockedEntries []sessions.Entry) error {
+		if claim.Request.Input != nil && claim.Request.Input.BranchTip != "" && !slices.ContainsFunc(lockedEntries, func(entry sessions.Entry) bool { return entry.ID == claim.Request.Input.BranchTip }) {
+			// Preserve R2's visible invalid-branch run_start/run_end pair, but
+			// do not prepare execution for a tip already removed by Drain.
+			if e.draining.Load() {
+				return errDraining
+			}
+			return nil
+		}
+		fresh, bindingErr := e.Server.GetExecutionBinding(prepareCtx, lookup)
+		if bindingErr != nil {
+			return bindingErr
+		}
+		if fresh.RuntimeType != spec.RuntimeType {
+			return errors.New("mismatched runtime binding")
+		}
+		// Tool environment was prepared for this exact sandbox before claim.
+		// A replacement needs a new preparation attempt before opening tools.
+		if spec.RuntimeType == "sandbox" && fresh.ContainerID != spec.ContainerID {
+			return &PreclaimError{Err: errors.New("prepared sandbox binding changed")}
+		}
+		spec.SandboxAddress, spec.ContainerID, spec.DaemonID = fresh.SandboxAddress, fresh.ContainerID, fresh.DaemonID
+		if needsTools {
+			var openErr error
+			tool, openErr = e.NewTools(prepareCtx, spec, credentials, env)
+			if openErr != nil {
+				return &PreclaimError{Err: openErr}
+			}
+		}
+		if e.draining.Load() {
+			return errDraining
+		}
+		if !resuming && claim.Request.NotificationID != "" {
+			snapshotFiles(sessions.HistoryFromEntries(lockedEntries).ActiveBranch)
+		}
+		return nil
+	})
 	if err != nil || handle == nil {
 		return err
 	}
 	started = true
+	prepareInput := func(inputCtx context.Context, content any) (any, error) {
+		var read func(context.Context, string) ([]byte, error)
+		if reader, ok := tool.(interface {
+			ReadInputAttachment(context.Context, string) ([]byte, error)
+		}); ok {
+			read = reader.ReadInputAttachment
+		}
+		return sessions.PrepareInputAttachments(inputCtx, e.Workspace, lookup.SessionID, content, read)
+	}
+	handle.PrepareInput = prepareInput
 	history, err := sessions.ReadRootHistoryAt(e.Workspace, lookup.SessionID)
 	if err != nil {
 		return err
@@ -390,14 +537,27 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 	}) {
 		return fmt.Errorf("run branch tip %q no longer exists", spec.BranchTip)
 	}
-	if needsTools && !resuming {
-		tool, err = e.NewTools(ctx, spec, credentials, env)
+	if !resuming {
+		if err := applyStartTransition(ctx, handle, e.Server, &lookup, &spec); err != nil {
+			return err
+		}
+		history, err = sessions.ReadRootHistoryAt(e.Workspace, lookup.SessionID)
 		if err != nil {
 			return err
 		}
-		defer tool.Close()
+		if claim.Request.NotificationID == "" && claim.Request.Input != nil && len(claim.Request.Input.Message) > 0 && string(claim.Request.Input.Message) != "null" {
+			snapshotFiles(spec.BranchTip)
+		}
 	}
+	identity := llm.CallIdentity{SessionID: lookup.SessionID, UserID: lookup.UserID,
+		RunID: claim.Request.RunID, LoopName: "root", CallRole: "main", Source: "ui"}
+	if spec.Headless {
+		identity.Source = "sdk"
+	}
+	ctx = llm.WithCallIdentity(ctx, identity)
 	workCtx, cancelWork := context.WithCancel(ctx)
+	var stopRequested atomic.Bool
+	runCancelled = func() bool { return stopRequested.Load() || ctx.Err() != nil }
 	watchCtx, cancelWatch := context.WithCancel(ctx)
 	var compacting atomic.Bool
 	compact := func(tip, trigger string) (string, error) {
@@ -407,12 +567,13 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			trigger, spec, credentials, e.Model, handle, e.Redis)
 	}
 	watchDone := make(chan struct{})
+	activeHandle := handle
 	go func() {
 		defer close(watchDone)
-		handle.WatchStop(watchCtx, claim.Request.RunID, compacting.Load, cancelWork)
+		observedStop = activeHandle.WatchStop(watchCtx, claim.Request.RunID, compacting.Load, func() { stopRequested.Store(true); cancelWork() })
 	}()
 	runStarted := time.Now()
-	observability.RunStart()
+	observability.RunStart(spec.Headless, resuming)
 	defer func() {
 		status := runStatus
 		if runErr != nil && headless {
@@ -438,7 +599,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 				return
 			case <-ticker.C:
 				_ = e.Redis.Heartbeat(ctx, e.RunnerID)
-				_ = handle.Renew(ctx, e.UserLimit)
+				_ = activeHandle.Renew(ctx, e.UserLimit)
 			}
 		}
 	}()
@@ -460,10 +621,9 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 				return err
 			}
 		}
-		stopRenew()
 		finished := handle
 		handle = nil
-		err := finished.EndWithOutcome(ctx, sessions.RunOutcome{Status: status, FinishReason: reason, CompactionRun: true})
+		err := endOwned(ctx, finished, sessions.RunOutcome{Status: status, FinishReason: reason, CompactionRun: true})
 		if err == nil {
 			runStatus = status
 		}
@@ -482,15 +642,19 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		}
 		hookConfigs, err = e.Server.GetHookConfigs(ctx, lookup)
 		if err != nil {
-			stopRenew()
 			finished := handle
 			handle = nil
 			runStatus = "failed"
-			return errors.Join(fmt.Errorf("load hook configs: %w", err), finished.End(ctx, "failed", "hook_config_error"))
+			return errors.Join(fmt.Errorf("load hook configs: %w", err), endOwned(ctx, finished, sessions.RunOutcome{Status: "failed", FinishReason: "hook_config_error"}))
 		}
 	}
 	hookRunner := hooks.New(hookConfigs, hookExecutor)
 	workCtx = context.WithValue(workCtx, hookConfigKey{}, hookConfigs)
+	// Pending child questions belong to the selected branch, not whichever
+	// physical branch happened to be active before this admission.
+	if spec.BranchTip != "" {
+		history.ActiveBranch = spec.BranchTip
+	}
 	chatInput := claim.Request.Input
 	if resuming {
 		chatInput = nil
@@ -513,10 +677,9 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			return errors.New("child execution state is unknown")
 		}
 		if result.Pause != nil {
-			stopRenew()
 			finished := handle
 			handle = nil
-			err := finished.EndWithOutcome(ctx, pausedOutcome(result.Pause))
+			err := endOwned(ctx, finished, pausedOutcome(result.Pause))
 			if err == nil {
 				runStatus = "waiting_for_input"
 			}
@@ -527,13 +690,15 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			return err
 		}
 		spec.BranchTip = tip
+		if tip != "" {
+			history.ActiveBranch = tip
+		}
 		chatInput = nil // the answer belongs to the child, not a new root turn.
 	}
 	if _, pendingPause, _, _, pending := pendingChild(history); pending > 0 {
-		stopRenew()
 		finished := handle
 		handle = nil
-		err := finished.EndWithOutcome(ctx, pausedOutcome(pendingPause.PauseToolData))
+		err := endOwned(ctx, finished, pausedOutcome(pendingPause.PauseToolData))
 		if err == nil {
 			runStatus = "waiting_for_input"
 		}
@@ -573,15 +738,46 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 				}
 			}
 		}
+		if !alreadyWritten && input.CommandID != "" {
+			for _, entry := range history.ActiveBranchEntries() {
+				var commandID string
+				_ = json.Unmarshal(entry.Extra["command_id"], &commandID)
+				if entry.Kind != "message" || entry.LoopName != "root" || commandID != input.CommandID {
+					continue
+				}
+				var message struct {
+					Role string `json:"role"`
+				}
+				if json.Unmarshal(entry.Message, &message) == nil && message.Role == "user" {
+					// The late supplement already supplied this queue item.
+					// Keep its current descendants (including fresh Context),
+					// rather than appending Q again or rewinding to its ID.
+					alreadyWritten = true
+					break
+				}
+			}
+		}
 		if !alreadyWritten {
 			var runtimeContent any
 			if err := json.Unmarshal(input.Message, &runtimeContent); err != nil {
 				return fmt.Errorf("invalid run input message: %w", err)
 			}
+			originalContent := runtimeContent
+			runtimeContent, err = prepareInput(workCtx, runtimeContent)
+			if err != nil {
+				return err
+			}
 			displayContent := runtimeContent
 			if len(input.DisplayMessage) > 0 && string(input.DisplayMessage) != "null" {
-				if err := json.Unmarshal(input.DisplayMessage, &displayContent); err != nil {
+				var originalDisplay any
+				if err := json.Unmarshal(input.DisplayMessage, &originalDisplay); err != nil {
 					return fmt.Errorf("invalid run display message: %w", err)
+				}
+				if !reflect.DeepEqual(originalDisplay, originalContent) {
+					displayContent, err = prepareInput(workCtx, originalDisplay)
+					if err != nil {
+						return err
+					}
 				}
 			}
 			message := map[string]any{"role": "user", "content": displayContent, "_display_content": displayContent}
@@ -606,6 +802,12 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			if input.ClientRequestID != "" {
 				requestID, _ := json.Marshal(input.ClientRequestID)
 				entry.Extra = map[string]json.RawMessage{"client_request_id": requestID}
+			}
+			if input.CommandID != "" {
+				if entry.Extra == nil {
+					entry.Extra = map[string]json.RawMessage{}
+				}
+				entry.Extra["command_id"], _ = json.Marshal(input.CommandID)
 			}
 			written, err := handle.Append(ctx, entry)
 			if err != nil {
@@ -656,7 +858,6 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			if _, err := appendMessage(ctx, handle, branchTip, map[string]any{"role": "assistant", "content": reason}); err != nil {
 				return err
 			}
-			stopRenew()
 			finished := handle
 			handle = nil
 			outcome := sessions.RunOutcome{Status: "completed", FinishReason: "chat_start_denied"}
@@ -664,7 +865,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 				outcome.Status = "failed"
 				outcome.StructuredResult = headlessEndResult(reason, outputSchema, "")
 			}
-			err := finished.EndWithOutcome(ctx, outcome)
+			err := endOwned(ctx, finished, outcome)
 			if err == nil {
 				runStatus = outcome.Status
 			}
@@ -712,13 +913,9 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		if err != nil {
 			return err
 		}
-		freshAtoms, err := e.Server.LoadContextAtoms(ctx, lookup)
-		if err != nil {
-			freshAtoms = atoms
-		} else {
-			atoms = freshAtoms
-		}
-		rehydrated, err := contextprojection.Project(freshAtoms, fresh)
+		// Forced compaction removes the representation, not this run's frozen
+		// assembly. Match Python's rehydrator without re-running any loader.
+		rehydrated, err := contextprojection.Project(atoms, fresh)
 		if err != nil {
 			return err
 		}
@@ -851,14 +1048,9 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			return err
 		}
 		outcome.PlanStatuses = planSnapshot()
-		stopRenew()
 		finished := handle
 		handle = nil
-		err := finished.EndWithOutcome(ctx, outcome)
-		if err == nil {
-			runStatus = outcome.Status
-		}
-		return err
+		return endOwned(ctx, finished, outcome)
 	}
 	finishAndCompact := func(outcome sessions.RunOutcome) error {
 		if _, _, err := drainInputs(); err != nil {
@@ -868,6 +1060,12 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			return err
 		}
 		outcome.PlanStatuses = planSnapshot()
+		snapshotCurrent(handle)
+		outcome = afterSnapshotOutcome(outcome)
+		if state := CWDStateFromContext(ctx); state != nil {
+			cwd := state.Get()
+			outcome.WorkspaceCWD = &cwd
+		}
 		if err := handle.AppendEnd(ctx, outcome); err != nil {
 			return err
 		}
@@ -907,9 +1105,10 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			if err := collectReviews(); err != nil {
 				return err
 			}
+			cwd, workspaceRoot := CWDStateFromContext(ctx).Paths()
 			state := sessions.StepBoundary{RunID: claim.Request.RunID, StepIndex: index - 1, TurnLimit: maxTurns, TurnID: lastTurnID,
 				BranchTip: branchTip, SystemPrompt: prompt, Compacted: compactedThisRun,
-				NoToolRetries: noToolRetries, LastOutput: lastOutput, ToolCallLog: toolCallLog, CWD: CWDStateFromContext(ctx).Get()}
+				NoToolRetries: noToolRetries, LastOutput: lastOutput, ToolCallLog: toolCallLog, CWD: cwd, WorkspaceRoot: workspaceRoot}
 			record, err := sessions.StepEntry("step_end", state)
 			if err != nil {
 				return err
@@ -919,8 +1118,8 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 				return err
 			}
 			var encrypted string
-			if runtimeEnv != nil {
-				encrypted, err = serviceauth.EncryptRuntimeEnv(e.ServiceKey, lookup.SessionID, claim.Request.RunID, runtimeEnv)
+			if runtimeEnv != nil || secrets.RegistryToken != "" {
+				encrypted, err = serviceauth.EncryptRuntimeSecrets(e.ServiceKey, lookup.SessionID, claim.Request.RunID, secrets)
 				if err != nil {
 					return err
 				}
@@ -994,11 +1193,27 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		if err != nil {
 			return err
 		}
+		if index == 0 && !resuming {
+			var memoryHitIDs []int64
+			for _, atom := range atoms {
+				if atom.Name == "memory" && atom.Status == "present" {
+					memoryHitIDs = append(memoryHitIDs, atom.MemoryHitIDs...)
+				}
+			}
+			if len(memoryHitIDs) > 0 {
+				slices.Sort(memoryHitIDs)
+				memoryHitIDs = slices.Compact(memoryHitIDs)
+				if step.Extra == nil {
+					step.Extra = map[string]json.RawMessage{}
+				}
+				step.Extra["memory_hit_ids"], _ = json.Marshal(memoryHitIDs)
+			}
+		}
 		start, err := handle.Append(ctx, step)
 		if err != nil {
 			return err
 		}
-		conversation, err := prepareConversation(prompt, messages, spec.Provider, e.Workspace, lookup.SessionID, imageCache)
+		conversation, err := prepareConversation(prompt, messages, spec.Provider, credentials.LLMAPIBase, e.Workspace, lookup.SessionID, imageCache)
 		if err != nil {
 			return err
 		}
@@ -1006,15 +1221,12 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		llmCtx, finishLLM := e.Tracing.Start(workCtx, "llm.request", "llm.response", lookup.SessionID, claim.Request.RunID,
 			map[string]any{"model": spec.Provider.Model, "message_count": len(conversation), "tool_count": len(tools)})
 		var deltaSeq uint64
-		request := llm.Request{
+		request := spec.Provider.Request(llm.Request{
 			URL: credentials.LLMAPIBase, APIKey: credentials.LLMAPIKey,
-			Model: spec.Provider.Model, Messages: conversation, Tools: tools,
+			Messages: conversation, Tools: tools,
 			Headers: credentials.LLMHeaders, ExtraBody: credentials.LLMExtraBody,
-			MaxTokens: spec.Provider.MaxTokens, Temperature: spec.Provider.Temperature,
-			TopP:           spec.Provider.TopP,
-			ThinkingParams: spec.Provider.ThinkingParams,
-			StreamUsage:    spec.Provider.SupportsStreamUsage,
-		}
+			PayloadImageRefs: payloadImageRefs(lookup.SessionID, imageCache),
+		})
 		onDelta := func(delta llm.DeltaEvent) {
 			if delta.Reset {
 				deltaSeq = 0
@@ -1023,7 +1235,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 				return
 			}
 			deltaSeq++
-			payload, _ := json.Marshal(map[string]string{"content": delta.Content})
+			payload, _ := json.Marshal(delta)
 			_ = e.Redis.Publish(llmCtx, runner.Event{SessionID: lookup.SessionID,
 				Kind: "llm_delta", StepLogSeq: start.LogSeq, DeltaSeq: deltaSeq, Payload: payload})
 		}
@@ -1039,7 +1251,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 				if err = rehydrateAfterCompaction(compactTip); err != nil {
 					return err
 				}
-				retry, prepareErr := prepareConversation(prompt, messages, spec.Provider, e.Workspace, lookup.SessionID, imageCache)
+				retry, prepareErr := prepareConversation(prompt, messages, spec.Provider, credentials.LLMAPIBase, e.Workspace, lookup.SessionID, imageCache)
 				if prepareErr != nil {
 					return prepareErr
 				}
@@ -1061,9 +1273,20 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 				}
 			}
 		}
+		if err == nil && strings.TrimSpace(answer.Content) == "" && len(answer.ToolCalls) == 0 {
+			err = errors.New("模型未返回有效内容，请重试")
+		}
 		if err != nil {
+			if workCtx.Err() == nil {
+				runStatus = "failed"
+			}
 			if !traceClosed {
 				finishLLM(map[string]any{"status": "error"})
+			}
+			var partialErr error
+			branchTip, partialErr = appendInterruptedAssistant(ctx, handle, "root", branchTip, boundary.TurnID, "", answer, workCtx.Err() != nil)
+			if partialErr != nil {
+				return errors.Join(err, partialErr)
 			}
 			if overflowFailure != "" && workCtx.Err() == nil {
 				boundary.BranchTip = branchTip
@@ -1088,13 +1311,13 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		}
 		finishLLM(map[string]any{"status": "ok", "content_len": len([]rune(answer.Content)), "tool_call_count": len(answer.ToolCalls)})
 		lastOutput = answer.Content
-		assistant, err := appendMessage(ctx, handle, branchTip, answer)
+		argumentFailures := sanitizeToolArguments(&answer)
+		assistant, err := appendMessageWithID(ctx, handle, branchTip, boundary.TurnID, answer)
 		if err != nil {
 			return err
 		}
 		branchTip = assistant.ID
-		messages = append(messages, map[string]any{"role": answer.Role, "content": answer.Content,
-			"tool_calls": answer.ToolCalls, "_reasoning": answer.Reasoning})
+		messages = append(messages, modelMessage(answerMessage(answer)))
 		var pause map[string]any
 		var terminal map[string]any
 
@@ -1110,6 +1333,12 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 				var childMu sync.Mutex
 				for next := callIndex; next < len(answer.ToolCalls) && spec.ToolNames[answer.ToolCalls[next].Function.Name] == "fork:Agent"; next++ {
 					childCall := answer.ToolCalls[next]
+					if failure, invalid := argumentFailures[childCall.ID]; invalid {
+						childMu.Lock()
+						childResults[childCall.ID] = failure
+						childMu.Unlock()
+						continue
+					}
 					children.Add(1)
 					childStarted[childCall.ID] = time.Now()
 					go func(call llm.ToolCall) {
@@ -1160,6 +1389,8 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 					message = "正在等待用户回答，其余工具未执行"
 				}
 				result = ToolResult{Output: message, IsError: true}
+			} else if failure, invalid := argumentFailures[call.ID]; invalid {
+				result = failure
 			} else if name == "" {
 				message := fmt.Sprintf("Tool '%s' is not registered. 请先调用加载工具来激活工具，然后再重试。", call.Function.Name)
 				payload, _ := json.Marshal(map[string]string{"error": message})
@@ -1194,10 +1425,9 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 				}
 			}
 			if pausedChild && (result.Pause != nil || name != "fork:Agent") {
-				stopRenew()
 				finished := handle
 				handle = nil
-				err := finished.EndWithOutcome(ctx, pausedOutcome(pause))
+				err := endOwned(ctx, finished, pausedOutcome(pause))
 				if err == nil {
 					runStatus = "waiting_for_input"
 				}
@@ -1207,7 +1437,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 				return errors.New("tool execution state is unknown")
 			}
 			var commitFailed bool
-			branchTip, err = commitToolRecords(ctx, handle, tool, e.Server, lookup, "root", branchTip, result)
+			branchTip, err = commitToolRecords(ctx, handle, tool, e.Server, lookup, "root", branchTip, &result)
 			if err != nil {
 				if errors.Is(err, errWorkspaceCommit) {
 					result = ToolResult{Output: "工作目录变更未能确认，请检查当前目录后重试", IsError: true}
@@ -1235,11 +1465,17 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			if origin, ok := result.Metadata["skill_origin"].(map[string]any); ok {
 				message["_skill_origin"] = origin
 			}
+			applyWorkspaceMetadata(message, result.Metadata)
+			presentation := normalizeToolPresentation(message)
 			entry, err := appendMessage(ctx, handle, branchTip, message)
 			if err != nil {
 				return err
 			}
 			branchTip = entry.ID
+			branchTip, err = appendToolPresentation(ctx, handle, "root", branchTip, presentation)
+			if err != nil {
+				return err
+			}
 			messages = append(messages, modelMessage(message))
 			if result.Metadata["workspace_changed"] == true {
 				scheduleReview(displayName)
@@ -1254,10 +1490,9 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 				return endRun(sessions.RunOutcome{Status: "failed", FinishReason: "workspace_commit_failed"})
 			}
 			if pausedChild && (callIndex+1 == len(answer.ToolCalls) || spec.ToolNames[answer.ToolCalls[callIndex+1].Function.Name] != "fork:Agent") {
-				stopRenew()
 				finished := handle
 				handle = nil
-				err := finished.EndWithOutcome(ctx, pausedOutcome(pause))
+				err := endOwned(ctx, finished, pausedOutcome(pause))
 				if err == nil {
 					runStatus = "waiting_for_input"
 				}
@@ -1280,9 +1515,6 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			return endRun(sessions.RunOutcome{Status: "interrupted", FinishReason: "user_stop"})
 		}
 		if len(answer.ToolCalls) == 0 {
-			if shouldReviewText(answer.Content) {
-				scheduleReview("text_output")
-			}
 			if workCtx.Err() != nil {
 				if _, _, err := drainInputs(); err != nil {
 					return err
@@ -1310,7 +1542,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			}
 			observability.Step("paused", time.Since(stepStarted))
 			err = endRun(sessions.RunOutcome{Status: "waiting_for_input", FinishReason: "paused", PauseToolData: pauseData})
-			if err == nil {
+			if err == nil && !runCancelled() {
 				runStatus = "paused"
 			}
 			return err
@@ -1318,6 +1550,9 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		if len(answer.ToolCalls) == 0 {
 			stopHook := hookRunner.Run(ctx, hooks.Event{Name: "Stop", SessionID: lookup.SessionID, LastText: answer.Content})
 			if stopHook.Decision == "deny" {
+				if shouldReviewText(answer.Content) {
+					scheduleReview("text_output")
+				}
 				reminder := map[string]any{"role": "user", "content": stopHook.Reason}
 				entry, err := appendMessage(ctx, handle, branchTip, reminder)
 				if err != nil {
@@ -1330,6 +1565,9 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			if spec.Headless {
 				noToolRetries++
 				if noToolRetries <= 2 {
+					if shouldReviewText(answer.Content) {
+						scheduleReview("text_output")
+					}
 					reminder := map[string]any{"role": "user", "content": "当前是 headless 执行模式，必须调用 submit_result 工具交付最终结果。如果无法完成，请在 err_msg 字段写明原因。"}
 					entry, err := appendMessage(ctx, handle, branchTip, reminder)
 					if err != nil {
@@ -1354,6 +1592,9 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			} else if stopped {
 				return endRun(sessions.RunOutcome{Status: "interrupted", FinishReason: "user_stop"})
 			} else if count > 0 {
+				if shouldReviewText(answer.Content) {
+					scheduleReview("text_output")
+				}
 				if index+1 >= maxTurns {
 					maxTurns = index + 2
 				}
@@ -1420,7 +1661,17 @@ func headlessEndResult(output string, schema json.RawMessage, diagnostic string)
 }
 
 func headlessExceptionResult(err error, schema json.RawMessage) json.RawMessage {
-	result := map[string]any{"description": "执行失败", "err_msg": err.Error()}
+	message := llm.SafeProviderErrorMessage(err)
+	if message == "" {
+		message = "服务暂时不可用，请稍后重试。"
+	}
+	if errors.Is(err, llm.ErrContextLengthExceeded) {
+		message = "当前对话超出模型上下文限制，请开启新会话"
+	}
+	if errors.Is(err, llm.ErrIdle) {
+		message = "模型响应超时，请稍后重试"
+	}
+	result := map[string]any{"description": "执行失败", "err_msg": message}
 	if len(schema) == 0 || string(schema) == "null" {
 		result["result"] = ""
 	}
@@ -1454,7 +1705,7 @@ func argumentKeys(arguments map[string]any) []string {
 // OpenAI message fields; in particular _error and timing are projection data.
 func modelMessage(message map[string]any) map[string]any {
 	result := make(map[string]any)
-	for _, key := range []string{"role", "content", "tool_calls", "tool_call_id", "name", "_reasoning"} {
+	for _, key := range []string{"role", "content", "tool_calls", "tool_call_id", "name", "_reasoning", "_reasoning_details", "reasoning_details"} {
 		if value, ok := message[key]; ok {
 			result[key] = value
 		}
@@ -1468,34 +1719,43 @@ func modelMessage(message map[string]any) map[string]any {
 // prepareConversation supplies the session-owned image resolver to the shared
 // provider message boundary. Root and child requests use the same conversion.
 func prepareConversation(prompt string, messages []any, provider serverapi.Provider,
-	workspace, sessionID string, imageCache map[string]string) ([]any, error) {
+	apiBase, workspace, sessionID string, imageCache map[string]string) ([]any, error) {
 	input := make([]any, 0, len(messages)+1)
 	input = append(input, map[string]any{"role": "system", "content": prompt})
 	input = append(input, messages...)
-	return llm.NormalizeMessages(input, llm.MessageOptions{
-		ReplayReasoning:  provider.RequiresReasoningReplay,
-		ReasoningContent: provider.ReplayAssistantReasoningContent,
-		SupportsVision:   provider.SupportsVision,
-		ResolveImageURL: func(url string) (string, error) {
-			if !strings.HasPrefix(url, "/api/sessions/") {
-				return url, nil
-			}
-			prefix := "/api/sessions/" + sessionID + "/media/"
-			if !strings.HasPrefix(url, prefix) {
-				return "", errors.New("image belongs to another session")
-			}
-			assetID := strings.TrimPrefix(url, prefix)
-			if encoded := imageCache[assetID]; encoded != "" {
-				return encoded, nil
-			}
-			encoded, err := sessions.ModelImageDataURL(workspace, sessionID, assetID)
-			if err != nil {
-				return "", fmt.Errorf("load model image: %w", err)
-			}
-			imageCache[assetID] = encoded
+	options := provider.MessageOptions(apiBase)
+	options.ResolveImageURL = func(url string) (string, error) {
+		if !strings.HasPrefix(url, "/api/sessions/") {
+			return url, nil
+		}
+		prefix := "/api/sessions/" + sessionID + "/media/"
+		if !strings.HasPrefix(url, prefix) {
+			return "", errors.New("image belongs to another session")
+		}
+		assetID := strings.TrimPrefix(url, prefix)
+		if encoded := imageCache[assetID]; encoded != "" {
 			return encoded, nil
-		},
-	})
+		}
+		encoded, err := sessions.ModelImageDataURL(workspace, sessionID, assetID)
+		if err != nil {
+			return "", fmt.Errorf("load model image: %w", err)
+		}
+		imageCache[assetID] = encoded
+		return encoded, nil
+	}
+	return llm.NormalizeMessages(input, options)
+}
+
+// Reuse the debug payload image contract without copying model binaries.
+func payloadImageRefs(sessionID string, cache map[string]string) map[string]string {
+	if len(cache) == 0 {
+		return nil
+	}
+	refs := make(map[string]string, len(cache))
+	for asset, wire := range cache {
+		refs[wire] = "/api/sessions/" + sessionID + "/media/" + asset + "?variant=model-v1"
+	}
+	return refs
 }
 
 func decodeModelTools(rawTools []json.RawMessage) []any {
@@ -1510,12 +1770,16 @@ func decodeModelTools(rawTools []json.RawMessage) []any {
 }
 
 func appendMessage(ctx context.Context, handle *runner.RunHandle, parent string, message any) (sessions.Entry, error) {
+	return appendMessageWithID(ctx, handle, parent, newID("msg"), message)
+}
+
+func appendMessageWithID(ctx context.Context, handle *runner.RunHandle, parent, id string, message any) (sessions.Entry, error) {
 	raw, err := json.Marshal(message)
 	if err != nil {
 		return sessions.Entry{}, err
 	}
 	return handle.Append(ctx, sessions.Entry{
-		Kind: "message", ID: newID("msg"), ParentID: parent,
+		Kind: "message", ID: id, ParentID: parent,
 		LoopName: "root", Timestamp: time.Now().UTC().Format("2006-01-02T15:04:05.000000+00:00"), Message: raw,
 	})
 }

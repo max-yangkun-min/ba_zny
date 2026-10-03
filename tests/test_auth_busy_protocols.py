@@ -14,6 +14,9 @@ from blade_auth_client import CasdoorClaims
 from blade_auth_client.errors import InvalidTokenError
 
 
+pytestmark = pytest.mark.usefixtures("offline_app_runtime")
+
+
 @pytest.fixture
 def protocol_app(tmp_path):
     (tmp_path / "workspace").mkdir()

@@ -159,6 +159,7 @@ def patch_docker_errors(monkeypatch: pytest.MonkeyPatch) -> None:
 def provider(tmp_path: Path, client: FakeDockerClient, **kwargs: object) -> DockerSandboxProvider:
     p = DockerSandboxProvider(
         tmp_path,
+        history_paths_for_user=lambda _user: [],
         session_id="session-1",
         user_id="user-1",
         is_persistent=True,
@@ -425,7 +426,7 @@ def test_reap_stops_idle_persistent_and_removes_temp(monkeypatch: pytest.MonkeyP
     )
     monkeypatch.setattr("blade_agent.host.sandbox.docker.time.time", lambda: 4000.0)
 
-    asyncio.run(DockerSandboxProvider.reap_orphans(timeout_sec=1800, grace_period_sec=300))
+    asyncio.run(DockerSandboxProvider.reap_orphans(timeout_sec=1800, grace_period_sec=300, history_paths_for_user=lambda _user: []))
 
     persistent.stop.assert_called_once_with(timeout=10)
     persistent.remove.assert_not_called()
@@ -447,7 +448,7 @@ def test_reap_keeps_shared_client_open_when_list_fails(
         lambda: client,
     )
 
-    asyncio.run(DockerSandboxProvider.reap_orphans(timeout_sec=1800, grace_period_sec=300))
+    asyncio.run(DockerSandboxProvider.reap_orphans(timeout_sec=1800, grace_period_sec=300, history_paths_for_user=lambda _user: []))
 
     client.close.assert_not_called()
 
@@ -471,7 +472,7 @@ def test_reap_keeps_persistent_when_heartbeat_recent(monkeypatch: pytest.MonkeyP
     )
     monkeypatch.setattr("blade_agent.host.sandbox.docker.time.time", lambda: 4000.0)
 
-    asyncio.run(DockerSandboxProvider.reap_orphans(timeout_sec=1800, grace_period_sec=300))
+    asyncio.run(DockerSandboxProvider.reap_orphans(timeout_sec=1800, grace_period_sec=300, history_paths_for_user=lambda _user: []))
 
     active.stop.assert_not_called()
     active.remove.assert_not_called()
@@ -495,7 +496,7 @@ def test_reap_skips_deploy_containers_even_when_idle(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr("blade_agent.host.sandbox.docker.read_last_active", read_last_active)
     monkeypatch.setattr("blade_agent.host.sandbox.docker.time.time", lambda: 4000.0)
 
-    asyncio.run(DockerSandboxProvider.reap_orphans(timeout_sec=1800, grace_period_sec=300))
+    asyncio.run(DockerSandboxProvider.reap_orphans(timeout_sec=1800, grace_period_sec=300, history_paths_for_user=lambda _user: []))
 
     read_last_active.assert_not_called()
     deploy.remove.assert_not_called()

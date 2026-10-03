@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
 import sys
@@ -44,7 +45,7 @@ from paths_io import (  # noqa: E402
     _image_payload,
     _resolve_input,
     _skill_workspace,
-    _strip_persisted_child_image_parts,
+    _request_child_image_filter,
     _uploaded_image_sources,
     _write_json,
 )
@@ -285,7 +286,7 @@ async def collect_image_insights(
     workspace = _skill_workspace(Path(session_dir))
     loaded = load_image_insights(workspace)
     summary = write_summary(workspace, loaded)
-    removed_image_history_parts = _strip_persisted_child_image_parts(Path(session_dir))
+    removed_image_history_parts = await asyncio.to_thread(_request_child_image_filter, Path(session_dir))
     return json.dumps(
         {
             "status": "ready" if loaded.get("records") else "empty",
@@ -557,7 +558,7 @@ async def create_bid_docx(
     if output_path.suffix.lower() != ".docx":
         output_path = output_path.with_suffix(".docx")
     doc.save(str(output_path))
-    removed_image_history_parts = _strip_persisted_child_image_parts(base_dir)
+    removed_image_history_parts = await asyncio.to_thread(_request_child_image_filter, base_dir)
 
     # 落盘后再扫一遍输出 docx，找出仍然空着的占位符（带 label 的才上报）。
     # 这是完整性闭环：主智能体看到 remaining_placeholders 非空就回到步骤 6 问用户，

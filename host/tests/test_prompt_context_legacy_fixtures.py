@@ -8,17 +8,19 @@ from typing import Any
 
 import pytest
 
-from blade_agent.core.runtime.types import AgentLoopResult
-from blade_agent.host.orchestrator import ChatOrchestrator, ChatRequest, PromptBuilder
 from blade_agent.host.projections import ProjectionBuilder, TurnKind
 from blade_agent.host.sessions import SessionManager
+from tests._helpers.history import bind_offline_history
+from tests._helpers.replay import (
+    make_context_engine, run_go_context_turn,
+    go_replay_baseline_binary as go_replay_baseline_binary,
+)
 from blade_agent.host.skills.registry import SkillMeta, SkillRegistry
 from blade_agent.host.solutions import (
     BuiltinSolutionRef,
     HubSolutionRef,
     SolutionRegistry,
 )
-from blade_agent.host.tool_host import ToolRegistry
 
 
 FIXTURE_ROOT = Path(__file__).parent / "fixtures" / "prompt_context_legacy"
@@ -42,10 +44,6 @@ _EXPECTED_CONTEXTS = (
     ("skill-recommendations", 565, "skill-recommendations"),
     ("user-profile", 1400, "user-profile"),
 )
-
-
-class _StubLLM:
-    default_model = "fixture-model"
 
 
 def _fixture_cases() -> list[dict[str, Any]]:
@@ -122,6 +120,7 @@ def _assert_migrated_shape(manager: SessionManager, session_id: str, shape: str)
         assert info.solution_ref == BuiltinSolutionRef(name="general_chat")
 
 
+@pytest.mark.process
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "case",
@@ -132,6 +131,7 @@ async def test_legacy_fixture_opens_and_continues_without_rewriting_old_jsonl(
     case: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    go_replay_baseline_binary: Path,
 ) -> None:
     copied_root = tmp_path / "legacy-sessions"
     shutil.copytree(FIXTURE_ROOT, copied_root)
@@ -163,22 +163,16 @@ async def test_legacy_fixture_opens_and_continues_without_rewriting_old_jsonl(
 
     registry = SolutionRegistry.scan_builtin()
     manager = SessionManager(copied_root, default_model="fixture-model")
+    bind_offline_history(manager)
     manager.migrate_solution_identities(registry.ids())
+    # These pre-multiuser fixtures have no owner. Bind the isolated DB copy
+    # so the modern internal query can enforce its real ownership check.
+    with sqlite3.connect(copied_root / ".sessions.db") as connection:
+        connection.execute("UPDATE sessions SET user_id=? WHERE id=?", ("fixture-user", session_id))
+        connection.commit()
     _assert_migrated_shape(manager, session_id, str(case["shape"]))
     initial_store = manager.history_store(session_id)
     expected_parent = str(case.get("branch_tip") or initial_store.active_branch or "")
-
-    captured: dict[str, Any] = {}
-
-    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
-        captured.update(kwargs)
-        kwargs["on_entry"]({"role": "assistant", "content": "fixture continued"})
-        return AgentLoopResult(output="fixture continued", turns_used=1)
-
-    monkeypatch.setattr(
-        "blade_agent.host.orchestrator.chat.agent_loop",
-        fake_agent_loop,
-    )
 
     async def current_agents_md(target_session_id: str) -> str:
         return (
@@ -192,32 +186,17 @@ async def test_legacy_fixture_opens_and_continues_without_rewriting_old_jsonl(
         md_path="/runtime/skills/fixture/legacy-skill/SKILL.md",
         source_kind="container",
     )
-    orchestrator = ChatOrchestrator(
-        llm=_StubLLM(),
-        session_manager=manager,
-        tool_registry=ToolRegistry(),
-        prompt_builder=PromptBuilder(),
-        skill_registry=SkillRegistry((), registry_url=""),
-        solution_registry=registry,
-        session_solution_resolver=lambda sid: _load_snapshot_solution(
-            manager,
-            registry,
-            sid,
-        ),
-        sandbox_agents_md_resolver=current_agents_md,
-        builtin_skills=[skill],
-        session_skill_root_resolver=manager.sandbox_skill_root,
-        session_skill_display_root_resolver=manager.runtime_state_display_path,
+    engine = make_context_engine(tmp_path, manager)
+    engine.get_session_solution = lambda sid: _load_snapshot_solution(manager, registry, sid)
+    engine._execution_runtime.sandbox_agents_md_for_session = current_agents_md
+    engine._builtin_skills = [skill]
+    engine._prompt_builtin_skills_for_session = lambda _sid: [skill]
+    result = await run_go_context_turn(
+        engine, go_replay_baseline_binary, session_id, case.get("message"),
+        "fixture continued", monkeypatch,
+        run_input={"branch_tip": case["branch_tip"]} if case.get("branch_tip") else {},
     )
-
-    result = await orchestrator.chat(
-        ChatRequest(
-            session_id=session_id,
-            message=case.get("message"),
-            branch_tip=case.get("branch_tip"),
-        )
-    )
-    assert result.output == "fixture continued"
+    assert result["records"][-1]["status"] == "completed"
 
     updated_bytes = history_path.read_bytes()
     assert updated_bytes.startswith(original_bytes)
@@ -263,11 +242,11 @@ async def test_legacy_fixture_opens_and_continues_without_rewriting_old_jsonl(
     ]
     if case.get("message") is None:
         assert direct_users == []
-        assert captured["history"][-1].get("_context") is True
+        assert result["messages"][-1]["content"] == contexts[-1]["message"]["content"]
     else:
         assert len(direct_users) == 1
         assert direct_users[0]["parent_id"] == contexts[-1]["id"]
-        assert captured["history"][-1].get("_context") is not True
+        assert result["messages"][-1]["content"] == case["message"]
 
     store = manager.history_store(session_id)
     projected = ProjectionBuilder().from_history(

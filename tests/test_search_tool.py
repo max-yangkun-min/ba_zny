@@ -16,8 +16,7 @@ from blade_agent.host.tool_host import (
     WebFetchProvider,
 )
 
-from tests.test_orchestrator_chat import _StubLLM
-from tests.test_orchestrator_engine import _FileOnlyRuntime
+from tests._helpers.engine import _StubLLM, _FileOnlyRuntime
 
 _CONFIG = WebAccessConfig(api_key="exa-key")
 
@@ -321,6 +320,7 @@ def _engine(tmp_path: Path) -> Engine:
     )
 
 
+@pytest.mark.usefixtures("offline_model_metadata")
 def test_web_tools_absent_until_configured(tmp_path: Path) -> None:
     engine = _engine(tmp_path)
 
@@ -329,6 +329,7 @@ def test_web_tools_absent_until_configured(tmp_path: Path) -> None:
     assert engine.web_access_enabled is False
 
 
+@pytest.mark.usefixtures("offline_model_metadata")
 @pytest.mark.asyncio
 async def test_running_session_picks_up_the_new_key(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -354,6 +355,7 @@ async def test_running_session_picks_up_the_new_key(
     assert factory.client_kwargs[0]["headers"]["x-api-key"] == "new-key"
 
 
+@pytest.mark.usefixtures("offline_model_metadata")
 @pytest.mark.asyncio
 async def test_running_session_reports_disabled_web_access(
     tmp_path: Path,
@@ -377,6 +379,7 @@ async def test_running_session_reports_disabled_web_access(
     assert "不要重复调用" in json.loads(result.output)["error"]
 
 
+@pytest.mark.usefixtures("offline_model_metadata")
 def test_web_tools_appear_and_disappear_with_config(tmp_path: Path) -> None:
     """配置改完不重启就要生效，清空后工具也要跟着消失。"""
     engine = _engine(tmp_path)

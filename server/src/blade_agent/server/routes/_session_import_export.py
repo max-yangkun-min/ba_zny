@@ -12,6 +12,7 @@ import tempfile
 import urllib.parse
 import zipfile
 from collections.abc import Iterator
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -160,6 +161,9 @@ def _collect_session_export_files(export_root: _SessionExportRoot) -> list[Path]
             continue
         for entry in entries:
             file_path = Path(entry.path)
+            if (directory == source_root and export_root.archive_path.endswith("/.blade")
+                    and entry.name.startswith(".history-import-") and entry.name.endswith(".zip")):
+                continue
             if entry.name in _EXPORT_IGNORED_DIRS:
                 if export_root.required:
                     raise RuntimeError(
@@ -463,9 +467,8 @@ def import_session_archive(
     solution_snapshot: CreateFromSessionSnapshot | None = None,
     solution_snapshot_biz_role_id: str | None = None,
 ) -> dict[str, str]:
-    content = file.file.read()
     try:
-        zf = zipfile.ZipFile(io.BytesIO(content))
+        zf = zipfile.ZipFile(file.file)
     except zipfile.BadZipFile as exc:
         raise HTTPException(400, f"无效的 zip 文件: {exc}") from exc
     try:
@@ -652,6 +655,9 @@ def _import_session_zip_file(
     session_root = engine.get_session_sandbox(session_id).resolve()
     session_root.mkdir(parents=True, exist_ok=True)
     session_metadata_root = engine.session_manager.blade_meta_dir(session_id)
+    imported_history: str | None = None
+    imported_children: dict[str, str] = {}
+    imported_assets: dict[str, str] = {}
 
     try:
         for member in all_names:
@@ -705,7 +711,25 @@ def _import_session_zip_file(
                 blade_rel = rel[len(".blade/") :]
                 if not blade_rel:
                     continue
+                if "/" not in blade_rel and blade_rel.startswith(".history-import-") and blade_rel.endswith(".zip"):
+                    continue
                 target = _resolve_import_target(session_metadata_root, blade_rel)
+                if blade_rel.startswith("history/"):
+                    history_rel = blade_rel[len("history/"):]
+                    # Never replace a live sidecar, including one hidden in
+                    # an imported subdirectory. The Go writer owns this lock.
+                    if any(part.startswith(".") and part.endswith(".lock") for part in Path(history_rel).parts):
+                        continue
+                    if history_rel == "session.jsonl":
+                        imported_history = member
+                    elif history_rel.startswith("subagents/") and history_rel.endswith(".jsonl"):
+                        child = history_rel[len("subagents/"):]
+                        if "/" in child or not child.startswith("agent-"):
+                            raise ValueError("Invalid child history path")
+                        imported_children[child] = member
+                    else:
+                        imported_assets[history_rel] = member
+                    continue
             else:
                 workspace_rel = rel
                 if legacy_nested_workspace:
@@ -720,6 +744,13 @@ def _import_session_zip_file(
             target.parent.mkdir(parents=True, exist_ok=True)
             with zf.open(member) as src, open(target, "wb") as dst:
                 shutil.copyfileobj(src, dst)
+        if imported_history is not None:
+            with ExitStack() as sources:
+                engine.session_manager.import_history(
+                    session_id, sources.enter_context(zf.open(imported_history)),
+                    children={name: sources.enter_context(zf.open(member)) for name, member in imported_children.items()},
+                    assets={name: sources.enter_context(zf.open(member)) for name, member in imported_assets.items()},
+                )
     except Exception as exc:
         raise HTTPException(500, f"解压失败: {exc}") from exc
     finally:

@@ -418,6 +418,7 @@ def test_auto_model_selection_is_stable_and_excludes_asr(monkeypatch) -> None:
     assert engine_config._resolve_auto_model() == "a-chat"
 
 
+@pytest.mark.usefixtures("offline_model_metadata")
 def test_models_config_exposes_model_service_base_url(monkeypatch) -> None:
     """业务应用要靠这个字段找到模型服务；网关地址各部署不同，推算不出来。"""
     monkeypatch.setenv("MODEL_ID", "env-model")
@@ -426,6 +427,7 @@ def test_models_config_exposes_model_service_base_url(monkeypatch) -> None:
     assert config.get_models_config().baseUrl == "http://gateway.test:31000/v1"
 
 
+@pytest.mark.usefixtures("offline_model_metadata")
 def test_models_config_strips_credentials_from_base_url(monkeypatch) -> None:
     """这个字段所有登录用户都读得到，地址里带的用户名密码不能一起发出去。"""
     monkeypatch.setenv("MODEL_ID", "env-model")
@@ -846,6 +848,7 @@ def test_models_config_survives_a_non_numeric_port(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_model_metadata")
 async def test_models_route_hides_gateway_address_from_anonymous_callers(
     monkeypatch,
 ) -> None:
@@ -864,15 +867,30 @@ async def test_models_route_hides_gateway_address_from_anonymous_callers(
     assert result.models  # 模型列表照给，只藏地址
 
 
-def test_models_config_drops_query_secrets_from_base_url(monkeypatch) -> None:
+@pytest.mark.usefixtures("offline_model_metadata")
+def test_models_config_drops_query_secrets_from_base_url(monkeypatch, offline_model_metadata) -> None:
     """签名 URL / ?api_key=… 这类把凭据放查询串里的写法同样不能对外给。"""
     monkeypatch.setenv("MODEL_ID", "env-model")
     monkeypatch.setenv("BASE_URL", "https://models.example.com/v1?api_key=secret#tok")
+    metadata_requests = []
 
+    def unavailable_catalog(request: httpx.Request) -> httpx.Response:
+        # Appending /models to this deliberately malformed service URL keeps
+        # the path at /v1. Declare that exact negative metadata response instead
+        # of asking DNS or weakening the public URL sanitization assertion.
+        assert request.method == "GET"
+        assert request.url.host == "models.example.com"
+        assert request.url.path == "/v1"
+        metadata_requests.append(request)
+        return httpx.Response(503)
+
+    offline_model_metadata.transport = httpx.MockTransport(unavailable_catalog)
     assert config.get_models_config().baseUrl == "https://models.example.com/v1"
+    assert metadata_requests
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_model_metadata")
 async def test_models_route_gives_address_to_authenticated_user_without_cached_pat(
     monkeypatch,
 ) -> None:
@@ -1016,6 +1034,7 @@ def test_default_service_model_prefers_the_platform_default() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_model_metadata")
 async def test_models_route_hides_service_model_names_from_anonymous_callers(
     monkeypatch,
 ) -> None:
@@ -1089,6 +1108,7 @@ def test_unusable_base_url_takes_the_service_model_names_with_it(monkeypatch) ->
     [("fixed_key", "sk-or-v1-provider-secret"), ("none", "")],
     ids=["fixed_key", "none"],
 )
+@pytest.mark.usefixtures("offline_model_metadata")
 def test_only_pat_callable_services_are_advertised_for_direct_calls(
     monkeypatch, auth_mode: str, api_key: str
 ) -> None:
@@ -1110,6 +1130,7 @@ def test_only_pat_callable_services_are_advertised_for_direct_calls(
     assert all(option.serviceModelId == "" for option in result.models)
 
 
+@pytest.mark.usefixtures("offline_model_metadata")
 def test_blade_pat_provider_keeps_direct_service_fields(monkeypatch) -> None:
     """网关认的就是 Blade PAT（`sk-blade-` 或不要密钥）时才给直连那组字段。"""
     monkeypatch.setenv("MODEL_ID", "env-model")

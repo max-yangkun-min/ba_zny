@@ -9,13 +9,14 @@ import tempfile
 import time  # noqa: F401 - compatibility surface for tests monkeypatching docker.time
 import uuid
 from collections.abc import Callable, Sequence
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping
 
 from ._docker_assets import SandboxAsset, put_assets_if_changed
 from ._docker_threads import docker_to_thread, sandbox_support_to_thread
+from .runner_history_guard import HistoryPathsForUser, idle_user_histories
 from ._docker_file_daemon import (
     BAKED_AGENTS_MD_PATH,
     DAEMON_LOG_FILENAME,
@@ -82,6 +83,7 @@ from .docker_runtime import (
     load_current_container_mounts,
     resolve_container_user,
     resolve_mount_source,
+    resolve_host_bind_path,
     safe_resolve_dir,
 )
 from .local import DEFAULT_MAX_PIPE_CAPTURE_BYTES
@@ -290,6 +292,8 @@ class DockerSandboxProvider(
         home_mount_policy_check: Callable[[], None] | None = None,
         home_mount_policy_guard: Callable[[], AbstractContextManager[None]] | None = None,
         browser_auth_resolver: Callable[[], Mapping[str, Any]] | None = None,
+        daemon_token_resolver: Callable[[str], str] | None = None,
+        history_paths_for_user: HistoryPathsForUser | None = None,
         extra_app_mounts: Sequence[tuple[str, str]] | None = None,
         session_version_recorder: Callable[[str], None] | None = None,
     ) -> None:
@@ -347,6 +351,8 @@ class DockerSandboxProvider(
         self._port_bindings_resolver = port_bindings_resolver
         self._port_lock_root = port_lock_root or self._root
         self._browser_auth_resolver = browser_auth_resolver
+        self._daemon_token_resolver = daemon_token_resolver
+        self._history_paths_for_user = history_paths_for_user
         self._session_version_recorder = session_version_recorder
         # Record the image selected for this session's first container-ready
         # event only. Later ensure/rebuild calls belong to the runtime-version
@@ -521,7 +527,19 @@ class DockerSandboxProvider(
         先逐个删除容器，删除成功后才从状态中移除。
         删除失败的容器保留在 _containers 中，由 reap_orphans 兜底。
         """
+        import docker.errors
+
         try:
+            if not self._is_persistent:
+                # A different HTTP worker may have created this batch's sandbox.
+                client = await _to_thread(self._get_client)
+                containers = await _to_thread(client.containers.list, all=True, filters={"label": [
+                    f"{LABEL_SESSION}={self._session_id}", f"{LABEL_PERSISTENT}=false",
+                ]})
+                for container in containers:
+                    sandbox_type = str((container.labels or {}).get(LABEL_TYPE) or "")
+                    await _to_thread(self._validate_temporary_container, container, sandbox_type)
+                    self._containers[sandbox_type] = container
             for sandbox_type in list(self._containers):
                 container = self._containers[sandbox_type]
                 try:
@@ -534,7 +552,10 @@ class DockerSandboxProvider(
                         self._container_locks.pop(sandbox_type, None)
                         self._image_digests.pop(sandbox_type, None)
                         continue
-                    await _to_thread(container.remove, force=True)
+                    try:
+                        await _to_thread(container.remove, force=True)
+                    except docker.errors.NotFound:
+                        pass  # Another cleanup worker already removed this exact container.
                     logger.info(
                         "已停止容器: id=%s, session=%s, type=%s",
                         container.short_id,
@@ -564,6 +585,29 @@ class DockerSandboxProvider(
     async def disconnect(self) -> None:
         """Release provider resources without closing the process-shared client."""
         await self._close_daemon_clients()
+
+    def _validate_temporary_container(self, container: Any, sandbox_type: str) -> None:
+        """Never adopt or remove another runtime under a matching Docker name."""
+        labels = container.labels or {}
+        if (container.name != self._build_container_name(sandbox_type)
+                or labels.get(LABEL_SESSION) != self._session_id
+                or labels.get(LABEL_PERSISTENT) != "false"
+                or labels.get(LABEL_TYPE) != sandbox_type):
+            raise SandboxCreateError("临时分析沙盒身份不匹配")
+        if self._user_home_host_path is not None:
+            expected = {CONTAINER_HOME: str(resolve_host_bind_path(
+                self._user_home_host_path, self._get_client(), "user_home_host_path",
+            ))}
+        else:
+            root = resolve_host_bind_path(self._root, self._get_client(), "workspace")
+            expected = {
+                str(Path(self.CONTAINER_SESSION_DIR).parent): str(root.parent),
+                CONTAINER_HOME: str(root / ".root"),
+            }
+        mounts = {item.get("Destination"): item for item in container.attrs.get("Mounts", [])}
+        if any(mounts.get(path, {}).get("Source") != source
+               or mounts.get(path, {}).get("RW") is not True for path, source in expected.items()):
+            raise SandboxCreateError("临时分析沙盒工作区挂载不匹配")
 
     # ------------------------------------------------------------------
     # 容器生命周期
@@ -658,7 +702,7 @@ class DockerSandboxProvider(
 
         name = self._build_container_name(sandbox_type)
         lock = persistent_container_lock(self._user_id, sandbox_type)
-        async with lock:
+        async with lock, user_port_lifecycle_lock(self._port_lock_root, self._user_id):
             if self._home_mount_policy_check is not None:
                 await sandbox_support_to_thread(self._home_mount_policy_check)
             created_and_initialized = False
@@ -688,6 +732,8 @@ class DockerSandboxProvider(
             container_was_running = False
             try:
                 container = await _to_thread(client.containers.get, name)
+                if not self._is_persistent:
+                    await _to_thread(self._validate_temporary_container, container, sandbox_type)
                 container_was_running = container.status == "running"
                 # Keep the historical module-level predicate as the first gate:
                 # embedders and tests monkeypatch it to disable mount validation.
@@ -742,14 +788,8 @@ class DockerSandboxProvider(
                             sandbox_type,
                             container.status,
                         )
-                        await self._remove_stale_persistent_container(
-                            container, sandbox_type, old_id
-                        )
-                        (
-                            container,
-                            created_and_initialized,
-                        ) = await self._create_persistent_container_with_retry(
-                            sandbox_type, name
+                        container, created_and_initialized = await self._replace_stale_persistent_container(
+                            container, sandbox_type, old_id, name
                         )
                 if container.status != "running":
                     try:
@@ -766,21 +806,15 @@ class DockerSandboxProvider(
                             sandbox_type,
                             exc,
                         )
-                        await self._remove_stale_persistent_container(
-                            container, sandbox_type, old_id
-                        )
-                        (
-                            container,
-                            created_and_initialized,
-                        ) = await self._create_persistent_container_with_retry(
-                            sandbox_type, name
+                        container, created_and_initialized = await self._replace_stale_persistent_container(
+                            container, sandbox_type, old_id, name
                         )
             except docker.errors.NotFound:
                 (
                     container,
                     created_and_initialized,
                 ) = await self._create_persistent_container_with_retry(
-                    sandbox_type, name
+                    sandbox_type, name, port_locked=True
                 )
 
             needs_browserd_rebuild = self._needs_browserd_port_rebuild(
@@ -789,10 +823,11 @@ class DockerSandboxProvider(
             needs_appmirrord_rebuild = self._needs_appmirrord_port_rebuild(
                 container, sandbox_type
             )
+            needs_runner_rebuild = self._needs_runner_daemon_port_rebuild(container, sandbox_type)
             if (
                 not created_and_initialized
                 and not container_was_running
-                and (needs_browserd_rebuild or needs_appmirrord_rebuild)
+                and (needs_browserd_rebuild or needs_appmirrord_rebuild or needs_runner_rebuild)
             ):
                 # 复用的持久容器是本功能（browserd 端口映射开关，或本次 appmirrord 无条件
                 # 注入）上线前建的、缺对应端口映射。端口映射只能在创建时定，原地 self-heal
@@ -810,6 +845,7 @@ class DockerSandboxProvider(
                     for label, needed in (
                         ("browserd 9223", needs_browserd_rebuild),
                         ("appmirrord 9224", needs_appmirrord_rebuild),
+                        ("runner daemon 9225", needs_runner_rebuild),
                     )
                     if needed
                 ]
@@ -820,14 +856,8 @@ class DockerSandboxProvider(
                     self._user_id,
                     sandbox_type,
                 )
-                await self._remove_stale_persistent_container(
-                    container, sandbox_type, old_id
-                )
-                (
-                    container,
-                    created_and_initialized,
-                ) = await self._create_persistent_container_with_retry(
-                    sandbox_type, name
+                container, created_and_initialized = await self._replace_stale_persistent_container(
+                    container, sandbox_type, old_id, name
                 )
 
             if not created_and_initialized:
@@ -1041,6 +1071,19 @@ class DockerSandboxProvider(
             return False
         return f"{APPMIRRORD_PORT}/tcp" not in bindings
 
+    async def _replace_stale_persistent_container(
+        self, container: Any, sandbox_type: str, container_id: str, name: str,
+    ) -> tuple[Any, bool]:
+        # The user lifecycle lock is already held by ensure. Keep every session
+        # guard until both removal and replacement initialization actually end.
+        async with idle_user_histories(self._user_id, self._history_paths_for_user) as idle:
+            if not idle:
+                raise SandboxCreateError("会话仍在使用电脑，暂时无法重建运行环境")
+            async def replace() -> tuple[Any, bool]:
+                await self._remove_stale_persistent_container(container, sandbox_type, container_id)
+                return await self._create_persistent_container_with_retry(sandbox_type, name, port_locked=True)
+            return await run_async_cancellation_safe(replace())
+
     async def _remove_stale_persistent_container(
         self,
         container: docker.models.containers.Container,
@@ -1059,6 +1102,7 @@ class DockerSandboxProvider(
         self,
         sandbox_type: str,
         name: str,
+        *, port_locked: bool = False,
     ) -> tuple[docker.models.containers.Container, bool]:
         """创建持久容器；遇到 name Conflict（并发竞态）时回退到 get(name) 复用。
 
@@ -1068,7 +1112,7 @@ class DockerSandboxProvider(
         """
         import docker.errors
 
-        async with user_port_lifecycle_lock(self._port_lock_root, self._user_id):
+        async with (nullcontext() if port_locked else user_port_lifecycle_lock(self._port_lock_root, self._user_id)):
             if self._port_bindings_resolver is not None:
                 # The provider may outlive a released block. Reserve and publish
                 # under the same cross-worker user lock, for every sandbox type.
@@ -1088,7 +1132,10 @@ class DockerSandboxProvider(
             except SandboxCreateError as exc:
                 cause = exc.__cause__
                 if isinstance(cause, docker.errors.APIError) and "Conflict" in str(cause):
-                    return await _to_thread(client.containers.get, name), False
+                    container = await _to_thread(client.containers.get, name)
+                    if not self._is_persistent:
+                        await _to_thread(self._validate_temporary_container, container, sandbox_type)
+                    return container, False
                 raise
 
     async def _install_sandbox_cli_assets(
@@ -1290,6 +1337,7 @@ class DockerSandboxProvider(
         port_lock_root: Path | None = None,
         release_port_block: Callable[[str], int] | None = None,
         configured_image: str | None = None,
+        history_paths_for_user: Any = None,
     ) -> None:
         await _reap_orphans(
             timeout_sec=timeout_sec,
@@ -1299,11 +1347,12 @@ class DockerSandboxProvider(
             port_lock_root=port_lock_root,
             release_port_block=release_port_block,
             configured_image=configured_image,
+            history_paths_for_user=history_paths_for_user,
         )
 
     @staticmethod
-    async def cleanup_legacy_containers() -> int:
-        return await cleanup_legacy_containers()
+    async def cleanup_legacy_containers(*, port_lock_root: Path | None = None, history_paths_for_user: Any = None) -> int:
+        return await cleanup_legacy_containers(port_lock_root=port_lock_root, history_paths_for_user=history_paths_for_user)
 
     @staticmethod
     async def list_alive_session_ids() -> set[str]:

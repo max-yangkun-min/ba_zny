@@ -2,13 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import contextlib
 import json
 import logging
 import re
 import shlex
 import threading
-from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -16,17 +14,10 @@ from typing import Any
 import pytest
 
 import blade_agent.host._engine_helpers as helpers_module
-import blade_agent.host._engine_fork_helper as fork_helper_module
-import blade_agent.host._engine_memory as engine_memory_module
-import blade_agent.host._engine_runtime as engine_runtime_module
 import blade_agent.host.engine as engine_module
-from blade_agent.core.hooks import HookContext, LlmRequestHookInput
 from blade_agent.core.protocols.execution import ExecuteResult
 from blade_agent.core.runtime.types import (
-    AgentLoopResult,
     LLMRequestConfig,
-    ToolCallContext,
-    ToolResult,
 )
 from blade_agent.core.tracing import TracingLLMClient
 from blade_agent.host.engine import Engine
@@ -34,60 +25,127 @@ from blade_agent.host.execution.local import LocalExecutionRuntime
 from blade_agent.host.llm import EngineConfig
 from blade_agent.host.memory import MemoryManagerResult
 from blade_agent.host.orchestrator import (
-    ChatResult,
-    PromptBuildResult,
-    PromptBuilder,
     WorkspaceRuntimeContext,
-)
-from blade_agent.host.prompting.types import (
-    AssembledPrompt,
-    ContextLoadContext,
 )
 from blade_agent.host.orchestrator.tool_registry_setup import build_mode_tool_registry
 from blade_agent.host.sessions import TemplateId
 from blade_agent.host.sessions.modes import EXECUTING_MODE
-from blade_agent.host.tool_host.fork import ForkRequest
 from blade_agent.host.skills import SkillRegistry
 from blade_agent.host.user_profile import UserProfileProvider
 
-from tests.test_orchestrator_chat import (
-    _RecordingChatOrchestrator,
-    _RecordingEventHandler,
-    _RecordingTracingProvider,
-    _StubLLM,
-)
+from tests._helpers.engine import _StubLLM, _FileOnlyRuntime
+from tests._helpers.history import bind_offline_history
+from blade_agent.core.events import Event
+from blade_agent.host.runner_port import RunResult, RunState, RunTicket
+from unittest.mock import AsyncMock, Mock
+
 from tests.test_memory_service import FakeMem0Client
 from tests._helpers import make_skill_disk_path
 
 
-class _FileOnlyRuntime:
-    def get_capabilities(self) -> set[str]:
-        return {"filesystem"}
+class _RecordingEventHandler:
+    def __init__(self):
+        self.events: list[Event] = []
 
-    def command_runner_for_session(self, session_id: str):
-        del session_id
-        return None
+    def on_event(self, event):
+        self.events.append(event)
 
-    def file_system_for_session(self, session_id: str):
-        del session_id
-        return object()
 
-    def skill_runner_for_session(self, session_id: str):
-        del session_id
-        return None
+class _RecordingTracingProvider:
+    def __init__(self) -> None:
+        self.chat_starts: list[dict[str, Any]] = []
+        self.chat_ends: list[dict[str, Any]] = []
+        self.flush_calls = 0
+        # flush() 现在跑在后台线程里，测试需要等它真正执行完。
+        self._flushed = threading.Event()
 
-    def background_manager_for_session(self, session_id: str):
-        del session_id
-        return None
+    def on_chat_start(self, **kwargs: Any) -> None:
+        self.chat_starts.append(kwargs)
 
-    def drop_session(self, session_id: str) -> None:
-        del session_id
+    def on_chat_end(self, **kwargs: Any) -> None:
+        self.chat_ends.append(kwargs)
 
-    async def drop_session_async(self, session_id: str) -> None:
-        del session_id
+    def on_llm_request(self, **kwargs: Any) -> None:
+        del kwargs
 
-    async def reap_orphans_async(self) -> None:
-        return None
+    def on_llm_response(self, **kwargs: Any) -> None:
+        del kwargs
+
+    def on_llm_error(self, **kwargs: Any) -> None:
+        del kwargs
+
+    def on_tool_start(self, **kwargs: Any) -> None:
+        del kwargs
+
+    def on_tool_end(self, **kwargs: Any) -> None:
+        del kwargs
+
+    def get_extra_headers(self, **kwargs: Any) -> dict[str, str]:
+        del kwargs
+        return {}
+
+    def flush(self) -> None:
+        self.flush_calls += 1
+        self._flushed.set()
+
+    def wait_for_flush(self, timeout: float = 5.0) -> bool:
+        return self._flushed.wait(timeout)
+
+
+
+@pytest.fixture(autouse=True)
+def _offline_engine_history(monkeypatch, offline_model_metadata):
+    """Keep model catalogs and history writes local; execution clients stay real."""
+    original = Engine.__init__
+
+    def initialize(engine, *args, **kwargs):
+        original(engine, *args, **kwargs)
+        bind_offline_history(engine.session_manager)
+
+    monkeypatch.setattr(Engine, "__init__", initialize)
+
+
+def _attach_runner(engine, *, result=None):
+    result = result or RunResult(status="completed", finish_reason="stop", output="engine-output", model="chat-model")
+    runner = SimpleNamespace(
+        submit=AsyncMock(side_effect=lambda request, **kw: RunTicket(request.session_id, request.run_id or "test-run")),
+        answer=AsyncMock(side_effect=lambda request, answer, **kw: RunTicket(request.session_id, request.run_id or "test-run")),
+        observe_start=AsyncMock(return_value=RunState("s", "test-run", "running")),
+        observe_end=AsyncMock(return_value=result),
+        state=AsyncMock(return_value=RunState("s")),
+        stop=AsyncMock(),
+    )
+    engine.set_runner(runner)
+    engine.ensure_user_home_async = AsyncMock()
+    return runner
+
+
+
+def _new_engine(tmp_path, *, runtime=None, memory=False):
+    return Engine(tmp_path / "skills", tmp_path / "workspace", EngineConfig(model="engine-model", model_auth_mode="none", supports_vision=False),
+                  llm_client=_StubLLM(), execution_runtime=runtime,
+                  memory_client=FakeMem0Client() if memory else None)
+
+
+async def _child_spec(engine, session_id, monkeypatch, *, prompt="处理日志"):
+    from blade_agent.server.routes import internal_runner
+    monkeypatch.setattr(internal_runner, "_registry_token", AsyncMock(return_value=None))
+    return await internal_runner.get_child_spec(
+        internal_runner.ChildSpecLookup(session_id=session_id, user_id=engine.get_session(session_id).user_id,
+                                       loop_name="agent:one", prompt=prompt), engine=engine,
+    )
+
+
+def _finalization_job(engine, session_id, *, model="engine-model", task=""):
+    return {
+        "session_id": session_id, "run_id": "r1", "branch_tip": "assistant", "task": task,
+        "run_spec": {"cwd": "/work", "thinking_override": False, "reasoning_level_override": "off"},
+        "run_end": {"status": "completed", "model": model, "timestamp": "2000-01-01T00:00:00+00:00", "plan_statuses": {"1": "done", "2": "pending"}},
+        "entries": [
+            {"id": "user", "kind": "message", "loop_name": "root", "message": {"role": "user", "content": "请详细分析这些经营数据并给出完整结论"}},
+            {"id": "assistant", "parent_id": "user", "kind": "message", "loop_name": "root", "message": {"role": "assistant", "content": "assistant-output"}},
+        ],
+    }
 
 
 class _CommandRuntime(_FileOnlyRuntime):
@@ -177,240 +235,83 @@ def test_with_parent_fork_tool_call_id_supports_raw_and_wrapped_entries() -> Non
 
 
 @pytest.mark.asyncio
-async def test_engine_fork_uses_runtime_filtered_builtin_skills(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-        memory_client=FakeMem0Client(),
-    )
-    session_id = engine.create_session("intent")
-    captured: dict[str, Any] = {}
-
-    async def fake_spawn_fork_agent(**kwargs: Any):
+async def test_engine_child_spec_uses_runtime_filtered_builtin_skills(monkeypatch, tmp_path):
+    engine = _new_engine(tmp_path, runtime=_FileOnlyRuntime())
+    sid = engine.create_session("intent", memory_enabled=False)
+    monkeypatch.setattr(engine, "_prompt_builtin_skills_for_session", lambda sid: [])
+    from blade_agent.host.orchestrator.runtime_services import RuntimeQueryServices
+    original = RuntimeQueryServices._build_prompt
+    captured = {}
+    def build(service, **kwargs):
         captured.update(kwargs)
-        return ToolResult(output="done")
-
-    monkeypatch.setattr(engine_runtime_module, "spawn_fork_agent", fake_spawn_fork_agent)
-    monkeypatch.setattr(engine, "_prompt_builtin_skills_for_session", lambda _sid: [])
-    request = ForkRequest(
-        description="子任务",
-        prompt="处理日志",
-        skill_id=None,
-        context=ToolCallContext(
-            session_id=session_id,
-            loop_name="root",
-            cwd=str(engine.session_manager.user_workspace(session_id)),
-            mode="executing",
-        ),
-        tool_registry=engine._tool_registry,
-    )
-
-    await engine._spawn_fork_agent(request)
-
+        return original(service, **kwargs)
+    monkeypatch.setattr(RuntimeQueryServices, "_build_prompt", build)
+    result = await _child_spec(engine, sid, monkeypatch)
     assert captured["builtin_skills"] == []
-    assert captured["session_solution_resolver"] == engine.get_session_solution
+    assert captured["solution"].id == engine.get_session_solution(sid).id
+    assert "你是一个子智能体" in result["system_prompt"]
 
 
 @pytest.mark.asyncio
-async def test_root_and_fork_share_direct_instruction_runtime_resolver(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
+async def test_root_and_fork_share_direct_instruction_runtime_resolver(monkeypatch, tmp_path):
     runtime = _CommandRuntime()
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-        execution_runtime=runtime,
-    )
-    session_id = engine.create_session("intent")
-    captured: dict[str, Any] = {}
-
-    async def fake_spawn_fork_agent(**kwargs: Any):
-        captured.update(kwargs)
-        return ToolResult(output="done")
-
-    monkeypatch.setattr(engine_runtime_module, "spawn_fork_agent", fake_spawn_fork_agent)
-    request = ForkRequest(
-        description="子任务",
-        prompt="处理日志",
-        skill_id=None,
-        context=ToolCallContext(
-            session_id=session_id,
-            loop_name="root",
-            cwd=str(engine.session_manager.user_workspace(session_id)),
-            mode="executing",
-        ),
-        tool_registry=engine._tool_registry,
-    )
-
-    await engine._spawn_fork_agent(request)
-
-    root_resolver = engine._chat_orchestrator._instruction_runtime_resolver
-    child_resolver = captured["instruction_runtime_resolver"]
-    assert root_resolver == child_resolver
-    assert root_resolver(session_id) is runtime
-    assert child_resolver(session_id) is runtime
+    engine = _new_engine(tmp_path, runtime=runtime)
+    sid = engine.create_session("intent", memory_enabled=False)
+    root_resolver = engine.runtime_services._instruction_runtime_resolver
+    assert root_resolver(sid) is runtime
+    seen = []
+    original = engine._instruction_runtime_for_session
+    monkeypatch.setattr(engine, "_instruction_runtime_for_session", lambda sid: seen.append(original(sid)) or original(sid))
+    await _child_spec(engine, sid, monkeypatch)
+    assert seen and all(item is runtime for item in seen)
 
 
 @pytest.mark.asyncio
-async def test_batch_runtime_instructions_reach_root_refresh_and_child(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    home = tmp_path / "runtime-home"
-    workspace = tmp_path / "runtime-workspace"
+async def test_batch_runtime_instructions_reach_root_snapshot_and_child(monkeypatch, tmp_path):
+    from blade_agent.server.routes import internal_runner
+    from blade_agent.server import deps
+    home, workspace = tmp_path / "runtime-home", tmp_path / "runtime-workspace"
     home.mkdir()
     workspace.mkdir()
     runtime = _BatchInstructionRuntime(home, workspace)
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "engine-workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-        execution_runtime=runtime,
-    )
-    session_id = engine.create_session("intent")
-    engine.session_manager.update_workspace_path(session_id, str(workspace))
-    workspace_context = WorkspaceRuntimeContext(
-        host_path=workspace,
-        tool_cwd=str(workspace),
-        lease_binding="native:test",
-        validate_host_path=False,
-        runtime_home=str(home),
-        path_namespace="native",
-    )
-    engine._chat_orchestrator._workspace_context_resolver = (
-        lambda _session_id: workspace_context
-    )
-
-    async def fake_root_agent_loop(**kwargs: Any) -> AgentLoopResult:
-        initial = json.dumps(kwargs["history"], ensure_ascii=False)
-        assert "RUNTIME HOME INSTRUCTION" in initial
-        assert "WORKSPACE BEFORE TOOL" in initial
-        await kwargs["system_prompt_resolver"]()
-
-        assistant = {
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [
-                {
-                    "id": "call-1",
-                    "type": "function",
-                    "function": {"name": "Write", "arguments": "{}"},
-                }
-            ],
-        }
-        tool = {"role": "tool", "tool_call_id": "call-1", "content": "done"}
-        kwargs["on_entry"](assistant)
-        kwargs["on_entry"](tool)
-        runtime.workspace_content = "WORKSPACE AFTER TOOL"
-        await kwargs["system_prompt_resolver"]()
-        projected = await kwargs["hook_runner"].run_llm_request_hooks(
-            LlmRequestHookInput(
-                messages=[
-                    {"role": "system", "content": kwargs["system_prompt"]},
-                    *kwargs["history"],
-                    assistant,
-                    tool,
-                ],
-                turn_index=2,
-                context=HookContext(
-                    history=[],
-                    session_id=session_id,
-                    cwd=str(workspace),
-                ),
-            )
-        )
-        assert projected.changed is False
-        refreshed = json.dumps(projected.messages, ensure_ascii=False)
-        assert "RUNTIME HOME INSTRUCTION" in refreshed
-        assert refreshed.count("WORKSPACE BEFORE TOOL") == 1
-        assert "WORKSPACE AFTER TOOL" not in refreshed
-        kwargs["on_entry"]({"role": "assistant", "content": "root done"})
-        return AgentLoopResult(output="root done", turns_used=2)
-
-    monkeypatch.setattr(
-        "blade_agent.host.orchestrator.chat.agent_loop",
-        fake_root_agent_loop,
-    )
-    result = await engine.chat(session_id, "update instructions")
-    assert result.output == "root done"
+    engine = _new_engine(tmp_path, runtime=runtime)
+    sid = engine.create_session("intent", memory_enabled=False)
+    engine.session_manager.update_workspace_path(sid, str(workspace))
+    context = WorkspaceRuntimeContext(host_path=workspace, tool_cwd=str(workspace), lease_binding="native:test",
+                                      validate_host_path=False, runtime_home=str(home), path_namespace="native")
+    monkeypatch.setattr(engine, "_workspace_context_for_session", lambda sid: context)
+    monkeypatch.setattr(internal_runner, "_registry_token", AsyncMock(return_value=None))
+    monkeypatch.setattr(deps, "get_session_runtime_index", lambda: SimpleNamespace(get=lambda sid: None))
+    request = internal_runner.RunLookup(session_id=sid, user_id=engine.get_session(sid).user_id,
+                                       input=internal_runner.ChatInput(message="update instructions"))
+    root = await internal_runner.load_context_atoms(request, engine=engine)
+    frozen = json.dumps(root, ensure_ascii=False)
+    assert "RUNTIME HOME INSTRUCTION" in frozen
+    assert "WORKSPACE BEFORE TOOL" in frozen
     assert runtime.calls == 1
-
-    child_capture: dict[str, Any] = {}
-
-    async def fake_child_agent_loop(**kwargs: Any) -> AgentLoopResult:
-        child_capture.update(kwargs)
-        return AgentLoopResult(output="child done", turns_used=1)
-
-    monkeypatch.setattr(fork_helper_module, "agent_loop", fake_child_agent_loop)
-    request = ForkRequest(
-        description="检查说明",
-        prompt="读取当前说明",
-        skill_id=None,
-        context=ToolCallContext(
-            session_id=session_id,
-            loop_name="root",
-            cwd=str(workspace),
-            runtime_home=str(home),
-            path_namespace="native",
-            mode="executing",
-        ),
-        tool_registry=engine._tool_registry,
-    )
-    child_result = await engine._spawn_fork_agent(request)
-
-    assert child_result.output == "child done"
-    child_prompt = json.dumps(child_capture["history"], ensure_ascii=False)
-    assert "RUNTIME HOME INSTRUCTION" in child_prompt
-    assert "WORKSPACE AFTER TOOL" in child_prompt
-    assert "WORKSPACE BEFORE TOOL" not in child_prompt
+    runtime.workspace_content = "WORKSPACE AFTER TOOL"
+    child = await _child_spec(engine, sid, monkeypatch)
+    child_context = json.dumps(child["context_messages"], ensure_ascii=False)
+    assert "RUNTIME HOME INSTRUCTION" in child_context
+    assert "WORKSPACE AFTER TOOL" in child_context and "WORKSPACE BEFORE TOOL" not in child_context
     assert runtime.calls == 2
+    assert json.dumps(root, ensure_ascii=False) == frozen
+    # Same-run retry/freeze execution is exercised by Go
+    # TestS1CompactionReusesFrozenOnceContext and TestS1FrozenContextKeepsToolChain.
 
 
 @pytest.mark.asyncio
-async def test_engine_assembles_services_and_delegates_chat(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-
-    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
-        kwargs["on_entry"]({"role": "assistant", "content": "assistant"})
-        return AgentLoopResult(output="engine-output", turns_used=1)
-
-    monkeypatch.setattr(
-        "blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop
-    )
-
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-        memory_client=FakeMem0Client(),
-    )
+async def test_engine_assembles_services_and_delegates_chat(tmp_path):
+    engine = _new_engine(tmp_path, memory=True)
     session_id = engine.create_session("intent")
-
+    runner = _attach_runner(engine)
     result = await engine.chat(session_id, "hello", model_override="chat-model")
-
-    assert result.output == "engine-output"
-    assert result.model == "chat-model"
-    assert set(engine.tool_registry.provider_names()) == {
-        "builtin",
-        "bash",
-        "file_ops",
-            "fork",
-            "skill",
-            "workflow",
-            "workspace",
-        }
+    request = runner.submit.await_args.args[0]
+    assert request.session_id == session_id and request.input["message"] == "hello"
+    assert request.input["model_override"] == "chat-model"
+    runner.observe_end.assert_awaited_once_with(RunTicket(session_id, "test-run"), timeout=None)
+    assert result.output == "engine-output" and result.model == "chat-model"
+    assert set(engine.tool_registry.provider_names()) == {"builtin", "bash", "file_ops", "fork", "skill", "workflow", "workspace"}
 
 
 @pytest.mark.asyncio
@@ -418,16 +319,6 @@ async def test_engine_chat_falls_back_from_unavailable_session_model(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    captured: dict[str, Any] = {}
-
-    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
-        captured["model"] = kwargs["llm_config"].model
-        kwargs["on_entry"]({"role": "assistant", "content": "assistant"})
-        return AgentLoopResult(output="engine-output", turns_used=1)
-
-    monkeypatch.setattr(
-        "blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop
-    )
     engine = Engine(
         tmp_path / "skills",
         tmp_path / "workspace",
@@ -447,85 +338,29 @@ async def test_engine_chat_falls_back_from_unavailable_session_model(
         user_id="user-1",
         model="localds/deepseek-v4-flash-0731",
     )
+    runner = _attach_runner(engine)
     handler = _RecordingEventHandler()
 
     await engine.chat(session_id, "hello", event_handler=handler)
 
     assert resolved == [("localds/deepseek-v4-flash-0731", "user-1")]
-    assert captured["model"] == "default-model"
+    assert runner.submit.await_args.args[0].input["model_override"] == "default-model"
     assert engine.get_session(session_id).model == "default-model"
     updated = next(event for event in handler.events if event.type == "session:updated")
     assert updated.payload["model"] == "default-model"
 
 
 @pytest.mark.asyncio
-async def test_general_chat_fork_inherits_solution_and_background_tools(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    captured: dict[str, Any] = {}
-
-    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
-        captured.update(kwargs)
-        return AgentLoopResult(output="child-ok", turns_used=1)
-
-    monkeypatch.setattr(fork_helper_module, "agent_loop", fake_agent_loop)
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-    )
-    session_id = engine.create_session("验证 Solution 子智能体", user_id="user-1")
-    session = engine.get_session(session_id)
-    assert session is not None
-    assert session.solution_id == "general_chat"
-
-    root_registry = build_mode_tool_registry(
-        engine.tool_registry,
-        EXECUTING_MODE.tool_filter,
-    )
-    root_tool_names = {tool.name for tool in root_registry.list_tools()}
-    assert {"fork:Agent", "bash:BgBash"} <= root_tool_names
-
-    def take_background_notifications() -> list[dict[str, Any]]:
-        return []
-
-    def confirm_background_notified(_task_id: str) -> None:
-        return None
-
-    def on_background_task_completed(
-        _session_id: str,
-        _status: dict[str, Any],
-    ) -> None:
-        return None
-
-    result = await root_registry.call_tool(
-        "fork:Agent",
-        {"description": "验证子智能体", "prompt": "检查工作区"},
-        context=ToolCallContext(
-            session_id=session_id,
-            loop_name="root",
-            cwd=str(engine.session_manager.sandbox_workspace_for_session(session_id)),
-            mode="executing",
-            max_turns=3,
-            tool_registry=root_registry,
-            take_background_notifications=take_background_notifications,
-            confirm_background_notified=confirm_background_notified,
-            on_background_task_completed=on_background_task_completed,
-        ),
-    )
-
-    assert result.output == "child-ok"
-    child_tool_names = {
-        item["function"]["name"] for item in captured["get_tool_specs"]()
-    }
-    assert "BgBash" in child_tool_names
-    assert "Agent" not in child_tool_names
-    child_context = captured["context"]
-    assert child_context.take_background_notifications is take_background_notifications
-    assert child_context.confirm_background_notified is confirm_background_notified
-    assert child_context.on_background_task_completed is on_background_task_completed
+async def test_general_chat_child_spec_inherits_solution_and_background_tools(monkeypatch, tmp_path):
+    engine = _new_engine(tmp_path)
+    sid = engine.create_session("验证 Solution 子智能体", user_id="user-1", memory_enabled=False)
+    assert engine.get_session(sid).solution_id == "general_chat"
+    root = build_mode_tool_registry(engine.tool_registry, EXECUTING_MODE.tool_filter)
+    assert {"fork:Agent", "bash:BgBash"} <= {tool.name for tool in root.list_tools()}
+    child = await _child_spec(engine, sid, monkeypatch)
+    assert "BgBash" in child["tool_names"]
+    assert "Agent" not in child["tool_names"]
+    assert not any(name.startswith(("fork:", "workflow:")) for name in child["tool_names"].values())
 
 
 def test_engine_wraps_llm_with_tracing_client_when_provider_available(
@@ -547,8 +382,8 @@ def test_engine_wraps_llm_with_tracing_client_when_provider_available(
 
     assert isinstance(engine._llm, TracingLLMClient)
     assert engine._tracing_provider is tracing_provider
-    assert engine.chat_orchestrator._llm is engine._llm
-    assert engine.chat_orchestrator._tracing_provider is tracing_provider
+    assert engine.runtime_services._llm is engine._llm
+    assert engine._tracing_provider is tracing_provider
 
 
 def test_engine_plan_trackers_are_scoped_per_session(tmp_path: Path) -> None:
@@ -576,531 +411,148 @@ def test_engine_plan_trackers_are_scoped_per_session(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_spawn_fork_agent_uses_request_max_turns_and_propagates_finish_reason(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    captured: dict[str, Any] = {}
-    child_entries: list[tuple[str, dict[str, Any]]] = []
-    refreshed_system_prompts: list[str] = []
-    event_loop_thread = threading.get_ident()
-
-    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
-        captured.update(kwargs)
-        refreshed_system_prompts.append(await kwargs["system_prompt_resolver"]())
-        return AgentLoopResult(
-            output="child summary",
-            turns_used=5,
-            finish_reason="max_turns",
-        )
-
-    monkeypatch.setattr(fork_helper_module, "agent_loop", fake_agent_loop)
-
-    session_info = SimpleNamespace(template_id="ship_attack")
-    session_manager = SimpleNamespace(
-        index=SimpleNamespace(
-            get=lambda session_id: session_info if session_id == "session-1" else None
-        ),
-        get_session_config=lambda session_id: SimpleNamespace(
-            model="session-model", enable_thinking=True
-        ),
-        read_session_setup_snapshot=lambda session_id: None,
-        blade_meta_dir=lambda session_id: tmp_path / ".blade" / session_id,
-        user_workspace=lambda session_id: tmp_path,
-        sandbox_workspace_for_session=lambda session_id: tmp_path,
-        workspace_display_path=lambda session_id: str(tmp_path),
-        context_builder=lambda session_id: SimpleNamespace(
-            build_llm_context=lambda: []
-        ),
-        mode_manager=SimpleNamespace(get_spec=lambda mode: EXECUTING_MODE),
-    )
-    prompt_build_kwargs: dict[str, Any] = {}
-    prompt_build_threads: list[int] = []
-
-    class _ForkPromptBuilder:
-        """Real snapshot + Context load, stubbed frozen system prompt."""
-
-        def __init__(self) -> None:
-            self._delegate = PromptBuilder()
-
-        def build_prompt(self, **kwargs: Any) -> PromptBuildResult:
-            prompt_build_threads.append(threading.get_ident())
-            prompt_build_kwargs.update(kwargs)
-            snapshot = self._delegate.build_prompt(**kwargs)
-            assert snapshot.assembly is not None
-            return PromptBuildResult(
-                system_prompt="system prompt",
-                assembly=replace(snapshot.assembly, system_prompt="system prompt"),
-                assemble_context=snapshot.assemble_context,
-            )
-
-        async def assemble_contexts(
-            self,
-            load_context: ContextLoadContext,
-            *,
-            system: AssembledPrompt,
-        ) -> AssembledPrompt:
-            return await self._delegate.assemble_contexts(
-                load_context, system=system
-            )
-
-    prompt_builder = _ForkPromptBuilder()
-    tool_registry = SimpleNamespace(
-        to_llm_schema=lambda: [],
-        call_tool=object(),
-        resolve_from_llm=lambda name: name,
-        list_tools=lambda: [],
-    )
-    request = ForkRequest(
-        description="子任务",
-        prompt="处理日志",
-        skill_id=None,
-        context=ToolCallContext(
-            session_id="session-1",
-            loop_name="root",
-            cwd=str(tmp_path),
-            mode="executing",
-            max_turns=9,
-            trace_context={
-                "X-Trace-Session-Id": "session-1",
-                "X-Trace-Chat-Run-Id": "sdk-run-1",
-                "X-Trace-Loop-Name": "root",
-                "X-Trace-Source": "sdk",
-            },
-        ),
-        tool_registry=tool_registry,
-        max_turns=9,
-    )
-
-    profile_read_threads: list[int] = []
-
-    def _read_profile(user_id: str) -> dict[str, str]:
-        profile_read_threads.append(threading.get_ident())
+async def test_child_spec_builds_profile_context_once_off_thread(monkeypatch, tmp_path):
+    engine = _new_engine(tmp_path, runtime=_FileOnlyRuntime())
+    sid = engine.create_session("intent", user_id="user-1", memory_enabled=False)
+    loop_thread = threading.get_ident()
+    reads, builds = [], []
+    def profile(user_id):
+        assert user_id == "user-1"
+        reads.append(threading.get_ident())
         return {"coding_experience": "我不写代码"}
-
-    profile_provider = UserProfileProvider(_read_profile, ttl_seconds=0)
-    result = await fork_helper_module.spawn_fork_agent(
-        request=request,
-        session_manager=session_manager,
-        skill_registry=SimpleNamespace(get_body=lambda skill_id: ""),
-        builtin_skills=[SimpleNamespace(skill_id="blade-cli")],
-        prompt_builder=prompt_builder,
-        llm=_StubLLM(),
-        event_handler=None,
-        on_entry=lambda loop_name, entry: child_entries.append((loop_name, entry)),
-        user_profile_provider=profile_provider,
-        user_profile_subject_resolver=lambda _session_id: "user-1",
-    )
-
-    assert captured["max_turns"] == 9
-    assert captured["context"].max_turns == 9
-    assert captured["pause_on_tools"] == {"builtin:AskUserQuestion"}
-    assert captured["on_entry"] is not None
-    assert captured["llm_config"].extra_headers["X-Trace-Source"] == "sdk"
-    assert captured["history"][-1]["role"] == "user"
-    assert "# 你的任务" in captured["history"][-1]["content"]
-    assert "处理日志" in captured["history"][-1]["content"]
-    assert "你是一个子智能体" in prompt_build_kwargs["base_prompt"]
-    assert "禁止派生子智能体" in prompt_build_kwargs["base_prompt"]
-    assert [skill.skill_id for skill in prompt_build_kwargs["skills"]] == ["blade-cli"]
-    # 用户偏好现在是 Context：随子 agent 的 Context 快照拼进它的用户消息，
-    # 不再作为 build_prompt 的 kwargs 进入 system prompt。
-    assert "我不写代码" not in captured["history"][-1]["content"]
-    assert any("我不写代码" in message["content"] for message in captured["history"][:-1])
-    assert callable(captured["system_prompt_resolver"])
-    assert refreshed_system_prompts == ["system prompt"]
-    # 每次派生只加载一次 Context 快照：用户偏好和 prompt 构建都在线程池里跑，
-    # 不阻塞事件循环。
-    assert len(profile_read_threads) == 1
-    assert all(thread_id != event_loop_thread for thread_id in profile_read_threads)
-    assert len(prompt_build_threads) == 1
-    assert all(thread_id != event_loop_thread for thread_id in prompt_build_threads)
-    assert result.output == "child summary"
-    assert result.metadata == {"finish_reason": "max_turns"}
-    assert any(entry.get("kind") == "context" for _, entry in child_entries)
+    engine._user_profile_provider = UserProfileProvider(profile, ttl_seconds=0)
+    original = engine._prompt_builder.build_prompt
+    def build(**kwargs):
+        builds.append(threading.get_ident())
+        assert kwargs["is_child_agent"] is True
+        return original(**kwargs)
+    monkeypatch.setattr(engine._prompt_builder, "build_prompt", build)
+    child = await _child_spec(engine, sid, monkeypatch)
+    assert "你是一个子智能体" in child["system_prompt"]
+    assert "禁止派生子智能体" in child["system_prompt"]
+    context = json.dumps(child["context_messages"], ensure_ascii=False)
+    assert "我不写代码" in context and "我不写代码" not in child["system_prompt"]
+    assert len(reads) == len(builds) == 1
+    assert all(thread != loop_thread for thread in [*reads, *builds])
+    assert child["context_records"]
+    # Child max-turn/summary and pause pairing execute under the Go owner:
+    # TestChildMaxTurnsSummaryIsPersistedAndReturnedToParent, TestChildPauseRestoresFromHistory.
 
 
 @pytest.mark.asyncio
-async def test_spawn_fork_agent_appends_child_pause_entry_when_child_pauses(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    history_entries: list[dict[str, Any]] = []
-
-    class _HistoryStore:
-        def append(
-            self, entry: dict[str, Any], *, branch_tip: str | None = None
-        ) -> str:
-            del branch_tip
-            history_entries.append(entry)
-            return str(len(history_entries))
-
-    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
-        return AgentLoopResult(
-            output="",
-            turns_used=1,
-            finish_reason="paused",
-            pause_tool={
-                "name": "builtin:AskUserQuestion",
-                "tool_call_id": "ask-child-1",
-                "arguments": {"questions": [{"question": "订单编号是什么？"}]},
-            },
-        )
-
-    monkeypatch.setattr(fork_helper_module, "agent_loop", fake_agent_loop)
-
-    session_info = SimpleNamespace(template_id="ship_attack", user_id="user-1")
-    session_manager = SimpleNamespace(
-        index=SimpleNamespace(
-            get=lambda session_id: session_info if session_id == "session-1" else None
-        ),
-        get_session_config=lambda session_id: SimpleNamespace(
-            model="session-model", enable_thinking=True
-        ),
-        read_session_setup_snapshot=lambda session_id: None,
-        blade_meta_dir=lambda session_id: tmp_path / ".blade" / session_id,
-        user_workspace=lambda session_id: tmp_path,
-        sandbox_workspace_for_session=lambda session_id: tmp_path,
-        workspace_display_path=lambda session_id: str(tmp_path),
-        context_builder=lambda session_id: SimpleNamespace(
-            build_llm_context=lambda: []
-        ),
-        mode_manager=SimpleNamespace(
-            get_spec=lambda mode: SimpleNamespace(
-                id=mode, title="执行模式", prompt="", tool_filter=None
-            )
-        ),
-        history_store=lambda session_id: _HistoryStore(),
-    )
-    prompt_builder = SimpleNamespace(
-        build_prompt=lambda **kwargs: PromptBuildResult(system_prompt="system prompt")
-    )
-    tool_registry = SimpleNamespace(
-        to_llm_schema=lambda: [],
-        call_tool=object(),
-        resolve_from_llm=lambda name: name,
-        list_tools=lambda: [],
-        list_runtime_names=lambda: [],
-    )
-    request = ForkRequest(
-        description="子任务",
-        prompt="处理日志",
-        skill_id=None,
-        context=ToolCallContext(
-            session_id="session-1",
-            loop_name="root",
-            cwd=str(tmp_path),
-            mode="executing",
-            max_turns=9,
-        ),
-        tool_registry=tool_registry,
-        max_turns=9,
-        parent_tool_call_id="fork-call-1",
-    )
-
-    result = await fork_helper_module.spawn_fork_agent(
-        request=request,
-        session_manager=session_manager,
-        skill_registry=SimpleNamespace(get_body=lambda skill_id: ""),
-        prompt_builder=prompt_builder,
-        llm=_StubLLM(),
-        event_handler=None,
-        on_entry=lambda loop_name, entry: None,
-    )
-
-    assert result.pause is not None
-    assert any(
-        entry.get("kind") == "child_pause"
-        and entry.get("loop_name") == "root"
-        and entry.get("data", {}).get("child_pause_tool_call_id") == "ask-child-1"
-        and entry.get("data", {}).get("parent_fork_tool_call_id") == "fork-call-1"
-        for entry in history_entries
-    )
+async def test_engine_preserves_runner_child_pause_result(tmp_path):
+    engine = _new_engine(tmp_path)
+    sid = engine.create_session("intent")
+    paused = RunResult(status="paused", finish_reason="paused", turns_used=1,
+                       pause_tool={"name": "builtin:AskUserQuestion", "tool_call_id": "ask-child-1",
+                                   "arguments": {"questions": [{"question": "订单编号是什么？"}]}})
+    _attach_runner(engine, result=paused)
+    result = await engine.chat(sid, "处理日志")
+    assert result is paused
+    assert result.pause_tool["tool_call_id"] == "ask-child-1"
+    assert engine.session_manager.history_store(sid).entries() == []
+    # TestChildPauseRestoresFromHistory asserts actual child_pause and parent pairing.
 
 
 @pytest.mark.asyncio
-async def test_engine_persists_askuser_answer_before_chat(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
-        kwargs["on_entry"]({"role": "assistant", "content": "assistant"})
-        return AgentLoopResult(output="engine-output", turns_used=1)
-
-    monkeypatch.setattr(
-        "blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop
-    )
-
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-    )
+async def test_engine_routes_askuser_answer_to_runner_answer_before_observation(tmp_path):
+    engine = _new_engine(tmp_path)
     session_id = engine.create_session("intent")
-
-    await engine.chat(
-        session_id,
-        "hello",
-        askuser_answer={"tool_call_id": "ask-1", "answer": "yes"},
-    )
-
-    entries = engine.session_manager.history_store(session_id).entries()
-    # AskUser 续跑只落库答案并继续；即使冻结集合为空，也不能重新加载 Context。
-    assert [entry["kind"] for entry in entries] == [
-        "ask_user_answer",
-        "message",
-        "message",
-    ]
-    assert entries[0]["data"] == {"tool_call_id": "ask-1", "answer": "yes"}
+    runner = _attach_runner(engine)
+    answer = {"tool_call_id": "ask-1", "answer": "yes"}
+    await engine.chat(session_id, "hello", askuser_answer=answer)
+    runner.submit.assert_not_awaited()
+    assert runner.answer.await_args.args[1] == answer
+    runner.observe_end.assert_awaited_once_with(RunTicket(session_id, "test-run"), timeout=None)
+    # R1 writes the answer under the holder before resume. The facade must not
+    # independently append a second answer or reload Context.
+    assert engine.session_manager.history_store(session_id).entries() == []
 
 
 @pytest.mark.asyncio
-async def test_engine_queues_and_finalizes_followup_and_memory(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    captured: dict[str, Any] = {}
-
-    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
-        kwargs["on_entry"]({"role": "assistant", "content": "assistant-output"})
-        return AgentLoopResult(output="assistant-output", turns_used=1)
-
-    monkeypatch.setattr(
-        "blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop
-    )
-    monkeypatch.setattr(helpers_module, "is_low_value_session", lambda all_msgs: False)
-
-    async def fake_followup(
-        llm: Any,
-        conversation: list[dict[str, Any]],
-        *,
-        needs_title: bool,
-        llm_config: LLMRequestConfig | None = None,
-        trace_context: dict[str, str] | None = None,
-    ) -> dict[str, Any]:
-        captured["followup_trace_context"] = trace_context
-        captured["followup_llm_config"] = llm_config
+async def test_runner_finalization_stages_followup_and_memory_with_source_context(monkeypatch, tmp_path):
+    from blade_agent.server import runner_finalization as finalization
+    engine = _new_engine(tmp_path, memory=True)
+    sid = engine.create_session("")
+    source = _finalization_job(engine, sid)
+    captured = {}
+    async def followup(llm, conversation, **kwargs):
+        captured.update(kwargs)
         captured["conversation"] = conversation
-        captured["needs_title"] = needs_title
-        return {
-            **({"title": "生成标题"} if needs_title else {}),
-            "recaption": "本轮工作已经完成",
-            "suggestions": ["继续验证", "查看结果", "开始下一项"],
-            "final_artifacts": [
-                {"kind": "file", "target": "报告.md", "label": "分析报告"}
-            ],
-            "feedback_eligible": True,
-            "feedback_scope": "latest_result",
-        }
-
-    monkeypatch.setattr(
-        engine_module, "generate_conversation_followup", fake_followup
-    )
-
-    async def fake_memory_manager_run(self, context):
-        captured["memory_manager_llm"] = self._llm
-        captured["memory_manager_config"] = self._config
-        captured["memory_manager_context"] = context
-        return MemoryManagerResult(
-            actions=[{"tool": "finish"}], finish_reason="done", tool_calls=1
-        )
-
-    monkeypatch.setattr(
-        engine_memory_module.MemoryManagerAgent,
-        "run",
-        fake_memory_manager_run,
-    )
-    tracing_provider = _RecordingTracingProvider()
-    monkeypatch.setattr(
-        engine_module, "create_tracing_provider", lambda: tracing_provider
-    )
-
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-        memory_client=FakeMem0Client(),
-    )
-    session_id = engine.create_session("")
-
-    await engine.chat(session_id, "hello")
-    pending_title = engine.take_pending_session_title(session_id)
-    assert pending_title is not None
-    pending_title["plan_statuses"] = ["done", "pending"]
-    assert [
-        {key: value for key, value in message.items() if key != "_entry_id"}
-        for message in pending_title["conversation"][-2:]
-    ] == [
-        {"role": "user", "content": "hello"},
-        {"role": "assistant", "content": "assistant-output"},
-    ]
-    assert pending_title["needs_title"] is True
-    assert pending_title["llm_config"].model == "engine-model"
-    assert set(pending_title["trace_context"]) == {
-        "X-Session-ID",
-        "X-Trace-Chat-Run-Id",
-        "X-Trace-Loop-Name",
-        "X-Trace-Session-Id",
-        "X-Trace-Source",
-    }
-    assert pending_title["trace_context"]["X-Trace-Loop-Name"] == "root"
-    assert pending_title["trace_context"]["X-Trace-Session-Id"] == session_id
-
-    await engine.finalize_pending_session_title(session_id, pending_title)
-    assert engine.get_session(session_id).intent == "生成标题"
-    assert captured["followup_llm_config"] is pending_title["llm_config"]
-    assert captured["conversation"][-1]["content"] == (
-        "<plan-status>当前计划步骤状态仅用于结果资格判断："
-        "pending=1, done=1</plan-status>"
-    )
-    projected_history = engine.get_messages(session_id)
-    assert projected_history[-1]["kind"] == "post_chat_followup"
-    assert projected_history[-1]["data"]["recaption"] == "本轮工作已经完成"
-    assert projected_history[-1]["data"]["final_artifacts"] == [
-        {"kind": "file", "target": "报告.md", "label": "分析报告"}
-    ]
-    assert projected_history[-1]["data"]["auto_title_generated"] is True
-    assert projected_history[-1]["data"]["feedback_eligible"] is True
-    assert projected_history[-1]["data"]["feedback_scope"] == "latest_result"
-
-    await engine.chat(session_id, "second")
-    pending_refresh = engine.take_pending_session_title(session_id)
-    engine._pending_memory_extractions[session_id]["last_user_message_at"] = (
-        "2000-01-01T00:00:00+00:00"
-    )
-    pending_memory = engine.take_pending_memory_extraction(session_id)
-    assert pending_refresh is not None
-    assert pending_refresh["needs_title"] is False
-    assert pending_memory is not None
-    assert pending_memory["user_id"] == "-1"
-    assert pending_memory["skill_name"] is None
-
-    await engine.finalize_pending_session_title(session_id, pending_refresh)
-    await engine.finalize_pending_memory_extraction(session_id, pending_memory)
-
-    assert engine.get_session(session_id).intent == "生成标题"
-    assert captured["followup_trace_context"] == pending_refresh["trace_context"]
-    assert captured["needs_title"] is False
-    assert captured["memory_manager_llm"]._inner is engine._llm
-    assert captured["memory_manager_config"].extra_headers["X-Session-ID"] == session_id
-    manager_context = captured["memory_manager_context"]
-    assert manager_context.session_id == session_id
-    assert manager_context.user_id == "-1"
-    assert manager_context.biz_role_owner is None
-    assert manager_context.skill_names == ()
-    assert list(manager_context.messages) == pending_memory["messages"]
-    assert engine._memory_store is not None
+        return {"title": "生成标题", "recaption": "本轮工作已经完成", "suggestions": ["继续验证"],
+                "final_artifacts": [{"kind": "file", "target": "报告.md", "label": "分析报告"}],
+                "feedback_eligible": True}
+    async def memory_run(self, context):
+        captured["memory_config"] = self._config
+        captured["memory_context"] = context
+        return MemoryManagerResult(actions=[{"tool": "finish"}], finish_reason="done", tool_calls=1)
+    monkeypatch.setattr(finalization, "generate_conversation_followup", followup)
+    monkeypatch.setattr(finalization.MemoryManagerAgent, "run", memory_run)
+    generated = await finalization.generate_finalization(engine, source)
+    assert generated["next_task"] == "memory"
+    assert captured["needs_title"] is True
+    assert captured["llm_config"].model == "engine-model"
+    assert captured["conversation"][-1]["content"] == "<plan-status>当前计划步骤状态仅用于结果资格判断：pending=1, done=1</plan-status>"
+    data = generated["records"][0]["data"]
+    assert data["recaption"] == "本轮工作已经完成"
+    assert data["final_artifacts"] == [{"kind": "file", "target": "报告.md", "label": "分析报告"}]
+    assert data["auto_title_generated"] and data["feedback_eligible"]
+    assert data["feedback_scope"] == "latest_result"
+    assert engine.get_session(sid).intent == ""
+    assert engine.session_manager.history_store(sid).entries() == []
+    source["task"] = "memory"
+    generated_memory = await finalization.generate_finalization(engine, source)
+    assert generated_memory["data"]["memory_operations"] == []
+    assert captured["memory_context"].session_id == sid
+    assert captured["memory_context"].user_id == "-1"
+    assert captured["memory_context"].biz_role_owner is None
+    assert captured["memory_context"].skill_names == ()
+    assert captured["memory_config"].extra_headers["X-Session-ID"] == sid
 
 
 @pytest.mark.asyncio
-async def test_manual_title_during_followup_prevents_auto_title(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    started = asyncio.Event()
-    release = asyncio.Event()
-
-    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
-        kwargs["on_entry"]({"role": "assistant", "content": "完成"})
-        return AgentLoopResult(output="完成", turns_used=1)
-
-    async def slow_followup(*args: Any, **kwargs: Any) -> dict[str, Any]:
+async def test_manual_title_during_followup_is_not_overwritten_by_generation(monkeypatch, tmp_path):
+    from blade_agent.server import runner_finalization as finalization
+    engine = _new_engine(tmp_path)
+    sid = engine.create_session("")
+    started, release = asyncio.Event(), asyncio.Event()
+    async def followup(*args, **kwargs):
         started.set()
         await release.wait()
-        return {
-            "title": "不应写入的标题",
-            "recaption": "本轮已经完成",
-            "suggestions": ["继续一", "继续二", "继续三"],
-        }
-
-    monkeypatch.setattr(
-        "blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop
-    )
-    monkeypatch.setattr(
-        engine_module, "generate_conversation_followup", slow_followup
-    )
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-    )
-    session_id = engine.create_session("")
-    await engine.chat(session_id, "开始")
-    pending = engine.take_pending_session_title(session_id)
-
-    finalizing = asyncio.create_task(
-        engine.finalize_pending_session_title(session_id, pending)
-    )
-    await started.wait()
-    engine.rename_session(session_id, "手动标题")
+        return {"title": "不应写入的标题", "recaption": "本轮已经完成"}
+    monkeypatch.setattr(finalization, "generate_conversation_followup", followup)
+    task = asyncio.create_task(finalization.generate_finalization(engine, _finalization_job(engine, sid)))
+    await asyncio.wait_for(started.wait(), 1)
+    engine.rename_session(sid, "手动标题")
     release.set()
-
-    assert await finalizing is None
-    assert engine.get_session(session_id).intent == "手动标题"
+    result = await task
+    assert result["data"]["title"] == "不应写入的标题"
+    assert engine.get_session(sid).intent == "手动标题"
+    # The Go finalizer's CAS checks the manual title again at commit time.
 
 
 @pytest.mark.asyncio
-async def test_followup_runs_for_internal_wakeups_but_skips_headless_runs_and_title_stays_locked_across_branches(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
-        kwargs["on_entry"]({"role": "assistant", "content": "完成"})
-        return AgentLoopResult(output="完成", turns_used=1)
-
-    async def fake_followup(*args: Any, **kwargs: Any) -> dict[str, Any]:
-        return {
-            "title": "自动标题",
-            "recaption": "已经完成",
-            "suggestions": ["继续一", "继续二", "继续三"],
-        }
-
-    monkeypatch.setattr(
-        "blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop
-    )
-    monkeypatch.setattr(
-        engine_module, "generate_conversation_followup", fake_followup
-    )
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-    )
-    session_id = engine.create_session("")
-
-    await engine.chat(session_id, "初始请求")
-    pending = engine.take_pending_session_title(session_id)
-    assert pending is not None
-    await engine.finalize_pending_session_title(session_id, pending)
-
-    await engine.chat(
-        session_id,
-        "<system-notification>后台任务完成</system-notification>",
-    )
-    pending = engine.take_pending_session_title(session_id)
-    assert pending is not None
-    await engine.finalize_pending_session_title(session_id, pending)
-
-    await engine.chat(session_id, "隐藏运行", headless=True)
-    assert engine.take_pending_session_title(session_id) is None
-
-    await engine.chat(session_id, "可见请求")
-    pending = engine.take_pending_session_title(session_id)
-    assert pending is not None
-    assert pending["needs_title"] is False
-    await engine.finalize_pending_session_title(session_id, pending)
-    history = engine.session_manager.history_store(session_id)
-    history.checkout(pending["user_entry_id"], "before")
-    engine.session_manager.index.set_intent(session_id, "")
-
-    await engine.chat(session_id, "再次请求")
-    pending = engine.take_pending_session_title(session_id)
-    assert pending is not None
-    assert pending["needs_title"] is False
+async def test_followup_keeps_internal_wakeups_and_cross_branch_title_lock(monkeypatch, tmp_path):
+    from blade_agent.server import runner_finalization as finalization
+    engine = _new_engine(tmp_path)
+    sid = engine.create_session("")
+    source = _finalization_job(engine, sid)
+    source["run_spec"]["start_reason"] = "background-completion"
+    source["entries"].extend([
+        {"id": "internal", "kind": "message", "message": {"role": "user", "content": "<system-notification>后台完成</system-notification>"}},
+        {"id": "after", "kind": "message", "message": {"role": "assistant", "content": "完成"}},
+        {"kind": "post_chat_followup", "data": {"auto_title_generated": True}, "assistant_entry_id": "old-branch"},
+    ])
+    async def followup(*args, **kwargs):
+        assert kwargs["needs_title"] is False
+        return {"recaption": "已经完成", "suggestions": ["继续一"]}
+    monkeypatch.setattr(finalization, "generate_conversation_followup", followup)
+    result = await finalization.generate_finalization(engine, source)
+    assert result["records"][0]["data"]["recaption"] == "已经完成"
+    assert "title" not in result["data"]
+    assert result["data"]["user_entry_id"] == "user"
+    assert result["data"]["assistant_entry_id"] == "after"
+    # Go Consumer excludes headless RunSpec before creating this job.
 
 
 def test_internal_user_message_detection() -> None:
@@ -1153,58 +605,21 @@ def test_internal_user_message_detection() -> None:
 
 
 @pytest.mark.asyncio
-async def test_followup_reuses_completed_turn_llm_config(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    captured: dict[str, Any] = {}
-
-    async def fake_followup(llm, *args, **kwargs):
-        captured["llm_config"] = kwargs["llm_config"]
-        return {
-            "title": "会话模型标题",
-            "recaption": "",
-            "suggestions": ["继续一", "继续二", "继续三"],
-        }
-
-    monkeypatch.setattr(
-        engine_module, "generate_conversation_followup", fake_followup
-    )
-    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
-        kwargs["on_entry"]({"role": "assistant", "content": "好的"})
-        return AgentLoopResult(output="好的", turns_used=1)
-
-    monkeypatch.setattr(
-        "blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop
-    )
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="default-model"),
-        llm_client=_StubLLM(),
-    )
-    engine.apply_model_configs(
-        [
-            EngineConfig(model="default-model"),
-            EngineConfig(model="session-model"),
-            EngineConfig(model="turn-model"),
-        ],
-        default_model="default-model",
-    )
-    session_id = engine.create_session("", model="session-model")
-
-    await engine.chat(
-        session_id,
-        "测试本轮实际配置",
-        model_override="turn-model",
-        thinking_override=False,
-    )
-    pending = engine.take_pending_session_title(session_id)
-    await engine.finalize_pending_session_title(session_id, pending)
-
-    assert captured["llm_config"].model == "turn-model"
-    assert captured["llm_config"].enable_thinking is False
-    assert engine.get_session(session_id).intent == "会话模型标题"
+async def test_followup_reuses_completed_turn_llm_config(monkeypatch, tmp_path):
+    from blade_agent.server import runner_finalization as finalization
+    engine = _new_engine(tmp_path)
+    engine.apply_model_configs([EngineConfig(model="engine-model"), EngineConfig(model="turn-model")], default_model="engine-model")
+    sid = engine.create_session("")
+    async def followup(llm, *args, **kwargs):
+        config = kwargs["llm_config"]
+        assert config.model == "turn-model"
+        assert config.enable_thinking is False
+        assert config.reasoning_level == "off"
+        return {"title": "会话模型标题"}
+    monkeypatch.setattr(finalization, "generate_conversation_followup", followup)
+    result = await finalization.generate_finalization(engine, _finalization_job(engine, sid, model="turn-model"))
+    assert result["data"]["title"] == "会话模型标题"
+    assert engine.get_session(sid).intent == ""
 
 
 @pytest.mark.asyncio
@@ -1670,145 +1085,31 @@ async def test_generate_early_session_title_skips_when_locked(
 
 
 @pytest.mark.asyncio
-async def test_finalize_pending_session_title_waits_for_pending_early_title_success(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """整轮任务如果跑得比早期标题生成还快，_queue_post_chat_tasks 算
-    needs_title 时 session.intent 还是空的，会照常把 needs_title=True 存进
-    pending 快照里。finalize_pending_session_title 真正发起 LLM 调用之前要
-    等早期标题那次调用跑完（而不是直接跳过——那样如果早期标题随后失败会
-    永久没有标题，见下一个测试），成功写入 intent 后就不该再重复生成
-    （见 PR #1772 / #1773 review 意见）。"""
-    captured: dict[str, Any] = {}
-
-    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
-        kwargs["on_entry"]({"role": "assistant", "content": "assistant-output"})
-        return AgentLoopResult(output="assistant-output", turns_used=1)
-
-    async def fake_followup(
-        llm: Any,
-        conversation: list[dict[str, Any]],
-        *,
-        needs_title: bool,
-        llm_config: LLMRequestConfig | None = None,
-        trace_context: dict[str, str] | None = None,
-    ) -> dict[str, Any]:
-        captured["needs_title"] = needs_title
-        return {
-            **({"title": "不应写入的标题"} if needs_title else {}),
-            "recaption": "本轮已经完成",
-            "suggestions": ["继续一", "继续二", "继续三"],
-        }
-
-    monkeypatch.setattr(
-        "blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop
-    )
-    monkeypatch.setattr(helpers_module, "is_low_value_session", lambda all_msgs: False)
-    monkeypatch.setattr(
-        engine_module, "generate_conversation_followup", fake_followup
-    )
-
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-    )
-    session_id = engine.create_session("")
-
-    await engine.chat(session_id, "hello")
-    pending_title = engine.take_pending_session_title(session_id)
-    assert pending_title is not None
-    assert pending_title["needs_title"] is True
-
-    # 模拟早期标题生成那次调用此刻仍在飞，随后成功写入 intent。
-    pending_event = asyncio.Event()
-    engine._pending_early_titles[session_id] = pending_event
-
-    async def resolve_early_title_success() -> None:
-        await asyncio.sleep(0)
-        engine._session_manager.index.set_intent_if_empty(session_id, "早期标题已写入")
-        engine._pending_early_titles.pop(session_id, None)
-        pending_event.set()
-
-    resolver = asyncio.create_task(resolve_early_title_success())
-    try:
-        await engine.finalize_pending_session_title(session_id, pending_title)
-    finally:
-        await resolver
-
-    assert captured["needs_title"] is False
-    assert engine.get_session(session_id).intent == "早期标题已写入"
+async def test_finalization_reuses_successful_early_title(monkeypatch, tmp_path):
+    from blade_agent.server import runner_finalization as finalization
+    engine = _new_engine(tmp_path)
+    sid = engine.create_session('早期标题已写入')
+    async def followup(*args, **kwargs):
+        assert kwargs["needs_title"] is False
+        return {"title": "兜底生成的标题", "recaption": "本轮已经完成"}
+    monkeypatch.setattr(finalization, "generate_conversation_followup", followup)
+    result = await finalization.generate_finalization(engine, _finalization_job(engine, sid))
+    assert ("title" in result["data"]) is False
+    assert engine.get_session(sid).intent == '早期标题已写入'
 
 
 @pytest.mark.asyncio
-async def test_finalize_pending_session_title_falls_back_when_early_title_fails(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """早期标题那次调用如果最终失败/超时/返回空（不是被抢跑，是真的没写入
-    intent），finalize_pending_session_title 必须照常跑兜底生成——否则会话
-    永久没有标题，没有任何路径会重试（见 PR #1773 review 意见）。"""
-    captured: dict[str, Any] = {}
-
-    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
-        kwargs["on_entry"]({"role": "assistant", "content": "assistant-output"})
-        return AgentLoopResult(output="assistant-output", turns_used=1)
-
-    async def fake_followup(
-        llm: Any,
-        conversation: list[dict[str, Any]],
-        *,
-        needs_title: bool,
-        llm_config: LLMRequestConfig | None = None,
-        trace_context: dict[str, str] | None = None,
-    ) -> dict[str, Any]:
-        captured["needs_title"] = needs_title
-        return {
-            **({"title": "兜底生成的标题"} if needs_title else {}),
-            "recaption": "本轮已经完成",
-            "suggestions": ["继续一", "继续二", "继续三"],
-        }
-
-    monkeypatch.setattr(
-        "blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop
-    )
-    monkeypatch.setattr(helpers_module, "is_low_value_session", lambda all_msgs: False)
-    monkeypatch.setattr(
-        engine_module, "generate_conversation_followup", fake_followup
-    )
-
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-    )
-    session_id = engine.create_session("")
-
-    await engine.chat(session_id, "hello")
-    pending_title = engine.take_pending_session_title(session_id)
-    assert pending_title is not None
-    assert pending_title["needs_title"] is True
-
-    # 模拟早期标题生成此刻仍在飞，随后失败——没有写入 intent。
-    pending_event = asyncio.Event()
-    engine._pending_early_titles[session_id] = pending_event
-
-    async def resolve_early_title_failure() -> None:
-        await asyncio.sleep(0)
-        engine._pending_early_titles.pop(session_id, None)
-        pending_event.set()
-
-    resolver = asyncio.create_task(resolve_early_title_failure())
-    try:
-        await engine.finalize_pending_session_title(session_id, pending_title)
-    finally:
-        await resolver
-
-    assert captured["needs_title"] is True
-    assert engine.get_session(session_id).intent == "兜底生成的标题"
+async def test_finalization_falls_back_when_early_title_failed(monkeypatch, tmp_path):
+    from blade_agent.server import runner_finalization as finalization
+    engine = _new_engine(tmp_path)
+    sid = engine.create_session('')
+    async def followup(*args, **kwargs):
+        assert kwargs["needs_title"] is True
+        return {"title": "兜底生成的标题", "recaption": "本轮已经完成"}
+    monkeypatch.setattr(finalization, "generate_conversation_followup", followup)
+    result = await finalization.generate_finalization(engine, _finalization_job(engine, sid))
+    assert ("title" in result["data"]) is True
+    assert engine.get_session(sid).intent == ''
 
 
 @pytest.mark.asyncio
@@ -2031,75 +1332,30 @@ def test_engine_registers_tool_providers_by_capability(
 
 
 @pytest.mark.asyncio
-async def test_chat_start_hook_deny_blocks_turn(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """ChatStart deny 按 core/hooks.py 的事件语义拦截本轮:reason 直接作为回复,
-    不进 agent loop。之前只记日志继续调 LLM,消息策略 hook 形同虚设。"""
-
-    async def agent_loop_must_not_run(**kwargs: Any):
-        raise AssertionError("deny 后不该进入 agent loop")
-
-    monkeypatch.setattr(
-        "blade_agent.host.orchestrator.chat.agent_loop", agent_loop_must_not_run
-    )
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-        memory_client=FakeMem0Client(),
-    )
-
-    class DenyRunner:
-        has_hooks = True
-
-        async def check_chat_start(self, ctx, message):
-            from blade_agent.core.hooks import HookResult
-
-            return HookResult(decision="deny", reason="工作时间禁止闲聊")
-
-    engine._chat_orchestrator._hook_runner_factory = lambda sid, cwd, llm_hooks: DenyRunner()
-    session_id = engine.create_session("intent")
-
-    result = await engine.chat(session_id, "hello")
-
-    assert "禁止闲聊" in result.output and result.turns_used == 0
+async def test_engine_preserves_runner_chat_start_denial(tmp_path):
+    engine = _new_engine(tmp_path)
+    sid = engine.create_session("intent")
+    denied = RunResult(status="completed", finish_reason="chat_start_denied", output="工作时间禁止闲聊", turns_used=0)
+    _attach_runner(engine, result=denied)
+    result = await engine.chat(sid, "hello")
+    assert result is denied and "禁止闲聊" in result.output and result.turns_used == 0
+    # Go TestChatStartDenialOutcome proves no model call and the durable denial outcome.
 
 
 @pytest.mark.asyncio
-async def test_spawn_fork_threads_session_hook_runner(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """会话级 hook 必须同样约束子智能体——否则被 hook 拦截的操作换成
-    fork/工作流步骤来做就能绕过。"""
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-        execution_runtime=_FileOnlyRuntime(),
-    )
-    captured: dict[str, Any] = {}
-
-    async def fake_spawn(**kwargs: Any):
-        captured.update(kwargs)
-        return ToolResult(output="ok")
-
-    monkeypatch.setattr("blade_agent.host._engine_runtime.spawn_fork_agent", fake_spawn)
-    from blade_agent.host.tool_host.fork import ForkRequest
-
-    session_id = engine.create_session("intent")
-    request = ForkRequest(
-        description="d",
-        prompt="p",
-        context=ToolCallContext(session_id=session_id, loop_name="root", cwd="."),
-        tool_registry=engine.tool_registry,
-    )
-    await engine._spawn_fork_agent(request)
-    assert captured["hook_runner_resolver"] == engine.resources.hook_runner_for
+async def test_runner_hook_query_uses_session_hook_authority(monkeypatch, tmp_path):
+    from blade_agent.server.routes import internal_runner
+    engine = _new_engine(tmp_path, runtime=_FileOnlyRuntime())
+    sid = engine.create_session("intent")
+    expected = engine.resources.store_for(sid)
+    configs = [{"hooks": {"PreToolUse": [{"matcher": ".*", "hooks": [{"command": "deny"}]}]}}]
+    def discover(store):
+        assert store.meta_root == expected.meta_root
+        return configs
+    monkeypatch.setattr(internal_runner, "discover_hook_files", discover)
+    result = await internal_runner.get_hook_configs(internal_runner.RunLookup(session_id=sid, user_id=engine.get_session(sid).user_id), engine=engine)
+    assert result == {"configs": configs}
+    # Go TestChildToolUsesHooks exercises these same hooks for child tools.
 
 
 @pytest.mark.asyncio
@@ -2179,7 +1435,7 @@ def test_root_prompt_keeps_session_setup_without_runtime_discovery(
         },
     )
 
-    prompt = engine._chat_orchestrator._build_prompt(
+    prompt = engine.runtime_services._build_prompt(
         message="hello",
         template=None,
         solution=None,
@@ -2301,242 +1557,75 @@ async def test_engine_exit_planning_mode_emits_task_sync_and_persists_plan_statu
     ]
 
 
-def test_engine_delete_session_stops_chat_before_removing_session(
-    tmp_path: Path,
-) -> None:
-    orchestrator = _RecordingChatOrchestrator()
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-        chat_orchestrator=orchestrator,
-    )
-    session_id = engine.create_session("intent")
-
-    deleted = engine.delete_session(session_id)
-
-    assert deleted is True
-    # 删除路径现在会前置 stop(等聊天落地)再走通用清理,stop 幂等地出现两次
-    assert orchestrator.stop_calls and all(c == session_id for c in orchestrator.stop_calls)
-    assert engine.get_session(session_id) is None
+@pytest.mark.asyncio
+async def test_engine_delete_session_stops_chat_before_removing_session(tmp_path):
+    engine = _new_engine(tmp_path)
+    sid = engine.create_session("intent")
+    runner = _attach_runner(engine)
+    runner.state.return_value = RunState(sid, "active-run", "running")
+    order = []
+    async def stop(ticket):
+        assert ticket == RunTicket(sid, "active-run")
+        order.append("stop")
+    async def observed(ticket):
+        assert ticket == RunTicket(sid, "active-run")
+        order.append("end")
+    async def delete(session_id, operation, payload):
+        assert (session_id, operation, payload) == (sid, "delete", {})
+        assert order == ["stop", "end"]
+        engine.session_manager.index.delete(sid)
+        return {"deleted": True}
+    runner.stop.side_effect, runner.observe_end.side_effect = stop, observed
+    runner.maintain_session = AsyncMock(side_effect=delete)
+    assert await engine.delete_session_async(sid)
+    assert engine.get_session(sid) is None
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("status", "preparing"), [
-    ("succeeded", False), ("failed", False), ("lost", False), ("cancelled", False),
-    ("lost", True), ("cancelled", True),
-])
-async def test_engine_background_completion_triggers_chat_when_idle(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    status: str,
-    preparing: bool,
-) -> None:
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-    )
-    session_id = engine.create_session("intent")
-    handler = _RecordingEventHandler()
-    engine._session_event_handlers[session_id] = handler
-    calls: list[tuple[str, str, Any]] = []
-    released: list[str] = []
-
-    async def release_runtime(sid: str) -> None:
-        released.append(sid)
-
-    monkeypatch.setattr(engine, "release_session_runtime_after_chat", release_runtime)
-
-    async def fake_chat(
-        session_id_arg: str,
-        message: Any,
-        *,
-        event_handler: Any = None,
-        **kwargs: Any,
-    ) -> ChatResult:
-        assert kwargs["start_reason"] == "background-completion"
-        calls.append((session_id_arg, str(message), event_handler))
-        return ChatResult(
-            output="ok", status="completed", duration_ms=0, mode="executing"
-        )
-
-    monkeypatch.setattr(engine, "chat", fake_chat)
-    monkeypatch.setattr(
-        engine, "take_pending_session_title", lambda session_id_arg: None
-    )
-    monkeypatch.setattr(
-        engine,
-        "take_pending_memory_extraction",
-        lambda session_id_arg, **kwargs: None,
-    )
-
-    async def _noop_finalize(session_id_arg: str, pending: Any) -> str | None:
-        del session_id_arg, pending
-        return None
-
-    monkeypatch.setattr(engine, "finalize_pending_session_title", _noop_finalize)
-    monkeypatch.setattr(engine, "finalize_pending_memory_extraction", _noop_finalize)
-
-    # The wake path deliberately reads the pending list from the registry and
-    # marks it delivered, rather than composing its own message from the
-    # callback payload. Two independent producers meant one completion produced
-    # two notifications in the history.
-    marked: list[str] = []
-    monkeypatch.setattr(
-        engine,
-        "_get_bg_manager",
-        lambda _sid: SimpleNamespace(
-            take_agent_notifications=lambda: [
-                {
-                    "id": "task-1",
-                    "status": status,
-                    "exit_code": 0,
-                    "description": "长任务",
-                    "command": "sleep 20",
-                },
-                {"id": "sleeping-server", "status": "lost"},
-                {"id": "stopped-task", "status": "cancelled"},
-            ],
-            mark_notified=marked.append,
-        ),
-    )
-
+@pytest.mark.parametrize(("status", "preparing"), [("succeeded", False), ("failed", False), ("lost", False), ("cancelled", False), ("lost", True), ("cancelled", True)])
+async def test_engine_background_callback_never_starts_a_duplicate_run(monkeypatch, tmp_path, status, preparing):
+    engine = _new_engine(tmp_path)
+    sid = engine.create_session("intent")
+    runner = _attach_runner(engine)
     if preparing:
-        engine.chat_orchestrator._chat_entry_operations.add(session_id)
-    engine._on_background_task_completed(session_id, {"id": "task-1"})
-
-    await engine._background_wakeup_tasks[session_id]
-    engine.chat_orchestrator._chat_entry_operations.discard(session_id)
-
-    if status in {"lost", "cancelled"}:
-        assert calls == []
-        assert marked == []
-        assert released == ([] if preparing else [session_id])
-        return
-
-    assert released == []
-    assert len(calls) == 1
-    called_session, message, called_handler = calls[0]
-    assert called_session == session_id
-    assert called_handler is handler
-    assert "task-1" in message
-    assert "长任务" in message
-    assert status in message
-    assert "sleeping-server" not in message
-    assert "stopped-task" not in message
-    # Marked delivered here, so the agent loop will not append it a second time.
-    assert marked == ["task-1"]
+        runner.state.return_value = RunState(sid, "preparing", "running")
+    engine.chat = AsyncMock()
+    engine._on_background_task_completed(sid, {"id": "task-1", "status": status})
+    await asyncio.sleep(0)
+    engine.chat.assert_not_called()
+    runner.submit.assert_not_awaited()
+    assert engine._background_wakeup_tasks == {}
+    # Go background tests cover wake, lost/cancelled filtering, dedup and owned sessions.
 
 
 @pytest.mark.asyncio
-async def test_engine_background_completion_respects_memory_review_gate(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-    )
-    session_id = engine.create_session("intent")
-    memory_calls: list[str] = []
-    finalized: list[dict[str, str] | None] = []
-
-    async def fake_chat(*args: Any, **kwargs: Any) -> ChatResult:
-        del args, kwargs
-        return ChatResult(
-            output="ok", status="completed", duration_ms=0, mode="executing"
-        )
-
-    def fake_take_memory(session_id_arg: str) -> dict[str, str]:
-        memory_calls.append(session_id_arg)
-        return {"ok": "yes"}
-
-    async def _noop_title(session_id_arg: str, pending: Any) -> str | None:
-        del session_id_arg, pending
-        return None
-
-    async def fake_finalize_memory(
-        session_id_arg: str, pending: dict[str, str] | None
-    ) -> None:
-        del session_id_arg
-        finalized.append(pending)
-
-    monkeypatch.setattr(engine, "chat", fake_chat)
-    monkeypatch.setattr(
-        engine, "take_pending_session_title", lambda session_id_arg: None
-    )
-    monkeypatch.setattr(engine, "take_pending_memory_extraction", fake_take_memory)
-    monkeypatch.setattr(engine, "finalize_pending_session_title", _noop_title)
-    monkeypatch.setattr(
-        engine, "finalize_pending_memory_extraction", fake_finalize_memory
-    )
-    monkeypatch.setattr(
-        engine,
-        "_get_bg_manager",
-        lambda _sid: SimpleNamespace(
-            take_agent_notifications=lambda: [
-                {"id": "task-1", "status": "succeeded", "command": "sleep 20"}
-            ],
-            mark_notified=lambda _task_id: None,
-        ),
-    )
-
-    engine._on_background_task_completed(session_id, {"id": "task-1"})
-
-    await engine._background_wakeup_tasks[session_id]
-
-    assert memory_calls == [session_id]
-    assert finalized == [{"ok": "yes"}]
+async def test_background_finalization_respects_memory_review_gate(monkeypatch, tmp_path):
+    from datetime import datetime, timezone
+    from blade_agent.server import runner_finalization as finalization
+    engine = _new_engine(tmp_path, memory=True)
+    sid = engine.create_session("intent")
+    source = _finalization_job(engine, sid, task="memory")
+    source["run_spec"]["start_reason"] = "background-completion"
+    source["run_end"]["timestamp"] = datetime.now(timezone.utc).isoformat()
+    llm = Mock(side_effect=AssertionError("memory must wait for idle window"))
+    monkeypatch.setattr(engine, "_get_session_llm", llm)
+    with pytest.raises(finalization.MemoryReviewNotReady, match="idle_window"):
+        await finalization.generate_finalization(engine, source)
+    llm.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_engine_background_completion_does_not_trigger_chat_when_running(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-    )
-    session_id = engine.create_session("intent")
-    calls: list[Any] = []
-
-    async def fake_chat(*args: Any, **kwargs: Any) -> ChatResult:
-        calls.append((args, kwargs))
-        return ChatResult(
-            output="ok", status="completed", duration_ms=0, mode="executing"
-        )
-
-    monkeypatch.setattr(engine, "chat", fake_chat)
-
-    running_task = asyncio.create_task(asyncio.sleep(60))
-    engine.chat_orchestrator.running_tasks[session_id] = running_task
-    try:
-        engine._on_background_task_completed(
-            session_id,
-            {
-                "id": "task-1",
-                "task_id": "task-1",
-                "status": "done",
-                "command": "sleep 20",
-            },
-        )
-
-        await asyncio.sleep(0)
-
-        assert calls == []
-    finally:
-        running_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await running_task
-        engine.chat_orchestrator.running_tasks.pop(session_id, None)
+async def test_engine_background_completion_does_not_trigger_chat_when_running(tmp_path):
+    engine = _new_engine(tmp_path)
+    sid = engine.create_session("intent")
+    runner = _attach_runner(engine)
+    runner.state.return_value = RunState(sid, "active", "running")
+    engine.chat = AsyncMock()
+    engine._on_background_task_completed(sid, {"id": "task-1", "status": "succeeded"})
+    await asyncio.sleep(0)
+    engine.chat.assert_not_called()
+    runner.submit.assert_not_awaited()
+    # Go TestBackgroundScannerSkipsOwnedSession exercises the real lock, then wake after release.
 
 
 @pytest.mark.asyncio
@@ -2610,3 +1699,27 @@ async def test_engine_skill_stats_and_session_skills_use_skill_id(
         and item["path"].startswith("/home/alice/.blade/.agents/skills/")
         for item in daemon_skills
     )
+
+
+@pytest.mark.asyncio
+async def test_engine_chat_requires_configured_runner(tmp_path):
+    engine = _new_engine(tmp_path)
+    sid = engine.create_session("intent")
+    engine.ensure_user_home_async = AsyncMock()
+    with pytest.raises(RuntimeError, match="Runner transport is not configured"):
+        await engine.chat(sid, "hello")
+    assert engine.session_manager.history_store(sid).entries() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recorded,expected", [(None, "/work"), ("", ""), ("/after-cd", "/after-cd")], ids=["old-record-fallback", "explicit-empty", "final-cwd"])
+async def test_followup_records_final_workspace_path(monkeypatch, tmp_path, recorded, expected):
+    from blade_agent.server import runner_finalization as finalization
+    engine = _new_engine(tmp_path)
+    sid = engine.create_session("intent")
+    source = _finalization_job(engine, sid)
+    if recorded is not None:
+        source["run_end"]["workspace_cwd"] = recorded
+    monkeypatch.setattr(finalization, "generate_conversation_followup", AsyncMock(return_value={"recaption": "done"}))
+    result = await finalization.generate_finalization(engine, source)
+    assert result["records"][0]["data"]["console_cwd"] == expected

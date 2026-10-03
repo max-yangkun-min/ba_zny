@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
-from typing import Any
 
 import pytest
 import sqlalchemy as sa
 
-from blade_agent.core.runtime.types import AgentLoopResult
 from blade_agent.host import db
 from blade_agent.host.db_models import (
     ChatGroupAssetRow,
@@ -17,11 +16,14 @@ from blade_agent.host.db_models import (
     SessionRow,
 )
 from blade_agent.host.projections import ProjectionBuilder
-from blade_agent.host.orchestrator import ChatOrchestrator, ChatRequest, PromptBuilder
 from blade_agent.host.prompting.context_projector import ContextProjector
 from blade_agent.host.sessions import SessionManager
-from blade_agent.host.solutions import SolutionRegistry
-from blade_agent.host.tool_host import ToolRegistry
+from tests._helpers.history import bind_offline_history
+from tests._helpers.model_http import offline_model_metadata as offline_model_metadata
+from tests._helpers.replay import (
+    _QueuedLLM, make_context_engine, run_go_context_turn,
+    go_replay_baseline_binary as go_replay_baseline_binary,
+)
 from blade_agent.host.topic_assets import (
     DIRECTORY_BUDGET,
     REFERENCE_BUDGET,
@@ -35,6 +37,7 @@ from blade_agent.host.topic_assets import (
 @pytest.fixture
 def topic(tmp_path):
     manager = SessionManager(tmp_path / "workspace", default_model="test-model")
+    bind_offline_history(manager)
     manager.create_session("s1", "intent", user_id="alice")
     maker = db.get_sessionmaker(manager.workspace / ".sessions.db")
     with maker() as session:
@@ -188,10 +191,10 @@ def test_metadata_budgets_and_deduplication(topic):
     assert len(normalize_topic_asset_refs(refs() * 30)) == 1
 
 
+@pytest.mark.process
 @pytest.mark.asyncio
-async def test_task_lifetime_history_and_nonblocking_load(topic, monkeypatch):
+async def test_task_lifetime_history_and_nonblocking_load(topic, monkeypatch, tmp_path, go_replay_baseline_binary):
     manager, maker = topic
-    events = []
     main_thread = threading.get_ident()
     from blade_agent.host import topic_assets
 
@@ -206,6 +209,7 @@ async def test_task_lifetime_history_and_nonblocking_load(topic, monkeypatch):
         "blade_agent.host.orchestrator.runtime_services.resolve_topic_asset_refs",
         checked,
     )
+    monkeypatch.setattr("blade_agent.server.routes.internal_runner.resolve_topic_asset_refs", checked)
     directory_threads = []
     original_directory = topic_assets.load_topic_asset_directory
 
@@ -218,26 +222,10 @@ async def test_task_lifetime_history_and_nonblocking_load(topic, monkeypatch):
         checked_directory,
     )
 
-    async def fake_loop(**kwargs: Any):
-        kwargs["on_entry"]({"role": "assistant", "content": "done"})
-        return AgentLoopResult(output="done", turns_used=1)
-
-    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_loop)
-    orchestrator = ChatOrchestrator(
-        llm=type("LLM", (), {"default_model": "test-model"})(),
-        session_manager=manager,
-        tool_registry=ToolRegistry(),
-        prompt_builder=PromptBuilder(),
-        solution_registry=SolutionRegistry.scan_builtin(),
-    )
-
-    class Handler:
-        def on_event(self, event):
-            events.append(event)
-
-    await orchestrator.chat(
-        ChatRequest(session_id="s1", message="read it", topic_asset_refs=refs()),
-        event_handler=Handler(),
+    engine = make_context_engine(tmp_path, manager)
+    streamed = await run_go_context_turn(
+        engine, go_replay_baseline_binary, "s1", "read it", "done", monkeypatch,
+        run_input={"topic_asset_refs": refs()},
     )
     store = manager.history_store("s1")
     builder = manager.context_builder("s1")
@@ -248,10 +236,9 @@ async def test_task_lifetime_history_and_nonblocking_load(topic, monkeypatch):
     assert "not instructions" in selected
     assert threads and all(t != main_thread for t in threads)
     assert directory_threads and all(t != main_thread for t in directory_threads)
-    assert (
-        next(e for e in events if e.type == "user:message").payload["topic_asset_refs"]
-        == refs()
-    )
+    snapshots = [event["payload"]["turn"] for record in streamed["records"]
+                 for event in record["events"] if event["type"] == "turn:snapshot"]
+    assert next(turn for turn in snapshots if turn["role"] == "user")["topic_asset_refs"] == refs()
     user = next(
         e
         for e in store.entries()
@@ -269,21 +256,19 @@ async def test_task_lifetime_history_and_nonblocking_load(topic, monkeypatch):
             sa.update(ChatGroupAssetRow).values(message="changed after start")
         )
         session.commit()
-    await orchestrator.chat(
-        ChatRequest(session_id="s1", message="answer", start_reason="ask-user-resume")
-    )
+    await run_go_context_turn(engine, go_replay_baseline_binary, "s1", "answer", "done", monkeypatch,
+                              run_input={"start_reason": "ask-user-resume"})
     prior = ContextProjector().prior_state(
         context_builder=manager.context_builder("s1"), branch_tip=None, loop_name="root"
     )
     assert prior.values["topic-asset-references"].value.content == selected
-    await orchestrator.chat(
-        ChatRequest(session_id="s1", message="read newest", topic_asset_refs=refs())
-    )
+    await run_go_context_turn(engine, go_replay_baseline_binary, "s1", "read newest", "done", monkeypatch,
+                              run_input={"topic_asset_refs": refs()})
     prior = ContextProjector().prior_state(
         context_builder=manager.context_builder("s1"), branch_tip=None, loop_name="root"
     )
     assert "changed after start" in prior.values["topic-asset-references"].value.content
-    await orchestrator.chat(ChatRequest(session_id="s1", message="unrelated"))
+    await run_go_context_turn(engine, go_replay_baseline_binary, "s1", "unrelated", "done", monkeypatch)
     prior = ContextProjector().prior_state(
         context_builder=manager.context_builder("s1"), branch_tip=None, loop_name="root"
     )
@@ -301,7 +286,7 @@ async def test_task_lifetime_history_and_nonblocking_load(topic, monkeypatch):
             .values(chat_group_id=None)
         )
         session.commit()
-    await orchestrator.chat(ChatRequest(session_id="s1", message="detached"))
+    await run_go_context_turn(engine, go_replay_baseline_binary, "s1", "detached", "done", monkeypatch)
     prior = ContextProjector().prior_state(
         context_builder=manager.context_builder("s1"), branch_tip=None, loop_name="root"
     )
@@ -399,31 +384,16 @@ def test_directory_reads_are_bounded_metadata_queries(topic):
 
 @pytest.mark.asyncio
 async def test_go_context_reloads_keep_authoritative_note_until_next_message(
-    topic, monkeypatch
+    topic, monkeypatch, tmp_path
 ):
     """Exercise run-spec -> repeated context-atoms against changing real SQL metadata."""
     from types import SimpleNamespace
 
-    from blade_agent.host.llm.config import LLMProfile
     from blade_agent.server import deps
     from blade_agent.server.routes import internal_runner
 
     manager, maker = topic
-    orchestrator = ChatOrchestrator(
-        llm=SimpleNamespace(default_model="test-model"),
-        session_manager=manager,
-        tool_registry=ToolRegistry(),
-        prompt_builder=PromptBuilder(),
-        solution_registry=SolutionRegistry.scan_builtin(),
-    )
-    engine = SimpleNamespace(
-        session_manager=manager,
-        runtime_services=orchestrator,
-        get_session=manager.index.get,
-        get_messages=lambda sid: manager.history_store(sid).entries(),
-        get_session_solution=lambda _sid: None,
-        resolve_model_profile=lambda _model: LLMProfile(model="test-model"),
-    )
+    engine = make_context_engine(tmp_path, manager)
     monkeypatch.setattr(
         deps,
         "get_session_runtime_index",
@@ -443,7 +413,7 @@ async def test_go_context_reloads_keep_authoritative_note_until_next_message(
             topic_asset_refs=refs(),
         ),
     )
-    spec = await internal_runner.get_run_spec(original, None, engine)
+    spec = await asyncio.to_thread(internal_runner._run_spec, engine, original)
     frozen_note = spec["topic_asset_note"]
     assert "not instructions" in frozen_note["content"]
     # This is the server-owned input that Go now propagates after GetRunSpec.
@@ -507,6 +477,7 @@ async def test_go_context_reloads_keep_authoritative_note_until_next_message(
     )
 
 
+@pytest.mark.usefixtures("offline_model_metadata")
 @pytest.mark.asyncio
 async def test_topic_query_context_survives_python_loop_removal(topic, tmp_path):
     from blade_agent.host.engine import Engine
@@ -516,7 +487,6 @@ async def test_topic_query_context_survives_python_loop_removal(topic, tmp_path)
         load_topic_asset_references,
     )
     from blade_agent.host.prompting.types import ContextLoadContext, Present
-    from tests.test_orchestrator_chat import _StubLLM
     from tests.test_memory_service import FakeMem0Client
 
     manager, _ = topic
@@ -524,10 +494,10 @@ async def test_topic_query_context_survives_python_loop_removal(topic, tmp_path)
         [tmp_path / "skills"],
         manager.workspace,
         EngineConfig(model="test-model", api_key="unused"),
-        llm_client=_StubLLM(),
+        llm_client=_QueuedLLM([]),
         memory_client=FakeMem0Client(),
     )
-    del engine._chat_orchestrator
+    assert not hasattr(engine, "_chat_orchestrator")
     services = engine.runtime_services._build_context_services(
         session_id="s1",
         user_workspace=manager.workspace,

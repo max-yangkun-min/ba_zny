@@ -8,8 +8,6 @@ from datetime import datetime, timedelta, timezone
 import logging
 from typing import Any
 
-from blade_agent.host.sessions import SessionStatus
-
 log = logging.getLogger(__name__)
 
 MAX_PARENT_DEPTH = 3
@@ -110,23 +108,32 @@ async def reap_runaway_sessions(engine: Any, *, now: datetime | None = None) -> 
     runtime_index = getattr(engine, "_session_runtime_index", None)
     if index is None:
         return 0
-    sessions = index.list()
-    targets: dict[str, str] = {}
-    for item in sessions:
-        if getattr(item.status, "value", item.status) != "running":
-            continue
-        if not _is_sandbox(index, runtime_index, item):
-            continue
-        if _utc(current) - _utc(item.updated_at) >= CHAT_IDLE_TIMEOUT:
-            targets[item.id] = "运行时间超过 2 小时且长时间无交互"
-        if session_depth(index, item.id) > MAX_PARENT_DEPTH:
-            targets[item.id] = "会话链深度超过 3 层"
+    def find_targets() -> dict[str, str]:
+        targets: dict[str, str] = {}
+        for item in index.list():
+            if getattr(item.status, "value", item.status) != "running":
+                continue
+            if not _is_sandbox(index, runtime_index, item):
+                continue
+            if _utc(current) - _utc(item.updated_at) >= CHAT_IDLE_TIMEOUT:
+                targets[item.id] = "运行时间超过 2 小时且长时间无交互"
+            if session_depth(index, item.id) > MAX_PARENT_DEPTH:
+                targets[item.id] = "会话链深度超过 3 层"
+        return targets
+
+    targets = await asyncio.to_thread(find_targets)
+    reaped = 0
     for session_id, reason in targets.items():
         try:
-            engine.stop(session_id)
+            state = await engine.runner.state(session_id)
+            if not state.running or state.ticket is None:
+                continue
+            await engine.runner.stop(state.ticket)
+            # Only the runner can emit the authoritative terminal record.
+            await engine.runner.observe_end(state.ticket)
             await asyncio.to_thread(append_reaper_message, engine, session_id, reason)
-            index.update_status(session_id, SessionStatus.INTERRUPTED)
+            reaped += 1
             log.warning("session reaped: session=%s reason=%s", session_id, reason)
         except Exception:
             log.exception("failed to reap session %s", session_id)
-    return len(targets)
+    return reaped

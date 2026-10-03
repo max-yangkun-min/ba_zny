@@ -10,9 +10,7 @@ from typing import Any
 import pytest
 
 from blade_agent.core.events import Event
-from blade_agent.core.runtime.types import AgentLoopResult
-from blade_agent.host.orchestrator import ChatOrchestrator, ChatRequest, PromptBuilder
-from blade_agent.host.knowledge_base import KnowledgeBaseSelection
+from blade_agent.host.orchestrator import PromptBuilder
 from blade_agent.host.orchestrator.open_step import open_step
 from blade_agent.host.projections._context import emit_context_entry
 from blade_agent.host.prompting.assembler import PromptAssembler
@@ -35,8 +33,11 @@ from blade_agent.host.prompting.types import (
     Unavailable,
 )
 from blade_agent.host.sessions import ContextBuilder, JsonlHistoryStore, SessionManager
-from blade_agent.host.solutions import SolutionRegistry
-from blade_agent.host.tool_host import ToolRegistry
+from tests._helpers.history import bind_offline_history
+from tests._helpers.replay import (
+    go_replay_baseline_binary as go_replay_baseline_binary,
+    make_context_engine, run_go_context_turn,
+)
 
 
 def _value(content: str, *, kind: str = "test", key: str = "main") -> ContextValue:
@@ -351,119 +352,66 @@ def test_emit_context_entry_strips_internal_state() -> None:
     assert "baseline_revision" not in payload["data"]
 
 
+@pytest.mark.process
 @pytest.mark.asyncio
 @pytest.mark.parametrize("empty", [False, True], ids=["present", "empty"])
 async def test_continuation_reuses_frozen_contexts_without_loading(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    empty: bool,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, empty: bool,
+    go_replay_baseline_binary: Path,
 ) -> None:
     registry = PromptRegistry()
     load_calls: list[str] = []
 
     async def load_context(_ctx: ContextLoadContext) -> Present | Absent:
         load_calls.append("load")
-        if empty:
-            return Absent()
-        return _present("frozen baseline", kind="run", key="run")
+        return Absent() if empty else _present("frozen baseline", kind="run", key="run")
 
     registry.context(name="run-context", order=100, load=load_context)
-    prompt_builder = PromptBuilder(registry=registry.freeze())
-    session_manager = SessionManager(tmp_path / "workspace", default_model="test-model")
+    manager = SessionManager(tmp_path / "workspace", default_model="test-model")
+    bind_offline_history(manager)
     session_id = "session-continuation"
-    session_manager.create_session(session_id, "intent", user_id="user-1")
-
-    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
-        kwargs["on_entry"]({"role": "assistant", "content": "done"})
-        return AgentLoopResult(output="done", turns_used=1)
-
-    monkeypatch.setattr(
-        "blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop
-    )
-    orchestrator = ChatOrchestrator(
-        llm=type("LLM", (), {"default_model": "test-model"})(),
-        session_manager=session_manager,
-        tool_registry=ToolRegistry(),
-        prompt_builder=prompt_builder,
-        solution_registry=SolutionRegistry.scan_builtin(),
-    )
-
-    await orchestrator.chat(ChatRequest(session_id=session_id, message="hello"))
+    manager.create_session(session_id, "intent", user_id="user-1")
+    engine = make_context_engine(tmp_path, manager, prompt_builder=PromptBuilder(registry=registry.freeze()))
+    await run_go_context_turn(engine, go_replay_baseline_binary, session_id, "hello", "done", monkeypatch)
     assert load_calls == ["load"]
-    store = session_manager.history_store(session_id)
-    after_first = [entry["kind"] for entry in store.entries()]
-    assert after_first.count("context") == (0 if empty else 1)
-
-    await orchestrator.chat(
-        ChatRequest(
-            session_id=session_id,
-            message="answer",
-            start_reason="ask-user-resume",
-        )
+    assert [entry["kind"] for entry in manager.history_store(session_id).entries()].count("context") == (0 if empty else 1)
+    await run_go_context_turn(
+        engine, go_replay_baseline_binary, session_id, "answer", "done", monkeypatch,
+        run_input={"start_reason": "ask-user-resume"},
     )
-
     assert load_calls == ["load"], "continuation must not load again"
-    entries = store.entries()
+    entries = manager.history_store(session_id).entries()
     assert [entry["kind"] for entry in entries].count("context") == (0 if empty else 1)
-    if empty:
-        return
-    context_entry = next(entry for entry in entries if entry["kind"] == "context")
-    assert context_entry["data"]["action"] == "published"
+    if not empty:
+        assert next(entry for entry in entries if entry["kind"] == "context")["data"]["action"] == "published"
 
 
+@pytest.mark.process
 @pytest.mark.asyncio
 async def test_ask_user_resume_applies_explicit_kb_clear(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, go_replay_baseline_binary: Path,
 ) -> None:
-    session_manager = SessionManager(tmp_path / "workspace", default_model="test-model")
+    manager = SessionManager(tmp_path / "workspace", default_model="test-model")
+    bind_offline_history(manager)
     session_id = "session-kb-resume"
-    session_manager.create_session(session_id, "intent", user_id="user-1")
-
-    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
-        kwargs["on_entry"]({"role": "assistant", "content": "done"})
-        return AgentLoopResult(output="done", turns_used=1)
-
-    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
-    orchestrator = ChatOrchestrator(
-        llm=type("LLM", (), {"default_model": "test-model"})(),
-        session_manager=session_manager,
-        tool_registry=ToolRegistry(),
-        prompt_builder=PromptBuilder(),
-        solution_registry=SolutionRegistry.scan_builtin(),
+    manager.create_session(session_id, "intent", user_id="user-1")
+    engine = make_context_engine(tmp_path, manager)
+    await run_go_context_turn(
+        engine, go_replay_baseline_binary, session_id, "先看知识库", "done", monkeypatch,
+        run_input={"kb_note": {"kb_ids": [3], "content": "使用知识库 #3"}},
     )
-
-    await orchestrator.chat(
-        ChatRequest(
-            session_id=session_id,
-            message="先看知识库",
-            kb_note=KnowledgeBaseSelection(kb_ids=(3,), content="使用知识库 #3"),
-        )
+    await run_go_context_turn(
+        engine, go_replay_baseline_binary, session_id, "不用知识库了", "done", monkeypatch,
+        run_input={"start_reason": "ask-user-resume", "kb_note": {"kb_ids": [], "content": ""}},
     )
-    await orchestrator.chat(
-        ChatRequest(
-            session_id=session_id,
-            message="不用知识库了",
-            start_reason="ask-user-resume",
-            kb_note=KnowledgeBaseSelection(kb_ids=(), content=""),
-        )
-    )
-
-    kb_entries = [
-        entry
-        for entry in session_manager.history_store(session_id).entries()
-        if entry.get("kind") == "context"
-        and entry.get("data", {}).get("contribution_name") == "knowledge-base-notes"
-    ]
-    assert [entry["data"]["action"] for entry in kb_entries] == [
-        "published",
-        "removed",
-    ]
+    kb_entries = [entry for entry in manager.history_store(session_id).entries()
+                  if entry.get("kind") == "context" and entry.get("data", {}).get("contribution_name") == "knowledge-base-notes"]
+    assert [entry["data"]["action"] for entry in kb_entries] == ["published", "removed"]
 
 
 @pytest.mark.asyncio
 async def test_open_step_continuation_adds_no_context_entries(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     context_builder = ContextBuilder(store)
     projector = ContextProjector()
     source = ContextSource(kind="run", form="snapshot", key="run")
@@ -528,7 +476,7 @@ async def test_open_step_continuation_adds_no_context_entries(tmp_path: Path) ->
 def test_compacted_diff_without_baseline_is_replaced_by_full_snapshot(
     tmp_path: Path, changed: bool,
 ) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     builder = ContextBuilder(store)
     projector = ContextProjector()
     original = "\n".join(f"line {index}" for index in range(20))

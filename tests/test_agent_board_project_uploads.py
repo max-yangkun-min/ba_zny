@@ -25,6 +25,9 @@ from blade_agent.server.routes._agent_board_runtime_binding import ProjectRuntim
 from auth_test_utils import get_current_auth_harness
 
 
+pytestmark = pytest.mark.usefixtures("offline_app_runtime")
+
+
 def _make_client(tmp_path: Path) -> TestClient:
     workspace = tmp_path / "workspace"
     skills = tmp_path / "skills"
@@ -714,8 +717,7 @@ async def test_project_bootstrap_reads_uploaded_files_in_project_workspace(
             chat_messages.append(message)
 
         def take_pending_session_title(self, session_id: str) -> dict[str, str]:
-            assert session_id == "bootstrap-session"
-            return {"first_user_input": "开发上传应用"}
+            raise AssertionError("R4 owns runner title generation")
 
         async def finalize_pending_session_title(
             self, session_id: str, pending: dict[str, str]
@@ -749,17 +751,11 @@ async def test_project_bootstrap_reads_uploaded_files_in_project_workspace(
                 emitted_rooms.append(_kwargs.get("room"))
             return None
 
-    class FakeBridge:
-        chat_ended = True
-
     background_sessions: dict[str, asyncio.Task[None]] = {}
 
     monkeypatch.setattr(bootstrap_routes, "get_engine", lambda: FakeEngine())
     monkeypatch.setattr(bootstrap_routes, "get_agent_board_store", lambda: FakeStore())
     monkeypatch.setattr(bootstrap_routes, "get_socketio_server", lambda: FakeSocket())
-    monkeypatch.setattr(
-        bootstrap_routes, "create_socket_bridge", lambda *_args: FakeBridge()
-    )
     monkeypatch.setattr(
         bootstrap_routes, "get_background_sessions", lambda: background_sessions
     )
@@ -781,20 +777,11 @@ async def test_project_bootstrap_reads_uploaded_files_in_project_workspace(
     assert "./docs/需求说明.md" in chat_messages[0]
     assert created_intents == [""]
     assert renamed_projects == []
-    expected: dict[str, object] = {"session_id": "bootstrap-session"}
-    if session_title:
-        expected["intent"] = session_title
-    if project_name:
-        expected.update(project_id=_project().id, project_name=project_name)
-    expected_updates = [expected, expected] if session_title or project_name else []
-    expected_rooms = [session_id, f"{session_id}:status"] if expected_updates else []
-    if project_name:
-        expected_updates.append({
-            "session_id": session_id, "project_id": _project().id, "project_name": project_name,
-        })
-        expected_rooms.append(f"agent-board:project:{_project().id}")
-    assert emitted_updates == expected_updates
-    assert emitted_rooms == expected_rooms
+    # Runner finalization publishes titles through the durable log. The local
+    # observer must neither generate nor broadcast a competing title update.
+    assert emitted_updates == []
+    assert emitted_rooms == []
+
 
 
 
@@ -847,16 +834,10 @@ async def test_project_bootstrap_does_not_copy_project_files(
         async def emit(self, *_args: object, **_kwargs: object) -> None:
             return None
 
-    class FakeBridge:
-        chat_ended = True
-
     background_sessions: dict[str, asyncio.Task[None]] = {}
     monkeypatch.setattr(bootstrap_routes, "get_engine", lambda: FakeEngine())
     monkeypatch.setattr(bootstrap_routes, "get_agent_board_store", lambda: FakeStore())
     monkeypatch.setattr(bootstrap_routes, "get_socketio_server", lambda: FakeSocket())
-    monkeypatch.setattr(
-        bootstrap_routes, "create_socket_bridge", lambda *_args: FakeBridge()
-    )
     monkeypatch.setattr(
         bootstrap_routes, "get_background_sessions", lambda: background_sessions
     )

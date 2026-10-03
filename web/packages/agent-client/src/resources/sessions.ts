@@ -945,6 +945,9 @@ export class SessionsResource {
     mode?: string
     files_restored?: boolean
     linear?: boolean
+    history_committed?: boolean
+    file_checkpoint_cleanup_failed?: boolean
+    warning?: string
   }> {
     return this.client.json("POST", `/api/sessions/${sessionId}/checkout`, {
       checkpoint_id: checkpointId,
@@ -954,9 +957,23 @@ export class SessionsResource {
     })
   }
 
-  async rewindSession(sessionId: string, checkpointId: string): Promise<{ id: string; content: string }> {
+  async rewindSession(sessionId: string, checkpointId: string): Promise<{
+    id: string
+    content: string
+    history_committed?: boolean
+    file_checkpoint_cleanup_failed?: boolean
+    warning?: string
+  }> {
     const result = await this.checkoutSession(sessionId, checkpointId, "before")
-    return { id: result.id, content: result.content }
+    return {
+      id: result.id,
+      content: result.content,
+      ...(result.history_committed !== undefined ? { history_committed: result.history_committed } : {}),
+      ...(result.file_checkpoint_cleanup_failed !== undefined
+        ? { file_checkpoint_cleanup_failed: result.file_checkpoint_cleanup_failed }
+        : {}),
+      ...(result.warning !== undefined ? { warning: result.warning } : {}),
+    }
   }
 
   switchBranch(sessionId: string, checkpointId: string): Promise<{ id: string; leaf_id: string }> {

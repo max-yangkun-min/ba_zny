@@ -43,18 +43,20 @@ func NewRedisClient(options redis.Options) Redis {
 }
 
 type RunRequest struct {
-	SessionID        string `json:"session_id"`
-	RunID            string `json:"run_id"`
-	UserID           string `json:"user_id"`
-	Kind             string `json:"kind"`
-	BackgroundTaskID string `json:"background_task_id,omitempty"`
-	NotificationID   string `json:"notification_id,omitempty"`
+	ExpectedAdmissionLogSeq *uint64 `json:"expected_admission_log_seq,omitempty"`
+	SessionID               string  `json:"session_id"`
+	RunID                   string  `json:"run_id"`
+	UserID                  string  `json:"user_id"`
+	Kind                    string  `json:"kind"`
+	BackgroundTaskID        string  `json:"background_task_id,omitempty"`
+	NotificationID          string  `json:"notification_id,omitempty"`
 	// Input carries only serializable, credential-free ChatRequest fields.
 	// The server verifies session ownership before resolving the rest.
 	Input *ChatInput `json:"input,omitempty"`
 	// HandoffLogSeq is the log_seq of the step_end a resume continues from.
 	HandoffLogSeq uint64 `json:"handoff_log_seq,omitempty"`
-	RuntimeEnv    string `json:"runtime_env,omitempty"`
+	// RuntimeEnv is the authenticated runtime_env + registry_token envelope, never plaintext.
+	RuntimeEnv string `json:"runtime_env,omitempty"`
 }
 
 type ChatInput struct {
@@ -62,7 +64,10 @@ type ChatInput struct {
 	Message                json.RawMessage `json:"message,omitempty"`
 	DisplayMessage         json.RawMessage `json:"display_message,omitempty"`
 	ClientRequestID        string          `json:"client_request_id,omitempty"`
+	CommandID              string          `json:"command_id,omitempty"`
 	ModelOverride          string          `json:"model_override,omitempty"`
+	ModeOverride           string          `json:"mode_override,omitempty"`
+	WhatIf                 json.RawMessage `json:"whatif,omitempty"`
 	ThinkingOverride       *bool           `json:"thinking_override,omitempty"`
 	ReasoningLevelOverride string          `json:"reasoning_level_override,omitempty"`
 	BranchTip              string          `json:"branch_tip,omitempty"`
@@ -84,6 +89,9 @@ func (input *ChatInput) UnmarshalJSON(raw []byte) error {
 	var value plain
 	if err := json.Unmarshal(raw, &value); err != nil {
 		return err
+	}
+	if value.ModeOverride != "" && value.ModeOverride != "planning" && value.ModeOverride != "executing" {
+		return errors.New("invalid mode_override")
 	}
 	encoded, err := json.Marshal(value)
 	if err != nil {
@@ -113,6 +121,9 @@ func (input *ChatInput) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 func (input ChatInput) MarshalJSON() ([]byte, error) {
+	if input.ModeOverride != "" && input.ModeOverride != "planning" && input.ModeOverride != "executing" {
+		return nil, errors.New("invalid mode_override")
+	}
 	type plain ChatInput
 	raw, err := json.Marshal(plain(input))
 	if err != nil {
@@ -442,11 +453,13 @@ func (r Redis) LeaseOwner(ctx context.Context, sid string) (string, error) {
 // RunHandle holds the sidecar lock until Close. Redis outages do not prevent
 // its writer from making progress; Renew can rebuild the lease later.
 type RunHandle struct {
-	ResumeFrom *sessions.StepBoundary
-	RunSpec    json.RawMessage
-	writer     *sessions.Writer
-	lease      Lease
-	runID      string
+	// PrepareInput resolves uploaded image markers through the current execution CWD.
+	PrepareInput func(context.Context, any) (any, error)
+	ResumeFrom   *sessions.StepBoundary
+	RunSpec      json.RawMessage
+	writer       *sessions.Writer
+	lease        Lease
+	runID        string
 	// claimID is acknowledged again on Close, while the session lock is still
 	// held, in case the first acknowledgement after run_start failed. Otherwise
 	// the delivery could later be reclaimed and treated as a lost runner.
@@ -470,7 +483,7 @@ func (h *RunHandle) Append(ctx context.Context, entry sessions.Entry) (sessions.
 	if h == nil || h.writer == nil {
 		return sessions.Entry{}, errors.New("session is not owned")
 	}
-	return h.writer.Append(ctx, entry)
+	return h.writer.AppendImages(ctx, entry)
 }
 
 func (h *RunHandle) Renew(ctx context.Context, limit int) error {

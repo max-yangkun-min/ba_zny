@@ -52,7 +52,7 @@ func prepareArchive(workspace, sessionID string, spec serverapi.RunSpec, convers
 	if displayRoot == "" {
 		displayRoot = ".agent/artifacts"
 	}
-	plan := &archivePlan{finalDir: filepath.Join(root, id), display: filepath.Join(displayRoot, id)}
+	plan := &archivePlan{files: []archivedFile{}, calls: []archivedCall{}, finalDir: filepath.Join(root, id), display: filepath.Join(displayRoot, id)}
 	names := map[string]string{}
 	sourceFiles := map[string]string{}
 	for _, entry := range conversation {

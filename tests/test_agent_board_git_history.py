@@ -7,11 +7,14 @@ import os
 import shlex
 import subprocess
 from pathlib import Path
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
 
+from blade_agent.host._engine_runtime import EngineRuntimeMixin
+from blade_agent.host.runner_port import RunState
 from blade_agent.server.routes import agent_board as board_routes
 from blade_agent.server.routes import agent_board_git as git_routes
 from blade_agent.server.routes import (
@@ -33,17 +36,20 @@ def _git(cwd: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-def _stub_busy_signals(monkeypatch, *, tasks=(), sessions=(), running=None):
-    """替换 checkout 守卫读的两个来源：看板任务表和编排器的 running_tasks。"""
+def _stub_busy_signals(monkeypatch, *, tasks=(), sessions=(), states=None):
+    """Keep the real async Engine state query; isolate its runner transport."""
     store = SimpleNamespace(
         list_tasks=lambda _pid: list(tasks),
         list_sessions=lambda _pid: list(sessions),
     )
     monkeypatch.setattr(git_routes, "get_agent_board_store", lambda: store)
-    engine = SimpleNamespace(
-        chat_orchestrator=SimpleNamespace(running_tasks=running or {})
-    )
+    runner = SimpleNamespace(state=AsyncMock(
+        side_effect=lambda sid: (states or {}).get(sid, RunState(sid, status="idle")),
+    ))
+    engine = SimpleNamespace(runner=runner)
+    engine.has_running_chat = MethodType(EngineRuntimeMixin.has_running_chat, engine)
     monkeypatch.setattr(git_routes, "get_engine", lambda: engine)
+    return runner
 
 
 @pytest.fixture()
@@ -893,26 +899,20 @@ async def test_checkout_refuses_while_project_session_streaming(
     _commit(repo, "a.txt", "one\n", "第一版")
     _git(repo, "branch", "feature")
 
-    async def _never() -> None:  # pragma: no cover - 只需要一个未完成的 task
-        await asyncio.Event().wait()
+    runner = _stub_busy_signals(
+        monkeypatch,
+        sessions=[SimpleNamespace(session_id="s-other")],
+        states={"s-other": RunState("s-other", "other-run", "running")},
+    )
 
-    task = asyncio.create_task(_never())
-    try:
-        _stub_busy_signals(
-            monkeypatch,
-            sessions=[SimpleNamespace(session_id="s-other")],
-            running={"s-other": task},
+    with pytest.raises(HTTPException) as excinfo:
+        await git_routes.checkout_project_branch(
+            1, git_routes.CheckoutBranchRequest(branch="feature"), user_id="u1"
         )
 
-        with pytest.raises(HTTPException) as excinfo:
-            await git_routes.checkout_project_branch(
-                1, git_routes.CheckoutBranchRequest(branch="feature"), user_id="u1"
-            )
-
-        assert excinfo.value.status_code == 409
-        assert _git(repo, "branch", "--show-current") == "main"
-    finally:
-        task.cancel()
+    runner.state.assert_awaited_once_with("s-other")
+    assert excinfo.value.status_code == 409
+    assert _git(repo, "branch", "--show-current") == "main"
 
 
 @pytest.mark.asyncio
@@ -922,20 +922,20 @@ async def test_checkout_allowed_when_nothing_running(
     """守卫不能把正常切换也挡了：已完成的任务和已结束的会话都不算在跑。"""
     _commit(repo, "a.txt", "one\n", "第一版")
     _git(repo, "branch", "feature")
-    done = asyncio.create_task(asyncio.sleep(0))
-    await done
-    _stub_busy_signals(
+    runner = _stub_busy_signals(
         monkeypatch,
         tasks=[SimpleNamespace(assignee_type="agent", status="done")],
         sessions=[SimpleNamespace(session_id="s-done")],
-        running={"s-done": done},
+        states={"s-done": RunState("s-done", "done-run", "completed")},
     )
 
     result = await git_routes.checkout_project_branch(
         1, git_routes.CheckoutBranchRequest(branch="feature"), user_id="u1"
     )
 
+    runner.state.assert_awaited_once_with("s-done")
     assert result["branch"] == "feature"
+    assert _git(repo, "branch", "--show-current") == "feature"
 
 
 @pytest.mark.asyncio

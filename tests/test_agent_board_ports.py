@@ -33,6 +33,9 @@ from blade_agent.services.sandbox_port_pool import (
 from auth_test_utils import get_current_auth_harness
 
 
+pytestmark = pytest.mark.usefixtures("offline_app_runtime")
+
+
 def _make_client(tmp_path: Path) -> TestClient:
     workspace = tmp_path / "workspace"
     skills = tmp_path / "skills"

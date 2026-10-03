@@ -1,6 +1,6 @@
 """Host orchestration services."""
 
-from .chat import ChatOrchestrator, ChatRequest, ChatResult
+from .chat_types import ChatRequest, ChatResult
 from .chat_types import WorkspaceRuntimeContext
 from .plan_progress import PlanProgressTracker
 from .prompt import PromptBuildResult, PromptBuilder
@@ -13,7 +13,6 @@ from .tasks import (
 )
 
 __all__ = [
-    "ChatOrchestrator",
     "ChatRequest",
     "ChatResult",
     "WorkspaceRuntimeContext",

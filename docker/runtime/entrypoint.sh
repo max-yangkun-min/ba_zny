@@ -173,6 +173,28 @@ trap 'handle_signal 143' TERM
 trap 'handle_signal 130' INT
 trap 'handle_signal 131' QUIT
 
+wait_for_port() {
+    local port="$1"
+    local attempts="$2"
+    local i
+    for ((i = 0; i < attempts; i++)); do
+        if (exec 3<>/dev/tcp/127.0.0.1/"$port") 2>/dev/null; then
+            exec 3>&- 3<&-
+            return 0
+        fi
+        sleep 0.5
+    done
+    return 1
+}
+
+echo "blade-agent entrypoint: starting Go service on 127.0.0.1:18021" >&2
+runner_metrics_args=()
+if [[ -n "${BLADE_RUNNER_METRICS_URLS:-}" ]]; then
+    runner_metrics_args=(--runner-metrics-url "$BLADE_RUNNER_METRICS_URLS")
+fi
+ba serve --listen 127.0.0.1:18021 "${runner_metrics_args[@]}" &
+go_pid=$!
+
 # 空表示没有独立的 daemon worker（单 worker 部署）。
 daemon_worker_pid=""
 daemon_worker_restarts=0
@@ -225,29 +247,14 @@ for ((i = 0; i < python_workers; i++)); do
     http_worker_pids+=($!)
 done
 
-echo "blade-agent entrypoint: starting Go service on 127.0.0.1:18021" >&2
-runner_metrics_args=()
-if [[ -n "${BLADE_RUNNER_METRICS_URLS:-}" ]]; then
-    runner_metrics_args=(--runner-metrics-url "$BLADE_RUNNER_METRICS_URLS")
-fi
-ba serve --listen 127.0.0.1:18021 "${runner_metrics_args[@]}" &
-go_pid=$!
-
 # 等所有 uvicorn 真的接受连接再放 nginx 进来。否则启动窗口里 nginx 会把
 # 请求转给还没 bind 的 worker，用户看到一批 502。
-wait_for_port() {
-    local port="$1"
-    local attempts="$2"
-    local i
-    for ((i = 0; i < attempts; i++)); do
-        if (exec 3<>/dev/tcp/127.0.0.1/"$port") 2>/dev/null; then
-            exec 3>&- 3<&-
-            return 0
-        fi
-        sleep 0.5
-    done
-    return 1
-}
+
+if ! wait_for_port 18021 120; then
+    echo "blade-agent entrypoint: internal Go service did not become ready" >&2
+    stop_children
+    exit 1
+fi
 
 readiness_ports=("${worker_ports[@]}")
 [[ -n "$daemon_worker_pid" ]] && readiness_ports+=("$daemon_worker_port")

@@ -1,0 +1,422 @@
+{
+  "expected_artifact": {
+    "content": "item,total\nsales,42\n",
+    "content_type": "text/csv",
+    "durable": true,
+    "file_path": "reports/report.csv",
+    "loop_name": "root",
+    "title": "report.csv"
+  },
+  "records": [
+    {
+      "events": [
+        {
+          "payload": {
+            "turn": {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "write report",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "msg:d28ce65d58bb88e9498690af5d8ca51c",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "user",
+              "saved_ratio": null,
+              "sequence": 1,
+              "sources": null,
+              "started_at": "2026-10-01T04:49:57.628365+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "topic_asset_refs": null,
+              "trigger": null,
+              "turn_id": "msg:d28ce65d58bb88e9498690af5d8ca51c",
+              "usage": null
+            }
+          },
+          "type": "turn:snapshot"
+        },
+        {
+          "payload": {
+            "turn": {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "{\"content\":\"item,total\\nsales,42\\n\",\"path\":\"reports/report.csv\"}",
+                  "delivery_id": null,
+                  "display_name": "写入文件",
+                  "tool_call_id": "write-report",
+                  "tool_name": "Write",
+                  "type": "tool_use"
+                },
+                {
+                  "content": "{\"edits\":[{\"new_text\":\"43\",\"old_text\":\"42\"}],\"path\":\"reports/report.csv\"}",
+                  "delivery_id": null,
+                  "display_name": "编辑文件",
+                  "tool_call_id": "edit-report",
+                  "tool_name": "Edit",
+                  "type": "tool_use"
+                },
+                {
+                  "content": "{\"content\":\"invalid\",\"path\":\"skill_data/SKILL.md\"}",
+                  "delivery_id": null,
+                  "display_name": "写入文件",
+                  "tool_call_id": "invalid-write",
+                  "tool_name": "Write",
+                  "type": "tool_use"
+                },
+                {
+                  "content": "已写入 20 字符到 /workspace/project/reports/report.csv",
+                  "delivery_id": null,
+                  "display_name": "写入文件",
+                  "tool_call_id": "write-report",
+                  "tool_name": "Write",
+                  "type": "tool_result"
+                },
+                {
+                  "content": "已更新 report.csv，完成 1 处替换。[checksum: ebd06f3ce6cb400eaf2000a247e163bd]",
+                  "delivery_id": null,
+                  "display_name": "编辑文件",
+                  "tool_call_id": "edit-report",
+                  "tool_name": "Edit",
+                  "type": "tool_result"
+                },
+                {
+                  "content": "SKILL.md 缺少 YAML frontmatter。",
+                  "delivery_id": null,
+                  "display_name": "写入文件",
+                  "tool_call_id": "invalid-write",
+                  "tool_name": "Write",
+                  "type": "tool_result"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "turn:8629dfc38232acea9eff4175d72a7f96",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "assistant",
+              "saved_ratio": null,
+              "sequence": 2,
+              "sources": null,
+              "started_at": "2026-10-01T04:49:57.628880+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [
+                {
+                  "arguments": "{\"content\":\"item,total\\nsales,42\\n\",\"path\":\"reports/report.csv\"}",
+                  "display_name": "写入文件",
+                  "duration_ms": 0,
+                  "id": "write-report",
+                  "pending_question_ref": null,
+                  "ran_in_parallel": false,
+                  "result": "已写入 20 字符到 /workspace/project/reports/report.csv",
+                  "started_at": "2026-10-01T04:49:57.629125+00:00",
+                  "status": "done",
+                  "subagent_runs": [],
+                  "tool_name": "Write"
+                },
+                {
+                  "arguments": "{\"edits\":[{\"new_text\":\"43\",\"old_text\":\"42\"}],\"path\":\"reports/report.csv\"}",
+                  "display_name": "编辑文件",
+                  "duration_ms": 0,
+                  "id": "edit-report",
+                  "pending_question_ref": null,
+                  "ran_in_parallel": false,
+                  "result": "已更新 report.csv，完成 1 处替换。[checksum: ebd06f3ce6cb400eaf2000a247e163bd]",
+                  "started_at": "2026-10-01T04:49:57.629373+00:00",
+                  "status": "done",
+                  "subagent_runs": [],
+                  "tool_name": "Edit"
+                },
+                {
+                  "arguments": "{\"content\":\"invalid\",\"path\":\"skill_data/SKILL.md\"}",
+                  "display_name": "写入文件",
+                  "duration_ms": 0,
+                  "id": "invalid-write",
+                  "pending_question_ref": null,
+                  "ran_in_parallel": false,
+                  "result": "SKILL.md 缺少 YAML frontmatter。",
+                  "started_at": "2026-10-01T04:49:57.629576+00:00",
+                  "status": "error",
+                  "subagent_runs": [],
+                  "tool_name": "Write"
+                }
+              ],
+              "topic_asset_refs": null,
+              "trigger": null,
+              "turn_id": "turn:8629dfc38232acea9eff4175d72a7f96",
+              "usage": null
+            }
+          },
+          "type": "turn:snapshot"
+        },
+        {
+          "payload": {
+            "turn": {
+              "archived_count": null,
+              "archived_files": null,
+              "archived_tool_calls": null,
+              "blocks": [
+                {
+                  "content": "done",
+                  "delivery_id": null,
+                  "display_name": null,
+                  "tool_call_id": null,
+                  "tool_name": null,
+                  "type": "text"
+                }
+              ],
+              "client_request_id": null,
+              "compaction_id": null,
+              "context_action": null,
+              "context_content": null,
+              "context_key": null,
+              "context_kind": null,
+              "context_name": null,
+              "context_order": null,
+              "context_revision": null,
+              "context_window": 0,
+              "display_summary": null,
+              "display_title": null,
+              "duration_ms": null,
+              "error_message": null,
+              "failure_reason": null,
+              "fallback_applied": null,
+              "first_token_delivery_ms": null,
+              "first_token_ms": null,
+              "has_reported_timing": false,
+              "id": "turn:f0660f5c0130ffd3eb63271109fb3d64",
+              "kind": "message",
+              "loop_id": "root",
+              "memory_refs": null,
+              "model": null,
+              "parent_fork_tool_call_id": null,
+              "post_chat_followup": null,
+              "role": "assistant",
+              "saved_ratio": null,
+              "sequence": 3,
+              "sources": null,
+              "started_at": "2026-10-01T04:49:57.630112+00:00",
+              "status": "completed",
+              "stream_duration_ms": null,
+              "summary_full": null,
+              "summary_preview": null,
+              "tokens_after": null,
+              "tokens_before": null,
+              "tool_calls": [],
+              "topic_asset_refs": null,
+              "trigger": null,
+              "turn_id": "turn:f0660f5c0130ffd3eb63271109fb3d64",
+              "usage": null
+            }
+          },
+          "type": "turn:snapshot"
+        },
+        {
+          "payload": {
+            "chat_run_id": "artifact-run",
+            "duration_ms": null,
+            "finish_reason": null,
+            "output": null,
+            "pause_tool_data": null,
+            "result": null,
+            "status": "running"
+          },
+          "type": "chat:start"
+        }
+      ],
+      "kind": "run_start",
+      "log_seq": 1
+    },
+    {
+      "events": [],
+      "kind": "message",
+      "log_seq": 2
+    },
+    {
+      "events": [],
+      "kind": "step_start",
+      "log_seq": 3
+    },
+    {
+      "events": [],
+      "kind": "message",
+      "log_seq": 4
+    },
+    {
+      "events": [
+        {
+          "payload": {
+            "event": {
+              "payload": {
+                "durable": true,
+                "function": {
+                  "name": "builtin:Write"
+                },
+                "loop_name": "root",
+                "paths": [
+                  "reports/report.csv"
+                ],
+                "tool_call_id": "write-report",
+                "tool_name": "builtin:Write"
+              },
+              "type": "workspace:changed"
+            }
+          },
+          "type": "log:notification"
+        },
+        {
+          "payload": {
+            "event": {
+              "payload": {
+                "content": "item,total\nsales,42\n",
+                "content_type": "text/csv",
+                "durable": true,
+                "file_path": "reports/report.csv",
+                "loop_name": "root",
+                "title": "report.csv"
+              },
+              "type": "artifact:created"
+            }
+          },
+          "type": "log:notification"
+        }
+      ],
+      "kind": "message",
+      "log_seq": 5
+    },
+    {
+      "events": [
+        {
+          "payload": {
+            "event": {
+              "payload": {
+                "durable": true,
+                "function": {
+                  "name": "builtin:Edit"
+                },
+                "loop_name": "root",
+                "paths": [
+                  "reports/report.csv"
+                ],
+                "tool_call_id": "edit-report",
+                "tool_name": "builtin:Edit"
+              },
+              "type": "workspace:changed"
+            }
+          },
+          "type": "log:notification"
+        }
+      ],
+      "kind": "message",
+      "log_seq": 6
+    },
+    {
+      "events": [],
+      "kind": "message",
+      "log_seq": 7
+    },
+    {
+      "events": [],
+      "kind": "step_end",
+      "log_seq": 8
+    },
+    {
+      "events": [],
+      "kind": "step_start",
+      "log_seq": 9
+    },
+    {
+      "events": [],
+      "kind": "message",
+      "log_seq": 10
+    },
+    {
+      "events": [],
+      "kind": "step_end",
+      "log_seq": 11
+    },
+    {
+      "events": [
+        {
+          "payload": {
+            "chat_run_id": "artifact-run",
+            "duration_ms": 4,
+            "finish_reason": "completed",
+            "output": "done",
+            "pause_tool_data": null,
+            "result": null,
+            "status": "completed"
+          },
+          "type": "chat:end"
+        }
+      ],
+      "kind": "run_end",
+      "log_seq": 12
+    }
+  ]
+}

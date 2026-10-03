@@ -5,10 +5,10 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
-from blade_agent.core.events import Event
 from blade_agent.host.agent_board.models import AgentBoardProject
 from blade_agent.server.routes import _agent_board_bootstrap as bootstrap
 
@@ -85,21 +85,13 @@ async def test_bootstrap_binds_runtime_before_async_failure_cleanup(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_bootstrap_emits_interrupted_when_cancelled_before_chat_starts(
+async def test_bootstrap_observer_cancel_preserves_actual_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A stop during engine.chat prestart must not leave the UI streaming forever."""
+    """Observer shutdown must not declare an unconfirmed runner interrupted."""
 
     background_sessions: dict[str, asyncio.Task[None]] = {}
-    events: list[Event] = []
     status_updates: list[tuple[str, object]] = []
-
-    class FakeBridge:
-        chat_ended = False
-
-        def on_event(self, event: Event) -> None:
-            events.append(event)
-            self.chat_ended = event.type == "chat:end"
 
     class FakeEngine:
         session_manager = SimpleNamespace(
@@ -117,8 +109,7 @@ async def test_bootstrap_emits_interrupted_when_cancelled_before_chat_starts(
 
         @staticmethod
         async def chat(*_args: object, **_kwargs: object) -> None:
-            # Model/history/prompt preparation in the real engine can be
-            # cancelled before it reaches its inner cancellation handler.
+            # A submitted runner can continue while this observer is cancelled.
             await asyncio.Event().wait()
 
         @staticmethod
@@ -130,13 +121,12 @@ async def test_bootstrap_emits_interrupted_when_cancelled_before_chat_starts(
         def add_session(**_kwargs: object) -> None:
             return None
 
-    bridge = FakeBridge()
+    sio = SimpleNamespace(emit=AsyncMock())
     monkeypatch.setattr(bootstrap, "get_engine", lambda: FakeEngine())
     monkeypatch.setattr(bootstrap, "get_agent_board_store", lambda: FakeStore())
     monkeypatch.setattr(bootstrap, "get_background_sessions", lambda: background_sessions)
-    monkeypatch.setattr(bootstrap, "get_socketio_server", lambda: SimpleNamespace())
+    monkeypatch.setattr(bootstrap, "get_socketio_server", lambda: sio)
     monkeypatch.setattr(bootstrap, "broadcast_session_created", _async_noop)
-    monkeypatch.setattr(bootstrap, "create_socket_bridge", lambda *_args: bridge)
     monkeypatch.setattr(bootstrap, "build_project_initial_message", lambda *_args, **_kwargs: "start")
 
     project = AgentBoardProject(
@@ -166,12 +156,8 @@ async def test_bootstrap_emits_interrupted_when_cancelled_before_chat_starts(
     with pytest.raises(asyncio.CancelledError):
         await task
 
-    assert [(event.type, event.payload) for event in events] == [
-        ("chat:end", {"status": "interrupted"})
-    ]
-    assert status_updates == [
-        ("bootstrap-session", bootstrap.SessionStatus.INTERRUPTED)
-    ]
+    sio.emit.assert_not_awaited()
+    assert status_updates == []
     assert background_sessions == {}
 
 

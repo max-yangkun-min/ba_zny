@@ -350,19 +350,8 @@ func (l FileHistoryLoader) load(ctx context.Context, sessionID string, includeSu
 		}
 		return HistorySnapshot{}, err
 	}
-	if sessions.HistoryNeedsImageMigration(history, sessionID) {
-		if err := sessions.MigrateImages(l.Workspace, sessionID, includeSubagents); err != nil {
-			return HistorySnapshot{}, err
-		}
-		if includeSubagents {
-			history, err = sessions.ReadHistoryAt(l.Workspace, sessionID)
-		} else {
-			history, err = sessions.ReadRootHistoryAt(l.Workspace, sessionID)
-		}
-		if err != nil {
-			return HistorySnapshot{}, err
-		}
-	}
+	// Reads must not wait for the run-long writer lock or rewrite its log.
+	// Image conversion belongs to offline migration and locked imports.
 	snapshot := snapshotFromEntries(history.Entries)
 	snapshot.Subagents = cloneSubagents(history.Subagents)
 	return snapshot, nil

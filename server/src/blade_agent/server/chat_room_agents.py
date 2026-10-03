@@ -23,6 +23,7 @@ import asyncio
 import logging
 from typing import Any
 
+from blade_agent.core.events import Event
 from blade_agent.host._engine_helpers import extract_message_text
 from blade_agent.host.chat_rooms import (
     DEFAULT_AGENT_TURN_LIMIT,
@@ -370,14 +371,11 @@ async def _engage(
     """决定出面：把这批协同消息写进它的会话并发起执行。
 
     投递模式沿用 ``routes/_agent_board_notify.py`` 那条已经踩过坑的路径：会话忙则
-    入队、闲则直接跑并接管 follow-up / memory 收尾（直调 ``engine.chat`` 不经过
-    Socket.IO handler 的 finally，漏掉收尾会让 follow-up 永远停在 pending）。
+    入队、闲则通过 Engine facade 观察 runner。持久事件与收尾分别由订阅和 R4 负责。
     """
-    from blade_agent.server.bridge import create_socket_bridge
     from blade_agent.server.deps import (
         append_pending_user_message,
         get_engine,
-        get_socketio_server,
     )
 
     session_id = member.session_id
@@ -395,26 +393,28 @@ async def _engage(
     # 上下文里比少一条更糟——它会以为同一件事被说了两遍。
     store.set_builtin_ingested_seq(member.id, highest)
 
-    if engine._has_running_chat(session_id):
-        append_pending_user_message(session_id, text)
+    if (await engine.runner.state(session_id)).running:
+        await append_pending_user_message(session_id, text)
         return
 
-    sio = get_socketio_server()
-    bridge = create_socket_bridge(sio, engine, session_id)
-    # 开工/收工各广播一次成员变化：界面上那盏"正在工作"的灯靠它亮灭。
-    # 放在 try 外面和 finally 里，保证跑挂了灯也会灭。
-    await _announce_members(room_id)
+    class RoomStartObserver:
+        def on_event(self, event: Event) -> None:
+            # Admission, rather than local task creation, lights the indicator.
+            # This local callback never forwards runner events to SocketBridge.
+            if event.type == "chat:start" and event.session_id == session_id:
+                asyncio.create_task(_announce_members(room_id))
+
     try:
         await engine.chat(
-            session_id, text, event_handler=bridge, room_note=note, start_reason="background"
+            session_id, text, event_handler=RoomStartObserver(),
+            room_note=note, start_reason="background"
         )
     except RuntimeError as exc:
         if "already running" in str(exc):
-            append_pending_user_message(session_id, text)
+            await append_pending_user_message(session_id, text)
             return
         raise
     finally:
-        await _finalize(engine, session_id)
         await _announce_members(room_id)
 
 
@@ -425,16 +425,6 @@ async def _announce_members(room_id: str) -> None:
         await broadcast_room_members_changed(room_id)
     except Exception:
         log.warning("announce room members failed: room=%s", room_id, exc_info=True)
-
-
-async def _finalize(engine: Any, session_id: str) -> None:
-    try:
-        pending_title = engine.take_pending_session_title(session_id)
-        pending_memory = engine.take_pending_memory_extraction(session_id)
-        await engine.finalize_pending_session_title(session_id, pending_title)
-        await engine.finalize_pending_memory_extraction(session_id, pending_memory)
-    except Exception:
-        log.warning("room agent finalize failed: session=%s", session_id, exc_info=True)
 
 
 def _room_note(

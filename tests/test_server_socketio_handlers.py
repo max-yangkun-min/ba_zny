@@ -3,16 +3,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import time
 from types import SimpleNamespace
 from typing import Any, Callable, Iterator
 
 import pytest
+import pytest_asyncio
+import sqlalchemy as sa
 import socketio
 
-from blade_agent.core.events import Event, emit
-from blade_agent.core.runtime.loop import agent_loop
-from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext, ToolResult
 from blade_agent.host.sessions import SessionStatus
 from blade_agent.server.bridge import (
     shared_viewer_room,
@@ -32,7 +30,17 @@ from blade_agent.server.session_message_queue import (
     register_active_chat_run,
 )
 from blade_agent.server.socket_schemas import ChatEnd, ChatSend
-from _core_loop_helpers import _FakeLLM, _tool_call, wait_until
+from blade_agent.host.runner_port import RunResult, RunState
+from unittest.mock import AsyncMock
+
+
+async def wait_until(predicate, timeout_s=5.0):
+    deadline = asyncio.get_running_loop().time() + timeout_s
+    while not predicate():
+        if asyncio.get_running_loop().time() >= deadline:
+            return False
+        await asyncio.sleep(0)
+    return True
 
 
 # 归属判定是 async（#2785：查库那一下不能压在事件循环上），替身也必须是 async。
@@ -109,7 +117,14 @@ def test_native_terminal_history_entry_keeps_live_turn_identity() -> None:
 class _FakeEngine:
     def __init__(self, *, mode: str = "planning") -> None:
         self._mode = mode
+        self.runner = SimpleNamespace(
+            state=AsyncMock(return_value=RunState("session01")),
+            append_input=AsyncMock(), stop=AsyncMock(),
+            client=SimpleNamespace(request=AsyncMock(return_value={})),
+            db=self._test_db,
+        )
         self.chat_calls: list[dict[str, object]] = []
+        self.runner_inputs: list[dict[str, object]] = []
         self.switch_mode_calls: list[tuple[str, str]] = []
         self.call_order: list[str] = []
         self.session_manager = SimpleNamespace(index=SimpleNamespace(get=lambda _sid: None))
@@ -169,7 +184,8 @@ class _FakeEngine:
         kb_ids: list[int] | None = None,
         app_runtime_note: str | None = None,
         kb_note: str | None = None,
-    ) -> None:
+        **runner_kwargs: object,
+    ) -> RunResult:
         del event_handler, registry_token, model_override
         # kb 范围每轮都会传下来（空列表表示这一轮没 @ 知识库，要清掉记住的范围），
         # 只有非空才记进断言用的调用记录，免得每条既有用例都要写一遍 kb_ids: []。
@@ -197,15 +213,20 @@ class _FakeEngine:
         if kb_note is not None:
             call["kb_note"] = kb_note
         self.chat_calls.append(call)
+        return RunResult(status="completed", finish_reason="stop")
 
-    def _chat_operation(self, session_id: str):
-        del session_id
-        return contextlib.nullcontext()
+    async def has_running_chat(self, session_id: str) -> bool:
+        return (await self.runner.state(session_id)).running
 
-    def _chat_capacity(self, session_id: str):
-        async def release():
-            pass
-        return contextlib.nullcontext(release)
+    async def running_chat_session_ids(self) -> set[str]:
+        return {"session01"} if await self.has_running_chat("session01") else set()
+
+    async def stop_session(self, session_id: str) -> bool:
+        state = await self.runner.state(session_id)
+        if state.running and state.ticket:
+            await self.runner.stop(state.ticket)
+            return True
+        return False
 
     async def _chat(
         self,
@@ -216,12 +237,8 @@ class _FakeEngine:
         _capacity_release=None,
         **kwargs: object,
     ) -> None:
-        assert _operation_reserved is True
-        try:
-            await self.chat(session_id, message, **kwargs)
-        finally:
-            if _capacity_release is not None:
-                await _capacity_release()
+        self.runner_inputs.append(dict(kwargs))
+        return await self.chat(session_id, message, **kwargs)
 
     def take_pending_session_title(self, session_id: str) -> None:
         del session_id
@@ -415,6 +432,38 @@ async def test_ai_session_title_does_not_rename_linked_project(
     ]
 
 
+@pytest_asyncio.fixture(autouse=True)
+async def _runner_boundary(monkeypatch, tmp_path):
+    db = sa.create_engine(f"sqlite:///{tmp_path / 'runner.db'}")
+    with db.begin() as conn:
+        conn.execute(sa.text("CREATE TABLE session_run_waiters(session_id TEXT,run_id TEXT,owner TEXT,state TEXT DEFAULT 'waiting',PRIMARY KEY(session_id,run_id))"))
+    monkeypatch.setattr(_FakeEngine, "_test_db", db, raising=False)
+    monkeypatch.setattr(socketio_handlers, "get_runner_adapter", lambda: socketio_handlers.get_engine().runner)
+
+    class Client:
+        async def request(self, operation, payload, **kwargs):
+            if operation == "state":
+                return {"source": "runner", "status": "created"}
+            if operation == "log-read":
+                return {"records": []}
+            if operation == "log-project":
+                return {"events": []}
+            return {"ok": True}
+
+    class Redis:
+        async def xrevrange(self, *args, **kwargs):
+            return []
+
+        async def xread(self, *args, **kwargs):
+            return []
+
+    monkeypatch.setattr(socketio_handlers, "get_runner_internal_client", Client)
+    monkeypatch.setattr(socketio_handlers, "get_runner_redis", Redis)
+    yield
+    await socketio_handlers.close_runner_log_subscriptions()
+    db.dispose()
+
+
 @pytest.fixture(autouse=True)
 def _no_agent_board_task_session(
     monkeypatch: pytest.MonkeyPatch,
@@ -507,7 +556,7 @@ async def test_chat_send_injects_app_context_without_changing_display_message(
 
     async def chat_with_runtime_snapshot(*args: object, **kwargs: object) -> None:
         observed_runtime_env.append(runtime_store.get("session01"))
-        await original_chat(*args, **kwargs)
+        return await original_chat(*args, **kwargs)
 
     engine.chat = chat_with_runtime_snapshot  # type: ignore[method-assign]
 
@@ -764,78 +813,38 @@ async def test_chat_send_allows_executing_resume_with_askuser_answer(
             "askuser_answer": {"tool_call_id": "exit-1", "answer": "execute"},
         }
     ]
-    assert engine.switch_mode_calls == [("session01", "executing")]
-    assert engine.call_order[:2] == ["switch:executing", "chat"]
+    assert engine.switch_mode_calls == []
+    assert engine.runner_inputs[0]["mode_override"] == "executing"
+    assert engine.call_order == ["chat"]
     assert not any(event == "system:error" for event, _ in emitted)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("capacity", [False, True], ids=["compaction", "capacity"])
-async def test_chat_send_reserves_before_mode_switch(
+async def test_chat_send_admission_failure_preserves_mode_and_history(
     monkeypatch: pytest.MonkeyPatch, capacity: bool,
 ) -> None:
-    sio = socketio.AsyncServer(async_mode="asgi")
-    socketio_handlers.register_handlers(sio)
-    engine = _FakeEngine(mode="planning")
-    background_sessions: dict[str, object] = {}
-    emitted: list[tuple[str, dict[str, object]]] = []
-
-    def reject_compacting(_session_id: str):
-        raise RuntimeError("Session 'session01' is being compacted")
-
     from blade_agent.host.sessions.activity_lease import SessionCapacityError
 
-    def reject_capacity(_session_id: str):
-        raise SessionCapacityError(3)
-
-    if capacity:
-        engine._chat_capacity = reject_capacity
-    else:
-        engine._chat_operation = reject_compacting  # type: ignore[method-assign]
-    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
-    monkeypatch.setattr(
-        socketio_handlers,
-        "get_background_sessions",
-        lambda: background_sessions,
-    )
-
-    async def fake_get_session(_sid: str) -> dict[str, str]:
-        return {"user_id": "user-1"}
-
-    async def fake_emit(
-        event: str,
-        data: dict[str, object],
-        to: str | None = None,
-        room: str | None = None,
-    ) -> None:
-        del to, room
-        emitted.append((event, data))
-
-    sio.get_session = fake_get_session  # type: ignore[method-assign]
-    sio.emit = fake_emit  # type: ignore[method-assign]
-
+    engine = _FakeEngine(mode="planning")
+    error = SessionCapacityError(3) if capacity else RuntimeError("Session 'session01' is being compacted")
+    engine._chat = AsyncMock(side_effect=error)
+    sio, engine, background, emitted = _chat_send_harness(monkeypatch, engine=engine)
     response = await sio.handlers["/"]["chat:send"](
-        "sid-1",
-        {
-            "session_id": "session01",
-            "message": "继续执行",
-            "mode": "executing",
-            "whatif": {"from_step": 1, "quotes": [], "deprecate_entry_ids": []},
-            **({"askuser_answer": {"tool_call_id": "question-1", "answer": "继续"}} if capacity else {}),
-        },
+        "sid-1", {"session_id": "session01", "message": "继续执行", "mode": "executing"},
     )
-
-    assert response == {
-        "status": "error",
-        "message": str(SessionCapacityError(3)) if capacity else "Session 'session01' is being compacted",
-        "code": 409,
-    }
+    assert response["status"] == "accepted"
+    assert isinstance(response["chat_run_id"], str)
+    await background["session01"]
+    engine._chat.assert_awaited_once()
+    assert engine._chat.await_args.kwargs["mode_override"] == "executing"
     assert engine.switch_mode_calls == []
-    assert engine.chat_calls == []
-    assert background_sessions == {}
-    assert emitted == []
-
+    assert engine.get_mode("session01") == "planning"
     assert engine._session.status.value == "waiting_for_input"
+    assert engine.chat_calls == []
+    assert background == {}
+    assert any(event == "system:error" for event, _ in emitted)
+    assert not any(event in {"chat:end", "turn:events"} for event, _ in emitted)
 
 
 @pytest.mark.asyncio
@@ -1269,9 +1278,7 @@ async def test_chat_stop_resolves_pending_send_ownership_before_terminal_event(
         await send_task
     release_owner_check.set()
     deadline = asyncio.get_running_loop().time() + 1.0
-    while socketio_handlers._pending_chat_stop_verifications or (
-        send_is_owner and not any(event == "chat:end" for event, _data in emitted)
-    ):
+    while socketio_handlers._pending_chat_stop_verifications:
         if asyncio.get_running_loop().time() >= deadline:
             raise AssertionError("timed out waiting for queued chat stop cleanup")
         await asyncio.sleep(0)
@@ -1280,20 +1287,9 @@ async def test_chat_stop_resolves_pending_send_ownership_before_terminal_event(
     assert socketio_handlers._pending_chat_send_ownership == {}
     assert socketio_handlers._pending_chat_stop_verifications == set()
     assert socketio_handlers._pending_chat_stop_tokens == {}
-    assert any(event == "chat:end" for event, _data in emitted) is send_is_owner
-    expected_status_updates = (
-        [("session01", SessionStatus.INTERRUPTED)] if send_is_owner else []
-    )
-    assert status_updates == expected_status_updates
-    assert (
-        socketio_handlers._recent_raw_terminal_events.get("session01")
-        == {
-            "session_id": "session01",
-            "status": "interrupted",
-            "queued": True,
-            "cancelled_client_request_ids": ["request-cancelled"],
-        }
-    ) is send_is_owner
+    assert not any(event == "chat:end" for event, _data in emitted)
+    assert status_updates == []
+    assert "session01" not in socketio_handlers._recent_raw_terminal_events
     socketio_handlers._recent_raw_terminal_events.pop("session01", None)
 
 
@@ -1467,8 +1463,9 @@ async def test_slow_followup_does_not_block_next_chat(
         "sid-finalizer",
         {"session_id": "session01", "message": "run"},
     )
-    await asyncio.wait_for(finalizer_started.wait(), timeout=1)
-
+    await background_sessions["session01"]
+    assert not finalizer_started.is_set()
+    assert finalizer_calls == 0
     assert background_sessions == {}
 
     await sio.handlers["/"]["chat:send"](
@@ -1488,7 +1485,7 @@ async def test_slow_followup_does_not_block_next_chat(
 
 
 @pytest.mark.asyncio
-async def test_detached_followup_cancellation_does_not_block_cleanup(
+async def test_runner_observer_cleanup_does_not_repeat_r4_followups(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sio = socketio.AsyncServer(async_mode="asgi")
@@ -1546,8 +1543,8 @@ async def test_detached_followup_cancellation_does_not_block_cleanup(
     await task
     await asyncio.sleep(0)
 
-    assert memory_finalized is True
-    assert runtime_released is True
+    assert memory_finalized is False
+    assert runtime_released is False
     assert background_sessions == {}
     assert task not in socketio_handlers._finalizing_chat_tasks
 
@@ -1804,7 +1801,7 @@ async def test_chat_send_while_engine_owned_run_is_active_is_refused(
     """
 
     engine = _FakeEngine(mode="executing")
-    engine.has_running_chat = lambda _session_id: True
+    engine.has_running_chat = AsyncMock(return_value=True)
     sio, engine, _sessions, emitted = _chat_send_harness(monkeypatch, engine=engine)
     queue_service = deps_module.get_session_message_queue()
 
@@ -1894,7 +1891,8 @@ async def test_chat_send_while_paused_and_waiting_for_input_runs(
         {"session_id": "session01", "message": "第二个选项", "queue_when_running": True},
     )
 
-    assert response == {"status": "accepted"}
+    assert response["status"] == "accepted"
+    assert isinstance(response["chat_run_id"], str)
     assert await wait_until(lambda: bool(engine.chat_calls))
     assert [call["message"] for call in engine.chat_calls] == ["第二个选项"]
     assert queue_service.snapshot("session01").items == []
@@ -1945,7 +1943,8 @@ async def test_chat_send_while_waiting_for_input_runs_instead_of_queueing(
         {"session_id": "session01", "message": "选第二个", "queue_when_running": True},
     )
 
-    assert response == {"status": "accepted"}
+    assert response["status"] == "accepted"
+    assert isinstance(response["chat_run_id"], str)
     assert await wait_until(lambda: bool(engine.chat_calls))
     assert [call["message"] for call in engine.chat_calls] == ["选第二个"]
     assert queue_service.snapshot("session01").items == []
@@ -1977,7 +1976,8 @@ async def test_chat_send_while_waiting_for_input_keeps_older_queue_items(
         {"session_id": "session01", "message": "选第二个", "queue_when_running": True},
     )
 
-    assert response == {"status": "accepted"}
+    assert response["status"] == "accepted"
+    assert isinstance(response["chat_run_id"], str)
     assert await wait_until(lambda: bool(engine.chat_calls))
     assert [call["message"] for call in engine.chat_calls] == ["选第二个"]
     # 旧条目留在队列里等调度，没有被这条作答挤掉、也没被误消费。
@@ -2048,24 +2048,18 @@ async def test_queued_messages_run_one_after_another_when_the_turn_completes(
     queue_service = deps_module.get_session_message_queue()
 
     release = asyncio.Event()
+    submitted_commands = []
 
     class BlockingEngine(_FakeEngine):
-        async def chat(
-            self, session_id: str, message: object, *, event_handler: Any = None, **kwargs: object
-        ) -> None:
-            await super().chat(session_id, message, event_handler=event_handler, **kwargs)
+        async def chat(self, session_id, message, *, event_handler=None, **kwargs):
+            assert event_handler is None
+            submitted_commands.append(kwargs.get("input_command_id"))
+            self.runner.state.return_value = RunState(session_id, str(kwargs["run_id"]), "running")
+            result = await super().chat(session_id, message, **kwargs)
             if message == "A":
                 await release.wait()
-            # 真实运行由 orchestrator 经 bridge 发出 chat:end；这里照同样的路径收尾，
-            # 否则队列拿不到终态，接续逻辑就不会被走到。
-            if event_handler is not None:
-                event_handler.on_event(
-                    Event(
-                        type="chat:end",
-                        session_id=session_id,
-                        payload={"status": "completed"},
-                    )
-                )
+            self.runner.state.return_value = RunState(session_id, str(kwargs["run_id"]), "completed")
+            return result
 
         async def generate_early_session_title(self, *args: object, **kwargs: object):
             return None
@@ -2098,7 +2092,11 @@ async def test_queued_messages_run_one_after_another_when_the_turn_completes(
     sio.get_session = fake_get_session  # type: ignore[method-assign]
     sio.emit = fake_emit  # type: ignore[method-assign]
 
-    await sio.handlers["/"]["chat:send"]("sid-1", {"session_id": "session01", "message": "A"})
+    await sio.handlers["/"]["chat:send"]("sid-1", {
+        "session_id": "session01", "message": "A", "sid": None,
+        "queue_item_id": "forged-queue-id", "input_command_id": "forged-input-id",
+        "command_id": "forged-command-id",
+    })
     running_a = background_sessions["session01"]
     await wait_until(lambda: bool(engine.chat_calls))
     assert [call["message"] for call in engine.chat_calls] == ["A"]
@@ -2110,6 +2108,7 @@ async def test_queued_messages_run_one_after_another_when_the_turn_completes(
     )
     assert isinstance(ack, dict)
     assert [item["content"] for item in ack["items"]] == ["B", "C"]
+    queued_ids = [item["id"] for item in ack["items"]]
     assert [call["message"] for call in engine.chat_calls] == ["A"]
 
     release.set()
@@ -2120,6 +2119,7 @@ async def test_queued_messages_run_one_after_another_when_the_turn_completes(
     assert await wait_until(lambda: len(engine.chat_calls) >= 3)
 
     assert [call["message"] for call in engine.chat_calls] == ["A", "B", "C"]
+    assert submitted_commands == [None, *queued_ids]
     assert queue_service.snapshot("session01").items == []
     assert await wait_until(lambda: not background_sessions)
     # 正常跑完的历史条目不能在重启后重新出现在队列中。
@@ -2188,7 +2188,7 @@ async def test_chat_send_passes_headless_fields_to_engine(
 
 
 @pytest.mark.asyncio
-async def test_headless_chat_end_result_matches_submit_result_history(
+async def test_headless_runner_result_matches_submit_result_history_without_double_publish(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class _HistoryStore:
@@ -2256,13 +2256,9 @@ async def test_headless_chat_end_result_matches_submit_result_history(
                     },
                 }
             )
-            emit(
-                event_handler,
-                "chat:end",
-                session_id,
-                status="completed",
-                result=result,
-            )
+            assert event_handler is None
+            self.result = RunResult(status="completed", finish_reason="terminal_tool", structured_result=result, duration_ms=312)
+            return self.result
 
     sio = socketio.AsyncServer(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
@@ -2311,9 +2307,8 @@ async def test_headless_chat_end_result_matches_submit_result_history(
         },
     )
     await background_sessions["session01"]
-    await asyncio.wait_for(chat_end_received.wait(), timeout=1.0)
-
-    chat_end = next(data for event, data, _room in emitted if event == "chat:end")
+    assert not chat_end_received.is_set()
+    assert not any(event == "turn:events" for event, _, _ in emitted)
     assistant_messages = [
         entry["message"]
         for entry in engine.history_store.entries()
@@ -2324,11 +2319,13 @@ async def test_headless_chat_end_result_matches_submit_result_history(
     restored = socketio_handlers.json.loads(submit_call["function"]["arguments"])
 
     assert submit_call["function"]["name"] == "submit_result"
-    assert chat_end["result"] == restored
+    assert engine.result.structured_result == restored
+    assert engine.result.duration_ms == 312
+    assert engine.result.finish_reason == "terminal_tool"
 
 
 @pytest.mark.asyncio
-async def test_chat_send_engine_error_emits_failed_assistant_turn(
+async def test_chat_send_observer_error_is_sanitized_without_fabricated_turn(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class _HistoryStore:
@@ -2371,6 +2368,7 @@ async def test_chat_send_engine_error_emits_failed_assistant_turn(
             model_override: str | None = None,
             headless: bool = False,
             output_schema: dict[str, Any] | None = None,
+            **kwargs: object,
         ) -> None:
             del (
                 session_id,
@@ -2420,130 +2418,23 @@ async def test_chat_send_engine_error_emits_failed_assistant_turn(
     )
     await background_sessions["session01"]
 
-    raw_batches = [data for event, data, _room in emitted if event == "turn:events"]
-    raw_events = [item for batch in raw_batches for item in batch["events"]]
-    # 失败回合正文留空，错误只以 system:error / 错误说明出现一次，不在助手正文里重复
-    assert not any(item["type"] == "llm:content:delta" for item in raw_events)
-    response_done = next(item for item in raw_events if item["type"] == "llm:response:done")
-    assert response_done["payload"]["content"] == ""
-    assert response_done["payload"]["tool_calls"] == []
-    assert not any(event in {"turn:start", "turn:patch", "turn:end"} for event, _, _ in emitted)
-    assert any(event == "system:error" for event, _data, _room in emitted)
-    assert any(event == "chat:end" for event, _data, _room in emitted)
-    stored_message = engine.history_store.entries()[-1]["message"]
-    assert stored_message["role"] == "assistant"
-    assert stored_message["_error"] is True
+    assert not any(event in {"turn:events", "turn:start", "turn:patch", "turn:end", "chat:end"} for event, _, _ in emitted)
+    assert engine.history_store.entries() == []
     error_text = next(data["message"] for event, data, _room in emitted if event == "system:error")
     assert error_text.startswith("模型服务暂时不可用")
     assert "sk-test-secret" not in error_text
-    assert stored_message["_error_message"] == error_text
-    assert stored_message["content"] == ""
 
 
 @pytest.mark.asyncio
-async def test_chat_send_api_starts_multiple_fork_agents_in_parallel(
+async def test_chat_send_submits_one_runner_request_for_multiple_fork_agents(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class _ParallelForkEngine(_FakeEngine):
-        def __init__(self) -> None:
-            super().__init__(mode="executing")
-            self.started: list[tuple[str, float]] = []
-            self._sequence = 0
-            self.session_manager = SimpleNamespace(
-                index=SimpleNamespace(get=lambda _sid: None),
-                next_sequence=self._next_sequence,
-            )
-
-        def _next_sequence(self, session_id: str) -> int:
-            assert session_id == "session01"
-            self._sequence += 1
-            return self._sequence
-
-        async def chat(
-            self,
-            session_id: str,
-            message: object,
-            *,
-            askuser_answer: dict[str, object] | None = None,
-            registry_token: str | None = None,
-            event_handler=None,
-            model_override: str | None = None,
-            headless: bool = False,
-            output_schema: dict[str, Any] | None = None,
-            **_kb_kwargs: object,
-        ) -> None:
-            del message, askuser_answer, registry_token, model_override, headless, output_schema
-            llm = _FakeLLM(
-                [
-                    {
-                        "role": "assistant",
-                        "content": "",
-                        "tool_calls": [
-                            _tool_call(
-                                "fork:Agent",
-                                {"description": "开发前端页面", "prompt": "写前端"},
-                                tool_call_id="fork-frontend",
-                            ),
-                            _tool_call(
-                                "fork:Agent",
-                                {"description": "开发后端 API", "prompt": "写后端"},
-                                tool_call_id="fork-backend",
-                            ),
-                        ],
-                    },
-                    {"role": "assistant", "content": "完成"},
-                ]
-            )
-
-            async def call_tool(
-                tool_name: str,
-                arguments: dict[str, Any],
-                *,
-                context: ToolCallContext,
-            ) -> ToolResult:
-                del tool_name, arguments
-                self.started.append((context.tool_call_id or "", time.monotonic()))
-                emit(
-                    event_handler,
-                    "agent:start",
-                    session_id,
-                    loop_name=f"agent:{context.tool_call_id}",
-                    description=context.tool_call_id,
-                    parent_fork_tool_call_id=context.tool_call_id,
-                )
-                await asyncio.sleep(0.2)
-                emit(
-                    event_handler,
-                    "agent:end",
-                    session_id,
-                    loop_name=f"agent:{context.tool_call_id}",
-                    description=context.tool_call_id,
-                    parent_fork_tool_call_id=context.tool_call_id,
-                    ok=True,
-                )
-                return ToolResult(output=f"{context.tool_call_id} done")
-
-            await agent_loop(
-                llm=llm,
-                llm_config=LLMRequestConfig(model="fake"),
-                system_prompt="system",
-                history=[],
-                call_tool=call_tool,
-                resolve_tool_name=lambda name: name,
-                context=ToolCallContext(
-                    session_id=session_id,
-                    loop_name="root",
-                    cwd="/tmp/workspace",
-                    event_handler=event_handler,
-                ),
-                event_handler=event_handler,
-                max_turns=3,
-            )
-
+    # Parallel execution is exercised by the real Go barrier test
+    # TestParallelChildrenShareOrderedHistory, rather than a Python loop fake.
     sio = socketio.AsyncServer(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
 
-    engine = _ParallelForkEngine()
+    engine = _FakeEngine(mode="executing")
     background_sessions: dict[str, object] = {}
     emitted: list[tuple[str, dict[str, object]]] = []
 
@@ -2589,20 +2480,10 @@ async def test_chat_send_api_starts_multiple_fork_agents_in_parallel(
     await task
     await asyncio.sleep(0)
 
-    assert [item[0] for item in engine.started] == ["fork-frontend", "fork-backend"]
-    assert abs(engine.started[0][1] - engine.started[1][1]) < 0.05
-    # Main room now receives raw events via turn:events channel
-    agent_start_payloads = []
-    for event, data in emitted:
-        if event != "turn:events":
-            continue
-        for raw_event in data.get("events", []):
-            if raw_event.get("type") == "agent:start":
-                agent_start_payloads.append(raw_event["payload"])
-    assert {
-        p["parent_fork_tool_call_id"]
-        for p in agent_start_payloads
-    } == {"fork-frontend", "fork-backend"}
+    assert engine.chat_calls[0]["message"] == "用两个子智能体，一个写前端代码，一个写后端代码，写个值班系统"
+    # Go owns fork parallelism and its durable agent:start/end records. The
+    # public handler submits one run and cannot synthesize a second event stream.
+    assert not any(event in {"turn:events", "agent:start", "agent:end"} for event, _ in emitted)
 
 
 @pytest.mark.asyncio
@@ -2773,7 +2654,7 @@ async def test_connect_rejects_revoked_v2_api_key(
 
 
 @pytest.mark.asyncio
-async def test_chat_send_exits_planning_before_plain_executing_switch(
+async def test_chat_send_defers_planning_exit_to_runner_admission(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sio = socketio.AsyncServer(async_mode="asgi")
@@ -2825,8 +2706,9 @@ async def test_chat_send_exits_planning_before_plain_executing_switch(
             "askuser_answer": None,
         }
     ]
-    assert engine.switch_mode_calls == [("session01", "executing")]
-    assert engine.call_order[:2] == ["switch:executing", "chat"]
+    assert engine.switch_mode_calls == []
+    assert engine.runner_inputs[0]["mode_override"] == "executing"
+    assert engine.call_order == ["chat"]
     assert not any(event == "system:error" for event, _ in emitted)
 
 
@@ -2937,7 +2819,6 @@ async def test_subscribe_allows_shared_viewer_access(
 
     assert entered_rooms == [
         ("sid-viewer", shared_viewer_room("session01")),
-        ("sid-viewer", shared_viewer_token_room("session01")),
     ]
     assert emitted == []
 
@@ -3183,86 +3064,29 @@ async def test_chat_stop_cancels_same_user_send_before_proxy_forwarding(
 
 
 @pytest.mark.asyncio
-async def test_chat_stop_ack_does_not_wait_for_task_cleanup(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_chat_stop_ack_targets_ticket_without_waiting_for_observer_cleanup(monkeypatch):
+    from blade_agent.host.runner_port import RunTicket
     sio = socketio.AsyncServer(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
-    cleanup_started = asyncio.Event()
-    release_cleanup = asyncio.Event()
-    stop_calls: list[str] = []
-    board_stop_calls: list[str] = []
-
-    async def slow_cleanup_task() -> None:
-        try:
-            await asyncio.Event().wait()
-        except asyncio.CancelledError:
-            cleanup_started.set()
-            await release_cleanup.wait()
-            raise
-
-    task = asyncio.create_task(slow_cleanup_task())
-    await asyncio.sleep(0)
-    background_sessions = {"session01": task}
-
-    class FakeEngine:
-        def stop(self, session_id: str) -> bool:
-            stop_calls.append(session_id)
-            return True
-
-    async def allow_owner(
-        _sio: socketio.AsyncServer,
-        _sid: str,
-        _session_id: str,
-    ) -> bool:
-        return True
-
-    monkeypatch.setattr(socketio_handlers, "get_engine", FakeEngine)
-    monkeypatch.setattr(
-        socketio_handlers,
-        "get_background_sessions",
-        lambda: background_sessions,
-    )
-    monkeypatch.setattr(
-        socketio_handlers,
-        "_is_session_owned_by_current_service",
-        _owned_locally,
-    )
-    monkeypatch.setattr(socketio_handlers, "_require_session_owner", allow_owner)
-    monkeypatch.setattr(
-        socketio_handlers,
-        "request_task_session_stop",
-        lambda session_id: board_stop_calls.append(session_id) or True,
-    )
-    socketio_handlers._active_socket_bridges.pop("session01", None)
-
+    engine = _FakeEngine()
+    engine.runner.state.return_value = RunState("session01", "active-run", "running")
+    task = asyncio.create_task(asyncio.Event().wait())
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    monkeypatch.setattr(socketio_handlers, "get_background_sessions", lambda: {"session01": task})
+    monkeypatch.setattr(socketio_handlers, "_is_session_owned_by_current_service", _owned_locally)
+    monkeypatch.setattr(socketio_handlers, "_require_session_owner", AsyncMock(return_value=True))
+    board_stop = []
+    monkeypatch.setattr(socketio_handlers, "request_task_session_stop", lambda sid: board_stop.append(sid))
     try:
-        result = await asyncio.wait_for(
-            sio.handlers["/"]["chat:stop"](
-                "sid-stop",
-                {"session_id": "session01"},
-            ),
-            timeout=0.25,
-        )
-        assert result == {
-            "status": "stopping",
-            "message": "Stop request accepted but cleanup is still running",
-        }
-        repeated = await asyncio.wait_for(
-            sio.handlers["/"]["chat:stop"](
-                "sid-stop",
-                {"session_id": "session01"},
-            ),
-            timeout=0.25,
-        )
-        assert repeated == result
-        assert stop_calls == ["session01"]
-        assert board_stop_calls == ["session01"]
-        assert task.cancelling() == 1
-        await asyncio.wait_for(cleanup_started.wait(), timeout=0.25)
-        assert not task.done()
+        for _ in range(2):
+            result = await asyncio.wait_for(sio.handlers["/"]["chat:stop"]("sid-stop", {"session_id": "session01"}), 1)
+            assert result == {"status": "stopping", "message": "Stop request accepted"}
+        assert engine.runner.stop.await_count == 2
+        assert all(call.args == (RunTicket("session01", "active-run"),) for call in engine.runner.stop.await_args_list)
+        assert board_stop == ["session01", "session01"]
+        assert not task.done() and task.cancelling() == 0
     finally:
-        release_cleanup.set()
+        task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await task
 
@@ -3462,7 +3286,7 @@ async def test_subscribe_batch_joins_multiple_status_rooms(
 
 
 @pytest.mark.asyncio
-async def test_subscribe_batch_replays_only_running_owner_event_streams(
+async def test_native_subscribe_batch_replays_only_running_owner_event_streams(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
 ) -> None:
@@ -3473,6 +3297,7 @@ async def test_subscribe_batch_replays_only_running_owner_event_streams(
         "session04": SimpleNamespace(user_id="user-1", shared=False),
     }
 
+    monkeypatch.setattr(socketio_handlers, "_is_native_session", AsyncMock(return_value=True))
     class Engine(_FakeEngine):
         def get_session(self, session_id: str):
             return sessions.get(session_id)
@@ -3586,7 +3411,7 @@ async def test_subscribe_batch_replays_only_running_owner_event_streams(
 
 
 @pytest.mark.asyncio
-async def test_subscribe_batch_rechecks_running_state_after_replay_slot_wait(
+async def test_native_subscribe_batch_rechecks_running_state_after_replay_slot_wait(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sessions = {
@@ -3603,6 +3428,7 @@ async def test_subscribe_batch_rechecks_running_state_after_replay_slot_wait(
     release_replay = asyncio.Event()
     replayed: list[str] = []
 
+    monkeypatch.setattr(socketio_handlers, "_is_native_session", AsyncMock(return_value=True))
     class Bridge:
         def __init__(self, session_id: str) -> None:
             self.session_id = session_id
@@ -3682,7 +3508,6 @@ class _KbEngine(_FakeEngine):
         _operation_reserved: bool = False,
         **kwargs: object,
     ) -> None:
-        assert _operation_reserved is True
         self.kb_calls.append(
             {
                 "message": message,
@@ -3691,6 +3516,7 @@ class _KbEngine(_FakeEngine):
                 "askuser_answer": kwargs.get("askuser_answer"),
             }
         )
+        return RunResult(status="completed", finish_reason="stop")
 
 async def _run_kb_chat_send(
     monkeypatch: pytest.MonkeyPatch,

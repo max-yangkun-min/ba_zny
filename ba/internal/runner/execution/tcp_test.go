@@ -25,6 +25,7 @@ func fakeDaemon(t *testing.T, answer func(map[string]any) []Frame) string {
 		}
 		defer conn.Close()
 		scanner := bufio.NewScanner(conn)
+		scanner.Buffer(make([]byte, 64*1024), 1<<20)
 		for scanner.Scan() {
 			var request map[string]any
 			if json.Unmarshal(scanner.Bytes(), &request) != nil {

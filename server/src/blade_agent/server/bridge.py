@@ -397,6 +397,8 @@ class SocketBridge(EventHandler):
         self._terminal_turn_ids: set[str] = set()
         self._first_token_delivery_by_turn: dict[str, float] = {}
         self._persisted_turn_timing: set[str] = set()
+        self._pending_turn_timing: set[str] = set()
+        self._timing_tasks: set[asyncio.Task[None]] = set()
         self._stream_attempt_by_loop: dict[str, int] = {}
         self._stream_attempt_by_turn: dict[str, int] = {}
         self._delivery_origin_by_sequence: dict[
@@ -656,21 +658,30 @@ class SocketBridge(EventHandler):
             or duration_ms is None
             or target_turn_id not in self._terminal_turn_ids
             or target_turn_id in self._persisted_turn_timing
+            or target_turn_id in self._pending_turn_timing
         ):
             return
-        try:
-            self._persist_turn_timing(
-                self.session_id, loop_name, target_turn_id, duration_ms
-            )
-        except Exception:
-            logger.warning(
-                "failed to persist first-token delivery timing: session=%s turn=%s",
-                self.session_id,
-                target_turn_id,
-                exc_info=True,
-            )
-            return
-        self._persisted_turn_timing.add(target_turn_id)
+        persist = self._persist_turn_timing
+        self._pending_turn_timing.add(target_turn_id)
+
+        async def write_timing() -> None:
+            try:
+                await asyncio.to_thread(
+                    persist, self.session_id, loop_name, target_turn_id, duration_ms,
+                )
+            except Exception:
+                logger.warning(
+                    "failed to persist first-token delivery timing: session=%s turn=%s",
+                    self.session_id, target_turn_id, exc_info=True,
+                )
+            else:
+                self._persisted_turn_timing.add(target_turn_id)
+            finally:
+                self._pending_turn_timing.discard(target_turn_id)
+
+        task = asyncio.create_task(write_timing(), name="history-turn-timing")
+        self._timing_tasks.add(task)
+        task.add_done_callback(self._timing_tasks.discard)
 
     def _forward_incomplete_content(self) -> None:
         for loop_name, content in self._partial_content_by_loop.items():

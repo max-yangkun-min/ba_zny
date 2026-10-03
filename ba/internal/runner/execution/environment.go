@@ -33,9 +33,10 @@ type FileEntry struct {
 }
 
 type FileInfo struct {
-	Exists bool  `json:"exists"`
-	IsDir  bool  `json:"is_dir"`
-	Size   int64 `json:"size"`
+	Exists        bool   `json:"exists"`
+	IsDir         bool   `json:"is_dir"`
+	Size          int64  `json:"size"`
+	CanonicalPath string `json:"canonical_path"`
 }
 
 // Environment belongs to one session. Execute streams decoded bytes and only
@@ -46,7 +47,11 @@ type Environment interface {
 	EnsureRunning(context.Context) error
 	Execute(context.Context, Command, func([]byte)) (CommandResult, error)
 	ReadFile(context.Context, string, int) ([]byte, error)
-	WriteFile(context.Context, string, []byte) error
+	ReadFileStream(context.Context, string) (*FileStream, error)
+	ReadText(context.Context, string, int, int) (TextPage, error)
+	ReadWorkspaceFile(context.Context, string, string, int) ([]byte, error)
+	WriteFile(context.Context, string, []byte, ...string) error
+	WriteWorkspaceFile(context.Context, string, string, []byte, ...string) error
 	List(context.Context, string) ([]FileEntry, error)
 	Stat(context.Context, string) (FileInfo, error)
 	Close() error

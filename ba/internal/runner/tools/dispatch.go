@@ -3,11 +3,12 @@ package tools
 
 import (
 	"context"
-	"crypto/sha256"
+	"crypto/md5"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"path"
 	"path/filepath"
 	"strconv"
@@ -40,7 +41,7 @@ func New(ctx context.Context, spec serverapi.RunSpec, _ serverapi.Credential, en
 	if mu == nil {
 		mu = new(sync.Mutex)
 	}
-	d := &Dispatcher{sharedPlanMu: mu, cwdState: loop.CWDStateFromContext(ctx), spec: spec, lookup: serverapi.Lookup{SessionID: spec.SessionID, UserID: spec.UserID}, api: api, env: env, workspace: workspace}
+	d := &Dispatcher{sharedPlanMu: mu, cwdState: loop.CWDStateFromContext(ctx), spec: spec, lookup: serverapi.Lookup{SessionID: spec.SessionID, UserID: spec.UserID, EffectiveMode: spec.Mode}, api: api, env: env, workspace: workspace}
 	var err error
 	d.execution, err = execution.Open(ctx, spec, api, key)
 	if err != nil {
@@ -60,6 +61,18 @@ func (d *Dispatcher) cwd() string {
 	return d.spec.CWD
 }
 
+func (d *Dispatcher) workspaceRoot() string {
+	if d.cwdState != nil {
+		if _, root := d.cwdState.Paths(); root != "" {
+			return root
+		}
+	}
+	if d.spec.WorkspaceRoot != "" {
+		return d.spec.WorkspaceRoot
+	}
+	return d.spec.CWD
+}
+
 // ApplyCommitted runs only after the workspace_change record is durable and
 // the server has confirmed it. A denied hook result never reaches this point.
 func (d *Dispatcher) ApplyCommitted(result loop.ToolResult) {
@@ -69,9 +82,9 @@ func (d *Dispatcher) ApplyCommitted(result loop.ToolResult) {
 		return
 	}
 	if d.cwdState != nil {
-		d.cwdState.Set(target)
+		d.cwdState.CommitWorkspace(target)
 	} else {
-		d.spec.CWD = target
+		d.spec.CWD, d.spec.WorkspaceRoot = target, target
 	}
 }
 
@@ -130,8 +143,15 @@ func (d *Dispatcher) Call(ctx context.Context, loopName, name, callID string, ar
 
 func (d *Dispatcher) call(ctx context.Context, loopName, name, callID string, args map[string]any) loop.ToolResult {
 	local := name
-	if _, tail, ok := strings.Cut(name, ":"); ok {
-		local = tail
+	if !strings.HasPrefix(name, "mcp_") {
+		if _, tail, ok := strings.Cut(name, ":"); ok {
+			local = tail
+		}
+	}
+	var inputErr error
+	args, inputErr = d.repairFileArgs(ctx, local, args)
+	if inputErr != nil {
+		return environmentError(inputErr)
 	}
 	switch local {
 	case "Bash":
@@ -148,6 +168,8 @@ func (d *Dispatcher) call(ctx context.Context, loopName, name, callID string, ar
 		return d.ls(ctx, callID, args)
 	case "Grep":
 		return d.grep(ctx, callID, args)
+	case "RenderHtml":
+		return renderHTML(args)
 	case "AskUserQuestion":
 		return askUserQuestion(callID, args)
 	case "ExitPlanMode":
@@ -206,6 +228,15 @@ func environmentError(err error) loop.ToolResult {
 	}
 	return toolError(err.Error())
 }
+
+// A missing commit acknowledgement must not look like a safe-to-retry write.
+func fileMutationError(err error) loop.ToolResult {
+	result := environmentError(err)
+	if !result.Interrupted && errors.Is(err, execution.ErrResultUnknown) {
+		result.Output = "文件写入结果未知，文件可能已更新；请先检查内容再决定是否重试：" + err.Error()
+	}
+	return result
+}
 func textArg(args map[string]any, key string) string {
 	value, _ := args[key].(string)
 	return strings.TrimSpace(value)
@@ -217,9 +248,9 @@ func fileArg(args map[string]any) string {
 	return textArg(args, "path")
 }
 func (d *Dispatcher) bash(ctx context.Context, callID string, args map[string]any) loop.ToolResult {
-	command := textArg(args, "command")
-	if command == "" {
-		return toolError("command 参数必填")
+	command, cwd, env, err := d.bashInput(ctx, args)
+	if err != nil {
+		return environmentError(err)
 	}
 	timeout := 120 * time.Second
 	if value, ok := args["timeout"].(float64); ok && value > 0 {
@@ -228,12 +259,8 @@ func (d *Dispatcher) bash(ctx context.Context, callID string, args map[string]an
 	if timeout > 30*time.Minute {
 		timeout = 30 * time.Minute
 	}
-	cwd := textArg(args, "cwd")
-	if cwd == "" {
-		cwd = d.cwd()
-	}
 	var output strings.Builder
-	result, err := d.execution.Execute(ctx, execution.Command{Text: command, CWD: cwd, Env: d.env, Timeout: timeout}, func(data []byte) {
+	result, err := d.execution.Execute(ctx, execution.Command{Text: command, CWD: cwd, Env: env, Timeout: timeout}, func(data []byte) {
 		output.Write(data)
 	})
 	if err != nil {
@@ -246,23 +273,35 @@ func (d *Dispatcher) bash(ctx context.Context, callID string, args map[string]an
 		"command": command, "cwd": cwd, "exit_code": result.ExitCode,
 		"output": completedOutput(result.Output, output.String()), "truncated": result.Truncated, "timed_out": result.TimedOut,
 	}
-	if cwd != d.cwd() {
-		payload["cwd_reset"] = d.cwd()
-		payload["cwd_reset_note"] = "工作目录已恢复为 " + d.cwd()
-	}
-	if needsMCPEnrichment(payload) {
-		if d.api != nil {
-			enriched, err := d.api.EnrichBashResult(ctx, d.lookup, command, callID, payload)
-			if err == nil && enriched != nil {
+	previousCWD := d.cwd()
+	enrichMCP := needsMCPEnrichment(payload)
+	if d.api != nil {
+		enriched, currentCWD, queryErr := d.api.EnrichBashResult(ctx, d.lookup, command, callID, payload, enrichMCP)
+		if queryErr == nil {
+			if enriched != nil {
 				payload = enriched
-			} else {
+			}
+			if currentCWD != "" {
+				if d.cwdState != nil {
+					d.cwdState.Set(currentCWD)
+				} else {
+					d.spec.CWD = currentCWD
+				}
+			}
+		} else {
+			payload["cwd_refresh_error"] = "当前工作目录暂时无法确认，命令结果已保留"
+			if enrichMCP {
 				sanitizeMCPResult(payload)
 				payload["mcp_app_error"] = "界面资源暂不可用，命令结果已保留"
 			}
-		} else {
-			sanitizeMCPResult(payload)
-			payload["mcp_app_error"] = "界面资源暂不可用，命令结果已保留"
 		}
+	} else if enrichMCP {
+		sanitizeMCPResult(payload)
+		payload["mcp_app_error"] = "界面资源暂不可用，命令结果已保留"
+	}
+	if cwd != d.cwd() {
+		payload["cwd_reset"] = d.cwd()
+		payload["cwd_reset_note"] = "工作目录已恢复为 " + d.cwd()
 	}
 	var encoded strings.Builder
 	encoder := json.NewEncoder(&encoded)
@@ -271,7 +310,7 @@ func (d *Dispatcher) bash(ctx context.Context, callID string, args map[string]an
 		return toolError(err.Error())
 	}
 	return loop.ToolResult{Output: strings.TrimSuffix(encoded.String(), "\n"), IsError: result.TimedOut || result.ExitCode != nil && *result.ExitCode != 0,
-		Metadata: map[string]any{"exit_code": result.ExitCode}}
+		Metadata: map[string]any{"exit_code": result.ExitCode, "workspace_changed": previousCWD != d.cwd()}}
 }
 
 func needsMCPEnrichment(payload map[string]any) bool {
@@ -372,8 +411,11 @@ func (d *Dispatcher) readBytes(ctx context.Context, path string) ([]byte, error)
 	return d.execution.ReadFile(ctx, d.resolvePath(path), 20<<20)
 }
 
-func (d *Dispatcher) writeBytes(ctx context.Context, path string, content []byte) error {
-	return d.execution.WriteFile(ctx, d.resolvePath(path), content)
+func (d *Dispatcher) writeBytes(ctx context.Context, path string, content []byte, tags ...string) error {
+	if d.spec.Mode == "planning" {
+		return d.execution.WriteWorkspaceFile(ctx, d.resolvePath(path), d.workspaceRoot(), content, tags...)
+	}
+	return d.execution.WriteFile(ctx, d.resolvePath(path), content, tags...)
 }
 
 func (d *Dispatcher) resolvePath(path string) string {
@@ -433,12 +475,37 @@ func (d *Dispatcher) write(ctx context.Context, callID string, args map[string]a
 			return toolError(err.Error())
 		}
 	}
-	if err := d.writeBytes(ctx, path, []byte(content)); err != nil {
+	filePath, root, err := d.fileMutationPaths(ctx, path)
+	if err != nil {
 		return environmentError(err)
 	}
-	return loop.ToolResult{Output: "已写入文件: " + path, Metadata: map[string]any{
-		"path": d.resolvePath(path), "chars_written": len([]rune(content)), "workspace_changed": true,
-	}}
+	feedback, err := d.skillFileFeedback(filePath, content)
+	if err != nil {
+		return toolError(err.Error())
+	}
+	var tags []string
+	if d.artifactFilePath(filePath, root) != "" {
+		tags = d.writeFileTags(args["tags"])
+	}
+	if err := d.writeBytes(ctx, path, []byte(content), tags...); err != nil {
+		return fileMutationError(err)
+	}
+	output := fmt.Sprintf("已写入 %d 字符到 %s", len([]rune(content)), d.resolvePath(path))
+	if guidance := d.fileVisibilityGuidance(filePath, root); guidance != "" {
+		output += "\n\n" + guidance
+	}
+	if d.spec.Mode == "planning" {
+		feedback = planWriteFeedback(content)
+	}
+	if feedback != "" {
+		output += "\n\n" + feedback
+	}
+	metadata := d.fileChangeMetadata(filePath, root)
+	metadata["chars_written"] = len([]rune(content))
+	if artifact := d.fileArtifact(filePath, root, content); artifact != nil {
+		metadata["artifact"] = artifact
+	}
+	return loop.ToolResult{Output: output, Metadata: metadata}
 }
 
 func (d *Dispatcher) ls(ctx context.Context, callID string, args map[string]any) loop.ToolResult {
@@ -466,10 +533,13 @@ func (d *Dispatcher) grep(ctx context.Context, callID string, args map[string]an
 	include := textArg(args, "include")
 	quotedPattern, quotedPath := shellQuote(pattern), shellQuote(resolved)
 	command := "if command -v rg >/dev/null 2>&1; then " +
-		"rg --with-filename --line-number --no-heading --color never --no-ignore --glob '!.*' -F -e " + quotedPattern + " -- " + quotedPath + "; " +
+		"rg --null --with-filename --line-number --no-heading --color never --no-ignore --glob '!.*' -F -e " + quotedPattern + " -- " + quotedPath + "; " +
 		"status=$?; [ \"$status\" -eq 1 ] && exit 0; exit \"$status\"; else " +
-		"grep -RHIn -F --exclude-dir='.*' -- " + quotedPattern + " " + quotedPath + "; " +
+		"grep -RHIn -F --null --exclude-dir='.*' -- " + quotedPattern + " " + quotedPath + "; " +
 		"status=$?; [ \"$status\" -eq 1 ] && exit 0; exit \"$status\"; fi"
+	if d.windowsFilePaths() {
+		command = windowsGrepCommand(pattern, resolved)
+	}
 	result := d.command(ctx, command, "", 60*time.Second)
 	if result.IsError || result.Interrupted {
 		return result
@@ -479,7 +549,25 @@ func (d *Dispatcher) grep(ctx context.Context, callID string, args map[string]an
 		if line == "" {
 			continue
 		}
+		// Skip the drive-letter colon, but retain it in the returned path.
+		prefix := ""
+		if d.windowsFilePaths() {
+			line = strings.TrimSuffix(line, "\r")
+			if len(line) >= 2 && line[1] == ':' {
+				prefix, line = line[:2], line[2:]
+			}
+		}
 		parts := strings.SplitN(line, ":", 3)
+		if !d.windowsFilePaths() {
+			// Both POSIX producers separate filenames with NUL, so colons
+			// in a filename cannot be mistaken for the line number.
+			filename, match, ok := strings.Cut(line, "\x00")
+			if !ok {
+				continue
+			}
+			parts = append([]string{filename}, strings.SplitN(match, ":", 2)...)
+		}
+		parts[0] = prefix + parts[0]
 		if len(parts) != 3 || include != "" && !strings.Contains(parts[0], include) {
 			continue
 		}
@@ -496,6 +584,37 @@ func (d *Dispatcher) grep(ctx context.Context, callID string, args map[string]an
 	}
 	return loop.ToolResult{Output: "搜索路径: " + displayPath + "\n" + string(encoded)}
 }
+
+// Windows daemon commands run in Windows PowerShell, which need not have rg
+// or GNU grep installed. Use literal cmdlet arguments rather than native argv.
+func windowsGrepCommand(pattern, filename string) string {
+	// PowerShell treats smart single quotes as string delimiters too.
+	escape := strings.NewReplacer("'", "''", "‘", "‘‘", "’", "’’", "‚", "‚‚", "‛", "‛‛")
+	quote := func(value string) string { return "'" + escape.Replace(value) + "'" }
+	return `$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding; try {
+$root = Get-Item -LiteralPath ` + quote(filename) + ` -Force;
+& {
+    if ($root.PSIsContainer) {
+        Get-ChildItem -LiteralPath $root.FullName -Recurse -File -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName.Substring($root.FullName.Length) -notmatch '(^|[\\/])\.' }
+    } else { $root }
+} | ForEach-Object {
+    try {
+        $stream = [IO.File]::OpenRead($_.FullName);
+        try {
+            $buffer = New-Object byte[] 8192;
+            $count = $stream.Read($buffer, 0, $buffer.Length);
+        } finally { $stream.Dispose() }
+        if ([Array]::IndexOf($buffer, [byte]0, 0, $count) -ge 0) { return }
+        Select-String -LiteralPath $_.FullName -Pattern ` + quote(pattern) + ` -SimpleMatch -CaseSensitive -Encoding UTF8 -ErrorAction SilentlyContinue |
+            ForEach-Object { '{0}:{1}:{2}' -f $_.Path, $_.LineNumber, $_.Line }
+    } catch [System.IO.IOException], [System.UnauthorizedAccessException] {
+        # Match local filesystem search: skip unreadable files.
+    }
+}; exit 0
+} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 2 }`
+}
+
 func shellQuote(value string) string {
 	if value == "" {
 		return "''"
@@ -526,14 +645,21 @@ func (d *Dispatcher) edit(ctx context.Context, callID string, args map[string]an
 	if !ok || len(edits) == 0 {
 		return toolError("edits 参数必填")
 	}
-	data, err := d.readBytes(ctx, path)
+	stream, err := d.execution.ReadFileStream(ctx, d.resolvePath(path))
 	if err != nil {
 		return environmentError(err)
 	}
-	content := strings.ReplaceAll(string(data), "\r\n", "\n")
-	if expected := textArg(args, "expected_checksum"); expected != "" && expected != checksum(content) {
+	defer stream.Close()
+	data, err := io.ReadAll(stream)
+	if err != nil {
+		return environmentError(err)
+	}
+	current := decodeFileText(data)
+	if expected := textArg(args, "expected_checksum"); expected != "" && expected != checksum(current) {
 		return toolError("文件内容已变化，请重新读取后编辑")
 	}
+	content := strings.ReplaceAll(current, "\r\n", "\n")
+	replacements := 0
 	for _, item := range edits {
 		edit, ok := item.(map[string]any)
 		if !ok {
@@ -544,6 +670,8 @@ func (d *Dispatcher) edit(ctx context.Context, callID string, args map[string]an
 		if !oldOK || !newOK || old == "" {
 			return toolError("edit 必须有非空 old_text 和字符串 new_text")
 		}
+		old = strings.ReplaceAll(old, "\r\n", "\n")
+		newText = strings.ReplaceAll(newText, "\r\n", "\n")
 		count := strings.Count(content, old)
 		if count == 0 {
 			return toolError("在文件中未找到 old_text")
@@ -554,8 +682,10 @@ func (d *Dispatcher) edit(ctx context.Context, callID string, args map[string]an
 		}
 		if all {
 			content = strings.ReplaceAll(content, old, newText)
+			replacements += count
 		} else {
 			content = strings.Replace(content, old, newText, 1)
+			replacements++
 		}
 	}
 	if d.spec.Mode == "planning" {
@@ -563,16 +693,28 @@ func (d *Dispatcher) edit(ctx context.Context, callID string, args map[string]an
 			return toolError(err.Error() + "\n已回滚本次编辑。")
 		}
 	}
-	if err := d.writeBytes(ctx, path, []byte(content)); err != nil {
+	filePath, root, err := d.fileMutationPaths(ctx, path)
+	if err != nil {
 		return environmentError(err)
 	}
-	return loop.ToolResult{Output: "已编辑文件: " + path, Metadata: map[string]any{
-		"path": d.resolvePath(path), "checksum": checksum(content), "workspace_changed": true,
-	}}
+	feedback, err := d.skillFileFeedback(filePath, content)
+	if err != nil {
+		return toolError(err.Error() + "\n已回滚本次编辑。")
+	}
+	if err := d.writeBytes(ctx, path, []byte(content)); err != nil {
+		return fileMutationError(err)
+	}
+	output := fmt.Sprintf("已更新 %s，完成 %d 处替换。[checksum: %s]", d.fileBasename(path), replacements, checksum(content))
+	if feedback != "" {
+		output += "\n\n" + feedback
+	}
+	metadata := d.fileChangeMetadata(filePath, root)
+	metadata["checksum"] = checksum(content)
+	return loop.ToolResult{Output: output, Metadata: metadata}
 }
 
 func checksum(content string) string {
-	digest := sha256.Sum256([]byte(content))
+	digest := md5.Sum([]byte(content))
 	return hex.EncodeToString(digest[:])
 }
 
@@ -585,6 +727,11 @@ func (d *Dispatcher) read(ctx context.Context, callID string, args map[string]an
 	switch ext {
 	case ".doc", ".ppt", ".xls", ".xlsb", ".docx", ".pptx", ".xlsx":
 		return d.readOffice(ctx, callID, path, ext)
+	}
+	switch ext {
+	case ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp":
+	default:
+		return d.readPlainPage(ctx, path, args)
 	}
 	data, err := d.readBytes(ctx, path)
 	if err != nil {
@@ -624,25 +771,15 @@ func (d *Dispatcher) read(ctx context.Context, callID string, args map[string]an
 		}
 		return formatPDFRead(path, value.Content, value.Metadata, pages, offset)
 	}
-	if ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".gif" || ext == ".webp" || ext == ".bmp" {
-		return d.readImage(path, ext, data)
-	}
-	offset := 1
-	if value, ok := args["offset"].(float64); ok && value > 0 {
-		offset = int(value)
-	}
-	limit := 2000
-	if value, ok := args["limit"].(float64); ok && value > 0 {
-		limit = int(value)
-	}
-	return formatPlainRead(path, string(data), offset, limit)
+	return d.readImage(path, ext, data)
 }
 
 func (d *Dispatcher) readOffice(ctx context.Context, callID, path, ext string) loop.ToolResult {
 	if ext == ".doc" || ext == ".ppt" || ext == ".xls" || ext == ".xlsb" {
 		return officeGuidance(path, ext, "", "", true)
 	}
-	outline := d.command(ctx, "OFFICECLI_NO_AUTO_RESIDENT=1 officecli view "+shellQuote(path)+" outline", "", 120*time.Second)
+	resolved := d.resolvePath(path)
+	outline := d.command(ctx, "OFFICECLI_NO_AUTO_RESIDENT=1 officecli view "+shellQuote(resolved)+" outline", "", 120*time.Second)
 	if outline.Interrupted {
 		return outline
 	}
@@ -654,7 +791,7 @@ func (d *Dispatcher) readOffice(ctx context.Context, callID, path, ext string) l
 		}
 		return officeGuidance(path, ext, "", preview, !missing)
 	}
-	preview := d.command(ctx, "OFFICECLI_NO_AUTO_RESIDENT=1 officecli view "+shellQuote(path)+" text --max-lines 200", "", 120*time.Second)
+	preview := d.command(ctx, "OFFICECLI_NO_AUTO_RESIDENT=1 officecli view "+shellQuote(resolved)+" text --max-lines 200", "", 120*time.Second)
 	if preview.Interrupted {
 		return preview
 	}

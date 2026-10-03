@@ -26,8 +26,13 @@ type handoffServer struct {
 	failPath       string
 	lookups        []serverapi.Lookup
 	contextLookups []serverapi.Lookup
+	fileSnapshots  int
 }
 
+func (s *handoffServer) SnapshotSkillFiles(context.Context, serverapi.Lookup, *string) error {
+	s.fileSnapshots++
+	return nil
+}
 func (s *handoffServer) GetRunSpec(ctx context.Context, lookup serverapi.Lookup) (serverapi.RunSpec, error) {
 	s.lookups = append(s.lookups, lookup)
 	if s.failPath == "run-spec" {
@@ -88,7 +93,7 @@ func (tool *handoffTool) Call(ctx context.Context, loop, name, id string, args m
 }
 
 func TestHandoffRestoresSameRunAndFrozenConfig(t *testing.T) {
-	for _, phase := range []string{"llm", "tool", "omitted-env", "empty-env"} {
+	for _, phase := range []string{"llm", "tool", "omitted-env", "empty-env", "registry-fallback", "file-checkpoints"} {
 		t.Run(phase, func(t *testing.T) {
 			engine, queue, workspace, _ := childRunFixture(t, false)
 			key := bytes.Repeat([]byte{7}, 32)
@@ -98,6 +103,7 @@ func TestHandoffRestoresSameRunAndFrozenConfig(t *testing.T) {
 			server.spec.Model = "frozen-model"
 			server.spec.ClientRequestID = "channel-request"
 			server.spec.StartReason = "ask-user-resume"
+			server.spec.FileCheckpointsEnabled = phase == "file-checkpoints"
 			frozenRefs := json.RawMessage(`[{"topic_id":"topic","path":"报告.md"}]`)
 			frozenNote := json.RawMessage(`{"refs":[{"topic_id":"topic","path":"报告.md"}],"content":"frozen asset metadata"}`)
 			server.spec.TopicAssetRefs, server.spec.TopicAssetNote = frozenRefs, frozenNote
@@ -117,20 +123,31 @@ func TestHandoffRestoresSameRunAndFrozenConfig(t *testing.T) {
 			}
 			expectedToolEnv := env
 			if env == nil {
-				server.storeEnv = map[string]string{"API_KEY": "session-store-secret"}
-				expectedToolEnv = server.storeEnv
+				server.storeEnv = map[string]string{"API_KEY": "stale-worker-secret"}
+				expectedToolEnv = map[string]string{}
+			}
+			registryToken := ""
+			if phase == "registry-fallback" {
+				registryToken = "run-only-registry-bearer"
 			}
 			var encrypted string
 			if env != nil {
 				var err error
-				encrypted, err = serviceauth.EncryptRuntimeEnv(key, "s1", "r1", env)
+				encrypted, err = serviceauth.EncryptRuntimeSecrets(key, "s1", "r1", serviceauth.RuntimeSecrets{RuntimeEnv: env, RegistryToken: registryToken})
 				if err != nil {
 					t.Fatal(err)
 				}
 			}
-			claim := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "r1", Kind: "start", RuntimeEnv: encrypted})
+			claim := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "r1", Kind: "start", RuntimeEnv: encrypted, Input: &runner.ChatInput{Message: json.RawMessage(`"start"`)}})
+			startsBefore := chatStartsBySource(t)["ui"]
 			if err := engine.Run(context.Background(), claim); err != nil {
 				t.Fatal(err)
+			}
+			if got := chatStartsBySource(t)["ui"]; got != startsBefore+1 {
+				t.Fatalf("initial run started metric=%v, want %v", got, startsBefore+1)
+			}
+			if phase == "file-checkpoints" && server.fileSnapshots != 1 {
+				t.Fatal("handoff took an end snapshot")
 			}
 			if model.calls != 1 || tool.calls != 1 {
 				t.Fatalf("old runner calls: %d/%d", model.calls, tool.calls)
@@ -143,15 +160,24 @@ func TestHandoffRestoresSameRunAndFrozenConfig(t *testing.T) {
 			if resume.Request.Kind != "resume" || resume.Request.RunID != "r1" || resume.Request.HandoffLogSeq == 0 {
 				t.Fatalf("bad resume: %+v", resume)
 			}
-			if (resume.Request.RuntimeEnv == "") != (env == nil) {
-				t.Fatal("handoff changed omitted versus explicit runtime_env")
+			if resume.Request.RuntimeEnv == "" {
+				t.Fatal("handoff omitted explicit credential envelope")
 			}
 			raw, _ := json.Marshal(resume.Request)
-			if env == nil && bytes.Contains(raw, []byte(`"runtime_env"`)) {
-				t.Fatal("omitted environment was sent in resume")
-			}
 			if bytes.Contains([]byte(resume.Request.RuntimeEnv), []byte("runtime-secret")) {
 				t.Fatal("secret transported in plaintext")
+			}
+			if registryToken != "" {
+				if encrypted == resume.Request.RuntimeEnv {
+					t.Fatal("handoff reused ciphertext nonce")
+				}
+				secrets, err := serviceauth.DecryptRuntimeSecrets(key, "s1", "r1", resume.Request.RuntimeEnv)
+				if err != nil || secrets.RegistryToken != registryToken {
+					t.Fatal("handoff lost request credential", err)
+				}
+				if bytes.Contains(raw, []byte(registryToken)) {
+					t.Fatal("credential entered Redis payload")
+				}
 			}
 			// A fresh server config must not replace the run snapshot.
 			server.spec.Model = "changed-model"
@@ -225,8 +251,11 @@ func TestHandoffRestoresSameRunAndFrozenConfig(t *testing.T) {
 			if err := resumed.Run(context.Background(), resume); err != nil {
 				t.Fatal(err)
 			}
-			if !reflect.DeepEqual(server.env, env) {
-				t.Fatal("resume resolver lost omitted versus explicit environment")
+			if phase == "file-checkpoints" && server.fileSnapshots != 2 {
+				t.Fatal("resume duplicated the opening snapshot or missed the final one")
+			}
+			if !reflect.DeepEqual(server.env, expectedToolEnv) {
+				t.Fatal("resume resolver did not preserve the explicit run environment")
 			}
 			for _, lookup := range server.lookups[1:] {
 				var input runner.ChatInput
@@ -239,6 +268,19 @@ func TestHandoffRestoresSameRunAndFrozenConfig(t *testing.T) {
 			}
 			if len(server.contextLookups) != 2 {
 				t.Fatalf("context loads=%d, want initial and resumed", len(server.contextLookups))
+			}
+			for _, lookup := range append(server.lookups, server.contextLookups...) {
+				if lookup.RegistryToken != registryToken {
+					t.Fatal("run query lost scoped registry credential")
+				}
+			}
+			credentialHistory, err := sessions.ReadRootHistoryAt(workspace, "s1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			log, _ := json.Marshal(credentialHistory)
+			if registryToken != "" && bytes.Contains(log, []byte(registryToken)) {
+				t.Fatal("registry credential entered history")
 			}
 			for _, lookup := range append(server.lookups[1:], server.contextLookups...) {
 				var input runner.ChatInput
@@ -281,6 +323,9 @@ func TestHandoffRestoresSameRunAndFrozenConfig(t *testing.T) {
 			}
 			if model.calls != 2 || server.credentials != 5 {
 				t.Fatal("duplicate resumed")
+			}
+			if got := chatStartsBySource(t)["ui"]; got != startsBefore+1 {
+				t.Fatalf("handoff/resume duplicated started metric: %v, want %v", got, startsBefore+1)
 			}
 		})
 	}
@@ -531,7 +576,12 @@ func TestDrainReturnsUnstartedClaim(t *testing.T) {
 	defer cancel()
 	server := pendingServeServer{childServer: engine.Server.(childServer), cancel: cancel, seen: make(chan struct{})}
 	engine.Server = server
-	request := runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "r1", Kind: "start", Input: &runner.ChatInput{ClientRequestID: "channel-id"}, RuntimeEnv: "opaque-ciphertext"}
+	engine.ServiceKey = make([]byte, 32)
+	ciphertext, err := serviceauth.EncryptRuntimeSecrets(engine.ServiceKey, "s1", "r1", serviceauth.RuntimeSecrets{RegistryToken: "request-bearer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "r1", Kind: "start", Input: &runner.ChatInput{ClientRequestID: "channel-id"}, RuntimeEnv: ciphertext}
 	oldID, err := queue.SubmitRun(context.Background(), request)
 	if err != nil {
 		t.Fatal(err)

@@ -14,7 +14,6 @@ if find_spec("blade_agent.core") is not None:
     ).configure_pydantic_for_native_functions()
 
 _EXPORTS = {
-    "ChatOrchestrator": (".orchestrator", "ChatOrchestrator"),
     "ChatRequest": (".orchestrator", "ChatRequest"),
     "ChatResult": (".orchestrator", "ChatResult"),
     "ContextBuilder": (".sessions", "ContextBuilder"),

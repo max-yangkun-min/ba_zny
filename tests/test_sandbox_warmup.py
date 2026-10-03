@@ -11,6 +11,20 @@ from blade_agent.host import _engine_runtime as runtime_module
 from blade_agent.host.sandbox import SandboxResourceLimits
 
 
+async def _wait_provider_started(task, started):
+    waiter = asyncio.create_task(started.wait())
+    try:
+        done, _ = await asyncio.wait((task, waiter), timeout=3,
+                                     return_when=asyncio.FIRST_COMPLETED)
+        if task in done and not started.is_set():
+            result = await task
+            pytest.fail(f"warmup exited before entering provider: {result!r}")
+        assert started.is_set(), "warmup did not reach the provider"
+    finally:
+        waiter.cancel()
+        await asyncio.gather(waiter, return_exceptions=True)
+
+
 class _SessionManager:
     def __init__(self, root: Path) -> None:
         self.root = root
@@ -29,6 +43,8 @@ class _SessionManager:
 
 class _WarmupEngine(EngineRuntimeMixin):
     def __init__(self, root: Path) -> None:
+        self._runner_daemon_token_resolver = None
+        self._user_session_history_paths = lambda _user_id: []
         self._workspace = root
         self._session_manager = _SessionManager(root)
         self._sandbox_skills_root = None
@@ -72,7 +88,7 @@ async def test_user_warmup_is_singleflight_and_ready_cached(
     engine.remember_git_user_name("u1", "张三")
 
     first = asyncio.create_task(engine.warmup_user_sandbox("u1", source="connect"))
-    await started.wait()
+    await _wait_provider_started(first, started)
     second = asyncio.create_task(engine.warmup_user_sandbox("u1", source="chat:send"))
     await asyncio.sleep(0)
     assert calls == 1
@@ -116,7 +132,7 @@ async def test_force_warmup_follows_inflight_normal_warmup(
     engine = _WarmupEngine(tmp_path)
 
     normal = asyncio.create_task(engine.warmup_user_sandbox("u1", source="connect"))
-    await normal_started.wait()
+    await _wait_provider_started(normal, normal_started)
     forced = asyncio.create_task(
         engine.warmup_user_sandbox("u1", source="app-mirror:self-heal", force=True)
     )

@@ -19,7 +19,8 @@ router = APIRouter(prefix="/internal/daemon", include_in_schema=False)
 DAEMON_CALL_METHODS = frozenset({
     "session_runtime_fence", "init_session", "list_roots",
     "prepare_execution", "execute_command", "cancel_execution",
-    "read_file", "write_file", "list_dir", "path_info",
+    "read_file", "read_file_chunk", "read_text", "write_file", "list_dir", "path_info",
+    "begin_file_write", "write_file_chunk", "commit_file_write", "abort_file_write",
     "create_directory", "remove_directory", "remove_path", "rename_path",
     "copy_path", "copy_directory",
     "terminal_session_start", "terminal_session_list", "terminal_session_input",

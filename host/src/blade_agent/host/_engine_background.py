@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from blade_agent.core.protocols.execution import BackgroundTaskManager
+from ._async_io import run_sync_cancellation_safe
 
 
 class EngineBackgroundMixin:
@@ -217,7 +218,9 @@ class EngineBackgroundMixin:
 
     async def stop_all_background_tasks(self, session_id: str) -> None:
         """Stop every background command owned by one session."""
-        manager = self._get_bg_manager(session_id)
+        # A cold recovery constructs the runtime and reads provider metadata.
+        # Keep that work off-loop and retain callers until construction exits.
+        manager = await run_sync_cancellation_safe(self._get_bg_manager, session_id)
         if manager is None:
             return
         await manager.stop_all()

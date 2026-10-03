@@ -1279,7 +1279,7 @@ def _sorted_remote_names(output: str) -> list[str]:
     return sorted((name for name in output.splitlines() if name), key=len, reverse=True)
 
 
-def _reject_busy_workspace(project_id: int) -> None:
+async def _reject_busy_workspace(project_id: int) -> None:
     """智能体正在这个项目里写文件时不许切分支。
 
     前端那层门禁只是可用性提示：陈旧标签页、别的浏览器、别的用户、直接调 API
@@ -1293,17 +1293,18 @@ def _reject_busy_workspace(project_id: int) -> None:
     串行化见 #1563。
     """
     store = get_agent_board_store()
+    tasks = await asyncio.to_thread(store.list_tasks, project_id)
     if any(
         task.assignee_type == "agent" and task.status == "running"
-        for task in store.list_tasks(project_id)
+        for task in tasks
     ):
         raise HTTPException(409, "智能体正在这个项目里工作，请等它完成后再切换分支")
-    running = get_engine().chat_orchestrator.running_tasks
-    if any(
-        linked.session_id in running and not running[linked.session_id].done()
-        for linked in store.list_sessions(project_id)
-    ):
+    engine = get_engine()
+    linked_sessions = await asyncio.to_thread(store.list_sessions, project_id)
+    states = await asyncio.gather(*(engine.has_running_chat(linked.session_id) for linked in linked_sessions))
+    if any(states):
         raise HTTPException(409, "智能体正在这个项目里工作，请等它完成后再切换分支")
+
 
 
 def _reject_subdirectory_checkout(prefix: str) -> None:
@@ -1370,7 +1371,7 @@ async def checkout_project_branch(
     # _archive_stale_done_tasks 这个隐式写副作用，会落到他访问不到的项目上。
     project, runtime = await _daemon_project(project_id, user_id)
     async with _project_git_lock(project_id):
-        _reject_busy_workspace(project_id)
+        await _reject_busy_workspace(project_id)
         if is_daemon_backed(runtime.runtime_type):
             _, prefix = await _daemon_git(
                 runtime, project.workspace_path, "rev-parse", "--show-prefix", timeout=5

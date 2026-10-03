@@ -19,7 +19,7 @@ type planWriteEnv struct {
 func (e *planWriteEnv) ReadFile(_ context.Context, _ string, _ int) ([]byte, error) {
 	return e.content, nil
 }
-func (e *planWriteEnv) WriteFile(_ context.Context, _ string, content []byte) error {
+func (e *planWriteEnv) WriteFile(_ context.Context, _ string, content []byte, _ ...string) error {
 	e.writes++
 	e.content = content
 	return nil

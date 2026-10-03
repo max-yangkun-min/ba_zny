@@ -151,17 +151,18 @@ def _user_display(user_id: str) -> tuple[str, str]:
     return display or username or user_id, user.avatar_url or ""
 
 
-def _member_payloads(members: list[ChatRoomMember]) -> list[dict[str, Any]]:
+async def _member_payloads(members: list[ChatRoomMember]) -> list[dict[str, Any]]:
     """成员视图 + 归属者的展示名。
 
     界面要显示"小财（张三的智能体）"，不能把 user id 直接摆出来给人看。名字在服务端
     一次批量取好，不让前端拿着 id 再去查一遍——那会变成 N 次请求，而且每个消费方都
     得自己实现一遍同样的解析。
     """
-    owners = _resolve_owner_names({m.user_id for m in members})
+    owners = await asyncio.to_thread(_resolve_owner_names, {m.user_id for m in members})
     engine = get_engine()
+    working = await asyncio.gather(*(_is_working(engine, member) for member in members))
     payloads: list[dict[str, Any]] = []
-    for member in members:
+    for member, is_working in zip(members, working, strict=True):
         view = member.public_view()
         owner_name = owners.get(member.user_id, member.user_id)
         view["owner_display_name"] = owner_name
@@ -169,16 +170,16 @@ def _member_payloads(members: list[ChatRoomMember]) -> list[dict[str, Any]]:
         # 成员栏里就该跟着变，而不是留着一个join 那天的旧值。
         view["source_name"] = member.source_name if member.is_agent else owner_name
         # 它这会儿在不在干活。只是个状态，不暴露会话本身——协同空间只记录发言。
-        view["working"] = _is_working(engine, member)
+        view["working"] = is_working
         payloads.append(view)
     return payloads
 
 
-def _is_working(engine: Any, member: ChatRoomMember) -> bool:
+async def _is_working(engine: Any, member: ChatRoomMember) -> bool:
     if not member.is_agent or member.session_id is None:
         return False
     try:
-        return bool(engine._has_running_chat(member.session_id))
+        return (await engine.runner.state(member.session_id)).running
     except Exception:
         # 状态取不到就当空闲：显示一个不会灭的指示灯比不显示更糟。
         log.warning("room member busy check failed: %s", member.id, exc_info=True)
@@ -238,21 +239,25 @@ def create_room(
 
 
 @router.get("/{room_id}")
-def get_room(
+async def get_room(
     room_id: str,
     user_id: str = Depends(get_current_user_id),
 ) -> dict[str, Any]:
-    _require_member(room_id, user_id)
-    store = get_chat_room_store()
-    room = store.get_room(room_id)
-    assert room is not None  # _require_member 已经确认过
-    return {
-        **build_room_view(
-            room,
-            agent_messages_since_human=store.count_agent_messages_since_human(room_id),
-        ),
-        "members": _member_payloads(store.list_members(room_id)),
-    }
+    def read_room() -> tuple[dict[str, Any], list[ChatRoomMember]]:
+        _require_member(room_id, user_id)
+        store = get_chat_room_store()
+        room = store.get_room(room_id)
+        assert room is not None
+        return (
+            build_room_view(
+                room,
+                agent_messages_since_human=store.count_agent_messages_since_human(room_id),
+            ),
+            store.list_members(room_id),
+        )
+
+    view, members = await asyncio.to_thread(read_room)
+    return {**view, "members": await _member_payloads(members)}
 
 
 @router.patch("/{room_id}")
@@ -303,13 +308,16 @@ def delete_room(
 
 
 @router.get("/{room_id}/members")
-def list_members(
+async def list_members(
     room_id: str,
     user_id: str = Depends(get_current_user_id),
 ) -> dict[str, Any]:
-    _require_member(room_id, user_id)
-    store = get_chat_room_store()
-    return {"items": _member_payloads(store.list_members(room_id))}
+    def read_members() -> list[ChatRoomMember]:
+        _require_member(room_id, user_id)
+        return get_chat_room_store().list_members(room_id)
+
+    members = await asyncio.to_thread(read_members)
+    return {"items": await _member_payloads(members)}
 
 
 @router.post("/{room_id}/members/users")
@@ -342,7 +350,7 @@ async def add_user_member(
     except ChatRoomMemberExists as exc:
         raise HTTPException(409, "这个人已经在房间里了") from exc
     await _broadcast_members_changed(room_id)
-    return _member_payloads([member])[0]
+    return (await _member_payloads([member]))[0]
 
 
 @router.get("/{room_id}/candidates/agents")
@@ -436,7 +444,7 @@ async def add_agent_member(
         # 但只有一个成员行——这是可接受的，不值得为它加分布式锁。
         raise HTTPException(409, "这个智能体已经在房间里了") from exc
     await _broadcast_members_changed(room_id)
-    return _member_payloads([member])[0]
+    return (await _member_payloads([member]))[0]
 
 
 def _load_removal_target(
@@ -760,7 +768,7 @@ async def rename_member(
     renamed = store.get_member(member_id)
     assert renamed is not None
     await _broadcast_members_changed(room_id)
-    return _member_payloads([renamed])[0]
+    return (await _member_payloads([renamed]))[0]
 
 
 async def _broadcast_members_changed(room_id: str) -> None:

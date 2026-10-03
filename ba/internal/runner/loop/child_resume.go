@@ -160,6 +160,9 @@ func (e *Engine) resumeChild(ctx context.Context, handle *runner.RunHandle, tool
 	answerMessage := map[string]any{"role": "tool", "tool_call_id": pause.ChildPauseToolCallID,
 		"name": "builtin:AskUserQuestion", "content": answer,
 		"_parent_fork_tool_call_id": frozen.ParentCallID}
+	// Keep the durable answer in the visible branch. Starting from the old
+	// assistant tip would silently abandon its answer when this child resumes.
+	childTip = answerEntry.ID
 	written, err := appendLoopMessage(ctx, handle, loopName, childTip, answerMessage)
 	if err != nil {
 		return "", ToolResult{}, true, err
@@ -168,6 +171,15 @@ func (e *Engine) resumeChild(ctx context.Context, handle *runner.RunHandle, tool
 	result = e.finishChild(ctx, handle, runID, loopName, frozen, result)
 	if result.Pause != nil || result.Interrupted {
 		return "", result, true, nil
+	}
+	entries, err := handle.Entries()
+	if err != nil {
+		return "", ToolResult{}, true, err
+	}
+	if tip := sessions.HistoryFromEntries(entries).ActiveBranch; tip != "" {
+		// The parent continues after the completed child's chain, including
+		// every answered question, rather than forking before those answers.
+		parentTip = tip
 	}
 	parentResult := map[string]any{"role": "tool", "tool_call_id": frozen.ParentCallID,
 		"name": "fork:Agent", "content": result.Output, "_error": result.IsError,

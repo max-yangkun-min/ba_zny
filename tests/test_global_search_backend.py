@@ -35,7 +35,7 @@ def _startup_state(workspace: Path) -> dict[str, str]:
 
 def _history(workspace: Path, session_id: str) -> JsonlHistoryStore:
     store = JsonlHistoryStore(
-        workspace / session_id,
+        workspace / session_id, local_writes=True,
         history_dir=workspace / session_id / ".blade" / "history",
     )
     store.create_header(session_id=session_id, intent="标题")
@@ -134,6 +134,55 @@ def test_history_signature_detects_append_after_reserved_sequence(
     assert search_index.stale_session_ids() == ["s1"]
     search_index.rebuild_conversation("s1")
     assert search_index.search(user_id="u1", q="漏掉").items
+
+
+@pytest.mark.parametrize("change", ["append", "replace"])
+def test_history_signature_keeps_read_snapshot_stale_after_concurrent_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str,
+) -> None:
+    from blade_agent.host.sessions.history import history_stat_signature
+
+    workspace, session_index, search_index = _search_index(tmp_path)
+    session_index.create("s1", "标题", user_id="u1")
+    store = _history(workspace, "s1")
+    first_id = store.append(
+        {"kind": "message", "message": {"role": "user", "content": "旧正文"}}
+    )
+    path = workspace / "s1" / ".blade" / "history" / "session.jsonl"
+    original_signature = history_stat_signature(path)
+    appended = json.dumps({
+        "kind": "message", "id": "later", "parent_id": first_id,
+        "message": {"role": "assistant", "content": "稍后追加的正文"},
+    }) + "\n"
+    apply = store._apply_loaded_entry
+    changed = False
+
+    def apply_and_change(raw):
+        nonlocal changed
+        apply(raw)
+        if changed:
+            return
+        changed = True
+        # The parser already holds its bytes; a writer commits before load ends.
+        if change == "append":
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(appended)
+        else:
+            replacement = path.with_suffix(".replacement")
+            replacement.write_text(path.read_text() + appended, encoding="utf-8")
+            replacement.replace(path)
+
+    monkeypatch.setattr(store, "_apply_loaded_entry", apply_and_change)
+    monkeypatch.setattr(search_index, "_history_store", lambda _sid: store)
+    search_index.rebuild_conversation("s1")
+
+    assert store.source_signature == original_signature
+    assert store.source_signature != history_stat_signature(path)
+    assert search_index.search(user_id="u1", q="稍后追加").items == []
+    assert search_index.stale_session_ids() == ["s1"]
+    search_index.rebuild_conversation("s1")
+    assert search_index.search(user_id="u1", q="稍后追加").items
+    assert search_index.stale_session_ids() == []
 
 
 def test_history_signature_ignores_detached_post_chat_followup(

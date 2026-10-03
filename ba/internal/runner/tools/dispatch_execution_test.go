@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -38,7 +39,7 @@ func (f *fakeEnvironment) ReadFile(_ context.Context, path string, _ int) ([]byt
 	f.path = path
 	return []byte("old"), f.fileErr
 }
-func (f *fakeEnvironment) WriteFile(_ context.Context, path string, _ []byte) error {
+func (f *fakeEnvironment) WriteFile(_ context.Context, path string, _ []byte, _ ...string) error {
 	f.path = path
 	return f.fileErr
 }
@@ -69,7 +70,7 @@ func TestFileToolsResolveAfterCDAndGrepFiltersPaths(t *testing.T) {
 	if env.path != "/workspace/project/notes.txt" {
 		t.Fatalf("edit path=%q", env.path)
 	}
-	env.commandOutput = "/workspace/project/notes.txt:1:needle\n/workspace/project/other.txt:1:needle\n"
+	env.commandOutput = "/workspace/project/notes.txt\x001:needle\n/workspace/project/other.txt\x001:needle\n"
 	grepResult := d.grep(ctx, "grep", map[string]any{"pattern": "needle", "path": ".", "include": "notes"})
 	if !strings.Contains(env.command.Text, "/workspace/project") || !strings.Contains(grepResult.Output, "notes.txt") || strings.Contains(grepResult.Output, "other.txt") {
 		t.Fatalf("grep command=%q", env.command.Text)
@@ -84,8 +85,8 @@ func TestFileToolsResolveAfterCDAndGrepFiltersPaths(t *testing.T) {
 		t.Fatalf("windows path=%q", got)
 	}
 }
-func (f *fakeEnvironment) Stat(context.Context, string) (execution.FileInfo, error) {
-	return execution.FileInfo{}, f.fileErr
+func (f *fakeEnvironment) Stat(_ context.Context, path string) (execution.FileInfo, error) {
+	return execution.FileInfo{CanonicalPath: filepath.Clean(path)}, f.fileErr
 }
 
 func TestDispatchExecutionUncertainty(t *testing.T) {
@@ -122,7 +123,7 @@ func TestCompletedOutputDoesNotDuplicateStreamedChunks(t *testing.T) {
 	if result := d.command(ctx, "echo test", "", time.Second); result.Output != "complete" {
 		t.Fatalf("command output=%q", result.Output)
 	}
-	if result := d.bash(ctx, "call", map[string]any{"command": "echo test"}); !strings.Contains(result.Output, `"output":"complete"`) || strings.Contains(result.Output, "streamed") {
+	if result := d.bash(ctx, "call", map[string]any{"description": "fixture command", "command": "echo test"}); !strings.Contains(result.Output, `"output":"complete"`) || strings.Contains(result.Output, "streamed") {
 		t.Fatalf("Bash output=%q", result.Output)
 	}
 	_, result, err := d.ExecuteHook(ctx, "echo test", `{}`, time.Second)
@@ -157,7 +158,7 @@ func TestBashMCPReceiptUsesServerEnrichment(t *testing.T) {
 	env := &fakeEnvironment{finalOutput: `{"mcp2cliCall":{"toolName":"show","arguments":{}},"ok":true}`}
 	d := &Dispatcher{api: api, lookup: serverapi.Lookup{SessionID: "s1", UserID: "alice"},
 		execution: env, spec: serverapi.RunSpec{CWD: "/workspace"}}
-	result := d.bash(context.Background(), "call-1", map[string]any{"command": "mcp2cli"})
+	result := d.bash(context.Background(), "call-1", map[string]any{"description": "fixture command", "command": "mcp2cli"})
 	if !called || result.IsError || !strings.Contains(result.Output, "resourceHTML") || strings.Contains(result.Output, "mcp2cliCall") {
 		t.Fatalf("MCP enrichment was not applied: called=%v result=%+v", called, result)
 	}

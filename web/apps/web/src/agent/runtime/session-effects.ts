@@ -465,7 +465,7 @@ export function installSessionEffects(session: AgentSession): () => void {
       notifyWorkspaceFilesChanged(sessionId, event)
       if (event.workspacePath) patchSessionCaches(sessionId, { workspace_path: event.workspacePath })
     }),
-    // artifact:* 到达时 Hub 已经先发了一次 workspaceChanged（带文件路径），这里只管预览面板。
+    // artifact:* 到达时 AgentSession 已经先发了一次 workspaceChanged（带文件路径），这里只管预览面板。
     session.on("artifact", (event) => revealArtifact(sessionId, event)),
     session.on("backgroundTask", () => invalidate(["background-tasks", sessionId])),
     session.on("chatEnd", () => {

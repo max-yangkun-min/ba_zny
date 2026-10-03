@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import httpx
 import pytest
-import respx
+
+from blade_agent.host import knowledge_base as knowledge_base_module
 
 from blade_agent.host.knowledge_base import (
     KnowledgeBaseInfo,
@@ -16,6 +19,29 @@ from blade_agent.host.prompting.types import ContextLoadContext, ContextServices
 from blade_agent.server.knowledge_context import build_knowledge_note, extract_message_text
 
 _HUB = "http://hub.test"
+
+
+@pytest.fixture
+def kb_http(monkeypatch):
+    """Keep metadata parsing real; this unit fixture owns one declared request."""
+    boundary = SimpleNamespace(payload=None, error=None, calls=[])
+
+    def respond(request):
+        boundary.calls.append(request)
+        assert request.method == "GET" and str(request.url) == f"{_HUB}/api/kb/3"
+        assert request.headers["Authorization"] == "Bearer pat-1"
+        if boundary.error is not None:
+            raise boundary.error
+        return httpx.Response(200, json=boundary.payload)
+
+    isolated_httpx = SimpleNamespace(**vars(httpx))
+    isolated_httpx.AsyncClient = lambda **kwargs: httpx.AsyncClient(
+        transport=httpx.MockTransport(respond), trust_env=False, **kwargs,
+    )
+    monkeypatch.setattr(knowledge_base_module, "httpx", isolated_httpx)
+    monkeypatch.setenv("BLADE_SERVICE_HUB_URL", _HUB)
+    yield boundary
+    assert len(boundary.calls) == 1
 
 
 def test_turn_note_points_to_blade_cli_and_includes_safe_metadata() -> None:
@@ -114,34 +140,24 @@ def test_extract_message_text_handles_parts() -> None:
 
 
 @pytest.mark.asyncio
-async def test_fetch_knowledge_base_infos_reads_name_and_hint(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("BLADE_SERVICE_HUB_URL", _HUB)
-    with respx.mock(assert_all_called=True) as mock:
-        route = mock.get(f"{_HUB}/api/kb/3").mock(return_value=httpx.Response(
-            200, json={"id": 3, "name": "季度报告库", "agent_hint": "问毛利率先查这里"}
-        ))
-        infos = await fetch_knowledge_base_infos([3], registry_token="pat-1")
-    assert route.calls.last.request.headers["Authorization"] == "Bearer pat-1"
+async def test_fetch_knowledge_base_infos_reads_name_and_hint(kb_http) -> None:
+    kb_http.payload = {"id": 3, "name": "季度报告库", "agent_hint": "问毛利率先查这里"}
+    infos = await fetch_knowledge_base_infos([3], registry_token="pat-1")
+    assert kb_http.calls[0].headers["Authorization"] == "Bearer pat-1"
     assert infos[3].name == "季度报告库"
     assert infos[3].agent_hint == "问毛利率先查这里"
 
 
 @pytest.mark.asyncio
-async def test_build_knowledge_note_survives_hub_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("BLADE_SERVICE_HUB_URL", _HUB)
-    with respx.mock(assert_all_called=False) as mock:
-        mock.get(f"{_HUB}/api/kb/3").mock(side_effect=httpx.ConnectError("boom"))
-        selection = await build_knowledge_note(kb_ids=[3], registry_token="pat-1")
+async def test_build_knowledge_note_survives_hub_failure(kb_http) -> None:
+    kb_http.error = httpx.ConnectError("boom")
+    selection = await build_knowledge_note(kb_ids=[3], registry_token="pat-1")
     assert "《知识库 #3》(id=3)" in selection.content
     assert "blade kb search" in selection.content
 
 
 @pytest.mark.asyncio
-async def test_build_knowledge_note_includes_agent_hint(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("BLADE_SERVICE_HUB_URL", _HUB)
-    with respx.mock(assert_all_called=True) as mock:
-        mock.get(f"{_HUB}/api/kb/3").mock(return_value=httpx.Response(
-            200, json={"id": 3, "name": "合同库", "agent_hint": "引用带条款号"}
-        ))
-        selection = await build_knowledge_note(kb_ids=[3], registry_token="pat-1")
+async def test_build_knowledge_note_includes_agent_hint(kb_http) -> None:
+    kb_http.payload = {"id": 3, "name": "合同库", "agent_hint": "引用带条款号"}
+    selection = await build_knowledge_note(kb_ids=[3], registry_token="pat-1")
     assert "《合同库》(id=3)：引用带条款号" in selection.content

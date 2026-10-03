@@ -64,8 +64,9 @@ runner 自己不按模型给出的路径读写共享卷；共享卷上的路径�
 
 | 工具 | 执行位置 | server 升级期间 |
 |---|---|---|
-| Bash、BgBash、Write、Edit、Ls、Grep | 执行环境（沙盒 daemon / 用户电脑 daemon） | 沙盒会话照常；daemon 会话得到错误结果 |
-| Read（纯文本） | 执行环境 | 同上 |
+| Bash、Write、Edit、Ls、Grep | 执行环境（沙盒 daemon / 用户电脑 daemon） | 沙盒会话照常；daemon 会话得到错误结果 |
+| BgBash | 既有支持后台任务的沙盒执行环境 | 沙盒会话照常 |
+| Read（纯文本） | 执行环境 | 同 Bash |
 | Read（图片） | 执行环境读字节，runner 做模型能力判断、缩放与资产外置（与现有 `tool_host/file_ops.py:715-845` 语义一致） | 沙盒会话照常 |
 | Read（PDF） | 执行环境读字节，交给 server 转换（现有转换能力留在 server） | 得到错误结果 |
 | Read（Office） | 在执行环境调用 `officecli view`（与现状一致，含旧格式提示与截断语义） | 同 Bash |
@@ -75,6 +76,13 @@ runner 自己不按模型给出的路径读写共享卷；共享卷上的路径�
 | ReadSkill、CD、WebSearch、WebFetch、会话 MCP 工具 | server | 得到错误结果 |
 
 升级时 runner 只在配对边界交接，不会重做已开始的工具，因此不需要为这些工具定义幂等或恢复策略。
+
+这里沿用各执行环境已有的能力范围：用户电脑的 `DaemonSandboxProvider` 从未实现
+`BackgroundProvider`，旧 `Sandbox.start_background` 也会明确拒绝；Docker 沙盒内部的
+驻留 daemon 与用户电脑 daemon 不同，不借此次切流增加后者的后台生命周期。
+Windows daemon 的 Grep、Office、hook 在切流前已使用 POSIX helper，本期没有新增其
+PowerShell 兼容能力。Bash/BgBash 的每次环境按会话快照 → description → 调用 env 合并，
+只传本次执行副本；后台启动仍最后设置平台自己的 `BLADE_BG_ROOT`。
 
 ## 3. Redis 的用法
 
@@ -115,6 +123,9 @@ Redis 负责传输、路由和短期缓冲：持久事件以事件日志为准�
 - 先写日志、成功后再发布到 Redis。取得锁后先截掉残缺的最后一行。
 - **每个会话只有一个顺序写入器**：runner 内按会话设一把互斥锁，分配 `log_seq`、追加整行、发布到 Redis 在同一个临界区完成；并行子智能体等并发来源只提交待写记录，不自行写文件。
 - 读取历史不加锁。
+  Python 读取若恰好停在末尾 UTF-8 码点中间，只解析最后一个换行符之前的完整行，等下次读取补齐；不改写文件。完整行中的非法 UTF-8 仍报错，完整但未换行的合法 JSON 仍可读取。
+- 异步业务入口（例如 Skill 上传）将 history 获取和同步写入完整放到 worker，收到持久回执后才在原 event loop 发 tool bridge 事件。producer 取消时沿用既有 cancellation-safe 等待，完成这次写入及回执事件后再传播取消，不重试或重复提交。
+- 原生 Windows 保留既有历史 guard 能力：Python 与 Go 对同一旁路文件使用 `LockFileEx` 的非阻塞独占 `[0, 1)` 锁，只有锁冲突算 busy，不在加锁前写入占位字节。Python 逐级打开并检查目录句柄，打开锁文件期间禁止父目录被写入或重命名，拒绝重解析点；随后只保留锁文件句柄。Windows 宿主的 Docker/WSL2 Linux 容器部署仍遵循上述同 Linux 内核要求。原生互斥、释放和 junction 边界由独立 Windows CI 实跑，不以 Linux mock 或交叉编译代替。
 
 ### 4.3 写入方规则
 
@@ -166,6 +177,8 @@ token 增量、`tool:result:delta` 只进 Redis 事件流，使用独立的顺�
 | DaemonCall | daemon 会话的命令执行与文件读写，由 server 转发给用户电脑 daemon（沿用现有 RPC）；请求带 `session_id`，server 由会话绑定解析 daemon 并核对其 `user_id` 与会话所属用户一致，不以请求里的 daemon 标识作为授权依据 |
 | GetCredential | 网关模式下的用户 PAT；**每个 run 开始时获取一次，只在 runner 内存保留到 run 结束**，因此 server 停机期间 LLM 步骤照常推进 |
 
+GetRunSpec 在本地编译模型思考参数时，明确不支持的关闭开关或档位返回 HTTP 422，复用 runner 的非重试输入错误结算：普通请求写 `failed` / `invalid_request` 终态并确认投递，之后可提交合法请求。仅转换 `_reasoning_decision` 的确定性校验错误；其他查询故障仍为服务端错误，429 / 5xx 保留领取前重试。内部 HTTP 错误正文不写入历史；不增加取消状态机或新的错误传输协议。
+
 **RunSpec**：以现有 `ChatRequest`（`orchestrator/chat_types.py:14-40`）与各启动入口的参数为基线，逐字段标明：可冻结的数据、密钥引用、可调用对象（改为 server 查询）。RunSpec 总是由 server 按会话元数据生成，因此切换前的历史会话无需旧的 `run_start` 也能继续对话。
 
 **事件（runner → server，经 Redis）**：运行生命周期、流式增量、持久记录通知、压缩、状态迁移、工具副作用、子智能体与暂停、计划进度、LLM 用量。
@@ -176,6 +189,7 @@ token 增量、`tool:result:delta` 只进 Redis 事件流，使用独立的顺�
 - 发现 `log_seq` 缺口时从日志补读。
 - **对话结束后的收尾**（标题、后续建议、记忆提取）由消费者处理 `run_end` 时触发（收尾需要的计划状态由 runner 在 `run_end` 中带上快照，daemon 会话的 `PLAN.yaml` 在用户电脑上，server 不直接读）：与消费进度同事务写入一条待收尾记录，收尾完成后删除；server 启动时处理残留的待收尾记录。各项收尾本身检查结果是否已存在，重复执行无副作用。这样 server 升级期间结束的 run 也会补做收尾。
 - 遇到 `truncate` 记录时，先按截断后保留的日志**重建该会话的全部派生数据**（投影、会话状态、搜索索引等），再推进消费进度，避免已删除的内容残留在派生数据中。
+- 进程内等待指定 run 终态的日志观察器也跟踪**实际打开文件**的身份与大小：原子替换（包括同长或更长替换）或文件缩至已读位置之前时，从头重读并重建提交结果、整理记录等观察缓存；未换行的尾部下次重读，终态仍严格匹配 `run_id`。
 - **启动时主动收敛**：扫描两类会话——数据库中非终态的会话，以及历史文件修改时间晚于**上一次完整收敛扫描开始时间**的会话——与日志末尾比对并补齐。这个时间只在一次扫描中所有候选会话都成功消费后才更新（记录的是该次扫描开始的时间），不随单个会话的消费进度推进，避免 A 会话推进进度后掩盖 B 会话未消费的写入。
 
 **后台命令完成唤醒**：runner 持续扫描后台任务存储，对已完成、未通知的任务投递 StartRun（background-completion）。扫描跳过有持有者的会话（运行中的 loop 会在轮次边界自己消费完成通知，与现有 `_engine_runtime.py:869-882` 在会话运行时不唤醒一致）；取得会话锁后再检查一次该任务是否已通知，已通知则直接确认、不开始 run。为避免升级时新旧 runner 同时扫描造成重复唤醒：唤醒 run 的 `run_id` 由通知 ID 确定；领取时日志里已有同一 `run_id` 的 `run_start` 则视为重复、直接确认；进入排空的 runner 停止扫描。领取时先写 `run_start`（去重标记），再写入唤醒输入，最后标记已通知；因此被接管时「尚未写 `run_start`」确实意味着唤醒输入尚未写入。按重复处理时，若日志里还没有该通知的唤醒输入（runner 在写入 `run_start` 与唤醒输入之间崩溃），先补写唤醒输入再标记已通知，但不再开始新的 run——该会话已按崩溃置为中断，用户点「继续」时智能体能看到这条完成通知；这样同一通知不会被反复投递，也不会丢失。
@@ -344,6 +358,6 @@ runner 通过 server 的 `DaemonCall` 使用现有 `/ws/daemon` 连接与现有 
 
 - Context projector 与模型历史共用 `sessions.FoldCompactionEntries`，规则沿用 Python `ContextBuilder._apply_compaction_folding`：普通压缩移除摘要范围内的快照 Context，由 projector 补发；`forced_retry` 和 diff Context 保留。`VisibleContextEntries` 继续用于压缩预算的当前轮次保留，不再作为 projector 判断已注入的依据。自动、手动和强制重试样本由 Python 对照测试校验，补发后再次投影不重复。
 - 父历史快照的工具配对同时读取内存中的 `[]llm.ToolCall` 和 JSON 恢复后的 `[]any`。只补齐确实缺少的结果，已有成功输出保留；不改变快照存储格式或子循环生命周期。
-- 内部 runner 续跑配置按显式 `branch_tip`（未提供时取活动分支）追溯祖先，只继承锚点属于该分支的最新非手动压缩 `run_start`。初始 run 的空锚点与现有首次运行默认值保持一致，显式输入仍优先。回答分支回退后旧锚点可能已被删除，分支切换时旧锚点可能仍在文件中，两种情况均不得继承。run-spec、Context 和模型凭据查询共用此解析；日志读取与祖先扫描均在现有 worker thread 中执行，不向事件循环加入同步 IO。
+- 内部 runner 续跑配置按显式 `branch_tip`（未提供时取活动分支）追溯祖先，以祖先节点实际所属的非手动压缩 run 选择冻结配置。`run_start.branch_tip` 是运行前锚点，兄弟 run 可以共用，不能单凭它属于祖先链就继承。利用单写者已有的 `run_start` / 同 `run_id` 的 `run_end` 区间关联普通历史节点；下一次 start、rewind / truncate 截断所属区间，旁注不作为所属证据。部分回退仍保留所属节点时沿用该 run；没有产生节点的 run 只有在最后一次分支选择之后开始、实际起点恰为当前所选 tip、且后续 step 控制没有推进证据时才沿用；实际起点优先使用首个 `step_start.branch_tip`，没有 step 时使用冻结锚点，以覆盖领取前排空写入后刷新 tip 的情况。旧历史没有有效 run 控制（包括缺少 `run_id` 的不完整 start）时仍使用会话默认配置，不推测运行归属，显式输入（包括 false / null）优先。run-spec、Context 和模型凭据查询共用此解析；仍在 worker thread 中一次读日志、线性扫描，不增加 IO 或持久状态，不把凭据写入 RunSpec。Go writer / loop → Python Engine → Go 模型请求的回归覆盖两种 headless 方向、显式选择、保留兄弟分支、线性回退及 run 中途回退。
 
 本补充不接入生产路径，不改 Python 智能体循环，不新增运行开关或历史格式。真实部署切流与跨进程端到端仍由 P9 验收。

@@ -10,14 +10,19 @@ import uuid
 from dataclasses import asdict, replace
 from pathlib import Path
 import tempfile
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from blade_agent.host.run_credentials import scoped_run_registry_token
+from blade_agent.host.checkpoints import SKILL_EDITOR_SOLUTION_ID, is_file_checkpoints_enabled
+from blade_agent.host.sessions.history_writes import capture_pending_history_records
+from blade_agent.host.sessions.history import DETACHED_ANNOTATION_KINDS
 from blade_agent.host.orchestrator.tool_registry_setup import build_mode_tool_registry
 from blade_agent.host.orchestrator.headless_setup import build_headless_tool_filter, inject_submit_result_tool
 from blade_agent.host.tool_host.headless import build_submit_result_spec, _validate_arguments
+from blade_agent.host.tool_host.bash import enforce_no_space_paths
 from blade_agent.host.resources.hooks import discover_hook_files
 from blade_agent.host._engine_compaction import resolve_compaction_ratio
 from blade_agent.host.knowledge_base import KnowledgeBaseSelection
@@ -32,13 +37,28 @@ from blade_agent.core.runtime.types import ToolCallContext, ToolSpec, LLMRequest
 from blade_agent.host.resources.limits import LIMITS
 from blade_agent.host.resources.runtime import _drain
 from blade_agent.host.resources.workflow import HARNESS_FILENAME, HARNESS_SOURCE, discover_workflows, read_flow_inputs
-from blade_agent.host.llm.client import _reasoning_decision, _resolve_dialect_for
-from blade_agent.host.llm.compat import ReasoningLevel
+from blade_agent.host.llm.client import _profile_supports_image_input_fast, _reasoning_decision, _resolve_dialect_for
+from blade_agent.host.llm.compat import REASONING_LEVELS, OpenAICompat, ReasoningLevel, normalize_reasoning_level
+from blade_agent.host.llm.config import USER_ID_HEADER, LLMProfile, get_ssl_verify
+from blade_agent.host.llm.errors import LLMError
+from blade_agent.host.llm.model_capabilities import get_model_vision_override_epoch
+from blade_agent.host.orchestrator.multimodal_policy import build_multimodal_policy
 from blade_agent.server import deps, service_auth
 from blade_agent.server import runner_validators
+from blade_agent.server.runner_mcp import install_mcp_snapshot
 from blade_agent.server.runner_dispatch import ChatInput
+from blade_agent.server.runner_payloads import enqueue_attempt
 
 router = APIRouter(prefix="/internal/runner", include_in_schema=False)
+
+
+@router.post("/llm-attempt")
+async def record_llm_attempt(
+    request: Request,
+    _service: None = Depends(service_auth.require_service_auth),
+    engine: Any = Depends(deps.get_engine),
+) -> dict[str, bool]:
+    return await enqueue_attempt(await request.body(), engine)
 
 
 class RunLookup(BaseModel):
@@ -46,6 +66,10 @@ class RunLookup(BaseModel):
     user_id: str = Field(min_length=1)
     input: ChatInput | None = None
     environment_keys: list[str] | None = None
+    registry_token: str | None = Field(default=None, repr=False)
+    resume: bool = False
+    mcp_tool_snapshot: dict[str, Any] | None = None
+    effective_mode: Literal["planning", "executing"] | None = None
 
 
 def _owned_session(engine: Any, lookup: RunLookup) -> Any:
@@ -56,7 +80,69 @@ def _owned_session(engine: Any, lookup: RunLookup) -> Any:
 
 
 # These fields describe one input, not the configuration of a continuation.
-_RUN_INPUT_FIELDS = {"message", "display_message", "client_request_id", "branch_tip", "start_reason", "topic_asset_refs"}
+_RUN_INPUT_FIELDS = {"message", "display_message", "client_request_id", "branch_tip", "start_reason", "topic_asset_refs", "mode_override", "whatif", "command_id"}
+
+
+def _branch_run_spec(entries: list[dict[str, Any]], branch_tip: str | None) -> dict[str, Any]:
+    """Select a run by its persisted descendants, not its shared pre-run tip.
+
+    The single Go writer serializes run intervals. Rewind/truncate retain their
+    controls, so only nodes on the selected parent chain establish ownership.
+    A run with no nodes can still supply configuration on its unchanged tip,
+    but a later branch selection discards that otherwise unanchored intent.
+    """
+    by_id = {entry["id"]: entry for entry in entries if entry.get("id")}
+    active_ids: set[str] = set()
+    tip = branch_tip
+    while tip and tip not in active_ids:
+        active_ids.add(tip)
+        tip = by_id.get(tip, {}).get("parent_id")
+    starts: dict[int, dict[str, Any]] = {}
+    emitted: set[int] = set()
+    selected: set[int] = set()
+    anchors: dict[int, str | None] = {}
+    stepped: set[int] = set()
+    non_branch = DETACHED_ANNOTATION_KINDS | {"session_header", "loop_started", "loop_ended", "run_rejected"}
+    current: int | None = None
+    selection = -1
+    for index, entry in enumerate(entries):
+        kind = entry.get("kind")
+        if kind == "run_start":
+            current = index if entry.get("run_id") else None
+            if current is not None:
+                starts[index] = entry
+                spec = entry.get("run_spec")
+                anchors[index] = spec.get("branch_tip") if isinstance(spec, dict) else None
+        elif kind in {"rewind_marker", "truncate"}:
+            current = None
+            selection = index
+        elif kind == "run_end":
+            if current is not None and entry.get("run_id") == starts[current].get("run_id"):
+                current = None
+        elif kind in {"step_start", "step_end"}:
+            if current is not None and entry.get("run_id") == starts[current].get("run_id"):
+                if kind == "step_start" and current not in stepped:
+                    # Admission can drain a queued branch change after RunSpec
+                    # was frozen; the first step records the actual start tip.
+                    anchors[current] = entry.get("branch_tip")
+                    stepped.add(current)
+                elif entry.get("branch_tip") != anchors[current]:
+                    emitted.add(current)
+        elif (current is not None and entry.get("id")
+              and kind not in non_branch):
+            emitted.add(current)
+            if entry["id"] in active_ids:
+                selected.add(current)
+    for index, entry in reversed(starts.items()):
+        spec = entry.get("run_spec")
+        if not isinstance(spec, dict) or spec.get("start_reason") == "manual-compaction":
+            continue
+        if index in selected or (
+            index not in emitted and index > selection
+            and (anchors[index] or None) == (branch_tip or None)
+        ):
+            return spec
+    return {}
 
 
 def _resolve_run_input(engine: Any, lookup: RunLookup) -> ChatInput:
@@ -70,7 +156,6 @@ def _resolve_run_input(engine: Any, lookup: RunLookup) -> ChatInput:
     values: dict[str, Any] = {"headless": bool(getattr(session, "is_headless", False))}
     if supplied.get("message") is None or supplied.get("start_reason", "user") != "user":
         path = engine.session_manager.history_dir(lookup.session_id) / "session.jsonl"
-        frozen: dict[str, Any] = {}
         branch_tip = supplied.get("branch_tip")
         if branch_tip is None:
             branch_tip = engine.session_manager.history_store(lookup.session_id).active_branch
@@ -82,27 +167,34 @@ def _resolve_run_input(engine: Any, lookup: RunLookup) -> ChatInput:
                         entry = json.loads(line)
                     except json.JSONDecodeError:
                         continue  # Same tolerance as the history reader for a partial row.
-                    entries.append(entry)
+                    if isinstance(entry, dict):
+                        entries.append(entry)
         except FileNotFoundError:
             pass  # A first run has no frozen configuration yet.
-        by_id = {entry["id"]: entry for entry in entries if entry.get("id")}
-        active_ids: set[str] = set()
-        tip = branch_tip
-        while tip and tip not in active_ids:
-            active_ids.add(tip)
-            tip = by_id.get(tip, {}).get("parent_id")
-        for entry in entries:
-            spec = entry.get("run_spec")
-            if (entry.get("kind") == "run_start" and isinstance(spec, dict)
-                    and spec.get("start_reason") != "manual-compaction"
-                    and (not spec.get("branch_tip") or spec["branch_tip"] in active_ids)):
-                frozen = spec
+        frozen = _branch_run_spec(entries, branch_tip)
         values.update({key: value for key, value in frozen.items()
                        if key in ChatInput.model_fields and key not in _RUN_INPUT_FIELDS})
         if not values.get("model_override") and frozen.get("model"):
             values["model_override"] = frozen["model"]
     values.update(supplied)
     return ChatInput.model_validate(values)
+
+
+def _runner_request_profile(profile: Any, lookup: RunLookup) -> Any:
+    """Resolve auth from shared authority, never a socket worker's PAT cache."""
+    if profile.model_auth_mode == "current_user":
+        store = deps._api_key_store
+        token = store.first_active_v3_plaintext(lookup.user_id) if store is not None else None
+        if not token:
+            raise HTTPException(409, "当前账号没有可用访问令牌，请先在设置页面生成访问令牌")
+        headers = {key: value for key, value in profile.extra_headers.items()
+                   if key.lower() not in {"authorization", USER_ID_HEADER.lower()}}
+        headers[USER_ID_HEADER] = lookup.user_id
+        return replace(profile, api_key=token, extra_headers=headers)
+    if profile.model_auth_mode == "none":
+        return replace(profile, api_key="", extra_headers={key: value for key, value in profile.extra_headers.items()
+                                                         if key.lower() != "authorization"})
+    return profile
 
 
 def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any], Any]:
@@ -119,13 +211,19 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
     )
     if message is None:
         raise HTTPException(409, "会话还没有用户消息")
-    mode = manager.mode_manager.get_spec(manager.get_mode(lookup.session_id))
+    mode_id = "executing" if input.headless else input.mode_override or (manager.get_mode(lookup.session_id, branch_tip=input.branch_tip)
+                                     if input.branch_tip is not None else manager.get_mode(lookup.session_id))
+    mode = manager.mode_manager.get_spec(mode_id)
     runtime_services = engine.runtime_services
     headless = input.headless
     tool_filter = build_headless_tool_filter(mode.tool_filter) if headless else mode.tool_filter
     tool_registry = build_mode_tool_registry(
         runtime_services._tool_registry, tool_filter,
         disable_tools=getattr(session, "disable_tools", ()),
+    )
+    mcp_snapshot = install_mcp_snapshot(
+        tool_registry, manager, lookup.session_id, tool_filter,
+        getattr(session, "disable_tools", ()), lookup.mcp_tool_snapshot, enabled=mode_id == "executing",
     )
     if headless:
         inject_submit_result_tool(tool_registry, input.output_schema)
@@ -146,62 +244,20 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
     )
     config = manager.get_session_config(lookup.session_id)
     model = input.model_override or mode.model_override or config.model or runtime_services._llm.default_model
-    profile = engine.resolve_model_profile(model)
+    profile = _runner_request_profile(engine.resolve_model_profile(model), lookup)
     effective_thinking = (input.thinking_override if input.thinking_override is not None
                           else config.enable_thinking)
+    if effective_thinking is None:
+        effective_thinking = getattr(getattr(engine, "_profile", None), "enable_thinking", None)
     profile = profile.with_request(LLMRequestConfig(
         enable_thinking=effective_thinking,
         reasoning_level=input.reasoning_level_override,
     ))
-    compat = _resolve_dialect_for(profile, supports_vision=profile.supports_vision).compat
-    decision = _reasoning_decision(profile, compat)
-    if decision.wire_value is not None:
-        thinking_extra, thinking_kwargs = compat.build_thinking_params(
-            profile.enable_thinking, cast(ReasoningLevel | None, decision.level), decision.wire_value,
-        )
-    else:
-        thinking_extra, thinking_kwargs = compat.build_thinking_params(
-            profile.enable_thinking, cast(ReasoningLevel | None, decision.level),
-        )
-    # Do not freeze headers, URL userinfo or free-form provider body fields:
-    # all can carry credentials. GetCredential returns them for run memory only.
-    provider = {
-        "model": profile.model,
-        "enable_thinking": profile.enable_thinking,
-        "thinking_params": {**thinking_extra, **thinking_kwargs},
-        "requires_reasoning_replay": compat.requires_reasoning_replay,
-        "replay_assistant_reasoning_content": compat.replay_assistant_reasoning_content,
-        "context_window": profile.context_window,
-        "supports_vision": profile.supports_vision,
-        "supports_stream_usage": compat.supports_stream_usage,
-        "tool_result_image_mode": profile.tool_result_image_mode,
-        "max_tokens": profile.max_tokens,
-        "temperature": profile.temperature,
-        "top_p": profile.top_p,
-    }
+    multimodal = build_multimodal_policy(profile=profile, llm_config=LLMRequestConfig(model=model, api_key=profile.api_key))
+    profile = replace(profile, supports_vision=multimodal.supports_image_input)
+    provider = _runner_provider(profile)
     plan_profile = getattr(runtime_services, "_plan_progress_profile", None)
-    plan_provider = None
-    if plan_profile is not None:
-        plan_compat = _resolve_dialect_for(plan_profile, supports_vision=plan_profile.supports_vision).compat
-        plan_decision = _reasoning_decision(plan_profile, plan_compat)
-        if plan_decision.wire_value is not None:
-            plan_extra, plan_kwargs = plan_compat.build_thinking_params(
-                plan_profile.enable_thinking, cast(ReasoningLevel | None, plan_decision.level), plan_decision.wire_value,
-            )
-        else:
-            plan_extra, plan_kwargs = plan_compat.build_thinking_params(
-                plan_profile.enable_thinking, cast(ReasoningLevel | None, plan_decision.level),
-            )
-        plan_provider = {
-            "model": plan_profile.model,
-            "max_tokens": plan_profile.max_tokens,
-            "temperature": plan_profile.temperature,
-            "top_p": plan_profile.top_p,
-            "thinking_params": {**plan_extra, **plan_kwargs},
-            "supports_stream_usage": plan_compat.supports_stream_usage,
-            "requires_reasoning_replay": plan_compat.requires_reasoning_replay,
-            "replay_assistant_reasoning_content": plan_compat.replay_assistant_reasoning_content,
-        }
+    plan_provider = _runner_provider(plan_profile) if plan_profile is not None else None
     runtime = deps.get_session_runtime_index().get(lookup.session_id)
     workspace = runtime_services._workspace_context(lookup.session_id)
     tool_schemas = tool_registry.to_llm_schema()
@@ -218,20 +274,23 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
     spec = {
         "session_id": lookup.session_id,
         "user_id": lookup.user_id,
+        "file_checkpoints_enabled": is_file_checkpoints_enabled() and getattr(session, "solution_id", None) == SKILL_EDITOR_SOLUTION_ID,
         "message": message,
         "model": model,
         "provider": provider,
+        "enforce_no_space_paths": enforce_no_space_paths(),
         "system_prompt": prompt.system_prompt,
         "tools": tool_schemas,
         "tool_specs": [asdict(tool) for tool in tool_specs],
+        "mcp_tool_snapshot": mcp_snapshot,
         "tool_names": {item["function"]["name"]: tool_registry.resolve_from_llm(item["function"]["name"])
                        for item in tool_schemas},
         "runtime_type": runtime.runtime_type if runtime else "sandbox",
         "daemon_id": runtime.daemon_id if runtime else None,
-        # P9 supplies the live sandbox endpoint on the trusted runtime binding.
-        # Never accept either value from StartRun input.
-        "sandbox_address": getattr(runtime, "sandbox_address", None) if runtime else None,
-        "container_id": getattr(runtime, "container_id", None) if runtime else None,
+        # The async run-spec endpoint fills these from the live provider.
+        # Context-only queries do not wake or create containers.
+        "sandbox_address": None,
+        "container_id": None,
         "bg_host_root": str(manager.bg_logs_dir(lookup.session_id)),
         "bg_container_root": (
             "/var/blade/bg" if getattr(engine, "_uses_home_volume", lambda _user: False)(lookup.user_id)
@@ -240,7 +299,7 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
         "cwd": workspace.tool_cwd,
         "runtime_home": workspace.runtime_home,
         "path_namespace": workspace.path_namespace,
-        "mode": manager.get_mode(lookup.session_id),
+        "mode": mode_id,
         "workspace_root": workspace.tool_cwd,
         "artifacts_dir": str(manager.artifacts_dir(lookup.session_id)),
         "artifacts_display": str(manager.artifacts_display_path(lookup.session_id)),
@@ -254,8 +313,7 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
         "display_message": (input.display_message if input.display_message is not None
                             else stored.get("content") if stored else message),
         "model_override": input.model_override,
-        "thinking_override": (input.thinking_override if input.thinking_override is not None
-                              else config.enable_thinking),
+        "thinking_override": effective_thinking,
         "reasoning_level_override": input.reasoning_level_override,
         "tool_approval_override": None,
         "output_schema": input.output_schema,
@@ -274,6 +332,87 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
     return spec, prompt
 
 
+def _runner_provider(profile: LLMProfile) -> dict[str, Any]:
+    """Freeze one provider policy for root, child, plan and compaction requests."""
+    supports_vision = _profile_supports_image_input_fast(profile)
+    compat = _resolve_dialect_for(profile, supports_vision=supports_vision).compat
+    try:
+        decision = _reasoning_decision(profile, compat)
+    except LLMError as error:
+        # This local compiler only rejects unsupported reasoning selections.
+        # A client error settles the delivery instead of retrying it as an outage.
+        raise HTTPException(422, str(error)) from error
+    if decision.wire_value is not None:
+        thinking_extra, thinking_kwargs = compat.build_thinking_params(
+            profile.enable_thinking, cast(ReasoningLevel | None, decision.level), decision.wire_value,
+        )
+    else:
+        thinking_extra, thinking_kwargs = compat.build_thinking_params(
+            profile.enable_thinking, cast(ReasoningLevel | None, decision.level),
+        )
+    tool_choice = profile.tool_choice or "omit"
+    if tool_choice == "omit" and profile.send_tool_choice:
+        tool_choice = "auto"
+    # URL, headers and free-form body fields can contain secrets; keep them
+    # in GetCredential, never in the durable provider policy.
+    return {
+        "model": profile.model,
+        "model_auth_mode": profile.model_auth_mode,
+        "enable_thinking": profile.enable_thinking,
+        "thinking_params": {**thinking_extra, **thinking_kwargs},
+        "reasoning_fallbacks": _runner_reasoning_fallbacks(profile, compat),
+        "requires_reasoning_replay": compat.requires_reasoning_replay,
+        "replay_assistant_reasoning_content": compat.replay_assistant_reasoning_content,
+        "replay_reasoning_details": compat.replay_reasoning_details,
+        "request_timeout_seconds": profile.request_timeout_seconds,
+        "verify_tls": get_ssl_verify(),
+        "context_window": profile.context_window,
+        "supports_vision": supports_vision,
+        "vision_override_epoch": get_model_vision_override_epoch(profile.api_base, profile.model),
+        "supports_stream_usage": compat.supports_stream_usage,
+        "tool_result_image_mode": profile.tool_result_image_mode,
+        "max_tokens": profile.max_tokens,
+        "max_tokens_field": compat.max_tokens_field if profile.max_tokens_field in {"", "auto"} else profile.max_tokens_field,
+        "tool_choice": tool_choice if compat.supports_tool_choice else "omit",
+        "temperature": profile.temperature,
+        "top_p": profile.top_p,
+    }
+
+
+def _runner_reasoning_fallbacks(profile: LLMProfile, compat: OpenAICompat) -> list[dict[str, Any]]:
+    # Freeze bounded request alternatives using the same dialect compiler as
+    # the Python client. Go selects only values explicitly advertised by a 400.
+    requested = normalize_reasoning_level(profile.reasoning_level) or "medium"
+    if not profile.enable_thinking or requested == "off":
+        return []
+    rejected = _reasoning_decision(profile).wire_value
+    mapped: dict[str, ReasoningLevel] = {}
+    for key, value in profile.reasoning_effort_map.items():
+        normalized = normalize_reasoning_level(key)
+        if value and normalized is not None:
+            mapped[value] = normalized
+    choices: list[str] = list(dict.fromkeys([*REASONING_LEVELS[1:], *mapped]))
+    target = REASONING_LEVELS.index(requested)
+    result = []
+    for value in choices:
+        candidate_level: ReasoningLevel | None = mapped.get(value) or normalize_reasoning_level(value)
+        if candidate_level is None or candidate_level == "off" or value == rejected:
+            continue
+        rank = REASONING_LEVELS.index(candidate_level)
+        extra, kwargs = compat.build_thinking_params(True, candidate_level, value)
+        result.append({"value": value, "preference": abs(rank - target) * len(REASONING_LEVELS) - rank,
+                       "thinking_params": {**extra, **kwargs}})
+    return result
+
+
+def _runner_extra_body(profile: LLMProfile) -> dict[str, Any]:
+    body: dict[str, Any] = {}
+    if profile.provider_order and "openrouter.ai" in profile.api_base.lower():
+        body["provider"] = {"order": list(profile.provider_order)}
+    body.update(profile.extra_body)
+    return body
+
+
 def _run_spec(engine: Any, lookup: RunLookup) -> dict[str, Any]:
     return _run_spec_and_prompt(engine, lookup)[0]
 
@@ -287,10 +426,18 @@ async def load_context_atoms(
     spec, prompt = await asyncio.to_thread(_run_spec_and_prompt, engine, lookup)
     frozen_input = (lookup.input or ChatInput()).model_copy(update={"topic_asset_note": spec["topic_asset_note"]})
     lookup = lookup.model_copy(update={"input": frozen_input})
+    memory_state: dict[str, Any] = {}
     assembly, _ = await _assemble_context(
-        engine, lookup, prompt, spec["message"], "root", spec["branch_tip"], spec["start_reason"]
+        engine, lookup, prompt, spec["message"], "root", spec["branch_tip"], spec["start_reason"],
+        memory_state=memory_state,
     )
-    return {"atoms": [_serialize_atom(item) for item in assembly.contexts]}
+    atoms = [_serialize_atom(item) for item in assembly.contexts]
+    injected = memory_state.get("injection_result", {}).get("injected", [])
+    hit_ids = sorted({int(item["id"]) for item in injected if str(item.get("id", "")).isdigit() and int(item["id"]) > 0})
+    for atom in atoms:
+        if atom["name"] == "memory" and atom["status"] == "present":
+            atom["memory_hit_ids"] = hit_ids
+    return {"atoms": atoms}
 
 
 def _serialize_atom(item: Any) -> dict[str, Any]:
@@ -314,6 +461,7 @@ def _serialize_atom(item: Any) -> dict[str, Any]:
 async def _assemble_context(
     engine: Any, lookup: RunLookup, prompt: Any, message: Any,
     loop_name: str, branch_tip: str | None, start_reason: str,
+    *, memory_state: dict[str, Any] | None = None,
 ) -> tuple[Any, ContextBuilder | None]:
     snapshot = getattr(prompt, "assemble_context", None)
     runtime_services = await asyncio.to_thread(lambda: engine.runtime_services)
@@ -359,7 +507,7 @@ async def _assemble_context(
             ids = root_kb.value.source.data.get("kb_ids")
             if isinstance(ids, list) and all(isinstance(item, int) and item > 0 for item in ids):
                 kb_note = KnowledgeBaseSelection(kb_ids=cast(tuple[int, ...], tuple(ids)), content=root_kb.value.content)
-    registry_token = await deps.get_registry_pat_for_user_async(lookup.user_id) if loop_name == "root" else None
+    registry_token = await _registry_token(lookup)
     biz_role_owner = build_biz_role_owner(
         solution_ref_manifest_id(solution.ref) if solution and solution.ref else (
             solution.id if solution else None
@@ -372,6 +520,7 @@ async def _assemble_context(
         user_id=lookup.user_id,
         message=message,
         memory_enabled=bool(getattr(session, "memory_enabled", True)),
+        memory_state=memory_state,
         biz_role_owner=biz_role_owner,
         registry_token=registry_token,
         registry_allowed=solution.skill_tools_enabled if solution else True,
@@ -423,7 +572,8 @@ async def _assemble_context(
         services=services,
         shared=snapshot.shared,
     )
-    assembly = await runtime_services._complete_prompt_assembly(prompt, load)
+    with scoped_run_registry_token(lookup.session_id, registry_token):
+        assembly = await runtime_services._complete_prompt_assembly(prompt, load)
     return assembly, builder
 
 
@@ -433,7 +583,86 @@ async def get_run_spec(
     _service: None = Depends(service_auth.require_service_auth),
     engine: Any = Depends(deps.get_engine),
 ) -> dict[str, Any]:
-    return await asyncio.to_thread(_run_spec, engine, lookup)
+    await asyncio.to_thread(_owned_session, engine, lookup)
+    if not lookup.resume:
+        token = await _registry_token(lookup)
+        with scoped_run_registry_token(lookup.session_id, token):
+            await engine._pre_chat_resource_sync(lookup.session_id)
+    spec = await asyncio.to_thread(_run_spec, engine, lookup)
+    if spec["runtime_type"] == "sandbox":
+        # Resolve/wake the actual user container on every start and handoff.
+        # Neither endpoint nor container identity comes from the run payload.
+        runtime = await asyncio.to_thread(engine._execution_runtime.runtime_for_session, lookup.session_id)
+        binding = await runtime.sandbox.provider.get_runner_binding()
+        def background_paths() -> tuple[str, str]:
+            provider = runtime.sandbox.provider
+            return str(provider.background_host_root()), provider._background_container_root()
+        bg_host_root, bg_container_root = await asyncio.to_thread(background_paths)
+        spec.update(
+            sandbox_address=binding.sandbox_address, container_id=binding.container_id,
+            bg_host_root=bg_host_root, bg_container_root=bg_container_root,
+        )
+    return spec
+
+
+@router.post("/start-transition-preview")
+async def preview_start_transition(
+    lookup: RunLookup,
+    _service: None = Depends(service_auth.require_service_auth),
+    engine: Any = Depends(deps.get_engine),
+) -> dict[str, Any]:
+    from blade_agent.server.runner_start_transition import preview_start_transition as preview
+    def read() -> dict[str, Any]:
+        _owned_session(engine, lookup)
+        input = lookup.input or ChatInput()
+        return preview(engine, lookup.session_id, mode_override=input.mode_override, whatif=input.whatif, branch_tip=input.branch_tip)
+    return await asyncio.to_thread(read)
+
+
+@router.post("/start-transition-files")
+async def commit_start_transition_files(
+    lookup: RunLookup,
+    _service: None = Depends(service_auth.require_service_auth),
+    engine: Any = Depends(deps.get_engine),
+) -> dict[str, Any]:
+    from blade_agent.host._async_io import run_sync_cancellation_safe
+    from blade_agent.server.runner_start_transition import commit_start_files
+    def write() -> dict[str, Any]:
+        _owned_session(engine, lookup)
+        return commit_start_files(engine, lookup.session_id, whatif=lookup.input.whatif if lookup.input else None)
+    return await run_sync_cancellation_safe(write)
+
+
+@router.post("/execution-binding")
+async def get_execution_binding(
+    lookup: RunLookup,
+    _service: None = Depends(service_auth.require_service_auth),
+    engine: Any = Depends(deps.get_engine),
+) -> dict[str, Any]:
+    # The Go caller already holds the history lock. This must remain read-only:
+    # no container wake/create/replace and no recursive history guard acquisition.
+    def read() -> Any:
+        _owned_session(engine, lookup)
+        return deps.get_session_runtime_index().get(lookup.session_id)
+    binding = await asyncio.to_thread(read)
+    kind = binding.runtime_type if binding else "sandbox"
+    if kind == "sandbox":
+        from blade_agent.host.sandbox._daemon_client import SandboxDaemonError
+        try:
+            runtime = await asyncio.to_thread(engine._execution_runtime.runtime_for_session, lookup.session_id)
+            current = await runtime.sandbox.provider.read_runner_binding(admitted=True)
+        except (OSError, TimeoutError, SandboxDaemonError) as error:
+            raise HTTPException(503, "沙盒执行环境暂不可用") from error
+        return {"runtime_type": kind, "sandbox_address": current.sandbox_address, "container_id": current.container_id}
+    return {"runtime_type": kind, "daemon_id": binding.daemon_id if binding else None}
+
+
+async def _registry_token(lookup: RunLookup) -> str | None:
+    def read() -> str | None:
+        # Query the shared authority on this worker, never the connection cache.
+        store = deps._api_key_store
+        return store.first_active_v3_plaintext(lookup.user_id) if store is not None else None
+    return (await asyncio.to_thread(read)) or lookup.registry_token
 
 
 class ChildSpecLookup(RunLookup):
@@ -451,11 +680,16 @@ async def get_child_spec(
     def build() -> tuple[Any, list[dict[str, Any]], dict[str, str]]:
         session = _owned_session(engine, lookup)
         manager = engine.session_manager
-        mode = manager.mode_manager.get_spec(manager.get_mode(lookup.session_id))
+        mode_id = lookup.effective_mode or manager.get_mode(lookup.session_id)
+        mode = manager.mode_manager.get_spec(mode_id)
         runtime_services = engine.runtime_services
         registry = build_mode_tool_registry(
             runtime_services._tool_registry, mode.tool_filter,
             disable_tools=getattr(session, "disable_tools", ()),
+        )
+        install_mcp_snapshot(
+            registry, manager, lookup.session_id, mode.tool_filter,
+            getattr(session, "disable_tools", ()), lookup.mcp_tool_snapshot, enabled=mode_id == "executing",
         )
         schemas = registry.to_llm_schema()
         tool_names = {
@@ -640,7 +874,7 @@ async def render_system_sections(
     def render() -> str:
         session = _owned_session(engine, lookup)
         manager = engine.session_manager
-        mode = manager.mode_manager.get_spec(manager.get_mode(lookup.session_id))
+        mode = manager.mode_manager.get_spec("executing" if lookup.headless else manager.get_mode(lookup.session_id))
         runtime_services = engine.runtime_services
         solution = engine.get_session_solution(lookup.session_id)
         prompt = runtime_services._build_prompt(
@@ -668,23 +902,27 @@ async def get_credential(
     def read() -> dict[str, Any]:
         _owned_session(engine, lookup)
         manager = engine.session_manager
-        mode = manager.mode_manager.get_spec(manager.get_mode(lookup.session_id))
-        config = manager.get_session_config(lookup.session_id)
         input = _resolve_run_input(engine, lookup)
+        mode_id = "executing" if input.headless else input.mode_override or (manager.get_mode(lookup.session_id, branch_tip=input.branch_tip)
+                                         if input.branch_tip is not None else manager.get_mode(lookup.session_id))
+        mode = manager.mode_manager.get_spec(mode_id)
+        config = manager.get_session_config(lookup.session_id)
         model = (input.model_override
                  or mode.model_override or config.model or engine.runtime_services._llm.default_model)
-        profile = engine.resolve_model_profile(model)
+        profile = _runner_request_profile(engine.resolve_model_profile(model), lookup)
         plan_profile = getattr(engine.runtime_services, "_plan_progress_profile", None)
+        if plan_profile is not None:
+            plan_profile = _runner_request_profile(plan_profile, lookup)
         env = deps.compose_blade_cli_env(lookup.user_id, session_id=lookup.session_id)
         return {
             "llm_api_key": profile.api_key,
             "llm_api_base": profile.api_base,
             "llm_headers": dict(profile.extra_headers),
-            "llm_extra_body": dict(profile.extra_body),
+            "llm_extra_body": _runner_extra_body(profile),
             "plan_llm_api_key": plan_profile.api_key if plan_profile else None,
             "plan_llm_api_base": plan_profile.api_base if plan_profile else None,
             "plan_llm_headers": dict(plan_profile.extra_headers) if plan_profile else {},
-            "plan_llm_extra_body": dict(plan_profile.extra_body) if plan_profile else {},
+            "plan_llm_extra_body": _runner_extra_body(plan_profile) if plan_profile else {},
             "blade_api_token": env.get("BLADE_API_TOKEN"),
         }
     return await asyncio.to_thread(read)
@@ -703,7 +941,7 @@ async def resolve_tool_env(
     def read() -> dict[str, dict[str, str]]:
         _owned_session(engine, lookup)
         resolver = getattr(engine.runtime_services, "_env_resolver", None)
-        env = (resolver(lookup.session_id, None, runtime_env=lookup.runtime_env) if callable(resolver)
+        env = (resolver(lookup.session_id, None, runtime_env=lookup.runtime_env or {}) if callable(resolver)
                else deps.compose_blade_cli_env(lookup.user_id, session_id=lookup.session_id))
         return {"env": {str(key): str(value) for key, value in cast(dict[str, str], env).items()}}
     return await asyncio.to_thread(read)
@@ -725,11 +963,17 @@ async def call_platform_tool(
     def scoped_registry() -> Any:
         session = _owned_session(engine, payload)
         manager = engine.session_manager
-        mode = manager.mode_manager.get_spec(manager.get_mode(payload.session_id))
-        return build_mode_tool_registry(
+        mode_id = payload.effective_mode or manager.get_mode(payload.session_id)
+        mode = manager.mode_manager.get_spec(mode_id)
+        registry = build_mode_tool_registry(
             engine.runtime_services._tool_registry, mode.tool_filter,
             disable_tools=getattr(session, "disable_tools", ()),
         )
+        install_mcp_snapshot(
+            registry, manager, payload.session_id, mode.tool_filter,
+            getattr(session, "disable_tools", ()), payload.mcp_tool_snapshot, enabled=mode_id == "executing",
+        )
+        return registry
 
     registry = await asyncio.to_thread(scoped_registry)
     if payload.name not in registry.list_runtime_names():
@@ -739,7 +983,7 @@ async def call_platform_tool(
                            "is_error": True}, "append_records": []}
     # Execution-environment tools must never fall back to Python/Docker exec.
     local = payload.name.rsplit(":", 1)[-1]
-    if local in {"Bash", "BgBash", "Read", "Write", "Edit", "Ls", "Grep"}:
+    if not payload.name.startswith("mcp_") and local in {"Bash", "BgBash", "Read", "Write", "Edit", "Ls", "Grep"}:
         raise HTTPException(400, "工具必须由执行环境处理")
     runtime_services = await asyncio.to_thread(lambda: engine.runtime_services)
     workspace = await asyncio.to_thread(runtime_services._workspace_context, payload.session_id)
@@ -747,20 +991,27 @@ async def call_platform_tool(
         session_id=payload.session_id, loop_name=payload.loop_name, cwd=workspace.tool_cwd,
         workspace_root=str(workspace.host_path), runtime_home=workspace.runtime_home,
         path_namespace=workspace.path_namespace, tool_call_id=payload.tool_call_id,
+        mode=payload.effective_mode or await asyncio.to_thread(engine.session_manager.get_mode, payload.session_id),
     )
-    if local == "CD":
-        result = await runtime_services._tool_registry.call_tool_for_runner(
-            payload.name, payload.arguments, context=context,
-        )
-        change = (result.metadata or {}).get("workspace_change")
-        records = ([{"kind": "workspace_change", "loop_name": payload.loop_name, "data": change}]
-                   if not result.is_error and isinstance(change, dict) else [])
-    else:
-        result = await registry.call_tool(
-            payload.name, payload.arguments, context=context,
-        )
-        records = []
-    return {"result": asdict(result), "append_records": records}
+    registry_token = await _registry_token(payload)
+    # Shared tool services read this request's identity, including explicit None,
+    # rather than the Socket.IO connection worker's per-session dictionary.
+    history_dir = await asyncio.to_thread(engine.session_manager.history_dir, payload.session_id)
+    with (scoped_run_registry_token(payload.session_id, registry_token),
+          capture_pending_history_records(history_path=history_dir / "session.jsonl") as pending_records):
+        if local == "CD" and not payload.name.startswith("mcp_"):
+            result = await runtime_services._tool_registry.call_tool_for_runner(
+                payload.name, payload.arguments, context=context,
+            )
+            change = (result.metadata or {}).get("workspace_change")
+            records = ([{"kind": "workspace_change", "loop_name": payload.loop_name, "data": change}]
+                       if not result.is_error and isinstance(change, dict) else [])
+        else:
+            result = await registry.call_tool(
+                payload.name, payload.arguments, context=context,
+            )
+            records = []
+    return {"result": asdict(result), "append_records": [*records, *pending_records]}
 
 
 class WorkspaceCommit(RunLookup):
@@ -768,6 +1019,7 @@ class WorkspaceCommit(RunLookup):
 
 
 class BashEnrichment(RunLookup):
+    enrich_mcp: bool = True
     command: str
     tool_call_id: str
     payload: dict[str, Any]
@@ -793,8 +1045,9 @@ async def enrich_bash_result(
         tool_call_id=request.tool_call_id,
     )
     result = dict(request.payload)
-    await engine._mcp_app_resources.enrich_bash_result(context, request.command, result)
-    return {"payload": result}
+    if request.enrich_mcp:
+        await engine._mcp_app_resources.enrich_bash_result(context, request.command, result)
+    return {"payload": result, "current_cwd": workspace.tool_cwd}
 
 
 class SubmitResultValidation(RunLookup):

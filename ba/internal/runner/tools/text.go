@@ -1,57 +1,28 @@
 package tools
 
 import (
-	"crypto/md5"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
 
 	"github.com/blade-hq/blade-agent/ba/internal/runner/loop"
+	textunicode "golang.org/x/text/encoding/unicode"
 )
 
-// Python's sandbox Read returns a checksum of the whole file even when the
-// requested page is small. Keep that marker and the line numbering in sync.
-func formatPlainRead(path, content string, offset, limit int) loop.ToolResult {
-	lines := strings.Split(content, "\n")
-	if content == "" {
-		lines = nil
-	} else if strings.HasSuffix(content, "\n") {
-		lines = lines[:len(lines)-1]
-	}
-	if offset < 1 {
-		offset = 1
-	}
-	if limit < 1 {
-		limit = 1
-	}
-	start := offset - 1
-	end := min(len(lines), start+limit)
-	formatted := make([]string, 0, max(end-start, 0))
-	for i := start; i < end; i++ {
-		line := strings.TrimSuffix(lines[i], "\r")
-		runes := []rune(line)
-		if len(runes) > 2000 {
-			line = string(runes[:2000]) + "... (truncated)"
-		}
-		formatted = append(formatted, fmt.Sprintf("%6d\t%s", i+1, line))
-	}
-	output := strings.Join(formatted, "\n")
-	if end < len(lines) {
-		output += fmt.Sprintf("\n\n（文件共 %d 行，已显示第 %d-%d 行。使用 offset 和 limit 参数读取其余部分。）", len(lines), offset, end)
-	}
-	if guidance := largeTextGuidance(path, output, len(lines), false); guidance != nil {
-		return *guidance
-	}
-	checksum := fmt.Sprintf("%x", md5.Sum([]byte(content)))
-	return loop.ToolResult{Output: output + "\n\n[checksum: " + checksum + "]", Metadata: map[string]any{
-		"checksum": checksum, "total_lines": len(lines),
-	}}
+// Match Python's read_file UTF-8 errors="replace" before hashing or editing.
+func decodeFileText(data []byte) string {
+	content, _ := textunicode.UTF8.NewDecoder().String(string(data))
+	return content
 }
 
 func largeTextGuidance(path, sampled string, totalLines int, force bool) *loop.ToolResult {
+	return largeTextGuidanceSize(path, sampled, totalLines, len([]rune(sampled)), force)
+}
+
+func largeTextGuidanceSize(path, sampled string, totalLines, estimatedChars int, force bool) *loop.ToolResult {
 	chars := []rune(sampled)
-	if !force && len(chars) <= 20_000 {
+	if !force && estimatedChars <= 20_000 {
 		return nil
 	}
 	sample := strings.TrimRight(string(chars[:min(len(chars), 1200)]), " \t\r\n")
@@ -76,10 +47,10 @@ func largeTextGuidance(path, sampled string, totalLines int, force bool) *loop.T
 		commands = append(commands, "需要结构化投影时，编写只输出所需字段的有界 Python 脚本。")
 		recommended = append(recommended, "python")
 	}
-	output := fmt.Sprintf("这是一个较大的文本或结构化文件，未把当前读取内容直接放入上下文。\n\n文件: %s\n行数: %d\n估算字符数: 至少 %d\n触发阈值: 20000 字符\n\n有限样例：\n%s\n\n请使用沙盒中的通用 CLI 精确查询：\n%s\n\n不要通过 offset/limit 反复分页读取完整文件；只查询完成当前任务所需的信息。", path, totalLines, len(chars), sample, strings.Join(commands, "\n"))
+	output := fmt.Sprintf("这是一个较大的文本或结构化文件，未把当前读取内容直接放入上下文。\n\n文件: %s\n行数: %d\n估算字符数: 至少 %d\n触发阈值: 20000 字符\n\n有限样例：\n%s\n\n请使用沙盒中的通用 CLI 精确查询：\n%s\n\n不要通过 offset/limit 反复分页读取完整文件；只查询完成当前任务所需的信息。", path, totalLines, estimatedChars, sample, strings.Join(commands, "\n"))
 	return &loop.ToolResult{Output: output, Metadata: map[string]any{
 		"large_file": true, "total_lines": totalLines,
-		"estimated_chars": len(chars), "recommended_tools": recommended,
+		"estimated_chars": estimatedChars, "recommended_tools": recommended,
 	}}
 }
 

@@ -17,6 +17,7 @@ type StepBoundary struct {
 	TurnID        string   `json:"turn_id"`
 	BranchTip     string   `json:"branch_tip"`
 	CWD           string   `json:"cwd,omitempty"`
+	WorkspaceRoot string   `json:"workspace_root,omitempty"`
 	SystemPrompt  string   `json:"system_prompt,omitempty"`
 	Compacted     bool     `json:"compacted,omitempty"`
 	NoToolRetries int      `json:"no_tool_retries,omitempty"`
@@ -34,6 +35,7 @@ type LoopBoundary struct {
 }
 
 type RunOutcome struct {
+	WorkspaceCWD     *string           `json:"workspace_cwd,omitempty"`
 	Output           string            `json:"output"`
 	DurationMS       *int64            `json:"duration_ms,omitempty"`
 	Mode             string            `json:"mode,omitempty"`

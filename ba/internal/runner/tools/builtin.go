@@ -184,11 +184,7 @@ func (d *Dispatcher) exitPlanMode(ctx context.Context, callID string, args map[s
 }
 
 func (d *Dispatcher) planPath() string {
-	root := d.spec.WorkspaceRoot
-	if root == "" {
-		root = d.cwd()
-	}
-	return d.resolvePath(path.Join(root, "PLAN.yaml"))
+	return d.resolvePath(path.Join(d.workspaceRoot(), "PLAN.yaml"))
 }
 
 func (d *Dispatcher) ReadPlan(ctx context.Context) ([]byte, error) {

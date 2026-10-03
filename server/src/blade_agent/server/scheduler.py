@@ -10,10 +10,10 @@ from typing import Any
 from blade_agent.host import Engine
 from blade_agent.host.tool_approval import AutoApproveToolApproval
 
+from .runner_business import new_ticket, settle_owned_run
 from .scheduled_tasks import (
     ScheduledTask,
     ScheduledTaskRun,
-    ScheduledTaskRunNotFound,
     ScheduledTaskStore,
 )
 from .session_guards import reap_runaway_sessions, record_sandbox_session, validate_creation_limits
@@ -41,7 +41,7 @@ class SchedulerService:
 
     async def run(self) -> None:
         try:
-            self._store.mark_running_interrupted(_now())
+            await asyncio.to_thread(self._store.mark_running_interrupted, _now())
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -114,6 +114,7 @@ class SchedulerService:
                 intent=task.prompt,
                 user_id=task.user_id,
                 model=task.model,
+                skip_confirmations=task.skip_confirmations,
             )
             # Persist classification before publishing a running row; a
             # metadata failure must not strand an unfinalizable run.
@@ -144,62 +145,32 @@ class SchedulerService:
         run_task.add_done_callback(self._run_tasks.discard)
 
     async def _run_chat(self, task: ScheduledTask, run: ScheduledTaskRun) -> None:
+        assert run.session_id is not None, "scheduled run must be bound before dispatch"
+        ticket = new_ticket(run.session_id)
+        owner = f"scheduler:{run.id}"
+        status, error = "failed", None
         try:
             result = await self._engine.chat(
-                run.session_id,
-                task.prompt,
-                start_reason="background",
-                event_handler=None,
+                run.session_id, task.prompt, start_reason="background",
+                event_handler=None, run_owner=owner, run_id=ticket.run_id,
                 tool_approval_override=(
                     AutoApproveToolApproval() if task.skip_confirmations else None
                 ),
             )
+            error = _chat_result_error(result) if result.status != "completed" else None
+            status = "completed" if error is None else "failed"
         except asyncio.CancelledError:
-            self._safe_finish_run(
-                task,
-                run,
-                status="interrupted",
-                error="scheduler stopped",
-            )
+            status, error = "interrupted", "scheduler stopped"
             raise
         except Exception as exc:
             logger.exception("scheduled task run failed: task=%s run=%s", task.id, run.id)
-            self._safe_finish_run(
-                task,
-                run,
-                status="failed",
-                error=str(exc),
-            )
-        else:
-            status = getattr(result, "status", None)
-            if status == "completed":
-                self._safe_finish_run(task, run, status="completed")
-                return
-
-            self._safe_finish_run(
-                task,
-                run,
-                status="failed",
-                error=_chat_result_error(result),
-            )
-
-    def _safe_finish_run(
-        self,
-        task: ScheduledTask,
-        run: ScheduledTaskRun,
-        *,
-        status: str,
-        error: str | None = None,
-    ) -> None:
-        try:
-            self._store.finish_run(task.user_id, run.id, status=status, error=error)
-        except ScheduledTaskRunNotFound:
-            logger.info(
-                "scheduled task run row gone before finalize (task deleted?): "
-                "task=%s run=%s status=%s",
-                task.id,
-                run.id,
-                status,
+            error = str(exc)
+        finally:
+            await settle_owned_run(
+                self._engine, ticket, owner,
+                lambda conn, _owner, _ticket, status=status, error=error: self._store.finish_run_in_transaction(
+                    conn, task.user_id, run.id, status=status, error=error,
+                ),
             )
 
 

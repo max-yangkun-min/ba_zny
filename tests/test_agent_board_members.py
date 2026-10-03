@@ -15,6 +15,9 @@ from blade_agent.server.routes.sessions_helpers import (
 )
 
 
+pytestmark = pytest.mark.usefixtures("offline_app_runtime")
+
+
 def _make_client(tmp_path: Path) -> TestClient:
     workspace = tmp_path / "workspace"
     skills = tmp_path / "skills"

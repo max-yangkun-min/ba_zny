@@ -10,7 +10,11 @@ from pathlib import Path
 from typing import Any
 
 from blade_agent.host.operations_analytics import OperationsAnalyticsStore, prepare_workspace
+from blade_agent.host._async_io import run_async_cancellation_safe, run_sync_cancellation_safe
+from blade_agent.host.operations_analytics.runtime import stop_temporary_provider
 from blade_agent.server import headless_validators
+from blade_agent.server.runner_business import new_ticket, settle_owned_run
+from blade_agent.server.runner_dispatch import RunTimeout, operations_result_path
 
 logger = logging.getLogger(__name__)
 
@@ -60,18 +64,9 @@ def _reset_output_dir(output: Path) -> None:
     output.mkdir(parents=True)
 
 
-class _CurrentPythonValidator:
-    """Keep the existing Python chat path valid until StartRun is wired in P9."""
-
-    def __init__(self, descriptor: dict[str, Any]) -> None:
-        self.descriptor = descriptor
-        self.submitted_path: Path | None = None
-
-    def __call__(self, arguments: dict[str, Any], _context: Any) -> str | None:
-        error, path = headless_validators.validate_with_path(arguments, self.descriptor)
-        if error is None:
-            self.submitted_path = path
-        return error
+async def cleanup_analytics_session(engine: Any, session_id: str) -> None:
+    """Use the same Go-guarded delete callback for live and startup cleanup."""
+    await engine.runner.maintain_session(session_id, "delete", {})
 
 
 class OperationsAnalyticsRunner:
@@ -93,7 +88,7 @@ class OperationsAnalyticsRunner:
         self.timeout_seconds = timeout_seconds
 
     async def __call__(self, batch_id: str, analyst_user_id: str) -> None:
-        batch = self.store.get_batch(batch_id)
+        batch = await asyncio.to_thread(self.store.get_batch, batch_id)
         if batch is None:
             raise KeyError(batch_id)
         analyst_user_id = analyst_user_id.strip()
@@ -101,19 +96,27 @@ class OperationsAnalyticsRunner:
             reason = f"运营分析批次 {batch_id} 无法获取分析智能体身份，未找到可用管理员访问令牌"
             logger.error(reason)
             raise RuntimeError(reason)
-        source = self.source_workspace.resolve()
+        source = await asyncio.to_thread(self.source_workspace.resolve)
         temp_parent = source / ".operations-analytics"
-        temp_parent.mkdir(parents=True, exist_ok=True)
         session_id = f"ops-analytics-{batch_id}"
         output = temp_parent / session_id
-        await asyncio.to_thread(_reset_output_dir, output)
+        ticket = new_ticket(session_id)
+        owner = f"analytics:{batch_id}"
+        settlement_status, settlement_error = "failed", None
+        business_error: BaseException | None = None
+        raw: str | None = None
         submitted_path: Path | None = None
         runtime = self.engine._execution_runtime
         manager = self.engine._session_manager
-        provider = self.engine.create_temporary_sandbox_provider(output, session_id)
-        runtime.register_sandbox_provider(session_id, provider)
-        try:
-            batch_started_at = datetime.fromisoformat(str(batch.started_at))
+        provider = None
+        session_created = False
+        def prepare(batch_started_at: datetime) -> tuple[dict[str, Any], str]:
+            # Keep SQL, filesystem and the synchronous runner history facade
+            # together off-loop. Cancellation waits for this unit before cleanup.
+            nonlocal provider, session_created
+            _reset_output_dir(output)
+            provider = self.engine.create_temporary_sandbox_provider(output, session_id)
+            runtime.register_sandbox_provider(session_id, provider)
             since = None
             if str(batch.trigger_type) == "daily":
                 prior = self.store.latest_successful_batch()
@@ -126,8 +129,7 @@ class OperationsAnalyticsRunner:
                 start=datetime.fromisoformat(str(getattr(batch, "analysis_start", None))) if getattr(batch, "analysis_start", None) else None,
                 end=datetime.fromisoformat(str(getattr(batch, "analysis_end", None))) if getattr(batch, "analysis_end", None) else None,
             )
-            preparation = await asyncio.to_thread(
-                prepare_workspace,
+            preparation = prepare_workspace(
                 source,
                 output,
                 labels=self.store.existing_tags(),
@@ -147,6 +149,11 @@ class OperationsAnalyticsRunner:
                     for failure in scan.failures
                 ],
             )
+            descriptor = {"type": "operations_analytics", "params": {
+                "output_dir": str(output), "container_dir": provider.CONTAINER_SESSION_DIR,
+            }}
+            # Persist identity before create_session's history write can fail.
+            headless_validators.save(manager, session_id, descriptor)
             manager.create_session(
                 session_id,
                 "运营分析批次",
@@ -160,6 +167,7 @@ class OperationsAnalyticsRunner:
                 ba_version=None,
                 sandbox_version=None,
             )
+            session_created = True
             resolve_api_key = getattr(runtime, "_resolve_session_api_key", None)
             if callable(resolve_api_key):
                 profile = self.engine.resolve_model_profile(self.engine.model)
@@ -173,61 +181,80 @@ class OperationsAnalyticsRunner:
                     logger.error(reason)
                     raise RuntimeError(reason)
 
-            descriptor = {"type": "operations_analytics", "params": {
-                "output_dir": str(output), "container_dir": provider.CONTAINER_SESSION_DIR,
-            }}
-            await asyncio.to_thread(headless_validators.save, manager, session_id, descriptor)
-            python_validator = _CurrentPythonValidator(descriptor)
+            return descriptor, load_analyst_prompt(self.prompt_path)
 
-            prompt = load_analyst_prompt(self.prompt_path)
+        try:
+            batch_started_at = datetime.fromisoformat(str(batch.started_at))
+            descriptor, prompt = await run_sync_cancellation_safe(prepare, batch_started_at)
+            result = None
+            submitted_arguments = None
             try:
-                await asyncio.wait_for(
-                    self.engine.chat(
-                        session_id,
-                        prompt,
-                        headless=True,
-                        start_reason="background",
-                        output_schema=ANALYST_OUTPUT_SCHEMA,
-                        submit_result_validator=python_validator,
-                    ),
-                    timeout=self.timeout_seconds,
+                result = await self.engine.chat(
+                    session_id, prompt, headless=True, start_reason="background",
+                    output_schema=ANALYST_OUTPUT_SCHEMA,
+                    run_owner=owner, run_id=ticket.run_id,
+                    run_timeout=self.timeout_seconds,
                 )
-            except TimeoutError:
-                submitted_path = python_validator.submitted_path
-                if submitted_path is None:
+            except RunTimeout as exc:
+                submitted_arguments = exc.submitted_arguments
+                if submitted_arguments is None:
                     raise
                 logger.warning("operations analytics timed out after submitting result: %s", batch_id)
-
-            submitted_path = python_validator.submitted_path
-
-            if submitted_path is None:
-                candidate = output / "分析结果.yaml"
-                try:
-                    resolved = candidate.resolve(strict=True)
-                    resolved.relative_to(output.resolve())
-                    is_current_batch_file = (
-                        not candidate.is_symlink()
-                        and resolved.is_file()
-                        and resolved.stat().st_mtime > batch_started_at.timestamp()
-                    )
-                except (OSError, ValueError):
-                    is_current_batch_file = False
-                if is_current_batch_file:
-                    submitted_path = resolved
-            if submitted_path is None:
-                logger.warning(
-                    "运营分析批次 %s 智能体未提交结果，忽略不存在或非本批次产出的分析结果文件",
-                    batch_id,
-                )
-                raise RuntimeError("分析智能体未提交分析结果 YAML")
-            raw = submitted_path.read_text(encoding="utf-8")
-            parsed = self.store.ingest_yaml(batch_id, raw, source_path=submitted_path)
-            if parsed.fatal_error:
-                raise RuntimeError(parsed.fatal_error)
+            submitted_path = await operations_result_path(
+                descriptor=descriptor, result=result, submitted_arguments=submitted_arguments,
+                started_at=batch_started_at.timestamp(),
+            )
+            raw = await run_sync_cancellation_safe(submitted_path.read_text, encoding="utf-8")
+            settlement_status = "completed"
+        except asyncio.CancelledError as exc:
+            business_error = exc
+            settlement_status, settlement_error = "interrupted", "scheduler stopped"
+            raise
+        except Exception as exc:
+            business_error = exc
+            settlement_error = str(exc)
+            raise
         finally:
-            runtime.clear_sandbox_provider(session_id)
+            parse_errors: list[str] = []
+            # The bounded join may return before durable terminal proof. Freeze
+            # the already-validated result and original outcome for its owner.
+            snapshot = (settlement_status, settlement_error, raw, submitted_path)
+
+            def settle(conn, _owner, _ticket):
+                status, error, result_yaml, source_path = snapshot
+                if result_yaml is not None:
+                    parsed = self.store.ingest_yaml(
+                        batch_id, result_yaml, source_path=source_path, connection=conn,
+                    )
+                    if parsed.fatal_error:
+                        status, error = "failed", parsed.fatal_error
+                        parse_errors.append(error)
+                self.store.finish_batch_in_transaction(conn, batch_id, status=status, error=error)
+
+            async def cleanup() -> None:
+                nonlocal session_created
+                if session_created or await asyncio.to_thread(self.engine.get_session, session_id) is not None:
+                    session_created = True
+                    await cleanup_analytics_session(self.engine, session_id)
+                    return
+                # Preparation failed before session creation or run admission.
+                # Only this owner can hold these local, never-submitted files.
+                if provider is not None:
+                    await stop_temporary_provider(provider)
+                    runtime.clear_sandbox_provider(session_id)
+                def remove_unsubmitted() -> None:
+                    if output.exists():
+                        shutil.rmtree(output)
+                    (manager.blade_meta_dir(session_id) / "headless-validator.json").unlink(missing_ok=True)
+                await asyncio.to_thread(remove_unsubmitted)
+
             try:
-                await runtime.drop_session_async(session_id)
-            finally:
-                await asyncio.to_thread(manager.delete_session, session_id)
-                await asyncio.to_thread(shutil.rmtree, output, ignore_errors=True)
+                await run_async_cancellation_safe(settle_owned_run(
+                    self.engine, ticket, owner, settle, after_settle=cleanup,
+                ))
+            except (Exception, asyncio.CancelledError):
+                if business_error is None:
+                    raise
+                logger.exception("operations analytics settlement failed while preserving the business error: %s", batch_id)
+            if parse_errors:
+                raise RuntimeError(parse_errors[0])

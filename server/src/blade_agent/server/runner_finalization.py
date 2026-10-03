@@ -1,14 +1,18 @@
 """Compute restartable run finalization without writing history or business rows.
 
-S1 calls this behind an authenticated internal query. The Go Finalizer stores
-its result before committing effects. No route or worker is registered here.
+The authenticated query stages results for the Go Finalizer to commit.
+Caller disconnect cancels model generation without committing partial effects.
 """
 from __future__ import annotations
 
 import asyncio
 import json
+import contextlib
 from typing import Any, cast
 
+from fastapi import Request
+
+from blade_agent.host._async_io import run_sync_cancellation_safe
 from blade_agent.core.protocols.history import HistoryStore
 from blade_agent.core.runtime.types import LLMRequestConfig
 from blade_agent.host._engine_helpers import (
@@ -149,7 +153,12 @@ async def generate_finalization(engine: Any, job: dict[str, Any]) -> dict[str, A
     end = job["run_end"]
     user_id, assistant_id = await asyncio.to_thread(_latest_root_exchange_ids, entries)
     if job.get("task") != "memory" and end["status"] == "completed" and user_id and assistant_id:
-        config = LLMRequestConfig(model=end.get("model") or None)
+        frozen_spec = job.get("run_spec") or {}
+        config = LLMRequestConfig(
+            model=end.get("model") or None,
+            enable_thinking=frozen_spec.get("thinking_override"),
+            reasoning_level=frozen_spec.get("reasoning_level_override"),
+        )
         llm = await asyncio.to_thread(engine._get_session_llm, sid, config.model)
         conversation = await asyncio.to_thread(
             ContextBuilder(cast(HistoryStore, _Snapshot(entries))).build_llm_context
@@ -182,7 +191,7 @@ async def generate_finalization(engine: Any, job: dict[str, Any]) -> dict[str, A
         valid_followup = bool(data.get("recaption") or data.get("suggestions")
                               or data.get("final_artifacts") or data.get("feedback_eligible"))
         if valid_followup or data.get("auto_title_generated"):
-            data.update(console_cwd=job.get("run_spec", {}).get("cwd", ""))
+            data.update(console_cwd=end.get("workspace_cwd", job.get("run_spec", {}).get("cwd", "")))
             if valid_followup:
                 data.update(assistant_entry_id=assistant_id, feedback_scope="latest_result")
             result["records"].append({"kind": "post_chat_followup", "loop_name": "root", "data": data})
@@ -320,24 +329,47 @@ async def drain_memory_indexes(db: Any, service: Any) -> int:
                 conn.execute(sa.text("DELETE FROM session_memory_index_pending WHERE memory_id=:id"), {"id": memory_id})
                 count += 1
         return count
-    return await asyncio.to_thread(drain)
+    return await run_sync_cancellation_safe(drain)
 
 
 def create_finalization_router() -> Any:
-    """Unregistered until S1; reuse internal service auth and the existing Engine."""
+    """Authenticated finalization service, independent from ordinary query timeouts."""
     from fastapi import APIRouter, Depends, HTTPException
     from . import deps, service_auth
     router = APIRouter(prefix="/internal/runner", include_in_schema=False,
                        dependencies=[Depends(service_auth.require_service_auth)])
 
     @router.post("/finalization/generate")
-    async def generate(payload: dict[str, Any]) -> dict[str, Any]:
+    async def generate(payload: dict[str, Any], request: Request) -> dict[str, Any]:
         if (not payload.get("session_id") or not payload.get("run_id")
                 or payload.get("run_end", {}).get("run_id") != payload["run_id"]
                 or payload.get("task", "") not in {"", "memory"}):
             raise HTTPException(422, "Invalid finalization source")
         try:
-            return await generate_finalization(deps.get_engine(), payload)
+            return await _until_disconnect(request, generate_finalization(deps.get_engine(), payload))
         except MemoryReviewNotReady as error:
             raise HTTPException(409, str(error)) from error
     return router
+
+
+async def _until_disconnect(request: Any, generation: Any) -> dict[str, Any]:
+    """ASGI handlers are not automatically cancelled when their HTTP peer exits."""
+    async def disconnected() -> None:
+        while not await request.is_disconnected():
+            await asyncio.sleep(0.1)
+
+    work = asyncio.create_task(generation)
+    watch = asyncio.create_task(disconnected())
+    try:
+        done, _ = await asyncio.wait((work, watch), return_when=asyncio.FIRST_COMPLETED)
+        if work in done:
+            return await work
+        work.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await work
+        from fastapi import HTTPException
+        raise HTTPException(499, "Finalization caller disconnected")
+    finally:
+        work.cancel()
+        watch.cancel()
+        await asyncio.gather(work, watch, return_exceptions=True)

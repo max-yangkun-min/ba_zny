@@ -50,6 +50,12 @@ const prompt = `你是 plan 进度追踪器。请结合完整对话上下文，�
 // Review returns a durable plan_status entry after the file write. A missing
 // plan, unavailable tracker model, or failed review leaves the run untouched.
 func Review(ctx context.Context, files Files, model Model, spec serverapi.RunSpec, credential serverapi.Credential, conversation []any, triggerTool ...string) (*sessions.Entry, error) {
+	identity := llm.CallIdentityFromContext(ctx)
+	identity.CallRole = "meta:plan"
+	if identity.SessionID == "" {
+		identity.SessionID, identity.UserID = spec.SessionID, spec.UserID
+	}
+	ctx = llm.WithCallIdentity(ctx, identity)
 	provider := spec.PlanProgressProvider
 	if files == nil || model == nil || spec.Mode != "executing" || provider.Model == "" {
 		return nil, nil
@@ -107,18 +113,16 @@ func Review(ctx context.Context, files Files, model Model, spec serverapi.RunSpe
 		messages = append(messages, map[string]any{"role": "user", "content": "根据以上对话进展，判断 plan 中哪些 step 的状态发生了变化。"})
 	}
 	// Plan review uses text evidence; never forward session media URLs.
-	providerMessages, err := llm.NormalizeMessages(messages, llm.MessageOptions{
-		ReplayReasoning:  provider.RequiresReasoningReplay,
-		ReasoningContent: provider.ReplayAssistantReasoningContent,
-	})
+	options := provider.MessageOptions(credential.PlanLLMAPIBase)
+	options.SupportsVision = false
+	providerMessages, err := llm.NormalizeMessages(messages, options)
 	if err != nil {
 		return nil, err
 	}
-	response, err := model.Complete(ctx, llm.Request{URL: credential.PlanLLMAPIBase, APIKey: credential.PlanLLMAPIKey,
-		Model: provider.Model, Messages: providerMessages, Tools: []any{statusTool},
-		Headers: credential.PlanLLMHeaders, ExtraBody: credential.PlanLLMExtraBody,
-		MaxTokens: provider.MaxTokens, Temperature: provider.Temperature, TopP: provider.TopP,
-		ThinkingParams: provider.ThinkingParams, StreamUsage: provider.SupportsStreamUsage}, nil)
+	response, err := model.Complete(ctx, provider.Request(llm.Request{
+		URL: credential.PlanLLMAPIBase, APIKey: credential.PlanLLMAPIKey,
+		Messages: providerMessages, Tools: []any{statusTool},
+		Headers: credential.PlanLLMHeaders, ExtraBody: credential.PlanLLMExtraBody}), nil)
 	if err != nil || len(response.ToolCalls) == 0 {
 		return nil, nil
 	}

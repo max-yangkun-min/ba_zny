@@ -33,6 +33,11 @@ _SHELL_CONTROL_TOKENS = frozenset({";", "&&", "||", "|"})
 _MAX_STREAMED_RESULT_BYTES = 100 * 1024
 
 
+def enforce_no_space_paths() -> bool:
+    """Expose the existing process policy for a frozen runner request."""
+    return _ENFORCE_NO_SPACE_PATHS
+
+
 def _coerce_timeout_ms(value: Any, *, default: int = 120_000) -> float:
     if value is None:
         return default / 1000

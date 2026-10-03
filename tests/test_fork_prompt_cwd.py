@@ -1,590 +1,197 @@
+"""Child prompt business invariants through Go forks and Python child-spec queries."""
 from __future__ import annotations
 
 from dataclasses import replace
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-import blade_agent.host._engine_helpers as helpers_module
-import blade_agent.host._engine_fork_helper as fork_helper_module
-from blade_agent.core.runtime.types import AgentLoopResult, ToolCallContext
 from blade_agent.host.memory import MemoryStore
-from blade_agent.host.orchestrator import PromptBuildResult, PromptBuilder
+from blade_agent.host.orchestrator import PromptBuilder, WorkspaceRuntimeContext
 from blade_agent.host.prompting.context_projector import ContextProjector
-from blade_agent.host.prompting.types import (
-    AssembledContext,
-    ContextSource,
-    ContextValue,
-    Present,
-)
+from blade_agent.host.prompting.types import AssembledContext, ContextSource, ContextValue, Present
 from blade_agent.host.sessions import SessionManager
-from blade_agent.host.solutions import (
-    BizRole,
-    BuiltinSolutionRef,
-    SessionSolutionIdentity,
-    Solution,
-    SolutionRegistry,
-    compile_template,
+from blade_agent.host.solutions import BizRole, BuiltinSolutionRef, SessionSolutionIdentity, Solution, SolutionRegistry, compile_template
+from tests._helpers.history import bind_offline_history
+from tests._helpers.replay import (
+    go_replay_baseline_binary as go_replay_baseline_binary,
+    make_context_engine, run_go_context_turn,
 )
-from blade_agent.host.tool_host.fork import ForkRequest
 
-_ = helpers_module
+pytestmark = [pytest.mark.process, pytest.mark.asyncio]
 
 
 class _RecordingPromptBuilder:
-    def __init__(self) -> None:
+    def __init__(self):
         self.calls: list[dict[str, Any]] = []
-        self._builder = PromptBuilder()
+        self.builder = PromptBuilder()
 
-    def build_prompt(self, **kwargs: Any) -> PromptBuildResult:
+    def build_prompt(self, **kwargs):
         self.calls.append(kwargs)
-        return self._builder.build_prompt(**kwargs)
+        return self.builder.build_prompt(**kwargs)
 
-    async def assemble_contexts(self, load_context: Any, *, system: Any):
-        return await self._builder.assemble_contexts(load_context, system=system)
-
-
-class _ToolRegistryStub:
-    def list_tools(self, *, include_providers=None) -> list[Any]:
-        return []
-
-    def list_runtime_names(self) -> list[str]:
-        return []
-
-    def to_llm_schema(self, *, include_providers=None) -> list[Any]:
-        return []
-
-    async def call_tool(self, *args: Any, **kwargs: Any) -> Any:  # pragma: no cover
-        raise NotImplementedError
-
-    def resolve_from_llm(self, name: str) -> str:
-        return name
+    async def assemble_contexts(self, load_context, *, system):
+        return await self.builder.assemble_contexts(load_context, system=system)
 
 
-@pytest.mark.asyncio
-async def test_spawn_fork_agent_resolves_solution_from_session_snapshot(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    session_manager = SessionManager(
-        tmp_path / "workspace", default_model="session-model"
-    )
-    session_id = "remote-session"
-    session_manager.create_session(
-        session_id,
-        "intent",
-        user_id="user-1",
-        solution_identity=SessionSolutionIdentity.from_snapshot("remote-demo"),
-        biz_role_id="default",
-    )
-    builtin = SolutionRegistry.scan_builtin().get("general_chat")
-    remote_solution = replace(builtin, manifest_id="remote-demo", ref=None)
-    captured: dict[str, Any] = {}
-
-    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
-        captured.update(kwargs)
-        return AgentLoopResult(output="done", turns_used=1)
-
-    monkeypatch.setattr(fork_helper_module, "agent_loop", fake_agent_loop)
-    request = ForkRequest(
-        description="子任务",
-        prompt="检查远程方案",
-        skill_id=None,
-        context=ToolCallContext(
-            session_id=session_id,
-            loop_name="root",
-            cwd=str(session_manager.user_workspace(session_id)),
-            mode="executing",
-        ),
-        tool_registry=_ToolRegistryStub(),
-    )
-
-    result = await fork_helper_module.spawn_fork_agent(
-        request=request,
-        session_manager=session_manager,
-        skill_registry=SimpleNamespace(get_body=lambda skill_id: ""),
-        solution_registry=SimpleNamespace(
-            get=lambda solution_id: (_ for _ in ()).throw(
-                AssertionError("fork must not read the global registry")
-            )
-        ),
-        session_solution_resolver=lambda resolved_session_id: (
-            remote_solution if resolved_session_id == session_id else None
-        ),
-        prompt_builder=_RecordingPromptBuilder(),
-        llm=object(),
-        event_handler=None,
-    )
-
-    assert result.output == "done"
-    assert captured["context"].session_id == session_id
+def _manager(tmp_path, session_id="session-1", **kwargs):
+    manager = SessionManager(tmp_path / "workspace", default_model="test-model")
+    bind_offline_history(manager)
+    manager.create_session(session_id, "intent", user_id="user-1", **kwargs)
+    return manager
 
 
-@pytest.mark.asyncio
-async def test_spawn_fork_agent_injects_workspace_info_and_keeps_child_context_on_user_workspace(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    session_manager = SessionManager(
-        tmp_path / "workspace", default_model="session-model"
-    )
-    session_id = "session-1"
-    session_manager.create_session(session_id, "intent", user_id="user-1")
-    kb_content = "用户当前选择了知识库 #3；检索时使用 `--kb 3`。"
-    kb_projection = ContextProjector().project(
-        session_id=session_id,
-        context_builder=session_manager.context_builder(session_id),
-        expected=(
-            AssembledContext(
-                name="knowledge-base-notes",
-                order=368,
-                result=Present(
-                    ContextValue(
-                        content=kb_content,
-                        source=ContextSource(
-                            kind="knowledge-base-notes",
-                            form="snapshot",
-                            key="selection:3",
-                            data={"kb_ids": [3], "replace_contribution": True},
-                        ),
-                        display={"title": "知识库选择"},
-                    )
-                ),
-                injection_policy="once",
-            ),
-        ),
-        branch_tip=None,
-    )
-    for entry in kb_projection.history_entries:
-        session_manager.history_store(session_id).append(entry)
-    asset_content = "Frozen topic asset metadata with blade topic files get report.txt"
-    asset_projection = ContextProjector().project(
-        session_id=session_id, context_builder=session_manager.context_builder(session_id),
-        expected=(AssembledContext(name="topic-asset-references", order=369,
-            result=Present(ContextValue(content=asset_content,
-                source=ContextSource(kind="topic-asset-references", form="snapshot", key="message-selection",
-                    data={"refs": [{"topic_id": "topic", "path": "report.txt"}], "replace_contribution": True}),
-                display={}))),), branch_tip=None,
-    )
-    for entry in asset_projection.history_entries:
-        session_manager.history_store(session_id).append(entry)
-
-    user_workspace = session_manager.user_workspace(session_id)
-    prompt_builder = _RecordingPromptBuilder()
-    tool_registry = _ToolRegistryStub()
-    captured: dict[str, Any] = {}
-
-    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
-        captured.update(kwargs)
-        return AgentLoopResult(output="done", turns_used=1)
-
-    monkeypatch.setattr(fork_helper_module, "agent_loop", fake_agent_loop)
-
-    request = ForkRequest(
-        description="子任务",
-        prompt="处理日志",
-        skill_id=None,
-        context=ToolCallContext(
-            session_id=session_id,
-            loop_name="root",
-            cwd=str(user_workspace),
-            mode="executing",
-            max_turns=7,
-        ),
-        tool_registry=tool_registry,
-        max_turns=7,
-    )
-
-    result = await fork_helper_module.spawn_fork_agent(
-        request=request,
-        session_manager=session_manager,
-        skill_registry=type(
-            "SkillRegistryStub", (), {"get_body": staticmethod(lambda skill_id: "")}
-        )(),
-        solution_registry=SolutionRegistry.scan_builtin(),
-        prompt_builder=prompt_builder,
-        llm=object(),
-        event_handler=None,
-    )
-
-    assert result.output == "done"
-    assert len(prompt_builder.calls) == 1
-    prompt_kwargs = prompt_builder.calls[0]
-    assert prompt_kwargs["cwd"] == "$HOME/智能助手工作空间/session-1"
-    child_user_prompt = "\n".join(
-        str(message.get("content") or "") for message in captured["history"]
-    )
-    assert "<workspace-info>" in child_user_prompt
-    assert "当前工作目录: $HOME/智能助手工作空间/session-1" in child_user_prompt
-    assert "Docker 沙盒" in child_user_prompt
-    assert kb_content in child_user_prompt
-    assert asset_content in child_user_prompt
-    assert child_user_prompt.index("<workspace-info>") < child_user_prompt.index(
-        "# 你的任务"
-    )
-    assert prompt_kwargs["solution"].id == "general_chat"
-    assert prompt_kwargs["is_child_agent"] is True
-
-    child_context = captured["context"]
-    assert child_context.cwd == str(
-        session_manager.sandbox_workspace_for_session(session_id)
-    )
-    assert child_context.max_turns == 7
+def _child_call(builder):
+    calls = [call for call in builder.calls if call.get("is_child_agent")]
+    assert len(calls) == 1
+    return calls[0]
 
 
-@pytest.mark.asyncio
-async def test_daemon_fork_pause_keeps_native_cwd(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    session_manager = SessionManager(
-        tmp_path / "workspace", default_model="session-model"
-    )
-    session_id = "session-1"
-    session_manager.create_session(session_id, "intent", user_id="user-1")
-    prompt_builder = _RecordingPromptBuilder()
-    tool_registry = _ToolRegistryStub()
-    captured_pause: list[Any] = []
+def _child_text(result):
+    assert result["child_messages"], "real Go child must reach the model"
+    return "\n".join(str(message.get("content") or "") for message in result["child_messages"])
 
-    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
-        return AgentLoopResult(
-            output="",
-            turns_used=1,
-            finish_reason="paused",
-            pause_tool={"tool_call_id": "ask-child-1"},
+
+async def test_spawn_fork_agent_resolves_solution_from_session_snapshot(monkeypatch, tmp_path, go_replay_baseline_binary):
+    manager = _manager(tmp_path, "remote-session", solution_identity=SessionSolutionIdentity.from_snapshot("remote-demo"), biz_role_id="default")
+    remote = replace(SolutionRegistry.scan_builtin().get("general_chat"), manifest_id="remote-demo", ref=None)
+    builder = _RecordingPromptBuilder()
+    engine = make_context_engine(tmp_path, manager, prompt_builder=builder)
+    seen = []
+
+    def resolve(sid):
+        seen.append(sid)
+        assert sid == "remote-session"
+        return remote
+
+    engine.get_session_solution = resolve
+    result = await run_go_context_turn(engine, go_replay_baseline_binary, "remote-session", "检查远程方案", "done", monkeypatch, child=True)
+    assert result["records"][-1]["status"] == "completed"
+    assert _child_call(builder)["solution"] is remote
+    assert seen and _child_text(result)
+
+
+async def test_spawn_fork_agent_injects_workspace_info_and_keeps_child_context_on_user_workspace(monkeypatch, tmp_path, go_replay_baseline_binary):
+    manager = _manager(tmp_path)
+    kb = "用户当前选择了知识库 #3；检索时使用 `--kb 3`。"
+    assets = "Frozen topic asset metadata with blade topic files get report.txt"
+    for name, order, content, key, data in (
+        ("knowledge-base-notes", 368, kb, "selection:3", {"kb_ids": [3], "replace_contribution": True}),
+        ("topic-asset-references", 369, assets, "message-selection", {"refs": [{"topic_id": "topic", "path": "report.txt"}], "replace_contribution": True}),
+    ):
+        projection = ContextProjector().project(
+            session_id="session-1", context_builder=manager.context_builder("session-1"), branch_tip=None,
+            expected=(AssembledContext(name=name, order=order, injection_policy="once", result=Present(ContextValue(
+                content=content, source=ContextSource(kind=name, form="snapshot", key=key, data=data), display={},
+            ))),),
         )
+        for entry in projection.history_entries:
+            manager.history_store("session-1").append(entry)
+    builder = _RecordingPromptBuilder()
+    engine = make_context_engine(tmp_path, manager, prompt_builder=builder)
+    engine._config.max_turns = 7
+    result = await run_go_context_turn(engine, go_replay_baseline_binary, "session-1", "处理日志", "done", monkeypatch,
+                                      run_input={"start_reason": "ask-user-resume"}, child=True)
+    child = _child_call(builder)
+    assert child["cwd"] == "$HOME/智能助手工作空间/session-1"
+    text = _child_text(result)
+    assert "<workspace-info>" in text
+    assert "当前工作目录: $HOME/智能助手工作空间/session-1" in text
+    assert "Docker 沙盒" in text
+    assert kb in text and assets in text
+    assert text.index("<workspace-info>") < text.index("# 你的任务")
+    assert child["solution"].id == "general_chat"
+    boundary = next(record for record in result["records"] if record["kind"] == "loop_started")
+    assert boundary["loop_spec"]["max_turns"] == 7
+    root = next(record for record in result["records"] if record["kind"] == "run_start")
+    assert root["run_spec"]["cwd"] == str(engine._workspace_context_for_session("session-1").tool_cwd)
 
-    monkeypatch.setattr(fork_helper_module, "agent_loop", fake_agent_loop)
+
+async def test_daemon_fork_pause_keeps_native_cwd(monkeypatch, tmp_path, go_replay_baseline_binary):
+    manager = _manager(tmp_path)
+    builder = _RecordingPromptBuilder()
+    engine = make_context_engine(tmp_path, manager, prompt_builder=builder)
     native_cwd = "/opt/blade-workspace/project"
-    request = ForkRequest(
-        description="子任务",
-        prompt="处理日志",
-        skill_id=None,
-        context=ToolCallContext(
-            session_id=session_id,
-            loop_name="root",
-            cwd=native_cwd,
-            runtime_home="/opt/blade-workspace",
-            path_namespace="native",
-            mode="executing",
-            max_turns=7,
-        ),
-        tool_registry=tool_registry,
-        max_turns=7,
+    engine._workspace_context_for_session = lambda _: WorkspaceRuntimeContext(
+        host_path=manager.user_workspace("session-1"), tool_cwd=native_cwd,
+        lease_binding="daemon:fixture", validate_host_path=False,
+        runtime_home="/opt/blade-workspace", path_namespace="native",
     )
-
-    await fork_helper_module.spawn_fork_agent(
-        request=request,
-        session_manager=session_manager,
-        skill_registry=type(
-            "SkillRegistryStub",
-            (),
-            {"get_body": staticmethod(lambda skill_id: "")},
-        )(),
-        solution_registry=SolutionRegistry.scan_builtin(),
-        prompt_builder=prompt_builder,
-        llm=object(),
-        event_handler=None,
-        on_child_pause=captured_pause.append,
-    )
-
-    assert prompt_builder.calls[0]["cwd"] == native_cwd
-    assert captured_pause[0].cwd == native_cwd
+    result = await run_go_context_turn(engine, go_replay_baseline_binary, "session-1", "处理日志", "done", monkeypatch,
+                                      child=True, pause_child=True)
+    assert _child_call(builder)["cwd"] == native_cwd
+    assert result["records"][-1]["status"] == "waiting_for_input"
+    root = next(record for record in result["records"] if record["kind"] == "run_start")
+    assert root["run_spec"]["cwd"] == native_cwd
+    assert any(record["kind"] == "child_pause" for record in result["records"])
 
 
-@pytest.mark.asyncio
-async def test_spawn_fork_agent_uses_session_setup_snapshot_prompt(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    session_manager = SessionManager(
-        tmp_path / "workspace", default_model="session-model"
-    )
-    session_id = "session-1"
-    session_manager.create_session(
-        session_id,
-        "intent",
-        solution_id="app-dev",
-        biz_role_id="frontend",
-    )
-    session_manager.write_session_setup_snapshot(
-        session_id,
-        {
-            "solution_ref": {"source": "builtin", "name": "app-dev"},
-            "biz_role_id": "frontend",
-            "biz_role_name": "前端开发",
-            "role_setup_dir": str(tmp_path / "roles" / "frontend"),
-            "prompt_source": "snapshot frontend prompt",
-        },
-    )
-    solution = Solution(
-        manifest_id="app-dev",
-        ref=BuiltinSolutionRef(name="app-dev"),
-        name="产品开发",
-        version="0.1.0",
-        layout_type="default",
-        source_dir=tmp_path,
-        compiled_template=compile_template("solution prompt", name="solution"),
-        roles=(
-            BizRole(
-                id="frontend",
-                name="前端开发",
-                setup_dir=tmp_path / "roles" / "frontend",
-                compiled_template=compile_template(
-                    "live frontend prompt", name="frontend"
-                ),
-            ),
-        ),
-    )
-    prompt_builder = _RecordingPromptBuilder()
-    captured: dict[str, Any] = {}
-
-    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
-        captured.update(kwargs)
-        return AgentLoopResult(output="done", turns_used=1)
-
-    monkeypatch.setattr(fork_helper_module, "agent_loop", fake_agent_loop)
-
-    request = ForkRequest(
-        description="子任务",
-        prompt="处理日志",
-        skill_id=None,
-        context=ToolCallContext(
-            session_id=session_id,
-            loop_name="root",
-            cwd=str(session_manager.user_workspace(session_id)),
-            mode="executing",
-            max_turns=7,
-        ),
-        tool_registry=_ToolRegistryStub(),
-        max_turns=7,
-    )
-
-    result = await fork_helper_module.spawn_fork_agent(
-        request=request,
-        session_manager=session_manager,
-        skill_registry=type(
-            "SkillRegistryStub", (), {"get_body": staticmethod(lambda skill_id: "")}
-        )(),
-        solution_registry=type(
-            "SolutionRegistryStub",
-            (),
-            {"get": staticmethod(lambda solution_id: solution)},
-        )(),
-        prompt_builder=prompt_builder,
-        llm=object(),
-        event_handler=None,
-    )
-
-    assert result.output == "done"
-    assert prompt_builder.calls[0]["biz_role_id"] == "frontend"
-    inline = prompt_builder.calls[0]["instruction_inline_sources"]
-    assert len(inline) == 1
-    assert inline[0].scope == "solution-role"
-    assert inline[0].content == "snapshot frontend prompt"
-    child_user_prompt = "\n".join(
-        str(message.get("content") or "") for message in captured["history"]
-    )
-    assert "snapshot frontend prompt" in child_user_prompt
-    assert "live frontend prompt" not in child_user_prompt
-    assert child_user_prompt.index("snapshot frontend prompt") < child_user_prompt.index(
-        "# 你的任务"
-    )
+async def test_spawn_fork_agent_uses_session_setup_snapshot_prompt(monkeypatch, tmp_path, go_replay_baseline_binary):
+    manager = _manager(tmp_path, solution_id="app-dev", biz_role_id="frontend")
+    manager.write_session_setup_snapshot("session-1", {
+        "solution_ref": {"source": "builtin", "name": "app-dev"}, "biz_role_id": "frontend",
+        "biz_role_name": "前端开发", "role_setup_dir": str(tmp_path / "roles/frontend"), "prompt_source": "snapshot frontend prompt",
+    })
+    solution = Solution(manifest_id="app-dev", ref=BuiltinSolutionRef(name="app-dev"), name="产品开发", version="0.1.0",
+                        layout_type="default", source_dir=tmp_path, compiled_template=compile_template("solution prompt", name="solution"),
+                        roles=(BizRole(id="frontend", name="前端开发", setup_dir=tmp_path / "roles/frontend",
+                                       compiled_template=compile_template("live frontend prompt", name="frontend")),))
+    builder = _RecordingPromptBuilder()
+    engine = make_context_engine(tmp_path, manager, prompt_builder=builder)
+    engine.get_session_solution = lambda _: solution
+    result = await run_go_context_turn(engine, go_replay_baseline_binary, "session-1", "处理日志", "done", monkeypatch, child=True)
+    child = _child_call(builder)
+    assert child["biz_role_id"] == "frontend"
+    inline = child["instruction_inline_sources"]
+    assert len(inline) == 1 and inline[0].scope == "solution-role" and inline[0].content == "snapshot frontend prompt"
+    text = _child_text(result)
+    assert "snapshot frontend prompt" in text and "live frontend prompt" not in text
+    assert text.index("snapshot frontend prompt") < text.index("# 你的任务")
 
 
-@pytest.mark.asyncio
-async def test_spawn_fork_agent_renders_sandbox_port_access_urls(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    session_manager = SessionManager(
-        tmp_path / "workspace", default_model="session-model"
-    )
-    session_id = "session-1"
-    session_manager.create_session(session_id, "intent", user_id="user-1")
-    # 直接写 SQLite 模拟用户端口块。表已由 create_session 触发的共享
-    # engine 建好（含 host_id 分区列），这里只需按当前 host_id 写一行。
-    import sqlite3 as _sqlite3
-
+async def test_spawn_fork_agent_renders_sandbox_port_access_urls(monkeypatch, tmp_path, go_replay_baseline_binary):
+    import sqlite3
     from blade_agent.host.db import get_host_id
 
-    _db = _sqlite3.connect(str(tmp_path / "workspace" / ".sessions.db"))
-    _db.execute(
-        "INSERT INTO sandbox_port_pool "
-        "(host_id, host_port, user_id, allocated_at) VALUES (?, 21000, 'user-1', 0)",
-        (get_host_id(),),
-    )
-    _db.commit()
-    _db.close()
-    prompt_builder = _RecordingPromptBuilder()
-    captured: dict[str, Any] = {}
-
-    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
-        captured.update(kwargs)
-        return AgentLoopResult(output="done", turns_used=1)
-
-    monkeypatch.setattr(fork_helper_module, "agent_loop", fake_agent_loop)
-
-    request = ForkRequest(
-        description="子任务",
-        prompt="处理日志",
-        skill_id=None,
-        context=ToolCallContext(
-            session_id=session_id,
-            loop_name="root",
-            cwd=str(session_manager.user_workspace(session_id)),
-            mode="executing",
-            max_turns=7,
-        ),
-        tool_registry=_ToolRegistryStub(),
-        max_turns=7,
-    )
-
-    result = await fork_helper_module.spawn_fork_agent(
-        request=request,
-        session_manager=session_manager,
-        skill_registry=type(
-            "SkillRegistryStub", (), {"get_body": staticmethod(lambda skill_id: "")}
-        )(),
-        solution_registry=SolutionRegistry.scan_builtin(),
-        prompt_builder=prompt_builder,
-        llm=object(),
-        event_handler=None,
-        session_access_host_resolver=lambda sid: SimpleNamespace(
-            scheme="https",
-            host=f"{sid}.example.com",
-        ),
-    )
-
-    assert result.output == "done"
-    ports = prompt_builder.calls[0]["sandbox_ports"]
-    assert ports[0].container_port == 21000
-    assert ports[0].host_port == 21000
-    assert ports[0].access_url == "https://session-1.example.com:21000"
-    assert prompt_builder.calls[0]["request_origin"] == "https://session-1.example.com"
+    manager = _manager(tmp_path)
+    with sqlite3.connect(manager.workspace / ".sessions.db") as db:
+        db.execute("INSERT INTO sandbox_port_pool (host_id,host_port,user_id,allocated_at) VALUES (?,21000,'user-1',0)", (get_host_id(),))
+    builder = _RecordingPromptBuilder()
+    engine = make_context_engine(tmp_path, manager, prompt_builder=builder)
+    engine._resolve_session_access_host = lambda sid: SimpleNamespace(scheme="https", host=f"{sid}.example.com")
+    result = await run_go_context_turn(engine, go_replay_baseline_binary, "session-1", "处理日志", "done", monkeypatch, child=True)
+    assert _child_text(result)
+    child = _child_call(builder)
+    port = child["sandbox_ports"][0]
+    assert port.container_port == 21000 and port.host_port == 21000
+    assert port.access_url == "https://session-1.example.com:21000"
+    assert child["request_origin"] == "https://session-1.example.com"
 
 
-@pytest.mark.asyncio
-async def test_fork_agent_puts_memory_in_user_message_not_system_prompt(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """记忆走 user message 的 system-reminder，system prompt 保持稳定以便命中前缀缓存。
-
-    子 agent 自己拼 user prompt，不经过主对话那条注入路径，所以单独回归一次——
-    漏掉这里的表现是子 agent 静默拿不到任何记忆。
-    """
-    session_manager = SessionManager(tmp_path / "workspace", default_model="m")
-    session_id = "session-1"
-    session_manager.create_session(session_id, "intent", user_id="user-1")
-    memory_store = MemoryStore(tmp_path / "memory.db")
-    memory_store.add(
-        type="feedback",
-        content="报销单先看发票抬头",
-        source_session="past-session",
-        user_id="user-1",
-    )
-    captured: dict[str, Any] = {}
-
-    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
-        captured.update(kwargs)
-        return AgentLoopResult(output="done", turns_used=1)
-
-    monkeypatch.setattr(fork_helper_module, "agent_loop", fake_agent_loop)
-
-    request = ForkRequest(
-        description="子任务",
-        prompt="处理日志",
-        skill_id=None,
-        context=ToolCallContext(
-            session_id=session_id,
-            loop_name="root",
-            cwd=str(session_manager.user_workspace(session_id)),
-            mode="executing",
-            max_turns=7,
-        ),
-        tool_registry=_ToolRegistryStub(),
-        max_turns=7,
-    )
-
-    result = await fork_helper_module.spawn_fork_agent(
-        request=request,
-        session_manager=session_manager,
-        skill_registry=type(
-            "SkillRegistryStub", (), {"get_body": staticmethod(lambda skill_id: "")}
-        )(),
-        solution_registry=SolutionRegistry.scan_builtin(),
-        prompt_builder=PromptBuilder(),
-        llm=object(),
-        event_handler=None,
-        memory_store=memory_store,
-    )
-
-    assert result.output == "done"
-    assert "报销单先看发票抬头" not in captured["system_prompt"]
-    user_message = "\n".join(
-        str(message.get("content") or "") for message in captured["history"]
-    )
-    assert "<system-reminder>" in user_message
-    assert "报销单先看发票抬头" in user_message
-    assert user_message.index("报销单先看发票抬头") < user_message.index("# 你的任务")
+async def test_fork_agent_puts_memory_in_user_message_not_system_prompt(monkeypatch, tmp_path, go_replay_baseline_binary):
+    await _check_child_memory(monkeypatch, tmp_path, go_replay_baseline_binary, enabled=True)
 
 
-@pytest.mark.asyncio
-async def test_fork_agent_skips_memory_when_session_memory_disabled(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """会话关掉记忆后，子 agent 也不该拿到记忆——主对话和 use_skill 都按这个开关判断。"""
-    session_manager = SessionManager(tmp_path / "workspace", default_model="m")
-    session_id = "session-1"
-    session_manager.create_session(session_id, "intent", user_id="user-1")
-    session_manager.index.update_memory_enabled(session_id, False)
-    memory_store = MemoryStore(tmp_path / "memory.db")
-    memory_store.add(
-        type="feedback",
-        content="报销单先看发票抬头",
-        source_session="past-session",
-        user_id="user-1",
-    )
-    captured: dict[str, Any] = {}
+async def test_fork_agent_skips_memory_when_session_memory_disabled(monkeypatch, tmp_path, go_replay_baseline_binary):
+    await _check_child_memory(monkeypatch, tmp_path, go_replay_baseline_binary, enabled=False)
 
-    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
-        captured.update(kwargs)
-        return AgentLoopResult(output="done", turns_used=1)
 
-    monkeypatch.setattr(fork_helper_module, "agent_loop", fake_agent_loop)
-
-    request = ForkRequest(
-        description="子任务",
-        prompt="处理日志",
-        skill_id=None,
-        context=ToolCallContext(
-            session_id=session_id,
-            loop_name="root",
-            cwd=str(session_manager.user_workspace(session_id)),
-            mode="executing",
-            max_turns=7,
-        ),
-        tool_registry=_ToolRegistryStub(),
-        max_turns=7,
-    )
-
-    result = await fork_helper_module.spawn_fork_agent(
-        request=request,
-        session_manager=session_manager,
-        skill_registry=type(
-            "SkillRegistryStub", (), {"get_body": staticmethod(lambda skill_id: "")}
-        )(),
-        solution_registry=SolutionRegistry.scan_builtin(),
-        prompt_builder=PromptBuilder(),
-        llm=object(),
-        event_handler=None,
-        memory_store=memory_store,
-    )
-
-    assert result.output == "done"
-    assert "报销单先看发票抬头" not in captured["system_prompt"]
-    assert "报销单先看发票抬头" not in captured["history"][0]["content"]
+async def _check_child_memory(monkeypatch, tmp_path, binary, *, enabled):
+    manager = _manager(tmp_path)
+    manager.index.update_memory_enabled("session-1", enabled)
+    memory = MemoryStore(tmp_path / "memory.db")
+    memory.add(type="feedback", content="报销单先看发票抬头", source_session="past-session", user_id="user-1")
+    engine = make_context_engine(tmp_path, manager)
+    engine._memory_store = memory
+    result = await run_go_context_turn(engine, binary, "session-1", "处理日志", "done", monkeypatch, child=True)
+    messages = result["child_messages"]
+    assert "报销单先看发票抬头" not in messages[0]["content"]
+    text = "\n".join(str(message.get("content") or "") for message in messages[1:])
+    if enabled:
+        assert "报销单先看发票抬头" in text
+        assert text.index("报销单先看发票抬头") < text.index("# 你的任务")
+        assert any(record["kind"] == "context" and record.get("loop_name", "").startswith("agent:")
+                   and record.get("data", {}).get("contribution_name") == "memory" for record in result["records"])
+    else:
+        assert "报销单先看发票抬头" not in text

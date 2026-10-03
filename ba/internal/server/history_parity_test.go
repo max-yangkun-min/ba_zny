@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"io"
@@ -41,6 +42,33 @@ func TestHistoryMessagesFixtureEndpoint(t *testing.T) {
 // that Go took over from Python (#2865).
 func TestHistoryTurnsFixtureEndpoint(t *testing.T) {
 	runHistoryFixtureEndpoint(t, "/turns")
+}
+
+func TestHistoryTurnCommandsFixtureEndpoint(t *testing.T) {
+	runHistoryFixtureEndpoint(t, "/turn-commands")
+}
+
+// The upload parity test passes real subscription requests to the same Go
+// endpoint used by Python's public Socket.IO adapter. No projection is mocked.
+func TestRunnerLogFixtureEndpoint(t *testing.T) {
+	workspace := os.Getenv("BLADE_HISTORY_PARITY_WORKSPACE")
+	output := os.Getenv("BLADE_HISTORY_PARITY_OUTPUT")
+	body := os.Getenv("BLADE_HISTORY_PARITY_LOG_REQUEST")
+	if workspace == "" || output == "" || body == "" {
+		t.Skip("enabled by the cross-language upload parity test")
+	}
+	operation := os.Getenv("BLADE_HISTORY_PARITY_LOG_OPERATION")
+	mux := http.NewServeMux()
+	RegisterRunnerLogHandlers(mux, workspace)
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, httptest.NewRequest(http.MethodPost,
+		"/api/internal/runner/"+operation, bytes.NewBufferString(body)))
+	if response.Code != http.StatusOK {
+		t.Fatalf("log endpoint status=%d body=%s", response.Code, response.Body.String())
+	}
+	if err := os.WriteFile(output, response.Body.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func runHistoryFixtureEndpoint(t *testing.T, endpoint string) {
@@ -116,6 +144,8 @@ func runHistoryFixtureEndpoint(t *testing.T, endpoint string) {
 	recorder := httptest.NewRecorder()
 	if endpoint == "/messages" {
 		handler.MessagesHandler().ServeHTTP(recorder, request)
+	} else if endpoint == "/turn-commands" {
+		handler.TurnCommandsHandler().ServeHTTP(recorder, request)
 	} else {
 		handler.TurnsHandler().ServeHTTP(recorder, request)
 	}

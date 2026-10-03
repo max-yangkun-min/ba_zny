@@ -12,7 +12,10 @@ from blade_agent.host.sessions import (
 
 
 def test_new_session_writes_version_1(tmp_path: Path) -> None:
+    from tests._helpers.history import bind_offline_history
+
     manager = SessionManager(tmp_path / "workspace", default_model="demo-model")
+    bind_offline_history(manager)
 
     manager.create_session("session-1", "intent")
 
@@ -72,5 +75,4 @@ def test_too_new_version_raises(tmp_path: Path) -> None:
 
     with pytest.raises(WorkspaceVersionTooNewError, match="newer than supported"):
         manager.assert_modern_layout("session-1")
-
 

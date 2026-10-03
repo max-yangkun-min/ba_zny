@@ -34,7 +34,7 @@ from blade_agent.host.agent_board import (
     observe_port_owners,
 )
 from blade_agent.host._engine_helpers import short_session_id
-from blade_agent.host.sessions import SessionStatus, TemplateId, is_daemon_backed
+from blade_agent.host.sessions import TemplateId, is_daemon_backed
 from blade_agent.host.sessions.compaction import CompactionSkipped
 from blade_agent.host.sessions.chat_groups import validate_group_session
 from blade_agent.host.sessions.history import FILE_REF_PREFIX
@@ -84,7 +84,6 @@ from blade_agent.server.internal_http import (
 )
 from blade_agent.server.bridge import (
     broadcast_user_session_created,
-    create_socket_bridge,
 )
 from blade_agent.server.deps import (
     get_current_auth,
@@ -760,7 +759,7 @@ def list_console_users(
 
 
 @router.get("/console")
-def list_console_sessions(
+async def list_console_sessions(
     run_state: str | None = Query(None),
     target_user_id: str | None = Query(None),
     q: str | None = Query(None),
@@ -768,7 +767,18 @@ def list_console_sessions(
     offset: int = Query(0, ge=0),
     auth: AuthenticatedUser = Depends(get_current_auth),
 ) -> dict[str, Any]:
-    """Return the compact, REST-only view used by the lightweight console."""
+    live_session_ids = await get_engine().running_chat_session_ids()
+    return await asyncio.to_thread(
+        _list_console_sessions, run_state, target_user_id, q, limit, offset,
+        auth, live_session_ids,
+    )
+
+
+def _list_console_sessions(
+    run_state: str | None, target_user_id: str | None, q: str | None,
+    limit: int, offset: int, auth: AuthenticatedUser, live_session_ids: set[str],
+) -> dict[str, Any]:
+    """Read database/filesystem projections without blocking the event loop."""
     requested_state = (
         run_state.strip().lower() or None if isinstance(run_state, str) else None
     )
@@ -805,7 +815,6 @@ def list_console_sessions(
         elif search_query in auth.username.lower():
             matching_owner_ids.add(auth.user_id)
 
-    live_session_ids = engine.running_chat_session_ids()
     query_kwargs = {
         "user_id": scope_user_id,
         "q": search_query,
@@ -1499,7 +1508,7 @@ async def resume_session_rest(
     if session.user_id != auth.user_id and not _console_is_admin(auth):
         raise HTTPException(403, "Access denied")
     background = get_background_sessions().get(session_id)
-    if engine.has_running_chat(session_id) or (
+    if await engine.has_running_chat(session_id) or (
         background is not None and not background.done()
     ):
         raise HTTPException(409, "会话正在运行")
@@ -1548,49 +1557,30 @@ async def resume_session_rest(
         )
         return {"status": "resumed", "source": "board_task"}
 
-    sio = get_socketio_server()
-    bridge = create_socket_bridge(sio, engine, session_id)
     token = await _registry_token(auth)
+    ready = asyncio.get_running_loop().create_future()
 
-    async def _run(capacity_release) -> None:
+    class AdmissionObserver:
+        def on_event(self, event: Any) -> None:
+            if event.type == "chat:start" and not ready.done():
+                ready.set_result(None)
+
+    async def _run() -> None:
         try:
-            await engine._chat(
-                session_id,
-                recovery_message,
-                _operation_reserved=True,
-                _capacity_release=capacity_release,
-                event_handler=bridge,
+            result = await engine._chat(
+                session_id, recovery_message, event_handler=AdmissionObserver(),
                 registry_token=token,
             )
-            pending_title = engine.take_pending_session_title(session_id)
-            pending_memory = engine.take_pending_memory_extraction(session_id)
-            new_intent = await engine.finalize_pending_session_title(
-                session_id, pending_title
-            )
-            if isinstance(new_intent, str) and new_intent.strip():
-                from blade_agent.server.socketio_chat_handlers import (
-                    _broadcast_session_intent_updated,
-                )
-
-                await _broadcast_session_intent_updated(
-                    sio, engine, session_id, new_intent
-                )
-            await engine.finalize_pending_memory_extraction(session_id, pending_memory)
-        except asyncio.CancelledError:
-            engine.stop(session_id)
-            raise
+            if not ready.done():
+                ready.set_exception(RuntimeError(getattr(result, "error", None) or "助手没有接受恢复请求"))
         finally:
-            await engine.release_session_runtime_after_chat(session_id)
-            get_background_sessions().pop(session_id, None)
-
-    ready = asyncio.get_running_loop().create_future()
+            # Only this observation belongs to the HTTP worker.
+            if get_background_sessions().get(session_id) is asyncio.current_task():
+                get_background_sessions().pop(session_id, None)
 
     async def _run_reserved() -> None:
         try:
-            with engine._chat_operation(session_id):
-                async with engine._chat_capacity(session_id) as capacity_release:
-                    ready.set_result(None)
-                    await _run(capacity_release)
+            await _run()
         except Exception as exc:
             if not ready.done():
                 ready.set_exception(exc)
@@ -1636,16 +1626,6 @@ async def stop_session_rest(
         session_id,
         sio=get_socketio_server(),
     )
-    # A DB running row without a live task is a stale run. Converge it while
-    # keeping the endpoint idempotent for already terminal sessions.
-    if result.get("status") in {"idle", "done"} and session.status in {
-        SessionStatus.CREATED,
-        SessionStatus.RUNNING,
-    }:
-        engine.session_manager.index.update_status(
-            session_id, SessionStatus.INTERRUPTED
-        )
-        return {"status": "not_running"}
     return result
 
 
@@ -2291,7 +2271,7 @@ async def update_session(
             raise HTTPException(409, "共享分组仅支持沙盒会话")
         if (
             current.status.value == "running"
-            or session_id in engine.running_chat_session_ids()
+            or await engine.has_running_chat(session_id)
         ):
             raise HTTPException(409, "请等待当前对话运行结束后再移动分组")
         await engine.ensure_user_home_async(user_id)

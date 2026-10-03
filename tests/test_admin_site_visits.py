@@ -19,6 +19,9 @@ from blade_agent.server.site_visits_config import (
 )
 
 
+pytestmark = pytest.mark.usefixtures("offline_app_runtime")
+
+
 def _make_client(tmp_path) -> TestClient:
     workspace = tmp_path / "workspace"
     skills = tmp_path / "skills"

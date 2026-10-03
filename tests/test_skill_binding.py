@@ -326,6 +326,8 @@ def _build_engine(tmp_path: Path):
         EngineConfig(model="test-model"),
         llm_client=_StubLLM(),
     )
+    from tests._helpers.history import bind_offline_history
+    bind_offline_history(engine.session_manager)
     return engine
 
 
@@ -346,6 +348,7 @@ def _engine_skill_service(engine) -> SkillUseService:
     return service
 
 
+@pytest.mark.usefixtures("offline_model_metadata")
 @pytest.mark.asyncio
 async def test_engine_binds_skill_on_first_use_skill(tmp_path: Path) -> None:
     engine = _build_engine(tmp_path)
@@ -358,6 +361,7 @@ async def test_engine_binds_skill_on_first_use_skill(tmp_path: Path) -> None:
     assert info.intent == "demo/skill"
 
 
+@pytest.mark.usefixtures("offline_model_metadata")
 @pytest.mark.asyncio
 async def test_engine_emits_session_updated_on_first_binding(
     tmp_path: Path,
@@ -382,6 +386,7 @@ async def test_engine_emits_session_updated_on_first_binding(
     assert payload["intent"] == "demo/skill"
 
 
+@pytest.mark.usefixtures("offline_model_metadata")
 @pytest.mark.asyncio
 async def test_engine_does_not_emit_session_updated_on_non_binding_call(
     tmp_path: Path,
@@ -405,6 +410,7 @@ async def test_engine_does_not_emit_session_updated_on_non_binding_call(
     assert total_count == 1, "session:updated 只应在首次成功绑定时 emit 一次"
 
 
+@pytest.mark.usefixtures("offline_model_metadata")
 @pytest.mark.asyncio
 async def test_engine_second_skill_use_does_not_overwrite_binding(
     tmp_path: Path,
@@ -423,6 +429,7 @@ async def test_engine_second_skill_use_does_not_overwrite_binding(
     assert info.intent == "demo/skill"
 
 
+@pytest.mark.usefixtures("offline_model_metadata")
 @pytest.mark.asyncio
 async def test_engine_search_skills_does_not_bind(tmp_path: Path) -> None:
     engine = _build_engine(tmp_path)
@@ -434,6 +441,7 @@ async def test_engine_search_skills_does_not_bind(tmp_path: Path) -> None:
     assert info.bound_skill_id is None
 
 
+@pytest.mark.usefixtures("offline_model_metadata")
 @pytest.mark.asyncio
 async def test_engine_does_not_bind_for_general_chat_solution(
     tmp_path: Path,

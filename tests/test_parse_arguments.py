@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from blade_agent.core.runtime import loop as loop_module
+from blade_agent.core.runtime import tool_arguments as loop_module
 from blade_agent.core.runtime.types import ToolResult
 
 

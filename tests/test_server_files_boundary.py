@@ -12,6 +12,9 @@ from blade_agent.server.routes._session_file_helpers import _resolve_sandbox_pat
 from auth_test_utils import get_current_auth_harness
 
 
+pytestmark = pytest.mark.usefixtures("offline_app_runtime")
+
+
 def _auth(user_id: str = "u1") -> dict[str, str]:
     _ensure_user(user_id)
     token = get_current_auth_harness().issue_token(

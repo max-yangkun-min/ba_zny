@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import mimetypes
 import os
@@ -462,8 +461,6 @@ class BladeAgentClient:
                 timeout=opts.timeout_secs,
             )
         except TimeoutError as exc:
-            with contextlib.suppress(Exception):
-                await self.stop(session_id)
             raise TimeoutError(f"run timed out after {opts.timeout_secs:g}s") from exc
 
     async def collect_trace(self, run: RunResult) -> RunTrace:
@@ -515,8 +512,8 @@ class BladeAgentClient:
     def subscribe(self, session_id: str) -> EventSubscription:
         return self._socket.subscribe(session_id)
 
-    async def stop(self, session_id: str) -> dict[str, Any]:
-        return await self._socket.stop(session_id)
+    async def stop(self, session_id: str, *, chat_run_id: str | None = None) -> dict[str, Any]:
+        return await self._socket.stop(session_id, chat_run_id=chat_run_id)
 
 
 def _encode_ls_path(dir_path: str) -> str:

@@ -22,7 +22,10 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-type summaryModel struct{ calls int }
+type summaryModel struct {
+	calls   int
+	request llm.Request
+}
 
 type failingSummaryModel struct{}
 
@@ -38,7 +41,8 @@ func (m *blockingSummaryModel) Complete(ctx context.Context, _ llm.Request, _ fu
 	return llm.Message{}, ctx.Err()
 }
 
-func (m *summaryModel) Complete(context.Context, llm.Request, func(llm.DeltaEvent)) (llm.Message, error) {
+func (m *summaryModel) Complete(_ context.Context, request llm.Request, _ func(llm.DeltaEvent)) (llm.Message, error) {
+	m.request = request
 	m.calls++
 	return llm.Message{Role: "assistant", Content: "## 用户目标\n继续完成任务"}, nil
 }
@@ -72,10 +76,13 @@ func TestCompactionKeepsLatestUserTurnAndPersistsRange(t *testing.T) {
 		t.Fatal(err)
 	}
 	model := &summaryModel{}
-	spec := serverapi.RunSpec{CompactionRatio: 0.5, Provider: serverapi.Provider{Model: "test", ContextWindow: 64}}
+	spec := serverapi.RunSpec{CompactionRatio: 0.5, Provider: serverapi.Provider{Model: "test", ContextWindow: 64, RequestTimeoutSeconds: 42, VerifyTLS: new(bool), SupportsStreamUsage: true}}
 	tip, err := Run(ctx, workspace, "s1", parent, "auto", spec, serverapi.Credential{}, model, w, runner.Redis{})
 	if err != nil || tip == "" || model.calls != 1 {
 		t.Fatalf("compaction tip=%q calls=%d err=%v", tip, model.calls, err)
+	}
+	if model.request.RequestTimeout != 42*time.Second || model.request.VerifyTLS == nil || *model.request.VerifyTLS || !model.request.StreamUsage {
+		t.Fatalf("compaction lost provider policy: %+v", model.request)
 	}
 	if err := w.Close(); err != nil {
 		t.Fatal(err)

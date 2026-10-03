@@ -465,6 +465,8 @@ def test_persistent_user_home_reuses_container_across_session_background_dirs(
         user_home_host_path=user_home,
     )
     monkeypatch.setattr(mount_validation_module, "current_container_id", lambda: None)
+    first._docker_client = _FakeClient()
+    second._docker_client = _FakeClient()
 
     first_sources = expected_persistent_mount_sources(
         first, "default", docker_module.SandboxCreateError
@@ -655,6 +657,8 @@ def _expected_temp_root_mount(workspace_source: Path) -> dict[str, dict[str, str
 def _persistent_mounts_for_provider(
     provider: DockerSandboxProvider,
 ) -> list[dict[str, object]]:
+    # This fixture owns synthetic containers and an explicitly empty session set.
+    provider._history_paths_for_user = lambda _user: []
     sources = expected_persistent_mount_sources(
         provider, "default", docker_module.SandboxCreateError
     )
@@ -2410,6 +2414,7 @@ async def test_ensure_persistent_container_recreates_stale_worktree_mounts(
         user_id="user-1",
     )
     monkeypatch.setattr(provider, "_resolve_blade_cli_binary", lambda: blade_binary)
+    provider._history_paths_for_user = lambda _user: []
     fake_client = _FakeClient()
     stale_container = _FakeContainer()
     stale_container.status = "exited"
@@ -2479,6 +2484,7 @@ async def test_ensure_persistent_container_defers_running_legacy_skills_migratio
         provider, "_resolve_blade_cli_binary", lambda: blade_binary
     )
     fake_client = _FakeClient()
+    provider._docker_client = fake_client
     running_container = _FakeContainer()
     running_container.status = "running"
     running_container.attrs["Mounts"] = [
@@ -2522,6 +2528,7 @@ async def test_ensure_persistent_container_does_not_remove_running_unsafe_mount_
     blade_binary.write_bytes(b"#!/bin/sh\necho blade\n")
     monkeypatch.setattr(provider, "_resolve_blade_cli_binary", lambda: blade_binary)
     fake_client = _FakeClient()
+    provider._docker_client = fake_client
     running_container = _FakeContainer()
     running_container.status = "running"
     running_container.attrs["Mounts"] = [
@@ -2563,6 +2570,7 @@ async def test_ensure_persistent_container_preserves_stopped_user_home_drift(
         user_home_host_path=user_home,
     )
     fake_client = _FakeClient()
+    provider._docker_client = fake_client
     stale_container = _FakeContainer()
     stale_container.status = "exited"
     stale_container.labels = {

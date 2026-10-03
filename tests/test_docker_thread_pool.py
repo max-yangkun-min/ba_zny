@@ -90,6 +90,10 @@ _NON_DOCKER_TARGETS = {
     "resolver": "support",
     # 新建持久容器前按用户重新预留端口块：数据库查询，不是 Docker 调用。
     "self._port_bindings_resolver": "support",
+    # Runner token derivation reads the service key; user guards enumerate DB
+    # sessions and flock their host sidecars. Neither is a Docker operation.
+    "self._daemon_token_resolver": "support",
+    "acquire": "support",
     # 删除容器后释放端口块：数据库写入。
     "release_port_block": "support",
     # 用户级端口生命周期文件锁：宿主文件 flock，非阻塞短轮询。
@@ -112,6 +116,8 @@ _NON_DOCKER_TARGETS = {
     # 构造/取回进程级 Docker 客户端：首次会向 daemon 发一次版本协商请求，本身
     # 就是一次 Docker 往返，归 Docker 池。
     "get_process_docker_client": "docker",
+    "self._get_client": "docker",
+    "self._validate_temporary_container": "docker",  # inspects server mounts to resolve bind sources
     "read_persistent_container_version": "docker",  # inspects the user's container
     "resolve_newest_local_sandbox_image": "docker",
     "self._cache_image_digest": "docker",

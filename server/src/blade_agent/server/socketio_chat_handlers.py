@@ -13,6 +13,8 @@ import socketio
 from pydantic import ValidationError
 
 from blade_agent.core.events import Event
+from blade_agent.host.runner_port import RunTicket
+from blade_agent.server.runner_business import settle_owned_run
 from blade_agent.host.sessions import LegacySessionLayoutError, ModeId, SessionStatus, is_daemon_backed
 from blade_agent.host.orchestrator.whatif_rerun import WhatIfRerunService
 from blade_agent.server._socketio_chat_timing import (
@@ -52,6 +54,7 @@ from blade_agent.server.routes.app_cli import (
 from blade_agent.host.knowledge_base import build_clear_selection
 from blade_agent.server.knowledge_context import build_knowledge_note
 from blade_agent.server.session_message_queue import (
+    QueuedMessage,
     active_chat_run_id,
     clear_active_chat_run,
     new_chat_run_id,
@@ -303,6 +306,7 @@ async def _run_native_chat(
     display_message: Any = None,
     context_note: str | None = None,
     client_request_id: str | None = None,
+    chat_run_id: str | None = None,
 ) -> None:
     raw_message, _ = _extract_text_from_message(message)
     display_raw, _ = _extract_text_from_message(display_message if display_message is not None else message)
@@ -313,7 +317,7 @@ async def _run_native_chat(
     }, timeout=35)
     if not opened.get("ok"):
         raise RuntimeError("会话执行环境正在关闭或已变化")
-    run_id = f"native:{int(time.time() * 1000)}"
+    run_id = chat_run_id or f"native:{int(time.time() * 1000)}"
     bridge.on_event(Event(
         type="chat:start",
         session_id=session_id,
@@ -332,7 +336,7 @@ async def _run_native_chat(
             **askuser_answer,
             "answer": display_raw,
         }
-        answer_entry_id = history.append({
+        answer_entry_id = await asyncio.to_thread(history.append, {
             "kind": "ask_user_answer",
             "loop_name": "root",
             "data": answer_data,
@@ -350,7 +354,7 @@ async def _run_native_chat(
             },
         ))
     else:
-        user_entry_id = history.append({
+        user_entry_id = await asyncio.to_thread(history.append, {
             "kind": "message",
             "loop_name": "root",
             "message": {"role": "user", "content": display_raw},
@@ -401,7 +405,7 @@ async def _run_native_chat(
     content_items = native_content_items(session_id)
     thinking = native_thinking(session_id)
 
-    def _persist_native_answer(marker: str | None = None) -> None:
+    async def _persist_native_answer(marker: str | None = None) -> None:
         """把这一轮已经流式发出的内容写进历史。
 
         缓冲区在上面就被取走了，下一轮 prepare_native_turn 还会清空它。任何
@@ -416,15 +420,15 @@ async def _run_native_chat(
             thinking=thinking,
             marker=marker,
         )
-        history.append(entry)
+        await asyncio.to_thread(history.append, entry)
 
     if status == "paused":
-        _persist_native_answer()
+        await _persist_native_answer()
         engine.session_manager.index.update_status(session_id, SessionStatus.WAITING_FOR_INPUT)
         return
     if status != "completed":
         final_status = "interrupted" if status == "interrupted" else "failed"
-        _persist_native_answer("_interrupted" if final_status == "interrupted" else "_error")
+        await _persist_native_answer("_interrupted" if final_status == "interrupted" else "_error")
         engine.session_manager.index.update_status(
             session_id,
             SessionStatus.INTERRUPTED if final_status == "interrupted" else SessionStatus.FAILED,
@@ -435,7 +439,7 @@ async def _run_native_chat(
             payload={"status": final_status, "chat_run_id": run_id},
         ))
         return
-    _persist_native_answer()
+    await _persist_native_answer()
     engine.session_manager.index.update_status(session_id, SessionStatus.COMPLETED)
     bridge.on_event(Event(
         type="chat:end",
@@ -460,6 +464,7 @@ def _queued_message_text(
     app_context: Any,
     output_schema: Any,
     topic_asset_refs: list[dict[str, str]] | None = None,
+    topic_asset_refs_declared: bool = False,
 ) -> str | None:
     """运行中提交时这条消息能否改成排队，返回可入队的正文，不能则返回 None。
 
@@ -478,7 +483,7 @@ def _queued_message_text(
         return None
     if askuser_answer or whatif or replay_decision or runtime_env or app_context:
         return None
-    if output_schema or kb_ids or kb_selection_declared or topic_asset_refs:
+    if output_schema or kb_ids or kb_selection_declared or topic_asset_refs or topic_asset_refs_declared:
         return None
     if not isinstance(message, str) or not message.strip():
         return None
@@ -494,11 +499,16 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
     """
 
     @sio.on("chat:send")  # type: ignore[misc]
-    async def chat_send(sid: str | None, data: dict[str, Any]) -> dict[str, Any] | None:
+    async def chat_send(
+        sid: str | None, data: dict[str, Any], *, queued_item: QueuedMessage | None = None,
+    ) -> dict[str, Any] | None:
         # ``sid is None`` 表示这一轮由服务端发起（会话消息队列在当前任务结束后
         # 接续下一条等待消息）：没有连接可鉴权、可回执，鉴权在入队时已经做过。
         server_initiated = sid is None
-        queue_item_id = data.get("queue_item_id") if server_initiated else None
+        # The queue passes its immutable claim in a Python-only keyword. JSON
+        # fields and connected clients can never grant claim ownership.
+        queued_item = queued_item if server_initiated else None
+        queue_item_id = queued_item.id if queued_item is not None else None
         started = time.monotonic()
         setup_timing: dict[str, float] = {}
         raw_session_id = data.get("session_id") if isinstance(data, dict) else None
@@ -531,9 +541,15 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
         if payload is None:
             return
         kb_selection_declared = "kb_ids" in payload.model_fields_set
+        topic_asset_refs_declared = "topic_asset_refs" in payload.model_fields_set
         data = payload.model_dump(mode="python", exclude_none=True)
         session_id = data.get("session_id", "")
         message = data.get("message", "")
+        if queued_item is not None and (
+            queued_item.session_id != session_id or queued_item.content != message
+            or queued_item.status != "claimed" or not queued_item.execution_id
+        ):
+            raise ValueError("invalid queue claim")
         client_request_id = data.get("client_request_id")
         askuser_answer = data.get("askuser_answer")
         mode = data.get("mode")  # optional: "planning" | "executing"
@@ -745,9 +761,8 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
             )
             _untrack_pending_chat_send(session_id, request_task)
             return {"status": "error", "message": "Session not found"}
-        runtime_index = getattr(engine, "_session_runtime_index", None)
-        runtime_binding = (
-            runtime_index.get(session_id) if runtime_index is not None else None
+        runtime_binding = await asyncio.to_thread(
+            get_session_runtime_index().get, session_id,
         )
         uses_sandbox = runtime_binding is None or not is_daemon_backed(runtime_binding.runtime_type)
         if uses_sandbox:
@@ -803,7 +818,6 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                 if model_override is not None:
                     should_update_model = model_override != session_model
 
-        current_mode = await asyncio.to_thread(engine.get_mode, session_id)
         has_resume_payload = isinstance(askuser_answer, dict) and bool(askuser_answer)
         raw_user_text, _ = _extract_text_from_message(message)
 
@@ -891,6 +905,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     replay_decision=replay_decision,
                     kb_ids=kb_ids,
                     topic_asset_refs=topic_asset_refs,
+                    topic_asset_refs_declared=topic_asset_refs_declared,
                     kb_selection_declared=kb_selection_declared,
                     runtime_env=runtime_env,
                     app_context=app_context,
@@ -899,7 +914,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                 if queue_when_running
                 else None
             )
-            if bg_active or queue_service.is_run_active(session_id):
+            if bg_active or await queue_service.is_run_active(session_id):
                 # 只有 chat:send 的运行收尾会推进队列（_handoff_to_queue）。
                 # active_chat_run_id 就是那份交接的凭据：看板引导/任务、扩展聊天、
                 # 恢复会话、GIS 这些生命周期也占会话、也可能登记 bg，但它们结束了
@@ -931,7 +946,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     _untrack_pending_chat_send(session_id, request_task)
                     return {
                         "status": "queued",
-                        "running": queue_service.is_run_active(session_id),
+                        "running": await queue_service.is_run_active(session_id),
                         **snapshot.to_payload(),
                     }
                 # 智能体在等回答时正文就是作答，不受暂停影响（设计里"提问回答除外"）；
@@ -967,38 +982,41 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                 _untrack_pending_chat_send(session_id, request_task)
                 return
 
-        # Set up event bridge for this session.
-        bridge = SocketBridge(
-            sio,
-            session_id,
-            session_shared=bool(session and session.shared),
-            solution_id=getattr(session, "solution_id", None),
-            template_id=getattr(session, "template_id", None),
-            display_name_resolver=engine.display_name_for_tool,
-            workspace_watchable_resolver=lambda _session_id: (
-                runtime_binding is None or not is_daemon_backed(runtime_binding.runtime_type)
-            ),
-            on_background_started=(
-                lambda task_id: (
-                    register_app_background(
-                        engine,
-                        session_id,
-                        task_id,
-                        context_snapshot_id=context_snapshot_id,
-                        cli_generation=app_cli_generation,
-                    )
-                    if context_snapshot_id is not None or app_cli_generation is not None
-                    else None
-                )
-            ),
-            on_background_completed=lambda task_ids: release_app_backgrounds(
-                engine,
+        # Native alone retains the server event bridge. Runner durable events
+        # have exactly one producer, the R5 log subscription.
+        bridge = None
+        if runtime_binding is not None and runtime_binding.runtime_type == "native":
+            bridge = SocketBridge(
+                sio,
                 session_id,
-                task_ids,
-            ),
-        )
-        _recent_raw_terminal_events.pop(session_id, None)
-        _active_socket_bridges[session_id] = bridge
+                session_shared=bool(session and session.shared),
+                solution_id=getattr(session, "solution_id", None),
+                template_id=getattr(session, "template_id", None),
+                display_name_resolver=engine.display_name_for_tool,
+                workspace_watchable_resolver=lambda _session_id: (
+                    runtime_binding is None or not is_daemon_backed(runtime_binding.runtime_type)
+                ),
+                on_background_started=(
+                    lambda task_id: (
+                        register_app_background(
+                            engine,
+                            session_id,
+                            task_id,
+                            context_snapshot_id=context_snapshot_id,
+                            cli_generation=app_cli_generation,
+                        )
+                        if context_snapshot_id is not None or app_cli_generation is not None
+                        else None
+                    )
+                ),
+                on_background_completed=lambda task_ids: release_app_backgrounds(
+                    engine,
+                    session_id,
+                    task_ids,
+                ),
+            )
+            _recent_raw_terminal_events.pop(session_id, None)
+            _active_socket_bridges[session_id] = bridge
 
         # 本次 chat:send 已通过所有入口校验（含 replay 不匹配门）、确认会启动 chat：
         # runtime_env 按本条消息为准——带了就覆盖，没带就清空。放在所有 early-return
@@ -1018,6 +1036,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
             session_id=session_id,
             source="sdk" if headless else "ui",
             setup_ms=(time.monotonic() - started) * 1000.0,
+            native=runtime_binding is not None and runtime_binding.runtime_type == "native",
         )
         if setup_timing:
             log_chat_send_setup_timing(
@@ -1036,31 +1055,27 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     room=shared_viewer_room(session_id),
                 )
 
-        async def _run(capacity_release) -> None:
+        # The ACK and all lifecycle events identify the same server-owned run.
+        queue_run_id = (queued_item.execution_id if queued_item is not None else None) or new_chat_run_id()
+
+        async def _run() -> None:
             pending_title: dict[str, Any] | None = None
             pending_memory: dict[str, Any] | None = None
             # 队列用这个标识把"立即补充"绑定到具体一轮，避免投递给旧运行的补充
             # 被后一轮误消费。必须在 engine._chat 之前登记，补充才能找到它。
-            queue_run_id = new_chat_run_id()
             register_active_chat_run(session_id, queue_run_id)
             run_terminal_status: str | None = None
+            legacy_finalization = False
+            observed_end = False
+            ticket = RunTicket(session_id, queue_run_id)
+            owner = f"headless:{queue_run_id}" if headless else None
             nonlocal message
             display_message = message
-            if not has_resume_payload:
-                asyncio.create_task(
-                    _finalize_early_session_title(
-                        sio,
-                        engine,
-                        session_id,
-                        display_message,
-                        source="sdk" if headless else "ui",
-                    ),
-                    name=f"early-title:{session_id}",
-                )
             whatif_tx = None
             run_prestep_timing: dict[str, float] = {}
             run_started = time.monotonic()
             explicit_terminal_payload: dict[str, Any] | None = None
+            queue_error: BaseException | None = None
             try:
                 runtime_binding = await asyncio.to_thread(
                     get_session_runtime_index().get_including_closed, session_id
@@ -1075,6 +1090,8 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     and runtime_binding.daemon_id
                     and runtime_binding.agent_runtime_id
                 ):
+                    legacy_finalization = True
+                    assert bridge is not None
                     # Native runtimes consume the session history directly; persist the
                     # same Context atom before dispatch so they receive the projected
                     # computer delta without mutating the user's message.
@@ -1084,7 +1101,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                         resolved = await asyncio.to_thread(resolver, session_id)
                         computer_context = resolved if isinstance(resolved, str) else None
                         if computer_context is not None and not computer_context.startswith("__"):
-                            (await asyncio.to_thread(engine.session_manager.history_store, session_id)).append({
+                            await asyncio.to_thread((await asyncio.to_thread(engine.session_manager.history_store, session_id)).append, {
                                 "kind": "context",
                                 "loop_name": "root",
                                 "source": {"kind": "runtime-context", "form": "diff", "key": "connected-computers"},
@@ -1106,6 +1123,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                         display_message=display_message,
                         context_note=(computer_context if isinstance(computer_context, str) and not computer_context.startswith("__") else None),
                         client_request_id=client_request_id if isinstance(client_request_id, str) else None,
+                        chat_run_id=queue_run_id,
                     )
                     return
                 if should_update_model and model_override is not None:
@@ -1197,20 +1215,8 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                         time.monotonic() - whatif_started
                     ) * 1000.0
 
-                if mode in {ModeId.PLANNING.value, ModeId.EXECUTING.value} and current_mode != mode:
-                    switch_mode_started = time.monotonic()
-                    await engine.switch_mode(session_id, ModeId(mode), event_handler=bridge)
-                    run_prestep_timing["switch_mode_ms"] = (
-                        time.monotonic() - switch_mode_started
-                    ) * 1000.0
-
-                if whatif_tx is not None:
-                    whatif_apply_started = time.monotonic()
-                    whatif_tx.apply()
-                    await _emit_workspace_files_changed()
-                    run_prestep_timing["whatif_apply_ms"] = (
-                        time.monotonic() - whatif_apply_started
-                    ) * 1000.0
+                # Mode/history/file transitions belong to the Go holder after
+                # real admission. Rejected submissions leave prior state intact.
 
                 replay_started = time.monotonic()
                 # 服务端发起的运行没有连接：replay 门是交互输入才会触发的检查。
@@ -1231,19 +1237,22 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                         )
                     else:
                         replay_state = await engine.run_replay_turn(
-                            session_id,
-                            message,
-                            event_handler=bridge,
+                            session_id, message, event_handler=None,
                         )
                         if replay_state is not None:
-                            pending_title = engine.take_pending_session_title(session_id)
-                            pending_memory = engine.take_pending_memory_extraction(session_id)
+                            observed_end = True
+                            run_terminal_status = "interrupted" if replay_state.get("_interrupted") else "completed"
                             return
                 run_prestep_timing["replay_gate_ms"] = (time.monotonic() - replay_started) * 1000.0
+                # A replay which exhausted its source or was explicitly exited
+                # now submits an ordinary runner request with its own stop path.
+                replay_task = asyncio.current_task()
+                if replay_task is not None:
+                    socketio_handlers._replay_chat_tasks.pop(replay_task, None)
 
                 chat_kwargs = {
                     "askuser_answer": askuser_answer if has_resume_payload else None,
-                    "event_handler": bridge,
+                    "event_handler": None,
                     "model_override": model_override,
                     "registry_token": socket_session.get("registry_token")
                     if socket_session
@@ -1253,6 +1262,10 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                 }
                 if isinstance(client_request_id, str):
                     chat_kwargs["client_request_id"] = client_request_id
+                if queue_item_id is not None:
+                    # Only the server's queue dispatcher can supply this ID.
+                    # Re-dispatch and late AppendInput must share one receipt.
+                    chat_kwargs["input_command_id"] = queue_item_id
                 runtime_notes: list[str] = []
                 if isinstance(app_cli_command, str):
                     runtime_notes.append(
@@ -1297,7 +1310,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                 )
                 if runtime_notes:
                     chat_kwargs["display_message"] = display_message
-                if topic_asset_refs:
+                if topic_asset_refs_declared:
                     chat_kwargs["topic_asset_refs"] = topic_asset_refs
                 if kb_ids:
                     # 显式选择是普通 once Context；搜索由模型通过 blade CLI 发起。
@@ -1336,36 +1349,43 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                         store.set(session_id, cleaned_runtime_env)
                     else:
                         store.clear(session_id)
+                if mode in {ModeId.PLANNING.value, ModeId.EXECUTING.value}:
+                    chat_kwargs["mode_override"] = mode
+                if whatif_prepare is not None:
+                    chat_kwargs["whatif"] = {
+                        "from_step": whatif_prepare["from_step"],
+                        "quotes": whatif_prepare["quotes"],
+                        "user_text": whatif_prepare["user_text"],
+                        "deprecate_entry_ids": whatif_prepare["deprecate_ids"],
+                    }
                 try:
-                    await engine._chat(
+                    result = await engine._chat(
                         session_id,
                         message,
-                        _operation_reserved=True,
-                        _capacity_release=capacity_release,
+                        run_owner=owner, run_id=ticket.run_id,
+                        runtime_env=cleaned_runtime_env or {},
                         **chat_kwargs,
                     )
                 finally:
                     if store is not None:
                         store.clear(session_id)
-                pending_title = engine.take_pending_session_title(session_id)
-                pending_memory = engine.take_pending_memory_extraction(session_id)
+                run_terminal_status = result.status
+                observed_end = True
             except asyncio.CancelledError:
-                engine.stop(session_id)
+                if not legacy_finalization:
+                    # Interactive observers only detach. Explicit headless
+                    # owners transfer their stop/settlement in finally.
+                    raise
+                await engine.stop(session_id)
+                assert bridge is not None
                 if not bridge.chat_ended:
-                    if whatif_tx is not None and whatif_tx.applied:
-                        try:
-                            rolled_back = whatif_tx.rollback()
-                        except Exception:
-                            log.exception("whatif rollback failed for session %s", session_id)
-                        else:
-                            if rolled_back:
-                                await _emit_workspace_files_changed()
                     engine.session_manager.index.update_status(
                         session_id, SessionStatus.INTERRUPTED
                     )
                     chat_end_payload = {
                         "session_id": session_id,
                         "status": "interrupted",
+                        "chat_run_id": queue_run_id,
                     }
                     explicit_terminal_payload = chat_end_payload
                     await schedule_search_index_rebuild_async(session_id)
@@ -1379,16 +1399,16 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                             room=shared_viewer_room(session_id),
                         )
                 raise
-            except LegacySessionLayoutError:
+            except LegacySessionLayoutError as e:
+                queue_error = e
                 log.warning("legacy session layout rejected for session %s", session_id)
-                if whatif_tx is not None and whatif_tx.applied:
-                    try:
-                        rolled_back = whatif_tx.rollback()
-                    except Exception:
-                        log.exception("whatif rollback failed for session %s", session_id)
-                    else:
-                        if rolled_back:
-                            await _emit_workspace_files_changed()
+                if not legacy_finalization:
+                    await _reply(sio, "system:error" if headless else "chat:error", {
+                        "message": "session uses a legacy layout and cannot be opened",
+                        "session_id": session_id, "code": "legacy_session_layout",
+                        "chat_run_id": queue_run_id,
+                    }, room=session_id)
+                    return
                 await _reply(sio,
                     "chat:error",
                     {
@@ -1398,7 +1418,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     },
                     room=session_id,
                 )
-                chat_end_payload = {"session_id": session_id, "status": "failed"}
+                chat_end_payload = {"session_id": session_id, "status": "failed", "chat_run_id": queue_run_id}
                 explicit_terminal_payload = chat_end_payload
                 await schedule_search_index_rebuild_async(session_id)
                 await _reply(sio, "chat:end", chat_end_payload, room=session_id)
@@ -1411,15 +1431,15 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                         room=shared_viewer_room(session_id),
                     )
             except Exception as e:
+                queue_error = e
                 log.exception("engine.chat failed for session %s", session_id)
-                if whatif_tx is not None and whatif_tx.applied:
-                    try:
-                        rolled_back = whatif_tx.rollback()
-                    except Exception:
-                        log.exception("whatif rollback failed for session %s", session_id)
-                    else:
-                        if rolled_back:
-                            await _emit_workspace_files_changed()
+                if not legacy_finalization:
+                    await _reply(sio, "system:error", {
+                        "message": _safe_error_message(e), "session_id": session_id,
+                        "chat_run_id": queue_run_id,
+                    }, room=session_id)
+                    return
+                assert bridge is not None
                 if bridge.chat_ended:
                     return
                 await _emit_chat_failure_turn(
@@ -1435,7 +1455,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     {"message": _safe_error_message(e), "session_id": session_id},
                     room=session_id,
                 )
-                chat_end_payload = {"session_id": session_id, "status": "failed"}
+                chat_end_payload = {"session_id": session_id, "status": "failed", "chat_run_id": queue_run_id}
                 explicit_terminal_payload = chat_end_payload
                 await schedule_search_index_rebuild_async(session_id)
                 await _reply(sio, "chat:end", chat_end_payload, room=session_id)
@@ -1449,64 +1469,53 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     )
             finally:
                 current_task = asyncio.current_task()
-                if current_task is not None:
-                    _finalizing_chat_tasks.add(current_task)
-                try:
-                    terminal_payload = bridge.last_chat_end_payload or explicit_terminal_payload
-                    run_terminal_status = _terminal_status(terminal_payload)
-                    if terminal_payload is not None:
-                        remember_raw_terminal_event(session_id, terminal_payload)
+
+                async def cleanup() -> None:
                     if _active_socket_bridges.get(session_id) is bridge:
                         _active_socket_bridges.pop(session_id, None)
-                    asyncio.create_task(
-                        _finalize_post_chat_followup(
-                            sio,
-                            engine,
-                            session_id,
-                            pending_title,
-                        ),
-                        name=f"post-chat-followup:{session_id}",
+                    if bg.get(session_id) is current_task:
+                        bg.pop(session_id, None)
+                    if observed_end:
+                        try:
+                            if isinstance(queue_item_id, str):
+                                await get_session_message_queue().finish_claim(session_id, queue_item_id)
+                        finally:
+                            await _handoff_to_queue(session_id, queue_run_id, run_terminal_status)
+                    else:
+                        clear_active_chat_run(session_id, queue_run_id)
+                        if queued_item is not None and queue_error is not None and not legacy_finalization:
+                            await get_session_message_queue().recover_claim(queued_item, queue_error)
+
+                if owner is not None and not legacy_finalization:
+                    # The managed owner survives caller cancellation and only
+                    # releases local/queue state after durable terminal proof.
+                    await settle_owned_run(
+                        engine, ticket, owner, lambda conn, owner, ticket: None,
+                        after_settle=cleanup,
                     )
-                finally:
+                else:
                     try:
-                        try:
-                            await engine.finalize_pending_memory_extraction(
-                                session_id, pending_memory
-                            )
-                        except Exception:
-                            log.exception("memory extraction failed for session %s", session_id)
-                    finally:
-                        try:
+                        if legacy_finalization:
+                            assert bridge is not None
+                            terminal_payload = bridge.last_chat_end_payload or explicit_terminal_payload
+                            run_terminal_status = _terminal_status(terminal_payload)
+                            observed_end = terminal_payload is not None
+                            if terminal_payload is not None:
+                                remember_raw_terminal_event(session_id, terminal_payload)
+                            await _finalize_post_chat_followup(sio, engine, session_id, pending_title)
+                            await engine.finalize_pending_memory_extraction(session_id, pending_memory)
                             if hasattr(engine, "release_session_runtime_after_chat"):
                                 await engine.release_session_runtime_after_chat(session_id)
-                        except Exception:
-                            log.exception(
-                                "session runtime release failed for session %s",
-                                session_id,
-                            )
-                        finally:
-                            if current_task is not None:
-                                _finalizing_chat_tasks.discard(current_task)
-                            if bg.get(session_id) is current_task:
-                                bg.pop(session_id, None)
-                            # 会话此刻已经空闲：按本轮终态决定接续下一条等待消息，
-                            # 还是暂停队列。放在这里（而不是 chat:end 之后）是为了让
-                            # "停止已经线性化"与"下一条启动"有确定的先后顺序。
-                            try:
-                                if isinstance(queue_item_id, str):
-                                    await get_session_message_queue().finish_claim(session_id, queue_item_id)
-                            finally:
-                                await _handoff_to_queue(session_id, queue_run_id, run_terminal_status)
+                    finally:
+                        await cleanup()
         reservation_ready: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         run_allowed = asyncio.Event()
 
         async def _run_reserved() -> None:
             try:
-                with engine._chat_operation(session_id):
-                    async with engine._chat_capacity(session_id) as capacity_release:
-                        reservation_ready.set_result(None)
-                        await run_allowed.wait()
-                        await _run(capacity_release)
+                reservation_ready.set_result(None)
+                await run_allowed.wait()
+                await _run()
             except (RuntimeError, ValueError) as exc:
                 if not reservation_ready.done():
                     reservation_ready.set_exception(exc)
@@ -1515,6 +1524,15 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
 
         task = asyncio.create_task(_run_reserved())
         bg[session_id] = task
+
+        def _release_replay_task(done_task: asyncio.Task[None]) -> None:
+            socketio_handlers._replay_chat_tasks.pop(done_task, None)
+            if bg.get(session_id) is done_task:
+                bg.pop(session_id, None)
+
+        if replay_state.get("status") == "replay" and replay_decision != "continue_replay":
+            socketio_handlers._replay_chat_tasks[task] = (queue_run_id, client_request_id)
+            task.add_done_callback(_release_replay_task)
 
         def _settle_reservation_if_task_stops(done_task: asyncio.Task[None]) -> None:
             if reservation_ready.done():
@@ -1557,6 +1575,6 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
             return {"status": "error", "message": message, "code": 409}
         run_allowed.set()
         _untrack_pending_chat_send(session_id, request_task)
-        return {"status": "accepted"}
+        return {"status": "accepted", "chat_run_id": queue_run_id}
 
     return chat_send

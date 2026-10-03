@@ -8,6 +8,7 @@ import blade_agent.host._engine_helpers as engine_helpers
 from blade_agent.host import Engine, EngineConfig
 from blade_agent.host.sessions import TemplateId
 from tests._helpers import make_skill_disk_path
+from tests._helpers.history import bind_offline_history
 
 
 def _write_skill_doc(
@@ -32,7 +33,7 @@ def _make_engine(
     *,
     source_paths: list[Path] | tuple[Path, ...],
 ) -> Engine:
-    return Engine(
+    engine = Engine(
         skill_source_paths=source_paths,
         workspace_path=tmp_path / "workspace",
         config=EngineConfig(
@@ -42,8 +43,11 @@ def _make_engine(
         ),
         download_cache_path=source_paths[0] if source_paths else None,
     )
+    bind_offline_history(engine.session_manager)
+    return engine
 
 
+@pytest.mark.usefixtures("offline_model_metadata")
 def test_resync_session_skills_happy_path_refreshes_latest_source(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -75,6 +79,7 @@ def test_resync_session_skills_happy_path_refreshes_latest_source(
     assert (target_skill / "notes.txt").read_text(encoding="utf-8") == "fresh"
 
 
+@pytest.mark.usefixtures("offline_model_metadata")
 def test_resync_session_skills_refreshes_general_chat_sources(tmp_path: Path) -> None:
     source_root = tmp_path / "skills"
     skill_dir = _write_skill_doc(
@@ -100,6 +105,7 @@ def test_resync_session_skills_refreshes_general_chat_sources(tmp_path: Path) ->
     assert "新版说明" in (target_skill / "SKILL.md").read_text(encoding="utf-8")
 
 
+@pytest.mark.usefixtures("offline_model_metadata")
 def test_resync_session_skills_preserves_non_manifest_directories(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -137,6 +143,7 @@ def test_resync_session_skills_preserves_non_manifest_directories(
     ).read_text(encoding="utf-8")
 
 
+@pytest.mark.usefixtures("offline_model_metadata")
 def test_resync_session_skills_keeps_old_state_when_copy_fails(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -176,6 +183,7 @@ def test_resync_session_skills_keeps_old_state_when_copy_fails(
     assert not skill_root.with_name(f"{skill_root.name}.old").exists()
 
 
+@pytest.mark.usefixtures("offline_model_metadata")
 def test_resync_session_skills_returns_noop_when_no_source_paths(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

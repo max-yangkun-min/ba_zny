@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import sqlalchemy as sa
+from unittest.mock import AsyncMock, Mock
 
 from blade_agent.host.agent_board import store as agent_board_store_module
 from blade_agent.host.agent_board.models import (
@@ -15,9 +18,50 @@ from blade_agent.host.agent_board.models import (
 from blade_agent.host.agent_board.store import AgentBoardStore
 from blade_agent.host.agent_board.task_workspace import TaskWorkspace
 from blade_agent.host.sessions import SessionStatus
+from blade_agent.host.runner_port import RunTicket
 from blade_agent.server import socketio_daemon
 from blade_agent.server.routes import _agent_board_task_runs as task_run_routes
 from blade_agent.server.routes._agent_board_runtime_binding import ProjectRuntime
+
+
+def _business_runner(store):
+    engine = store._sessionmaker.kw["bind"]
+    with engine.begin() as conn:
+        conn.execute(sa.text("CREATE TABLE IF NOT EXISTS session_run_waiters(session_id TEXT,run_id TEXT,owner TEXT,state TEXT DEFAULT 'waiting',PRIMARY KEY(session_id,run_id))"))
+    return SimpleNamespace(
+        db=engine, stop=AsyncMock(),
+        history_path=lambda sid: Path(engine.url.database).parent / f"{sid}.jsonl",
+    )
+
+
+def _register_waiter(runner, run, run_id="owned-run"):
+    ticket = RunTicket(run.session_id, run_id)
+    with runner.db.begin() as conn:
+        conn.execute(sa.text(
+            "INSERT INTO session_run_waiters VALUES(:sid,:rid,:owner,'waiting')"
+        ), {"sid": ticket.session_id, "rid": ticket.run_id, "owner": f"board:{run.id}"})
+    return ticket
+
+
+def _append_terminal(runner, ticket, status="interrupted"):
+    with runner.history_path(ticket.session_id).open("a") as stream:
+        stream.write(json.dumps({
+            "kind": "run_end", "run_id": ticket.run_id,
+            "status": status, "finish_reason": "stop",
+        }) + "\n")
+
+
+async def _eventually(predicate):
+    async with asyncio.timeout(3):
+        while not predicate():
+            await asyncio.sleep(0.01)
+
+
+@pytest.fixture(autouse=True)
+def isolated_notifications(monkeypatch):
+    monkeypatch.setattr(task_run_routes, "emit_board_task_changed", AsyncMock())
+    monkeypatch.setattr(task_run_routes, "notify_origin_session", AsyncMock())
+    monkeypatch.setattr(task_run_routes, "sync_task_runtime_events", lambda task: None)
 
 
 async def _runtime_value(runtime: ProjectRuntime) -> ProjectRuntime:
@@ -356,6 +400,7 @@ async def test_session_bound_stop_settles_without_local_background(
     assert task is not None
 
     class FakeEngine:
+        runner = _business_runner(store)
         session_manager = SimpleNamespace(
             index=SimpleNamespace(get=lambda _session_id: None)
         )
@@ -448,6 +493,7 @@ async def test_success_cleans_workspace_before_publishing_review(
     store, project_id, task_id = _task_store(tmp_path)
     run = store.create_task_run(task_id, project_id)
     assert run is not None
+    store.claim_task_run(run.id)
     events: list[str] = []
     workspace = TaskWorkspace(
         mode="shared_workspace",
@@ -457,20 +503,23 @@ async def test_success_cleans_workspace_before_publishing_review(
     )
 
     class FakeEngine:
+        runner = _business_runner(store)
         @staticmethod
         async def stop_all_background_tasks(_session_id: str) -> None:
             events.append("stop-background")
 
-    async def fake_settle(*_args: object, **_kwargs: object) -> bool:
+    async def publish(*_args: object, **_kwargs: object) -> None:
         events.append("publish-review")
-        return True
 
     monkeypatch.setattr(
         task_run_routes,
         "cleanup_task_workspace",
         lambda *_args, **_kwargs: events.append("cleanup-workspace"),
     )
-    monkeypatch.setattr(task_run_routes, "_settle_run", fake_settle)
+    monkeypatch.setattr(task_run_routes, "get_agent_board_store", lambda: store)
+    monkeypatch.setattr(task_run_routes, "get_engine", FakeEngine)
+    monkeypatch.setattr(task_run_routes, "get_background_sessions", lambda: {})
+    monkeypatch.setattr(task_run_routes, "emit_board_task_changed", publish)
 
     await task_run_routes._settle_successful_run(
         run,
@@ -509,20 +558,23 @@ async def test_elite_design_success_keeps_its_workspace(
     )
 
     class FakeEngine:
+        runner = _business_runner(store)
         @staticmethod
         async def stop_all_background_tasks(_session_id: str) -> None:
             events.append("stop-background")
 
-    async def fake_settle(*_args: object, **_kwargs: object) -> bool:
+    async def publish(*_args: object, **_kwargs: object) -> None:
         events.append("publish-review")
-        return True
 
     monkeypatch.setattr(
         task_run_routes,
         "cleanup_task_workspace",
         lambda *_args, **_kwargs: events.append("cleanup-workspace"),
     )
-    monkeypatch.setattr(task_run_routes, "_settle_run", fake_settle)
+    monkeypatch.setattr(task_run_routes, "get_agent_board_store", lambda: store)
+    monkeypatch.setattr(task_run_routes, "get_engine", FakeEngine)
+    monkeypatch.setattr(task_run_routes, "get_background_sessions", lambda: {})
+    monkeypatch.setattr(task_run_routes, "emit_board_task_changed", publish)
 
     await task_run_routes._settle_successful_run(
         run,
@@ -577,7 +629,7 @@ def _fake_run(solution_id: str) -> AgentBoardTaskRun:
 @pytest.mark.parametrize(
     ("session_status", "expected_run_state"),
     [
-        (SessionStatus.COMPLETED, AgentBoardTaskRunState.SUCCEEDED),
+        (SessionStatus.COMPLETED, AgentBoardTaskRunState.FAILED),
         (SessionStatus.FAILED, AgentBoardTaskRunState.FAILED),
     ],
 )
@@ -607,6 +659,7 @@ async def test_recovery_settles_terminal_session_without_repeating_chat(
     resumed: list[int] = []
 
     class FakeEngine:
+        runner = _business_runner(store)
         session_manager = SimpleNamespace(
             index=SimpleNamespace(
                 get=lambda _session_id: SimpleNamespace(status=session_status),
@@ -716,6 +769,8 @@ async def test_recovery_isolates_unavailable_project_runtime(
     resumed: list[int] = []
 
     class FakeEngine:
+        runner = _business_runner(store)
+        stop_all_background_tasks = AsyncMock()
         session_manager = SimpleNamespace(
             index=SimpleNamespace(
                 get=lambda _session_id: SimpleNamespace(
@@ -765,9 +820,10 @@ async def test_recovery_isolates_unavailable_project_runtime(
 
     result = await task_run_routes.recover_task_runs()
 
-    assert result["deferred"] == 1
-    assert result["resumed"] == 1
-    assert resumed == [second_project.id]
+    assert result["deferred"] == 0
+    assert result["resumed"] == 0
+    assert result["reconciled"] == 2
+    assert resumed == []
 
 
 @pytest.mark.asyncio
@@ -912,6 +968,7 @@ async def test_each_execution_generation_gets_a_fresh_session(
             return None
 
     class FakeEngine:
+        runner = _business_runner(store)
         session_manager = FakeSessionManager()
 
         @staticmethod
@@ -1027,24 +1084,23 @@ async def test_shared_workspace_runs_can_overlap(
     events: list[str] = []
 
     class FakeEngine:
+        runner = _business_runner(store)
         @staticmethod
         def rebind_session_workspace(_session_id: str) -> None:
             return None
-
-        @staticmethod
-        def _chat_capacity(_session_id):
-            from contextlib import nullcontext
-            from blade_agent.host.sessions.activity_lease import SessionCapacityError
-            if capacity_exhausted:
-                raise SessionCapacityError(1)
-            return nullcontext(async_no_op)
 
         @staticmethod
         async def _chat(
             session_id: str, *_args: object, **_kwargs: object
         ) -> SimpleNamespace:
             nonlocal active, max_active
+            if capacity_exhausted:
+                from blade_agent.host.sessions.activity_lease import SessionCapacityError
+                raise SessionCapacityError(1)
             assert _kwargs["start_reason"] == "background"
+            assert _kwargs["run_owner"].startswith("board:")
+            assert _kwargs["run_id"]
+            assert _kwargs["event_handler"] is None
             active += 1
             events.append(f"chat:{session_id}")
             max_active = max(max_active, active)
@@ -1076,16 +1132,6 @@ async def test_shared_workspace_runs_can_overlap(
 
     monkeypatch.setattr(task_run_routes, "get_agent_board_store", lambda: store)
     monkeypatch.setattr(task_run_routes, "get_engine", lambda: FakeEngine)
-    monkeypatch.setattr(
-        task_run_routes,
-        "get_socketio_server",
-        lambda: SimpleNamespace(emit=async_no_op),
-    )
-    monkeypatch.setattr(
-        task_run_routes,
-        "create_socket_bridge",
-        lambda _sio, _engine, _session_id: SimpleNamespace(chat_ended=True),
-    )
     background_sessions: dict[str, asyncio.Task] = {}
     monkeypatch.setattr(
         task_run_routes,
@@ -1095,8 +1141,10 @@ async def test_shared_workspace_runs_can_overlap(
     monkeypatch.setattr(
         task_run_routes, "_load_run_workspace", fake_load_run_workspace
     )
-    monkeypatch.setattr(task_run_routes, "_settle_run", async_no_op)
-    monkeypatch.setattr(task_run_routes, "_settle_successful_run", async_no_op)
+    async def enrich(workspace, **kwargs):
+        return workspace
+
+    monkeypatch.setattr(task_run_routes, "enrich_task_handoff", enrich)
 
     runs = []
     for index, current_task_id in enumerate([task_id, second_task.id]):
@@ -1120,11 +1168,374 @@ async def test_shared_workspace_runs_can_overlap(
     await asyncio.wait_for(asyncio.gather(*background_sessions.values()), timeout=5)
 
     if capacity_exhausted:
-        assert events == []
+        # Runner admission now owns capacity; business preparation can precede
+        # rejection, but every rejected run is failed and cleaned up.
+        assert events.count("prepare") == 2
+        assert not any(event.startswith("chat:") for event in events)
         assert max_active == 0
-        assert all(store.get_task_run(run.id).state != AgentBoardTaskRunState.RUNNING for run in runs)
+        assert all(store.get_task_run(run.id).state == AgentBoardTaskRunState.FAILED for run in runs)
         return
     assert max_active == 2
     for index in range(2):
         session_id = f"parallel-session-{index}"
         assert events.index(f"chat:{session_id}") < events.index(f"bg_stop:{session_id}")
+
+
+@pytest.mark.asyncio
+async def test_starting_business_row_without_waiter_is_failed_not_requeued(tmp_path, monkeypatch):
+    store, project_id, task_id = _task_store(tmp_path)
+    run = store.create_task_run(task_id, project_id)
+    store.claim_task_run(run.id)
+    engine = SimpleNamespace(runner=_business_runner(store))
+    monkeypatch.setattr(task_run_routes, "get_engine", lambda: engine)
+    monkeypatch.setattr(task_run_routes, "get_agent_board_store", lambda: store)
+    monkeypatch.setattr(task_run_routes, "get_background_sessions", lambda: {})
+    monkeypatch.setattr(task_run_routes, "_cleanup_orphan_workspaces", AsyncMock(return_value=0))
+    monkeypatch.setattr(task_run_routes, "_task_run_owned_by_current_service", lambda run: True)
+    restart = AsyncMock()
+    monkeypatch.setattr(task_run_routes, "_start_run_background", restart)
+    result = await task_run_routes.recover_task_runs()
+    assert result["reconciled"] == 1
+    assert result["scheduled"] == result["resumed"] == 0
+    assert store.get_task_run(run.id).state == AgentBoardTaskRunState.FAILED
+    restart.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_settled_cleanup_without_session_keeps_notifications(tmp_path, monkeypatch):
+    store, project_id, task_id = _task_store(tmp_path)
+    run = store.create_task_run(task_id, project_id)
+    assert run is not None
+    store.claim_task_run(run.id)
+    store.finish_task_run(run.id, state=AgentBoardTaskRunState.FAILED)
+    engine = SimpleNamespace(stop_all_background_tasks=AsyncMock())
+    background = Mock(wraps={})
+    monkeypatch.setattr(task_run_routes, "get_engine", lambda: engine)
+    monkeypatch.setattr(task_run_routes, "get_agent_board_store", lambda: store)
+    monkeypatch.setattr(task_run_routes, "get_background_sessions", lambda: background)
+
+    complete = task_run_routes.board_run_after_settle(
+        run.id, ticket=RunTicket("", "never-submitted"),
+    )
+    await complete()
+
+    background.get.assert_called_once_with("")
+    background.pop.assert_not_called()
+    engine.stop_all_background_tasks.assert_not_awaited()
+    task_run_routes.emit_board_task_changed.assert_awaited_once()
+    task_run_routes.notify_origin_session.assert_awaited_once()
+
+
+def _owned_board(tmp_path, monkeypatch):
+    from blade_agent.server.runner_lifecycle import get_owned_run_settlements
+
+    store, project_id, task_id = _task_store(tmp_path)
+    run = store.create_task_run(task_id, project_id)
+    store.claim_task_run(run.id)
+    run = store.bind_task_run_session(run.id, session_id="owned-session")
+    store.mark_task_run_running(run.id)
+    runner = _business_runner(store)
+    manager = get_owned_run_settlements(runner)
+    manager.grace_seconds = 0.02
+    manager.retry_seconds = 0.01
+    engine = SimpleNamespace(
+        runner=runner, stop_all_background_tasks=AsyncMock(),
+        rebind_session_workspace=lambda sid: None,
+        session_manager=SimpleNamespace(index=SimpleNamespace(
+            get=lambda sid: SimpleNamespace(status=SessionStatus.COMPLETED),
+        )),
+    )
+    background = {}
+    monkeypatch.setattr(task_run_routes, "get_agent_board_store", lambda: store)
+    monkeypatch.setattr(task_run_routes, "get_engine", lambda: engine)
+    monkeypatch.setattr(task_run_routes, "get_background_sessions", lambda: background)
+    monkeypatch.setattr(task_run_routes, "get_session_message_queue", lambda: SimpleNamespace(pause_if_active=AsyncMock()))
+    monkeypatch.setattr(task_run_routes, "_task_run_owned_by_current_service", lambda run: True)
+    monkeypatch.setattr(task_run_routes, "_cleanup_orphan_workspaces", AsyncMock(return_value=0))
+    return SimpleNamespace(
+        store=store, run=run, task=store.get_task(task_id, project_id),
+        engine=engine, runner=runner, manager=manager, background=background,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("explicit_stop", [False, True])
+async def test_board_owner_waits_for_terminal_before_cleanup_or_event(tmp_path, monkeypatch, explicit_stop):
+    owned = _owned_board(tmp_path, monkeypatch)
+    started = asyncio.Event()
+    tickets = []
+
+    async def chat(sid, message, **kwargs):
+        tickets.append(_register_waiter(owned.runner, owned.run, kwargs["run_id"]))
+        started.set()
+        await asyncio.Event().wait()
+
+    owned.engine._chat = chat
+    monkeypatch.setattr(task_run_routes, "_load_run_workspace", AsyncMock(return_value=TaskWorkspace(
+        "shared_workspace", "/root/task-runs", "non_git", "/root/task-runs",
+    )))
+    await task_run_routes._start_run_background(
+        task=owned.task, run=owned.run,
+        runtime=ProjectRuntime(runtime_type="local", home_path=str(tmp_path), host_home=tmp_path),
+        initialize_solution=False,
+    )
+    background = owned.background[owned.run.session_id]
+    await started.wait()
+    task_run_routes.emit_board_task_changed.reset_mock()
+    if explicit_stop:
+        await task_run_routes.stop_task_run(owned.task, requester_session_id="origin-session")
+    else:
+        background.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await background
+    ticket = tickets[0]
+    expected_pending = AgentBoardTaskRunState.STOPPING if explicit_stop else AgentBoardTaskRunState.RUNNING
+    assert owned.store.get_task_run(owned.run.id).state == expected_pending
+    owned.engine.stop_all_background_tasks.assert_not_awaited()
+    task_run_routes.emit_board_task_changed.assert_not_awaited()
+    task_run_routes.notify_origin_session.assert_not_awaited()
+    assert owned.background[owned.run.session_id] is background
+    with owned.runner.db.connect() as conn:
+        assert conn.execute(sa.text("SELECT state FROM session_run_waiters")).scalar_one() == "waiting"
+    assert owned.runner.stop.await_count >= 1
+    # Another run's terminal record is not evidence for this run.
+    _append_terminal(owned.runner, RunTicket(ticket.session_id, "other-run"))
+    await asyncio.sleep(0.03)
+    assert owned.store.get_task_run(owned.run.id).state == expected_pending
+    _append_terminal(owned.runner, ticket)
+    await _eventually(lambda: not owned.manager.tasks)
+    expected_final = AgentBoardTaskRunState.STOPPED if explicit_stop else AgentBoardTaskRunState.FAILED
+    assert owned.store.get_task_run(owned.run.id).state == expected_final
+    owned.engine.stop_all_background_tasks.assert_awaited_once_with(owned.run.session_id)
+    task_run_routes.emit_board_task_changed.assert_awaited_once()
+    task_run_routes.notify_origin_session.assert_awaited_once()
+    assert owned.run.session_id not in owned.background
+    events = owned.store.list_task_events(owned.run.project_id, owned.run.task_id)
+    assert len([event for event in events if event.kind in {"stopped", "run_failed"}]) == 1
+    # A second settlement loses the existing business transition and has no cleanup.
+    await task_run_routes._settle_run(owned.run, expected_final, description="duplicate", ticket=ticket)
+    owned.engine.stop_all_background_tasks.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_container_stop_keeps_pending_runner_workspace_unsafe(tmp_path, monkeypatch):
+    owned = _owned_board(tmp_path, monkeypatch)
+    ticket = _register_waiter(owned.runner, owned.run)
+    assert await task_run_routes.stop_container_board_work(owned.run.project_id, "origin-session") == (0, 1)
+    assert owned.store.get_task_run(owned.run.id).state == AgentBoardTaskRunState.STOPPING
+    owned.engine.stop_all_background_tasks.assert_not_awaited()
+    _append_terminal(owned.runner, ticket)
+    await _eventually(lambda: not owned.manager.tasks)
+    assert owned.store.get_task_run(owned.run.id).state == AgentBoardTaskRunState.STOPPED
+    owned.engine.stop_all_background_tasks.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("marker_state", ["waiting", "interrupted"])
+async def test_board_startup_defers_registered_waiter_despite_completed_projection(tmp_path, monkeypatch, marker_state):
+    owned = _owned_board(tmp_path, monkeypatch)
+    ticket = _register_waiter(owned.runner, owned.run)
+    with owned.runner.db.begin() as conn:
+        conn.execute(sa.text("UPDATE session_run_waiters SET state=:state"), {"state": marker_state})
+    _append_terminal(owned.runner, ticket, status="completed")
+    result = await task_run_routes.recover_task_runs()
+    assert result["deferred"] == 1
+    assert result["reconciled"] == result["resumed"] == 0
+    assert owned.store.get_task_run(owned.run.id).state == AgentBoardTaskRunState.RUNNING
+    assert owned.manager.tasks == {}
+    owned.engine.stop_all_background_tasks.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_board_success_defers_workspace_teardown_and_deduplicates_notifications(tmp_path, monkeypatch):
+    owned = _owned_board(tmp_path, monkeypatch)
+    ticket = _register_waiter(owned.runner, owned.run)
+    workspace = TaskWorkspace("git_worktree", "/root/worktree", "", "/root/task-runs")
+    cleanup = Mock()
+    monkeypatch.setattr(task_run_routes, "cleanup_task_workspace", cleanup)
+    result = await task_run_routes._settle_successful_run(
+        owned.run, workspace=workspace,
+        runtime=ProjectRuntime(runtime_type="local", home_path=str(tmp_path), host_home=tmp_path),
+        engine=owned.engine, ticket=ticket,
+    )
+    assert result is False
+    assert owned.store.get_task_run(owned.run.id).state == AgentBoardTaskRunState.RUNNING
+    owned.engine.stop_all_background_tasks.assert_not_awaited()
+    cleanup.assert_not_called()
+    task_run_routes.notify_origin_session.assert_not_awaited()
+    _append_terminal(owned.runner, ticket, status="completed")
+    await _eventually(lambda: not owned.manager.tasks)
+    assert owned.store.get_task_run(owned.run.id).state == AgentBoardTaskRunState.SUCCEEDED
+    owned.engine.stop_all_background_tasks.assert_awaited_once()
+    cleanup.assert_called_once()
+    task_run_routes.emit_board_task_changed.assert_awaited_once()
+    task_run_routes.notify_origin_session.assert_awaited_once()
+    assert not await task_run_routes._settle_successful_run(
+        owned.run, workspace=workspace,
+        runtime=ProjectRuntime(runtime_type="local", home_path=str(tmp_path), host_home=tmp_path),
+        engine=owned.engine, ticket=ticket,
+    )
+    cleanup.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_explicit_stop_cannot_bypass_startup_interrupted_waiter(tmp_path, monkeypatch):
+    owned = _owned_board(tmp_path, monkeypatch)
+    _register_waiter(owned.runner, owned.run)
+    with owned.runner.db.begin() as conn:
+        conn.execute(sa.text("UPDATE session_run_waiters SET state='interrupted'"))
+    await task_run_routes.stop_task_run(owned.task, requester_session_id="origin-session")
+    assert owned.store.get_task_run(owned.run.id).state == AgentBoardTaskRunState.STOPPING
+    owned.engine.stop_all_background_tasks.assert_not_awaited()
+    task_run_routes.emit_board_task_changed.assert_not_awaited()
+    assert owned.manager.tasks == {}
+
+
+def _crashed_settled_board(tmp_path, monkeypatch, state=AgentBoardTaskRunState.SUCCEEDED):
+    owned = _owned_board(tmp_path, monkeypatch)
+    ticket = _register_waiter(owned.runner, owned.run)
+    root = tmp_path / ".blade" / "worktrees" / "crashed-task"
+    root.mkdir(parents=True)
+    (root / "result.txt").write_text("finished work")
+    workspace = TaskWorkspace(
+        "git_worktree", str(root), "", "/root/task-runs", worktree_root=str(root),
+    )
+    owned.store.update_task_run_workspace(owned.run.id, execution_json=workspace.to_json())
+    if state == AgentBoardTaskRunState.STOPPED:
+        owned.store.fence_task_run_stop(owned.run.id)
+    with owned.runner.db.begin() as conn:
+        task_run_routes.settle_board_run(conn, owned.run.id, state=state, description="committed before crash")
+        conn.execute(sa.text("UPDATE session_run_waiters SET state='settled'"))
+    _append_terminal(owned.runner, ticket, "completed")
+    monkeypatch.setattr(task_run_routes, "project_runtime", AsyncMock(return_value=ProjectRuntime(
+        runtime_type="local", home_path=str(tmp_path), host_home=tmp_path,
+    )))
+    owned.ticket, owned.root = ticket, root
+    return owned
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", [
+    AgentBoardTaskRunState.SUCCEEDED, AgentBoardTaskRunState.FAILED, AgentBoardTaskRunState.STOPPED,
+])
+async def test_startup_retries_settled_cleanup_without_replaying_notifications(tmp_path, monkeypatch, state):
+    from blade_agent.host.sessions.image_migration import try_history_guard
+
+    owned = _crashed_settled_board(tmp_path, monkeypatch, state)
+
+    async def stop(sid):
+        assert sid == owned.run.session_id
+        with try_history_guard(owned.runner.history_path(sid)) as available:
+            assert not available
+
+    owned.engine.stop_all_background_tasks.side_effect = stop
+    result = await task_run_routes.recover_task_runs()
+    assert result["cleaned"] == 1
+    assert result["resumed"] == result["reconciled"] == 0
+    assert owned.root.exists() is (state != AgentBoardTaskRunState.SUCCEEDED)
+    owned.engine.stop_all_background_tasks.assert_awaited_once()
+    task_run_routes.emit_board_task_changed.assert_not_awaited()
+    task_run_routes.notify_origin_session.assert_not_awaited()
+    # Recovery is idempotent and never deletes partial work after failure/stop.
+    await task_run_routes.recover_task_runs()
+    assert owned.root.exists() is (state != AgentBoardTaskRunState.SUCCEEDED)
+    assert len(owned.store.list_task_events(owned.run.project_id, owned.run.task_id)) == 1
+
+
+@pytest.mark.asyncio
+async def test_startup_cleanup_skips_busy_writer_then_retries(tmp_path, monkeypatch):
+    from blade_agent.host.sessions.image_migration import try_history_guard
+
+    owned = _crashed_settled_board(tmp_path, monkeypatch)
+    with try_history_guard(owned.runner.history_path(owned.run.session_id)) as acquired:
+        assert acquired
+        result = await task_run_routes.recover_task_runs()
+    assert result["cleaned"] == 0
+    assert owned.root.exists()
+    owned.engine.stop_all_background_tasks.assert_not_awaited()
+    result = await task_run_routes.recover_task_runs()
+    assert result["cleaned"] == 1
+    assert not owned.root.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("newer_work", ["session", "generation"])
+async def test_old_cleanup_preserves_newer_work(tmp_path, monkeypatch, newer_work):
+    owned = _crashed_settled_board(tmp_path, monkeypatch)
+    if newer_work == "session":
+        _append_terminal(owned.runner, RunTicket(owned.run.session_id, "newer-session-turn"), "completed")
+    else:
+        assert owned.store.create_task_run(owned.run.task_id, owned.run.project_id, reuse_execution=True)
+    callback = task_run_routes.board_run_after_settle(owned.run.id, ticket=owned.ticket)
+    await callback()
+    assert await task_run_routes._cleanup_settled_task_runs(None) == 0
+    owned.engine.stop_all_background_tasks.assert_not_awaited()
+    assert owned.root.exists()
+    task_run_routes.emit_board_task_changed.assert_not_awaited()
+    task_run_routes.notify_origin_session.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_container_and_startup_skip_pending_post_commit_cleanup(tmp_path, monkeypatch):
+    owned = _owned_board(tmp_path, monkeypatch)
+    ticket = _register_waiter(owned.runner, owned.run)
+    _append_terminal(owned.runner, ticket)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def stop(sid):
+        entered.set()
+        await release.wait()
+
+    owned.engine.stop_all_background_tasks.side_effect = stop
+    await task_run_routes.stop_task_run(owned.task, requester_session_id="origin-session")
+    await entered.wait()
+    assert owned.store.get_task_run(owned.run.id).state == AgentBoardTaskRunState.STOPPED
+    assert await task_run_routes.stop_container_board_work(owned.run.project_id, "origin-session") == (0, 1)
+    assert await task_run_routes._cleanup_settled_task_runs(None) == 0
+    owned.engine.stop_all_background_tasks.assert_awaited_once()
+    release.set()
+    await _eventually(lambda: not owned.manager.tasks)
+    assert await task_run_routes.stop_container_board_work(owned.run.project_id, "origin-session") == (0, 0)
+
+
+@pytest.mark.asyncio
+async def test_board_cleanup_keeps_writer_guard_until_cancelled_io_finishes(tmp_path, monkeypatch):
+    import threading
+    from blade_agent.host.sessions.image_migration import try_history_guard
+
+    owned = _crashed_settled_board(tmp_path, monkeypatch)
+    entered, release = threading.Event(), threading.Event()
+
+    def blocking_cleanup():
+        entered.set()
+        assert release.wait(3)
+
+    async def cleanup():
+        await asyncio.to_thread(blocking_cleanup)
+
+    task = asyncio.create_task(task_run_routes._guarded_board_cleanup(owned.run, owned.ticket, cleanup))
+    try:
+        assert await asyncio.to_thread(entered.wait, 3)
+        task.cancel()
+        await asyncio.sleep(0.02)
+        assert not task.done()
+        with try_history_guard(owned.runner.history_path(owned.run.session_id)) as available:
+            assert not available
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    with try_history_guard(owned.runner.history_path(owned.run.session_id)) as available:
+        assert available
+
+
+@pytest.mark.asyncio
+async def test_startup_cleans_definite_non_delivery_without_terminal_record(tmp_path, monkeypatch):
+    owned = _crashed_settled_board(tmp_path, monkeypatch, AgentBoardTaskRunState.FAILED)
+    owned.runner.history_path(owned.run.session_id).unlink()
+    result = await task_run_routes.recover_task_runs()
+    assert result["cleaned"] == 1
+    owned.engine.stop_all_background_tasks.assert_awaited_once_with(owned.run.session_id)
+    assert owned.root.exists()
+    task_run_routes.emit_board_task_changed.assert_not_awaited()
+    task_run_routes.notify_origin_session.assert_not_awaited()

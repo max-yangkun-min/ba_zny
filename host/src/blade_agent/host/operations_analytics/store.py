@@ -139,6 +139,21 @@ class OperationsAnalyticsStore:
         self.db_path = Path(db_path)
         self._sessionmaker = db.get_sessionmaker(self.db_path)
         self.lease_seconds = lease_seconds
+        self._runner_waiters_present = False
+
+    def _waiter_backed(self, session):
+        # Runner schema can be prepared after this store is constructed. Cache
+        # only its presence; standalone store users need no runner table. This
+        # check is not on the heartbeat path.
+        if not self._runner_waiters_present:
+            self._runner_waiters_present = sa.inspect(session.connection()).has_table("session_run_waiters")
+        if not self._runner_waiters_present:
+            return sa.false()
+        waiters = sa.table("session_run_waiters", sa.column("session_id"), sa.column("owner"))
+        return sa.exists(sa.select(1).where(
+            waiters.c.owner == sa.literal("analytics:") + OpsBatch.id,
+            waiters.c.session_id == sa.literal("ops-analytics-") + OpsBatch.id,
+        ))
 
     def acquire_batch(
         self, trigger_type: str, owner: str, *, now: datetime | None = None,
@@ -153,6 +168,10 @@ class OperationsAnalyticsStore:
             if active is not None:
                 expires = datetime.fromisoformat(str(active.lease_expires_at))
                 if expires > current:
+                    return None
+                if session.scalar(sa.select(self._waiter_backed(session)).where(OpsBatch.id == active.id)):
+                    # A timed-out lease does not prove the runner stopped. Keep
+                    # exclusivity until its terminal settlement clears the key.
                     return None
                 active.status = "interrupted"
                 active.finished_at = started
@@ -180,6 +199,7 @@ class OperationsAnalyticsStore:
         with self._sessionmaker() as session:
             updated = session.execute(sa.update(OpsBatch).where(
                 OpsBatch.id == batch_id, OpsBatch.owner == owner, OpsBatch.status == "running",
+                OpsBatch.lease_key == LEASE_KEY, OpsBatch.lease_expires_at > _iso(current),
             ).values(heartbeat_at=_iso(current), lease_expires_at=_iso(current + timedelta(seconds=self.lease_seconds))))
             session.commit()
             return updated.rowcount == 1
@@ -188,9 +208,21 @@ class OperationsAnalyticsStore:
         with self._sessionmaker() as session:
             updated = session.execute(sa.update(OpsBatch).where(
                 OpsBatch.id == batch_id, OpsBatch.owner == owner, OpsBatch.status == "running",
+                ~self._waiter_backed(session),
             ).values(status=status, error=error, finished_at=_iso(_now()), lease_key=None))
             session.commit()
             return updated.rowcount == 1
+
+    @staticmethod
+    def finish_batch_in_transaction(
+        conn: sa.Connection, batch_id: str, *, status: str,
+        error: str | None = None,
+    ) -> bool:
+        """Keep batch state and waiter state in one database transaction."""
+        result = conn.execute(sa.update(OpsBatch).where(
+            OpsBatch.id == batch_id, OpsBatch.status == "running",
+        ).values(status=status, error=error, finished_at=_iso(_now()), lease_key=None))
+        return result.rowcount == 1
 
     def set_session_count(self, batch_id: str, count: int) -> None:
         with self._sessionmaker() as session:
@@ -275,24 +307,32 @@ class OperationsAnalyticsStore:
             return len(rows)
 
     def recover_owner(self, owner: str, *, now: datetime | None = None) -> int:
-        """Mark only this instance's abandoned running batches interrupted."""
+        """Fence abandoned leases; only unsubmitted batches settle immediately."""
         with self._sessionmaker() as session:
+            waiter_backed = self._waiter_backed(session)
+            current = _iso(now or _now())
+            session.execute(sa.update(OpsBatch).where(
+                OpsBatch.owner == owner, OpsBatch.status == "running", waiter_backed,
+            ).values(lease_expires_at=current))
             result = session.execute(sa.update(OpsBatch).where(
-                OpsBatch.owner == owner, OpsBatch.status == "running"
-            ).values(status="interrupted", finished_at=_iso(now or _now()), error="服务重启恢复", lease_key=None))
+                OpsBatch.owner == owner, OpsBatch.status == "running", ~waiter_backed,
+            ).values(status="interrupted", finished_at=current, error="服务重启恢复", lease_key=None))
             session.commit()
             return int(result.rowcount or 0)
 
-    def ingest_yaml(self, batch_id: str, raw: str, *, source_path: Path | None = None) -> ParsedAnalysis:
+    def ingest_yaml(self, batch_id: str, raw: str, *, source_path: Path | None = None, connection: sa.Connection | None = None) -> ParsedAnalysis:
         parsed = parse_analysis_yaml(raw)
-        with self._sessionmaker() as session:
+        # An externally owned transaction is never committed or rolled back here.
+        session_scope = (sa.orm.Session(bind=connection, join_transaction_mode="rollback_only")
+                         if connection is not None else self._sessionmaker())
+        with session_scope as session:
             batch = session.get(OpsBatch, batch_id)
             if batch is None:
                 raise KeyError(batch_id)
             batch.result_yaml = raw  # retain even when parsing fails
             batch.parse_error = parsed.fatal_error or ("字段类型错误: " + ", ".join(parsed.errors) if parsed.errors else None)
             if parsed.fatal_error:
-                session.commit()
+                session.flush() if connection is not None else session.commit()
                 return parsed
             # A submitted file may be retried. Clear this batch's projection
             # first so the retry is idempotent (other batches remain intact).
@@ -336,7 +376,7 @@ class OperationsAnalyticsStore:
                 ids = item.get("影响会话", [])
                 if isinstance(ids, list):
                     session.add_all(OpsIssueSession(issue_id=issue.id, session_id=str(s)) for s in ids if s)
-            session.commit()
+            session.flush() if connection is not None else session.commit()
         return parsed
 
     @staticmethod

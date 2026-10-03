@@ -120,58 +120,17 @@ def test_parallel_capacity_is_atomic_and_scoped_to_user(user_db):
     assert stores[winner].acquire(("a", "b")[winner], now=now + timedelta(seconds=31), require_live_status=False, max_active_sessions=1)
 
 
+@pytest.mark.process
 @pytest.mark.asyncio
 @pytest.mark.parametrize("outcome", ["completed", "waiting_for_input", "cancelled", "failed"])
-async def test_chat_capacity_covers_preparation_and_releases_on_exit(tmp_path, outcome):
-    import asyncio
-    from contextlib import nullcontext
-    from types import SimpleNamespace
-    from blade_agent.host.fork_resume import ForkResumeMixin, _reserve_chat_operation
-    from blade_agent.host.sessions.activity_lease import SessionCapacityError
-    from blade_agent.server.auth import UserDB
-
-    user_db = UserDB(tmp_path / ".sessions.db")
-    _seed_session(user_db, "first", status="completed")
-    _seed_session(user_db, "second", status="waiting_for_input")
-
-    class Engine(ForkResumeMixin):
-        _session_manager = SimpleNamespace(workspace=tmp_path)
-        _session_capacity_reader = staticmethod(lambda: 1)
-        _chat_operation = staticmethod(lambda _: nullcontext())
-
-    started, finish = asyncio.Event(), asyncio.Event()
-
-    @_reserve_chat_operation
-    async def run(self, session_id):
-        started.set()
-        await finish.wait()
-        if outcome == "failed":
-            raise ValueError("failed")
-        with user_db._sessionmaker() as session:
-            session.get(SessionRow, session_id).status = outcome
-            session.commit()
-        return outcome
-
-    engine = Engine()
-    task = asyncio.create_task(run(engine, "first"))
-    await asyncio.wait_for(started.wait(), 2)
-    with pytest.raises(SessionCapacityError):
-        await run(engine, "second")
-    if outcome == "cancelled":
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-    else:
-        finish.set()
-        if outcome == "failed":
-            with pytest.raises(ValueError, match="failed"):
-                await task
-        else:
-            assert await task == outcome
-    with user_db._sessionmaker() as session:
-        assert session.get(SessionActivityLeaseRow, "first").status == "released"
-    async with engine._chat_capacity("second"):
-        pass
+async def test_chat_capacity_covers_preparation_and_releases_on_exit(outcome):
+    # Go now owns both the preparation lease and terminal release. Exercise
+    # actual Redis admission/sidecar lifetime instead of the removed decorator.
+    from tests._helpers.replay import run_go_context_test
+    await run_go_context_test(
+        f"^TestCapacityCoversPreparationAndReleasesOnEveryExit$/{outcome}$",
+        package="./internal/runner",
+    )
 
 
 @pytest.mark.asyncio

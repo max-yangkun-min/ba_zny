@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from blade_agent.core.events import Event
+from blade_agent.host.runner_port import RunDeliveryError, RunObservationError, RunRejectedError, RunTicket
 from blade_agent.host.sessions.chat_groups import ChatGroupStore
 from blade_agent.host.sessions.index import SessionIndex
 from blade_agent.host.sessions.topic_tasks import TopicTaskStore
@@ -15,7 +16,7 @@ from blade_agent.server.routes import sessions
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", [None, "create", "submit"])
+@pytest.mark.parametrize("failure", [None, "create", "submit", "rejected", "delivery", "observation"])
 async def test_bootstrap_admission_owner_message_and_cleanup(
     tmp_path, monkeypatch, failure
 ):
@@ -54,17 +55,15 @@ async def test_bootstrap_admission_owner_message_and_cleanup(
     async def token(auth):
         return None
 
-    class Bridge:
-        chat_ended = False
-
-        def on_event(self, event):
-            if event.type == "chat:end":
-                self.chat_ended = True
-
     async def chat(sid, message, **kwargs):
         calls.append((sid, message, kwargs["display_message"]))
         if failure == "submit":
             raise ValueError("submit failed")
+        if failure == "rejected":
+            raise RunRejectedError(RunTicket(sid, "declined-run"))
+        if failure in {"delivery", "observation"}:
+            error_type = RunDeliveryError if failure == "delivery" else RunObservationError
+            raise error_type(RunTicket(sid, "accepted-run"), OSError("transport failed"))
         assert tasks.get(group.id, task["id"], "a")["session_id"] == sid
         kwargs["event_handler"].on_event(Event(type="chat:start", session_id=sid))
 
@@ -88,12 +87,22 @@ async def test_bootstrap_admission_owner_message_and_cleanup(
         session_manager=SimpleNamespace(index=index),
     )
     monkeypatch.setattr(bootstrap, "get_engine", lambda: engine)
-    monkeypatch.setattr(bootstrap, "get_socketio_server", lambda: object())
     monkeypatch.setattr(bootstrap, "get_background_sessions", lambda: background)
-    monkeypatch.setattr(bootstrap, "create_socket_bridge", lambda *args: Bridge())
     monkeypatch.setattr(sessions, "create_session", create)
     monkeypatch.setattr(sessions, "_registry_token", token)
-    if failure:
+    if failure in {"delivery", "observation"}:
+        error_type = RunDeliveryError if failure == "delivery" else RunObservationError
+        with pytest.raises(error_type, match="暂时无法确认运行进度"):
+            await bootstrap.start_topic_task(task, auth, tasks)
+        assert index.get("private-session") is not None
+        assert tasks.get(group.id, task["id"], "a")["session_id"] == "private-session"
+        assert not finished.is_set()
+    elif failure == "rejected":
+        with pytest.raises(RunRejectedError) as rejected:
+            await bootstrap.start_topic_task(task, auth, tasks)
+        assert rejected.value.status_code == 409
+        assert index.get("private-session") is None
+    elif failure:
         with pytest.raises(ValueError, match="failed"):
             await bootstrap.start_topic_task(task, auth, tasks)
         assert index.get("private-session") is None

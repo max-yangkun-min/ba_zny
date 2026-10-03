@@ -45,6 +45,7 @@ func (s *Server) handleTCPConn(conn net.Conn, token string) {
 }
 
 func (s *Server) handleTCPConnWithWriteTimeout(conn net.Conn, token string, writeTimeout time.Duration) {
+	owner := &fileWriteOwner{}
 	scanner := bufio.NewScanner(conn)
 	scanner.Buffer(make([]byte, 4096), maxTCPRequestBytes)
 	var writeMu sync.Mutex
@@ -70,6 +71,7 @@ func (s *Server) handleTCPConnWithWriteTimeout(conn net.Conn, token string, writ
 			}
 			pendingMu.Unlock()
 			_ = conn.Close()
+			s.closeFileWriteOwner(owner)
 			for id, preparePending := range executions {
 				// Pending commands need a tombstone if they have not started yet;
 				// preparations already recorded by this connection can be removed.
@@ -194,7 +196,7 @@ func (s *Server) handleTCPConnWithWriteTimeout(conn net.Conn, token string, writ
 					}
 				}
 			default:
-				resp = s.dispatch(request{Method: req.Method, Params: req.Params})
+				resp = s.dispatch(request{Method: req.Method, Params: req.Params, writeOwner: owner})
 				if req.Method == "prepare_execution" && resp.OK {
 					var params cancelExecutionParams
 					if json.Unmarshal(req.Params, &params) == nil {

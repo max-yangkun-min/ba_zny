@@ -82,7 +82,7 @@ def test_tool_env_uses_decrypted_input_across_workers(monkeypatch):
 
 
 @pytest.mark.parametrize("explicit", [False, True], ids=["omitted", "empty"])
-def test_tool_env_omitted_reads_store_but_empty_does_not(monkeypatch, explicit):
+def test_runner_tool_env_omitted_and_empty_never_read_worker_store(monkeypatch, explicit):
     import asyncio
     from types import SimpleNamespace
 
@@ -102,4 +102,4 @@ def test_tool_env_omitted_reads_store_but_empty_does_not(monkeypatch, explicit):
     fields = {"runtime_env": {}} if explicit else {}
     lookup = internal_runner.ToolEnvLookup(session_id="s1", user_id="alice", **fields)
     env = asyncio.run(internal_runner.resolve_tool_env(lookup, engine=engine))["env"]
-    assert env.get("stored") == (None if explicit else "original-runtime")
+    assert "stored" not in env

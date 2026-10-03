@@ -1,6 +1,5 @@
 """Core runtime package."""
 
-from .loop import agent_loop
 from .types import (
     AgentLoopResult,
     BUILTIN_PROVIDERS,
@@ -19,5 +18,4 @@ __all__ = [
     "ToolCallContext",
     "ToolResult",
     "ToolSpec",
-    "agent_loop",
 ]

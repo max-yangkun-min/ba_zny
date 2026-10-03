@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from pydantic import ValidationError
 
 from blade_agent.host.orchestrator.headless_setup import build_headless_end_result
 from blade_agent.host.sessions.history import JsonlHistoryStore
@@ -25,6 +26,43 @@ def test_previous_query_input_sample() -> None:
     assert lookup.session_id == "s1"
     assert lookup.user_id == "alice"
     assert lookup.input.thinking_override is False
+
+
+def test_runner_input_cannot_supply_arbitrary_metric_source() -> None:
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        RunLookup.model_validate({
+            "session_id": "s1", "user_id": "alice",
+            "input": {"headless": True, "source": "unbounded-client-label"},
+        })
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("command_id", "command-1"), ("command_id", None),
+    ("mode_override", "executing"), ("mode_override", None),
+    ("whatif", {"question": "another branch"}), ("whatif", None),
+])
+def test_new_query_input_fields_preserve_explicit_presence(field, value) -> None:
+    sample = json.loads((SAMPLES / "protocol_previous.json").read_text())
+    sample["lookup"]["input"][field] = value
+    lookup = RunLookup.model_validate(sample["lookup"])
+    assert lookup.input is not None
+    assert lookup.input.model_dump() == sample["lookup"]["input"]
+    assert json.loads(lookup.model_dump_json())["input"] == sample["lookup"]["input"]
+    assert field in lookup.input.model_fields_set
+    assert lookup.input.thinking_override is False
+
+
+@pytest.mark.parametrize("topic", [
+    {}, {"topic_asset_refs": [], "topic_asset_note": None},
+    {"topic_asset_refs": [{"asset_id": "asset-1", "type": "file"}], "topic_asset_note": {"name": "source"}},
+])
+def test_query_input_topic_presence_is_unchanged(topic) -> None:
+    sample = json.loads((SAMPLES / "protocol_previous.json").read_text())
+    sample["lookup"]["input"].update(topic)
+    lookup = RunLookup.model_validate(sample["lookup"])
+    assert lookup.input is not None
+    assert lookup.input.model_dump() == sample["lookup"]["input"]
+    assert json.loads(lookup.model_dump_json())["input"] == sample["lookup"]["input"]
 
 
 @pytest.mark.parametrize("version", ["previous", "current"])

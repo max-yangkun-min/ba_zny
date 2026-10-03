@@ -13,8 +13,10 @@ const state = vi.hoisted(() => {
     checkout: vi.fn(),
     reload: vi.fn(),
     draft: vi.fn(),
+    warning: vi.fn(),
   }
 })
+vi.mock("sonner", () => ({ toast: { warning: state.warning } }))
 vi.mock("../../api/sessions", () => ({
   getSessionCheckpoints: state.checkpoints,
   checkoutSession: state.checkout,
@@ -100,7 +102,33 @@ it("点击才查询目标会话，说明文件不变，操作不冒泡到导航"
   expect(state.reload).toHaveBeenCalledWith("other-session")
   expect(state.draft).toHaveBeenCalledWith("other-session", "第一条消息")
   expect(navigate).toHaveBeenCalledOnce()
+  expect(state.warning).not.toHaveBeenCalled()
   expect(outerClick).not.toHaveBeenCalled()
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
+})
+it("历史已提交但快照整理失败，刷新后提示警告并正常关闭，不重试 checkout", async () => {
+  const warning = "历史已回溯，文件快照整理未完成，请刷新后检查当前文件。"
+  state.checkout.mockResolvedValue({
+    position: "before",
+    content: "第一条消息",
+    history_committed: true,
+    file_checkpoint_cleanup_failed: true,
+    warning,
+  })
+  let finishReload!: () => void
+  state.reload.mockImplementationOnce(() => new Promise<void>((resolve) => { finishReload = resolve }))
+  const invalidate = vi.spyOn(client, "invalidateQueries")
+  await open()
+  await act(async () => node().click())
+  expect(state.warning).not.toHaveBeenCalled()
+  expect(navigate).not.toHaveBeenCalled()
+  await act(async () => finishReload())
+  expect(state.checkout).toHaveBeenCalledOnce()
+  expect(state.draft).toHaveBeenCalledWith("other-session", "第一条消息")
+  expect(invalidate).toHaveBeenCalledWith({ queryKey: ["checkpoints", "other-session"] })
+  expect(state.warning).toHaveBeenCalledExactlyOnceWith(warning)
+  expect(navigate).toHaveBeenCalledOnce()
+  expect(document.querySelector('[role="alert"]')).toBeNull()
   expect(document.querySelector('[role="dialog"]')).toBeNull()
 })
 it("运行中禁止切换", async () => {

@@ -14,7 +14,7 @@ import pytest
 from blade_agent.server.http_metrics import HTTPMetrics
 from blade_agent.server.observability import render_prometheus_metrics
 
-pytestmark = pytest.mark.anyio
+pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("offline_app_runtime")]
 
 
 def metrics_text() -> str:

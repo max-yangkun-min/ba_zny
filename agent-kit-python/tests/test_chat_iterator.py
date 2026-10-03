@@ -19,6 +19,7 @@ class FakeSocket:
         self.handlers: dict[str, dict[str, Any]] = {"/": {}}
         self.emits: list[tuple[str, dict[str, Any]]] = []
         self.connect_auth: dict[str, str] | None = None
+        self.send_reply: dict[str, Any] | None = None
 
     async def connect(
         self,
@@ -38,10 +39,19 @@ class FakeSocket:
     def on(self, event_name: str, handler: Any) -> None:
         self.handlers["/"][event_name] = handler
 
-    async def emit(self, event_name: str, payload: dict[str, Any]) -> None:
+    async def emit(self, event_name: str, payload: dict[str, Any], callback=None) -> None:
         self.emits.append((event_name, payload))
+        if callback is not None:
+            response = {"ok": True}
+            if event_name == "chat:send":
+                response = self.send_reply or {"status": "accepted", "chat_run_id": "run-" + payload["session_id"]}
+            elif event_name == "chat:stop":
+                response = {"status": "stopping", "chat_run_id": payload["chat_run_id"]}
+            callback(response)
 
     def trigger(self, event_name: str, payload: dict[str, Any]) -> None:
+        if event_name in {"chat:end", "system:error"} and "session_id" in payload:
+            payload = {"chat_run_id": "run-" + payload["session_id"], **payload}
         self.handlers["/"][event_name](payload)
 
 
@@ -89,12 +99,12 @@ async def test_chat_iterator_yields_until_chat_end() -> None:
         {"session_id": "s1", "event_format": "raw", "after_sequence": 0},
     ) in fake.emits
     assert ("chat:send", {"session_id": "s1", "message": "hi"}) in fake.emits
-    assert ("chat:stop", {"session_id": "s1"}) not in fake.emits
+    assert not any(name == "chat:stop" for name, _ in fake.emits)
     # 共享 dispatcher 常驻；订阅完成后只需从路由表移除即可
     assert "s1" not in client._subs
     assert set(fake.handlers["/"]) == {
         "turn:events", "chat:end",
-        "system:error", "disconnect", "connect_error", "connect",
+        "system:error", "chat:error", "disconnect", "connect_error", "connect",
     }
 
 
@@ -142,9 +152,10 @@ async def test_chat_iterator_raises_after_system_error() -> None:
 
 @pytest.mark.asyncio
 async def test_rejected_chat_does_not_emit_stop() -> None:
-    """chat:send 被 server 拒绝（system:error 在 turn:start 之前到）时，
+    """chat:send 被 server ACK 拒绝时，
     不应在 finally 阶段误发 chat:stop，避免误杀同 session 上别人的活跃 chat。"""
     fake = FakeSocket()
+    fake.send_reply = {"status": "error", "message": "Session already has an active chat"}
     client = make_socket_client(fake)
 
     async def collect() -> None:
@@ -153,12 +164,11 @@ async def test_rejected_chat_does_not_emit_stop() -> None:
 
     task = asyncio.create_task(collect())
     await asyncio.sleep(0)
-    fake.trigger("system:error", {"session_id": "s1", "message": "Session already has an active chat"})
 
     with pytest.raises(BladeChatError):
         await task
 
-    assert ("chat:stop", {"session_id": "s1"}) not in fake.emits
+    assert not any(name == "chat:stop" for name, _ in fake.emits)
 
 
 @pytest.mark.asyncio
@@ -170,10 +180,10 @@ async def test_disconnect_then_close_does_not_mask_error() -> None:
             super().__init__()
             self._dropped = False
 
-        async def emit(self, event_name: str, payload: dict[str, Any]) -> None:
+        async def emit(self, event_name: str, payload: dict[str, Any], callback=None) -> None:
             if self._dropped:
                 raise RuntimeError("connection closed")
-            await super().emit(event_name, payload)
+            await super().emit(event_name, payload, callback=callback)
 
     fake = DropOnEmitSocket()
     client = make_socket_client(fake)
@@ -261,7 +271,7 @@ async def test_transport_reconnect_resubscribes_and_deduplicates_replay() -> Non
     await task
 
     assert kinds == ["loop:turn", "llm:content:delta", "chat:end"]
-    assert ("chat:stop", {"session_id": "s1"}) not in fake.emits
+    assert not any(name == "chat:stop" for name, _ in fake.emits)
 
 
 @pytest.mark.asyncio
@@ -283,7 +293,7 @@ async def test_cancel_before_turn_start_still_emits_stop() -> None:
     except asyncio.CancelledError:
         pass
     # 必须发了 chat:stop（server 端任务可能已经在跑）
-    assert ("chat:stop", {"session_id": "s1"}) in fake.emits
+    assert ("chat:stop", {"session_id": "s1", "chat_run_id": "run-s1"}) in fake.emits
 
 
 @pytest.mark.asyncio
@@ -310,7 +320,7 @@ async def test_start_failure_rolls_back_tracking() -> None:
     """_start() emit 抛异常时必须把订阅从路由表撤掉，不留 orphan。"""
 
     class FailingSocket(FakeSocket):
-        async def emit(self, event_name: str, payload: dict[str, Any]) -> None:
+        async def emit(self, event_name: str, payload: dict[str, Any], callback=None) -> None:
             raise RuntimeError("transport drop")
 
     fake = FailingSocket()
@@ -324,9 +334,10 @@ async def test_start_failure_rolls_back_tracking() -> None:
 
 
 @pytest.mark.asyncio
-async def test_sessionless_error_routes_to_only_active_stream() -> None:
-    """单流场景下 server 发不带 session_id 的错误，应路由给该流，避免无限阻塞。"""
+async def test_send_ack_rejection_identifies_request_without_session_event() -> None:
+    """请求校验失败直接通过对应 ACK 返回，不依赖无 session_id 的广播错误。"""
     fake = FakeSocket()
+    fake.send_reply = {"status": "error", "message": "Missing session_id or message"}
     client = make_socket_client(fake)
     events: list[str] = []
 
@@ -336,7 +347,6 @@ async def test_sessionless_error_routes_to_only_active_stream() -> None:
 
     task = asyncio.create_task(collect())
     await asyncio.sleep(0)
-    fake.trigger("system:error", {"message": "Missing session_id or message"})
 
     with pytest.raises(BladeChatError, match="Missing"):
         await task
@@ -433,7 +443,7 @@ async def test_batched_raw_events_preserve_order_and_session_routing() -> None:
         {
             "session_id": "a",
             "events": [
-                {"type": "chat:start", "payload": {"sequence": 1}},
+                {"type": "chat:start", "payload": {"sequence": 1, "chat_run_id": "run-a"}},
                 {"type": "llm:response:delta", "payload": {"content": "hi"}},
             ],
         },
@@ -450,7 +460,7 @@ async def test_batched_raw_events_preserve_order_and_session_routing() -> None:
 
     await asyncio.gather(task_a, task_b)
     assert events_a == [
-        ("chat:start", {"sequence": 1}),
+        ("chat:start", {"sequence": 1, "chat_run_id": "run-a"}),
         ("llm:response:delta", {"content": "hi"}),
         ("chat:end", {}),
     ]

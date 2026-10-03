@@ -98,8 +98,9 @@ func (h *RunHandle) DrainRunCommands(ctx context.Context, runID, parentID string
 			continue
 		}
 		var payload struct {
-			RunID   string          `json:"run_id"`
-			Message json.RawMessage `json:"message"`
+			RunID          string          `json:"run_id"`
+			Message        json.RawMessage `json:"message"`
+			TopicAssetRefs json.RawMessage `json:"topic_asset_refs"`
 		}
 		if err := json.Unmarshal(command.Payload, &payload); err != nil {
 			return written, stopped, err
@@ -109,7 +110,7 @@ func (h *RunHandle) DrainRunCommands(ctx context.Context, runID, parentID string
 			for _, entry := range entries {
 				var id string
 				_ = json.Unmarshal(entry.Extra["run_id"], &id)
-				if entry.Kind == "run_end" && id == payload.RunID {
+				if (entry.Kind == "run_end" || entry.Kind == "run_rejected") && id == payload.RunID {
 					ended = true
 					break
 				}
@@ -141,10 +142,25 @@ func (h *RunHandle) DrainRunCommands(ctx context.Context, runID, parentID string
 			if err := json.Unmarshal(payload.Message, &content); err != nil {
 				return written, stopped, err
 			}
+			if len(payload.TopicAssetRefs) > 0 {
+				return written, stopped, errors.New("topic asset references require a new message, not AppendInput")
+			}
+			if h.PrepareInput != nil {
+				content, err = h.PrepareInput(ctx, content)
+				if err != nil {
+					return written, stopped, err
+				}
+			}
 			display := content
 			if value, ok := content.(string); ok {
 				content = "<user-supplement>" + value + "</user-supplement>"
-				display = value
+			} else if parts, ok := content.([]any); ok {
+				// Enclose the whole prepared supplement, including images, without
+				// changing the parts retained in display content.
+				wrapped := make([]any, 0, len(parts)+2)
+				wrapped = append(wrapped, map[string]any{"type": "text", "text": "<user-supplement>"})
+				wrapped = append(wrapped, parts...)
+				content = append(wrapped, map[string]any{"type": "text", "text": "</user-supplement>"})
 			}
 			message, _ := json.Marshal(map[string]any{"role": "user", "content": content, "_display_content": display})
 			record = sessions.Entry{Kind: "message", ID: "supplement-" + command.ID, ParentID: parentID,
@@ -175,14 +191,15 @@ func (h *RunHandle) DrainRunCommands(ctx context.Context, runID, parentID string
 }
 
 // WatchStop cancels in-flight LLM or tool work promptly. The paired boundary
-// later acknowledges the command and persists its decision.
-func (h *RunHandle) WatchStop(ctx context.Context, runID string, isCompacting func() bool, cancel func()) {
+// later acknowledges the command and persists its decision. Return the exact
+// observed stop so terminal error paths can persist it without draining input.
+func (h *RunHandle) WatchStop(ctx context.Context, runID string, isCompacting func() bool, cancel func()) *PendingCommand {
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return nil
 		case <-ticker.C:
 		}
 		commands, err := h.lease.Redis.readCommands(ctx, h.lease.SessionID)
@@ -201,10 +218,37 @@ func (h *RunHandle) WatchStop(ctx context.Context, runID string, isCompacting fu
 			}
 			if json.Unmarshal(pending.Command.Payload, &payload) == nil && (payload.RunID == runID || pending.Command.Kind == "Truncate") {
 				cancel()
-				return
+				if pending.Command.Kind != "Truncate" {
+					return &pending
+				}
+				return nil
 			}
 		}
 	}
+}
+
+// RecordObservedStop persists only the command that already cancelled work.
+// The caller must join WatchStop before calling this with its returned command.
+func (h *RunHandle) RecordObservedStop(ctx context.Context, pending PendingCommand) error {
+	if h == nil || h.writer == nil {
+		return errors.New("session is not owned")
+	}
+	var payload struct {
+		RunID string `json:"run_id"`
+	}
+	if pending.ID == "" || (pending.Command.Kind != "StopRun" && pending.Command.Kind != "CancelCompaction") ||
+		json.Unmarshal(pending.Command.Payload, &payload) != nil || payload.RunID != h.runID {
+		return errors.New("observed stop does not match owned run")
+	}
+	return h.applyCommand(ctx, pending, func(command Command) (sessions.Entry, error) {
+		entries, err := h.writer.Entries()
+		if err != nil {
+			return sessions.Entry{}, err
+		}
+		return sessions.Entry{Kind: "run_command", ID: "stop-" + command.ID,
+			ParentID: sessions.HistoryFromEntries(entries).ActiveBranch, LoopName: "root",
+			Extra: map[string]json.RawMessage{"run_id": quoted(h.runID)}}, nil
+	})
 }
 
 func (h *RunHandle) applyCommand(ctx context.Context, msg PendingCommand, build func(Command) (sessions.Entry, error)) error {

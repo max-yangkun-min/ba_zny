@@ -27,6 +27,7 @@ jobs:
       browserd: ${{ steps.filter.outputs.browserd }}
       appmirrord: ${{ steps.filter.outputs.appmirrord }}
       ba: ${{ steps.filter.outputs.ba }}
+      history_windows: ${{ steps.filter.outputs.history_windows }}
       sdk_embed: ${{ steps.filter.outputs.sdk_embed }}
       browser_extension: ${{ steps.filter.outputs.browser_extension }}
     steps:
@@ -141,6 +142,18 @@ jobs:
               - 'cicd/Dockerfile.release.dockerignore'
               - 'go.work'
               - '.github/workflows/ci.yml'
+            # Windows 实测 Python/Go 共用的历史侧车锁，不启动完整 server。
+            history_windows:
+              - '.github/actions/private-go/**'
+              - 'cicd/github-known-hosts'
+              - '.github/workflows/ci.yml'
+              - 'host/src/blade_agent/host/sessions/history_guard_windows.py'
+              - 'host/src/blade_agent/host/sessions/image_migration.py'
+              - 'host/pyproject.toml'
+              - 'scripts/check_windows_history_guard.py'
+              - 'ba/internal/host/sessions/**'
+              - 'ba/go.mod'
+              - 'ba/go.sum'
             # <blade-chat> 冻结契约门禁：IIFE 产物由 agent-react 构建，但聊天 UI 会在
             # web 下的多个包之间迁移（#3057），按整个 web/ 触发，免得漏掉新包。
             sdk_embed:
@@ -255,6 +268,48 @@ jobs:
             CGO_ENABLED=0 GOOS=linux GOARCH="${goarch}" \
               go build -trimpath -o "/tmp/ba-${goarch}" ./cmd/ba
           done
+
+  test-windows-history-guard:
+    needs: changes
+    if: needs.changes.outputs.history_windows == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        # Match private-go's Git for Windows SSH agent and shell semantics.
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure private Go dependencies
+        uses: ./.github/actions/private-go
+        with:
+          ssh-private-key: ${{ secrets.BLADE_OAUTH_READ_SSH_KEY }}
+
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: ba/go.mod
+          cache-dependency-path: ba/go.sum
+
+      - name: Install Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install Windows locking dependency
+        run: python -m pip install --disable-pip-version-check "pywin32>=308"
+
+      - name: Build production history guard probe
+        working-directory: ba
+        env:
+          GOWORK: "off"
+        run: go build -buildvcs=false -o "$RUNNER_TEMP/history-guard.exe" ./internal/host/sessions/testdata/history_guard
+
+      - name: Test Windows history guard interoperability
+        run: python scripts/check_windows_history_guard.py --probe "$RUNNER_TEMP/history-guard.exe" -v
 
   validate-appmirrord:
     needs: changes
@@ -499,6 +554,7 @@ jobs:
           uv run --no-sync pytest -q -n 0 --timeout=120 --run-process \
             tests/test_socketio_session_route_proxy.py::test_routed_context_raw_event_matches_history_projection \
             tests/test_socketio_session_route_proxy.py::test_turns_locate_window_matches_python_handler \
+            tests/test_partner_skill_install.py::test_skill_upload_delivers_public_raw_command_and_sdk_recovers_once \
             tests/test_runtime_env_crypto.py::test_runtime_env_interop
 
       # 这一步必须留在 web 这条路径上。软件工厂主标题的衬线字体是按标题文案
@@ -653,6 +709,7 @@ jobs:
       - changes
       - validate-cli
       - validate-ba
+      - test-windows-history-guard
       - validate-browserd
       - validate-appmirrord
       - validate-python
@@ -671,6 +728,7 @@ jobs:
           CHANGES_RESULT: ${{ needs.changes.result }}
           CLI_RESULT: ${{ needs.validate-cli.result }}
           BA_RESULT: ${{ needs.validate-ba.result }}
+          WINDOWS_HISTORY_RESULT: ${{ needs.test-windows-history-guard.result }}
           BROWSERD_RESULT: ${{ needs.validate-browserd.result }}
           APPMIRRORD_RESULT: ${{ needs.validate-appmirrord.result }}
           PYTHON_RESULT: ${{ needs.validate-python.result }}
@@ -683,7 +741,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          for result in "${CHANGES_RESULT}" "${CLI_RESULT}" "${BA_RESULT}" "${BROWSERD_RESULT}" "${APPMIRRORD_RESULT}" "${PYTHON_RESULT}" "${PYTHON_TEST_RESULT}" "${PYTHON_TEST_PG_RESULT}" "${WEB_RESULT}" "${SDK_REACT_RESULT}" "${E2E_SDK_RESULT}" "${BROWSER_EXTENSION_RESULT}"; do
+          for result in "${CHANGES_RESULT}" "${CLI_RESULT}" "${BA_RESULT}" "${WINDOWS_HISTORY_RESULT}" "${BROWSERD_RESULT}" "${APPMIRRORD_RESULT}" "${PYTHON_RESULT}" "${PYTHON_TEST_RESULT}" "${PYTHON_TEST_PG_RESULT}" "${WEB_RESULT}" "${SDK_REACT_RESULT}" "${E2E_SDK_RESULT}" "${BROWSER_EXTENSION_RESULT}"; do
             if [ "${result}" = "failure" ] || [ "${result}" = "cancelled" ]; then
               echo "CI gate failed because one dependency ended with ${result}."
               exit 1

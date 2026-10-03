@@ -37,7 +37,7 @@ def _append_message(
 
 
 def test_context_builder_skips_failed_reasoning_only_message(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     _append_message(store, "user", "开始处理")
     store.append(
         {
@@ -65,7 +65,7 @@ def test_context_builder_skips_failed_reasoning_only_message(tmp_path: Path) -> 
 
 
 def test_context_builder_keeps_empty_failed_tool_message(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     _append_message(
         store,
         "assistant",
@@ -99,7 +99,7 @@ def test_context_builder_keeps_empty_failed_tool_message(tmp_path: Path) -> None
 def test_context_builder_keeps_canonical_context_entries_distinct(
     tmp_path: Path,
 ) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     context_ids = [
         store.append(
             {
@@ -140,7 +140,7 @@ def test_context_builder_keeps_canonical_context_entries_distinct(
 def test_jsonl_history_store_branch_checkout_and_pending_tool_calls(
     tmp_path: Path,
 ) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     store.create_header(session_id="session-1", model="demo", intent="intent")
     user1 = _append_message(store, "user", "first")
     assistant1 = _append_message(store, "assistant", "ack")
@@ -188,7 +188,7 @@ def test_jsonl_history_store_branch_checkout_and_pending_tool_calls(
 
 
 def test_jsonl_history_store_list_checkpoints_with_granularity(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     user = _append_message(store, "user", "question")
     _append_message(store, "assistant", "thinking")
     follow_up = _append_message(store, "user", "follow-up")
@@ -234,7 +234,7 @@ def test_jsonl_history_store_list_checkpoints_with_granularity(tmp_path: Path) -
 
 
 def test_jsonl_history_store_append_uses_explicit_branch_tip(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     base = _append_message(store, "user", "base")
     sibling_a = _append_message(store, "assistant", "a")
     sibling_b = store.append(
@@ -258,7 +258,7 @@ def test_jsonl_history_store_append_uses_explicit_branch_tip(tmp_path: Path) -> 
 def test_jsonl_history_store_list_checkpoints_includes_sibling_branches(
     tmp_path: Path,
 ) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     root = _append_message(store, "user", "root")
     branch_a = _append_message(store, "assistant", "a")
     store.checkout(root, "before")
@@ -271,7 +271,7 @@ def test_jsonl_history_store_list_checkpoints_includes_sibling_branches(
 
 def test_post_chat_followup_is_a_detached_jsonl_annotation(tmp_path: Path) -> None:
     session_root = tmp_path / "session"
-    store = JsonlHistoryStore(session_root)
+    store = JsonlHistoryStore(session_root, local_writes=True)
     user = _append_message(store, "user", "question")
     assistant = _append_message(store, "assistant", "answer")
 
@@ -292,14 +292,14 @@ def test_post_chat_followup_is_a_detached_jsonl_annotation(tmp_path: Path) -> No
         user,
         assistant,
     ]
-    followup = JsonlHistoryStore(session_root).annotations()[-1]
+    followup = JsonlHistoryStore(session_root, local_writes=True).annotations()[-1]
     assert followup["kind"] == "post_chat_followup"
     assert "parent_id" not in followup
 
 
 def test_turn_timing_remains_detached_after_history_reload(tmp_path: Path) -> None:
     session_root = tmp_path / "session"
-    store = JsonlHistoryStore(session_root)
+    store = JsonlHistoryStore(session_root, local_writes=True)
     user = _append_message(store, "user", "question")
     assistant = _append_message(store, "assistant", "answer")
     store.append_annotation(
@@ -312,7 +312,7 @@ def test_turn_timing_remains_detached_after_history_reload(tmp_path: Path) -> No
         }
     )
 
-    reloaded = JsonlHistoryStore(session_root)
+    reloaded = JsonlHistoryStore(session_root, local_writes=True)
 
     assert [entry["id"] for entry in reloaded.entries()] == [user, assistant]
     assert reloaded.active_branch == assistant
@@ -323,7 +323,7 @@ def test_turn_timing_remains_detached_after_history_reload(tmp_path: Path) -> No
 
 
 def test_context_builder_filters_compressed_planning_messages(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     store.append({"kind": "planning_enter"})
     _append_message(store, "user", "plan this")
     _append_message(store, "assistant", "draft plan")
@@ -350,7 +350,7 @@ def test_context_builder_filters_compressed_planning_messages(tmp_path: Path) ->
 def test_context_builder_filters_compressed_mode_change_planning_messages(
     tmp_path: Path,
 ) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     store.append(
         {
             "kind": "mode_change",
@@ -387,7 +387,7 @@ def test_context_builder_filters_compressed_mode_change_planning_messages(
 def test_context_builder_filters_compressed_mode_change_planning_messages_when_summary_precedes_exit(
     tmp_path: Path,
 ) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     store.append(
         {
             "kind": "mode_change",
@@ -424,7 +424,7 @@ def test_context_builder_filters_compressed_mode_change_planning_messages_when_s
 def test_context_builder_scan_markers_reads_externalized_messages(
     tmp_path: Path,
 ) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     long_text = "x" * (11 * 1024) + "<remote-skills-searched>"
     _append_message(store, "assistant", long_text)
 
@@ -442,7 +442,7 @@ def test_context_builder_scan_markers_reads_externalized_messages(
 
 
 def test_context_builder_ignores_tool_ui_entries_in_llm_context(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     _append_message(
         store,
         "assistant",
@@ -480,7 +480,7 @@ def test_context_builder_ignores_tool_ui_entries_in_llm_context(tmp_path: Path) 
 def test_persist_runtime_entry_chains_tool_ui_after_tool_message(
     tmp_path: Path,
 ) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     branch_tip_ref: list[str | None] = [None]
 
     assistant_id = _persist_runtime_entry(
@@ -532,7 +532,7 @@ def test_persist_runtime_entry_chains_tool_ui_after_tool_message(
 def test_persist_runtime_entry_sanitizes_tool_ui_and_tool_bridge_together(
     tmp_path: Path,
 ) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     branch_tip_ref: list[str | None] = [None]
     emitted_events = []
 
@@ -673,7 +673,7 @@ def test_annotate_image_part_indices_records_multimodal_positions() -> None:
 
 
 def test_persist_runtime_entry_records_image_part_indices(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     branch_tip_ref: list[str | None] = [None]
 
     entry_id = _persist_runtime_entry(
@@ -698,7 +698,7 @@ def test_persist_runtime_entry_records_image_part_indices(tmp_path: Path) -> Non
 def test_context_builder_records_image_indices_for_synthetic_tool_result(
     tmp_path: Path,
 ) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     _append_message(
         store,
         "assistant",
@@ -755,7 +755,7 @@ def test_load_skips_corrupted_jsonl_lines(tmp_path: Path) -> None:
     lines = [json.dumps(good_entry), corrupted_line, json.dumps(good_message)]
     session_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-    store = JsonlHistoryStore(session_root)
+    store = JsonlHistoryStore(session_root, local_writes=True)
     # load 成功，不抛异常
     assert store.session_header() is not None
     assert "m2" in store._by_id
@@ -771,7 +771,7 @@ def test_load_all_corrupted_returns_empty(tmp_path: Path) -> None:
 
     session_file.write_text('{"broken\n{also broken}\n', encoding="utf-8")
 
-    store = JsonlHistoryStore(session_root)
+    store = JsonlHistoryStore(session_root, local_writes=True)
     assert store.entries() == []
     assert store.session_header() is None
 
@@ -851,3 +851,43 @@ def test_history_store_cache_evicts_by_total_file_size(tmp_path: Path) -> None:
     oversized = manager.history_store("s2")
     assert manager.history_store("s2") is oversized
     assert list(manager._history_cache) == ["s2"]
+
+
+def test_history_store_cache_keeps_signature_from_loaded_bytes(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    from blade_agent.host.sessions.history import history_stat_signature
+    from blade_agent.host.sessions.manager import SessionManager
+
+    manager = SessionManager(tmp_path / "workspace")
+    session_file = manager.history_dir("s1") / "session.jsonl"
+    session_file.parent.mkdir(parents=True)
+    session_file.write_text(
+        '{"kind":"message","id":"first","message":{"role":"user","content":"before"}}\n',
+        encoding="utf-8",
+    )
+    original_signature = history_stat_signature(session_file)
+    apply = JsonlHistoryStore._apply_loaded_entry
+    changed = False
+
+    def apply_and_append(self, raw):
+        nonlocal changed
+        apply(self, raw)
+        if not changed:
+            changed = True
+            with session_file.open("a", encoding="utf-8") as handle:
+                handle.write(
+                    '{"kind":"message","id":"later","parent_id":"first",'
+                    '"message":{"role":"assistant","content":"after"}}\n'
+                )
+
+    monkeypatch.setattr(JsonlHistoryStore, "_apply_loaded_entry", apply_and_append)
+    snapshot = manager.history_store("s1")
+    assert snapshot.active_branch == "first"
+    assert manager._history_cache["s1"][1] == original_signature
+    assert snapshot.source_signature == original_signature
+    assert original_signature != history_stat_signature(session_file)
+    refreshed = manager.history_store("s1")
+    assert refreshed is not snapshot
+    assert refreshed.active_branch == "later"
+    assert manager.history_store("s1") is refreshed

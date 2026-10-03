@@ -997,7 +997,7 @@ def test_session_search_minimal_round_trip_on_pg(tmp_path: Path) -> None:
     search_index = SessionSearchIndex(workspace, session_index=session_index)
     session_index.create("pg-search", "季度预算复盘", user_id="pg-user")
     history = JsonlHistoryStore(
-        workspace / "pg-search",
+        workspace / "pg-search", local_writes=True,
         history_dir=workspace / "pg-search" / ".blade" / "history",
     )
     history.create_header(session_id="pg-search", intent="季度预算复盘")

@@ -10,15 +10,15 @@
 Blade Agent 是一个 Agent-native 产品。UV workspace monorepo，Python 三层 + 独立 Go CLI + pnpm 前端：
 
 ```
-core (协议 + agent loop，无上游依赖)
+core (协议、事件与工具契约，无上游依赖)
   ↑
-host (所有具体实现：执行、会话、LLM、技能、工具、编排、投影、记忆)
+host (领域能力与业务门面：执行、会话、Context、LLM、技能、工具、记忆)
   ↑
-server (FastAPI + Socket.IO 传输层与投影层)
+server (FastAPI + Socket.IO 业务传输与 runner 内部查询)
   ↕ REST + WebSocket
 web (React 19 + Vite)
 
-ba (Go 服务：8020 公网入口与网关，路由正从 Python 逐条切流进来，未迁移的转发给本机 uvicorn)
+ba (Go 服务：8020 公网入口与网关、agent runner、统一历史写入与投影；保留的 Python 业务路由转发给本机 uvicorn)
 builtin/clis/blade-cli (Go CLI，编译进沙盒镜像，智能体在沙盒里通过 REST 调用 server)
 另有两个沙盒内 Go daemon：browserd（Chrome 画面镜像）、appmirrord（任意 GUI 软件镜像）
 ```

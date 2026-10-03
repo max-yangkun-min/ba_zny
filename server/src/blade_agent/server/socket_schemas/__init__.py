@@ -56,6 +56,7 @@ class ChatAppend(BaseModel):
 
 class ChatStop(BaseModel):
     session_id: str = Field(min_length=1)
+    chat_run_id: str | None = Field(default=None, min_length=1)
 
 
 class ChatCompact(BaseModel):
@@ -64,7 +65,7 @@ class ChatCompact(BaseModel):
 
 class SessionSubscribe(BaseModel):
     session_id: str = Field(min_length=1)
-    mode: str = "full"
+    mode: Literal["full", "status"] = "full"
     event_format: Literal["raw"] = "raw"
     after_sequence: int = Field(default=0, ge=0)
     after_log_seq: int | None = Field(default=None, ge=0)
@@ -234,6 +235,7 @@ class MCPAppChanged(_AllowExtraModel):
 
 class SystemError(_AllowExtraModel):
     message: str
+    chat_run_id: str | None = None
     session_id: str | None = None
     code: str | int | None = None
     detail: Any = None
@@ -271,12 +273,14 @@ class TurnTiming(BaseModel):
 
 class ChatCompactAck(_AllowExtraModel):
     status: str
+    run_id: str | None = None
     message: str | None = None
     code: str | int | None = None
 
 
 class ChatSendAck(_AllowExtraModel):
     status: str
+    chat_run_id: str | None = None
     message: str | None = None
     code: str | int | None = None
 

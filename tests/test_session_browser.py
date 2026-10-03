@@ -165,7 +165,7 @@ async def test_reaper_stops_idle_default_persistent_container_without_side_files
         timeout_sec=1,
         grace_period_sec=0,
         read_last_active_func=old_heartbeat,
-        on_reap=None,
+        on_reap=None, history_paths_for_user=lambda _user: [],
         port_lock_root=tmp_path,
     )
     assert container.stopped == [10] and container.status == "exited"

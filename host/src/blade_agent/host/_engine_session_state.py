@@ -313,9 +313,6 @@ class EngineSessionStateMixin:
             skill_registry=self._skill_registry,
         )
         self._solution_registry_generation += 1
-        chat_orchestrator = getattr(self, "_chat_orchestrator", None)
-        if chat_orchestrator is not None:
-            chat_orchestrator._solution_registry = self._solution_registry
         return self._solution_registry
 
     def set_bound_skill(self, session_id: str, skill_id: str) -> bool:
@@ -385,24 +382,22 @@ class EngineSessionStateMixin:
 
     def set_environment_context_resolver(self, resolver: Callable[[str], Sequence[str]] | None) -> None:
         self._environment_context_resolver = resolver
-        self._chat_orchestrator.set_environment_context_resolver(resolver)
 
     def set_environment_context_reset(self, reset: Callable[[str], None] | None) -> None:
-        self._chat_orchestrator.set_environment_context_reset(reset)
+        self._environment_context_reset = reset
 
     def set_environment_context_commit(self, commit: Callable[[str], None] | None) -> None:
-        self._chat_orchestrator.set_environment_context_commit(commit)
+        self._environment_context_commit = commit
 
     def reset_environment_context(self, session_id: str) -> None:
-        self._chat_orchestrator.reset_environment_context(session_id)
+        reset = getattr(self, "_environment_context_reset", None)
+        if reset is not None:
+            reset(session_id)
 
     def set_session_access_host_resolver(
         self, resolver: Callable[[str], Any | None] | None
     ) -> None:
         self._session_access_host_resolver = resolver
-        self._chat_orchestrator.set_session_access_host_resolver(
-            self._resolve_session_access_host
-        )
 
     def set_session_create_callback(
         self, callback: Callable[[str, str | None], None] | None
@@ -890,6 +885,24 @@ class EngineSessionStateMixin:
             await lifecycle.cleanup_pending()
 
     async def delete_session_async(self, session_id: str, *, expected_chat_group_id: str | None = None) -> bool:
+        index = getattr(self, "_session_runtime_index", None)
+        binding = await asyncio.to_thread(index.get, session_id) if index is not None else None
+        if binding is None or binding.runtime_type != "native":
+            state = await self.runner.state(session_id)
+            if state.running and state.ticket is not None:
+                if expected_chat_group_id is not None:
+                    raise ValueError("会话正在运行，请结束后删除分组")
+                await self.runner.stop(state.ticket)
+                await self.runner.observe_end(state.ticket)
+        payload = {"expected_chat_group_id": expected_chat_group_id} if expected_chat_group_id is not None else {}
+        result = await self.runner.maintain_session(session_id, "delete", payload)
+        return bool(result.get("deleted"))
+
+    async def _delete_session_owned(self, session_id: str, *, expected_chat_group_id: str | None = None,
+                                    runtime_generation: int | None = None) -> bool:
+        # Called only by the authenticated Go operation while its writer lock
+        # is held. This method must never submit another history operation.
+        runtime_state = await asyncio.to_thread(self._session_manager.runtime_state_dir, session_id)
         group_runtime_state = None
         if expected_chat_group_id is not None:
             runtime_index = getattr(self, "_session_runtime_index", None)
@@ -903,11 +916,6 @@ class EngineSessionStateMixin:
                 self._session_manager.index.delete, session_id,
                 expected_chat_group_id=expected_chat_group_id,
             )
-        stop_and_wait = getattr(self._chat_orchestrator, "stop_and_wait", None)
-        if stop_and_wait is not None:
-            await stop_and_wait(session_id)
-        else:
-            self._chat_orchestrator.stop(session_id)
         resources = getattr(self, "_resources", None)
         lifecycle = self._runtime_lifecycle()
         binding = None
@@ -937,18 +945,19 @@ class EngineSessionStateMixin:
             async def finish_delete() -> bool:
                 nonlocal deleted, retain_payload_block
                 if group_runtime_state is not None:
-                    await asyncio.to_thread(self._session_manager.purge_session_files, session_id, group_runtime_state)
+                    await asyncio.to_thread(self._purge_deleted_session_files, session_id, group_runtime_state)
                     deleted = True
                 elif binding is not None and binding.runtime_state == "deleted":
                     deleted = True
                 elif binding is not None:
                     deleted = await asyncio.to_thread(
-                        self._session_manager.delete_session, session_id,
+                        self._session_manager.index.delete, session_id,
                         runtime_generation=binding.runtime_generation,
                     )
                 else:
-                    deleted = await asyncio.to_thread(self._session_manager.delete_session, session_id)
+                    deleted = await asyncio.to_thread(self._session_manager.index.delete, session_id, runtime_generation=runtime_generation)
                 if deleted:
+                    await asyncio.to_thread(self._purge_deleted_session_files, session_id, runtime_state)
                     if binding is not None:
                         await lifecycle.cleanup(binding)
                     else:
@@ -993,8 +1002,33 @@ class EngineSessionStateMixin:
                 if current is None or current.runtime_state == "active":
                     resources.uncancel_session(session_id)
 
+    def _purge_deleted_session_files(self, session_id: str, runtime_state: Path | None) -> None:
+        manager = self._session_manager
+        manager.invalidate_history_cache(session_id)
+        root = manager.session_root(session_id)
+        if root.is_symlink():
+            raise ValueError("Session state root cannot be a symlink")
+        if root.exists():
+            for child in root.iterdir():
+                if child.name != ".blade":
+                    manager._remove_path_best_effort(child, label="session 状态")
+            meta = root / ".blade"
+            if meta.is_symlink():
+                raise ValueError("Session metadata root cannot be a symlink")
+            if meta.exists():
+                for child in meta.iterdir():
+                    if child.name != "history":
+                        manager._remove_path_best_effort(child, label="session 状态")
+        # Go clears history while retaining the lock file and its parent. A
+        # preclaimed delivery therefore cannot create a different lock inode.
+        if runtime_state is not None:
+            manager._remove_path_best_effort(runtime_state, label="session runtime 状态")
+        from .sessions.mcp_sources import private_file_lock
+        meta_dir = manager.resource_meta_dir(session_id)
+        with private_file_lock(meta_dir.parent, "mcp-lifecycle.lock"):
+            manager._remove_path_best_effort(meta_dir, label="会话资源元数据")
+
     def _cleanup_session_state(self, session_id: str) -> None:
-        self._chat_orchestrator.stop(session_id)
         self._release_chat_transient_state(session_id)
         self._active_registry_tokens.pop(session_id, None)
         self._session_local_solutions.pop(session_id, None)
@@ -1003,7 +1037,6 @@ class EngineSessionStateMixin:
         if wakeup_task is not None and not wakeup_task.done():
             wakeup_task.cancel()
         self._session_event_handlers.pop(session_id, None)
-        self._clear_fork_pause_states(session_id)
 
     def _rollback_session(self, session_id: str) -> None:
         self._cleanup_session_state(session_id)
@@ -1017,8 +1050,12 @@ class EngineSessionStateMixin:
         if callable(delete):
             delete(session_id)
 
-    def stop(self, session_id: str) -> bool:
-        return self._chat_orchestrator.stop(session_id)
+    async def stop(self, session_id: str) -> bool:
+        state = await self.runner.state(session_id)
+        if not state.running or state.ticket is None:
+            return False
+        await self.runner.stop(state.ticket)
+        return True
 
     async def release_session_runtime_after_chat(self, session_id: str) -> None:
         self._release_chat_transient_state(session_id)
@@ -1031,6 +1068,5 @@ class EngineSessionStateMixin:
             pass
 
     def _release_chat_transient_state(self, session_id: str) -> None:
-        self._chat_orchestrator.cleanup_session(session_id)
         self._pending_session_titles.pop(session_id, None)
         self._plan_trackers.pop(session_id, None)

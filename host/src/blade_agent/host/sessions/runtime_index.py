@@ -41,6 +41,14 @@ def _now_iso() -> str:
 
 
 @dataclass(frozen=True)
+class SandboxExecutionBinding:
+    """Live Docker-owned execution address, never a persisted session setting."""
+
+    sandbox_address: str
+    container_id: str
+
+
+@dataclass(frozen=True)
 class SessionRuntime:
     session_id: str
     runtime_type: str  # "sandbox" | "daemon" | "native"

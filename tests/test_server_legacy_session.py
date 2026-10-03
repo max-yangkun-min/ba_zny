@@ -1,18 +1,23 @@
 from __future__ import annotations
 
-import contextlib
 from types import SimpleNamespace
 from pathlib import Path
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import socketio
 from fastapi.testclient import TestClient
 
 from blade_agent.host.sessions import LegacySessionLayoutError
+from blade_agent.host._engine_runtime import EngineRuntimeMixin
+from blade_agent.host.runner_port import RunState
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_engine, get_user_db
 from blade_agent.server import socketio_handlers
 from auth_test_utils import get_current_auth_harness
+
+
+pytestmark = pytest.mark.usefixtures("offline_app_runtime")
 
 
 def _ensure_user(user_id: str = "u1", username: str | None = None) -> None:
@@ -61,9 +66,17 @@ def test_file_routes_are_removed_from_python_after_go_cutover(tmp_path: Path) ->
 
 
 class _LegacyChatEngine:
+    has_running_chat = EngineRuntimeMixin.has_running_chat
+
     def __init__(self) -> None:
         # chat:send 的排队判定会读会话状态（是否在等待回答），最小假引擎也要有这个契约。
-        self.session_manager = SimpleNamespace(index=SimpleNamespace(get=lambda _sid: None))
+        self.session_manager = SimpleNamespace(index=SimpleNamespace(
+            get=lambda _sid: None, update_status=Mock(),
+        ))
+        self.runner = SimpleNamespace(state=AsyncMock(
+            return_value=RunState("session01", status="waiting_for_input"),
+        ))
+        self.stop = AsyncMock()
         self._session = SimpleNamespace(
             user_id="user-1",
             shared=False,
@@ -104,46 +117,15 @@ class _LegacyChatEngine:
         del message, askuser_answer, event_handler, model_override, registry_token, headless, output_schema
         raise LegacySessionLayoutError(session_id)
 
-    def _chat_operation(self, session_id: str):
-        del session_id
-        return contextlib.nullcontext()
-
-    def _chat_capacity(self, session_id: str):
-        async def release():
-            pass
-        return contextlib.nullcontext(release)
-
-    async def _chat(
-        self,
-        session_id: str,
-        message: object,
-        *,
-        _operation_reserved: bool = False,
-        **kwargs: object,
-    ) -> None:
-        assert _operation_reserved is True
+    async def _chat(self, session_id: str, message: object, **kwargs: object) -> None:
         await self.chat(session_id, message, **kwargs)
-
-    def take_pending_session_title(self, session_id: str) -> None:
-        del session_id
-        return None
-
-    def take_pending_memory_extraction(self, session_id: str) -> None:
-        del session_id
-        return None
-
-    async def finalize_pending_session_title(self, session_id: str, pending):
-        del session_id, pending
-        return None
-
-    async def finalize_pending_memory_extraction(self, session_id: str, pending) -> None:
-        del session_id, pending
 
 
 @pytest.mark.asyncio
 async def test_chat_send_emits_chat_error_for_legacy_session(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    _make_client(tmp_path)
     sio = socketio.AsyncServer(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
 
@@ -173,7 +155,7 @@ async def test_chat_send_emits_chat_error_for_legacy_session(
     sio.get_session = fake_get_session  # type: ignore[method-assign]
     sio.emit = fake_emit  # type: ignore[method-assign]
 
-    await sio.handlers["/"]["chat:send"](
+    reply = await sio.handlers["/"]["chat:send"](
         "sid-1",
         {"session_id": "session01", "message": "hello"},
     )
@@ -188,20 +170,13 @@ async def test_chat_send_emits_chat_error_for_legacy_session(
                 "message": "session uses a legacy layout and cannot be opened",
                 "session_id": "session01",
                 "code": "legacy_session_layout",
+                "chat_run_id": reply["chat_run_id"],
             },
             None,
             "session01",
         ),
-        (
-            "chat:end",
-            {"session_id": "session01", "status": "failed"},
-            None,
-            "session01",
-        ),
-        (
-            "chat:end",
-            {"session_id": "session01", "status": "failed"},
-            None,
-            "session01:status",
-        ),
     ]
+    engine.runner.state.assert_awaited_once_with("session01")
+    engine.session_manager.index.update_status.assert_not_called()
+    engine.stop.assert_not_called()
+    assert background_sessions == {}

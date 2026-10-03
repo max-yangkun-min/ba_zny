@@ -11,8 +11,6 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from blade_agent.server.auth_setup import authenticate_request
-from blade_agent.server.bridge import create_socket_bridge, status_room
-from blade_agent.server.search_index_runtime import schedule_search_index_rebuild_async
 from blade_agent.server.deps import (
     get_background_sessions,
     get_engine,
@@ -23,6 +21,7 @@ from blade_agent.server.deps import (
     validate_model_selection,
 )
 from blade_agent.server.session_message_queue import PAUSE_REASON_USER_STOP
+from blade_agent.server.runner_business import new_ticket
 router = APIRouter(prefix="/api/browser-extension", tags=["browser-extension-chat"])
 log = logging.getLogger(__name__)
 
@@ -145,7 +144,7 @@ async def send_extension_chat(session_id: str, body: ExtensionChatSendRequest, r
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Session is not a browser assistant session")
 
     bg = get_background_sessions()
-    if session_id in bg and not bg[session_id].done():
+    if (await engine.runner.state(session_id)).running:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Session already has an active chat")
 
     model_override = body.model.strip() if isinstance(body.model, str) and body.model.strip() else None
@@ -202,58 +201,50 @@ async def send_extension_chat(session_id: str, body: ExtensionChatSendRequest, r
     runtime_note = body.browser_safety_context if not has_resume else None
 
     resume_answer = body.askuser_answer if has_resume else None
+    ticket = new_ticket(session_id)
 
     async def _run() -> None:
-        bridge = create_socket_bridge(sio, engine, session_id)
         terminal_status: str | None = None
         try:
             if body.resume_browser:
-                # bg already owns this continuation, so dispatch cannot overtake it.
-                await get_session_message_queue().resume(session_id)
-            await engine.chat(
+                # Do not dispatch waiting messages before this continuation's
+                # real admission. Its terminal result triggers queue handoff.
+                await get_session_message_queue().resume(session_id, dispatch=False)
+            result = await engine.chat(
                 session_id,
                 message,
+                run_id=ticket.run_id,
                 app_runtime_note=runtime_note,
                 model_override=model_override,
                 display_message=message,
-                event_handler=bridge,
                 registry_token=registry_token,
                 askuser_answer=resume_answer,
             )
-            terminal_payload = getattr(bridge, "last_chat_end_payload", None)
-            if isinstance(terminal_payload, dict):
-                terminal_status = terminal_payload.get("status")
+            terminal_status = result.status
         except asyncio.CancelledError:
-            terminal_status = "interrupted"
-            engine.stop(session_id)
-            await schedule_search_index_rebuild_async(session_id)
-            terminal = {"session_id": session_id, "status": "interrupted"}
-            await sio.emit("chat:end", terminal, room=session_id)
-            await sio.emit("chat:end", terminal, room=status_room(session_id))
+            # The runner owns its lifetime; this is only a local observer.
             raise
         except Exception as exc:
-            terminal_status = "failed"
             log.exception("browser extension chat failed session=%s", session_id)
             await sio.emit(
                 "system:error",
                 {"message": str(exc), "session_id": session_id},
                 room=session_id,
             )
-            await schedule_search_index_rebuild_async(session_id)
-            terminal = {"session_id": session_id, "status": "failed"}
-            await sio.emit("chat:end", terminal, room=session_id)
-            await sio.emit("chat:end", terminal, room=status_room(session_id))
         finally:
             try:
-                await engine.release_session_runtime_after_chat(session_id)
+                if terminal_status is not None:
+                    await engine.release_session_runtime_after_chat(session_id)
             finally:
-                bg.pop(session_id, None)
-                await get_session_message_queue().on_run_finished(
-                    session_id, run_id=None, status=terminal_status,
-                )
+                if bg.get(session_id) is asyncio.current_task():
+                    bg.pop(session_id, None)
+                if terminal_status is not None:
+                    await get_session_message_queue().on_run_finished(
+                        session_id, run_id=ticket.run_id, status=terminal_status,
+                    )
 
     bg[session_id] = asyncio.create_task(_run())
-    return JSONResponse({"ok": True, "session_id": session_id, "status": "running"}, status_code=202)
+    return JSONResponse({"ok": True, "session_id": session_id, "status": "queued"}, status_code=202)
 
 
 @router.post("/sessions/{session_id}/stop")
@@ -271,8 +262,8 @@ async def stop_extension_chat(session_id: str, request: Request) -> JSONResponse
     await get_session_message_queue().pause_if_active(
         session_id, reason=PAUSE_REASON_USER_STOP
     )
-    stopped = engine.stop(session_id)
-    task = get_background_sessions().get(session_id)
-    if task is not None and not task.done():
-        task.cancel()
-    return JSONResponse({"ok": True, "stopped": bool(stopped)})
+    state = await engine.runner.state(session_id)
+    stopped = state.running and state.ticket is not None
+    if stopped:
+        await engine.runner.stop(state.ticket)
+    return JSONResponse({"ok": True, "stopped": stopped})

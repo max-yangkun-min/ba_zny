@@ -26,7 +26,11 @@ func TestCompleteAggregatesToolCallAndContent(t *testing.T) {
 	defer server.Close()
 	client := New()
 	var deltas []string
-	message, err := client.Complete(context.Background(), Request{URL: server.URL, Model: "m", APIKey: "key", Messages: []any{map[string]any{"role": "user", "content": "hi"}}}, func(delta DeltaEvent) { deltas = append(deltas, delta.Content) })
+	message, err := client.Complete(context.Background(), Request{URL: server.URL, Model: "m", APIKey: "key", Messages: []any{map[string]any{"role": "user", "content": "hi"}}}, func(delta DeltaEvent) {
+		if delta.Type == "llm:content:delta" {
+			deltas = append(deltas, delta.Content)
+		}
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

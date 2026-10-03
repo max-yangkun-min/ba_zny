@@ -355,3 +355,9 @@ def make_auth_headers(auth_harness: AuthHarness):
         return {"Authorization": f"Bearer {token}"}
 
     return _make_auth_headers
+
+# Route-only suites opt in; production-wiring and process tests remain fail closed.
+from tests._helpers.app_runtime import offline_app_runtime as offline_app_runtime  # noqa: E402
+
+from tests._helpers.model_http import offline_model_http as offline_model_http  # noqa: E402
+from tests._helpers.model_http import offline_model_metadata as offline_model_metadata  # noqa: E402

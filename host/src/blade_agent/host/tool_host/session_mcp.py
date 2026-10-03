@@ -480,6 +480,21 @@ async def load_session_mcp_tools(
     allowed_tools: frozenset[str] | None = None,
     excluded_tools: set[str] | None = None,
 ) -> None:
+    await asyncio.to_thread(
+        load_session_mcp_tools_from_catalog, registry, sources, catalogs,
+        credential_loader=credential_loader, allowed_tools=allowed_tools,
+        excluded_tools=excluded_tools,
+    )
+
+
+def load_session_mcp_tools_from_catalog(
+    registry: MutableLoopToolRegistry, sources: list[dict[str, Any]],
+    catalogs: dict[str, dict[str, Any]],
+    *, credential_loader: CredentialLoader | None = None,
+    allowed_tools: frozenset[str] | None = None,
+    excluded_tools: set[str] | None = None,
+) -> None:
+    """Register an already validated catalog; call off the event loop."""
     if not sources:
         return
     excluded = excluded_tools or set()
@@ -490,10 +505,10 @@ async def load_session_mcp_tools(
     missing = {source["id"] for source in sources} - catalogs.keys()
     if missing:
         raise ValueError(f"MCP 工具快照缺失：{', '.join(sorted(missing))}")
-    providers = await asyncio.gather(*(
-        asyncio.to_thread(McpSourceProvider.from_catalog, source, catalogs[source["id"]], credential_loader)
+    providers = [
+        McpSourceProvider.from_catalog(source, catalogs[source["id"]], credential_loader)
         for source in sources
-    ))
+    ]
     for provider in providers:
         provider.tools = {
             name: tool for name, tool in provider.tools.items()

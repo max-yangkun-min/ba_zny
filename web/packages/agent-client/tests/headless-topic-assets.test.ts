@@ -13,8 +13,8 @@ describe("headless topic references", () => {
       emit: vi.fn((name: string, data: unknown, ack?: (result: unknown) => void) => {
         if (name !== "chat:send") return
         sent.push(data)
-        ack?.({ status: "accepted" })
-        queueMicrotask(() => handlers.get("chat:end")?.({ session_id: "s1", status: "completed", result: { result: "done" } }))
+        ack?.({ status: "accepted", chat_run_id: "run1" })
+        queueMicrotask(() => handlers.get("chat:end")?.({ session_id: "s1", chat_run_id: "run1", status: "completed", result: { result: "done" } }))
       }),
     }
     const resource = new HeadlessResource({ socket: () => socket } as unknown as BladeClient)

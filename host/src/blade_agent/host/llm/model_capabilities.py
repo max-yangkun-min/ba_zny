@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -67,6 +68,11 @@ class ExtractedModels:
 
 
 _text_only_overrides: set[tuple[str, str]] = set()
+_text_only_overrides_lock = threading.Lock()
+# Runner observations belong to this Python process's existing reset boundary.
+# Reads reuse the process epoch; only individual resets need a model entry.
+_vision_override_epoch = uuid.uuid4().hex
+_model_vision_override_epochs: dict[tuple[str, str], str] = {}
 
 # Capability discovery is used by several layers during one completion (model
 # selection, multimodal policy and request preparation).  Keep a short-lived
@@ -88,16 +94,30 @@ def clear_model_capabilities_cache() -> None:
 
 
 def clear_model_capability_overrides() -> None:
-    _text_only_overrides.clear()
+    global _vision_override_epoch
+    with _text_only_overrides_lock:
+        _text_only_overrides.clear()
+        _model_vision_override_epochs.clear()
+        _vision_override_epoch = uuid.uuid4().hex
 
 
 def mark_model_text_only(api_base: str, model: str) -> None:
     if model.strip():
-        _text_only_overrides.add((api_base.rstrip("/"), model.strip()))
+        with _text_only_overrides_lock:
+            _text_only_overrides.add((api_base.rstrip("/"), model.strip()))
 
 
 def is_model_marked_text_only(api_base: str, model: str) -> bool:
-    return (api_base.rstrip("/"), model.strip()) in _text_only_overrides
+    with _text_only_overrides_lock:
+        return (api_base.rstrip("/"), model.strip()) in _text_only_overrides
+
+
+def get_model_vision_override_epoch(api_base: str, model: str) -> str:
+    """Return the non-sensitive reset token for runner text-only observations."""
+    with _text_only_overrides_lock:
+        return _model_vision_override_epochs.get(
+            (api_base.rstrip("/"), model.strip()), _vision_override_epoch
+        )
 
 
 def is_known_text_only_model(model: str) -> bool:
@@ -107,7 +127,10 @@ def is_known_text_only_model(model: str) -> bool:
 
 
 def clear_model_text_only_override(api_base: str, model: str) -> None:
-    _text_only_overrides.discard((api_base.rstrip("/"), model.strip()))
+    key = (api_base.rstrip("/"), model.strip())
+    with _text_only_overrides_lock:
+        _text_only_overrides.discard(key)
+        _model_vision_override_epochs[key] = uuid.uuid4().hex
 
 
 def normalize_modalities(value: Any) -> list[str] | None:

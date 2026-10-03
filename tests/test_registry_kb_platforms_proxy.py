@@ -38,7 +38,9 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
 @pytest.mark.parametrize("prefix", ["/api-registry", "/api/registry"], ids=["dash", "slash"])
 def test_platforms_reaches_hub_instead_of_kb_id_route(client: TestClient, prefix: str) -> None:
     rows = [{"id": 1, "engine": "weknora", "name": "现场 WeKnora"}]
-    with respx.mock(assert_all_called=True) as mock:
+    with respx.mock(using="httpx", assert_all_called=True) as mock:
+        # Keep the in-process ASGI request on TestClient's own transport.
+        mock.route(host="testserver").pass_through()
         route = mock.get(f"{_HUB}/api/kb/platforms").respond(200, json=rows)
         resp = client.get(f"{prefix}/kb/platforms")
     # 被 /kb/{kb_id} 抢走的话这里是 422，而不是上游那份平台列表
@@ -49,7 +51,9 @@ def test_platforms_reaches_hub_instead_of_kb_id_route(client: TestClient, prefix
 
 def test_numeric_kb_id_still_routes_to_detail(client: TestClient) -> None:
     # 反向保证：插在前面的 platforms 路由没把正常的数字 id 详情请求截胡
-    with respx.mock(assert_all_called=True) as mock:
+    with respx.mock(using="httpx", assert_all_called=True) as mock:
+        # Keep the in-process ASGI request on TestClient's own transport.
+        mock.route(host="testserver").pass_through()
         mock.get(f"{_HUB}/api/kb/7").respond(200, json={"id": 7, "name": "产品手册"})
         resp = client.get("/api-registry/kb/7")
     assert resp.status_code == 200
@@ -58,7 +62,9 @@ def test_numeric_kb_id_still_routes_to_detail(client: TestClient) -> None:
 
 def test_no_platforms_registered_returns_empty_list(client: TestClient) -> None:
     # 没登记任何外部平台是常态（默认部署就是），前端据此不显示「存放位置」
-    with respx.mock(assert_all_called=True) as mock:
+    with respx.mock(using="httpx", assert_all_called=True) as mock:
+        # Keep the in-process ASGI request on TestClient's own transport.
+        mock.route(host="testserver").pass_through()
         mock.get(f"{_HUB}/api/kb/platforms").respond(200, json=[])
         resp = client.get("/api-registry/kb/platforms")
     assert resp.status_code == 200

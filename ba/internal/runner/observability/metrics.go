@@ -40,7 +40,18 @@ func init() {
 func Handler() http.Handler {
 	return promhttp.HandlerFor(Registry, promhttp.HandlerOpts{DisableCompression: true})
 }
-func RunStart() { chatActive.Inc(); runSessions.Inc(); chatStarted.WithLabelValues("ui").Inc() }
+func RunStart(headless, resuming bool) {
+	chatActive.Inc()
+	runSessions.Inc()
+	// A handoff restores ownership of the same durable run_start.
+	if !resuming {
+		source := "ui"
+		if headless {
+			source = "sdk"
+		}
+		chatStarted.WithLabelValues(source).Inc()
+	}
+}
 func RunEnd(status string, duration time.Duration) {
 	chatActive.Dec()
 	runSessions.Dec()

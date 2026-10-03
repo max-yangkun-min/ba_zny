@@ -584,7 +584,9 @@ describe("runner log subscriptions (production Python events have no cursor)", (
     const latestTurn = makeTurn({ turn_id: "latest", blocks: [textBlock("新分支")] })
     getSessionTurnsPage.mockResolvedValue({ turns: [latestTurn], nextBefore: null, currentMode: "executing" })
     let finish: () => void = () => undefined
-    const reload = vi.spyOn(session, "reloadHistory")
+    // Inject failures at the internal window operation; the public reload also
+    // checks running state and must not be used by subscription reconciliation.
+    const reload = vi.spyOn(session as unknown as { reloadHistoryWindow(): Promise<boolean> }, "reloadHistoryWindow")
     if (outcome === "throw") {
       reload.mockImplementationOnce(() => new Promise((_resolve, reject) => {
         finish = () => reject(new Error("reload failed"))
@@ -624,7 +626,7 @@ describe("runner log subscriptions (production Python events have no cursor)", (
     Object.assign(client.sessions, stub.sessions)
     vi.spyOn(client, "socket").mockReturnValue(socket as unknown as ReturnType<BladeClient["socket"]>)
     const oldSession = await client.hub.connect("same-id")
-    const reload = vi.spyOn(oldSession, "reloadHistory")
+    const reload = vi.spyOn(oldSession as unknown as { reloadHistoryWindow(): Promise<boolean> }, "reloadHistoryWindow")
     let fail: () => void = () => undefined
     getSessionTurnsPage.mockImplementationOnce(() => new Promise((_resolve, reject) => {
       fail = () => reject(new Error("old request failed"))

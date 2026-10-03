@@ -14,8 +14,9 @@ from typing import Any
 
 import pytest
 
+from tests._helpers.replay import run_go_context_test
+
 from blade_agent.core.events import Event
-from blade_agent.host.orchestrator.chat_hooks import ForcedCompactionContextRehydrator
 from blade_agent.host.orchestrator.open_step import OpenStepResult, open_step
 from blade_agent.host.prompting.assembler import PromptAssembler
 from blade_agent.host.prompting.context_projector import (
@@ -221,7 +222,7 @@ async def test_policy_is_registered_and_reported_in_the_assembly_trace() -> None
 
 @pytest.mark.asyncio
 async def test_once_injects_only_after_a_successful_load(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     builder = ContextBuilder(store)
     projector = ContextProjector()
     attempts: list[str] = []
@@ -263,7 +264,7 @@ async def test_once_injects_only_after_a_successful_load(tmp_path: Path) -> None
 
 @pytest.mark.asyncio
 async def test_once_holds_the_first_value_across_loads_and_removal(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     builder = ContextBuilder(store)
     projector = ContextProjector()
     state: dict[str, Any] = {"mode": "present", "content": "正文一"}
@@ -334,7 +335,7 @@ async def test_once_holds_the_first_value_across_loads_and_removal(tmp_path: Pat
 
 
 def test_refresh_republishes_with_a_model_visible_reason(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     builder = ContextBuilder(store)
     projector = ContextProjector()
 
@@ -398,7 +399,7 @@ def test_sibling_contributions_claiming_one_identity_do_not_double_inject(
     tmp_path: Path, policy: InjectionPolicy, expected: list[tuple[str, str]]
 ) -> None:
     """两个来源声明同一 (kind, key) 时，once 只让模型看到第一个成功快照。"""
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     builder = ContextBuilder(store)
     projector = ContextProjector()
     expected_contexts = (
@@ -428,7 +429,7 @@ def test_sibling_contributions_claiming_one_identity_do_not_double_inject(
 def test_once_publishes_again_when_the_source_identity_changes(
     tmp_path: Path, field: str
 ) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     builder = ContextBuilder(store)
     projector = ContextProjector()
 
@@ -454,7 +455,7 @@ def test_once_publishes_again_when_the_source_identity_changes(
 
 
 def test_once_replacement_source_supersedes_previous_contribution(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     builder = ContextBuilder(store)
     projector = ContextProjector()
     replacement = {"replace_contribution": True}
@@ -485,7 +486,7 @@ def test_once_replacement_source_supersedes_previous_contribution(tmp_path: Path
 def test_once_uniqueness_comes_from_branch_history_not_process_memory(
     tmp_path: Path,
 ) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     builder = ContextBuilder(store)
     publisher = ContextProjector()
 
@@ -513,7 +514,7 @@ def test_once_uniqueness_comes_from_branch_history_not_process_memory(
 def test_branch_change_recomputes_prior_without_process_memory(
     tmp_path: Path,
 ) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     builder = ContextBuilder(store)
     # 故意复用同一个 projector 实例，让它已经"见过"这个 session 和 identity。
     projector = ContextProjector()
@@ -523,7 +524,7 @@ def test_branch_change_recomputes_prior_without_process_memory(
     assert _decisions(first) == [("published", "initial")]
 
     # 同 session 的另一条分支上什么都没发布过；进程内记忆在这里必须不起作用。
-    other_builder = ContextBuilder(JsonlHistoryStore(tmp_path / "other-branch"))
+    other_builder = ContextBuilder(JsonlHistoryStore(tmp_path / "other-branch", local_writes=True))
     moved = projector.project(
         session_id=SESSION,
         context_builder=other_builder,
@@ -545,7 +546,7 @@ async def test_failed_load_restores_a_folded_out_value_and_keeps_the_error(
     同时把失败留在 errors 里；once 只按"模型现在看得到什么"判断，因此之后成功的
     新内容仍被抑制——这正是 once 的"同一会话固定快照"契约。
     """
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     builder = ContextBuilder(store)
     projector = ContextProjector()
     state: dict[str, Any] = {"mode": "present", "content": "正文一"}
@@ -598,79 +599,16 @@ async def test_failed_load_restores_a_folded_out_value_and_keeps_the_error(
     assert len(_visible_contexts(builder, later.branch_tip)) == 1
 
 
+@pytest.mark.process
 @pytest.mark.asyncio
-async def test_once_is_rehydrated_without_reloading_within_the_same_loop(
-    tmp_path: Path,
-) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
-    builder = ContextBuilder(store)
-    projector = ContextProjector()
-
-    async def load(_load_context: ContextLoadContext) -> Present:
-        return _present("正文一")
-
-    assembler, calls = _registry(load)
-
-    async def assemble(load_context: ContextLoadContext) -> AssembledPrompt:
-        return await assembler.assemble_contexts(load_context, system=_system())
-
-    opened = await open_step(
-        session_id=SESSION,
-        assemble=assemble,
-        projector=projector,
-        context_builder=builder,
-        history_store=store,
-        branch_tip=None,
-        direct_user_entry={
-            "kind": "message",
-            "loop_name": "root",
-            "message": {"role": "user", "content": "run"},
-        },
-    )
-    assert calls == [1]
-    context_id = opened.projection.projected[0].entry_id
-    assert context_id is not None
-
-    compaction_id = _fold_context_out(
-        store, entry_id=context_id, branch_tip=opened.branch_tip
-    )
-    assert all(
-        entry.get("kind") != "context"
-        for entry in builder.build_llm_context_entries(branch_tip=compaction_id)
-    )
-
-    captured: list[ContextProjection] = []
-    tip_ref: list[str | None] = [compaction_id]
-    rehydrator = ForcedCompactionContextRehydrator(
-        session_id=SESSION,
-        history_store=store,
-        context_builder=builder,
-        projector=ContextProjector(),
-        current_branch_tip_ref=tip_ref,
-        assembly=opened.assembly,
-        on_projection=captured.append,
-    )
-    output = await rehydrator.rehydrate_messages(
-        [
-            {"role": "system", "content": "system"},
-            *builder.build_llm_context(branch_tip=compaction_id),
-        ]
-    )
-
-    # 同一 logical loop 内的压缩恢复复用 assembly，不重新 load。
-    assert calls == [1]
-    assert _decisions(captured[0]) == [("published", "rehydrated")]
-    restored = [message for message in output.messages if message.get("_context")]
-    assert len(restored) == 1
-    assert "Refresh reason: the previous snapshot is no longer in the visible history." in str(
-        restored[0]["content"]
-    )
-    assert "正文一" in str(restored[0]["content"])
+async def test_once_is_rehydrated_without_reloading_within_the_same_loop() -> None:
+    # Same invariant now executes the owning Go projector/model-history path.
+    await run_go_context_test("^TestS1CompactionReusesFrozenOnceContext$")
 
 
 @pytest.mark.asyncio
 async def test_cancelled_load_writes_no_context_entry(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     builder = ContextBuilder(store)
 
     async def load(_load_context: ContextLoadContext) -> Present:
@@ -699,7 +637,7 @@ async def test_cancelled_load_writes_no_context_entry(tmp_path: Path) -> None:
 async def test_once_injection_has_one_projection_for_stream_and_history(
     tmp_path: Path,
 ) -> None:
-    store = JsonlHistoryStore(tmp_path / "session")
+    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     builder = ContextBuilder(store)
     recorder = _Recorder()
 

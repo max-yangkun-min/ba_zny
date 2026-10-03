@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 import sqlalchemy as sa
 
+from blade_agent.host import worker_roles
 from blade_agent.server import runner_lifecycle as lifecycle
 
 
@@ -39,96 +40,117 @@ def lifecycle_db(request, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_noninteractive_downtime_completion_is_interrupted_not_settled(lifecycle_db, tmp_path, monkeypatch):
+async def test_noninteractive_downtime_completion_is_interrupted_not_successful(lifecycle_db, tmp_path, monkeypatch):
     monkeypatch.setattr(lifecycle, "is_multi_worker", lambda: False)
     with lifecycle_db.begin() as conn:
-        for rid in ("ended", "active"):
+        for rid in ("ended", "active", "rejected"):
             conn.execute(sa.text("INSERT INTO session_run_waiters VALUES(:sid,:rid,:rid,'waiting')"), {"sid": rid, "rid": rid})
             conn.execute(sa.text("INSERT INTO business VALUES(:rid,'running')"), {"rid": rid})
-    for rid in ("ended", "active"):
+    for rid in ("ended", "active", "rejected"):
         records = [{"kind": "run_start", "run_id": rid}]
         if rid == "ended":
-            records.append({"kind": "run_end", "run_id": rid, "status": "completed"})
+            records.append({"kind": "run_end", "run_id": rid, "status": "completed", "finish_reason": "stop"})
+        if rid == "rejected":
+            records = [{"kind": "run_rejected", "run_id": rid, "reason": "busy"}]
         (tmp_path / rid).write_text("".join(json.dumps(record) + "\n" for record in records))
-    stops = []
-    async def stop(transport, ticket):
+    stops, stopped = [], asyncio.Event()
+    async def stop(ticket):
         stops.append(ticket.run_id)
-    monkeypatch.setattr(lifecycle, "stop_run", stop)
+        stopped.set()
+    adapter = SimpleNamespace(db=lifecycle_db, history_path=lambda sid: tmp_path / sid, stop=stop)
+    manager = lifecycle.get_owned_run_settlements(adapter)
+    manager.retry_seconds = 0
+    manager.shutdown_seconds = 0
     event_thread = threading.get_ident()
     def interrupt(conn, owner, ticket):
         assert threading.get_ident() != event_thread
         conn.execute(sa.text("UPDATE business SET state='interrupted' WHERE id=:id"), {"id": owner})
-    assert await lifecycle.interrupt_waited_runs(lifecycle_db, None, lambda sid: tmp_path / sid, interrupt) == 2
-    assert stops == ["active"]
-    assert await lifecycle.interrupt_waited_runs(lifecycle_db, None, lambda sid: tmp_path / sid, interrupt) == 0
-    with lifecycle_db.connect() as conn:
-        assert conn.execute(sa.text("SELECT state FROM business")).scalars().all() == ["interrupted", "interrupted"]
+    try:
+        assert await lifecycle.interrupt_waited_runs(lifecycle_db, None, adapter.history_path, interrupt, settlements=manager) == 3
+        tasks = dict(manager.tasks)
+        await asyncio.wait_for(stopped.wait(), 2)
+        assert await asyncio.wait_for(tasks[lifecycle.RunTicket("ended", "ended")], 2)
+        assert await asyncio.wait_for(tasks[lifecycle.RunTicket("rejected", "rejected")], 2)
+        assert stops == ["active"]
+        with lifecycle_db.connect() as conn:
+            assert conn.execute(sa.text("SELECT state FROM business WHERE id='active'")).scalar_one() == "running"
+            assert conn.execute(sa.text("SELECT state FROM session_run_waiters WHERE run_id='active'")).scalar_one() == "interrupted"
+        assert not await lifecycle.settle_waited_run(lifecycle_db, lifecycle.RunTicket("active", "active"),
+                                                    lambda *args: pytest.fail("stale owner settled"))
+        assert await lifecycle.interrupt_waited_runs(lifecycle_db, None, adapter.history_path, interrupt, settlements=manager) == 0
+        with (tmp_path / "active").open("a") as stream:
+            stream.write('{"kind":"run_end","run_id":"active","status":"completed","finish_reason":"stop"}\n')
+        assert await asyncio.wait_for(tasks[lifecycle.RunTicket("active", "active")], 2)
+        with lifecycle_db.connect() as conn:
+            assert conn.execute(sa.text("SELECT state FROM business")).scalars().all() == ["interrupted"] * 3
+            assert conn.execute(sa.text("SELECT state FROM session_run_waiters")).scalars().all() == ["settled"] * 3
+    finally:
+        await manager.close()
 
 
 @pytest.mark.asyncio
-async def test_business_and_interrupt_marker_rollback_together(lifecycle_db, tmp_path, monkeypatch):
+async def test_business_and_recovery_marker_rollback_together(lifecycle_db, tmp_path, monkeypatch):
     monkeypatch.setattr(lifecycle, "is_multi_worker", lambda: False)
     with lifecycle_db.begin() as conn:
         conn.execute(sa.text("INSERT INTO session_run_waiters VALUES('s','r','board','waiting')"))
         conn.execute(sa.text("INSERT INTO business VALUES('board','running')"))
+    (tmp_path / "s").write_text('{"kind":"run_end","run_id":"r","status":"completed","finish_reason":"stop"}\n')
+    attempted = asyncio.Event()
+    loop = asyncio.get_running_loop()
     def failing(conn, owner, ticket):
         conn.execute(sa.text("UPDATE business SET state='interrupted'"))
+        loop.call_soon_threadsafe(attempted.set)
         raise RuntimeError("crash")
-    with pytest.raises(RuntimeError, match="crash"):
-        await lifecycle.interrupt_waited_runs(lifecycle_db, None, lambda sid: tmp_path / sid, failing)
-    with lifecycle_db.connect() as conn:
-        assert conn.execute(sa.text("SELECT state FROM session_run_waiters")).scalar_one() == "waiting"
-        assert conn.execute(sa.text("SELECT state FROM business")).scalar_one() == "running"
+    async def stop(ticket):
+        pytest.fail("already terminal")
+    manager = lifecycle.OwnedRunSettlements(SimpleNamespace(db=lifecycle_db, history_path=lambda sid: tmp_path / sid, stop=stop))
+    manager.retry_seconds = 3600
+    manager.shutdown_seconds = 0
+    try:
+        assert await lifecycle.interrupt_waited_runs(lifecycle_db, None, manager.adapter.history_path, failing, settlements=manager) == 1
+        await asyncio.wait_for(attempted.wait(), 2)
+        # The write is rolled back before another connection can inspect it.
+        def inspect():
+            with lifecycle_db.begin() as conn:
+                if lifecycle_db.dialect.name == "sqlite":
+                    conn.exec_driver_sql("BEGIN IMMEDIATE")
+                return (conn.execute(sa.text("SELECT state FROM session_run_waiters")).scalar_one(),
+                        conn.execute(sa.text("SELECT state FROM business")).scalar_one())
+        assert await asyncio.to_thread(inspect) == ("interrupted", "running")
+    finally:
+        await manager.close()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("lifecycle_db", ["sqlite"], indirect=True)
-@pytest.mark.parametrize("first", ["settle", "interrupt"])
-async def test_sqlite_settlement_and_restart_interruption_share_write_lock(
-    lifecycle_db, tmp_path, monkeypatch, first,
-):
-    monkeypatch.setattr(lifecycle, "is_multi_worker", lambda: False)
+@pytest.mark.parametrize("expected_state", ["waiting", "interrupted"])
+async def test_sqlite_live_and_recovery_settlements_share_write_lock(lifecycle_db, monkeypatch, expected_state):
     with lifecycle_db.begin() as conn:
-        conn.execute(sa.text("INSERT INTO session_run_waiters VALUES('s','r','board','waiting')"))
+        conn.execute(sa.text("INSERT INTO session_run_waiters VALUES('s','r','board',:state)"), {"state": expected_state})
         conn.execute(sa.text("INSERT INTO business VALUES('board','running')"))
-    history = tmp_path / "history"
-    history.write_text('{"kind":"run_end","run_id":"r","status":"completed"}\n')
     entered, release = asyncio.Event(), threading.Event()
     loop = asyncio.get_running_loop()
-    state = "completed" if first == "settle" else "interrupted"
-
     def claim_business(conn, owner, ticket):
         loop.call_soon_threadsafe(entered.set)
         assert release.wait(5)
-        conn.execute(sa.text("UPDATE business SET state=:state"), {"state": state})
-
-    async def run(action, db, callback):
-        if action == "settle":
-            return await lifecycle.settle_waited_run(db, lifecycle.RunTicket("s", "r"), callback)
-        return await lifecycle.interrupt_waited_runs(db, None, lambda sid: history, callback)
-
-    # A second connection must fail at lock acquisition before reading waiting.
-    # This exercises the real SQLite busy timeout without scheduling sleeps.
+        conn.execute(sa.text("UPDATE business SET state='completed'"))
+    ticket = lifecycle.RunTicket("s", "r")
     competing = sa.create_engine(str(lifecycle_db.url), connect_args={"timeout": 0.05})
-    pending = asyncio.create_task(run(first, lifecycle_db, claim_business))
-    other = "interrupt" if first == "settle" else "settle"
+    pending = asyncio.create_task(lifecycle.settle_waited_run(lifecycle_db, ticket, claim_business, expected_state=expected_state))
     unexpected = []
     try:
         await asyncio.wait_for(entered.wait(), 2)
         with pytest.raises(sa.exc.OperationalError, match="locked"):
-            await run(other, competing, lambda *args: unexpected.append(True))
+            await lifecycle.settle_waited_run(competing, ticket, lambda *args: unexpected.append(True), expected_state=expected_state)
     finally:
         release.set()
-        await pending
+        assert await pending
         competing.dispose()
-    assert not unexpected
-    assert not await run(other, lifecycle_db, lambda *args: unexpected.append(True))
+    assert not await lifecycle.settle_waited_run(lifecycle_db, ticket, lambda *args: unexpected.append(True), expected_state=expected_state)
     assert not unexpected
     with lifecycle_db.connect() as conn:
-        assert conn.execute(sa.text("SELECT state FROM business")).scalar_one() == state
-        assert conn.execute(sa.text("SELECT state FROM session_run_waiters")).scalar_one() == (
-            "settled" if first == "settle" else "interrupted"
-        )
+        assert conn.execute(sa.text("SELECT state FROM business")).scalar_one() == "completed"
+        assert conn.execute(sa.text("SELECT state FROM session_run_waiters")).scalar_one() == "settled"
 
 
 @pytest.mark.asyncio
@@ -148,33 +170,172 @@ async def test_daemon_preparation_and_io_leave_event_loop(tmp_path, monkeypatch)
     assert calls == ["schema"]
 
 
+@pytest.fixture
+def preparation_clock(monkeypatch):
+    """Advance only the real prepare_once poll clock, never asyncio's clock."""
+    clock = SimpleNamespace(elapsed=0.0, polls=0, on_poll=lambda: None)
+    def sleep(seconds):
+        clock.elapsed = round(clock.elapsed + seconds, 5)
+        clock.polls += 1
+        assert clock.polls <= 102
+        clock.on_poll()
+    monkeypatch.setattr(worker_roles, "time", SimpleNamespace(
+        monotonic=lambda: clock.elapsed, time=lambda: 123.0, sleep=sleep,
+    ))
+    return clock
+
+
 @pytest.mark.asyncio
-async def test_schema_timeout_does_not_prepare_on_http_worker(tmp_path, monkeypatch):
-    from functools import partial
-    from blade_agent.host.worker_roles import prepare_once
+async def test_schema_timeout_prepares_on_http_worker(tmp_path, monkeypatch, preparation_clock, caplog):
     monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "0")
     monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon")
-    # Exercise the real timeout callback without sleeping or changing the
-    # general prepare_once fallback used for other shared resources.
-    monkeypatch.setattr(lifecycle, "prepare_once", partial(prepare_once, wait_seconds=0))
+    event_thread = threading.get_ident()
     calls = []
+    def prepare():
+        assert threading.get_ident() != event_thread
+        calls.append("schema")
+    await lifecycle.prepare_runner_schema(tmp_path, prepare)
+    assert calls == ["schema"]
+    assert preparation_clock.elapsed == pytest.approx(worker_roles.DEFAULT_WAIT_SECONDS)
+    assert preparation_clock.polls > 0
+    assert "preparing it in this worker instead" in caplog.text
+    # A fallback must not impersonate the daemon's published marker.
+    assert not (tmp_path / ".blade" / "ready-runner-event-schema-v1.json").exists()
     with pytest.raises(RuntimeError, match="daemon"):
-        await lifecycle.prepare_runner_schema(tmp_path, lambda: calls.append("schema"))
-    assert calls == []
+        await lifecycle.run_daemon_unit(lambda: pytest.fail("HTTP ran global maintenance"))
+
+
+@pytest.mark.asyncio
+async def test_schema_timeout_preserves_preparation_error(tmp_path, monkeypatch, preparation_clock):
+    monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "0")
+    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon")
+    failure = OSError("schema database unavailable")
+    calls = []
+    def prepare():
+        calls.append("schema")
+        raise failure
+    with pytest.raises(OSError, match="schema database unavailable") as caught:
+        await lifecycle.prepare_runner_schema(tmp_path, prepare)
+    assert caught.value is failure
+    assert calls == ["schema"]
     assert not (tmp_path / ".blade" / "ready-runner-event-schema-v1.json").exists()
 
 
 @pytest.mark.asyncio
-async def test_waiter_registered_before_r3_delivery(lifecycle_db, monkeypatch):
-    async def submit(engine, transport, **kwargs):
+async def test_schema_waits_for_daemon_marker_without_local_prepare(tmp_path, monkeypatch, preparation_clock):
+    monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "0")
+    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon")
+    calls = []
+    def daemon_prepares():
+        # The peer finishes during the first poll; use the actual daemon helper
+        # to publish its marker rather than hand-writing a fake ready file.
+        monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "1")
+        try:
+            worker_roles.prepare_once(workspace_root=tmp_path, key="runner-event-schema-v1",
+                                      prepare=lambda: calls.append("daemon"))
+        finally:
+            monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "0")
+    preparation_clock.on_poll = daemon_prepares
+    await lifecycle.prepare_runner_schema(tmp_path, lambda: calls.append("http"))
+    await lifecycle.prepare_runner_schema(tmp_path, lambda: calls.append("http-restart"))
+    assert calls == ["daemon"]
+    assert preparation_clock.polls == 1
+    marker = json.loads((tmp_path / ".blade" / "ready-runner-event-schema-v1.json").read_text())
+    assert marker["key"] == "runner-event-schema-v1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("daemon", [True, False], ids=["daemon", "http-timeout"])
+async def test_lifecycle_schema_preparation_keeps_recovery_owned_by_daemon(
+    tmp_path, monkeypatch, preparation_clock, daemon,
+):
+    monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "1" if daemon else "0")
+    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon")
+    calls, ready_polls = [], []
+    def request_sync(operation):
+        calls.append(operation)
+    async def request(operation, **kwargs):
+        calls.append(operation)
+        # Go is available before recovery is ready. The HTTP worker must
+        # still wait after preparing schema, without taking over activation.
+        return {"ready": calls.count("maintenance/status") >= 3}
+    async def sleep(seconds):
+        ready_polls.append(seconds)
+    async def interrupt(*args, **kwargs):
+        calls.append("interrupt")
+    monkeypatch.setattr(lifecycle.asyncio, "sleep", sleep)
+    monkeypatch.setattr(lifecycle, "interrupt_waited_runs", interrupt)
+    owner = lifecycle.RunnerLifecycle(SimpleNamespace(
+        client=SimpleNamespace(request=request, request_sync=request_sync),
+        engine=SimpleNamespace(session_manager=SimpleNamespace(workspace=tmp_path)),
+        db=None, redis=None, history_path=None,
+    ))
+    await owner.prepare()
+    assert calls[:2] == ["maintenance/status", "maintenance/prepare" if daemon else "maintenance/prepare-schema"]
+    assert calls[2:] == (["interrupt", "maintenance/reconcile", "maintenance/recover-answers", "maintenance/activate"]
+                         if daemon else ["maintenance/status", "maintenance/status"])
+    assert ready_polls == ([] if daemon else [0.1])
+    assert preparation_clock.polls == (0 if daemon else 100)
+
+
+@pytest.mark.asyncio
+async def test_schema_timeout_peer_can_arrive_after_daemon_activation(
+    tmp_path, monkeypatch, preparation_clock,
+):
+    monkeypatch.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "0")
+    monkeypatch.setenv("BLADE_AGENT_DAEMON_WORKER_URL", "http://daemon")
+    loop = asyncio.get_running_loop()
+    peer_waiting, send_peer = asyncio.Event(), threading.Event()
+    ready = False
+    operations = []
+    def request_sync(operation):
+        nonlocal ready
+        operations.append(operation)
+        loop.call_soon_threadsafe(peer_waiting.set)
+        assert send_peer.wait(3)
+        if operation == "maintenance/prepare":
+            ready = False
+        else:
+            assert operation == "maintenance/prepare-schema"
+    async def request(operation, **kwargs):
+        assert operation == "maintenance/status"
+        if operations:
+            assert ready, "late HTTP preparation reset daemon recovery readiness"
+        return {"ready": ready}
+    owner = lifecycle.RunnerLifecycle(SimpleNamespace(
+        client=SimpleNamespace(request=request, request_sync=request_sync),
+        engine=SimpleNamespace(session_manager=SimpleNamespace(workspace=tmp_path)),
+    ))
+    peer = asyncio.create_task(owner.prepare())
+    try:
+        await asyncio.wait_for(peer_waiting.wait(), 3)
+        assert preparation_clock.elapsed == worker_roles.DEFAULT_WAIT_SECONDS
+        # The slow daemon completes after the peer has timed out and chosen
+        # its fallback, but before that fallback reaches the Go handler.
+        with monkeypatch.context() as daemon:
+            daemon.setenv("BLADE_AGENT_IS_DAEMON_WORKER", "1")
+            await lifecycle.prepare_runner_schema(tmp_path, lambda: None)
+        assert (tmp_path / ".blade" / "ready-runner-event-schema-v1.json").exists()
+        ready = True  # daemon recovery/Activate finished
+    finally:
+        send_peer.set()
+        await asyncio.wait_for(peer, 3)
+    assert ready
+    assert operations == ["maintenance/prepare-schema"]
+
+
+@pytest.mark.asyncio
+async def test_waiter_registered_before_r3_delivery(lifecycle_db, tmp_path):
+    from blade_agent.server import service_auth
+    service_auth.configure(tmp_path)
+    async def deliver(*args):
         def check():
             with lifecycle_db.connect() as conn:
                 assert conn.execute(sa.text("SELECT owner FROM session_run_waiters")).scalar_one() == "board"
         await asyncio.to_thread(check)
-        return lifecycle.RunTicket(kwargs["session_id"], kwargs["run_id"])
-    monkeypatch.setattr(lifecycle, "submit_run", submit)
+        return "1-0"
     engine = SimpleNamespace(get_session=lambda sid: SimpleNamespace(user_id="u"))
-    ticket = await lifecycle.submit_waited_run(lifecycle_db, engine, None, session_id="s", user_id="u",
+    ticket = await lifecycle.submit_waited_run(lifecycle_db, engine, SimpleNamespace(eval=deliver), session_id="s", user_id="u",
         owner="board", input=lifecycle.ChatInput(headless=False), run_id="r")
     assert ticket.run_id == "r"
 

@@ -7,6 +7,7 @@ import { Popover, PopoverAnchor, PopoverContent } from "@blade-hq/ui/composites/
 import { reloadSessionHistory, sessionsApi, useSessionState, useSessionStore } from "@/agent"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react"
+import { toast } from "sonner"
 
 type CheckpointTree = Awaited<ReturnType<typeof sessionsApi.getSessionCheckpoints>>
 type CheckpointNode = CheckpointTree["nodes"][number]
@@ -90,7 +91,7 @@ export function SkillRewindPicker({ sessionId, anchorRect, onClose }: SkillRewin
         // Put the rewound message back in the composer to re-send/edit.
         const draft = previewSource(node)
         setRewindDraft(sessionId, draft)
-        void reloadSessionHistory(sessionId)
+        await reloadSessionHistory(sessionId)
         await queryClient.invalidateQueries({ queryKey: ["checkpoints", sessionId] })
       }
       // Only refresh files when the backend actually restored them (a session
@@ -106,6 +107,7 @@ export function SkillRewindPicker({ sessionId, anchorRect, onClose }: SkillRewin
       // of blindly clearing it, so a real run started from another tab stays locked.
       // 整窗重载会一并对齐运行状态；恢复了对话的分支上面已经重载过，不再重复。
       if (mode === "code") await reloadSessionHistory(sessionId).catch(() => false)
+      if (result.warning) toast.warning(result.warning)
       onClose()
     } finally {
       setBusy(false)

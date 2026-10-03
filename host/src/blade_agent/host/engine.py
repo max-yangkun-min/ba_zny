@@ -30,11 +30,10 @@ from blade_agent.core.tracing import (
     TracingLLMClient,
 )
 
-from ._async_io import run_async_cancellation_safe, run_sync_cancellation_safe
 from ._chat_service import ChatService as _ChatService
+from ._async_io import run_sync_cancellation_safe
 from ._engine_background import EngineBackgroundMixin
 from ._engine_computer import EngineComputerMixin
-from ._engine_compaction import build_compactor_factory
 from ._engine_helpers import (
     _latest_root_exchange_ids,
     _title_generation_locked,
@@ -62,8 +61,8 @@ from ._engine_skills import EngineSkillMixin
 
 from .execution import SessionExecutionRuntime
 from .execution.workspace_lease import WorkspaceLeaseRegistry
-from .fork_pause import ChildPauseState
 from .fork_resume import ForkResumeMixin
+from .runner_port import RunRejectedError, RunnerPort, RunnerRequest
 from .llm import EngineConfig, PayloadLoggingLLMClient
 from .memory import (
     LexicalMemoryService,
@@ -75,7 +74,6 @@ from .memory import (
     load_memory_backend_config,
 )
 from .orchestrator import (
-    ChatOrchestrator,
     PromptBuilder,
     WorkspaceRuntimeContext,
     extract_plan_yaml_from_history_entries,
@@ -154,7 +152,7 @@ class Engine(
         memory_store: MemoryStore | None = None,
         memory_service: MemoryService | None = None,
         memory_client: Mem0Client | None = None,
-        chat_orchestrator: ChatOrchestrator | None = None,
+        runner: RunnerPort | None = None,
         user_profile_provider: UserProfileProvider | None = None,
     ) -> None:
         engine_start = time.perf_counter()
@@ -334,7 +332,8 @@ class Engine(
         )
         self._plan_trackers: dict[str, Any] = {}
         self._active_registry_tokens: dict[str, str] = {}
-        self._fork_pause_registry: dict[str, ChildPauseState] = {}
+        self._runner = runner
+        self._runner_daemon_token_resolver: Callable[[str], str] | None = None
         self._tool_registry = tool_registry or ToolRegistry()
         mark_stage("tool_registry")
         self._memory_store = memory_store
@@ -436,71 +435,6 @@ class Engine(
             agent_identity=config.agent_identity,
         )
         mark_stage("prompt_builder")
-        self._chat_orchestrator = chat_orchestrator or ChatOrchestrator(
-            llm=self._llm,
-            session_manager=self._session_manager,
-            tool_registry=self._tool_registry,
-            prompt_builder=self._prompt_builder,
-            skill_registry=self._skill_registry,
-            solution_registry=self._solution_registry,
-            # 把 session-local solution 访问入口暴露给 orchestrator,
-            # 让 _run_chat 优先读 create_session 写入的草稿,
-            # 而不是被 reload_solution_registry() 之后又被 .get 拿空。
-            session_solution_resolver=self.get_session_solution,
-            memory_store=self._memory_store,
-            memory_service=self._memory_service,
-            tool_approval=tool_approval,
-            default_enable_thinking=profile.enable_thinking,
-            default_max_turns=config.max_turns,
-            context_window=profile.context_window,
-            event_handler=event_handler,
-            plan_progress_profile=self._plan_progress_profile,
-            profile=profile,
-            model_profile_resolver=self.resolve_model_profile,
-            background_task_drainer=self._build_background_task_drainer(),
-            pending_user_message_drainer=self._build_pending_user_message_drainer(),
-            on_bg_complete=self._on_background_task_completed,
-            set_plan_tracker=self.set_plan_tracker,
-            tracing_provider=tracing_provider,
-            compactor_factory=build_compactor_factory(
-                session_manager=self._session_manager,
-                llm=self._llm,
-                profile=profile,
-                compaction_ratio=config.compaction_ratio,
-                event_handler=self._event_handler,
-                profile_resolver=self.resolve_model_profile,
-            ),
-            session_llm_factory=self._get_session_llm,
-            compaction_ratio=config.compaction_ratio,
-            env_resolver=self._resolve_tool_env,
-            sandbox_agents_md_resolver=getattr(
-                self._execution_runtime, "sandbox_agents_md_for_session", None
-            ),
-            builtin_skills=self._builtin_skills,
-            builtin_skills_resolver=self._prompt_builtin_skills_for_session,
-            session_access_host_resolver=self._resolve_session_access_host,
-            workspace_context_resolver=self._workspace_context_for_session,
-            workspace_runtime_rebinder=self.rebind_session_workspace,
-            session_skill_root_resolver=self._session_manager.sandbox_skill_root,
-            plugin_skill_names_resolver=self._resources.plugin_skill_names,
-            pending_plugin_config_resolver=self._resources.pending_plugin_config,
-            session_skill_display_root_resolver=self._session_skill_display_root,
-            user_profile_provider=self._user_profile_provider,
-            user_profile_subject_resolver=self._resolve_user_profile_subject,
-            instruction_runtime_resolver=self._instruction_runtime_for_session,
-            display_name_resolver=self.display_name_for_tool,
-            hook_runner_factory=self._resources.hook_runner_for,
-            pre_chat_hook=self._pre_chat_resource_sync,
-            group_instruction_resolver=self._group_instruction_for_session,
-        )
-        if chat_orchestrator is None:
-            self._chat_orchestrator.set_plugin_mcp_capabilities_resolver(
-                self.render_session_plugin_mcp_capabilities
-            )
-            self._chat_orchestrator.set_mcp_app_context_resolver(
-                self.render_session_mcp_app_context
-            )
-        mark_stage("chat_orchestrator")
         self.chat = _ChatService(self)
         self._projection_builder_factory = lambda session_id: ProjectionBuilder(
             self.display_name_for_tool,
@@ -634,8 +568,20 @@ class Engine(
         return RuntimeQueryServices(self)
 
     @property
-    def chat_orchestrator(self) -> ChatOrchestrator:
-        return self._chat_orchestrator
+    def runner(self) -> RunnerPort:
+        if self._runner is None:
+            raise RuntimeError("Runner transport is not configured")
+        return self._runner
+
+    def set_runner(self, runner: RunnerPort) -> None:
+        self._runner = runner
+
+    async def append_user_input(self, session_id: str, message: Any, **kwargs: Any) -> bool:
+        state = await self.runner.state(session_id)
+        if not state.running or state.ticket is None:
+            return False
+        await self.runner.append_input(state.ticket, message, **kwargs)
+        return True
 
     @property
     def skill_registry(self) -> SkillRegistry:
@@ -749,17 +695,17 @@ class Engine(
         self, resolver: Callable[[str], str | None] | None
     ) -> None:
         self._connected_computers_resolver = resolver
-        self._chat_orchestrator.set_connected_computers_resolver(resolver)
 
     async def _resolve_account_sync_token(self, session_id: str) -> str | None:
-        """AccountSync 用:后台/无请求路径触发,不能借聊天轮次里那份临时 token。
+        """Use the authenticated run scope for foreground preparation.
 
-        ``_resolve_session_registry_token`` 读的是 ``_active_registry_tokens``——那份
-        缓存只在一轮 chat 的作用域内存在(见 ``_scoped_registry_token``),AccountSync
-        是去抖后台任务,经常在触发它的那轮已经结束后才真正跑,届时缓存早被清空,
-        同步会静默变成空操作。持久 PAT 属于 Server 层的凭据体系,这里只用注入的
-        resolver(见 ``set_account_pat_resolver``);没注入(Host 单独使用)时同步安静跳过。
+        Background syncs without a run scope resolve the durable account PAT;
+        they never consult another request's process-local token dictionary.
         """
+        from .run_credentials import run_registry_token
+        scoped, token = run_registry_token(session_id)
+        if scoped:
+            return token
         resolver = getattr(self, "_account_pat_resolver", None)
         if resolver is None:
             return None
@@ -967,7 +913,6 @@ class Engine(
 
     def set_event_handler(self, event_handler: EventHandler | None) -> None:
         self._event_handler = event_handler
-        self._chat_orchestrator.set_event_handler(event_handler)
 
     def _get_plan_tracker(self, session_id: str) -> Any | None:
         return self._plan_trackers.get(session_id)
@@ -985,11 +930,29 @@ class Engine(
         event_handler: EventHandler | None = None,
         wait: bool = True,
     ) -> Any:
-        return await self._chat_orchestrator.run_manual_compaction(
-            session_id,
-            event_handler=event_handler,
-            wait=wait,
-        )
+        from .orchestrator.chat_compaction import ManualCompactionConflictError
+        state = await self.runner.state(session_id)
+        if state.running:
+            raise ManualCompactionConflictError("会话正在对话中，请等待结束后再整理")
+        if state.maintenance_run_id:
+            raise ManualCompactionConflictError("会话正在整理，请等待完成后重试")
+        if state.busy:
+            raise ManualCompactionConflictError("会话正在执行其他操作，请稍后重试")
+        session = await asyncio.to_thread(self._get_existing_modern_session, session_id)
+        from ._engine_compaction import resolve_compaction_ratio
+        if resolve_compaction_ratio(None, session, self._config.compaction_ratio) <= 0:
+            return {"status": "disabled", "message": "压缩已禁用（COMPACTION_RATIO=0）"}
+        ticket = await self.runner.submit(RunnerRequest(
+            session_id, session.user_id, {"message": None, "start_reason": "manual-compaction"},
+        ))
+        if wait:
+            try:
+                return await self.runner.observe_compaction(ticket)
+            except RunRejectedError as exc:
+                if exc.status_code == 409:
+                    raise ManualCompactionConflictError(str(exc)) from exc
+                raise
+        return {"status": "accepted", "run_id": ticket.run_id}
 
     def answer_agent_question(
         self, session_id: str, agent_id: str, answer: str
@@ -1041,16 +1004,9 @@ class Engine(
         if current_mode == ModeId.PLANNING:
             result = await self.finalize_planning(session_id, history, event_handler)
 
-        entry_id = history.append(
-            {
-                "kind": "mode_change",
-                "loop_name": "root",
-                "data": {
-                    "from": current_mode,
-                    "to": resolved_target,
-                },
-            }
-        )
+        from .orchestrator.start_transition import build_mode_transition
+        mode_record = build_mode_transition(current_mode, resolved_target)["records"][-1]
+        entry_id = await asyncio.to_thread(history.append, mode_record)
         emit(
             event_handler or self._event_handler,
             "mode:change",
@@ -1168,194 +1124,81 @@ class Engine(
             session_id, checkpoint_id, "before", mode=mode, linear=linear
         )
 
-    async def checkout(
-        self,
-        session_id: str,
-        checkpoint_id: str,
-        position: str,
-        *,
-        mode: str = "conversation",
-        linear: bool = False,
-    ) -> dict[str, Any]:
-        """Rewind conversation and/or skill files to a checkpoint.
+    async def checkout(self, session_id: str, checkpoint_id: str, position: str, *,
+                       mode: str = "conversation", linear: bool = False) -> dict[str, Any]:
+        if mode not in {"conversation", "both", "code"}:
+            raise ValueError("Invalid checkpoint mode")
+        if await self.has_running_chat(session_id):
+            raise ValueError("会话正在进行中，请等待本轮结束后再回溯")
+        return await self.runner.maintain_session(session_id, "checkpoint", {
+            "checkpoint_id": checkpoint_id, "position": position, "mode": mode, "linear": linear,
+        })
 
-        ``mode``: ``conversation`` (default) only moves the branch — today's
-        behavior, so existing callers that omit ``mode`` are unchanged; ``both``
-        restores conversation + skill files; ``code`` restores only files
-        without touching the conversation branch. File restore is a no-op
-        unless the file-checkpoint feature is active for this session.
+    async def switch_branch(self, session_id: str, checkpoint_id: str) -> dict[str, Any]:
+        if await self.has_running_chat(session_id):
+            raise ValueError("会话正在进行中，请等待本轮结束后再回溯")
+        return await self.runner.maintain_session(session_id, "checkpoint", {
+            "checkpoint_id": checkpoint_id, "position": "turn_end", "mode": "both", "switch": True,
+        })
 
-        ``linear=True`` (skill editor) permanently drops everything after the
-        target instead of branching, keeping a single fork-free timeline. Has no
-        effect for ``code`` mode (which does not move the conversation).
-        """
-        # Every conversation/both checkout moves history; code-only mutates files
-        # when checkpoints are active. Serialize all such operations so a branch
-        # move cannot race a threaded truncate/restore from another request.
-        mutates = mode in ("conversation", "both") or (
-            mode == "code" and self._file_checkpoints_active(session_id)
-        )
-        if mutates:
-            with self._file_checkpoint_operation(session_id):
-                return await run_async_cancellation_safe(
-                    Engine._checkout_reserved(
-                        self,
-                        session_id,
-                        checkpoint_id,
-                        position,
-                        mode=mode,
-                        linear=linear,
-                    )
-                )
-        store = await run_sync_cancellation_safe(
-            self._session_manager.history_store, session_id
-        )
-        return await Engine._checkout_after_checkpoint_guard(
-            self,
-            session_id,
-            checkpoint_id,
-            position,
-            mode=mode,
-            linear=linear,
-            store=store,
-        )
-
-    async def _checkout_reserved(
-        self,
-        session_id: str,
-        checkpoint_id: str,
-        position: str,
-        *,
-        mode: str,
-        linear: bool,
-    ) -> dict[str, Any]:
-        # Settle pending compaction (exit auto + manual) before any restore or
-        # branch move, so a late compactor cannot diverge from restored files.
-        await self._chat_orchestrator.cancel_pending_compaction(session_id)
-        store = await run_sync_cancellation_safe(
-            self._session_manager.history_store, session_id
-        )
-        return await Engine._checkout_after_checkpoint_guard(
-            self,
-            session_id,
-            checkpoint_id,
-            position,
-            mode=mode,
-            linear=linear,
-            store=store,
-        )
-
-    async def _checkout_after_checkpoint_guard(
-        self,
-        session_id: str,
-        checkpoint_id: str,
-        position: str,
-        *,
-        mode: str,
-        linear: bool,
-        store: Any,
-    ) -> dict[str, Any]:
-        if mode == "code":
-            # Files-only: do NOT move the branch or write a rewind_marker.
-            target = store.resolve_checkout_target(checkpoint_id, position)
-            restored = await self._restore_skill_files(session_id, target)
-            if restored:
-                # The current tip's files just changed without the conversation
-                # moving — re-record them so continuing from here rewinds right.
-                await self._resnapshot_current_tip(session_id, store.active_branch)
-            return {
-                "id": checkpoint_id,
-                "position": position,
-                "branch_tip": store.active_branch,
-                "mode": "code",
-                "files_restored": restored,
-            }
-        # Resolve the target up front so "both" can restore files before any
-        # branch move and "linear" can truncate to the same point.
-        target = store.resolve_checkout_target(checkpoint_id, position)
-        restored = False
-        if mode == "both":
-            restored = await self._restore_skill_files(session_id, target)
-        if linear:
-            # Pending compaction was already settled above (mutates guard).
-            def _truncate_isolated_history() -> list[str]:
-                isolated = type(store)(
-                    store.session_dir,
-                    history_dir=store.history_dir,
-                )
-                return isolated.truncate_to(target)
-
-            removed = await run_sync_cancellation_safe(_truncate_isolated_history)
-            self._session_manager.invalidate_history_cache(session_id)
-            if removed and self._file_checkpoints_active(session_id):
-                await run_sync_cancellation_safe(
-                    self._file_snapshot_store(session_id).prune_keys, removed
-                )
-            if not restored:
-                # Conversation-only linear rewind left skill_data/ at the current
-                # files while target's manifest still describes old files. Re-record
-                # so a later "both" rewind restores what the user kept. ("both"
-                # already restored files to match target, so skip there.)
-                await self._resnapshot_current_tip(session_id, target)
-            result: dict[str, Any] = {
-                "id": checkpoint_id,
-                "position": position,
-                "branch_tip": target,
-            }
-        else:
-            result = store.checkout(checkpoint_id, position)
-        self._clear_fork_pause_states(session_id)
-        reset_environment_context = getattr(self, "reset_environment_context", None)
-        if callable(reset_environment_context):
-            reset_environment_context(session_id)
-        result["mode"] = mode
-        result["files_restored"] = restored
-        result["linear"] = linear
-        return result
-
-    async def switch_branch(
-        self, session_id: str, checkpoint_id: str
-    ) -> dict[str, Any]:
-        # Branch switching always moves history and may also restore files.
-        with self._file_checkpoint_operation(session_id):
-            return await run_async_cancellation_safe(
-                Engine._switch_branch_reserved(self, session_id, checkpoint_id)
-            )
-
-    async def _switch_branch_reserved(
-        self,
-        session_id: str,
-        checkpoint_id: str,
-    ) -> dict[str, Any]:
-        await self._chat_orchestrator.cancel_pending_compaction(session_id)
-
-        def _load_validated_store() -> Any:
+    async def _prepare_checkpoint_owned(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        # The Go caller holds the history writer throughout file restoration
+        # and applies the returned history change before releasing that lock.
+        checkpoint_id = str(payload.get("checkpoint_id") or "")
+        position = str(payload.get("position") or "before")
+        mode = str(payload.get("mode") or "conversation")
+        linear = bool(payload.get("linear")) and mode != "code"
+        switching = bool(payload.get("switch"))
+        def prepare() -> tuple[str | None, str | None, list[str], str]:
             store = self._session_manager.history_store(session_id)
-            if checkpoint_id not in set(store.branches):
+            if switching and checkpoint_id not in set(store.branches):
                 raise ValueError(f"Branch tip '{checkpoint_id}' not found")
-            return store
+            target = checkpoint_id if switching else store.resolve_checkout_target(checkpoint_id, position)
+            removed: list[str] = []
+            if linear:
+                keep = set(store.ancestor_chain_ids(target))
+                removed = [entry["id"] for entry in store.all_entries(materialize_external=False)
+                           if entry.get("id") and entry["id"] not in keep]
+            content = ""
+            if mode != "code" and not switching and position == "before":
+                source = next((entry for entry in store.all_entries() if entry.get("id") == checkpoint_id), {})
+                content = extract_message_text(source.get("message", {}).get("content", ""))
+            return target, store.active_branch, removed, content
 
-        store = await run_sync_cancellation_safe(_load_validated_store)
-        return await Engine._switch_branch_after_checkpoint_guard(
-            self, session_id, checkpoint_id, store
-        )
+        target, active_tip, removed, content = await asyncio.to_thread(prepare)
+        restored = False
+        if mode in {"both", "code"}:
+            restored = await self._restore_skill_files(session_id, target)
+        if mode == "code" and restored:
+            await self._resnapshot_current_tip(session_id, active_tip)
+        result: dict[str, Any] = {"id": checkpoint_id, "position": position,
+            "branch_tip": active_tip if mode == "code" else target,
+            "mode": mode, "files_restored": restored, "linear": linear}
+        if switching:
+            result = {"id": checkpoint_id, "leaf_id": checkpoint_id}
+        elif mode != "code":
+            result["content"] = content
+        if not linear:
+            self.reset_environment_context(session_id)
+        return {"result": result, "linear": linear, "target_id": target or "",
+                "cleanup": {"prune_keys": removed, "resnapshot": not restored, "tip": target} if linear else None,
+                "record": {"kind": "rewind_marker", "target_id": target} if mode != "code" and not linear else {}}
 
-    async def _switch_branch_after_checkpoint_guard(
-        self,
-        session_id: str,
-        checkpoint_id: str,
-        store: Any,
-    ) -> dict[str, Any]:
-        # Restore files BEFORE moving the branch so a restore failure (e.g. a
-        # corrupt/missing blob) leaves conversation and files in sync — the
-        # branch isn't moved, so the request fails cleanly with no desync.
-        await self._restore_skill_files(session_id, checkpoint_id)
-        store.checkout(checkpoint_id, "turn_end")
-        self._clear_fork_pause_states(session_id)
-        reset_environment_context = getattr(self, "reset_environment_context", None)
-        if callable(reset_environment_context):
-            reset_environment_context(session_id)
-        return {"id": checkpoint_id, "leaf_id": checkpoint_id}
+    async def _finalize_checkpoint_owned(self, session_id: str, cleanup: dict[str, Any]) -> None:
+        # Invoked only after Go commits history, while it still owns that writer.
+        # A failed atomic resnapshot leaves the previous target intact; keep all
+        # abandoned snapshots until the new target has been safely captured.
+        try:
+            if cleanup.get("resnapshot"):
+                await self._resnapshot_current_tip(session_id, cleanup.get("tip"), strict=True)
+
+            def prune() -> None:
+                if self._file_checkpoints_active(session_id):
+                    self._file_snapshot_store(session_id).prune_keys(cleanup.get("prune_keys") or [])
+
+            await run_sync_cancellation_safe(prune)
+        finally:
+            self.reset_environment_context(session_id)
 
     def list_resumable_sessions(self) -> list[SessionInfo]:
         return self._session_manager.index.list_resumable()

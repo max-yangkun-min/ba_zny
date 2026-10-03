@@ -678,7 +678,7 @@ func TestActorFailedValidationRechecksOldTargetInsteadOfBlindlyRestoringRunning(
 	actor := newTestActor(t, 1, 215, 16455) // max=1：方便验证槽位真的被释放了
 
 	appA := filepath.Join(root, "app-a.sh")
-	writeExecutable(t, appA, "#!/bin/sh\nsleep 300\n")
+	writeExecutable(t, appA, "#!/bin/sh\nexec sleep 300\n")
 	if _, err := testLaunch(t, actor, "a", appA, nil, 800, 600); err != nil {
 		t.Fatalf("首次 launch 应该成功: %v", err)
 	}
@@ -702,8 +702,9 @@ func TestActorFailedValidationRechecksOldTargetInsteadOfBlindlyRestoringRunning(
 	if err := syscall.Kill(-targetPID, syscall.SIGKILL); err != nil {
 		t.Fatalf("杀目标进程失败: %v", err)
 	}
-	if !waitUntil(t, 2*time.Second, func() bool { return !processAlive(targetPID) }) {
-		t.Fatal("目标进程应该已经被杀掉")
+	// 生产存活检查以整个进程组为准；只等组长退出仍可能撞上子进程未收割的窗口。
+	if !waitUntil(t, 2*time.Second, func() bool { return !processGroupAlive(targetPID) }) {
+		t.Fatal("目标进程组应该已经退出")
 	}
 
 	invalidExec := filepath.Join(root, "does-not-exist.sh")

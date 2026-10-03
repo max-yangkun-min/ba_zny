@@ -1,386 +1,259 @@
+"""Manual compaction admission, durable result and maintenance ownership."""
 from __future__ import annotations
 
 import asyncio
-import contextlib
-from dataclasses import dataclass
-from datetime import datetime, timezone
-from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import HTTPException
 
-from blade_agent.core.events import Event, emit
-from blade_agent.host._checkpoint_helpers import CheckpointHelperMixin
-from blade_agent.host.orchestrator import ChatOrchestrator
-from blade_agent.host.orchestrator.chat_compaction import (
-    ManualCompactionConflictError,
-    _record_manual_failure,
+from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
+from blade_agent.host.runner_port import RunState, RunTicket
+from blade_agent.host.sessions import SessionManager
+from blade_agent.server import runner_dispatch
+from blade_agent.server.routes import sessions as session_routes
+from tests._helpers.history import bind_offline_history
+from tests._helpers.replay import (
+    go_replay_baseline_binary as go_replay_baseline_binary,
+    make_context_engine,
+    run_go_context_test,
+    run_go_context_turn,
 )
-from blade_agent.host.sessions import SessionStatus, TemplateId
-from blade_agent.host.sessions.history import JsonlHistoryStore
-from blade_agent.host.sessions.compaction.types import CompactionResult
 
 
-@dataclass
-class _SessionInfo:
-    id: str
-    intent: str = ""
-    status: SessionStatus = SessionStatus.CREATED
-    created_at: datetime = datetime.now(timezone.utc)
-    updated_at: datetime = datetime.now(timezone.utc)
-    plan_summary: str | None = None
-    user_id: str | None = None
-    template_id: str = TemplateId.SHIP_ATTACK.value
+def _manual_engine(tmp_path):
+    manager = SessionManager(tmp_path / "workspace", default_model="test-model")
+    bind_offline_history(manager)
+    manager.create_session("s1", "manual compact", user_id="user-1")
+    history = manager.history_store("s1")
+    for role, text in (("user", "old task"), ("assistant", "old reply"),
+                       ("user", "current task"), ("assistant", "current reply")):
+        history.append({"kind": "message", "loop_name": "root", "message": {"role": role, "content": text}})
+    engine = make_context_engine(tmp_path, manager)
+    engine._config.compaction_ratio = .75
+    port = SimpleNamespace(
+        state=AsyncMock(return_value=RunState("s1")),
+        submit=AsyncMock(return_value=RunTicket("s1", "manual-ticket")),
+        observe_compaction=AsyncMock(), stop=AsyncMock(),
+    )
+    engine.set_runner(port)
+    return engine, port
 
 
-class _HistoryStore:
-    def __init__(self) -> None:
-        self.active_branch = "branch-root"
-        self.appended: list[dict[str, Any]] = []
+def _live_port(engine, port, binary, monkeypatch):
+    runs = []
 
-    def append(self, entry: dict[str, Any], *, branch_tip: str | None = None) -> str:
-        self.appended.append(entry)
-        return branch_tip or self.active_branch
-
-    def entries(self, *, materialize_external: bool = True) -> list[dict[str, Any]]:
-        del materialize_external
-        return list(self.appended)
-
-
-class _SessionManager:
-    def __init__(self, tmp_path: Path) -> None:
-        self.index = SimpleNamespace(get=lambda session_id: _SessionInfo(id=session_id))
-        self._history_store = _HistoryStore()
-        self._session_dir = tmp_path / "session-1"
-        self._session_dir.mkdir(parents=True, exist_ok=True)
-
-    def history_store(self, session_id: str) -> _HistoryStore:
-        assert session_id == "session-1"
-        return self._history_store
-
-    def session_dir(self, session_id: str) -> Path:
-        assert session_id == "session-1"
-        return self._session_dir
-
-
-class _ToolRegistry:
-    def subset(self, **kwargs: Any) -> "_ToolRegistry":
-        del kwargs
-        return self
-
-    def to_llm_schema(self, *, include_providers=None) -> list[dict[str, Any]]:
-        return []
-
-    def list_tools(self, *, include_providers=None) -> list[Any]:
-        return []
-
-    def list_runtime_names(self) -> list[str]:
-        return []
-
-
-class _StubLLM:
-    default_model = "stub-model"
-
-
-class _ManualCompactor:
-    enabled = True
-
-    def __init__(
-        self,
-        *,
-        result: CompactionResult | None = None,
-        gate: asyncio.Event | None = None,
-    ) -> None:
-        self.result = result or CompactionResult(
-            compaction_id="cmp-1",
-            new_branch_tip="cmp-tip",
-            summary_text="summary",
-            archived_files=[],
-            tokens_before=100,
-            tokens_after=40,
+    async def submit(request, *, owner=None):
+        assert owner is None
+        assert request.session_id == "s1" and request.user_id == "user-1"
+        assert request.input == {"message": None, "start_reason": "manual-compaction"}
+        probe = await run_go_context_turn(
+            engine, binary, "s1", None, "manual summary", monkeypatch,
+            run_input={"start_reason": "manual-compaction"},
         )
-        self.gate = gate
-        self.started = asyncio.Event()
-        self.run_calls: list[dict[str, Any]] = []
+        starts = [record for record in probe["records"] if record["kind"] == "run_start"]
+        ticket = RunTicket("s1", starts[-1]["run_id"])
+        runs.append(probe)
+        return ticket
 
-    async def run(
-        self,
-        *,
-        session_id: str,
-        branch_tip: str | None,
-        cancel_event: asyncio.Event,
-        trigger: str,
-    ) -> CompactionResult:
-        self.run_calls.append(
-            {
-                "session_id": session_id,
-                "branch_tip": branch_tip,
-                "cancel_event": cancel_event,
-                "trigger": trigger,
-            }
+    port.submit.side_effect = submit
+    async def observe(ticket):
+        return await runner_dispatch.observe_compaction_end(
+            ticket, engine.session_manager.history_dir("s1") / "session.jsonl",
         )
-        self.started.set()
-        if self.gate is not None:
-            await self.gate.wait()
-        return self.result
+    port.observe_compaction.side_effect = observe
+    return runs
 
 
-class _DisabledCompactor(_ManualCompactor):
-    enabled = False
+@pytest.mark.process
+@pytest.mark.asyncio
+async def test_run_manual_compaction_happy_path_returns_compaction_result(tmp_path, monkeypatch, go_replay_baseline_binary):
+    engine, port = _manual_engine(tmp_path)
+    runs = _live_port(engine, port, go_replay_baseline_binary, monkeypatch)
+    result = await engine.run_manual_compaction("s1")
+    assert result["compaction_id"] and result["new_branch_tip"]
+    assert "manual summary" in result["summary_text"]
+    assert result["tokens_before"] > 0 and result["tokens_after"] >= 0
+    assert isinstance(result["archived_files"], list)
+    assert runs[-1]["records"][-1]["compaction_run"] is True
+    assert runs[-1]["records"][-1]["status"] == "completed"
+    port.observe_compaction.assert_awaited_once()
 
-    async def run(self, **kwargs: Any) -> CompactionResult:  # pragma: no cover
-        raise AssertionError("disabled compactor should not run")
+
+@pytest.mark.asyncio
+async def test_run_manual_compaction_can_trigger_without_waiting(tmp_path):
+    engine, port = _manual_engine(tmp_path)
+    assert await engine.run_manual_compaction("s1", wait=False) == {"status": "accepted", "run_id": port.submit.return_value.run_id}
+    request = port.submit.await_args.args[0]
+    assert request.input["start_reason"] == "manual-compaction" and request.input["message"] is None
+    port.observe_compaction.assert_not_awaited()
+    assert not hasattr(engine, "_compaction_tasks")
 
 
-def _build_orchestrator(
-    tmp_path: Path,
-    *,
-    compactor: Any,
-) -> ChatOrchestrator:
-    session_manager = _SessionManager(tmp_path)
-    return ChatOrchestrator(
-        llm=_StubLLM(),
-        session_manager=session_manager,
-        tool_registry=_ToolRegistry(),
-        compactor_factory=lambda session_id, **_kwargs: compactor,
+@pytest.mark.process
+@pytest.mark.asyncio
+async def test_manual_compaction_failure_after_ack_emits_one_terminal_event():
+    # Old arbitrary callbacks that pre-emitted start/error are gone. A real
+    # admitted Go run now writes one failure and R5 derives one safe terminal.
+    await run_go_context_test("^TestS1ManualCompactionHasOneSanitizedTerminalNotification$/failure$")
+
+
+@pytest.mark.process
+@pytest.mark.asyncio
+async def test_manual_compaction_cancel_before_terminal_emits_abort():
+    await run_go_context_test("^TestS1ManualCompactionHasOneSanitizedTerminalNotification$/cancel$")
+
+
+@pytest.mark.process
+@pytest.mark.asyncio
+async def test_manual_success_has_no_second_failure_branch(tmp_path, monkeypatch, go_replay_baseline_binary):
+    engine, port = _manual_engine(tmp_path)
+    runs = _live_port(engine, port, go_replay_baseline_binary, monkeypatch)
+    result = await engine.run_manual_compaction("s1")
+    compactions = [record for record in runs[-1]["records"] if record["kind"] == "compaction"]
+    assert len(compactions) == 1
+    assert compactions[0]["id"] == result["new_branch_tip"]
+    assert compactions[0].get("message") and compactions[0]["data"].get("status") not in {"failed", "interrupted"}
+
+
+@pytest.mark.asyncio
+async def test_run_manual_compaction_returns_disabled_when_compaction_is_off(tmp_path):
+    engine, port = _manual_engine(tmp_path)
+    engine._config.compaction_ratio = 0
+    assert await engine.run_manual_compaction("s1") == {"status": "disabled", "message": "压缩已禁用（COMPACTION_RATIO=0）"}
+    port.submit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_run_manual_compaction_returns_409_when_chat_is_running(tmp_path, monkeypatch):
+    engine, port = _manual_engine(tmp_path)
+    port.state.return_value = RunState("s1", "chat-run", "running")
+    monkeypatch.setattr(session_routes, "get_engine", lambda: engine)
+    with pytest.raises(HTTPException) as rejected:
+        await session_routes.compact_session("s1", user_id="user-1")
+    assert rejected.value.status_code == 409
+    assert "对话" in rejected.value.detail
+    port.submit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_run_manual_compaction_returns_409_during_checkpoint_restore(tmp_path):
+    engine, port = _manual_engine(tmp_path)
+    port.state.return_value = RunState("s1", "previous-chat", "completed", busy=True)
+    with pytest.raises(ManualCompactionConflictError) as rejected:
+        await engine.run_manual_compaction("s1")
+    assert rejected.value.status_code == 409
+    port.submit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_run_manual_compaction_returns_409_while_chat_is_preparing(tmp_path):
+    engine, port = _manual_engine(tmp_path)
+    port.state.return_value = RunState("s1", busy=True)
+    with pytest.raises(ManualCompactionConflictError) as rejected:
+        await engine.run_manual_compaction("s1")
+    assert rejected.value.status_code == 409
+    port.submit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_run_manual_compaction_returns_409_when_same_session_is_already_compacting(tmp_path):
+    engine, port = _manual_engine(tmp_path)
+    port.state.return_value = RunState("s1", "prior-chat", "completed", maintenance_run_id="manual-run")
+    with pytest.raises(ManualCompactionConflictError) as rejected:
+        await engine.run_manual_compaction("s1")
+    assert rejected.value.status_code == 409 and "整理" in str(rejected.value)
+    port.submit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_chat_rejects_new_run_while_manual_compaction_is_active(tmp_path, monkeypatch):
+    import json
+    import httpx
+    from blade_agent.server import service_auth
+    from blade_agent.server.runner_adapter import RunnerAdapter
+    from blade_agent.server.runner_client import RunnerInternalClient
+
+    engine, _ = _manual_engine(tmp_path)
+    monkeypatch.setattr(engine, "ensure_user_home_async", AsyncMock())
+    monkeypatch.setattr(service_auth, "_load_or_create_key", lambda: b"fixture-service-key")
+    requests = []
+
+    def state_response(request):
+        assert request.url.path == "/api/internal/runner/state"
+        assert json.loads(request.content) == {"session_id": "s1", "include_pending": True}
+        requests.append(request)
+        return httpx.Response(200, json={
+            "run_id": "prior-chat", "status": "completed", "busy": True,
+            "maintenance_run_id": "manual-run", "log_seq": 12,
+        })
+
+    client = RunnerInternalClient("http://runner.fixture")
+    await client.close()
+    client._client = httpx.AsyncClient(transport=httpx.MockTransport(state_response))
+    redis = SimpleNamespace(eval=AsyncMock())
+    engine.set_runner(RunnerAdapter(engine, redis, client, SimpleNamespace()))
+    try:
+        with pytest.raises(HTTPException) as rejected:
+            await engine._chat("s1", "new request")
+        assert rejected.value.status_code == 409
+        assert len(requests) == 1
+        redis.eval.assert_not_awaited()
+    finally:
+        await client.close()
+
+
+@pytest.mark.process
+@pytest.mark.asyncio
+async def test_completed_manual_compaction_allows_another_request(tmp_path, monkeypatch, go_replay_baseline_binary):
+    engine, port = _manual_engine(tmp_path)
+    runs = _live_port(engine, port, go_replay_baseline_binary, monkeypatch)
+    first = await engine.run_manual_compaction("s1")
+    manager = engine.session_manager
+    manager.invalidate_history_cache("s1")
+    for role, text in (("user", "another task"), ("assistant", "another reply")):
+        await asyncio.to_thread(manager.history_store("s1").append, {"kind": "message", "loop_name": "root", "message": {"role": role, "content": text}})
+    second = await engine.run_manual_compaction("s1")
+    assert first["compaction_id"] != second["compaction_id"]
+    assert first["new_branch_tip"] != second["new_branch_tip"]
+    assert len(runs) == 2 and not hasattr(engine, "_compaction_tasks")
+
+
+@pytest.mark.process
+@pytest.mark.asyncio
+async def test_runner_state_exposes_real_lock_without_changing_business_status():
+    await run_go_context_test(
+        "^Test(S1RunnerStateReportsOwnedPreparationWithoutMutatingHistory|ManualCompactionStateKeepsBusinessStatusAndSeparateTicket)$",
+        package="./internal/server",
     )
 
 
 @pytest.mark.asyncio
-async def test_run_manual_compaction_happy_path_returns_compaction_result(tmp_path: Path) -> None:
-    compactor = _ManualCompactor()
-    orchestrator = _build_orchestrator(tmp_path, compactor=compactor)
+@pytest.mark.parametrize(("reason", "status"), [("busy", 409), ("invalid_request", 500)])
+async def test_public_rest_manual_admission_rejection_keeps_conflict(tmp_path, monkeypatch, reason, status):
+    import httpx
+    from fastapi import FastAPI
 
-    result = await orchestrator.run_manual_compaction("session-1")
+    engine, port = _manual_engine(tmp_path)
+    ticket = port.submit.return_value
+    await asyncio.to_thread(engine.session_manager.history_store("s1").append, {
+        "kind": "run_rejected", "run_id": ticket.run_id,
+        "start_reason": "manual-compaction", "reason": reason,
+    })
 
-    assert isinstance(result, CompactionResult)
-    assert result.compaction_id == "cmp-1"
-    assert compactor.run_calls == [
-        {
-            "session_id": "session-1",
-            "branch_tip": "branch-root",
-            "cancel_event": compactor.run_calls[0]["cancel_event"],
-            "trigger": "manual",
-        }
-    ]
+    async def observe(accepted):
+        return await runner_dispatch.observe_compaction_end(
+            accepted, engine.session_manager.history_dir("s1") / "session.jsonl",
+        )
 
-
-@pytest.mark.asyncio
-async def test_run_manual_compaction_can_trigger_without_waiting(tmp_path: Path) -> None:
-    gate = asyncio.Event()
-    compactor = _ManualCompactor(gate=gate)
-    orchestrator = _build_orchestrator(tmp_path, compactor=compactor)
-
-    result = await orchestrator.run_manual_compaction("session-1", wait=False)
-
-    assert result == {"status": "accepted"}
-    await compactor.started.wait()
-    assert "session-1" in orchestrator._compaction_tasks
-    task = orchestrator._compaction_tasks["session-1"].task
-    gate.set()
-    await asyncio.gather(task, return_exceptions=True)
-    assert orchestrator._compaction_tasks == {}
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("emitted", ["none", "start", "error"])
-async def test_manual_compaction_failure_after_ack_emits_one_terminal_event(
-    tmp_path: Path, emitted: str
-) -> None:
-    class FailingCompactor(_ManualCompactor):
-        async def run(self, **kwargs: Any) -> CompactionResult:
-            if emitted == "start":
-                emit(
-                    self._event_handler,
-                    "compaction:start",
-                    session_id=kwargs["session_id"],
-                    compaction_id="cmp-1",
-                    trigger="manual",
-                )
-            if emitted == "error":
-                emit(
-                    self._event_handler,
-                    "compaction:error",
-                    session_id=kwargs["session_id"],
-                    compaction_id="cmp-1",
-                    reason="整理失败，请稍后重试",
-                    fallback_applied=False,
-                )
-            raise RuntimeError("internal-secret")
-
-    class Recorder:
-        def __init__(self) -> None:
-            self.events: list[Event] = []
-
-        def on_event(self, event: Event) -> None:
-            self.events.append(event)
-
-    recorder = Recorder()
-    orchestrator = _build_orchestrator(tmp_path, compactor=FailingCompactor())
-
-    assert await orchestrator.run_manual_compaction(
-        "session-1", event_handler=recorder, wait=False
-    ) == {"status": "accepted"}
-    task = orchestrator._compaction_tasks["session-1"].task
-    assert isinstance((await asyncio.gather(task, return_exceptions=True))[0], RuntimeError)
-
-    terminal = [event for event in recorder.events if event.type == "compaction:error"]
-    assert len(terminal) == 1
-    assert "internal-secret" not in str(terminal[0].payload)
-    history = orchestrator._session_manager.history_store("session-1").appended
-    assert len(history) == 1
-    assert history[0]["data"]["compaction_id"] == terminal[0].payload["compaction_id"]
-
-
-@pytest.mark.asyncio
-async def test_manual_compaction_cancel_before_start_emits_abort(tmp_path: Path) -> None:
-    gate = asyncio.Event()
-    compactor = _ManualCompactor(gate=gate)
-
-    class Recorder:
-        def __init__(self) -> None:
-            self.events: list[Event] = []
-
-        def on_event(self, event: Event) -> None:
-            self.events.append(event)
-
-    recorder = Recorder()
-    orchestrator = _build_orchestrator(tmp_path, compactor=compactor)
-    assert await orchestrator.run_manual_compaction(
-        "session-1", event_handler=recorder, wait=False
-    ) == {"status": "accepted"}
-    await compactor.started.wait()
-    task = orchestrator._compaction_tasks["session-1"].task
-    task.cancel()
-    assert isinstance((await asyncio.gather(task, return_exceptions=True))[0], asyncio.CancelledError)
-    assert [event.type for event in recorder.events] == ["compaction:abort"]
-    history = orchestrator._session_manager.history_store("session-1").appended
-    assert len(history) == 1
-    assert history[0]["data"] == {
-        "compaction_id": recorder.events[0].payload["compaction_id"],
-        "trigger": "manual",
-        "status": "interrupted",
-        "failure_reason": "user_cancel",
-    }
-
-
-def test_manual_failure_does_not_create_branch_from_committed_success(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path)
-    parent = store.append({"kind": "message", "message": {"role": "user", "content": "hi"}})
-    success = store.append({"kind": "compaction", "data": {"compaction_id": "cmp-1"}})
-
-    _record_manual_failure(store, "cmp-1", "整理失败")
-
-    entries = store.entries(materialize_external=False)
-    assert [entry["kind"] for entry in entries] == ["message", "compaction"]
-    assert entries[-1]["parent_id"] == parent
-    assert entries[-1]["id"] == success
-    assert store.branches == [success]
-
-
-@pytest.mark.asyncio
-async def test_run_manual_compaction_returns_disabled_when_compaction_is_off(tmp_path: Path) -> None:
-    compactor = _DisabledCompactor()
-    orchestrator = _build_orchestrator(tmp_path, compactor=compactor)
-
-    result = await orchestrator.run_manual_compaction("session-1")
-
-    assert result == {"status": "disabled", "message": "压缩已禁用（COMPACTION_RATIO=0）"}
-    assert compactor.run_calls == []
-
-
-@pytest.mark.asyncio
-async def test_run_manual_compaction_returns_409_when_chat_is_running(tmp_path: Path) -> None:
-    orchestrator = _build_orchestrator(tmp_path, compactor=_ManualCompactor())
-    running_task = asyncio.create_task(asyncio.sleep(60))
-    orchestrator._running_tasks["session-1"] = running_task
-
-    with pytest.raises(ManualCompactionConflictError, match="会话正在对话中，请等待结束后再整理"):
-        await orchestrator.run_manual_compaction("session-1")
-
-    running_task.cancel()
-    with contextlib.suppress(asyncio.CancelledError):
-        await running_task
-
-
-@pytest.mark.asyncio
-async def test_run_manual_compaction_returns_409_during_checkpoint_restore(
-    tmp_path: Path,
-) -> None:
-    orchestrator = _build_orchestrator(tmp_path, compactor=_ManualCompactor())
-    orchestrator._file_checkpoint_operations.add("session-1")
-
-    with pytest.raises(ManualCompactionConflictError, match="正在执行回溯"):
-        await orchestrator.run_manual_compaction("session-1")
-
-
-@pytest.mark.asyncio
-async def test_run_manual_compaction_returns_409_while_chat_is_preparing(
-    tmp_path: Path,
-) -> None:
-    orchestrator = _build_orchestrator(tmp_path, compactor=_ManualCompactor())
-    orchestrator._chat_entry_operations.add("session-1")
-
-    with pytest.raises(ManualCompactionConflictError, match="会话正在对话中"):
-        await orchestrator.run_manual_compaction("session-1")
-
-
-@pytest.mark.asyncio
-async def test_run_manual_compaction_returns_409_when_same_session_is_already_compacting(
-    tmp_path: Path,
-) -> None:
-    gate = asyncio.Event()
-    compactor = _ManualCompactor(gate=gate)
-    orchestrator = _build_orchestrator(tmp_path, compactor=compactor)
-
-    first_task = asyncio.create_task(orchestrator.run_manual_compaction("session-1"))
-    await compactor.started.wait()
-
-    with pytest.raises(ManualCompactionConflictError, match="已有压缩任务进行中"):
-        await orchestrator.run_manual_compaction("session-1")
-
-    gate.set()
-    await first_task
-
-
-@pytest.mark.asyncio
-async def test_chat_rejects_new_run_while_manual_compaction_is_active(tmp_path: Path) -> None:
-    gate = asyncio.Event()
-    compactor = _ManualCompactor(gate=gate)
-    orchestrator = _build_orchestrator(tmp_path, compactor=compactor)
-
-    compaction_task = asyncio.create_task(orchestrator.run_manual_compaction("session-1"))
-    await compactor.started.wait()
-
-    engine = SimpleNamespace(_chat_orchestrator=orchestrator)
-    with pytest.raises(RuntimeError, match="is being compacted"):
-        with CheckpointHelperMixin._chat_operation(engine, "session-1"):
-            pytest.fail("chat preparation must not start during compaction")
-
-    gate.set()
-    await compaction_task
-
-
-@pytest.mark.asyncio
-async def test_run_manual_compaction_cleans_task_registry_after_success(tmp_path: Path) -> None:
-    compactor = _ManualCompactor()
-    orchestrator = _build_orchestrator(tmp_path, compactor=compactor)
-
-    first = await orchestrator.run_manual_compaction("session-1")
-    assert orchestrator._compaction_tasks == {}
-
-    compactor.result = CompactionResult(
-        compaction_id="cmp-2",
-        new_branch_tip="cmp-tip-2",
-        summary_text="summary 2",
-        archived_files=[],
-        tokens_before=120,
-        tokens_after=45,
-    )
-    second = await orchestrator.run_manual_compaction("session-1")
-
-    assert first.compaction_id == "cmp-1"
-    assert second.compaction_id == "cmp-2"
-    assert orchestrator._compaction_tasks == {}
-    assert len(compactor.run_calls) == 2
+    port.observe_compaction.side_effect = observe
+    monkeypatch.setattr(session_routes, "get_engine", lambda: engine)
+    app = FastAPI()
+    app.include_router(session_routes.router)
+    app.dependency_overrides[session_routes.get_current_user_id] = lambda: "user-1"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="http://public") as public:
+        response = await public.post("/api/sessions/s1/compact")
+    assert response.status_code == status, response.text
+    port.submit.assert_awaited_once()
+    port.observe_compaction.assert_awaited_once_with(ticket)

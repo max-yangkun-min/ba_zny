@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
+import sqlalchemy as sa
 
+from blade_agent.host.runner_port import RunTicket
 from blade_agent.server.scheduled_tasks import ScheduledTaskStore
 from blade_agent.server.scheduler import AutoApproveToolApproval, SchedulerService
 
@@ -38,30 +42,56 @@ class FakeEngine:
         *,
         user_id: str | None = None,
         model: str | None = None,
+        skip_confirmations: bool = False,
     ) -> str:
         if self.fail_create:
             raise RuntimeError("create failed")
         self.create_thread_ids.append(threading.get_ident())
         session_id = f"session-{len(self.created) + 1}"
-        self.created.append({"intent": intent, "user_id": user_id, "model": model})
+        self.created.append({"intent": intent, "user_id": user_id, "model": model,
+                             "skip_confirmations": skip_confirmations})
         return session_id
 
     async def chat(self, session_id: str | None, message: str, **kwargs: Any) -> None:
         if self.fail_chat:
             raise RuntimeError("chat failed")
+        with self.runner.db.begin() as conn:
+            conn.execute(sa.text("INSERT INTO session_run_waiters VALUES(:sid,:rid,:owner,'waiting')"),
+                         dict(sid=session_id, rid=kwargs["run_id"], owner=kwargs["run_owner"]))
         self.chats.append({"session_id": session_id, "message": message, **kwargs})
         if self.chat_started is not None:
             self.chat_started.set()
         if self.block_chat is not None:
             await self.block_chat.wait()
-        if self.chat_result is not None:
-            return self.chat_result
-        return SimpleNamespace(status="completed")
+        result = self.chat_result or SimpleNamespace(status="completed")
+        _append_terminal(self.runner, RunTicket(session_id, kwargs["run_id"]), result.status)
+        return result
 
 
 @pytest.fixture
 def store(tmp_path: Path) -> ScheduledTaskStore:
     return ScheduledTaskStore(tmp_path / "store.sqlite")
+
+
+@pytest.fixture(autouse=True)
+def runner_database(store, monkeypatch):
+    engine = store._sessionmaker.kw["bind"]
+    with engine.begin() as conn:
+        conn.execute(sa.text("CREATE TABLE IF NOT EXISTS session_run_waiters(session_id TEXT,run_id TEXT,owner TEXT,state TEXT DEFAULT 'waiting',PRIMARY KEY(session_id,run_id))"))
+    runner = SimpleNamespace(
+        db=engine,
+        history_path=lambda sid: Path(engine.url.database).parent / f"{sid}.jsonl",
+    )
+    runner.stop = AsyncMock(side_effect=lambda ticket: _append_terminal(runner, ticket, "interrupted"))
+    monkeypatch.setattr(FakeEngine, "runner", runner, raising=False)
+
+
+def _append_terminal(runner, ticket, status):
+    with runner.history_path(ticket.session_id).open("a") as stream:
+        stream.write(json.dumps({
+            "kind": "run_end", "run_id": ticket.run_id,
+            "status": status, "finish_reason": "stop",
+        }) + "\n")
 
 
 def _now() -> datetime:
@@ -90,7 +120,7 @@ async def test_scheduler_triggers_session_chat_and_completes_run(
     runs = store.list_runs("u1", task.id)
     assert [run.status for run in runs] == ["completed"]
     assert engine.created == [
-        {"intent": "run report", "user_id": "u1", "model": "gpt-test"}
+        {"intent": "run report", "user_id": "u1", "model": "gpt-test", "skip_confirmations": True}
     ]
     assert engine.chats[0]["session_id"] == "session-1"
     assert engine.chats[0]["message"] == "run report"
@@ -280,3 +310,64 @@ async def test_scheduler_shutdown_cancels_active_runs(
     runs = store.list_runs("u1", task.id)
     assert [run.status for run in runs] == ["interrupted"]
     assert runs[0].error == "scheduler stopped"
+
+
+@pytest.mark.asyncio
+async def test_scheduler_cancel_retains_running_until_exact_terminal(store):
+    from blade_agent.server.runner_lifecycle import get_owned_run_settlements
+
+    started = asyncio.Event()
+    engine = FakeEngine(chat_started=started, block_chat=asyncio.Event())
+    engine.runner.stop = AsyncMock(side_effect=RuntimeError("stop delivery unavailable"))
+    manager = get_owned_run_settlements(engine.runner)
+    manager.grace_seconds = 0.02
+    manager.retry_seconds = 0.01
+    scheduler = SchedulerService(store=store, engine=engine)
+    task = store.create("u1", title="A", prompt="run", cron="* * * * *", now=_now())
+    await scheduler.tick(datetime(2026, 5, 22, 0, 1, tzinfo=timezone.utc))
+    await started.wait()
+    await scheduler.shutdown()
+    run = store.list_runs("u1", task.id)[0]
+    ticket = RunTicket(run.session_id, engine.chats[0]["run_id"])
+    assert run.status == "running"
+    assert engine.runner.stop.await_count >= 1
+    with engine.runner.db.connect() as conn:
+        assert conn.execute(sa.text("SELECT state FROM session_run_waiters")).scalar_one() == "waiting"
+    _append_terminal(engine.runner, RunTicket(run.session_id, "unrelated"), "completed")
+    await asyncio.sleep(0.03)
+    assert store.get_run("u1", run.id).status == "running"
+    _append_terminal(engine.runner, ticket, "completed")
+    async with asyncio.timeout(3):
+        while manager.tasks:
+            await asyncio.sleep(0.01)
+    settled = store.get_run("u1", run.id)
+    assert settled.status == "interrupted"
+    assert settled.error == "scheduler stopped"
+
+
+@pytest.mark.asyncio
+async def test_scheduler_startup_bulk_preserves_all_registered_waiters(store):
+    task = store.create("u1", title="A", prompt="run", cron="* * * * *", enabled=False, now=_now())
+    engine = FakeEngine()
+    protected = []
+    for state in ["waiting", "interrupted", "settled"]:
+        run = store.create_run(task.id, "u1", session_id=state, triggered_at=_now())
+        protected.append(run.id)
+        with engine.runner.db.begin() as conn:
+            conn.execute(sa.text("INSERT INTO session_run_waiters VALUES(:sid,:rid,:owner,:state)"), {
+                "sid": state, "rid": f"runner-{state}", "owner": f"scheduler:{run.id}", "state": state,
+            })
+    legacy = store.create_run(task.id, "u1", session_id="unregistered", triggered_at=_now())
+    scheduler = SchedulerService(store=store, engine=engine)
+    scheduler.stop()
+    await scheduler.run()
+    assert all(store.get_run("u1", run_id).status == "running" for run_id in protected)
+    assert store.get_run("u1", legacy.id).status == "interrupted"
+
+
+def test_scheduler_store_only_startup_without_runner_schema(tmp_path):
+    store = ScheduledTaskStore(tmp_path / "standalone.sqlite")
+    task = store.create("u1", title="A", prompt="run", cron="* * * * *", now=_now())
+    run = store.create_run(task.id, "u1", session_id="unregistered", triggered_at=_now())
+    assert store.mark_running_interrupted() == 1
+    assert store.get_run("u1", run.id).status == "interrupted"

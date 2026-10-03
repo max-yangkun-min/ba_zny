@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import ipaddress
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -70,3 +71,16 @@ def build_sandbox_container_spec(
         environment=env,
         extra_hosts={HOST_GATEWAY_ALIAS: "host-gateway"},
     )
+
+
+# P3 is an internal execution channel, separate from user dev-server ports.
+RUNNER_DAEMON_PORT = 9225
+
+
+def runner_daemon_publish_host() -> str:
+    """Reuse the existing Docker host routing, but never expose execution publicly."""
+    host = os.environ.get("BLADE_BROWSERD_PUBLISH_HOST", "127.0.0.1")
+    address = ipaddress.ip_address(host)
+    if address.is_unspecified or address.is_multicast or not (address.is_loopback or address.is_private):
+        raise ValueError("sandbox execution port requires an internal publish address")
+    return host

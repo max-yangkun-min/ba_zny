@@ -1,0 +1,292 @@
+"""Public replay admission/stop through Socket.IO, REST and the real Go owner."""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+from fastapi import FastAPI
+import httpx
+import pytest
+import pytest_asyncio
+from redis.asyncio import Redis
+import socketio
+import uvicorn
+
+from blade_agent.host.sessions import SessionManager
+from blade_agent.server import deps, runner_maintenance, service_auth, socketio_chat_handlers as chat, socketio_handlers as handlers
+from blade_agent.server.routes import sessions
+from blade_agent.server.runner_adapter import RunnerAdapter
+from blade_agent.server.runner_client import RunnerInternalClient
+from blade_agent.server.session_message_queue import SessionMessageQueueService, SessionMessageQueueStore
+from tests._helpers.history import bind_offline_history
+from tests._helpers.replay import make_context_engine
+
+pytestmark = [pytest.mark.process, pytest.mark.asyncio]
+
+
+@pytest.fixture(scope="module")
+def replay_public_binary(tmp_path_factory):
+    configured = os.environ.get("BLADE_REPLAY_PUBLIC_BINARY")
+    if configured:
+        return Path(configured)
+    binary = tmp_path_factory.mktemp("replay-go") / "server.test"
+    result = subprocess.run(["go", "test", "-c", "-o", str(binary), "./internal/server"], cwd=Path(__file__).parents[1] / "ba", capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr
+    return binary
+
+
+@pytest_asyncio.fixture
+async def replay_public(tmp_path, monkeypatch, replay_public_binary, request):
+    manager = SessionManager(tmp_path / "workspace")
+    bind_offline_history(manager)
+    manager.create_session("source01", "source", user_id="u")
+    history = manager.history_store("source01")
+    history.append({"kind": "message", "message": {"role": "user", "content": "hello"}})
+    answer = "recorded answer " * (1 if getattr(request, "param", None) == "short" else 150)
+    history.append({"kind": "message", "message": {"role": "assistant", "content": answer}})
+    engine = make_context_engine(tmp_path, manager)
+    replay_id = engine.create_replay_session("source01", user_id="u", speed=1)
+    background = {}
+    queue = SessionMessageQueueService(SessionMessageQueueStore(manager.workspace / ".sessions.db"))
+    runtime = SimpleNamespace(runtime_type="daemon", runtime_state="active", daemon_id="fixture")
+    index = SimpleNamespace(get=lambda sid: runtime, get_including_closed=lambda sid: runtime)
+    for module in (handlers, chat, deps, sessions):
+        if hasattr(module, "get_engine"):
+            monkeypatch.setattr(module, "get_engine", lambda: engine)
+        if hasattr(module, "get_session_runtime_index"):
+            monkeypatch.setattr(module, "get_session_runtime_index", lambda: index)
+        if hasattr(module, "get_session_message_queue"):
+            monkeypatch.setattr(module, "get_session_message_queue", lambda: queue)
+    monkeypatch.setattr(handlers, "get_background_sessions", lambda: background)
+    monkeypatch.setattr(handlers, "_license_ok", AsyncMock(return_value=True))
+    monkeypatch.setattr(chat, "_license_ok", AsyncMock(return_value=True))
+    monkeypatch.setattr(handlers, "request_task_session_stop", lambda sid: None)
+    monkeypatch.setattr(chat, "get_app_cli_runtime", lambda *args, **kwargs: {})
+    monkeypatch.setattr(chat, "get_runtime_env_store", lambda: deps.RuntimeEnvStore())
+    monkeypatch.setattr(chat, "reconcile_app_background_refs", AsyncMock())
+    monkeypatch.setattr(chat, "clear_app_context", lambda *args: None)
+    monkeypatch.setattr(chat, "get_agent_board_store_optional", lambda: None)
+    monkeypatch.setattr(chat, "_emit_workspace_files_changed", AsyncMock(), raising=False)
+    service_auth.configure(manager.workspace)
+    service_auth._load_or_create_key()
+    sio = socketio.AsyncServer(async_mode="asgi", ping_interval=1, ping_timeout=1)
+    handlers.register_handlers(sio)
+
+    @sio.on("connect")
+    async def connect(sid, environ, auth):
+        await sio.save_session(sid, {"user_id": "u"})
+        return True
+
+    sio.on("disconnect", lambda sid, reason=None: None)
+    app = FastAPI()
+    callback_gate = SimpleNamespace(enabled=False, entered=asyncio.Event(), release=asyncio.Event())
+
+    @app.middleware("http")
+    async def delay_callback_registration(request, call_next):
+        if callback_gate.enabled and request.url.path == "/internal/runner/session-maintenance":
+            payload = await request.json()
+            if payload.get("operation") == "replay":
+                callback_gate.entered.set()
+                await callback_gate.release.wait()
+        return await call_next(request)
+
+    app.include_router(sessions.router)
+    app.include_router(runner_maintenance.router)
+    app.dependency_overrides[sessions.get_current_user_id] = lambda: "u"
+    app.dependency_overrides[sessions.get_current_auth] = lambda: SimpleNamespace(user_id="u")
+    monkeypatch.setattr(sessions, "get_socketio_server", lambda: sio)
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    url = f"http://127.0.0.1:{listener.getsockname()[1]}"
+    server = uvicorn.Server(uvicorn.Config(socketio.ASGIApp(sio, app), log_level="error", lifespan="off", ws="none"))
+    serving = asyncio.create_task(server.serve(sockets=[listener]))
+    process = client = redis = wire = None
+    try:
+        async with asyncio.timeout(5):
+            while not server.started:
+                await asyncio.sleep(.01)
+        ready = tmp_path / "ready.json"
+        process = await asyncio.create_subprocess_exec(str(replay_public_binary), "-test.run=^TestReplayPublicFixtureServer$", "-test.v", env={**os.environ, "BLADE_REPLAY_WORKSPACE": str(manager.workspace), "BLADE_REPLAY_PYTHON_URL": url, "BLADE_REPLAY_READY": str(ready)}, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        async with asyncio.timeout(10):
+            while not ready.exists():
+                if process.returncode is not None:
+                    out, err = await process.communicate()
+                    pytest.fail(out.decode() + err.decode())
+                await asyncio.sleep(.01)
+        config = json.loads(ready.read_text())
+        client = RunnerInternalClient(config["url"])
+        redis = Redis.from_url("redis://" + config["redis"], decode_responses=True, protocol=2)
+        adapter = RunnerAdapter(engine, redis, client, None)
+        engine.set_runner(adapter)
+        manager.set_history_writer(lambda sid, operation, payload: client.request_sync("history/" + operation, {"session_id": sid, **payload}, timeout=None))
+        queue.set_run_active_resolver(lambda sid: engine.has_running_chat(sid))
+        for module in (deps, handlers):
+            monkeypatch.setattr(module, "get_runner_adapter", lambda: adapter)
+            monkeypatch.setattr(module, "get_runner_internal_client", lambda: client)
+            monkeypatch.setattr(module, "get_runner_redis", lambda: redis)
+        wire = socketio.AsyncClient()
+        events = []
+        wire.on("turn:events", lambda data: events.extend(data.get("events", [])))
+        await wire.connect(url, transports=["polling"])
+        await wire.call("session:subscribe", {"session_id": replay_id}, timeout=3)
+        async with httpx.AsyncClient(base_url=url) as public:
+            yield SimpleNamespace(engine=engine, manager=manager, sid=replay_id, sio=sio, wire=wire, public=public, adapter=adapter, background=background, events=events, url=url, callback_gate=callback_gate)
+    finally:
+        callback_gate.release.set()
+        for task in tuple(background.values()):
+            task.cancel()
+        if background:
+            await asyncio.wait_for(asyncio.gather(*tuple(background.values()), return_exceptions=True), 5)
+        await handlers.close_runner_log_subscriptions()
+        await sio.eio.disconnect()
+        if wire is not None and wire.connected:
+            await wire.disconnect()
+        await sio.shutdown()
+        if process is not None:
+            out, err = await asyncio.wait_for(process.communicate(), 10)
+            assert process.returncode == 0, out.decode() + err.decode()
+        if client is not None:
+            await client.close()
+        if redis is not None:
+            await redis.aclose()
+        server.should_exit = True
+        await asyncio.wait_for(serving, 5)
+
+
+@pytest.mark.parametrize("entrypoint", ["socket", "rest"])
+async def test_accepted_replay_can_stop_before_go_admission(replay_public, monkeypatch, entrypoint):
+    fixture = replay_public
+    original = fixture.engine.run_replay_turn
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def delayed(*args, **kwargs):
+        entered.set()
+        await release.wait()
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(fixture.engine, "run_replay_turn", delayed)
+    ack = await fixture.wire.call("chat:send", {"session_id": fixture.sid, "message": "hello", "client_request_id": "request-before-play"}, timeout=3)
+    assert ack["status"] == "accepted", ack
+    await asyncio.wait_for(entered.wait(), 3)
+    if entrypoint == "socket":
+        stopped = await fixture.wire.call("chat:stop", {"session_id": fixture.sid}, timeout=3)
+    else:
+        response = await fixture.public.post(f"/api/sessions/{fixture.sid}/stop")
+        assert response.status_code == 200, response.text
+        stopped = response.json()
+    release.set()
+    assert stopped["status"] != "idle", stopped
+    assert fixture.sid not in fixture.background
+    assert not (await fixture.adapter.state(fixture.sid)).running
+    entries = [json.loads(line) for line in (fixture.manager.history_dir(fixture.sid) / "session.jsonl").read_text().splitlines()]
+    assert not any(entry.get("kind") in {"run_start", "run_end"} for entry in entries)
+    assert not any(entry.get("message", {}).get("role") == "user" for entry in entries)
+
+
+@pytest.mark.parametrize("entrypoint", ["socket", "rest"])
+async def test_playing_replay_stop_releases_writer_before_autonomous_send(replay_public, entrypoint):
+    fixture = replay_public
+    ack = await fixture.wire.call("chat:send", {"session_id": fixture.sid, "message": "hello", "client_request_id": "playing"}, timeout=3)
+    assert ack["status"] == "accepted", ack
+    async with asyncio.timeout(3):
+        while not (await fixture.adapter.state(fixture.sid)).running:
+            await asyncio.sleep(.01)
+    if entrypoint == "socket":
+        reply = await fixture.wire.call("chat:stop", {"session_id": fixture.sid}, timeout=3)
+    else:
+        reply = (await fixture.public.post(f"/api/sessions/{fixture.sid}/stop")).json()
+    assert reply["status"] == "stopped", reply
+    assert fixture.sid not in fixture.background
+    state = await fixture.adapter.state(fixture.sid)
+    assert not state.running and not state.busy
+    exited = await fixture.public.patch(f"/api/sessions/{fixture.sid}/replay", json={"status": "autonomous"})
+    assert exited.status_code == 200, exited.text
+    ordinary = await fixture.wire.call("chat:send", {"session_id": fixture.sid, "message": "ordinary input"}, timeout=3)
+    assert ordinary["status"] == "accepted", ordinary
+    async with asyncio.timeout(5):
+        while fixture.sid in fixture.background:
+            await asyncio.sleep(.01)
+    entries = [json.loads(line) for line in (fixture.manager.history_dir(fixture.sid) / "session.jsonl").read_text().splitlines()]
+    ends = [entry for entry in entries if entry.get("kind") == "run_end"]
+    assert len(ends) == 1 and ends[0]["status"] == "completed", entries
+    assert ends[0]["run_id"] == ordinary["chat_run_id"]
+
+
+async def test_actual_public_sdk_stops_loading_replay_and_resumes(replay_public, monkeypatch):
+    fixture = replay_public
+    original = fixture.engine.run_replay_turn
+
+    async def delayed(*args, **kwargs):
+        await asyncio.sleep(10)
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(fixture.engine, "run_replay_turn", delayed)
+    root = Path(__file__).parents[1]
+    process = await asyncio.create_subprocess_exec(
+        str(root / "web/packages/agent-client/node_modules/.bin/vitest"), "run", "tests/replay-public-process.test.ts", "--maxWorkers=1", "--no-file-parallelism",
+        cwd=root / "web/packages/agent-client", env={**os.environ, "BLADE_REPLAY_PUBLIC_URL": fixture.url, "BLADE_REPLAY_PUBLIC_SESSION": fixture.sid},
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        out, err = await asyncio.wait_for(process.communicate(), 25)
+        assert process.returncode == 0, out.decode() + err.decode()
+        entries = [json.loads(line) for line in (fixture.manager.history_dir(fixture.sid) / "session.jsonl").read_text().splitlines()]
+        ends = [entry for entry in entries if entry.get("kind") == "run_end"]
+        assert len(ends) == 1 and ends[0]["status"] == "completed"
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+
+
+async def test_stop_waits_for_replay_callback_registration_and_same_owner_release(replay_public):
+    fixture = replay_public
+    gate = fixture.callback_gate
+    gate.enabled = True
+    ack = await fixture.wire.call("chat:send", {"session_id": fixture.sid, "message": "hello", "client_request_id": "registration-race"}, timeout=3)
+    assert ack["status"] == "accepted"
+    await asyncio.wait_for(gate.entered.wait(), 3)
+    stopping = asyncio.create_task(fixture.wire.call("chat:stop", {"session_id": fixture.sid, "chat_run_id": ack["chat_run_id"]}, timeout=3))
+    await asyncio.sleep(.08)
+    assert not stopping.done()
+    assert fixture.sid in fixture.background
+    gate.release.set()
+    stopped = await stopping
+    assert stopped["status"] == "stopped"
+    assert stopped["cancelled_client_request_ids"] == ["registration-race"]
+    assert fixture.sid not in fixture.background
+    state = await fixture.adapter.state(fixture.sid)
+    assert not state.running and not state.busy
+
+
+@pytest.mark.parametrize("replay_public", ["short"], indirect=True)
+async def test_unknown_stop_keeps_accepted_task_until_real_owner_finishes(replay_public, monkeypatch):
+    fixture = replay_public
+    gate = fixture.callback_gate
+    gate.enabled = True
+    maintain = fixture.adapter.maintain_session
+
+    async def unknown_stop(session_id, operation, payload):
+        if operation == "replay-stop":
+            raise httpx.ReadError("fixture stop response lost")
+        return await maintain(session_id, operation, payload)
+
+    monkeypatch.setattr(fixture.adapter, "maintain_session", unknown_stop)
+    ack = await fixture.wire.call("chat:send", {"session_id": fixture.sid, "message": "hello", "client_request_id": "uncertain-stop"}, timeout=3)
+    assert ack["status"] == "accepted"
+    await asyncio.wait_for(gate.entered.wait(), 3)
+    stopped = await fixture.wire.call("chat:stop", {"session_id": fixture.sid}, timeout=7)
+    assert stopped == {"status": "stopping", "chat_run_id": ack["chat_run_id"]}
+    assert fixture.sid in fixture.background
+    gate.release.set()
+    async with asyncio.timeout(3):
+        while fixture.sid in fixture.background:
+            await asyncio.sleep(.01)
+    assert not (await fixture.adapter.state(fixture.sid)).busy

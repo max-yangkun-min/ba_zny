@@ -15,6 +15,9 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
+
+from .history_writes import HistoryWrite, HistoryWriteRejected
 
 from blade_agent.core.protocols.history import CheckpointGranularity, HistoryStore
 from blade_agent.core.runtime.types import Entry
@@ -30,7 +33,7 @@ SEARCHABLE_MESSAGE_KINDS = frozenset(
     {"message", "planning_summary", "compaction"}
 )
 DETACHED_ANNOTATION_KINDS = frozenset(
-    {"post_chat_followup", "turn_timing", "run_timing", "turn_error", "console_selection"}
+    {"post_chat_followup", "turn_timing", "run_timing", "turn_error", "console_selection", "history_write_result", "model_image_filter"}
 )
 _SYSTEM_REMINDER_RE = re.compile(
     r"^\s*<system-reminder>\s*[\s\S]*?\s*</system-reminder>\s*$",
@@ -114,8 +117,14 @@ class JsonlHistoryStore(HistoryStore):
         session_root: Path,
         *,
         history_dir: Path | None = None,
+        session_id: str | None = None,
+        history_writer: HistoryWrite | None = None,
+        local_writes: bool = False,
     ) -> None:
         self._session_root = Path(session_root).resolve()
+        self._session_id = session_id or self._session_root.name
+        self._history_writer = history_writer
+        self._local_writes = local_writes
         self._history_dir = (
             Path(history_dir).resolve()
             if history_dir is not None
@@ -193,46 +202,65 @@ class JsonlHistoryStore(HistoryStore):
         self.append(payload)
 
     def load(self) -> bool:
-        with _get_path_lock(self._session_file):
-            if not self._session_file.exists():
-                self._source_signature = "missing"
-                return False
-            from .image_assets import ImageAssetStore
-            from .image_migration import migrate_locked
-            image_store = ImageAssetStore(self._session_root, self._history_dir)
-            history_bytes = migrate_locked(self._session_file, image_store)
-            self._raw_entries = []
-            self._annotations = []
-            self._by_id = {}
-            self._ordered_ids = []
-            self._active_branch = None
-            self._deprecated_ids = set()
-            for line_number, line in enumerate(
-                history_bytes.decode("utf-8").splitlines(),
-                start=1,
-            ):
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    raw = json.loads(line)
-                except json.JSONDecodeError as exc:
-                    logger.warning(
-                        "skipping corrupted history entry in %s at line %s: %s",
-                        self._session_file,
-                        line_number,
-                        exc,
-                    )
-                    continue
-                self._raw_entries.append(raw)
-                self._apply_loaded_entry(raw)
-            self._dir_ensured = True
-            self._source_signature = history_stat_signature(self._session_file)
-            return True
+        # Readers may race appends but never take the run-long writer lock,
+        # migrate images, repair a tail, or rewrite any bytes.
+        try:
+            with self._session_file.open("rb") as handle:
+                # Capture the opened file before reading. An append or atomic
+                # replacement must not label older bytes with a newer signature.
+                stat = os.fstat(handle.fileno())
+                source_signature = f"{stat.st_size}:{stat.st_mtime_ns}"
+                history_bytes = handle.read()
+        except FileNotFoundError:
+            history_bytes = b""
+            source_signature = "missing"
+            exists = False
+        else:
+            exists = True
+        try:
+            history_text = history_bytes.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            if exc.reason != "unexpected end of data":
+                raise
+            # An unlocked read can stop in a writer's final UTF-8 character.
+            # Decode only complete lines; corruption before the tail still fails.
+            history_text = history_bytes[:history_bytes.rfind(b"\n") + 1].decode("utf-8")
+        self._raw_entries = []
+        self._annotations = []
+        self._by_id = {}
+        self._ordered_ids = []
+        self._active_branch = None
+        self._deprecated_ids = set()
+        # JSONL uses LF record boundaries. Unicode separators (such as U+0085)
+        # are valid JSON string content, not additional history records.
+        for line_number, line in enumerate(
+            history_text.split("\n"),
+            start=1,
+        ):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                raw = json.loads(line)
+            except json.JSONDecodeError as exc:
+                logger.warning(
+                    "skipping corrupted history entry in %s at line %s: %s",
+                    self._session_file,
+                    line_number,
+                    exc,
+                )
+                continue
+            self._raw_entries.append(raw)
+            self._apply_loaded_entry(raw)
+        self._dir_ensured = exists
+        self._source_signature = source_signature
+        return exists
 
     def append(self, entry: Entry, *, branch_tip: str | None = None) -> str:
-        from .image_assets import ImageAssetStore
-        entry = ImageAssetStore(self._session_root, self._history_dir).externalize(entry)
+        self._require_writer()
+        if self._history_writer is None:
+            from .image_assets import ImageAssetStore
+            entry = ImageAssetStore(self._session_root, self._history_dir).externalize(entry)
         raw = self._normalize_entry(dict(entry), branch_tip=branch_tip)
         self._persist_raw(raw)
         self._apply_loaded_entry(raw)
@@ -467,13 +495,13 @@ class JsonlHistoryStore(HistoryStore):
             raise ValueError(f"Entry '{checkpoint_id}' not found")
         materialized_entry = self._materialize_entry(entry)
         target = self.resolve_checkout_target(checkpoint_id, position)
-        self._active_branch = target
         marker = {
             "kind": "rewind_marker",
             "timestamp": _now_iso(),
             "target_id": target,
         }
         self._persist_raw(marker)
+        self._active_branch = target
         self._raw_entries.append(marker)
         return {
             "id": checkpoint_id,
@@ -517,12 +545,22 @@ class JsonlHistoryStore(HistoryStore):
                 new_raw.append(raw)
             elif isinstance(entry_id, str):
                 removed_ids.append(entry_id)
-        self._rewrite_session_file(new_raw)
+        if self._history_writer is not None:
+            self._write_operation("write", {
+                "command_id": uuid4().hex,
+                "kind": "Truncate",
+                "write": {"target_id": target or "", "branch_tip": self._active_branch or ""},
+            })
+        else:
+            self._rewrite_session_file(new_raw)
         self.load()
         self._active_branch = target
         return removed_ids
 
     def _rewrite_session_file(self, raws: list[dict[str, Any]]) -> None:
+        self._require_writer()
+        if self._history_writer is not None:
+            raise RuntimeError("History replacement must use import_history")
         with _get_path_lock(self._session_file):
             self._session_file.parent.mkdir(parents=True, exist_ok=True)
             self._dir_ensured = True
@@ -593,6 +631,11 @@ class JsonlHistoryStore(HistoryStore):
         ]
 
     def delete_files(self) -> None:
+        self._require_writer()
+        if self._history_writer is not None:
+            self._write_operation("delete", {})
+            self.load()
+            return
         if self._session_root.exists():
             shutil.rmtree(self._session_root)
 
@@ -710,13 +753,41 @@ class JsonlHistoryStore(HistoryStore):
         )
         raw.setdefault("timestamp", _now_iso())
         raw.setdefault("loop_name", "root")
-        if kind in EXTERNALIZED_MESSAGE_KINDS:
+        if self._local_writes and self._history_writer is None and kind in EXTERNALIZED_MESSAGE_KINDS:
             message = raw.get("message")
             if isinstance(message, dict):
                 raw["message"] = self._maybe_externalize_message(entry_id, message)
         return raw
 
+    def _write_operation(self, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
+        assert self._history_writer is not None
+        result = self._history_writer(self._session_id, operation, payload)
+        record = result.get("record")
+        if operation == "write":
+            if not isinstance(record, dict) or not record.get("kind"):
+                raise HistoryWriteRejected("History write has not been persisted")
+            if record.get("kind") == "history_write_result" and record.get("status") != "applied":
+                raise HistoryWriteRejected(str(record.get("status") or "History write rejected"))
+        return result
+
+    def _require_writer(self) -> None:
+        if self._history_writer is None and not self._local_writes:
+            raise RuntimeError("History is read-only until the R2 writer is bound")
+
     def _persist_raw(self, raw: dict[str, Any]) -> None:
+        self._require_writer()
+        if self._history_writer is not None:
+            write: dict[str, Any] = {"record": raw}
+            if raw.get("kind") not in DETACHED_ANNOTATION_KINDS | {"session_header"}:
+                write["branch_tip"] = self._active_branch or ""
+            result = self._write_operation("write", {
+                "command_id": uuid4().hex, "kind": "AppendRecord", "write": write,
+            })
+            persisted = dict(result["record"])
+            raw.clear()
+            raw.update(persisted)
+            self._source_signature = history_stat_signature(self._session_file)
+            return
         with _get_path_lock(self._session_file):
             if not self._dir_ensured:
                 self._session_file.parent.mkdir(parents=True, exist_ok=True)
@@ -734,7 +805,7 @@ class JsonlHistoryStore(HistoryStore):
             target = raw.get("target_id")
             self._active_branch = target if isinstance(target, str) else None
             return
-        if kind == "session_header":
+        if kind in {"session_header", "run_start", "step_start", "step_end", "loop_started", "loop_ended", "run_end", "run_rejected", "truncate"}:
             return
         if kind == "mark_deprecated":
             ids = raw.get("entry_ids")

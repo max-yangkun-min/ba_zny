@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -135,7 +136,7 @@ func TestRunnerLogReplayNotificationAndCompactionControls(t *testing.T) {
 			}
 		}
 	}
-	if notifications != 1 {
+	if notifications != 2 {
 		t.Fatalf("notifications=%d records=%v", notifications, records)
 	}
 	turns := replayTurns(records)
@@ -185,5 +186,280 @@ func TestRunnerLogReplayPartialDeliveryKeepsSnapshots(t *testing.T) {
 	// Only the first envelope was delivered before a failure.
 	if got := len(replayTurns(records[:1])); got != 2 {
 		t.Fatalf("first envelope snapshots=%d, want 2", got)
+	}
+}
+
+func TestRunnerTemporaryProgressAndPersistedAssistantFence(t *testing.T) {
+	root, path := replayFile(t, `{"kind":"step_start","log_seq":1,"run_id":"r1","turn_id":"turn1","step_index":0}
+`)
+	reader := RunnerLogReader{Workspace: root, SessionID: "s1"}
+	if _, err := reader.Read(context.Background(), 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"compaction:start", "compaction:error", "compaction:abort", "bg:started", "workflow:log", "workflow:step"} {
+		events, err := reader.ProjectTemporary(map[string]any{"session_id": "s1", "kind": kind, "payload": map[string]any{"content": "progress"}})
+		if err != nil || len(events) != 1 || events[0]["type"] != kind {
+			t.Fatalf("kind=%s events=%v err=%v", kind, events, err)
+		}
+	}
+	delta := map[string]any{"session_id": "s1", "kind": "llm_delta", "step_log_seq": float64(1), "start_step": true, "payload": map[string]any{"content": "partial"}}
+	live, err := reader.ProjectTemporary(delta)
+	if err != nil || len(live) != 2 {
+		t.Fatalf("events=%v err=%v", live, err)
+	}
+	liveTurnID := live[0]["payload"].(map[string]any)["turn_id"]
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = file.WriteString(`{"kind":"message","log_seq":2,"id":"turn1","loop_name":"root","message":{"role":"assistant","content":"complete"}}
+`)
+	_ = file.Close()
+	durable, err := reader.Read(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turns := replayTurns(durable)
+	if len(turns) != 1 || turns[0].TurnID != liveTurnID {
+		t.Fatalf("live ID=%v durable=%v", liveTurnID, turns)
+	}
+	if events, err := reader.ProjectTemporary(delta); err != nil || len(events) != 0 {
+		t.Fatalf("persisted turn received stale delta: %v err=%v", events, err)
+	}
+}
+
+func TestRunnerStatusReaderKeepsCursorsWithoutTurns(t *testing.T) {
+	root, _ := replayFile(t, `{"kind":"run_start","log_seq":1,"run_id":"r1","run_spec":{}}
+{"kind":"message","log_seq":2,"id":"a1","message":{"role":"assistant","content":"answer"}}
+{"kind":"run_end","log_seq":3,"run_id":"r1","status":"completed"}
+`)
+	reader := RunnerLogReader{Workspace: root, SessionID: "s1", StatusOnly: true, IncludeContext: true}
+	records, err := reader.Read(context.Background(), 0)
+	if err != nil || len(records) != 3 {
+		t.Fatalf("records=%v err=%v", records, err)
+	}
+	if len(replayTurns(records)) != 0 {
+		t.Fatal("status read projected display turns")
+	}
+	if len(records[1]["events"].([]map[string]any)) != 0 {
+		t.Fatal("message cursor should carry empty events")
+	}
+	if records[0]["events"].([]map[string]any)[0]["type"] != "chat:start" || records[2]["events"].([]map[string]any)[0]["type"] != "chat:end" {
+		t.Fatal("missing controls")
+	}
+}
+
+func BenchmarkRunnerLongLogIdleRead(b *testing.B) {
+	root := b.TempDir()
+	path := filepath.Join(root, "s1", ".blade", "history", "session.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		b.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "s1", "workspace"), 0700); err != nil {
+		b.Fatal(err)
+	}
+	var data []byte
+	for i := 1; i <= 2000; i++ {
+		encoded, _ := json.Marshal(map[string]any{"kind": "message", "log_seq": i, "id": fmt.Sprintf("m%d", i), "message": map[string]any{"role": "user", "content": "unchanged history"}})
+		data = append(data, encoded...)
+		data = append(data, '\n')
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		b.Fatal(err)
+	}
+	reader := RunnerLogReader{Workspace: root, SessionID: "s1", StatusOnly: true}
+	if _, err := reader.Read(context.Background(), 0); err != nil {
+		b.Fatal(err)
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if records, err := reader.Read(context.Background(), 2000); err != nil || len(records) != 0 {
+			b.Fatalf("records=%v err=%v", records, err)
+		}
+	}
+}
+
+func TestReplayPlaybackUsesDurableIdentityAndRejectsLateOverlays(t *testing.T) {
+	root, path := replayFile(t, "")
+	reader := RunnerLogReader{Workspace: root, SessionID: "s1"}
+	if _, err := reader.Read(context.Background(), 0); err != nil {
+		t.Fatal(err)
+	}
+	event := map[string]any{"session_id": "s1", "kind": "replay:playback", "start_turn": true, "payload": map[string]any{
+		"type": "llm:content:delta", "after_run_log_seq": float64(0), "payload": map[string]any{"turn_id": "replay1", "loop_name": "root", "playback_id": "play1", "content": "part"}}}
+	live, err := reader.ProjectTemporary(event)
+	if err != nil || len(live) != 2 || live[0]["type"] != "loop:turn" {
+		t.Fatalf("live=%v err=%v", live, err)
+	}
+	if err := os.WriteFile(path, []byte(`{"kind":"message","id":"replay1","log_seq":1,"message":{"role":"assistant","content":"complete"}}
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	records, err := reader.Read(context.Background(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turns := replayTurns(records)
+	if len(turns) != 1 || turns[0].TurnID != live[0]["payload"].(map[string]any)["turn_id"] {
+		t.Fatalf("live=%v turns=%v", live, turns)
+	}
+	if late, err := reader.ProjectTemporary(event); err != nil || len(late) != 0 {
+		t.Fatalf("late overlay=%v err=%v", late, err)
+	}
+	wire := event["payload"].(map[string]any)
+	wire["type"] = "replay:end"
+	if end, err := reader.ProjectTemporary(event); err != nil || len(end) != 1 || end[0]["type"] != "replay:end" {
+		t.Fatalf("end=%v err=%v", end, err)
+	}
+	file, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
+	_, _ = file.WriteString(`{"kind":"run_start","log_seq":2,"run_id":"real-run","run_spec":{}}
+`)
+	_ = file.Close()
+	if _, err := reader.Read(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if end, err := reader.ProjectTemporary(event); err != nil || len(end) != 0 {
+		t.Fatalf("old replay affected new run: %v %v", end, err)
+	}
+}
+
+func TestRunnerStreamPresentationMatchesFixtureAndREST(t *testing.T) {
+	fixturePath := "../runner/testdata/stream_presentation.json"
+	data, err := os.ReadFile(fixturePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Deltas  []map[string]any `json:"deltas"`
+		Wire    []map[string]any `json:"wire"`
+		Message json.RawMessage  `json:"message"`
+		Turn    map[string]any   `json:"turn"`
+	}
+	if err := json.Unmarshal(data, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	root, path := replayFile(t, `{"kind":"step_start","log_seq":1,"run_id":"r1","turn_id":"turn1","step_index":0}
+`)
+	reader := RunnerLogReader{Workspace: root, SessionID: "s1"}
+	if _, err := reader.Read(context.Background(), 0); err != nil {
+		t.Fatal(err)
+	}
+	var wire []map[string]any
+	live := projections.NewBuilderWithDeltaFlushInterval(0, projections.BuilderOptions{DisplayNameResolver: projections.DefaultToolDisplayName})
+	for index, delta := range fixture.Deltas {
+		events, err := reader.ProjectTemporary(map[string]any{"session_id": "s1", "kind": "llm_delta", "step_log_seq": float64(1), "delta_seq": float64(index + 1), "start_step": index == 0, "payload": delta})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wire = append(wire, events...)
+		for _, event := range events {
+			live.OnEvent(projections.Event{Type: event["type"].(string), Payload: event["payload"].(map[string]any)})
+		}
+	}
+	if !reflect.DeepEqual(wire, fixture.Wire) {
+		t.Fatalf("temporary R5 wire=%v expected=%v", wire, fixture.Wire)
+	}
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := json.Marshal(sessions.Entry{Kind: "message", LogSeq: 2, ID: "turn1", LoopName: "root", Message: fixture.Message})
+	if err == nil {
+		_, err = file.Write(append(record, '\n'))
+	}
+	file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, err := reader.Read(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turns := replayTurns(records)
+	if len(turns) != 1 {
+		t.Fatalf("durable turns=%v", turns)
+	}
+	turn := turns[0]
+	live.FlushPendingDeltas()
+	provisional := live.LatestTurns["root"]
+	sameWire := func(left, right any) bool {
+		leftJSON, _ := json.Marshal(left)
+		rightJSON, _ := json.Marshal(right)
+		return string(leftJSON) == string(rightJSON)
+	}
+	if provisional == nil || !sameWire(provisional.Blocks, turn.Blocks) || !reflect.DeepEqual(provisional.FirstTokenMS, turn.FirstTokenMS) || !reflect.DeepEqual(provisional.Model, turn.Model) {
+		t.Fatalf("live block order/model/first token differs: live=%+v durable=%+v", provisional, turn)
+	}
+	history, err := sessions.ReadRootHistoryAt(root, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	projector, _ := NewBuilderProjectorFactory(func() *projections.ProjectionBuilder {
+		return projections.NewBuilder(projections.BuilderOptions{DisplayNameResolver: projections.DefaultToolDisplayName})
+	})
+	rest, err := projector.ProjectHistorySnapshot(context.Background(), snapshotFromEntries(history.Entries), false)
+	if err != nil || !sameWire(rest, turns) {
+		t.Fatalf("R5/REST mismatch: error=%v REST=%+v R5=%+v", err, rest, turns)
+	}
+	encoded, err := json.Marshal(turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var actual map[string]any
+	if err = json.Unmarshal(encoded, &actual); err != nil {
+		t.Fatal(err)
+	}
+	if os.Getenv("BLADE_UPDATE_STREAM_PRESENTATION") == "1" {
+		var shared map[string]any
+		if err := json.Unmarshal(data, &shared); err != nil {
+			t.Fatal(err)
+		}
+		shared["turn"] = actual
+		data, _ = json.MarshalIndent(shared, "", "  ")
+		if err := os.WriteFile(fixturePath, append(data, '\n'), 0600); err != nil {
+			t.Fatal(err)
+		}
+	} else if !reflect.DeepEqual(actual, fixture.Turn) {
+		t.Fatalf("shared SDK snapshot differs from actual Go REST/R5 output: %s", encoded)
+	}
+	for _, delta := range fixture.Deltas {
+		events, err := reader.ProjectTemporary(map[string]any{"session_id": "s1", "kind": "llm_delta", "step_log_seq": float64(1), "payload": delta})
+		if err != nil || len(events) != 0 {
+			t.Fatalf("late overlay replaced authoritative snapshot: events=%v error=%v", events, err)
+		}
+	}
+}
+
+func TestRunnerFileNotificationFollowsToolSnapshot(t *testing.T) {
+	root, _ := replayFile(t, `{"kind":"message","id":"a1","log_seq":1,"loop_name":"root","message":{"role":"assistant","content":"write","tool_calls":[{"id":"call","type":"function","function":{"name":"Write","arguments":"{}"}}]}}
+{"kind":"message","id":"t1","parent_id":"a1","log_seq":2,"loop_name":"root","message":{"role":"tool","tool_call_id":"call","name":"Write","content":"written","_workspace_changed":true,"_changed_paths":["docs/file.txt"]}}
+`)
+	reader := RunnerLogReader{Workspace: root, SessionID: "s1"}
+	records, err := reader.Read(context.Background(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seenSnapshot, seenNotification := false, false
+	for _, record := range records {
+		for _, event := range record["events"].([]map[string]any) {
+			if event["type"] == "turn:snapshot" {
+				turn := event["payload"].(map[string]any)["turn"].(projections.TurnProjection)
+				seenSnapshot = len(turn.ToolCalls) == 1 && turn.ToolCalls[0].Result == "written"
+			}
+			if event["type"] != "log:notification" {
+				continue
+			}
+			notification := event["payload"].(map[string]any)["event"].(map[string]any)
+			if notification["type"] == "workspace:changed" {
+				payload := notification["payload"].(map[string]any)
+				if !seenSnapshot || seenNotification || payload["tool_call_id"] != "call" || payload["function"].(map[string]any)["name"] != "Write" || !reflect.DeepEqual(payload["paths"], []any{"docs/file.txt"}) || payload["workspace_change"] != nil {
+					t.Fatalf("invalid file notification ordering/shape: snapshot=%v payload=%v", seenSnapshot, payload)
+				}
+				seenNotification = true
+			}
+		}
+	}
+	if !seenNotification {
+		t.Fatal("file mutation did not refresh the client")
 	}
 }

@@ -19,13 +19,12 @@ import yaml
 
 from blade_agent.core.events import EventHandler, emit
 from blade_agent.core.protocols.llm import LLMClient as LLMClientProtocol
-from blade_agent.core.runtime.loop import parse_tool_arguments
+from blade_agent.core.runtime.tool_arguments import parse_tool_arguments
 from blade_agent.core.runtime.types import LLMRequestConfig
 from blade_agent.core.tracing import TRACE_SOURCE_HEADER, build_trace_headers, extract_trace_context
 
 from ._checkpoint_helpers import CheckpointHelperMixin
 from .network_env import NetworkEnv, resolve_registry
-from .fork_pause import ChildPauseState
 from .memory import (
     has_explicit_memory_request,
     is_low_value_session,
@@ -1433,24 +1432,6 @@ class EngineHelperMixin(CheckpointHelperMixin):
             )
         return entry_id
 
-    def _set_fork_pause_state(self, state: ChildPauseState) -> None:
-        self._fork_pause_registry[state.child_pause_tool_call_id] = state
-
-    def _get_fork_pause_state(self, tool_call_id: str) -> ChildPauseState | None:
-        return self._fork_pause_registry.get(tool_call_id)
-
-    def _pop_fork_pause_state(self, tool_call_id: str) -> ChildPauseState | None:
-        return self._fork_pause_registry.pop(tool_call_id, None)
-
-    def _clear_fork_pause_states(self, session_id: str) -> None:
-        stale_ids = [
-            tool_call_id
-            for tool_call_id, state in self._fork_pause_registry.items()
-            if state.session_id == session_id
-        ]
-        for tool_call_id in stale_ids:
-            self._fork_pause_registry.pop(tool_call_id, None)
-
     async def finalize_planning(
         self,
         session_id: str,
@@ -1467,26 +1448,12 @@ class EngineHelperMixin(CheckpointHelperMixin):
         )
         tasks = load_tasks_from_plan_yaml(plan_yaml)
         summary = self._build_plan_summary(plan_yaml)
-        history.append(
-            {
-                "kind": "plan_status",
-                "loop_name": "root",
-                "data": {
-                    "plan_yaml": plan_yaml,
-                    "statuses": {},
-                },
-            }
-        )
-        history.append(
-            {
-                "kind": "planning_summary",
-                "loop_name": "root",
-                "message": {
-                    "role": "user",
-                    "content": f"<planning-summary>\n{summary}\n</planning-summary>",
-                },
-            }
-        )
+        from .orchestrator.start_transition import build_mode_transition
+        records = build_mode_transition("planning", "executing", plan_yaml=plan_yaml, plan_summary=summary)["records"][:-1]
+        def append_plan_records() -> None:
+            for record in records:
+                history.append(record)
+        await asyncio.to_thread(append_plan_records)
         session = self._session_manager.index.get(session_id)
         if session is not None:
             self._session_manager.index.update_status(
@@ -1501,8 +1468,3 @@ class EngineHelperMixin(CheckpointHelperMixin):
             tasks=tasks,
         )
         return {"summary_length": len(summary), "task_count": len(tasks)}
-
-
-# Re-export spawn_fork_agent so existing callers still find it here.
-# 实际定义在 _engine_fork_helper.py，拆分是为了让本文件不超过 PyArmor 试用版限制。
-from ._engine_fork_helper import spawn_fork_agent  # noqa: E402,F401

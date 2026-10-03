@@ -76,14 +76,13 @@ async def test_wait_matches_run_and_retries_partial_line(tmp_path):
     transport.eval.assert_not_called()
     with pytest.raises(TimeoutError):
         await wait_run_end(transport, RunTicket("s1", "new"), path, timeout=0)
-    command = json.loads(transport.eval.call_args.args[-1])
-    assert command["kind"] == "StopRun" and command["payload"] == {"run_id": "new"}
+    transport.eval.assert_not_called()
     task = asyncio.create_task(wait_run_end(transport, RunTicket("s1", "cancelled"), path))
     await asyncio.sleep(0)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert json.loads(transport.eval.call_args.args[-1])["payload"] == {"run_id": "cancelled"}
+    transport.eval.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -169,3 +168,33 @@ async def test_log_wait_does_not_block_event_loop(monkeypatch, tmp_path):
         release.set()
     assert (await task).status == "completed"
     assert threads == [threads[0]] and threads[0] != loop_thread
+
+
+@pytest.mark.asyncio
+async def test_stop_delivery_deadline_is_bounded_and_ticket_scoped(monkeypatch):
+    from blade_agent.server import runner_dispatch as dispatch
+    monkeypatch.setattr(dispatch, "STOP_DELIVERY_TIMEOUT", 0.01)
+    started, cancelled = asyncio.Event(), asyncio.Event()
+    async def blocked(*args):
+        command = json.loads(args[-1])
+        assert args[-2] == "sess:{s}:cmd"
+        assert command["kind"] == "StopRun"
+        assert command["payload"] == {"run_id": "fixed"}
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled.set()
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(dispatch.stop_run(SimpleNamespace(eval=blocked), RunTicket("s", "fixed")), 1)
+    assert started.is_set() and cancelled.is_set()
+
+
+@pytest.mark.asyncio
+async def test_stop_queue_rejection_is_not_success():
+    from blade_agent.host.runner_port import RunDeliveryRejected
+    from blade_agent.server.runner_dispatch import stop_run
+    ticket = RunTicket("s", "fixed")
+    with pytest.raises(RunDeliveryRejected) as caught:
+        await stop_run(SimpleNamespace(eval=AsyncMock(return_value=None)), ticket)
+    assert caught.value.ticket == ticket

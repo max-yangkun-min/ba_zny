@@ -20,7 +20,7 @@ from blade_agent.server.routes import sessions, sessions_helpers
 
 
 def _recorded_store(tmp_path: Path) -> JsonlHistoryStore:
-    store = JsonlHistoryStore(tmp_path)
+    store = JsonlHistoryStore(tmp_path, local_writes=True)
     store.append(
         {
             "kind": "message",
@@ -80,7 +80,7 @@ def test_engine_stats_returns_measured_metrics(tmp_path: Path) -> None:
 
 
 def test_engine_stats_reports_missing_samples_as_null(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path)
+    store = JsonlHistoryStore(tmp_path, local_writes=True)
     store.append({"kind": "message", "message": {"role": "assistant", "content": "old"}})
     payload = _engine_with(store).get_session_stats("session-1")
     # 没有真实请求边界 → 不是样本，也不编造平均值。

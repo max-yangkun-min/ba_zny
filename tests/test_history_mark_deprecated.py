@@ -14,7 +14,7 @@ from blade_agent.host.sessions.history import JsonlHistoryStore
 
 
 def _make_store(tmp_path: Path) -> JsonlHistoryStore:
-    store = JsonlHistoryStore(tmp_path)
+    store = JsonlHistoryStore(tmp_path, local_writes=True)
     store.create_header(session_id="s1")
     return store
 
@@ -37,7 +37,7 @@ def test_mark_deprecated_is_append_only_and_persisted(tmp_path: Path) -> None:
     store.mark_deprecated([eid], "whatif_rerun")
 
     # Reload simulates a fresh page load / server restart
-    reloaded = JsonlHistoryStore(tmp_path)
+    reloaded = JsonlHistoryStore(tmp_path, local_writes=True)
     assert reloaded.deprecated_ids() == frozenset({eid})
     # Original entry still queryable (not physically removed)
     entries = reloaded.entries()
@@ -53,7 +53,7 @@ def test_restore_deprecated_removes_ids_and_persists(tmp_path: Path) -> None:
     assert restored == [eid]
     assert eid not in store.deprecated_ids()
 
-    reloaded = JsonlHistoryStore(tmp_path)
+    reloaded = JsonlHistoryStore(tmp_path, local_writes=True)
     assert eid not in reloaded.deprecated_ids()
 
 

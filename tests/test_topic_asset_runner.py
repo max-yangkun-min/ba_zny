@@ -26,6 +26,7 @@ def test_runner_resume_freezes_note_and_new_message_clears(tmp_path):
         json.dumps(
             {
                 "kind": "run_start",
+                "run_id": "original",
                 "run_spec": {
                     "message": "first",
                     "start_reason": "user",
@@ -113,6 +114,8 @@ async def test_go_child_inherits_root_selection_even_with_explicit_kb_note(
     from blade_agent.server import deps
 
     manager = SessionManager(tmp_path / "workspace", default_model="test")
+    from tests._helpers.history import bind_offline_history
+    bind_offline_history(manager)
     manager.create_session("s1", "intent", user_id="alice")
     atom = AssembledContext(
         name="topic-asset-references",

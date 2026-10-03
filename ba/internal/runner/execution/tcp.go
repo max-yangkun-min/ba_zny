@@ -170,7 +170,7 @@ func (c *Client) Call(ctx context.Context, id, method string, params any, onOutp
 				continue
 			}
 			if frame.Type != "result" || frame.OK == nil {
-				return nil, fmt.Errorf("invalid daemon frame")
+				return nil, resultUnknown{errors.New("invalid daemon frame")}
 			}
 			if !*frame.OK {
 				return nil, fmt.Errorf("daemon %s: %s", frame.Code, frame.Error)

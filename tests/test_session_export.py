@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import zipfile
 from pathlib import Path
@@ -605,7 +606,7 @@ async def test_export_then_import_round_trips_workspace_and_metadata_separately(
     Image.new("RGB", (40, 20), "red").save(raw, "PNG")
     source_assets = ImageAssetStore(source_sandbox, source_history_dir)
     part = source_assets.put(raw.getvalue())
-    JsonlHistoryStore(source_sandbox, history_dir=source_history_dir).append(
+    JsonlHistoryStore(source_sandbox, history_dir=source_history_dir, local_writes=True).append(
         {"kind": "message", "message": {"role": "user", "content": [part]}}
     )
 
@@ -624,6 +625,24 @@ async def test_export_then_import_round_trips_workspace_and_metadata_separately(
 
         def blade_meta_dir(self, _session_id: str) -> Path:
             return target_metadata_root
+
+        def import_history(self, session_id, history, *, children, assets):
+            # Emulate the explicit Go import boundary. Read paths must never
+            # perform this conversion. The Go operation has lock tests.
+            assert session_id == "session-b"
+            history_dir = target_metadata_root / "history"
+            for relative, stream in assets.items():
+                target = history_dir / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with target.open("wb") as output:
+                    shutil.copyfileobj(stream, output)
+            image_store = ImageAssetStore(target_sandbox, history_dir)
+            converted = [image_store.externalize(json.loads(line)) for line in history.read().splitlines() if line]
+            (history_dir / "session.jsonl").write_text(
+                "".join(json.dumps(entry) + "\n" for entry in converted)
+            )
+            assert not children
+
 
     class _ImportSkillRegistry:
         def invalidate_session_skills(self, _skill_root: Path) -> None:
@@ -649,7 +668,7 @@ async def test_export_then_import_round_trips_workspace_and_metadata_separately(
     shutil.rmtree(source_sandbox)
     shutil.rmtree(source_history_dir.parent)
     target_history = target_metadata_root / "history"
-    imported = JsonlHistoryStore(target_sandbox, history_dir=target_history)
+    imported = JsonlHistoryStore(target_sandbox, history_dir=target_history, local_writes=True)
     url = imported.entries()[0]["message"]["content"][0]["image_url"]["url"]
     assert url.startswith("/api/sessions/session-b/media/")
     asset_id = url.rsplit("/", 1)[1]

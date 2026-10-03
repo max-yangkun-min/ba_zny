@@ -528,3 +528,45 @@ func TestBackgroundScanWaitsForAnswerAfterCompaction(t *testing.T) {
 		t.Fatalf("task marked notified before answer: %v", err)
 	}
 }
+
+func TestLostTaskIsConsumedByRunningLoopWithoutAutoWake(t *testing.T) {
+	workspace, queue, task := backgroundFixture(t)
+	dir := filepath.Join(task.HostRoot, task.TaskID)
+	if err := os.Remove(filepath.Join(dir, "result.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "pgid"), []byte("123"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	completion, ready, err := CheckBackgroundTask(task)
+	if err != nil || !ready || completion.Status != "lost" {
+		t.Fatalf("completion=%+v ready=%v err=%v", completion, ready, err)
+	}
+	ctx := context.Background()
+	if err := queue.ScanBackground(ctx, workspace); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := queue.ClaimNew(ctx, "runner-1", 1)
+	if err != nil || len(claims) != 0 {
+		t.Fatalf("lost task woke a run: %v %v", claims, err)
+	}
+	_, err = queue.SubmitRun(ctx, RunRequest{SessionID: "s1", UserID: "alice", RunID: "r1", Kind: "start"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err = queue.ClaimNew(ctx, "runner-1", 1)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("claim=%v err=%v", claims, err)
+	}
+	handle, err := queue.StartClaim(ctx, workspace, "runner-1", 2, claims[0], json.RawMessage(`{"model":"test"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	notices, err := handle.TakeBackgroundNotifications(ctx, workspace, "s1")
+	if err != nil || len(notices) != 1 || !strings.Contains(string(notices[0].Message), "lost") {
+		t.Fatalf("notices=%v err=%v", notices, err)
+	}
+	if err := handle.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+}

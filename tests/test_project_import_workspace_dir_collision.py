@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 import io
 import json
 import tarfile
@@ -24,6 +26,9 @@ from blade_agent.server.routes._project_import_export import (
     preview_project_import,
 )
 from blade_agent.server.routes.agent_board import _resolve_user_home
+
+
+pytestmark = pytest.mark.usefixtures("offline_app_runtime")
 
 
 def _make_client(tmp_path: Path) -> TestClient:

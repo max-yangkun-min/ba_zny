@@ -245,6 +245,7 @@ func (s *Server) fenceRuntime(params runtimeFenceParams) (map[string]any, error)
 	}
 	idle := gate.idle
 	gate.mu.Unlock()
+	s.abortRuntimeFileWrites(params.RuntimeSessionID)
 	s.stopMu.RUnlock()
 	stopReadLocked = false
 	executions := s.cancelOlderRuntimeExecutions(params.runtimeScope)
@@ -336,6 +337,7 @@ func canonicalRuntimePath(path string) (string, error) {
 	}
 	var tail []string
 	current := absolute
+	links := 0
 	for {
 		resolved, err := filepath.EvalSymlinks(current)
 		if err == nil {
@@ -347,11 +349,38 @@ func canonicalRuntimePath(path string) (string, error) {
 		if !errors.Is(err, os.ErrNotExist) {
 			return "", err
 		}
-		parent := filepath.Dir(current)
-		if parent == current {
+		// A dangling link still names the mutation target. Resolve it before
+		// appending missing components, just as for an existing file or parent.
+		info, inspectErr := os.Lstat(current)
+		if inspectErr != nil && !errors.Is(inspectErr, os.ErrNotExist) {
+			return "", inspectErr
+		}
+		if inspectErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			links++
+			if links > 255 {
+				return "", errors.New("too many symlinks")
+			}
+			target, readErr := os.Readlink(current)
+			if readErr != nil {
+				return "", readErr
+			}
+			if !filepath.IsAbs(target) {
+				parent, _ := filepath.Split(current)
+				target = parent + target
+			}
+			current = target
+			continue
+		}
+		// Split without cleaning: a link target such as dir-link/../SKILL.md
+		// must resolve dir-link before interpreting its parent component.
+		parent, name := filepath.Split(current)
+		for len(parent) > len(filepath.VolumeName(parent))+1 && os.IsPathSeparator(parent[len(parent)-1]) {
+			parent = parent[:len(parent)-1]
+		}
+		if parent == "" || parent == current {
 			return "", err
 		}
-		tail = append(tail, filepath.Base(current))
+		tail = append(tail, name)
 		current = parent
 	}
 }
@@ -437,7 +466,7 @@ func (s *Server) admitRuntimeRequest(req request) (func(), error) {
 	}
 	var paths []string
 	switch req.Method {
-	case "write_file", "create_directory", "remove_directory", "remove_path", "transfer_pull", "transfer_push":
+	case "write_file", "begin_file_write", "create_directory", "remove_directory", "remove_path", "transfer_pull", "transfer_push":
 		paths = []string{params.Path}
 	case "rename_path":
 		paths = []string{params.Source, params.Target}
@@ -471,14 +500,14 @@ func (s *Server) admitRuntimeRequest(req request) (func(), error) {
 
 // Atomic create-only publication avoids clobbering user content between a
 // path_info check and write_file. Hard-link publication never replaces a target.
-func writeRuntimeFile(path string, data []byte, mode os.FileMode) (bool, error) {
+func writeRuntimeFile(path string, source io.Reader, size int64, mode os.FileMode) (bool, error) {
 	file, err := os.CreateTemp(filepath.Dir(path), ".blade-asset-")
 	if err != nil {
 		return false, err
 	}
 	defer os.Remove(file.Name())
 	if err = file.Chmod(mode); err == nil {
-		_, err = file.Write(data)
+		_, err = io.CopyN(file, source, size)
 	}
 	if err == nil {
 		err = file.Sync()

@@ -1,9 +1,11 @@
+import { readFileSync } from "node:fs"
 import { describe, expect, it, vi } from "vitest"
 import type { TurnProjection } from "../src/schemas/projection"
 import type { HistoricalCommand, SessionTurnsPage } from "../src/resources/sessions"
 import { AgentSession, type SessionRuntime } from "../src/session/agent-session"
 import { prependOlder, replaceWindow } from "../src/session/history-page"
 import { makeTurn, textBlock } from "./factories"
+import type { RawEvent } from "../src/shared/projection"
 
 const turn = (id: string, sequence: number, text = id) =>
   makeTurn({ turn_id: id, sequence, blocks: [textBlock(text)] })
@@ -73,6 +75,60 @@ function runtime(
 }
 
 describe("projected history page reducer", () => {
+  it("standalone commands preserve both idle and active chat state", async () => {
+    const session = new AgentSession("s1", runtime(async () => projectedPage([])), "connected")
+    await session._bootstrap()
+    const received: unknown[] = []
+    session.onCommand("installSkill", (payload) => received.push(payload))
+    for (const active of [false, true]) {
+      if (active) session._handleChatStart()
+      const before = session.getState()
+      session._handleTurnEvents([{ type: "loop:tool_bridge", payload: {
+        loop_name: "root", delivery_id: `upload-${active}`,
+        tool_call_id: "", bridge: { action: "installSkill", payload: { active } },
+      } }])
+      expect(session.getState()).toBe(before)
+      expect(session.getState().isStreaming).toBe(active)
+      expect(session.getState().turns).toEqual([])
+    }
+    expect(received).toEqual([{ active: false }, { active: true }])
+    session.dispose()
+  })
+
+  it.runIf(Boolean(process.env.BLADE_UPLOAD_COMMAND_PARITY))("actual upload command survives public raw delivery and reconnect once", async () => {
+    const artifact = JSON.parse(readFileSync(process.env.BLADE_UPLOAD_COMMAND_PARITY!, "utf8")) as {
+      live: Array<{ events: RawEvent[]; replayed?: boolean }>
+      reconnect: Array<{ events: RawEvent[]; replayed?: boolean }>
+      commands: Array<{ delivery_id: string; tool_call_id?: string; action: string; payload: unknown }>
+      turns: { turns: TurnProjection[] }
+    }
+    const commands = artifact.commands.map((command) => ({
+      deliveryId: command.delivery_id, toolCallId: command.tool_call_id || undefined,
+      action: command.action, payload: command.payload,
+    }))
+    const dependencies = runtime(async () => projectedPage(artifact.turns.turns))
+    let commandSnapshot = commands.slice(0, 1)
+    dependencies.fetchCommands = vi.fn(async () => commandSnapshot)
+    const session = new AgentSession("session01", dependencies, "connected")
+    const received: unknown[] = []
+    session.onCommand("installSkill", (payload) => received.push(payload))
+    await session._bootstrap()
+    await vi.waitFor(() => expect(received).toEqual([commands[0]!.payload]))
+    for (const batch of artifact.live) session._handleTurnEvents(batch.events, batch.replayed)
+    expect(received).toEqual([commands[0]!.payload])
+    expect(session.getState().isStreaming).toBe(false)
+    commandSnapshot = commands
+    await session._rejoinAfterReconnect()
+    for (const batch of artifact.reconnect) {
+      session._handleTurnEvents(batch.events, batch.replayed)
+      session._handleTurnEvents(batch.events, batch.replayed)
+    }
+    await vi.waitFor(() => expect(received).toEqual(commands.map((command) => command.payload)))
+    expect(session.getState().turns).toEqual([])
+    expect(session.getState().isStreaming).toBe(false)
+    session.dispose()
+  })
+
   it("prepend uses page ordering but never rolls back current live content", () => {
     const result = prependOlder(
       [turn("t2", 20, "live"), turn("t3", 30)],

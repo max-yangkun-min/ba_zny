@@ -11,6 +11,7 @@ from blade_agent.host.memory import (
     should_start_memory_review,
 )
 from tests.test_memory_service import FakeMem0Client
+from tests._helpers.history import bind_offline_history
 
 
 def _pending(*, last_user_message_at: datetime, messages: list[dict]) -> dict:
@@ -101,6 +102,7 @@ def test_review_does_not_start_while_session_active() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_model_metadata")
 async def test_engine_scheduled_review_finalizes_eligible_pending_memory(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
@@ -111,6 +113,7 @@ async def test_engine_scheduled_review_finalizes_eligible_pending_memory(
         EngineConfig(),
         memory_client=FakeMem0Client(),
     )
+    bind_offline_history(engine.session_manager)
     session_id = engine.create_session("")
     captured: dict[str, object] = {}
 
@@ -142,6 +145,7 @@ async def test_engine_scheduled_review_finalizes_eligible_pending_memory(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_model_metadata")
 async def test_same_user_sessions_share_one_memory_review_schedule(tmp_path) -> None:
     engine = Engine(
         tmp_path / "skills",
@@ -149,6 +153,7 @@ async def test_same_user_sessions_share_one_memory_review_schedule(tmp_path) -> 
         EngineConfig(),
         memory_client=FakeMem0Client(),
     )
+    bind_offline_history(engine.session_manager)
     first_session = engine.create_session("", user_id="user-1")
     second_session = engine.create_session("", user_id="user-1")
     pending = _pending(
@@ -172,6 +177,7 @@ async def test_same_user_sessions_share_one_memory_review_schedule(tmp_path) -> 
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_model_metadata")
 async def test_user_review_keeps_active_session_for_next_scan(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
@@ -182,6 +188,7 @@ async def test_user_review_keeps_active_session_for_next_scan(
         EngineConfig(),
         memory_client=FakeMem0Client(),
     )
+    bind_offline_history(engine.session_manager)
     eligible_session = engine.create_session("", user_id="user-1")
     active_session = engine.create_session("", user_id="user-1")
     now = datetime.now(timezone.utc)

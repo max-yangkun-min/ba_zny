@@ -22,6 +22,7 @@ from .docker_bg import read_last_active
 from .._async_io import run_async_cancellation_safe
 from ._docker_upgrade import local_upgrade_target, upgrade_sleeping_container
 from .port_lifecycle_lock import user_port_lifecycle_lock
+from .runner_history_guard import HistoryPathsForUser, idle_user_histories
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +115,7 @@ async def reap_orphans(
     configured_image: str | None = None,
     port_lock_root: Path | None = None,
     release_port_block: Callable[[str], int] | None = None,
+    history_paths_for_user: HistoryPathsForUser | None = None,
 ) -> None:
     """扫描并回收无主 blade 容器。
 
@@ -163,45 +165,47 @@ async def reap_orphans(
         upgrade_target=target,
         port_lock_root=port_lock_root,
         release_port_block=release_port_block,
+        history_paths_for_user=history_paths_for_user,
     )
 
 
-async def cleanup_legacy_containers() -> int:
-    """Remove pre-single-track and old session-scoped persistent containers."""
+async def cleanup_legacy_containers(
+    *, port_lock_root: Path | None = None,
+    history_paths_for_user: HistoryPathsForUser | None = None,
+) -> int:
+    """Remove legacy candidates only while all of their user's runs are idle."""
     client = await docker_to_thread(get_process_docker_client)
     removed = 0
-    containers = await docker_to_thread(
-        client.containers.list, all=True, filters={"label": LABEL_TYPE}
-    )
+    containers = await docker_to_thread(client.containers.list, all=True, filters={"label": LABEL_TYPE})
     for container in containers:
         labels = container.labels or {}
         if labels.get(LABEL_DEPLOY) == "true":
             continue
         user_id = labels.get(LABEL_USER_ID) or ""
+        if not user_id:
+            continue
         sandbox_type = labels.get(LABEL_TYPE) or "default"
-        expected = (
-            _build_persistent_container_name(user_id, sandbox_type)
-            if user_id and labels.get(LABEL_PERSISTENT) == "true"
-            else None
-        )
+        expected = (_build_persistent_container_name(user_id, sandbox_type)
+                    if labels.get(LABEL_PERSISTENT) == "true" else None)
         if expected is not None and container.name == expected:
             continue
-        if container.name.startswith("blade-upgrade-"):
-            # A concurrent upgrader can publish and wake this candidate
-            # after our list snapshot. Never force-delete that live sandbox.
+        lock_key = _persistent_lock_key(user_id, sandbox_type)
+        lock = _persistent_container_locks.setdefault(lock_key, asyncio.Lock())
+        async with (lock, user_port_lifecycle_lock(port_lock_root or Path.cwd(), user_id),
+                    idle_user_histories(user_id, history_paths_for_user) as idle):
+            if not idle:
+                continue
+            await docker_to_thread(container.reload)
+            if labels.get(LABEL_PERSISTENT) != "true" and container.status == "running":
+                continue
             try:
-                await docker_to_thread(container.remove)
+                # A publishing upgrade candidate must never be force-removed.
+                await run_async_cancellation_safe(docker_to_thread(
+                    container.remove, **({} if container.name.startswith("blade-upgrade-") else {"force": True})
+                ))
                 removed += 1
             except Exception:
-                logger.debug("跳过正在发布的升级候选容器", exc_info=True)
-            continue
-        if labels.get(LABEL_PERSISTENT) != "true" and getattr(container, "status", None) == "running":
-            # A rolling/multi-instance startup may see a live temporary
-            # analytics sandbox owned by another replica. Leave active
-            # containers to their owner; orphan reaping handles stale ones.
-            continue
-        await docker_to_thread(container.remove, force=True)
-        removed += 1
+                logger.warning("legacy sandbox cleanup failed: id=%s", container.short_id, exc_info=True)
     if removed:
         logger.info("removed %d legacy sandbox container(s)", removed)
     return removed
@@ -218,6 +222,7 @@ async def _reap_containers(
     upgrade_target=None,
     port_lock_root: Path | None = None,
     release_port_block: Callable[[str], int] | None = None,
+    history_paths_for_user: HistoryPathsForUser | None = None,
 ) -> None:
     import docker.errors
 
@@ -242,7 +247,11 @@ async def _reap_containers(
                 lock = _persistent_container_locks.setdefault(lock_key, asyncio.Lock())
                 try:
                     async with lock:
-                        async with user_port_lifecycle_lock(port_lock_root or Path.cwd(), user_id):
+                        async with (user_port_lifecycle_lock(port_lock_root or Path.cwd(), user_id),
+                                    idle_user_histories(user_id, history_paths_for_user) as idle):
+                            if not idle:
+                                skipped += 1
+                                continue
                             await docker_to_thread(container.reload)
                             if container.status == "exited" and _stopped_past_retention(container, now):
                                 # No force: another worker may have woken the container
@@ -287,7 +296,11 @@ async def _reap_containers(
                 if user_id:
                     lock_key = _persistent_lock_key(user_id, stype)
                     lock = _persistent_container_locks.setdefault(lock_key, asyncio.Lock())
-                    async with lock:
+                    async with (lock, user_port_lifecycle_lock(port_lock_root or Path.cwd(), user_id),
+                                idle_user_histories(user_id, history_paths_for_user) as idle):
+                        if not idle:
+                            skipped += 1
+                            continue
                         # 拿到锁后重新读取心跳，避免 ensure 在锁外刚刚更新过。
                         try:
                             await docker_to_thread(container.reload)
@@ -303,7 +316,7 @@ async def _reap_containers(
                         if container.status == "running":
                             # 停掉即"休眠"：代理推导端点时看到容器存在但没在跑
                             # 就报 410，不需要额外写标记文件。
-                            await docker_to_thread(container.stop, timeout=10)
+                            await run_async_cancellation_safe(docker_to_thread(container.stop, timeout=10))
                             reaped += 1
                             logger.info(
                                 "已停止空闲持久容器: id=%s, session=%s, type=%s, idle=%.0fs",
@@ -320,9 +333,16 @@ async def _reap_containers(
                 skipped += 1
                 continue
 
-            # 临时分析沙盒没有持久心跳语义，超出宽限期后直接删除。
-            await docker_to_thread(container.remove, force=True)
-            reaped += 1
+            # Temporary runs hold the same session lock; a stale heartbeat alone
+            # cannot authorize killing a still-active Go run.
+            user_id = container.labels.get(LABEL_USER_ID) or ""
+            async with (user_port_lifecycle_lock(port_lock_root or Path.cwd(), user_id),
+                        idle_user_histories(user_id, history_paths_for_user) as idle):
+                if not idle:
+                    skipped += 1
+                    continue
+                await run_async_cancellation_safe(docker_to_thread(container.remove, force=True))
+                reaped += 1
         except Exception as exc:
             logger.warning(
                 "回收容器 %s 失败: %s", container.short_id, exc,

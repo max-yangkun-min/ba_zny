@@ -13,6 +13,7 @@ from typing import Any
 
 from blade_agent.core.protocols.execution import CommandRunner
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
+from blade_agent.host._async_io import run_sync_cancellation_safe
 from blade_agent.host.execution.workspace_lease import WorkspaceLeaseRegistry
 from blade_agent.host.sessions.manager import SessionManager
 
@@ -309,21 +310,24 @@ class WorkspaceToolProvider:
             "files_copied": len(copied_names),
         }
         if not defer_history:
-            session = self._session_manager.index.get(context.session_id)
-            old_persisted_path = session.workspace_path if session is not None else None
-            try:
-                self._session_manager.update_workspace_path(context.session_id, target)
-                (await asyncio.to_thread(self._session_manager.history_store, context.session_id)).append(
-                    {
+            def persist_change() -> None:
+                session = self._session_manager.index.get(context.session_id)
+                old_persisted_path = session.workspace_path if session is not None else None
+                try:
+                    self._session_manager.update_workspace_path(context.session_id, target)
+                    self._session_manager.history_store(context.session_id).append({
                         "kind": "workspace_change",
                         "loop_name": context.loop_name,
                         "data": data,
-                    }
-                )
+                    })
+                except Exception:
+                    self._session_manager.index.update_workspace_path(
+                        context.session_id, old_persisted_path
+                    )
+                    raise
+            try:
+                await run_sync_cancellation_safe(persist_change)
             except Exception as exc:
-                self._session_manager.index.update_workspace_path(
-                    context.session_id, old_persisted_path
-                )
                 if copy_files:
                     await self._rollback_copy(target, copied_names, context.cwd)
                 return _error(str(exc))

@@ -73,7 +73,7 @@ def test_runtime_source_exclusions_are_explicit(
 @pytest.mark.parametrize(
     "path",
     (
-        "core/src/blade_agent/core/runtime/loop.py",
+        "core/src/blade_agent/core/runtime/tool_arguments.py",
         "host/src/blade_agent/host/engine.py",
         "server/src/blade_agent/server/app.py",
         "server/src/blade_agent/services/license_client.py",
@@ -96,7 +96,7 @@ def test_discovery_covers_all_three_source_roots() -> None:
     modules, _ = native_build.discover_modules(REPO_ROOT)
     protected_paths = {module.repo_relative.as_posix() for module in modules}
 
-    assert "core/src/blade_agent/core/runtime/loop.py" in protected_paths
+    assert "core/src/blade_agent/core/runtime/tool_arguments.py" in protected_paths
     assert "host/src/blade_agent/host/engine.py" in protected_paths
     assert "server/src/blade_agent/server/app.py" in protected_paths
     assert "server/src/blade_agent/services/license_client.py" in protected_paths

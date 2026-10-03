@@ -53,6 +53,10 @@ func (s *flakyServer) GetRunSpec(ctx context.Context, lookup serverapi.Lookup) (
 func (s fakeServer) GetRunSpec(context.Context, serverapi.Lookup) (serverapi.RunSpec, error) {
 	return s.spec, nil
 }
+func (s fakeServer) GetExecutionBinding(context.Context, serverapi.Lookup) (serverapi.ExecutionBinding, error) {
+	return serverapi.ExecutionBinding{RuntimeType: s.spec.RuntimeType, DaemonID: s.spec.DaemonID, SandboxAddress: s.spec.SandboxAddress, ContainerID: s.spec.ContainerID}, nil
+}
+func (s fakeServer) SnapshotSkillFiles(context.Context, serverapi.Lookup, *string) error { return nil }
 func (s fakeServer) GetCredential(context.Context, serverapi.Lookup) (serverapi.Credential, error) {
 	return serverapi.Credential{LLMAPIBase: "http://llm"}, nil
 }
@@ -669,19 +673,22 @@ func TestOrdinaryChatPersistsPairedSteps(t *testing.T) {
 	if model.calls != 2 || tool.calls != 1 {
 		t.Fatalf("model=%d tool=%d", model.calls, tool.calls)
 	}
-	last, _ := model.firstMessages[len(model.firstMessages)-1].(map[string]any)
-	if last["role"] != "user" || last["content"] != "new request" {
-		t.Fatalf("model did not see this run's input: %#v", last)
+	if len(model.firstMessages) != 2 {
+		t.Fatalf("model should see system and one merged user message: %#v", model.firstMessages)
+	}
+	last, _ := model.firstMessages[1].(map[string]any)
+	wantContent := "hi\n\nRefresh reason: this context key is provided for the first time.\n" +
+		"Current context snapshot. This snapshot supersedes earlier snapshots with the same context key.\n\n" +
+		"profile context\n\nnew request"
+	if last["role"] != "user" || last["content"] != wantContent {
+		t.Fatalf("model lost ordered history, context, or input: %#v", last)
 	}
 	for _, item := range model.firstMessages {
 		message, _ := item.(map[string]any)
-		if message["content"] == "other branch" {
+		content, _ := message["content"].(string)
+		if strings.Contains(content, "other branch") {
 			t.Fatalf("model saw a sibling branch: %#v", model.firstMessages)
 		}
-	}
-	contextMessage, _ := model.firstMessages[len(model.firstMessages)-2].(map[string]any)
-	if contextMessage["role"] != "user" || !strings.Contains(contextMessage["content"].(string), "profile context") {
-		t.Fatalf("model did not see context before input: %#v", contextMessage)
 	}
 	entries, err := sessions.Read(filepath.Join(root, "session.jsonl"))
 	if err != nil {
@@ -898,7 +905,7 @@ func TestHeadlessFailuresPersistStructuredResult(t *testing.T) {
 		model                Model
 	}{
 		{"max turns", "max_turns", "未通过 submit_result", toolOnlyModel{}},
-		{"runner error", "runner_error", "provider failed", errorModel{}},
+		{"runner error", "runner_error", "服务暂时不可用", errorModel{}},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -1027,7 +1034,7 @@ func TestModelImagesRejectCrossSessionAsset(t *testing.T) {
 	message := map[string]any{"role": "user", "content": []any{map[string]any{
 		"type": "image_url", "image_url": map[string]any{"url": "/api/sessions/other/media/" + strings.Repeat("a", 64)},
 	}}}
-	if _, err := prepareConversation("system", []any{message}, serverapi.Provider{SupportsVision: true}, t.TempDir(), "s1", map[string]string{}); err == nil {
+	if _, err := prepareConversation("system", []any{message}, serverapi.Provider{SupportsVision: true}, "", t.TempDir(), "s1", map[string]string{}); err == nil {
 		t.Fatal("runner accepted an image reference from another session")
 	}
 }
@@ -1036,7 +1043,7 @@ func TestReasoningReplayKeepsHistoryForLaterSteps(t *testing.T) {
 	original := map[string]any{"role": "assistant", "content": "", "tool_calls": []any{map[string]any{"id": "call-1"}}, "_reasoning": "check first"}
 	provider := serverapi.Provider{RequiresReasoningReplay: true, ReplayAssistantReasoningContent: true}
 	for i := 0; i < 2; i++ {
-		conversation, err := prepareConversation("system", []any{original}, provider, t.TempDir(), "s1", map[string]string{})
+		conversation, err := prepareConversation("system", []any{original}, provider, "", t.TempDir(), "s1", map[string]string{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1045,7 +1052,7 @@ func TestReasoningReplayKeepsHistoryForLaterSteps(t *testing.T) {
 			t.Fatalf("step %d: prepared=%#v original=%#v", i, prepared, original)
 		}
 	}
-	conversation, err := prepareConversation("system", []any{map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"id": "call-2"}}}}, provider, t.TempDir(), "s1", map[string]string{})
+	conversation, err := prepareConversation("system", []any{map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"id": "call-2"}}}}, provider, "", t.TempDir(), "s1", map[string]string{})
 	if err != nil {
 		t.Fatal(err)
 	}

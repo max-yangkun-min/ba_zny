@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from blade_agent.core.runtime.types import ToolSpec
-from blade_agent.host.orchestrator.chat import _build_mode_tool_registry
+from blade_agent.host.orchestrator.tool_registry_setup import build_mode_tool_registry as _build_mode_tool_registry
 from blade_agent.host.sessions.modes import ToolFilter
 
 

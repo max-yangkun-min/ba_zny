@@ -2,12 +2,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import queue
 import shutil
+import subprocess
 import threading
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
+import httpx
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
@@ -22,6 +27,110 @@ from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_engine, get_user_db
 from auth_test_utils import get_current_auth_harness
 from tests._helpers import make_skill_disk_path
+from tests.test_server_socketio_projection import runner_socket as runner_socket
+
+
+pytestmark = pytest.mark.usefixtures("offline_app_runtime")
+
+
+@pytest.mark.process
+@pytest.mark.asyncio
+async def test_skill_upload_delivers_public_raw_command_and_sdk_recovers_once(
+    tmp_path, monkeypatch, runner_socket,
+):
+    """Real upload -> Go endpoint -> public subscription -> actual SDK reducer."""
+    from unittest.mock import AsyncMock
+    from blade_agent.server import socketio_handlers
+
+    root = Path(__file__).resolve().parents[1]
+    binary = tmp_path / "server.test"
+    build = await asyncio.to_thread(subprocess.run, [
+        "go", "test", "-c", "-buildvcs=false", "-o", str(binary), "./internal/server",
+    ], cwd=root / "ba", capture_output=True, text=True, timeout=120)
+    assert build.returncode == 0, build.stdout + build.stderr
+    client = await asyncio.to_thread(_make_client, tmp_path)
+    engine = get_engine()
+    user_id, username = await asyncio.to_thread(_create_user)
+    sid = await asyncio.to_thread(engine.create_session, "upload commands", session_id="session01", user_id=user_id)
+    fixture = runner_socket
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    fixture.sio.get_session = AsyncMock(return_value={"user_id": user_id})
+
+    async def endpoint(test, **extra):
+        output = tmp_path / f"{uuid.uuid4().hex}.json"
+        result = await asyncio.to_thread(subprocess.run, [str(binary), "-test.run", f"^{test}$"],
+            env={**os.environ, "BLADE_HISTORY_PARITY_WORKSPACE": str(tmp_path / "workspace"),
+                 "BLADE_HISTORY_PARITY_SESSION": sid, "BLADE_HISTORY_PARITY_USER": user_id,
+                 "BLADE_HISTORY_PARITY_OUTPUT": str(output), **extra},
+            capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0, result.stdout + result.stderr
+        return json.loads(await asyncio.to_thread(output.read_text))
+
+    observed = asyncio.Queue()
+
+    class GoClient:
+        async def request(self, operation, payload, **kwargs):
+            if operation == "state":
+                return {"source": "runner", "status": "created"}
+            result = await endpoint("TestRunnerLogFixtureEndpoint",
+                BLADE_HISTORY_PARITY_LOG_OPERATION=operation,
+                BLADE_HISTORY_PARITY_LOG_REQUEST=json.dumps(payload))
+            if operation == "log-read":
+                await observed.put(result["records"])
+            return result
+
+    monkeypatch.setattr(socketio_handlers, "get_runner_internal_client", GoClient)
+    subscribe = fixture.sio.handlers["/"]["session:subscribe"]
+    assert (await subscribe("owner", {"session_id": sid}))["ok"]
+    await asyncio.wait_for(fixture.polled.wait(), 10)
+
+    async def upload(route, name):
+        response = await asyncio.to_thread(client.post, f"/api/sessions/{sid}/{route}",
+            headers=_auth(user_id, username), json=_request(name=name).model_dump())
+        assert response.status_code == 200, response.text
+        history = await asyncio.to_thread(engine.get_messages, sid)
+        assert len(history) in {1, 2}
+        assert all(record["kind"] == "tool_bridge" for record in history)
+        return history[-1]["id"]
+
+    async def delivery(delivery_id):
+        async with asyncio.timeout(15):
+            while True:
+                records = await observed.get()
+                commands = [event for record in records for event in record["events"]
+                            if event["type"] == "loop:tool_bridge"]
+                if any(record["kind"] == "tool_bridge" for record in records):
+                    assert commands, "Go log-read dropped the durable upload command"
+                if commands and commands[-1]["payload"]["delivery_id"] == delivery_id:
+                    while not any(delivery_id in json.dumps(batch) for _, batch, _ in fixture.emitted):
+                        fixture.completed.clear()
+                        await fixture.completed.wait()
+                    return records[-1]["log_seq"]
+
+    first_id = await upload("skills/install", "partner/first")
+    first_cursor = await delivery(first_id)
+    live = [batch for name, batch, target in fixture.emitted if name == "turn:events" and target == "owner"]
+    await fixture.sio.handlers["/"]["session:unsubscribe"]("owner", {"session_id": sid})
+    fixture.emitted.clear()
+    second_id = await upload("skills:upload", "partner/second")
+    assert first_id != second_id
+    assert (await subscribe("owner", {"session_id": sid, "after_log_seq": first_cursor}))["ok"]
+    await delivery(second_id)
+    reconnect = [batch for name, batch, target in fixture.emitted if name == "turn:events" and target == "owner"]
+    assert not any(first_id in json.dumps(batch) for batch in reconnect)
+    await fixture.sio.handlers["/"]["session:unsubscribe"]("owner", {"session_id": sid})
+
+    commands = await endpoint("TestHistoryTurnCommandsFixtureEndpoint")
+    turns = await endpoint("TestHistoryTurnsFixtureEndpoint")
+    assert [command["delivery_id"] for command in commands] == [first_id, second_id]
+    assert turns["turns"] == []  # Standalone commands intentionally have no display owner.
+    artifact = tmp_path / "upload-command-parity.json"
+    artifact.write_text(json.dumps({"live": live, "reconnect": reconnect, "commands": commands, "turns": turns}))
+    sdk = await asyncio.to_thread(subprocess.run, ["pnpm", "--dir", str(root / "web/packages/agent-client"),
+        "exec", "vitest", "run", "tests/history-pagination.test.ts", "-t", "actual upload command"],
+        env={**os.environ, "BLADE_UPLOAD_COMMAND_PARITY": str(artifact)},
+        capture_output=True, text=True, timeout=120)
+    assert sdk.returncode == 0, sdk.stdout + sdk.stderr
 
 
 async def _fake_session_runtime(*_args: object) -> object:
@@ -323,6 +432,162 @@ def test_install_skill_api_writes_files_and_persists_tool_bridge(tmp_path: Path)
         "action": "installSkill",
         "payload": {"name": "partner/demo", "file_count": 2},
     }
+
+
+@pytest.fixture
+def strict_runner_history(monkeypatch):
+    """Keep the real sync RPC/event-loop guard; mock only the HTTP service."""
+    from blade_agent.server import runner_client
+
+    clients = []
+
+    def bind(engine):
+        manager = engine.session_manager
+        local_writer = manager._history_writer
+        assert local_writer is not None
+        state = SimpleNamespace(
+            events=[], reads=[], writes=[], requests=[], record=None, fail=False,
+            started=threading.Event(), release=threading.Event(), block=False,
+        )
+
+        def respond(request):
+            assert request.url.path == "/api/internal/runner/history/write"
+            assert request.headers["Authorization"] == "Bearer " + "11" * 32
+            state.requests.append(request)
+            state.started.set()
+            if state.block:
+                assert state.release.wait(timeout=5)
+            if state.fail:
+                return httpx.Response(503, json={"detail": "unavailable"})
+            payload = json.loads(request.content)
+            payload["write"]["record"]["id"] = "runner-delivery"
+            receipt = local_writer(payload.pop("session_id"), "write", payload)
+            state.record = receipt["record"]
+            state.writes.append(threading.get_ident())
+            return httpx.Response(200, json=receipt)
+
+        monkeypatch.setattr(runner_client.service_auth, "_load_or_create_key", lambda: bytes.fromhex("11" * 32))
+        monkeypatch.setattr(runner_client, "internal_client", lambda **kwargs: httpx.Client(
+            transport=httpx.MockTransport(respond), trust_env=False, **kwargs,
+        ))
+        remote = runner_client.RunnerInternalClient()
+        clients.append(remote)
+        manager.set_history_writer(lambda sid, op, payload: remote.request_sync(
+            "history/" + op, {"session_id": sid, **payload}, timeout=None,
+        ))
+        get_history = manager.history_store
+
+        def observe_history(sid):
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                on_loop = False
+            else:
+                on_loop = True
+            state.reads.append((threading.get_ident(), on_loop))
+            return get_history(sid)
+
+        monkeypatch.setattr(manager, "history_store", observe_history)
+
+        class Handler:
+            def on_event(self, event):
+                assert asyncio.get_running_loop().is_running()
+                assert state.record is not None, "event preceded the durable receipt"
+                state.events.append((threading.get_ident(), event))
+
+        monkeypatch.setattr(engine, "_event_handler", Handler())
+        return state
+
+    yield bind
+    for client in clients:
+        asyncio.run(client.close())
+
+
+@pytest.mark.parametrize("route", ["skills:upload", "skills/install"])
+def test_skill_upload_uses_strict_runner_writer_and_emits_after_receipt(
+    tmp_path, strict_runner_history, route,
+):
+    client = _make_client(tmp_path)
+    engine = get_engine()
+    user_id, username = _create_user()
+    sid = engine.create_session("strict history upload", user_id=user_id)
+    state = strict_runner_history(engine)
+
+    response = client.post(
+        f"/api/sessions/{sid}/{route}", headers=_auth(user_id, username),
+        json=_request().model_dump(),
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["name"] == "partner/demo"
+    assert Path(response.json()["skill_dir"], "SKILL.md").is_file()
+    assert len(state.requests) == len(state.writes) == len(state.events) == 1
+    event_thread, event = state.events[0]
+    assert all(not on_loop and thread != event_thread for thread, on_loop in state.reads)
+    assert state.writes[0] != event_thread
+    assert event.type == "loop:tool_bridge"
+    assert event.session_id == sid
+    assert event.payload == {
+        "loop_name": "root", "delivery_id": "runner-delivery", **state.record["data"],
+    }
+    [message] = engine.get_messages(sid)
+    assert message["kind"] == "tool_bridge"
+    assert message["id"] == event.payload["delivery_id"]
+    assert message["data"] == state.record["data"]
+
+
+def test_skill_upload_does_not_emit_success_when_runner_write_fails(tmp_path, strict_runner_history):
+    client = _make_client(tmp_path)
+    engine = get_engine()
+    user_id, username = _create_user()
+    sid = engine.create_session("failed history upload", user_id=user_id)
+    state = strict_runner_history(engine)
+    state.fail = True
+
+    with pytest.raises(httpx.HTTPStatusError):
+        client.post(
+            f"/api/sessions/{sid}/skills:upload", headers=_auth(user_id, username),
+            json=_request().model_dump(),
+        )
+    assert not state.events
+    assert state.record is None
+
+
+@pytest.mark.asyncio
+async def test_skill_upload_cancel_drains_write_and_emits_receipt_once(tmp_path, strict_runner_history):
+    from blade_agent.server.routes.skills import _upload_session_skill
+
+    await asyncio.to_thread(_make_client, tmp_path)
+    engine = get_engine()
+    user_id, _username = await asyncio.to_thread(_create_user)
+    sid = await asyncio.to_thread(engine.create_session, "cancelled upload", user_id=user_id)
+    state = strict_runner_history(engine)
+    state.block = True
+    owner_thread = threading.get_ident()
+    task = asyncio.create_task(_upload_session_skill(sid, _request(), user_id, engine))
+    try:
+        assert await asyncio.to_thread(state.started.wait, 3)
+        task.cancel()
+        await asyncio.sleep(0)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done(), "producer left before the durable write finished"
+        assert not state.events
+        assert state.record is None
+        state.release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        state.release.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+    assert len(state.requests) == len(state.writes) == len(state.events) == 1
+    event_thread, event = state.events[0]
+    assert event_thread == owner_thread
+    assert state.writes[0] != owner_thread
+    assert event.payload["delivery_id"] == state.record["id"] == "runner-delivery"
+    messages = await asyncio.to_thread(engine.get_messages, sid)
+    assert [message["id"] for message in messages] == ["runner-delivery"]
 
 
 def test_upload_skill_api_appears_in_session_skill_list(tmp_path: Path) -> None:

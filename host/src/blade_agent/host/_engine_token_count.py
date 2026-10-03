@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from .orchestrator.chat import _build_mode_tool_registry
+from .orchestrator.tool_registry_setup import build_mode_tool_registry as _build_mode_tool_registry
 from .orchestrator.chat_solution_setup import (
     apply_session_setup_snapshot,
     build_virtual_solution_from_session_setup_snapshot,

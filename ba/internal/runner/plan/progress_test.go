@@ -3,9 +3,11 @@ package plan
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
@@ -62,7 +64,7 @@ func TestReviewUsesOwnProviderAndClipsHistory(t *testing.T) {
 	model := &captureModel{}
 	limit := 123
 	spec := serverapi.RunSpec{Mode: "executing", PlanProgressProvider: serverapi.Provider{
-		Model: "plan-model", MaxTokens: &limit, RequiresReasoningReplay: true, ReplayAssistantReasoningContent: true,
+		Model: "plan-model", RequestTimeoutSeconds: 42, VerifyTLS: new(bool), SupportsStreamUsage: true, MaxTokens: &limit, RequiresReasoningReplay: true, ReplayAssistantReasoningContent: true,
 	}}
 	credential := serverapi.Credential{LLMAPIBase: "https://chat", LLMAPIKey: "chat-key",
 		PlanLLMAPIBase: "https://plan", PlanLLMAPIKey: "plan-key", PlanLLMHeaders: map[string]string{"X-Plan": "yes"}}
@@ -74,6 +76,9 @@ func TestReviewUsesOwnProviderAndClipsHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := model.request
+	if request.RequestTimeout != 42*time.Second || request.VerifyTLS == nil || *request.VerifyTLS || !request.StreamUsage {
+		t.Fatalf("plan lost policy: %+v", request)
+	}
 	if request.URL != "https://plan" || request.APIKey != "plan-key" || request.Model != "plan-model" || request.MaxTokens == nil || *request.MaxTokens != limit || request.Headers["X-Plan"] != "yes" {
 		t.Fatalf("wrong plan provider: %+v", request)
 	}
@@ -137,9 +142,44 @@ func TestReviewDropsSessionImageForNonVisionTracker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(model.request.Messages) != 2 {
+		t.Fatalf("tracker should see system and one merged user message: %+v", model.request.Messages)
+	}
 	user := model.request.Messages[1].(map[string]any)
 	parts, ok := user["content"].([]any)
-	if !ok || len(parts) != 1 || parts[0].(map[string]any)["text"] != "请按图片执行" {
-		t.Fatalf("tracker received session image URL: %+v", user)
+	want := []any{
+		map[string]any{"type": "text", "text": "请按图片执行"},
+		map[string]any{"type": "text", "text": "[图片未发送给模型: 直接上传的图片]\n原因: 当前模型不支持图片输入。图片已保存到工作区路径: 直接上传的图片"},
+		map[string]any{"type": "text", "text": "根据以上对话进展，判断 plan 中哪些 step 的状态发生了变化。"},
+	}
+	if user["role"] != "user" || !ok || !reflect.DeepEqual(parts, want) {
+		t.Fatalf("tracker lost ordered input, image warning, or instruction: %+v", user)
+	}
+	for _, raw := range parts {
+		part := raw.(map[string]any)
+		if part["type"] != "text" || part["image_url"] != nil {
+			t.Fatalf("tracker received image: %+v", part)
+		}
+	}
+	if !strings.Contains(parts[1].(map[string]any)["text"].(string), "当前模型不支持图片输入") {
+		t.Fatal("missing text-only explanation")
+	}
+	if conversation[0].(map[string]any)["content"].([]any)[1].(map[string]any)["image_url"] == nil {
+		t.Fatal("normalization removed historical image")
+	}
+}
+
+func TestReviewPreservesOpaqueReasoningDetails(t *testing.T) {
+	files := &memoryPlan{content: []byte("title: T\nsteps:\n- id: '1'\n  label: L\n")}
+	model := &captureModel{}
+	spec := serverapi.RunSpec{Mode: "executing", PlanProgressProvider: serverapi.Provider{Model: "plan", RequiresReasoningReplay: true, ReplayAssistantReasoningContent: true, ReplayReasoningDetails: true}}
+	details := []any{map[string]any{"type": "reasoning.encrypted", "data": "opaque", "signature": "signed"}}
+	if _, err := Review(context.Background(), files, model, spec, serverapi.Credential{}, []any{map[string]any{"role": "assistant", "content": "answer", "_reasoning": "visible", "_reasoning_details": details}}); err != nil {
+		t.Fatal(err)
+	}
+	assistant := model.request.Messages[1].(map[string]any)
+	raw, _ := json.Marshal(assistant["reasoning_details"])
+	if string(raw) != `[{"data":"opaque","signature":"signed","type":"reasoning.encrypted"}]` || assistant["reasoning_content"] != nil || assistant["_reasoning_details"] != nil {
+		t.Fatalf("plan replay=%s message=%#v", raw, assistant)
 	}
 }

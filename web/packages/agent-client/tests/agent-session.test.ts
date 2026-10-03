@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { BladeClient } from "../src/blade-client"
 import type { TurnProjection } from "../src/schemas/projection"
@@ -5,7 +6,9 @@ import type { ReplaySpeed, ReplayState } from "../src/schemas/session"
 import { AgentSession } from "../src/session/agent-session"
 import type { AgentSessionEvents } from "../src/session/events"
 import { SessionHub } from "../src/session/hub"
+import type { RawEvent } from "../src/shared/projection"
 import { makePatch, makeTurn, textBlock } from "./factories"
+import runnerStream from "../../../../ba/internal/runner/testdata/stream_presentation.json"
 
 type AnyHandler = (...args: unknown[]) => void
 
@@ -26,7 +29,7 @@ class FakeSocket {
     "session:subscribe": { ok: true, is_running: false },
     "chat:send": { status: "accepted" },
     "chat:stop": { status: "idle" },
-    "chat:compact": { status: "accepted" },
+    "chat:compact": { status: "accepted", run_id: "manual-run-1" },
   }
   ackErrors: Record<string, Error | undefined> = {}
   beforeAck: ((event: string, data: unknown) => void) | null = null
@@ -1425,11 +1428,355 @@ describe("AgentSession + SessionHub", () => {
     expect(session.getState().compactionPending).toBe(true)
     socket.fire("turn:events", {
       session_id: "s1",
-      events: [{ type: "compaction:end", payload: { compaction_id: "cmp-1", trigger: "manual" } }],
+      events: [{ type: "compaction:end", payload: { compaction_id: "cmp-1", trigger: "manual", run_id: "manual-run-1" } }],
     })
     expect(session.getState().compactionPending).toBe(false)
     await session.send("整理结束后可以发送")
     expect(socket.emittedEvents("chat:send")).toHaveLength(1)
+  })
+
+  it("durable runner snapshots replace only their temporary turn before chat:end", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    const send = (events: unknown[]) => socket.fire("turn:events", { session_id: "s1", events })
+    send([{ type: "log:delta", step_log_seq: 2, delta_seq: 1, payload: { events: [
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "turn-root" } },
+      { type: "llm:content:delta", payload: { loop_name: "root", content: "partial" } },
+    ] } }])
+    send([{ type: "loop:turn", payload: { loop_name: "agent:child", turn_id: "turn-child" } },
+      { type: "llm:content:delta", payload: { loop_name: "agent:child", content: "child" } }])
+    const durable = makeTurn({ turn_id: "turn-root", loop_id: "root", sequence: 3,
+      blocks: [textBlock("complete answer")], model: "durable-model", duration_ms: 123,
+      tool_calls: [{ id: "tool1", tool_name: "Read", display_name: "Read", arguments: "{}", status: "done" }],
+    })
+    send([{ type: "log:record", log_seq: 3, payload: { kind: "message", events: [
+      { type: "turn:snapshot", payload: { turn: durable } },
+    ] } }])
+    // The unrelated loop still owns its uncommitted temporary state.
+    send([{ type: "llm:content:delta", payload: { loop_name: "agent:child", content: " continues" } }])
+    expect(session.getState().turns.find((turn) => turn.turn_id === "turn-child")?.blocks).toContainEqual(textBlock("child continues"))
+    send([{ type: "log:record", log_seq: 4, payload: { kind: "run_end", events: [
+      { type: "chat:end", payload: { status: "completed", chat_run_id: "run1" } },
+    ] } }])
+    const roots = session.getState().turns.filter((turn) => turn.turn_id === "turn-root")
+    expect(roots).toHaveLength(1)
+    expect(roots[0]).toMatchObject(durable)
+    session.dispose()
+  })
+
+  it("Go R5 thinking and tool argument deltas converge to the exact REST snapshot", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    const send = (events: unknown[], acknowledge?: () => void) => socket.fire("turn:events", { session_id: "s1", events }, acknowledge)
+    const sendDelta = (sequence: number, events: unknown[], acknowledge?: () => void) => send([
+      { type: "log:delta", step_log_seq: 1, delta_seq: sequence, payload: { events } },
+    ], acknowledge)
+    const acknowledge = vi.fn()
+    sendDelta(1, runnerStream.wire.slice(0, 2), acknowledge)
+    expect(acknowledge).toHaveBeenCalledOnce()
+    expect(session.getState().turns[0]?.tool_calls[0]).toMatchObject({
+      id: "call", tool_name: "Bash", arguments: "", status: "pending",
+    })
+    sendDelta(2, [runnerStream.wire[2]])
+    expect(session.getState().turns[0]?.tool_calls[0]?.arguments).toBe('{"command":')
+    for (let i = 3; i < runnerStream.wire.length; i++) sendDelta(i, [runnerStream.wire[i]])
+    const durable = runnerStream.turn as TurnProjection
+    const live = session.getState().turns[0]
+    // Temporary optional fields and serialized projection nulls are equivalent;
+    // compare every rendered block field, retaining the actual interleaving.
+    const blocks = (turn: TurnProjection) => turn.blocks.map((block) => [
+      block.type, block.content, block.tool_call_id ?? null,
+      block.tool_name ?? null, block.display_name ?? null, block.delivery_id ?? null,
+    ])
+    expect(blocks(live)).toEqual(blocks(durable))
+    expect(live.first_token_ms).toBe(durable.first_token_ms)
+    expect(live.model).toBe(durable.model)
+    send([{ type: "log:record", log_seq: 2, payload: { kind: "message", events: [
+      { type: "turn:snapshot", payload: { turn: durable } },
+    ] } }])
+    expect(session.getState().turns).toEqual([durable])
+    const timed = { ...durable, first_token_delivery_ms: 12.5 }
+    send([{ type: "log:record", log_seq: 3, payload: { kind: "turn_timing", events: [
+      { type: "turn:snapshot", payload: { turn: timed } },
+    ] } }])
+    send([{ type: "log:record", log_seq: 4, payload: { kind: "run_end", events: [
+      { type: "chat:end", payload: { status: "completed", chat_run_id: "run1" } },
+    ] } }])
+    const turns = session.getState().turns.filter((turn) => turn.turn_id === durable.turn_id)
+    expect(turns).toEqual([timed])
+    expect(turns[0]).toMatchObject({
+      started_at: runnerStream.message._started_at, has_reported_timing: true,
+      duration_ms: 120, first_token_ms: 17, stream_duration_ms: 103,
+    })
+    session.dispose()
+  })
+
+  it("durable file changes refresh the tree after the tool result without changing cwd", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    const durable = makeTurn({ turn_id: "file-turn", tool_calls: [
+      { id: "write", tool_name: "Write", display_name: "写入文件", arguments: "{}", status: "done", result: "written" },
+    ] })
+    const refreshed: unknown[] = []
+    session.on("workspaceChanged", (event) => {
+      expect(session.getState().turns[0]?.tool_calls[0]?.result).toBe("written")
+      refreshed.push(event)
+    })
+    const record = { type: "log:record", log_seq: 2, payload: { kind: "message", events: [
+      { type: "turn:snapshot", payload: { turn: durable } },
+      { type: "log:notification", payload: { event: { type: "workspace:changed", payload: {
+        tool_call_id: "write", function: { name: "Write" }, paths: ["docs/file.txt"],
+      } } } },
+    ] } }
+    socket.fire("turn:events", { session_id: "s1", events: [record] })
+    socket.fire("turn:events", { session_id: "s1", events: [record] })
+    expect(refreshed).toEqual([{ paths: ["docs/file.txt"] }])
+    expect(session.getState().turns).toEqual([durable])
+    session.dispose()
+  })
+
+  it.each(["created", "updated"] as const)("socket and durable artifact:%s share payload mapping and session isolation", async (kind) => {
+    const socket = new FakeSocket()
+    const hub = new SessionHub(makeClient(socket))
+    const session = await hub.connect("s1")
+    const other = await hub.connect("other")
+    const received: unknown[] = []
+    const otherArtifact = vi.fn()
+    const otherWorkspace = vi.fn()
+    session.on("workspaceChanged", (event) => received.push(event))
+    session.on("artifact", (event) => received.push(event))
+    other.on("artifact", otherArtifact)
+    other.on("workspaceChanged", otherWorkspace)
+    const payload = {
+      file_path: "docs/report.md", content_type: "markdown", title: "Report", content: "# Report",
+      ...(kind === "updated" ? { old_string: "before", new_string: "after" } : {}),
+    }
+    const expected = [
+      { filePath: "docs/report.md" },
+      {
+        filePath: "docs/report.md", contentType: "markdown", title: "Report", content: "# Report", kind,
+        oldString: kind === "updated" ? "before" : undefined,
+        newString: kind === "updated" ? "after" : undefined,
+      },
+    ]
+    socket.fire(`artifact:${kind}`, { session_id: "s1", ...payload })
+    expect(received).toEqual(expected)
+    received.length = 0
+    const record = { type: "log:record", log_seq: 1, payload: { kind: "message", events: [
+      { type: "log:notification", payload: { event: { type: `artifact:${kind}`, payload } } },
+    ] } }
+    socket.fire("turn:events", { session_id: "s1", events: [record] })
+    socket.fire("turn:events", { session_id: "s1", replayed: true, events: [record] })
+    expect(received).toEqual(expected)
+    expect(otherArtifact).not.toHaveBeenCalled()
+    expect(otherWorkspace).not.toHaveBeenCalled()
+    expect(session.getState().turns).toEqual([])
+    expect(session.getState().isStreaming).toBe(false)
+    hub.disposeAll()
+  })
+
+  it.each(["socket", "durable"] as const)("%s artifacts preserve defaults and ignore missing file paths", async (source) => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    const artifact = vi.fn()
+    const workspace = vi.fn()
+    session.on("artifact", artifact)
+    session.on("workspaceChanged", workspace)
+    let sequence = 0
+    const send = (payload: Record<string, unknown>) => {
+      if (source === "socket") socket.fire("artifact:created", { session_id: "s1", ...payload })
+      else socket.fire("turn:events", { session_id: "s1", events: [{
+        type: "log:record", log_seq: ++sequence, payload: { events: [
+          { type: "log:notification", payload: { event: { type: "artifact:created", payload } } },
+        ] },
+      }] })
+    }
+    send({})
+    send({ file_path: "" })
+    expect(artifact).not.toHaveBeenCalled()
+    expect(workspace).not.toHaveBeenCalled()
+    send({ file_path: "notes.txt" })
+    expect(workspace).toHaveBeenCalledWith({ filePath: "notes.txt" })
+    expect(artifact).toHaveBeenCalledWith({
+      filePath: "notes.txt", contentType: "", title: "notes.txt", content: "", kind: "created",
+      oldString: undefined, newString: undefined,
+    })
+    session.dispose()
+  })
+
+  it.each(["live", "bootstrap", "reconnect"] as const)("real Go Write refreshes files without historical preview effects (%s)", async (source) => {
+    const fixture = JSON.parse(readFileSync(new URL(
+      "../../../../ba/internal/runner/testdata/artifact_events.json", import.meta.url,
+    ), "utf8")) as {
+      records: Array<{ log_seq: number; events: RawEvent[] }>
+      expected_artifact: { file_path: string; content_type: string; title: string; content: string }
+    }
+    const turns = fixture.records.flatMap((record) => record.events
+      .filter((event) => event.type === "turn:snapshot")
+      .map((event) => event.payload.turn as unknown as TurnProjection))
+    const socket = new FakeSocket()
+    const history: Record<string, TurnProjection[]> = source === "live" ? {} : { s1: turns }
+    const received: AgentSessionEvents["artifact"][] = []
+    const changes: AgentSessionEvents["workspaceChanged"][] = []
+    const events = fixture.records.map((record) => ({ type: "log:record", log_seq: record.log_seq, payload: record }))
+    const replayOnSubscribe = (event: string) => {
+      if (event === "session:subscribe") socket.fire("turn:events", { session_id: "s1", replayed: true, events })
+    }
+    if (source === "bootstrap") socket.beforeAck = replayOnSubscribe
+    const session = await new SessionHub(makeClient(socket, history)).connect("s1", { setup: (created) => {
+      created.on("workspaceChanged", (event) => changes.push(event))
+      created.on("artifact", (event) => {
+        expect(created.getState().turns.some((turn) => turn.tool_calls.some((call) =>
+          call.tool_name.endsWith("Write") && call.status === "done"))).toBe(true)
+        expect(changes.at(-1)).toEqual({ filePath: event.filePath })
+        received.push(event)
+      })
+    } })
+    history.s1 = turns
+    if (source === "live") socket.fire("turn:events", { session_id: "s1", events })
+    if (source === "reconnect") {
+      socket.beforeAck = replayOnSubscribe
+      await session._rejoinAfterReconnect()
+    }
+    const expected = fixture.expected_artifact
+    expect(received).toEqual(source === "live" ? [{
+      filePath: expected.file_path, contentType: expected.content_type, title: expected.title,
+      content: expected.content, kind: "created", oldString: undefined, newString: undefined,
+    }] : [])
+    expect(changes).toContainEqual({ filePath: expected.file_path })
+    expect(session.getState().turns).toEqual(turns)
+    expect(session.getState().isStreaming).toBe(false)
+    const refreshes = changes.length
+    await session._rejoinAfterReconnect()
+    expect(socket.emittedEvents("session:subscribe").at(-1)?.data).toMatchObject({
+      after_log_seq: fixture.records.at(-1)?.log_seq,
+    })
+    socket.fire("turn:events", { session_id: "s1", replayed: true, events })
+    expect(received).toHaveLength(source === "live" ? 1 : 0)
+    expect(changes).toHaveLength(refreshes)
+    expect(session.getState().turns).toEqual(turns)
+    session.dispose()
+  })
+
+  it("log reconciliation keeps the subscription while a live Write overtakes history", async () => {
+    const fixture = JSON.parse(readFileSync(new URL(
+      "../../../../ba/internal/runner/testdata/artifact_events.json", import.meta.url,
+    ), "utf8")) as { records: Array<{ log_seq: number; events: RawEvent[] }> }
+    const records = fixture.records.map((record) => ({ type: "log:record", log_seq: record.log_seq, payload: record }))
+    const turns = fixture.records.flatMap((record) => record.events
+      .filter((event) => event.type === "turn:snapshot")
+      .map((event) => event.payload.turn as unknown as TurnProjection))
+    const socket = new FakeSocket()
+    const history: Record<string, TurnProjection[]> = {}
+    const client = makeClient(socket, history)
+    let releaseHistory!: () => void
+    const historyGate = new Promise<void>((resolve) => { releaseHistory = resolve })
+    let historyStarted!: () => void
+    const historyPending = new Promise<void>((resolve) => { historyStarted = resolve })
+    let reads = 0
+    vi.mocked(client.sessions.getSessionTurnsPage).mockImplementation(async () => {
+      const page = projectedPage(history.s1 ?? [])
+      if (++reads === 2) {
+        historyStarted()
+        await historyGate
+      }
+      return page
+    })
+    let subscriptions = 0
+    socket.beforeAck = (event) => {
+      if (event !== "session:subscribe") return
+      subscriptions += 1
+      // RunnerLogSubscriptions replaces every subscription and starts it with
+      // a retract and replay. Bound a regression so it cannot starve this test.
+      if (subscriptions > 6) return
+      socket.fire("turn:events", { session_id: "s1", replayed: true,
+        events: [{ type: "log:retract", payload: {} }, ...(history.s1 ? records : [])] })
+    }
+    const hub = new SessionHub(client)
+    const artifacts: AgentSessionEvents["artifact"][] = []
+    const session = await hub.connect("s1", { setup: (created) => {
+      created.on("artifact", (event) => artifacts.push(event))
+    } })
+    try {
+      await historyPending
+      history.s1 = turns
+      socket.fire("turn:events", { session_id: "s1", replayed: false, events: records })
+      socket.fire("turn:events", { session_id: "s1", replayed: false, events: records })
+      expect(artifacts).toHaveLength(1)
+      expect(session.getState().turns).toEqual(turns)
+      releaseHistory()
+      await sleep(0)
+      expect(subscriptions).toBe(1)
+      expect(session.getState().turns).toEqual(turns)
+
+      // User-requested reload still checks running state once; its server
+      // retract must not restart that public operation or reopen old artifacts.
+      expect(await session.reloadHistory()).toBe(true)
+      await sleep(0)
+      expect(subscriptions).toBe(2)
+      expect(artifacts).toHaveLength(1)
+
+      socket.disconnect()
+      socket.connect()
+      await sleep(0)
+      expect(subscriptions).toBe(3)
+      expect(socket.emittedEvents("session:subscribe").at(-1)?.data).toMatchObject({
+        after_log_seq: fixture.records.at(-1)?.log_seq,
+      })
+      expect(artifacts).toHaveLength(1)
+      expect(session.getState().turns).toEqual(turns)
+    } finally {
+      releaseHistory()
+      hub.disposeAll()
+    }
+  })
+
+  it("replay playback lifecycle ends without overwriting its durable snapshot", async () => {
+    const socket = new FakeSocket()
+    const hub = new SessionHub(makeClient(socket))
+    const session = await hub.connect("s1")
+    const ended: unknown[] = []
+    hub.on("runEnded", (event) => ended.push(event))
+    const send = (events: unknown[]) => socket.fire("turn:events", { session_id: "s1", events })
+    const playback = { playback_id: "play1", replayed: true }
+    send([{ type: "replay:start", payload: playback },
+      { type: "loop:turn", payload: { ...playback, turn_id: "replay1", loop_name: "root" } },
+      { type: "llm:content:delta", payload: { ...playback, turn_id: "replay1", loop_name: "root", content: "part" } },
+    ])
+    expect(session.getState().status).toBe("running")
+    const durable = makeTurn({ turn_id: "replay1", blocks: [textBlock("complete")], duration_ms: 321,
+      tool_calls: [{ id: "tool1", tool_name: "Read", display_name: "Read", arguments: "{}", status: "done" }],
+    })
+    send([{ type: "log:record", log_seq: 1, payload: { kind: "message", events: [
+      { type: "turn:snapshot", payload: { turn: durable } },
+    ] } }])
+    send([{ type: "replay:state", payload: { ...playback, replay_state: { status: "autonomous", speed: 5 } } },
+      { type: "replay:end", payload: { ...playback, status: "completed" } },
+    ])
+    expect(session.getState().status).toBe("completed")
+    expect(session.getState().turns).toHaveLength(1)
+    expect(session.getState().turns[0]).toMatchObject(durable)
+    expect(ended).toEqual([{ sessionId: "s1", status: "completed", queued: false, replayed: true }])
+    session.dispose()
+  })
+
+  it("replay recovery reconciles a lost lifecycle end without ordinary run controls", async () => {
+    const socket = new FakeSocket()
+    const hub = new SessionHub(makeClient(socket))
+    const session = await hub.connect("s1")
+    const updates: unknown[] = []
+    hub.on("sessionUpdated", (event) => updates.push(event))
+    socket.fire("turn:events", { session_id: "s1", events: [
+      { type: "replay:start", payload: { playback_id: "lost", replayed: true } },
+    ] })
+    expect(session.getState().isStreaming).toBe(true)
+    socket.fire("turn:events", { session_id: "s1", events: [
+      { type: "replay:state", payload: { status: "interrupted", replayed: true, reconciled: true } },
+    ] })
+    expect(session.getState().status).toBe("interrupted")
+    expect(session.getState().isStreaming).toBe(false)
+    expect(updates).toEqual([{ sessionId: "s1", data: { status: "interrupted", replayed: true, reconciled: true } }])
+    session.dispose()
   })
 
   it("runner 日志订阅的整理结束通知同样解除手动整理占位", async () => {
@@ -1439,9 +1786,205 @@ describe("AgentSession + SessionHub", () => {
     await expect(session.compact()).resolves.toMatchObject({ status: "accepted" })
     expect(session.getState().compactionPending).toBe(true)
     socket.fire("turn:events", { session_id: "s1", events: [{ type: "log:record", log_seq: 5, payload: { events: [
-      { type: "log:notification", payload: { event: { type: "compaction:end", payload: { compaction_id: "cmp-1" } } } },
+      { type: "log:notification", payload: { event: { type: "compaction:end", payload: { compaction_id: "cmp-1", run_id: "manual-run-1" } } } },
     ] } }] })
     expect(session.getState().compactionPending).toBe(false)
+  })
+
+  it.each(["compaction:end", "compaction:error", "compaction:abort"])(
+    "manual %s before the ACK is matched to its accepted run",
+    async (type) => {
+      const socket = new FakeSocket()
+      const session = await new SessionHub(makeClient(socket)).connect("s1")
+      socket.beforeAck = (event) => {
+        if (event !== "chat:compact") return
+        socket.fire("turn:events", { session_id: "s1", events: [{
+          type: "log:record", log_seq: 1, payload: { kind: "run_rejected", events: [{
+            type: "log:notification", payload: { event: {
+              type, payload: { run_id: "manual-run-1", trigger: "manual", reason: "busy" },
+            } },
+          }] },
+        }] })
+        expect(session.getState().compactionPending).toBe(true)
+      }
+      await expect(session.compact()).resolves.toMatchObject({ status: "accepted", run_id: "manual-run-1" })
+      expect(session.getState().compactionPending).toBe(false)
+      expect(session.getState().activeCompaction).toBeNull()
+      session.dispose()
+    },
+  )
+
+  it.each(["compaction:end", "compaction:error", "compaction:abort"])(
+    "manual %s after the ACK ignores unrelated runs and repeated replay",
+    async (type) => {
+      const socket = new FakeSocket()
+      const session = await new SessionHub(makeClient(socket)).connect("s1")
+      let seq = 0
+      const deliver = (runId?: string, replayed = false, repeat = false) => socket.fire("turn:events", {
+        session_id: "s1", replayed, events: [{ type: "log:record", log_seq: repeat ? seq : ++seq,
+          payload: { kind: "run_end", events: [{ type: "log:notification", payload: { event: {
+            type, payload: { run_id: runId, trigger: "manual", compaction_id: "independent-summary-id" },
+          } } }] } }],
+      })
+      await session.compact()
+      deliver("another-client-run")
+      deliver()
+      expect(session.getState().compactionPending).toBe(true)
+      deliver("manual-run-1")
+      expect(session.getState().compactionPending).toBe(false)
+      socket.ackResponses["chat:compact"] = { status: "accepted", run_id: "manual-run-2" }
+      socket.beforeAck = (event) => {
+        if (event === "chat:compact") deliver("manual-run-1", true)
+      }
+      await session.compact()
+      expect(session.getState().compactionPending).toBe(true)
+      deliver("manual-run-1", true, true)
+      expect(session.getState().compactionPending).toBe(true)
+      deliver("manual-run-2", true)
+      expect(session.getState().compactionPending).toBe(false)
+      session.dispose()
+    },
+  )
+
+  it("two clients compacting the same session settle only their own ticket", async () => {
+    const left = new FakeSocket()
+    const right = new FakeSocket()
+    right.ackResponses["chat:compact"] = { status: "accepted", run_id: "manual-run-2" }
+    const first = await new SessionHub(makeClient(left)).connect("s1")
+    const second = await new SessionHub(makeClient(right)).connect("s1")
+    await Promise.all([first.compact(), second.compact()])
+    const deliver = (runId: string, seq: number) => {
+      for (const socket of [left, right]) socket.fire("turn:events", { session_id: "s1", events: [{
+        type: "log:record", log_seq: seq, payload: { kind: "run_rejected", events: [{
+          type: "log:notification", payload: { event: {
+            type: "compaction:error", payload: { run_id: runId, reason: "busy", trigger: "manual" },
+          } },
+        }] },
+      }] })
+    }
+    deliver("manual-run-1", 1)
+    expect(first.getState().compactionPending).toBe(false)
+    expect(second.getState().compactionPending).toBe(true)
+    deliver("manual-run-2", 2)
+    expect(second.getState().compactionPending).toBe(false)
+    first.dispose()
+    second.dispose()
+  })
+
+  it("a terminal before the manual ACK makes its waiting cancel idle", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    socket.beforeAck = (event) => {
+      if (event !== "chat:compact") return
+      socket.fire("turn:events", { session_id: "s1", events: [{
+        type: "compaction:end", payload: { run_id: "manual-run-1", compaction_id: "summary-id" },
+      }] })
+    }
+    const compacting = session.compact()
+    const stopping = session.stop()
+    await compacting
+    await expect(stopping).resolves.toEqual({ status: "idle" })
+    expect(socket.emittedEvents("chat:stop")).toHaveLength(0)
+    expect(session.getState().compactionPending).toBe(false)
+    session.dispose()
+  })
+
+  it("reconnect resumes the durable cursor while manual admission is pending", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    await session.compact()
+    socket.fire("turn:events", { session_id: "s1", events: [
+      { type: "log:record", log_seq: 8, payload: { kind: "message", events: [] } },
+    ] })
+    socket.beforeAck = (event, data) => {
+      if (event !== "session:subscribe") return
+      expect(data).toMatchObject({ after_log_seq: 8 })
+      socket.fire("turn:events", { session_id: "s1", replayed: true, events: [{
+        type: "log:record", log_seq: 9, payload: { kind: "run_rejected", events: [{
+          type: "log:notification", payload: { event: {
+            type: "compaction:error", payload: { run_id: "manual-run-1", trigger: "manual", reason: "busy" },
+          } },
+        }] },
+      }] })
+    }
+    socket.fire("disconnect")
+    expect(session.getState().compactionPending).toBe(true)
+    socket.fire("connect")
+    await vi.waitFor(() => expect(session.getState().compactionPending).toBe(false))
+    session.dispose()
+  })
+
+  it("manual cancellation waits for the existing ACK and targets only its run", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    socket.deferAcks = true
+    const compacting = session.compact()
+    const stopping = session.stop()
+    await Promise.resolve()
+    expect(socket.emittedEvents("chat:stop")).toHaveLength(0)
+    socket.flushNextAck()
+    await compacting
+    await vi.waitFor(() => expect(socket.emittedEvents("chat:stop")).toHaveLength(1))
+    expect(socket.emittedEvents("chat:stop")[0]?.data).toEqual({ session_id: "s1", chat_run_id: "manual-run-1" })
+    socket.flushNextAck()
+    await expect(stopping).resolves.toEqual({ status: "idle" })
+    expect(session.getState().compactionPending).toBe(true)
+    socket.fire("turn:events", { session_id: "s1", events: [{
+      type: "compaction:abort", payload: { run_id: "manual-run-1", compaction_id: "summary-id" },
+    }] })
+    expect(session.getState().compactionPending).toBe(false)
+    session.dispose()
+  })
+
+  it.each(["accepted", "idle", "error"])("stop ACK %s cannot finalize manual compaction", async (status) => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    await session.compact()
+    socket.ackResponses["chat:stop"] = { status }
+    await session.stop()
+    expect(socket.emittedEvents("chat:stop")[0]?.data).toMatchObject({ chat_run_id: "manual-run-1" })
+    expect(session.getState().compactionPending).toBe(true)
+    session.dispose()
+  })
+
+  it("a rejected manual ACK never turns a pending cancel into a session-wide stop", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    socket.deferAcks = true
+    socket.ackResponses["chat:compact"] = { status: "error", message: "busy" }
+    const compacting = session.compact()
+    const stopping = session.stop()
+    await Promise.resolve()
+    socket.flushNextAck()
+    await expect(compacting).resolves.toMatchObject({ status: "error" })
+    await expect(stopping).resolves.toMatchObject({ status: "error" })
+    expect(socket.emittedEvents("chat:stop")).toHaveLength(0)
+    expect(session.getState().compactionPending).toBe(false)
+    session.dispose()
+  })
+
+  it("an uncertain manual ACK rejects cancellation without guessing a run", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    socket.ackErrors["chat:compact"] = new Error("operation has timed out")
+    const compacting = session.compact()
+    const stopping = session.stop()
+    await expect(compacting).rejects.toThrow("operation has timed out")
+    await expect(stopping).rejects.toThrow("operation has timed out")
+    expect(socket.emittedEvents("chat:stop")).toHaveLength(0)
+    expect(session.getState().compactionPending).toBe(false)
+    expect(socket.emittedEvents("chat:compact")).toHaveLength(1)
+    session.dispose()
+  })
+
+  it("an accepted manual ACK without its run ID is a protocol failure", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    socket.ackResponses["chat:compact"] = { status: "accepted" }
+    await expect(session.compact()).rejects.toThrow("run_id")
+    expect(session.getState().compactionPending).toBe(false)
+    expect(session.getState().activeCompaction).toBeNull()
+    session.dispose()
   })
 
   it("手动整理被服务端拒绝后清除占位", async () => {

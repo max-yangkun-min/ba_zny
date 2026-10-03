@@ -14,12 +14,14 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException
 
+from blade_agent.host.runner_port import RunResult, RunState
 from blade_agent.server.routes import extension_chat
 
 
 class _FakeEngine:
     def __init__(self) -> None:
         self.chat_calls: list[dict] = []
+        self.runner = SimpleNamespace(state=AsyncMock(return_value=RunState("sess-1")), stop=AsyncMock())
         self.session = SimpleNamespace(
             id="sess-1",
             user_id="u1",
@@ -35,6 +37,7 @@ class _FakeEngine:
 
     async def chat(self, session_id: str, message, **kwargs):
         self.chat_calls.append({"session_id": session_id, "message": message, **kwargs})
+        return RunResult(status="completed", finish_reason="stop")
 
     async def release_session_runtime_after_chat(self, _session_id: str) -> None:
         return None
@@ -71,7 +74,6 @@ def patched(monkeypatch):
         "get_registry_pat_for_user_async",
         fake_registry_pat,
     )
-    monkeypatch.setattr(extension_chat, "create_socket_bridge", lambda *_a, **_k: SimpleNamespace(last_chat_end_payload={"status": "completed"}))
     monkeypatch.setattr(extension_chat, "get_session_message_queue", lambda: SimpleNamespace(resume=AsyncMock(), on_run_finished=AsyncMock()))
     return engine, bg
 
@@ -164,11 +166,10 @@ async def test_existing_session_model_is_resolved_by_engine_chat(patched):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cancelled", [False, True], ids=["failure", "cancelled"])
-async def test_terminal_events_reach_full_and_status_subscribers(patched, monkeypatch, cancelled):
+async def test_observer_failure_does_not_send_fake_terminal_events(patched, monkeypatch, cancelled):
     engine, bg = patched
     sio = SimpleNamespace(emit=AsyncMock())
     monkeypatch.setattr(extension_chat, "get_socketio_server", lambda: sio)
-    monkeypatch.setattr(extension_chat, "schedule_search_index_rebuild_async", AsyncMock())
     error = asyncio.CancelledError() if cancelled else RuntimeError("engine unavailable")
     engine.chat = AsyncMock(side_effect=error)
     engine.release_session_runtime_after_chat = AsyncMock()
@@ -177,10 +178,16 @@ async def test_terminal_events_reach_full_and_status_subscribers(patched, monkey
             await _send(bg, {"message": "hello"})
     else:
         await _send(bg, {"message": "hello"})
-    terminal = {"session_id": "sess-1", "status": "interrupted" if cancelled else "failed"}
-    sio.emit.assert_any_await("chat:end", terminal, room="sess-1")
-    sio.emit.assert_any_await("chat:end", terminal, room="sess-1:status")
-    engine.release_session_runtime_after_chat.assert_awaited_once_with("sess-1")
+    assert all(call.args[0] != "chat:end" for call in sio.emit.await_args_list)
+    if not cancelled:
+        sio.emit.assert_awaited_once_with(
+            "system:error", {"message": "engine unavailable", "session_id": "sess-1"},
+            room="sess-1",
+        )
+    else:
+        sio.emit.assert_not_awaited()
+    engine.release_session_runtime_after_chat.assert_not_awaited()
+    engine.runner.stop.assert_not_awaited()
     assert bg == {}
 
 
@@ -213,17 +220,21 @@ async def test_browser_resume_rejects_mixed_or_missing_context(patched, body):
 async def test_browser_resume_holds_busy_slot_until_queue_handoff(patched, monkeypatch):
     engine, bg = patched
     events = []
+    run_ids = []
 
-    async def resume(session_id):
+    async def resume(session_id, *, dispatch):
+        assert dispatch is False
         assert session_id in bg and not bg[session_id].done()
         events.append("resume")
 
     async def chat(*args, **kwargs):
         events.append("chat")
+        run_ids.append(kwargs["run_id"])
+        return RunResult(status="completed", finish_reason="stop")
 
     async def finish(session_id, **kwargs):
         assert session_id not in bg
-        assert kwargs == {"run_id": None, "status": "completed"}
+        assert kwargs == {"run_id": run_ids[0], "status": "completed"}
         events.append("handoff")
 
     monkeypatch.setattr(engine, "chat", chat)
@@ -233,7 +244,7 @@ async def test_browser_resume_holds_busy_slot_until_queue_handoff(patched, monke
 
 
 @pytest.mark.asyncio
-async def test_cancelled_browser_resume_keeps_queue_paused(patched, monkeypatch):
+async def test_cancelled_browser_resume_does_not_settle_active_queue(patched, monkeypatch):
     engine, bg = patched
     queue = SimpleNamespace(resume=AsyncMock(), on_run_finished=AsyncMock())
     started = asyncio.Event()
@@ -244,12 +255,12 @@ async def test_cancelled_browser_resume_keeps_queue_paused(patched, monkeypatch)
 
     monkeypatch.setattr(engine, "chat", chat)
     monkeypatch.setattr(extension_chat, "get_session_message_queue", lambda: queue)
-    monkeypatch.setattr(extension_chat, "schedule_search_index_rebuild_async", AsyncMock())
     await extension_chat.send_extension_chat("sess-1", extension_chat.ExtensionChatSendRequest(message=None, resume_browser=True, browser_safety_context="page"), SimpleNamespace())
     task = bg["sess-1"]
     await started.wait()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    queue.on_run_finished.assert_awaited_once_with("sess-1", run_id=None, status="interrupted")
+    queue.on_run_finished.assert_not_awaited()
+    engine.runner.stop.assert_not_awaited()
     assert not bg

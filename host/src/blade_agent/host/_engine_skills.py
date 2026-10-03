@@ -6,13 +6,11 @@ import asyncio
 import contextlib
 import logging
 import re
-import shutil
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from .sessions import SessionStatus
 from .skills import canonical_to_disk
 from .skills.builtin_source import builtin_skill_content
 from .skills.path_display import session_skill_display_path
@@ -59,6 +57,10 @@ class EngineSkillMixin:
         )
 
     def _resolve_session_registry_token(self, session_id: str) -> str | None:
+        from .run_credentials import run_registry_token
+        scoped, token = run_registry_token(session_id)
+        if scoped:
+            return token
         return self._active_registry_tokens.get(session_id)
 
     @contextlib.contextmanager
@@ -287,26 +289,8 @@ class EngineSkillMixin:
         if session is None:
             return False
 
-        history_dir = self._session_manager.history_dir(session_id)
-        skills_dir = self._session_manager.sandbox_skill_root(session_id)
-
-        if history_dir.exists():
-            shutil.rmtree(history_dir)
-        history_dir.mkdir(parents=True, exist_ok=True)
-
-        if skills_dir.exists():
-            shutil.rmtree(skills_dir)
-        skills_dir.mkdir(parents=True, exist_ok=True)
-        self._skill_registry.invalidate_session_skills(skills_dir)
-
-        config = self._session_manager.get_session_config(session_id)
-        history = self._session_manager.history_store(session_id)
-        history.create_header(
-            session_id=session_id,
-            model=config.model,
-            intent=session.intent,
-        )
-        self._session_manager.index.update_status(session_id, SessionStatus.CREATED)
+        self._session_manager.reset_history(session_id)
+        self._skill_registry.invalidate_session_skills(self._session_manager.sandbox_skill_root(session_id))
 
         return True
 

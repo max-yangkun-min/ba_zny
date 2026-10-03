@@ -295,6 +295,7 @@ async def test_memory_manager_agent_writes_skill_comment_only_for_current_skill(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_model_metadata")
 async def test_engine_finalize_uses_memory_manager_agent_when_service_is_available(
     tmp_path,
 ) -> None:

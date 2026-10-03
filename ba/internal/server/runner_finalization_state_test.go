@@ -204,6 +204,141 @@ func TestRunnerMemoryRechecksActiveRunBeforeEffects(t *testing.T) {
 	}
 }
 
+func TestRunnerManualTitleDuringGenerationWinsCAS(t *testing.T) {
+	for _, pg := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pg=%v", pg), func(t *testing.T) {
+			c, writes := finalizationFixtureDB(t, pg)
+			ctx := context.Background()
+			appendFinalizationRun(t, c, "r1", true)
+			if err := c.Consume(ctx, "s1"); err != nil {
+				t.Fatal(err)
+			}
+			generated := 0
+			f := NewRunnerFinalizer(c, writes, func(context.Context, consumer.Finalization) (consumer.FinalizationResult, error) {
+				generated++
+				if _, err := c.DB.Exec(`UPDATE sessions SET intent='manual title' WHERE id='s1'`); err != nil {
+					return consumer.FinalizationResult{}, err
+				}
+				return consumer.FinalizationResult{Data: json.RawMessage(`{"title":"automatic title"}`)}, nil
+			})
+			if err := f.Process(ctx, "s1", "r1"); err != nil {
+				t.Fatal(err)
+			}
+			var title string
+			if err := c.DB.QueryRow(`SELECT intent FROM sessions WHERE id='s1'`).Scan(&title); err != nil {
+				t.Fatal(err)
+			}
+			if generated != 1 || title != "manual title" {
+				t.Fatalf("generated=%d title=%q", generated, title)
+			}
+		})
+	}
+}
+
+func TestRunnerPlanningSummaryCommitsWithConsumption(t *testing.T) {
+	c, _ := finalizationFixture(t)
+	ctx := context.Background()
+	if _, err := c.DB.Exec(`ALTER TABLE sessions ADD COLUMN plan_summary TEXT`); err != nil {
+		t.Fatal(err)
+	}
+	w, err := sessions.OpenWriter(c.Workspace, "s1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = w.Append(ctx, sessions.Entry{Kind: "planning_summary", ID: "plan-summary", Message: json.RawMessage(`{"role":"user","content":"<planning-summary>\nApproved plan\n</planning-summary>"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	for range 2 {
+		if err = c.Consume(ctx, "s1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var summary string
+	if err = c.DB.QueryRow(`SELECT plan_summary FROM sessions WHERE id='s1'`).Scan(&summary); err != nil || summary != "Approved plan" {
+		t.Fatalf("summary=%q error=%v", summary, err)
+	}
+}
+
+func TestRunnerInitiatorAndMemoryHitsCommitOnlyWithConsumption(t *testing.T) {
+	for _, headless := range []bool{false, true} {
+		t.Run(fmt.Sprintf("headless=%v", headless), func(t *testing.T) {
+			c, _ := finalizationFixture(t)
+			ctx := context.Background()
+			if _, err := c.DB.Exec(`INSERT INTO memories(id,content,hit_count) VALUES(9,'recalled',0)`); err != nil {
+				t.Fatal(err)
+			}
+			writer, err := sessions.OpenWriter(c.Workspace, "s1", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec, _ := json.Marshal(map[string]any{"headless": headless})
+			start, _ := sessions.RunStartEntry("r1", spec)
+			step, _ := sessions.StepEntry("step_start", sessions.StepBoundary{RunID: "r1", StepIndex: 0, TurnID: "turn"})
+			step.Extra["memory_hit_ids"] = json.RawMessage(`[9,9]`)
+			for _, entry := range []sessions.Entry{start, step} {
+				if _, err = writer.Append(ctx, entry); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writer.Close()
+			apply := c.ApplyTx
+			c.ApplyTx = func(ctx context.Context, tx *sql.Tx, sid string, entry sessions.Entry) error {
+				if err := apply(ctx, tx, sid, entry); err != nil {
+					return err
+				}
+				if entry.Kind == "step_start" {
+					return errors.New("database transaction interrupted")
+				}
+				return nil
+			}
+			if err = c.Consume(ctx, "s1"); err == nil {
+				t.Fatal("rollback fixture did not fail")
+			}
+			var hits int
+			var initiator sql.NullString
+			if err = c.DB.QueryRow(`SELECT hit_count FROM memories WHERE id=9`).Scan(&hits); err != nil || hits != 0 {
+				t.Fatalf("hits escaped rollback: %d %v", hits, err)
+			}
+			if err = c.DB.QueryRow(`SELECT initiator FROM sessions WHERE id='s1'`).Scan(&initiator); err != nil || initiator.Valid {
+				t.Fatalf("initiator escaped rollback: %+v %v", initiator, err)
+			}
+			c.ApplyTx = apply
+			for range 2 {
+				if err = c.Consume(ctx, "s1"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err = c.DB.QueryRow(`SELECT hit_count FROM memories WHERE id=9`).Scan(&hits); err != nil || hits != 1 {
+				t.Fatalf("duplicate hit: %d %v", hits, err)
+			}
+			want := "ui"
+			if headless {
+				want = "sdk"
+			}
+			if err = c.DB.QueryRow(`SELECT initiator FROM sessions WHERE id='s1'`).Scan(&initiator); err != nil || initiator.String != want {
+				t.Fatalf("initiator=%+v want=%s error=%v", initiator, want, err)
+			}
+			writer, err = sessions.OpenWriter(c.Workspace, "s1", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec, _ = json.Marshal(map[string]any{"headless": !headless})
+			start, _ = sessions.RunStartEntry("r2", spec)
+			if _, err = writer.Append(ctx, start); err != nil {
+				t.Fatal(err)
+			}
+			writer.Close()
+			if err = c.Consume(ctx, "s1"); err != nil {
+				t.Fatal(err)
+			}
+			if err = c.DB.QueryRow(`SELECT initiator FROM sessions WHERE id='s1'`).Scan(&initiator); err != nil || initiator.String != want {
+				t.Fatalf("later run changed initiator: %+v %v", initiator, err)
+			}
+		})
+	}
+}
+
 func TestRunnerFollowupRejectsNewMessageLessRun(t *testing.T) {
 	for _, pg := range []bool{false, true} {
 		for _, moment := range []string{"before-generation", "generation", "after-filter", "retry"} {
@@ -339,5 +474,36 @@ func TestRunnerFollowupRejectsNewMessageLessRun(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func TestRejectedAdmissionDoesNotChangeBusinessStateOrQueueFinalization(t *testing.T) {
+	c, _ := finalizationFixture(t)
+	ctx := context.Background()
+	appendFinalizationRun(t, c, "existing", true)
+	if err := c.Consume(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.DB.Exec(`DELETE FROM session_pending_finalization`); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := sessions.OpenWriter(c.Workspace, "s1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = writer.Append(ctx, sessions.Entry{Kind: "run_rejected", Extra: map[string]json.RawMessage{"run_id": json.RawMessage(`"rejected"`), "reason": json.RawMessage(`"busy"`)}}); err != nil {
+		t.Fatal(err)
+	}
+	writer.Close()
+	if err = c.Consume(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	var status string
+	var pending int
+	if err = c.DB.QueryRow(`SELECT status FROM sessions WHERE id='s1'`).Scan(&status); err != nil || status != "completed" {
+		t.Fatalf("rejection changed status=%s error=%v", status, err)
+	}
+	if err = c.DB.QueryRow(`SELECT COUNT(*) FROM session_pending_finalization`).Scan(&pending); err != nil || pending != 0 {
+		t.Fatalf("rejected admission queued finalization=%d error=%v", pending, err)
 	}
 }

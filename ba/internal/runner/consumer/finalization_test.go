@@ -270,3 +270,44 @@ func TestFinalizationKeepsRunEndTimeForMemoryIdleWindow(t *testing.T) {
 		t.Fatal("source user time lost from finalization payload")
 	}
 }
+
+func TestHeadlessCompletedRunNeverQueuesAutomaticFinalization(t *testing.T) {
+	for _, headless := range []bool{false, true} {
+		name := "interactive"
+		if headless {
+			name = "headless"
+		}
+		t.Run(name, func(t *testing.T) {
+			c, _ := fixture(t)
+			ctx := context.Background()
+			w, err := sessions.OpenWriter(c.Workspace, "s1", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec, _ := json.Marshal(map[string]any{"mode": "executing", "runtime_type": "sandbox", "headless": headless})
+			start, _ := sessions.RunStartEntry("r1", spec)
+			assistant := sessions.Entry{Kind: "message", ID: "assistant", Message: json.RawMessage(`{"role":"assistant","content":"done"}`)}
+			end, _ := sessions.RunEndEntry("r1", sessions.RunOutcome{Status: "completed"})
+			for _, entry := range []sessions.Entry{start, assistant, end} {
+				if _, err = w.Append(ctx, entry); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w.Close()
+			if err = c.Consume(ctx, "s1"); err != nil {
+				t.Fatal(err)
+			}
+			var pending int
+			if err = c.DB.QueryRow(`SELECT COUNT(*) FROM session_pending_finalization`).Scan(&pending); err != nil {
+				t.Fatal(err)
+			}
+			want := 1
+			if headless {
+				want = 0
+			}
+			if pending != want {
+				t.Fatalf("headless=%v pending=%d want=%d", headless, pending, want)
+			}
+		})
+	}
+}

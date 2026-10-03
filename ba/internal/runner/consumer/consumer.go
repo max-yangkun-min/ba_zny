@@ -1,5 +1,5 @@
 // Package consumer applies durable runner records to the server database.
-// It is not started by the current Python-runner production server.
+// The internal runner service owns its durable-progress transaction.
 package consumer
 
 import (

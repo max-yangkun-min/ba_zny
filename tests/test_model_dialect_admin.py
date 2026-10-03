@@ -1909,6 +1909,7 @@ def test_model_params_are_platform_wide_not_per_user(
     assert settings.service_config.api_key == ""
 
 
+@pytest.mark.usefixtures("offline_model_metadata")
 def test_saving_many_models_does_not_probe_the_service(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1945,6 +1946,7 @@ def test_saving_many_models_does_not_probe_the_service(
     assert probed == []
 
 
+@pytest.mark.usefixtures("offline_model_metadata")
 def test_engine_routes_same_provider_model_by_config_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2044,6 +2046,7 @@ def test_engine_routes_same_provider_model_by_config_id(
     assert selected_defaults == ["direct::shared/model"]
 
 
+@pytest.mark.usefixtures("offline_model_metadata")
 def test_unconfigured_model_does_not_inherit_the_default_model_parameters(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

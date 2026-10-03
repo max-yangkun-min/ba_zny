@@ -6,7 +6,28 @@ from typing import Any
 import pytest
 
 from blade_agent.host.sandbox.daemon_provider import DaemonSandboxProvider
+from blade_agent.host.sandbox.protocol import BackgroundProvider
 from blade_agent.host.sandbox.sandbox import Sandbox
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("workspace", ["/Users/alice/work", r"C:\Users\alice\work"])
+async def test_remote_daemon_has_no_background_provider_contract(workspace: str) -> None:
+    class Registry:
+        async def send_request(self, *_args, **_kwargs):
+            pytest.fail("unsupported background launch must not issue a daemon RPC")
+
+    provider = DaemonSandboxProvider(
+        Registry(),  # type: ignore[arg-type]
+        "daemon-1", workspace, "session-1", workspace,
+    )
+    # This is the pre-cutover Sandbox capability gate too: the desktop
+    # provider is different from the daemon inside a Linux Docker sandbox.
+    assert not isinstance(provider, BackgroundProvider)
+    with pytest.raises(NotImplementedError, match="does not support background execution"):
+        await Sandbox(provider).start_background(
+            "bg-contract", "echo test", cwd=workspace, run_nonce="nonce",
+        )
 
 
 @pytest.mark.asyncio
@@ -350,4 +371,3 @@ async def test_daemon_read_file_keeps_other_failures_distinct(code: str) -> None
 
     assert not isinstance(excinfo.value, FileNotFoundError)
     assert "daemon says no" in str(excinfo.value)
-

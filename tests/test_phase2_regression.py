@@ -366,42 +366,81 @@ def test_sandbox_exec_chunk_supports_stderr_error() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_model_metadata")
 async def test_engine_chat_activates_session_on_runtime(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Engine.chat() sets active session on the execution runtime."""
-    from blade_agent.core.runtime.loop import AgentLoopResult
+    """The facade carries session identity; actual tools scope runtime per call.
+
+    The old ambient Python agent-loop context no longer spans chat execution.
+    This port-boundary fixture executes a real file read, using the dispatched
+    session identity, and verifies that another caller's context cannot leak.
+    """
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
     from blade_agent.host.engine import Engine
     from blade_agent.host.llm import EngineConfig
+    from blade_agent.host.runner_port import RunResult, RunTicket
+    from blade_agent.host.sessions import SessionManager
+    from tests._helpers.history import bind_offline_history
 
-    class _StubLLM:
-        default_model = "m"
+    manager = SessionManager(tmp_path / "workspace", default_model="m")
+    bind_offline_history(manager)
+    manager.create_session("target", "test", user_id="alice")
+    manager.create_session("other", "unrelated", user_id="bob")
+    session_dirs = {sid: manager.user_workspace(sid) for sid in ("target", "other")}
+    for sid, directory in session_dirs.items():
+        (directory / "note.txt").write_text(sid, encoding="utf-8")
 
-    captured_sessions: list[str | None] = []
+    active_reads = []
 
-    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
-        # Inside agent_loop, check what session is active on the runtime
-        rt = engine._execution_runtime
-        active = rt._active_session.get() if hasattr(rt, "_active_session") else None
-        captured_sessions.append(active)
-        kwargs["on_entry"]({"role": "assistant", "content": "ok"})
-        return AgentLoopResult(output="ok", turns_used=1)
+    class RecordingRuntime(SessionExecutionRuntime):
+        async def read_file(self, path, **kwargs):
+            active_reads.append(self._active_session.get())
+            return await super().read_file(path, **kwargs)
 
-    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
-
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="m"),
-        llm_client=_StubLLM(),
+    runtime = RecordingRuntime(
+        manager.workspace, session_dir_resolver=session_dirs.__getitem__,
+        sandbox_provider_factory=lambda directory, sid: FakeSandboxRuntimeProvider(directory),
     )
-    session_id = engine.create_session("test")
+    provider = FileToolProvider(runtime)
+    requests, outcomes = [], {}
 
-    await engine.chat(session_id, "hello")
+    async def submit(request, **kwargs):
+        requests.append(request)
+        result = await provider.call_tool(
+            "Read", {"file_path": "note.txt"},
+            context=ToolCallContext(
+                session_id=request.session_id, loop_name="root",
+                cwd=str(session_dirs[request.session_id]),
+                workspace_root=str(session_dirs[request.session_id]),
+                runtime_home=str(tmp_path), path_namespace="native",
+            ),
+        )
+        assert not result.is_error
+        ticket = RunTicket(request.session_id, "read-run")
+        outcomes[ticket] = RunResult(status="completed", finish_reason="stop", output=result.output)
+        return ticket
 
-    assert len(captured_sessions) == 1
-    assert captured_sessions[0] == session_id
+    async def observe_end(ticket, **kwargs):
+        return outcomes[ticket]
+
+    runner = SimpleNamespace(submit=submit, observe_end=observe_end)
+    engine = Engine(
+        tmp_path / "skills", manager.workspace,
+        EngineConfig(model="m", base_url="", model_auth_mode="none"),
+        session_manager=manager, execution_runtime=runtime, runner=runner,
+    )
+    monkeypatch.setattr(engine, "ensure_user_home_async", AsyncMock())
+    with runtime.activate_session("other"):
+        result = await engine.chat("target", "read note")
+        assert runtime._active_session.get() == "other"
+    assert runtime._active_session.get() is None
+    assert result.status == "completed" and "target" in result.output
+    assert "other" not in result.output
+    assert [(request.session_id, request.user_id) for request in requests] == [("target", "alice")]
+    assert active_reads == ["target"]
 
 
 # ---------------------------------------------------------------------------

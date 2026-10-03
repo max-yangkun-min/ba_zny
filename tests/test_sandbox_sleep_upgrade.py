@@ -102,7 +102,7 @@ async def test_reaper_upgrades_sleeping_and_newly_idle_containers_off_loop(alrea
     client.api.create_container_from_config.side_effect = create
     task = asyncio.create_task(_reap_containers(
         [old], timeout_sec=1, grace_period_sec=0, read_last_active_func=AsyncMock(return_value=0),
-        on_reap=None, upgrade_client=client, upgrade_target=("test/sandbox:v0.0.31", (0, 0, 31)),
+        on_reap=None, history_paths_for_user=lambda _user: [], upgrade_client=client, upgrade_target=("test/sandbox:v0.0.31", (0, 0, 31)),
         port_lock_root=tmp_path,
     ))
     try:

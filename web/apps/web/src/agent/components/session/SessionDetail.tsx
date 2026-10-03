@@ -7,6 +7,7 @@ import * as Tooltip from "@radix-ui/react-tooltip"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { HelpCircle } from "lucide-react"
 import { useEffect, useRef } from "react"
+import { toast } from "sonner"
 
 export function SessionDetailTrigger({
   onClick,
@@ -95,6 +96,7 @@ export function SessionDetail({
         setRewindDraft(sessionId, result.position === "before" ? result.content : "")
         await reloadSessionHistory(sessionId)
         await queryClient.invalidateQueries({ queryKey: ["checkpoints", sessionId] })
+        if (result.warning) toast.warning(result.warning)
         onCheckout?.()
       }}
     />

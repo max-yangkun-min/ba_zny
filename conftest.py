@@ -28,6 +28,10 @@ def isolate_local_environment(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
+        "--block-external-network", action="store_true", default=False,
+        help="拒绝 Python 外部 DNS/网络发送，只允许本地测试服务；不覆盖子进程",
+    )
+    parser.addoption(
         "--run-docker",
         action="store_true",
         default=False,
@@ -45,6 +49,39 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=False,
         help="运行依赖宿主 subprocess、信号或后台进程语义的测试",
     )
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    if config.getoption("block_external_network", default=False):
+        from tests._helpers.network_guard import install, install_metadata_transport_guards, install_http_transport_guards
+        install()
+        install_metadata_transport_guards()
+        install_http_transport_guards()
+        config.pluginmanager.register(_OfflineFailureReports(config), "offline_failure_reports")
+
+
+class _OfflineFailureReports:
+    """Keep a usable failure trace even if a large offline run is interrupted."""
+    def __init__(self, config: pytest.Config):
+        self.config = config
+
+    def pytest_runtest_logreport(self, report):
+        reporter = self.config.pluginmanager.get_plugin("terminalreporter")
+        if report.failed and reporter is not None:
+            reporter.write_line(f"\nOFFLINE FAILURE: {report.nodeid} ({report.when})")
+            reporter.write_line(report.longreprtext)
+
+
+@pytest.fixture(autouse=True)
+def reject_external_test_network(request: pytest.FixtureRequest):
+    if not request.config.getoption("block_external_network", default=False):
+        yield
+        return
+    from tests._helpers.network_guard import take_violations
+    take_violations()
+    yield
+    violations = take_violations()
+    assert not violations, "\n".join(violations)
 
 
 def _marker_expr_opts_in(markexpr: str, marker_names: frozenset[str]) -> bool:

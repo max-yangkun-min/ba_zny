@@ -13,7 +13,6 @@ import pytest
 import blade_agent.host._engine_session_create as session_create_module
 import blade_agent.host._engine_runtime as engine_runtime_module
 from blade_agent.host import Engine, EngineConfig
-from blade_agent.host.orchestrator.chat import _resolve_session_solution
 from blade_agent.host.sessions import (
     SessionIndex,
     SessionManager,
@@ -37,6 +36,9 @@ from blade_agent.services.sandbox_port_pool import (
     SandboxPortPool,
 )
 from tests._helpers import make_skill_disk_path
+
+
+pytestmark = pytest.mark.usefixtures("offline_model_http")
 
 
 def _write_skill_doc(
@@ -321,7 +323,8 @@ def test_delete_session_recovers_readonly_workspace_permissions(tmp_path: Path) 
         if readonly_file.exists():
             readonly_file.chmod(0o600)
 
-    assert not session_root.exists()
+    assert not (session_root / "workspace").exists()
+    assert (session_root / ".blade" / "history").is_dir()  # writer lock root survives deletion
     assert not resource_meta.exists()
 
 
@@ -351,7 +354,8 @@ def test_delete_session_keeps_local_persistent_workspace(tmp_path: Path) -> None
 
     assert manager.delete_session("session-1") is True
 
-    assert not manager.session_root("session-1").exists()
+    assert not (manager.session_root("session-1") / "workspace").exists()
+    assert manager.history_dir("session-1").is_dir()  # Go keeps the sidecar inode
     assert persistent_workspace.exists()
     assert (persistent_workspace / "report.txt").read_text(
         encoding="utf-8"
@@ -375,7 +379,8 @@ def test_delete_session_keeps_all_registered_persistent_workspaces(
 
     assert manager.delete_session("session-1") is True
 
-    assert not manager.session_root("session-1").exists()
+    assert not (manager.session_root("session-1") / "workspace").exists()
+    assert manager.history_dir("session-1").is_dir()  # Go keeps the sidecar inode
     assert deleted_workspace.exists()
     assert (deleted_workspace / "deleted.txt").read_text(encoding="utf-8") == "deleted"
     assert remaining_workspace.exists()
@@ -817,13 +822,8 @@ def test_session_local_solution_survives_restart(
     assert restored.source_dir == snapshot.resolve()
     assert engine._is_registry_allowed(session_id) is False
 
-    resolved_for_chat = _resolve_session_solution(
-        registry=engine.solution_registry,
-        # Snapshot-only sessions have no formal ref and the legacy resolver
-        # would otherwise supply general_chat. The persisted snapshot wins.
-        solution_id="general_chat",
-        local_solution=restored,
-    )
+    resolved_for_chat = engine.get_session_solution(session_id)
+    assert resolved_for_chat is not None
     assert resolved_for_chat.source_dir == snapshot.resolve()
 
     updated_dir = write_solution(tmp_path / "updated", "updated prompt")
@@ -2116,3 +2116,17 @@ def test_session_to_dict_includes_bound_skill_id_field(tmp_path: Path) -> None:
     info2 = engine.get_session(session_id)
     payload2 = _session_to_dict(info2, viewer_user_id="u1")
     assert payload2["bound_skill_id"] == "demo/skill"
+
+
+@pytest.fixture(autouse=True)
+def _bind_test_history_writer(monkeypatch):
+    from tests._helpers.history import bind_offline_history
+    initialize = SessionManager.__init__
+    def initialize_with_writer(self, *args, **kwargs):
+        initialize(self, *args, **kwargs)
+        # Share the explicit unit owner: CAS failure never purges files, and
+        # its real ORM/files callback remains inside the local history guard.
+        stub = Engine.__new__(Engine)
+        stub._session_manager = self
+        bind_offline_history(self, maintenance_owner=stub)
+    monkeypatch.setattr(SessionManager, "__init__", initialize_with_writer)

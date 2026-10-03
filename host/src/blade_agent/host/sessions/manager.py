@@ -3,19 +3,21 @@
 from __future__ import annotations
 
 import logging
+import zipfile
 import hashlib
 import json
 import os
 import re
 import shutil
 import tempfile
+import threading
 import time
 from uuid import uuid4
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from collections.abc import Callable
-from typing import Any
+from typing import Any, BinaryIO
 
 import sqlalchemy as sa
 import yaml
@@ -29,6 +31,7 @@ from .history import (
     history_content_digest,
     history_stat_signature,
 )
+from .history_writes import HistoryWrite
 from .index import SessionIndex, SessionInfo
 from .modes import ModeManager
 from .mcp_sources import private_file_lock, read_sources, replace_credential, save_sources, write_private_json
@@ -127,6 +130,7 @@ class SessionManager:
         self._index.set_legacy_checker(self.is_legacy_layout)
         self._mode_manager = mode_manager or ModeManager()
         self._default_model = default_model
+        self._history_writer: HistoryWrite | None = None
         # user_id → 用户文件目录的 host 路径（由 engine 注册，server 端路径解析使用）
         self._user_home_paths: dict[str, Path] = {}
         # LRU cache: session_id → (store, stat 签名, 内容摘要, JSONL 字节数)
@@ -135,6 +139,8 @@ class SessionManager:
         ] = (
             OrderedDict()
         )
+        self._history_cache_lock = threading.Lock()
+        self._history_cache_generation = 0
         self._history_cache_max = 32
         # 线上历史反序列化后约占文件体积的 3.14 倍。限制文件总量至
         # 80 MB，使缓存常驻内存通常落在约 250 MB 内；单个超大历史不缓存。
@@ -159,6 +165,13 @@ class SessionManager:
     @property
     def mode_manager(self) -> ModeManager:
         return self._mode_manager
+
+    def set_history_writer(self, writer: HistoryWrite) -> None:
+        """Bind the server-owned R2 transport before accepting session writes."""
+        with self._history_cache_lock:
+            self._history_writer = writer
+            self._history_cache.clear()
+            self._history_cache_generation += 1
 
     def set_default_model(self, model: str) -> None:
         """Update the model used by sessions created without an explicit choice."""
@@ -790,49 +803,126 @@ class SessionManager:
         # 缓存命中要同时确认 stat 与内容：只用文件大小会漏掉同尺寸改写，只用
         # size+mtime 也会在同一时间戳粒度内漏掉（truncate、导入覆盖、原地改写）。
         # 摘要在确认命中时才计算，因此追加写入这类未命中路径不会多读文件（#2581 D）。
-        current_signature = history_stat_signature(session_file)
+        while True:
+            # Only process-local cache bookkeeping is locked; history I/O must
+            # not block other sessions, invalidation, or writer replacement.
+            with self._history_cache_lock:
+                cached = self._history_cache.get(session_id)
+                generation = self._history_cache_generation
+                writer = self._history_writer
+            current_signature = history_stat_signature(session_file)
+            if cached is not None:
+                store, cached_signature, cached_digest, _cached_size = cached
+                if (
+                    cached_signature == current_signature
+                    and history_content_digest(session_file) == cached_digest
+                ):
+                    with self._history_cache_lock:
+                        if (
+                            generation != self._history_cache_generation
+                            or self._history_cache.get(session_id) is not cached
+                        ):
+                            continue
+                        self._history_cache.move_to_end(session_id)
+                        return store
 
-        cached = self._history_cache.get(session_id)
-        if cached is not None:
-            store, cached_signature, cached_digest, _cached_size = cached
-            if (
-                cached_signature == current_signature
-                and history_content_digest(session_file) == cached_digest
-            ):
+            # 摘要和 store 自己的读取前签名都不能领先于快照；并发写入时允许多一次
+            # 未命中，不能用加载后的 stat 把陈旧内容标成新快照。
+            loaded_digest = history_content_digest(session_file)
+            store = JsonlHistoryStore(
+                self.session_root(session_id),
+                history_dir=self.history_dir(session_id),
+                session_id=session_id,
+                history_writer=writer,
+            )
+            loaded_signature = store.source_signature
+            loaded_size = (
+                int(loaded_signature.partition(":")[0])
+                if loaded_signature != "missing"
+                else 0
+            )
+            with self._history_cache_lock:
+                # Invalidation can happen during a miss too. Never republish a
+                # snapshot (or writer binding) loaded before that invalidation.
+                if generation != self._history_cache_generation:
+                    continue
+                self._history_cache[session_id] = (
+                    store, loaded_signature, loaded_digest, loaded_size
+                )
                 self._history_cache.move_to_end(session_id)
+                cached_bytes = sum(item[3] for item in self._history_cache.values())
+                while (
+                    len(self._history_cache) > self._history_cache_max
+                    or (
+                        len(self._history_cache) > 1
+                        and cached_bytes > self._history_cache_budget_bytes
+                    )
+                ):
+                    _, evicted = self._history_cache.popitem(last=False)
+                    cached_bytes -= evicted[3]
                 return store
 
-        # 先取内容摘要再加载：加载与取摘要之间若发生写入，stat 会变化，下一次调用
-        # 依然判定为未命中，不会把陈旧内容当成新快照。
-        loaded_digest = history_content_digest(session_file)
-        store = JsonlHistoryStore(
-            self.session_root(session_id),
-            history_dir=self.history_dir(session_id),
-        )
-        loaded_signature = history_stat_signature(session_file)
-        loaded_size = (
-            int(loaded_signature.partition(":")[0])
-            if loaded_signature != "missing"
-            else 0
-        )
-        self._history_cache[session_id] = (
-            store, loaded_signature, loaded_digest, loaded_size
-        )
-        self._history_cache.move_to_end(session_id)
-        cached_bytes = sum(item[3] for item in self._history_cache.values())
-        while (
-            len(self._history_cache) > self._history_cache_max
-            or (
-                len(self._history_cache) > 1
-                and cached_bytes > self._history_cache_budget_bytes
-            )
-        ):
-            _, evicted = self._history_cache.popitem(last=False)
-            cached_bytes -= evicted[3]
-        return store
-
     def invalidate_history_cache(self, session_id: str) -> None:
-        self._history_cache.pop(session_id, None)
+        with self._history_cache_lock:
+            self._history_cache.pop(session_id, None)
+            self._history_cache_generation += 1
+
+    def import_history(
+        self, session_id: str, history: BinaryIO, *,
+        children: dict[str, BinaryIO] | None = None,
+        assets: dict[str, BinaryIO] | None = None,
+    ) -> None:
+        """Stage streams for the single Go-owned history import operation."""
+        if self._history_writer is None:
+            raise RuntimeError("Import requires the R2 history writer")
+        stage = self.blade_meta_dir(session_id) / f".history-import-{uuid4().hex}.zip"
+        created = False
+        try:
+            # One source descriptor stays readable if the RPC loses its caller.
+            # Never expose a caller-selected path or a large JSON byte payload.
+            fd = os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            created = True
+            with os.fdopen(fd, "wb") as output, zipfile.ZipFile(output, "w") as archive:
+                streams = {"session.jsonl": history}
+                streams.update({f"subagents/{name}": stream for name, stream in (children or {}).items()})
+                streams.update(assets or {})
+                for name, stream in streams.items():
+                    with archive.open(name, "w", force_zip64=True) as target:
+                        shutil.copyfileobj(stream, target)
+            self._history_writer(session_id, "import", {"archive": stage.name})
+        finally:
+            self.invalidate_history_cache(session_id)
+            if created:
+                try:
+                    stage.unlink(missing_ok=True)
+                except OSError:
+                    # A disconnected reader may still hold the file on Windows.
+                    # Cleanup must not hide the import result; never truncate it.
+                    logger.warning("Unable to remove history import staging file %s", stage, exc_info=True)
+
+    def reset_history(self, session_id: str, *, clear_skills: bool = True) -> None:
+        """Recreate the test history without ever deleting its lock sidecar."""
+        session = self._index.get(session_id)
+        if session is None:
+            raise ValueError(f"Session '{session_id}' not found")
+        config = self.get_session_config(session_id)
+        from datetime import datetime, timezone
+        header = {
+            "kind": "session_header", "id": session_id,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "model": config.model, "intent": session.intent,
+        }
+        if config.enable_thinking is not None:
+            header["enable_thinking"] = config.enable_thinking
+        if self._history_writer is None:
+            raise RuntimeError("Reset requires the R2 history writer")
+        try:
+            self._history_writer(session_id, "reset", {
+                "header": header, "clear_skills": clear_skills,
+                "skills_path": str(self.sandbox_skill_root(session_id)),
+            })
+        finally:
+            self.invalidate_history_cache(session_id)
 
     def context_builder(self, session_id: str) -> ContextBuilder:
         return ContextBuilder(self.history_store(session_id))
@@ -1267,19 +1357,19 @@ class SessionManager:
             logger.warning("删除 %s 失败，保留残留文件: %s", label, path, exc_info=True)
 
     def delete_session(self, session_id: str, *, runtime_generation: int | None = None, expected_chat_group_id: str | None = None) -> bool:
+        if self._history_writer is None:
+            raise RuntimeError("Delete requires the R2 history writer")
         self.invalidate_history_cache(session_id)
-        runtime_state = self.runtime_state_dir(session_id)
-        condition = ({"expected_chat_group_id": expected_chat_group_id} if expected_chat_group_id is not None else {})
-        deleted = self._index.delete(session_id, runtime_generation=runtime_generation, **condition)
-        self.purge_session_files(session_id, runtime_state)
-        return deleted
+        payload: dict[str, Any] = {}
+        if runtime_generation is not None:
+            payload["runtime_generation"] = runtime_generation
+        if expected_chat_group_id is not None:
+            payload["expected_chat_group_id"] = expected_chat_group_id
+        return bool(self._history_writer(session_id, "delete", payload).get("deleted"))
 
     def purge_session_files(self, session_id: str, runtime_state: Path) -> None:
-        """Remove state files after the record is deleted and runtime is stopped."""
+        """Remove files in the owning writer after the runtime is stopped."""
+        if self._history_writer is None:
+            raise RuntimeError("Purge requires the R2 history writer")
         self.invalidate_history_cache(session_id)
-        session_root = self.session_root(session_id)
-        self._remove_path_best_effort(session_root, label="session 状态")
-        self._remove_path_best_effort(runtime_state, label="session runtime 状态")
-        meta_dir = self.resource_meta_dir(session_id)
-        with private_file_lock(meta_dir.parent, "mcp-lifecycle.lock"):
-            self._remove_path_best_effort(meta_dir, label="会话资源元数据")
+        self._history_writer(session_id, "purge", {"runtime_state": str(runtime_state)})

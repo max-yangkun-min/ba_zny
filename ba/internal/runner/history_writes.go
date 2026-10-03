@@ -147,7 +147,7 @@ func applyHistoryWrite(ctx context.Context, w *sessions.Writer, command Command)
 		}
 		extra["command_id"] = quoted(command.ID)
 		entry.Extra = extra
-		return w.Append(ctx, entry)
+		return w.AppendExternalized(ctx, entry)
 	case "Truncate":
 		return w.TruncateWithCommand(ctx, write.TargetID, command.ID)
 	default:
