@@ -182,7 +182,8 @@ func logRunFailure(logger *slog.Logger, sessionID, runID string, err error) {
 		// can contain credentials, including when preparation wraps the error.
 		switch status.Path {
 		case "/internal/runner/run-spec", "/internal/runner/credential", "/internal/runner/tool-env",
-			"/internal/runner/execution-binding", "/internal/daemon/call":
+			"/internal/runner/execution-binding", "/internal/daemon/call",
+			"/internal/runner/context-atoms", "/internal/runner/hook-configs":
 			fields = append(fields, "internal_route", status.Path)
 		}
 	} else {
