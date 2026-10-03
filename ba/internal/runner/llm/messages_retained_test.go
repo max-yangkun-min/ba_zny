@@ -166,7 +166,12 @@ func TestNormalizeRetainedMissingResultDoesNotTakeLaterResult(t *testing.T) {
 }
 
 func TestNormalizeRetainedUniqueCallsUnchanged(t *testing.T) {
-	for _, calls := range []any{[]any{retainedCall("a"), retainedCall("b")}, []map[string]any{retainedCall("a"), retainedCall("b")}, []ToolCall{{ID: "a"}, {ID: "b"}}} {
+	typed := []ToolCall{{ID: "a", Type: "function"}, {ID: "b", Type: "function"}}
+	for i := range typed {
+		typed[i].Function.Name = "Read"
+		typed[i].Function.Arguments = "{}"
+	}
+	for _, calls := range []any{[]any{retainedCall("a"), retainedCall("b")}, []map[string]any{retainedCall("a"), retainedCall("b")}, typed} {
 		input := []any{map[string]any{"role": "assistant", "content": "", "tool_calls": calls}, retainedResult("a", "one"), retainedResult("b", "two")}
 		got, err := NormalizeMessages(input, MessageOptions{})
 		if err != nil || !reflect.DeepEqual(got, input) {
