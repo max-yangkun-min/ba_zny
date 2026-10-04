@@ -10,12 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/blade-hq/blade-agent/ba/internal/pycompat"
 )
 
 type Driver string
@@ -289,10 +289,10 @@ func (r *Reader) CreateShare(ctx context.Context, sessionID string, createdBy *s
 		return "", errors.New("share TTL must not be negative")
 	}
 	now := time.Now().UTC()
-	createdAt := pythonTime(now)
+	createdAt := pycompat.ISOFormat(now.UTC())
 	var expiresAt any
 	if hasTTL {
-		expiresAt = pythonTime(now.Add(ttl))
+		expiresAt = pycompat.ISOFormat(now.Add(ttl).UTC())
 	}
 	for attempt := 0; attempt < 5; attempt++ {
 		raw := make([]byte, 32)
@@ -347,15 +347,6 @@ func isUniqueConstraint(err error) bool {
 		strings.Contains(s, "duplicate entry")
 }
 
-// pythonTime formats UTC timestamps like datetime.isoformat(): a zero
-// microsecond omits the fractional part and a non-zero value uses six digits.
-func pythonTime(t time.Time) string {
-	t = t.UTC().Truncate(time.Microsecond)
-	if t.Nanosecond() == 0 {
-		return t.Format("2006-01-02T15:04:05+00:00")
-	}
-	return t.Format("2006-01-02T15:04:05.000000+00:00")
-}
 func (r *Reader) ListShares(ctx context.Context, id string) ([]Share, error) {
 	rows, e := r.db.QueryContext(ctx, `SELECT token,session_id,created_by,created_at,expires_at,revoked FROM session_shares WHERE session_id=`+r.bind(1)+` ORDER BY created_at DESC`, id)
 	if e != nil {
@@ -468,7 +459,7 @@ func (r *Reader) UpsertExtraInfo(ctx context.Context, id string, extra json.RawM
 		return nil, err
 	}
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	nowText := pythonISOTime(now)
+	nowText := pycompat.ISOFormat(now)
 
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -594,16 +585,6 @@ func marshalJSON(value any) ([]byte, error) {
 	return bytes.TrimSuffix(out.Bytes(), []byte{'\n'}), nil
 }
 
-func pythonISOTime(value time.Time) string {
-	// datetime.isoformat() uses timespec="auto": it omits the fractional
-	// component when microseconds are zero and otherwise emits six digits.
-	format := "2006-01-02T15:04:05-07:00"
-	if value.Nanosecond()/1000 != 0 {
-		format = "2006-01-02T15:04:05.000000-07:00"
-	}
-	return value.Format(format)
-}
-
 func extractTaskIDs(value any) []string {
 	seen := make(map[string]struct{})
 	var visit func(any)
@@ -634,195 +615,7 @@ func extractTaskIDs(value any) []string {
 }
 
 func taskIDString(value any) string {
-	// Keep the same two operations as Python's
-	// ``str(item or "").strip()``.  In particular, False, zero and empty
-	// containers do not create an index row, while True is rendered as
-	// ``True`` (not Go's ``true``).
-	if !pythonTruthy(value) {
-		return ""
-	}
-	var text string
-	switch x := value.(type) {
-	case string:
-		text = x
-	case bool:
-		text = strconv.FormatBool(x)
-		if x {
-			text = "True"
-		}
-	case json.Number:
-		text = pythonNumberString(x)
-	default:
-		text = pythonRepr(x)
-	}
-	return strings.TrimSpace(text)
-}
-
-func pythonRepr(value any) string {
-	switch x := value.(type) {
-	case nil:
-		return "None"
-	case bool:
-		if x {
-			return "True"
-		}
-		return "False"
-	case string:
-		return pythonStringRepr(x)
-	case json.Number:
-		return pythonNumberString(x)
-	case []any:
-		parts := make([]string, len(x))
-		for i, item := range x {
-			parts[i] = pythonRepr(item)
-		}
-		return "[" + strings.Join(parts, ", ") + "]"
-	case map[string]any:
-		keys := make([]string, 0, len(x))
-		for key := range x {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
-		parts := make([]string, len(keys))
-		for i, key := range keys {
-			parts[i] = pythonStringRepr(key) + ": " + pythonRepr(x[key])
-		}
-		return "{" + strings.Join(parts, ", ") + "}"
-	default:
-		return fmt.Sprint(x)
-	}
-}
-
-func pythonStringRepr(value string) string {
-	// JSON strings are Unicode; Python's repr() keeps printable Unicode and
-	// escapes quotes, backslashes and control characters.  A single-quoted
-	// representation is sufficient for task-id stringification and matches
-	// Python for the common values emitted by the session metadata.
-	var b strings.Builder
-	b.WriteByte('\'')
-	for _, r := range value {
-		switch r {
-		case '\\':
-			b.WriteString(`\\`)
-		case '\'':
-			b.WriteString(`\'`)
-		case '\n':
-			b.WriteString(`\n`)
-		case '\r':
-			b.WriteString(`\r`)
-		case '\t':
-			b.WriteString(`\t`)
-		default:
-			if r < 0x20 {
-				fmt.Fprintf(&b, `\x%02x`, r)
-			} else {
-				b.WriteRune(r)
-			}
-		}
-	}
-	b.WriteByte('\'')
-	return b.String()
-}
-
-func pythonTruthy(value any) bool {
-	switch x := value.(type) {
-	case nil:
-		return false
-	case bool:
-		return x
-	case string:
-		return x != ""
-	case json.Number:
-		f, err := strconv.ParseFloat(x.String(), 64)
-		if err == nil {
-			return f != 0 && !math.IsNaN(f)
-		}
-		// ParseFloat cannot represent very large integers, but they are still
-		// truthy in Python.  A lexical zero check handles those values without
-		// sacrificing arbitrary-precision integer preservation.
-		text := strings.TrimSpace(x.String())
-		text = strings.TrimPrefix(text, "+")
-		text = strings.TrimPrefix(text, "-")
-		text = strings.TrimLeft(text, "0")
-		text = strings.ReplaceAll(text, ".", "")
-		text = strings.ReplaceAll(text, "e", "")
-		text = strings.ReplaceAll(text, "E", "")
-		text = strings.TrimLeft(text, "0")
-		return text != ""
-	case []any:
-		return len(x) != 0
-	case map[string]any:
-		return len(x) != 0
-	default:
-		return true
-	}
-}
-
-func pythonNumberString(value json.Number) string {
-	text := value.String()
-	// JSON integers are decoded as Python ints, so retain their exact decimal
-	// spelling. Decimal/exponent forms are Python floats. Go's default `g`
-	// formatting switches to scientific notation at 1e15, while Python keeps
-	// fixed notation through (but not including) 1e16; use Python's formatting
-	// thresholds explicitly.
-	if !strings.ContainsAny(text, ".eE") {
-		return text
-	}
-	f, err := strconv.ParseFloat(text, 64)
-	if math.IsInf(f, 1) {
-		return "inf"
-	}
-	if math.IsInf(f, -1) {
-		return "-inf"
-	}
-	if err != nil {
-		if f == 0 {
-			// Underflow keeps the sign of the Python float and renders with a
-			// fractional zero (for example, json.loads("1e-400") -> 0.0).
-			return strconv.FormatFloat(f, 'f', 1, 64)
-		}
-		// ParseFloat reports range errors together with the correctly signed
-		// infinity above. Any other malformed value cannot come from the JSON
-		// decoder, but retaining the lexical value is safer than panicking.
-		return text
-	}
-	if f == 0 {
-		// Python's float spelling retains the sign and always includes .0.
-		return strconv.FormatFloat(f, 'f', 1, 64)
-	}
-	abs := math.Abs(f)
-	if abs >= 1e-4 && abs < 1e16 {
-		result := strconv.FormatFloat(f, 'f', -1, 64)
-		if !strings.Contains(result, ".") {
-			result += ".0"
-		}
-		return result
-	}
-	result := strconv.FormatFloat(f, 'e', -1, 64)
-	return normalizePythonExponent(result)
-}
-
-func normalizePythonExponent(value string) string {
-	index := strings.IndexByte(value, 'e')
-	if index < 0 {
-		return value
-	}
-	mantissa, exponent := value[:index], value[index+1:]
-	sign := ""
-	if strings.HasPrefix(exponent, "+") || strings.HasPrefix(exponent, "-") {
-		sign, exponent = exponent[:1], exponent[1:]
-	}
-	exponent = strings.TrimLeft(exponent, "0")
-	if exponent == "" {
-		exponent = "0"
-	}
-	// Python uses a two-digit exponent for values below 1e-4, while Go's
-	// formatter already emits that spelling. Preserve it where needed and
-	// otherwise remove only the redundant padding (e.g. e+016 -> e+16).
-	if sign == "-" && len(exponent) == 1 {
-		exponent = "0" + exponent
-	}
-	return mantissa + "e" + sign + exponent
+	return strings.TrimSpace(pycompat.StrOrEmpty(value))
 }
 
 func nullPtr(v sql.NullString) *string {

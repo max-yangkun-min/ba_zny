@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/pycompat"
 	_ "modernc.org/sqlite"
 )
 
@@ -90,8 +91,8 @@ func TestSessionExtraInfoTimeUsesPythonIsoformatTimespec(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := pythonTime(parsed); got != test.want {
-				t.Fatalf("pythonTime(%q)=%q want %q", test.input, got, test.want)
+			if got := pycompat.ISOFormat(parsed); got != test.want {
+				t.Fatalf("pycompat.ISOFormat(%q)=%q want %q", test.input, got, test.want)
 			}
 		})
 	}

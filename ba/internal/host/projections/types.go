@@ -9,10 +9,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"math"
 	"reflect"
 	"strconv"
 	"strings"
+
+	"github.com/blade-hq/blade-agent/ba/internal/pycompat"
 )
 
 type ContentBlockType string
@@ -359,10 +360,10 @@ func (t TurnProjection) MarshalJSON() ([]byte, error) {
 		fields["saved_ratio"] = t.savedRatioRaw
 	}
 	if t.FirstTokenDeliveryMS != nil && (len(t.firstTokenDeliveryRaw) == 0 || !sameNumber(t.FirstTokenDeliveryMS, t.firstTokenDeliveryRaw)) {
-		fields["first_token_delivery_ms"] = json.RawMessage(formatPythonFloat(*t.FirstTokenDeliveryMS))
+		fields["first_token_delivery_ms"] = json.RawMessage(pycompat.FloatJSON(*t.FirstTokenDeliveryMS))
 	}
 	if t.SavedRatio != nil && (len(t.savedRatioRaw) == 0 || !sameNumber(t.SavedRatio, t.savedRatioRaw)) {
-		fields["saved_ratio"] = json.RawMessage(formatPythonFloat(*t.SavedRatio))
+		fields["saved_ratio"] = json.RawMessage(pycompat.FloatJSON(*t.SavedRatio))
 	}
 	openValues := map[string]any{
 		"usage": t.Usage, "context_content": t.ContextContent,
@@ -385,19 +386,6 @@ func sameNumber(v *float64, raw json.RawMessage) bool {
 	}
 	n, err := strconv.ParseFloat(string(raw), 64)
 	return err == nil && n == *v
-}
-
-func formatPythonFloat(v float64) string {
-	if math.Abs(v) >= 1e16 {
-		return strconv.FormatFloat(v, 'e', -1, 64)
-	}
-	if v == float64(int(v)) {
-		return fmt.Sprintf("%.1f", v)
-	}
-	if v != 0 && math.Abs(v) < 1e-4 {
-		return strconv.FormatFloat(v, 'e', -1, 64)
-	}
-	return strconv.FormatFloat(v, 'f', -1, 64)
 }
 
 // marshalPythonValue recursively preserves json.Number tokens and formats
@@ -482,7 +470,7 @@ func pythonizeValueSeen(v any, depth int, seen map[visit]bool) any {
 	}
 	switch x := v.(type) {
 	case float64:
-		return json.RawMessage(formatPythonFloat(x))
+		return json.RawMessage(pycompat.FloatJSON(x))
 	case float32:
 		return json.RawMessage(strconv.FormatFloat(float64(x), 'g', -1, 32))
 	case json.Number:
@@ -539,7 +527,7 @@ func pythonizeValueSeen(v any, depth int, seen map[visit]bool) any {
 			if rv.Kind() == reflect.Float32 {
 				return json.RawMessage(strconv.FormatFloat(rv.Float(), 'g', -1, 32))
 			}
-			return json.RawMessage(formatPythonFloat(rv.Float()))
+			return json.RawMessage(pycompat.FloatJSON(rv.Float()))
 		}
 		if rv.Kind() == reflect.Struct {
 			for i := 0; i < rv.NumField(); i++ {

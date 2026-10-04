@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/blade-hq/blade-agent/ba/internal/pycompat"
 )
 
 // STREAM_DELTA_FLUSH_INTERVAL is the default coalescing window used for text,
@@ -591,7 +593,7 @@ func (b *ProjectionBuilder) handleToolResultDone(loopID string, state *TurnState
 		parallel = &value
 	}
 	status := ToolStatusFromResult(result)
-	if truthyValue(event.Payload["is_error"]) || truthyValue(event.Payload["error"]) {
+	if pycompat.Truthy(event.Payload["is_error"]) || pycompat.Truthy(event.Payload["error"]) {
 		status = ToolError
 	}
 	// Child AskUserQuestion results carry the source loop in the Python
@@ -1735,7 +1737,7 @@ func (b *ProjectionBuilder) buildTurnsFromEntries(entries []map[string]any, deta
 				if sourceLoop == nil {
 					sourceLoop = SourceLoopFor(loopID, b.LoopDescriptions)
 				}
-				AttachToolResultToProjectionWithSource(&projections[index], toolID, result, duration, parallel, truthyValue(data["is_error"]), sourceLoop, nil)
+				AttachToolResultToProjectionWithSource(&projections[index], toolID, result, duration, parallel, pycompat.Truthy(data["is_error"]), sourceLoop, nil)
 			}
 			continue
 		}
@@ -1768,7 +1770,7 @@ func (b *ProjectionBuilder) buildTurnsFromEntries(entries []map[string]any, deta
 				if sourceLoop == nil {
 					sourceLoop = SourceLoopFor(loopID, b.LoopDescriptions)
 				}
-				AttachToolResultToProjectionWithSource(&projections[index], toolID, result, duration, parallel, truthyValue(message["_error"]), sourceLoop, startedAt)
+				AttachToolResultToProjectionWithSource(&projections[index], toolID, result, duration, parallel, pycompat.Truthy(message["_error"]), sourceLoop, startedAt)
 			}
 			for _, event := range EventsFromRecord(entry) {
 				if event.Type == "workspace:changed" {

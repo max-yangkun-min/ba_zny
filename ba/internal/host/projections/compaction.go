@@ -8,10 +8,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"reflect"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/blade-hq/blade-agent/ba/internal/pycompat"
 )
 
 const (
@@ -59,7 +60,7 @@ func CompactionTurnID(compactionID string) string { return "compaction:" + compa
 // A nil result means the source was empty under Python's `content or ""`
 // semantics.
 func CompactionSummaryFull(content any) *string {
-	text := pythonStringOrEmpty(content)
+	text := pycompat.StrOrEmpty(content)
 	if text == "" {
 		return nil
 	}
@@ -237,79 +238,16 @@ func compactionTimestamp(value *time.Time, hasZone *bool) *string {
 	if value == nil {
 		return nil
 	}
-	// datetime.isoformat() emits an explicit numeric offset (including
-	// +00:00), unlike time.Time.Format(RFC3339Nano), which emits `Z` for UTC.
-	base := value.Format("2006-01-02T15:04:05")
-	if micros := value.Nanosecond() / 1000; micros != 0 {
-		base += fmt.Sprintf(".%06d", micros)
-	}
+	base := pycompat.ISOFormat(*value)
 	aware := compactionHasExplicitZone(*value)
 	if hasZone != nil {
 		aware = *hasZone
 	}
-	if aware {
-		_, offset := value.Zone()
-		sign := "+"
-		if offset < 0 {
-			sign = "-"
-			offset = -offset
-		}
-		base += fmt.Sprintf("%s%02d:%02d", sign, offset/3600, (offset%3600)/60)
+	if !aware {
+		base = base[:len(base)-6]
 	}
-	return &base
-}
 
-func pythonStringOrEmpty(value any) string {
-	if value == nil {
-		return ""
-	}
-	switch x := value.(type) {
-	case string:
-		return x
-	case bool:
-		if !x {
-			return ""
-		}
-		return "True"
-	case json.Number:
-		if x == "0" || x == "0.0" {
-			return ""
-		}
-		return x.String()
-	case float64:
-		if x == 0 {
-			return ""
-		}
-		if math.IsNaN(x) {
-			return "nan"
-		}
-		if math.IsInf(x, 1) {
-			return "inf"
-		}
-		if math.IsInf(x, -1) {
-			return "-inf"
-		}
-		return strconv.FormatFloat(x, 'g', -1, 64)
-	case float32:
-		if x == 0 {
-			return ""
-		}
-		if math.IsNaN(float64(x)) {
-			return "nan"
-		}
-		if math.IsInf(float64(x), 1) {
-			return "inf"
-		}
-		if math.IsInf(float64(x), -1) {
-			return "-inf"
-		}
-		return strconv.FormatFloat(float64(x), 'g', -1, 32)
-	}
-	rv := reflect.ValueOf(value)
-	if rv.IsValid() && (rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array || rv.Kind() == reflect.Map) && rv.Len() == 0 {
-		return ""
-	}
-	return fmt.Sprint(value)
+	return &base
 }
 
 func asInt(value any) (int, bool) {

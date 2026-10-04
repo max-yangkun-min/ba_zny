@@ -9,11 +9,11 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/host/userprefs"
+	"github.com/blade-hq/blade-agent/ba/internal/pycompat"
 )
 
 // Limits and the name pattern are copied from routes/user_env.py. A name that
@@ -191,7 +191,7 @@ func validateEnv(entries []envEntry) string {
 		if !envNamePattern.MatchString(entry.Name) {
 			return fmt.Sprintf(
 				"非法环境变量名: %s（须以字母或下划线开头，仅含字母、数字、下划线）",
-				pythonRepr(entry.Name),
+				pycompat.StringRepr(entry.Name),
 			)
 		}
 		if utf8.RuneCountInString(entry.Value) > maxEnvValueLen {
@@ -202,41 +202,4 @@ func validateEnv(entries []envEntry) string {
 		}
 	}
 	return ""
-}
-
-// pythonRepr renders a string the way Python's repr() does, because the illegal
-// name message interpolates {name!r}. Quote selection and the common escapes
-// are exact. Printability uses Go's unicode.IsPrint, which can disagree with
-// Python's str.isprintable() on exotic code points; every name a person
-// actually types is printable ASCII, where the two agree.
-func pythonRepr(value string) string {
-	quote := byte('\'')
-	if strings.ContainsRune(value, '\'') && !strings.ContainsRune(value, '"') {
-		quote = '"'
-	}
-	var out strings.Builder
-	out.WriteByte(quote)
-	for _, r := range value {
-		switch {
-		case r == rune(quote) || r == '\\':
-			out.WriteByte('\\')
-			out.WriteRune(r)
-		case r == '\n':
-			out.WriteString(`\n`)
-		case r == '\r':
-			out.WriteString(`\r`)
-		case r == '\t':
-			out.WriteString(`\t`)
-		case r == ' ' || unicode.IsPrint(r):
-			out.WriteRune(r)
-		case r < 0x100:
-			fmt.Fprintf(&out, `\x%02x`, r)
-		case r < 0x10000:
-			fmt.Fprintf(&out, `\u%04x`, r)
-		default:
-			fmt.Fprintf(&out, `\U%08x`, r)
-		}
-	}
-	out.WriteByte(quote)
-	return out.String()
 }

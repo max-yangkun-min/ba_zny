@@ -8,11 +8,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"time"
 	"unicode/utf8"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/blade-hq/blade-agent/ba/internal/pycompat"
 )
 
 const (
@@ -205,8 +205,8 @@ func writeExtraInfo(w http.ResponseWriter, info *sessions.ExtraInfo, sessionID a
 	if info != nil {
 		payload.SessionID = info.SessionID
 		payload.Extra = json.RawMessage(info.Extra)
-		payload.CreatedAt = pythonTime(info.CreatedAt)
-		payload.UpdatedAt = pythonTime(info.UpdatedAt)
+		payload.CreatedAt = pycompat.ISOFormat(info.CreatedAt)
+		payload.UpdatedAt = pycompat.ISOFormat(info.UpdatedAt)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	encoder := json.NewEncoder(w)
@@ -222,16 +222,6 @@ type extraInfoResponse struct {
 	Extra     any    `json:"extra"`
 	CreatedAt string `json:"created_at,omitempty"`
 	UpdatedAt string `json:"updated_at,omitempty"`
-}
-
-func pythonTime(t time.Time) string {
-	// datetime.isoformat() uses timespec="auto": it omits the fractional
-	// component when microseconds are zero and otherwise emits six digits.
-	format := "2006-01-02T15:04:05-07:00"
-	if t.Nanosecond()/1000 != 0 {
-		format = "2006-01-02T15:04:05.000000-07:00"
-	}
-	return t.Format(format)
 }
 
 func writeJSONError(w http.ResponseWriter, status int, detail string) {

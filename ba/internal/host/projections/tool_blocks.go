@@ -8,14 +8,16 @@ package projections
 import (
 	"crypto/rand"
 	"encoding/hex"
+
+	"github.com/blade-hq/blade-agent/ba/internal/pycompat"
 )
 
 func extractBridgeEntry(entry map[string]any) (toolCallID, deliveryID string, bridge map[string]any) {
 	if entry == nil {
 		return "", "", nil
 	}
-	toolCallID = stringOrEmpty(entry["tool_call_id"])
-	deliveryID = stringOrEmpty(entry["delivery_id"])
+	toolCallID = pycompat.StrOrEmpty(entry["tool_call_id"])
+	deliveryID = pycompat.StrOrEmpty(entry["delivery_id"])
 	if value, ok := entry["bridge"].(map[string]any); ok {
 		bridge = cloneMetaObject(value)
 	}
@@ -110,16 +112,16 @@ func ApplyHistoryToolBridgeEntry(projections []TurnProjection, entry map[string]
 	if data == nil {
 		data = map[string]any{}
 	}
-	loopID := stringOrEmpty(entry["loop_name"])
+	loopID := pycompat.StrOrEmpty(entry["loop_name"])
 	if loopID == "" {
 		loopID = "root"
 	}
-	toolCallID := stringOrEmpty(data["tool_call_id"])
+	toolCallID := pycompat.StrOrEmpty(data["tool_call_id"])
 	bridge, bridgeOK := data["bridge"].(map[string]any)
 	if toolCallID == "" || !bridgeOK {
 		return
 	}
-	deliveryID := stringOrEmpty(entry["id"])
+	deliveryID := pycompat.StrOrEmpty(entry["id"])
 	projection := FindHistoryProjectionForToolCall(projections, loopID, toolCallID)
 	if projection == nil {
 		return
@@ -135,7 +137,7 @@ func extractUIEntry(entry map[string]any) (toolCallID string, ui map[string]any,
 	if data == nil {
 		return "", nil, false
 	}
-	toolCallID = stringOrEmpty(data["tool_call_id"])
+	toolCallID = pycompat.StrOrEmpty(data["tool_call_id"])
 	ui, isObject = data["ui"].(map[string]any)
 	if !isObject {
 		return toolCallID, nil, false
@@ -181,7 +183,7 @@ func ApplyHistoryToolUIEntry(projections *[]TurnProjection, entry map[string]any
 		// JSON null so clients can safely treat the block as a descriptor.
 		ui = map[string]any{}
 	}
-	loopID := stringOrEmpty(entry["loop_name"])
+	loopID := pycompat.StrOrEmpty(entry["loop_name"])
 	if loopID == "" {
 		loopID = "root"
 	}
@@ -191,7 +193,7 @@ func ApplyHistoryToolUIEntry(projections *[]TurnProjection, entry map[string]any
 			return
 		}
 	}
-	entryID := stringOrEmpty(entry["id"])
+	entryID := pycompat.StrOrEmpty(entry["id"])
 	if entryID == "" {
 		entryID = "tool_ui:" + randomSuffix()
 	}

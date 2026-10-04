@@ -1,0 +1,54 @@
+{
+  "numbers": [
+    {"raw": "0", "str": "0", "json": "0", "truthy": false},
+    {"raw": "-0", "str": "0", "json": "0", "truthy": false},
+    {"raw": "-0.0", "str": "-0.0", "json": "-0.0", "truthy": false},
+    {"raw": "1.0", "str": "1.0", "json": "1.0", "truthy": true},
+    {"raw": "1.50", "str": "1.5", "json": "1.5", "truthy": true},
+    {"raw": "1E5", "str": "100000.0", "json": "100000.0", "truthy": true},
+    {"raw": "1e15", "str": "1000000000000000.0", "json": "1000000000000000.0", "truthy": true},
+    {"raw": "1e16", "str": "1e+16", "json": "1e+16", "truthy": true},
+    {"raw": "1234567.5", "str": "1234567.5", "json": "1234567.5", "truthy": true},
+    {"raw": "1e-05", "str": "1e-05", "json": "1e-05", "truthy": true},
+    {"raw": "0.0001", "str": "0.0001", "json": "0.0001", "truthy": true},
+    {"raw": "1e400", "str": "inf", "json": "Infinity", "truthy": true},
+    {"raw": "-1e400", "str": "-inf", "json": "-Infinity", "truthy": true},
+    {"raw": "1e-400", "str": "0.0", "json": "0.0", "truthy": false},
+    {"raw": "123456789012345678901234567890", "str": "123456789012345678901234567890", "json": "123456789012345678901234567890", "truthy": true},
+    {"raw": "NaN", "str": "nan", "json": "NaN", "truthy": true},
+    {"raw": "Infinity", "str": "inf", "json": "Infinity", "truthy": true},
+    {"raw": "-Infinity", "str": "-inf", "json": "-Infinity", "truthy": true}
+  ],
+  "strings": [
+    {"value": "", "repr": "''", "json": "\"\""},
+    {"value": "it's", "repr": "\"it's\"", "json": "\"it's\""},
+    {"value": "a\"b", "repr": "'a\"b'", "json": "\"a\\\"b\""},
+    {"value": "it's \"quoted\"", "repr": "'it\\'s \"quoted\"'", "json": "\"it's \\\"quoted\\\"\""},
+    {"value": "\u0000\b\f\n\r\t\u001b\u007f", "repr": "'\\x00\\x08\\x0c\\n\\r\\t\\x1b\\x7f'", "json": "\"\\u0000\\b\\f\\n\\r\\t\\u001b\u007f\""},
+    {"value": "\u001b[31mERR\u001b[0m", "repr": "'\\x1b[31mERR\\x1b[0m'", "json": "\"\\u001b[31mERR\\u001b[0m\""},
+    {"value": "\u00a0", "repr": "'\\xa0'", "json": "\"\u00a0\""},
+    {"value": "\u200b", "repr": "'\\u200b'", "json": "\"\u200b\""},
+    {"value": "\u2028\u2029", "repr": "'\\u2028\\u2029'", "json": "\"\u2028\u2029\""},
+    {"value": "\ud83d\ude00\u4e2d\u6587", "repr": "'\ud83d\ude00\u4e2d\u6587'", "json": "\"\ud83d\ude00\u4e2d\u6587\""},
+    {"value": "<>&", "repr": "'<>&'", "json": "\"<>&\""},
+    {"value": "\\u2028\\u2029", "repr": "'\\\\u2028\\\\u2029'", "json": "\"\\\\u2028\\\\u2029\""},
+    {"value": "\\'", "repr": "\"\\\\'\"", "json": "\"\\\\'\""}
+  ],
+  "times": [
+    {"input": "2026-10-04T12:00:00+00:00", "output": "2026-10-04T12:00:00+00:00"},
+    {"input": "2026-10-04T12:00:00.123456789+00:00", "output": "2026-10-04T12:00:00.123456+00:00"},
+    {"input": "2026-10-04T12:00:00+08:00", "output": "2026-10-04T12:00:00+08:00"},
+    {"input": "2026-10-04T12:00:00.000001+08:00", "output": "2026-10-04T12:00:00.000001+08:00"}
+  ],
+  "values": [
+    {"raw": "null", "str": "None", "repr": "None", "ordered_repr": "None", "json": "null", "omitted_json": "null", "truthy": false},
+    {"raw": "false", "str": "False", "repr": "False", "ordered_repr": "False", "json": "false", "omitted_json": "false", "truthy": false},
+    {"raw": "true", "str": "True", "repr": "True", "ordered_repr": "True", "json": "true", "omitted_json": "true", "truthy": true},
+    {"raw": "\"\"", "str": "", "repr": "''", "ordered_repr": "''", "json": "\"\"", "omitted_json": "\"\"", "truthy": false},
+    {"raw": "[]", "str": "[]", "repr": "[]", "ordered_repr": "[]", "json": "[]", "omitted_json": "[]", "truthy": false},
+    {"raw": "{}", "str": "{}", "repr": "{}", "ordered_repr": "{}", "json": "{}", "omitted_json": "{}", "truthy": false},
+    {"raw": "[1.0, true, null, \"it's\"]", "str": "[1.0, True, None, \"it's\"]", "repr": "[1.0, True, None, \"it's\"]", "ordered_repr": "[1.0, True, None, \"it's\"]", "json": "[1.0, true, null, \"it's\"]", "omitted_json": "[1.0, true, null, \"it's\"]", "truthy": true},
+    {"raw": "{\"z\": 1E5, \"a\": {\"b\": \"\\u2028\", \"a\": -0}}", "str": "{'a': {'a': 0, 'b': '\\u2028'}, 'z': 100000.0}", "repr": "{'a': {'a': 0, 'b': '\\u2028'}, 'z': 100000.0}", "ordered_repr": "{'z': 100000.0, 'a': {'b': '\\u2028', 'a': 0}}", "json": "{\"z\": 100000.0, \"a\": {\"b\": \"\u2028\", \"a\": 0}}", "omitted_json": "{\"z\": 100000.0, \"a\": {\"b\": \"\u2028\", \"a\": 0}}", "truthy": true},
+    {"raw": "{\"tool_call_id\":\"call\",\"answer\":{\"tool_call_id\":\"nested\",\"value\":1.50}}", "str": "{'answer': {'tool_call_id': 'nested', 'value': 1.5}, 'tool_call_id': 'call'}", "repr": "{'answer': {'tool_call_id': 'nested', 'value': 1.5}, 'tool_call_id': 'call'}", "ordered_repr": "{'tool_call_id': 'call', 'answer': {'tool_call_id': 'nested', 'value': 1.5}}", "json": "{\"tool_call_id\": \"call\", \"answer\": {\"tool_call_id\": \"nested\", \"value\": 1.5}}", "omitted_json": "{\"answer\": {\"tool_call_id\": \"nested\", \"value\": 1.5}}", "truthy": true}
+  ]
+}

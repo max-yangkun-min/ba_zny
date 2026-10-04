@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/blade-hq/blade-agent/ba/internal/pycompat"
 )
 
 // PendingChildPauseMap intentionally matches the Python dictionary shape so
@@ -552,10 +554,7 @@ func encodePauseJSON(value any) (string, error) {
 			if i > 0 {
 				out.WriteString(", ")
 			}
-			keyJSON, err := pauseJSONString(key)
-			if err != nil {
-				return "", err
-			}
+			keyJSON := string(pycompat.JSONString(key))
 			valueJSON, err := encodePauseJSON(x[key])
 			if err != nil {
 				return "", err
@@ -599,7 +598,7 @@ func encodePauseJSON(value any) (string, error) {
 		return "", err
 	}
 	if text, ok := decoded.(string); ok {
-		return pauseJSONString(text)
+		return string(pycompat.JSONString(text)), nil
 	}
 	var encoded bytes.Buffer
 	encoder := json.NewEncoder(&encoded)
@@ -608,16 +607,6 @@ func encodePauseJSON(value any) (string, error) {
 		return "", err
 	}
 	return strings.TrimSuffix(encoded.String(), "\n"), nil
-}
-
-func pauseJSONString(value string) (string, error) {
-	var out bytes.Buffer
-	encoder := json.NewEncoder(&out)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(value); err != nil {
-		return "", err
-	}
-	return strings.TrimSuffix(out.String(), "\n"), nil
 }
 
 func pauseJSONKeys(value map[string]any) []string {

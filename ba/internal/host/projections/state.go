@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"time"
+
+	"github.com/blade-hq/blade-agent/ba/internal/pycompat"
 )
 
 var PauseToolNames = map[string]struct{}{"AskUserQuestion": {}, "ExitPlanMode": {}}
@@ -84,17 +86,11 @@ func (s *TurnState) Snapshot(sequence int, status TurnStatus, finishedAt time.Ti
 	}
 	// The real provider-request start wins when a payload supplied one; the
 	// loop:turn timestamp is only the legacy fallback.
-	started := s.StartedAt.Truncate(time.Microsecond).Format("2006-01-02T15:04:05.000000")
-	if s.StartedAtHasZone {
-		started = s.StartedAt.Truncate(time.Microsecond).Format("2006-01-02T15:04:05.000000-07:00")
+	started := pycompat.ISOFormat(s.StartedAt)
+	if !s.StartedAtHasZone {
+		started = started[:len(started)-6]
 	}
-	if s.StartedAt.Truncate(time.Microsecond).Nanosecond() == 0 {
-		if s.StartedAtHasZone {
-			started = s.StartedAt.Format("2006-01-02T15:04:05-07:00")
-		} else {
-			started = s.StartedAt.Format("2006-01-02T15:04:05")
-		}
-	}
+
 	if s.ModelStartedAt != nil && *s.ModelStartedAt != "" {
 		started = *s.ModelStartedAt
 	}
@@ -146,34 +142,15 @@ func ToolStatusFromResult(result any) ToolCallStatus {
 	if json.Unmarshal([]byte(text), &parsed) != nil {
 		return ToolDone
 	}
-	if truthy(parsed["error"]) {
+	if pycompat.Truthy(parsed["error"]) {
 		return ToolError
 	}
 	if nested, ok := parsed["result"].(map[string]any); ok {
-		if truthy(nested["error"]) {
+		if pycompat.Truthy(nested["error"]) {
 			return ToolError
 		}
 	}
 	return ToolDone
-}
-
-func truthy(v any) bool {
-	switch x := v.(type) {
-	case nil:
-		return false
-	case bool:
-		return x
-	case string:
-		return x != ""
-	case float64:
-		return x != 0
-	case []any:
-		return len(x) != 0
-	case map[string]any:
-		return len(x) != 0
-	default:
-		return true
-	}
 }
 
 func extractText(v any) string {

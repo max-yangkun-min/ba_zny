@@ -7,13 +7,14 @@ package projections
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"math"
 	"reflect"
 	"strconv"
 	"strings"
+
+	"github.com/blade-hq/blade-agent/ba/internal/pycompat"
 )
 
 // ProjectionFromAssistantMessageOptions describes the persisted assistant
@@ -229,7 +230,7 @@ func ProjectionFromAssistantMessage(options ProjectionFromAssistantMessageOption
 		blocks = blocksBuilder(message)
 	}
 	toolCalls := make([]ToolCallProjection, 0)
-	if !truthyValue(message["_error"]) {
+	if !pycompat.Truthy(message["_error"]) {
 		displayNames := persistedToolDisplayNamesForMessage(message)
 		for _, raw := range mapSlice(message["tool_calls"]) {
 			function := mapValue(raw["function"])
@@ -249,7 +250,7 @@ func ProjectionFromAssistantMessage(options ProjectionFromAssistantMessageOption
 			})
 		}
 	}
-	if truthyValue(message["_error"]) {
+	if pycompat.Truthy(message["_error"]) {
 		// A failed LLM response may contain a half-written canonical tool call;
 		// the stream path drops that call as well.
 		filtered := blocks[:0]
@@ -261,9 +262,9 @@ func ProjectionFromAssistantMessage(options ProjectionFromAssistantMessageOption
 		blocks = filtered
 	}
 	status := StatusCompleted
-	if truthyValue(message["_interrupted"]) {
+	if pycompat.Truthy(message["_interrupted"]) {
 		status = StatusInterrupted
-	} else if truthyValue(message["_error"]) {
+	} else if pycompat.Truthy(message["_error"]) {
 		status = StatusFailed
 	}
 	var errorMessage *string
@@ -336,7 +337,7 @@ func BlocksFromHistoryMessage(message map[string]any, displayName func(string) s
 		return blocks
 	}
 	blocks := make([]ContentBlock, 0, 1+len(anySlice(message["tool_calls"])))
-	if truthyValue(message["_reasoning"]) {
+	if pycompat.Truthy(message["_reasoning"]) {
 		blocks = append(blocks, ContentBlock{Type: ContentThinking, Content: message["_reasoning"]})
 	}
 	if includeHistoryContent(message["content"]) {
@@ -974,13 +975,9 @@ func (value orderedJSONValue) encodeTo(out *strings.Builder) error {
 		if !ok {
 			return fmt.Errorf("ordered JSON number has type %T", value.scalar)
 		}
-		out.WriteString(pythonJSONNumber(number.String()))
+		out.WriteString(pycompat.NumberJSON(number.String()))
 	case orderedString:
-		encoded, err := pauseJSONString(value.scalar.(string))
-		if err != nil {
-			return err
-		}
-		out.WriteString(encoded)
+		out.Write(pycompat.JSONString(value.scalar.(string)))
 	case orderedArray:
 		out.WriteByte('[')
 		for index, item := range value.array {
@@ -998,11 +995,7 @@ func (value orderedJSONValue) encodeTo(out *strings.Builder) error {
 			if index > 0 {
 				out.WriteString(", ")
 			}
-			key, err := pauseJSONString(field.key)
-			if err != nil {
-				return err
-			}
-			out.WriteString(key)
+			out.Write(pycompat.JSONString(field.key))
 			out.WriteString(": ")
 			if err := field.value.encodeTo(out); err != nil {
 				return err
@@ -1013,33 +1006,6 @@ func (value orderedJSONValue) encodeTo(out *strings.Builder) error {
 		return fmt.Errorf("unknown ordered JSON kind %d", value.kind)
 	}
 	return nil
-}
-
-func pythonJSONNumber(token string) string {
-	if !strings.ContainsAny(token, ".eE") {
-		if token == "-0" {
-			return "0"
-		}
-		return token
-	}
-	parsed, err := strconv.ParseFloat(token, 64)
-	// ParseFloat reports ErrRange for valid exponents outside float64. Python's
-	// json.loads accepts those values and json.dumps renders them as Infinity
-	// (or the rounded finite underflow), so preserve the parsed result for that
-	// specific error instead of falling back to the original token.
-	if err != nil && !errors.Is(err, strconv.ErrRange) {
-		return token
-	}
-	if math.IsNaN(parsed) {
-		return "NaN"
-	}
-	if math.IsInf(parsed, 1) {
-		return "Infinity"
-	}
-	if math.IsInf(parsed, -1) {
-		return "-Infinity"
-	}
-	return formatPythonFloat(parsed)
 }
 
 func optionalStringValue(value any) *string {
@@ -1255,33 +1221,6 @@ func asString(value any) string {
 		return text
 	}
 	return fmt.Sprint(value)
-}
-
-func truthyValue(value any) bool {
-	switch typed := value.(type) {
-	case nil:
-		return false
-	case bool:
-		return typed
-	case string:
-		return typed != ""
-	case json.Number:
-		n, err := typed.Float64()
-		return err == nil && n != 0
-	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
-		n, ok := numberFloat(value)
-		return ok && n != 0
-	case []any:
-		return len(typed) > 0
-	case map[string]any:
-		return len(typed) > 0
-	default:
-		items := anySlice(value)
-		if items != nil {
-			return len(items) > 0
-		}
-		return true
-	}
 }
 
 func lastComponent(value, separator string) string {

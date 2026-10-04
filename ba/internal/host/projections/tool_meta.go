@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/blade-hq/blade-agent/ba/internal/pycompat"
 )
 
 // nonFiniteJSONNumber is used only while handling Python's permissive JSON
@@ -509,13 +511,13 @@ func writePythonJSON(out *bytes.Buffer, value any, order map[uintptr][]string, s
 		}
 		return nil
 	case json.Number:
-		out.WriteString(formatJSONNumber(x.String()))
+		out.WriteString(pycompat.NumberJSON(x.String()))
 		return nil
 	case float64:
-		out.WriteString(formatPythonFloatOrNonFinite(x))
+		out.WriteString(pycompat.FloatJSON(x))
 		return nil
 	case float32:
-		out.WriteString(formatPythonFloatOrNonFinite(float64(x)))
+		out.WriteString(pycompat.FloatJSON(float64(x)))
 		return nil
 	case int:
 		out.WriteString(strconv.Itoa(x))
@@ -684,43 +686,9 @@ func encodeJSONString(value string) ([]byte, error) {
 	// Most strings have no private preservation markers. Keep the ordinary
 	// encoder on this fast path; it also handles U+2028/U+2029 normalization.
 	if !containsGenericSurrogateMarker(value) {
-		return encodeJSONStringBase(value)
+		return pycompat.JSONString(value), nil
 	}
 	return encodeJSONStringWithGenericMarkers(value)
-}
-
-func encodeJSONStringBase(value string) ([]byte, error) {
-	var encoded bytes.Buffer
-	encoder := json.NewEncoder(&encoded)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(value); err != nil {
-		return nil, err
-	}
-	// encoding/json keeps escaping U+2028/U+2029 even when HTML escaping is
-	// disabled.  Python's json.dumps(..., ensure_ascii=False), which is the
-	// wire format this package mirrors, emits those runes literally.  Replace
-	// only an actual JSON unicode escape (not the `\\u2028` text represented by
-	// two backslashes) so strings containing a literal escape sequence remain
-	// unchanged.
-	raw := bytes.TrimSuffix(encoded.Bytes(), []byte{'\n'})
-	var result bytes.Buffer
-	for i := 0; i < len(raw); {
-		if i+6 <= len(raw) && raw[i] == '\\' && raw[i+1] == 'u' {
-			code := string(raw[i+2 : i+6])
-			if (code == "2028" || code == "2029") && isJSONEscapeUnescaped(raw, i) {
-				if code == "2028" {
-					result.WriteRune('\u2028')
-				} else {
-					result.WriteRune('\u2029')
-				}
-				i += 6
-				continue
-			}
-		}
-		result.WriteByte(raw[i])
-		i++
-	}
-	return result.Bytes(), nil
 }
 
 func containsGenericSurrogateMarker(value string) bool {
@@ -760,10 +728,7 @@ func encodeJSONStringWithGenericMarkers(value string) ([]byte, error) {
 		if markerStart < 0 {
 			markerStart = len(value)
 		}
-		segment, err := encodeJSONStringBase(value[offset:markerStart])
-		if err != nil {
-			return nil, err
-		}
+		segment := pycompat.JSONString(value[offset:markerStart])
 		if len(segment) < 2 {
 			return nil, fmt.Errorf("invalid encoded JSON string")
 		}
@@ -777,47 +742,6 @@ func encodeJSONStringWithGenericMarkers(value string) ([]byte, error) {
 	}
 	out.WriteByte('"')
 	return out.Bytes(), nil
-}
-
-func isJSONEscapeUnescaped(raw []byte, slash int) bool {
-	backslashes := 0
-	for i := slash - 1; i >= 0 && raw[i] == '\\'; i-- {
-		backslashes++
-	}
-	return backslashes%2 == 0
-}
-
-func formatJSONNumber(raw string) string {
-	if raw == "NaN" || raw == "Infinity" || raw == "-Infinity" {
-		return raw
-	}
-	if strings.ContainsAny(raw, ".eE") {
-		f, err := strconv.ParseFloat(raw, 64)
-		if err != nil && math.IsInf(f, 0) {
-			if strings.HasPrefix(raw, "-") {
-				return "-Infinity"
-			}
-			return "Infinity"
-		}
-		return formatPythonFloatOrNonFinite(f)
-	}
-	if integer, ok := new(big.Int).SetString(raw, 10); ok {
-		return integer.String()
-	}
-	return raw
-}
-
-func formatPythonFloatOrNonFinite(value float64) string {
-	if math.IsNaN(value) {
-		return "NaN"
-	}
-	if math.IsInf(value, 1) {
-		return "Infinity"
-	}
-	if math.IsInf(value, -1) {
-		return "-Infinity"
-	}
-	return formatPythonFloat(value)
 }
 
 func normalizeNonFiniteJSON(data []byte, markers nonFiniteMarkers) []byte {
@@ -905,146 +829,6 @@ func trimmedStringValue(value any) (trimmedString, bool) {
 	default:
 		return trimmedString{}, false
 	}
-}
-
-// stringOrEmpty mirrors the Python projection code's `str(value or "")`.
-// History records are normally decoded from JSON and therefore contain only
-// strings, numbers, booleans, arrays, objects, or null.  Keeping this
-// conversion at the boundary is important: older records occasionally used a
-// numeric id, and a type assertion would silently turn that id into an empty
-// string and break owner matching.
-func stringOrEmpty(value any) string {
-	if !pythonTruthy(value) {
-		return ""
-	}
-	switch x := value.(type) {
-	case string:
-		return x
-	case bool:
-		if x {
-			return "True"
-		}
-		return "False"
-	case json.Number:
-		return pythonNumberString(x.String())
-	case float64:
-		return pythonFloatString(x)
-	case float32:
-		return pythonFloatString(float64(x))
-	case int:
-		return strconv.Itoa(x)
-	case int8:
-		return strconv.FormatInt(int64(x), 10)
-	case int16:
-		return strconv.FormatInt(int64(x), 10)
-	case int32:
-		return strconv.FormatInt(int64(x), 10)
-	case int64:
-		return strconv.FormatInt(x, 10)
-	case uint:
-		return strconv.FormatUint(uint64(x), 10)
-	case uint8:
-		return strconv.FormatUint(uint64(x), 10)
-	case uint16:
-		return strconv.FormatUint(uint64(x), 10)
-	case uint32:
-		return strconv.FormatUint(uint64(x), 10)
-	case uint64:
-		return strconv.FormatUint(x, 10)
-	case fmt.Stringer:
-		return x.String()
-	default:
-		// This path is only a compatibility fallback for callers that construct
-		// history maps directly in Go.  fmt.Sprint is closer to Python's str than
-		// dropping the value, and all JSON-decoded scalar paths above are exact.
-		return fmt.Sprint(value)
-	}
-}
-
-func pythonTruthy(value any) bool {
-	if value == nil {
-		return false
-	}
-	if number, ok := value.(json.Number); ok {
-		return pythonNumberTruthy(number.String())
-	}
-	rv := reflect.ValueOf(value)
-	for rv.Kind() == reflect.Interface || rv.Kind() == reflect.Pointer {
-		if rv.IsNil() {
-			return false
-		}
-		rv = rv.Elem()
-	}
-	switch rv.Kind() {
-	case reflect.Bool:
-		return rv.Bool()
-	case reflect.String, reflect.Array, reflect.Map, reflect.Slice:
-		return rv.Len() > 0
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		return rv.Int() != 0
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		return rv.Uint() != 0
-	case reflect.Float32, reflect.Float64:
-		// Python considers NaN and infinities truthy; only zero is false.
-		return rv.Float() != 0
-	}
-	return true
-}
-
-func pythonNumberTruthy(raw string) bool {
-	if raw == "NaN" || raw == "Infinity" || raw == "+Infinity" || raw == "-Infinity" {
-		return true
-	}
-	f, err := strconv.ParseFloat(raw, 64)
-	if err == nil {
-		return f != 0
-	}
-	// An integer outside float64's range is still non-zero in Python.
-	return strings.TrimLeft(raw, "-+") != "0"
-}
-
-func pythonNumberString(raw string) string {
-	if raw == "NaN" {
-		return "nan"
-	}
-	if raw == "Infinity" || raw == "+Infinity" {
-		return "inf"
-	}
-	if raw == "-Infinity" {
-		return "-inf"
-	}
-	if strings.ContainsAny(raw, ".eE") {
-		f, err := strconv.ParseFloat(raw, 64)
-		if err != nil && !math.IsInf(f, 0) {
-			// Underflow is represented by Python as signed zero; preserve that
-			// result rather than exposing ParseFloat's range error.
-			if f == 0 {
-				if strings.HasPrefix(strings.TrimSpace(raw), "-") {
-					return "-0.0"
-				}
-				return "0.0"
-			}
-			return raw
-		}
-		return formatPythonFloatOrNonFinite(f)
-	}
-	if integer, ok := new(big.Int).SetString(raw, 10); ok {
-		return integer.String()
-	}
-	return raw
-}
-
-func pythonFloatString(value float64) string {
-	if math.IsNaN(value) {
-		return "nan"
-	}
-	if math.IsInf(value, 1) {
-		return "inf"
-	}
-	if math.IsInf(value, -1) {
-		return "-inf"
-	}
-	return formatPythonFloat(value)
 }
 
 func cloneMetaObject(value map[string]any) map[string]any {

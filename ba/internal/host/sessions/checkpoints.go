@@ -4,14 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"math"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/blade-hq/blade-agent/ba/internal/pycompat"
 )
 
 // CheckpointGranularity matches the Python history API.
@@ -142,7 +142,7 @@ func checkpointPreview(e Entry, msg map[string]any) string {
 			if call, ok := raw.(map[string]any); ok {
 				if fn, ok := call["function"].(map[string]any); ok {
 					if rawName, exists := fn["name"]; exists {
-						n := checkpointTextValue(rawName)
+						n := pycompat.Str(rawName)
 						if n != "" {
 							names = append(names, n)
 						}
@@ -285,7 +285,7 @@ func extractMessageText(v any) string {
 			if m, ok := p.(map[string]any); ok && m["type"] == "text" {
 				text, present := m["text"]
 				if present {
-					b.WriteString(checkpointTextValue(text))
+					b.WriteString(pycompat.Str(text))
 				} else {
 					// Python's part.get("text", "") uses an empty string when
 					// the field is absent, but renders an explicit null as
@@ -297,69 +297,9 @@ func extractMessageText(v any) string {
 		}
 		return b.String()
 	}
-	return checkpointTextValue(v)
+	return pycompat.Str(v)
 }
 
-// checkpointTextValue mirrors Python's str() for the scalar values that can
-// occur in a message content part.  History is intentionally schema-free, so
-// accepting a non-string “text“ value here is important: Python renders it
-// into the checkpoint preview instead of silently dropping the part.
-func checkpointTextValue(v any) string {
-	switch value := v.(type) {
-	case nil:
-		return "None"
-	case string:
-		return value
-	case bool:
-		if value {
-			return "True"
-		}
-		return "False"
-	case json.Number:
-		raw := value.String()
-		if !strings.ContainsAny(raw, ".eE") {
-			return raw
-		}
-		if parsed, err := strconv.ParseFloat(raw, 64); err == nil {
-			return pythonFloatString(parsed)
-		}
-		return raw
-	case float64:
-		return pythonFloatString(value)
-	case float32:
-		return pythonFloatString(float64(value))
-	default:
-		// Objects/lists are not valid ordinary message text. JSON is a
-		// stable, lossless fallback for newer malformed payloads; scalar
-		// values above use Python spellings where JSON differs (bool/null).
-		b, err := json.Marshal(v)
-		if err == nil {
-			return string(b)
-		}
-		return ""
-	}
-}
-
-func pythonFloatString(value float64) string {
-	if math.IsNaN(value) {
-		return "nan"
-	}
-	if math.IsInf(value, 1) {
-		return "inf"
-	}
-	if math.IsInf(value, -1) {
-		return "-inf"
-	}
-	if value == 0 && math.Signbit(value) {
-		return "-0.0"
-	}
-	// Python keeps a trailing .0 for integral floats below the point at
-	// which repr switches to exponential notation.
-	if value == math.Trunc(value) && math.Abs(value) < 1e16 {
-		return strconv.FormatFloat(value, 'f', 1, 64)
-	}
-	return strconv.FormatFloat(value, 'g', -1, 64)
-}
 func messageContent(msg map[string]any) string {
 	v, ok := msg["content"]
 	if !ok {

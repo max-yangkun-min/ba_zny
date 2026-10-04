@@ -1,12 +1,11 @@
 package loop
 
 import (
-	"bytes"
 	"encoding/json"
-	"fmt"
 	"strings"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/blade-hq/blade-agent/ba/internal/pycompat"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
 )
 
@@ -198,7 +197,7 @@ func entriesToMessages(entries []sessions.Entry, includeNonRoot bool, deprecated
 					message["content"] = runtime
 				}
 			}
-			if message["role"] == "assistant" && truthy(message["_error"]) && strings.TrimSpace(contentText(message["content"])) == "" {
+			if message["role"] == "assistant" && pycompat.Truthy(message["_error"]) && strings.TrimSpace(contentText(message["content"])) == "" {
 				continue
 			}
 			if entry.Kind == "context" {
@@ -228,7 +227,7 @@ func entriesToMessages(entries []sessions.Entry, includeNonRoot bool, deprecated
 		if entry.Kind == "tool_result" {
 			if parts, ok := payload["content"].([]any); ok {
 				content = parts
-			} else if truthy(payload["content"]) {
+			} else if pycompat.Truthy(payload["content"]) {
 				content = toolResultText(entry.Extra["data"], payload["content"])
 			} else {
 				content = ""
@@ -265,202 +264,30 @@ func entriesToMessages(entries []sessions.Entry, includeNonRoot bool, deprecated
 func toolResultText(raw json.RawMessage, fallback any) string {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) != nil {
-		return pythonString(fallback)
+		return pycompat.Str(fallback)
 	}
-	decoder := json.NewDecoder(bytes.NewReader(fields["content"]))
-	decoder.UseNumber()
-	token, err := decoder.Token()
+	var content string
+	if rawContent := fields["content"]; len(rawContent) > 0 && rawContent[0] == '"' {
+		if json.Unmarshal(rawContent, &content) == nil {
+			return content
+		}
+	}
+	result, err := pycompat.ReprOrdered(fields["content"])
 	if err != nil {
-		return pythonString(fallback)
-	}
-	if value, ok := token.(string); ok {
-		return value
-	}
-	result, err := pythonReprJSON(decoder, token)
-	if err != nil {
-		return pythonString(fallback)
+		return pycompat.Str(fallback)
 	}
 	return result
-}
-
-func pythonReprJSON(decoder *json.Decoder, token json.Token) (string, error) {
-	if delim, ok := token.(json.Delim); ok {
-		switch delim {
-		case '{':
-			parts := []string{}
-			for decoder.More() {
-				key, err := decoder.Token()
-				if err != nil {
-					return "", err
-				}
-				valueToken, err := decoder.Token()
-				if err != nil {
-					return "", err
-				}
-				value, err := pythonReprJSON(decoder, valueToken)
-				if err != nil {
-					return "", err
-				}
-				parts = append(parts, pythonQuote(key.(string))+": "+value)
-			}
-			_, err := decoder.Token()
-			return "{" + strings.Join(parts, ", ") + "}", err
-		case '[':
-			parts := []string{}
-			for decoder.More() {
-				token, err := decoder.Token()
-				if err != nil {
-					return "", err
-				}
-				value, err := pythonReprJSON(decoder, token)
-				if err != nil {
-					return "", err
-				}
-				parts = append(parts, value)
-			}
-			_, err := decoder.Token()
-			return "[" + strings.Join(parts, ", ") + "]", err
-		}
-	}
-	switch value := token.(type) {
-	case string:
-		return pythonQuote(value), nil
-	case json.Number:
-		return value.String(), nil
-	case bool:
-		if value {
-			return "True", nil
-		}
-		return "False", nil
-	default:
-		return "None", nil
-	}
-}
-
-func pythonQuote(value string) string {
-	quote := "'"
-	if strings.Contains(value, "'") && !strings.Contains(value, `"`) {
-		quote = `"`
-	}
-	escaped := strings.NewReplacer("\\", "\\\\", "\n", "\\n", "\r", "\\r", "\t", "\\t", quote, "\\"+quote).Replace(value)
-	return quote + escaped + quote
 }
 
 // Python json.dumps keeps the insertion order from the persisted data object
 // and uses a space after each comma and colon. Preserve both in fallback
 // answers, which reach the model as a string rather than a JSON object.
 func orderedAnswerContent(raw json.RawMessage) string {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	token, err := decoder.Token()
-	if err != nil {
-		return "{}"
-	}
-	result, err := pythonJSON(decoder, token, true)
+	result, err := pycompat.DumpsOrdered(raw, "tool_call_id")
 	if err != nil {
 		return "{}"
 	}
 	return result
-}
-
-func pythonJSON(decoder *json.Decoder, token json.Token, top bool) (string, error) {
-	if delim, ok := token.(json.Delim); ok {
-		switch delim {
-		case '{':
-			parts := []string{}
-			for decoder.More() {
-				keyToken, err := decoder.Token()
-				if err != nil {
-					return "", err
-				}
-				key := keyToken.(string)
-				valueToken, err := decoder.Token()
-				if err != nil {
-					return "", err
-				}
-				value, err := pythonJSON(decoder, valueToken, false)
-				if err != nil {
-					return "", err
-				}
-				if !top || key != "tool_call_id" {
-					parts = append(parts, jsonString(key)+": "+value)
-				}
-			}
-			_, err := decoder.Token()
-			return "{" + strings.Join(parts, ", ") + "}", err
-		case '[':
-			parts := []string{}
-			for decoder.More() {
-				item, err := decoder.Token()
-				if err != nil {
-					return "", err
-				}
-				value, err := pythonJSON(decoder, item, false)
-				if err != nil {
-					return "", err
-				}
-				parts = append(parts, value)
-			}
-			_, err := decoder.Token()
-			return "[" + strings.Join(parts, ", ") + "]", err
-		}
-	}
-	switch value := token.(type) {
-	case string:
-		return jsonString(value), nil
-	case json.Number:
-		return value.String(), nil
-	case bool:
-		if value {
-			return "true", nil
-		}
-		return "false", nil
-	default:
-		return "null", nil
-	}
-}
-
-func jsonString(value string) string {
-	var buffer bytes.Buffer
-	encoder := json.NewEncoder(&buffer)
-	encoder.SetEscapeHTML(false)
-	_ = encoder.Encode(value)
-	return strings.TrimSuffix(buffer.String(), "\n")
-}
-
-func truthy(value any) bool {
-	switch v := value.(type) {
-	case nil:
-		return false
-	case bool:
-		return v
-	case string:
-		return v != ""
-	case float64:
-		return v != 0
-	case []any:
-		return len(v) > 0
-	case map[string]any:
-		return len(v) > 0
-	default:
-		return true
-	}
-}
-
-func pythonString(value any) string {
-	switch v := value.(type) {
-	case string:
-		return v
-	case bool:
-		if v {
-			return "True"
-		}
-		return "False"
-	case nil:
-		return "None"
-	default:
-		return fmt.Sprint(v)
-	}
 }
 
 func contentText(content any) string {
@@ -472,12 +299,12 @@ func contentText(content any) string {
 		for _, value := range parts {
 			part, _ := value.(map[string]any)
 			if part["type"] == "text" {
-				result.WriteString(pythonString(part["text"]))
+				result.WriteString(pycompat.Str(part["text"]))
 			}
 		}
 		return result.String()
 	}
-	return pythonString(content)
+	return pycompat.Str(content)
 }
 
 func prefixDeprecated(content any) any {
@@ -507,7 +334,7 @@ func prefixDeprecated(content any) any {
 		}
 		return result
 	}
-	return deprecatedPrefix + pythonString(content)
+	return deprecatedPrefix + pycompat.Str(content)
 }
 
 func annotateImageParts(message map[string]any) {
@@ -532,7 +359,7 @@ func repairToolSequences(messages []any) []any {
 	result := make([]any, 0, len(messages))
 	for i := 0; i < len(messages); i++ {
 		message := messages[i].(map[string]any)
-		if message["role"] == "assistant" && truthy(message["tool_calls"]) {
+		if message["role"] == "assistant" && pycompat.Truthy(message["tool_calls"]) {
 			result = append(result, message)
 			var ids []string
 			switch calls := message["tool_calls"].(type) {

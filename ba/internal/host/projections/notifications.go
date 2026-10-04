@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/blade-hq/blade-agent/ba/internal/pycompat"
 )
 
 // backgroundTaskStatus follows the SDK/Python projection contract.
@@ -223,7 +225,7 @@ func agentOK(payload map[string]any) bool {
 	if !exists {
 		return true
 	}
-	return truthyValue(value)
+	return pycompat.Truthy(value)
 }
 
 func notificationString(value any) string {

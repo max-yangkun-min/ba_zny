@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/blade-hq/blade-agent/ba/internal/pycompat"
 )
 
 func TestEmptyProjectionUsesPythonDefaultsAndNulls(t *testing.T) {
@@ -176,7 +178,7 @@ func TestContentDefaultAndConstructedOpenFloatUsePythonForms(t *testing.T) {
 	if err != nil || !strings.Contains(string(b), `"ratio":1.0`) || !strings.Contains(string(b), `"usage":null`) {
 		t.Fatalf("concrete open fields: %s (%v)", b, err)
 	}
-	if got := formatPythonFloat(1e16); got != "1e+16" {
+	if got := pycompat.FloatJSON(1e16); got != "1e+16" {
 		t.Fatalf("large float=%s", got)
 	}
 }

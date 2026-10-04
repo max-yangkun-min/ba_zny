@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/blade-hq/blade-agent/ba/internal/pycompat"
+
 	_ "modernc.org/sqlite"
 )
 
@@ -251,7 +253,7 @@ func TestPythonNumberStringMatchesFloatSpelling(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.input, func(t *testing.T) {
-			got := pythonNumberString(json.Number(test.input))
+			got := pycompat.NumberStr(test.input)
 			if got != test.want {
 				t.Fatalf("pythonNumberString(%q)=%q want %q", test.input, got, test.want)
 			}
