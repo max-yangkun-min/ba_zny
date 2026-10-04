@@ -144,14 +144,6 @@ def test_session_skill_mcp_tools_route_returns_payload() -> None:
     assert response.json()["tools"] == []
 
 
-def test_legacy_skill_adapter_routes_are_not_public_api() -> None:
-    with _client(_FakeEngine()) as client:
-        paths = client.get("/openapi.json").json()["paths"]
-
-    assert "/api/sessions/{session_id}/skills:run-tool" not in paths
-    assert "/api/sessions/{session_id}/skills:mcp-tools" not in paths
-
-
 def test_session_skill_route_rejects_other_user() -> None:
     with _client(_FakeEngine(owner="user-2")) as client:
         response = client.post("/api/sessions/s1/hub/skills:use", json={"skill": "demo"})

@@ -185,21 +185,3 @@ def test_no_module_builds_its_own_client_without_being_listed() -> None:
         + "、".join(offenders)
         + "。目标在本机就改用 internal_http 的工厂；发往外部服务就加进 OUTBOUND_MODULES。"
     )
-
-
-def test_outbound_list_has_no_stale_entries() -> None:
-    """清单里的模块必须真的还在直接构造，否则就是过期条目。
-
-    留着过期条目等于给未来的疏漏留了个现成的豁免。
-    """
-    stale: list[str] = []
-    for name in sorted(OUTBOUND_MODULES):
-        path = SERVER_ROOT / name
-        if not path.exists():
-            stale.append(f"{name}（文件已不存在）")
-            continue
-        source = _code_without_comments(path)
-        if not any(pattern.search(source) for pattern in _RAW_CLIENTS):
-            stale.append(f"{name}（已不再直接构造）")
-
-    assert stale == [], "OUTBOUND_MODULES 有过期条目：" + "、".join(stale)

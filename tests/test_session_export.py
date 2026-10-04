@@ -1085,3 +1085,19 @@ def test_required_snapshot_tree_is_validated_before_streaming(
             require_solution_snapshot=True,
         )
     assert exc_info.value.status_code == 400
+
+
+def test_preview_ignores_malformed_retired_config(tmp_path: Path) -> None:
+    import io
+    import zipfile
+    from fastapi import UploadFile
+    from blade_agent.server.routes._session_import_export import preview_session_import
+
+    for path in ("session/.agent/scenario/config.json", "session/workspace/.agent/scenario/config.json"):
+        content = io.BytesIO()
+        with zipfile.ZipFile(content, "w") as archive:
+            archive.writestr("session/session_metadata.json", '{"intent":"old archive"}')
+            archive.writestr(path, "not valid JSON")
+        content.seek(0)
+        result = preview_session_import(UploadFile(filename="legacy.zip", file=content))
+        assert result["scenario"] is None

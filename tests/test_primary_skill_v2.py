@@ -186,24 +186,3 @@ def test_create_session_without_primary_skill_leaves_snapshot_null(tmp_path: Pat
     detail = client.get(f"/api/sessions/{session_id}", headers=_auth(user_id)).json()
     assert detail["primary_skill_id"] is None
     assert detail["primary_skill_snapshot"] is None
-
-
-def test_retired_resync_is_unavailable_and_does_not_mutate_primary_skill_id(tmp_path: Path) -> None:
-    client, user_id = _bootstrap(tmp_path)
-    session_id = client.post(
-        "/api/sessions",
-        headers=_auth(user_id),
-        json={"intent": "start", "primary_skill_id": "demo/skill"},
-    ).json()["session_id"]
-
-    before = client.get(f"/api/sessions/{session_id}", headers=_auth(user_id)).json()[
-        "primary_skill_id"
-    ]
-    resync = client.post(
-        f"/api/sessions/{session_id}/skills:resync", headers=_auth(user_id),
-    )
-    assert resync.status_code == 404, resync.text
-    after = client.get(f"/api/sessions/{session_id}", headers=_auth(user_id)).json()[
-        "primary_skill_id"
-    ]
-    assert before == after == "demo/skill"

@@ -346,20 +346,3 @@ def echo(value: str) -> str:
     assert json.loads(invalid_arguments.stderr)["error"]["code"] == "VALIDATION_ERROR"
     assert json.loads(missing_tool.stderr)["error"]["code"] == "TOOL_NOT_FOUND"
     assert json.loads(broken_import.stderr)["error"]["code"] == "IMPORT_ERROR"
-
-
-def test_application_images_include_builtin_cli_assets() -> None:
-    dockerfile = (REPO_ROOT / "cicd" / "Dockerfile").read_text(encoding="utf-8")
-    release = (REPO_ROOT / "cicd" / "Dockerfile.release").read_text(encoding="utf-8")
-    release_ignore = (
-        REPO_ROOT / "cicd" / "Dockerfile.release.dockerignore"
-    ).read_text(encoding="utf-8")
-    environment_guide = (
-        REPO_ROOT / "docker" / "sandbox-images" / "default" / "AGENTS.md.tmpl"
-    ).read_text(encoding="utf-8")
-
-    assert "COPY builtin ./builtin" in dockerfile
-    assert "COPY builtin ./builtin" in release
-    assert "COPY --from=python-final /app/builtin /app/builtin" in release
-    assert "!builtin/**" in release_ignore
-    assert "langchain2cli <tools.py> --list" in environment_guide

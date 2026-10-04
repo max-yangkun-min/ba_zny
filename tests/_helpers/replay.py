@@ -96,8 +96,6 @@ class _RecordingEventHandler:
         self.events.append(event)
 
 
-
-
 async def run_go_context_turn(engine: Engine, binary: Path, session_id: str, message: Any,
                               output: str, monkeypatch: Any, *,
                               run_input: dict[str, Any] | None = None,
@@ -193,7 +191,6 @@ def go_replay_baseline_binary(tmp_path_factory):
     return binary
 
 
-
 def make_context_engine(root: Path, manager: Any, *, prompt_builder: Any = None) -> Engine:
     """Real retained query services with a local, unused execution provider."""
     from blade_agent.host.execution import LocalExecutionRuntime
@@ -209,25 +206,3 @@ def make_context_engine(root: Path, manager: Any, *, prompt_builder: Any = None)
     if prompt_builder is not None:
         engine._prompt_builder = prompt_builder
     return engine
-
-
-async def run_go_context_test(pattern: str, *, package: str = "./internal/runner/loop") -> None:
-    """Run a migrated Context regression against its real Go implementation."""
-    import asyncio
-    from blade_agent.host.sandbox._docker_helpers import resolve_go_binary
-
-    go = resolve_go_binary()
-    assert go is not None, "Go toolchain is required for Context runner regression tests"
-    process = await asyncio.create_subprocess_exec(
-        str(go), "test", package, "-v", "-run", pattern, "-count=1",
-        cwd=Path(__file__).parents[2] / "ba",
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-    )
-    try:
-        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=120)
-        assert process.returncode == 0, stdout.decode() + stderr.decode()
-        assert "--- PASS:" in stdout.decode(), "Go pattern matched no executed tests: " + pattern
-    finally:
-        if process.returncode is None:
-            process.kill()
-            await process.wait()

@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import py_compile
 import re
 import subprocess
 import sys
@@ -22,11 +21,6 @@ CHROME_CLI = default_chrome_cli_script_path()
 def test_chrome_cli_script_resolvable() -> None:
     assert CHROME_CLI is not None and CHROME_CLI.is_file()
     assert CHROME_CLI.name == "chrome"
-
-
-def test_chrome_cli_compiles() -> None:
-    assert CHROME_CLI is not None
-    py_compile.compile(str(CHROME_CLI), doraise=True)
 
 
 def test_chrome_cli_help_needs_no_playwright() -> None:

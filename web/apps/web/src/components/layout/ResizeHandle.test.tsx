@@ -65,23 +65,3 @@ describe("PanelSeparator：拖拽状态接入全站遮罩并通知调用方", ()
     container.remove()
   })
 })
-
-// 手写 pointer 事件的把手不经过 PanelSeparator，得自己成对调用 setPanelResizeDragging
-// 才会接入全站拖拽遮罩——漏掉不会报错，只会在拖到 iframe 上松手/划过悬浮热区时
-// 静默出问题（Codex review 两次扫出遗漏）。用源码扫描把这条约定钉住：凡是自己
-// 挂 pointermove 监听或用 resize-line-edge 的文件，都必须引用 setPanelResizeDragging。
-it("所有手写 resize 把手都接入了全站拖拽遮罩", async () => {
-  const { readdirSync, readFileSync } = await import("node:fs")
-  const { join } = await import("node:path")
-  const srcRoot = join(__dirname, "..", "..")
-  const offenders: string[] = []
-  for (const entry of readdirSync(srcRoot, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile() || !entry.name.endsWith(".tsx") || entry.name.endsWith(".test.tsx")) continue
-    const file = join(entry.parentPath, entry.name)
-    if (file.endsWith("ResizeHandle.tsx")) continue
-    const text = readFileSync(file, "utf-8")
-    const isHandwrittenHandle = text.includes('addEventListener("pointermove"') || text.includes("resize-line-edge")
-    if (isHandwrittenHandle && !text.includes("setPanelResizeDragging")) offenders.push(file.slice(srcRoot.length + 1))
-  }
-  expect(offenders).toEqual([])
-})

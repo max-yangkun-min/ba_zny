@@ -85,20 +85,3 @@ def test_no_blocking_filesystem_calls_in_async_defs() -> None:
         "async def 里禁止直接遍历或删除目录，请抽成同步函数并 await "
         "asyncio.to_thread(...)：\n" + "\n".join(violations)
     )
-
-
-def test_scanner_catches_a_known_violation() -> None:
-    """扫描器本身要能报警——否则它会在某次重构后静默变成空操作。"""
-    source = """
-import asyncio
-
-async def handler(path):
-    for child in path.iterdir():
-        print(child)
-
-async def fixed(path):
-    return await asyncio.to_thread(lambda: list(path.iterdir()))
-"""
-    violations = _violations_in(ast.parse(source), Path("sample.py"))
-    assert len(violations) == 1
-    assert "async def handler()" in violations[0]

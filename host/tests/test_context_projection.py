@@ -10,10 +10,7 @@ from typing import Any
 import pytest
 
 from tests._helpers.history import bind_offline_history
-from tests._helpers.replay import (
-    go_replay_baseline_binary as go_replay_baseline_binary,
-    make_context_engine, run_go_context_turn, run_go_context_test,
-)
+from tests._helpers.replay import make_context_engine, run_go_context_turn
 
 from blade_agent.core.runtime.types import ToolSpec
 from blade_agent.host.llm.compat import DEFAULT_COMPAT
@@ -815,20 +812,6 @@ async def test_chat_orchestrator_opens_contexts_before_user_on_real_jsonl_chain(
     assert chain[0]["data"]["reason"] == "initial"
     assert chain[0]["data"]["contribution_name"] == "test-context"
     assert chain[0]["data"]["order"] == 100
-
-
-@pytest.mark.process
-@pytest.mark.asyncio
-async def test_forced_rehydrator_keeps_user_turn_context_after_tool_result() -> None:
-    # Same invariant now executes the owning Go projector/model-history path.
-    await run_go_context_test("^TestS1FrozenContextKeepsToolChain$/tool-tip$")
-
-
-@pytest.mark.process
-@pytest.mark.asyncio
-async def test_forced_rehydrate_rebuilds_archive_only_tip_with_context_builder() -> None:
-    # Same invariant now executes the owning Go projector/model-history path.
-    await run_go_context_test("^TestS1FrozenContextKeepsToolChain$/archive-tip$")
 
 
 def test_context_messages_do_not_create_compaction_turns_or_summary_text() -> None:

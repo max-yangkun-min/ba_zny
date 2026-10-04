@@ -57,7 +57,6 @@ async def _owned_remotely(_session_id: str) -> tuple[bool, str]:
     return False, "http://localhost:8022"
 
 
-
 def _socket_auth(token: str) -> dict[str, str]:
     return {"token": token, "sdk": "test-client", "sdk_version": "1"}
 
@@ -889,7 +888,6 @@ async def test_chat_send_rejects_new_model_outside_effective_catalog(
         "system:error",
         {"message": "模型当前不可用", "session_id": "session01"},
     )
-    assert not hasattr(engine._session, "model")
 
 
 @pytest.mark.asyncio
@@ -3812,47 +3810,3 @@ async def test_chat_send_forwards_topic_asset_refs_without_prompt_rewrite(monkey
     assert engine.kb_calls[0]["topic_asset_refs"] == refs
     assert engine.kb_calls[0]["message"] == "read it"
     assert engine.kb_calls[1]["topic_asset_refs"] is None
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("entry", ["chat", "gis"])
-async def test_retired_scenario_config_is_retained_but_never_executed(
-    monkeypatch: pytest.MonkeyPatch, tmp_path, entry: str,
-) -> None:
-    from blade_agent.server import gis_analysis
-
-    sio = socketio.AsyncServer(async_mode="asgi")
-    socketio_handlers.register_handlers(sio)
-    engine = _FakeEngine(mode="executing")
-    workspace = tmp_path / "workspace"
-    config = workspace / ".agent" / "scenario" / "config.json"
-    config.parent.mkdir(parents=True)
-    payload = json.dumps({
-        "init_script": "touch retired-script-ran", "initScript": "touch retired-camel-ran",
-    })
-    config.write_text(payload, encoding="utf-8")
-    engine.get_session_sandbox = lambda session_id: workspace
-    engine.release_session_runtime_after_chat = AsyncMock()
-    background: dict[str, Any] = {}
-    for module in (socketio_handlers, gis_analysis):
-        monkeypatch.setattr(module, "get_engine", lambda: engine)
-        monkeypatch.setattr(module, "get_background_sessions", lambda: background)
-    sio.get_session = AsyncMock(return_value={"user_id": "user-1"})
-    sio.emit = AsyncMock()
-    if entry == "chat":
-        await sio.handlers["/"]["chat:send"]("sid-1", {
-            "session_id": "session01", "message": "hello", "mode": "executing",
-        })
-        await background["session01"]
-    else:
-        await gis_analysis.run_gis_analysis_chat_background(sio, "sid-1", "session01", "hello")
-    assert engine.chat_calls[0]["message"] == "hello"
-    assert config.read_text(encoding="utf-8") == payload
-    assert not (workspace / "retired-script-ran").exists()
-    assert not (workspace / "retired-camel-ran").exists()
-    assert not (config.parent / "runtime_state.json").exists()
-    assert not any(
-        call.args[0] == "system:notification"
-        and call.args[1].get("notification_type") == "scenario:init_script_failed"
-        for call in sio.emit.await_args_list
-    )

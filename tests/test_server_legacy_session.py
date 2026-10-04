@@ -12,7 +12,7 @@ from blade_agent.host.sessions import LegacySessionLayoutError
 from blade_agent.host._engine_runtime import EngineRuntimeMixin
 from blade_agent.host.runner_port import RunState
 from blade_agent.server.app import create_app
-from blade_agent.server.deps import get_engine, get_user_db
+from blade_agent.server.deps import get_user_db
 from blade_agent.server import socketio_handlers
 from auth_test_utils import get_current_auth_harness
 
@@ -42,27 +42,6 @@ def _make_client(tmp_path: Path) -> TestClient:
     skills.mkdir(exist_ok=True)
     app = create_app(workspace=workspace)
     return TestClient(app)
-
-
-def test_file_routes_are_removed_from_python_after_go_cutover(tmp_path: Path) -> None:
-    client = _make_client(tmp_path)
-    session_id = "legacy-file-session"
-    _ensure_user("u1")
-    engine = get_engine()
-    engine.session_manager.index.create(session_id, "legacy intent", user_id="u1")
-
-    ls_response = client.get(f"/api/sessions/{session_id}/ls/.", headers=_auth())
-    assert ls_response.status_code == 404
-
-    write_response = client.put(
-        f"/api/sessions/{session_id}/files/foo.txt",
-        headers=_auth(),
-        json={"content": "nope"},
-    )
-    assert write_response.status_code == 404
-
-    session_root = engine.session_manager.session_root(session_id)
-    assert not (session_root / "workspace").exists()
 
 
 class _LegacyChatEngine:

@@ -71,18 +71,6 @@ def test_chat_group_crud(tmp_path: Path) -> None:
     assert client.get("/api/chat-groups", headers=headers).json() == []
 
 
-def test_legacy_chat_projects_route_is_gone(tmp_path: Path) -> None:
-    """旧路由别名已清理：它不再注册，因此是 404 而不是另一条可用路径。"""
-    client = _make_client(tmp_path)
-    headers = _auth()
-
-    assert client.get("/api/chat-projects", headers=headers).status_code == 404
-    assert client.post(
-        "/api/chat-projects", headers=headers, json={"name": "市场"}
-    ).status_code == 404
-    assert client.delete("/api/chat-projects/grp-1", headers=headers).status_code == 404
-
-
 def test_session_requests_reject_legacy_chat_project_id() -> None:
     """旧字段名已清理：请求里带它会被 extra=forbid 挡下来，不会静默写错字段。"""
     with pytest.raises(ValueError):

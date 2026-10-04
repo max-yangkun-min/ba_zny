@@ -281,7 +281,6 @@ def test_daemon_store_handles_legacy_required_key_column(tmp_path: Path) -> None
     _reset_db_cache()
 
 
-
 def test_sandbox_port_pool_rebuilds_pre_host_id_table(tmp_path: Path) -> None:
     _reset_db_cache()
     db_path = tmp_path / "old-ports.db"
@@ -508,3 +507,25 @@ def test_ops_batch_repairs_missing_analysis_range_columns(tmp_path: Path) -> Non
         }
     assert {"analysis_start", "analysis_end"} <= columns
     _reset_db_cache()
+
+
+def test_startup_preserves_archival_quick_scenario_rows(tmp_path: Path) -> None:
+    import sqlalchemy as sa
+    from blade_agent.host.db_models import QuickScenario
+    from blade_agent.server.app import create_app
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    db = sa.create_engine(f"sqlite:///{workspace / '.sessions.db'}")
+    QuickScenario.__table__.create(db)
+    with db.begin() as connection:
+        connection.execute(QuickScenario.__table__.insert().values(
+            user_id="archived-user", name="old card", prompt_template="{user_input}",
+            init_script="touch must-not-run", created_at="old", updated_at="old",
+        ))
+    create_app(workspace=workspace)
+    with db.connect() as connection:
+        row = connection.execute(sa.select(QuickScenario.__table__)).mappings().one()
+        assert row["init_script"] == "touch must-not-run"
+        assert row["name"] == "old card"
+    db.dispose()

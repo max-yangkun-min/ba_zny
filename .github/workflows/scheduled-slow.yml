@@ -1,0 +1,60 @@
+name: Scheduled slow checks
+
+on:
+  schedule:
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scheduled-slow-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test-python-process:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure private Go dependencies
+        uses: ./.github/actions/private-go
+        with:
+          ssh-private-key: ${{ secrets.BLADE_OAUTH_READ_SSH_KEY }}
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: ba/go.mod
+          cache-dependency-path: |
+            ba/go.sum
+            builtin/clis/blade-cli/go.sum
+      - name: Build Blade CLI
+        working-directory: builtin/clis/blade-cli
+        run: |
+          go build -trimpath -o /tmp/blade .
+          echo /tmp >> "$GITHUB_PATH"
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Install dependencies
+        run: |
+          uv sync --frozen --group dev
+          pnpm --dir web install --frozen-lockfile
+      - name: Prepare Go history parity tests
+        working-directory: ba
+        run: GOWORK=off go test ./internal/server -run '^$'
+      - name: Process tests
+        run: uv run --no-sync pytest -q -n 0 -m process --run-process --block-external-network --timeout=120 --durations=20

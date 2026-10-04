@@ -284,22 +284,6 @@ describe("AgentSession + SessionHub", () => {
     })
   })
 
-  it("旧 streamTokens 配置不再改变普通模式订阅契约", async () => {
-    const socket = new FakeSocket()
-    const client = Object.assign(makeClient(socket), {
-      // 模拟旧接入方跨版本运行；新公共类型已经不再声明这个字段。
-      options: { streamTokens: false },
-    })
-
-    await new SessionHub(client).connect("s-lite")
-
-    expect(socket.emittedEvents("session:subscribe").at(-1)?.data).toEqual({
-      session_id: "s-lite",
-      event_format: "raw",
-      resume: true,
-    })
-  })
-
   it("回复在历史加载后、加入房间前结束时，通过 resume 终态补齐历史", async () => {
     const socket = new FakeSocket()
     let history = [makeTurn({ turn_id: "h1", sequence: 1, blocks: [textBlock("回复了一半")] })]

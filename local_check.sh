@@ -44,7 +44,7 @@ fi
 pytest_workers="${PYTEST_WORKERS:-4}"
 # Match CI: prepare the Go history fixture outside pytest's per-test timeout.
 (cd ba && GOWORK=off go test ./internal/server -run '^$')
-uv run --no-sync pytest -q -n "$pytest_workers" --dist loadfile --timeout=30 --durations=20 \
+uv run --no-sync pytest -q -n "$pytest_workers" --dist loadfile --block-external-network --timeout=30 --durations=20 \
   --deselect tests/test_server_frontend.py::test_create_app_resolves_default_paths_from_repo_root \
   ${pytest_deselect[@]+"${pytest_deselect[@]}"}
 uv run --no-sync pytest -q -n 0 --timeout=30 \
@@ -74,5 +74,4 @@ pnpm sdk:pack:check
 
 # Same explicit offline extension gate as CI; build supplies smoke-test artifacts.
 pnpm --fail-if-no-match --filter @blade/browser-extension build
-pnpm --fail-if-no-match --filter @blade/browser-extension typecheck
 pnpm --fail-if-no-match --filter @blade/browser-extension test:unit

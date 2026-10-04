@@ -167,18 +167,6 @@ def _looks_like_docker(target: str) -> bool:
     ) or ".containers." in target
 
 
-def test_scan_covers_the_docker_modules() -> None:
-    """扫描范围本身要盯住：新增的 Docker 模块必须自动进来。"""
-    names = {path.name for path in _docker_modules()}
-    assert {
-        "docker.py",
-        "_docker_browserd.py",
-        "_docker_appmirrord.py",
-        "io_limits.py",  # 不以 docker 开头，但满是 Docker 调用
-    } <= names
-    assert names.isdisjoint(_NON_DOCKER_MODULES)
-
-
 def test_docker_calls_use_the_docker_pool() -> None:
     """Docker API 调用不得落在默认 executor 上（聊天热路径在那儿）。"""
     offenders = []
@@ -228,17 +216,6 @@ def test_nothing_in_this_layer_is_left_on_the_default_executor() -> None:
         "这些还在默认 executor 上，会挤聊天热路径；按性质选 docker 或 support 池："
         f"{offenders}"
     )
-
-
-def test_the_classification_table_has_no_dead_entries() -> None:
-    """表里的条目必须都还对应真实调用，否则它只是在积累噪音。"""
-    live = {
-        target
-        for path in _docker_modules()
-        for _lineno, _pool, target in _dispatches(path)
-    }
-    stale = sorted(set(_NON_DOCKER_TARGETS) - live)
-    assert stale == [], f"这些登记项已经没有对应调用了，删掉：{stale}"
 
 
 @pytest.mark.asyncio

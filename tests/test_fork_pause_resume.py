@@ -17,7 +17,7 @@ import pytest
 from blade_agent.host.runner_port import RunnerRequest, RunTicket
 from blade_agent.host.sessions import SessionManager
 from tests._helpers.history import bind_offline_history
-from tests._helpers.replay import _RecordingEventHandler, make_context_engine, run_go_context_test
+from tests._helpers.replay import _RecordingEventHandler, make_context_engine
 
 
 def _engine(tmp_path):
@@ -68,47 +68,6 @@ async def _authoritative_adapter(monkeypatch):
         await client.close()
 
 
-@pytest.mark.process
-@pytest.mark.asyncio
-async def test_root_ask_answer_event_contains_persisted_id_and_normalized_data():
-    await run_go_context_test("^TestS1RootAnswerKeepsPersistedIdentityAndStructuredData$", package="./internal/server")
-
-
-@pytest.mark.process
-@pytest.mark.asyncio
-async def test_root_tool_round_keeps_profile_frozen_within_run():
-    await run_go_context_test("^TestS1RootToolRoundKeepsContextFrozen$")
-
-
-@pytest.mark.process
-@pytest.mark.asyncio
-async def test_fork_pause_resume_completes_child_then_parent():
-    await run_go_context_test("^Test(ChildPauseRestoresFromHistory|ParentHistorySnapshotExcludesContextAndPairsCalls)$")
-
-
-@pytest.mark.process
-@pytest.mark.asyncio
-async def test_fork_pause_resume_supports_multiple_child_questions():
-    await run_go_context_test("^Test(S1ChildRepeatedQuestionsKeepFrozenToolsAndVisibleAnswers|ParallelChildrenPauseAndAnswerInOrder)$")
-
-
-@pytest.mark.process
-@pytest.mark.asyncio
-async def test_fork_resume_paused_emits_loop_child_pause_event():
-    # Durable child_pause IDs change on a second question in the same child;
-    # projections consume those same records instead of a Python live callback.
-    await run_go_context_test("^TestS1ChildRepeatedQuestionsKeepFrozenToolsAndVisibleAnswers$")
-
-
-@pytest.mark.process
-@pytest.mark.asyncio
-async def test_fork_resume_repause_keeps_frozen_dynamic_tool_snapshot():
-    # The old fake installed an arbitrary provider in a resume callback. S1's
-    # persisted catalog is intentionally not refreshed in an ongoing child.
-    # Verify actual re-pause keeps its original schema even after server change.
-    await run_go_context_test("^TestS1ChildRepeatedQuestionsKeepFrozenToolsAndVisibleAnswers$")
-
-
 @pytest.mark.asyncio
 async def test_fork_pause_resume_converts_plain_text_message_to_answer_payload(monkeypatch):
     async with _authoritative_adapter(monkeypatch) as wire:
@@ -131,12 +90,6 @@ async def test_fork_pause_resume_converts_plain_text_message_to_answer_payload(m
         # A second pending child from the post-answer state must not receive
         # the same text implicitly; the single explicit answer owns this run.
         assert len([call for call in wire.calls if call[0] == "answer"]) == 1
-
-
-@pytest.mark.process
-@pytest.mark.asyncio
-async def test_fork_pause_resume_keeps_answer_and_child_result_on_visible_history_branch():
-    await run_go_context_test("^TestS1ChildRepeatedQuestionsKeepFrozenToolsAndVisibleAnswers$")
 
 
 @pytest.mark.asyncio
@@ -169,49 +122,6 @@ async def test_history_pending_fork_pause_respects_branch_tip(monkeypatch):
             ("state", {"session_id": "s1", "branch_tip": "before-child", "include_pending": True}),
         ]
         assert wire.delivered.call_args.kwargs["input"].branch_tip == "before-child"
-
-
-@pytest.mark.process
-@pytest.mark.asyncio
-async def test_fork_pause_resume_expires_abandoned_answer_after_rewind():
-    # There is no registry to clear; Go fences answers against the selected
-    # branch and generates a fresh run ID after rewind.
-    await run_go_context_test("^Test(RunnerAnswerAfterRewindGetsNewRunID|RecoverRunnerAnswerIgnoresRewoundAnswer)$", package="./internal/server")
-
-
-@pytest.mark.process
-@pytest.mark.asyncio
-async def test_fork_pause_resume_ignores_foreign_session_tool_call_id():
-    await run_go_context_test("^TestS1AnswerRejectsForeignStaleAndMismatchedQuestionWithoutWrite$/foreign$", package="./internal/server")
-
-
-@pytest.mark.process
-@pytest.mark.asyncio
-async def test_fork_pause_resume_rejects_stale_tool_call_id_while_child_pause_is_pending():
-    await run_go_context_test("^TestS1AnswerRejectsForeignStaleAndMismatchedQuestionWithoutWrite$/stale$", package="./internal/server")
-
-
-@pytest.mark.process
-@pytest.mark.asyncio
-async def test_fork_pause_resume_restores_without_registry_and_rejects_legacy_question():
-    # New-format questions restore without process state; only pre-switch child
-    # questions without a frozen spec are explicitly expired, never fabricated.
-    await run_go_context_test("^TestChildPauseRestoresFromHistory$")
-    await run_go_context_test("^TestRunnerAnswerKeepsOldChildQuestionExpired$", package="./internal/server")
-
-
-@pytest.mark.process
-@pytest.mark.asyncio
-async def test_fork_pause_resume_preserves_child_runtime_tool_snapshot():
-    await run_go_context_test("^TestS1ChildRepeatedQuestionsKeepFrozenToolsAndVisibleAnswers$")
-
-
-@pytest.mark.process
-@pytest.mark.asyncio
-async def test_child_tool_snapshot_restores_serialized_dynamic_schemas():
-    # Serialized tool schemas/names replace references to Python provider
-    # instances. The runtime snapshot remains stable over both re-pauses.
-    await run_go_context_test("^TestS1ChildRepeatedQuestionsKeepFrozenToolsAndVisibleAnswers$")
 
 
 def test_record_fork_entry_normalizes_tool_ui_side_channel(tmp_path):

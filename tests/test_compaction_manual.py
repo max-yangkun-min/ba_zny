@@ -14,12 +14,7 @@ from blade_agent.host.sessions import SessionManager
 from blade_agent.server import runner_dispatch
 from blade_agent.server.routes import sessions as session_routes
 from tests._helpers.history import bind_offline_history
-from tests._helpers.replay import (
-    go_replay_baseline_binary as go_replay_baseline_binary,
-    make_context_engine,
-    run_go_context_test,
-    run_go_context_turn,
-)
+from tests._helpers.replay import make_context_engine, run_go_context_turn
 
 
 def _manual_engine(tmp_path):
@@ -88,21 +83,6 @@ async def test_run_manual_compaction_can_trigger_without_waiting(tmp_path):
     request = port.submit.await_args.args[0]
     assert request.input["start_reason"] == "manual-compaction" and request.input["message"] is None
     port.observe_compaction.assert_not_awaited()
-    assert not hasattr(engine, "_compaction_tasks")
-
-
-@pytest.mark.process
-@pytest.mark.asyncio
-async def test_manual_compaction_failure_after_ack_emits_one_terminal_event():
-    # Old arbitrary callbacks that pre-emitted start/error are gone. A real
-    # admitted Go run now writes one failure and R5 derives one safe terminal.
-    await run_go_context_test("^TestS1ManualCompactionHasOneSanitizedTerminalNotification$/failure$")
-
-
-@pytest.mark.process
-@pytest.mark.asyncio
-async def test_manual_compaction_cancel_before_terminal_emits_abort():
-    await run_go_context_test("^TestS1ManualCompactionHasOneSanitizedTerminalNotification$/cancel$")
 
 
 @pytest.mark.process
@@ -234,15 +214,6 @@ async def test_completed_manual_compaction_allows_another_request(tmp_path, monk
     assert first["compaction_id"] != second["compaction_id"]
     assert first["new_branch_tip"] != second["new_branch_tip"]
     assert len(runs) == 2 and not hasattr(engine, "_compaction_tasks")
-
-
-@pytest.mark.process
-@pytest.mark.asyncio
-async def test_runner_state_exposes_real_lock_without_changing_business_status():
-    await run_go_context_test(
-        "^Test(S1RunnerStateReportsOwnedPreparationWithoutMutatingHistory|ManualCompactionStateKeepsBusinessStatusAndSeparateTicket)$",
-        package="./internal/server",
-    )
 
 
 @pytest.mark.asyncio

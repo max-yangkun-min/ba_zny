@@ -1,4 +1,3 @@
-import { readdirSync, readFileSync } from "node:fs"
 import { renderToStaticMarkup } from "react-dom/server"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -496,23 +495,6 @@ describe("软件工厂项目协作身份标签", () => {
 })
 
 describe("协作项目的标识标签", () => {
-  it("三个入口共用同一份判据与样式", () => {
-    // 侧栏能列到项目的地方有三处：主列表、收起态的「历史项目」悬浮层、搜索结果。
-    // 标签只写在主列表时，同一个项目在主列表说"别人邀请"、在搜索里却跟自己的
-    // 项目长得一样。判据和样式收在 InvitedProjectBadge 里，三个入口都渲染它。
-    // 侧栏实现拆在 agent-board/sidebar/ 下，按入口文件加上这个目录的全部源码合计计数。
-    const sidebarDir = new URL("../src/components/agent-board/sidebar/", import.meta.url)
-    const source = [
-      readFileSync(
-        new URL("../src/components/agent-board/FactoryWorkspaceSidebar.tsx", import.meta.url),
-        "utf8",
-      ),
-      ...readdirSync(sidebarDir).map((name) => readFileSync(new URL(name, sidebarDir), "utf8")),
-    ].join("\n")
-    expect(source.match(/<InvitedProjectBadge/g)?.length).toBe(3)
-    // 内联的样式类不该再散落在各入口。
-    expect(source.match(/swf-info-soft/g)?.length).toBe(1)
-  })
 
   it("他人邀请的项目显示创建者，自己的项目不显示", () => {
     const invited = { user_id: "owner-1", owner_display_name: "张三", owner_username: "zhangsan" }

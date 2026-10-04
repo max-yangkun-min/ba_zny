@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import os
-import re
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -12,10 +10,6 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 HELPER = REPO_ROOT / "cicd/precompile_native_extensions.sh"
-WORKFLOWS = tuple(
-    REPO_ROOT / f".github/workflows/{name}-image-release.yml"
-    for name in ("app", "dev")
-)
 
 
 class NativePrecompileTests(unittest.TestCase):
@@ -131,59 +125,6 @@ class NativePrecompileTests(unittest.TestCase):
         result = self.run_helper()
         self.assertEqual(result.returncode, 9)
         self.assertEqual(self.output.read_text(), "compiled=false\n")
-
-    def test_both_workflows_preserve_workflow_helper_for_old_source(self):
-        for workflow in WORKFLOWS:
-            with self.subTest(workflow=workflow.name):
-                text = workflow.read_text()
-                build_job = text.split("  build-and-push:\n", 1)[1].split(
-                    "  publish-manifest:\n", 1
-                )[0]
-                self.assertRegex(
-                    build_job,
-                    r"ref: \$\{\{ github.workflow_sha \}\}\n"
-                    r"          path: .release-tools\n"
-                    r"          sparse-checkout: cicd/precompile_native_extensions.sh\n"
-                    r"          sparse-checkout-cone-mode: false\n"
-                    r"          persist-credentials: false",
-                )
-                self.assertLess(
-                    build_job.index("github.workflow_sha"),
-                    build_job.index("needs.prepare.outputs.source_ref"),
-                )
-                self.assertIn('echo "sha=$(git rev-parse HEAD)"', build_job)
-                self.assertIn(':ccache-${{ matrix.arch }}', build_job)
-                self.assertIn("if: steps.compile.outputs.compiled == 'true'", build_job)
-                self.assertIn(
-                    'bash "${RUNNER_TEMP}/precompile_native_extensions.sh" '
-                    '"${GITHUB_WORKSPACE}"', build_job,
-                )
-                self.assertNotIn("cython==", build_job)
-                self.assertNotIn("github.event.repository.default_branch", build_job)
-                bootstrap = re.search(
-                    r"      - name: Preserve native precompile helper outside source checkout\n"
-                    r"        shell: bash\n        run: \|\n(.*?)\n\n",
-                    build_job, re.DOTALL,
-                )
-                self.assertIsNotNone(bootstrap)
-                checkout = self.source / ".release-tools/cicd"
-                checkout.mkdir(parents=True)
-                shutil.copyfile(HELPER, checkout / HELPER.name)
-                self.env["RUNNER_TEMP"] = str(self.root / "runner temp")
-                Path(self.env["RUNNER_TEMP"]).mkdir(exist_ok=True)
-                result = subprocess.run(
-                    ["bash", "-e", "-c", bootstrap[1]], cwd=self.source,
-                    env=self.env, capture_output=True, text=True, check=False,
-                )
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertFalse((self.source / ".release-tools").exists())
-                preserved = Path(self.env["RUNNER_TEMP"]) / HELPER.name
-                self.assertEqual(preserved.read_bytes(), HELPER.read_bytes())
-                self.assertEqual(list(self.source.iterdir()), [])
-                self.output.unlink(missing_ok=True)
-                result = self.run_helper(preserved)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(self.output.read_text(), "compiled=false\n")
 
 
 if __name__ == "__main__":

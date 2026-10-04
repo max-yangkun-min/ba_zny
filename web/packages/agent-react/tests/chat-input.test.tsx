@@ -187,14 +187,6 @@ describe("ChatInput", () => {
     fireEvent.click(screen.getByRole("button", { name: "停止回复" }))
     expect(onStop).toHaveBeenCalledTimes(1)
   })
-
-  it("不再渲染「直接插入 / 排队执行」模式开关", () => {
-    render(<Harness />)
-
-    expect(screen.queryByRole("group", { name: "发送方式" })).toBeNull()
-    expect(screen.queryByRole("button", { name: "直接插入" })).toBeNull()
-    expect(screen.queryByRole("button", { name: "排队执行" })).toBeNull()
-  })
 })
 
 describe("队列面板占位时输入框与它拼成一条轮廓", () => {

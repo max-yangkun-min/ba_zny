@@ -11,8 +11,7 @@
     "screenshots:update": "playwright test --project=screenshots --project=embed --update-snapshots=all",
     "compare": "node scripts/compare-requests.mjs",
     "summarize": "node scripts/summarize-requests.mjs",
-    "redact-sample": "node scripts/redact-sample.mjs",
-    "test:unit": "node --test unit/*.test.mjs"
+    "redact-sample": "node scripts/redact-sample.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.49.0"

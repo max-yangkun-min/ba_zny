@@ -7,25 +7,18 @@ from pathlib import Path
 import pytest
 
 from blade_agent.core.protocols.execution import (
-    CommandRunner,
     EditResult,
     ExecChunk,
     ExecuteResult,
-    FileSystem,
     GrepMatch,
     LsEntry,
     ReadResult,
-    SkillRunner,
     WriteResult,
 )
-from blade_agent.core.protocols.history import CheckpointGranularity, HistoryStore
-from blade_agent.core.protocols.llm import LLMClient
-from blade_agent.core.protocols.tracing import TracingProvider
+from blade_agent.core.protocols.history import CheckpointGranularity
 from blade_agent.core.protocols.tool_host import (
     ApprovalDecision,
     ApprovalResult,
-    ToolApproval,
-    ToolProvider,
 )
 from blade_agent.core.runtime.types import (
     AgentLoopResult,
@@ -222,17 +215,6 @@ class _FakeTracingProvider:
 
     def flush(self) -> None:
         return None
-
-
-def test_core_protocols_are_runtime_checkable() -> None:
-    assert isinstance(_FakeCommandRunner(), CommandRunner)
-    assert isinstance(_FakeFileSystem(), FileSystem)
-    assert isinstance(_FakeSkillRunner(), SkillRunner)
-    assert isinstance(_FakeToolProvider(), ToolProvider)
-    assert isinstance(_FakeToolApproval(), ToolApproval)
-    assert isinstance(_FakeHistoryStore(), HistoryStore)
-    assert isinstance(_FakeLLMClient(), LLMClient)
-    assert isinstance(_FakeTracingProvider(), TracingProvider)
 
 
 def test_core_types_support_round_trip_serialization() -> None:

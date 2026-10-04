@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -68,24 +69,28 @@ def _format_difference(difference: Counter[str]) -> str:
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="blade-test-shards-") as temp_dir:
         root = Path(temp_dir)
-        expected = Counter(_collect(root / "all.json"))
-        assigned_node_ids: list[str] = []
-        shard_counts: list[int] = []
-
-        for shard in range(1, SHARD_COUNT + 1):
-            node_ids = _collect(
-                root / f"shard-{shard}.json",
-                "--splits",
-                str(SHARD_COUNT),
-                "--group",
-                str(shard),
-                "--splitting-algorithm",
-                "least_duration",
-                "--deselect",
-                SERIAL_NODE_ID,
-            )
-            assigned_node_ids.extend(node_ids)
-            shard_counts.append(len(node_ids))
+        # Match the CI runner's four CPUs instead of starting seven cold imports.
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            expected_future = pool.submit(_collect, root / "all.json")
+            shard_futures = [
+                pool.submit(
+                    _collect,
+                    root / f"shard-{shard}.json",
+                    "--splits",
+                    str(SHARD_COUNT),
+                    "--group",
+                    str(shard),
+                    "--splitting-algorithm",
+                    "least_duration",
+                    "--deselect",
+                    SERIAL_NODE_ID,
+                )
+                for shard in range(1, SHARD_COUNT + 1)
+            ]
+            expected = Counter(expected_future.result())
+            shards = [future.result() for future in shard_futures]
+        assigned_node_ids = [node_id for shard in shards for node_id in shard]
+        shard_counts = [len(shard) for shard in shards]
 
     assigned_node_ids.append(SERIAL_NODE_ID)
     assigned = Counter(assigned_node_ids)

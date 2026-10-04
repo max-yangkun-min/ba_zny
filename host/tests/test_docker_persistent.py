@@ -379,62 +379,6 @@ def test_persistent_conflict_retries_get(
     assert client.containers.run.call_count == 1
 
 
-@pytest.mark.skip(reason="temporary sandbox mode removed")
-def test_temp_mode_keeps_session_name_and_limits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    patch_docker_errors(monkeypatch)
-    client = FakeDockerClient()
-    p = DockerSandboxProvider(
-        tmp_path,
-        session_id="session-1",
-        config=SandboxConfig(),
-    )
-    p._docker_client = client
-
-    asyncio.run(p._ensure_container("default"))
-
-    run_kwargs = client.containers.run_calls[0]
-    assert str(run_kwargs["name"]).startswith("blade-session-1-default-")
-    assert run_kwargs["mem_limit"] == "768m"
-    assert run_kwargs["memswap_limit"] == "768m"
-    assert run_kwargs["cpu_shares"] == 512
-    assert run_kwargs["nano_cpus"] == 4_000_000_000
-    assert run_kwargs["storage_opt"] == {"size": "5G"}
-    assert "blade-home-" not in run_kwargs["volumes"]  # type: ignore[operator]
-
-
-@pytest.mark.skip(reason="temporary reaper branch removed; startup cleanup owns legacy removal")
-def test_reap_stops_idle_persistent_and_removes_temp(monkeypatch: pytest.MonkeyPatch) -> None:
-    patch_docker_errors(monkeypatch)
-    persistent = FakeContainer(name="blade-user-user-1-default")
-    persistent.labels = {LABEL_PERSISTENT: "true", LABEL_USER_ID: "user-1", LABEL_TYPE: "default"}
-    temp = FakeContainer(name="blade-session-1-default-abc")
-    temp.labels = {LABEL_PERSISTENT: "false"}
-    client = FakeDockerClient()
-    client.containers.list.return_value = [persistent, temp]
-
-    monkeypatch.setattr(
-        "blade_agent.host.sandbox._docker_reaper.get_process_docker_client",
-        lambda: client,
-    )
-    monkeypatch.setattr(
-        "blade_agent.host.sandbox.docker.read_last_active",
-        Mock(side_effect=[
-            asyncio.sleep(0, result=1.0),  # persistent first check (outside lock)
-            asyncio.sleep(0, result=1.0),  # persistent re-check (inside lock)
-            asyncio.sleep(0, result=1.0),  # temp
-        ]),
-    )
-    monkeypatch.setattr("blade_agent.host.sandbox.docker.time.time", lambda: 4000.0)
-
-    asyncio.run(DockerSandboxProvider.reap_orphans(timeout_sec=1800, grace_period_sec=300, history_paths_for_user=lambda _user: []))
-
-    persistent.stop.assert_called_once_with(timeout=10)
-    persistent.remove.assert_not_called()
-    temp.remove.assert_called_once_with(force=True)
-    # 客户端是进程级共享的，扫描结束不得关闭——关掉会让其余 Docker 调用全部失效。
-    client.close.assert_not_called()
-
-
 def test_reap_keeps_shared_client_open_when_list_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

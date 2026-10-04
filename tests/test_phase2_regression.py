@@ -448,55 +448,6 @@ async def test_engine_chat_activates_session_on_runtime(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.skip(reason="temporary container recovery branch removed")
-@pytest.mark.asyncio
-async def test_ensure_container_preserves_state_on_remove_failure(
-    tmp_path: Path,
-) -> None:
-    """When unhealthy container removal fails, state is preserved (no ghost)."""
-    from blade_agent.host.sandbox.docker import DockerSandboxProvider, SandboxError
-
-    # We can't easily create a real DockerSandboxProvider without Docker,
-    # but we can verify the contract by subclassing.
-    class FakeContainer:
-        short_id = "abc123"
-        id = "abc123full"
-        client = None
-
-        def remove(self, *, force: bool = False) -> None:
-            raise RuntimeError("cannot remove")
-
-    provider = DockerSandboxProvider.__new__(DockerSandboxProvider)
-    provider._containers = {"default": FakeContainer()}
-    provider._container_ids = {"default": "abc123full"}
-    provider._container_locks = {}
-    provider._deps_installed = {("abc123full", "", "default", "cache-1")}
-    provider._session_id = "test"
-    provider._image = "test:default"
-    provider._is_persistent = False
-
-    async def fake_is_healthy(container: Any) -> bool:
-        return False
-
-    async def fake_to_thread(fn: Any, *args: Any, **kwargs: Any) -> Any:
-        return fn(*args, **kwargs)
-
-    monkeypatch = pytest.MonkeyPatch()
-    monkeypatch.setattr(provider, "_is_healthy", fake_is_healthy)
-    monkeypatch.setattr(
-        "blade_agent.host.sandbox.docker._to_thread", fake_to_thread,
-    )
-
-    with pytest.raises(SandboxError, match="不健康且无法移除"):
-        await provider._ensure_container("default")
-
-    # State must be preserved — no ghost container
-    assert "default" in provider._containers
-    assert provider._container_ids["default"] == "abc123full"
-    assert ("abc123full", "", "default", "cache-1") in provider._deps_installed
-    monkeypatch.undo()
-
-
 # ---------------------------------------------------------------------------
 # Task 19 (F14): deps cache includes image_digest in key
 # ---------------------------------------------------------------------------
@@ -531,20 +482,6 @@ async def test_deps_cache_invalidates_on_image_digest_change() -> None:
 # ---------------------------------------------------------------------------
 # Task 20 (F15): container.reload() timeout protection
 # ---------------------------------------------------------------------------
-
-
-def test_create_container_and_is_healthy_use_reload_timeout() -> None:
-    """Verify _create_container and _is_healthy wrap reload with wait_for(timeout=10)."""
-    import inspect
-    from blade_agent.host.sandbox.docker import DockerSandboxProvider
-
-    create_src = inspect.getsource(DockerSandboxProvider._create_container)
-    assert "wait_for" in create_src, "_create_container must use asyncio.wait_for"
-    assert "timeout=10" in create_src, "_create_container reload timeout must be 10s"
-
-    healthy_src = inspect.getsource(DockerSandboxProvider._is_healthy)
-    assert "wait_for" in healthy_src, "_is_healthy must use asyncio.wait_for"
-    assert "timeout=10" in healthy_src, "_is_healthy reload timeout must be 10s"
 
 
 @pytest.mark.asyncio

@@ -907,17 +907,6 @@ def test_payload_annotation_crud_and_purge_cascade(tmp_path: Path) -> None:
     )["summary"]["total_requests"] == 0
 
 
-def test_payload_write_path_uses_completed_observation() -> None:
-    """请求快照和调用指标必须通过单次 completed observation 落库。"""
-    import inspect
-
-    from blade_agent.host.llm.payload_log import PayloadLoggingLLMClient
-
-    source = inspect.getsource(PayloadLoggingLLMClient.complete)
-    assert "enqueue_completed" in source
-    assert "should_log = False" not in source
-
-
 # ---------------------------------------------------------------------------
 # host 侧：sandbox_port_pool ——按 host_id 分区的用户端口块
 # ---------------------------------------------------------------------------

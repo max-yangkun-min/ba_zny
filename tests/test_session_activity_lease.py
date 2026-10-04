@@ -120,19 +120,6 @@ def test_parallel_capacity_is_atomic_and_scoped_to_user(user_db):
     assert stores[winner].acquire(("a", "b")[winner], now=now + timedelta(seconds=31), require_live_status=False, max_active_sessions=1)
 
 
-@pytest.mark.process
-@pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["completed", "waiting_for_input", "cancelled", "failed"])
-async def test_chat_capacity_covers_preparation_and_releases_on_exit(outcome):
-    # Go now owns both the preparation lease and terminal release. Exercise
-    # actual Redis admission/sidecar lifetime instead of the removed decorator.
-    from tests._helpers.replay import run_go_context_test
-    await run_go_context_test(
-        f"^TestCapacityCoversPreparationAndReleasesOnEveryExit$/{outcome}$",
-        package="./internal/runner",
-    )
-
-
 @pytest.mark.asyncio
 async def test_capacity_waits_off_event_loop_and_cleans_cancelled_acquire(user_db, monkeypatch):
     import asyncio

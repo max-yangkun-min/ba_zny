@@ -246,3 +246,16 @@ async def test_rolls_back_invalid_skill_md_edit(tmp_path: Path) -> None:
         ),
         (_display_path(tmp_path, "skill_data/SKILL.md"), original),
     ]
+
+
+def test_app_dev_skills_stay_within_the_file_read_threshold() -> None:
+    """超过 Read 的大文件阈值时智能体永远读不到正文，只会收到"请用 rg 查询"。"""
+    from blade_agent.host.tool_host._file_read_guidance import _LARGE_TEXT_THRESHOLD
+
+    app_dev = Path("host/src/blade_agent/host/solutions/builtin/app-dev")
+
+    for path in sorted((app_dev / "skills").glob("*/SKILL.md")):
+        text = path.read_text(encoding="utf-8")
+        # Read 比较的是加了行号前缀之后的输出，每行多 7 个字符。
+        numbered = len(text) + 7 * len(text.splitlines())
+        assert numbered < _LARGE_TEXT_THRESHOLD, f"{path} 已超标：{numbered}"

@@ -380,17 +380,6 @@ def test_builtin_static_files_have_cache_control(tmp_path: Path, monkeypatch) ->
     assert response.headers["cache-control"] == "public, max-age=86400"
 
 
-def test_create_app_initializes_host_engine(tmp_path: Path, monkeypatch) -> None:
-    workspace = tmp_path / "workspace"
-    skills = tmp_path / "skills"
-    workspace.mkdir(exist_ok=True)
-    skills.mkdir(exist_ok=True)
-
-    app = create_app(workspace=workspace)
-
-    assert app is not None
-
-
 def test_create_app_resolves_default_paths_from_repo_root(monkeypatch) -> None:
     captured: dict[str, object] = {}
     init_deps = app_module.init_deps

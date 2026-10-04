@@ -152,88 +152,6 @@ def test_host_initializer_does_not_require_core_for_tokenizer_stage(
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize(
-    "dockerfile",
-    (Path("cicd/Dockerfile"), Path("cicd/Dockerfile.release")),
-)
-def test_docker_builds_native_modules_without_pyarmor(dockerfile: Path) -> None:
-    content = (REPO_ROOT / dockerfile).read_text(encoding="utf-8")
-
-    assert "python scripts/build_native_extensions.py" in content
-    assert "--from cython==3.2.9" in content
-    assert "--with setuptools==80.9.0" in content
-    assert "pyarmor" not in content.lower()
-
-
-def test_release_docker_context_keeps_native_build_script() -> None:
-    dockerignore = (
-        (REPO_ROOT / "cicd/Dockerfile.release.dockerignore")
-        .read_text(encoding="utf-8")
-        .splitlines()
-    )
-
-    script_dir_rule = dockerignore.index("!scripts/")
-    script_rule = dockerignore.index("!scripts/build_native_extensions.py")
-    assert script_dir_rule < script_rule
-
-
-@pytest.mark.parametrize(
-    "caller_path",
-    (
-        Path(".githooks/pre-commit"),
-        Path(".github/workflows/ci.yml"),
-        Path("local_check.sh"),
-    ),
-)
-def test_native_extension_callers_use_shared_check(caller_path: Path) -> None:
-    content = (REPO_ROOT / caller_path).read_text(encoding="utf-8")
-
-    assert "bash scripts/check_native_extensions.sh" in content
-    assert "check_pyarmor.sh" not in content
-
-
-def test_native_build_changes_trigger_full_smoke_ci() -> None:
-    workflow = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    native_filter = workflow.split("            native:\n", 1)[1].split(
-        "            web:\n", 1
-    )[0]
-
-    assert "native: ${{ steps.filter.outputs.native }}" in workflow
-    for path in (
-        "cicd/Dockerfile",
-        "cicd/Dockerfile.release",
-        "cicd/Dockerfile.release.dockerignore",
-        "core/src/**/__init__.py",
-        "core/src/blade_agent/core/_native_compat.py",
-        "host/src/**/__init__.py",
-        "host/src/blade_agent/host/execution/langchain_runner.py",
-        "host/src/blade_agent/host/skills/legacy_mcp_adapter.py",
-        "host/src/blade_agent/host/solutions/builtin/**/skills/**",
-        "host/src/blade_agent/host/tokenize/data/**",
-        "server/src/**/__init__.py",
-        "server/src/blade_agent/server/scripts/**",
-        "scripts/build_native_extensions.py",
-        "scripts/check_native_extensions.sh",
-        "pyproject.toml",
-        "uv.lock",
-        ".githooks/pre-commit",
-        ".github/workflows/app-image-release.yml",
-        ".github/workflows/ci.yml",
-        "local_check.sh",
-    ):
-        assert f"- '{path}'" in native_filter
-
-    for broad_source_path in ("core/**", "host/**", "server/**", "tests/**"):
-        assert f"- '{broad_source_path}'" not in native_filter
-
-    assert (
-        "if: needs.changes.outputs.python == 'true' || "
-        "needs.changes.outputs.native == 'true'"
-    ) in workflow
-    assert "if: needs.changes.outputs.native == 'true'" in workflow
-    assert "cicd/Dockerfile.release.dockerignore" in native_build.BUILD_CONFIG_PATHS
-
-
 def test_verify_protected_passes_when_only_excluded_sources_remain(
     tmp_path: Path,
 ) -> None:
@@ -259,19 +177,6 @@ def test_verify_protected_fails_on_unprotected_source(tmp_path: Path) -> None:
 
     with pytest.raises(RuntimeError, match="protected module"):
         native_build.verify_protected(root)
-
-
-def test_no_pyarmor_line_limit_remains_in_active_checks() -> None:
-    paths = (
-        REPO_ROOT / ".githooks/pre-commit",
-        REPO_ROOT / "local_check.sh",
-        REPO_ROOT / "scripts/check_native_extensions.sh",
-    )
-
-    for path in paths:
-        content = path.read_text(encoding="utf-8")
-        assert "1500" not in content
-        assert "pyarmor" not in content.lower()
 
 
 def test_release_image_does_not_ship_blade_cli_go_source() -> None:

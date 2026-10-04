@@ -1241,12 +1241,6 @@ def test_app_dev_port_acquire_rejects_daemon_runtime(
     assert exc_info.value.status_code == 409
 
 
-def test_session_preview_content_proxy_route_is_removed() -> None:
-    assert not any(
-        "/preview-proxy/" in route.path for route in sessions_routes.router.routes
-    )
-
-
 def test_probe_local_host_port_falls_back_to_get_when_head_is_not_supported() -> None:
     class GetOnlyHandler(BaseHTTPRequestHandler):
         def do_HEAD(self) -> None:

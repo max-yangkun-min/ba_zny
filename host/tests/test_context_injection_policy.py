@@ -14,7 +14,6 @@ from typing import Any
 
 import pytest
 
-from tests._helpers.replay import run_go_context_test
 
 from blade_agent.core.events import Event
 from blade_agent.host.prompting.assembler import PromptAssembler
@@ -242,7 +241,6 @@ async def test_once_injects_only_after_a_successful_load(tmp_path: Path) -> None
     assert len(_context_entries(store, tip)) == 1
 
 
-
 def test_once_holds_the_first_value_across_loads_and_removal(tmp_path: Path) -> None:
     from blade_agent.host.prompting.types import Unavailable
     store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
@@ -260,7 +258,6 @@ def test_once_holds_the_first_value_across_loads_and_removal(tmp_path: Path) -> 
     restored, tip = _loop(store, builder, projector, _expected(_present("正文二")), tip=tip)
     assert _decisions(restored) == [("published", "restored")]
     assert "正文二" in _visible_contexts(builder, tip)[-1]
-
 
 
 def test_refresh_republishes_with_a_model_visible_reason(tmp_path: Path) -> None:
@@ -483,14 +480,6 @@ def test_failed_load_restores_a_folded_out_value_and_keeps_the_error(tmp_path: P
     assert _decisions(later) == [("retained", "once-consumed")]
 
 
-
-@pytest.mark.process
-@pytest.mark.asyncio
-async def test_once_is_rehydrated_without_reloading_within_the_same_loop() -> None:
-    # Same invariant now executes the owning Go projector/model-history path.
-    await run_go_context_test("^TestS1CompactionReusesFrozenOnceContext$")
-
-
 @pytest.mark.asyncio
 async def test_cancelled_load_writes_no_context_entry(tmp_path: Path) -> None:
     store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
@@ -500,7 +489,6 @@ async def test_cancelled_load_writes_no_context_entry(tmp_path: Path) -> None:
     with pytest.raises(asyncio.CancelledError):
         await assembler.assemble_contexts(_load_context(), system=_system())
     assert store.entries() == []
-
 
 
 def test_once_injection_has_one_projection_for_stream_and_history(tmp_path: Path) -> None:
