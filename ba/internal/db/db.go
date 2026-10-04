@@ -21,6 +21,12 @@ var errSQLiteSchemaMissing = errors.New("sqlite schema is missing")
 // TestRequiredRevisionMatchesAlembicHead keeps this value in sync.
 const RequiredRevision = "c4e7a0b3d625"
 
+// One gateway pool shares PG's 60 connections with Python's 2+1 per worker
+// (including the daemon) and other services. At 8 HTTP workers, 20+9*3=47
+// leaves room for those services and PG's reserved connections; more workers
+// or gateway replicas require a larger server budget. The runner has no PG pool.
+const postgresMaxConns = 20
+
 type Options struct{ Workspace, DatabaseURL string }
 
 func ResolveURL(workspace, configured string) (driver, dsn string, err error) {
@@ -99,7 +105,13 @@ func Open(ctx context.Context, opts Options) (*sql.DB, error) {
 	if driver == "pgx" {
 		// Queue bursts within the caller's context instead of opening one PG
 		// connection per request and exhausting the server shared with Python.
-		database.SetMaxOpenConns(8)
+		database.SetMaxOpenConns(postgresMaxConns)
+		// Keep burst capacity warm rather than falling back to sql.DB's two idle
+		// connections. Retire unused sockets after 10 minutes, and rotate active
+		// ones hourly; pgx also checks stale connections when the pool reuses them.
+		database.SetMaxIdleConns(postgresMaxConns)
+		database.SetConnMaxIdleTime(10 * time.Minute)
+		database.SetConnMaxLifetime(time.Hour)
 	}
 	if driver == "sqlite" {
 		database.SetMaxOpenConns(1)

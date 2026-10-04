@@ -121,9 +121,10 @@ def _make_engine(url: str) -> Engine:
     if url.startswith("sqlite"):
         connect_args["check_same_thread"] = False
     else:
-        # 盒子上 PG 连接=进程，摁住连接数：与 bh/bos 同款预算。
-        engine_kwargs["pool_size"] = 5
-        engine_kwargs["max_overflow"] = 5
+        # PG60 与 Go 池20、Hub/OS 共用；8 HTTP worker + daemon 最多27条，
+        # 空闲保留18条，避免 Python 空闲池挤掉 Go 的突发复用空间。
+        engine_kwargs["pool_size"] = 2
+        engine_kwargs["max_overflow"] = 1
         engine_kwargs["pool_pre_ping"] = True
 
     engine = create_engine(url, future=True, connect_args=connect_args, **engine_kwargs)
