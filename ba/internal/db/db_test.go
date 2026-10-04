@@ -56,7 +56,7 @@ func TestFreshSQLiteReadinessRetry(t *testing.T) {
 	migrated := make(chan error, 1)
 	go func() {
 		time.Sleep(100 * time.Millisecond)
-		_, err := writer.ExecContext(ctx, "CREATE TABLE sessions(id text)")
+		_, err := writer.ExecContext(ctx, "CREATE TABLE sessions(id text); CREATE TABLE alembic_version(version_num text); INSERT INTO alembic_version VALUES ('"+RequiredRevision+"')")
 		migrated <- err
 		if err != nil {
 			cancel()
@@ -136,5 +136,32 @@ func TestRequiredRevisionMatchesAlembicHead(t *testing.T) {
 	}
 	if len(heads) != 1 || heads[0] != RequiredRevision {
 		t.Fatalf("heads=%v required=%s", heads, RequiredRevision)
+	}
+}
+
+func TestSQLiteReadinessRequiresMigrationHead(t *testing.T) {
+	database, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	ctx := context.Background()
+	if _, err := database.Exec("CREATE TABLE sessions(id text)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckSQLiteSchema(ctx, database); !errors.Is(err, errSQLiteSchemaMissing) {
+		t.Fatalf("sessions without migration accepted: %v", err)
+	}
+	if _, err := database.Exec("CREATE TABLE alembic_version(version_num text); INSERT INTO alembic_version VALUES('old')"); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckSQLiteSchema(ctx, database); !errors.Is(err, errSQLiteSchemaMissing) {
+		t.Fatalf("stale revision accepted: %v", err)
+	}
+	if _, err := database.Exec("UPDATE alembic_version SET version_num=?", RequiredRevision); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckSQLiteSchema(ctx, database); err != nil {
+		t.Fatal(err)
 	}
 }

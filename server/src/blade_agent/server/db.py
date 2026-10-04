@@ -19,6 +19,7 @@ from blade_agent.host.db import (  # noqa: F401
     is_sqlite,
     resolve_database_url,
     rowcount,
+    sessionmaker_for_connection,
 )
 
 # 副作用 import：把 server 侧平台表模型注册进共享 Base.metadata。host/db.py

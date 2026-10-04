@@ -13,15 +13,14 @@ from pathlib import Path
 from typing import Any, cast
 
 import sqlalchemy as sa
-from sqlalchemy.orm import Session, sessionmaker
-from sqlalchemy.pool import StaticPool
+from sqlalchemy.orm import Session
 
 from blade_agent.core.protocols.llm import LLMClient
 from blade_agent.core.runtime.types import LLMRequestConfig
 from blade_agent.core.tracing import TRACE_SOURCE_HEADER, build_trace_headers, extract_trace_context
 
 from .. import db
-from ..db_models import Base, MemoryRow, MemoryUserOverride
+from ..db_models import MemoryRow, MemoryUserOverride
 from ..llm import LLMProfile, OpenAICompatLLMClient
 from .transcript import memory_message_text
 
@@ -200,61 +199,10 @@ class MemoryStore:
             # creator 每次都返回同一个 conn 对象，跟 ORM session 操作的是同一条
             # 连接/同一份事务状态，二者读写一致。
             self._conn = conn
-            engine = sa.create_engine(
-                "sqlite://", creator=lambda: conn, poolclass=StaticPool, future=True
-            )
-            Base.metadata.create_all(engine, checkfirst=True)
-            self._sessionmaker = sessionmaker(
-                bind=engine, autoflush=False, expire_on_commit=False, future=True
-            )
+            self._sessionmaker = db.sessionmaker_for_connection(conn)
         else:
             self._sessionmaker = db.get_sessionmaker(db_path)
-            if db.is_sqlite(db_path):
-                self._ensure_sqlite_legacy_columns()
 
-    def _ensure_sqlite_legacy_columns(self) -> None:
-        engine = db.get_engine(self._db_path)
-        with engine.begin() as conn:
-            cols = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(memories)")}
-            for name, decl in (
-                ("skill_name", "TEXT"),
-                ("last_hit_at", "TEXT"),
-                ("updated_at", "TEXT"),
-                ("disabled", "INTEGER DEFAULT 0"),
-                ("record_type", "TEXT DEFAULT 'memory'"),
-                ("scope", "TEXT"),
-                ("owner", "TEXT"),
-                ("topic", "TEXT"),
-                ("mem0_id", "TEXT"),
-                ("superseded_by", "INTEGER"),
-                ("write_reason", "TEXT"),
-            ):
-                if name not in cols:
-                    conn.exec_driver_sql(f"ALTER TABLE memories ADD COLUMN {name} {decl}")
-            needs_backfill = conn.exec_driver_sql(
-                "SELECT COUNT(*) FROM memories "
-                "WHERE record_type IS NULL OR scope IS NULL OR owner IS NULL"
-            ).fetchone()
-            if needs_backfill is not None and int(needs_backfill[0]) > 0:
-                conn.exec_driver_sql(
-                    """
-                    UPDATE memories
-                    SET
-                        record_type = CASE
-                            WHEN skill_name IS NOT NULL THEN 'skill_comment'
-                            ELSE COALESCE(record_type, 'memory')
-                        END,
-                        scope = CASE
-                            WHEN skill_name IS NOT NULL THEN 'skill_comment'
-                            ELSE COALESCE(scope, 'user')
-                        END,
-                        owner = CASE
-                            WHEN skill_name IS NOT NULL THEN COALESCE(owner, skill_name)
-                            ELSE COALESCE(owner, user_id, '')
-                        END
-                    WHERE record_type IS NULL OR scope IS NULL OR owner IS NULL
-                    """
-                )
 
     # ------------------------------------------------------------------
 

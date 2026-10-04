@@ -12,8 +12,7 @@ from pathlib import Path
 
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, sessionmaker
-from sqlalchemy.pool import StaticPool
+from sqlalchemy.orm import Session
 
 from .. import db
 from ..db_models import AgentBoardProject as AgentBoardProjectRow
@@ -23,7 +22,6 @@ from ..db_models import AgentBoardSession as AgentBoardSessionRow
 from ..db_models import AgentBoardTask as AgentBoardTaskRow
 from ..db_models import AgentBoardTaskRun as AgentBoardTaskRunRow
 from ..db_models import AppDevPortLeaseRow
-from ..db_models import Base
 from ..db_models import SessionRuntimeRow
 from ..worker_roles import prepare_once
 from ..sessions import is_daemon_backed
@@ -31,7 +29,6 @@ from ._agent_config_store import AgentConfigStoreMixin
 from ._member_store import MemberStoreMixin
 from ._port_lease_store import PortLeaseStoreMixin
 from ._project_market_version_store import ProjectMarketVersionStoreMixin
-from ._schema import ensure_sqlite_legacy_columns
 from ._task_event_store import TaskEventStoreMixin
 from ._task_run_store import (
     TASK_COLUMNS as _TASK_COLUMNS,
@@ -199,17 +196,9 @@ class AgentBoardStore(
         self._market_version_lock_engine: sa.Engine | None = None
 
         if conn is not None:
-            engine = sa.create_engine(
-                "sqlite://", creator=lambda: conn, poolclass=StaticPool, future=True
-            )
-            Base.metadata.create_all(engine, checkfirst=True)
-            self._sessionmaker = sessionmaker(
-                bind=engine, autoflush=False, expire_on_commit=False, future=True
-            )
+            self._sessionmaker = db.sessionmaker_for_connection(conn)
         else:
             self._sessionmaker = db.get_sessionmaker(db_path)
-            if db.is_sqlite(db_path):
-                ensure_sqlite_legacy_columns(db_path)
         # These rewrite rows in tables shared by every user, so they are
         # single-point work: with several workers each process ran them at the
         # same time and PostgreSQL deadlocked them against each other, which
@@ -361,13 +350,6 @@ class AgentBoardStore(
                     .values(workspace_key=workspace_key)
                 )
             s.flush()
-            s.execute(
-                sa.text(
-                    "CREATE UNIQUE INDEX IF NOT EXISTS "
-                    "uq_agent_board_project_workspace "
-                    "ON agent_board_project (user_id, workspace_key)"
-                )
-            )
             s.commit()
 
     def _backfill_project_owner_members(self) -> None:

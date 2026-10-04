@@ -139,12 +139,6 @@ class ChatGroupStore:
         with self._sessionmaker() as session:
             session.execute(sa.text("BEGIN IMMEDIATE"))
             if session.get(SessionIndexMigrationRow, _MEMBER_MIGRATION) is None:
-                # Stores can be initialized before SessionIndex. Import legacy
-                # chat_projects rows before marking owner migration complete;
-                # create_all alone only creates an empty chat_groups table.
-                from ._index_migrations import ensure_sqlite_legacy_columns
-
-                ensure_sqlite_legacy_columns(session.connection())
                 session.execute(
                     sa.text("""
                     INSERT OR IGNORE INTO chat_group_member

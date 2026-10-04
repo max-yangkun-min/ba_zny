@@ -12,11 +12,9 @@ from pathlib import Path
 from typing import Any
 
 import sqlalchemy as sa
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from .. import db
-from ..db_models import AgentBizRole, AgentBizRoleSolution, Base
+from ..db_models import AgentBizRole, AgentBizRoleSolution
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,32 +78,10 @@ class AgentBizRoleStore:
         self._db_path = db_path
         self._lock = threading.RLock()
         if conn is not None:
-            engine = sa.create_engine(
-                "sqlite://", creator=lambda: conn, poolclass=StaticPool, future=True
-            )
-            Base.metadata.create_all(engine, checkfirst=True)
-            self._sessionmaker = sessionmaker(
-                bind=engine, autoflush=False, expire_on_commit=False, future=True
-            )
+            self._sessionmaker = db.sessionmaker_for_connection(conn)
         else:
             self._sessionmaker = db.get_sessionmaker(db_path)
-            if db.is_sqlite(db_path):
-                self._ensure_sqlite_legacy_columns()
 
-    def _ensure_sqlite_legacy_columns(self) -> None:
-        engine = db.get_engine(self._db_path)
-        with engine.begin() as conn:
-            cols = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(agent_biz_role)")}
-            for name, decl in (
-                ("runtime_provider", "TEXT NOT NULL DEFAULT ''"),
-                ("icon", "TEXT NOT NULL DEFAULT ''"),
-                ("instantiated", "INTEGER NOT NULL DEFAULT 0"),
-                ("instantiated_agent_id", "TEXT"),
-                ("instantiated_at", "TEXT"),
-                ("instantiate_error", "TEXT"),
-            ):
-                if name not in cols:
-                    conn.exec_driver_sql(f"ALTER TABLE agent_biz_role ADD COLUMN {name} {decl}")
 
     def sync_builtin_solutions(self, items: list[dict[str, Any]]) -> int:
         now = datetime.now(timezone.utc).isoformat()

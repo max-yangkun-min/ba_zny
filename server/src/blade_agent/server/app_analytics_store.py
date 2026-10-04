@@ -81,28 +81,7 @@ class AnalyticsStore:
     def __init__(self, db_path: Path) -> None:
         self._db_path = db_path
         self._sessionmaker = db.get_sessionmaker(db_path)
-        if db.is_sqlite(db_path):
-            self._ensure_sqlite_legacy_columns()
 
-    def _ensure_sqlite_legacy_columns(self) -> None:
-        """老 sqlite 库缺 short_id 列时补上（PG 走 alembic）。create_all(checkfirst)
-        只建缺失的表、不会给已存在的表加列，已经发布过应用的库必须在这里补，否则
-        任何 select 都会报 no such column。"""
-        engine = db.get_engine(self._db_path)
-        with engine.begin() as conn:
-            cols = {
-                row[1]
-                for row in conn.exec_driver_sql("PRAGMA table_info(app_analytics_apps)")
-            }
-            if not cols or "short_id" in cols:
-                return  # 新建库(create_all 已含该列)或已补过
-            conn.exec_driver_sql(
-                "ALTER TABLE app_analytics_apps ADD COLUMN short_id TEXT"
-            )
-            conn.exec_driver_sql(
-                "CREATE UNIQUE INDEX IF NOT EXISTS ix_app_analytics_apps_short_id "
-                "ON app_analytics_apps (short_id)"
-            )
 
     @staticmethod
     def validate_app_id(value: str) -> str:

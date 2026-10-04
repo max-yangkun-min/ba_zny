@@ -19,7 +19,7 @@ var errSQLiteSchemaMissing = errors.New("sqlite schema is missing")
 
 // RequiredRevision must equal the head in server/alembic/versions; the test
 // TestRequiredRevisionMatchesAlembicHead keeps this value in sync.
-const RequiredRevision = "b3d6f9a2c514"
+const RequiredRevision = "c4e7a0b3d625"
 
 type Options struct{ Workspace, DatabaseURL string }
 
@@ -122,7 +122,7 @@ func Open(ctx context.Context, opts Options) (*sql.DB, error) {
 				return nil, err
 			}
 			if time.Since(lastLog) >= 10*time.Second {
-				log.Printf("等待 SQLite sessions 表: %v", err)
+				log.Printf("等待 SQLite Alembic 迁移: %v", err)
 				lastLog = time.Now()
 			}
 			if !waitRetry(ctx) {
@@ -161,12 +161,16 @@ func waitRetry(ctx context.Context) bool {
 }
 
 func CheckSQLiteSchema(ctx context.Context, database *sql.DB) error {
-	var present int
-	if err := database.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='sessions'`).Scan(&present); err != nil {
+	var revision string
+	err := database.QueryRowContext(ctx, "SELECT version_num FROM alembic_version LIMIT 1").Scan(&revision)
+	if errors.Is(err, sql.ErrNoRows) || (err != nil && strings.Contains(strings.ToLower(err.Error()), "no such table: alembic_version")) {
+		return fmt.Errorf("SQLite Alembic revision is not ready: %w", errSQLiteSchemaMissing)
+	}
+	if err != nil {
 		return fmt.Errorf("SQLite schema check failed: %w", err)
 	}
-	if present == 0 {
-		return fmt.Errorf("SQLite schema check failed: sessions table is missing; initialize it with Python/Alembic: %w", errSQLiteSchemaMissing)
+	if revision != RequiredRevision {
+		return fmt.Errorf("SQLite Alembic revision %q does not match required %q: %w", revision, RequiredRevision, errSQLiteSchemaMissing)
 	}
 	return nil
 }

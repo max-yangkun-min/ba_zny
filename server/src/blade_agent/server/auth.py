@@ -23,13 +23,11 @@ import sqlalchemy as sa
 from pydantic import BaseModel
 from sqlalchemy import event
 from sqlalchemy.exc import DBAPIError, IntegrityError, TimeoutError as PoolTimeout
-from sqlalchemy.orm import Session, sessionmaker
-from sqlalchemy.pool import StaticPool
+from sqlalchemy.orm import Session
 
 from . import db
 from .db_models import (
     AuthUser,
-    Base,
     OAuthAccount,
     UserAdmin,
     UserBizRoleWhitelist,
@@ -229,17 +227,9 @@ class UserDB:
             # 测试专用路径：调用方注入了独立连接（通常是 ``:memory:``），与共享
             # engine 缓存完全隔离——db_path 在这个分支只作展示用，不参与 URL
             # 解析（多个测试可共用同一个 db_path 常量而互不串数据）。
-            engine = sa.create_engine(
-                "sqlite://", creator=lambda: conn, poolclass=StaticPool, future=True
-            )
-            Base.metadata.create_all(engine, checkfirst=True)
-            self._sessionmaker = sessionmaker(
-                bind=engine, autoflush=False, expire_on_commit=False, future=True
-            )
+            self._sessionmaker = db.sessionmaker_for_connection(conn)
         else:
             self._sessionmaker = db.get_sessionmaker(db_path)
-            if db.is_sqlite(db_path):
-                self._ensure_sqlite_legacy_columns()
 
     def _session(self) -> Session:
         return self._sessionmaker()
@@ -250,23 +240,6 @@ class UserDB:
             raise ValueError("user transaction budget must be positive")
         self._provision_budget_seconds = seconds
 
-    def _ensure_sqlite_legacy_columns(self) -> None:
-        """给存量 SQLite 库补历史 ALTER 加的列。``create_all`` 不会给已存在的
-        表加列——老库若缺这些列，首次读写会报 ``no such column``。"""
-        engine = db.get_engine(self._db_path)
-        with engine.begin() as conn:
-            for table, column, decl in (
-                ("users", "avatar_url", "TEXT"),
-                ("users", "display_name", "TEXT"),
-                ("users", "org_id", "TEXT"),
-                ("user_api_keys", "plaintext", "TEXT"),
-                ("user_api_keys", "managed", "BOOLEAN NOT NULL DEFAULT 0"),
-                ("user_profiles", "response_effort", "INTEGER NOT NULL DEFAULT 5"),
-            ):
-                try:
-                    conn.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
-                except Exception:  # noqa: BLE001 — duplicate column：已存在，忽略
-                    pass
 
     # ------------------------------------------------------------------
     # Admin

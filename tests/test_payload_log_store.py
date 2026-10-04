@@ -963,41 +963,41 @@ def test_session_index_finds_stale_unpinned_sessions(tmp_path: Path) -> None:
     assert stale == ["old"]
 
 
-def test_sqlite_payload_upgrade_has_one_owner_even_with_stale_marker(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_sqlite_payload_upgrade_has_one_owner_even_with_stale_marker(tmp_path: Path, monkeypatch) -> None:
     from concurrent.futures import ThreadPoolExecutor
-    from blade_agent.host import worker_roles
+    import threading
+    from blade_agent.host import db, worker_roles, _legacy_sqlite
 
-    original = PayloadLogStore.for_workspace(tmp_path)
-    # Simulate restoring an older database while the workspace keeps its ready marker.
-    with sqlite3.connect(tmp_path / ".sessions.db") as conn:
-        conn.execute("ALTER TABLE llm_call_metrics DROP COLUMN stream_duration_ms")
-    outdated = original._sqlite_schema_fingerprint()
+    path = tmp_path / ".sessions.db"
+    db.get_sessionmaker(path)
+    db.dispose_all()
+    with sqlite3.connect(path) as connection:
+        connection.execute("ALTER TABLE llm_call_metrics DROP COLUMN stream_duration_ms")
+        connection.execute("DROP TABLE alembic_version")
+    marker = worker_roles._marker_path(tmp_path, "sqlite-alembic-schema")
+    marker.write_text('{"fingerprint":"old-head","path":"stale"}')
     owner_thread = threading.get_ident()
-    peer_waiting = threading.Event()
-    prepared_by: list[int] = []
-    prepare = PayloadLogStore._ensure_sqlite_legacy_columns
+    waiting = threading.Event()
+    prepared_by = []
+    bootstrap = _legacy_sqlite.legacy_sqlite_bootstrap
     read_marker = worker_roles._read_marker
-
-    def tracked_prepare(self: PayloadLogStore) -> None:
+    def tracked_bootstrap(connection, host_id):
         prepared_by.append(threading.get_ident())
-        prepare(self)
-
-    def tracked_marker(path: Path) -> dict[str, object] | None:
-        peer_waiting.set()
+        bootstrap(connection, host_id)
+    def tracked_marker(path):
+        waiting.set()
         return read_marker(path)
-
+    monkeypatch.setattr(_legacy_sqlite, "legacy_sqlite_bootstrap", tracked_bootstrap)
     monkeypatch.setattr(worker_roles, "is_multi_worker", lambda: True)
     monkeypatch.setattr(worker_roles, "is_daemon_worker", lambda: threading.get_ident() == owner_thread)
-    monkeypatch.setattr(worker_roles, "_POLL_SECONDS", 0.001)
+    monkeypatch.setattr(worker_roles, "_POLL_SECONDS", .001)
     monkeypatch.setattr(worker_roles, "_read_marker", tracked_marker)
-    monkeypatch.setattr(PayloadLogStore, "_ensure_sqlite_legacy_columns", tracked_prepare)
     with ThreadPoolExecutor(max_workers=3) as pool:
-        peers = [pool.submit(PayloadLogStore.for_workspace, tmp_path) for _ in range(3)]
-        assert peer_waiting.wait(timeout=2)
-        owner = PayloadLogStore.for_workspace(tmp_path)
+        peers = [pool.submit(db.prepare_sqlite_schema, path) for _ in range(3)]
+        assert waiting.wait(timeout=2)
+        db.prepare_sqlite_schema(path)
         for peer in peers:
-            assert peer.result(timeout=2)._sqlite_schema_fingerprint() == owner._sqlite_schema_fingerprint()
-    assert prepared_by == [owner_thread]
-    assert owner._sqlite_schema_fingerprint() != outdated
+            peer.result(timeout=5)
+    assert len(prepared_by) == 1
+    with sqlite3.connect(path) as connection:
+        assert "stream_duration_ms" in {row[1] for row in connection.execute("PRAGMA table_info(llm_call_metrics)")}

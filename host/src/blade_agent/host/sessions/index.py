@@ -15,7 +15,6 @@ import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 
 from .. import db
-from ..worker_roles import prepare_once
 from ..session_skill_mutation import SessionSkillMutationCoordinator
 from ._payload_bodies import PayloadBodyStore
 from .chat_groups import claim_group, validate_group_session
@@ -41,7 +40,6 @@ from ..solutions import (
 )
 from . import _index_serialization, _index_title
 from ._index_migrations import (
-    ensure_sqlite_legacy_columns,
     migrate_legacy_session_top_levels,
     migrate_session_solution_identities,
 )
@@ -128,13 +126,6 @@ class SessionIndex:
         self._sequence_blocks: dict[str, tuple[int, int]] = {}
         workspace.mkdir(parents=True, exist_ok=True)
         self._sessionmaker = db.get_sessionmaker(self._db_path)
-        if db.is_sqlite(self._db_path):
-            prepare_once(
-                workspace_root=workspace,
-                key="session-index-schema-v1",
-                prepare=self._ensure_sqlite_legacy_columns,
-                fingerprint_of=self._sqlite_schema_fingerprint,
-            )
         migrate_legacy_session_top_levels(
             lock=self._lock,
             sessionmaker=self._sessionmaker,
@@ -160,56 +151,8 @@ class SessionIndex:
     # SQLite 存量库补列 / 数据迁移（PG 空库不需要，由 Alembic 全量建表）
     # ------------------------------------------------------------------
 
-    def _sqlite_schema_fingerprint(self) -> str:
-        # A restored database must not reuse a marker from a newer schema.
-        with db.get_engine(self._db_path).connect() as conn:
-            rows = conn.exec_driver_sql(
-                "SELECT name, sql FROM sqlite_master WHERE tbl_name IN "
-                "('sessions', 'chat_groups', 'chat_projects', 'session_extra_task_index') "
-                "ORDER BY name"
-            ).fetchall()
-        return hashlib.sha256(repr([tuple(row) for row in rows]).encode()).hexdigest()
 
-    def _ensure_sqlite_legacy_columns(self) -> None:
-        engine = db.get_engine(self._db_path)
-        with engine.begin() as conn:
-            # Also serialize prepare_once's timeout fallback before inspecting columns.
-            conn.exec_driver_sql("BEGIN IMMEDIATE")
-            ensure_sqlite_legacy_columns(conn)
-            conn.exec_driver_sql(
-                "CREATE INDEX IF NOT EXISTS idx_sessions_user_updated "
-                "ON sessions (user_id, updated_at)"
-            )
-            conn.exec_driver_sql(
-                "CREATE INDEX IF NOT EXISTS idx_sessions_status_updated "
-                "ON sessions (status, updated_at)"
-            )
-            self._backfill_extra_task_index(conn)
 
-    def _backfill_extra_task_index(self, conn: sa.Connection) -> None:
-        indexed_count = conn.exec_driver_sql(
-            "SELECT COUNT(*) FROM session_extra_task_index"
-        ).fetchone()
-        if indexed_count is not None and int(indexed_count[0]) > 0:
-            return
-        rows = conn.exec_driver_sql(
-            "SELECT session_id, extra_json, created_at, updated_at FROM session_extra_info"
-        ).fetchall()
-        index_rows: list[tuple[str, str, str, str]] = []
-        for session_id, extra_json, created_at, updated_at in rows:
-            extra = json.loads(str(extra_json))
-            if not isinstance(extra, dict):
-                continue
-            for task_id in sorted(_extract_task_ids(extra)):
-                index_rows.append(
-                    (task_id, str(session_id), str(created_at), str(updated_at))
-                )
-        if index_rows:
-            conn.exec_driver_sql(
-                "INSERT OR IGNORE INTO session_extra_task_index "
-                "(task_id, session_id, created_at, updated_at) VALUES (?, ?, ?, ?)",
-                index_rows,
-            )
 
     # ------------------------------------------------------------------
     # CRUD

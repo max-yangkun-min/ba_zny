@@ -8,7 +8,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 
-from blade_agent.host.agent_board import AgentBoardStore, _schema
+from blade_agent.host.agent_board import AgentBoardStore
 from blade_agent.host.agent_board.models import (
     AgentBoardTaskRunState,
     AgentBoardTaskStatus,
@@ -179,9 +179,7 @@ def test_agent_board_task_run_schema_links_projection_and_events(
     try:
         task_columns = {
             row[1]
-            for row in conn.execute(
-                "PRAGMA table_info(agent_board_task)"
-            ).fetchall()
+            for row in conn.execute("PRAGMA table_info(agent_board_task)").fetchall()
         }
         event_columns = {
             row[1]
@@ -210,8 +208,26 @@ def test_agent_board_task_run_schema_links_projection_and_events(
     } <= run_columns
 
 
-def test_project_workspace_identity_is_database_unique(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "legacy", [False, True], ids=["current", "before-workspace-key"]
+)
+def test_project_workspace_identity_is_database_unique(
+    tmp_path: Path, legacy: bool
+) -> None:
     db_path = tmp_path / "sessions.db"
+    if legacy:
+        from blade_agent.host import db
+
+        with db.get_engine(db_path).begin() as connection:
+            connection.exec_driver_sql("DROP TABLE alembic_version")
+            connection.exec_driver_sql("DROP INDEX uq_agent_board_project_workspace")
+            connection.exec_driver_sql(
+                "ALTER TABLE agent_board_project DROP COLUMN workspace_key"
+            )
+            connection.exec_driver_sql(
+                "INSERT INTO agent_board_project(user_id,name,workspace_path,created_at,updated_at) VALUES('old','A','/a','2026','2026'),('old','B','/b','2026','2026')"
+            )
+        db.dispose_all()
     first_store = AgentBoardStore(db_path)
     second_store = AgentBoardStore(db_path)
     first_store.create(
@@ -312,10 +328,7 @@ def test_workspace_key_migration_backfills_projects_without_runtime_rows(
             )
         ).all()
         keys = connection.execute(
-            sa.text(
-                "SELECT id, workspace_key "
-                "FROM agent_board_project ORDER BY id"
-            )
+            sa.text("SELECT id, workspace_key FROM agent_board_project ORDER BY id")
         ).all()
 
     assert runtimes == [
@@ -358,9 +371,7 @@ def test_board_session_link_backfill_recovers_task_and_origin(
     assert store.claim_task_run(first.id) is not None
     assert store.bind_task_run_session(first.id, session_id="run-1-session")
     assert store.mark_task_run_running(first.id) is not None
-    assert store.finish_task_run(
-        first.id, state=AgentBoardTaskRunState.SUCCEEDED
-    )
+    assert store.finish_task_run(first.id, state=AgentBoardTaskRunState.SUCCEEDED)
     second = store.create_task_run(task.id, project.id, instruction="返工")
     assert second is not None
     assert store.claim_task_run(second.id) is not None
@@ -390,7 +401,10 @@ def test_board_session_link_backfill_recovers_task_and_origin(
 
     engine = sa.create_engine(f"sqlite:///{db_path}")
     with engine.begin() as connection:
-        _schema._backfill_board_session_links(connection)
+        __import__(
+            "blade_agent.host._legacy_sqlite",
+            fromlist=["_backfill_board_session_links"],
+        )._backfill_board_session_links(connection)
         rows = {
             row[0]: (row[1], row[2])
             for row in connection.exec_driver_sql(

@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 from blade_agent.host.llm_usage import token_count
-from blade_agent.host.worker_roles import prepare_once
 
 import asyncio
-import hashlib
 import json
 import logging
 import math
@@ -17,8 +15,6 @@ from pathlib import Path
 from typing import Any
 
 import sqlalchemy as sa
-from sqlalchemy.dialects import sqlite as sqlite_dialect
-from sqlalchemy.schema import CreateTable
 
 from .. import db
 from ._payload_bodies import PayloadBodyStore
@@ -32,17 +28,6 @@ from ..db_models import (
 logger = logging.getLogger(__name__)
 
 METRICS_RETENTION_DAYS = 30
-
-# 老 SQLite 库的 llm_payloads.request_body_json 曾是 NOT NULL，而正文现在一律写
-# NULL；SQLite 不支持 ALTER COLUMN DROP NOT NULL，只能整表重建。重建用的列清单和
-# 建表 DDL 直接从当前模型派生，避免与 db_models.LlmPayload 分叉。
-_LLM_PAYLOAD_COLUMNS = tuple(column.name for column in LlmPayload.__table__.columns)
-
-
-def _llm_payloads_rebuild_ddl() -> str:
-    table = LlmPayload.__table__.to_metadata(sa.MetaData(), name="llm_payloads_new")
-    return str(CreateTable(table).compile(dialect=sqlite_dialect.dialect()))
-
 
 def _body_counts(body: dict[str, Any] | None) -> tuple[int | None, int | None]:
     """列表视图要的两个整数。在写入时算一次，省得读的时候把正文全捞回来解析。"""
@@ -128,183 +113,14 @@ class PayloadLogStore:
         # db_path 恒为 <workspace>/.sessions.db，配了 PG 时也一样——正文始终落在
         # workspace 旁边，不跟着数据库后端走。
         self._bodies = PayloadBodyStore.for_workspace(self._db_path.parent)
-        if db.is_sqlite(self._db_path):
-            prepare_once(
-                workspace_root=self._db_path.parent,
-                key="llm-payload-schema-v1",
-                prepare=self._ensure_sqlite_legacy_columns,
-                fingerprint_of=self._sqlite_schema_fingerprint,
-            )
 
     @classmethod
     def for_workspace(cls, workspace: Path) -> "PayloadLogStore":
         return cls(Path(workspace) / ".sessions.db")
 
-    def _sqlite_schema_fingerprint(self) -> str:
-        # A restored/replaced database must not reuse a stale ready marker.
-        with db.get_engine(self._db_path).connect() as conn:
-            rows = conn.exec_driver_sql(
-                "SELECT name, sql FROM sqlite_master WHERE tbl_name IN "
-                "('llm_payloads', 'llm_call_metrics', 'payload_annotations') ORDER BY name"
-            ).fetchall()
-        return hashlib.sha256(repr([tuple(row) for row in rows]).encode()).hexdigest()
 
-    def _ensure_sqlite_legacy_columns(self) -> None:
-        engine = db.get_engine(self._db_path)
-        self._rebuild_llm_payloads_nullable_body(engine)
-        with engine.begin() as conn:
-            cols = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(llm_payloads)")}
-            for col, col_def in (
-                ("source", "TEXT DEFAULT 'ui'"),
-                ("prompt_tokens", "INTEGER"),
-                ("completion_tokens", "INTEGER"),
-                ("cached_tokens", "INTEGER"),
-                ("loop_name", "TEXT NOT NULL DEFAULT 'root'"),
-                ("request_url", "TEXT"),
-                ("decision_trace_json", "TEXT"),
-                ("message_count", "INTEGER"),
-                ("tools_count", "INTEGER"),
-            ):
-                if col not in cols:
-                    conn.exec_driver_sql(f"ALTER TABLE llm_payloads ADD COLUMN {col} {col_def}")
-            metric_cols = {
-                row[1] for row in conn.exec_driver_sql("PRAGMA table_info(llm_call_metrics)")
-            }
-            if "node_id" not in metric_cols:
-                conn.exec_driver_sql("ALTER TABLE llm_call_metrics ADD COLUMN node_id TEXT")
-            if "stream_duration_ms" not in metric_cols:
-                conn.exec_driver_sql("ALTER TABLE llm_call_metrics ADD COLUMN stream_duration_ms INTEGER")
-            # 缓存统计最初直接查询 llm_payloads。拆出 append-only 指标表时，
-            # SQLite 只创建了空表，老版本重启升级后曲线因此从零开始。必须在下面把
-            # llm_payloads 收敛成每个 agent 一份快照之前回填，才能保住所有旧调用。
-            # 限定到指标留存窗，避免定期清理过的老指标在后续重启时重新出现。
-            cutoff = (
-                datetime.now(timezone.utc) - timedelta(days=METRICS_RETENTION_DAYS)
-            ).isoformat()
-            result = conn.exec_driver_sql(
-                """
-                INSERT OR IGNORE INTO llm_call_metrics
-                (id, session_id, loop_name, chat_run_id, model, source,
-                 finished_at, duration_ms, error, prompt_tokens,
-                 completion_tokens, cached_tokens)
-                SELECT id, session_id, loop_name, chat_run_id, model,
-                       COALESCE(source, 'ui'), finished_at, duration_ms, error,
-                       prompt_tokens, completion_tokens, cached_tokens
-                FROM llm_payloads
-                WHERE finished_at IS NOT NULL AND finished_at >= ?
-                """,
-                (cutoff,),
-            )
-            if result.rowcount:
-                logger.info("backfilled %d legacy LLM call metrics", result.rowcount)
-            conn.exec_driver_sql(
-                """
-                DELETE FROM llm_payloads AS old
-                WHERE EXISTS (
-                    SELECT 1 FROM llm_payloads AS newer
-                    WHERE newer.session_id = old.session_id
-                      AND newer.loop_name = old.loop_name
-                      AND (
-                          newer.seq > old.seq
-                          OR (newer.seq = old.seq AND newer.id > old.id)
-                      )
-                )
-                """
-            )
-            conn.exec_driver_sql(
-                "CREATE UNIQUE INDEX IF NOT EXISTS uq_payloads_session_loop "
-                "ON llm_payloads(session_id, loop_name)"
-            )
-            self._ensure_annotation_nullable(conn)
 
-    def _rebuild_llm_payloads_nullable_body(self, engine: sa.Engine) -> None:
-        """老库的 ``llm_payloads.request_body_json`` 曾是 NOT NULL，而正文现在一律
-        写 NULL。SQLite 不支持 ALTER COLUMN DROP NOT NULL，只能整表重建；
-        ``payload_annotations`` 有指向本表的 ON DELETE CASCADE 外键，DROP 旧表会
-        连带删掉用户注解，所以整段重建在 foreign_keys=OFF 下完成，重建后再打开。
-        新库（含本次 create_all）建出来就是可空，探测到没有 NOT NULL 残留就跳过。
-        """
-        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
-            rows = conn.exec_driver_sql("PRAGMA table_info(llm_payloads)").fetchall()
-            body_column = next(
-                (row for row in rows if row[1] == "request_body_json"), None
-            )
-            if body_column is None or not body_column[3]:
-                return
-            old_columns = {str(row[1]) for row in rows}
-            # 只搬老表已有的列：老库缺的新列（loop_name 等）让 DDL 里的默认值生效。
-            copy_columns = [c for c in _LLM_PAYLOAD_COLUMNS if c in old_columns]
-            column_list = ", ".join(copy_columns)
-            conn.exec_driver_sql("PRAGMA foreign_keys=OFF")
-            try:
-                conn.exec_driver_sql("BEGIN")
-                try:
-                    conn.exec_driver_sql(_llm_payloads_rebuild_ddl())
-                    conn.exec_driver_sql(
-                        f"INSERT INTO llm_payloads_new ({column_list}) "
-                        f"SELECT {column_list} FROM llm_payloads"
-                    )
-                    conn.exec_driver_sql("DROP TABLE llm_payloads")
-                    conn.exec_driver_sql(
-                        "ALTER TABLE llm_payloads_new RENAME TO llm_payloads"
-                    )
-                    # DROP 旧表会连索引一起删掉，非唯一索引这里补回；
-                    # uq_payloads_session_loop 由调用方在去重之后创建。
-                    conn.exec_driver_sql(
-                        "CREATE INDEX IF NOT EXISTS idx_payloads_session "
-                        "ON llm_payloads (session_id, seq)"
-                    )
-                    conn.exec_driver_sql("COMMIT")
-                except Exception:
-                    conn.exec_driver_sql("ROLLBACK")
-                    raise
-            finally:
-                conn.exec_driver_sql("PRAGMA foreign_keys=ON")
-            orphans = conn.exec_driver_sql("PRAGMA foreign_key_check").fetchall()
-            if orphans:
-                logger.warning(
-                    "llm_payloads 重建后存在 %d 条外键孤儿，交由 FK 清理逻辑处理",
-                    len(orphans),
-                )
 
-    def _ensure_annotation_nullable(self, conn: sa.Connection) -> None:
-        """老库 anchor_offset/anchor_length 曾是 NOT NULL：SQLite 不支持
-        ALTER COLUMN DROP NOT NULL，只能整表重建。新库（含本次 create_all）
-        建出来就是 nullable，这里探测到没有 NOT NULL 残留就直接跳过。"""
-        columns = conn.exec_driver_sql("PRAGMA table_info(payload_annotations)").fetchall()
-        needs_migration = any(
-            row[1] in {"anchor_offset", "anchor_length"} and row[3] for row in columns
-        )
-        if not needs_migration:
-            return
-        conn.exec_driver_sql("ALTER TABLE payload_annotations RENAME TO payload_annotations_old")
-        conn.exec_driver_sql(
-            """
-            CREATE TABLE payload_annotations (
-                id TEXT PRIMARY KEY,
-                payload_id TEXT NOT NULL REFERENCES llm_payloads(id) ON DELETE CASCADE,
-                session_id TEXT NOT NULL,
-                message_index INTEGER,
-                anchor_text TEXT NOT NULL,
-                anchor_offset INTEGER,
-                anchor_length INTEGER,
-                comment TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )
-            """
-        )
-        conn.exec_driver_sql(
-            """
-            INSERT INTO payload_annotations
-            (id, payload_id, session_id, message_index, anchor_text,
-             anchor_offset, anchor_length, comment, created_at, updated_at)
-            SELECT id, payload_id, session_id, message_index, anchor_text,
-                   anchor_offset, anchor_length, comment, created_at, updated_at
-            FROM payload_annotations_old
-            """
-        )
-        conn.exec_driver_sql("DROP TABLE payload_annotations_old")
 
     # ------------------------------------------------------------------
     # 写入队列

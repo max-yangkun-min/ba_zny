@@ -269,15 +269,8 @@ def test_daemon_store_handles_legacy_required_key_column(tmp_path: Path) -> None
     assert second.label == "Win"
 
     with sqlite3.connect(str(db_path)) as raw:
-        rows = dict(
-            raw.execute(
-                "SELECT id, key FROM daemon_instances WHERE user_id = ?",
-                ("u1",),
-            ).fetchall()
-        )
-    # 占位 key 用各自 id，两行不相同
-    assert rows[created.id] == created.id
-    assert rows[second.id] == second.id
+        assert "key" not in {row[1] for row in raw.execute("PRAGMA table_info(daemon_instances)")}
+        assert {row[0] for row in raw.execute("SELECT id FROM daemon_instances WHERE user_id = ?", ("u1",))} == {created.id, second.id}
     _reset_db_cache()
 
 

@@ -1,5 +1,5 @@
 from blade_agent.host.sessions import SessionIndex
-from blade_agent.host.sessions._index_migrations import ensure_sqlite_legacy_columns
+from blade_agent.host._legacy_sqlite import ensure_sqlite_legacy_columns
 
 
 def test_initiator_is_recorded_once_and_round_trips(tmp_path):

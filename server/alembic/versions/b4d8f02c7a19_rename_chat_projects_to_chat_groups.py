@@ -23,25 +23,38 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 
+def _rename(old, new) -> None:
+    sqlite = op.get_bind().dialect.name == "sqlite"
+    op.rename_table(f"chat_{old}", f"chat_{new}")
+    if sqlite:
+        op.drop_index(f"idx_chat_{old}_user_updated", table_name=f"chat_{new}")
+        op.create_index(
+            f"idx_chat_{new}_user_updated", f"chat_{new}", ["user_id", "updated_at"]
+        )
+        op.execute(
+            f"ALTER TABLE sessions RENAME COLUMN chat_{old[:-1]}_id TO chat_{new[:-1]}_id"
+        )
+        op.drop_index(f"idx_sessions_chat_{old[:-1]}", table_name="sessions")
+        op.create_index(
+            f"idx_sessions_chat_{new[:-1]}", "sessions", [f"chat_{new[:-1]}_id"]
+        )
+    else:
+        op.execute(
+            f"ALTER INDEX idx_chat_{old}_user_updated RENAME TO idx_chat_{new}_user_updated"
+        )
+        op.alter_column(
+            "sessions", f"chat_{old[:-1]}_id", new_column_name=f"chat_{new[:-1]}_id"
+        )
+        op.execute(
+            f"ALTER INDEX idx_sessions_chat_{old[:-1]} RENAME TO idx_sessions_chat_{new[:-1]}"
+        )
+
+
 def upgrade() -> None:
-    op.rename_table("chat_projects", "chat_groups")
-    op.execute(
-        "ALTER INDEX idx_chat_projects_user_updated RENAME TO idx_chat_groups_user_updated"
-    )
-    op.alter_column("sessions", "chat_project_id", new_column_name="chat_group_id")
-    op.execute(
-        "ALTER INDEX idx_sessions_chat_project RENAME TO idx_sessions_chat_group"
-    )
+    _rename("projects", "groups")
     op.execute("CREATE VIEW chat_projects AS SELECT * FROM chat_groups")
 
 
 def downgrade() -> None:
     op.execute("DROP VIEW IF EXISTS chat_projects")
-    op.rename_table("chat_groups", "chat_projects")
-    op.execute(
-        "ALTER INDEX idx_chat_groups_user_updated RENAME TO idx_chat_projects_user_updated"
-    )
-    op.alter_column("sessions", "chat_group_id", new_column_name="chat_project_id")
-    op.execute(
-        "ALTER INDEX idx_sessions_chat_group RENAME TO idx_sessions_chat_project"
-    )
+    _rename("groups", "projects")

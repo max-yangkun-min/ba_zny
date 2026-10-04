@@ -63,26 +63,10 @@ class AgentPlatformService:
         self._db_path = db_path
         self._lock = threading.RLock()
         self._sessionmaker = db.get_sessionmaker(db_path)
-        if db.is_sqlite(db_path):
-            self._ensure_sqlite_legacy_columns()
 
     def _session(self) -> Session:
         return self._sessionmaker()
 
-    def _ensure_sqlite_legacy_columns(self) -> None:
-        """给存量 SQLite 库补历史 ALTER 加的列。"""
-        engine = db.get_engine(self._db_path)
-        with engine.begin() as conn:
-            for column, decl in (
-                ("token_hash", "TEXT NOT NULL DEFAULT ''"),
-                ("last_verified_at", "TEXT"),
-            ):
-                try:
-                    conn.exec_driver_sql(
-                        f"ALTER TABLE multica_user_token_map ADD COLUMN {column} {decl}"
-                    )
-                except Exception:  # noqa: BLE001 — duplicate column：已存在，忽略
-                    pass
 
     @staticmethod
     def _server_url() -> str:

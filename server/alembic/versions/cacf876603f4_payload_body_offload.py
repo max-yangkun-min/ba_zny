@@ -30,12 +30,12 @@ def upgrade() -> None:
         "llm_payloads",
         sa.Column("tools_count", sa.Integer(), nullable=True),
     )
-    op.alter_column(
-        "llm_payloads",
-        "request_body_json",
-        existing_type=sa.Text(),
-        nullable=True,
-    )
+    with op.batch_alter_table("llm_payloads") as batch:
+        batch.alter_column(
+            "request_body_json",
+            existing_type=sa.Text(),
+            nullable=True,
+        )
 
 
 def downgrade() -> None:
@@ -45,11 +45,11 @@ def downgrade() -> None:
         "UPDATE llm_payloads SET request_body_json = '{}' "
         "WHERE request_body_json IS NULL"
     )
-    op.alter_column(
-        "llm_payloads",
-        "request_body_json",
-        existing_type=sa.Text(),
-        nullable=False,
-    )
+    with op.batch_alter_table("llm_payloads") as batch:
+        batch.alter_column(
+            "request_body_json",
+            existing_type=sa.Text(),
+            nullable=False,
+        )
     op.drop_column("llm_payloads", "tools_count")
     op.drop_column("llm_payloads", "message_count")

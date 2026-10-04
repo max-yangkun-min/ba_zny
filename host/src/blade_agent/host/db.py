@@ -20,7 +20,9 @@ from __future__ import annotations
 import logging
 import os
 import socket
+import sqlite3
 import threading
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +32,7 @@ from sqlalchemy.dialects.postgresql import insert as _pg_insert
 from sqlalchemy.dialects.sqlite import insert as _sqlite_insert
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
-from sqlalchemy.pool import NullPool
+from sqlalchemy.pool import NullPool, StaticPool
 
 from . import db_models
 
@@ -38,7 +40,6 @@ logger = logging.getLogger(__name__)
 
 _ENGINES: dict[str, Engine] = {}
 _SESSIONMAKERS: dict[str, sessionmaker[Session]] = {}
-_SQLITE_SCHEMA_READY: set[str] = set()  # 已跑过 create_all 的 sqlite URL
 _PG_MIGRATED: set[str] = set()  # 已跑过 alembic 的非 sqlite URL
 _LOCK = threading.Lock()
 
@@ -95,8 +96,8 @@ def _sqlite_pragmas_listener(dbapi_connection, _connection_record) -> None:  # n
         return
     cur = dbapi_connection.cursor()
     try:
-        cur.execute("PRAGMA journal_mode=WAL")
         cur.execute("PRAGMA busy_timeout=5000")
+        cur.execute("PRAGMA journal_mode=WAL")
         cur.execute("PRAGMA synchronous=NORMAL")
         # host 侧多张表的 FK（agent_board/
         # payload_annotations 等）依赖它；SQLite 默认关闭外键约束。存量库首次开启
@@ -131,242 +132,6 @@ def _make_engine(url: str) -> Engine:
     return engine
 
 
-def _ensure_sqlite_schema(engine: Engine, url: str) -> None:
-    if url in _SQLITE_SCHEMA_READY:
-        return
-    db_models.Base.metadata.create_all(engine, checkfirst=True)
-    # session_runtime predates native daemon agents. SQLite's create_all does
-    # not alter an existing table, so add the nullable column in place.
-    with engine.begin() as conn:
-        columns = {
-            str(row[1])
-            for row in conn.exec_driver_sql("PRAGMA table_info(session_runtime)").fetchall()
-        }
-        for column in ("agent_runtime_id", "provider_thread_id"):
-            if column not in columns:
-                conn.exec_driver_sql(
-                    f"ALTER TABLE session_runtime ADD COLUMN {column} TEXT"
-                )
-        for column, declaration in (
-            ("runtime_generation", "INTEGER NOT NULL DEFAULT 1"),
-            ("runtime_state", "TEXT NOT NULL DEFAULT 'active'"),
-        ):
-            if column not in columns:
-                conn.exec_driver_sql(f"ALTER TABLE session_runtime ADD COLUMN {column} {declaration}")
-    # agent_board_project_market_version 同理：listing_id/pending_* 这几列是
-    # 后加的，老部署的库里这张表已经存在（只有 project_id/last_known_version/
-    # updated_at），create_all 不会给已存在的表补列，实测在一台老库上直接
-    # 复现过：INSERT 时报 "table agent_board_project_market_version has no
-    # column named listing_id"，市场版本轮询、AI 评价总结重算全部 500。
-    with engine.begin() as conn:
-        market_version_columns = {
-            str(row[1])
-            for row in conn.exec_driver_sql(
-                "PRAGMA table_info(agent_board_project_market_version)"
-            ).fetchall()
-        }
-        for column, declaration in (
-            ("listing_id", "TEXT"),
-            ("pending_version", "INTEGER"),
-            ("pending_token", "TEXT"),
-            ("pending_started_at", "TEXT"),
-        ):
-            if market_version_columns and column not in market_version_columns:
-                conn.exec_driver_sql(
-                    f"ALTER TABLE agent_board_project_market_version "
-                    f"ADD COLUMN {column} {declaration}"
-                )
-    # Session runtime versions are also added after the original sessions table
-    # was created. SQLite's create_all does not alter an existing table, so
-    # explicitly add the nullable columns for existing deployments.
-    with engine.begin() as conn:
-        session_columns = {
-            str(row[1])
-            for row in conn.exec_driver_sql("PRAGMA table_info(sessions)").fetchall()
-        }
-        for column in ("ba_version", "sandbox_version"):
-            if column not in session_columns:
-                conn.exec_driver_sql(f"ALTER TABLE sessions ADD COLUMN {column} TEXT")
-
-        # ``create_all`` does not reliably add indexes when only the table already
-        # exists, while CREATE INDEX IF NOT EXISTS is cheap and idempotent.
-        if {"user_id", "updated_at"}.issubset(session_columns):
-            conn.exec_driver_sql(
-                "CREATE INDEX IF NOT EXISTS idx_sessions_user_updated "
-                "ON sessions (user_id, updated_at)"
-            )
-        if {"status", "updated_at"}.issubset(session_columns):
-            conn.exec_driver_sql(
-                "CREATE INDEX IF NOT EXISTS idx_sessions_status_updated "
-                "ON sessions (status, updated_at)"
-            )
-    # The operations analytics time range was added after ops_batch shipped.
-    # Alembic upgrades external databases, but existing SQLite deployments use
-    # create_all above, which does not add columns to an existing table.
-    with engine.begin() as conn:
-        ops_batch_columns = {
-            str(row[1])
-            for row in conn.exec_driver_sql("PRAGMA table_info(ops_batch)").fetchall()
-        }
-        for column in ("analysis_start", "analysis_end"):
-            if column not in ops_batch_columns:
-                conn.exec_driver_sql(f"ALTER TABLE ops_batch ADD COLUMN {column} TEXT")
-    # 群消息的附件引用列是在 chat_room_message 建出来之后才加的。同理：SQLite 的
-    # create_all 不会给已存在的表补列，老库上发一条消息就直接
-    # "table chat_room_message has no column named attachments_json"，整个群聊
-    # 发不出话。
-    with engine.begin() as conn:
-        room_message_columns = {
-            str(row[1])
-            for row in conn.exec_driver_sql(
-                "PRAGMA table_info(chat_room_message)"
-            ).fetchall()
-        }
-        if room_message_columns and "attachments_json" not in room_message_columns:
-            conn.exec_driver_sql(
-                "ALTER TABLE chat_room_message "
-                "ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'"
-            )
-    # chat_room_member.icon 同样是后加的列。老库上加智能体会报
-    # "table chat_room_member has no column named icon"。
-    with engine.begin() as conn:
-        member_columns = {
-            str(row[1])
-            for row in conn.exec_driver_sql(
-                "PRAGMA table_info(chat_room_member)"
-            ).fetchall()
-        }
-        for column in ("icon", "source_name"):
-            if member_columns and column not in member_columns:
-                conn.exec_driver_sql(
-                    f"ALTER TABLE chat_room_member ADD COLUMN {column} "
-                    "TEXT NOT NULL DEFAULT ''"
-                )
-    # chat_room 的共享大屏三列也是后加的，老库上任何一次上屏都会报 no such column。
-    with engine.begin() as conn:
-        room_columns = {
-            str(row[1])
-            for row in conn.exec_driver_sql("PRAGMA table_info(chat_room)").fetchall()
-        }
-        for column in ("stage_file", "stage_holder_member_id", "stage_since"):
-            if room_columns and column not in room_columns:
-                conn.exec_driver_sql(
-                    f"ALTER TABLE chat_room ADD COLUMN {column} TEXT NOT NULL DEFAULT ''"
-                )
-        if room_columns and "agent_turn_limit" not in room_columns:
-            conn.exec_driver_sql(
-                "ALTER TABLE chat_room ADD COLUMN agent_turn_limit "
-                "INTEGER NOT NULL DEFAULT 20"
-            )
-    # 活跃成员的两条唯一不变量也要给老库补上。 ``create_all`` 在表已存在时不会
-    # 新建索引，而这两条是多 worker 下真正的兵底——缺了它们，两个 worker 同时邀请
-    # 同一个人的竞态又敢回来了。老库里已经有重复时先清掉，不然建索引会直接失败。
-    with engine.begin() as conn:
-        member_indexes = {
-            str(row[1])
-            for row in conn.exec_driver_sql(
-                "PRAGMA index_list(chat_room_member)"
-            ).fetchall()
-        }
-        if member_indexes:
-            conn.exec_driver_sql(
-                "DELETE FROM chat_room_member WHERE kind = 'user' "
-                "AND removed_at IS NULL AND id NOT IN ("
-                "  SELECT keep.id FROM ("
-                "    SELECT id, ROW_NUMBER() OVER ("
-                "      PARTITION BY room_id, user_id ORDER BY joined_at, id"
-                "    ) AS rn FROM chat_room_member"
-                "    WHERE kind = 'user' AND removed_at IS NULL"
-                "  ) AS keep WHERE keep.rn = 1"
-                ")"
-            )
-            conn.exec_driver_sql(
-                "DELETE FROM chat_room_member WHERE removed_at IS NULL "
-                "AND id NOT IN ("
-                "  SELECT keep.id FROM ("
-                "    SELECT id, ROW_NUMBER() OVER ("
-                "      PARTITION BY room_id, display_name ORDER BY joined_at, id"
-                "    ) AS rn FROM chat_room_member"
-                "    WHERE removed_at IS NULL"
-                "  ) AS keep WHERE keep.rn = 1"
-                ")"
-            )
-            if "uq_chat_room_member_active_user" not in member_indexes:
-                conn.exec_driver_sql(
-                    "CREATE UNIQUE INDEX IF NOT EXISTS "
-                    "uq_chat_room_member_active_user "
-                    "ON chat_room_member (room_id, user_id) "
-                    "WHERE removed_at IS NULL AND kind = 'user'"
-                )
-            if "uq_chat_room_member_active_name" not in member_indexes:
-                conn.exec_driver_sql(
-                    "CREATE UNIQUE INDEX IF NOT EXISTS "
-                    "uq_chat_room_member_active_name "
-                    "ON chat_room_member (room_id, display_name) "
-                    "WHERE removed_at IS NULL"
-                )
-    _cleanup_sqlite_fk_orphans(engine)
-    _SQLITE_SCHEMA_READY.add(url)
-
-
-# (child_table, fk_column, parent_table, parent_pk_column, action)。按依赖顺序排列——
-# project/software 级联子表先清，再清依赖那些子表自身 PK 的孙表（task_event 依赖
-# task，topic_module 依赖 topic）。"delete" 对应 DDL 的 ON DELETE CASCADE 语义，
-# "set_null" 对应 ON DELETE SET NULL（agent_config_id 等可空外键）。
-_SQLITE_FK_ORPHAN_CLEANUPS: tuple[tuple[str, str, str, str, str], ...] = (
-    (
-        "agent_board_project_runtime",
-        "project_id",
-        "agent_board_project",
-        "id",
-        "delete",
-    ),
-    ("agent_board_session", "project_id", "agent_board_project", "id", "delete"),
-    ("agent_board_agent_config", "project_id", "agent_board_project", "id", "delete"),
-    ("agent_board_task", "project_id", "agent_board_project", "id", "delete"),
-    (
-        "agent_board_task",
-        "agent_config_id",
-        "agent_board_agent_config",
-        "id",
-        "set_null",
-    ),
-    ("agent_board_task_event", "project_id", "agent_board_project", "id", "delete"),
-    ("agent_board_task_event", "task_id", "agent_board_task", "id", "delete"),
-    ("payload_annotations", "payload_id", "llm_payloads", "id", "delete"),
-)
-
-
-def _cleanup_sqlite_fk_orphans(engine: Engine) -> None:
-    """共享 engine 首次对 sqlite 连接打开 ``PRAGMA foreign_keys=ON`` 后，
-    AgentBoard 等历来未开过 FK 的存量库
-    可能带孤儿子行——不清理的话老盒子升级后首次 DELETE/INSERT 就会撞 FK 报错。
-    一次性、幂等（0 行孤儿时纯 SELECT），见 docs/specs/260710-host-pg-migration/
-    01-基础设施与模型.md §6。"""
-    with engine.begin() as conn:
-        for child, fk_col, parent, parent_pk, action in _SQLITE_FK_ORPHAN_CLEANUPS:
-            if action == "delete":
-                result = conn.exec_driver_sql(
-                    f"DELETE FROM {child} WHERE {fk_col} IS NOT NULL "
-                    f"AND {fk_col} NOT IN (SELECT {parent_pk} FROM {parent})"
-                )
-            else:
-                result = conn.exec_driver_sql(
-                    f"UPDATE {child} SET {fk_col} = NULL WHERE {fk_col} IS NOT NULL "
-                    f"AND {fk_col} NOT IN (SELECT {parent_pk} FROM {parent})"
-                )
-            if result.rowcount:
-                logger.info(
-                    "sqlite FK 孤儿清理: %s.%s -> %s.%s 处理 %d 行 (%s)",
-                    child,
-                    fk_col,
-                    parent,
-                    parent_pk,
-                    result.rowcount,
-                    action,
-                )
-
-
 def _alembic_dir() -> Path:
     # host/src/blade_agent/host/db.py -> parents[3] = host/ -> 兄弟目录 server/
     server_dir = Path(__file__).resolve().parents[3].parent / "server"
@@ -374,6 +139,125 @@ def _alembic_dir() -> Path:
         f"expected server/alembic.ini at {server_dir}, layout drifted?"
     )
     return server_dir
+
+
+def _alembic_config(url: str):
+    from alembic.config import Config
+
+    server_dir = _alembic_dir()
+    cfg = Config(str(server_dir / "alembic.ini"))
+    cfg.set_main_option("script_location", str(server_dir / "alembic"))
+    cfg.set_main_option("sqlalchemy.url", url)
+    cfg.attributes["configure_logger"] = False
+    return cfg
+
+
+def sqlite_target_revision() -> str:
+    from alembic.script import ScriptDirectory
+
+    head = ScriptDirectory.from_config(_alembic_config("sqlite://")).get_current_head()
+    assert head is not None
+    return head
+
+
+def prepare_sqlite_schema(db_path: Path) -> None:
+    """Prepare shared SQLite schema before any store uses it."""
+    from alembic import command
+    from alembic.autogenerate import compare_metadata
+    from alembic.migration import MigrationContext
+    from ._legacy_sqlite import legacy_sqlite_bootstrap
+    from .worker_roles import prepare_once
+    from .sessions.mcp_sources import private_file_lock
+
+    db_path = db_path.resolve()
+    target = sqlite_target_revision()
+    url = f"sqlite:///{db_path}"
+
+    def migrate() -> Path:
+        with private_file_lock(db_path.parent, f"{db_path.name}.alembic.lock"):
+            engine = create_engine(url, poolclass=NullPool)
+            try:
+                with engine.connect() as conn:
+                    conn.exec_driver_sql("PRAGMA busy_timeout=5000")
+                    conn.exec_driver_sql("PRAGMA journal_mode=WAL")
+                    conn.exec_driver_sql("PRAGMA foreign_keys=OFF")
+                    conn.commit()
+                    try:
+                        conn.exec_driver_sql("BEGIN IMMEDIATE")
+                        cfg = _alembic_config(url)
+                        cfg.attributes["connection"] = conn
+
+                        def bootstrap(connection):
+                            tables = set(sa.inspect(connection).get_table_names())
+                            if "alembic_version" in tables:
+                                return
+                            legacy = bool(
+                                tables.intersection(set(db_models.Base.metadata.tables) | {"chat_projects"})
+                            )
+                            if legacy:
+                                legacy_sqlite_bootstrap(connection, get_host_id())
+                            else:
+                                db_models.Base.metadata.create_all(connection)
+                            from alembic.script import ScriptDirectory
+
+                            MigrationContext.configure(connection).stamp(
+                                ScriptDirectory.from_config(cfg),
+                                "b3d6f9a2c514" if legacy else target,
+                            )
+
+                        cfg.attributes["prepare_schema"] = bootstrap
+                        command.upgrade(cfg, target)
+                        conn.commit()
+                    except BaseException:
+                        conn.rollback()
+                        raise
+                    finally:
+                        conn.exec_driver_sql("PRAGMA foreign_keys=ON")
+                        conn.commit()
+                    # Diagnostic only: compatibility never fails on harmless drift.
+                    context = MigrationContext.configure(
+                        conn, opts={"include_object": _include_schema_object}
+                    )
+                    differences = compare_metadata(context, db_models.Base.metadata)
+                    if differences:
+                        logger.warning(
+                            "SQLite schema differs from Alembic models: %s", differences
+                        )
+            finally:
+                engine.dispose()
+        return db_path
+
+    def fingerprint() -> str:
+        from .worker_roles import unreadable_fingerprint
+
+        try:
+            with closing(sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True)) as connection:
+                revision = connection.execute(
+                    "SELECT version_num FROM alembic_version"
+                ).fetchone()
+        except sqlite3.OperationalError:
+            return unreadable_fingerprint()
+        return f"{db_path}:{target}:{revision[0] if revision else ''}"
+
+    prepare_once(
+        workspace_root=db_path.parent,
+        key="sqlite-alembic-schema",
+        prepare=migrate,
+        fingerprint_of=fingerprint,
+    )
+
+
+_GO_TABLES = {
+    "session_event_progress",
+    "session_pending_finalization",
+    "session_memory_index_pending",
+    "session_run_waiters",
+    "session_event_scan",
+}
+
+
+def _include_schema_object(obj, name, type_, reflected, compare_to):
+    return not (type_ == "table" and name in _GO_TABLES)
 
 
 def _run_alembic_upgrade(url: str) -> None:
@@ -414,10 +298,8 @@ def _get_or_init(db_path: str | Path) -> tuple[Engine, sessionmaker[Session], st
     url = resolve_database_url(db_path)
     with _LOCK:
         if url not in _ENGINES:
-            engine = _make_engine(url)
-            _ENGINES[url] = engine
             if url.startswith("sqlite"):
-                _ensure_sqlite_schema(engine, url)
+                prepare_sqlite_schema(Path(db_path))
             elif url not in _PG_MIGRATED:
                 if Path(db_path).exists():
                     # 配了 PG 但老的 .sessions.db 还在——host 数据不会自动搬迁，
@@ -431,10 +313,23 @@ def _get_or_init(db_path: str | Path) -> tuple[Engine, sessionmaker[Session], st
                     )
                 _run_alembic_upgrade(url)
                 _PG_MIGRATED.add(url)
+            engine = _make_engine(url)
+            _ENGINES[url] = engine
             _SESSIONMAKERS[url] = sessionmaker(
                 bind=engine, autoflush=False, expire_on_commit=False, future=True
             )
         return _ENGINES[url], _SESSIONMAKERS[url], url
+
+
+def sessionmaker_for_connection(connection) -> sessionmaker[Session]:
+    """Adapter for stores' injected SQLite connections (test-owned databases)."""
+    engine = create_engine(
+        "sqlite://", creator=lambda: connection, poolclass=StaticPool
+    )
+    db_models.Base.metadata.create_all(engine)
+    return sessionmaker(
+        bind=engine, autoflush=False, expire_on_commit=False, future=True
+    )
 
 
 def get_sessionmaker(db_path: str | Path) -> sessionmaker[Session]:
@@ -461,7 +356,6 @@ def dispose_all() -> None:
             eng.dispose()
         _ENGINES.clear()
         _SESSIONMAKERS.clear()
-        _SQLITE_SCHEMA_READY.clear()
         _PG_MIGRATED.clear()
 
 

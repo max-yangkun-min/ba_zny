@@ -27,6 +27,9 @@ func TestSQLitePragmasSurviveConnectionReplacement(t *testing.T) {
 			if _, err := raw.Exec("CREATE TABLE sessions(id text); CREATE TABLE parent(id integer primary key); CREATE TABLE child(parent_id integer references parent(id))"); err != nil {
 				t.Fatal(err)
 			}
+			if _, err := raw.Exec("CREATE TABLE alembic_version(version_num text); INSERT INTO alembic_version VALUES ('" + RequiredRevision + "')"); err != nil {
+				t.Fatal(err)
+			}
 			if err := raw.Close(); err != nil {
 				t.Fatal(err)
 			}

@@ -13,11 +13,10 @@ from pathlib import Path
 from typing import Any
 
 import sqlalchemy as sa
-from sqlalchemy.orm import Session, sessionmaker
-from sqlalchemy.pool import StaticPool
+from sqlalchemy.orm import Session
 
 from . import db
-from .db_models import Base, ProdSolutionArchitecture, ProdSolutionDag, ProdSolutionRow
+from .db_models import ProdSolutionArchitecture, ProdSolutionDag, ProdSolutionRow
 
 
 @dataclass(frozen=True)
@@ -61,17 +60,9 @@ class ProdSolutionStore:
         self._write_lock = threading.Lock()
         if conn is not None:
             # 测试专用路径：独立连接注入，与共享 engine 缓存隔离（同 auth.UserDB）。
-            engine = sa.create_engine(
-                "sqlite://", creator=lambda: conn, poolclass=StaticPool, future=True
-            )
-            Base.metadata.create_all(engine, checkfirst=True)
-            self._sessionmaker = sessionmaker(
-                bind=engine, autoflush=False, expire_on_commit=False, future=True
-            )
+            self._sessionmaker = db.sessionmaker_for_connection(conn)
         else:
             self._sessionmaker = db.get_sessionmaker(db_path)
-            if db.is_sqlite(db_path):
-                self._ensure_sqlite_legacy_columns_and_backfill()
 
     def _session(self) -> Session:
         return self._sessionmaker()
@@ -85,57 +76,6 @@ class ProdSolutionStore:
                 sa.select(ProdSolutionRow.id).where(ProdSolutionRow.id == solution_id).with_for_update()
             )
 
-    def _ensure_sqlite_legacy_columns_and_backfill(self) -> None:
-        """老 SQLite 库：补历史 ALTER 加的列 + 一次性数据回填。仅 SQLite 分支跑；
-        PG 是全新库，Alembic baseline 已含全部列，无需回填。"""
-        engine = db.get_engine(self._db_path)
-        with engine.begin() as conn:
-            conn.exec_driver_sql("DROP TABLE IF EXISTS prod_solution_agent_binding_item")
-            conn.exec_driver_sql("DROP TABLE IF EXISTS prod_solution_agent_binding")
-            for column, decl in (
-                ("session_id", "TEXT"),
-                ("ai_assist", "INTEGER NOT NULL DEFAULT 0"),
-                ("flow_session_id", "TEXT"),
-                ("flow_ai_assist", "INTEGER NOT NULL DEFAULT 0"),
-                ("architecture_session_id", "TEXT"),
-                ("architecture_ai_assist", "INTEGER NOT NULL DEFAULT 0"),
-                ("current_architecture_version", "INTEGER NOT NULL DEFAULT 0"),
-            ):
-                try:
-                    conn.exec_driver_sql(f"ALTER TABLE prod_solution ADD COLUMN {column} {decl}")
-                except Exception:  # noqa: BLE001 — duplicate column：已存在，忽略
-                    pass
-            conn.exec_driver_sql(
-                """
-                UPDATE prod_solution
-                SET flow_session_id = COALESCE(flow_session_id, session_id),
-                    flow_ai_assist = CASE
-                        WHEN flow_ai_assist = 0 AND ai_assist = 1 THEN 1
-                        ELSE flow_ai_assist
-                    END
-                """
-            )
-            default_architecture_nodes = json.dumps(
-                [{"id": "root", "name": "组织", "parent_id": None, "dashed_parent_ids": []}],
-                ensure_ascii=False,
-            )
-            default_viewport = json.dumps({"x": 0, "y": 0, "zoom": 1}, ensure_ascii=False)
-            conn.exec_driver_sql(
-                """
-                INSERT OR IGNORE INTO prod_solution_architecture (
-                    prod_solution_id, version, nodes_json, edges_json, viewport_json,
-                    change_message, change_type, rollback_from_version, is_published, created_by, created_at
-                )
-                SELECT id, 1, ?, '[]', ?, '初始化架构', 'save', NULL, 0, created_by, created_at
-                FROM prod_solution
-                WHERE current_architecture_version = 0
-                """,
-                (default_architecture_nodes, default_viewport),
-            )
-            conn.exec_driver_sql(
-                "UPDATE prod_solution SET current_architecture_version = 1"
-                " WHERE current_architecture_version = 0"
-            )
 
     def list_prod_solutions(self, *, user_id: str) -> list[dict[str, Any]]:
         with self._session() as s:

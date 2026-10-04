@@ -81,11 +81,7 @@ def _backfill_workspace_keys(connection: sa.Connection) -> None:
         )
     ).all()
     for project_id, workspace_path, runtime_type, daemon_id in rows:
-        scope = (
-            f"daemon:{daemon_id or ''}"
-            if runtime_type == "daemon"
-            else "sandbox"
-        )
+        scope = f"daemon:{daemon_id or ''}" if runtime_type == "daemon" else "sandbox"
         workspace_key = json.dumps(
             [scope, workspace_path],
             ensure_ascii=False,
@@ -108,12 +104,12 @@ def upgrade() -> None:
     connection = op.get_bind()
     _backfill_runtime_bindings(connection)
     _backfill_workspace_keys(connection)
-    op.alter_column(
-        "agent_board_project",
-        "workspace_key",
-        existing_type=sa.Text(),
-        nullable=False,
-    )
+    with op.batch_alter_table("agent_board_project") as batch:
+        batch.alter_column(
+            "workspace_key",
+            existing_type=sa.Text(),
+            nullable=False,
+        )
     op.create_index(
         "uq_agent_board_project_workspace",
         "agent_board_project",

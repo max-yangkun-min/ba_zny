@@ -1,9 +1,4 @@
-"""Alembic 环境。
-
-只在 PostgreSQL(BLADE_AGENT_DATABASE_URL 非 sqlite)时被调用——见
-blade_agent.host.db::_run_alembic_upgrade。SQLite 走
-db_models.Base.metadata.create_all,不经过这里。
-"""
+"""SQLite 与 PostgreSQL 共用的 Alembic 环境。"""
 
 from __future__ import annotations
 
@@ -15,7 +10,7 @@ from sqlalchemy import engine_from_config, pool
 
 config = context.config
 
-if config.config_file_name is not None:
+if config.config_file_name is not None and config.attributes.get("configure_logger", True):
     # disable_existing_loggers 默认 True：会把 alembic.ini [loggers] 没列出的全部
     # logger（含 blade_agent.* 应用日志）永久 disabled——PG 模式下 alembic upgrade
     # 在进程启动早期跑一次，之后整个进程的应用日志就此静默，且无法恢复。
@@ -62,14 +57,58 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
+def _migrate_connection(connection) -> None:
+    sqlite = connection.dialect.name == "sqlite"
+    prepare = config.attributes.get("prepare_schema")
+    if prepare is not None:
+        prepare(connection)
+    context.configure(
+        connection=connection,
+        target_metadata=target_metadata,
+        render_as_batch=sqlite,
+        include_object=_include_object,
+        transactional_ddl=sqlite or None,
+    )
+    with context.begin_transaction():
+        context.run_migrations()
+
+
+def _include_object(obj, name, type_, reflected, compare_to):
+    from blade_agent.host.db import _include_schema_object
+
+    return _include_schema_object(obj, name, type_, reflected, compare_to)
+
+
 def run_migrations_online() -> None:
+    supplied = config.attributes.get("connection")
+    if supplied is not None:
+        _migrate_connection(supplied)
+        return
     section = config.get_section(config.config_ini_section) or {}
     section["sqlalchemy.url"] = _get_url()
-    connectable = engine_from_config(section, prefix="sqlalchemy.", poolclass=pool.NullPool)
-    with connectable.connect() as connection:
-        context.configure(connection=connection, target_metadata=target_metadata)
-        with context.begin_transaction():
-            context.run_migrations()
+    connectable = engine_from_config(
+        section, prefix="sqlalchemy.", poolclass=pool.NullPool
+    )
+    try:
+        with connectable.connect() as connection:
+            if connection.dialect.name == "sqlite":
+                connection.exec_driver_sql("PRAGMA foreign_keys=OFF")
+                connection.exec_driver_sql("PRAGMA busy_timeout=5000")
+                connection.commit()
+                try:
+                    connection.exec_driver_sql("BEGIN IMMEDIATE")
+                    _migrate_connection(connection)
+                    connection.commit()
+                except BaseException:
+                    connection.rollback()
+                    raise
+                finally:
+                    connection.exec_driver_sql("PRAGMA foreign_keys=ON")
+                    connection.commit()
+            else:
+                _migrate_connection(connection)
+    finally:
+        connectable.dispose()
 
 
 if context.is_offline_mode():

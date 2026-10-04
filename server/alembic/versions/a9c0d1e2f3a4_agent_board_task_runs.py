@@ -89,18 +89,26 @@ def upgrade() -> None:
             nullable=True,
         ),
     )
-    op.add_column(
+    with op.batch_alter_table(
         "agent_board_task_event",
-        sa.Column(
-            "run_id",
-            sa.Integer(),
-            sa.ForeignKey(
-                "agent_board_task_run.id",
-                ondelete="CASCADE",
+        naming_convention={
+            "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s"
+        },
+    ) as batch:
+        batch.add_column(
+            sa.Column(
+                "run_id",
+                sa.Integer(),
+                sa.ForeignKey(
+                    "agent_board_task_run.id",
+                    name="fk_agent_board_task_event_run_id"
+                    if op.get_bind().dialect.name == "sqlite"
+                    else None,
+                    ondelete="CASCADE",
+                ),
+                nullable=True,
             ),
-            nullable=True,
-        ),
-    )
+        )
 
 
 def downgrade() -> None:

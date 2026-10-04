@@ -142,47 +142,7 @@ class DaemonStore:
         self._sessionmaker = db.get_sessionmaker(db_path)
         self._user_db = UserDB(db_path)
         self._lock = threading.Lock()
-        self._legacy_instance_key_column = False
-        if db.is_sqlite(db_path):
-            self._ensure_sqlite_legacy_columns()
 
-    def _ensure_sqlite_legacy_columns(self) -> None:
-        """补齐存量 SQLite daemon_instances 表的历史新增列。
-
-        ``create_all(checkfirst=True)`` 不会修改已存在的表。老库缺 machine_id 时，
-        GET /api/daemon/instances 会在 SELECT 阶段直接报 no such column。
-        """
-        engine = db.get_engine(self._db_path)
-        with engine.begin() as conn:
-            cols = {
-                row[1] for row in conn.exec_driver_sql("PRAGMA table_info(daemon_instances)")
-            }
-            if not cols:
-                return
-            self._legacy_instance_key_column = "key" in cols
-            for column, decl in (
-                ("machine_id", "TEXT"),
-                ("hostname", "TEXT"),
-                ("os", "TEXT"),
-                ("arch", "TEXT"),
-                ("blade_home", "TEXT"),
-                ("workspace", "TEXT"),
-                ("allowed_paths", "TEXT NOT NULL DEFAULT '[\"~/\"]'"),
-                ("agent_runtimes", "TEXT NOT NULL DEFAULT '[]'"),
-                ("last_seen_at", "TEXT"),
-                ("daemon_version", "TEXT"),
-            ):
-                if column not in cols:
-                    conn.exec_driver_sql(f"ALTER TABLE daemon_instances ADD COLUMN {column} {decl}")
-            if "machine_id" not in cols:
-                conn.exec_driver_sql(
-                    "UPDATE daemon_instances SET machine_id = id WHERE machine_id IS NULL"
-                )
-            if "key" in cols:
-                # 旧库 key 列常带 UNIQUE 约束，多行不能共用同一个值；用各自的 id 填充。
-                conn.exec_driver_sql(
-                    "UPDATE daemon_instances SET key = id WHERE key IS NULL OR key = ''"
-                )
 
     def _session(self) -> Session:
         return self._sessionmaker()
@@ -298,30 +258,11 @@ class DaemonStore:
                     "last_seen_at": now,
                     "daemon_version": daemon_version,
                 }
-                if self._legacy_instance_key_column:
-                    # 早期本地库把 daemon key 存在 daemon_instances.key，列为 NOT NULL 且常带 UNIQUE。
-                    # 新架构已改为 user_preferences，这里用唯一的 instance_id 作占位值，
-                    # 避免多台机器共用空字符串撞上 UNIQUE 约束。
-                    s.execute(
-                        sa.text(
-                            """
-                            INSERT INTO daemon_instances (
-                                id, user_id, machine_id, label, hostname, os, arch,
-                                blade_home, workspace, created_at, last_seen_at, key
-                            ) VALUES (
-                                :id, :user_id, :machine_id, :label, :hostname, :os, :arch,
-                                :blade_home, :workspace, :created_at, :last_seen_at, :key
-                            )
-                            """
-                        ),
-                        {**insert_values, "key": instance_id},
+                s.execute(
+                    sa.insert(DaemonInstanceRow).values(
+                        **insert_values,
                     )
-                else:
-                    s.execute(
-                        sa.insert(DaemonInstanceRow).values(
-                            **insert_values,
-                        )
-                    )
+                )
             s.commit()
             row = s.execute(
                 sa.select(*_COLUMNS).where(DaemonInstanceRow.id == instance_id)

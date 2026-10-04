@@ -23,6 +23,9 @@ func TestSQLiteCancellationKeepsSameConnectionUsable(t *testing.T) {
 		INSERT INTO sessions SELECT n FROM ids`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := writer.Exec("CREATE TABLE alembic_version(version_num text); INSERT INTO alembic_version VALUES ('" + RequiredRevision + "')"); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	database, err := Open(ctx, Options{Workspace: workspace})

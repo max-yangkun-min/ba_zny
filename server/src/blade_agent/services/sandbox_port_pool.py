@@ -15,14 +15,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import sqlalchemy as sa
-from sqlalchemy.orm import Session, sessionmaker
-from sqlalchemy.pool import StaticPool
+from sqlalchemy.orm import Session
 
 from blade_agent.host import db
 from blade_agent.host.db import get_host_id  # noqa: F401 — re-export，见 host/db.py 的说明
 from blade_agent.host.db_models import (
     AppDevPortLeaseRow,
-    Base,
     SandboxPortPoolRow,
 )
 
@@ -68,17 +66,9 @@ class SandboxPortPool:
         self._lock = threading.Lock()  # 进程内序列化分配、释放和对账
 
         if conn is not None:
-            engine = sa.create_engine(
-                "sqlite://", creator=lambda: conn, poolclass=StaticPool, future=True
-            )
-            Base.metadata.create_all(engine, checkfirst=True)
-            self._sessionmaker = sessionmaker(
-                bind=engine, autoflush=False, expire_on_commit=False, future=True
-            )
+            self._sessionmaker = db.sessionmaker_for_connection(conn)
         else:
             self._sessionmaker = db.get_sessionmaker(db_path)
-            if db.is_sqlite(db_path):
-                self._ensure_sqlite_legacy_columns()
 
         self._ensure_prefilled()
 
@@ -100,35 +90,6 @@ class SandboxPortPool:
         ),
     )
 
-    def _ensure_sqlite_legacy_columns(self) -> None:
-        """老库（无 host_id 列、单列 PK）整表重建为复合 PK，数据回填本机 host_id。"""
-        engine = db.get_engine(self._db_path)
-        with engine.begin() as conn:
-            for table, old_pk_ddl, data_cols_ddl, data_cols in self._LEGACY_REBUILDS:
-                cols = {row[1] for row in conn.exec_driver_sql(f"PRAGMA table_info({table})")}
-                if "host_id" in cols:
-                    continue  # 新建库或已重建过
-                old_pk = old_pk_ddl.split()[0]
-                data_col_list = ", ".join(data_cols)
-                source_data_cols = ", ".join(
-                    column if column in cols else "NULL" for column in data_cols
-                )
-                conn.exec_driver_sql(
-                    f"CREATE TABLE {table}_new (host_id TEXT NOT NULL, {old_pk_ddl}, "
-                    f"{data_cols_ddl}, PRIMARY KEY (host_id, {old_pk}))"
-                )
-                conn.exec_driver_sql(
-                    f"INSERT INTO {table}_new (host_id, {old_pk}, {data_col_list}) "
-                    f"SELECT ?, {old_pk}, {source_data_cols} FROM {table}",
-                    (self._host_id,),
-                )
-                conn.exec_driver_sql(f"DROP TABLE {table}")
-                conn.exec_driver_sql(f"ALTER TABLE {table}_new RENAME TO {table}")
-            port_cols = {
-                row[1] for row in conn.exec_driver_sql("PRAGMA table_info(sandbox_port_pool)")
-            }
-            if "user_id" not in port_cols:
-                conn.exec_driver_sql("ALTER TABLE sandbox_port_pool ADD COLUMN user_id TEXT")
 
     def _ensure_prefilled(self) -> None:
         """把配置端口段补齐成本 host_id 下的空槽（幂等，已有行原样保留）。
