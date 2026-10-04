@@ -1,0 +1,203 @@
+{
+  "events": [
+    {
+      "type": "context:entry",
+      "timestamp": "2026-10-04T00:00:00Z",
+      "payload": {
+        "loop_name": "root",
+        "entry": {
+          "id": "context-initial",
+          "kind": "context",
+          "loop_name": "root",
+          "source": {
+            "kind": "test",
+            "form": "diff",
+            "key": "profile",
+            "version": 1,
+            "data": {}
+          },
+          "message": {
+            "role": "user",
+            "content": "Refresh reason: this context key is provided for the first time.\nCurrent context snapshot. This snapshot supersedes earlier snapshots with the same context key.\n\na\nb\nc"
+          },
+          "data": {
+            "contribution_name": "profile",
+            "order": 100,
+            "action": "published",
+            "reason": "initial",
+            "revision": "sha256:a37782153728f56eea557e5bd79b004d8bff26c43f2d01baa393558c7b659981",
+            "update_format": "snapshot",
+            "full_content": "a\nb\nc",
+            "display": {
+              "title": "Fixture profile",
+              "summary": "Synthetic context",
+              "sources": []
+            },
+            "supersedes_entry_id": null
+          }
+        }
+      }
+    },
+    {
+      "type": "loop:turn",
+      "timestamp": "2026-10-04T00:00:00Z",
+      "payload": {
+        "loop_name": "root",
+        "turn_id": "root-turn",
+        "model": "fixture-model"
+      }
+    },
+    {
+      "type": "llm:content:delta",
+      "timestamp": "2026-10-04T00:00:00Z",
+      "payload": {
+        "loop_name": "root",
+        "content": "first "
+      }
+    },
+    {
+      "type": "llm:content:delta",
+      "timestamp": "2026-10-04T00:00:00Z",
+      "payload": {
+        "loop_name": "root",
+        "content": "second"
+      }
+    },
+    {
+      "type": "loop:turn",
+      "timestamp": "2026-10-04T00:00:00Z",
+      "payload": {
+        "loop_name": "agent:child",
+        "turn_id": "child-turn",
+        "model": "fixture-model"
+      }
+    },
+    {
+      "type": "llm:content:delta",
+      "timestamp": "2026-10-04T00:00:00Z",
+      "payload": {
+        "loop_name": "agent:child",
+        "content": "child answer"
+      }
+    },
+    {
+      "type": "llm:response:done",
+      "timestamp": "2026-10-04T00:00:00Z",
+      "payload": {
+        "loop_name": "agent:child",
+        "content": "child answer"
+      }
+    },
+    {
+      "type": "llm:response:done",
+      "timestamp": "2026-10-04T00:00:00Z",
+      "payload": {
+        "loop_name": "root",
+        "content": "first second"
+      }
+    },
+    {
+      "type": "llm:response:done",
+      "timestamp": "2026-10-04T00:00:00Z",
+      "payload": {
+        "loop_name": "root",
+        "content": "first second"
+      }
+    }
+  ],
+  "records": [
+    {
+      "id": "context-initial",
+      "kind": "context",
+      "loop_name": "root",
+      "source": {
+        "kind": "test",
+        "form": "diff",
+        "key": "profile",
+        "version": 1,
+        "data": {}
+      },
+      "message": {
+        "role": "user",
+        "content": "Refresh reason: this context key is provided for the first time.\nCurrent context snapshot. This snapshot supersedes earlier snapshots with the same context key.\n\na\nb\nc"
+      },
+      "data": {
+        "contribution_name": "profile",
+        "order": 100,
+        "action": "published",
+        "reason": "initial",
+        "revision": "sha256:a37782153728f56eea557e5bd79b004d8bff26c43f2d01baa393558c7b659981",
+        "update_format": "snapshot",
+        "full_content": "a\nb\nc",
+        "display": {
+          "title": "Fixture profile",
+          "summary": "Synthetic context",
+          "sources": []
+        },
+        "supersedes_entry_id": null
+      }
+    },
+    {
+      "id": "root-turn",
+      "kind": "message",
+      "loop_name": "root",
+      "message": {
+        "role": "assistant",
+        "content": "first second",
+        "model": "fixture-model"
+      }
+    },
+    {
+      "id": "child-turn",
+      "kind": "message",
+      "loop_name": "agent:child",
+      "message": {
+        "role": "assistant",
+        "content": "child answer",
+        "model": "fixture-model"
+      }
+    }
+  ],
+  "expected_ui": [
+    {
+      "turn_id": "context-initial",
+      "loop_id": "root",
+      "kind": "context",
+      "status": "completed",
+      "role": "system",
+      "blocks": [],
+      "context_name": "profile",
+      "context_order": 100,
+      "context_action": "published",
+      "context_revision": "sha256:a37782153728f56eea557e5bd79b004d8bff26c43f2d01baa393558c7b659981",
+      "context_content": "Refresh reason: this context key is provided for the first time.\nCurrent context snapshot. This snapshot supersedes earlier snapshots with the same context key.\n\na\nb\nc",
+      "display_title": "Fixture profile"
+    },
+    {
+      "turn_id": "root-turn",
+      "loop_id": "root",
+      "status": "completed",
+      "role": "assistant",
+      "blocks": [
+        {
+          "type": "text",
+          "content": "first second"
+        }
+      ],
+      "kind": "message"
+    },
+    {
+      "turn_id": "child-turn",
+      "loop_id": "agent:child",
+      "status": "completed",
+      "role": "assistant",
+      "blocks": [
+        {
+          "type": "text",
+          "content": "child answer"
+        }
+      ],
+      "kind": "message"
+    }
+  ]
+}

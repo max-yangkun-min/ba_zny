@@ -5,9 +5,8 @@
 - 选择取消用 diff/removal 表达；失败保留选择并显示可重试状态。
 - 秘密（config/auth/URL/错误正文）永不进入提示词；daemon workspace 映射不产生入口。
 
-投影一致性（WebSocket 与 REST/history/刷新）走 open_step 的真实持久化路径：
-open_step 追加的 history entry 与它 emit 的 context:entry 事件逐字段一致，
-ContextBuilder 重建（REST/history/刷新/恢复）读到同一份 entry。
+这里保留 contributor 和 Python child/historical projector 的单元测试。
+真实 root Python query + Go writer 验收见 host/tests/test_retired_runtime_context.py。
 """
 
 from __future__ import annotations
@@ -18,7 +17,6 @@ from typing import Any
 import pytest
 
 from blade_agent.core.events import Event
-from blade_agent.host.orchestrator.open_step import open_step
 from blade_agent.host.prompting.builtin.plugin_mcp import (
     _PLUGIN_MCP_UNAVAILABLE,
     load_plugin_mcp_capabilities,
@@ -264,25 +262,23 @@ def _context_events(handler: _Handler) -> list[dict[str, Any]]:
     ]
 
 
-async def _open(
+async def _project(
     store: JsonlHistoryStore,
     projector: ContextProjector,
     handler: _Handler,
     tip: str | None,
     content: str | None,
 ) -> str | None:
-    step = await open_step(
-        session_id="session-1",
-        assemble=lambda _ctx, content=content: _assembly(content),
-        projector=projector,
-        context_builder=ContextBuilder(store),
-        history_store=store,
-        branch_tip=tip,
-        direct_user_entry=None,
-        event_handler=handler,
+    from blade_agent.host.projections._context import emit_context_entry
+    assembly = await _assembly(content)
+    projection = projector.project(
+        session_id="session-1", expected=assembly.contexts,
+        context_builder=ContextBuilder(store), branch_tip=tip,
     )
-    assert step.projection.errors == ()
-    return step.branch_tip
+    for entry in projection.history_entries:
+        tip = store.append(entry, branch_tip=tip)
+        emit_context_entry(handler, session_id="session-1", entry_id=tip, entry=entry)
+    return tip
 
 
 @pytest.mark.asyncio
@@ -290,7 +286,7 @@ async def test_repeated_list_and_order_change_do_not_reinject(tmp_path: Path) ->
     store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     projector = ContextProjector()
     handler = _Handler()
-    tip = await _open(store, projector, handler, None, render_plugin_mcp_capabilities_prompt(
+    tip = await _project(store, projector, handler, None, render_plugin_mcp_capabilities_prompt(
         [ready("acme-crm", "crm", [TOOL_A, TOOL_B])], selected={"acme-crm"}
     ))
     assert len(_context_events(handler)) == 1
@@ -298,26 +294,26 @@ async def test_repeated_list_and_order_change_do_not_reinject(tmp_path: Path) ->
     assert first["data"]["action"] == "published"
 
     # 重复 list：同样的 snapshot 再次进入投影 → retained，不再追加。
-    tip = await _open(store, projector, handler, tip, render_plugin_mcp_capabilities_prompt(
+    tip = await _project(store, projector, handler, tip, render_plugin_mcp_capabilities_prompt(
         [ready("acme-crm", "crm", [TOOL_A, TOOL_B])], selected={"acme-crm"}
     ))
     assert len(_context_events(handler)) == 1
 
     # 晚到的相同发现（只是 list 顺序不同）：内容稳定 → 也不追加。
-    tip = await _open(store, projector, handler, tip, render_plugin_mcp_capabilities_prompt(
+    tip = await _project(store, projector, handler, tip, render_plugin_mcp_capabilities_prompt(
         [ready("acme-crm", "crm", [TOOL_B, TOOL_A])], selected={"acme-crm"}
     ))
     assert len(_context_events(handler)) == 1
 
     # 会话“重启”（新投影器）后重建同一 snapshot：从历史可见版本对齐，不重复注入。
     restarted = ContextProjector()
-    tip = await _open(store, restarted, handler, tip, render_plugin_mcp_capabilities_prompt(
+    tip = await _project(store, restarted, handler, tip, render_plugin_mcp_capabilities_prompt(
         [ready("acme-crm", "crm", [TOOL_A, TOOL_B])], selected={"acme-crm"}
     ))
     assert len(_context_events(handler)) == 1
 
     # 真正的变化（晚到发现补上了新 server）只追加一条。
-    tip = await _open(store, projector, handler, tip, render_plugin_mcp_capabilities_prompt(
+    tip = await _project(store, projector, handler, tip, render_plugin_mcp_capabilities_prompt(
         [
             ready("acme-crm", "crm", [TOOL_A, TOOL_B]),
             ready("acme-crm", "erp", [TOOL_B]),
@@ -330,10 +326,10 @@ async def test_repeated_list_and_order_change_do_not_reinject(tmp_path: Path) ->
     assert second["data"]["supersedes_entry_id"] == first["id"]
 
     # 取消选择：用 removal 表达，之后无变化不再追加。
-    tip = await _open(store, projector, handler, tip, None)
+    tip = await _project(store, projector, handler, tip, None)
     assert len(_context_events(handler)) == 3
     assert _context_events(handler)[2]["data"]["action"] == "removed"
-    tip = await _open(store, projector, handler, tip, None)
+    tip = await _project(store, projector, handler, tip, None)
     assert len(_context_events(handler)) == 3
 
     # REST/history/刷新：持久化 entry 剥掉内部全量状态后与直播事件完全一致。
@@ -356,7 +352,7 @@ async def test_history_replay_and_secret_freedom_across_restart(tmp_path: Path) 
         [ready("acme-crm", "crm", [TOOL_A])], selected={"acme-crm"}
     )
     assert content is not None
-    tip = await _open(store, projector, handler, None, content)
+    tip = await _project(store, projector, handler, None, content)
     persisted = store.entries(branch_tip=tip)
     assert len(persisted) == 1
 
@@ -379,7 +375,7 @@ async def test_failed_discovery_keeps_selection_and_is_retryable_in_prompt(tmp_p
     projector = ContextProjector()
     handler = _Handler()
     failed = state(status="error", error="MCP 凭据未配置：PLUGIN_BEARER_TOKEN", error_code="mcp_missing_credentials")
-    tip = await _open(store, projector, handler, None, render_plugin_mcp_capabilities_prompt(
+    tip = await _project(store, projector, handler, None, render_plugin_mcp_capabilities_prompt(
         [failed], selected={"acme-crm"}
     ))
     messages = ContextBuilder(store).build_llm_context(branch_tip=tip)
@@ -389,7 +385,7 @@ async def test_failed_discovery_keeps_selection_and_is_retryable_in_prompt(tmp_p
     assert "PLUGIN_BEARER_TOKEN" not in text
 
     # 重试成功后同一插件的新 snapshot 产生新 revision（工具出现），只追加一条。
-    tip = await _open(store, projector, handler, tip, render_plugin_mcp_capabilities_prompt(
+    tip = await _project(store, projector, handler, tip, render_plugin_mcp_capabilities_prompt(
         [ready("acme-crm", "crm", [TOOL_A])], selected={"acme-crm"}
     ))
     assert len(_context_events(handler)) == 2
@@ -429,23 +425,13 @@ async def test_transient_unavailable_keeps_last_published_list(tmp_path: Path) -
     store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     projector = ContextProjector()
     handler = _Handler()
-    tip = await _open(store, projector, handler, None, render_plugin_mcp_capabilities_prompt(
+    tip = await _project(store, projector, handler, None, render_plugin_mcp_capabilities_prompt(
         [ready("acme-crm", "crm", [TOOL_A])], selected={"acme-crm"}
     ))
     assert len(_context_events(handler)) == 1
 
     # 一轮 snapshot 读不到：不追加、也不移除，模型上一轮看到的清单继续有效。
-    step = await open_step(
-        session_id="session-1",
-        assemble=lambda _ctx: _assembly(_PLUGIN_MCP_UNAVAILABLE),
-        projector=projector,
-        context_builder=ContextBuilder(store),
-        history_store=store,
-        branch_tip=tip,
-        direct_user_entry=None,
-        event_handler=handler,
-    )
-    tip = step.branch_tip
+    tip = await _project(store, projector, handler, tip, _PLUGIN_MCP_UNAVAILABLE)
     assert len(_context_events(handler)) == 1
     messages = ContextBuilder(store).build_llm_context(branch_tip=tip)
     assert any("contact_query" in (message.get("content") or "") for message in messages)

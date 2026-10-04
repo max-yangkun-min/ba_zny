@@ -47,7 +47,6 @@ class _WarmupEngine(EngineRuntimeMixin):
         self._user_session_history_paths = lambda _user_id: []
         self._workspace = root
         self._session_manager = _SessionManager(root)
-        self._sandbox_skills_root = None
         self._sandbox_builtin_skills_root = root / ".builtin-skills"
         self._config = SimpleNamespace(sandbox_image="test-image")
         self._sandbox_limits = SandboxResourceLimits()

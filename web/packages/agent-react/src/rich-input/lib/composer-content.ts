@@ -10,6 +10,7 @@ export interface EditorJSON {
   type?: string
   text?: string
   attrs?: Record<string, unknown>
+  marks?: { type: string }[]
   content?: EditorJSON[]
 }
 

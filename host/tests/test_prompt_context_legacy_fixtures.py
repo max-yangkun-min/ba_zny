@@ -91,7 +91,7 @@ def _load_snapshot_solution(
         return registry.load_snapshot(
             info.solution_identity.solution_id,
             snapshot,
-            skill_registry=SkillRegistry((), registry_url=""),
+            skill_registry=SkillRegistry(registry_url=""),
             solution_ref=info.solution_ref,
             validate_imported_skills=False,
         )

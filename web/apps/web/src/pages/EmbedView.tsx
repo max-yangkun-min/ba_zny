@@ -2,7 +2,6 @@ import { registerCreatedSession, sessionsApi, useSessionStore, useUiBridgeStore 
 import { ChatView } from "@/agent/chat-host/ChatView"
 import { Button } from "@blade-hq/ui/composites/button"
 import { useEffect, useRef, useState } from "react"
-import { useResyncSessionSkills } from "../components/session/useResyncSessionSkills"
 
 /**
  * Minimal embed view: chat-only, no session management UI.
@@ -27,7 +26,6 @@ async function createAndActivateSession(intent?: string): Promise<string> {
 
 export function EmbedView({ sessionId: initialSessionId }: { sessionId: string | null }) {
   const [sessionId, setSessionId] = useState(initialSessionId)
-  const { isResyncing, resync } = useResyncSessionSkills(sessionId)
   const intent = new URLSearchParams(window.location.search).get("intent")?.trim() || null
   const autostartedRef = useRef(false)
   // autostart 进行中：隐藏手动「开始会话」按钮，否则用户在 createSession 返回前点它
@@ -71,13 +69,6 @@ export function EmbedView({ sessionId: initialSessionId }: { sessionId: string |
     <div className="flex h-screen flex-col">
       <ChatView
         sessionId={sessionId}
-        onResyncSkills={() => void resync()}
-        isResyncingSkills={isResyncing}
-        onCommand={(commandId) => {
-          if (commandId === "resync") {
-            void resync()
-          }
-        }}
       />
     </div>
   )

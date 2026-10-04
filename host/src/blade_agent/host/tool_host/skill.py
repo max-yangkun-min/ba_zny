@@ -153,17 +153,6 @@ class SkillKernel:
             return local_skill
         if not registry_allowed:
             return None
-        matches = self._compact_skill_matches(
-            self._skill_registry.all_unique(),
-            _compact_skill_name(skill_name),
-        )
-        if len(matches) == 1:
-            skill_name = matches[0].skill_id
-        elif len(matches) > 1:
-            raise AmbiguousSkillNameError(
-                skill_name,
-                [meta.skill_id for meta in matches if meta.skill_id],
-            )
         session_skill_root.mkdir(parents=True, exist_ok=True)
         if registry_token is _REGISTRY_TOKEN_UNSET:
             registry_token = (
@@ -364,9 +353,6 @@ class SkillKernel:
             for meta in self._skill_registry.get_session_skills(session_skill_root)
             if meta.skill_id
         }
-        skill_ids.update(
-            meta.skill_id for meta in self._skill_registry.all_unique() if meta.skill_id
-        )
         skill_ids.update(
             meta.skill_id for meta in self._builtin_skills if meta.skill_id
         )

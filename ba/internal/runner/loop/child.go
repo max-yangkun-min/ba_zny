@@ -11,6 +11,7 @@ import (
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
+	contextprojection "github.com/blade-hq/blade-agent/ba/internal/runner/context"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/hooks"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
@@ -20,6 +21,7 @@ import (
 // so the parent cannot reach a paired step boundary before the child returns.
 // The frozen loop spec remains in the log when a child waits for input.
 type childSpec struct {
+	MCPIdentities         mcpIdentities      `json:"mcp_identities,omitempty"`
 	SessionID             string             `json:"session_id"`
 	UserID                string             `json:"user_id"`
 	Description           string             `json:"description"`
@@ -36,8 +38,7 @@ type childSpec struct {
 	ChildRunID            string             `json:"child_run_id"`
 	StartedAt             time.Time          `json:"started_at"`
 	SkillID               string             `json:"skill_id,omitempty"`
-	ContextMessages       []json.RawMessage  `json:"context_messages,omitempty"`
-	ContextRecords        []json.RawMessage  `json:"context_records,omitempty"`
+	ContextAtoms          []serverapi.Atom   `json:"context_atoms"`
 }
 
 type childSpecProvider interface {
@@ -61,7 +62,7 @@ func (e *Engine) runChild(ctx context.Context, handle *runner.RunHandle, tool To
 	}
 	skillID, _ := args["skill_id"].(string)
 	resolved, err := provider.GetChildSpec(ctx, serverapi.Lookup{SessionID: spec.SessionID, UserID: spec.UserID, EffectiveMode: spec.Mode}, loopName, prompt, skillID)
-	if err != nil || resolved.SystemPrompt == "" {
+	if err != nil || resolved.SystemPrompt == "" || resolved.ContextLoopName != loopName || resolved.ContextAtoms == nil {
 		if status, ok := err.(*serverapi.StatusError); ok && status.Code == 404 && skillID != "" {
 			return ToolResult{Output: fmt.Sprintf("skill '%s' is not available in this solution", skillID), IsError: true}
 		}
@@ -70,12 +71,12 @@ func (e *Engine) runChild(ctx context.Context, handle *runner.RunHandle, tool To
 	childTools, childNames := resolved.Tools, resolved.ToolNames
 	childRunID := newID("child")
 	startedAt := time.Now().UTC()
-	frozen := childSpec{SessionID: spec.SessionID, UserID: spec.UserID, Description: description, Prompt: prompt, SystemPrompt: resolved.SystemPrompt,
+	frozen := childSpec{MCPIdentities: catalogMCPIdentities(spec.MCPToolSnapshot), SessionID: spec.SessionID, UserID: spec.UserID, Description: description, Prompt: prompt, SystemPrompt: resolved.SystemPrompt,
 		Tools: childTools, ToolNames: childNames, Provider: spec.Provider, ParentTip: parentTip, ParentCallID: callID,
 		ParentSummary: parentHistorySummary(parentMessages), MaxTurns: spec.MaxTurns,
 		ParentHistorySnapshot: parentHistorySnapshot(parentMessages),
 		ChildRunID:            childRunID, StartedAt: startedAt, SkillID: skillID,
-		ContextMessages: resolved.ContextMessages, ContextRecords: resolved.ContextRecords}
+		ContextAtoms: resolved.ContextAtoms}
 	if frozen.MaxTurns < 1 {
 		frozen.MaxTurns = 300
 	}
@@ -96,28 +97,12 @@ func (e *Engine) runChild(ctx context.Context, handle *runner.RunHandle, tool To
 	if _, err = handle.Append(ctx, start); err != nil {
 		return ToolResult{Interrupted: true}
 	}
-	childTip := parentTip
-	contextEntries := make([]sessions.Entry, 0, len(frozen.ContextRecords))
-	for _, raw := range frozen.ContextRecords {
-		var record sessions.Entry
-		if json.Unmarshal(raw, &record) != nil || record.Kind != "context" {
-			return ToolResult{Interrupted: true}
-		}
-		record.ID, record.ParentID = newID("ctx"), childTip
-		record.LoopName = loopName
-		record.Timestamp = time.Now().UTC().Format(time.RFC3339Nano)
-		written, err := handle.Append(ctx, record)
-		if err != nil {
-			return ToolResult{Interrupted: true}
-		}
-		childTip = written.ID
-		contextEntries = append(contextEntries, written)
+	childTip, contextEntries, err := appendChildContext(ctx, handle, frozen.ContextAtoms, loopName, parentTip, nil)
+	if err != nil {
+		return ToolResult{Interrupted: true}
 	}
-	messages := childInitialMessages(frozen)
-	if len(contextEntries) > 0 {
-		contextMessages, _ := modelChildHistory(contextEntries, loopName)
-		messages = append(contextMessages, childInitialPrompt(frozen))
-	}
+	contextMessages, _ := modelChildHistory(contextEntries, loopName)
+	messages := append(contextMessages, childInitialPrompt(frozen))
 	result := e.continueChild(ctx, handle, tool, frozen, credential, loopName, childTip, messages, 0)
 	return e.finishChild(ctx, handle, runID, loopName, frozen, result)
 }
@@ -208,16 +193,39 @@ func childAnchor(handle *runner.RunHandle, loopName string) string {
 	return ""
 }
 
-func childInitialMessages(frozen childSpec) []any {
-	message := childInitialPrompt(frozen)
-	messages := make([]any, 0, len(frozen.ContextMessages)+1)
-	for _, raw := range frozen.ContextMessages {
-		var context map[string]any
-		if json.Unmarshal(raw, &context) == nil && context["role"] != nil {
-			messages = append(messages, context)
+// Child source values are frozen in loop_spec. Only this loop's branch can
+// establish its baseline: a parent's published Context is never child history.
+func projectChildContext(atoms []serverapi.Atom, loopName, branchTip string, entries []sessions.Entry) ([]sessions.Entry, error) {
+	history := sessions.History{ActiveBranch: branchTip}
+	for _, entry := range entries {
+		if entry.LoopName == loopName {
+			history.Entries = append(history.Entries, entry)
 		}
 	}
-	return append(messages, message)
+	// Project sorts its input; do not mutate the frozen spec.
+	records, err := contextprojection.Project(append([]serverapi.Atom(nil), atoms...), history)
+	for i := range records {
+		records[i].LoopName = loopName
+	}
+	return records, err
+}
+
+func appendChildContext(ctx context.Context, handle *runner.RunHandle, atoms []serverapi.Atom, loopName, branchTip string, entries []sessions.Entry) (string, []sessions.Entry, error) {
+	records, err := projectChildContext(atoms, loopName, branchTip, entries)
+	if err != nil {
+		return branchTip, nil, err
+	}
+	writtenRecords := make([]sessions.Entry, 0, len(records))
+	for _, record := range records {
+		record.ParentID = branchTip
+		written, err := handle.Append(ctx, record)
+		if err != nil {
+			return branchTip, nil, err
+		}
+		branchTip = written.ID
+		writtenRecords = append(writtenRecords, written)
+	}
+	return branchTip, writtenRecords, nil
 }
 
 func childInitialPrompt(frozen childSpec) map[string]any {
@@ -250,6 +258,7 @@ func (e *Engine) continueChild(ctx context.Context, handle *runner.RunHandle, to
 			}
 		}
 	}
+	mcpIdentities := frozen.MCPIdentities
 	imageCache := map[string]string{}
 	for turn := startTurn; turn < frozen.MaxTurns; turn++ {
 		conversation, err := prepareConversation(frozen.SystemPrompt, messages, frozen.Provider,
@@ -267,13 +276,14 @@ func (e *Engine) continueChild(ctx context.Context, handle *runner.RunHandle, to
 			err = errors.New("模型未返回有效内容，请重试")
 		}
 		if err != nil {
-			if _, partialErr := appendInterruptedAssistant(ctx, handle, loopName, branchTip, "", callID, answer, ctx.Err() != nil); partialErr != nil {
+			if _, partialErr := appendInterruptedAssistant(ctx, handle, loopName, branchTip, "", callID, answer, ctx.Err() != nil, func(message map[string]any) { mcpIdentities.annotateAssistant(message, frozen.ToolNames) }); partialErr != nil {
 				return ToolResult{Interrupted: true}
 			}
 			return ToolResult{Output: "子智能体请求失败", IsError: true}
 		}
 		argumentFailures := sanitizeToolArguments(&answer)
 		assistant := answerMessage(answer)
+		mcpIdentities.annotateAssistant(assistant, frozen.ToolNames)
 		assistant["_parent_fork_tool_call_id"] = callID
 		written, err := appendLoopMessage(ctx, handle, loopName, branchTip, assistant)
 		if err != nil {
@@ -342,6 +352,7 @@ func (e *Engine) continueChild(ctx context.Context, handle *runner.RunHandle, to
 			}
 			message := map[string]any{"role": "tool", "tool_call_id": call.ID, "name": name, "content": content,
 				"_error": result.IsError, "_parent_fork_tool_call_id": callID}
+			mcpIdentities.annotateResult(message, name, arguments)
 			applyWorkspaceMetadata(message, result.Metadata)
 			presentation := normalizeToolPresentation(message)
 			entry, err := appendLoopMessage(ctx, handle, loopName, branchTip, message)

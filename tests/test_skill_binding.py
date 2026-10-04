@@ -118,9 +118,9 @@ def _service(
 
 @pytest.mark.asyncio
 async def test_use_skill_triggers_callback(tmp_path: Path) -> None:
-    skills_dir = tmp_path / "skills"
+    skills_dir = tmp_path / ".agents" / "skills"
     _write_skill(skills_dir, "demo-skill", "demo-skill")
-    registry = SkillRegistry(skills_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
 
     calls: list[tuple[str, str]] = []
     service = _service(
@@ -136,9 +136,9 @@ async def test_use_skill_triggers_callback(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_search_does_not_trigger_callback(tmp_path: Path) -> None:
-    skills_dir = tmp_path / "skills"
+    skills_dir = tmp_path / ".agents" / "skills"
     _write_skill(skills_dir, "demo-skill", "demo-skill")
-    registry = SkillRegistry(skills_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
 
     calls: list[tuple[str, str]] = []
     service = _service(
@@ -154,9 +154,9 @@ async def test_search_does_not_trigger_callback(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_callback_failure_does_not_block_use_skill(tmp_path: Path) -> None:
-    skills_dir = tmp_path / "skills"
+    skills_dir = tmp_path / ".agents" / "skills"
     _write_skill(skills_dir, "demo-skill", "demo-skill")
-    registry = SkillRegistry(skills_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
 
     def _raising(_session_id: str, _skill_id: str) -> None:
         raise RuntimeError("boom")
@@ -170,9 +170,9 @@ async def test_callback_failure_does_not_block_use_skill(tmp_path: Path) -> None
 
 @pytest.mark.asyncio
 async def test_run_skill_tool_triggers_callback_on_success(tmp_path: Path) -> None:
-    skills_dir = tmp_path / "skills"
+    skills_dir = tmp_path / ".agents" / "skills"
     _write_skill(skills_dir, "demo-skill", "demo-skill")
-    registry = SkillRegistry(skills_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
 
     calls: list[tuple[str, str]] = []
     service = _service(
@@ -193,9 +193,9 @@ async def test_run_skill_tool_argument_error_does_not_trigger_callback(
     """tool_name 缺失等参数错误不得触发绑定——
     坏调用不能把 session 锁死到一个尚未真正跑起来的 skill。
     """
-    skills_dir = tmp_path / "skills"
+    skills_dir = tmp_path / ".agents" / "skills"
     _write_skill(skills_dir, "demo-skill", "demo-skill")
-    registry = SkillRegistry(skills_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
 
     calls: list[tuple[str, str]] = []
     service = _service(
@@ -214,9 +214,9 @@ async def test_run_skill_tool_argument_error_does_not_trigger_callback(
 async def test_run_skill_tool_validation_error_does_not_trigger_callback(
     tmp_path: Path,
 ) -> None:
-    skills_dir = tmp_path / "skills"
+    skills_dir = tmp_path / ".agents" / "skills"
     _write_skill(skills_dir, "demo-skill", "demo-skill")
-    registry = SkillRegistry(skills_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
     runner = _FakeSkillRunner(
         ToolResult(
             output=json.dumps(
@@ -321,7 +321,7 @@ def _build_engine(tmp_path: Path):
     _write_full_skill(skills, make_skill_disk_path("demo", "skill"), "demo/skill")
     _write_full_skill(skills, make_skill_disk_path("other", "skill"), "other/skill")
     engine = Engine(
-        (skills,),
+
         workspace,
         EngineConfig(model="test-model"),
         llm_client=_StubLLM(),
@@ -335,11 +335,12 @@ def _create_ship_attack_session(engine, *, user_id: str = "u1") -> str:
     """创建一个 ship-attack 模板的 session；用于测试作用域仅对此模板生效。"""
     from blade_agent.host.sessions import TemplateId
 
-    return engine.create_session(
-        "placeholder",
-        user_id=user_id,
-        template_id=TemplateId.SHIP_ATTACK,
+    session_id = engine.create_session(
+        "placeholder", user_id=user_id, template_id=TemplateId.SHIP_ATTACK,
     )
+    _write_full_skill(engine.session_manager.sandbox_skill_root(session_id), make_skill_disk_path("demo", "skill"), "demo/skill")
+    _write_full_skill(engine.session_manager.sandbox_skill_root(session_id), make_skill_disk_path("other", "skill"), "other/skill")
+    return session_id
 
 
 def _engine_skill_service(engine) -> SkillUseService:
@@ -454,6 +455,7 @@ async def test_engine_does_not_bind_for_general_chat_solution(
         "placeholder",
         user_id="u1",
     )
+    _write_full_skill(engine.session_manager.sandbox_skill_root(session_id), make_skill_disk_path("demo", "skill"), "demo/skill")
 
     await _engine_skill_service(engine).use_skill(session_id, "demo/skill")
 

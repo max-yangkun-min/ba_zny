@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from blade_agent.host.prompting.context_projector import strip_internal_context_fields
+from blade_agent.host.sessions.access import is_owner_or_shared, is_session_owner
 from blade_agent.host.sessions import SessionInfo, SessionStatus
 from blade_agent.host.solutions import Solution, solution_ref_to_dict
 from blade_agent.server.deps import (
@@ -273,7 +274,7 @@ def _get_session_or_404(engine, session_id: str):
 
 def _get_owned_session(engine, session_id: str, user_id: str):
     session = _get_session_or_404(engine, session_id)
-    if getattr(session, "user_id", None) != user_id:
+    if not is_session_owner(getattr(session, "user_id", None), user_id):
         raise HTTPException(403, "Access denied")
     return session
 
@@ -295,7 +296,7 @@ def _is_session_project_member(session_id: str, user_id: str) -> bool:
 
 def _get_readable_session(engine, session_id: str, user_id: str):
     session = _get_session_or_404(engine, session_id)
-    if session.user_id == user_id or session.shared:
+    if is_owner_or_shared(session.user_id, session.shared, user_id):
         return session
     if _is_session_project_member(session_id, user_id):
         return session
@@ -382,7 +383,7 @@ def _sandbox_context(
     user_home: Path | None,
 ) -> SandboxContext:
     sandbox = engine.session_manager.sandbox_workspace_for_session(session.id).resolve()
-    if session.user_id != user_id:
+    if not is_session_owner(session.user_id, user_id):
         # Shared viewers may access the shared session workspace, never the
         # owner's persistent HOME or sibling session workspaces.
         user_home = None

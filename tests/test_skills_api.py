@@ -56,7 +56,8 @@ def _make_client(tmp_path: Path) -> tuple[TestClient, str]:
         ).strip() + "\n",
         encoding="utf-8",
     )
-    app = create_app(workspace=workspace, skills_path=skills)
+    app = create_app(workspace=workspace)
+    get_engine().skill_registry.fetch_remote_content = lambda name, **_kwargs: (skills / name / "SKILL.md").read_text(encoding="utf-8") if (skills / name / "SKILL.md").is_file() else None
     user = get_user_db().ensure_casdoor_user("tester", "tester")
     return TestClient(app), user.id
 
@@ -104,7 +105,8 @@ def test_get_skill_without_stages_returns_empty_arrays(tmp_path: Path) -> None:
         "---\nname: demo/plain\ndescription: 无新字段\n---\nbody\n",
         encoding="utf-8",
     )
-    app = create_app(workspace=workspace, skills_path=skills)
+    app = create_app(workspace=workspace)
+    get_engine().skill_registry.fetch_remote_content = lambda name, **_kwargs: (skills / name / "SKILL.md").read_text(encoding="utf-8") if (skills / name / "SKILL.md").is_file() else None
     user = get_user_db().ensure_casdoor_user("tester", "tester")
     client = TestClient(app)
 
@@ -181,7 +183,7 @@ def test_search_excludes_builtins_before_filling_result_quota(
     )
     assert response.status_code == 200
     results = response.json()["results"]
-    assert [item["skill_id"] for item in results] == ["demo/skill", "hub/one"]
+    assert [item["skill_id"] for item in results] == ["hub/one"]
     assert not any(item["builtin"] for item in results)
     developer = client.get(
         "/api/skills/search", params={"q": "skill", "limit": 2}, headers=_auth(user_id)

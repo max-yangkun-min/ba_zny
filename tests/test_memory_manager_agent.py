@@ -317,7 +317,7 @@ async def test_engine_finalize_uses_memory_manager_agent_when_service_is_availab
         _tool_call("finish", {"reason": "完成"}, id="call_2"),
     ])
     engine = Engine(
-        tmp_path / "skills",
+
         tmp_path / "workspace",
         EngineConfig(),
         llm_client=llm,

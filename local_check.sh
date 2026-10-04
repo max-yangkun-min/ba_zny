@@ -70,3 +70,9 @@ pnpm api:check
 pnpm typecheck
 pnpm lint
 pnpm lint:compat
+pnpm sdk:pack:check
+
+# Same explicit offline extension gate as CI; build supplies smoke-test artifacts.
+pnpm --fail-if-no-match --filter @blade/browser-extension build
+pnpm --fail-if-no-match --filter @blade/browser-extension typecheck
+pnpm --fail-if-no-match --filter @blade/browser-extension test:unit

@@ -1,4 +1,3 @@
-import type { QuickScenario } from "@/agent"
 import type { ReactNode } from "react"
 import { useEffect, useState } from "react"
 import { GreetingHeader } from "./GreetingHeader"
@@ -14,7 +13,6 @@ interface HomeContentProps {
     attachments: HomeAttachment[],
     isPlanningMode: boolean,
     isAppDevMode: boolean,
-    selectedScenario: QuickScenario | null,
     model: string | null,
     thinkingEnabled: boolean | undefined,
     reasoningLevel: string | undefined,
@@ -26,12 +24,10 @@ interface HomeContentProps {
 export function HomeContent({ launcher, lite = false, onSendMessage }: HomeContentProps) {
   const [draft, setDraft] = useState("")
   const [isAppDevMode, setIsAppDevMode] = useState(false)
-  const [selectedScenario, setSelectedScenario] = useState<QuickScenario | null>(null)
 
   useEffect(() => {
     if (!lite) return
     setIsAppDevMode(false)
-    setSelectedScenario(null)
   }, [lite])
 
   return (
@@ -44,24 +40,16 @@ export function HomeContent({ launcher, lite = false, onSendMessage }: HomeConte
         onSend={onSendMessage}
         isAppDevMode={isAppDevMode}
         onClearAppDevMode={() => setIsAppDevMode(false)}
-        selectedScenario={selectedScenario}
-        onClearSelectedScenario={() => setSelectedScenario(null)}
       />
       {launcher}
       {!lite ? (
         <QuickScenarioCards
           onSelectScenarioPrompt={(prompt) => {
             setDraft(prompt)
-            setSelectedScenario(null)
-            setIsAppDevMode(false)
-          }}
-          onSelectCustomScenario={(scenario) => {
-            setSelectedScenario(scenario)
             setIsAppDevMode(false)
           }}
           onSelectAppDev={() => {
             setIsAppDevMode(true)
-            setSelectedScenario(null)
           }}
         />
       ) : null}

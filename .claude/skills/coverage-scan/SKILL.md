@@ -22,8 +22,8 @@ user-invocable: true
 
 - 生成的 REST 类型：`cd web/packages/agent-client && pnpm gen:types:check`（CI 会跑）
 - 两个 SDK：`web/packages/agent-client/src/`、`agent-kit-python/src/blade_agent_kit/payloads.py`
-- 聊天 UI 有**两份平行实现**：`apps/web/src/agent/components/chat/` 与 `packages/agent-react/src/components/`，一批同名组件各自演进；内置 Web 已开始引用 `@blade-hq/agent-react` 但收敛未完成（#1597）
-- `apps/web/src/agent/` 还有**第三个消费者**：`browser-extension` 用 `#blade-agent-ui`（映射 `src/agent/`）和 `@/`（映射 `apps/web/src/`）两个别名直接编译这棵源码树（#2734 起 `@/` 也可用）。别名之外只按物理路径解析 bare 依赖，宿主 App 里其余的路径写法在扩展里会挂；**Tailwind 也只扫描 `agent/`、`components/ui/`、`agent-react/src`**（`agent/style.css` 的 `@source`），新 UI 从别处取样式类不会报错，只是那些类的 CSS 不生成
+- 聊天运行时共用 `agent-client` 的 `AgentSession`/`SessionHub`，聊天面板、消息列表和富输入共用 `agent-react`；内置 Web 的 `apps/web/src/agent/chat-host/` 是宿主适配，另有 Web 专属卡片/helper，不能按“两套完整聊天 UI”估算消费者（迁移证据：`docs/specs/260924-frontend-refactor/summary.md`）
+- 同一共享能力有三类宿主：内置 Web、`browser-extension/src/sidepanel/chat-surface.tsx`、嵌入式 `<blade-chat>`。扩展已直接导入 `@blade-hq/agent-client` / `@blade-hq/agent-react`，不再通过 `#blade-agent-ui` / `@/` 编译 Web 源码；检查各宿主的发送参数、控制权和生命周期接线。扩展 Tailwind 扫描由 `src/sidepanel/sidepanel-app.css` 的 `@source` 声明（侧栏、`agent-react/src`、`ui/src`）；新 UI 来自未扫描位置时不会报错，但 CSS 类不生成
 - 流式与历史**两条通道**
 - 提示词和 Skill 文档里写死的工具名
 - 测试断言

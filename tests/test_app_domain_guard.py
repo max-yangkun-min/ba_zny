@@ -197,7 +197,7 @@ def test_guard_wraps_socketio_on_full_app(
     skills = tmp_path / "skills"
     workspace.mkdir()
     skills.mkdir()
-    app = create_app(workspace=workspace, skills_path=skills)
+    app = create_app(workspace=workspace)
     # 断言守卫在链路里的位置，而不是它与 BackendMarker 相邻：中间可以再插别名
     # 只观察流量的中间件（HTTPMetrics 就是一个），守卫包住 socket.io 这个不变
     # 量不受影响。按相邻关系断言会让任何新增中间件都失败，而那并不是本用例要

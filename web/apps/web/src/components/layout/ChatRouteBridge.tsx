@@ -1,12 +1,10 @@
 import {
-  apiFetchText,
   fetchSessionDetail,
   findCachedSession,
   sendSessionMessage,
   useConnectionStore,
   useSessionStore,
   useUiBridgeStore,
-  useUiStore,
 } from "@/agent"
 import { getConnectionPrompt, parseConnectionProvider } from "@/agent/lib/connection-prompts"
 import { useIsMobile } from "@/hooks/use-is-mobile"
@@ -200,44 +198,6 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
     consumeBridgePayload(`generate_app:${sessionId}`)
   }, [activeSessionId, isReady, sessionId])
 
-  useEffect(() => {
-    if (!isReady || activeSessionId !== sessionId) {
-      return
-    }
-    let cancelled = false
-
-    const loadScenarioPreviewArtifacts = async () => {
-      try {
-        const raw = await apiFetchText(
-          `/api/sessions/${sessionId}/files/${encodeURIComponent(".agent/scenario/config.json")}`,
-        )
-        if (cancelled) return
-        const previewItems = parseScenarioPreviewItems(raw)
-        if (previewItems.length === 0) return
-
-        const { upsertArtifact } = useUiStore.getState()
-        for (const [index, item] of previewItems.entries()) {
-          upsertArtifact(
-            {
-              type: "url",
-              content: item.url,
-              title: item.name,
-              key: `scenario-preview:${item.url}`,
-            },
-            { reveal: true, activate: index === 0, source: "system" },
-          )
-        }
-      } catch {
-        // ignore: no scenario config / malformed config should not block chat
-      }
-    }
-
-    void loadScenarioPreviewArtifacts()
-    return () => {
-      cancelled = true
-    }
-  }, [activeSessionId, isReady, sessionId])
-
   const targetReady = isReady && sessionId === activeSessionId
   if (targetReady) {
     displayedSessionIdRef.current = sessionId
@@ -258,33 +218,4 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
   // 以会话为 key：每个会话的聊天列与文件区各自一份组件状态，换会话时整体重建，
   // 不把上一个会话的展开目录、预览页签带过去（外壳在路由外层，不受影响）。
   return isMobile ? <MobileChatPage key={shownSessionId} /> : <AppShell key={shownSessionId} />
-}
-
-function parseScenarioPreviewItems(raw: string): Array<{ name: string; url: string }> {
-  const parsed = JSON.parse(raw) as { preview_urls?: unknown; previewUrls?: unknown; urls?: unknown }
-  const source = Array.isArray(parsed.preview_urls)
-    ? parsed.preview_urls
-    : Array.isArray(parsed.previewUrls)
-      ? parsed.previewUrls
-      : Array.isArray(parsed.urls)
-        ? parsed.urls
-        : []
-
-  const normalized: Array<{ name: string; url: string }> = []
-  const seen = new Set<string>()
-  for (const item of source) {
-    if (typeof item !== "object" || item === null) continue
-    const candidate = item as { name?: unknown; url?: unknown }
-    const name = typeof candidate.name === "string" ? candidate.name.trim() : ""
-    const url = typeof candidate.url === "string" ? candidate.url.trim() : ""
-    if (!url) continue
-    const key = `${name}__${url}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    normalized.push({
-      name: name || "场景预览",
-      url,
-    })
-  }
-  return normalized
 }

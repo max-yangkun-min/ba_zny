@@ -218,7 +218,6 @@ ENV BLADE_AGENT_VERSION=${BLADE_AGENT_VERSION} \
     FRONTEND_DIST_DIR=/app/web/apps/web/dist \
     FRONTEND_CONFIG_DIR=/app/data/frontend_config \
     WORKSPACE_PATH=/app/workspace \
-    SKILLS_PATH=/app/agent_env/skills \
     OAUTH_CONFIG_YAML_DEFAULT_PATH=/app/oauth_config.yaml \
     BLADE_SERVICE_OAUTH_URL="" \
     BLADE_AGENT_LICENSE_SERVICE_TOKEN="" \
@@ -309,7 +308,7 @@ COPY docker/runtime/blade-agent-proxy.conf /etc/nginx/blade-agent-proxy.conf
 COPY docker/runtime/blade-agent-go-routes.conf /etc/nginx/blade-agent-go-routes.conf
 COPY docker/runtime/blade-agent-go-route-maps.conf /etc/nginx/blade-agent-go-route-maps.conf
 
-RUN mkdir -p /app/data/frontend_config /app/workspace /app/agent_env/skills
+RUN mkdir -p /app/data/frontend_config /app/workspace
 
 # 提示词属于 python-build 的源码之外的交付资源。和上面的稳定层一样用
 # RUN --mount，避免 COPY --from 为隐式父目录写入构建时间戳，破坏跨版本缓存复用。

@@ -61,7 +61,6 @@ from .io_limits import DockerIOLimitsMixin, SandboxIOLimits
 from ._docker_deps import DockerDepsMixin
 from ._docker_mount_validation import (
     CONTAINER_HOME,
-    SKILLS_MOUNT_PATH,
     is_mount_start_error,
     persistent_container_mount_mismatch,
     persistent_container_mount_mismatch_detail,
@@ -138,7 +137,6 @@ __all__ = [
     "DAEMON_SOCKET_FILENAME",
     "LABEL_PERSISTENT",
     "LABEL_USER_ID",
-    "SKILLS_MOUNT_PATH",
     "current_container_id",
     "get_docker_client_stats",
     "load_current_container_mounts",
@@ -275,7 +273,6 @@ class DockerSandboxProvider(
         root: Path,
         *,
         bg_logs_dir: Path | None = None,
-        skills_root: Path | None = None,
         builtin_skills_source_root: Path | None = None,
         image: str = "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:latest",
         event_handler: EventHandler | None = None,
@@ -324,7 +321,6 @@ class DockerSandboxProvider(
                 if bg_logs_dir is not None
                 else (self._root / ".agent" / "bg_tasks").resolve()
             )
-        self._skills_root = skills_root.resolve() if skills_root is not None else None
         # 通用应用挂载（如未来某个用户的 AFSIM 目录）：由调用方显式传入，代码里不查表
         # 决定"谁该挂什么"——见 docs/specs/260721-generic-gui-app-mirror/requirements-wp2-wp3.md
         # 需求 3。默认空，行为与现状完全一致。

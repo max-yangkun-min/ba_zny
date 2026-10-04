@@ -4,7 +4,6 @@ import asyncio
 from datetime import date
 import hashlib
 from pathlib import Path
-import threading
 from types import SimpleNamespace
 from typing import Any
 
@@ -16,7 +15,6 @@ from tests._helpers.replay import (
     make_context_engine, run_go_context_turn, run_go_context_test,
 )
 
-from blade_agent.core.events import Event
 from blade_agent.core.runtime.types import ToolSpec
 from blade_agent.host.llm.compat import DEFAULT_COMPAT
 from blade_agent.host.llm.messages import prepare_messages_for_request
@@ -24,12 +22,9 @@ from blade_agent.host.instructions.reader import LocalInstructionFileSystem
 from blade_agent.host.instructions.types import InstructionDiscoveryConfig
 from blade_agent.host.network_env import NetworkEnv
 from blade_agent.host.orchestrator import PromptBuilder
-from blade_agent.host.orchestrator.open_step import open_step
 from blade_agent.host.projections import ProjectionBuilder
 from blade_agent.host.prompting.context_projector import (
-    ContextProjection,
     ContextProjector,
-    PriorContextState,
     canonical_json,
     context_revision,
     latest_visible_context_entries,
@@ -215,7 +210,7 @@ def test_context_lifecycle_matrix_covers_tool_result_and_refresh(
     ],
     ids=["instructions-hook", "skills-hook", "cwd-hook"],
 )
-async def test_real_prompt_contributor_changes_publish_on_next_user_input(
+async def test_real_prompt_contributor_reports_source_changes(
     tmp_path: Path,
     contributor: str,
     source_kind: str,
@@ -269,23 +264,8 @@ async def test_real_prompt_contributor_changes_publish_on_next_user_input(
     def context_for(assembly: AssembledPrompt) -> AssembledContext:
         return next(item for item in assembly.contexts if item.name == contributor)
 
-    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
-    context_builder = ContextBuilder(store)
-    projector = ContextProjector()
-    first = await open_step(
-        session_id="real-contributor",
-        assemble=assemble,
-        projector=projector,
-        context_builder=context_builder,
-        history_store=store,
-        branch_tip=None,
-        direct_user_entry={
-            "kind": "message",
-            "loop_name": "root",
-            "message": {"role": "user", "content": "first"},
-        },
-    )
-    first_context = context_for(first.assembly)
+    first_assembly = await assemble()
+    first_context = context_for(first_assembly)
     assert isinstance(first_context.result, Present)
     assert first_context.result.value.source.kind == source_kind
     if contributor == "agent-instructions-workspace-files":
@@ -316,37 +296,10 @@ async def test_real_prompt_contributor_changes_publish_on_next_user_input(
             ),
         )
 
-    tool_tip = store.append(
-        {
-            "kind": "message",
-            "loop_name": "root",
-            "message": {
-                "role": "tool",
-                "tool_call_id": "call-1",
-                "content": "done",
-            },
-        },
-        branch_tip=first.branch_tip,
-    )
-    assert store.entries(branch_tip=tool_tip)[-1]["id"] == tool_tip
-
-    changed = await open_step(
-        session_id="real-contributor",
-        assemble=assemble,
-        projector=projector,
-        context_builder=context_builder,
-        history_store=store,
-        branch_tip=tool_tip,
-        direct_user_entry={
-            "kind": "message",
-            "loop_name": "root",
-            "message": {"role": "user", "content": "second"},
-        },
-    )
-    changed_item = next(
-        item for item in changed.projection.projected if item.name == contributor
-    )
-    assert (changed_item.action, changed_item.reason) == ("published", "changed")
+    changed_assembly = await assemble()
+    changed_context = context_for(changed_assembly)
+    assert isinstance(changed_context.result, Present)
+    assert changed_context.result.value != first_context.result.value
 
     if contributor == "agent-instructions-workspace-files":
         instructions.unlink()
@@ -357,23 +310,8 @@ async def test_real_prompt_contributor_changes_publish_on_next_user_input(
         # removed 转换由说明文件和技能目录两个用例覆盖。
         return
 
-    removed = await open_step(
-        session_id="real-contributor",
-        assemble=assemble,
-        projector=projector,
-        context_builder=context_builder,
-        history_store=store,
-        branch_tip=changed.branch_tip,
-        direct_user_entry={
-            "kind": "message",
-            "loop_name": "root",
-            "message": {"role": "user", "content": "third"},
-        },
-    )
-    removed_item = next(
-        item for item in removed.projection.projected if item.name == contributor
-    )
-    assert removed_item.action == "removed"
+    removed_context = context_for(await assemble())
+    assert isinstance(removed_context.result, Absent)
 
 
 def test_projector_state_machine_and_context_history_shape(tmp_path: Path) -> None:
@@ -748,20 +686,13 @@ async def test_rewind_reprojects_current_instruction_file_from_selected_branch(
             services=ContextServices(sandbox_agents_md=_sandbox_agents_md),
         )
 
-    first = await open_step(
-        session_id="rewind-session",
-        assemble=assemble_current,
-        projector=projector,
-        context_builder=context_builder,
-        history_store=store,
-        branch_tip=None,
-        direct_user_entry={
-            "kind": "message",
-            "loop_name": "root",
-            "message": {"role": "user", "content": "first request"},
-        },
+    first_assembly = await assemble_current()
+    first_projection = projector.project(
+        session_id="rewind-session", context_builder=context_builder,
+        expected=first_assembly.contexts, branch_tip=None,
     )
-    first_chain = store.entries(branch_tip=first.branch_tip)
+    first_tip = _append_projection(store, first_projection.history_entries, None)
+    first_chain = store.entries(branch_tip=first_tip)
     first_instruction = next(
         entry
         for entry in first_chain
@@ -774,7 +705,7 @@ async def test_rewind_reprojects_current_instruction_file_from_selected_branch(
             "loop_name": "root",
             "message": {"role": "assistant", "content": "first answer"},
         },
-        branch_tip=first.branch_tip,
+        branch_tip=first_tip,
     )
     abandoned_user = store.append(
         {
@@ -795,190 +726,31 @@ async def test_rewind_reprojects_current_instruction_file_from_selected_branch(
     assert store.active_branch == abandoned_assistant
 
     instructions.write_text("authoritative version two", encoding="utf-8")
-    rewound = await open_step(
-        session_id="rewind-session",
-        assemble=assemble_current,
-        projector=projector,
-        context_builder=context_builder,
-        history_store=store,
-        branch_tip=first_assistant,
-        direct_user_entry={
-            "kind": "message",
-            "loop_name": "root",
-            "message": {"role": "user", "content": "continue from rewind"},
-        },
+    rewound_assembly = await assemble_current()
+    rewound_projection = projector.project(
+        session_id="rewind-session", context_builder=context_builder,
+        expected=rewound_assembly.contexts, branch_tip=first_assistant,
     )
+    rewound_tip = _append_projection(store, rewound_projection.history_entries, first_assistant)
 
     # rewind 后只有沙盒说明真的换了版本，其余原子一律 retained。
     projected = {
         item.name: (item.action, item.reason)
-        for item in rewound.projection.projected
+        for item in rewound_projection.projected
     }
     assert projected["sandbox-description"] == ("published", "changed")
     assert {
         action for name, (action, _reason) in projected.items()
         if name != "sandbox-description"
     } == {"retained"}
-    rewound_chain = store.entries(branch_tip=rewound.branch_tip)
+    rewound_chain = store.entries(branch_tip=rewound_tip)
     assert abandoned_user not in {entry["id"] for entry in rewound_chain}
     assert abandoned_assistant not in {entry["id"] for entry in rewound_chain}
-    changed_instruction = rewound_chain[-2]
+    changed_instruction = rewound_chain[-1]
     assert changed_instruction["kind"] == "context"
     assert changed_instruction["parent_id"] == first_assistant
     assert changed_instruction["data"]["supersedes_entry_id"] == first_instruction["id"]
     assert "authoritative version two" in changed_instruction["message"]["content"]
-    assert rewound_chain[-1]["message"]["content"] == "continue from rewind"
-
-
-@pytest.mark.asyncio
-async def test_open_step_persists_contexts_before_direct_user_on_real_parent_chain(
-    tmp_path: Path,
-) -> None:
-    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
-    builder = ContextBuilder(store)
-    projector = ContextProjector()
-    contexts = tuple(
-        AssembledContext(
-            name=f"test-{order}",
-            order=order,
-            result=Present(
-                ContextValue(
-                    content=f"context-{order}",
-                    source=ContextSource(
-                        kind=f"test-{order}",
-                        form="snapshot",
-                        key=f"key-{order}",
-                    ),
-                    display={},
-                )
-            ),
-        )
-        for order in (100, 200, 300)
-    )
-
-    async def assemble(_load_context=None) -> AssembledPrompt:
-        return _assembly(*contexts)
-
-    class Recorder:
-        def __init__(self) -> None:
-            self.events: list[Event] = []
-
-        def on_event(self, item: Event) -> None:
-            self.events.append(item)
-
-    recorder = Recorder()
-
-    opened = await open_step(
-        session_id="session-1",
-        assemble=assemble,
-        projector=projector,
-        context_builder=builder,
-        history_store=store,
-        branch_tip=None,
-        direct_user_entry={
-            "kind": "message",
-            "loop_name": "root",
-            "message": {"role": "user", "content": "direct user"},
-        },
-        event_handler=recorder,
-    )
-    chain = store.entries(branch_tip=opened.branch_tip)
-
-    assert [entry["kind"] for entry in chain] == [
-        "context",
-        "context",
-        "context",
-        "message",
-    ]
-    assert [entry["data"]["order"] for entry in chain[:3]] == [100, 200, 300]
-    assert chain[0]["parent_id"] is None
-    assert [entry["parent_id"] for entry in chain[1:]] == [
-        chain[0]["id"],
-        chain[1]["id"],
-        chain[2]["id"],
-    ]
-    assert opened.user_entry_id == chain[-1]["id"]
-    assert [item.entry_id for item in opened.projection.projected] == [
-        entry["id"] for entry in chain[:3]
-    ]
-    assert [item.type for item in recorder.events] == [
-        "context:entry",
-        "context:entry",
-        "context:entry",
-    ]
-    assert [item.payload["entry"]["id"] for item in recorder.events] == [
-        entry["id"] for entry in chain[:3]
-    ]
-    assert all("message" in item.payload["entry"] for item in recorder.events)
-    assert recorder.events[1].payload["entry"]["message"]["content"].endswith(
-        "context-200"
-    )
-    assert [message.get("_context", False) for message in opened.history] == [
-        True,
-        True,
-        True,
-        False,
-    ]
-
-    continuation_store = JsonlHistoryStore(tmp_path / "continuation", local_writes=True)
-    continuation = await open_step(
-        session_id="session-2",
-        assemble=assemble,
-        projector=ContextProjector(),
-        context_builder=ContextBuilder(continuation_store),
-        history_store=continuation_store,
-        branch_tip=None,
-        direct_user_entry=None,
-    )
-    assert continuation.user_entry_id is None
-    assert [entry["kind"] for entry in continuation_store.entries()] == [
-        "context",
-        "context",
-        "context",
-    ]
-
-
-@pytest.mark.asyncio
-async def test_open_step_projects_and_builds_history_off_event_loop() -> None:
-    event_loop_thread = threading.get_ident()
-    projection_threads: list[int] = []
-    history_threads: list[int] = []
-
-    prior_threads: list[int] = []
-
-    class RecordingProjector:
-        def prior_state(self, **_kwargs: Any) -> PriorContextState:
-            prior_threads.append(threading.get_ident())
-            return PriorContextState()
-
-        def project(self, **_kwargs: Any) -> ContextProjection:
-            projection_threads.append(threading.get_ident())
-            return ContextProjection(projected=(), history_entries=(), errors=())
-
-    class RecordingContextBuilder:
-        def build_llm_context(self, *, branch_tip: str | None) -> list[dict[str, Any]]:
-            assert branch_tip is None
-            history_threads.append(threading.get_ident())
-            return []
-
-    class EmptyHistoryStore:
-        def append(self, *_args: Any, **_kwargs: Any) -> str:
-            raise AssertionError("no entries should be appended")
-
-    result = await open_step(
-        session_id="session-threading",
-        assemble=lambda _load_context=None: asyncio.sleep(0, result=_assembly()),
-        projector=RecordingProjector(),  # type: ignore[arg-type]
-        context_builder=RecordingContextBuilder(),
-        history_store=EmptyHistoryStore(),
-        branch_tip=None,
-        direct_user_entry=None,
-    )
-
-    assert result.history == []
-    assert prior_threads and prior_threads[0] != event_loop_thread
-    assert projection_threads and projection_threads[0] != event_loop_thread
-    assert history_threads and history_threads[0] != event_loop_thread
 
 
 @pytest.mark.process
@@ -1026,10 +798,10 @@ async def test_chat_orchestrator_opens_contexts_before_user_on_real_jsonl_chain(
     assert chain[1]["parent_id"] == chain[0]["id"]
     assert chain[2]["parent_id"] == chain[1]["id"]
     assert chain[2]["message"]["content"] == "done"
-    # Normalized provider messages do not expose _entry_id, but content/order
-    # must still match the actual persisted Context -> direct user chain.
+    # Provider normalization merges adjacent user-role messages and omits
+    # _entry_id. Durable Context and user entries remain separate and ordered.
     assert [message["content"] for message in result["messages"]] == [
-        "system", chain[0]["message"]["content"], "hello",
+        "system", chain[0]["message"]["content"] + "\n\nhello",
     ]
     assert len(assembled) == 1
     trace = asdict(assembled[0].trace)
@@ -1216,32 +988,16 @@ async def test_compactor_folds_context_but_excludes_it_from_summary_input(
         for entry in builder.build_llm_context_entries(branch_tip=result.new_branch_tip)
     )
 
-    async def assemble(_load_context=None) -> AssembledPrompt:
-        return _assembly(*_expected(Present(_value("CONTEXT_SECRET"))))
-
-    opened = await open_step(
-        session_id="session-1",
-        assemble=assemble,
-        projector=projector,
-        context_builder=builder,
-        history_store=store,
+    projection = projector.project(
+        session_id="session-1", context_builder=builder,
+        expected=_expected(Present(_value("CONTEXT_SECRET"))),
         branch_tip=result.new_branch_tip,
-        direct_user_entry={
-            "kind": "message",
-            "loop_name": "root",
-            "message": {"role": "user", "content": "next request"},
-        },
     )
-    assert [(item.action, item.reason) for item in opened.projection.projected] == [
+    assert [(item.action, item.reason) for item in projection.projected] == [
         ("published", "rehydrated")
     ]
-    context_messages = [
-        message for message in opened.history if message.get("_context")
-    ]
-    assert len(context_messages) == 1
-    assert context_messages[0]["content"].endswith("CONTEXT_SECRET")
-    assert opened.history.index(context_messages[0]) < len(opened.history) - 1
-    visible_entries = builder.build_llm_context_entries(branch_tip=opened.branch_tip)
+    tip = _append_projection(store, projection.history_entries, result.new_branch_tip)
+    visible_entries = builder.build_llm_context_entries(branch_tip=tip)
     historical = ProjectionBuilder().from_history(
         SimpleNamespace(entries=lambda **_: visible_entries),
     )

@@ -90,8 +90,6 @@ export interface ChatPanelProps extends ChatViewCustomization {
   /** 宿主是否接住了「创建后台任务」；见输入框上的说明。 */
   canCreateBoardTask?: boolean
   canShareSession?: boolean
-  onResyncSkills?: () => void
-  isResyncingSkills?: boolean
   /** 打开技能页；由宿主导航。 */
   onOpenSkills?: () => void
   inputLabel?: string
@@ -132,8 +130,6 @@ export function ChatPanel({
   onCommand,
   canCreateBoardTask,
   canShareSession = false,
-  onResyncSkills,
-  isResyncingSkills = false,
   onOpenSkills,
   inputLabel,
   onDoubleEscape,
@@ -384,8 +380,6 @@ export function ChatPanel({
     SkillStatusBarComponent: SkillStatus,
     skillStatusBarClassName: classNames?.skillStatusBarRoot,
     skillStatusBarInnerClassName: classNames?.skillStatusBarInner,
-    onResyncSkills,
-    isResyncingSkills,
     onOpenSkills,
     inputLabel,
     placeholderText: placeholder,

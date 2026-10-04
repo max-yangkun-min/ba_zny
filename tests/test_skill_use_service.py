@@ -120,7 +120,7 @@ async def test_read_container_skill_lists_its_runtime_directory(
 
     runtime = Runtime()
     service = SkillUseService(
-        SkillRegistry(tmp_path / "skills", registry_url=""),
+        SkillRegistry(registry_url=""),
         _FakeSkillRunner(),
         runtime_resolver=lambda _sid: runtime,
         session_workspace_resolver=lambda _sid: tmp_path,
@@ -167,7 +167,7 @@ async def test_read_skill_skips_directory_tree_on_windows_daemon(tmp_path: Path)
 
     runtime = Runtime()
     service = SkillUseService(
-        SkillRegistry(tmp_path / "skills", registry_url=""),
+        SkillRegistry(registry_url=""),
         _FakeSkillRunner(),
         runtime_resolver=lambda _sid: runtime,
         session_workspace_resolver=lambda _sid: tmp_path,
@@ -258,7 +258,7 @@ def test_hub_search_returns_install_state_without_local_results(
 ) -> None:
     local_dir = tmp_path / "local"
     _write_skill(local_dir, "local-demo", "local-demo")
-    registry = SkillRegistry(local_dir, registry_url="https://skills.example")
+    registry = SkillRegistry(registry_url="https://skills.example")
     monkeypatch.setattr(
         registry,
         "search_hub",
@@ -296,7 +296,7 @@ async def test_hub_install_uses_current_user_registry_token(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    registry = SkillRegistry((), registry_url="https://skills.example")
+    registry = SkillRegistry(registry_url="https://skills.example")
     captured: dict[str, Any] = {}
 
     def install(skill_id: str, *, registry_token: str | None) -> None:
@@ -321,7 +321,7 @@ async def test_hub_mutations_share_session_skill_mutation_boundary(
 ) -> None:
     session_root = tmp_path / ".agents" / "skills"
     skill_dir = _write_skill(session_root, Path("org") / "demo", "org/demo")
-    registry = SkillRegistry((), registry_url="https://skills.example")
+    registry = SkillRegistry(registry_url="https://skills.example")
     mutations: list[str] = []
 
     async def mutate(session_id: str, operation):  # noqa: ANN001
@@ -354,7 +354,7 @@ async def test_hub_mutations_capture_registry_token_before_waiting_for_lock(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session_root = tmp_path / ".agents" / "skills"
-    registry = SkillRegistry((), registry_url="https://skills.example")
+    registry = SkillRegistry(registry_url="https://skills.example")
     current_token = {"value": "request-token"}
     captured_tokens: list[str | None] = []
 
@@ -415,7 +415,7 @@ async def test_use_skill_fallback_keeps_captured_registry_token(
     import httpx
     from blade_agent.host.skills import registry as registry_module
 
-    registry = SkillRegistry((), registry_url="https://skills.example")
+    registry = SkillRegistry(registry_url="https://skills.example")
     current_token = {"value": "request-token"}
     captured_tokens: list[tuple[str, str | None]] = []
     tree_requests = []
@@ -490,7 +490,7 @@ async def test_use_skill_fallback_keeps_captured_registry_token(
 async def test_hub_use_registers_legacy_tools_runtime(tmp_path: Path) -> None:
     session_root = tmp_path / ".agents" / "skills"
     _write_skill(session_root, Path("org") / "demo", "org/demo")
-    registry = SkillRegistry((), registry_url="https://skills.example")
+    registry = SkillRegistry(registry_url="https://skills.example")
 
     synced: list[str] = []
 
@@ -518,7 +518,7 @@ async def test_hub_use_marks_plugin_mcp_unsupported_on_daemon_runtime(
 ) -> None:
     session_root = tmp_path / ".agents" / "skills"
     _write_skill(session_root, Path("org") / "demo", "org/demo")
-    registry = SkillRegistry((), registry_url="https://skills.example")
+    registry = SkillRegistry(registry_url="https://skills.example")
     daemon_runtime = type(
         "Runtime",
         (),
@@ -551,7 +551,7 @@ async def test_hub_use_marks_plugin_mcp_unsupported_when_runtime_unavailable(
     _write_skill(session_root, Path("org") / "demo", "org/demo")
     payload = await _service(
         tmp_path,
-        SkillRegistry((), registry_url="https://skills.example"),
+        SkillRegistry(registry_url="https://skills.example"),
         runtime_resolver=lambda _sid: None,
     ).use_hub_skill("s1", "org/demo")
 
@@ -578,7 +578,7 @@ async def test_hub_use_keeps_daemon_sync_for_document_skill(tmp_path: Path) -> N
     )()
     payload = await _service(
         tmp_path,
-        SkillRegistry((), registry_url="https://skills.example"),
+        SkillRegistry(registry_url="https://skills.example"),
         runtime_resolver=lambda _sid: daemon_runtime,
         session_skill_sync=sync,
     ).use_hub_skill("s1", "org/doc")
@@ -605,7 +605,7 @@ async def test_list_mcp_tools_keeps_document_skill_on_daemon_runtime(
 
     result = await _service(
         tmp_path,
-        SkillRegistry((), registry_url="https://skills.example"),
+        SkillRegistry(registry_url="https://skills.example"),
         runtime_resolver=lambda _sid: daemon_runtime,
     ).list_mcp_tools("s1", "org/doc")
 
@@ -621,7 +621,7 @@ async def test_hub_use_returns_registered_daemon_skill_path(tmp_path: Path) -> N
 
     payload = await _service(
         tmp_path,
-        SkillRegistry((), registry_url="https://skills.example"),
+        SkillRegistry(registry_url="https://skills.example"),
     ).use_hub_skill(session_id, "org/demo")
 
     assert payload["path"] == (
@@ -652,7 +652,7 @@ async def test_skill_use_returns_runtime_path_for_separate_session_skill_root(
     (skill_dir / "scripts").mkdir()
     (skill_dir / "scripts" / "run.py").write_text("print('ok')\n", encoding="utf-8")
     service = SkillUseService(
-        SkillRegistry((), registry_url=""),
+        SkillRegistry(registry_url=""),
         _FakeSkillRunner(),
         session_workspace_resolver=lambda _sid: workspace,
         session_skill_root_resolver=lambda _sid: skill_root,
@@ -696,7 +696,7 @@ async def test_hub_use_prepares_native_mcp_dependencies(
 
     payload = await _service(
         tmp_path,
-        SkillRegistry((), registry_url="https://skills.example"),
+        SkillRegistry(registry_url="https://skills.example"),
     ).use_hub_skill("s1", "org/native")
 
     assert payload["mcp"]["type"] == "mcp_stdio"
@@ -707,9 +707,9 @@ async def test_hub_use_prepares_native_mcp_dependencies(
 async def test_use_skill_by_id_returns_content_tree_memory_and_static_tools(
     tmp_path: Path,
 ) -> None:
-    skills_dir = tmp_path / "skills"
+    skills_dir = tmp_path / ".agents" / "skills"
     _write_skill(skills_dir, "demo", "demo")
-    registry = SkillRegistry(skills_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
     calls: list[tuple[str, str]] = []
 
     payload = await _service(
@@ -751,7 +751,7 @@ async def test_builtin_skill_id_cannot_be_shadowed_by_session_content(
 
     payload = await _service(
         tmp_path,
-        SkillRegistry((), registry_url=""),
+        SkillRegistry(registry_url=""),
         builtin_skills=[builtin],
     ).use_skill("s1", "blade-cli")
 
@@ -781,7 +781,7 @@ async def test_builtin_skills_resolver_filters_per_session() -> None:
         return [] if session_id == "daemon-session" else [builtin]
 
     service = SkillUseService(
-        SkillRegistry((), registry_url=""),
+        SkillRegistry(registry_url=""),
         _FakeSkillRunner(),
         session_workspace_resolver=lambda _sid: Path("/tmp"),
         session_skill_root_resolver=lambda _sid: Path("/tmp/.agents/skills"),
@@ -800,7 +800,7 @@ async def test_update_skill_only_replaces_existing_session_skill(
 ) -> None:
     session_root = tmp_path / ".agents" / "skills"
     skill_dir = _write_skill(session_root, Path("org") / "demo", "org/demo")
-    registry = SkillRegistry((), registry_url="https://skills.example")
+    registry = SkillRegistry(registry_url="https://skills.example")
     captured: dict[str, Any] = {}
 
     def update(current, root, *, registry_token=None):  # noqa: ANN001
@@ -835,7 +835,7 @@ async def test_update_plugin_mcp_does_not_sync_daemon_skill_root(
 ) -> None:
     session_root = tmp_path / ".agents" / "skills"
     _write_skill(session_root, Path("org") / "demo", "org/demo")
-    registry = SkillRegistry((), registry_url="https://skills.example")
+    registry = SkillRegistry(registry_url="https://skills.example")
 
     def update(current, root, *, registry_token=None):  # noqa: ANN001
         del current, root, registry_token
@@ -870,7 +870,7 @@ async def test_update_skill_refreshes_native_mcp_runtime(
 ) -> None:
     session_root = tmp_path / ".agents" / "skills"
     skill_dir = _write_skill(session_root, Path("org") / "demo", "org/demo")
-    registry = SkillRegistry((), registry_url="https://skills.example")
+    registry = SkillRegistry(registry_url="https://skills.example")
     installs: list[tuple[str, Path, object]] = []
     synced: list[str] = []
 
@@ -917,7 +917,7 @@ async def test_update_skill_rejects_when_registry_is_disabled(tmp_path: Path) ->
     with pytest.raises(SkillArgumentError, match="不允许更新 Blade Hub Skill"):
         await _service(
             tmp_path,
-            SkillRegistry((), registry_url="https://skills.example"),
+            SkillRegistry(registry_url="https://skills.example"),
             registry_allowed_resolver=lambda _sid: False,
         ).update_skill("s1", "org/demo")
 
@@ -934,7 +934,7 @@ async def test_update_skill_rejects_platform_builtin(tmp_path: Path) -> None:
     with pytest.raises(SkillArgumentError, match="平台内置"):
         await _service(
             tmp_path,
-            SkillRegistry((), registry_url=""),
+            SkillRegistry(registry_url=""),
             builtin_skills=[builtin],
         ).update_skill("s1", "blade-cli")
 
@@ -944,10 +944,10 @@ async def test_use_skill_query_unique_result_falls_through_to_skill_id(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    skills_dir = tmp_path / "skills"
+    skills_dir = tmp_path / ".agents" / "skills"
     _write_skill(skills_dir, "demo", "demo")
-    registry = SkillRegistry(skills_dir, registry_url="")
-    meta = registry.get("demo")
+    registry = SkillRegistry(registry_url="")
+    meta = next(meta for meta in registry.get_session_skills(skills_dir) if meta.skill_id == "demo")
     monkeypatch.setattr(registry, "search", lambda *_args, **_kwargs: [meta])
 
     payload = await _service(tmp_path, registry).use_skill("s1", "demo query")
@@ -960,11 +960,11 @@ async def test_use_skill_ambiguous_returns_candidates(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    skills_dir = tmp_path / "skills"
+    skills_dir = tmp_path / ".agents" / "skills"
     _write_skill(skills_dir, "a", "demo skill")
     _write_skill(skills_dir, "b", "demoskill")
-    registry = SkillRegistry(skills_dir, registry_url="")
-    metas = [registry.get("a"), registry.get("b")]
+    registry = SkillRegistry(registry_url="")
+    metas = [next(meta for meta in registry.get_session_skills(skills_dir) if meta.skill_id == "a"), next(meta for meta in registry.get_session_skills(skills_dir) if meta.skill_id == "b")]
     monkeypatch.setattr(registry, "search", lambda *_args, **_kwargs: metas)
 
     with pytest.raises(Exception) as exc:
@@ -975,11 +975,11 @@ async def test_use_skill_ambiguous_returns_candidates(
 
 @pytest.mark.asyncio
 async def test_use_skill_not_found_lists_available(tmp_path: Path) -> None:
-    skills_dir = tmp_path / "skills"
+    skills_dir = tmp_path / ".agents" / "skills"
     _write_skill(skills_dir, "demo", "demo")
     session_dir = tmp_path / ".agents" / "skills"
     _write_skill(session_dir, make_skill_disk_path("session", "demo"), "session/demo")
-    registry = SkillRegistry(skills_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
 
     with pytest.raises(Exception) as exc:
         await _service(tmp_path, registry).use_skill("s1", "missing")
@@ -991,9 +991,9 @@ async def test_use_skill_not_found_lists_available(tmp_path: Path) -> None:
 async def test_run_skill_tool_does_not_require_prior_use_or_list(
     tmp_path: Path,
 ) -> None:
-    skills_dir = tmp_path / "skills"
+    skills_dir = tmp_path / ".agents" / "skills"
     _write_skill(skills_dir, "demo", "demo")
-    registry = SkillRegistry(skills_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
     runner = _FakeSkillRunner()
 
     payload = await _service(tmp_path, registry, runner).run_skill_tool(
@@ -1015,9 +1015,9 @@ async def test_run_skill_tool_does_not_require_prior_use_or_list(
 
 @pytest.mark.asyncio
 async def test_run_skill_tool_validation_error_includes_schema(tmp_path: Path) -> None:
-    skills_dir = tmp_path / "skills"
+    skills_dir = tmp_path / ".agents" / "skills"
     _write_skill(skills_dir, "demo", "demo")
-    registry = SkillRegistry(skills_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
     runner = _FakeSkillRunner(
         ToolResult(
             output=json.dumps(
@@ -1044,9 +1044,9 @@ async def test_run_skill_tool_validation_error_includes_schema(tmp_path: Path) -
 async def test_run_skill_tool_large_result_is_written_to_workspace(
     tmp_path: Path,
 ) -> None:
-    skills_dir = tmp_path / "skills"
+    skills_dir = tmp_path / ".agents" / "skills"
     _write_skill(skills_dir, "demo", "demo")
-    registry = SkillRegistry(skills_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
     runner = _FakeSkillRunner(
         ToolResult(output=json.dumps({"text": "x" * 11_000}, ensure_ascii=False))
     )

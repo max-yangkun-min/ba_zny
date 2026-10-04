@@ -9,9 +9,9 @@ import logging
 import threading
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 from blade_agent.host.db import get_host_id
 from blade_agent.core.events import EventHandler, emit
@@ -44,7 +44,6 @@ from ._engine_helpers import (
     generate_review_summary_text,
     generate_session_title_from_message,
     prepare_builtin_skill_mount,
-    prepare_sandbox_skill_mount,
 )
 from .network_env import NetworkEnvMonitor
 from .sandbox import SandboxResourceLimits
@@ -90,8 +89,8 @@ from .resources.plugin_mcp_runtime import (
     PluginMCPUnsupportedRuntimeError,
 )
 from .resources.runtime import ResourceRuntime
-from .projections import ProjectionBuilder
 
+from .project_title import ProjectTitleCallbacks
 from .session_asset_store import SessionAssetStore
 from .session_skill_mutation import SessionSkillMutationCoordinator
 from .sessions import (
@@ -110,7 +109,10 @@ from .tool_host import (
     ToolRegistry,
 )
 from .tracing import create_tracing_provider
-from .user_profile import UserProfileProvider
+from .user_profile import UserProfileProvider, resolve_user_profile_prompt
+
+if TYPE_CHECKING:
+    from .orchestrator.runtime_services import RuntimeQueryServices
 
 logger = logging.getLogger(__name__)
 
@@ -136,11 +138,9 @@ class Engine(
 ):
     def __init__(
         self,
-        skill_source_paths: Sequence[Path],
         workspace_path: Path,
         config: EngineConfig,
         *,
-        download_cache_path: Path | None = None,
         event_handler: EventHandler | None = None,
         prompt_builder: PromptBuilder | None = None,
         tool_approval: ToolApproval | None = None,
@@ -154,6 +154,7 @@ class Engine(
         memory_client: Mem0Client | None = None,
         runner: RunnerPort | None = None,
         user_profile_provider: UserProfileProvider | None = None,
+        project_title_callbacks: ProjectTitleCallbacks | None = None,
     ) -> None:
         engine_start = time.perf_counter()
         last_stage = engine_start
@@ -168,21 +169,12 @@ class Engine(
             )
             last_stage = now
 
-        if isinstance(skill_source_paths, (str, Path)):
-            skill_source_paths = [skill_source_paths]
-        self._skill_source_paths = tuple(
-            Path(path).resolve() for path in skill_source_paths
-        )
-        self._download_cache_path = (
-            Path(download_cache_path).resolve()
-            if download_cache_path is not None
-            else None
-        )
         self._workspace = Path(workspace_path).resolve()
         self._config = config
         # Plan-progress model; apply_model_configs replaces it with the resolved one.
         self._plan_progress_profile = config.fast_profile()
         self._user_profile_provider = user_profile_provider
+        self._project_title_callbacks = project_title_callbacks
         self._user_profile_subject_resolver: Callable[[str], str | None] | None = None
         # 管理员配的沙盒资源上限。刻意不放进 _config：保存模型配置会整体替换 _config，
         # 基线是启动时的配置，放进去会被静默改回默认值。
@@ -211,10 +203,7 @@ class Engine(
             self._llm = TracingLLMClient(self._llm, tracing_provider)
         self._tracing_provider = tracing_provider
         mark_stage("llm_and_tracing")
-        self._skill_registry = skill_registry or SkillRegistry(
-            source_paths=self._skill_source_paths,
-            download_cache_path=self._download_cache_path,
-        )
+        self._skill_registry = skill_registry or SkillRegistry()
         self._builtin_skills = builtin_skill_metas(config)
         mark_stage("skill_registry")
         self._solution_registry_generation = 0
@@ -237,20 +226,10 @@ class Engine(
         # assignment is what every worker needs, so it reads the return value
         # rather than relying on `prepare` running here -- a non-owner never
         # runs it, and a field left unset would fail far from this line.
-        # Both preparations are keyed on their sources. Without that key a
+        # Builtin preparation is keyed on its sources. Without that key a
         # marker left in the workspace volume by an earlier container run would
         # satisfy every worker on the next start, so nobody would wait while
         # the owner rebuilt from changed sources.
-        self._sandbox_skills_root = prepare_once(
-            workspace_root=self._workspace,
-            key="sandbox-skill-sources",
-            prepare=lambda: prepare_sandbox_skill_mount(
-                self._workspace,
-                self._skill_source_paths,
-                self._skill_registry,
-            ),
-            fingerprint_of=lambda: sources_fingerprint(self._skill_source_paths),
-        )
         builtin_skill_sources = tuple(
             meta.source_dir
             for meta in self._builtin_skills
@@ -264,7 +243,7 @@ class Engine(
             ),
             fingerprint_of=lambda: sources_fingerprint(builtin_skill_sources),
         )
-        mark_stage("prepare_sandbox_skill_mount")
+        mark_stage("prepare_builtin_skill_mount")
         self._execution_runtime: ExecutionRuntime = (
             execution_runtime
             or SessionExecutionRuntime(
@@ -413,9 +392,6 @@ class Engine(
                 session_skill_mutation=self.run_session_skill_mutation_async,
             )
         mark_stage("skill_use_service")
-        self._pending_user_message_drainer: (
-            Callable[[str], Callable[[], list[str]]] | None
-        ) = None
         self._pending_session_titles: dict[str, dict[str, Any]] = {}
         # 早期标题生成（消息一发出就异步跑）按 session 去重：第一轮任务在它
         # 的标题请求完成前用户又发了第二条消息，两次请求会竞态，谁的 LLM
@@ -436,22 +412,9 @@ class Engine(
         )
         mark_stage("prompt_builder")
         self.chat = _ChatService(self)
-        self._projection_builder_factory = lambda session_id: ProjectionBuilder(
-            self.display_name_for_tool,
-            sequence_provider=lambda: self._session_manager.next_sequence(session_id),
-        )
         logger.info(
             "engine init finished in %.1f ms",
             (time.perf_counter() - engine_start) * 1000.0,
-        )
-
-    def _build_pending_user_message_drainer(
-        self,
-    ) -> Callable[[str], Callable[[], list[str]]]:
-        return lambda sid: (
-            self._pending_user_message_drainer(sid)
-            if self._pending_user_message_drainer
-            else lambda: []
         )
 
     def _instruction_runtime_for_session(self, session_id: str) -> Any | None:
@@ -563,9 +526,43 @@ class Engine(
         return self._memory_service
 
     @property
-    def runtime_services(self) -> Any:
-        from .orchestrator.runtime_services import RuntimeQueryServices
-        return RuntimeQueryServices(self)
+    def runtime_services(self) -> RuntimeQueryServices:
+        from .orchestrator.runtime_services import RuntimeQueryConfig, RuntimeQueryServices
+
+        return RuntimeQueryServices(
+            config=RuntimeQueryConfig(
+                default_model=self._llm.default_model,
+                max_turns=self._config.max_turns,
+                compaction_ratio=self._config.compaction_ratio,
+                plan_progress_profile=self._plan_progress_profile,
+            ),
+            session_manager=self._session_manager,
+            tool_registry=self._tool_registry,
+            prompt_builder=self._prompt_builder,
+            workspace_context_resolver=self._workspace_context_for_session,
+            session_skill_display_root_resolver=self._session_skill_display_root,
+            plugin_skill_names_resolver=self.resources.plugin_skill_names,
+            pending_plugin_config_resolver=self.resources.pending_plugin_config,
+            skill_registry=self._skill_registry,
+            user_profile_resolver=lambda session_id: resolve_user_profile_prompt(
+                self._user_profile_provider, self._resolve_user_profile_subject, session_id
+            ),
+            instruction_runtime_resolver=self._instruction_runtime_for_session,
+            group_instruction_resolver=self._group_instruction_for_session,
+            connected_computers_resolver=getattr(self, "_connected_computers_resolver", None),
+            plugin_mcp_capabilities_resolver=self.render_session_plugin_mcp_capabilities,
+            mcp_app_context_resolver=self.render_session_mcp_app_context,
+            environment_context_resolver=getattr(self, "_environment_context_resolver", None),
+            env_resolver=self._env_resolver,
+            sandbox_agents_md_resolver=getattr(
+                self._execution_runtime, "sandbox_agents_md_for_session", None
+            ),
+            memory_store=self._memory_store,
+            memory_service=self._memory_service,
+            session_access_host_resolver=self._resolve_session_access_host,
+            builtin_skills=self._builtin_skills,
+            builtin_skills_resolver=self._prompt_builtin_skills_for_session,
+        )
 
     @property
     def runner(self) -> RunnerPort:
@@ -1363,21 +1360,15 @@ class Engine(
         needs_title = (
             bool(pending.get("needs_title")) and not (session.intent or "").strip()
         )
+        project_titles = self._project_title_callbacks
         needs_project_title = False
-        try:
-            from blade_agent.server.deps import get_agent_board_store_optional
-
-            board_store = get_agent_board_store_optional()
-            needs_project_title = (
-                session.solution_id == "app-dev"
-                and board_store is not None
-                and bool(
-                    (project := board_store.get_by_session(session_id)) is not None
-                    and not project.name
+        if session.solution_id == "app-dev" and project_titles is not None:
+            try:
+                needs_project_title = await asyncio.to_thread(
+                    project_titles.needs_title, session_id
                 )
-            )
-        except Exception:
-            needs_project_title = False
+            except Exception:
+                logger.exception("project title lookup failed for session %s", session_id)
         followup_kwargs: dict[str, Any] = {
             "needs_title": needs_title,
             "llm_config": llm_config,
@@ -1406,22 +1397,18 @@ class Engine(
             )
         ):
             title_updated = generated_title
-        if isinstance(generated_project_title, str) and generated_project_title:
+        if (
+            needs_project_title
+            and project_titles is not None
+            and isinstance(generated_project_title, str)
+            and generated_project_title
+        ):
             try:
-                board_store = get_agent_board_store_optional()
-                project = (
-                    board_store.get_by_session(session_id) if board_store else None
+                renamed = await asyncio.to_thread(
+                    project_titles.update_if_empty, session_id, generated_project_title
                 )
-                if project is not None:
-                    renamed = board_store.update_name_if_matches(
-                        project.id,
-                        project.user_id,
-                        expected_name="",
-                        name=generated_project_title,
-                    )
-                    if renamed is not None:
-                        result["project_id"] = project.id
-                        result["project_name"] = renamed.name
+                if renamed is not None:
+                    result["project_id"], result["project_name"] = renamed
             except Exception:
                 logger.exception(
                     "project title update failed for session %s", session_id

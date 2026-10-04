@@ -186,7 +186,7 @@ async def test_real_me_route_preserves_auth_failure(tmp_path, monkeypatch, auth_
 
     (tmp_path / "skills").mkdir()
     (tmp_path / "workspace").mkdir()
-    app = app_module.create_app(workspace=tmp_path / "workspace", skills_path=tmp_path / "skills")
+    app = app_module.create_app(workspace=tmp_path / "workspace")
 
     async def verify(token):
         if failure == "busy":

@@ -166,68 +166,69 @@ class SandboxPortPool:
         if not user_id:
             raise ValueError("user_id is required")
         with self._lock:
-            with self._sessionmaker() as s:
-                if not renew:
+            while True:
+                with self._sessionmaker() as s:
+                    if not renew:
+                        block_rows = self._user_block(s, user_id)
+                        cutoff = time.time() - RENEW_AFTER_SECONDS
+                        if block_rows and all(
+                            allocated_at is not None
+                            and allocated_at > cutoff
+                            for _, allocated_at in block_rows
+                        ):
+                            return [PortBinding(port, port) for port, _ in block_rows]
+                    self._lock_pool(s)
                     block_rows = self._user_block(s, user_id)
-                    cutoff = time.time() - RENEW_AFTER_SECONDS
-                    if block_rows and all(
-                        allocated_at is not None
-                        and allocated_at > cutoff
-                        for _, allocated_at in block_rows
-                    ):
-                        return [PortBinding(port, port) for port, _ in block_rows]
-                self._lock_pool(s)
-                block_rows = self._user_block(s, user_id)
-                block = [port for port, _ in block_rows]
-                if not block:
-                    unavailable = (
-                        unavailable_host_ports
-                        if unavailable_host_ports is not None
-                        else set()
-                    )
-                    ports = _first_contiguous_block_with_probe(
-                        self._free_candidates(s), DEFAULT_USER_BLOCK_SIZE, unavailable
-                    )
-                    if ports is None:
-                        raise SandboxPortPoolExhausted(
-                            "端口池已耗尽，无法为用户分配连续 "
-                            f"{DEFAULT_USER_BLOCK_SIZE} 个端口"
+                    block = [port for port, _ in block_rows]
+                    if not block:
+                        unavailable = (
+                            unavailable_host_ports
+                            if unavailable_host_ports is not None
+                            else set()
                         )
-                    now = time.time()
-                    for host_port in ports:
-                        s.execute(
+                        ports = _first_contiguous_block_with_probe(
+                            self._free_candidates(s), DEFAULT_USER_BLOCK_SIZE, unavailable
+                        )
+                        if ports is None:
+                            raise SandboxPortPoolExhausted(
+                                "端口池已耗尽，无法为用户分配连续 "
+                                f"{DEFAULT_USER_BLOCK_SIZE} 个端口"
+                            )
+                        now = time.time()
+                        result = s.execute(
                             sa.update(SandboxPortPoolRow)
                             .where(
                                 SandboxPortPoolRow.host_id == self._host_id,
-                                SandboxPortPoolRow.host_port == host_port,
+                                SandboxPortPoolRow.host_port.in_(ports),
                                 SandboxPortPoolRow.user_id.is_(None),
                             )
-                            .values(
-                                user_id=user_id,
-                                allocated_at=now,
-                                released_at=None,
-                            )
+                            .values(user_id=user_id, allocated_at=now, released_at=None)
                         )
-                    s.commit()
-                    block = ports
-                else:
-                    # Conversation turns renew halfway through the grace period;
-                    # container creation forces renewal before Docker work.
-                    now = time.time()
-                    if renew or any(
-                        allocated_at is None or allocated_at <= now - RENEW_AFTER_SECONDS
-                        for _, allocated_at in block_rows
-                    ):
-                        s.execute(
-                            sa.update(SandboxPortPoolRow)
-                            .where(
-                                SandboxPortPoolRow.host_id == self._host_id,
-                                SandboxPortPoolRow.user_id == user_id,
+                        if db.rowcount(result) != len(ports):
+                            # Another process won some or all slots. Roll back
+                            # the entire block and select again in a fresh txn.
+                            s.rollback()
+                            continue
+                        s.commit()
+                        block = ports
+                    else:
+                        # Conversation turns renew halfway through the grace period;
+                        # container creation forces renewal before Docker work.
+                        now = time.time()
+                        if renew or any(
+                            allocated_at is None or allocated_at <= now - RENEW_AFTER_SECONDS
+                            for _, allocated_at in block_rows
+                        ):
+                            s.execute(
+                                sa.update(SandboxPortPoolRow)
+                                .where(
+                                    SandboxPortPoolRow.host_id == self._host_id,
+                                    SandboxPortPoolRow.user_id == user_id,
+                                )
+                                .values(allocated_at=now)
                             )
-                            .values(allocated_at=now)
-                        )
-                    s.commit()
-            return [PortBinding(port, port) for port in block]
+                        s.commit()
+                return [PortBinding(port, port) for port in block]
 
     def release_user_block(self, user_id: str) -> int:
         """Release a user's block after their persistent containers are deleted."""

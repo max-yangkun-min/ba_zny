@@ -31,7 +31,7 @@ def sdk_client(tmp_path: Path, auth_harness):
     skills = tmp_path / "skills"
     workspace.mkdir()
     skills.mkdir()
-    app = create_app(workspace=workspace, skills_path=skills)
+    app = create_app(workspace=workspace)
     with TestClient(app) as client:
         token = auth_harness.issue_token(
             sub="sdk-user",

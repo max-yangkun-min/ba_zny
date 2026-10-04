@@ -40,12 +40,9 @@ class SchedulerService:
         self._run_tasks: set[asyncio.Task[None]] = set()
 
     async def run(self) -> None:
-        try:
-            await asyncio.to_thread(self._store.mark_running_interrupted, _now())
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("scheduler startup cleanup failed")
+        # Registered runs belong to terminal-gated runner recovery. A row
+        # without a waiter may still be between creation and registration;
+        # absence of ownership evidence is not proof that its worker died.
         while not self._stop_event.is_set():
             try:
                 await self.tick()

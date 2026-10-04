@@ -462,7 +462,7 @@ def _client(tmp_path: Path) -> TestClient:
     skills = tmp_path / "skills"
     workspace.mkdir()
     skills.mkdir()
-    return TestClient(create_app(workspace=workspace, skills_path=skills))
+    return TestClient(create_app(workspace=workspace))
 
 
 def _auth(user_id: str = "u1") -> dict[str, str]:

@@ -1019,19 +1019,7 @@ class SkillUseService:
         return summarize_tools_entry(files.get)
 
     def _candidates(self, skill_ids: list[str]) -> list[dict[str, str]]:
-        metas = [
-            self._skill_registry.get(skill_id)
-            for skill_id in skill_ids
-            if self._skill_registry.has(skill_id)
-        ]
         return [
-            {
-                "skill_id": meta.skill_id,
-                "display_name": meta.display_name,
-                "description": meta.description,
-            }
-            for meta in metas
-        ] or [
             {"skill_id": skill_id, "display_name": skill_id, "description": ""}
             for skill_id in skill_ids
         ]

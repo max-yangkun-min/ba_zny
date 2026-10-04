@@ -122,7 +122,7 @@ def _attach_runner(engine, *, result=None):
 
 
 def _new_engine(tmp_path, *, runtime=None, memory=False):
-    return Engine(tmp_path / "skills", tmp_path / "workspace", EngineConfig(model="engine-model", model_auth_mode="none", supports_vision=False),
+    return Engine( tmp_path / "workspace", EngineConfig(model="engine-model", model_auth_mode="none", supports_vision=False),
                   llm_client=_StubLLM(), execution_runtime=runtime,
                   memory_client=FakeMem0Client() if memory else None)
 
@@ -291,7 +291,7 @@ async def test_batch_runtime_instructions_reach_root_snapshot_and_child(monkeypa
     assert runtime.calls == 1
     runtime.workspace_content = "WORKSPACE AFTER TOOL"
     child = await _child_spec(engine, sid, monkeypatch)
-    child_context = json.dumps(child["context_messages"], ensure_ascii=False)
+    child_context = json.dumps(child["context_atoms"], ensure_ascii=False)
     assert "RUNTIME HOME INSTRUCTION" in child_context
     assert "WORKSPACE AFTER TOOL" in child_context and "WORKSPACE BEFORE TOOL" not in child_context
     assert runtime.calls == 2
@@ -320,7 +320,7 @@ async def test_engine_chat_falls_back_from_unavailable_session_model(
     tmp_path: Path,
 ) -> None:
     engine = Engine(
-        tmp_path / "skills",
+
         tmp_path / "workspace",
         EngineConfig(model="default-model"),
         llm_client=_StubLLM(),
@@ -373,7 +373,7 @@ def test_engine_wraps_llm_with_tracing_client_when_provider_available(
     )
 
     engine = Engine(
-        tmp_path / "skills",
+
         tmp_path / "workspace",
         EngineConfig(model="engine-model"),
         llm_client=_StubLLM(),
@@ -382,13 +382,13 @@ def test_engine_wraps_llm_with_tracing_client_when_provider_available(
 
     assert isinstance(engine._llm, TracingLLMClient)
     assert engine._tracing_provider is tracing_provider
-    assert engine.runtime_services._llm is engine._llm
+    assert engine.runtime_services.config.default_model == engine._llm.default_model
     assert engine._tracing_provider is tracing_provider
 
 
 def test_engine_plan_trackers_are_scoped_per_session(tmp_path: Path) -> None:
     engine = Engine(
-        tmp_path / "skills",
+
         tmp_path / "workspace",
         EngineConfig(model="engine-model"),
         llm_client=_StubLLM(),
@@ -430,11 +430,12 @@ async def test_child_spec_builds_profile_context_once_off_thread(monkeypatch, tm
     child = await _child_spec(engine, sid, monkeypatch)
     assert "你是一个子智能体" in child["system_prompt"]
     assert "禁止派生子智能体" in child["system_prompt"]
-    context = json.dumps(child["context_messages"], ensure_ascii=False)
+    context = json.dumps(child["context_atoms"], ensure_ascii=False)
     assert "我不写代码" in context and "我不写代码" not in child["system_prompt"]
     assert len(reads) == len(builds) == 1
     assert all(thread != loop_thread for thread in [*reads, *builds])
-    assert child["context_records"]
+    assert child["context_atoms"]
+    assert "context_records" not in child and "context_messages" not in child
     # Child max-turn/summary and pause pairing execute under the Go owner:
     # TestChildMaxTurnsSummaryIsPersistedAndReturnedToParent, TestChildPauseRestoresFromHistory.
 
@@ -777,7 +778,7 @@ async def test_generate_early_session_title_sets_intent_and_locks(
     )
 
     engine = Engine(
-        tmp_path / "skills",
+
         tmp_path / "workspace",
         EngineConfig(model="engine-model"),
         llm_client=_StubLLM(),
@@ -810,7 +811,7 @@ async def test_generate_early_session_title_skips_when_intent_present(
     )
 
     engine = Engine(
-        tmp_path / "skills",
+
         tmp_path / "workspace",
         EngineConfig(model="engine-model"),
         llm_client=_StubLLM(),
@@ -854,7 +855,7 @@ async def test_generate_early_session_title_dedupes_concurrent_calls(
     )
 
     engine = Engine(
-        tmp_path / "skills",
+
         tmp_path / "workspace",
         EngineConfig(model="engine-model"),
         llm_client=_StubLLM(),
@@ -898,7 +899,7 @@ async def test_generate_early_session_title_reserves_before_first_await(
     proceed = threading.Event()
 
     engine = Engine(
-        tmp_path / "skills",
+
         tmp_path / "workspace",
         EngineConfig(model="engine-model"),
         llm_client=_StubLLM(),
@@ -987,7 +988,7 @@ async def test_generate_early_session_title_attaches_trace_context_when_missing(
     )
 
     engine = Engine(
-        tmp_path / "skills",
+
         tmp_path / "workspace",
         EngineConfig(model="engine-model"),
         llm_client=_StubLLM(),
@@ -1029,7 +1030,7 @@ async def test_generate_early_session_title_synthesized_trace_context_carries_so
     )
 
     engine = Engine(
-        tmp_path / "skills",
+
         tmp_path / "workspace",
         EngineConfig(model="engine-model"),
         llm_client=_StubLLM(),
@@ -1059,7 +1060,7 @@ async def test_generate_early_session_title_skips_when_locked(
     )
 
     engine = Engine(
-        tmp_path / "skills",
+
         tmp_path / "workspace",
         EngineConfig(model="engine-model"),
         llm_client=_StubLLM(),
@@ -1321,7 +1322,7 @@ def test_engine_registers_tool_providers_by_capability(
 ) -> None:
 
     engine = Engine(
-        tmp_path / "skills",
+
         tmp_path / "workspace",
         EngineConfig(model="engine-model"),
         llm_client=_StubLLM(),
@@ -1370,7 +1371,7 @@ async def test_resolve_account_sync_token_is_independent_of_chat_turn_scope(
     user_id 找持久 PAT,不依赖任何"当前正在处理的请求"。
     """
     engine = Engine(
-        tmp_path / "skills",
+
         tmp_path / "workspace",
         EngineConfig(model="engine-model"),
         llm_client=_StubLLM(),
@@ -1420,7 +1421,7 @@ def test_root_prompt_keeps_session_setup_without_runtime_discovery(
     tmp_path: Path,
 ) -> None:
     engine = Engine(
-        tmp_path / "skills",
+
         tmp_path / "workspace",
         EngineConfig(model="engine-model"),
         llm_client=_StubLLM(),
@@ -1456,7 +1457,7 @@ def test_root_prompt_keeps_session_setup_without_runtime_discovery(
 
 def test_engine_create_session_uses_timestamped_short_id(tmp_path: Path) -> None:
     engine = Engine(
-        tmp_path / "skills",
+
         tmp_path / "workspace",
         EngineConfig(model="engine-model"),
         llm_client=_StubLLM(),
@@ -1469,7 +1470,7 @@ def test_engine_create_session_uses_timestamped_short_id(tmp_path: Path) -> None
 
 def test_engine_get_tasks_reads_plan_status_history(tmp_path: Path) -> None:
     engine = Engine(
-        tmp_path / "skills",
+
         tmp_path / "workspace",
         EngineConfig(model="engine-model"),
         llm_client=_StubLLM(),
@@ -1512,7 +1513,7 @@ async def test_engine_exit_planning_mode_emits_task_sync_and_persists_plan_statu
 ) -> None:
     handler = _RecordingEventHandler()
     engine = Engine(
-        tmp_path / "skills",
+
         tmp_path / "workspace",
         EngineConfig(model="engine-model"),
         llm_client=_StubLLM(),
@@ -1632,22 +1633,15 @@ async def test_engine_background_completion_does_not_trigger_chat_when_running(t
 async def test_engine_skill_stats_and_session_skills_use_skill_id(
     tmp_path: Path,
 ) -> None:
-    local_dir = tmp_path / "skills"
-    _write_skill_doc(
-        local_dir,
-        make_skill_disk_path("finance", "close"),
-        "finance/close",
-        "月结技能",
-    )
-
     engine = Engine(
-        local_dir,
+
         tmp_path / "workspace",
         EngineConfig(model="engine-model"),
         llm_client=_StubLLM(),
-        skill_registry=SkillRegistry(local_dir, registry_url=""),
+        skill_registry=SkillRegistry(registry_url=""),
     )
     session_id = engine.create_session("intent", template_id=TemplateId.SHIP_ATTACK)
+    _write_skill_doc(engine.session_manager.sandbox_skill_root(session_id), make_skill_disk_path("finance", "close"), "finance/close", "月结技能")
     builtin_ids = {meta.skill_id for meta in engine._builtin_skills}
     stats = await engine.get_skill_stats(session_id)
     assert set(stats["loaded_skill_names"]) == {"finance/close", *builtin_ids}
@@ -1663,17 +1657,10 @@ async def test_engine_skill_stats_and_session_skills_use_skill_id(
     )["path"] == (
         f"/root/.blade/runtime/{session_id}/skills/finance/close/SKILL.md"
     )
-    assert {item["skill_id"] for item in engine.list_skills()} == {
-        "finance/close",
-        *builtin_ids,
-    }
-    assert next(
-        item for item in engine.list_skills() if item["skill_id"] == "finance/close"
-    )["path"] == ""
-    assert engine.search_skills("月结")[0]["skill_id"] == "finance/close"
+    assert {item["skill_id"] for item in engine.list_skills()} == builtin_ids
+    assert engine.search_skills("月结") == []
     for items in (session_skills, engine.list_skills()):
         assert all(item["builtin"] == (item["skill_id"] in builtin_ids) for item in items)
-    assert engine.search_skills("月结")[0]["builtin"] is False
     builtin_id = next(iter(builtin_ids))
     assert next(
         item for item in engine.search_skills(builtin_id) if item["skill_id"] == builtin_id

@@ -20,7 +20,7 @@ def _client(tmp_path: Path):
     workspace, skills = tmp_path / "workspace", tmp_path / "skills"
     workspace.mkdir()
     skills.mkdir()
-    client = TestClient(create_app(workspace=workspace, skills_path=skills))
+    client = TestClient(create_app(workspace=workspace))
     for uid in ("a", "b", "v", "outsider"):
         get_user_db().ensure_casdoor_user(uid, f"user-{uid}")
     get_user_db().set_org_ids({"a": "org", "b": "org", "v": "org", "outsider": "other"})

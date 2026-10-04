@@ -231,7 +231,6 @@ ENV BLADE_AGENT_VERSION=${BLADE_AGENT_VERSION} \
     FRONTEND_DIST_DIR=/app/web/apps/web/dist \
     FRONTEND_CONFIG_DIR=/app/data/frontend_config \
     WORKSPACE_PATH=/app/workspace \
-    SKILLS_PATH=/app/agent_env/skills \
     OAUTH_CONFIG_YAML_DEFAULT_PATH=/app/oauth_config.yaml \
     BLADE_SERVICE_OAUTH_URL="" \
     BLADE_AGENT_LICENSE_SERVICE_TOKEN="" \
@@ -269,7 +268,7 @@ RUN apt-get update && \
     apt-get install -y --no-install-recommends nginx gettext-base && \
     rm -rf /var/lib/apt/lists/* && \
     rm -f /etc/nginx/sites-enabled/default /etc/nginx/conf.d/default.conf && \
-    mkdir -p /app/data/frontend_config /app/workspace /app/agent_env/skills
+    mkdir -p /app/data/frontend_config /app/workspace
 
 # 终态自校验（§5A.3）：先 sanity import 证明断言环境可用，再断言 license 开发旁路
 # 模块既无源文件也不可导入（剔除回归=构建失败）。

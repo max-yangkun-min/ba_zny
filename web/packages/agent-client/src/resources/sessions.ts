@@ -353,6 +353,7 @@ export interface ImportPreviewSkill {
   path: string
 }
 
+/** Legacy archive decode shape only; custom scenario scripts are never executed. */
 export interface ImportPreviewScenario {
   scenario?: { name?: string }
   skills?: string[]
@@ -365,6 +366,7 @@ export interface ImportPreview {
   user_messages: string[]
   turn_count: number
   skills: ImportPreviewSkill[]
+  /** Retained for older responses. Current servers always return null. */
   scenario: ImportPreviewScenario | null
 }
 

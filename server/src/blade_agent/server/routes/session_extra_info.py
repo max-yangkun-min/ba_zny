@@ -11,6 +11,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 
+from blade_agent.host.sessions.access import is_owner_or_shared, is_session_owner
 from blade_agent.host.sessions import SessionInfo
 from blade_agent.host.sessions._index_models import SessionExtraInfo
 from blade_agent.server.deps import get_current_user_id, get_engine
@@ -27,14 +28,14 @@ def _get_session_or_404(session_id: str) -> SessionInfo:
 
 def _get_owned_session(session_id: str, user_id: str) -> SessionInfo:
     session = _get_session_or_404(session_id)
-    if session.user_id != user_id:
+    if not is_session_owner(session.user_id, user_id):
         raise HTTPException(403, "Access denied")
     return session
 
 
 def _get_readable_session(session_id: str, user_id: str) -> SessionInfo:
     session = _get_session_or_404(session_id)
-    if session.user_id == user_id or session.shared:
+    if is_owner_or_shared(session.user_id, session.shared, user_id):
         return session
     raise HTTPException(403, "Access denied")
 
@@ -74,7 +75,7 @@ def get_session_extra_info_by_task(
     engine = get_engine()
     for info in engine.session_manager.index.find_extra_info_by_task_id(task_id):
         session = engine.get_session(info.session_id)
-        if session is not None and (session.user_id == user_id or session.shared):
+        if session is not None and (is_owner_or_shared(session.user_id, session.shared, user_id)):
             return _extra_info_to_dict(info, info.session_id)
     return {"session_id": None, "extra": None}
 

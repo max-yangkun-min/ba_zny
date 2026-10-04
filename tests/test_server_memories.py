@@ -26,7 +26,7 @@ def _make_client(tmp_path: Path) -> TestClient:
     skills.mkdir(exist_ok=True)
     app = create_app(
         workspace=workspace,
-        skills_path=skills,
+
         memory_client=FakeMem0Client(),
     )
     return TestClient(app)

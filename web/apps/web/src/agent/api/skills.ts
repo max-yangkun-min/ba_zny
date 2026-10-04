@@ -19,7 +19,6 @@ export const listSessionPlugins = (...args: Parameters<SkillsResource["listSessi
 export const setSessionPluginActivation = (...args: Parameters<SkillsResource["setSessionPluginActivation"]>) => r().setSessionPluginActivation(...args)
 export const listWorkflows = (...args: Parameters<SkillsResource["listWorkflows"]>) => r().listWorkflows(...args)
 export const listSessionSkills = (...args: Parameters<SkillsResource["listSessionSkills"]>) => r().listSessionSkills(...args)
-export const resyncSkills = (...args: Parameters<SkillsResource["resyncSkills"]>) => r().resyncSkills(...args)
 export const searchSkills = (...args: Parameters<SkillsResource["searchSkills"]>) => r().searchSkills(...args)
 export const getSkillStats = (...args: Parameters<SkillsResource["getSkillStats"]>) => r().getSkillStats(...args)
 export const getGlobalSkillStats = (...args: Parameters<SkillsResource["getGlobalSkillStats"]>) => r().getGlobalSkillStats(...args)

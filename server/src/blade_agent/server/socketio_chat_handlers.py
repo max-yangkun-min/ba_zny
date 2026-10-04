@@ -6,7 +6,6 @@ import asyncio
 import logging
 import time
 import weakref
-from pathlib import Path
 from typing import Any
 
 import socketio
@@ -72,7 +71,6 @@ from blade_agent.server.socketio_handlers import (
     _coerce_runtime_env,
     _emit_chat_failure_turn,
     _safe_error_message,
-    _ensure_scenario_init_script,
     _extract_text_from_message,
     _extract_whatif_user_text,
     _finalizing_chat_tasks,
@@ -1142,54 +1140,6 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                                 room=shared_viewer_room(session_id),
                             )
 
-                get_session_sandbox = getattr(engine, "get_session_sandbox", None)
-                if callable(get_session_sandbox):
-                    scenario_workspace = get_session_sandbox(session_id)
-                    if isinstance(scenario_workspace, Path):
-                        scenario_started = time.monotonic()
-                        try:
-                            scenario_workspace_changed = await _ensure_scenario_init_script(
-                                session_id,
-                                scenario_workspace,
-                            )
-                        except Exception as exc:
-                            log.warning(
-                                "scenario init script failed for session %s: %s",
-                                session_id,
-                                exc,
-                                exc_info=True,
-                            )
-                            notification_payload = {
-                                "session_id": session_id,
-                                "notification_type": "scenario:init_script_failed",
-                                "title": "初始化脚本执行失败，已跳过",
-                                "detail": str(exc),
-                                "status": "error",
-                            }
-                            await _reply(sio,
-                                "system:notification",
-                                notification_payload,
-                                room=session_id,
-                            )
-                            await _reply(sio,
-                                "system:notification",
-                                notification_payload,
-                                room=status_room(session_id),
-                            )
-                            if session.shared:
-                                await _reply(sio,
-                                    "system:notification",
-                                    notification_payload,
-                                    room=shared_viewer_room(session_id),
-                                )
-                        else:
-                            if scenario_workspace_changed:
-                                await _emit_workspace_files_changed()
-                        finally:
-                            run_prestep_timing["scenario_init_ms"] = (
-                                time.monotonic() - scenario_started
-                            ) * 1000.0
-
                 if whatif_prepare is not None:
                     whatif_started = time.monotonic()
                     whatif_service = WhatIfRerunService(
@@ -1337,7 +1287,6 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                 ) * 1000.0
                 log_chat_send_run_timing(
                     session_id,
-                    scenario_init_ms=run_prestep_timing.get("scenario_init_ms", 0.0),
                     whatif_plan_ms=run_prestep_timing.get("whatif_plan_ms", 0.0),
                     switch_mode_ms=run_prestep_timing.get("switch_mode_ms", 0.0),
                     whatif_apply_ms=run_prestep_timing.get("whatif_apply_ms", 0.0),

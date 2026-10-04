@@ -1,30 +1,4 @@
-import {
-  BarChart3,
-  BookOpen,
-  Bot,
-  Briefcase,
-  Bug,
-  Code2,
-  Cpu,
-  Database,
-  FileSearch,
-  FileText,
-  FlaskConical,
-  Globe,
-  GraduationCap,
-  Hammer,
-  Lightbulb,
-  type LucideIcon,
-  Megaphone,
-  Palette,
-  Plane,
-  Search,
-  Shield,
-  ShieldCheck,
-  Sparkles,
-  Stethoscope,
-  Wrench,
-} from "lucide-react"
+import { BarChart3, FileSearch, FileText, Search } from "lucide-react"
 import type { CSSProperties } from "react"
 
 export const BUILTIN_SCENARIOS = [
@@ -75,38 +49,3 @@ export function readHiddenBuiltins(): string[] {
     return []
   }
 }
-
-export const DEFAULT_PROMPT_TEMPLATE = '{user_input}'
-
-export type CustomIconOption = {
-  value: string
-  label: string
-  icon: LucideIcon
-}
-
-export const CUSTOM_ICON_OPTIONS: CustomIconOption[] = [
-  { value: "sparkles", label: "通用", icon: Sparkles },
-  { value: "briefcase", label: "办公", icon: Briefcase },
-  { value: "shield-check", label: "合规", icon: ShieldCheck },
-  { value: "shield", label: "安全", icon: Shield },
-  { value: "database", label: "数据", icon: Database },
-  { value: "code-2", label: "开发", icon: Code2 },
-  { value: "cpu", label: "AI", icon: Cpu },
-  { value: "bot", label: "助手", icon: Bot },
-  { value: "bug", label: "排障", icon: Bug },
-  { value: "flask-conical", label: "实验", icon: FlaskConical },
-  { value: "stethoscope", label: "诊断", icon: Stethoscope },
-  { value: "globe", label: "信息", icon: Globe },
-  { value: "megaphone", label: "运营", icon: Megaphone },
-  { value: "graduation-cap", label: "学习", icon: GraduationCap },
-  { value: "book-open", label: "文档", icon: BookOpen },
-  { value: "lightbulb", label: "创意", icon: Lightbulb },
-  { value: "palette", label: "设计", icon: Palette },
-  { value: "plane", label: "出行", icon: Plane },
-  { value: "hammer", label: "工程", icon: Hammer },
-  { value: "wrench", label: "运维", icon: Wrench },
-]
-
-export const ICON_BY_VALUE: Record<string, LucideIcon> = Object.fromEntries(
-  CUSTOM_ICON_OPTIONS.map((item) => [item.value, item.icon]),
-)

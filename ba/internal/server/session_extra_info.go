@@ -56,7 +56,7 @@ func extraSessionACL(database *sql.DB, driver sessions.Driver, owned bool, next 
 			writeJSONError(w, http.StatusUnauthorized, http.StatusText(http.StatusUnauthorized))
 			return
 		}
-		var owner sql.NullString
+		var owner *string
 		var shared bool
 		sessionID := r.PathValue("session_id")
 		err := database.QueryRowContext(r.Context(), `SELECT user_id,shared FROM sessions WHERE id=`+placeholderFor(driver, 1), sessionID).Scan(&owner, &shared)
@@ -68,8 +68,8 @@ func extraSessionACL(database *sql.DB, driver sessions.Driver, owned bool, next 
 			writeJSONError(w, http.StatusInternalServerError, "failed to check session access")
 			return
 		}
-		if !owner.Valid || owner.String != userID {
-			if owned || !shared {
+		if !sessions.IsSessionOwner(owner, userID) {
+			if owned || !sessions.IsOwnerOrShared(owner, shared, userID) {
 				writeJSONError(w, http.StatusForbidden, "Access denied")
 				return
 			}
@@ -143,7 +143,7 @@ func handleExtraInfoByTask(reader *sessions.Reader, database *sql.DB, driver ses
 		return
 	}
 	for _, info := range rows {
-		var owner sql.NullString
+		var owner *string
 		var shared bool
 		err := database.QueryRowContext(r.Context(), `SELECT user_id,shared FROM sessions WHERE id=`+placeholderFor(driver, 1), info.SessionID).Scan(&owner, &shared)
 		if err != nil {
@@ -153,7 +153,7 @@ func handleExtraInfoByTask(reader *sessions.Reader, database *sql.DB, driver ses
 			writeJSONError(w, http.StatusInternalServerError, "failed to check session access")
 			return
 		}
-		if owner.Valid && owner.String == userID || shared {
+		if sessions.IsOwnerOrShared(owner, shared, userID) {
 			writeExtraInfo(w, &info, info.SessionID)
 			return
 		}

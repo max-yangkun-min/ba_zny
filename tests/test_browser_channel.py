@@ -326,7 +326,7 @@ def harness(tmp_path: Path, monkeypatch):
     skills = tmp_path / "skills"
     workspace.mkdir()
     skills.mkdir()
-    app = create_app(workspace=workspace, skills_path=skills)
+    app = create_app(workspace=workspace)
     client = TestClient(app)
 
     user = deps.get_user_db().ensure_casdoor_user("sub-browser", "browser-user")

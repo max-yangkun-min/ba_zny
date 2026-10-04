@@ -36,52 +36,16 @@ def _clear_common_modules() -> None:
         del sys.modules[module_name]
 
 
-def test_local_source_resolve_copies_org_common_once(
-    tmp_path: Path,
-    monkeypatch,
-) -> None:
-    source_root = tmp_path / "source"
-    skill_root = tmp_path / "session" / ".agents" / "skills"
-    _write_common(source_root, "orgA", "utils.py", "VALUE = 'shared'\n")
-    _write_skill(source_root, "orgA", "skill_a", "技能 A")
-    _write_skill(source_root, "orgA", "skill_b", "技能 B")
-
-    import blade_agent.host.skills.registry as registry_module
-
-    common_copy_count = 0
-    real_copytree = registry_module.shutil.copytree
-
-    def counting_copytree(src: str | Path, dst: str | Path, *args: Any, **kwargs: Any):
-        nonlocal common_copy_count
-        if Path(src).name == "_common":
-            common_copy_count += 1
-        return real_copytree(src, dst, *args, **kwargs)
-
-    monkeypatch.setattr(registry_module.shutil, "copytree", counting_copytree)
-
-    registry = SkillRegistry(source_root, registry_url="")
-    resolved_a = registry.resolve_skill("orgA/skill_a", skill_root)
-    resolved_b = registry.resolve_skill("orgA/skill_b", skill_root)
-
-    assert resolved_a is not None
-    assert resolved_b is not None
-    assert (skill_root / "orgA" / "_common" / "utils.py").read_text(encoding="utf-8") == (
-        "VALUE = 'shared'\n"
-    )
-    assert (skill_root / make_skill_disk_path("orgA", "skill_a") / "SKILL.md").is_file()
-    assert (skill_root / make_skill_disk_path("orgA", "skill_b") / "SKILL.md").is_file()
-    assert common_copy_count == 1
 
 
 def test_multiple_org_common_directories_do_not_overlap(tmp_path: Path) -> None:
-    source_root = tmp_path / "source"
     skill_root = tmp_path / "session" / ".agents" / "skills"
-    _write_common(source_root, "orgA", "marker.py", 'VALUE = "A"\n')
-    _write_common(source_root, "orgB", "marker.py", 'VALUE = "B"\n')
-    _write_skill(source_root, "orgA", "skill_a")
-    _write_skill(source_root, "orgB", "skill_b")
+    _write_common(skill_root, "orgA", "marker.py", 'VALUE = "A"\n')
+    _write_common(skill_root, "orgB", "marker.py", 'VALUE = "B"\n')
+    _write_skill(skill_root, "orgA", "skill_a")
+    _write_skill(skill_root, "orgB", "skill_b")
 
-    registry = SkillRegistry(source_root, registry_url="")
+    registry = SkillRegistry(registry_url="")
 
     assert registry.resolve_skill("orgA/skill_a", skill_root) is not None
     assert registry.resolve_skill("orgB/skill_b", skill_root) is not None
@@ -123,7 +87,7 @@ def test_download_skill_extracts_new_zip_format_with_common(
 
     monkeypatch.setattr("blade_agent.host.skills.registry.httpx.get", fake_httpx_get)
 
-    registry = SkillRegistry(source_root, registry_url="https://skills.example")
+    registry = SkillRegistry(registry_url="https://skills.example")
     meta = registry.download_skill("orgZ/zip_skill", cache_root)
 
     assert meta is not None
@@ -153,7 +117,7 @@ def test_download_skill_does_not_fall_back_from_full_id_to_short_name(
         return MissingResponse()
 
     monkeypatch.setattr("blade_agent.host.skills.registry.httpx.get", fake_httpx_get)
-    registry = SkillRegistry(source_root, registry_url="https://skills.example")
+    registry = SkillRegistry(registry_url="https://skills.example")
 
     assert registry.download_skill("orgZ/zip_skill", tmp_path / "downloaded") is None
 

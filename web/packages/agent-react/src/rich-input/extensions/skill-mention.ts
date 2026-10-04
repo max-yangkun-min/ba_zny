@@ -76,15 +76,6 @@ export function workflowRunText(item: SkillWorkflowSuggestionItem): string {
   return `运行工作流 ${item.name}${workflowParamsTail(item)}`.trimEnd()
 }
 
-export const COMMANDS: SkillCommandSuggestionItem[] = [
-  {
-    type: "command",
-    id: "resync",
-    label: "同步技能",
-    description: "从配置的技能目录拉取最新内容",
-  },
-]
-
 export const skillMentionSuggestionKey = new PluginKey("skillMentionSuggestion")
 
 function getSkillMentionName(attrs: Partial<SkillMentionAttrs>) {

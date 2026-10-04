@@ -325,6 +325,10 @@ class UserDB:
                         sa.text("SELECT pg_advisory_xact_lock(:k)"),
                         {"k": db.PG_ADMIN_BOOTSTRAP_LOCK_KEY},
                     )
+                elif s.get_bind().dialect.name == "sqlite":
+                    # SQLite must lock before the first read: process-local
+                    # locks cannot protect bootstrap across server workers.
+                    s.connection().exec_driver_sql("BEGIN IMMEDIATE")
                 if self._is_admin(s, user_id):
                     s.commit()
                     return True

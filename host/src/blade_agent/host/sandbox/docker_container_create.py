@@ -171,25 +171,6 @@ class DockerContainerCreateMixin:
                 "bind": str(Path(self.CONTAINER_SESSION_DIR).parent),
                 "mode": "rw",
             }
-        if self._skills_root is not None:
-            try:
-                skills_resolved = docker_module.safe_resolve_dir(
-                    self._skills_root, "skills_root"
-                )
-                skills_str = str(
-                    resolve_host_path(
-                        skills_resolved,
-                        current_mounts,
-                        running_in_container=running_in_container,
-                        label="skills_root",
-                    )
-                )
-            except ValueError as exc:
-                raise SandboxCreateError(str(exc)) from exc
-            volumes[skills_str] = {
-                "bind": docker_module.SKILLS_MOUNT_PATH,
-                "mode": "ro",
-            }
         if self._user_home_host_path is not None:
             try:
                 user_home_source = resolve_host_bind_path(
@@ -218,10 +199,10 @@ class DockerContainerCreateMixin:
         for host_path, container_path in self._extra_app_mounts:
             # 通用应用挂载：调用方显式传入 (host_path, container_path)，这里只做路径
             # 存在性校验 + 只读挂载，不判断"谁能挂什么"（需求 3.4，见 design-wp2-wp3.md）。
-            # 特意放在其它所有挂载注册完之后（workspace/skills_root/supervisor/
+            # 特意放在其它所有挂载注册完之后（workspace/supervisor/
             # user_home 等）：下面的冲突检测要看到完整的 volumes 才可靠——早前
             # 这段循环放在 user_home_host_path 那个 if/elif/else 之前，能查到
-            # workspace/skills_root 的冲突，却查不到 user_home 的冲突（那时候
+            # workspace 的冲突，却查不到 user_home 的冲突（那时候
             # 还没注册），真实复现过：extra_app_mount 的宿主路径如果跟
             # user_home_host_path 撞了，后面那行 volumes[user_home_source] = ...
             # 照样会把这条 extra_app_mount 记录静默覆盖掉，容器建出来缺了配置的
@@ -234,7 +215,7 @@ class DockerContainerCreateMixin:
                 raise SandboxCreateError(str(exc)) from exc
             extra_key = str(extra_resolved)
             # volumes 按宿主源路径为键——如果这条 extra_app_mount 配置的宿主路径
-            # 跟既有挂载（workspace/skills_root/user_home 等）的宿主源路径撞了
+            # 跟既有挂载（workspace/user_home 等）的宿主源路径撞了
             # （配置失误：比如误把 BLADE_APPMIRRORD_EXTRA_APP_MOUNT 指向了这些
             # 目录之一），直接赋值会静默覆盖前面那条记录，容器建出来后那个更基础
             # 的挂载反而没挂上、那个路径被错误地绑到了应用目标位置——这种配置

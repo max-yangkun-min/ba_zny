@@ -14,12 +14,16 @@ type Config struct {
 	RepoRoot     string
 	Workspace    string
 	DatabaseURL  string
-	SkillPaths   []string
 	FrontendDist string
 }
 
 // Load reads the developer .env without overriding explicitly supplied process
 // variables. Production containers receive configuration through compose env.
+// It owns WORKSPACE_PATH resolution for both the gateway and a runner without
+// --workspace: unset or empty means repoRoot/workspace; relative paths use the
+// repository root, not the current directory. An explicit empty process value
+// still takes precedence over .env. Python startup keeps the matching resolver
+// in server/app.py; see the R20 configuration ownership note.
 func Load() (Config, error) {
 	root := findRepoRoot()
 	if env := filepath.Join(root, ".env"); fileExists(env) {
@@ -39,20 +43,15 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("resolve workspace: %w", err)
 	}
-	skills := splitPaths(os.Getenv("BLADE_SKILL_PATHS"))
-	for i, p := range skills {
-		p = expandUser(p)
-		if !filepath.IsAbs(p) {
-			skills[i] = filepath.Join(root, p)
-		} else {
-			skills[i] = p
+	for _, part := range strings.Split(os.Getenv("BLADE_SKILL_PATHS"), string(os.PathListSeparator)) {
+		if strings.TrimSpace(part) != "" {
+			return Config{}, fmt.Errorf("BLADE_SKILL_PATHS 已废弃；请从部署配置或 .env 中删除该变量，将技能发布到 Hub 后安装使用；现有会话技能快照会保留")
 		}
 	}
 	return Config{
 		RepoRoot:     root,
 		Workspace:    filepath.Clean(workspace),
 		DatabaseURL:  strings.TrimSpace(os.Getenv("BLADE_AGENT_DATABASE_URL")),
-		SkillPaths:   skills,
 		FrontendDist: resolveFrontendDist(root),
 	}, nil
 }
@@ -126,10 +125,3 @@ func findRepoRoot() string {
 }
 
 func fileExists(path string) bool { _, err := os.Stat(path); return err == nil }
-
-func splitPaths(value string) []string {
-	if value == "" {
-		return nil
-	}
-	return strings.FieldsFunc(value, func(r rune) bool { return r == os.PathListSeparator })
-}

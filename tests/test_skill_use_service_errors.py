@@ -81,21 +81,21 @@ async def test_use_skill_not_found_lists_available_skills(tmp_path: Path) -> Non
     session_dir = tmp_path / ".agents" / "skills"
     _write_skill(builtin_dir, "builtin-demo", "builtin-demo")
     _write_skill(session_dir, make_skill_disk_path("session", "demo"), "session/demo")
-    registry = SkillRegistry(builtin_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
     service = _service(tmp_path, registry)
 
     with pytest.raises(SkillNotFoundError) as exc:
         await service.use_skill("s1", "nonexistent")
 
     assert exc.value.skill == "nonexistent"
-    assert exc.value.available_skills == ["builtin-demo", "session/demo"]
+    assert exc.value.available_skills == ["session/demo"]
 
 
 @pytest.mark.asyncio
 async def test_use_skill_not_found_without_local_skills(tmp_path: Path) -> None:
     registry_dir = tmp_path / "skills"
     registry_dir.mkdir(parents=True, exist_ok=True)
-    registry = SkillRegistry(registry_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
     service = _service(tmp_path, registry)
 
     with pytest.raises(SkillNotFoundError) as exc:
@@ -111,7 +111,7 @@ async def test_use_skill_passes_registry_token_to_remote_resolve(
 ) -> None:
     registry_dir = tmp_path / "skills"
     registry_dir.mkdir(parents=True, exist_ok=True)
-    registry = SkillRegistry(registry_dir, registry_url="https://skills.example")
+    registry = SkillRegistry(registry_url="https://skills.example")
     service = _service(
         tmp_path,
         registry,
@@ -144,12 +144,12 @@ async def test_use_skill_passes_registry_token_to_remote_resolve(
 
 @pytest.mark.asyncio
 async def test_use_skill_rejects_ambiguous_compact_skill_name(tmp_path: Path) -> None:
-    skills_dir = tmp_path / "skills"
+    skills_dir = tmp_path / ".agents" / "skills"
     session_dir = tmp_path / ".agents" / "skills"
     skills_dir.mkdir(parents=True, exist_ok=True)
     _write_skill(session_dir, "PPT创作", "PPT创作")
     _write_skill(session_dir, "PPT 创作", "PPT 创作")
-    registry = SkillRegistry(skills_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
     service = _service(tmp_path, registry)
 
     with pytest.raises(SkillAmbiguousError) as exc:
@@ -162,12 +162,12 @@ async def test_use_skill_rejects_ambiguous_compact_skill_name(tmp_path: Path) ->
 async def test_run_skill_tool_rejects_ambiguous_compact_skill_name(
     tmp_path: Path,
 ) -> None:
-    skills_dir = tmp_path / "skills"
+    skills_dir = tmp_path / ".agents" / "skills"
     session_dir = tmp_path / ".agents" / "skills"
     skills_dir.mkdir(parents=True, exist_ok=True)
     _write_skill(session_dir, "PPT创作", "PPT创作")
     _write_skill(session_dir, "PPT 创作", "PPT 创作")
-    registry = SkillRegistry(skills_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
     service = _service(tmp_path, registry)
 
     with pytest.raises(SkillAmbiguousError) as exc:
@@ -178,9 +178,9 @@ async def test_run_skill_tool_rejects_ambiguous_compact_skill_name(
 
 @pytest.mark.asyncio
 async def test_run_skill_tool_not_found_lists_available_skills(tmp_path: Path) -> None:
-    skills_dir = tmp_path / "skills"
+    skills_dir = tmp_path / ".agents" / "skills"
     _write_skill(skills_dir, "demo", "demo")
-    registry = SkillRegistry(skills_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
     service = _service(tmp_path, registry)
 
     with pytest.raises(SkillNotFoundError) as exc:
@@ -191,9 +191,9 @@ async def test_run_skill_tool_not_found_lists_available_skills(tmp_path: Path) -
 
 @pytest.mark.asyncio
 async def test_argument_errors_for_blank_inputs(tmp_path: Path) -> None:
-    skills_dir = tmp_path / "skills"
+    skills_dir = tmp_path / ".agents" / "skills"
     _write_skill(skills_dir, "demo", "demo")
-    registry = SkillRegistry(skills_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
     service = _service(tmp_path, registry)
 
     with pytest.raises(SkillArgumentError):
@@ -213,9 +213,9 @@ async def test_run_skill_tool_execution_failure_raises_execution_error(
     tmp_path: Path,
 ) -> None:
     """非参数校验类的执行失败（如依赖安装失败、工具内部报错）应抛 SkillExecutionError。"""
-    skills_dir = tmp_path / "skills"
+    skills_dir = tmp_path / ".agents" / "skills"
     _write_skill(skills_dir, "demo", "demo")
-    registry = SkillRegistry(skills_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
     runner = FakeSkillRunner(
         ToolResult(
             output=json.dumps({"error": "技能依赖安装失败: boom"}, ensure_ascii=False),
@@ -237,7 +237,7 @@ async def test_use_skill_search_fallback_does_not_recurse_for_inaccessible_skill
     """registry 不可达时：搜索唯一命中会话外技能时应报未找到，而非无限递归。"""
     from types import SimpleNamespace
 
-    registry = SkillRegistry(tmp_path / "skills", registry_url="")
+    registry = SkillRegistry(registry_url="")
     registry.search = lambda *a, **k: [  # type: ignore[method-assign]
         SimpleNamespace(
             skill_id="registry/outside",

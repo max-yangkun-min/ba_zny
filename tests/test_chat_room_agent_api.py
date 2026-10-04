@@ -30,7 +30,7 @@ def client(tmp_path: Path, room_wake_model) -> TestClient:
     skills = tmp_path / "skills"
     workspace.mkdir(exist_ok=True)
     skills.mkdir(exist_ok=True)
-    return TestClient(create_app(workspace=workspace, skills_path=skills))
+    return TestClient(create_app(workspace=workspace))
 
 
 def _auth(user_id: str) -> dict[str, str]:

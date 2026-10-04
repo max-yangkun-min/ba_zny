@@ -57,65 +57,17 @@ def _make_engine(tmp_path: Path) -> Engine:
     skills_path.mkdir()
     workspace = tmp_path / "workspace"
     return Engine(
-        skill_source_paths=[skills_path],
+
         workspace_path=workspace,
         config=EngineConfig(
             model="test-model",
             api_key="test-key",
             base_url="http://example.com",
         ),
-        download_cache_path=skills_path,
+
     )
 
 
-def test_engine_create_session_syncs_registered_skill_sources_and_manifest(
-    tmp_path: Path,
-) -> None:
-    source_a = tmp_path / "skills-a"
-    source_b = tmp_path / "skills-b"
-    source_a.mkdir()
-    source_b.mkdir()
-    _write_skill_doc(
-        source_a,
-        make_skill_disk_path("finance", "close-books"),
-        "finance/close-books",
-        "关账流程",
-    )
-    _write_skill_doc(
-        source_b, make_skill_disk_path("legal", "review"), "legal/review", "法务审阅"
-    )
-    (source_b / "ignored").mkdir(parents=True, exist_ok=True)
-    (source_b / "ignored" / "README.md").write_text("no frontmatter", encoding="utf-8")
-
-    engine = Engine(
-        skill_source_paths=[source_a, source_b],
-        workspace_path=tmp_path / "workspace",
-        config=EngineConfig(
-            model="test-model",
-            api_key="test-key",
-            base_url="http://example.com",
-        ),
-        download_cache_path=source_a,
-    )
-
-    session_id = engine.create_session(
-        "demo", user_id="user-1", template_id=TemplateId.SHIP_ATTACK
-    )
-    skill_root = engine.session_manager.sandbox_skill_root(session_id)
-
-    assert (
-        skill_root / make_skill_disk_path("finance", "close-books") / "SKILL.md"
-    ).is_file()
-    assert (skill_root / make_skill_disk_path("legal", "review") / "SKILL.md").is_file()
-    assert not (skill_root / "ignored").exists()
-
-    manifest = json.loads((skill_root / ".sources.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == 1
-    assert manifest["synced_from_sources"] == [
-        "finance/close-books",
-        "legal/review",
-    ]
-    assert manifest["last_sync"].endswith("Z")
 
 
 def test_engine_create_session_persists_enable_thinking(tmp_path: Path) -> None:
@@ -889,14 +841,14 @@ def test_session_solution_restore_does_not_require_live_imported_skill(
         "Partner review",
     )
     engine = Engine(
-        skill_source_paths=[skills_path],
+
         workspace_path=tmp_path / "workspace",
         config=EngineConfig(
             model="test-model",
             api_key="test-key",
             base_url="http://example.com",
         ),
-        download_cache_path=skills_path,
+
     )
     solution_dir = tmp_path / "uploaded" / "custom-resume"
     role_dir = solution_dir / "roles" / "default"
@@ -964,7 +916,6 @@ def test_session_solution_restore_does_not_require_live_imported_skill(
     assert engine.session_manager.index.count(user_id="user-1") == before
 
     engine._session_local_solutions.pop(session_id, None)
-    monkeypatch.setattr(engine._skill_registry, "has", lambda _skill_id: False)
     monkeypatch.setattr(
         engine._skill_registry,
         "download_skill",
@@ -1201,7 +1152,7 @@ def test_builtin_solution_resume_upgrades_managed_runtime_snapshot(
     assert (
         "builtin/solution_generate_guide" in managed_manifest["solution_managed_skills"]
     )
-    assert managed_manifest["synced_from_sources"] == ["external/managed"]
+    assert "synced_from_sources" not in managed_manifest
 
     obsolete_skill = skill_root / "obsolete-managed" / "SKILL.md"
     obsolete_skill.parent.mkdir()
@@ -1440,14 +1391,14 @@ def test_builtin_solution_generation_skips_copy_in_new_engine_process_model(
     }
 
     second_engine = Engine(
-        skill_source_paths=[tmp_path / "skills"],
+
         workspace_path=tmp_path / "workspace",
         config=EngineConfig(
             model="test-model",
             api_key="test-key",
             base_url="http://example.com",
         ),
-        download_cache_path=tmp_path / "skills",
+
     )
     import blade_agent.host._engine_session_state as session_state
 
@@ -1743,7 +1694,7 @@ def _build_engine(tmp_path: Path) -> tuple[object, Path]:
     skills.mkdir()
     _write_demo_skill(skills)
     engine = Engine(
-        (skills,),
+
         workspace,
         EngineConfig(model="test-model"),
         llm_client=_StubLLM(),
@@ -1841,6 +1792,7 @@ def test_engine_set_bound_skill_writes_snapshot_and_updates_intent(
     engine, workspace = _build_engine(tmp_path)
 
     session_id = engine.create_session("placeholder", user_id="u1")
+    _write_demo_skill(engine.session_manager.sandbox_skill_root(session_id))
     assert engine.set_bound_skill(session_id, "demo/skill") is True
 
     info = engine.get_session(session_id)
@@ -1860,6 +1812,7 @@ def test_engine_set_bound_skill_stores_canonical_id(tmp_path: Path) -> None:
     """bound_skill_id 必须写入 SkillRegistry 解析后的 canonical skill id。"""
     engine, _workspace = _build_engine(tmp_path)
     session_id = engine.create_session("placeholder", user_id="u1")
+    _write_demo_skill(engine.session_manager.sandbox_skill_root(session_id))
 
     assert engine.set_bound_skill(session_id, "demo/skill") is True
     info = engine.get_session(session_id)
@@ -1872,6 +1825,7 @@ def test_engine_set_bound_skill_is_idempotent(tmp_path: Path) -> None:
     engine, _workspace = _build_engine(tmp_path)
 
     session_id = engine.create_session("placeholder", user_id="u1")
+    _write_demo_skill(engine.session_manager.sandbox_skill_root(session_id))
     assert engine.set_bound_skill(session_id, "demo/skill") is True
 
     # 二次调：已绑定分支返回 False，不覆盖 intent 和 bound_skill_id
@@ -1888,6 +1842,7 @@ def test_engine_set_bound_skill_raises_for_unknown_skill(tmp_path: Path) -> None
 
     engine, _workspace = _build_engine(tmp_path)
     session_id = engine.create_session("placeholder", user_id="u1")
+    _write_demo_skill(engine.session_manager.sandbox_skill_root(session_id))
     with pytest.raises(ValueError, match="not found"):
         engine.set_bound_skill(session_id, "does/not-exist")
 
@@ -1903,6 +1858,7 @@ def test_engine_set_bound_skill_rolls_back_db_when_snapshot_write_fails(
 
     engine, workspace = _build_engine(tmp_path)
     session_id = engine.create_session("placeholder", user_id="u1")
+    _write_demo_skill(engine.session_manager.sandbox_skill_root(session_id))
 
     # 让 write_primary_skill_snapshot 抛错，模拟磁盘故障
     def _write_fail(*_args, **_kwargs) -> None:
@@ -1921,50 +1877,8 @@ def test_engine_set_bound_skill_rolls_back_db_when_snapshot_write_fails(
     assert not snapshot_path.exists()
 
 
-def test_engine_resync_session_skills_does_not_touch_bound_skill_id(
-    tmp_path: Path,
-) -> None:
-    """v2 PR8：skill resync 不应修改 bound_skill_id。
-    即便 resync 会重写 skill_root 目录，SessionIndex 里记录的绑定关系必须保持不变。
-    """
-    engine, _workspace = _build_engine(tmp_path)
-    session_id = engine.create_session("placeholder", user_id="u1")
-
-    # 先绑定一次
-    assert engine.set_bound_skill(session_id, "demo/skill") is True
-    before = engine.get_session(session_id)
-    assert before.bound_skill_id == "demo/skill"
-    assert before.intent == "demo/skill"
-
-    result = engine.resync_session_skills(session_id)
-    assert result["copied"] >= 0
-    assert result["removed"] >= 0
-    assert result["preserved"] >= 0
-
-    # 同时验证：绑定状态确实未变（防御性检查 SessionInfo 完整性）
-    after = engine.get_session(session_id)
-    assert after.bound_skill_id == before.bound_skill_id
-    assert after.intent == before.intent
 
 
-def test_engine_resync_uses_session_skill_mutation_boundary(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    engine = _make_engine(tmp_path)
-    session_id = engine.create_session("resync", user_id="user-1")
-    calls: list[str] = []
-    real_mutation = engine.run_session_skill_mutation
-
-    def observed_mutation(observed_session_id, mutation, **kwargs):  # noqa: ANN001
-        calls.append(observed_session_id)
-        return real_mutation(observed_session_id, mutation, **kwargs)
-
-    monkeypatch.setattr(engine, "run_session_skill_mutation", observed_mutation)
-
-    engine.resync_session_skills(session_id)
-
-    assert calls == [session_id]
 
 
 def test_engine_set_bound_skill_loser_does_not_delete_winner_snapshot(
@@ -1978,6 +1892,7 @@ def test_engine_set_bound_skill_loser_does_not_delete_winner_snapshot(
     # 场景准备：为同一 session 手动模拟"本调用已经过 info 检查（看到 None），
     # 然后在 bind_skill_once 调用的瞬间被另一个并发 winner 先占上"。
     session_id = engine.create_session("placeholder", user_id="u1")
+    _write_demo_skill(engine.session_manager.sandbox_skill_root(session_id))
     snapshot_path = workspace / session_id / ".blade" / "primary-skill.json"
     assert not snapshot_path.exists()
 
@@ -2112,6 +2027,7 @@ def test_session_to_dict_includes_bound_skill_id_field(tmp_path: Path) -> None:
     assert payload["bound_skill_id"] is None
 
     # 绑定后再 dump
+    _write_demo_skill(engine.session_manager.sandbox_skill_root(session_id))
     assert engine.set_bound_skill(session_id, "demo/skill") is True
     info2 = engine.get_session(session_id)
     payload2 = _session_to_dict(info2, viewer_user_id="u1")

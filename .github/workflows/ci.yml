@@ -87,6 +87,9 @@ jobs:
               - '.github/workflows/ci.yml'
               - 'local_check.sh'
             web:
+              - 'scripts/prepare-sdk-publish*.mjs'
+              - 'scripts/check-sdk-pack.mjs'
+              - 'scripts/examples-pack.mjs'
               - 'scripts/stamp-browser-extension-version.mjs'
               - 'browser-extension/tests/release-version.test.mjs'
               - 'browser-extension/manifest.json'
@@ -598,9 +601,11 @@ jobs:
         working-directory: web
         run: pnpm --filter @agent/web build
 
-      - name: Check dist size budget
+      - name: Check dist size and packed SDK consumers
         working-directory: web
-        run: pnpm dist:check
+        run: |
+          pnpm dist:check
+          pnpm sdk:pack:check
 
   # React 19 已在 validate-web 的 pnpm test 中验证，这里只补 React 18 兼容性。
   sdk-react-compat:
@@ -701,7 +706,13 @@ jobs:
 
       - name: Build browser extension
         working-directory: web
-        run: pnpm --filter @blade/browser-extension build
+        run: pnpm --fail-if-no-match --filter @blade/browser-extension build
+
+      - name: Browser extension typecheck and offline unit tests
+        working-directory: web
+        run: |
+          pnpm --fail-if-no-match --filter @blade/browser-extension typecheck
+          pnpm --fail-if-no-match --filter @blade/browser-extension test:unit
 
   ci:
     name: ci

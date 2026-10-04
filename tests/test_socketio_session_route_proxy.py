@@ -346,7 +346,7 @@ def _prepare_parity_history(
     """
     workspace.mkdir()
     skills.mkdir()
-    create_app(workspace=workspace, skills_path=skills)
+    create_app(workspace=workspace)
     engine = get_engine()
     bind_offline_history(engine.session_manager)
     get_user_db().ensure_casdoor_user(user_id, user_id)

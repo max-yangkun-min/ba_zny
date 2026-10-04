@@ -1,4 +1,4 @@
-import { type QuickScenario, useSessionStore } from "@/agent"
+import { useSessionStore } from "@/agent"
 import { useAgentAppearance } from "@/agent/api/public-config"
 import { useEffect, useState } from "react"
 import { GreetingHeader } from "../home/GreetingHeader"
@@ -13,16 +13,11 @@ export function MobileHomePage({ lite = false }: { lite?: boolean }) {
   const clearActiveSession = useSessionStore((state) => state.clearActiveSession)
   const createSession = useCreateSession()
   const [draft, setDraft] = useState("")
-  const [selectedScenario, setSelectedScenario] = useState<QuickScenario | null>(null)
   const branding = useAgentAppearance()
 
   useEffect(() => {
     clearActiveSession()
   }, [clearActiveSession])
-
-  useEffect(() => {
-    if (lite) setSelectedScenario(null)
-  }, [lite])
 
   return (
     <MobileShell title={branding.productName}>
@@ -33,13 +28,8 @@ export function MobileHomePage({ lite = false }: { lite?: boolean }) {
         <GreetingHeader />
         {!lite ? (
           <MobileScenarioCards
-            selectedScenarioId={selectedScenario?.id ?? null}
-            onSelectScenario={(scenario) => {
-              setSelectedScenario(scenario)
-            }}
             onSelectPrompt={(prompt) => {
               setDraft(prompt)
-              setSelectedScenario(null)
             }}
           />
         ) : null}
@@ -51,14 +41,11 @@ export function MobileHomePage({ lite = false }: { lite?: boolean }) {
           lite={lite}
           value={draft}
           onValueChange={setDraft}
-          selectedScenario={selectedScenario}
-          onClearSelectedScenario={() => setSelectedScenario(null)}
           onSend={(
             text,
             attachments,
             isPlanningMode,
             isAppDevMode,
-            scenario,
             model,
             thinkingEnabled,
             reasoningLevel,
@@ -70,7 +57,6 @@ export function MobileHomePage({ lite = false }: { lite?: boolean }) {
               attachments,
               isPlanningMode,
               isAppDevMode,
-              selectedScenario: scenario,
               model,
               thinkingEnabled,
               reasoningLevel,

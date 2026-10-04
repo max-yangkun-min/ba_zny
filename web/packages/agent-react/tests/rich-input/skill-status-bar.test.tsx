@@ -88,8 +88,9 @@ describe("SkillStatusBar", () => {
     const loaded = Array.from(container.querySelectorAll("button")).find((button) =>
       button.textContent?.includes("已加载"),
     )
-    // 已加载是本次会话真正生效的技能，只有同步按钮，没有导航。
+    // 已加载是本次会话真正生效的技能，只显示状态，没有导航或旧源同步。
     expect(loaded).toBeUndefined()
+    expect(container.querySelector('[aria-label="同步技能"]')).toBeNull()
     expect(container.textContent).toContain("已加载 1 个技能")
     expect(open).not.toHaveBeenCalled()
   })

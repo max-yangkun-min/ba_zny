@@ -561,10 +561,15 @@ class PluginMCPRuntime:
                 payload = self._parse_operation(result)
         return payload
 
-    def source_for_command(
+    def legacy_cli_source_for_command(
         self, session_id: str, command: str, tool_name: str
     ) -> tuple[dict[str, Any], dict[str, Any]] | None:
-        """Recognize only registered direct entry calls, never arbitrary shell output."""
+        """Compatibility for plugin CLI MCP Apps, not native MCP attribution.
+
+        Legacy CLI receipts have no server identity. Until that transport is
+        migrated, authenticate only registered direct entry calls. Native
+        session tools use their frozen catalog and never enter this parser.
+        """
         if "\n" in command or "\r" in command:
             return None
         command = command.strip()

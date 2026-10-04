@@ -1,21 +1,21 @@
 import type { MessageContent } from "@blade-hq/agent-client"
+import { useBladeClient } from "@blade-hq/agent-react"
+import type { ChatSendOptions } from "@blade-hq/agent-react/rich-input"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { ExtensionChat, ExtensionComposer } from "./chat-surface"
 import {
   bindCurrentTab,
   changeBrowserControl,
-  createBrowserExtensionSession,
+  createBrowserSessionPreparer,
   getCurrentGroupAssistantContext,
   getCurrentPageContext,
   getExtensionState,
   loginToBA,
   nameTaskGroup,
   logoutFromBA,
-  sendBrowserExtensionMessage,
   setExtensionServerUrl,
   subscribeExtensionStateChanged,
   type BrowserExtensionSession,
-  type BrowserMessageOptions,
   type BrowserPageContext,
   type ExtensionSidePanelState,
   type GroupAssistantContext,
@@ -25,9 +25,11 @@ interface SidePanelAppProps {
   initialSessionId?: string | null
 }
 
-type BrowserSendOptions = BrowserMessageOptions
+type BrowserSendOptions = ChatSendOptions
 
 export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
+  const client = useBladeClient()
+  const prepareSession = useRef(createBrowserSessionPreparer()).current
   const [isControlBusy, setIsControlBusy] = useState(false)
   const [sessionId, setSessionId] = useState<string | null>(initialSessionId)
   const [extensionState, setExtensionState] = useState<ExtensionSidePanelState | null>(null)
@@ -85,34 +87,20 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
       if (!context?.groupId || !context.activeTabId) {
         throw new Error("请先在当前网页点击 Blade Agent 图标打开助手")
       }
-      const page = {
-        tabId: context.activeTabId,
-        groupId: context.groupId,
-        title: context.title,
-        url: context.url,
-        domain: context.domain,
-      }
-      const session = await createBrowserExtensionSession(page, { model: options.model })
-      // 第一条消息经后台脚本发送（带浏览器安全上下文与控制权检查），发言由服务端事件回显到会话里。
-      setSessionId(session.id)
-      setExtensionState((state) =>
-        state
-          ? {
-              ...state,
-              bindings: {
-                ...(state.bindings || {}),
-                [String(context.activeTabId)]: session.id,
-              },
-            }
-          : state,
-      )
-      setGroupContext((current) =>
-        current?.groupId === context.groupId ? { ...current, sessionId: session.id } : current,
-      )
-      await bindCurrentTab(session.id, context.activeTabId)
+      const preparedSessionId = await prepareSession(context, { model: options.model })
       const taskText = typeof message === "string" ? message : Array.isArray(message) ? message.map((part) => "text" in part ? part.text : "").join(" ") : ""
       await nameTaskGroup(taskText)
-      await sendBrowserExtensionMessage(session.id, message, { model: options.model })
+      // Same SDK mapping and background command transport as every later message.
+      const session = await client.hub.connect(preparedSessionId)
+      let accepted: boolean
+      try {
+        accepted = await session.send(message, { ...options, model: options.model || undefined, mode: "executing" })
+      } finally {
+        // This releases our observer, not the accepted server-owned run.
+        session.dispose()
+      }
+      if (!accepted) throw new Error("发送失败，请稍后重试")
+      setSessionId(preparedSessionId)
       await refreshShellState()
       setNotice("已连接当前网页")
       return true
@@ -122,19 +110,17 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
     } finally {
       setIsSendingFirstMessage(false)
     }
-  }, [isSendingFirstMessage, refreshShellState, currentPage?.tabId])
+  }, [client, prepareSession, isSendingFirstMessage, refreshShellState, currentPage?.tabId])
 
   const beforeSend = useCallback(
     async (content: MessageContent) => {
       const context = await getCurrentGroupAssistantContext(await getCurrentPageContext())
       if (!context?.sessionId || context.sessionId !== sessionId) throw new Error("当前标签已离开此任务，请在所属任务组内继续")
-      if (context?.controlPaused) throw new Error("你正在操作网页，请先点击「助手继续」")
-      if (sessionId) {
-        await bindCurrentTab(sessionId, currentPage?.tabId)
-      }
+      if (context.activeTabId !== currentPage?.tabId) throw new Error("网页已切换，请在当前网页重新操作")
+      await prepareSession(context)
       return content
     },
-    [sessionId, currentPage?.tabId],
+    [sessionId, prepareSession, currentPage?.tabId],
   )
 
   const login = useCallback(async () => {

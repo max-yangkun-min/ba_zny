@@ -216,7 +216,6 @@ function baseParams() {
     attachments: [],
     isPlanningMode: false,
     isAppDevMode: false,
-    selectedScenario: null,
     model: null,
     thinkingEnabled: undefined,
     reasoningLevel: undefined,

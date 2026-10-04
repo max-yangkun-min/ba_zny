@@ -21,7 +21,7 @@ pytestmark = pytest.mark.usefixtures("offline_app_runtime")
 def protocol_app(tmp_path):
     (tmp_path / "workspace").mkdir()
     (tmp_path / "skills").mkdir()
-    return create_app(workspace=tmp_path / "workspace", skills_path=tmp_path / "skills")
+    return create_app(workspace=tmp_path / "workspace")
 
 
 @pytest.mark.parametrize("entry", ["media", "extension"])

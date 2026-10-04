@@ -38,7 +38,7 @@ async def test_real_app_rejects_before_pat_verification_and_provision(
     (tmp_path / "skills").mkdir()
     (tmp_path / "workspace").mkdir()
     app = app_module.create_app(
-        workspace=tmp_path / "workspace", skills_path=tmp_path / "skills"
+        workspace=tmp_path / "workspace"
     )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
@@ -178,7 +178,7 @@ async def test_closing_real_tcp_peer_cancels_auth_without_waiting_for_oauth_time
     (tmp_path / "skills").mkdir()
     (tmp_path / "workspace").mkdir()
     app = app_module.create_app(
-        workspace=tmp_path / "workspace", skills_path=tmp_path / "skills"
+        workspace=tmp_path / "workspace"
     )
     monkeypatch.setattr(auth_setup.get_auth(), "verify", verify)
 

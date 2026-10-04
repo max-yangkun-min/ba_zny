@@ -782,44 +782,6 @@ def test_market_version_lock_does_not_exhaust_shared_connection_pool() -> None:
 
 # ---------------------------------------------------------------------------
 
-def test_quick_scenarios_roundtrip(tmp_path: Path) -> None:
-    from blade_agent.host.quick_scenarios.store import QuickScenarioStore
-
-    store = QuickScenarioStore(tmp_path / "qs.db")
-    created = store.create(
-        user_id="u1",
-        name="场景1",
-        prompt_template="do {{x}}",
-        skills=["skill-a"],
-        preview_urls=[{"url": "https://x"}],
-        init_script="echo hi",
-        icon="🚀",
-    )
-    assert created.id is not None
-
-    listed = store.list_for_user("u1")
-    assert len(listed) == 1
-    assert listed[0].name == "场景1"
-
-    updated = store.update(
-        created.id,
-        user_id="u1",
-        name="场景1-改",
-        prompt_template="do {{y}}",
-        skills=["skill-b"],
-        preview_urls=[],
-        init_script="",
-        icon="✨",
-    )
-    assert updated is not None
-    assert updated.name == "场景1-改"
-    assert updated.skills == ["skill-b"]
-
-    assert store.delete(created.id, user_id="u1") is True
-    assert store.list_for_user("u1") == []
-    assert store.delete(created.id, user_id="u1") is False
-
-
 def test_agent_biz_role_roundtrip(tmp_path: Path) -> None:
     from blade_agent.host.agent_biz_role.store import AgentBizRoleStore
 

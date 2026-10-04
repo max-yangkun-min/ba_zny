@@ -159,7 +159,7 @@ def _make_client(tmp_path: Path) -> TestClient:
     skills = tmp_path / "skills"
     workspace.mkdir(exist_ok=True)
     skills.mkdir(exist_ok=True)
-    app = create_app(workspace=workspace, skills_path=skills)
+    app = create_app(workspace=workspace)
     return TestClient(app)
 
 
@@ -348,7 +348,7 @@ def test_install_partner_skill_is_discoverable_via_get_session_skills(tmp_path: 
     builtin_dir = tmp_path / "builtin"
     builtin_dir.mkdir()
     skill_root = tmp_path / "skills"
-    registry = SkillRegistry(builtin_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
 
     install_partner_skill(
         skill_root,
@@ -868,7 +868,7 @@ def test_session_skills_ignore_upload_staging_dirs(tmp_path: Path) -> None:
     builtin_dir = tmp_path / "builtin"
     builtin_dir.mkdir()
     skill_root = tmp_path / "skills"
-    registry = SkillRegistry(builtin_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
 
     install_partner_skill(
         skill_root,

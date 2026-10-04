@@ -349,6 +349,20 @@ class McpSourceProvider:
     async def call_tool(
         self, tool_name: str, arguments: dict[str, Any], *, context: ToolCallContext
     ) -> ToolResult:
+        result = await self._call_tool(tool_name, arguments, context=context)
+        tool = self.tools.get(tool_name)
+        if tool is not None:
+            # Only catalog identity crosses the presentation boundary. Transport
+            # configuration and rotating credentials remain provider-owned.
+            result.metadata = {**(result.metadata or {}), "mcp_identity": {
+                "server_id": self.source["id"], "tool_name": tool.name,
+                "display_name": tool.title or tool.name,
+            }}
+        return result
+
+    async def _call_tool(
+        self, tool_name: str, arguments: dict[str, Any], *, context: ToolCallContext
+    ) -> ToolResult:
         if context.mode == "planning":
             return ToolResult(output="规划模式不能调用外部 MCP 工具", is_error=True)
         tool = self.tools.get(tool_name)

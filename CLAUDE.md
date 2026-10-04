@@ -7,21 +7,23 @@
 
 ## 这个项目是什么
 
-Blade Agent 是一个 Agent-native 产品。UV workspace monorepo，Python 三层 + 独立 Go CLI + pnpm 前端：
+Blade Agent 是一个 Agent-native 产品。UV workspace monorepo，Python 三层业务服务 + Go 网关/runner/CLI + pnpm 前端：
 
 ```
 core (协议、事件与工具契约，无上游依赖)
   ↑
-host (领域能力与业务门面：执行、会话、Context、LLM、技能、工具、记忆)
+host (领域能力与业务门面：会话、Context 来源、提示词、技能、平台工具、记忆)
   ↑
 server (FastAPI + Socket.IO 业务传输与 runner 内部查询)
   ↕ REST + WebSocket
 web (React 19 + Vite)
 
-ba (Go 服务：8020 公网入口与网关、agent runner、统一历史写入与投影；保留的 Python 业务路由转发给本机 uvicorn)
+ba (Go 网关与独立 runner：公网入口、智能体循环、持锁历史写入与历史投影；保留的 Python 业务路由交给 uvicorn)
 builtin/clis/blade-cli (Go CLI，编译进沙盒镜像，智能体在沙盒里通过 REST 调用 server)
 另有两个沙盒内 Go daemon：browserd（Chrome 画面镜像）、appmirrord（任意 GUI 软件镜像）
 ```
+
+当前执行循环与压缩机制由 `ba/internal/runner/` 拥有，历史查询/投影由 `ba/internal/host/` 提供；Python 提供业务、Context 原子来源、平台工具与 runner 内部查询，不再拥有主执行循环。运行时拆分与边界见 [设计](docs/specs/260929-agent-runtime-split/design.md) 及同目录实现记录。开发端口以 `start_server.sh` 为准：默认公网 Go 网关 8020、Python 18020、Go 内部服务 18021、runner 指标 18122、诊断 pprof 18123。这些是开发拓扑，不代表正式部署的 nginx/容器地址。 入口所有权与仍保留的 cluster/mess 直连 Python 拓扑见 [Go 入口路由边界](ba/internal/server/README.md)；公开 `/api/version`、Python q 搜索/turn-index 与公开 internal 阻断边界都需保持。
 
 三个 Python 模块通过 namespace package `blade_agent` 共享命名空间——`blade_agent/` 目录下**没有** `__init__.py`，这是故意的，不要补。
 
@@ -71,11 +73,11 @@ builtin/clis/blade-cli (Go CLI，编译进沙盒镜像，智能体在沙盒里�
 
 - **平台提供通道，不改写用户和开发者的东西。** 端口按原样映射，不注入 env 文件、不包装开发服务器命令（#1457）；开发者的业务 CLI 用他们自己声明的命令名装进沙盒 `PATH`，不包装成 `blade` 子命令（#1424）；Git SSH 地址原样传给 `git clone`，凭据由用户自己配（#1383）。这也是"`blade` CLI 该不该收这个能力"的判据——平台自己的能力可以进，把用户或开发者的东西包一层不行。
 - **发现"改了一个入口漏了另一个"时，回到领域概念统一贯通，不要逐入口打补丁。** #1467 就是因为逐入口补丁被整个关闭，由 #1468 从同一组领域概念重做。这和 `coverage-scan` 是一体两面：扫出遗漏之后，正确反应是收敛概念而不是补第 N 个入口。
-- **聊天界面的能力先进 SDK，内置 Web 消费它，不要各写一份。** 现状是数据层共用 `agent-client`、UI 层仍有两套并存：`apps/web` 已开始引用 `@blade-hq/agent-react`，但两边仍各有一批同名聊天组件各自演进，收敛尚未完成。#1597 的 bug 就长在这道裂缝里——内置 Web 给提问卡片加了个兜底、SDK 没有，于是历史投影算错的状态被内置端盖住，只有 SDK 用户点不动选项，而那条兜底自己又会把答过的旧提问变回可作答。据此：
-  - **判定逻辑不许各写一份。**"什么状态下该显示成什么"要么共享，要么两处同名同签名并互相注释指明；样式和排版可以各自实现。
-  - **改内置 Web 的聊天行为时必须同时查 `agent-react` 有没有同样的问题，反之亦然。** 这是 `coverage-scan` 在这道裂缝上的具体化。
+- **聊天界面的能力先进 SDK，内置 Web 消费它，不要各写一份。** 当前聊天运行时由 `agent-client` 的 `AgentSession`/`SessionHub` 拥有，聊天面板、消息列表和富输入由 `agent-react` 共享；内置 Web 的 `apps/web/src/agent/chat-host/` 负责产品状态和环境注入，扩展侧栏直接消费 SDK。已完成迁移的证据见 [前端重构收尾](docs/specs/260924-frontend-refactor/summary.md)。剩余 Web 专属卡片、宿主适配和少量 helper 不等于两套完整聊天 UI。#1597 的教训仍适用：
+  - **判定逻辑不许各写一份。**“什么状态下该显示成什么”优先共享；确需暂留副本时两处同名同签名并互相注释指明，样式和宿主扩展按边界注入。
+  - **改共享聊天行为时必须查内置 Web、扩展和嵌入式 SDK 的消费链。** 共享组件不代表各宿主参数、生命周期和主题接线自动正确。
   - **新增的共享能力先做进 SDK 再让内置 Web 用**，不要在 `apps/web` 实现完再考虑要不要同步——#1361 的兜底就是这么漏掉的。
-  - 用兜底盖住上游算错的数据，等于把 bug 藏到没有兜底的那一侧。要么修上游，要么两侧一起兜。
+  - 用兜底盖住上游算错的数据，等于把 bug 藏到没有兜底的那一侧。要么修上游，要么所有受影响消费者一起兜。
 - **Skill 和提示词内部不得自相矛盾。** #1401 的根因就是 `project-management` Skill 一边要求"不用 Session ID 命名"、一边要求"优先原地登记当前 Workspace"，而默认 Workspace 恰好以 Session ID 结尾——两条指令直接冲突，智能体必然选错。项目名和目录名要用业务名称，禁止 Session ID、UUID 等内部标识。
 - **薄 Role Prompt + 职责互斥的 Skill。** Role Prompt 只留身份、Skill 路由和运行环境，业务方法只存在于对应 Skill 里。不新增 CLI 命令组、启动端点或服务端业务状态机来保证流程（#1383）。
 - **Skill 只写粗粒度流程、用户偏好和踩过的坑，不写细节。** 细节有三重代价：越细越难维护；后来的人只会在上面继续堆，堆到没人敢删；而模型能力还在涨，写死的步骤反而挡住它本来能做对的泛化。判据是"模型不知道、或者知道也猜不到"——用户希望按什么顺序做事，以及真实发生过的失败。**易错点等真踩到了再写。** 事先替模型想好的易错点，人能想到说明模型多半也知道，写上去只是凑字数。同理，模型自己就会写的命令、通用技术常识、能从上下文推出来的判断，都不要写进 Skill。
@@ -85,14 +87,14 @@ builtin/clis/blade-cli (Go CLI，编译进沙盒镜像，智能体在沙盒里�
 
 这些是踩过的坑。共同点是：**违反之后不会报错，只会安静地不工作。**
 
-- **不区分用户的共享路径，只能由一个 worker 准备**。单容器跑多个 uvicorn 时每个进程都会走完启动链路，凡是按 workspace 而非 user/session 分目录的资源（`.builtin-skills/`、`.sandbox-skill-sources/`、共享缓存与挂载），多进程同时"删了重建"会互相删掉对方正在写的内容——worker 因此崩在 `FileNotFoundError`、绑不上端口，entrypoint 判定启动失败后循环重启，**nginx 永远等不到所以整个容器不服务**，而日志里只有一条看似无关的文件错误。约定与实现见 `host/src/blade_agent/host/worker_roles.py`：**单点准备归 daemon worker，其余 worker 用 `prepare_once()` 等它发布的 ready 标记**，等待有超时兜底（超时宁可自己准备也不卡住）。相反，按 `user_id` / `session_id` 分目录的路径天然隔离，不需要协调。
+- **不区分用户的共享路径，只能由一个 worker 准备**。单容器跑多个 uvicorn 时每个进程都会走完启动链路，凡是按 workspace 而非 user/session 分目录的资源（`.builtin-skills/`、共享缓存与挂载），多进程同时"删了重建"会互相删掉对方正在写的内容——worker 因此崩在 `FileNotFoundError`、绑不上端口，entrypoint 判定启动失败后循环重启，**nginx 永远等不到所以整个容器不服务**，而日志里只有一条看似无关的文件错误。约定与实现见 `host/src/blade_agent/host/worker_roles.py`：**单点准备归 daemon worker，其余 worker 用 `prepare_once()` 等它发布的 ready 标记**，等待有超时兜底（超时宁可自己准备也不卡住）。相反，按 `user_id` / `session_id` 分目录的路径天然隔离，不需要协调。
 
   **这条同样适用于不区分用户的共享表，"是数据库"不等于安全。** 启动期回填/迁移如果对同一批行并发写，PostgreSQL 会行级互锁直接死锁（实测 `agent_board_project` 的 `workspace_key` 回填，5 个 worker 21 次 `DeadlockDetected`、容器重启 4 次）。SQLite 掩盖了这一点——它的写是全局串行的，所以**这类缺陷只在 PG 上炸，SQLite 环境怎么测都测不出来**，而生产是 PG。判据不是"路径还是表"，是"这个资源区分用户吗"；不区分就走 `prepare_once()`。
 
   写回填时还要让它真的只填缺口：值没变就不要 UPDATE。全量重写在单 worker 下只是浪费，多 worker 下就是死锁的来源。
 
   **`threading.Lock` 在多 worker 下不再是单点保证。** 每个进程各持一把，跨进程等于没有。既有代码里用 `self._lock` 保护共享写的地方，多 worker 之后语义都变了，不能想当然沿用。
-- **内置 SKILL.md 必须控制在 Read 的 20000 字符阈值内**。`host/src/blade_agent/host/tool_host/_file_read_guidance.py` 的 `_LARGE_TEXT_THRESHOLD = 20_000` 按 **Unicode 字符数**计（一个汉字和一个字母都算 1），且比较的是**加了行号前缀之后**的输出（每行多 7 字符）。超标时智能体永远拿不到正文，只会收到"文件较大请用 rg 查询"。写内置技能文档时用中文更省字符。目前 `user-browser`（36631）和 `sandbox-browser`（23968）仍然超标。
+- **内置 SKILL.md 必须控制在 Read 的 20000 字符阈值内**。按 **Unicode 字符数**计（一个汉字和一个字母都算 1），比较的是**加了行号前缀之后**的输出（`%6d\t`，每行多 7 字符，行间另有换行，完整返回还包含 checksum 后缀）。当前 Go 实现见 `ba/internal/runner/tools/text.go` / `text_read.go`；Python 对照见 `host/src/blade_agent/host/tool_host/file_ops.py` / `_file_read_guidance.py`。超标时智能体拿不到完整正文，只会收到“文件较大请用 rg 查询”。入口保留路由、粗流程、安全边界和真实踩坑，细节移入同包 `references/` 并明确按需入口；提交前按真实编号格式计算并留余量，不沿用历史长度数字。
 - **`GET /api/version` 不能动，也不能挪到鉴权后面**。`connect-blade-agent-frontend` 技能要求智能体先读它的 `version`，再按这个号装 `@blade-hq/agent-client` 并在 `package.json` 里钉死（NPM 的 `latest` 常落后于 Server）。改字段名、下线接口或加上鉴权，智能体都不会报错，只会装错版本，等接入方跑起来才暴露。它在鉴权白名单里，保持公开可读。
 - **流式与历史必须产生相同结果**。WebSocket 流式输出与 REST 历史加载要产出相同的事件序列和渲染结果，唯一例外是流式时 LLM token 逐字到达、历史加载时合并为完整消息。新增任何前端事件路径，两个通道都要验证。这是本仓库返工最多的一类缺陷。
 - **调 blade-agent 后端 API 必须走 `BladeClient`**（`@blade-hq/agent-client`），它会带 bearer token。`apps/web` 里用 `@/agent` 导出的 `apiFetch` / `apiFetchText` / `apiFetchResponse`——它们只是 `BladeClient` 的薄封装，带 token 的是 `BladeClient` 而不是这层封装。原生 `fetch` 只靠浏览器 cookie，token 用户和 cookie 用户不一致时后端会按错误的 user_id 处理，返回 403/404，线上曾因此导致项目创建、导出、删除接连失败。例外只有两类：`packages/agent-client` 自身（它就是那个客户端的实现），以及非 blade-agent 的外部请求（如 `probePort`）。
@@ -128,7 +130,7 @@ uv run pytest -q -n 0 --timeout=30 \
   tests/test_server_frontend.py::test_create_app_resolves_default_paths_from_repo_root
 ```
 
-技能源目录通过 `.env` 的 `BLADE_SKILL_PATHS` 注入（多路径用系统分隔符分隔）；新 Session 自动快照到 `skill_root`，运行期用 resync 刷新。
+用户安装的 Skill 来自 Hub，内置 Skill 使用独立 builtin 链路；会话级技能快照与正常 Hub 更新保留。`BLADE_SKILL_PATHS` 已退役：解析后非空会在启动时报错，空或未设置不阻断启动；不得恢复本地技能源扫描、旧挂载或 resync。
 
 ### Python 测试并行约定
 

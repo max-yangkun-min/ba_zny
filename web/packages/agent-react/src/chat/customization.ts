@@ -73,8 +73,6 @@ export interface ComposerProps {
   SkillStatusBarComponent?: ComponentType<SkillStatusBarComponentProps>
   skillStatusBarClassName?: string
   skillStatusBarInnerClassName?: string
-  onResyncSkills?: () => void
-  isResyncingSkills?: boolean
   onOpenSkills?: () => void
   inputLabel?: string
   placeholderText?: string
@@ -192,8 +190,6 @@ export interface ToolRendererProps {
 
 export interface SkillStatusBarComponentProps {
   sessionId: string
-  onResync?: () => void
-  isResyncing?: boolean
   vertical?: boolean
   className?: string
   innerClassName?: string

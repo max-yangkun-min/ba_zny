@@ -48,10 +48,6 @@ vi.mock("@/agent/chat-host/ChatView", () => ({
   },
 }))
 
-vi.mock("../src/components/session/useResyncSessionSkills", () => ({
-  useResyncSessionSkills: () => ({ isResyncing: false, resync: vi.fn() }),
-}))
-
 vi.mock("../src/components/layout/SessionTaskCreateHost", () => ({
   SessionTaskCreateHost: (props: Record<string, unknown>) => {
     hostProps.current = props
@@ -72,6 +68,8 @@ describe("CenterPanel 的后台任务创建入口", () => {
   it("菜单项和承接弹层的宿主一起出现", () => {
     renderToStaticMarkup(<CenterPanel />)
     expect(chatViewProps.current?.canCreateBoardTask).toBe(true)
+    expect(chatViewProps.current).not.toHaveProperty("onResyncSkills")
+    expect(chatViewProps.current).not.toHaveProperty("isResyncingSkills")
     expect(hostProps.current?.sessionId).toBe("session-1")
   })
 

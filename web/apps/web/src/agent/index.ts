@@ -99,7 +99,6 @@ export * as startupPreferencesApi from "./api/startup-preferences"
 export * as userProfileApi from "./api/user-profile"
 export type { SaveUserProfile, UserProfile } from "./api/user-profile"
 export * as solutionsApi from "./api/solutions"
-export * as scenariosApi from "./api/scenarios"
 export * as scheduledTasksApi from "./api/scheduled-tasks"
 export { uploadFiles } from "./api/sessions"
 export * as skillsApi from "./api/skills"
@@ -340,13 +339,6 @@ export type {
   StageSpec,
   StepSpec,
 } from "./schemas/skill"
-export type {
-  BladeHubScenarioResource,
-  CreateQuickScenarioPayload,
-  PreviewUrlItem,
-  QuickScenario,
-  UpdateQuickScenarioPayload,
-} from "./api/scenarios"
 export type {
   ScheduledTaskCreatePayload,
   ScheduledTaskUpdatePayload,

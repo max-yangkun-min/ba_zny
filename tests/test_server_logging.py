@@ -68,7 +68,7 @@ def test_create_app_logs_document_reader_config(
     try:
         with caplog.at_level(logging.INFO, logger="blade_agent.server.app"):
             app_module._configure_server_file_logging(log_path)
-            app_module.create_app(workspace=workspace_path, skills_path=skills_path)
+            app_module.create_app(workspace=workspace_path)
 
         assert "document reader config:" in caplog.text
         assert "reader=docling" in caplog.text

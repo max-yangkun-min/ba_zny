@@ -24,7 +24,7 @@ def test_skill_registry_offline_mode_skips_all_http_calls(tmp_path: Path, monkey
     monkeypatch.setattr(httpx.Client, "send", _fail_httpx_send)
     monkeypatch.setattr(httpx.AsyncClient, "send", _fail_async_httpx_send)
 
-    registry = SkillRegistry(builtin_dir)
+    registry = SkillRegistry()
 
     assert registry.search("远程技能", registry_token="token") == []
     assert registry.fetch_remote_content("remote/skill") is None

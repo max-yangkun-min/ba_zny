@@ -93,7 +93,7 @@ def test_synced_solution_private_skill_is_discoverable(tmp_path: Path) -> None:
     )
     workspace = tmp_path / "workspace"
     registry = SkillRegistry(
-        [], registry_url=None, download_cache_path=tmp_path / "cache"
+         registry_url=None
     )
 
     materialize_solution_skills(

@@ -11,7 +11,6 @@ import pytest
 
 from blade_agent.core.events import Event
 from blade_agent.host.orchestrator import PromptBuilder
-from blade_agent.host.orchestrator.open_step import open_step
 from blade_agent.host.projections._context import emit_context_entry
 from blade_agent.host.prompting.assembler import PromptAssembler
 from blade_agent.host.prompting.context_projector import (
@@ -407,69 +406,6 @@ async def test_ask_user_resume_applies_explicit_kb_clear(
     kb_entries = [entry for entry in manager.history_store(session_id).entries()
                   if entry.get("kind") == "context" and entry.get("data", {}).get("contribution_name") == "knowledge-base-notes"]
     assert [entry["data"]["action"] for entry in kb_entries] == ["published", "removed"]
-
-
-@pytest.mark.asyncio
-async def test_open_step_continuation_adds_no_context_entries(tmp_path: Path) -> None:
-    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
-    context_builder = ContextBuilder(store)
-    projector = ContextProjector()
-    source = ContextSource(kind="run", form="snapshot", key="run")
-    value = ContextValue(content="frozen", source=source, display={})
-    loaded: list[str] = []
-
-    async def assemble_first(_load_context: ContextLoadContext) -> AssembledPrompt:
-        loaded.append("first")
-        return AssembledPrompt(
-            system_prompt="system",
-            contexts=(
-                AssembledContext(name="run", order=100, result=Present(value)),
-            ),
-            trace=AssemblyTrace(system_sections=(), contexts=()),
-        )
-
-    async def assemble_continuation(
-        load_context: ContextLoadContext,
-    ) -> AssembledPrompt:
-        return AssembledPrompt(
-            system_prompt="system",
-            contexts=frozen_contexts_from_values(load_context.prior),
-            trace=AssemblyTrace(system_sections=(), contexts=()),
-        )
-
-    first = await open_step(
-        session_id="s1",
-        assemble=assemble_first,
-        load_context=_load_context(),
-        projector=projector,
-        context_builder=context_builder,
-        history_store=store,
-        branch_tip=None,
-        direct_user_entry=None,
-    )
-    assert [entry["kind"] for entry in store.entries()] == ["context"]
-    assert store.entries()[0]["data"]["full_content"] == "frozen"
-
-    second = await open_step(
-        session_id="s1",
-        assemble=assemble_continuation,
-        load_context=ContextLoadContext(
-            snapshot=None,
-            session_id="s1",
-            user_id="user-1",
-            loop_name="root",
-            start_reason="ask-user-resume",
-        ),
-        projector=projector,
-        context_builder=context_builder,
-        history_store=store,
-        branch_tip=first.branch_tip,
-        direct_user_entry=None,
-    )
-
-    assert [entry["kind"] for entry in store.entries()] == ["context"]
-    assert second.projection.projected[0].action == "retained"
-    assert loaded == ["first"]
 
 
 @pytest.mark.parametrize("changed", [False, True], ids=["same-revision", "new-revision"])

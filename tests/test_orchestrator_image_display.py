@@ -28,7 +28,7 @@ pytestmark = pytest.mark.usefixtures("offline_model_metadata")
 @pytest.mark.asyncio
 async def test_gateway_multimodal_policy_uses_session_api_key(monkeypatch, tmp_path):
     engine = Engine(
-        tmp_path / "skills", tmp_path / "workspace",
+         tmp_path / "workspace",
         EngineConfig(model="gateway-model", base_url="", api_key="startup-key",
                      model_auth_mode="current_user", supports_vision=True),
         llm_client=_StubLLM(),

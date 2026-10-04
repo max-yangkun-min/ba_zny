@@ -54,7 +54,7 @@ class MCPAppCallRequest(BaseModel):
 @router.get("/api/sessions/{session_id}/mcp-apps/{source_id}")
 async def get_mcp_app(session_id: str, source_id: str, auth: AuthenticatedUser = Depends(get_current_auth)):
     engine = get_engine()
-    _get_owned_session(engine, session_id, auth.user_id)
+    await asyncio.to_thread(_get_owned_session, engine, session_id, auth.user_id)
     try:
         return await asyncio.to_thread(engine.mcp_app_tool_calls.restore, session_id, source_id)
     except MCPAppCallbackError as exc:
@@ -67,7 +67,7 @@ async def call_mcp_app(
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
     engine = get_engine()
-    _get_owned_session(engine, session_id, auth.user_id)
+    await asyncio.to_thread(_get_owned_session, engine, session_id, auth.user_id)
     if len(json.dumps(body.arguments).encode()) > 64 * 1024:
         raise HTTPException(413, "应用请求内容过大")
     operation = asyncio.create_task(engine.mcp_app_tool_calls.call_tool(
@@ -107,16 +107,17 @@ async def call_mcp_app(
 @router.get("/api/sessions/{session_id}/workflows")
 async def list_session_workflows(session_id: str, auth: AuthenticatedUser = Depends(get_current_auth)):
     engine = get_engine()
-    _get_owned_session(engine, session_id, auth.user_id)
+    await asyncio.to_thread(_get_owned_session, engine, session_id, auth.user_id)
     resources = engine.resources
     resources.sync.ensure(session_id)  # 后台去抖,立即返回本地
-    return {"workflows": resources.list_workflows(session_id), "sync_version": resources.sync.version(session_id)}
+    workflows = await asyncio.to_thread(resources.list_workflows, session_id)
+    return {"workflows": workflows, "sync_version": resources.sync.version(session_id)}
 
 
 @router.get("/api/sessions/{session_id}/plugins")
 async def list_session_plugins(session_id: str, auth: AuthenticatedUser = Depends(get_current_auth)):
     engine = get_engine()
-    _get_owned_session(engine, session_id, auth.user_id)
+    await asyncio.to_thread(_get_owned_session, engine, session_id, auth.user_id)
     resources = engine.resources
     try:
         plugins = await resources.list_plugins(session_id, registry_token_for=lambda: _registry_token(auth))
@@ -180,7 +181,7 @@ async def set_session_plugin_activation(
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
     engine = get_engine()
-    _get_owned_session(engine, session_id, auth.user_id)
+    await asyncio.to_thread(_get_owned_session, engine, session_id, auth.user_id)
     try:
         plugin = await engine.resources.set_plugin_active(
             session_id, name, body.active, registry_token_for=lambda: _registry_token(auth)
@@ -234,7 +235,7 @@ async def get_session_plugin_config(
 ):
     """Read one plugin's configuration contract and user value, secrets removed."""
     engine = get_engine()
-    _get_owned_session(engine, session_id, auth.user_id)
+    await asyncio.to_thread(_get_owned_session, engine, session_id, auth.user_id)
     try:
         state = await engine.resources.config.read(session_id, name)
     except PluginConfigError as exc:
@@ -256,7 +257,7 @@ async def update_session_plugin_config(
     untouched.
     """
     engine = get_engine()
-    _get_owned_session(engine, session_id, auth.user_id)
+    await asyncio.to_thread(_get_owned_session, engine, session_id, auth.user_id)
     try:
         state = await engine.resources.config.update(
             session_id,
@@ -281,7 +282,7 @@ async def prepare_session_plugin_config(
     只准备,不激活:不改 selected plugins、不写 plugin status、不连接 MCP。
     """
     engine = get_engine()
-    _get_owned_session(engine, session_id, auth.user_id)
+    await asyncio.to_thread(_get_owned_session, engine, session_id, auth.user_id)
     try:
         state = await engine.resources.prepare_plugin_config(
             session_id, name, registry_token_for=lambda: _registry_token(auth)
@@ -306,7 +307,7 @@ async def get_session_plugin_icon(
     request carries a token, and nothing is ever loaded from the public network.
     """
     engine = get_engine()
-    _get_owned_session(engine, session_id, auth.user_id)
+    await asyncio.to_thread(_get_owned_session, engine, session_id, auth.user_id)
     try:
         icon = await asyncio.to_thread(engine.resources.plugin_icon, session_id, name)
     except (PluginDisplayError, PackageError) as exc:
@@ -337,7 +338,7 @@ async def run_workflow_agent(
 ):
     """工作流 harness(``blade agent run``)的回调:派一个子智能体并等它完成。"""
     engine = get_engine()
-    _get_owned_session(engine, session_id, auth.user_id)
+    await asyncio.to_thread(_get_owned_session, engine, session_id, auth.user_id)
     if x_blade_workflow_run_id.startswith("go-"):
         if not re.fullmatch(r"go-[0-9a-f]{32}", x_blade_workflow_run_id):
             raise HTTPException(422, "工作流运行 ID 无效")
@@ -482,9 +483,9 @@ async def get_mcp_app_context(
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
     engine = get_engine()
-    _get_owned_session(engine, session_id, auth.user_id)
+    await asyncio.to_thread(_get_owned_session, engine, session_id, auth.user_id)
     try:
-        record = engine.mcp_app_context.get(session_id, source_id)
+        record = await asyncio.to_thread(engine.mcp_app_context.get, session_id, source_id)
     except MCPAppContextError as exc:
         raise HTTPException(404, str(exc)) from exc
     if record is None:
@@ -506,7 +507,7 @@ async def update_mcp_app_context(
 ):
     """Persist one App's model context. Never appends chat or starts a run."""
     engine = get_engine()
-    _get_owned_session(engine, session_id, auth.user_id)
+    await asyncio.to_thread(_get_owned_session, engine, session_id, auth.user_id)
     try:
         record = engine.mcp_app_context.update(
             session_id,

@@ -9,6 +9,12 @@ from .internal_http import internal_async_client, internal_client
 
 
 class RunnerInternalClient:
+    """Python-to-Go history/maintenance client, not runner-to-Python callbacks.
+
+    The Go listener's deployment default is 18021. A caller can supply another
+    base URL; no environment variable or runner enable toggle is parsed here.
+    """
+
     def __init__(self, base_url: str = "http://127.0.0.1:18021") -> None:
         self.base_url = base_url.rstrip("/") + "/api/internal/runner/"
         self._client = internal_async_client()

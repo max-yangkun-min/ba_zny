@@ -6,7 +6,9 @@
   "scripts": {
     "build": "vite build && vite build --config vite.aria.config.ts && vite build --config vite.socket.config.ts",
     "build:aria": "vite build --config vite.aria.config.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:unit": "node tests/run-unit-tests.mjs",
+    "test:browser": "cd .. && node --test browser-extension/tests/extension-control.browser.test.mjs browser-extension/tests/human-takeover.browser.test.mjs browser-extension/tests/overlay-interaction.browser.test.mjs browser-extension/tests/sidepanel-state.browser.test.mjs"
   },
   "dependencies": {
     "@blade-hq/agent-client": "workspace:*",

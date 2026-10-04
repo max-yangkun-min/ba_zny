@@ -49,3 +49,5 @@ export * from "./voice/voice-input-support"
 
 export * from "./extensions/topic-asset-mention"
 export * from "./lib/topic-asset-suggestions"
+
+export * from "./use-reference-candidates"

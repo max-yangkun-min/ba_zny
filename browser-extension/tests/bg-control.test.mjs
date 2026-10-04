@@ -161,21 +161,8 @@ test('background pause/resume retains session, reloads page and fails closed', a
   assert.equal(session.data.groupAssistantContexts[7].controlPaused, true);
   holdSend = null;
   await call({ type: 'browser:resumeControl' });
-  // The first side-panel REST send is owned by the background as well.
-  let releasePanelSend;
-  holdSend = new Promise((resolve) => { releasePanelSend = resolve; });
-  const panelStarted = new Promise((resolve) => { sendStarted = resolve; });
-  const sendingPanel = call({ type: 'sidepanel:sendMessage', sessionId: 'original', message: 'check the form' });
-  await panelStarted;
-  let panelPaused = false;
-  const pausingPanel = call({ type: 'HUMAN_TAKEOVER' }).then((result) => { panelPaused = true; return result; });
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(panelPaused, false);
-  releasePanelSend();
-  await sendingPanel;
-  assert.equal((await pausingPanel).paused, true);
-  assert.ok(requests.at(-1).path.endsWith('/stop'));
-  assert.equal((await call({ type: 'sidepanel:sendMessage', sessionId: 'original', message: 'late' })).success, false);
+  await call({ type: 'HUMAN_TAKEOVER' });
+  // All side-panel sends now use the standard command boundary, which still fences pause.
   assert.equal((await call({ type: 'sidepanel:command', event: 'chat:send', payload: { session_id: 'original', message: 'late' } })).success, false);
   holdSend = null;
   await call({ type: 'browser:resumeControl' });

@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 import logging
-from collections.abc import Callable, Awaitable
+from collections.abc import Callable, Awaitable, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
@@ -12,6 +12,8 @@ from ..knowledge_base import KnowledgeBaseSelection
 from ..topic_assets import TopicAssetSelection, load_topic_asset_directory, normalize_topic_asset_refs, resolve_topic_asset_refs
 from ..memory import (
     MemoryInjectionCoordinator,
+    MemoryStore,
+    MemoryService,
 )
 from ..paths import with_home_alias
 from ..prompting.assembler import load_context_for_snapshot
@@ -32,12 +34,16 @@ from ..prompting.types import (
 from ..sessions import (
     ModeSpec,
     SessionTemplate,
+    SessionManager,
 )
 from ..sessions.channel_context import ChannelContext
 from ..solutions import (
     Solution,
 )
-from ..user_profile import resolve_user_profile_prompt
+from ..skills import SkillRegistry, SkillMeta
+from ..tool_host import ToolRegistry
+from ..llm.config import LLMProfile
+from blade_agent.core.protocols.execution import EnvResolver, ExecutionRuntime
 from .chat_types import WorkspaceRuntimeContext
 from .port_context import build_access_origin
 from .port_context import build_sandbox_port_mappings as build_ports
@@ -46,6 +52,7 @@ from .prompt import (
     DEFAULT_CHILD_AGENT_BASE_PROMPT,
     DEFAULT_NO_SKILL_BASE_PROMPT,
     PromptBuildResult,
+    PromptBuilder,
     WorkspaceTreeScanError,
     build_workspace_tree,
 )
@@ -115,74 +122,70 @@ def _reuses_frozen_run_context(load_context: ContextLoadContext) -> bool:
     return load_context.start_reason in _CONTINUATION_START_REASONS
 
 
-class RuntimeQueryServices:
-    _builtin_skills: Any
-    _builtin_skills_resolver: Any
-    _connected_computers_resolver: Any
-    _default_max_turns: Any
-    _env_resolver: Any
-    _environment_context_resolver: Any
-    _global_compaction_ratio: Any
-    _group_instruction_resolver: Any
-    _instruction_runtime_resolver: Any
-    _llm: Any
-    _mcp_app_context_resolver: Any
-    _memory_service: Any
-    _memory_store: Any
-    _pending_plugin_config_resolver: Any
-    _plan_progress_profile: Any
-    _plugin_mcp_capabilities_resolver: Any
-    _plugin_skill_names_resolver: Any
-    _prompt_builder: Any
-    _sandbox_agents_md_resolver: Any
-    _session_access_host_resolver: Any
-    _session_manager: Any
-    _session_skill_display_root_resolver: Any
-    _session_skill_root_resolver: Any
-    _skill_registry: Any
-    _tool_registry: Any
-    _user_profile_provider: Any
-    _user_profile_subject_resolver: Any
-    _workspace_context_resolver: Any
+@dataclass(frozen=True, slots=True)
+class RuntimeQueryConfig:
+    """Current model settings captured when a query starts."""
 
-    def __init__(self, engine: Any) -> None:
-        # Resolve current host configuration without constructing or retaining a loop.
-        self._session_manager = engine.session_manager
-        self._tool_registry = engine.tool_registry
-        self._prompt_builder = engine._prompt_builder
-        self._workspace_context_resolver = engine._workspace_context_for_session
-        self._session_skill_root_resolver = engine.session_manager.sandbox_skill_root
-        self._session_skill_display_root_resolver = engine._session_skill_display_root
-        self._plugin_skill_names_resolver = engine.resources.plugin_skill_names
-        self._pending_plugin_config_resolver = engine.resources.pending_plugin_config
-        self._skill_registry = engine._skill_registry
-        self._user_profile_provider = engine._user_profile_provider
-        self._user_profile_subject_resolver = engine._resolve_user_profile_subject
-        self._instruction_runtime_resolver = engine._instruction_runtime_for_session
-        self._group_instruction_resolver = engine._group_instruction_for_session
-        self._connected_computers_resolver = getattr(
-            engine, "_connected_computers_resolver", None
-        )
-        self._plugin_mcp_capabilities_resolver = (
-            engine.render_session_plugin_mcp_capabilities
-        )
-        self._mcp_app_context_resolver = engine.render_session_mcp_app_context
-        self._environment_context_resolver = getattr(
-            engine, "_environment_context_resolver", None
-        )
-        self._env_resolver = engine._env_resolver
-        self._sandbox_agents_md_resolver = getattr(
-            engine._execution_runtime, "sandbox_agents_md_for_session", None
-        )
-        self._memory_store = engine._memory_store
-        self._memory_service = engine._memory_service
-        self._session_access_host_resolver = engine._resolve_session_access_host
-        self._builtin_skills = engine._builtin_skills
-        self._builtin_skills_resolver = engine._prompt_builtin_skills_for_session
-        self._plan_progress_profile = engine._plan_progress_profile
-        self._global_compaction_ratio = engine._config.compaction_ratio
-        self._default_max_turns = engine._config.max_turns
-        self._llm = engine._llm
+    default_model: str
+    max_turns: int
+    compaction_ratio: float
+    plan_progress_profile: LLMProfile | None = None
+
+
+class RuntimeQueryServices:
+    """Prompt queries use domain services, never an Engine object."""
+
+    def __init__(
+        self,
+        *,
+        config: RuntimeQueryConfig,
+        session_manager: SessionManager,
+        tool_registry: ToolRegistry,
+        prompt_builder: PromptBuilder,
+        workspace_context_resolver: Callable[[str], WorkspaceRuntimeContext] | None = None,
+        session_skill_display_root_resolver: Callable[[str], str] | None = None,
+        plugin_skill_names_resolver: Callable[[str], set[str]] | None = None,
+        pending_plugin_config_resolver: Callable[[str], set[str]] | None = None,
+        skill_registry: SkillRegistry | None = None,
+        user_profile_resolver: Callable[[str], str] | None = None,
+        instruction_runtime_resolver: Callable[[str], ExecutionRuntime | None] | None = None,
+        group_instruction_resolver: Callable[[str], tuple[str, str] | None] | None = None,
+        connected_computers_resolver: Callable[[str], str | None] | None = None,
+        plugin_mcp_capabilities_resolver: Callable[[str], str | None] | None = None,
+        mcp_app_context_resolver: Callable[[str], str | None] | None = None,
+        environment_context_resolver: Callable[[str], Sequence[str]] | None = None,
+        env_resolver: EnvResolver | None = None,
+        sandbox_agents_md_resolver: Callable[[str], Awaitable[str | None]] | None = None,
+        memory_store: MemoryStore | None = None,
+        memory_service: MemoryService | None = None,
+        session_access_host_resolver: Callable[[str], str | None] | None = None,
+        builtin_skills: Sequence[SkillMeta] = (),
+        builtin_skills_resolver: Callable[[str], list[SkillMeta]] | None = None,
+    ) -> None:
+        self.config = config
+        self._session_manager = session_manager
+        self._tool_registry = tool_registry
+        self._prompt_builder = prompt_builder
+        self._workspace_context_resolver = workspace_context_resolver
+        self._session_skill_display_root_resolver = session_skill_display_root_resolver
+        self._plugin_skill_names_resolver = plugin_skill_names_resolver
+        self._pending_plugin_config_resolver = pending_plugin_config_resolver
+        self._skill_registry = skill_registry
+        self._user_profile_resolver = user_profile_resolver
+        self._instruction_runtime_resolver = instruction_runtime_resolver
+        self._group_instruction_resolver = group_instruction_resolver
+        self._connected_computers_resolver = connected_computers_resolver
+        self._plugin_mcp_capabilities_resolver = plugin_mcp_capabilities_resolver
+        self._mcp_app_context_resolver = mcp_app_context_resolver
+        self._environment_context_resolver = environment_context_resolver
+        self._env_resolver = env_resolver
+        self._sandbox_agents_md_resolver = sandbox_agents_md_resolver
+        self._memory_store = memory_store
+        self._memory_service = memory_service
+        self._session_access_host_resolver = session_access_host_resolver
+        self._builtin_skills = builtin_skills
+        self._builtin_skills_resolver = builtin_skills_resolver
+        self._session_skill_root_resolver = session_manager.sandbox_skill_root
 
     def _workspace_context(self, session_id: str) -> WorkspaceRuntimeContext:
         if self._workspace_context_resolver is not None:
@@ -224,12 +227,9 @@ class RuntimeQueryServices:
         """
 
         async def load_profile(_ctx: ContextLoadContext) -> str:
-            return await asyncio.to_thread(
-                resolve_user_profile_prompt,
-                self._user_profile_provider,
-                self._user_profile_subject_resolver,
-                session_id,
-            )
+            if self._user_profile_resolver is None:
+                return ""
+            return await asyncio.to_thread(self._user_profile_resolver, session_id)
 
         async def load_env_keys(_ctx: ContextLoadContext) -> list[str]:
             return await asyncio.to_thread(self._resolve_env_keys, session_id)
@@ -486,7 +486,7 @@ class RuntimeQueryServices:
 
     def _resolve_max_turns(self, mode: ModeSpec) -> int:
         if mode.max_turns == _MODE_MAX_TURNS_DEFAULT:
-            return self._default_max_turns
+            return self.config.max_turns
         return mode.max_turns
 
     def _build_prompt(

@@ -247,7 +247,7 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
                         if runtime_services._builtin_skills_resolver else runtime_services._builtin_skills),
     )
     config = manager.get_session_config(lookup.session_id)
-    model = input.model_override or mode.model_override or config.model or runtime_services._llm.default_model
+    model = input.model_override or mode.model_override or config.model or runtime_services.config.default_model
     profile = _runner_request_profile(engine.resolve_model_profile(model), lookup)
     effective_thinking = (input.thinking_override if input.thinking_override is not None
                           else config.enable_thinking)
@@ -260,7 +260,7 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
     multimodal = build_multimodal_policy(profile=profile, llm_config=LLMRequestConfig(model=model, api_key=profile.api_key))
     profile = replace(profile, supports_vision=multimodal.supports_image_input)
     provider = _runner_provider(profile)
-    plan_profile = getattr(runtime_services, "_plan_progress_profile", None)
+    plan_profile = runtime_services.config.plan_progress_profile
     plan_provider = _runner_provider(plan_profile) if plan_profile is not None else None
     runtime = deps.get_session_runtime_index().get(lookup.session_id)
     workspace = runtime_services._workspace_context(lookup.session_id)
@@ -325,7 +325,7 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
         "compaction_ratio": resolve_compaction_ratio(
             input.compaction_ratio,
             session,
-            runtime_services._global_compaction_ratio,
+            runtime_services.config.compaction_ratio,
         ),
         "app_runtime_note": input.app_runtime_note,
         "kb_note": input.kb_note,
@@ -737,22 +737,14 @@ async def get_child_spec(
         return prompt, tools, tool_names
 
     prompt, tools, tool_names = await asyncio.to_thread(build)
-    assembly, builder = await _assemble_context(
+    assembly, _ = await _assemble_context(
         engine, lookup, prompt, lookup.prompt, lookup.loop_name, None, "child-start"
     )
-    context_messages = []
-    context_records = []
-    if builder is not None:
-        projection = await asyncio.to_thread(
-            ContextProjector().project, session_id=lookup.session_id,
-            context_builder=builder, expected=assembly.contexts,
-            branch_tip=None, loop_name=lookup.loop_name, prior=PriorContextState(),
-        )
-        context_messages = [item.message for item in projection.projected if item.message is not None]
-        context_records = list(projection.history_entries)
+    # Freeze domain values, including explicit Absent/Unavailable states. The
+    # paired Go runner owns projection and derives messages from durable records.
     return {"system_prompt": assembly.system_prompt, "tools": tools,
-            "tool_names": tool_names, "context_messages": context_messages,
-            "context_records": context_records}
+            "tool_names": tool_names, "context_loop_name": lookup.loop_name,
+            "context_atoms": [_serialize_atom(item) for item in assembly.contexts]}
 
 
 class WorkflowPrepare(RunLookup):
@@ -911,10 +903,11 @@ async def get_credential(
                                          if input.branch_tip is not None else manager.get_mode(lookup.session_id))
         mode = manager.mode_manager.get_spec(mode_id)
         config = manager.get_session_config(lookup.session_id)
+        runtime_services = engine.runtime_services
         model = (input.model_override
-                 or mode.model_override or config.model or engine.runtime_services._llm.default_model)
+                 or mode.model_override or config.model or runtime_services.config.default_model)
         profile = _runner_request_profile(engine.resolve_model_profile(model), lookup)
-        plan_profile = getattr(engine.runtime_services, "_plan_progress_profile", None)
+        plan_profile = runtime_services.config.plan_progress_profile
         if plan_profile is not None:
             plan_profile = _runner_request_profile(plan_profile, lookup)
         env = deps.compose_blade_cli_env(lookup.user_id, session_id=lookup.session_id)

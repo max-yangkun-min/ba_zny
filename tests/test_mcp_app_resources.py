@@ -70,7 +70,7 @@ class Runtime:
             raise self.call_response
         return self.call_response
 
-    def source_for_command(self, session_id, command, tool_name):
+    def legacy_cli_source_for_command(self, session_id, command, tool_name):
         for state in self.snapshot(session_id):
             tool = state["tools"][0]
             invocation = f'{state["command"]} --call {tool["toolName"]}'
@@ -347,12 +347,12 @@ def test_engine_wires_resource_archiver_into_bash_provider(tmp_path):
     skills_path = tmp_path / "skills"
     skills_path.mkdir()
     engine = Engine(
-        skill_source_paths=[skills_path],
+
         workspace_path=tmp_path / "workspace",
         config=EngineConfig(
             model="test-model", api_key="test-key", base_url="http://example.com",
         ),
-        download_cache_path=skills_path,
+
     )
     bash = next(
         provider for provider in engine._tool_registry._providers.values()

@@ -1,4 +1,4 @@
-// runner is the standalone, currently opt-in Go chat process.
+// runner is the standalone Go chat process required by the S1 deployment.
 package main
 
 import (
@@ -36,12 +36,16 @@ func main() {
 
 func run() error {
 	workspace := flag.String("workspace", "", "shared workspace path (default: same WORKSPACE_PATH resolution as the gateway)")
+	// Deployment supplies Redis in the process environment. This flag default is
+	// captured before optional workspace resolution loads the developer .env.
 	redisURL := flag.String("redis-url", os.Getenv("BLADE_RUNNER_REDIS_URL"), "internal Redis URL")
-	serverURL := flag.String("server-url", "", "internal server URL")
+	serverURL := flag.String("server-url", "", "internal Python query/tool API URL (required)")
 	listen := flag.String("listen", "127.0.0.1:18122", "internal metrics and health address")
 	pprofListen := flag.String("pprof-listen", "127.0.0.1:18123", "internal pprof address")
 	userLimit := flag.Int("user-limit", 4, "maximum concurrent sessions per user")
 	flag.Parse()
+	// Empty uses config.Load, including process/.env precedence. An explicit CLI
+	// workspace is used as supplied; it does not use repository-relative parsing.
 	if *workspace == "" {
 		cfg, err := config.Load()
 		if err != nil {

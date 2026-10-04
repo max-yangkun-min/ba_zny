@@ -312,7 +312,7 @@ async def test_bad_proxy_is_not_reported_as_invalid_json(tmp_path: Path) -> None
 
 def _engine(tmp_path: Path) -> Engine:
     return Engine(
-        tmp_path / "skills",
+
         tmp_path / "workspace",
         EngineConfig(model="engine-model"),
         llm_client=_StubLLM(),

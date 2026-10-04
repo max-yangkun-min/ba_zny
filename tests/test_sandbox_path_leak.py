@@ -263,7 +263,11 @@ async def test_run_skill_tool_scrubs_host_paths_from_nested_error_payload(tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_write_output_uses_sandbox_path_when_enabled(tmp_path: Path) -> None:
+async def test_write_output_uses_sandbox_path_when_enabled(
+    tmp_path: Path,
+    sandbox_tag_backing,
+) -> None:
+    tag_requests = sandbox_tag_backing(DISPLAY_ROOT)
     workspace = _workspace(tmp_path)
     provider = FileToolProvider(_SandboxLeakFileSystem())
 
@@ -276,6 +280,7 @@ async def test_write_output_uses_sandbox_path_when_enabled(tmp_path: Path) -> No
     assert result.is_error is False
     assert f"{DISPLAY_ROOT}/nested/out.txt" in result.output
     assert str(workspace) not in result.output
+    assert tag_requests == [(f"{DISPLAY_ROOT}/nested/out.txt", ["AI 生成"])]
 
 
 @pytest.mark.asyncio

@@ -30,6 +30,7 @@ let container: HTMLDivElement
 let root: Root
 
 beforeEach(() => {
+  window.sessionStorage.clear()
   container = document.createElement("div")
   document.body.appendChild(container)
   root = createRoot(container)
@@ -308,4 +309,56 @@ describe("topic reference lifetime in the shared composer", () => {
       composerChannels.reset()
     }
   })
+})
+
+
+it("chat history preserves same-name IDs, repeats and typed @text on resend", async () => {
+  Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value: () => [] })
+  Object.defineProperty(Range.prototype, "getBoundingClientRect", { configurable: true, value: () => new DOMRect() })
+  setTestEnvironment({ useSessionDetail: () => ({ chat_group_id: "g1" } as import("@blade-hq/agent-client").SessionInfo) })
+  const fake = registerFakeSession("s-history")
+  const onSend = vi.fn<(...args: unknown[]) => boolean>(() => true)
+  try {
+    render(<ChatInput sessionId="s-history" onSend={onSend} onStop={() => {}} isStreaming={false} inputLabel="输入消息" />, { useConnection: connected, useModelCatalog: () => ({ models: [{ id: "m", label: "Model" }], defaultModel: "m", thinkingAvailable: false, unavailableProviderIds: [], unavailableModelIds: [], isLoading: false, isFetching: false, refresh: async () => {} }) })
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+    const element = container.querySelector('[data-testid="chat-message-input"]') as HTMLElement & { editor: import("@tiptap/react").Editor }
+    const kb = (kbId: number, name: string) => ({ type: "kbMention", attrs: { kbId, name } })
+    act(() => element.editor.commands.setContent({ type: "doc", content: [
+      { type: "paragraph", content: [kb(1, "同名"), kb(2, "同名"), kb(3, "同"), kb(1, "同名"), { type: "text", text: " @同名" }] },
+      { type: "paragraph", content: [{ type: "topicAssetMention", attrs: { topic_id: "g1", path: "报告.md" } }, { type: "text", text: "第二行" }] },
+    ] }))
+    await pressEnter()
+    await act(async () => { element.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true })) })
+    expect(element.editor.getJSON().content![0].content!.filter((node) => node.type === "kbMention")).toHaveLength(4)
+    await pressEnter()
+    expect(onSend.mock.calls[1]).toEqual(onSend.mock.calls[0])
+    expect(onSend.mock.calls[1]?.[1]).toMatchObject({ kbIds: [1, 2, 3] })
+  } finally { fake.dispose(); resetTestEnvironment() }
+})
+
+it("chat @ queries the shared fixed sources with its own session services", async () => {
+  const { BladeProvider } = await import("../../src/context")
+  const listDir = vi.fn(async () => [{ name: "同名", path: "report.md", is_dir: false, created_at: 0 }])
+  const client = {
+    token: "identity",
+    sessions: { listDir, getSession: vi.fn(async () => ({ runtime_type: "sandbox", chat_group_id: "g1" })) },
+    chatGroups: { listAssets: vi.fn(async () => ({ items: [{ path: "report.md", is_dir: false }] })) },
+  } as unknown as import("@blade-hq/agent-client").BladeClient
+  const fake = registerFakeSession("s-candidates")
+  try {
+    render(<BladeProvider client={client}><ChatInput sessionId="s-candidates" onSend={() => true} onStop={() => {}} isStreaming={false} inputLabel="输入消息" /></BladeProvider>, {
+      useConnection: connected,
+      useKnowledgeBaseLoader: () => async () => [{ id: 7, name: "同名" }],
+      useModelCatalog: () => ({ models: [], defaultModel: "", thinkingAvailable: false, unavailableProviderIds: [], unavailableModelIds: [], isLoading: false, isFetching: false, refresh: async () => {} }),
+    })
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+    const element = container.querySelector('[data-testid="chat-message-input"]') as HTMLElement & { editor: import("@tiptap/react").Editor }
+    const suggestion = element.editor.extensionManager.extensions.find((extension) => extension.name === "fileMention")!.options.suggestion
+    expect(await suggestion.items({ query: "report" })).toEqual([
+      { kind: "kb", kbId: 7, name: "同名", description: "" },
+      { kind: "topicAsset", topic_id: "g1", path: "report.md", name: "report.md" },
+      { name: "同名", path: "report.md", is_dir: false, created_at: 0 },
+    ])
+    expect(listDir).toHaveBeenCalledWith("s-candidates", ".")
+  } finally { fake.dispose() }
 })

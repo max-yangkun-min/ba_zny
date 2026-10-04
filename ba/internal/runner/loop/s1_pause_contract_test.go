@@ -20,9 +20,9 @@ type s1SnapshotChildServer struct {
 	version        string
 }
 
-func (s *s1SnapshotChildServer) GetChildSpec(context.Context, serverapi.Lookup, string, string, string) (serverapi.ChildSpec, error) {
+func (s *s1SnapshotChildServer) GetChildSpec(_ context.Context, _ serverapi.Lookup, loopName, _, _ string) (serverapi.ChildSpec, error) {
 	s.childSpecCalls++
-	return serverapi.ChildSpec{SystemPrompt: "child prompt", ToolNames: map[string]string{"AskUserQuestion": "builtin:AskUserQuestion", s.version: "mcp_sdk:" + s.version}, Tools: []json.RawMessage{json.RawMessage(`{"type":"function","function":{"name":"` + s.version + `","parameters":{"type":"object"}}}`)}}, nil
+	return serverapi.ChildSpec{ContextLoopName: loopName, ContextAtoms: []serverapi.Atom{}, SystemPrompt: "child prompt", ToolNames: map[string]string{"AskUserQuestion": "builtin:AskUserQuestion", s.version: "mcp_sdk:" + s.version}, Tools: []json.RawMessage{json.RawMessage(`{"type":"function","function":{"name":"` + s.version + `","parameters":{"type":"object"}}}`)}}, nil
 }
 
 type s1RepeatedQuestionModel struct {

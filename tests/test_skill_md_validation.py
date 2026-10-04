@@ -206,7 +206,11 @@ async def test_rejects_invalid_skill_md_write(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_appends_skill_validation_feedback_on_write(tmp_path: Path) -> None:
+async def test_appends_skill_validation_feedback_on_write(
+    tmp_path: Path,
+    sandbox_tag_backing,
+) -> None:
+    tag_requests = sandbox_tag_backing(f"/root/智能助手工作空间/{tmp_path.name}")
     provider = FileToolProvider(_LocalPathFileSystem())
     result = await provider.call_tool(
         "Write",
@@ -215,6 +219,7 @@ async def test_appends_skill_validation_feedback_on_write(tmp_path: Path) -> Non
     )
     assert result.is_error is False
     assert "解析结果: 技能名称 skill_data" in result.output
+    assert tag_requests == [(_display_path(tmp_path, "skill_data/SKILL.md"), ["AI 生成"])]
 
 
 @pytest.mark.asyncio

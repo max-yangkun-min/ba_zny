@@ -246,6 +246,23 @@ jobs:
       actions: read
       packages: write
     steps:
+      # Helper comes from the workflow revision, even when source_ref is an old branch.
+      - name: Checkout native precompile helper
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-tools
+          sparse-checkout: cicd/precompile_native_extensions.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Preserve native precompile helper outside source checkout
+        shell: bash
+        run: |
+          install -m 755 .release-tools/cicd/precompile_native_extensions.sh \
+            "${RUNNER_TEMP}/precompile_native_extensions.sh"
+          rm -rf .release-tools
+
       # 这个 job 只需要 HEAD 的 sha 打进镜像标签，不需要历史。
       - uses: actions/checkout@v4
         with:
@@ -342,29 +359,7 @@ jobs:
         env:
           BUILD_PYTHON: ${{ steps.buildpy.outputs.python }}
         run: |
-          set -euo pipefail
-          # 老分支的源码可能没有此脚本、或脚本不认识 --build-dir：跳过 runner 预编译，
-          # 让该分支自己的 Docker 内编译兜底。
-          if ! python3 scripts/build_native_extensions.py --help 2>/dev/null \
-              | grep -q -- '--build-dir'; then
-            echo "::notice::checked-out source lacks --build-dir; skipping runner precompile (Docker fallback compiles)."
-            echo "compiled=false" >> "${GITHUB_OUTPUT}"
-            exit 0
-          fi
-          mkdir -p "${CCACHE_DIR}"
-          # 一代产物约 35 MB。上限压到 500M：既够 LRU 保留十几代，也避免缓存包无限膨胀
-          # 拖慢每次构建的上传下载。
-          ccache -M 500M
-          ccache -z
-          uv tool run --python "${BUILD_PYTHON}" \
-            --from cython==3.2.9 --with setuptools==80.9.0 \
-            python scripts/build_native_extensions.py \
-              --build-dir "${GITHUB_WORKSPACE}/.native-build-cache"
-          # -v 才会分开列出 direct / preprocessed 命中。这一步慢下来的时候，
-          # 先看这两个数字，别猜。实测 direct 一直是 0%：Cython 每次重新生成的 .c
-          # 内容不稳定，只有预处理之后的哈希才对得上。
-          ccache -s -v
-          echo "compiled=true" >> "${GITHUB_OUTPUT}"
+          bash "${RUNNER_TEMP}/precompile_native_extensions.sh" "${GITHUB_WORKSPACE}"
 
       - name: Save ccache to GHCR
         if: steps.compile.outputs.compiled == 'true'

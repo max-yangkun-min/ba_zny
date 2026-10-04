@@ -1,16 +1,5 @@
-import {
-  scenariosApi,
-  type CreateQuickScenarioPayload,
-  type QuickScenario,
-  type UpdateQuickScenarioPayload,
-} from "@/agent"
-import { useConfirmDialog } from "@blade-hq/ui/composites/confirm-dialog"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Code2, Plus, X } from "lucide-react"
-import { useMemo, useState } from "react"
-import { toast } from "sonner"
-import { CustomScenarioCard } from "./quick-scenarios/CustomScenarioCard"
-import { CustomScenarioModal } from "./quick-scenarios/CustomScenarioModal"
+import { Code2, X } from "lucide-react"
+import { useState } from "react"
 import {
   BUILTIN_SCENARIOS,
   HIDDEN_BUILTIN_KEY,
@@ -23,20 +12,14 @@ export { BUILTIN_SCENARIOS }
 
 interface QuickScenarioCardsProps {
   onSelectScenarioPrompt: (prompt: string) => void
-  onSelectCustomScenario: (scenario: QuickScenario) => void
   onSelectAppDev: () => void
 }
 
 export function QuickScenarioCards({
   onSelectScenarioPrompt,
-  onSelectCustomScenario,
   onSelectAppDev,
 }: QuickScenarioCardsProps) {
-  const queryClient = useQueryClient()
-  const [showModal, setShowModal] = useState(false)
-  const [editingScenario, setEditingScenario] = useState<QuickScenario | null>(null)
   const [hiddenBuiltins, setHiddenBuiltins] = useState<string[]>(() => readHiddenBuiltins())
-  const { confirm, dialog: confirmDialog } = useConfirmDialog()
 
   const rememberHiddenBuiltins = (next: string[]) => {
     setHiddenBuiltins(next)
@@ -48,46 +31,6 @@ export function QuickScenarioCards({
   }
 
   const visibleBuiltins = BUILTIN_SCENARIOS.filter(({ label }) => !hiddenBuiltins.includes(label))
-
-  const { data: customScenarios = [] } = useQuery({
-    queryKey: ["quick-scenarios"],
-    queryFn: () => scenariosApi.listQuickScenarios(),
-  })
-
-  const createMutation = useMutation({
-    mutationFn: (payload: CreateQuickScenarioPayload) => scenariosApi.createQuickScenario(payload),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["quick-scenarios"] })
-      setShowModal(false)
-    },
-  })
-
-  const deleteMutation = useMutation({
-    mutationFn: (scenarioId: number) => scenariosApi.deleteQuickScenario(scenarioId),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["quick-scenarios"] })
-    },
-    // 删除是在卡片上直接点的，弹窗没打开，错误只能用 toast 告诉用户。
-    onError: (error) => {
-      toast.error(`删除常用语失败：${error instanceof Error ? error.message : "请稍后重试"}`)
-    },
-  })
-
-  const updateMutation = useMutation({
-    mutationFn: ({ scenarioId, payload }: { scenarioId: number; payload: UpdateQuickScenarioPayload }) =>
-      scenariosApi.updateQuickScenario(scenarioId, payload),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["quick-scenarios"] })
-      setShowModal(false)
-      setEditingScenario(null)
-    },
-  })
-
-  const errorText = useMemo(() => {
-    const error = createMutation.error ?? updateMutation.error
-    if (!error) return null
-    return (error as Error).message
-  }, [createMutation.error, updateMutation.error])
 
   return (
     <>
@@ -119,52 +62,16 @@ export function QuickScenarioCards({
             </div>
           ))}
 
-          {customScenarios.map((scenario, index) => (
-            <CustomScenarioCard
-              key={scenario.id}
-              scenario={scenario}
-              entranceIndex={visibleBuiltins.length + index}
-              onSelect={onSelectCustomScenario}
-              onEdit={(target) => {
-                setEditingScenario(target)
-                setShowModal(true)
-              }}
-              onDelete={async (scenarioId, scenarioName) => {
-                const confirmed = await confirm({
-                  title: `确认删除常用语「${scenarioName}」吗？`,
-                  confirmText: "删除",
-                  destructive: true,
-                })
-                if (confirmed) deleteMutation.mutate(scenarioId)
-              }}
-              deleting={deleteMutation.isPending}
-            />
-          ))}
-
           <button
             type="button"
             onClick={onSelectAppDev}
-            style={scenarioEntranceStyle(visibleBuiltins.length + customScenarios.length)}
+            style={scenarioEntranceStyle(visibleBuiltins.length)}
             className="home-scenario-in flex h-[34px] items-center gap-1.5 rounded-xl border border-border px-3 transition-colors hover:bg-accent"
           >
             <Code2 size={16} className="text-muted-foreground" aria-hidden="true" />
             <span className="text-[12px] font-medium text-secondary-foreground">软件工厂</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setEditingScenario(null)
-              setShowModal(true)
-            }}
-            style={scenarioEntranceStyle(visibleBuiltins.length + customScenarios.length + 1)}
-            className="home-scenario-in flex h-[34px] items-center gap-1.5 rounded-xl border border-border px-3 transition-colors hover:bg-accent"
-          >
-            <Plus size={16} className="text-muted-foreground" aria-hidden="true" />
-            <span className="text-[12px] font-medium text-secondary-foreground">
-              自定义常用语
-            </span>
-          </button>
         </div>
         <div className="flex items-center gap-1">
           <a
@@ -189,26 +96,6 @@ export function QuickScenarioCards({
         </div>
       </div>
 
-      {confirmDialog}
-
-      {showModal && (
-        <CustomScenarioModal
-          onClose={() => {
-            setShowModal(false)
-            setEditingScenario(null)
-          }}
-          onSubmit={(payload) => {
-            if (editingScenario) {
-              updateMutation.mutate({ scenarioId: editingScenario.id, payload })
-              return
-            }
-            createMutation.mutate(payload)
-          }}
-          submitting={createMutation.isPending || updateMutation.isPending}
-          errorText={errorText}
-          initialScenario={editingScenario}
-        />
-      )}
     </>
   )
 }

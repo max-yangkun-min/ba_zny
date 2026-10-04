@@ -40,8 +40,6 @@ from .sandbox import SandboxConfig, SandboxResourceLimits
 from .sandbox.io_limits import SandboxIOLimits
 from .sessions.compaction.token_budget import estimate_tokens
 from .sessions.session_stats import fold_session_stats, load_session_stats_snapshot
-from .solutions import GENERAL_CHAT_SOLUTION_ID
-from .skills.registry import copy_skill_common
 
 from .worker_roles import unreadable_fingerprint
 
@@ -157,29 +155,6 @@ def build_sandbox_config(
     )
 
 
-def sync_session_skills(skill_root: Path, registry: Any) -> list[str]:
-    """Copy registered skill sources into the session skill directory."""
-    target_dir = skill_root
-    target_dir.mkdir(parents=True, exist_ok=True)
-
-    written: list[str] = []
-    copied_src: set[Path] = set()
-    for meta in registry.all_unique():
-        src_dir = getattr(meta, "source_dir", None)
-        if src_dir is None:
-            continue
-        src = Path(src_dir).resolve()
-        if not src.is_dir() or src in copied_src:
-            continue
-        dest = target_dir / meta.dir_name
-        if dest.exists():
-            shutil.rmtree(dest)
-        copy_skill_common(src, target_dir, meta.dir_name)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(src, dest)
-        written.append(meta.dir_name)
-        copied_src.add(src)
-    return written
 
 
 def _llm_visible_message(message: dict[str, Any]) -> dict[str, Any]:
@@ -196,7 +171,6 @@ def _memory_visible_message(message: dict[str, Any]) -> dict[str, Any]:
 
 def write_session_skill_sources_manifest(
     skill_root: Path,
-    synced_from_sources: list[str],
     *,
     solution_managed_skills: list[str] | None = None,
     builtin_solution_generation: dict[str, str] | None = None,
@@ -204,7 +178,6 @@ def write_session_skill_sources_manifest(
     skill_root.mkdir(parents=True, exist_ok=True)
     manifest = {
         "version": 1,
-        "synced_from_sources": synced_from_sources,
         "last_sync": datetime.now(timezone.utc)
         .replace(microsecond=0)
         .isoformat()
@@ -220,24 +193,6 @@ def write_session_skill_sources_manifest(
     )
 
 
-def read_session_skill_sources_manifest(skill_root: Path) -> set[str]:
-    manifest_path = skill_root / ".sources.json"
-    if not manifest_path.is_file():
-        return set()
-    try:
-        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, TypeError):
-        logger.warning(
-            "failed to read session skill manifest: %s", manifest_path, exc_info=True
-        )
-        return set()
-
-    if not isinstance(payload, dict):
-        return set()
-    entries = payload.get("synced_from_sources")
-    if not isinstance(entries, list):
-        return set()
-    return {item.strip() for item in entries if isinstance(item, str) and item.strip()}
 
 
 def read_session_solution_managed_skills(skill_root: Path) -> set[str]:
@@ -294,61 +249,6 @@ def _find_session_skill(
     return None
 
 
-def prepare_sandbox_skill_mount(
-    workspace_root: Path,
-    skill_source_paths: tuple[Path, ...],
-    registry: Any,
-) -> Path | None:
-    if not skill_source_paths:
-        return None
-    if len(skill_source_paths) == 1:
-        return skill_source_paths[0]
-
-    mount_root = workspace_root / ".sandbox-skill-sources"
-    # Built in a staging directory and swapped in whole. Several workers can run
-    # this at once, and the previous "rmtree the mount then refill it" made them
-    # delete each other's copies -- the same failure that took the builtin mount
-    # down. A staging tree published with os.replace is invisible to peers until
-    # it is complete.
-    staging = workspace_root / f".sandbox-skill-sources.staging-{os.getpid()}"
-    shutil.rmtree(staging, ignore_errors=True)
-    staging.mkdir(parents=True, exist_ok=True)
-    try:
-        copied_src: set[Path] = set()
-        for meta in registry.all_unique():
-            src_dir = getattr(meta, "source_dir", None)
-            if src_dir is None:
-                continue
-            src = Path(src_dir).resolve()
-            if src in copied_src:
-                continue
-            dest = staging / meta.dir_name
-            if dest.exists():
-                continue
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            copy_skill_common(src, staging, meta.dir_name)
-            # Always copy: Docker sandbox only mounts the published root, so
-            # absolute symlinks to host paths become dangling in the container.
-            shutil.copytree(src, dest)
-            copied_src.add(src)
-
-        retired = workspace_root / f".sandbox-skill-sources.retired-{os.getpid()}"
-        shutil.rmtree(retired, ignore_errors=True)
-        try:
-            os.replace(mount_root, retired)
-        except FileNotFoundError:
-            # A peer published first and there was nothing to move aside.
-            pass
-        else:
-            shutil.rmtree(retired, ignore_errors=True)
-        try:
-            os.replace(staging, mount_root)
-        except (FileNotFoundError, OSError):
-            # A peer published between the two steps. Its tree is equivalent.
-            pass
-    finally:
-        shutil.rmtree(staging, ignore_errors=True)
-    return mount_root
 
 
 def directory_content_fingerprint(root: Path) -> str:
@@ -1137,129 +1037,7 @@ class EngineHelperMixin(CheckpointHelperMixin):
         snapshot = load_session_stats_snapshot(store, resolved_tip)
         return fold_session_stats(snapshot)
 
-    def resync_session_skills(self, session_id: str) -> dict[str, int]:
-        session = self._get_existing_modern_session(session_id)
-        solution_id = getattr(session, "solution_id", None)
-        if solution_id and solution_id != GENERAL_CHAT_SOLUTION_ID:
-            return {"copied": 0, "removed": 0, "preserved": 0}
-        return self.run_session_skill_mutation(
-            session_id,
-            lambda: self._resync_session_skills_unlocked(session_id),
-        )
 
-    def _resync_session_skills_unlocked(self, session_id: str) -> dict[str, int]:
-        skill_root = self._session_manager.sandbox_skill_root(session_id)
-        skill_root.parent.mkdir(parents=True, exist_ok=True)
-
-        synced_from_sources = read_session_skill_sources_manifest(skill_root)
-        preserved_dirs: list[tuple[Path, str]] = []
-        removed = 0
-        if skill_root.is_dir():
-            for org_dir in sorted(skill_root.iterdir(), key=lambda item: item.name):
-                if org_dir.name == ".sources.json" or not org_dir.is_dir():
-                    continue
-                if org_dir.name == "_common":
-                    continue
-
-                common_dir = org_dir / "_common"
-                org_has_synced_skill = False
-                for entry in sorted(org_dir.iterdir(), key=lambda item: item.name):
-                    if not entry.is_dir() or entry.name == "_common":
-                        continue
-                    dir_name = entry.relative_to(skill_root).as_posix()
-                    if dir_name in synced_from_sources:
-                        removed += 1
-                        org_has_synced_skill = True
-                    else:
-                        preserved_dirs.append((entry, dir_name))
-                if common_dir.is_dir() and not org_has_synced_skill:
-                    preserved_dirs.append(
-                        (common_dir, common_dir.relative_to(skill_root).as_posix())
-                    )
-
-        if not self._skill_source_paths:
-            return {
-                "copied": 0,
-                "removed": 0,
-                "preserved": len(preserved_dirs),
-            }
-
-        copied_dirs: list[tuple[Path, str]] = []
-        copied_src: set[Path] = set()
-        for meta in self._skill_registry.all_unique():
-            src_dir = getattr(meta, "source_dir", None)
-            if src_dir is None:
-                continue
-            src = Path(src_dir).resolve()
-            if not src.is_dir() or src in copied_src:
-                continue
-            copied_dirs.append((src, meta.dir_name))
-            copied_src.add(src)
-
-        if not copied_dirs and not preserved_dirs and not removed:
-            return {"copied": 0, "removed": 0, "preserved": 0}
-
-        temp_root = skill_root.with_name(f"{skill_root.name}.new")
-        backup_root = skill_root.with_name(f"{skill_root.name}.old")
-        if temp_root.exists():
-            shutil.rmtree(temp_root, ignore_errors=True)
-        if backup_root.exists():
-            shutil.rmtree(backup_root, ignore_errors=True)
-
-        temp_root.mkdir(parents=True, exist_ok=False)
-        try:
-            for preserved_dir, dir_name in preserved_dirs:
-                dest = temp_root / dir_name
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copytree(preserved_dir, dest)
-            synced_dir_names: list[str] = []
-            for src_dir, dir_name in copied_dirs:
-                copy_skill_common(src_dir, temp_root, dir_name)
-                dest = temp_root / dir_name
-                if dest.exists():
-                    shutil.rmtree(dest)
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copytree(src_dir, dest)
-                synced_dir_names.append(dir_name)
-            write_session_skill_sources_manifest(temp_root, synced_dir_names)
-        except Exception:
-            shutil.rmtree(temp_root, ignore_errors=True)
-            raise
-
-        backup_created = False
-        try:
-            if skill_root.exists():
-                skill_root.rename(backup_root)
-                backup_created = True
-            temp_root.rename(skill_root)
-        except Exception:
-            if temp_root.exists():
-                shutil.rmtree(temp_root, ignore_errors=True)
-            if backup_created and backup_root.exists() and not skill_root.exists():
-                try:
-                    backup_root.rename(skill_root)
-                except Exception:
-                    logger.exception(
-                        "failed to restore skill root after resync rollback: %s",
-                        skill_root,
-                    )
-            raise
-
-        if backup_root.exists():
-            try:
-                shutil.rmtree(backup_root)
-            except Exception:
-                logger.warning(
-                    "failed to remove resync backup directory: %s", backup_root
-                )
-
-        self._skill_registry.invalidate_session_skills(skill_root)
-
-        return {
-            "copied": len(copied_dirs),
-            "removed": removed,
-            "preserved": len(preserved_dirs),
-        }
 
     async def _queue_post_chat_tasks(
         self,

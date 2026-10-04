@@ -108,7 +108,7 @@ async def test_engine_scheduled_review_finalizes_eligible_pending_memory(
     tmp_path,
 ) -> None:
     engine = Engine(
-        tmp_path / "skills",
+
         tmp_path / "workspace",
         EngineConfig(),
         memory_client=FakeMem0Client(),
@@ -148,7 +148,7 @@ async def test_engine_scheduled_review_finalizes_eligible_pending_memory(
 @pytest.mark.usefixtures("offline_model_metadata")
 async def test_same_user_sessions_share_one_memory_review_schedule(tmp_path) -> None:
     engine = Engine(
-        tmp_path / "skills",
+
         tmp_path / "workspace",
         EngineConfig(),
         memory_client=FakeMem0Client(),
@@ -183,7 +183,7 @@ async def test_user_review_keeps_active_session_for_next_scan(
     tmp_path,
 ) -> None:
     engine = Engine(
-        tmp_path / "skills",
+
         tmp_path / "workspace",
         EngineConfig(),
         memory_client=FakeMem0Client(),

@@ -336,7 +336,7 @@ async def test_replay_skips_context_and_first_autonomous_request_publishes_basel
         ]
     )
     engine = Engine(
-        tmp_path / "skills",
+
         tmp_path / "engine-workspace",
         EngineConfig(model="engine-model", model_auth_mode="fixed_key", api_key="fixture-key"),
         llm_client=llm,

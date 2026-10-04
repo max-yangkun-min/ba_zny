@@ -14,7 +14,8 @@
     "dist:check": "node scripts/check-dist-size.mjs && node scripts/check-first-screen-size.mjs",
     "prepare": "node scripts/install-git-hooks.cjs",
     "examples:pack": "node ../scripts/examples-pack.mjs",
-    "examples:dev": "pnpm run examples:pack && cd ../examples/react-sdk-example && pnpm install && pnpm dev"
+    "examples:dev": "pnpm run examples:pack && cd ../examples/react-sdk-example && pnpm install && pnpm dev",
+    "sdk:pack:check": "node --test ../scripts/prepare-sdk-publish.test.mjs && pnpm examples:pack --check"
   },
   "browserslist": [
     "Chrome >= 103"
@@ -28,7 +29,6 @@
     "typescript-eslint": "^8.57.2"
   },
   "dependencies": {
-    "@tanstack/react-query": "^5.95.2",
     "react-intersection-observer": "^10.0.3",
     "use-stick-to-bottom": "^1.1.3"
   }

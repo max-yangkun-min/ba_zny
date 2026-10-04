@@ -222,6 +222,18 @@ func (r *Reader) BizRoleWhitelist(ctx context.Context, userID, solutionID string
 	return ids, nil
 }
 
+// IsSessionOwner is the write/payload ownership predicate. Error hiding belongs
+// to the transport adapter, and sharing or project membership cannot grant it.
+func IsSessionOwner(owner *string, userID string) bool {
+	return owner != nil && *owner == userID
+}
+
+// IsOwnerOrShared is the legacy extra-info ACL and the detail read fast path.
+// Ordinary detail may additionally query project access; list filtering does not.
+func IsOwnerOrShared(owner *string, shared bool, userID string) bool {
+	return IsSessionOwner(owner, userID) || shared
+}
+
 // Readable is the detail endpoint's access predicate: owner, explicitly
 // shared session, or membership in the linked Agent Board project.  Sharing
 // and membership are deliberately not used by the general list query.
@@ -230,10 +242,7 @@ func (r *Reader) Readable(ctx context.Context, id, userID string) (bool, error) 
 	if err != nil || x == nil {
 		return false, err
 	}
-	if x.UserID != nil && *x.UserID == userID {
-		return true, nil
-	}
-	if x.Shared {
+	if IsOwnerOrShared(x.UserID, x.Shared, userID) {
 		return true, nil
 	}
 	// The project creator is the owner even on a pre-backfill database where

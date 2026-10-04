@@ -4,10 +4,8 @@ import {
   buildMessageContent,
   invalidateChatGroupQueries,
   patchSessionCaches,
-  type QuickScenario,
   registerCreatedSession,
   sendSessionMessage,
-  sessionsApi,
   uploadFiles,
   useSessionStore,
 } from "@/agent"
@@ -41,7 +39,6 @@ export interface CreateSessionParams {
   attachments: HomeAttachment[]
   isPlanningMode: boolean
   isAppDevMode: boolean
-  selectedScenario: QuickScenario | null
   model: string | null
   thinkingEnabled: boolean | undefined
   reasoningLevel: string | undefined
@@ -158,36 +155,6 @@ export async function createSessionInGroupAndEnter(
   enter(sessionId)
 }
 
-function renderScenarioPrompt(scenario: QuickScenario | null, userInput: string): string {
-  if (!scenario) return userInput
-  const input = userInput.trim()
-  const template = (scenario.prompt_template || "").trim()
-  if (!template) return input
-  if (template.includes("{user_input}")) {
-    return template.replaceAll("{user_input}", input)
-  }
-  return `${template}\n${input}`.trim()
-}
-
-async function writeSupportedSkillsFile(sessionId: string, scenario: QuickScenario) {
-  const payload = {
-    scenario: {
-      // id: scenario.id,
-      name: scenario.name,
-      // icon: scenario.icon,
-    },
-    skills: scenario.skills,
-    preview_urls: scenario.preview_urls,
-    init_script: scenario.init_script,
-    generated_at: new Date().toISOString(),
-  }
-  await sessionsApi.writeFile(
-    sessionId,
-    ".agent/scenario/config.json",
-    JSON.stringify(payload, null, 2),
-  )
-}
-
 export function useCreateSession() {
   const setMode = useSessionStore((state) => state.setMode)
   const [, navigate] = useLocation()
@@ -202,7 +169,6 @@ export function useCreateSession() {
       attachments,
       isPlanningMode,
       isAppDevMode,
-      selectedScenario,
       model,
       thinkingEnabled,
       reasoningLevel,
@@ -234,7 +200,7 @@ export function useCreateSession() {
           sessionId = reusable.sessionId
           sessionPath = reusable.sessionPath
         } else if (isAppDevMode) {
-          const finalText = renderScenarioPrompt(selectedScenario, text)
+          const finalText = text
           const form = new FormData()
           form.set("description", "")
           form.set("original_requirement", finalText)
@@ -315,12 +281,7 @@ export function useCreateSession() {
           uploadedFilePaths = uploadedPathsById(attachments, result.results)
         }
 
-        if (!reusable && selectedScenario) {
-          await writeSupportedSkillsFile(sessionId, selectedScenario)
-          ensureCreateIdentity(identity)
-        }
-
-        const finalText = renderScenarioPrompt(selectedScenario, text)
+        const finalText = text
         const message = buildMessageContent(
           finalText,
           attachments.map((attachment) => ({

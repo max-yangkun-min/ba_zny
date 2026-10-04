@@ -155,7 +155,9 @@ async def test_local_execution_runtime_runs_commands_and_file_ops(
 @pytest.mark.asyncio
 async def test_local_execution_runtime_runs_skill_tool(tmp_path: Path) -> None:
     runtime = LocalExecutionRuntime(tmp_path, provider=fake_runtime_provider(tmp_path))
-    skill_dir = tmp_path / make_skill_disk_path("demo", "skill")
+    skill_dir = (
+        runtime._runtime_state_root / "skills" / make_skill_disk_path("demo", "skill")
+    )
     skill_dir.mkdir(parents=True)
     (skill_dir / "tools.py").write_text(
         """
@@ -182,7 +184,9 @@ async def test_local_execution_runtime_runs_package_style_skill_tool(
     tmp_path: Path,
 ) -> None:
     runtime = LocalExecutionRuntime(tmp_path, provider=fake_runtime_provider(tmp_path))
-    skill_dir = tmp_path / make_skill_disk_path("demo", "skill")
+    skill_dir = (
+        runtime._runtime_state_root / "skills" / make_skill_disk_path("demo", "skill")
+    )
     tools_dir = skill_dir / "tools"
     tools_dir.mkdir(parents=True)
     (tools_dir / "__init__.py").write_text(
@@ -790,7 +794,9 @@ async def test_run_skill_tool_docker_mode(tmp_path: Path) -> None:
     assert runtime.sandbox.supports_deps_install() is True
 
     # Create a skill with tools.py
-    skill_dir = tmp_path / make_skill_disk_path("demo", "skill")
+    skill_dir = (
+        runtime._runtime_state_root / "skills" / make_skill_disk_path("demo", "skill")
+    )
     skill_dir.mkdir(parents=True)
     (skill_dir / "tools.py").write_text(
         "from langchain_core.tools import tool\n\n"
@@ -831,16 +837,15 @@ async def test_run_skill_tool_docker_mode(tmp_path: Path) -> None:
 async def test_run_skill_tool_docker_container_tool_path_builtin(
     tmp_path: Path,
 ) -> None:
-    """Verify builtin skill gets /opt/blade/skills/<org>/<skill>/tools.py path."""
+    """Verify builtin skill keeps its actual container-global tools.py path."""
     provider = FakeDockerProvider(tmp_path)
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
 
-    # Create a skill outside workspace (simulates builtin)
-    skill_dir = tmp_path / make_skill_disk_path("my", "skill")
-    skill_dir.mkdir(parents=True)
+    # Builtins are already installed globally inside the container.
+    skill_dir = Path("/root/.agents/skills/my/skill")
 
     container_path = runtime._container_tool_path(skill_dir)
-    assert container_path == "/opt/blade/skills/my/skill/tools.py"
+    assert container_path == "/root/.agents/skills/my/skill/tools.py"
 
 
 @pytest.mark.asyncio
@@ -849,13 +854,17 @@ async def test_run_skill_tool_docker_container_tool_path_package_entry(
 ) -> None:
     provider = FakeDockerProvider(tmp_path)
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
-    skill_dir = tmp_path / make_skill_disk_path("my", "skill")
+    skill_dir = (
+        runtime._runtime_state_root / "skills" / make_skill_disk_path("my", "skill")
+    )
     (skill_dir / "tools").mkdir(parents=True)
     (skill_dir / "tools" / "__init__.py").write_text("__all__ = []\n", encoding="utf-8")
 
     container_path = runtime._container_tool_path(skill_dir)
 
-    assert container_path == "/opt/blade/skills/my/skill/tools/__init__.py"
+    assert container_path == (
+        "/root/智能助手工作空间/test-session/.agent/skills/my/skill/tools/__init__.py"
+    )
 
 
 @pytest.mark.asyncio
@@ -885,8 +894,8 @@ async def test_run_skill_tool_docker_sandbox_type_routing(tmp_path: Path) -> Non
     provider = FakeDockerProvider(tmp_path)
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
 
-    skill_dir = tmp_path / "typed_skill"
-    skill_dir.mkdir()
+    skill_dir = runtime._runtime_state_root / "skills" / "typed_skill"
+    skill_dir.mkdir(parents=True)
     (skill_dir / "tools.py").write_text(
         "from langchain_core.tools import tool\n\n"
         "@tool\n"

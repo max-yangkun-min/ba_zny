@@ -1911,10 +1911,10 @@ def test_engine_preserves_unlisted_historical_model(
     skills = tmp_path / "skills"
     skills.mkdir()
     engine = Engine(
-        skill_source_paths=[skills],
+
         workspace_path=tmp_path / "workspace",
         config=EngineConfig(model="default"),
-        download_cache_path=skills,
+
     )
 
     resolved = engine.resolve_model_profile("removed-model")
@@ -1937,10 +1937,10 @@ def test_engine_routes_discovered_model_through_default_service(
     skills = tmp_path / "skills"
     skills.mkdir()
     engine = Engine(
-        skill_source_paths=[skills],
+
         workspace_path=tmp_path / "workspace",
         config=EngineConfig(model="startup-default"),
-        download_cache_path=skills,
+
     )
     engine.apply_discovered_model_capabilities(
         ExtractedModels(
@@ -1972,10 +1972,10 @@ def test_engine_refreshes_default_model_capabilities(
     skills = tmp_path / "skills"
     skills.mkdir()
     engine = Engine(
-        skill_source_paths=[skills],
+
         workspace_path=tmp_path / "workspace",
         config=EngineConfig(model="startup-default"),
-        download_cache_path=skills,
+
     )
 
     engine.apply_discovered_model_capabilities(
@@ -2012,10 +2012,10 @@ def test_engine_clears_text_only_override_only_on_positive_capability_transition
     skills = tmp_path / "skills"
     skills.mkdir()
     engine = Engine(
-        skill_source_paths=[skills],
+
         workspace_path=tmp_path / "workspace",
         config=EngineConfig(model="startup-default"),
-        download_cache_path=skills,
+
     )
     text_only = ExtractedModels(
         ids=["startup-default"],
@@ -2072,10 +2072,10 @@ def test_blade_gateway_auth_uses_session_pat(
     skills = tmp_path / "skills"
     skills.mkdir()
     engine = Engine(
-        skill_source_paths=[skills],
+
         workspace_path=tmp_path / "workspace",
         config=EngineConfig(model="gateway", api_key=api_key),
-        download_cache_path=skills,
+
     )
     engine.set_session_api_key_resolver(lambda _: "current-user-pat")
     bind_offline_history(engine.session_manager)
@@ -2097,10 +2097,10 @@ def test_blade_gateway_missing_pat_points_to_settings(
     skills = tmp_path / "skills"
     skills.mkdir()
     engine = Engine(
-        skill_source_paths=[skills],
+
         workspace_path=tmp_path / "workspace",
         config=EngineConfig(model="gateway", model_auth_mode="current_user"),
-        download_cache_path=skills,
+
     )
     engine.set_session_api_key_resolver(lambda _: None)
     bind_offline_history(engine.session_manager)
@@ -2120,10 +2120,10 @@ def test_explicit_new_session_model_skips_default_resolver(
     skills = tmp_path / "skills"
     skills.mkdir()
     engine = Engine(
-        skill_source_paths=[skills],
+
         workspace_path=tmp_path / "workspace",
         config=EngineConfig(model="gateway/default"),
-        download_cache_path=skills,
+
     )
     resolved_users: list[str] = []
     engine.set_default_model_resolver(
@@ -2151,14 +2151,14 @@ def test_fixed_key_model_does_not_use_session_pat(
     skills = tmp_path / "skills"
     skills.mkdir()
     engine = Engine(
-        skill_source_paths=[skills],
+
         workspace_path=tmp_path / "workspace",
         config=EngineConfig(
             model="direct",
             api_key="provider-key",
             model_auth_mode="fixed_key",
         ),
-        download_cache_path=skills,
+
     )
     engine.set_session_api_key_resolver(lambda _: "current-user-pat")
     bind_offline_history(engine.session_manager)
@@ -2200,10 +2200,10 @@ def test_engine_clears_resolved_flag_for_models_removed_from_catalog(
     skills = tmp_path / "skills"
     skills.mkdir()
     engine = Engine(
-        skill_source_paths=[skills],
+
         workspace_path=tmp_path / "workspace",
         config=EngineConfig(model="startup-default"),
-        download_cache_path=skills,
+
     )
 
     engine.apply_discovered_model_capabilities(
@@ -2239,10 +2239,10 @@ def test_engine_unknown_model_fallback_uses_env_vision_default(
     skills = tmp_path / "skills"
     skills.mkdir()
     engine = Engine(
-        skill_source_paths=[skills],
+
         workspace_path=tmp_path / "workspace",
         config=EngineConfig(model="startup-default"),
-        download_cache_path=skills,
+
     )
 
     # 目录声明默认模型为纯文本
@@ -2275,11 +2275,11 @@ def test_engine_baseline_ignores_startup_model_conclusion(
     skills = tmp_path / "skills"
     skills.mkdir()
     engine = Engine(
-        skill_source_paths=[skills],
+
         workspace_path=tmp_path / "workspace",
         # deps 会把合并前的服务级默认放进 vision_baseline
         config=EngineConfig(model="startup-default", vision_baseline=True),
-        download_cache_path=skills,
+
     )
 
     fallback = engine.resolve_model_profile("unknown-model")
@@ -2302,10 +2302,10 @@ def test_engine_baseline_respects_explicit_embedder_disable(
     skills = tmp_path / "skills"
     skills.mkdir()
     engine = Engine(
-        skill_source_paths=[skills],
+
         workspace_path=tmp_path / "workspace",
         config=EngineConfig(model="startup-default", supports_vision=False),
-        download_cache_path=skills,
+
     )
 
     fallback = engine.resolve_model_profile("unknown-model")
@@ -2335,10 +2335,10 @@ def test_engine_baseline_refreshes_on_apply_model_configs(
     skills = tmp_path / "skills"
     skills.mkdir()
     engine = Engine(
-        skill_source_paths=[skills],
+
         workspace_path=tmp_path / "workspace",
         config=EngineConfig(model="startup-default", supports_vision=True),
-        download_cache_path=skills,
+
     )
     assert engine.resolve_model_profile("unknown-model").supports_vision is True
 

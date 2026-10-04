@@ -37,6 +37,82 @@ func routeByName(t *testing.T, name string) route {
 	return route{}
 }
 
+// Shared with the real nginx include/template checks in
+// tests/test_cluster_nginx_config.py. Handlers are markers here: ACL and
+// response contracts remain in their existing handler tests.
+func TestDevelopmentRouteOwnershipMatrix(t *testing.T) {
+	data, err := os.ReadFile("testdata/route_ownership.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Name, Method, URI, Development string
+		Upgrade                        bool
+	}
+	if err := json.Unmarshal(data, &cases); err != nil {
+		t.Fatal(err)
+	}
+	python := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Route-Owner", "python")
+		w.Header().Set("X-Forwarded-Upgrade", r.Header.Get("Upgrade"))
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer python.Close()
+	proxy, _, err := fallbackTarget(python.URL, "18020")
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := cloneRoutes(routes)
+	for i := range table {
+		table[i].handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("X-Route-Owner", "go")
+			w.WriteHeader(http.StatusNoContent)
+		})
+	}
+	handler := routerWithRoutes(table, proxy)
+	for _, test := range cases {
+		t.Run(test.Name, func(t *testing.T) {
+			request := httptest.NewRequest(test.Method, test.URI, nil)
+			if test.Upgrade {
+				request.Header.Set("Connection", "Upgrade")
+				request.Header.Set("Upgrade", "websocket")
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			got := response.Header().Get("X-Route-Owner")
+			if response.Code == http.StatusNotFound && got == "" {
+				got = "blocked"
+			}
+			if got != test.Development {
+				t.Fatalf("%s %s: owner=%q status=%d want=%q", test.Method, test.URI, got, response.Code, test.Development)
+			}
+			if test.Upgrade && response.Header().Get("X-Forwarded-Upgrade") != "websocket" {
+				t.Fatal("fallback lost WebSocket upgrade header")
+			}
+		})
+	}
+}
+
+func TestCommittedNginxIncludesMatchRouteAuthority(t *testing.T) {
+	for _, test := range []struct {
+		file     string
+		generate func() error
+	}{
+		{"blade-agent-go-routes.conf", generateNginxLocations},
+		{"blade-agent-go-route-maps.conf", generateNginxMaps},
+	} {
+		t.Run(test.file, func(t *testing.T) {
+			committed, err := os.ReadFile(filepath.Join("../../../docker/runtime", test.file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if generated := captureStdout(t, test.generate); generated != string(committed) {
+				t.Fatalf("%s differs from Go route table; run make routes", test.file)
+			}
+		})
+	}
+}
+
 func TestSessionRoutesMatchOnlySupportedMethodsAndSegments(t *testing.T) {
 	if !ownsRoute(httptest.NewRequest(http.MethodGet, "/api/sessions", nil)) {
 		t.Fatal("GET /api/sessions should be owned by Go")

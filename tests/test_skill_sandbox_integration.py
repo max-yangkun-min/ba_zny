@@ -212,12 +212,12 @@ async def _run_skill_tool(
 @pytest.mark.asyncio
 async def test_full_chain_run_skill_tool_docker(tmp_path: Path) -> None:
     """Full chain: SkillKernel → adapter → LocalExecutionRuntime (Docker)."""
-    skills_dir = tmp_path / "skills"
+    skills_dir = tmp_path / ".agents" / "skills"
     _write_skill(skills_dir, make_skill_disk_path("math", "calc"))
 
     provider = FakeDockerProvider(tmp_path)
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
-    registry = SkillRegistry(skills_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
 
     kernel = SkillKernel(
         registry,
@@ -273,14 +273,14 @@ async def test_full_chain_run_container_global_skill_tool(tmp_path: Path) -> Non
 @pytest.mark.asyncio
 async def test_full_chain_run_skill_tool_custom_sandbox_type(tmp_path: Path) -> None:
     """Verify sandbox_type flows from SkillMeta through the full chain."""
-    skills_dir = tmp_path / "skills"
+    skills_dir = tmp_path / ".agents" / "skills"
     _write_skill(
         skills_dir, make_skill_disk_path("ds", "tool"), sandbox_type="data-science"
     )
 
     provider = FakeDockerProvider(tmp_path)
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
-    registry = SkillRegistry(skills_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
 
     kernel = SkillKernel(
         registry,
@@ -303,14 +303,14 @@ async def test_full_chain_run_skill_tool_custom_sandbox_type(tmp_path: Path) -> 
 @pytest.mark.asyncio
 async def test_full_chain_deps_install_before_run(tmp_path: Path) -> None:
     """Verify install_requirements is called before skill execution."""
-    skills_dir = tmp_path / "skills"
+    skills_dir = tmp_path / ".agents" / "skills"
     _write_skill(
         skills_dir, make_skill_disk_path("deps", "tool"), with_requirements=True
     )
 
     provider = FakeDockerProvider(tmp_path)
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
-    registry = SkillRegistry(skills_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
 
     kernel = SkillKernel(
         registry,
@@ -337,14 +337,14 @@ async def test_full_chain_deps_install_before_run(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_deps_cache_key_changes_when_requirements_edited(tmp_path: Path) -> None:
     """Editing requirements.txt should invalidate the deps install cache."""
-    skills_dir = tmp_path / "skills"
+    skills_dir = tmp_path / ".agents" / "skills"
     _write_skill(
         skills_dir, make_skill_disk_path("deps", "editable"), with_requirements=True
     )
 
     provider = FakeDockerProvider(tmp_path)
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
-    registry = SkillRegistry(skills_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
     kernel = SkillKernel(
         registry,
         runtime,
@@ -389,7 +389,7 @@ async def test_full_chain_deps_install_failure_returns_structured_error(
     tmp_path: Path,
 ) -> None:
     """Verify install_requirements failure produces a structured error, not an exception."""
-    skills_dir = tmp_path / "skills"
+    skills_dir = tmp_path / ".agents" / "skills"
     _write_skill(
         skills_dir, make_skill_disk_path("deps", "broken"), with_requirements=True
     )
@@ -402,7 +402,7 @@ async def test_full_chain_deps_install_failure_returns_structured_error(
     provider.install_requirements = failing_install  # type: ignore[assignment]
 
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
-    registry = SkillRegistry(skills_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
 
     kernel = SkillKernel(
         registry,
@@ -427,12 +427,12 @@ async def test_full_chain_deps_install_failure_returns_structured_error(
 @pytest.mark.asyncio
 async def test_full_chain_session_dir_injection(tmp_path: Path) -> None:
     """Verify session_dir injected to runner is workspace_root, not context.cwd."""
-    skills_dir = tmp_path / "skills"
+    skills_dir = tmp_path / ".agents" / "skills"
     _write_skill(skills_dir, make_skill_disk_path("inject", "test"))
 
     provider = FakeDockerProvider(tmp_path)
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
-    registry = SkillRegistry(skills_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
 
     kernel = SkillKernel(
         registry,
@@ -465,12 +465,12 @@ async def test_full_chain_session_dir_injection(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_skill_lookup_independent_of_cwd_docker(tmp_path: Path) -> None:
     """Skill discovery works regardless of context.cwd — uses runtime_resolver."""
-    skills_dir = tmp_path / "skills"
+    skills_dir = tmp_path / ".agents" / "skills"
     _write_skill(skills_dir, make_skill_disk_path("cwd", "test"))
 
     provider = FakeDockerProvider(tmp_path)
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
-    registry = SkillRegistry(skills_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
 
     kernel = SkillKernel(
         registry,
@@ -498,11 +498,11 @@ async def test_skill_lookup_independent_of_cwd_docker(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_skill_lookup_independent_of_cwd_local(tmp_path: Path) -> None:
     """Local mode: skill discovery works regardless of context.cwd when no runtime_resolver."""
-    skills_dir = tmp_path / "skills"
+    skills_dir = tmp_path / ".agents" / "skills"
     _write_skill(skills_dir, "cwd_local")
 
     runtime = LocalExecutionRuntime(tmp_path, provider=fake_runtime_provider(tmp_path))
-    registry = SkillRegistry(skills_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
     kernel = SkillKernel(registry, runtime)
 
     # cwd 为无关目录
@@ -524,11 +524,11 @@ async def test_skill_lookup_independent_of_cwd_local(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_fake_sandbox_run_skill_tool(tmp_path: Path) -> None:
-    skills_dir = tmp_path / "skills"
+    skills_dir = tmp_path / ".agents" / "skills"
     _write_skill(skills_dir, "local_calc")
 
     runtime = LocalExecutionRuntime(tmp_path, provider=fake_runtime_provider(tmp_path))
-    registry = SkillRegistry(skills_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
 
     kernel = SkillKernel(registry, runtime)
 
@@ -550,7 +550,7 @@ async def test_fake_sandbox_run_skill_tool(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_local_mode_skill_env_injection(tmp_path: Path) -> None:
     """Local mode: env_resolver 的值通过子进程 env 注入，skill 代码用 os.environ 读到。"""
-    skills_dir = tmp_path / "skills"
+    skills_dir = tmp_path / ".agents" / "skills"
     skill_dir = _write_skill(skills_dir, "env_reader")
     (skill_dir / "tools.py").write_text(
         "import os\n"
@@ -563,7 +563,7 @@ async def test_local_mode_skill_env_injection(tmp_path: Path) -> None:
     )
 
     runtime = LocalExecutionRuntime(tmp_path, provider=fake_runtime_provider(tmp_path))
-    registry = SkillRegistry(skills_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
     kernel = SkillKernel(
         registry,
         runtime,
@@ -586,7 +586,7 @@ async def test_local_mode_skill_env_injection(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_local_mode_session_dir_is_workspace_root(tmp_path: Path) -> None:
     """Local mode: session_dir injected to runner equals workspace_root, not context.cwd."""
-    skills_dir = tmp_path / "skills"
+    skills_dir = tmp_path / ".agents" / "skills"
     skill_dir = _write_skill(skills_dir, "dir_test")
 
     # 用一个能记录 injections 的 tools.py，通过返回值验证 session_dir
@@ -604,7 +604,7 @@ async def test_local_mode_session_dir_is_workspace_root(tmp_path: Path) -> None:
     )
 
     runtime = LocalExecutionRuntime(tmp_path, provider=fake_runtime_provider(tmp_path))
-    registry = SkillRegistry(skills_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
     kernel = SkillKernel(registry, runtime)
 
     # cwd 设为子目录，验证不会泄漏
@@ -661,7 +661,7 @@ async def test_local_mode_injects_workspace_cwd_and_skill_state_dir(
     runtime = LocalExecutionRuntime(
         user_workspace, provider=fake_runtime_provider(user_workspace)
     )
-    registry = SkillRegistry(tmp_path / "builtin", registry_url="")
+    registry = SkillRegistry(registry_url="")
     kernel = SkillKernel(
         registry,
         runtime,
@@ -724,7 +724,7 @@ async def test_docker_mode_injects_container_skill_state_dir(tmp_path: Path) -> 
 
     provider = FakeDockerProvider(user_workspace)
     runtime = LocalExecutionRuntime(user_workspace, provider=provider)
-    registry = SkillRegistry(tmp_path / "builtin", registry_url="")
+    registry = SkillRegistry(registry_url="")
     kernel = SkillKernel(
         registry,
         runtime,
@@ -761,11 +761,11 @@ async def test_docker_mode_injects_container_skill_state_dir(tmp_path: Path) -> 
 
 @pytest.mark.asyncio
 async def test_fake_sandbox_with_requirements_runs_skill(tmp_path: Path) -> None:
-    skills_dir = tmp_path / "skills"
+    skills_dir = tmp_path / ".agents" / "skills"
     _write_skill(skills_dir, "deps_local", with_requirements=True)
 
     runtime = LocalExecutionRuntime(tmp_path, provider=fake_runtime_provider(tmp_path))
-    registry = SkillRegistry(skills_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
     kernel = SkillKernel(registry, runtime)
 
     result = await _run_skill_tool(
@@ -794,10 +794,10 @@ class _CatRuntime:
 
 @pytest.mark.asyncio
 async def test_read_skill_md_host_source_reads_server_file(tmp_path: Path) -> None:
-    skills_dir = tmp_path / "skills"
+    skills_dir = tmp_path / ".agents" / "skills"
     skill_dir = _write_skill(skills_dir, "host_read")
     runtime = LocalExecutionRuntime(tmp_path, provider=fake_runtime_provider(tmp_path))
-    kernel = SkillKernel(SkillRegistry(skills_dir, registry_url=""), runtime)
+    kernel = SkillKernel(SkillRegistry(registry_url=""), runtime)
     md_path = skill_dir / "SKILL.md"
 
     content = await kernel._read_skill_md(
@@ -813,7 +813,7 @@ async def test_read_skill_md_container_source_uses_runtime_exec(tmp_path: Path) 
     runtime = LocalExecutionRuntime(tmp_path, provider=fake_runtime_provider(tmp_path))
     cat_runtime = _CatRuntime("---\nname: in-container\n---\nbody\n")
     kernel = SkillKernel(
-        SkillRegistry(tmp_path / "skills", registry_url=""),
+        SkillRegistry(registry_url=""),
         runtime,
         runtime_resolver=lambda _session_id: cat_runtime,
     )
@@ -838,7 +838,7 @@ async def test_read_skill_md_container_source_without_runtime_returns_empty(
     tmp_path: Path,
 ) -> None:
     runtime = LocalExecutionRuntime(tmp_path, provider=fake_runtime_provider(tmp_path))
-    kernel = SkillKernel(SkillRegistry(tmp_path / "skills", registry_url=""), runtime)
+    kernel = SkillKernel(SkillRegistry(registry_url=""), runtime)
 
     content = await kernel._read_skill_md(
         "test-session",

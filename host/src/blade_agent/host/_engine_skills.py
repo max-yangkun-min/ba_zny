@@ -14,7 +14,8 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from .skills import canonical_to_disk
 from .skills.builtin_source import builtin_skill_content
 from .skills.path_display import session_skill_display_path
-from .skills.registry import _matches_query
+from .skills.registry import SkillMeta, _matches_query
+from .skills.frontmatter import extract_skill_attrs_from_content
 
 if TYPE_CHECKING:
     from .skills import SkillMeta
@@ -157,8 +158,6 @@ class EngineSkillMixin:
     def _local_skill_candidates(self) -> list[SkillMeta]:
         """内置技能排在前面，且优先于技能目录里的同名技能。"""
         by_id = {meta.skill_id: meta for meta in self._builtin_skills}
-        for meta in self._skill_registry.all_unique():
-            by_id.setdefault(meta.skill_id, meta)
         return list(by_id.values())
 
     def list_skills(self) -> list[dict[str, Any]]:
@@ -182,11 +181,6 @@ class EngineSkillMixin:
         for meta in self._builtin_skills:
             if skill_name in meta.aliases():
                 return self._skill_detail(meta, builtin_skill_content(meta))
-        if self._skill_registry.has(skill_name):
-            meta = self._skill_registry.get(skill_name)
-            content = self._skill_registry.get_content(skill_name)
-            return self._skill_detail(meta, content)
-
         # 本地没有 = 没装：远程拉取时 installed_only 决定拿真内容还是「未安装」提示。
         content = self._skill_registry.fetch_remote_content(
             skill_name,
@@ -195,17 +189,16 @@ class EngineSkillMixin:
         )
         if content is None:
             return None
-        return {
-            "skill_id": skill_name,
-            "display_name": "",
-            "dir_name": canonical_to_disk(skill_name),
-            "description": "",
-            "path": "",
-            "references": self._extract_skill_references(content),
-            "local": False,
-            "builtin": False,
-            "content": content,
-        }
+        name, description, sandbox_type, agent, stages, parallel_modes = (
+            extract_skill_attrs_from_content(content, skill_name)
+        )
+        meta = SkillMeta(
+            skill_id=skill_name, display_name=name if name != skill_name else "",
+            dir_name=canonical_to_disk(skill_name), description=description,
+            local=False, sandbox_type=sandbox_type, agent=agent,
+            stages=stages, parallel_modes=parallel_modes,
+        )
+        return self._skill_detail(meta, content)
 
     async def get_skill_stats(
         self,

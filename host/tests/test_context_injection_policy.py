@@ -17,7 +17,6 @@ import pytest
 from tests._helpers.replay import run_go_context_test
 
 from blade_agent.core.events import Event
-from blade_agent.host.orchestrator.open_step import OpenStepResult, open_step
 from blade_agent.host.prompting.assembler import PromptAssembler
 from blade_agent.host.prompting.context_projector import (
     ContextProjection,
@@ -225,113 +224,43 @@ async def test_once_injects_only_after_a_successful_load(tmp_path: Path) -> None
     store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
     builder = ContextBuilder(store)
     projector = ContextProjector()
-    attempts: list[str] = []
-
-    async def load(_load_context: ContextLoadContext) -> Present:
-        attempts.append("load")
+    attempts = []
+    async def load(_context):
+        attempts.append(1)
         if len(attempts) == 1:
-            raise RuntimeError("第一次读取失败")
+            raise RuntimeError("first load failed")
         return _present("正文一")
-
-    assembler, _calls = _registry(load)
-
-    async def assemble(load_context: ContextLoadContext) -> AssembledPrompt:
-        return await assembler.assemble_contexts(load_context, system=_system())
-
-    async def loop(branch_tip: str | None) -> OpenStepResult:
-        return await open_step(
-            session_id=SESSION,
-            assemble=assemble,
-            projector=projector,
-            context_builder=builder,
-            history_store=store,
-            branch_tip=branch_tip,
-            direct_user_entry=None,
-        )
-
-    failed = await loop(None)
-    assert _decisions(failed.projection) == [("retained", "unavailable")]
-    assert failed.projection.errors[0].error_code == "context-load-failed"
-    assert failed.projection.history_entries == ()
-    assert _context_entries(store, failed.branch_tip) == []
-
-    # 失败没有消耗 once，也没有写历史：下一个 loop 仍然可以注入。
-    recovered = await loop(failed.branch_tip)
-    assert _decisions(recovered.projection) == [("published", "initial")]
-    assert attempts == ["load", "load"]
-    assert len(_context_entries(store, recovered.branch_tip)) == 1
+    assembler, _ = _registry(load)
+    failed = await assembler.assemble_contexts(_load_context(), system=_system())
+    projection, tip = _loop(store, builder, projector, failed.contexts, tip=None)
+    assert projection.errors[0].error_code == "context-load-failed"
+    assert projection.history_entries == ()
+    recovered = await assembler.assemble_contexts(_load_context(), system=_system())
+    projection, tip = _loop(store, builder, projector, recovered.contexts, tip=tip)
+    assert _decisions(projection) == [("published", "initial")]
+    assert attempts == [1, 1]
+    assert len(_context_entries(store, tip)) == 1
 
 
-@pytest.mark.asyncio
-async def test_once_holds_the_first_value_across_loads_and_removal(tmp_path: Path) -> None:
+
+def test_once_holds_the_first_value_across_loads_and_removal(tmp_path: Path) -> None:
+    from blade_agent.host.prompting.types import Unavailable
     store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
-    builder = ContextBuilder(store)
-    projector = ContextProjector()
-    state: dict[str, Any] = {"mode": "present", "content": "正文一"}
+    builder, projector = ContextBuilder(store), ContextProjector()
+    first, tip = _loop(store, builder, projector, _expected(_present("正文一")), tip=None)
+    assert _decisions(first) == [("published", "initial")]
+    consumed, tip = _loop(store, builder, projector, _expected(_present("正文二")), tip=tip)
+    assert _decisions(consumed) == [("retained", "once-consumed")]
+    failed, tip = _loop(store, builder, projector, _expected(Unavailable(error_code="context-load-failed")), tip=tip)
+    assert failed.errors[0].error_code == "context-load-failed"
+    assert failed.history_entries == ()
+    assert "正文一" in _visible_contexts(builder, tip)[0]
+    removed, tip = _loop(store, builder, projector, _expected(Absent()), tip=tip)
+    assert _decisions(removed) == [("removed", "removed")]
+    restored, tip = _loop(store, builder, projector, _expected(_present("正文二")), tip=tip)
+    assert _decisions(restored) == [("published", "restored")]
+    assert "正文二" in _visible_contexts(builder, tip)[-1]
 
-    async def load(_load_context: ContextLoadContext) -> Any:
-        mode = str(state["mode"])
-        if mode == "absent":
-            return Absent()
-        if mode == "fail":
-            raise RuntimeError("资料库不可用")
-        return _present(str(state["content"]))
-
-    assembler, calls = _registry(load)
-
-    async def assemble(load_context: ContextLoadContext) -> AssembledPrompt:
-        return await assembler.assemble_contexts(load_context, system=_system())
-
-    async def loop(branch_tip: str | None) -> OpenStepResult:
-        return await open_step(
-            session_id=SESSION,
-            assemble=assemble,
-            projector=projector,
-            context_builder=builder,
-            history_store=store,
-            branch_tip=branch_tip,
-            direct_user_entry=None,
-        )
-
-    first = await loop(None)
-    assert _decisions(first.projection) == [("published", "initial")]
-
-    # 同一 source identity 换了内容也不再注入：模型手里的还是第一次那份。
-    state["content"] = "正文二"
-    consumed = await loop(first.branch_tip)
-    assert _decisions(consumed.projection) == [("retained", "once-consumed")]
-    assert consumed.projection.history_entries == ()
-    assert _visible_contexts(builder, consumed.branch_tip) == [
-        _visible_contexts(builder, first.branch_tip)[0]
-    ]
-    assert "正文二" not in _visible_contexts(builder, consumed.branch_tip)[0]
-
-    # 读取失败保留最近一次成功值，不写历史，也不消耗 once。
-    state["mode"] = "fail"
-    failed = await loop(consumed.branch_tip)
-    assert _decisions(failed.projection) == [("retained", "unavailable")]
-    assert failed.projection.errors[0].error_code == "context-load-failed"
-    assert failed.projection.history_entries == ()
-    visible_after_failure = _visible_contexts(builder, failed.branch_tip)
-    assert len(visible_after_failure) == 1
-    assert "正文一" in visible_after_failure[0]
-
-    # 明确移除后，once 允许同一 identity 再次注入。
-    state["mode"] = "absent"
-    removed = await loop(failed.branch_tip)
-    assert _decisions(removed.projection) == [("removed", "removed")]
-
-    state["mode"] = "present"
-    restored = await loop(removed.branch_tip)
-    assert _decisions(restored.projection) == [("published", "restored")]
-    visible_after_restore = _visible_contexts(builder, restored.branch_tip)
-    assert len(visible_after_restore) == 3
-    assert "has been removed" in visible_after_restore[1]
-    assert visible_after_restore[-1].startswith(
-        "Refresh reason: the source was explicitly removed earlier and is provided again."
-    )
-    assert "正文二" in visible_after_restore[-1]
-    assert calls == [1, 1, 1, 1, 1]
 
 
 def test_refresh_republishes_with_a_model_visible_reason(tmp_path: Path) -> None:
@@ -536,67 +465,23 @@ def test_branch_change_recomputes_prior_without_process_memory(
     assert moved.projected[0].visible_entry_id is None
 
 
-@pytest.mark.asyncio
-async def test_failed_load_restores_a_folded_out_value_and_keeps_the_error(
-    tmp_path: Path,
-) -> None:
-    """失败保留对两种 policy 都是同一条 Projector 规则。
-
-    条目被压缩折出可见切片后，失败轮次把上一成功值恢复回可见历史（不是新内容），
-    同时把失败留在 errors 里；once 只按"模型现在看得到什么"判断，因此之后成功的
-    新内容仍被抑制——这正是 once 的"同一会话固定快照"契约。
-    """
+def test_failed_load_restores_a_folded_out_value_and_keeps_the_error(tmp_path: Path) -> None:
+    from dataclasses import replace
+    from blade_agent.host.prompting.types import Unavailable
     store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
-    builder = ContextBuilder(store)
-    projector = ContextProjector()
-    state: dict[str, Any] = {"mode": "present", "content": "正文一"}
+    builder, projector = ContextBuilder(store), ContextProjector()
+    first, tip = _loop(store, builder, projector, _expected(_present("正文一")), tip=None)
+    revision = first.history_entries[0]["data"]["revision"]
+    folded = _fold_context_out(store, entry_id=tip, branch_tip=tip)
+    retained = replace(_expected(Unavailable(error_code="context-load-failed"))[0], retained_value=_value("正文一"))
+    failed, tip = _loop(store, builder, projector, (retained,), tip=folded)
+    assert _decisions(failed) == [("published", "rehydrated")]
+    assert failed.errors[0].error_code == "context-load-failed"
+    assert failed.history_entries[0]["data"]["revision"] == revision
+    assert failed.history_entries[0]["data"]["full_content"] == "正文一"
+    later, tip = _loop(store, builder, projector, _expected(_present("正文二")), tip=tip)
+    assert _decisions(later) == [("retained", "once-consumed")]
 
-    async def load(_load_context: ContextLoadContext) -> Any:
-        if state["mode"] == "fail":
-            raise RuntimeError("资料库不可用")
-        return _present(str(state["content"]))
-
-    assembler, _calls = _registry(load)
-
-    async def assemble(load_context: ContextLoadContext) -> AssembledPrompt:
-        return await assembler.assemble_contexts(load_context, system=_system())
-
-    async def loop(branch_tip: str | None) -> OpenStepResult:
-        return await open_step(
-            session_id=SESSION,
-            assemble=assemble,
-            projector=projector,
-            context_builder=builder,
-            history_store=store,
-            branch_tip=branch_tip,
-            direct_user_entry=None,
-        )
-
-    first = await loop(None)
-    assert _decisions(first.projection) == [("published", "initial")]
-    published_revision = first.projection.history_entries[0]["data"]["revision"]
-    context_id = first.projection.projected[0].entry_id
-    assert context_id is not None
-    folded = _fold_context_out(store, entry_id=context_id, branch_tip=first.branch_tip)
-
-    state["mode"] = "fail"
-    failed = await loop(folded)
-    assert _decisions(failed.projection) == [("published", "rehydrated")]
-    assert failed.projection.errors[0].error_code == "context-load-failed"
-    assert len(failed.projection.history_entries) == 1
-    restored = failed.projection.history_entries[0]
-    # 恢复的是上一成功值的同一条 revision：失败轮次不提交任何新内容。
-    assert restored["data"]["revision"] == published_revision
-    assert restored["data"]["full_content"] == "正文一"
-    assert restored["message"]["content"].startswith(
-        "Refresh reason: the previous snapshot is no longer in the visible history."
-    )
-
-    state["mode"] = "present"
-    state["content"] = "正文二"
-    later = await loop(failed.branch_tip)
-    assert _decisions(later.projection) == [("retained", "once-consumed")]
-    assert len(_visible_contexts(builder, later.branch_tip)) == 1
 
 
 @pytest.mark.process
@@ -609,71 +494,23 @@ async def test_once_is_rehydrated_without_reloading_within_the_same_loop() -> No
 @pytest.mark.asyncio
 async def test_cancelled_load_writes_no_context_entry(tmp_path: Path) -> None:
     store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
-    builder = ContextBuilder(store)
-
-    async def load(_load_context: ContextLoadContext) -> Present:
+    async def load(_context):
         raise asyncio.CancelledError()
-
-    assembler, _calls = _registry(load)
-
-    async def assemble(load_context: ContextLoadContext) -> AssembledPrompt:
-        return await assembler.assemble_contexts(load_context, system=_system())
-
+    assembler, _ = _registry(load)
     with pytest.raises(asyncio.CancelledError):
-        await open_step(
-            session_id=SESSION,
-            assemble=assemble,
-            projector=ContextProjector(),
-            context_builder=builder,
-            history_store=store,
-            branch_tip=None,
-            direct_user_entry=None,
-        )
-
+        await assembler.assemble_contexts(_load_context(), system=_system())
     assert store.entries() == []
 
 
-@pytest.mark.asyncio
-async def test_once_injection_has_one_projection_for_stream_and_history(
-    tmp_path: Path,
-) -> None:
+
+def test_once_injection_has_one_projection_for_stream_and_history(tmp_path: Path) -> None:
+    from blade_agent.host.projections._context import emit_context_entry
     store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
-    builder = ContextBuilder(store)
+    projection, tip = _loop(store, ContextBuilder(store), ContextProjector(), _expected(_present("正文一")), tip=None)
     recorder = _Recorder()
-
-    async def load(_load_context: ContextLoadContext) -> Present:
-        return _present("正文一")
-
-    assembler, _calls = _registry(load)
-
-    async def assemble(load_context: ContextLoadContext) -> AssembledPrompt:
-        return await assembler.assemble_contexts(load_context, system=_system())
-
-    opened = await open_step(
-        session_id=SESSION,
-        assemble=assemble,
-        projector=ContextProjector(),
-        context_builder=builder,
-        history_store=store,
-        branch_tip=None,
-        direct_user_entry=None,
-        event_handler=recorder,
-    )
-
-    assert [event.type for event in recorder.events] == ["context:entry"]
-    entry = recorder.events[0].payload["entry"]
-    assert "full_content" not in entry["data"]
-    assert entry["data"]["reason"] == "initial"
-
+    entry = store.entries(branch_tip=tip)[0]
+    emit_context_entry(recorder, session_id=SESSION, entry_id=entry["id"], entry=entry)
+    assert "full_content" not in recorder.events[0].payload["entry"]["data"]
     streamed = ProjectionBuilder().on_event(recorder.events[0])
-    historical = ProjectionBuilder().from_history(
-        SimpleNamespace(
-            entries=lambda **_: store.entries(branch_tip=opened.branch_tip)
-        )
-    )
-
-    assert streamed is not None
-    assert len(historical) == 1
+    historical = ProjectionBuilder().from_history(SimpleNamespace(entries=lambda **_: store.entries(branch_tip=tip)))
     assert streamed.model_dump(mode="json") == historical[0].model_dump(mode="json")
-    assert streamed.context_action == "published"
-    assert "正文一" in str(streamed.context_content)

@@ -17,7 +17,6 @@ import uvicorn
 
 from blade_agent_kit import BladeAgentClient
 from blade_agent.server.app import create_app
-from blade_agent.server import socketio_handlers
 from blade_agent.server.deps import get_background_sessions, get_engine
 from blade_agent.host.sessions import SessionStatus
 from auth_test_utils import get_current_auth_harness
@@ -189,10 +188,10 @@ async def _run_server(tmp_path: Path) -> AsyncIterator[str]:
         key: os.environ.get(key)
         for key in ("BLADE_SKILL_PATHS", "SKILLS_PATH", "BLADE_SKILL_DOWNLOAD_CACHE")
     }
-    os.environ["BLADE_SKILL_PATHS"] = str(skills)
+    os.environ.pop("BLADE_SKILL_PATHS", None)
     os.environ.pop("SKILLS_PATH", None)
-    os.environ["BLADE_SKILL_DOWNLOAD_CACHE"] = str(skills)
-    app = create_app(workspace=workspace, skills_path=skills)
+    os.environ.pop("BLADE_SKILL_DOWNLOAD_CACHE", None)
+    app = create_app(workspace=workspace)
     engine = get_engine()
     fake_llm = _FakeLLM()
     engine._llm = fake_llm
@@ -975,21 +974,14 @@ async def test_server_socket_stop_cancels_outer_task_before_engine_chat(
     init_started = asyncio.Event()
     release_init = asyncio.Event()
 
-    async def _blocking_scenario_init(session_id: str, scenario_workspace: Path) -> bool:
-        del session_id, scenario_workspace
+    async def _blocking_chat(*args: Any, **kwargs: Any) -> None:
         init_started.set()
         await release_init.wait()
-        return False
-
-    monkeypatch.setattr(
-        socketio_handlers,
-        "_ensure_scenario_init_script",
-        _blocking_scenario_init,
-    )
 
     async with _run_server(tmp_path) as base_url:
         token = await _register_user(base_url, username="stop-before-chat")
         session_id = await _create_session(base_url, token, intent="stop before chat")
+        monkeypatch.setattr(get_engine(), "chat", _blocking_chat)
 
         collector = _SocketCollector()
         sio = socketio.AsyncClient()
@@ -1071,22 +1063,15 @@ async def test_server_socket_stop_gis_before_chat_emits_interrupted_chat_end(
     init_started = asyncio.Event()
     release_init = asyncio.Event()
 
-    async def _blocking_scenario_init(session_id: str, scenario_workspace: Path) -> bool:
-        del session_id, scenario_workspace
+    async def _blocking_chat(*args: Any, **kwargs: Any) -> None:
         init_started.set()
         await release_init.wait()
-        return False
-
-    monkeypatch.setattr(
-        socketio_handlers,
-        "_ensure_scenario_init_script",
-        _blocking_scenario_init,
-    )
 
     async with _run_server(tmp_path) as base_url:
         token = await _register_user(base_url, username="gis-stop-before-chat")
         session_id = await _create_session(base_url, token, intent="gis stop before chat")
         engine = get_engine()
+        monkeypatch.setattr(engine, "chat", _blocking_chat)
 
         collector = _SocketCollector()
         sio = socketio.AsyncClient()

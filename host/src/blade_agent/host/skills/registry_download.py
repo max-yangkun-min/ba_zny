@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 def download_skill_impl(
     registry: Any,
     skill_name: str,
-    dest_dir: Path | None,
+    dest_dir: Path,
     *,
     skill_meta_type: Any,
     skill_id_parts: Any,
@@ -39,12 +39,7 @@ def download_skill_impl(
 
     if not registry_enabled(registry._registry_url):
         return None
-    target_dir = Path(dest_dir).resolve() if dest_dir is not None else registry._download_cache_path
-    if target_dir is None:
-        raise RuntimeError(
-            "没有可写的技能目录；请配置可写的 BLADE_SKILL_PATHS 路径，"
-            "或设置 BLADE_SKILL_DOWNLOAD_CACHE"
-        )
+    target_dir = Path(dest_dir).resolve()
     try:
         response = None
         resolved_skill_id = skill_name

@@ -42,6 +42,8 @@ def ensure_primary_skill_ready(
     user_workspace: Path,
     session_manager: SessionManager,
     skill_registry: SkillRegistry,
+    builtin_skills: tuple[SkillMeta, ...] = (),
+    registry_token: str | None = None,
 ) -> None:
     """Resolve 主 skill 到 session workspace + 把 frontmatter 快照到 .blade/primary-skill.json。
 
@@ -52,7 +54,11 @@ def ensure_primary_skill_ready(
     del user_workspace
     skills_dir = session_manager.sandbox_skill_root(session_id)
     skills_dir.mkdir(parents=True, exist_ok=True)
-    meta = skill_registry.resolve_skill(primary_skill_id, skills_dir)
+    meta = next((meta for meta in builtin_skills if primary_skill_id in meta.aliases()), None)
+    if meta is None:
+        meta = skill_registry.resolve_skill(
+            primary_skill_id, skills_dir, registry_token=registry_token, installed_only=True
+        )
     if meta is None:
         raise ValueError(f"Primary skill '{primary_skill_id}' not found while syncing")
     snapshot = build_primary_skill_snapshot(meta)
@@ -112,9 +118,8 @@ def set_bound_skill(engine: Engine, session_id: str, skill_id: str) -> bool:
     if info.bound_skill_id is not None:
         return False
     previous_intent = info.intent
-    # 持久 session 的 skills snapshot 写到 user 级共享路径，否则容器看不到。
-    user_workspace = session_manager.sandbox_workspace_for_session(session_id)
-    skills_dir = user_workspace / ".agents" / "skills"
+    # Binding reads the same authoritative snapshot used by SkillUseService.
+    skills_dir = session_manager.sandbox_skill_root(session_id)
     skills_dir.mkdir(parents=True, exist_ok=True)
     meta = engine._skill_registry.resolve_skill(skill_id, skills_dir)
     if meta is None:

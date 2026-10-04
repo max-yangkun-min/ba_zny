@@ -3,7 +3,6 @@ package config
 import (
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 )
@@ -92,9 +91,6 @@ func TestLoadProcessEnvironmentPrecedenceAndPaths(t *testing.T) {
 	if cfg.DatabaseURL != "postgresql://process" {
 		t.Fatalf("database URL=%q", cfg.DatabaseURL)
 	}
-	if !reflect.DeepEqual(cfg.SkillPaths, []string(nil)) {
-		t.Fatalf("skill paths=%v", cfg.SkillPaths)
-	}
 }
 
 func TestLoadDefaultsWithoutDotenv(t *testing.T) {
@@ -120,7 +116,7 @@ func TestLoadDefaultsWithoutDotenv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Workspace != filepath.Join(cfg.RepoRoot, "workspace") || cfg.DatabaseURL != "" || cfg.SkillPaths != nil {
+	if cfg.Workspace != filepath.Join(cfg.RepoRoot, "workspace") || cfg.DatabaseURL != "" {
 		t.Fatalf("defaults=%+v", cfg)
 	}
 }
@@ -133,7 +129,7 @@ func TestLoadProjectsWorkspaceDatabaseAndSkillPaths(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "pyproject.toml"), []byte("[project]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, ".env"), []byte("WORKSPACE_PATH=relative\nBLADE_AGENT_DATABASE_URL= postgresql://u:p@127.0.0.1:5432/db \nBLADE_SKILL_PATHS=skills:/absolute/skill\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, ".env"), []byte("WORKSPACE_PATH=relative\nBLADE_AGENT_DATABASE_URL= postgresql://u:p@127.0.0.1:5432/db \nBLADE_SKILL_PATHS=\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	original, err := os.Getwd()
@@ -157,10 +153,6 @@ func TestLoadProjectsWorkspaceDatabaseAndSkillPaths(t *testing.T) {
 	if cfg.DatabaseURL != "postgresql://u:p@127.0.0.1:5432/db" {
 		t.Fatalf("database URL=%q", cfg.DatabaseURL)
 	}
-	wantSkills := []string{filepath.Join(cfg.RepoRoot, "skills"), "/absolute/skill"}
-	if !reflect.DeepEqual(cfg.SkillPaths, wantSkills) {
-		t.Fatalf("skill paths=%v, want %v", cfg.SkillPaths, wantSkills)
-	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Fatal(err)
@@ -173,14 +165,7 @@ func TestLoadProjectsWorkspaceDatabaseAndSkillPaths(t *testing.T) {
 	if cfg.Workspace != filepath.Join(home, "ws") {
 		t.Fatalf("tilde workspace=%q", cfg.Workspace)
 	}
-	t.Setenv("BLADE_SKILL_PATHS", "~/skills")
-	cfg, err = Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := filepath.Join(home, "skills"); !reflect.DeepEqual(cfg.SkillPaths, []string{want}) {
-		t.Fatalf("tilde skill paths=%v, want %v", cfg.SkillPaths, []string{want})
-	}
+
 }
 
 // The gateway serves the app shell for client routes, so it must resolve the
@@ -242,5 +227,21 @@ func TestLoadResolvesFrontendDist(t *testing.T) {
 	}
 	if want := filepath.Join(cfg.RepoRoot, "web", "apps", "web", "dist"); cfg.FrontendDist != want {
 		t.Fatalf("blank frontend dist=%q, want %q", cfg.FrontendDist, want)
+	}
+}
+
+func TestLoadRejectsRetiredSkillSources(t *testing.T) {
+	for _, value := range []string{"", " : ", "/skills", " : /skills : "} {
+		t.Run(value, func(t *testing.T) {
+			t.Setenv("BLADE_SKILL_PATHS", value)
+			_, err := Load()
+			if strings.Trim(value, " :") == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "BLADE_SKILL_PATHS") || !strings.Contains(err.Error(), "Hub") {
+				t.Fatalf("expected actionable migration error, got %v", err)
+			}
+		})
 	}
 }

@@ -30,8 +30,8 @@ func (s strictImageServer) GetCredential(context.Context, serverapi.Lookup) (ser
 		"SESSION_ID": "stale", "X-Trace-Chat-Run-Id": "internal-only", "X-Custom": "preserved",
 	}}, nil
 }
-func (s strictImageServer) GetChildSpec(context.Context, serverapi.Lookup, string, string, string) (serverapi.ChildSpec, error) {
-	return serverapi.ChildSpec{SystemPrompt: "child prompt", ToolNames: map[string]string{"Read": "builtin:Read"}, Tools: []json.RawMessage{json.RawMessage(`{"type":"function","function":{"name":"Read"}}`)}}, nil
+func (s strictImageServer) GetChildSpec(_ context.Context, _ serverapi.Lookup, loopName, _, _ string) (serverapi.ChildSpec, error) {
+	return serverapi.ChildSpec{ContextLoopName: loopName, ContextAtoms: []serverapi.Atom{}, SystemPrompt: "child prompt", ToolNames: map[string]string{"Read": "builtin:Read"}, Tools: []json.RawMessage{json.RawMessage(`{"type":"function","function":{"name":"Read"}}`)}}, nil
 }
 
 type strictImageTool struct {

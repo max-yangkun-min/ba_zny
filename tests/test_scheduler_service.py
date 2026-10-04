@@ -235,39 +235,40 @@ async def test_scheduler_tick_continues_after_start_failure(
 
 
 @pytest.mark.asyncio
-async def test_scheduler_startup_marks_stale_running_interrupted(
-    store: ScheduledTaskStore,
-) -> None:
-    task = store.create(
-        "u1",
-        title="A",
-        prompt="run",
-        cron="* * * * *",
-        enabled=False,
-        now=_now(),
-    )
-    store.create_run(task.id, "u1", session_id="old-session", triggered_at=_now())
-    scheduler = SchedulerService(
-        store=store,
-        engine=FakeEngine(),  # type: ignore[arg-type]
-        tick_seconds=3600,
-    )
-    service_task = asyncio.create_task(scheduler.run())
+async def test_new_scheduler_preserves_live_creation_before_registration(store, monkeypatch):
+    created = asyncio.Event()
+    register = asyncio.Event()
+    engine = FakeEngine()
+    original_chat = engine.chat
 
-    while store.get_run("u1", store.list_runs("u1", task.id)[0].id).status == "running":  # type: ignore[union-attr]
-        await asyncio.sleep(0)
-    scheduler.stop()
-    service_task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await service_task
+    async def delayed_registration(*args, **kwargs):
+        created.set()
+        await register.wait()
+        return await original_chat(*args, **kwargs)
 
-    assert store.list_runs("u1", task.id)[0].status == "interrupted"
+    monkeypatch.setattr(engine, "chat", delayed_registration)
+    first = SchedulerService(store=store, engine=engine)
+    task = store.create("u1", title="A", prompt="run", cron="* * * * *", now=_now())
+    await first.tick(datetime(2026, 5, 22, 0, 1, tzinfo=timezone.utc))
+    await asyncio.wait_for(created.wait(), 2)
+    run = store.list_runs("u1", task.id)[0]
+    second_store = ScheduledTaskStore(store._db_path)
+    second = SchedulerService(store=second_store, engine=FakeEngine())
+    second.stop()
+    try:
+        for _ in range(2):
+            await second.run()
+            assert second_store.get_run("u1", run.id).status == "running"
+        assert len(engine.created) == 1
+    finally:
+        register.set()
+        await first.wait_for_runs()
+    assert store.get_run("u1", run.id).status == "completed"
 
 
 @pytest.mark.asyncio
-async def test_scheduler_run_continues_after_startup_cleanup_failure(
+async def test_scheduler_run_starts_due_task(
     store: ScheduledTaskStore,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     chat_started = asyncio.Event()
     engine = FakeEngine(chat_started=chat_started)
@@ -277,11 +278,6 @@ async def test_scheduler_run_continues_after_startup_cleanup_failure(
         tick_seconds=3600,
     )
     task = store.create("u1", title="A", prompt="run", cron="* * * * *", now=_now())
-
-    def fail_startup_cleanup(_: datetime) -> int:
-        raise RuntimeError("sqlite failed")
-
-    monkeypatch.setattr(store, "mark_running_interrupted", fail_startup_cleanup)
 
     service_task = asyncio.create_task(scheduler.run())
     await asyncio.wait_for(chat_started.wait(), timeout=1)
@@ -346,7 +342,7 @@ async def test_scheduler_cancel_retains_running_until_exact_terminal(store):
 
 
 @pytest.mark.asyncio
-async def test_scheduler_startup_bulk_preserves_all_registered_waiters(store):
+async def test_scheduler_startup_preserves_all_registered_and_unknown_rows(store):
     task = store.create("u1", title="A", prompt="run", cron="* * * * *", enabled=False, now=_now())
     engine = FakeEngine()
     protected = []
@@ -362,12 +358,66 @@ async def test_scheduler_startup_bulk_preserves_all_registered_waiters(store):
     scheduler.stop()
     await scheduler.run()
     assert all(store.get_run("u1", run_id).status == "running" for run_id in protected)
-    assert store.get_run("u1", legacy.id).status == "interrupted"
+    assert store.get_run("u1", legacy.id).status == "running"
 
 
-def test_scheduler_store_only_startup_without_runner_schema(tmp_path):
+@pytest.mark.asyncio
+async def test_scheduler_store_only_startup_preserves_unknown_owner(tmp_path):
     store = ScheduledTaskStore(tmp_path / "standalone.sqlite")
     task = store.create("u1", title="A", prompt="run", cron="* * * * *", now=_now())
     run = store.create_run(task.id, "u1", session_id="unregistered", triggered_at=_now())
-    assert store.mark_running_interrupted() == 1
-    assert store.get_run("u1", run.id).status == "interrupted"
+    scheduler = SchedulerService(store=store, engine=FakeEngine())
+    scheduler.stop()
+    await scheduler.run()
+    assert store.get_run("u1", run.id).status == "running"
+
+
+@pytest.mark.asyncio
+async def test_registered_dead_owner_recovery_still_waits_for_terminal(store, monkeypatch):
+    from blade_agent.server import runner_lifecycle
+    from blade_agent.server.runner_business import interrupt_business
+
+    monkeypatch.setattr(runner_lifecycle, "is_multi_worker", lambda: False)
+    task = store.create("u1", title="A", prompt="run", cron="* * * * *", enabled=False, now=_now())
+    run = store.create_run(task.id, "u1", session_id="dead-owner", triggered_at=_now())
+    ticket = RunTicket(run.session_id, "dead-run")
+    engine = FakeEngine()
+    with engine.runner.db.begin() as conn:
+        conn.execute(sa.text("INSERT INTO session_run_waiters VALUES(:sid,:rid,:owner,'waiting')"),
+                     dict(sid=ticket.session_id, rid=ticket.run_id, owner=f"scheduler:{run.id}"))
+    scheduler = SchedulerService(store=store, engine=engine)
+    scheduler.stop()
+    await scheduler.run()
+    assert store.get_run("u1", run.id).status == "running"
+    stopped = asyncio.Event()
+
+    async def request_stop(_ticket):
+        stopped.set()
+
+    engine.runner.stop = AsyncMock(side_effect=request_stop)
+    manager = runner_lifecycle.get_owned_run_settlements(engine.runner)
+    manager.retry_seconds = 0
+    try:
+        assert await runner_lifecycle.interrupt_waited_runs(
+            engine.runner.db, None, engine.runner.history_path,
+            interrupt_business, settlements=manager,
+        ) == 1
+        settlement = manager.tasks[ticket]
+        await asyncio.wait_for(stopped.wait(), 2)
+        assert not settlement.done()
+        assert store.get_run("u1", run.id).status == "running"
+        _append_terminal(engine.runner, RunTicket(run.session_id, "unrelated"), "completed")
+        await scheduler.run()
+        assert store.get_run("u1", run.id).status == "running"
+        _append_terminal(engine.runner, ticket, "completed")
+        assert await asyncio.wait_for(settlement, 2)
+        assert store.get_run("u1", run.id).status == "interrupted"
+        assert await runner_lifecycle.interrupt_waited_runs(
+            engine.runner.db, None, engine.runner.history_path,
+            interrupt_business, settlements=manager,
+        ) == 0
+        await scheduler.run()
+        assert len(store.list_runs("u1", task.id)) == 1
+        assert engine.created == engine.chats == []
+    finally:
+        await manager.close()

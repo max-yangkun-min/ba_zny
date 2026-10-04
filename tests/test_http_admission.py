@@ -35,7 +35,7 @@ def build_app(tmp_path, monkeypatch):
     (tmp_path / "skills").mkdir()
     (tmp_path / "workspace").mkdir()
     app = app_module.create_app(
-        workspace=tmp_path / "workspace", skills_path=tmp_path / "skills"
+        workspace=tmp_path / "workspace"
     )
     inner = app
     while not isinstance(inner, FastAPI):

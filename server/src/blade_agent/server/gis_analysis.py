@@ -11,7 +11,6 @@ from typing import Any
 import socketio
 
 from blade_agent.host.sessions import LegacySessionLayoutError
-from blade_agent.server.bridge import shared_viewer_room, status_room
 from blade_agent.server.deps import (
     get_background_sessions,
     get_engine,
@@ -99,59 +98,16 @@ async def run_gis_analysis_chat_background(
     sid: str,
     session_id: str,
     user_message: str,
-    ensure_scenario_init: Any,
 ) -> None:
-    """GIS 推送的态势分析：不切换规划/执行模式，仅场景初始化（若有）+ engine.chat。"""
+    """GIS 推送的态势分析：不切换规划/执行模式，直接调用 engine.chat。"""
     engine = get_engine()
     bg = get_background_sessions()
     session = engine.get_session(session_id)
     if session is None:
         bg.pop(session_id, None)
         return
-    async def _emit_workspace_files_changed() -> None:
-        payload = {"session_id": session_id}
-        await sio.emit("workspace:files_changed", payload, room=session_id)
-        if session.shared:
-            await sio.emit(
-                "workspace:files_changed",
-                payload,
-                room=shared_viewer_room(session_id),
-            )
-
     observed_terminal = False
     try:
-        scenario_workspace = engine.get_session_sandbox(session_id)
-        try:
-            scenario_workspace_changed = await ensure_scenario_init(
-                session_id,
-                scenario_workspace,
-            )
-        except Exception as exc:
-            log.warning(
-                "scenario init script failed for session %s: %s",
-                session_id,
-                exc,
-                exc_info=True,
-            )
-            notification_payload = {
-                "session_id": session_id,
-                "notification_type": "scenario:init_script_failed",
-                "title": "初始化脚本执行失败，已跳过",
-                "detail": str(exc),
-                "status": "error",
-            }
-            await sio.emit("system:notification", notification_payload, room=session_id)
-            await sio.emit("system:notification", notification_payload, room=status_room(session_id))
-            if session.shared:
-                await sio.emit(
-                    "system:notification",
-                    notification_payload,
-                    room=shared_viewer_room(session_id),
-                )
-        else:
-            if scenario_workspace_changed:
-                await _emit_workspace_files_changed()
-
         socket_session = await sio.get_session(sid)
         reg_token = (
             socket_session.get("registry_token")

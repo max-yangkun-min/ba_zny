@@ -6,8 +6,7 @@
  * 只认 `launch` 子命令，不认 `status`/`screenshot`/`click` 等——判据是「agent 启动过
  * 一个目标」，不是「agent 调用过任意 computer 子命令」。
  *
- * 与 apps/web/src/agent/lib/agent-computer-command.ts 保持同名同签名（判定逻辑不许
- * 各写一份，见仓库 CLAUDE.md），从 src/index.ts 导出给 SDK 接入方直接用。
+ * Web 通过 @blade-hq/agent-react/internal 的导入门面复用这份判定。
  *
  * 注意：`isAgentComputerCommand`/`isAgentComputerToolCall` 只回答"这条命令是不是
  * 一次 launch 尝试"，不回答"这次 launch 最终成不成功"——待处理/已失败的 launch
@@ -47,9 +46,6 @@ export type AgentComputerLaunchOutcome = "pending" | "succeeded" | "failed" | "u
 // screenshot` 这种复合命令，launch 自己成功、后面的 screenshot 失败时，整条
 // 命令的退出码是非零，但 launch 明明是成功的。这个标记不受复合命令后半段成
 // 不成功的影响，直接对应 launch 自己有没有跑到成功打印那一步。
-//
-// 与 apps/web/src/agent/lib/agent-computer-command.ts 保持同名同签名——两边
-// 内容目前完全一致，改一处记得同步另一处。
 const LAUNCH_SUCCESS_MARKER = "已启动 "
 
 function resultContainsLaunchSuccessMarker(result: unknown, depth = 0): boolean {
@@ -93,9 +89,7 @@ function resultContainsLaunchSuccessMarker(result: unknown, depth = 0): boolean 
  * 了"——跟"result 确实回来了、里面就是没有这行文本"是两种不同性质的证据，
  * 前者不能定性为 failed，接入方要按自己的场景（标签页展示可以偏宽松，自动
  * 跳转/替用户做决定的场景应该偏保守）自己决定怎么用。
- *
- * 与 apps/web/src/agent/lib/agent-computer-command.ts 保持同名同签名——两边
- * 内容目前完全一致，改一处记得同步另一处。 */
+ */
 export function classifyAgentComputerLaunchOutcome(toolCall: {
   status?: string
   result?: unknown

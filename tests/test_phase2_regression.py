@@ -266,7 +266,7 @@ async def test_session_skill_resolved_via_runtime_not_cwd(tmp_path: Path) -> Non
     rt = LocalExecutionRuntime(session_root, provider=FakeSandboxRuntimeProvider(session_root))
 
     service = SkillUseService(
-        SkillRegistry(tmp_path / "builtin-skills", registry_url=""),
+        SkillRegistry(registry_url=""),
         runner,
         runtime_resolver=lambda sid: rt,
     )
@@ -302,7 +302,7 @@ async def test_different_sessions_same_skill_name_no_cross_contamination(
         return rt_a if sid == "a" else rt_b
 
     service = SkillUseService(
-        SkillRegistry(tmp_path / "builtin-skills", registry_url=""),
+        SkillRegistry(registry_url=""),
         runner,
         runtime_resolver=resolver,
     )
@@ -326,7 +326,7 @@ async def test_session_skill_overrides_builtin(tmp_path: Path) -> None:
     _write_skill(session_root / ".agents" / "skills", make_skill_disk_path("demo", "skill"), "demo/skill")
 
     runner = FakeSkillRunner()
-    registry = SkillRegistry(builtin_skills, registry_url="")
+    registry = SkillRegistry(registry_url="")
     rt = LocalExecutionRuntime(session_root, provider=FakeSandboxRuntimeProvider(session_root))
 
     service = SkillUseService(
@@ -428,7 +428,7 @@ async def test_engine_chat_activates_session_on_runtime(
 
     runner = SimpleNamespace(submit=submit, observe_end=observe_end)
     engine = Engine(
-        tmp_path / "skills", manager.workspace,
+         manager.workspace,
         EngineConfig(model="m", base_url="", model_auth_mode="none"),
         session_manager=manager, execution_runtime=runtime, runner=runner,
     )

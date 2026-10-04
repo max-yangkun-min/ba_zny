@@ -9,7 +9,6 @@ import pytest
 
 from blade_agent.host.skills import (
     SkillMeta,
-    SkillPathConflictError,
     SkillRegistry,
     canonical_to_disk,
     get_skill_metadata_with_resources,
@@ -28,19 +27,6 @@ def _write_skill_doc(
     )
 
 
-def test_source_scan_ignores_reference_markdown_with_skill_frontmatter(tmp_path: Path) -> None:
-    _write_skill_doc(tmp_path, "demo", "demo", "real skill")
-    docs = tmp_path / "demo" / "docs"
-    docs.mkdir()
-    (docs / "notes.md").write_text(
-        "---\nname: accidental-skill\ndescription: reference\n---\nbody\n",
-        encoding="utf-8",
-    )
-
-    registry = SkillRegistry(tmp_path, registry_url="")
-
-    assert registry.count == 1
-    assert registry.all_unique()[0].skill_id == "demo"
 
 
 def test_session_skill_catalog_is_cached_until_explicitly_invalidated(
@@ -48,7 +34,7 @@ def test_session_skill_catalog_is_cached_until_explicitly_invalidated(
 ) -> None:
     session_root = tmp_path / "session" / ".agents" / "skills"
     _write_skill_doc(session_root, "demo", "demo", "old")
-    registry = SkillRegistry((), registry_url="")
+    registry = SkillRegistry(registry_url="")
 
     assert registry.get_session_skills(session_root)[0].description == "old"
     _write_skill_doc(session_root, "demo", "demo", "new")
@@ -64,7 +50,7 @@ def test_session_skill_catalog_expires_after_one_idle_hour(
 ) -> None:
     session_root = tmp_path / "session" / ".agents" / "skills"
     _write_skill_doc(session_root, "demo", "demo", "old")
-    registry = SkillRegistry((), registry_url="")
+    registry = SkillRegistry(registry_url="")
     now = 0.0
     monkeypatch.setattr("blade_agent.host.skills.registry.time.monotonic", lambda: now)
 
@@ -82,7 +68,7 @@ def test_update_session_skill_atomically_replaces_only_requested_skill(
     session_root = tmp_path / "session" / ".agents" / "skills"
     _write_skill_doc(session_root, Path("org") / "demo", "org/demo", "old")
     _write_skill_doc(session_root, Path("org") / "other", "org/other", "keep")
-    registry = SkillRegistry((), registry_url="https://skills.example")
+    registry = SkillRegistry(registry_url="https://skills.example")
     current = next(
         item
         for item in registry.get_session_skills(session_root)
@@ -119,7 +105,7 @@ def test_update_session_skill_preserves_old_version_on_invalid_download(
 ) -> None:
     session_root = tmp_path / "session" / ".agents" / "skills"
     _write_skill_doc(session_root, Path("org") / "demo", "org/demo", "old")
-    registry = SkillRegistry((), registry_url="https://skills.example")
+    registry = SkillRegistry(registry_url="https://skills.example")
     current = registry.get_session_skills(session_root)[0]
 
     def download(_skill_name, dest_dir, **_kwargs):  # noqa: ANN001
@@ -140,7 +126,7 @@ def test_update_session_skill_preserves_old_version_on_invalid_download(
     assert registry.get_session_skills(session_root)[0].description == "old"
 
 
-def test_skill_registry_search_prefers_session_then_builtin(tmp_path: Path) -> None:
+def test_skill_registry_search_only_reads_session_snapshots_offline(tmp_path: Path) -> None:
     builtin_dir = tmp_path / "builtin"
     session_dir = tmp_path / "session"
     _write_skill_doc(
@@ -155,14 +141,14 @@ def test_skill_registry_search_prefers_session_then_builtin(tmp_path: Path) -> N
         "session/ops",
         "会话运维技能",
     )
-    registry = SkillRegistry(builtin_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
 
     results = registry.search("运维", session_dir=session_dir)
 
-    assert [item.skill_id for item in results[:2]] == ["session/ops", "builtin/ops"]
+    assert [item.skill_id for item in results] == ["session/ops"]
 
 
-def test_skill_registry_resolve_skill_checks_session_then_builtin_then_remote(
+def test_skill_registry_resolve_skill_checks_session_then_remote(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
@@ -171,7 +157,7 @@ def test_skill_registry_resolve_skill_checks_session_then_builtin_then_remote(
     _write_skill_doc(
         builtin_dir, make_skill_disk_path("builtin", "ops"), "builtin/ops", "内置技能"
     )
-    registry = SkillRegistry(builtin_dir, registry_url="https://skills.example")
+    registry = SkillRegistry(registry_url="https://skills.example")
 
     existing_dir = dest_dir / canonical_to_disk("custom/ops")
     _write_skill_doc(
@@ -180,10 +166,6 @@ def test_skill_registry_resolve_skill_checks_session_then_builtin_then_remote(
     resolved_existing = registry.resolve_skill("custom/ops", dest_dir)
     assert resolved_existing is not None
     assert resolved_existing.skill_id == "custom/ops"
-
-    resolved_builtin = registry.resolve_skill("builtin/ops", dest_dir)
-    assert resolved_builtin is not None
-    assert (dest_dir / canonical_to_disk("builtin/ops") / "SKILL.md").exists()
 
     class FakeResponse:
         def __init__(self, *, content: bytes) -> None:
@@ -226,7 +208,7 @@ def test_skill_registry_auto_search_and_session_skill_listing(tmp_path: Path) ->
         "session/skill-b",
         "用于会话调试",
     )
-    registry = SkillRegistry(builtin_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
 
     session_skills = registry.get_session_skills(session_dir)
     auto_results = registry.auto_search(
@@ -246,7 +228,7 @@ def test_skill_registry_hub_search_is_not_limited_by_scenario_candidates(
     monkeypatch,
 ) -> None:
     registry = SkillRegistry(
-        tmp_path / "builtin", registry_url="https://skills.example"
+         registry_url="https://skills.example"
     )
     session_dir = tmp_path / "session"
     scenario_dir = session_dir / ".agent" / "scenario"
@@ -282,7 +264,7 @@ def test_skill_registry_hub_search_is_not_limited_by_scenario_candidates(
 
 def test_hub_search_groups_installed_results_first(tmp_path: Path, monkeypatch) -> None:
     registry = SkillRegistry(
-        tmp_path / "builtin", registry_url="https://skills.example"
+         registry_url="https://skills.example"
     )
 
     class _FakeResponse:
@@ -322,7 +304,7 @@ def test_hub_search_groups_installed_results_first(tmp_path: Path, monkeypatch) 
 
 def test_install_hub_skill_calls_user_install_api(tmp_path: Path, monkeypatch) -> None:
     registry = SkillRegistry(
-        tmp_path / "builtin", registry_url="https://skills.example"
+         registry_url="https://skills.example"
     )
     captured: dict[str, Any] = {}
 
@@ -347,7 +329,7 @@ def test_skill_registry_search_without_scenario_config_skips_candidates(
     monkeypatch,
 ) -> None:
     registry = SkillRegistry(
-        tmp_path / "builtin", registry_url="https://skills.example"
+         registry_url="https://skills.example"
     )
     session_dir = tmp_path / "session"
     session_dir.mkdir(parents=True, exist_ok=True)
@@ -377,7 +359,7 @@ def test_skill_registry_fetch_remote_content_sends_registry_token(
     monkeypatch,
 ) -> None:
     registry = SkillRegistry(
-        tmp_path / "builtin", registry_url="https://skills.example"
+         registry_url="https://skills.example"
     )
     captured: dict[str, Any] = {}
 
@@ -407,7 +389,7 @@ def test_skill_registry_list_remote_scenario_resources(
     monkeypatch,
 ) -> None:
     registry = SkillRegistry(
-        tmp_path / "builtin", registry_url="https://skills.example"
+         registry_url="https://skills.example"
     )
     captured: dict[str, Any] = {}
 
@@ -459,7 +441,7 @@ def test_skill_registry_list_remote_scenario_resources_fallback_to_extra_skills(
     monkeypatch,
 ) -> None:
     registry = SkillRegistry(
-        tmp_path / "builtin", registry_url="https://skills.example"
+         registry_url="https://skills.example"
     )
 
     class _FakeResponse:
@@ -531,57 +513,8 @@ def test_get_session_skills_prefers_skill_id_file(tmp_path: Path) -> None:
     )
     (skill_dir / ".skill_id").write_text("custom/demo", encoding="utf-8")
 
-    registry = SkillRegistry(builtin_dir, registry_url="")
+    registry = SkillRegistry(registry_url="")
     session_skills = registry.get_session_skills(session_dir)
 
     assert [item.skill_id for item in session_skills] == ["custom/demo"]
     assert session_skills[0].display_name == "友好展示名"
-
-
-def test_skill_registry_merges_multiple_source_roots(tmp_path: Path) -> None:
-    source_a = tmp_path / "skills-a"
-    source_b = tmp_path / "skills-b"
-    _write_skill_doc(
-        source_a, make_skill_disk_path("finance", "ops"), "finance/ops", "财务流程"
-    )
-    _write_skill_doc(
-        source_b, make_skill_disk_path("legal", "review"), "legal/review", "法务流程"
-    )
-
-    registry = SkillRegistry([source_a, source_b], registry_url="")
-
-    assert registry.names() == ["finance/ops", "legal/review"]
-    metas = {meta.skill_id: meta for meta in registry.all_unique()}
-    assert metas["finance/ops"].source_root == source_a.resolve()
-    assert (
-        metas["finance/ops"].source_dir
-        == (source_a / make_skill_disk_path("finance", "ops")).resolve()
-    )
-    assert metas["legal/review"].source_root == source_b.resolve()
-    assert (
-        metas["legal/review"].source_dir
-        == (source_b / make_skill_disk_path("legal", "review")).resolve()
-    )
-
-
-def test_skill_registry_raises_on_cross_root_alias_conflict(tmp_path: Path) -> None:
-    source_a = tmp_path / "skills-a"
-    source_b = tmp_path / "skills-b"
-    _write_skill_doc(
-        source_a, make_skill_disk_path("finance", "ops"), "finance/ops", "财务流程"
-    )
-    _write_skill_doc(
-        source_b, make_skill_disk_path("other", "ops"), "finance/ops", "重复 skill_id"
-    )
-
-    with pytest.raises(SkillPathConflictError, match="finance/ops"):
-        SkillRegistry([source_a, source_b], registry_url="")
-
-
-def test_skill_registry_raises_on_same_root_alias_conflict(tmp_path: Path) -> None:
-    source_root = tmp_path / "skills"
-    _write_skill_doc(source_root, "alpha", "共享显示名", "A")
-    _write_skill_doc(source_root, "beta", "共享显示名", "B")
-
-    with pytest.raises(SkillPathConflictError, match="共享显示名"):
-        SkillRegistry(source_root, registry_url="")

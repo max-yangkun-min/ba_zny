@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import json
 import logging
 import os
 import re
@@ -12,7 +10,6 @@ import time
 import uuid
 from collections import OrderedDict
 from dataclasses import asdict, is_dataclass
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +21,7 @@ from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConfli
 from blade_agent.host.llm import ProviderLLMError
 from blade_agent.host.sandbox import SandboxError
 from blade_agent.host.sandbox._daemon_client import SandboxDaemonError
+from blade_agent.host.sessions.access import is_owner_or_shared, is_session_owner
 from blade_agent.host.sessions import SessionStatus, is_daemon_backed
 from blade_agent.host.runner_port import RunDeliveryError, RunDeliveryRejected, RunRejectedError, RunTicket
 from blade_agent.host.sessions.compaction import CompactionSkipped
@@ -120,9 +118,6 @@ _pending_chat_stop_verifications: set[asyncio.Task[Any]] = set()
 _pending_chat_stop_tokens: dict[str, object] = {}
 
 _SESSION_ID_RE = re.compile(r"^[a-z0-9-]{8,64}$")
-_SCENARIO_CONFIG_PATH = Path(".agent") / "scenario" / "config.json"
-_SCENARIO_INIT_STATE_PATH = Path(".agent") / "scenario" / "runtime_state.json"
-_INIT_SCRIPT_OUTPUT_LIMIT = 4000
 _SECRET_VALUE_RE = re.compile(r"\b(sk-[A-Za-z0-9_-]{8,}|pk-[A-Za-z0-9_-]{8,})\b")
 _BATCH_SUBSCRIBE_MAX_CONCURRENCY = 8
 _runner_log_registries: set[RunnerLogSubscriptions] = set()
@@ -180,27 +175,6 @@ def _extract_whatif_user_text(text: str) -> str:
     if user_tag not in text:
         return text
     return text.split(user_tag, 1)[1].strip()
-
-def _load_json_dict(path: Path) -> dict[str, Any] | None:
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    return payload if isinstance(payload, dict) else None
-
-def _extract_scenario_init_script(config: dict[str, Any]) -> str:
-    raw_script = config.get("init_script")
-    if not isinstance(raw_script, str):
-        raw_script = config.get("initScript")
-    if not isinstance(raw_script, str):
-        return ""
-    return raw_script.strip()
-
-def _extract_error_output(stdout: bytes, stderr: bytes) -> str:
-    text = (stdout + stderr).decode("utf-8", errors="replace").strip()
-    if len(text) <= _INIT_SCRIPT_OUTPUT_LIMIT:
-        return text
-    return text[-_INIT_SCRIPT_OUTPUT_LIMIT:]
 
 def _safe_error_message(error: Exception) -> str:
     if isinstance(error, ProviderLLMError):
@@ -272,71 +246,6 @@ async def _emit_chat_failure_turn(
         )
     )
     bridge._flush_raw_events()
-
-async def _run_scenario_init_script(
-    script: str,
-    *,
-    workspace: Path,
-    session_id: str,
-) -> None:
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            "bash",
-            "-lc",
-            script,
-            cwd=str(workspace),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-    except FileNotFoundError as exc:
-        raise RuntimeError("运行环境缺少 bash，无法执行场景初始化脚本") from exc
-
-    stdout, stderr = await proc.communicate()
-    if proc.returncode == 0:
-        return
-
-    output = _extract_error_output(stdout, stderr)
-    detail = f"\n{output}" if output else ""
-    raise RuntimeError(
-        f"场景初始化脚本执行失败（退出码 {proc.returncode}）{detail}"
-    )
-
-async def _ensure_scenario_init_script(session_id: str, workspace: Path) -> bool:
-    config = _load_json_dict(workspace / _SCENARIO_CONFIG_PATH)
-    if config is None:
-        return False
-
-    script = _extract_scenario_init_script(config)
-    if not script:
-        return False
-
-    script_hash = hashlib.sha256(script.encode("utf-8")).hexdigest()
-    state_path = workspace / _SCENARIO_INIT_STATE_PATH
-    state = _load_json_dict(state_path) or {}
-    if state.get("last_init_script_sha256") == script_hash:
-        return False
-
-    await _run_scenario_init_script(
-        script,
-        workspace=workspace,
-        session_id=session_id,
-    )
-
-    next_state = {
-        "last_init_script_sha256": script_hash,
-        "last_executed_at": datetime.now(timezone.utc).isoformat(),
-        "last_session_id": session_id,
-    }
-    try:
-        state_path.parent.mkdir(parents=True, exist_ok=True)
-        state_path.write_text(
-            json.dumps(next_state, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
-    except OSError:
-        log.warning("failed to persist scenario init state: %s", state_path, exc_info=True)
-
-    return True
 
 # sid -> (request_id, 当前语音识别会话)
 _asr_bridges: dict[str, tuple[str, AsrBridge]] = {}
@@ -492,9 +401,9 @@ async def _resolve_session_access_level(sio: socketio.AsyncServer, sid: str, ses
     session = await asyncio.to_thread(engine.get_session, session_id)
     if not session:
         return None
-    if session.user_id == user_id:
+    if is_session_owner(session.user_id, user_id):
         return "owner"
-    if session.shared:
+    if is_owner_or_shared(session.user_id, session.shared, user_id):
         return "viewer"
     # Project-scoped collaboration: any member reads other members' sessions
     # read-only. "viewer" grants subscribe/receive; it never grants chat:send,
@@ -1321,7 +1230,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             user_text = _gis_analysis_user_message_from_payload(valid)
             task = asyncio.create_task(
                 run_gis_analysis_chat_background(
-                    sio, sid, session_id, user_text, _ensure_scenario_init_script,
+                    sio, sid, session_id, user_text,
                 ),
             )
             bg[session_id] = task

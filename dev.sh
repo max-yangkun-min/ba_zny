@@ -38,21 +38,6 @@ require_port_free 5927 "前端 vite dev server"
 # ── 沙盒镜像（同 start_server.sh；否则默认 :latest 镜像不存在会启动失败） ──
 export SANDBOX_IMAGE="${SANDBOX_IMAGE:-registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:v0.0.19}"
 
-# ── skill 源：候选默认路径按存在性过滤 ──
-# BLADE_SKILL_PATHS 显式设置时 source_paths 会校验目录存在、缺失即 raise——
-# 干净 checkout 上硬塞不存在的默认值会让 create_app() 起不来。都不存在则不设，
-# 交给服务端内置默认。
-if [ -z "${BLADE_SKILL_PATHS:-}" ]; then
-  _skill_paths=""
-  for _d in /Users/thoma/work_codes/selected-skills /tmp/octagon/blade-skills; do
-    [ -d "$_d" ] && _skill_paths="${_skill_paths:+$_skill_paths:}$_d"
-  done
-  if [ -n "$_skill_paths" ]; then
-    export BLADE_SKILL_PATHS="$_skill_paths"
-    echo "==> BLADE_SKILL_PATHS=$_skill_paths"
-  fi
-fi
-
 # ── 只把 license 旁路密串从 .env export 进环境 ──
 # license 门开发旁路 BLADE_DEV_LICENSE_UNLOCK（fail-close 配套，spec
 # 260707-license-fail-close §5A）：单独起 ba（无 bo）时 license 门对 unknown 默认拒，

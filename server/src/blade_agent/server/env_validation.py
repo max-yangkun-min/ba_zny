@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from typing import Any
 
@@ -29,3 +30,12 @@ def coerce_runtime_env(value: Any) -> dict[str, str] | None:
             return None
         cleaned[key] = item
     return cleaned
+
+
+def validate_retired_skill_sources() -> None:
+    """Reject retired source configuration before any startup preparation."""
+    if any(part.strip() for part in os.environ.get("BLADE_SKILL_PATHS", "").split(os.pathsep)):
+        raise ValueError(
+            "BLADE_SKILL_PATHS 已废弃；请从部署配置或 .env 中删除该变量，"
+            "将技能发布到 Hub 后安装使用。现有会话技能快照会保留。"
+        )

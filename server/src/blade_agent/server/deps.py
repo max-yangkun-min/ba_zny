@@ -17,6 +17,7 @@ import httpx
 from fastapi import HTTPException, Request
 
 from blade_agent.host import Engine, EngineConfig, app_domain
+from blade_agent.host.project_title import ProjectTitleCallbacks
 from blade_agent.host._engine_session_create import _sandbox_image_tag
 from blade_agent.host._engine_helpers import build_sandbox_config
 from blade_agent.host.container_paths import container_workspace_path
@@ -31,8 +32,6 @@ from blade_agent.host.sandbox._docker_appmirrord import (
     ensure_appmirrord_session_token,
 )
 from blade_agent.host.sandbox.docker_utils import rewrite_loopback_proxy
-from blade_agent.host.skills.source_paths import SkillSourceConfig
-from blade_agent.host.quick_scenarios import QuickScenarioStore
 from blade_agent.host.agent_board import AgentBoardStore
 from blade_agent.host.chat_rooms import ChatRoomFileStore, ChatRoomStore
 from blade_agent.services.app_publish import PublishService
@@ -121,7 +120,6 @@ _DEFAULT_LOOPBACK_API_URL = "http://127.0.0.1:8020"
 _engine: Engine | None = None
 _user_db: UserDB | None = None
 _user_profile_provider: UserProfileProvider | None = None
-_quick_scenario_store: QuickScenarioStore | None = None
 _agent_board_store: AgentBoardStore | None = None
 _chat_room_store: ChatRoomStore | None = None
 _chat_room_file_store: ChatRoomFileStore | None = None
@@ -425,7 +423,6 @@ def _resolve_engine_default_model(
 
 def init_deps(
     workspace: Path,
-    skill_config: SkillSourceConfig,
     *,
     memory_client: Mem0Client | None = None,
 ) -> None:
@@ -433,7 +430,6 @@ def init_deps(
         _engine, \
         _user_db, \
         _user_profile_provider, \
-        _quick_scenario_store, \
         _agent_board_store
     global _chat_room_store, _chat_room_file_store
     global \
@@ -527,13 +523,13 @@ def init_deps(
         },
     )
     mark_stage("load_runtime_model_config")
+    agent_board_store = AgentBoardStore(workspace / ".sessions.db")
     engine = Engine(
-        skill_source_paths=skill_config.source_paths,
         workspace_path=workspace,
         config=config,
-        download_cache_path=skill_config.download_cache_path,
         memory_client=memory_client,
         user_profile_provider=user_profile_provider,
+        project_title_callbacks=_project_title_callbacks(agent_board_store),
     )
     engine.set_ba_version_resolver(server_version)
     from .model_runtime import apply_runtime_model_settings
@@ -582,8 +578,6 @@ def init_deps(
     _session_service_route_store = session_service_route_store
     _room_subscription_registry = room_subscription_registry
     _session_message_queue = session_message_queue
-    _quick_scenario_store = QuickScenarioStore(workspace / ".sessions.db")
-    agent_board_store = AgentBoardStore(workspace / ".sessions.db")
     _agent_board_store = agent_board_store
     _chat_room_store = ChatRoomStore(workspace / ".sessions.db")
     # 群文件归群，和会话工作区分开放，删房间时整个目录一起清掉。
@@ -927,11 +921,6 @@ def resolve_session_model(model_id: str, user_id: str | None = None) -> str:
     return resolved
 
 
-def get_quick_scenario_store() -> QuickScenarioStore:
-    assert _quick_scenario_store is not None, "QuickScenarioStore not initialized"
-    return _quick_scenario_store
-
-
 def get_chat_room_file_store() -> ChatRoomFileStore:
     assert _chat_room_file_store is not None, "ChatRoomFileStore not initialized"
     return _chat_room_file_store
@@ -940,6 +929,23 @@ def get_chat_room_file_store() -> ChatRoomFileStore:
 def get_chat_room_store() -> ChatRoomStore:
     assert _chat_room_store is not None, "ChatRoomStore not initialized"
     return _chat_room_store
+
+
+def _project_title_callbacks(board_store: AgentBoardStore) -> ProjectTitleCallbacks:
+    def needs_title(session_id: str) -> bool:
+        project = board_store.get_by_session(session_id)
+        return project is not None and not project.name
+
+    def update_if_empty(session_id: str, title: str) -> tuple[int, str] | None:
+        project = board_store.get_by_session(session_id)
+        if project is None:
+            return None
+        renamed = board_store.update_name_if_matches(
+            project.id, project.user_id, expected_name="", name=title
+        )
+        return (project.id, renamed.name) if renamed is not None else None
+
+    return ProjectTitleCallbacks(needs_title, update_if_empty)
 
 
 def get_agent_board_store() -> AgentBoardStore:

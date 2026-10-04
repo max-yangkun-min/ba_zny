@@ -1,5 +1,5 @@
 import type { TopicAssetRef } from "@blade-hq/agent-client"
-import { TopicAssetMention, isTopicAssetSuggestionItem, getTopicAssetSuggestionItems, buildEditorDocumentWithMentions, collectTopicAssetMentions, retainTopicAssetMentions } from "@blade-hq/agent-react/rich-input"
+import { TopicAssetMention, isTopicAssetSuggestionItem, getTopicAssetSuggestionItems, collectTopicAssetMentions, retainTopicAssetMentions } from "@blade-hq/agent-react/rich-input"
 import {
   ATTACHMENT_SIZE_LIMIT_BYTES,
   FileCompletionMenu,
@@ -8,14 +8,10 @@ import {
   FileSizeLimitDialog,
   KbMention,
   isKbSuggestionItem,
-  type KbSuggestionItem,
   toKbSuggestionItems,
-  withKbSuggestionTimeout,
-  notifyWhenKbSuggestionsArriveLate,
   fetchKnowledgeBases,
   useKnowledgeBases,
   collectKbMentions,
-  type KbMentionRef,
   ModelSelector,
   ReasoningModeSelect,
   PlanningToggle,
@@ -49,7 +45,6 @@ import {
   useResolvedModel,
   useBladeClient,
   useVoiceInput,
-  type QuickScenario,
   findLeadingSkillMention,
   serializeEditorContent,
   type EditorJSON,
@@ -82,6 +77,7 @@ import {
   ComposerAttachmentViewport,
   ConnectButton,
   gateSendWhileModelLoading,
+  useReferenceCandidates,
   useDismissSkillSuggestionsOnModeChange,
 } from "@blade-hq/agent-react/rich-input"
 import { usePendingConnectorsStore } from "./pending-connectors"
@@ -95,7 +91,6 @@ interface HomeInputProps {
     attachments: HomeAttachment[],
     isPlanningMode: boolean,
     isAppDevMode: boolean,
-    selectedScenario: QuickScenario | null,
     model: string | null,
     thinkingEnabled?: boolean,
     reasoningLevel?: string,
@@ -106,8 +101,6 @@ interface HomeInputProps {
   onValueChange?: (text: string) => void
   isAppDevMode?: boolean
   onClearAppDevMode?: () => void
-  selectedScenario?: QuickScenario | null
-  onClearSelectedScenario?: () => void
   lite?: boolean
 }
 
@@ -135,26 +128,6 @@ function getUploadFileName(file: File) {
 
 function getEditorText(editor: TiptapEditor | null) {
   return editor?.getText({ blockSeparator: "\n" }) ?? ""
-}
-
-function replaceEditorText(
-  editor: TiptapEditor | null,
-  text: string,
-  kbMentions: KbMentionRef[] = [],
-  topicAssetRefs: TopicAssetRef[] = [],
-) {
-  if (!editor) {
-    return
-  }
-
-  if (!text) {
-    editor.commands.clearContent()
-    editor.commands.focus("end")
-    return
-  }
-
-  editor.commands.setContent(buildEditorDocumentWithMentions(text, kbMentions, topicAssetRefs))
-  editor.commands.focus("end")
 }
 
 function updateSuggestionPosition(
@@ -199,8 +172,6 @@ export function HomeInput({
   onValueChange,
   isAppDevMode = false,
   onClearAppDevMode,
-  selectedScenario = null,
-  onClearSelectedScenario,
   lite = false,
 }: HomeInputProps) {
   const [uncontrolledValue, setUncontrolledValue] = useState("")
@@ -247,13 +218,15 @@ export function HomeInput({
       return []
     }
   })
-  // 知识库结果超过短超时（withKbSuggestionTimeout）还没回来时，items() 先返回
-  // 空知识库分组；真结果到了如果还是同一个 query、菜单还开着，靠这个 ref 补一次
-  // 渲染，不然用户 @ 之后不再打字就永远看不到知识库分组。
-  const pendingKbRefreshRef = useRef<{
-    query: string
-    applyLateKbs: (kbs: KbSuggestionItem[]) => void
-  } | null>(null)
+  const referenceCandidates = useReferenceCandidates(
+    () => [client, client.token, null, topicId],
+    {
+      kbs: getKbSuggestionItems,
+      topics: getTopicSuggestions,
+      files: (query) => getUserHomeSuggestionItems(client, query),
+    },
+  )
+
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
   const placeholderRef = useRef(BASE_PLACEHOLDER)
@@ -263,7 +236,7 @@ export function HomeInput({
   const isControlled = value !== undefined
   const draft = value ?? uncontrolledValue
   const [editorText, setEditorText] = useState(draft)
-  const inputHistory = useInputHistory("home")
+  const inputHistory = useInputHistory("home", client)
   const syncValue = (nextValue: string) => {
     setEditorText(nextValue)
     if (!isControlled) {
@@ -305,6 +278,7 @@ export function HomeInput({
 
   const getEditorState = useEffectEvent(() => ({
     draft,
+    topicId: topicId || null,
     navigateUp: inputHistory.navigateUp,
     navigateDown: inputHistory.navigateDown,
     isNavigatingHistory: inputHistory.isNavigating,
@@ -334,31 +308,7 @@ export function HomeInput({
         suggestion: {
           char: "@",
           pluginKey: fileMentionSuggestionKey,
-          // 首页还没有会话，引用的是云电脑 HOME（`/root/...`）里的文件；
-          // 知识库候选和会话内同一份（blade_hub /api/kb），菜单里单独一组，
-          // 同样加了短超时（withKbSuggestionTimeout）：Hub 慢或不可达不该拖着
-          // 本来秒回的云电脑文件候选一起等它。超时只是"这次先不等了"，真结果
-          // 迟到后如果菜单还开在同一个 query 上，靠 pendingKbRefreshRef（render()
-          // 那边挂的）补进去，不然用户 @ 之后不再打字就永远看不到知识库分组。
-          items: async ({ query }) => {
-            const kbPromise = getKbSuggestionItems()
-            const topicsPromise = getTopicSuggestions(query)
-            // 文件那路单独起、不等知识库——避免下面「先等知识库超时结论」的
-            // await 把文件候选也拖着一起等（Promise 已经在跑，await 只是稍后
-            // 才去取结果，不影响它何时真正完成）。
-            const filesPromise = getUserHomeSuggestionItems(client, query).catch(() => [])
-            const kbs = await withKbSuggestionTimeout(kbPromise)
-            // 超时结论一出来就挂迟到监听，不等 filesPromise 也解决——如果文件
-            // 比知识库慢，迟到监听会被文件那个更慢的 await 一并拖住才挂上，
-            // 知识库真结果可能在监听挂上之前就已经到达并被错过。
-            notifyWhenKbSuggestionsArriveLate(kbPromise, kbs, (lateKbs) => {
-              if (pendingKbRefreshRef.current?.query === query) {
-                pendingKbRefreshRef.current.applyLateKbs(lateKbs)
-              }
-            })
-            const files = await filesPromise
-            return [...kbs, ...await topicsPromise, ...files]
-          },
+          items: ({ query }) => referenceCandidates.query(query),
           command: ({ editor: suggestionEditor, props, range }) => {
             const item = props as unknown as MentionSuggestionItem
             suggestionEditor
@@ -390,7 +340,7 @@ export function HomeInput({
               }
             }
 
-            const renderMenu = (props: FileCompletionMenuProps) => {
+            const paintMenu = (props: FileCompletionMenuProps) => {
               if (!container || !root) return
               updateSuggestionPosition(container, props.clientRect)
               root.render(
@@ -403,15 +353,11 @@ export function HomeInput({
                   onExit={handleExit}
                 />,
               )
-              // 记住这次渲染用的 query 和 items，供 items() 里迟到的知识库结果
-              // 补渲染用；query 变了（用户接着打字）就自然被下一次覆盖。
-              pendingKbRefreshRef.current = {
-                query: props.query,
-                applyLateKbs: (kbs) => {
-                  if (kbs.length === 0) return
-                  renderMenu({ ...props, items: [...kbs, ...props.items] })
-                },
-              }
+            }
+            const renderMenu = (props: FileCompletionMenuProps) => {
+              referenceCandidates.observe(props.items, (snapshot) => {
+                paintMenu({ ...props, items: snapshot.items })
+              })
             }
 
             return {
@@ -429,7 +375,7 @@ export function HomeInput({
                 renderMenu(props as unknown as FileCompletionMenuProps)
               },
               onExit: () => {
-                pendingKbRefreshRef.current = null
+                referenceCandidates.cancel()
                 menuRef.current = null
                 removeOutsideDismiss?.()
                 removeOutsideDismiss = null
@@ -584,13 +530,14 @@ export function HomeInput({
           }
 
           if (!isKeyboardComposing(event) && event.key === "ArrowUp" && (state.draft.trim().length === 0 || state.isNavigatingHistory)) {
-            const previousEntry = state.navigateUp(state.draft)
+            const previousEntry = state.navigateUp(editorRef.current?.getJSON())
             if (!previousEntry) {
               return false
             }
 
             event.preventDefault()
-            replaceEditorText(editorRef.current, previousEntry.text, previousEntry.kbMentions, previousEntry.topicAssetRefs)
+            editorRef.current?.commands.setContent(retainTopicAssetMentions(previousEntry.document, state.topicId))
+            editorRef.current?.commands.focus("end")
             return true
           }
 
@@ -601,7 +548,8 @@ export function HomeInput({
             }
 
             event.preventDefault()
-            replaceEditorText(editorRef.current, nextEntry.text, nextEntry.kbMentions, nextEntry.topicAssetRefs)
+            editorRef.current?.commands.setContent(retainTopicAssetMentions(nextEntry.document, state.topicId))
+            editorRef.current?.commands.focus("end")
             return true
           }
 
@@ -845,7 +793,6 @@ export function HomeInput({
         attachments,
         lite ? false : isPlanningMode,
         lite ? false : isAppDevMode,
-        lite ? null : selectedScenario,
         selectedModel || null,
         thinkingAvailable && selectedReasoningLevel ? true : undefined,
         thinkingAvailable ? selectedReasoningLevel || undefined : undefined,
@@ -860,7 +807,7 @@ export function HomeInput({
         return
       }
       if (text) {
-        inputHistory.addEntry(text, kbMentions, topicAssetRefs)
+        inputHistory.addEntry(json)
       }
       editorRef.current?.commands.clearContent()
       syncValue("")
@@ -1126,20 +1073,6 @@ export function HomeInput({
               </div>
             )}
 
-            {!lite && selectedScenario && (
-              <div className="flex min-w-0 items-center gap-1 rounded-lg bg-accent px-2.5 py-[5px] text-xs font-medium text-foreground">
-                <span className="max-w-[40vw] truncate">{selectedScenario.name}</span>
-                <button
-                  type="button"
-                  onClick={onClearSelectedScenario}
-                  className="ml-0.5 rounded transition-colors hover:text-foreground"
-                  aria-label="取消自定义场景"
-                  title="取消自定义场景"
-                >
-                  <X size={12} />
-                </button>
-              </div>
-            )}
           </div>
 
           <div className="flex items-center gap-2">

@@ -145,6 +145,13 @@ func (e *Engine) resumeChild(ctx context.Context, handle *runner.RunHandle, tool
 		childEntries = append(childEntries, entry)
 	}
 	childEntries = append(childEntries, answerEntry)
+	// Rebuild only from frozen child sources and this child's durable branch.
+	// An explicit empty atom snapshot remains empty; never query live sources.
+	childTip, contextRecords, err := appendChildContext(ctx, handle, frozen.ContextAtoms, loopName, answerEntry.ID, childEntries)
+	if err != nil {
+		return "", ToolResult{}, true, err
+	}
+	childEntries = append(childEntries, contextRecords...)
 	contextMessages, interactionMessages := modelChildHistory(childEntries, loopName)
 	messages := make([]any, 0, len(frozen.ParentHistorySnapshot)+len(contextMessages)+len(interactionMessages)+1)
 	for _, raw := range frozen.ParentHistorySnapshot {
@@ -162,7 +169,6 @@ func (e *Engine) resumeChild(ctx context.Context, handle *runner.RunHandle, tool
 		"_parent_fork_tool_call_id": frozen.ParentCallID}
 	// Keep the durable answer in the visible branch. Starting from the old
 	// assistant tip would silently abandon its answer when this child resumes.
-	childTip = answerEntry.ID
 	written, err := appendLoopMessage(ctx, handle, loopName, childTip, answerMessage)
 	if err != nil {
 		return "", ToolResult{}, true, err

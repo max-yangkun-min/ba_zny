@@ -437,7 +437,7 @@ class PayloadAnnotation(Base):
 
 
 # ---------------------------------------------------------------------------
-# quick_scenarios/store.py :: QuickScenarioStore（工作包 03）
+# Retired custom scenarios: preserve existing rows/schema; no runtime consumer.
 # ---------------------------------------------------------------------------
 
 

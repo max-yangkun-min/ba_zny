@@ -6,6 +6,7 @@ import pytest
 
 import json
 import os
+import shutil
 import textwrap
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from blade_agent.host.sessions.index import SessionIndex
 from blade_agent.server.app import create_app
-from blade_agent.server.deps import get_user_db
+from blade_agent.server.deps import get_user_db, get_engine
 from auth_test_utils import get_current_auth_harness
 from tests._helpers import make_skill_disk_path
 
@@ -95,13 +96,24 @@ def _bootstrap(tmp_path: Path, *, with_skill: bool = True) -> tuple[TestClient, 
     try:
         for key in env_keys:
             os.environ.pop(key, None)
-        app = create_app(workspace=workspace, skills_path=skills)
+        app = create_app(workspace=workspace)
     finally:
         for key, value in old_env.items():
             if value is None:
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = value
+    engine = get_engine()
+    registry = engine.skill_registry
+    registry.list_installed_skills = lambda token, **kwargs: [{"id": "demo/skill"}] if with_skill else []
+    def download(skill_id, destination, **kwargs):
+        if not with_skill or skill_id != "demo/skill":
+            return None
+        target = destination / skill_id
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(skills / skill_id, target, dirs_exist_ok=True)
+        return registry.resolve_skill(skill_id, destination)
+    registry.download_skill = download
     user = get_user_db().ensure_casdoor_user("tester", "tester")
     return TestClient(app), user.id
 
@@ -176,7 +188,7 @@ def test_create_session_without_primary_skill_leaves_snapshot_null(tmp_path: Pat
     assert detail["primary_skill_snapshot"] is None
 
 
-def test_resync_skills_does_not_mutate_primary_skill_id(tmp_path: Path) -> None:
+def test_retired_resync_is_unavailable_and_does_not_mutate_primary_skill_id(tmp_path: Path) -> None:
     client, user_id = _bootstrap(tmp_path)
     session_id = client.post(
         "/api/sessions",
@@ -190,7 +202,7 @@ def test_resync_skills_does_not_mutate_primary_skill_id(tmp_path: Path) -> None:
     resync = client.post(
         f"/api/sessions/{session_id}/skills:resync", headers=_auth(user_id),
     )
-    assert resync.status_code == 200, resync.text
+    assert resync.status_code == 404, resync.text
     after = client.get(f"/api/sessions/{session_id}", headers=_auth(user_id)).json()[
         "primary_skill_id"
     ]

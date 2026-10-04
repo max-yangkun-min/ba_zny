@@ -254,10 +254,14 @@ git config core.hooksPath .githooks
 | `BLADE_SERVICE_TILE_URL` | 地图图床后端内部地址；浏览器使用 `endpoints.json` 中的 `services.tile` |
 | `BLADE_AUTH_*` | blade-auth-client / Casdoor 统一登录配置 |
 | `WORKSPACE_PATH` | Session 工作区目录 |
-| `SKILLS_PATH` | 额外技能目录 |
 | `SANDBOX_IMAGE` | 完整沙盒镜像名（含 tag） |
 | `FRONTEND_DIST_DIR` | 前端构建产物目录 |
 | `FRONTEND_CONFIG_DIR` | 前端配置持久化目录 |
+
+本地技能源注入与 `/skills resync` 已退役。删除旧 `BLADE_SKILL_PATHS` 配置，
+或保留空值；非空值会明确阻止启动。移除旧 `SKILLS_PATH` 和
+`BLADE_SKILL_DOWNLOAD_CACHE` 配置，将自定义技能迁移到 Blade Hub。内置技能、
+Hub 获取和已有会话技能快照继续可用；升级不会删除原技能源目录或会话数据。
 
 生产环境还必须把浏览器公开服务地址表挂载到固定路径
 `/etc/blade/endpoints.json`。代码不读取旧服务地址变量，也不提供路径覆盖变量；缺少必需

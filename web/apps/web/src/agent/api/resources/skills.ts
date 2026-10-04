@@ -98,16 +98,6 @@ export class SkillsResource {
     return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/skills`, init)
   }
 
-  resyncSkills(
-    sessionId: string,
-    init?: RequestInit,
-  ): Promise<{ detail?: string; copied: number; removed: number; preserved: number }> {
-    return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/skills:resync`, {
-      method: "POST",
-      ...init,
-    })
-  }
-
   async searchSkills(query: string, limit = 10, init?: RequestInit, includeBuiltin = true): Promise<SkillSearchResult[]> {
     const params = new URLSearchParams({ q: query, limit: String(limit), include_builtin: String(includeBuiltin) })
     const response = await this.client.jsonFromInit<{ results: SkillSearchResult[] }>(

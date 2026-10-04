@@ -1,5 +1,6 @@
 "use client"
 
+import type * as CollapsiblePrimitive from "@radix-ui/react-collapsible"
 import { useControllableState } from "@radix-ui/react-use-controllable-state"
 import {
   Collapsible,
@@ -42,7 +43,7 @@ export const useReasoning = () => {
   return context
 }
 
-export type ReasoningProps = ComponentProps<typeof Collapsible> & {
+export type ReasoningProps = ComponentProps<typeof CollapsiblePrimitive.Root> & {
   isStreaming?: boolean
   open?: boolean
   defaultOpen?: boolean
@@ -115,7 +116,7 @@ export const Reasoning = memo(
 )
 
 export type ReasoningTriggerProps = ComponentProps<
-  typeof CollapsibleTrigger
+  typeof CollapsiblePrimitive.Trigger
 > & {
   wordCount: number
 }
@@ -172,7 +173,7 @@ export const ReasoningTrigger = memo(
 )
 
 export type ReasoningContentProps = ComponentProps<
-  typeof CollapsibleContent
+  typeof CollapsiblePrimitive.Content
 > & {
   children: string
 }

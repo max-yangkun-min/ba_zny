@@ -197,7 +197,7 @@ async def test_hub_path_and_launcher_use_runtime_tree_outside_group_workspace(tm
         "/root/.blade/runtime/s1/skills/org/demo",
     )
     service = SkillUseService(
-        SkillRegistry((), registry_url="https://example.com"),
+        SkillRegistry(registry_url="https://example.com"),
         runtime,
         runtime_resolver=lambda sid: runtime,
         session_workspace_resolver=lambda sid: workspace,

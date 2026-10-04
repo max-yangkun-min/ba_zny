@@ -13,10 +13,16 @@ import {
 } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { createRequire } from "node:module"
+import { builtinModules, createRequire } from "node:module"
 
 const toolingRoot = join(dirname(fileURLToPath(import.meta.url)), "..")
 const repoRoot = process.env.BLADE_SOURCE_ROOT || toolingRoot
+// Release tooling may come from current main while source is an older ref.
+// Strict declaration packing is a contract owned by that source revision.
+const strictDeclarations = existsSync(join(repoRoot, "scripts", "check-sdk-pack.mjs"))
+if (!strictDeclarations) {
+  console.warn("[legacy SDK] declaration-validation-not-supported: source has no packed checker; preserving historical dependency stripping/packing")
+}
 const version = process.env.PACKAGE_VERSION
 
 if (!version) {
@@ -83,6 +89,30 @@ function collectDependencyTree(source, collected = new Map()) {
   }
   return collected
 }
+// Inspect only published declaration roots and their reached local files. JS
+// bundling does not remove the external types referenced by those declarations.
+function declarationDependencies(pkgDir, pkg) {
+  const requireFromPackage = createRequire(join(pkgDir, "package.json"))
+  const ts = requireFromPackage("typescript") // TS5 compiler API, not native TS7
+  const roots = Object.values(pkg.publishConfig.exports)
+    .map((entry) => typeof entry === "object" ? entry.types : undefined)
+    .filter(Boolean).map((entry) => join(pkgDir, entry))
+  const program = ts.createProgram(roots, {
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022,
+    jsx: ts.JsxEmit.ReactJSX, types: [], noEmit: true,
+  })
+  const dependencies = new Set()
+  for (const source of program.getSourceFiles()) {
+    if (!source.fileName.startsWith(join(pkgDir, "dist") + "/")) continue
+    for (const { fileName } of ts.preProcessFile(source.text, true, true).importedFiles) {
+      if (fileName.startsWith(".") || fileName.startsWith("node:")) continue
+      const name = fileName.split("/").slice(0, fileName.startsWith("@") ? 2 : 1).join("/")
+      dependencies.add(name)
+    }
+  }
+  return dependencies
+}
 const packageNames = ["agent-client", "agent-react"]
 // agent-vue 从 #3061 起才有；本脚本也用于更早的维护线
 if (existsSync(join(repoRoot, "web", "packages", "agent-vue"))) {
@@ -115,9 +145,15 @@ for (const pkgName of packageNames) {
         ? Object.keys(pkg.dependencies ?? {})
         : [],
   )
+  const typeDependencies = strictDeclarations ? declarationDependencies(pkgDir, pkg) : new Set()
+  for (const name of typeDependencies) {
+    if (!(name in (pkg.dependencies ?? {})) && !(name in (pkg.peerDependencies ?? {})) && !builtinModules.includes(name)) {
+      throw new Error(`${pkg.name} 的发布声明直接引用未声明依赖 ${name}`)
+    }
+  }
   const declaredDependencies = Object.fromEntries(
     Object.entries(pkg.dependencies ?? {})
-      .filter(([name]) => !buildBundledDependencies.has(name))
+      .filter(([name]) => !buildBundledDependencies.has(name) || typeDependencies.has(name))
       .map(([name, range]) => [name, range === "workspace:*" ? version : range]),
   )
   // 离线 tgz 必须携带公网运行时依赖。agent-react 仍把 agent-client 保持为

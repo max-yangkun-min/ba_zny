@@ -19,7 +19,6 @@ from blade_agent.host.instructions.types import (
     InstructionDiscoveryConfig,
     SafeFileRead,
 )
-from blade_agent.host.orchestrator.open_step import open_step
 from blade_agent.host.orchestrator.prompt import PromptBuilder
 from blade_agent.host.prompting.context_projector import ContextProjector
 from blade_agent.host.prompting.types import (
@@ -1183,16 +1182,6 @@ async def test_agent_instructions_tool_change_waits_for_next_user_input(
     )
     agents.write_text("AFTER TOOL", encoding="utf-8")
 
-    async def assemble_changed(_load_context: ContextLoadContext) -> Any:
-        result = builder.build_prompt(
-            mode=MODES[ModeId.EXECUTING],
-            instruction_config=_config(workspace),
-            cwd=str(workspace),
-            user_workspace=workspace,
-        )
-        assert result.assemble_context is not None
-        return await builder.assemble(result.assemble_context)
-
     chain_after_tool = store.entries(branch_tip=tool_id)
     assert not any(
         entry.get("kind") == "context"
@@ -1200,46 +1189,15 @@ async def test_agent_instructions_tool_change_waits_for_next_user_input(
         for entry in chain_after_tool
     )
 
-    next_step = await open_step(
-        session_id="session-1",
-        assemble=assemble_changed,
-        projector=projector,
-        context_builder=context_builder,
-        history_store=store,
-        branch_tip=tool_id,
-        direct_user_entry={
-            "kind": "message",
-            "loop_name": "root",
-            "message": {"role": "user", "content": "next"},
-        },
+    _, changed_context = await _agent_context(builder, workspace)
+    assert isinstance(changed_context.result, Present)
+    assert "AFTER TOOL" in changed_context.result.value.content
+    changed = projector.project(
+        session_id="session-1", context_builder=context_builder,
+        expected=(changed_context,), branch_tip=tool_id,
     )
-    chain = store.entries(branch_tip=next_step.branch_tip)
-    changed_entry = next(
-        entry
-        for entry in chain
-        if entry.get("kind") == "context"
-        and entry.get("data", {}).get("contribution_name")
-        == "agent-instructions-workspace-files"
-        and "AFTER TOOL" in entry.get("message", {}).get("content", "")
-    )
-    # 这一轮追加了多个 Context 原子，接在工具结果后面的是第一个，
-    # agent-instructions 挂在它前面那条 Context 上。真正的不变量是
-    # 整批 Context 都排在工具结果之后、用户消息之前。
-    tool_index = next(
-        index for index, entry in enumerate(chain) if entry["id"] == tool_id
-    )
-    assert chain[tool_index + 1]["parent_id"] == tool_id
-    assert chain[tool_index + 1]["kind"] == "context"
-    assert next_step.user_entry_id is not None
-    changed_index = next(
-        index for index, entry in enumerate(chain) if entry["id"] == changed_entry["id"]
-    )
-    user_index = next(
-        index
-        for index, entry in enumerate(chain)
-        if entry["id"] == next_step.user_entry_id
-    )
-    assert changed_index < user_index
+    assert changed.projected[0].reason == "changed"
+    assert "AFTER TOOL" in changed.history_entries[0]["data"]["full_content"]
 
 
 @pytest.mark.asyncio

@@ -1743,7 +1743,12 @@ async def refresh_session(
             await asyncio.to_thread(engine.session_manager.replace_mcp_catalog, session_id, catalog)
         except KeyError:
             raise HTTPException(404, "Session not found") from None
-    skills = await asyncio.to_thread(engine.resync_session_skills, session_id)
+    # Source resync is retired. Refresh discovery without mutating the snapshot.
+    skill_root = engine.session_manager.sandbox_skill_root(session_id)
+    engine.skill_registry.invalidate_session_skills(skill_root)
+    skills = {"copied": 0, "removed": 0, "preserved": len(
+        await asyncio.to_thread(engine.skill_registry.get_session_skills, skill_root)
+    )}
     return {"mcp_sources": len(sources), "skills": skills}
 
 

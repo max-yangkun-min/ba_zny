@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import type { TurnProjection } from "../schemas/projection"
 import { AgentSession } from "@blade-hq/agent-client"
+import * as sdkComputer from "@blade-hq/agent-react/internal"
 import {
   classifyAgentComputerLaunchOutcome,
   isAgentComputerCommand,
@@ -211,4 +212,10 @@ describe("classifyAgentComputerLaunchOutcome（computer launch 是不是真的�
       }),
     ).toBe("failed")
   })
+})
+
+it("Web computer façade shares the SDK implementation", () => {
+  expect(isAgentComputerCommand).toBe(sdkComputer.isAgentComputerCommand)
+  expect(isAgentComputerToolCall).toBe(sdkComputer.isAgentComputerToolCall)
+  expect(classifyAgentComputerLaunchOutcome).toBe(sdkComputer.classifyAgentComputerLaunchOutcome)
 })

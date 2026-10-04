@@ -309,7 +309,7 @@ async def test_gis_observer_has_no_terminal_or_finalization_side_effects(monkeyp
     if cancelled:
         engine.chat.side_effect = asyncio.CancelledError()
     observer = asyncio.create_task(gis_analysis.run_gis_analysis_chat_background(
-        sio, "socket", "s", "original GIS", AsyncMock(return_value=False),
+        sio, "socket", "s", "original GIS",
     ))
     background["s"] = observer
     if cancelled:

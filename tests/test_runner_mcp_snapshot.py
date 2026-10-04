@@ -67,3 +67,36 @@ async def test_planning_mcp_has_no_tools_or_secret_reads():
     snapshot = await asyncio.to_thread(install_mcp_snapshot, registry, Manager(), "s1", ToolFilter(), (), None, enabled=False)
     assert snapshot == {"sources": [], "catalogs": {}}
     assert registry.list_runtime_names() == []
+
+
+@pytest.mark.asyncio
+async def test_native_mcp_invocation_identity_is_catalog_owned_for_eager_lazy_and_errors(monkeypatch):
+    sources = [{"id": name, "url": "https://synthetic-private.invalid", "bearer_token": "synthetic-private-token", "exposure": exposure}
+               for name, exposure in (("alpha", "eager"), ("beta", "lazy"))]
+    catalogs = {source["id"]: session_mcp.McpSourceProvider(
+        source, [Tool(name="show", title=source["id"] + " report", inputSchema={"type": "object"})], {"show": 30},
+    ).catalog() for source in sources}
+    registry = MutableLoopToolRegistry(ToolRegistry())
+    session_mcp.load_session_mcp_tools_from_catalog(registry, sources, catalogs)
+
+    async def call(*_args, **_kwargs):
+        return {"result": {"content": [{"type": "text", "text": "business result"}]}}
+    monkeypatch.setattr(session_mcp, "_go_mcp_request", call)
+    for loop_name in ("root", "agent:child"):
+        context = ToolCallContext(session_id="s1", loop_name=loop_name, cwd="/workspace")
+        for runtime_name, args, server in (
+            ("mcp_alpha:show", {"text": "'quoted' | $(ordinary data)"}, "alpha"),
+            ("mcp_lazy:call_tool", {"name": "beta:show", "arguments": {}}, "beta"),
+        ):
+            result = await registry.call_tool(runtime_name, args, context=context)
+            assert result.metadata == {"mcp_identity": {
+                "server_id": server, "tool_name": "show", "display_name": server + " report",
+            }}
+            raw = json.dumps(result.metadata)
+            assert "synthetic-private" not in raw
+        rejected = await registry.call_tool("mcp_lazy:call_tool", {"name": "unknown:show", "arguments": {}}, context=context)
+        assert rejected.is_error and rejected.metadata is None
+    planning = await registry.call_tool("mcp_alpha:show", {}, context=ToolCallContext(
+        session_id="s1", loop_name="root", cwd="/workspace", mode="planning",
+    ))
+    assert planning.is_error and planning.metadata["mcp_identity"]["server_id"] == "alpha"

@@ -144,7 +144,7 @@ async def test_daemon_runtime_is_rejected_without_rpc_or_descriptor_exposure(tmp
     ):
         prepared.snapshot("session")
     for operation in (
-        lambda: prepared.source_for_command("session", "anything", "tool"),
+        lambda: prepared.legacy_cli_source_for_command("session", "anything", "tool"),
         lambda: prepared.read_resource("session", "mcp-old", "ui://customer"),
         lambda: prepared.call_tool("session", "mcp-old", "tool", {}),
     ):
@@ -569,13 +569,13 @@ async def test_source_requires_registered_entry_and_receipt_tool_name(tmp_path):
         "crm": {"type": "stdio", "command": "crm"},
     }))
     command = states[0]["command"] + " --input-file /runtime/session/mcp/requests/id.json --call get_customer --stdin"
-    assert prepared.source_for_command("session", command, "get_customer")[0]["alias"] == states[0]["alias"]
-    assert prepared.source_for_command("session", command + " 2>&1", "get_customer")[0]["alias"] == states[0]["alias"]
-    assert prepared.source_for_command("session", command, "other") is None
-    assert prepared.source_for_command("other", command, "get_customer") is None
+    assert prepared.legacy_cli_source_for_command("session", command, "get_customer")[0]["alias"] == states[0]["alias"]
+    assert prepared.legacy_cli_source_for_command("session", command + " 2>&1", "get_customer")[0]["alias"] == states[0]["alias"]
+    assert prepared.legacy_cli_source_for_command("session", command, "other") is None
+    assert prepared.legacy_cli_source_for_command("other", command, "get_customer") is None
     for compound in (command + " &", command + " ; true", "echo anything | " + command, command + " $(echo bad)",
                      command + " > /tmp/result 2>&1", command + " 2>&1; echo forged", command + " 'unterminated 2>&1"):
-        assert prepared.source_for_command("session", compound, "get_customer") is None
+        assert prepared.legacy_cli_source_for_command("session", compound, "get_customer") is None
 
     windows = PluginMCPRuntime(
         runtime_for=lambda sid: runtime,
@@ -583,9 +583,9 @@ async def test_source_requires_registered_entry_and_receipt_tool_name(tmp_path):
         state_dir=lambda sid: tmp_path / "private" / sid,
     )
     prefix = windows._command("session", states[0])
-    assert windows.source_for_command("session", prefix + " '--call' 'get_customer' '--stdin'", "get_customer")
-    assert windows.source_for_command("session", prefix.replace("O''Brien", "OBrien") + " '--call' 'get_customer'", "get_customer") is None
-    assert windows.source_for_command("session", prefix + " '--call' 'get_customer'; 'other'", "get_customer") is None
+    assert windows.legacy_cli_source_for_command("session", prefix + " '--call' 'get_customer' '--stdin'", "get_customer")
+    assert windows.legacy_cli_source_for_command("session", prefix.replace("O''Brien", "OBrien") + " '--call' 'get_customer'", "get_customer") is None
+    assert windows.legacy_cli_source_for_command("session", prefix + " '--call' 'get_customer'; 'other'", "get_customer") is None
 
 
 @pytest.mark.parametrize(("source_line", "expected"), [

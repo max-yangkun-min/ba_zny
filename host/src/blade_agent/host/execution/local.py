@@ -453,7 +453,6 @@ class LocalExecutionRuntime(ExecutionRuntime):
 
     def container_skill_location(self, skill_dir: Path) -> tuple[str, str]:
         """返回 (source_root, 容器内 skill 目录)。"""
-        from ..sandbox.docker import SKILLS_MOUNT_PATH
 
         # 全局 skill：md_path 本就是容器路径 /root/.agents/skills/<name>，
         # 直接作为容器内目录返回（宿主不可见，不参与 resolve/relative_to）。
@@ -477,16 +476,7 @@ class LocalExecutionRuntime(ExecutionRuntime):
         except ValueError:
             pass
 
-        # builtin/source skill: prepare_sandbox_skill_mount mirrors source
-        # skills under the provider skills root as /opt/blade/skills/<relative-skill-path>/.
-        skills_root = getattr(self._provider, "_skills_root", None)
-        if isinstance(skills_root, Path):
-            try:
-                rel = skill_dir_resolved.relative_to(skills_root.resolve())
-                return "builtin", f"{SKILLS_MOUNT_PATH}/{rel.as_posix()}"
-            except ValueError:
-                pass
-        return "builtin", f"{SKILLS_MOUNT_PATH}/{skill_dir.parent.name}/{skill_dir.name}"
+        raise ValueError(f"技能路径不在会话快照或容器技能目录中: {skill_dir}")
 
     def _container_path(self, host_path: Path) -> str:
         """Map a host path under Workspace or user Home to its runtime path."""

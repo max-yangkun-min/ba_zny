@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from blade_agent.host.llm import LLMProfile
+from blade_agent.host.orchestrator.runtime_services import RuntimeQueryConfig
 from blade_agent.host.sessions.modes import ToolFilter
 from blade_agent.host.tokenize.client import TokenizerClient
 from blade_agent.server import deps
@@ -61,8 +62,9 @@ def query_provider(monkeypatch, tmp_path):
             blade_meta_dir=lambda _: tmp_path, bg_logs_dir=lambda _: tmp_path / "bg", runtime_state_display_path=lambda _: Path("/runtime"),
         )
         runtime = SimpleNamespace(_tool_registry=object(), _builtin_skills_resolver=None, _builtin_skills=[],
-                                  _global_compaction_ratio=0.5, _plan_progress_profile=None,
-                                  _llm=SimpleNamespace(default_model=profile.model, profile=default),
+                                  config=RuntimeQueryConfig(
+                                      default_model=profile.model, max_turns=10, compaction_ratio=0.5,
+                                  ),
                                   _workspace_context=lambda _: workspace, _resolve_max_turns=lambda _: 10,
                                   _build_prompt=lambda **kwargs: SimpleNamespace(system_prompt="prompt"))
         engine = SimpleNamespace(

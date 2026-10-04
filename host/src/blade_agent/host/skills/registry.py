@@ -1,15 +1,12 @@
-"""Skill registry with local/remote/session discovery."""
+"""Skill registry with Hub lookup and session snapshot discovery."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
 import re
-import shutil
 import threading
 import time
-import warnings
-from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
@@ -36,9 +33,7 @@ from .frontmatter import (
 from .frontmatter import (
     parse_frontmatter as _parse_frontmatter,  # noqa: F401
 )
-from .frontmatter import (
-    warn_unknown_stage_steps as _warn_unknown_stage_steps,
-)
+from .frontmatter import warn_unknown_stage_steps as _warn_unknown_stage_steps
 from .info import read_skill_id
 from .registry_resources import (
     list_remote_scenario_resources as _list_remote_scenario_resources,
@@ -47,8 +42,8 @@ from .registry_url import normalized_registry_url, registry_enabled
 from .registry_download import download_skill_impl
 from .registry_files import (
     canonical_to_disk,
+    copy_skill_common,  # noqa: F401 - shared snapshot helper
     common_destination as _common_destination,
-    copy_skill_common,
     directories_match as _directories_match,
     disk_to_canonical,
     extract_skill_zip as _extract_skill_zip,
@@ -104,16 +99,6 @@ class SkillMeta:
         return tuple(ordered)
 
 
-class SkillPathConflictError(ValueError):
-    """Raised when two different skill directories claim the same alias."""
-
-    def __init__(self, alias: str, existing_dir: Path, new_dir: Path) -> None:
-        self.alias = alias
-        self.existing_dir = existing_dir
-        self.new_dir = new_dir
-        super().__init__(
-            f"skill alias conflict '{alias}': {existing_dir} <-> {new_dir}"
-        )
 
 
 async def read_host_skill_md(md_path: str) -> str:
@@ -141,119 +126,19 @@ def _is_skipped_skill_dir(name: str) -> bool:
 
 
 class SkillRegistry:
-    """Discover local skills and bridge remote registry lookup."""
+    """Discover session snapshots and bridge Hub lookup."""
 
     _DEFAULT_ORG = "default"
     _MAX_TREE_DEPTH = 6
     _SESSION_CATALOG_IDLE_TTL_SECONDS = 60 * 60
     _SESSION_CATALOG_SWEEP_INTERVAL_SECONDS = 60
 
-    def __init__(
-        self,
-        source_paths: Sequence[Path] | Path = (),
-        *,
-        download_cache_path: Path | None = None,
-        registry_url: str | None = None,
-        skills_path: Path | None = None,
-    ) -> None:
-        if skills_path is not None:
-            warnings.warn(
-                "SkillRegistry(skills_path=...) is deprecated; use source_paths=[...]",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-            if source_paths not in ((), []):
-                raise ValueError("source_paths and skills_path cannot be used together")
-            source_paths = (skills_path,)
-        elif isinstance(source_paths, Path):
-            source_paths = (source_paths,)
-
-        self._source_paths = tuple(Path(path).resolve() for path in source_paths)
-        self._download_cache_path = (
-            Path(download_cache_path).resolve()
-            if download_cache_path is not None
-            else None
-        )
+    def __init__(self, *, registry_url: str | None = None) -> None:
         self._registry_url = normalized_registry_url(registry_url)
-        self._skills: dict[str, SkillMeta] = {}
         self._body_cache: dict[str, str] = {}
         self._session_catalog_cache: dict[Path, tuple[float, list[SkillMeta]]] = {}
         self._session_catalog_lock = threading.RLock()
         self._session_catalog_last_sweep = 0.0
-        for root in self._source_paths:
-            self._scan(root)
-
-    def _scan(self, root: Path) -> None:
-        def register(alias: str, meta: SkillMeta) -> None:
-            if not alias:
-                return
-            existing = self._skills.get(alias)
-            if existing is not None and existing.source_dir != meta.source_dir:
-                raise SkillPathConflictError(
-                    alias,
-                    existing.source_dir or Path(existing.md_path).parent,
-                    meta.source_dir or Path(meta.md_path).parent,
-                )
-            self._skills[alias] = meta
-
-        for md_file in sorted(root.rglob("*.md")):
-            if md_file.name not in {"SKILL.md", "COMMAND.md"}:
-                continue
-            rel = md_file.relative_to(root)
-            parts = rel.parts
-            if "_common" in parts:
-                continue
-            if "versions" in parts:
-                idx = parts.index("versions")
-                dir_name = str(Path(*parts[:idx])) if idx > 0 else md_file.parent.name
-            elif "commands" in parts:
-                idx = parts.index("commands")
-                dir_name = str(Path(*parts[idx : len(parts) - 1]))
-            else:
-                dir_parts = parts[:-1]
-                dir_name = str(Path(*dir_parts)) if dir_parts else ""
-            if not dir_name:
-                continue
-            content = md_file.read_text(encoding="utf-8")
-            (
-                parsed_name,
-                description,
-                sandbox_type,
-                agent,
-                stages,
-                parallel_modes,
-            ) = _extract_skill_attrs_from_content(content, dir_name)
-            skill_id = disk_to_canonical(dir_name)
-            source_dir = (root / dir_name).resolve()
-            if stages:
-                _warn_unknown_stage_steps(source_dir, stages)
-            meta = SkillMeta(
-                skill_id=skill_id,
-                display_name=parsed_name
-                if parsed_name and parsed_name != skill_id
-                else "",
-                dir_name=dir_name,
-                description=description,
-                md_path=str(md_file),
-                sandbox_type=sandbox_type,
-                agent=agent,
-                _parsed_name=parsed_name or "",
-                source_root=root,
-                source_dir=source_dir,
-                stages=stages,
-                parallel_modes=parallel_modes,
-            )
-            for alias in (
-                skill_id,
-                dir_name,
-                meta.display_name,
-                meta._parsed_name,
-            ):
-                register(alias, meta)
-
-    @property
-    def count(self) -> int:
-        return len({id(meta) for meta in self._skills.values()})
 
     @property
     def remote_configured(self) -> bool:
@@ -270,45 +155,11 @@ class SkillRegistry:
             candidates.append(f"{self._DEFAULT_ORG}/{skill_name}")
         return candidates
 
-    def _resolve_name(self, name: str) -> str | None:
-        if name in self._skills:
-            return name
-        canonical = disk_to_canonical(name)
-        if canonical != name and canonical in self._skills:
-            return canonical
-        disk_name = canonical_to_disk(name)
-        if disk_name != name and disk_name in self._skills:
-            return disk_name
-        for candidate in self._id_candidates(name):
-            if candidate in self._skills:
-                return candidate
-        return None
 
-    def has(self, name: str) -> bool:
-        return self._resolve_name(name) is not None
 
-    def get(self, name: str) -> SkillMeta:
-        resolved = self._resolve_name(name)
-        if resolved is None:
-            raise KeyError(f"Skill '{name}' not found. Available: {self.names()}")
-        return self._skills[resolved]
 
-    def all_unique(self) -> list[SkillMeta]:
-        seen: set[int] = set()
-        result: list[SkillMeta] = []
-        for meta in self._skills.values():
-            if id(meta) in seen:
-                continue
-            seen.add(id(meta))
-            result.append(meta)
-        return result
 
-    def names(self) -> list[str]:
-        return [meta.skill_id for meta in self.all_unique()]
 
-    def get_content(self, name: str) -> str:
-        meta = self.get(name)
-        return Path(meta.md_path).read_text(encoding="utf-8")
 
     def get_body(self, name: str, *, prefetched_content: str | None = None) -> str:
         if name in self._body_cache:
@@ -316,10 +167,7 @@ class SkillRegistry:
 
         content = prefetched_content
         if content is None:
-            if self.has(name):
-                content = self.get_content(name)
-            else:
-                content = self.fetch_remote_content(name)
+            content = self.fetch_remote_content(name)
         if content is None:
             raise KeyError(f"Skill '{name}' not found locally or remotely")
         fm_match = re.match(r"^---\n.*?\n---\n?(.*)", content, re.DOTALL)
@@ -327,23 +175,6 @@ class SkillRegistry:
         self._body_cache[name] = body
         return body
 
-    def referenced_skills(self, skill_name: str) -> list[str]:
-        try:
-            body = self.get_body(skill_name)
-        except KeyError:
-            return []
-        seen: set[str] = set()
-        referenced: list[str] = []
-        for meta in self.all_unique():
-            if meta.skill_id == skill_name:
-                continue
-            if not any(f"[[{alias}]]" in body for alias in meta.aliases()):
-                continue
-            if meta.skill_id in seen:
-                continue
-            seen.add(meta.skill_id)
-            referenced.append(meta.skill_id)
-        return referenced
 
     def _extract_refs(self, body: str) -> list[str]:
         seen: set[str] = set()
@@ -372,13 +203,6 @@ class SkillRegistry:
         return None
 
     def _resolve_ref_skill_id(self, name: str, *, namespace: str) -> str:
-        candidates = [f"{namespace}{name}"] if namespace else []
-        candidates.append(name)
-        for candidate in candidates:
-            resolved = self._resolve_name(candidate)
-            if resolved is None:
-                continue
-            return self._skills[resolved].skill_id
         return name
 
     def _build_tree_recursive(
@@ -451,18 +275,6 @@ class SkillRegistry:
         )
         return "\n".join(lines) if lines else None
 
-    def metadata_xml(self, only: list[str] | None = None) -> str:
-        lines = ["<available_skills>"]
-        for info in self.all_unique():
-            skill_id = info.skill_id
-            if only and skill_id not in only:
-                continue
-            lines.append("  <skill>")
-            lines.append(f"    <name>{skill_id}</name>")
-            lines.append(f"    <description>{info.description}</description>")
-            lines.append("  </skill>")
-        lines.append("</available_skills>")
-        return "\n".join(lines)
 
     def count_installed_skills(self, token: str | None) -> tuple[bool, int]:
         """查询当前登录用户在远程 registry 已安装的技能数量。
@@ -498,13 +310,15 @@ class SkillRegistry:
             )
             return False, 0
 
-    def list_installed_skills(self, token: str | None) -> list[dict[str, object]]:
+    def list_installed_skills(self, token: str | None, *, require_success: bool = False) -> list[dict[str, object]]:
         """列出当前用户在远程 registry 已安装的所有 skill。
 
         透传 token 给 registry 的 ``/api/me/skills``，原样返回 skills 数组。
         未配置 registry / 缺少 token / 远程拒绝时返回空列表。
         """
         if not registry_enabled(self._registry_url) or not token:
+            if require_success:
+                raise ValueError("无法验证 Hub 已安装技能：请检查 Hub 配置和当前用户登录状态")
             return []
         try:
             response = httpx.get(
@@ -516,15 +330,20 @@ class SkillRegistry:
             response.raise_for_status()
             data = response.json()
             if not isinstance(data, dict):
-                return []
+                raise ValueError("invalid Hub skill catalog")
             skills = data.get("skills")
             if not isinstance(skills, list):
-                return []
+                raise ValueError("invalid Hub skill catalog")
+            total = data.get("total")
+            if require_success and isinstance(total, int) and total > len(skills):
+                raise ValueError("incomplete Hub installed skill catalog")
             return [item for item in skills if isinstance(item, dict)]
         except Exception as exc:
             logger.warning(
                 "list_installed_skills failed: %s %s", type(exc).__name__, exc
             )
+            if require_success:
+                raise ValueError("无法验证 Hub 已安装技能：Hub 请求失败，请检查服务后重试") from exc
             return []
 
     def list_store_skills(
@@ -667,6 +486,8 @@ class SkillRegistry:
                 fallback_name=disk_to_canonical(dir_name),
             )
         )
+        if stages:
+            _warn_unknown_stage_steps(dir_path, stages)
         skill_id = read_skill_id(dir_path) or disk_to_canonical(dir_name)
         return SkillMeta(
             skill_id=skill_id,
@@ -711,20 +532,6 @@ class SkillRegistry:
 
         if session_only:
             return results[:top_k]
-
-        for local_skill in self.all_unique():
-            key = local_skill.skill_id
-            if key in seen:
-                continue
-            if _matches_query(
-                query,
-                local_skill.skill_id,
-                local_skill.display_name,
-                local_skill._parsed_name,
-                local_skill.description,
-            ):
-                seen.add(key)
-                results.append(local_skill)
 
         for remote_skill in self.search_hub(
             query,
@@ -873,7 +680,7 @@ class SkillRegistry:
     def download_skill(
         self,
         skill_name: str,
-        dest_dir: Path | None = None,
+        dest_dir: Path,
         *,
         registry_token: str | None = None,
         installed_only: bool = False,
@@ -919,15 +726,12 @@ class SkillRegistry:
         registry_token: str | None = None,
         installed_only: bool = False,
     ) -> SkillMeta | None:
-        source_meta = self.get(skill_name) if self.has(skill_name) else None
-        resolved_name = source_meta.skill_id if source_meta is not None else skill_name
+        resolved_name = skill_name
         flat_name = canonical_to_disk(resolved_name)
         dest_skill_dir = dest_dir / flat_name
         for md_name in ("SKILL.md", "COMMAND.md"):
             dest_md = dest_skill_dir / md_name
             if dest_md.exists():
-                if source_meta is not None and source_meta.source_dir is not None:
-                    copy_skill_common(Path(source_meta.source_dir), dest_dir, flat_name)
                 content = dest_md.read_text(encoding="utf-8")
                 (
                     parsed_name,
@@ -960,34 +764,6 @@ class SkillRegistry:
                 )
                 self.invalidate_session_skills(dest_dir)
                 return meta
-
-        if source_meta is not None:
-            meta = source_meta
-            src_dir = meta.source_dir
-            if src_dir is not None and src_dir.is_dir():
-                dest_skill_dir = dest_dir / flat_name
-                copy_skill_common(src_dir, dest_dir, flat_name)
-                shutil.copytree(src_dir, dest_skill_dir, dirs_exist_ok=True)
-                dest_md_path = dest_skill_dir / Path(meta.md_path).relative_to(src_dir)
-                resolved = SkillMeta(
-                    skill_id=meta.skill_id or disk_to_canonical(flat_name),
-                    display_name=meta.display_name,
-                    dir_name=flat_name,
-                    description=meta.description,
-                    md_path=str(dest_md_path),
-                    sandbox_type=meta.sandbox_type,
-                    agent=meta.agent,
-                    _parsed_name=meta._parsed_name,
-                    source_root=dest_dir.resolve(),
-                    source_dir=dest_skill_dir.resolve(),
-                    # 透传 frontmatter 声明，否则首次拷贝到 session 的 skill 会丢
-                    # stages/parallel_modes，ensure_primary_skill_ready 写出的
-                    # primary-skill.json 骨架为空，ship-attack v2 页面失效。
-                    stages=meta.stages,
-                    parallel_modes=meta.parallel_modes,
-                )
-                self.invalidate_session_skills(dest_dir)
-                return resolved
 
         return self.download_skill(
             skill_name,

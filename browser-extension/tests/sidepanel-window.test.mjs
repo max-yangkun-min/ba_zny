@@ -33,7 +33,7 @@ function fixture(ownerWindow) {
     chrome, tabToAssistantGroup: { 1: 100 }, groupAssistantContexts: contexts,
     loadGroupAssistantContexts: async () => {}, saveGroupAssistantContexts: async () => {}, contextForGroupTab: (tab, ctx) => ({ ...ctx, activeTabId: tab.id, title: tab.title, url: tab.url }),
   });
-  const adapter = vm.runInNewContext(adapterSource.replace(/\bexport /g, '') + '\n({getCurrentPageContext,getCurrentGroupAssistantContext,bindCurrentTab,sendBrowserExtensionMessage,sendBrowserCommand,changeBrowserControl,nameTaskGroup})', { chrome, URL });
+  const adapter = vm.runInNewContext(adapterSource.replace(/\bexport /g, '') + '\n({getCurrentPageContext,getCurrentGroupAssistantContext,bindCurrentTab,sendBrowserCommand,changeBrowserControl,nameTaskGroup})', { chrome, URL });
   return { adapter, bg, tabs, contexts, messages, focus: (id) => { focusedWindow = id; } };
 }
 
@@ -67,7 +67,6 @@ test('stale clicks and missing/moved/closed target tabs never fall back to globa
 
 test('new main send, queue and control paths carry the owning window', async () => {
   const f = fixture(10);
-  await f.adapter.sendBrowserExtensionMessage('task-a', 'hello');
   await f.adapter.sendBrowserCommand('chat:send', { session_id: 'task-a' }, () => assert.fail('must use background'));
   await f.adapter.changeBrowserControl('pauseControl');
   await f.adapter.nameTaskGroup('Task title');

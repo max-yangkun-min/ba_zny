@@ -1,4 +1,3 @@
-import type { TopicAssetRef } from "@blade-hq/agent-client"
 import { TopicAssetMention, isTopicAssetSuggestionItem } from "./extensions/topic-asset-mention"
 import { getTopicAssetSuggestionItems } from "./lib/topic-asset-suggestions"
 import { useDismissSkillSuggestionsOnModeChange } from "./use-dismiss-skill-suggestions-on-mode-change"
@@ -77,14 +76,13 @@ import { toKbSuggestionItems } from "./lib/kb-suggestions"
 import { useVoiceInput } from "./voice/use-voice-input"
 import {
   buildEditorDocumentWithKbMentions,
-  buildEditorDocumentWithMentions,
+  retainTopicAssetMentions,
   collectTopicAssetMentions,
   collectKbMentions,
   findLeadingSkillMention,
   serializeEditorContent,
-  type KbMentionRef,
 } from "./lib/composer-content"
-import { withKbSuggestionTimeout, notifyWhenKbSuggestionsArriveLate } from "./lib/kb-suggestions"
+import { useReferenceCandidates } from "./use-reference-candidates"
 import { useInputHistory } from "./use-input-history"
 import {
   ATTACHMENT_SIZE_LIMIT_BYTES,
@@ -119,7 +117,6 @@ import {
 } from "./extensions/file-mention"
 import { KbMention, isKbSuggestionItem, type KbSuggestionItem } from "./extensions/kb-mention"
 import {
-  COMMANDS,
   SkillMention,
   type SkillSuggestionItem,
   skillMentionSuggestionKey,
@@ -204,8 +201,6 @@ function getEditorText(editor: TiptapEditor | null) {
 function replaceEditorText(
   editor: TiptapEditor | null,
   text: string,
-  kbMentions: KbMentionRef[] = [],
-  topicAssetRefs: TopicAssetRef[] = [],
 ) {
   if (!editor) {
     return
@@ -217,7 +212,7 @@ function replaceEditorText(
     return
   }
 
-  editor.commands.setContent(buildEditorDocumentWithMentions(text, kbMentions, topicAssetRefs))
+  editor.commands.setContent(buildEditorDocumentWithKbMentions(text, []))
   editor.commands.focus("end")
 }
 
@@ -935,8 +930,6 @@ export function ChatInput({
   SkillStatusBarComponent: SkillStatusBarOverride,
   skillStatusBarClassName,
   skillStatusBarInnerClassName,
-  onResyncSkills,
-  isResyncingSkills = false,
   onOpenSkills,
   inputLabel = "输入消息",
   placeholderText,
@@ -1083,7 +1076,7 @@ export function ChatInput({
   )
   const connectionStatus = useComposerConnection(activeSessionId)
   const loadKnowledgeBases = useKnowledgeBaseLoader()
-  const inputHistory = useInputHistory(activeSessionId)
+  const inputHistory = useInputHistory(activeSessionId, client)
   const queuedTopicRefs = useComposerChannels((state) => activeSessionId ? state.topicAssetReferences[activeSessionId] : undefined)
   const getTopicSuggestions = useEffectEvent(async (query: string) => {
     if (!activeSessionId) return []
@@ -1105,34 +1098,26 @@ export function ChatInput({
       return []
     }
   })
-  // 知识库结果超过短超时（withKbSuggestionTimeout）还没回来时，items() 先返回
-  // 空知识库分组；真结果到了如果还是同一个 query、菜单还开着，靠这个 ref 补一次
-  // 渲染，不然用户 @ 之后不再打字就永远看不到知识库分组。
-  const pendingKbRefreshRef = useRef<{
-    query: string
-    applyLateKbs: (kbs: KbSuggestionItem[]) => void
-  } | null>(null)
+  const referenceCandidates = useReferenceCandidates(
+    () => [client, client.token, activeSessionId, currentSession?.chat_group_id],
+    {
+      kbs: getKbSuggestionItems,
+      topics: getTopicSuggestions,
+      files: (query) => getFileSuggestionItems(client, getSessionId(), query),
+    },
+  )
+
   const [localImageUrls, setLocalImageUrls] = useState<Record<string, string>>({})
 
   const getMentionSuggestionItems = useEffectEvent(
     async (query: string): Promise<SkillSuggestionItem[]> => {
-      const normalizedQuery = query.trim().toLowerCase()
-      const commandItems = COMMANDS.filter((item) => {
-        if (!normalizedQuery) {
-          return true
-        }
-        return (
-          item.id.toLowerCase().startsWith(normalizedQuery) ||
-          item.label.toLowerCase().startsWith(normalizedQuery)
-        )
-      })
-      // 技能清单拿不到时菜单里仍有内置命令，不让一次失败的请求变成未处理的异常
+      // 技能清单读取失败时返回空建议，避免未处理的异常
       const skillItems = await getSlashSuggestions(query, {
         client,
         sessionId: getSessionId(),
         renderMode: environment.renderMode ?? "normal",
       }).catch(() => [])
-      return [...commandItems, ...skillItems]
+      return skillItems
     },
   )
 
@@ -1179,6 +1164,7 @@ export function ChatInput({
   const getEditorState = useEffectEvent(() => ({
     input,
     connectionStatus,
+    topicId: currentSession?.chat_group_id ?? null,
     navigateUp: inputHistory.navigateUp,
     navigateDown: inputHistory.navigateDown,
     isNavigatingHistory: inputHistory.isNavigating,
@@ -1216,31 +1202,7 @@ export function ChatInput({
         suggestion: {
           char: "@",
           pluginKey: fileMentionSuggestionKey,
-          // 知识库和文件两路各自降级：任一路失败不拖垮整个 @ 菜单；知识库还额外
-          // 限了个短超时（withKbSuggestionTimeout），Hub 慢或不可达时不拖着本来
-          // 秒回的文件候选一起等它。超时只是"这次先不等了"，不是"没有知识库"——
-          // 真结果迟到后如果菜单还开在同一个 query 上，靠 pendingKbRefreshRef
-          // （render() 那边挂的）把知识库分组补进去，不然用户输入 @ 之后不再
-          // 打字，菜单就永远空着知识库那组，得关掉重开或改查询词才能看见。
-          items: async ({ query }) => {
-            const kbPromise = getKbSuggestionItems()
-            const topicsPromise = getTopicSuggestions(query)
-            // 文件那路单独起、不等知识库——避免下面「先等知识库超时结论」的
-            // await 把文件候选也拖着一起等（Promise 已经在跑，await 只是稍后
-            // 才去取结果，不影响它何时真正完成）。
-            const filesPromise = getFileSuggestionItems(client, getSessionId(), query).catch(() => [])
-            const kbs = await withKbSuggestionTimeout(kbPromise)
-            // 超时结论一出来就挂迟到监听，不等 filesPromise 也解决——如果文件
-            // 比知识库慢，迟到监听会被文件那个更慢的 await 一并拖住才挂上，
-            // 知识库真结果可能在监听挂上之前就已经到达并被错过。
-            notifyWhenKbSuggestionsArriveLate(kbPromise, kbs, (lateKbs) => {
-              if (pendingKbRefreshRef.current?.query === query) {
-                pendingKbRefreshRef.current.applyLateKbs(lateKbs)
-              }
-            })
-            const files = await filesPromise
-            return [...kbs, ...await topicsPromise, ...files]
-          },
+          items: ({ query }) => referenceCandidates.query(query),
           command: ({ editor: suggestionEditor, props, range }) => {
             const item = props as unknown as MentionSuggestionItem
             suggestionEditor
@@ -1272,7 +1234,7 @@ export function ChatInput({
               }
             }
 
-            const renderMenu = (props: FileCompletionMenuProps) => {
+            const paintMenu = (props: FileCompletionMenuProps) => {
               if (!container || !root) return
               updateSuggestionPosition(container, props.clientRect)
               root.render(
@@ -1285,16 +1247,11 @@ export function ChatInput({
                   onExit={handleExit}
                 />,
               )
-              // 记住这次渲染用的 query 和 items，供 items() 里迟到的知识库结果
-              // 补渲染用；query 变了（用户接着打字）就自然被下一次覆盖，旧的
-              // apply 不会再对得上 items() 里存的 query，不会插错地方。
-              pendingKbRefreshRef.current = {
-                query: props.query,
-                applyLateKbs: (kbs) => {
-                  if (kbs.length === 0) return
-                  renderMenu({ ...props, items: [...kbs, ...props.items] })
-                },
-              }
+            }
+            const renderMenu = (props: FileCompletionMenuProps) => {
+              referenceCandidates.observe(props.items, (snapshot) => {
+                paintMenu({ ...props, items: snapshot.items })
+              })
             }
 
             return {
@@ -1319,7 +1276,7 @@ export function ChatInput({
                 container?.remove()
                 root = null
                 container = null
-                pendingKbRefreshRef.current = null
+                referenceCandidates.cancel()
               },
               onKeyDown: ({ event, view }: SuggestionKeyDownProps) => {
                 if (event.key === "Escape") {
@@ -1481,13 +1438,14 @@ export function ChatInput({
 
           const actionMenuOpen = actionMenuOpenRef.current
           if (shouldHandleHistoryKey(event, actionMenuOpen) && event.key === "ArrowUp" && (state.input.trim().length === 0 || state.isNavigatingHistory)) {
-            const previousEntry = state.navigateUp(state.input)
+            const previousEntry = state.navigateUp(editorRef.current?.getJSON())
             if (!previousEntry) {
               return false
             }
 
             event.preventDefault()
-            replaceEditorText(editorRef.current, previousEntry.text, previousEntry.kbMentions, previousEntry.topicAssetRefs)
+            editorRef.current?.commands.setContent(retainTopicAssetMentions(previousEntry.document, state.topicId))
+            editorRef.current?.commands.focus("end")
             return true
           }
 
@@ -1498,7 +1456,8 @@ export function ChatInput({
             }
 
             event.preventDefault()
-            replaceEditorText(editorRef.current, nextEntry.text, nextEntry.kbMentions, nextEntry.topicAssetRefs)
+            editorRef.current?.commands.setContent(retainTopicAssetMentions(nextEntry.document, state.topicId))
+            editorRef.current?.commands.focus("end")
             return true
           }
 
@@ -1978,7 +1937,7 @@ export function ChatInput({
         composerChannels.consumePendingContexts(activeSessionId)
       }
       if (text.trim()) {
-        inputHistory.addEntry(text, kbMentions, topicAssetRefs)
+        inputHistory.addEntry(json)
       }
     } finally {
       submittingRef.current = false
@@ -2476,8 +2435,6 @@ export function ChatInput({
                       <div className="border-t border-[hsl(var(--border))] px-3 py-2.5">
                         <SkillStatusBarComponent
                           sessionId={activeSessionId}
-                          onResync={onResyncSkills}
-                          isResyncing={isResyncingSkills}
                           onOpenSkills={onOpenSkills}
                           vertical
                           className={skillStatusBarClassName}

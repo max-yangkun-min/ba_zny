@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 import sys
 
 from blade_agent.host.asyncio_windows import configure_windows_subprocess_asyncio
@@ -361,3 +362,31 @@ from tests._helpers.app_runtime import offline_app_runtime as offline_app_runtim
 
 from tests._helpers.model_http import offline_model_http as offline_model_http  # noqa: E402
 from tests._helpers.model_http import offline_model_metadata as offline_model_metadata  # noqa: E402
+
+
+@pytest.fixture
+def sandbox_tag_backing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> Callable[[str], list[tuple[str, list[str]]]]:
+    """Back fake filesystem tag requests locally without changing virtual paths."""
+    from blade_agent.host.tool_host import file_ops
+
+    real_set_file_tags = file_ops.set_file_tags
+
+    def install(display_root: str) -> list[tuple[str, list[str]]]:
+        requests: list[tuple[str, list[str]]] = []
+
+        def set_backed_tags(path: str, tags: list[str]) -> None:
+            relative = Path(path).relative_to(display_root)
+            assert ".." not in relative.parts
+            backing = tmp_path / "tag-backing" / relative
+            backing.parent.mkdir(parents=True, exist_ok=True)
+            backing.touch()
+            requests.append((path, tags))
+            real_set_file_tags(backing, tags)
+
+        monkeypatch.setattr(file_ops, "set_file_tags", set_backed_tags)
+        return requests
+
+    return install

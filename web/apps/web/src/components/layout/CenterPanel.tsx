@@ -15,7 +15,6 @@ import { toast } from "sonner"
 import { useLocation } from "wouter"
 import type { RenderMode } from "@/stores/render-mode-store"
 import { SessionRewindPopover } from "../session/SessionRewindPopover"
-import { useResyncSessionSkills } from "../session/useResyncSessionSkills"
 import { SessionTaskCreateHost } from "./SessionTaskCreateHost"
 import { SessionStatsSlot } from "../chat/SessionStatsSlot"
 
@@ -61,7 +60,6 @@ export function CenterPanel({
     (s) => s.activeCompaction != null || s.compactionPending,
   )
   const isStreaming = useSessionState(activeSessionId, (s) => s.isStreaming)
-  const { isResyncing, resync } = useResyncSessionSkills(activeSessionId)
   const [, navigate] = useLocation()
 
   // 历史回溯入口：对话页和软件工厂都是走这条路径拿到入口的。
@@ -145,8 +143,6 @@ export function CenterPanel({
         }
         classNames={chatClassNames}
         components={emptyState ? { EmptyState: () => <>{emptyState}</> } : undefined}
-        onResyncSkills={() => void resync()}
-        isResyncingSkills={isResyncing}
         onOpenSkills={() => navigate("/skills")}
         canShareSession={
           publicSharingEnabled
@@ -155,10 +151,6 @@ export function CenterPanel({
         }
         canCreateBoardTask
         onCommand={(commandId) => {
-          if (commandId === "resync") {
-            void resync()
-            return
-          }
           if (commandId === "compact") {
             if (activeCompaction || isStreaming) {
               toast.info(activeCompaction ? "对话正在整理中" : "对话中，稍后再整理")

@@ -90,7 +90,6 @@ describe("home session auto title", () => {
         attachments: [],
         isPlanningMode: false,
         isAppDevMode: false,
-        selectedScenario: null,
         model: null,
         thinkingEnabled: undefined,
         reasoningLevel: undefined,

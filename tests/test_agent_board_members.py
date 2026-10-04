@@ -23,7 +23,7 @@ def _make_client(tmp_path: Path) -> TestClient:
     skills = tmp_path / "skills"
     workspace.mkdir(exist_ok=True)
     skills.mkdir(exist_ok=True)
-    app = create_app(workspace=workspace, skills_path=skills)
+    app = create_app(workspace=workspace)
     return TestClient(app)
 
 
@@ -420,7 +420,7 @@ def test_create_project_from_session_keeps_pending_members_when_create_fails(
     workspace.mkdir(exist_ok=True)
     skills.mkdir(exist_ok=True)
     client = TestClient(
-        create_app(workspace=workspace, skills_path=skills),
+        create_app(workspace=workspace),
         raise_server_exceptions=False,
     )
     for uid in ("alice", "bob"):

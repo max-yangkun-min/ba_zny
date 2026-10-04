@@ -41,7 +41,7 @@ def _make_client(tmp_path: Path) -> TestClient:
     skills = tmp_path / "skills"
     workspace.mkdir(exist_ok=True)
     skills.mkdir(exist_ok=True)
-    app = create_app(workspace=workspace, skills_path=skills)
+    app = create_app(workspace=workspace)
     return TestClient(app)
 
 

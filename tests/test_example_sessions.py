@@ -44,7 +44,7 @@ def _make_client(tmp_path: Path) -> TestClient:
     for key in skill_env_keys:
         os.environ.pop(key, None)
     try:
-        app = create_app(workspace=workspace, skills_path=skills)
+        app = create_app(workspace=workspace)
     finally:
         for key, value in old_env.items():
             if value is None:

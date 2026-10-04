@@ -629,6 +629,12 @@ func sessionListUsesSearch(r *http.Request) bool {
 	return present && strings.TrimSpace(value) != ""
 }
 
+// isInternalPath covers whole segments, not similarly named public paths.
+func isInternalPath(path string) bool {
+	return path == "/api/internal" || strings.HasPrefix(path, "/api/internal/") ||
+		path == "/internal" || strings.HasPrefix(path, "/internal/")
+}
+
 func router(fallback *httputil.ReverseProxy) http.Handler {
 	return routerWithRoutes(routes, fallback)
 }
@@ -672,10 +678,10 @@ func routerWithOwner(table []route, fallback *httputil.ReverseProxy, publicShari
 			_ = json.NewEncoder(w).Encode(notFound{Error: "route not found"})
 			return
 		}
-		// /api/internal/* is an in-process authentication/delegation boundary.
+		// Internal bridges are private to the container network.
 		// nginx hides it from external clients, but the development gateway can
 		// be reached directly; never let its Python fallback expose that route.
-		if r.URL.Path == "/api/internal" || strings.HasPrefix(r.URL.Path, "/api/internal/") {
+		if isInternalPath(r.URL.Path) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(notFound{Error: "route not found"})

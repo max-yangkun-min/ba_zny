@@ -87,7 +87,7 @@ async def test_real_exec_recovers_after_container_is_stopped_outside_provider(
         root=workspace,
         image="blade-sandbox:default",
         session_id=session_id,
-        skills_root=skills_root,
+
     )
 
     try:
@@ -131,7 +131,7 @@ async def test_real_runtime_file_tools_share_container_filesystem_and_root_home(
         root=workspace,
         image="blade-sandbox:default",
         session_id=session_id,
-        skills_root=skills_root,
+
     )
     runtime = LocalExecutionRuntime(workspace, provider=provider)
     container_workspace = provider.CONTAINER_SESSION_DIR
@@ -297,7 +297,7 @@ async def test_real_full_lifecycle_with_multiple_sandbox_types(tmp_path: Path) -
         root=workspace,
         image="blade-sandbox:default",
         session_id=session_id,
-        skills_root=skills_root,
+
     )
 
     try:
@@ -352,7 +352,7 @@ async def test_real_foreground_cancel_stops_container_process_group(
         root=workspace,
         image="blade-sandbox:default",
         session_id=session_id,
-        skills_root=skills_root,
+
     )
 
     async def consume() -> None:
@@ -407,7 +407,7 @@ async def test_real_workspace_bind_mount_preserves_existing_files_and_allows_upd
         root=workspace,
         image="blade-sandbox:default",
         session_id=session_id,
-        skills_root=skills_root,
+
     )
 
     try:
@@ -452,7 +452,7 @@ async def test_real_pyproject_install_uses_requested_sandbox_type_only(tmp_path:
         root=workspace,
         image="blade-sandbox:default",
         session_id=session_id,
-        skills_root=skills_root,
+
     )
 
     try:
@@ -504,7 +504,7 @@ async def test_real_deps_cache_key_isolation_for_same_container(tmp_path: Path) 
         root=workspace,
         image="blade-sandbox:default",
         session_id=session_id,
-        skills_root=skills_root,
+
     )
     container_workspace = provider.CONTAINER_SESSION_DIR
 
@@ -616,7 +616,7 @@ def test_server_startup_reaps_expired_orphans(tmp_path: Path, monkeypatch: pytes
 
         monkeypatch.setenv("SANDBOX_IMAGE", "blade-sandbox:default")
 
-        with TestClient(create_app(workspace=workspace, skills_path=skills_root)):
+        with TestClient(create_app(workspace=workspace)):
             pass
 
         assert _session_containers(client, session_id) == []
@@ -665,10 +665,10 @@ async def test_real_full_chain_run_skill_tool_uses_python_data_container(tmp_pat
         root=workspace,
         image="blade-sandbox:default",
         session_id=session_id,
-        skills_root=skills_root,
+
     )
     runtime = LocalExecutionRuntime(workspace, provider=provider)
-    registry = SkillRegistry(skills_root, registry_url="")
+    registry = SkillRegistry(registry_url="")
     kernel = SkillKernel(
         registry,
         runtime,
@@ -724,10 +724,10 @@ async def test_real_full_chain_run_skill_tool_installs_requirements_txt(tmp_path
         root=workspace,
         image="blade-sandbox:default",
         session_id=session_id,
-        skills_root=skills_root,
+
     )
     runtime = LocalExecutionRuntime(workspace, provider=provider)
-    registry = SkillRegistry(skills_root, registry_url="")
+    registry = SkillRegistry(registry_url="")
     kernel = SkillKernel(
         registry,
         runtime,
@@ -792,10 +792,10 @@ async def test_real_session_dir_injected_as_container_workspace(tmp_path: Path) 
         root=workspace,
         image="blade-sandbox:default",
         session_id=session_id,
-        skills_root=skills_root,
+
     )
     runtime = LocalExecutionRuntime(workspace, provider=provider)
-    registry = SkillRegistry(skills_root, registry_url="")
+    registry = SkillRegistry(registry_url="")
     kernel = SkillKernel(
         registry,
         runtime,
@@ -827,7 +827,7 @@ async def test_real_engine_delete_session_async_removes_containers(tmp_path: Pat
     workspace.mkdir()
 
     engine = Engine(
-        skills_path,
+
         workspace,
         EngineConfig(
             model="test-model",

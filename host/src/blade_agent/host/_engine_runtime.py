@@ -332,7 +332,6 @@ class EngineRuntimeMixin:
             provider_root,
             daemon_token_resolver=self._runner_daemon_token_resolver,
             history_paths_for_user=self._user_session_history_paths,
-            skills_root=self._sandbox_skills_root,
             builtin_skills_source_root=self._sandbox_builtin_skills_root,
             image=image or self._config.sandbox_image,
             session_id=_PLATFORM_SESSION_ID,
@@ -695,7 +694,6 @@ class EngineRuntimeMixin:
             bg_logs_dir=self._session_manager.bg_logs_dir(session_id)
             if session_id
             else None,
-            skills_root=self._sandbox_skills_root,
             builtin_skills_source_root=self._sandbox_builtin_skills_root,
             image=self._config.sandbox_image,
             event_handler=self._event_handler,
@@ -755,7 +753,6 @@ class EngineRuntimeMixin:
             Path(root),
             daemon_token_resolver=self._runner_daemon_token_resolver,
             history_paths_for_user=self._user_session_history_paths,
-            skills_root=self._sandbox_skills_root,
             builtin_skills_source_root=self._sandbox_builtin_skills_root,
             image=self._config.sandbox_image,
             event_handler=self._event_handler,

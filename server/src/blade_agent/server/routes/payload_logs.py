@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
 from blade_agent.host.sessions import PayloadLogStore
+from blade_agent.host.sessions.access import is_session_owner
 
 from ..deps import get_current_user_id, get_engine, get_payload_log_store
 
@@ -30,9 +31,7 @@ class AnnotationUpdate(BaseModel):
 
 def _check_session_owner(session_id: str, user_id: str) -> None:
     owner = get_engine()._resolve_session_user_id(session_id)
-    if owner is None:
-        raise HTTPException(status_code=404, detail="Session not found")
-    if owner != user_id:
+    if owner is None or not is_session_owner(owner, user_id):
         raise HTTPException(status_code=404, detail="Session not found")
 
 

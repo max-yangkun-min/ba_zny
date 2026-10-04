@@ -1,0 +1,134 @@
+{
+  "version": 1,
+  "viewer": "viewer",
+  "cases": [
+    {
+      "name": "owner",
+      "exists": true,
+      "owner": "viewer",
+      "shared": false,
+      "member": false,
+      "project_owner": false,
+      "expected": {
+        "detail_python": true,
+        "detail_go": true,
+        "extra": true,
+        "write": true,
+        "listing": true,
+        "payload": true
+      }
+    },
+    {
+      "name": "member",
+      "exists": true,
+      "owner": "other",
+      "shared": false,
+      "member": true,
+      "project_owner": false,
+      "expected": {
+        "detail_python": true,
+        "detail_go": true,
+        "extra": false,
+        "write": false,
+        "listing": false,
+        "payload": false
+      }
+    },
+    {
+      "name": "shared",
+      "exists": true,
+      "owner": "other",
+      "shared": true,
+      "member": false,
+      "project_owner": false,
+      "expected": {
+        "detail_python": true,
+        "detail_go": true,
+        "extra": true,
+        "write": false,
+        "listing": false,
+        "payload": false
+      }
+    },
+    {
+      "name": "outsider",
+      "exists": true,
+      "owner": "other",
+      "shared": false,
+      "member": false,
+      "project_owner": false,
+      "expected": {
+        "detail_python": false,
+        "detail_go": false,
+        "extra": false,
+        "write": false,
+        "listing": false,
+        "payload": false
+      }
+    },
+    {
+      "name": "revoked_member",
+      "exists": true,
+      "owner": "other",
+      "shared": false,
+      "member": false,
+      "project_owner": false,
+      "expected": {
+        "detail_python": false,
+        "detail_go": false,
+        "extra": false,
+        "write": false,
+        "listing": false,
+        "payload": false
+      }
+    },
+    {
+      "name": "unknown_owner",
+      "exists": true,
+      "owner": null,
+      "shared": false,
+      "member": false,
+      "project_owner": false,
+      "expected": {
+        "detail_python": false,
+        "detail_go": false,
+        "extra": false,
+        "write": false,
+        "listing": false,
+        "payload": false
+      }
+    },
+    {
+      "name": "deleted",
+      "exists": false,
+      "owner": "viewer",
+      "shared": true,
+      "member": true,
+      "project_owner": true,
+      "expected": {
+        "detail_python": false,
+        "detail_go": false,
+        "extra": false,
+        "write": false,
+        "listing": false,
+        "payload": false
+      }
+    },
+    {
+      "name": "project_owner_without_backfill",
+      "exists": true,
+      "owner": "other",
+      "shared": false,
+      "member": false,
+      "project_owner": true,
+      "expected": {
+        "detail_python": false,
+        "detail_go": true,
+        "extra": false,
+        "write": false,
+        "listing": false,
+        "payload": false
+      }
+    }
+  ]
+}

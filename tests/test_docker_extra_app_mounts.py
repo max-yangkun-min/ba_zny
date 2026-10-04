@@ -227,7 +227,7 @@ async def test_extra_app_mounts_allows_host_path_nested_under_another_readonly_m
         image="blade-sandbox:default",
         session_id="session-extra-mounts",
         config=SandboxConfig(image="blade-sandbox:default"),
-        skills_root=skills_root,
+
         extra_app_mounts=[(str(nested_app), "/opt/apps/some-app")],
     )
     fake_client = _FakeClient()
@@ -251,7 +251,7 @@ async def test_extra_app_mounts_rejects_container_path_colliding_with_skills_mou
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """同一个坑的另一个方向：extra_app_mount 配置的容器内路径跟既有挂载
-    （这里用 SKILLS_MOUNT_PATH 举例）撞了——两个不同的宿主源路径被配成绑到
+    （这里用 DAEMON_MOUNT_PATH 举例）撞了——两个不同的宿主源路径被配成绑到
     同一个容器内目的地，同样应该在建容器阶段拒绝。"""
     app_dir = tmp_path / "some-gui-app"
     app_dir.mkdir()
@@ -265,9 +265,9 @@ async def test_extra_app_mounts_rejects_container_path_colliding_with_skills_mou
         image="blade-sandbox:default",
         session_id="session-extra-mounts",
         config=SandboxConfig(image="blade-sandbox:default"),
-        skills_root=skills_root,
-        # 故意把容器内路径配成 SKILLS_MOUNT_PATH，制造目的地路径冲突。
-        extra_app_mounts=[(str(app_dir), docker_module.SKILLS_MOUNT_PATH)],
+
+        # 故意把容器内路径配成 DAEMON_MOUNT_PATH，制造目的地路径冲突。
+        extra_app_mounts=[(str(app_dir), docker_module.DAEMON_MOUNT_PATH)],
     )
     fake_client = _FakeClient()
     provider._docker_client = fake_client

@@ -1,35 +1,34 @@
-import { normalizeTopicAssetRefs, type TopicAssetRef } from "@blade-hq/agent-client"
 import { useCallback, useEffect, useMemo, useState } from "react"
-import type { KbMentionRef } from "./lib/composer-content"
+import type { BladeClient } from "@blade-hq/agent-client"
+import { onInputCachesReset } from "../chat/runtime/input-cache-reset"
+import { getInputHistoryGeneration } from "../chat/runtime/input-history-storage"
+import { serializeEditorContent, type EditorJSON } from "./lib/composer-content"
+
+import { copyEditorDocument } from "./lib/input-history-document"
 
 const MAX_HISTORY_ENTRIES = 50
+const HISTORY_VERSION = 2 as const
 
-/** 一条历史记录：文字 + 这条消息里 @ 过的知识库（召回时用来复原真的 kbMention
- * 节点，不然画面上还是 "@库名" 但已经是纯文本，kb_search 拿不到 kbIds）。 */
+/** The editor document is authoritative; display text never grants mention identity. */
 export interface InputHistoryEntry {
-  text: string
-  kbMentions: KbMentionRef[]
-  topicAssetRefs?: TopicAssetRef[]
+  version: 2
+  document: EditorJSON
 }
 
 function getStorageKey(sessionId: string | null) {
   return sessionId ? `input-history:${sessionId}` : null
 }
 
-function isKbMentionRef(value: unknown): value is KbMentionRef {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as { kbId?: unknown }).kbId === "number" &&
-    typeof (value as { name?: unknown }).name === "string"
-  )
+function copyEntry(value: unknown): InputHistoryEntry | null {
+  if (!value || typeof value !== "object") return null
+  const entry = value as InputHistoryEntry
+  if (entry.version !== HISTORY_VERSION) return null
+  const document = copyEditorDocument(entry.document)
+  return document ? { version: HISTORY_VERSION, document } : null
 }
 
-function isHistoryEntry(value: unknown): value is InputHistoryEntry {
-  if (typeof value !== "object" || value === null) return false
-  const candidate = value as { text?: unknown; kbMentions?: unknown }
-  if (typeof candidate.text !== "string") return false
-  return candidate.kbMentions === undefined || (Array.isArray(candidate.kbMentions) && candidate.kbMentions.every(isKbMentionRef))
+function emptyEntry(): InputHistoryEntry {
+  return { version: HISTORY_VERSION, document: { type: "doc", content: [{ type: "paragraph", content: [] }] } }
 }
 
 function readEntries(storageKey: string | null): InputHistoryEntry[] {
@@ -48,32 +47,43 @@ function readEntries(storageKey: string | null): InputHistoryEntry[] {
       return []
     }
 
-    // 旧格式（纯字符串数组）没有 kbMentions，这里直接过滤掉而不是硬凑一个空数组
-    // 兼容——sessionStorage 只活在这一个标签页，丢掉几条历史比继续装作能用更安全。
-    return parsed
-      .filter(isHistoryEntry)
-      .map((entry) => ({ text: entry.text, kbMentions: entry.kbMentions ?? [], topicAssetRefs: normalizeTopicAssetRefs(entry.topicAssetRefs) }))
-      .slice(0, MAX_HISTORY_ENTRIES)
+    // Session-local old formats deliberately expire rather than guessing identity from names.
+    return parsed.flatMap((value) => {
+      const entry = copyEntry(value)
+      return entry ? [entry] : []
+    }).slice(0, MAX_HISTORY_ENTRIES)
   } catch {
     return []
   }
 }
 
-export function useInputHistory(sessionId: string | null) {
+export function useInputHistory(sessionId: string | null, client?: BladeClient) {
+  const [generation, setGeneration] = useState(getInputHistoryGeneration)
   const storageKey = useMemo(() => getStorageKey(sessionId), [sessionId])
   const [entries, setEntries] = useState<InputHistoryEntry[]>([])
   const [cursor, setCursor] = useState<number | null>(null)
-  const [draft, setDraft] = useState("")
+  const [draft, setDraft] = useState<InputHistoryEntry>(emptyEntry)
 
   useEffect(() => {
+    setGeneration(getInputHistoryGeneration())
     setEntries(readEntries(storageKey))
     setCursor(null)
-    setDraft("")
-  }, [storageKey])
+    setDraft(emptyEntry())
+  }, [storageKey, client])
+
+  useEffect(() => {
+    if (!client) return
+    return onInputCachesReset(client, () => {
+      setGeneration(getInputHistoryGeneration())
+      setEntries([])
+      setCursor(null)
+      setDraft(emptyEntry())
+    })
+  }, [client])
 
   const persistEntries = useCallback(
     (nextEntries: InputHistoryEntry[]) => {
-      if (typeof window === "undefined" || !storageKey) {
+      if (generation !== getInputHistoryGeneration() || typeof window === "undefined" || !storageKey) {
         return
       }
 
@@ -83,60 +93,61 @@ export function useInputHistory(sessionId: string | null) {
         // 忽略 sessionStorage 写入失败，避免打断输入流程
       }
     },
-    [storageKey],
+    [storageKey, generation],
   )
 
   const addEntry = useCallback(
-    (value: string, kbMentions: KbMentionRef[] = [], topicAssetRefs: TopicAssetRef[] = []) => {
-      if (!value.trim()) {
-        return
-      }
+    (value: unknown) => {
+      if (generation !== getInputHistoryGeneration()) return
+      const document = copyEditorDocument(value)
+      if (!document || !serializeEditorContent(document).trim()) return
 
       setEntries((prev) => {
-        const nextEntries = [{ text: value, kbMentions, topicAssetRefs }, ...prev].slice(0, MAX_HISTORY_ENTRIES)
+        if (generation !== getInputHistoryGeneration()) return prev
+        const nextEntries = [{ version: HISTORY_VERSION, document }, ...prev].slice(0, MAX_HISTORY_ENTRIES)
         persistEntries(nextEntries)
         return nextEntries
       })
       setCursor(null)
-      setDraft("")
+      setDraft(emptyEntry())
     },
-    [persistEntries],
+    [persistEntries, generation],
   )
 
   const navigateUp = useCallback(
-    (currentDraft = "") => {
-      if (entries.length === 0) {
+    (currentDraft: EditorJSON = emptyEntry().document) => {
+      if (generation !== getInputHistoryGeneration() || entries.length === 0) {
         return null
       }
 
       if (cursor == null) {
-        setDraft(currentDraft)
+        setDraft(copyEntry({ version: HISTORY_VERSION, document: currentDraft }) ?? emptyEntry())
       }
 
       const nextCursor = cursor == null ? 0 : Math.min(cursor + 1, entries.length - 1)
       setCursor(nextCursor)
-      return entries[nextCursor] ?? null
+      return copyEntry(entries[nextCursor])
     },
-    [cursor, entries],
+    [cursor, entries, generation],
   )
 
   const navigateDown = useCallback((): InputHistoryEntry | null => {
-    if (cursor == null) {
+    if (generation !== getInputHistoryGeneration() || cursor == null) {
       return null
     }
 
     if (cursor <= 0) {
       setCursor(null)
-      return { text: draft, kbMentions: [] }
+      return copyEntry(draft)!
     }
 
     const nextCursor = cursor - 1
     setCursor(nextCursor)
-    return entries[nextCursor] ?? { text: draft, kbMentions: [] }
-  }, [cursor, draft, entries])
+    return copyEntry(entries[nextCursor]) ?? copyEntry(draft)!
+  }, [cursor, draft, entries, generation])
 
   const currentEntry: InputHistoryEntry =
-    cursor == null ? { text: draft, kbMentions: [] } : (entries[cursor] ?? { text: draft, kbMentions: [] })
+    cursor == null ? copyEntry(draft)! : (copyEntry(entries[cursor]) ?? copyEntry(draft)!)
 
   return {
     addEntry,

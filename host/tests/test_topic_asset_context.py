@@ -491,7 +491,7 @@ async def test_topic_query_context_survives_python_loop_removal(topic, tmp_path)
 
     manager, _ = topic
     engine = Engine(
-        [tmp_path / "skills"],
+
         manager.workspace,
         EngineConfig(model="test-model", api_key="unused"),
         llm_client=_QueuedLLM([]),

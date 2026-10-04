@@ -23,7 +23,7 @@ def _client(tmp_path: Path) -> TestClient:
     return TestClient(
         create_app(
             workspace=workspace,
-            skills_path=skills,
+
             memory_client=FakeMem0Client(),
         )
     )

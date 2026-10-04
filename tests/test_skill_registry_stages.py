@@ -218,8 +218,8 @@ def test_skill_registry_populates_stages_and_modes(tmp_path: Path) -> None:
         ).strip(),
         with_scripts=True,
     )
-    registry = SkillRegistry(skill_root, registry_url="")
-    meta = registry.get("demo/skill")
+    registry = SkillRegistry(registry_url="")
+    meta = registry.get_session_skills(skill_root)[0]
     assert meta is not None
     assert len(meta.stages) == 1
     assert meta.stages[0].steps == (StepSpec(n=1, label="step one"),)
@@ -246,8 +246,8 @@ def test_skill_registry_stage_n_sanity_warn(tmp_path: Path, caplog) -> None:
         ).strip(),
         with_scripts=True,
     )
-    with caplog.at_level(logging.WARNING, logger="blade_agent.host.skills.registry"):
-        SkillRegistry(skill_root, registry_url="")
+    with caplog.at_level(logging.WARNING, logger="blade_agent.host.skills.frontmatter"):
+        SkillRegistry(registry_url="").get_session_skills(skill_root)
     assert any(
         "99" in record.message or "[99]" in record.message
         for record in caplog.records
@@ -260,8 +260,8 @@ def test_skill_registry_without_frontmatter_fields(tmp_path: Path) -> None:
         skill_root / make_skill_disk_path("demo", "skill"),
         "name: demo/skill\ndescription: 无新字段",
     )
-    registry = SkillRegistry(skill_root, registry_url="")
-    meta = registry.get("demo/skill")
+    registry = SkillRegistry(registry_url="")
+    meta = registry.get_session_skills(skill_root)[0]
     assert meta is not None
     assert meta.stages == ()
     assert meta.parallel_modes == ()

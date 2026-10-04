@@ -447,21 +447,3 @@ async def install_skill(
     engine: Engine = Depends(get_engine),
 ):
     return await _upload_session_skill(session_id, body, user_id, engine)
-
-
-@session_skills_router.post("/{session_id}/skills:resync")
-async def resync_skills(
-    session_id: str,
-    user_id: str = Depends(get_current_user_id),
-    engine: Engine = Depends(get_engine),
-):
-    session = engine.get_session(session_id)
-    if session is None:
-        raise HTTPException(404, "Session not found")
-    if session.user_id != user_id:
-        raise HTTPException(403, "Access denied")
-
-    result = await asyncio.to_thread(engine.resync_session_skills, session_id)
-    if not getattr(engine, "_skill_source_paths", ()):
-        return {"detail": "no skill source configured", **result}
-    return result

@@ -202,7 +202,7 @@ def make_context_engine(root: Path, manager: Any, *, prompt_builder: Any = None)
 
     runtime_root = root / "query-runtime"
     engine = Engine(
-        root / "skills", manager.workspace, EngineConfig(model="test-model", model_auth_mode="fixed_key", api_key="fixture-key", base_url=""),
+         manager.workspace, EngineConfig(model="test-model", model_auth_mode="fixed_key", api_key="fixture-key", base_url=""),
         session_manager=manager, llm_client=_QueuedLLM([]),
         execution_runtime=LocalExecutionRuntime(runtime_root, provider=fake_runtime_provider(runtime_root)),
     )

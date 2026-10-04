@@ -1553,27 +1553,26 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       assertControlAllowed(tabId);
       startBotTaskPolling(sessionId, client, preSend);
       sendResponse({ success: true, sessionId });
-    } else if (msg.type === "sidepanel:sendMessage" || msg.type === "sidepanel:command") {
+    } else if (msg.type === "sidepanel:command") {
       await scopeChanges;
       const context = await getCurrentGroupAssistantContext(msg.tabId, msg.windowId);
-      const sessionId = msg.type === "sidepanel:command" ? msg.payload?.session_id : msg.sessionId;
+      const sessionId = msg.payload?.session_id;
       if (!context?.sessionId || context.sessionId !== sessionId) throw new Error("当前页面已不属于此任务");
       const tabId = context.activeTabId;
       const ack = await runWithControl(tabId, async () => {
-        if (msg.type === "sidepanel:sendMessage") {
-          const client = await getBotBaClient();
-          assertControlAllowed(tabId);
-          return client.chat.send(sessionId, msg.message, {
-            model: msg.model, browserSafetyContext: buildBrowserRuntimeContext(sessionId),
-          });
-        }
         const allowed = ["chat:send", "chat:append", "chat:queue:update", "chat:queue:reorder", "chat:queue:cancel", "chat:queue:deliver", "chat:queue:resume"];
         if (!allowed.includes(msg.event)) throw new Error("不支持的聊天操作");
         const client = await getBotBaClient();
         const auth = await refreshAuth(false);
         const config = auth ? { auth } : await getConfig();
         assertControlAllowed(tabId);
-        return sendSocketCommand(client.baseUrl, config.auth?.accessToken, msg.event, msg.payload);
+        const payload = msg.event === "chat:send"
+          ? { ...msg.payload, app_context: {
+              browser_extension: { runtime_context: buildBrowserRuntimeContext(sessionId) },
+              application: msg.payload.app_context ?? null,
+            } }
+          : msg.payload;
+        return sendSocketCommand(client.baseUrl, config.auth?.accessToken, msg.event, payload);
       });
       sendResponse({ success: true, ack });
     } else if (msg.type === "sidepanel:bindCurrentTab") {

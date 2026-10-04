@@ -1,5 +1,4 @@
 import type { ConnectionStatus } from "@blade-hq/agent-client/internal"
-import { RefreshCw } from "lucide-react"
 import { type ReactNode, useMemo } from "react"
 import { skillDisplayName } from "../chat/lib/skill-name"
 import { useChatRenderMode } from "../chat/runtime/environment"
@@ -94,16 +93,12 @@ function HoverPanel({
 
 export function SkillStatusBar({
   sessionId,
-  onResync,
-  isResyncing = false,
   vertical = false,
   className,
   innerClassName,
   onOpenSkills,
 }: {
   sessionId: string
-  onResync?: () => void
-  isResyncing?: boolean
   vertical?: boolean
   className?: string
   innerClassName?: string
@@ -111,7 +106,7 @@ export function SkillStatusBar({
    * 打开技能页。「已安装 N 个技能」是一条可点的导航，不是状态。
    *
    * 只有「已安装」可点：「已加载 N 个技能」是本次会话实际生效的技能，它的
-   * 详情与同步是另一件事，两者不能因为长得像就合成同一个动作。
+   * 详情是另一件事，两者不能因为长得像就合成同一个动作。
    */
   onOpenSkills?: () => void
 }) {
@@ -249,17 +244,6 @@ export function SkillStatusBar({
               {item.key === "loaded" ? (
                 <div className="group/skill relative flex items-center gap-1.5">
                   <span className="font-mono">{item.text}</span>
-                  {onResync ? (
-                    <button
-                      type="button"
-                      onClick={onResync}
-                      disabled={isResyncing}
-                      aria-label="同步技能"
-                      className="inline-flex h-5 w-5 items-center justify-center rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--background))] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      <RefreshCw size={12} className={isResyncing ? "animate-spin" : ""} />
-                    </button>
-                  ) : null}
                   {(loadedReady && sessionSkills.length > 0) ? (
                     <HoverPanel title="已加载技能">
                       {sessionSkills.length > 0 ? <div className="max-h-40 overflow-y-auto">

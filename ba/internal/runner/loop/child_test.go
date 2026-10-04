@@ -33,8 +33,8 @@ func (s hookChildServer) GetHookConfigs(context.Context, serverapi.Lookup) ([]js
 	return []json.RawMessage{json.RawMessage(`{"hooks":{"PreToolUse":[{"matcher":"^builtin:Read$","hooks":[{"command":"pre"}]}],"PostToolUse":[{"matcher":"^builtin:Read$","hooks":[{"command":"post"}]}]}}`)}, nil
 }
 
-func (s hookChildServer) GetChildSpec(context.Context, serverapi.Lookup, string, string, string) (serverapi.ChildSpec, error) {
-	return serverapi.ChildSpec{SystemPrompt: "child prompt", ToolNames: map[string]string{"Read": "builtin:Read"}}, nil
+func (s hookChildServer) GetChildSpec(_ context.Context, _ serverapi.Lookup, loopName, _, _ string) (serverapi.ChildSpec, error) {
+	return serverapi.ChildSpec{ContextLoopName: loopName, ContextAtoms: []serverapi.Atom{}, SystemPrompt: "child prompt", ToolNames: map[string]string{"Read": "builtin:Read"}}, nil
 }
 
 type hookedChildTool struct {
@@ -370,11 +370,11 @@ func TestParentHistorySummaryHidesReadContents(t *testing.T) {
 	}
 }
 
-func (s childServer) GetChildSpec(_ context.Context, _ serverapi.Lookup, _, _, _ string) (serverapi.ChildSpec, error) {
+func (s childServer) GetChildSpec(_ context.Context, _ serverapi.Lookup, loopName, _, _ string) (serverapi.ChildSpec, error) {
 	return serverapi.ChildSpec{SystemPrompt: "child prompt", ToolNames: map[string]string{"AskUserQuestion": "builtin:AskUserQuestion"},
 		Tools:           []json.RawMessage{json.RawMessage(`{"type":"function","function":{"name":"AskUserQuestion"}}`)},
-		ContextMessages: []json.RawMessage{json.RawMessage(`{"role":"system","content":"child context"}`)},
-		ContextRecords:  []json.RawMessage{json.RawMessage(`{"kind":"context","loop_name":"agent:one","source":{"kind":"test","key":"one"},"message":{"role":"system","content":"child context"},"data":{"order":1}}`)}}, nil
+		ContextLoopName: loopName,
+		ContextAtoms:    []serverapi.Atom{{Name: "child-context", Order: 1, Status: "present", Value: &serverapi.ContextValue{Source: map[string]any{"kind": "test", "key": "one", "form": "snapshot"}, Content: "child context"}}}}, nil
 }
 
 type childModel struct {

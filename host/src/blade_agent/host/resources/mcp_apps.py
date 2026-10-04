@@ -101,10 +101,11 @@ class MCPAppResources:
         self._state_dir = state_dir
         self._mutate_state = mutate_state
 
-    def _source(self, session_id: str, command: str, receipt: dict[str, Any]):
-        # The runtime owns the platform-specific invocation syntax and mapping.
+    def _legacy_cli_source(self, session_id: str, command: str, receipt: dict[str, Any]):
+        # Compatibility only: the plugin CLI runtime owns its direct-entry mapping.
+        # Native session MCP tools never use command text for presentation.
         # Neither a URI nor an arbitrary command's JSON output selects a server.
-        return self._mcp.source_for_command(session_id, command, receipt["toolName"])
+        return self._mcp.legacy_cli_source_for_command(session_id, command, receipt["toolName"])
 
     def _save(self, session_id: str, card: dict[str, Any]) -> None:
         def write():
@@ -155,7 +156,7 @@ class MCPAppResources:
         result.pop("mcp2cliCall")
         payload["output"] = json.dumps(result, ensure_ascii=False)
         try:
-            source = self._source(context.session_id, command, receipt)
+            source = self._legacy_cli_source(context.session_id, command, receipt)
         except PluginMCPUnsupportedRuntimeError:
             # Daemon sessions must not read plugin resources at all; degrade any
             # ui:// claim instead of guessing a server. Zero daemon RPC happened.

@@ -18,7 +18,6 @@ from blade_agent.core.protocols.execution import EnvResolver
 
 from ._engine_helpers import (
     read_builtin_solution_generation,
-    read_session_skill_sources_manifest,
     read_session_solution_managed_skills,
     write_session_skill_sources_manifest,
 )
@@ -656,7 +655,6 @@ class EngineSessionStateMixin:
         previous_managed: set[str] | None = None,
     ) -> None:
         """Bring one built-in Solution Skill tree to the current BA version."""
-        synced_from_sources = sorted(read_session_skill_sources_manifest(target_root))
         managed_paths = list(
             session_solution_managed_skill_paths(solution, biz_role_id)
         )
@@ -679,7 +677,6 @@ class EngineSessionStateMixin:
         )
         write_session_skill_sources_manifest(
             target_root,
-            synced_from_sources,
             solution_managed_skills=managed_paths,
             builtin_solution_generation=builtin_solution_skill_generation(
                 solution, biz_role_id

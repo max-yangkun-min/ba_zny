@@ -22,7 +22,7 @@ def _make_app(tmp_path: Path, monkeypatch) -> TestClient:
     skills = tmp_path / "skills"
     workspace.mkdir(exist_ok=True)
     skills.mkdir(exist_ok=True)
-    app = create_app(workspace=workspace, skills_path=skills)
+    app = create_app(workspace=workspace)
     return TestClient(app)
 
 
@@ -386,7 +386,7 @@ def test_create_app_initializes_host_engine(tmp_path: Path, monkeypatch) -> None
     workspace.mkdir(exist_ok=True)
     skills.mkdir(exist_ok=True)
 
-    app = create_app(workspace=workspace, skills_path=skills)
+    app = create_app(workspace=workspace)
 
     assert app is not None
 
@@ -395,12 +395,11 @@ def test_create_app_resolves_default_paths_from_repo_root(monkeypatch) -> None:
     captured: dict[str, object] = {}
     init_deps = app_module.init_deps
 
-    def capture_init_deps(workspace, skill_config, **kwargs) -> None:
-        captured.update({"workspace": workspace, "skill_config": skill_config})
-        init_deps(workspace, skill_config, **kwargs)
+    def capture_init_deps(workspace, **kwargs) -> None:
+        captured.update({"workspace": workspace})
+        init_deps(workspace, **kwargs)
 
     repo_root = Path(__file__).resolve().parents[1]
-    (repo_root / "agent_env" / "skills").mkdir(parents=True, exist_ok=True)
     (repo_root / "workspace").mkdir(parents=True, exist_ok=True)
 
     monkeypatch.chdir(repo_root / "web")
@@ -419,4 +418,3 @@ def test_create_app_resolves_default_paths_from_repo_root(monkeypatch) -> None:
 
     assert app is not None
     assert captured["workspace"] == repo_root / "workspace"
-    assert captured["skill_config"].source_paths == (repo_root / "agent_env" / "skills",)

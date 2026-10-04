@@ -135,8 +135,8 @@ type ChildSpec struct {
 	SystemPrompt    string            `json:"system_prompt"`
 	Tools           []json.RawMessage `json:"tools"`
 	ToolNames       map[string]string `json:"tool_names"`
-	ContextMessages []json.RawMessage `json:"context_messages"`
-	ContextRecords  []json.RawMessage `json:"context_records"`
+	ContextLoopName string            `json:"context_loop_name"`
+	ContextAtoms    []Atom            `json:"context_atoms"`
 }
 
 type WorkflowRun struct {

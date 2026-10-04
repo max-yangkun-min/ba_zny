@@ -201,7 +201,7 @@ def test_claim_due_skips_disabled_future_and_expired(store: ScheduledTaskStore) 
     assert store.list_due(current) == []
 
 
-def test_run_status_flow_and_interrupted_cleanup(store: ScheduledTaskStore) -> None:
+def test_run_status_flow_and_explicit_interruption(store: ScheduledTaskStore) -> None:
     task = store.create("u1", title="A", prompt="run", cron="* * * * *", now=_now())
     running = store.create_run(task.id, "u1", session_id="s1", triggered_at=_now())
     skipped = store.create_run(
@@ -224,7 +224,8 @@ def test_run_status_flow_and_interrupted_cleanup(store: ScheduledTaskStore) -> N
     assert store.has_running_run(task.id) is False
 
     stale = store.create_run(task.id, "u1", session_id="s2", triggered_at=_now())
-    assert store.mark_running_interrupted(datetime(2026, 5, 22, 0, 3, tzinfo=timezone.utc)) == 1
+    store.finish_run("u1", stale.id, status="interrupted",
+                     finished_at=datetime(2026, 5, 22, 0, 3, tzinfo=timezone.utc))
     assert store.get_run("u1", stale.id).status == "interrupted"  # type: ignore[union-attr]
 
 

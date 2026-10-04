@@ -353,7 +353,7 @@ def test_session_mcp_api_hides_and_rotates_credentials(tmp_path, monkeypatch) ->
     skills = tmp_path / "skills"
     workspace.mkdir()
     skills.mkdir()
-    client = TestClient(create_app(workspace=workspace, skills_path=skills))
+    client = TestClient(create_app(workspace=workspace))
     from tests._helpers.history import bind_offline_history
     bind_offline_history(get_engine().session_manager)
     harness = get_current_auth_harness()

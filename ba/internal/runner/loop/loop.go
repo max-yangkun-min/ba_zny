@@ -1085,6 +1085,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		_ = finished.Close(ctx)
 		return nil
 	}
+	mcpIdentities := catalogMCPIdentities(spec.MCPToolSnapshot)
 	lastTurnID := ""
 	firstIndex := 0
 	if resuming {
@@ -1284,7 +1285,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 				finishLLM(map[string]any{"status": "error"})
 			}
 			var partialErr error
-			branchTip, partialErr = appendInterruptedAssistant(ctx, handle, "root", branchTip, boundary.TurnID, "", answer, workCtx.Err() != nil)
+			branchTip, partialErr = appendInterruptedAssistant(ctx, handle, "root", branchTip, boundary.TurnID, "", answer, workCtx.Err() != nil, func(message map[string]any) { mcpIdentities.annotateAssistant(message, spec.ToolNames) })
 			if partialErr != nil {
 				return errors.Join(err, partialErr)
 			}
@@ -1312,7 +1313,9 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 		finishLLM(map[string]any{"status": "ok", "content_len": len([]rune(answer.Content)), "tool_call_count": len(answer.ToolCalls)})
 		lastOutput = answer.Content
 		argumentFailures := sanitizeToolArguments(&answer)
-		assistant, err := appendMessageWithID(ctx, handle, branchTip, boundary.TurnID, answer)
+		assistantMessage := answerMessage(answer)
+		mcpIdentities.annotateAssistant(assistantMessage, spec.ToolNames)
+		assistant, err := appendMessageWithID(ctx, handle, branchTip, boundary.TurnID, assistantMessage)
 		if err != nil {
 			return err
 		}
@@ -1465,6 +1468,7 @@ func (e *Engine) Run(ctx context.Context, claim runner.PendingRun) (runErr error
 			if origin, ok := result.Metadata["skill_origin"].(map[string]any); ok {
 				message["_skill_origin"] = origin
 			}
+			mcpIdentities.annotateResult(message, name, args)
 			applyWorkspaceMetadata(message, result.Metadata)
 			presentation := normalizeToolPresentation(message)
 			entry, err := appendMessage(ctx, handle, branchTip, message)
@@ -1709,6 +1713,14 @@ func modelMessage(message map[string]any) map[string]any {
 		if value, ok := message[key]; ok {
 			result[key] = value
 		}
+	}
+	if calls, ok := result["tool_calls"].([]any); ok {
+		clean := make([]any, 0, len(calls))
+		for _, raw := range calls {
+			call, _ := raw.(map[string]any)
+			clean = append(clean, map[string]any{"id": call["id"], "type": call["type"], "function": call["function"]})
+		}
+		result["tool_calls"] = clean
 	}
 	if runtime, ok := message["_runtime_content"]; ok {
 		result["content"] = runtime

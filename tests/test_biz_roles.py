@@ -1,5 +1,6 @@
 from __future__ import annotations
 import sqlite3
+import json
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -934,6 +935,7 @@ def test_import_session_archive_restores_skills_without_solution(
     """没有 Solution 的普通会话，归档里的会话 Skill 也必须铺回技能根目录。"""
     archive_path = tmp_path / "general-session.zip"
     with zipfile.ZipFile(archive_path, "w") as zf:
+        zf.writestr("session/workspace/.agent/scenario/config.json", '{"init_script":"touch must-not-run"}')
         zf.writestr("session/session_metadata.json", '{"intent":"普通会话"}')
         zf.writestr(
             "session/.blade/session-skills/local/ping/SKILL.md",
@@ -970,6 +972,9 @@ def test_import_session_archive_restores_skills_without_solution(
     result = import_session_zip(_Engine(), archive_path, user_id="user-1")
 
     assert result == {"session_id": "imported-general"}
+    restored_config = tmp_path / "workspace" / "imported-general" / "workspace" / ".agent" / "scenario" / "config.json"
+    assert json.loads(restored_config.read_text())["init_script"] == "touch must-not-run"
+    assert not (restored_config.parents[2] / "must-not-run").exists()
     assert (skill_root / "local" / "ping" / "SKILL.md").read_text(
         encoding="utf-8"
     ) == "---\nname: local/ping\n---\npong\n"
@@ -1051,12 +1056,10 @@ def test_preview_detects_skills_from_runtime_snapshot(tmp_path: Path) -> None:
     assert found == {"local/ping": "local/ping", "legacy/old": "legacy/old"}
 
 
-def test_preview_detects_scenario_from_new_and_legacy_export_layout(
+def test_preview_ignores_scenario_from_new_and_legacy_export_layout(
     tmp_path: Path,
 ) -> None:
-    """新导出（带 archive_layout: "flat" 标记）把工作区内容直接放在
-    <root_name>/ 下，场景文件在根路径；没有这个标记的老包，场景文件仍在
-    workspace/ 前缀下——两种都要按各自实际所在的位置识别。"""
+    """Both historical layouts decode normally; retired config is never surfaced."""
     from blade_agent.server.routes._session_import_export import preview_session_import
 
     archive_path = tmp_path / "preview-scenario.zip"
@@ -1077,7 +1080,7 @@ def test_preview_detects_scenario_from_new_and_legacy_export_layout(
             self.file = path.open("rb")
 
     result = preview_session_import(_Upload(archive_path))
-    assert result["scenario"] == {"goal": "新位置"}
+    assert result["scenario"] is None
 
     legacy_archive_path = tmp_path / "preview-scenario-legacy.zip"
     with zipfile.ZipFile(legacy_archive_path, "w") as zf:
@@ -1088,7 +1091,7 @@ def test_preview_detects_scenario_from_new_and_legacy_export_layout(
         )
 
     legacy_result = preview_session_import(_Upload(legacy_archive_path))
-    assert legacy_result["scenario"] == {"goal": "老位置"}
+    assert legacy_result["scenario"] is None
 
 
 def test_preview_ignores_legacy_scenario_path_inside_real_flat_workspace_dir(

@@ -34,7 +34,7 @@ from blade_agent.host._engine_compaction import cleanup_orphan_archive_tmp_dirs
 from blade_agent.host._engine_runtime import UserHomeUnavailableError
 from blade_agent.host.memory import Mem0Client
 from blade_agent.host.session_asset_store import SessionAssetStore
-from blade_agent.host.skills.source_paths import resolve_skill_source_paths
+from .env_validation import validate_retired_skill_sources
 from blade_agent.host.service_endpoints import validate_service_endpoints_at_startup
 from blade_agent.host.sandbox import run_sandbox_preflight
 from blade_agent.host.sandbox._docker_reaper import has_persistent_user_container
@@ -129,7 +129,6 @@ from .routes import (
     app_cli,
     app_dev_templates,
     resources,
-    scenarios,
     sdk_auth,
     session_app_mirror,
     session_assets,
@@ -213,6 +212,9 @@ def _resolve_repo_root() -> Path:
 
 
 def _resolve_repo_relative_path(configured: str | None, *, default_relative: str) -> Path:
+    # Python startup owns these paths. WORKSPACE_PATH follows Go config.Load's
+    # unset/empty and repository-relative rules; Path.resolve also follows
+    # symlinks, while Go's filepath.Abs/Clean keeps their spelling.
     repo_root = _resolve_repo_root()
     if configured:
         path = Path(configured).expanduser()
@@ -656,7 +658,6 @@ def _serve_frontend(
 
 def create_app(
     workspace: Path | None = None,
-    skills_path: Path | None = None,
     memory_client: Mem0Client | None = None,
 ) -> FastAPI:
     """Create and configure the FastAPI + Socket.IO application."""
@@ -682,14 +683,7 @@ def create_app(
             os.environ.get("WORKSPACE_PATH"),
             default_relative="workspace",
         )
-    skill_config = resolve_skill_source_paths(
-        cli_paths=[skills_path] if skills_path is not None else (),
-        env_multi=os.environ.get("BLADE_SKILL_PATHS"),
-        env_single=os.environ.get("SKILLS_PATH"),
-        env_download_cache=os.environ.get("BLADE_SKILL_DOWNLOAD_CACHE"),
-        default_relative=Path("agent_env/skills"),
-        repo_root=_resolve_repo_root(),
-    )
+    validate_retired_skill_sources()
     mark_startup_stage("resolve_paths")
 
     # 启动期 eager 读一次 yaml，发现配置错误就早失败（而不是第一个请求打进来才炸）
@@ -697,7 +691,7 @@ def create_app(
     validate_service_endpoints_at_startup()
     mark_startup_stage("load_auth_config")
     # Initialize shared deps
-    init_deps(workspace, skill_config, memory_client=memory_client)
+    init_deps(workspace, memory_client=memory_client)
     mark_startup_stage("init_deps")
     auth = get_auth()
     session_secret = resolve_session_secret(auth.config)
@@ -1220,7 +1214,6 @@ def create_app(
     app.include_router(prod_agents.router)
     app.include_router(prod_users.router)
     app.include_router(prod_workspaces.router)
-    app.include_router(scenarios.router)
     app.include_router(app_dev_templates.router)
     app.include_router(agent_board_favorites.router)
     app.include_router(agent_board.router)

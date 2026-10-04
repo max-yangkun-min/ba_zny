@@ -31,7 +31,7 @@ class _StubLLM:
 
 def _make_engine(tmp_path: Path) -> Engine:
     engine = Engine(
-        tmp_path / "skills",
+
         tmp_path / "workspace",
         EngineConfig(model="test-model"),
         llm_client=_StubLLM(),
@@ -318,9 +318,9 @@ async def test_create_session_rollback_works_under_event_loop(tmp_path: Path) ->
     """create_session rollback should not raise RuntimeError under a running event loop."""
     engine = _make_engine(tmp_path)
 
-    # Patch sync_session_skills to fail — simulates initialization error
+    # Patch manifest creation to fail — simulates initialization error
     with patch(
-        "blade_agent.host._engine_session_create.sync_session_skills",
+        "blade_agent.host._engine_session_create.write_session_skill_sources_manifest",
         side_effect=RuntimeError("init failed"),
     ):
         with pytest.raises(RuntimeError, match="init failed"):

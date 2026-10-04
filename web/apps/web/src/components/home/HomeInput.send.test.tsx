@@ -1,7 +1,7 @@
 import type { Editor } from "@tiptap/react"
 // @vitest-environment jsdom
 
-import { act } from "react"
+import { act, useState } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { MODEL_LOADING_SEND_HINT } from "@blade-hq/agent-react/rich-input"
@@ -42,12 +42,6 @@ vi.mock("@/agent", async () => {
     fetchKnowledgeBases: vi.fn(async () => []),
     getUserHomeSuggestionItems: vi.fn(async () => []),
     getSlashSuggestions: vi.fn(async () => []),
-    useInputHistory: () => ({
-      addEntry: vi.fn(),
-      navigateUp: vi.fn(() => null),
-      navigateDown: vi.fn(() => null),
-      isNavigating: false,
-    }),
     useModelConfig: () => ({ isLoading: modelState.loading }),
     usePreferredModel: () => ({ preferredModel: null, setPreferredModel: vi.fn() }),
     useReasoningLevelPreference: () => ({
@@ -81,6 +75,7 @@ let container: HTMLDivElement
 let root: Root
 
 beforeEach(() => {
+  window.sessionStorage.clear()
   modelState.loading = false
   vi.spyOn(testClient.chatGroups, "list").mockResolvedValue([{ id: "g1", name: "季度计划", instructions: "", created_at: "", updated_at: "", session_count: 0, member_count: 1, role: "viewer", initiator: "ui", workspace_path: "" }])
   container = document.createElement("div")
@@ -96,13 +91,18 @@ afterEach(() => {
 
 type OnSend = (text: string, ...rest: unknown[]) => Promise<undefined>
 
+function ControlledInput({ onSend }: { onSend: OnSend }) {
+  const [value, setValue] = useState("帮我整理本周的报销单")
+  return <HomeInput onSend={onSend} value={value} onValueChange={setValue} />
+}
+
 async function renderInput(onSend: OnSend) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   await act(async () => {
     root.render(
       <BladeClientProvider>
         <QueryClientProvider client={queryClient}>
-          <HomeInput onSend={onSend} value="帮我整理本周的报销单" onValueChange={() => {}} />
+          <ControlledInput onSend={onSend} />
         </QueryClientProvider>
       </BladeClientProvider>,
     )
@@ -159,12 +159,59 @@ it("the home composer sends selected topic pills once and allows removing them",
   act(() => editor.commands.setContent({ type: "doc", content: [{ type: "paragraph", content: [{ type: "topicAssetMention", attrs: ref }, { type: "text", text: " 总结" }] }] }))
   expect(element.querySelector(".topic-asset-mention-pill")).not.toBeNull()
   await pressEnter(element)
-  expect(onSend.mock.calls[0]?.[9]).toMatchObject({ chatGroupId: "g1", topicAssetRefs: [ref] })
+  expect(onSend.mock.calls[0]?.[8]).toMatchObject({ chatGroupId: "g1", topicAssetRefs: [ref] })
   expect(element.querySelector(".topic-asset-mention-pill")).toBeNull()
   act(() => editor.commands.setContent("继续"))
   await pressEnter(element)
-  expect(onSend.mock.calls[1]?.[9]).toMatchObject({ chatGroupId: "g1", topicAssetRefs: undefined })
+  expect(onSend.mock.calls[1]?.[8]).toMatchObject({ chatGroupId: "g1", topicAssetRefs: undefined })
   act(() => editor.commands.setContent({ type: "doc", content: [{ type: "paragraph", content: [{ type: "topicAssetMention", attrs: ref }] }] }))
   act(() => editor.commands.deleteRange({ from: 1, to: 2 }))
   expect(element.querySelector(".topic-asset-mention-pill")).toBeNull()
+})
+
+
+it("home history preserves same-name IDs, repeated mentions, typed @text and topic references on resend", async () => {
+  Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value: () => [] })
+  Object.defineProperty(Range.prototype, "getBoundingClientRect", { configurable: true, value: () => new DOMRect() })
+  const onSend = vi.fn<OnSend>(async () => undefined)
+  const element = await renderInput(onSend)
+  await vi.waitFor(() => expect(container.querySelector('option[value="g1"]')).not.toBeNull())
+  const select = container.querySelector<HTMLSelectElement>('[aria-label="选择主题"]')!
+  act(() => { select.value = "g1"; select.dispatchEvent(new Event("change", { bubbles: true })) })
+  const editor = (element as HTMLElement & { editor: Editor }).editor
+  const kb = (kbId: number, name: string) => ({ type: "kbMention", attrs: { kbId, name } })
+  act(() => editor.commands.setContent({ type: "doc", content: [
+    { type: "paragraph", content: [kb(1, "同名"), kb(2, "同名"), kb(3, "同"), kb(1, "同名"), { type: "text", text: " @同名" }] },
+    { type: "paragraph", content: [{ type: "topicAssetMention", attrs: { topic_id: "g1", path: "报告.md" } }, { type: "text", text: " 总结" }] },
+  ] }))
+  await pressEnter(element)
+  await act(async () => { element.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true })) })
+  expect(editor.getJSON().content![0].content!.filter((node) => node.type === "kbMention")).toHaveLength(4)
+  await pressEnter(element)
+  expect(onSend.mock.calls[1]?.[0]).toEqual(onSend.mock.calls[0]?.[0])
+  expect(onSend.mock.calls[1]?.[8]).toEqual(onSend.mock.calls[0]?.[8])
+  expect(onSend.mock.calls[1]?.[8]).toMatchObject({ kbIds: [1, 2, 3], topicAssetRefs: [{ topic_id: "g1", path: "报告.md" }] })
+  act(() => { select.value = ""; select.dispatchEvent(new Event("change", { bubbles: true })) })
+  await act(async () => { element.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true })) })
+  expect(element.querySelector(".topic-asset-mention-pill")).toBeNull()
+})
+
+it("home @ queries the shared fixed sources and retains mixed candidate identities", async () => {
+  const { fetchKnowledgeBases, getUserHomeSuggestionItems } = await import("@/agent")
+  vi.mocked(fetchKnowledgeBases).mockResolvedValueOnce([{ id: 7, name: "同名" }])
+  vi.mocked(getUserHomeSuggestionItems).mockResolvedValueOnce([{ name: "同名", path: "/root/report.md", is_dir: false, created_at: 0 }])
+  vi.spyOn(testClient.chatGroups, "listAssets").mockResolvedValue({ items: [{ path: "report.md", is_dir: false }] } as Awaited<ReturnType<typeof testClient.chatGroups.listAssets>>)
+  const element = await renderInput(vi.fn<OnSend>(async () => undefined))
+  await vi.waitFor(() => expect(container.querySelector('option[value="g1"]')).not.toBeNull())
+  const select = container.querySelector<HTMLSelectElement>('[aria-label="选择主题"]')!
+  act(() => { select.value = "g1"; select.dispatchEvent(new Event("change", { bubbles: true })) })
+  const editor = (element as HTMLElement & { editor: Editor }).editor
+  const suggestion = editor.extensionManager.extensions.find((extension) => extension.name === "fileMention")!.options.suggestion
+  const items = await suggestion.items({ query: "report" })
+  expect(items).toEqual([
+    { kind: "kb", kbId: 7, name: "同名", description: "" },
+    { kind: "topicAsset", topic_id: "g1", path: "report.md", name: "report.md" },
+    { name: "同名", path: "/root/report.md", is_dir: false, created_at: 0 },
+  ])
+  expect(getUserHomeSuggestionItems).toHaveBeenLastCalledWith(testClient, "report")
 })

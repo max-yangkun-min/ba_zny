@@ -16,11 +16,21 @@ def _make_skill(skills_dir: Path, name: str, body: str) -> None:
     )
 
 
+def _hub_registry(fixtures: Path) -> SkillRegistry:
+    """Model Hub content responses without local source discovery."""
+    registry = SkillRegistry(registry_url="https://hub.example")
+    def fetch(name, **kwargs):
+        path = fixtures / name / "SKILL.md"
+        return path.read_text(encoding="utf-8") if path.is_file() else None
+    registry.fetch_remote_content = fetch
+    return registry
+
+
 def test_no_references():
     with tempfile.TemporaryDirectory() as tmp:
         skills_dir = Path(tmp)
         _make_skill(skills_dir, "叶子技能", "这是一个没有引用的技能。")
-        reg = SkillRegistry(skills_dir)
+        reg = _hub_registry(skills_dir)
         assert reg.build_skill_tree("叶子技能") is None
 
 
@@ -31,7 +41,7 @@ def test_single_level():
         _make_skill(skills_dir, "A", "叶子A")
         _make_skill(skills_dir, "B", "叶子B")
         _make_skill(skills_dir, "C", "叶子C")
-        reg = SkillRegistry(skills_dir)
+        reg = _hub_registry(skills_dir)
         tree = reg.build_skill_tree("根")
         assert tree == "1 A\n2 B\n3 C"
 
@@ -45,7 +55,7 @@ def test_multi_level():
         _make_skill(skills_dir, "叶1", "无引用")
         _make_skill(skills_dir, "叶2", "无引用")
         _make_skill(skills_dir, "叶3", "无引用")
-        reg = SkillRegistry(skills_dir)
+        reg = _hub_registry(skills_dir)
         tree = reg.build_skill_tree("根")
         expected = "\n".join(
             [
@@ -65,7 +75,7 @@ def test_cycle_detection():
         _make_skill(skills_dir, "A", "引用[[B]]")
         _make_skill(skills_dir, "B", "引用[[A]]和[[C]]")
         _make_skill(skills_dir, "C", "叶子")
-        reg = SkillRegistry(skills_dir)
+        reg = _hub_registry(skills_dir)
         tree = reg.build_skill_tree("A")
         # A -> B -> [A (cycle via ancestors), C]
         # root refs=[B], ancestors={}
@@ -85,7 +95,7 @@ def test_dedup_same_parent():
         _make_skill(skills_dir, "根", "[[X]]然后又[[X]]和[[Y]]")
         _make_skill(skills_dir, "X", "叶子")
         _make_skill(skills_dir, "Y", "叶子")
-        reg = SkillRegistry(skills_dir)
+        reg = _hub_registry(skills_dir)
         tree = reg.build_skill_tree("根")
         assert tree == "1 X\n2 Y"
 
@@ -99,7 +109,7 @@ def test_global_dedup_across_branches():
         _make_skill(skills_dir, "分支B", "也包含[[共享]]")
         _make_skill(skills_dir, "共享", "包含[[叶]]")
         _make_skill(skills_dir, "叶", "无引用")
-        reg = SkillRegistry(skills_dir)
+        reg = _hub_registry(skills_dir)
         tree = reg.build_skill_tree("根")
         expected = "\n".join(
             [
@@ -120,7 +130,7 @@ def test_unresolvable_refs_skipped():
         _make_skill(skills_dir, "根", "[[存在]]和[[不存在]]和[[也存在]]")
         _make_skill(skills_dir, "存在", "叶子")
         _make_skill(skills_dir, "也存在", "叶子")
-        reg = SkillRegistry(skills_dir)
+        reg = _hub_registry(skills_dir)
         tree = reg.build_skill_tree("根")
         # [[不存在]] is skipped, numbering is contiguous
         assert tree == "1 存在\n2 也存在"
@@ -132,14 +142,14 @@ def test_prose_wikilinks_ignored():
         skills_dir = Path(tmp)
         _make_skill(skills_dir, "技能A", "Follow [[wikilink]] and use [[技能B]]")
         _make_skill(skills_dir, "技能B", "叶子")
-        reg = SkillRegistry(skills_dir)
+        reg = _hub_registry(skills_dir)
         tree = reg.build_skill_tree("技能A")
         # "wikilink" is not a registered skill, so skipped
         assert tree == "1 技能B"
 
 
 def test_namespace_prefers_prefixed_remote_ref(monkeypatch):
-    reg = SkillRegistry()
+    reg = SkillRegistry(registry_url="")
     calls: list[str] = []
     remote_content = {
         "default/_通用作战筹划": (
@@ -165,7 +175,7 @@ def test_namespace_prefers_prefixed_remote_ref(monkeypatch):
 
 
 def test_remote_resolution_falls_back_to_bare_name(monkeypatch):
-    reg = SkillRegistry()
+    reg = SkillRegistry(registry_url="")
     calls: list[str] = []
     remote_content = {
         "default/_通用作战筹划": (
@@ -188,15 +198,3 @@ def test_remote_resolution_falls_back_to_bare_name(monkeypatch):
         "default/任务分析",
         "任务分析",
     ]
-
-
-def test_build_skill_tree_reads_referenced_skills_across_multiple_source_roots(tmp_path: Path):
-    source_a = tmp_path / "skills-a"
-    source_b = tmp_path / "skills-b"
-    _make_skill(source_a, "根", "先执行[[分支]]")
-    _make_skill(source_b, "分支", "包含[[叶子]]")
-    _make_skill(source_b, "叶子", "无引用")
-
-    reg = SkillRegistry([source_a, source_b])
-
-    assert reg.build_skill_tree("根") == "1 分支\n1.1 叶子"

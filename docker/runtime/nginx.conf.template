@@ -189,7 +189,9 @@ ${BLADE_AGENT_HTTP_WORKER_UPSTREAMS}
         # changes, and keeps any later regex location from claiming the path.
         include /etc/nginx/blade-agent-go-routes.conf;
         # Go's auth bridge is private to the container network.
+        location = /api/internal { return 404; }
         location ^~ /api/internal/ { return 404; }
+        location = /internal { return 404; }
         # 多 worker 之间的 daemon 转发端点只在容器内可达。
         location ^~ /internal/ { return 404; }
         location = /ws/daemon {

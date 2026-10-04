@@ -31,9 +31,8 @@ func modelHistory(entries []sessions.Entry) []any {
 	return repairToolSequences(entriesToMessages(root, false, deprecated))
 }
 
-// Child context is separate from root context. Python places child Context
-// records before the initial user prompt and converts child interaction records
-// with include_non_root_synthetic=true.
+// Child context is separate from root context. Durable child Context records
+// precede the initial user prompt; interaction records include child answers.
 func modelChildHistory(entries []sessions.Entry, loopName string) (contextMessages, interactionMessages []any) {
 	entries = sessions.FilterModelImages(entries)
 	var contexts, interactions []sessions.Entry

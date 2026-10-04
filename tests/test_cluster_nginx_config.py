@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 from pathlib import Path
 import re
@@ -32,6 +33,11 @@ CLUSTER_COMPOSE = (
     REPO_ROOT / "cluster_mode" / "examples" / "docker-compose.cluster.yaml"
 )
 MESS_COMPOSE = REPO_ROOT / "mess_mode" / "examples" / "docker-compose.mess.yaml"
+ROUTE_OWNERSHIP_CASES = json.loads(
+    (REPO_ROOT / "ba/internal/server/testdata/route_ownership.json").read_text(
+        encoding="utf-8"
+    )
+)
 
 
 def test_cluster_nginx_proxies_backend_entrypoints() -> None:
@@ -784,6 +790,124 @@ def _location_block(config: str, opener: str) -> str:
             if depth == 0:
                 return config[start : idx + 1]
     raise AssertionError(f"location 块没有闭合: {opener}")
+
+
+def _nginx_request_owner(config: str, method: str, uri: str) -> str:
+    """Select from shipped flat locations/maps, without starting nginx.
+
+    Only the location/map syntax used by these configs is needed here. Keep the
+    query raw: nginx's conservative q map intentionally differs from Go's
+    decoded, last-value query handling for encoded and repeated parameters.
+    """
+    path, _, args = uri.partition("?")
+    locations = []
+    for match in re.finditer(
+        r"(?m)^[ \t]*location[ \t]+(?:(=|\^~|~\*|~)[ \t]+)?"
+        r"([^{}\n]+?)[ \t]*\{",
+        config,
+    ):
+        modifier, pattern = match.group(1), match.group(2).strip()
+        if not pattern.startswith("@"):
+            locations.append(
+                (modifier, pattern, _location_block(config, match.group()))
+            )
+
+    exact = next((item for item in locations if item[:2] == ("=", path)), None)
+    prefixes = [
+        item
+        for item in locations
+        if item[0] in (None, "^~") and path.startswith(item[1])
+    ]
+    prefix = max(prefixes, key=lambda item: len(item[1]), default=None)
+    selected = exact or prefix
+    if exact is None and (prefix is None or prefix[0] != "^~"):
+        selected = next(
+            (
+                item
+                for item in locations
+                if item[0] in ("~", "~*")
+                and re.search(item[1], path, re.I if item[0] == "~*" else 0)
+            ),
+            prefix,
+        )
+    assert selected is not None, f"No location for {method} {uri}"
+    block = selected[2]
+    if re.search(r"\breturn\s+404\s*;", block):
+        return "blocked"
+    proxy = re.search(r"\bproxy_pass\s+(\S+);", block)
+    if proxy is None:
+        return "static"
+
+    maps = {
+        match.group(2): (match.group(1), _location_block(config, match.group()))
+        for match in re.finditer(r"(?m)^\s*map\s+(\$\w+)\s+(\$\w+)\s*\{", config)
+    }
+    variables = {"$request_method": method, "$args": args, "$host": "localhost"}
+
+    def resolve(value: str) -> str:
+        if value in variables:
+            return variables[value]
+        if value not in maps:
+            assert not re.fullmatch(r"\$\w+", value), (
+                f"Unknown upstream variable {value}"
+            )
+            return value
+        source, map_block = maps[value]
+        source_value = resolve(source)
+        entries = re.findall(
+            r"(?m)^\s*(\S+)\s+(\S+);\s*$",
+            map_block[map_block.index("{") + 1 : -1],
+        )
+        default = next(target for key, target in entries if key == "default")
+        for key, target in entries:
+            if key != "default" and not key.startswith("~"):
+                if key.strip("\"'").lower() == source_value.lower():
+                    return resolve(target)
+        for key, target in entries:
+            if key.startswith("~"):
+                expression = key[2:] if key.startswith("~*") else key[1:]
+                if re.search(
+                    expression, source_value, re.I if key.startswith("~*") else 0
+                ):
+                    return resolve(target)
+        return resolve(default)
+
+    upstream = resolve(proxy.group(1))
+    if upstream == "http://blade_agent_go":
+        return "go"
+    assert upstream in {
+        "${BLADE_AGENT_API_UPSTREAM}",
+        "${BLADE_AGENT_PYTHON_UPSTREAM}",
+        "${BLADE_AGENT_SOCKET_UPSTREAM}",
+        "http://blade_agent_uvicorn",
+        "http://host.docker.internal:8021",
+        "http://blade_agent_api_backend",
+        "http://blade_agent_socket_backend",
+    }, f"Unexpected upstream {upstream} for {method} {uri}"
+    return "python"
+
+
+@pytest.mark.parametrize("case", ROUTE_OWNERSHIP_CASES, ids=lambda case: case["name"])
+def test_shared_route_ownership_matrix_matches_shipped_nginx(case: dict) -> None:
+    runtime = RUNTIME_NGINX_TEMPLATE.read_text(encoding="utf-8")
+    for include, path in (
+        ("blade-agent-go-routes.conf", RUNTIME_GO_ROUTES),
+        ("blade-agent-go-route-maps.conf", RUNTIME_GO_ROUTE_MAPS),
+    ):
+        directive = f"include /etc/nginx/{include};"
+        assert runtime.count(directive) == 1
+        runtime = runtime.replace(directive, path.read_text(encoding="utf-8"))
+    for name, config, expected in (
+        ("runtime", runtime, case["runtime"]),
+        ("cluster", CLUSTER_NGINX_CONFIG.read_text(encoding="utf-8"), case["legacy"]),
+        ("mess", MESS_NGINX_CONFIG.read_text(encoding="utf-8"), case["legacy"]),
+    ):
+        assert _nginx_request_owner(config, case["method"], case["uri"]) == expected, (
+            name,
+            case["name"],
+            case["method"],
+            case["uri"],
+        )
 
 
 def test_app_localhost_nginx_keeps_app_auth_on_app_host() -> None:

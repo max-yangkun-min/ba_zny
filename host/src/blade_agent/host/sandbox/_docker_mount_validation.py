@@ -28,7 +28,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-SKILLS_MOUNT_PATH = "/opt/blade/skills"
 CONTAINER_HOME = "/root"
 CreateError = TypeVar("CreateError", bound=Exception)
 
@@ -266,20 +265,6 @@ def expected_persistent_mount_sources(
         expected[str(Path(container_workspace_path(provider._session_id)).parent)] = (
             str(Path(workspace_str).parent)
         )
-    if provider._skills_root is not None:
-        try:
-            skills_resolved = safe_resolve_dir(provider._skills_root, "skills_root")
-            skills_str = str(
-                resolve_host_path(
-                    skills_resolved,
-                    current_mounts,
-                    running_in_container=running_in_container,
-                    label="skills_root",
-                )
-            )
-        except ValueError as exc:
-            raise create_error_cls(str(exc)) from exc
-        expected[SKILLS_MOUNT_PATH] = skills_str
     if provider._user_home_host_path is not None:
         try:
             user_home_source = resolve_host_bind_path(

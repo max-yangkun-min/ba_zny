@@ -260,16 +260,9 @@ assert.match(
   /engine\.chat/,
   "extension chat route should reuse the BA engine chat path",
 );
-assert.match(
-  extensionChatPy,
-  /create_socket_bridge/,
-  "extension chat route should reuse the BA SocketBridge projection path",
-);
-assert.match(
-  extensionChatPy,
-  /system:error[\s\S]*chat:end/,
-  "extension chat route should emit the standard BA error/end events on failure",
-);
+// The retired Python bridge no longer owns projection or chat:end emission.
+// Current SDK/control transport is covered by sidepanel-send-contract and
+// sidepanel-sdk-contract; runner projection remains a backend contract.
 assert.match(
   baClientJs,
   /createBrowserExtensionSession/,
@@ -375,25 +368,12 @@ assert.doesNotMatch(
   /listBrowserExtensionSessions|restoreSessionTab/,
   "extension chat adapter should not expose sidepanel history or cross-session restore workflows in MVP",
 );
-assert.match(
-  sidepanelReactTsx,
-  /createBrowserExtensionSession[\s\S]*bindCurrentTab/s,
-  "React sidepanel should bind the current assistant group after creating a browser extension session",
-);
+// Creation/binding and accepted-first-send ordering are behavioral assertions
+// in sidepanel-send-contract and sidepanel-sdk-contract, not source shapes.
 assert.match(
   sidepanelReactTsx,
   /function PendingTabChat[\s\S]*让 Blade Agent 帮你处理这个页面[\s\S]*onSubmit/s,
   "React sidepanel should show a temporary connected chat input before a BA session exists",
-);
-assert.match(
-  sidepanelReactTsx,
-  /sendFirstMessage[\s\S]*createBrowserExtensionSession[\s\S]*bindCurrentTab[\s\S]*sendBrowserExtensionMessage/s,
-  "React sidepanel should create the BA session only when the first message is sent, then bind and send",
-);
-assert.match(
-  sidepanelReactTsx,
-  /sendFirstMessage[\s\S]*setSessionId\(session\.id\)[\s\S]*sendBrowserExtensionMessage\(session\.id,\s*message/s,
-  "React sidepanel should switch to the new BA session before sending the first browser-extension message",
 );
 assert.doesNotMatch(
   sidepanelReactTsx,
@@ -596,7 +576,6 @@ assert.match(
   /auth_ok[\s\S]*buildRegisterBindings\(\)[\s\S]*type: "register"/,
   "background auth reconnect should use active-tab-only register entries",
 );
-
 
 
 assert.match(

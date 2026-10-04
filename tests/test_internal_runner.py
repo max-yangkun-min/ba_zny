@@ -22,6 +22,7 @@ from blade_agent.host.sessions.modes import ToolFilter
 from blade_agent.core.runtime.types import ToolResult
 from blade_agent.host.prompting.types import AssembledContext, ContextServices, ContextSource, ContextValue, Present
 from blade_agent.server import deps, service_auth
+from blade_agent.host.orchestrator.runtime_services import RuntimeQueryConfig
 from blade_agent.server.routes import internal_runner
 from blade_agent.server import headless_validators, runner_validators
 from blade_agent.host.sessions import SessionIndex, SessionManager
@@ -46,9 +47,8 @@ def test_get_run_spec_excludes_credentials(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(deps, "_runtime_env_store", SimpleNamespace(get=lambda _: {"API_KEY": "runtime-secret"}))
     orchestrator = SimpleNamespace(
         _tool_registry=object(), _builtin_skills_resolver=None, _builtin_skills=[],
-        _global_compaction_ratio=0.75,
-        _plan_progress_profile=LLMProfile(model="fast-model", api_base="http://fast-llm", api_key="fast-secret", max_tokens=512),
-        _llm=SimpleNamespace(default_model="model"),
+        config=RuntimeQueryConfig(default_model="model", max_turns=300, compaction_ratio=0.75,
+            plan_progress_profile=LLMProfile(model="fast-model", api_base="http://fast-llm", api_key="fast-secret", max_tokens=512)),
         _workspace_context=lambda _: SimpleNamespace(
             host_path=Path("/workspace"), tool_cwd="/root/workspace",
             runtime_home="/root", path_namespace="sandbox",
@@ -179,7 +179,7 @@ async def test_plan_progress_uses_separate_frozen_credentials(monkeypatch, tmp_p
     engine = SimpleNamespace(
         get_session=lambda _: SimpleNamespace(user_id="alice"),
         session_manager=manager,
-        runtime_services=SimpleNamespace(_llm=SimpleNamespace(default_model="main-model"), _plan_progress_profile=fast),
+        runtime_services=SimpleNamespace(config=RuntimeQueryConfig("main-model", 300, 0.75, fast)),
         resolve_model_profile=lambda _: primary,
     )
     result = await internal_runner.get_credential(internal_runner.RunLookup(session_id="s1", user_id="alice"), None, engine)
@@ -206,7 +206,7 @@ async def test_runner_credentials_preserve_provider_order(monkeypatch, tmp_path,
                          enable_thinking=False)
     engine = SimpleNamespace(
         get_session=lambda _: SimpleNamespace(user_id="alice"), session_manager=manager,
-        runtime_services=SimpleNamespace(_llm=SimpleNamespace(default_model="m"), _plan_progress_profile=profile),
+        runtime_services=SimpleNamespace(config=RuntimeQueryConfig("m", 300, 0.75, profile)),
         resolve_model_profile=lambda _: profile,
     )
     result = await internal_runner.get_credential(internal_runner.RunLookup(session_id="s1", user_id="alice"), None, engine)
@@ -485,10 +485,8 @@ async def test_child_spec_loads_skill_and_child_context_without_root_spec(monkey
     monkeypatch.setattr(internal_runner, "build_mode_tool_registry", lambda *_args, **_kw: registry)
     monkeypatch.setattr(internal_runner, "_run_spec", lambda *_args: pytest.fail("built root run spec"))
     monkeypatch.setattr(internal_runner.ContextProjector, "prior_state", lambda self, **_kw: SimpleNamespace(values={}))
-    monkeypatch.setattr(internal_runner.ContextProjector, "project", lambda self, **_kw: SimpleNamespace(
-        projected=[SimpleNamespace(message={"role": "system", "content": "child memory"})],
-        history_entries=[{"kind": "context", "message": {"role": "system", "content": "child memory"}}],
-    ))
+    monkeypatch.setattr(internal_runner.ContextProjector, "project",
+                        lambda self, **_kw: pytest.fail("Python must not project child Context"))
 
     async def registry_pat(_user_id):
         return None
@@ -507,7 +505,12 @@ async def test_child_spec_loads_skill_and_child_context_without_root_spec(monkey
         assert load.services.user_profile is not None
         assert load.services.sandbox_agents_md is not None
         assert load.services.plugin_mcp_capabilities is not None
-        return SimpleNamespace(system_prompt=prompt.system_prompt, contexts=())
+        return SimpleNamespace(system_prompt=prompt.system_prompt, contexts=(
+            AssembledContext("child-memory", 1, Present(ContextValue(
+                content="child memory", source=ContextSource(kind="memory", key="child", form="snapshot"),
+                display={"title": "child memory"},
+            ))),
+        ))
 
     services = ContextServices(
         user_profile=lambda _ctx: None,
@@ -543,8 +546,11 @@ async def test_child_spec_loads_skill_and_child_context_without_root_spec(monkey
     assert {item.name for item in seen["tools"]} == {"builtin:WebSearch", "builtin:WebFetch"}
     assert set(result["tool_names"].values()) == {"builtin:WebSearch", "builtin:WebFetch"}
     assert "联网检索：可用。" in build_web_capabilities(available_web_tools(seen["tools"]))
-    assert result["context_messages"] == [{"role": "system", "content": "child memory"}]
-    assert len(result["context_records"]) == 1
+    assert result["context_loop_name"] == "agent:one"
+    assert len(result["context_atoms"]) == 1
+    assert result["context_atoms"][0]["status"] == "present"
+    assert result["context_atoms"][0]["value"]["content"] == "child memory"
+    assert "context_messages" not in result and "context_records" not in result
     with pytest.raises(HTTPException, match="not available"):
         await internal_runner.get_child_spec(request.model_copy(update={"skill_id": "missing"}), None, engine)
 
@@ -760,7 +766,7 @@ def test_real_engine_query_service_survives_loop_removal(tmp_path, monkeypatch):
     from blade_agent.host.llm import EngineConfig
     from tests.test_memory_service import FakeMem0Client
 
-    engine = Engine([tmp_path / "skills"], tmp_path / "workspace", EngineConfig(model="test", api_key="unused"),
+    engine = Engine( tmp_path / "workspace", EngineConfig(model="test", api_key="unused"),
                     llm_client=SimpleNamespace(default_model="default-model"), memory_client=FakeMem0Client())
     # This test exercises the query service; persistence uses an explicit fixture
     # port rather than re-enabling production Python history writes.

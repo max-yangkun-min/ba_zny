@@ -441,12 +441,9 @@ def preview_session_import(file: UploadFile) -> dict[str, Any]:
 
     try:
         prefix = _zip_strip_prefix(zf)
-        metadata = _read_session_export_metadata(zf, prefix)
+        _read_session_export_metadata(zf, prefix)
         user_messages = _extract_user_messages_from_zip(zf, prefix)
         skills = _extract_skills_from_zip(zf, prefix)
-        scenario = _extract_scenario_from_zip(
-            zf, prefix, is_flat_layout=_archive_layout_is_flat(metadata)
-        )
     finally:
         zf.close()
 
@@ -454,7 +451,9 @@ def preview_session_import(file: UploadFile) -> dict[str, Any]:
         "user_messages": user_messages,
         "turn_count": len(user_messages),
         "skills": skills,
-        "scenario": scenario,
+        # Decode compatibility only: archived config is ordinary retained data.
+        # Never surface it as an executable scenario.
+        "scenario": None,
     }
 
 
@@ -1198,30 +1197,3 @@ def _extract_skills_from_zip(zf: zipfile.ZipFile, prefix: str) -> list[dict[str,
                 }
             )
     return skills
-
-
-# 新导出（archive_layout: "flat"）把工作区内容直接放在 <root_name>/ 下，场景
-# 文件在根路径 .agent/scenario/config.json；旧版嵌套导出整体套了一层
-# workspace/，场景文件在 workspace/.agent/scenario/config.json。只精确匹配
-# 当前归档实际所属布局对应的那一个路径，不能两个都认、更不能用后缀匹配：
-# 新布局下项目自己的 workspace/ 子目录可能是真实内容，其中如果恰好也有一份
-# 同名文件，会被误当成会话本身的场景，预览里显示一个跟会话无关的场景。
-_FLAT_SCENARIO_CONFIG_PATH = ".agent/scenario/config.json"
-_LEGACY_SCENARIO_CONFIG_PATH = "workspace/.agent/scenario/config.json"
-
-
-def _extract_scenario_from_zip(
-    zf: zipfile.ZipFile, prefix: str, *, is_flat_layout: bool
-) -> dict[str, Any] | None:
-    scenario_path = (
-        _FLAT_SCENARIO_CONFIG_PATH if is_flat_layout else _LEGACY_SCENARIO_CONFIG_PATH
-    )
-    for name in zf.namelist():
-        rel = _zip_rel(name, prefix)
-        if rel == scenario_path:
-            try:
-                raw = zf.read(name).decode("utf-8", errors="replace")
-                return json.loads(raw)
-            except Exception:
-                return None
-    return None

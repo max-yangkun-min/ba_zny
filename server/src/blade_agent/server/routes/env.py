@@ -30,8 +30,6 @@ router = APIRouter(prefix="/api/env", tags=["env"])
 # 不在任何 BaseSettings 中、但需要展示的服务端环境变量
 _SERVER_ENV_VARS: dict[str, str] = {
     "WORKSPACE_PATH": "会话数据存储根目录",
-    "BLADE_SKILL_PATHS": "技能源目录，多路径以系统分隔符分隔",
-    "SKILLS_PATH": "备选技能目录（单路径）",
     "SENTRY_DSN": "Sentry 错误追踪 DSN（未在设置里保存过时的启动回退）",
     "FRONTEND_DIST_DIR": "前端构建产物目录",
     "FRONTEND_CONFIG_DIR": "前端配置文件目录",

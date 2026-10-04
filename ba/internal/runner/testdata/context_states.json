@@ -1,0 +1,263 @@
+{
+  "steps": [
+    {
+      "name": "initial",
+      "atoms": [
+        {
+          "name": "profile",
+          "order": 100,
+          "status": "present",
+          "update_format": "diff",
+          "injection_policy": "refresh",
+          "value": {
+            "source": {
+              "kind": "test",
+              "form": "diff",
+              "key": "profile",
+              "version": 1,
+              "data": {}
+            },
+            "content": "a\nb\nc",
+            "display": {
+              "title": "Fixture profile",
+              "summary": "Synthetic context",
+              "sources": []
+            }
+          }
+        }
+      ],
+      "expected_records": [
+        {
+          "contribution_name": "profile",
+          "order": 100,
+          "action": "published",
+          "reason": "initial",
+          "revision": "sha256:a37782153728f56eea557e5bd79b004d8bff26c43f2d01baa393558c7b659981",
+          "update_format": "snapshot",
+          "full_content": "a\nb\nc"
+        }
+      ],
+      "expected_messages": [
+        {
+          "role": "user",
+          "content": "Refresh reason: this context key is provided for the first time.\nCurrent context snapshot. This snapshot supersedes earlier snapshots with the same context key.\n\na\nb\nc"
+        }
+      ]
+    },
+    {
+      "name": "unchanged",
+      "atoms": [
+        {
+          "name": "profile",
+          "order": 100,
+          "status": "present",
+          "update_format": "diff",
+          "injection_policy": "refresh",
+          "value": {
+            "source": {
+              "kind": "test",
+              "form": "diff",
+              "key": "profile",
+              "version": 1,
+              "data": {}
+            },
+            "content": "a\nb\nc",
+            "display": {
+              "title": "Fixture profile",
+              "summary": "Synthetic context",
+              "sources": []
+            }
+          }
+        }
+      ],
+      "expected_records": [],
+      "expected_messages": []
+    },
+    {
+      "name": "unavailable",
+      "atoms": [
+        {
+          "name": "profile",
+          "order": 100,
+          "status": "unavailable",
+          "update_format": "diff",
+          "injection_policy": "refresh",
+          "error_code": "fixture-unavailable"
+        }
+      ],
+      "expected_records": [],
+      "expected_messages": []
+    },
+    {
+      "name": "changed",
+      "atoms": [
+        {
+          "name": "profile",
+          "order": 100,
+          "status": "present",
+          "update_format": "diff",
+          "injection_policy": "refresh",
+          "value": {
+            "source": {
+              "kind": "test",
+              "form": "diff",
+              "key": "profile",
+              "version": 1,
+              "data": {}
+            },
+            "content": "a\nz\nc",
+            "display": {
+              "title": "Fixture profile",
+              "summary": "Synthetic context",
+              "sources": []
+            }
+          }
+        }
+      ],
+      "expected_records": [
+        {
+          "contribution_name": "profile",
+          "order": 100,
+          "action": "published",
+          "reason": "changed",
+          "revision": "sha256:f73dc6a734682ce4726fe51dfa14712287d5f85ccddca8b8ec7b9d0a29e7ae30",
+          "update_format": "diff",
+          "full_content": "a\nz\nc"
+        }
+      ],
+      "expected_messages": [
+        {
+          "role": "user",
+          "content": "Refresh reason: the previous snapshot for this context key no longer applies.\nThe following is a context delta for the same context key. Apply additions and removals to the previous value; unchanged items remain valid. If no +/- markers are present, this is a complete baseline: reconcile the key set exactly, including removing keys not listed.\n\n--- test/profile@sha256:a37782153728\n+++ test/profile@sha256:f73dc6a73468\n@@ -1,3 +1,3 @@\n a\n-b\n+z\n c"
+        }
+      ]
+    },
+    {
+      "name": "compacted",
+      "compact": true,
+      "atoms": [
+        {
+          "name": "profile",
+          "order": 100,
+          "status": "present",
+          "update_format": "diff",
+          "injection_policy": "refresh",
+          "value": {
+            "source": {
+              "kind": "test",
+              "form": "diff",
+              "key": "profile",
+              "version": 1,
+              "data": {}
+            },
+            "content": "a\nz\nc",
+            "display": {
+              "title": "Fixture profile",
+              "summary": "Synthetic context",
+              "sources": []
+            }
+          }
+        }
+      ],
+      "expected_records": [
+        {
+          "contribution_name": "profile",
+          "order": 100,
+          "action": "published",
+          "reason": "rehydrated",
+          "revision": "sha256:f73dc6a734682ce4726fe51dfa14712287d5f85ccddca8b8ec7b9d0a29e7ae30",
+          "update_format": "snapshot",
+          "full_content": "a\nz\nc"
+        }
+      ],
+      "expected_messages": [
+        {
+          "role": "user",
+          "content": "Refresh reason: the previous snapshot is no longer in the visible history.\nCurrent context snapshot. This snapshot supersedes earlier snapshots with the same context key.\n\na\nz\nc"
+        }
+      ]
+    },
+    {
+      "name": "removed",
+      "atoms": [
+        {
+          "name": "profile",
+          "order": 100,
+          "status": "absent",
+          "update_format": "diff",
+          "injection_policy": "refresh"
+        }
+      ],
+      "expected_records": [
+        {
+          "contribution_name": "profile",
+          "order": 100,
+          "action": "removed",
+          "reason": "removed"
+        }
+      ],
+      "expected_messages": [
+        {
+          "role": "user",
+          "content": "This context (test / profile) has been removed. Earlier snapshots with the same context key no longer apply."
+        }
+      ]
+    },
+    {
+      "name": "restored",
+      "atoms": [
+        {
+          "name": "profile",
+          "order": 100,
+          "status": "present",
+          "update_format": "diff",
+          "injection_policy": "refresh",
+          "value": {
+            "source": {
+              "kind": "test",
+              "form": "diff",
+              "key": "profile",
+              "version": 1,
+              "data": {}
+            },
+            "content": "a\nz\nc",
+            "display": {
+              "title": "Fixture profile",
+              "summary": "Synthetic context",
+              "sources": []
+            }
+          }
+        }
+      ],
+      "expected_records": [
+        {
+          "contribution_name": "profile",
+          "order": 100,
+          "action": "published",
+          "reason": "restored",
+          "revision": "sha256:f73dc6a734682ce4726fe51dfa14712287d5f85ccddca8b8ec7b9d0a29e7ae30",
+          "update_format": "snapshot",
+          "full_content": "a\nz\nc"
+        }
+      ],
+      "expected_messages": [
+        {
+          "role": "user",
+          "content": "Refresh reason: the source was explicitly removed earlier and is provided again.\nCurrent context snapshot. This snapshot supersedes earlier snapshots with the same context key.\n\na\nz\nc"
+        }
+      ]
+    }
+  ],
+  "source": {
+    "kind": "test",
+    "form": "diff",
+    "key": "profile",
+    "version": 1,
+    "data": {}
+  },
+  "display": {
+    "title": "Fixture profile",
+    "summary": "Synthetic context",
+    "sources": []
+  }
+}

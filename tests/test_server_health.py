@@ -53,7 +53,7 @@ def _make_client(tmp_path: Path) -> TestClient:
     skills = tmp_path / "skills"
     workspace.mkdir()
     skills.mkdir()
-    app = create_app(workspace=workspace, skills_path=skills)
+    app = create_app(workspace=workspace)
     return TestClient(app)
 
 
@@ -210,7 +210,7 @@ def test_lifespan_preserves_runner_owned_chats_across_server_restart(
     routes.bind("remote-running", "http://ba-2:8020")
     monkeypatch.setenv("BLADE_AGENT_SERVICE_URL", "http://ba-1:8020")
 
-    app = create_app(workspace=workspace, skills_path=skills)
+    app = create_app(workspace=workspace)
     with patch.object(
         Engine, "warmup_tokenizer_assets", return_value={"model": "test"}
     ):

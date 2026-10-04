@@ -15,7 +15,6 @@ from sqlalchemy.exc import IntegrityError
 
 from ._engine_helpers import (
     short_session_id,
-    sync_session_skills,
     write_session_skill_sources_manifest,
 )
 from ._engine_bound_skill import ensure_primary_skill_ready
@@ -271,14 +270,20 @@ class EngineSessionCreateMixin:
                 raise ValueError(
                     "solution_id 和 primary_skill_id 不能同时填写"
                 )
-            # v2 预校验：主 skill 必须在 registry 中存在，不存在立刻抛错而不是
-            # 创建半途再回滚（失败时调用方拿到的错误更清晰）。
-            if primary_skill_id is not None and not self._skill_registry.has(
-                primary_skill_id
+            # Validate against the existing builtin catalog or the user's installed Hub skill.
+            if primary_skill_id is not None and not any(
+                primary_skill_id in meta.aliases() for meta in self._builtin_skills
             ):
-                raise ValueError(
-                    f"技能目录中找不到主技能 {primary_skill_id!r}"
+                if registry_token is None and user_id:
+                    token_resolver = getattr(self, "_solution_import_token_resolver", None)
+                    if callable(token_resolver):
+                        registry_token = token_resolver(user_id)
+                installed = self._skill_registry.list_installed_skills(
+                    registry_token, require_success=True
                 )
+                installed_ids = {item.get("id") or item.get("name") for item in installed}
+                if primary_skill_id not in installed_ids:
+                    raise ValueError(f"找不到已安装的主技能 {primary_skill_id!r}")
             if materialize_workspace and user_id:
                 # Select the authoritative home before SessionManager can
                 # materialize any workspace. Keep this inside the staged
@@ -372,12 +377,6 @@ class EngineSessionCreateMixin:
             skill_root = self._session_manager.sandbox_skill_root(session_id)
             skill_manifest_dir = skill_root
             history = self._session_manager.history_store(session_id)
-            synced_from_sources: list[str] = []
-            if solution is None:
-                # 内置 skill 不再复制到会话级；改由建容器时铺设到全局 ~/.agents/skills。
-                synced_from_sources = sync_session_skills(
-                    skill_root, self._skill_registry
-                )
             if isinstance(solution_input, CreateFromSessionSnapshot):
                 copy_session_skill_snapshot(
                     source_root=solution_input.skill_snapshot_root,
@@ -398,9 +397,7 @@ class EngineSessionCreateMixin:
                     biz_role_id=resolved_biz_role_id,
                 )
             else:
-                write_session_skill_sources_manifest(
-                    skill_manifest_dir, synced_from_sources
-                )
+                write_session_skill_sources_manifest(skill_manifest_dir)
             if pre_init_hook is not None:
                 pre_init_hook(session_id, user_workspace)
             if solution is not None:
@@ -429,7 +426,6 @@ class EngineSessionCreateMixin:
                     )
                     write_session_skill_sources_manifest(
                         skill_root,
-                        synced_from_sources,
                         solution_managed_skills=list(
                             session_solution_managed_skill_paths(
                                 solution,
@@ -464,6 +460,8 @@ class EngineSessionCreateMixin:
                     user_workspace=user_workspace,
                     session_manager=self._session_manager,
                     skill_registry=self._skill_registry,
+                    builtin_skills=tuple(self._builtin_skills),
+                    registry_token=registry_token,
                 )
             if persist_session_solution and solution is not None:
                 self._persist_session_solution(
@@ -601,7 +599,7 @@ class EngineSessionCreateMixin:
                 solution_ref=solution_identity.source_ref,
                 validate_imported_skills=False,
             )
-            write_session_skill_sources_manifest(staged_skills, [])
+            write_session_skill_sources_manifest(staged_skills)
             materialize_solution_skills(
                 target_root=staged_skills,
                 solution=staged_solution_model,

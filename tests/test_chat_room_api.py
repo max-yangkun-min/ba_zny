@@ -32,7 +32,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, room_wake_model) -> 
     skills = tmp_path / "skills"
     workspace.mkdir(exist_ok=True)
     skills.mkdir(exist_ok=True)
-    client = TestClient(create_app(workspace=workspace, skills_path=skills))
+    client = TestClient(create_app(workspace=workspace))
     from blade_agent.server.deps import get_engine
 
     monkeypatch.setattr(

@@ -25,7 +25,6 @@ from .installer import (
 from .loader import ToolDef, ToolLoader
 from .registry import (
     SkillMeta,
-    SkillPathConflictError,
     SkillRegistry,
     _extract_skill_meta_from_content,
     canonical_to_disk,
@@ -52,7 +51,6 @@ __all__ = [
     "resolve_skill_id",
     "SKILL_ID_FILENAME",
     "SkillMeta",
-    "SkillPathConflictError",
     "SkillRegistry",
     "should_auto_search",
     "ToolDef",

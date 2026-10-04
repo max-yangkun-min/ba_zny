@@ -931,7 +931,11 @@ async def test_file_tool_provider_reports_runtime_image_read_failure(
 
 
 @pytest.mark.asyncio
-async def test_file_tool_provider_write_emits_artifact_created_except_plan_yaml(tmp_path: Path) -> None:
+async def test_file_tool_provider_write_emits_artifact_created_except_plan_yaml(
+    tmp_path: Path,
+    sandbox_tag_backing,
+) -> None:
+    tag_requests = sandbox_tag_backing(_display_path(tmp_path))
     handler = CollectingHandler()
     provider = FileToolProvider(LocalPathFileSystem())
 
@@ -967,6 +971,10 @@ async def test_file_tool_provider_write_emits_artifact_created_except_plan_yaml(
         "content": "hello",
     }
     assert "解析结果: 共识别 1 个步骤" in plan_result.output
+    assert tag_requests == [
+        (_display_path(tmp_path, "written.txt"), ["AI 生成"]),
+        (_display_path(tmp_path, "PLAN.yaml"), ["AI 生成"]),
+    ]
 
 
 @pytest.mark.asyncio

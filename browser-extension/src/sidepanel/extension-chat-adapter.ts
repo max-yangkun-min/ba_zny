@@ -226,18 +226,29 @@ export async function createBrowserExtensionSession(
   }
 }
 
-export async function sendBrowserExtensionMessage(
-  sessionId: string,
-  message: unknown,
-  options: BrowserMessageOptions = {},
-): Promise<void> {
-  await sendToBackground({
-    type: "sidepanel:sendMessage",
-    ...await getCurrentPageContext(),
-    sessionId,
-    message,
-    model: cleanModelOption(options.model),
-  })
+/** Cache successful creation before binding, so a bind failure can retry the same session. */
+export function createBrowserSessionPreparer() {
+  const created = new Map<string, Promise<string>>()
+  return async (context: GroupAssistantContext, options: BrowserMessageOptions = {}): Promise<string> => {
+    if (context.controlPaused) throw new Error("你正在操作网页，请先点击「助手继续」")
+    const key = `${context.groupId}:${context.openedAt}`
+    let sessionId = context.sessionId
+    if (!sessionId) {
+      let pending = created.get(key)
+      if (!pending) {
+        pending = createBrowserExtensionSession({ ...context, tabId: context.activeTabId }, options)
+          .then((session) => session.id)
+          .catch((error) => {
+            created.delete(key)
+            throw error
+          })
+        created.set(key, pending)
+      }
+      sessionId = await pending
+    }
+    await bindCurrentTab(sessionId, context.activeTabId)
+    return sessionId
+  }
 }
 
 function cleanModelOption(model: unknown): string | null {
