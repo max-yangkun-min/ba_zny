@@ -14,7 +14,6 @@ from fastapi.testclient import TestClient
 from auth_test_utils import get_current_auth_harness
 from blade_agent.host.example_sessions import (
     EXAMPLES_IMPORTED_AT_KEY,
-    _import_locks,
     ensure_user_examples_imported,
     parse_example_paths,
 )
@@ -52,6 +51,13 @@ def _make_client(tmp_path: Path) -> TestClient:
             else:
                 os.environ[key] = value
     return TestClient(app)
+
+
+def _ensure_examples(client: TestClient):
+    from blade_agent.server import service_auth
+    _ensure_user()
+    key = service_auth._load_or_create_key()
+    return client.post("/internal/examples/ensure",json={"user_id":"u1"},headers={"Authorization":"Bearer "+key.hex()})
 
 
 def _ensure_user(user_id: str = "u1") -> None:
@@ -119,14 +125,14 @@ def test_first_call_imports_and_pins(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("BLADE_EXAMPLE_SESSION_PATHS", str(example_zip))
 
     client = _make_client(tmp_path)
-    response = client.get("/api/sessions", headers=_auth())
+    response = _ensure_examples(client)
 
     assert response.status_code == 200
-    body = response.json()
-    assert body["total"] == 1
-    assert body["items"][0]["is_pinned"] is True
-    assert body["items"][0]["is_example"] is True
-    assert body["items"][0]["intent"] == "example"
+    items = get_engine().session_manager.index.list(user_id="u1")
+    assert len(items) == 1
+    assert items[0].is_pinned is True
+    assert items[0].is_example is True
+    assert items[0].intent == "example"
     assert get_user_db().get_preference("u1", EXAMPLES_IMPORTED_AT_KEY)
 
 
@@ -138,14 +144,14 @@ def test_second_call_short_circuits(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("BLADE_EXAMPLE_SESSION_PATHS", str(first_zip))
 
     client = _make_client(tmp_path)
-    first_response = client.get("/api/sessions", headers=_auth())
+    first_response = _ensure_examples(client)
     assert first_response.status_code == 200
 
     monkeypatch.setenv("BLADE_EXAMPLE_SESSION_PATHS", str(second_zip))
-    second_response = client.get("/api/sessions", headers=_auth())
+    second_response = _ensure_examples(client)
 
     assert second_response.status_code == 200
-    assert second_response.json()["total"] == 1
+    assert get_engine().session_manager.index.count(user_id="u1") == 1
 
 
 def test_missing_zip_logged_and_skipped(tmp_path: Path, monkeypatch, caplog) -> None:
@@ -158,10 +164,10 @@ def test_missing_zip_logged_and_skipped(tmp_path: Path, monkeypatch, caplog) -> 
     )
 
     client = _make_client(tmp_path)
-    response = client.get("/api/sessions", headers=_auth())
+    response = _ensure_examples(client)
 
     assert response.status_code == 200
-    assert response.json()["total"] == 1
+    assert get_engine().session_manager.index.count(user_id="u1") == 1
     assert "example session zip not found" in caplog.text
 
 
@@ -176,10 +182,10 @@ def test_partial_failure_still_writes_marker(tmp_path: Path, monkeypatch, caplog
     )
 
     client = _make_client(tmp_path)
-    response = client.get("/api/sessions", headers=_auth())
+    response = _ensure_examples(client)
 
     assert response.status_code == 200
-    assert response.json()["total"] == 1
+    assert get_engine().session_manager.index.count(user_id="u1") == 1
     assert get_user_db().get_preference("u1", EXAMPLES_IMPORTED_AT_KEY)
     assert "failed to import example session" in caplog.text
 
@@ -188,6 +194,7 @@ def test_imported_examples_are_tagged(tmp_path: Path) -> None:
     example_zip = tmp_path / "example.zip"
     example_zip.write_text("zip content", encoding="utf-8")
     engine = _FakeEngine("业务分析")
+    engine._workspace = tmp_path
 
     ensure_user_examples_imported(
         user_id="u1",
@@ -209,6 +216,7 @@ def test_imported_example_falls_back_to_filename_when_intent_missing(tmp_path: P
     example_zip = tmp_path / "deploy-q2-demo.zip"
     example_zip.write_text("zip content", encoding="utf-8")
     engine = _FakeEngine("")
+    engine._workspace = tmp_path
 
     ensure_user_examples_imported(
         user_id="u1",
@@ -229,6 +237,7 @@ def test_concurrent_calls_import_examples_once(tmp_path: Path) -> None:
     example_zip.write_text("zip content", encoding="utf-8")
     user_db = _FakeUserDb()
     engine = _FakeEngine("业务分析")
+    engine._workspace = tmp_path
     first_import_started = threading.Event()
     release_first_import = threading.Event()
     imported_paths: list[Path] = []
@@ -271,7 +280,6 @@ def test_concurrent_calls_import_examples_once(tmp_path: Path) -> None:
     assert not second.is_alive()
     assert imported_paths == [example_zip]
     assert user_db.get_preference("u1", EXAMPLES_IMPORTED_AT_KEY)
-    assert "u1" not in _import_locks
 
 
 def test_http_import_route_behavior_unchanged(tmp_path: Path, monkeypatch) -> None:
@@ -291,3 +299,66 @@ def test_http_import_route_behavior_unchanged(tmp_path: Path, monkeypatch) -> No
     assert response.status_code == 200
     session_id = response.json()["session_id"]
     assert get_engine().get_session(session_id).intent == "手动导入"
+
+
+def test_internal_example_import_requires_service_auth(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    response = client.post("/internal/examples/ensure",json={"user_id":"u1"},headers=_auth())
+    assert response.status_code == 401
+
+
+class _ProcessPreferences:
+    def __init__(self, values):
+        self.values = values
+
+    def get_preference(self, user_id, key):
+        return self.values.get((user_id, key))
+
+    def set_preference(self, user_id, key, value):
+        self.values[(user_id, key)] = value
+
+
+def _import_examples_worker(workspace, values, counter, started, release):
+    engine = _FakeEngine("业务分析")
+    engine._workspace = Path(workspace)
+
+    def import_zip(_engine, _path, **_kwargs):
+        with counter.get_lock():
+            counter.value += 1
+        started.set()
+        assert release.wait(timeout=5)
+        return {"session_id": "s1"}
+
+    ensure_user_examples_imported(
+        user_id="u1", engine=engine, user_db=_ProcessPreferences(values),
+        env_value=str(Path(workspace) / "example.zip"), import_session_zip=import_zip,
+    )
+
+
+@pytest.mark.process
+def test_two_workers_import_examples_once(tmp_path: Path) -> None:
+    import multiprocessing
+
+    (tmp_path / "example.zip").write_bytes(b"fixture")
+    ctx = multiprocessing.get_context("spawn")
+    with ctx.Manager() as manager:
+        values = manager.dict()
+        counter = ctx.Value("i", 0)
+        started, release = ctx.Event(), ctx.Event()
+        workers = [ctx.Process(target=_import_examples_worker, args=(str(tmp_path), values, counter, started, release)) for _ in range(2)]
+        try:
+            workers[0].start()
+            assert started.wait(timeout=5)
+            workers[1].start()
+            release.set()
+            for worker in workers:
+                worker.join(timeout=5)
+                assert worker.exitcode == 0
+            assert counter.value == 1
+            assert values[("u1", EXAMPLES_IMPORTED_AT_KEY)]
+        finally:
+            release.set()
+            for worker in workers:
+                if worker.is_alive():
+                    worker.terminate()
+                    worker.join(timeout=5)

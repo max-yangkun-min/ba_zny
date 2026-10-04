@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -390,8 +391,7 @@ func (h *SessionHandler) serveList(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.exampleImporter != nil {
 		if err := h.exampleImporter(r.Context(), userID); err != nil {
-			writeProblem(w, http.StatusInternalServerError, "failed to import example sessions")
-			return
+			slog.Warn("failed to import example sessions", "user_id", userID, "error", err)
 		}
 	}
 	limitRaw, limitPresent := queryValue(r, "limit")
@@ -416,6 +416,9 @@ func (h *SessionHandler) serveList(w http.ResponseWriter, r *http.Request) {
 	solutionID := optionalTrimmedQuery(solutionRaw, solutionPresent)
 	registryID := strings.TrimSpace(registryRaw)
 	search := strings.TrimSpace(searchRaw)
+	if queryRunes := []rune(search); len(queryRunes) > 200 {
+		search = string(queryRunes[:200])
+	}
 	chatGroupID := optionalQuery(chatRaw, chatPresent)
 	if search != "" && chatPresent {
 		writeProblem(w, http.StatusUnprocessableEntity, "q and chat_group_id cannot be combined")
@@ -423,12 +426,6 @@ func (h *SessionHandler) serveList(w http.ResponseWriter, r *http.Request) {
 	}
 	if search != "" && registryID != "" {
 		writeProblem(w, http.StatusUnprocessableEntity, "q and solution_registry_id cannot be combined")
-		return
-	}
-	// Full-text/content search is the next migration slice (#2220).  Returning
-	// an explicit status is safer than silently returning title-only results.
-	if search != "" {
-		writeProblem(w, http.StatusNotImplemented, "q search is implemented by the session search migration (#2220)")
 		return
 	}
 
@@ -451,31 +448,46 @@ func (h *SessionHandler) serveList(w http.ResponseWriter, r *http.Request) {
 		options.SolutionIdentityJSON = &identity
 	}
 	ctx := r.Context()
-	items, err := h.reader.List(ctx, options)
+	var items []sessions.Session
+	var matches []sessions.ListSearchMatch
+	var total int
+	var truncated bool
+	if search != "" {
+		result, searchErr := h.reader.SearchList(ctx, h.workspace, search, options)
+		err = searchErr
+		total, truncated = result.Total, result.ContentMatchTruncated
+		for _, hit := range result.Hits {
+			items = append(items, hit.Session)
+			matches = append(matches, hit.Match)
+		}
+	} else {
+		items, err = h.reader.List(ctx, options)
+		if err == nil {
+			total, err = h.reader.Count(ctx, options)
+		}
+	}
 	if err != nil {
 		writeReaderError(w, r, "", err)
 		return
 	}
-	total, err := h.reader.Count(ctx, options)
-	if err != nil {
-		writeReaderError(w, r, "", err)
-		return
-	}
+
 	payload := make([]map[string]any, 0, len(items))
-	for _, item := range items {
+	for index, item := range items {
 		itemPayload, payloadErr := h.sessionPayload(ctx, item, userID, false)
 		if payloadErr != nil {
 			writeReaderError(w, r, item.ID, payloadErr)
 			return
 		}
+		if search != "" {
+			itemPayload["match"] = matches[index]
+		}
 		payload = append(payload, itemPayload)
 	}
-	writeSessionJSON(w, http.StatusOK, map[string]any{
-		"items":  payload,
-		"total":  total,
-		"limit":  limit,
-		"offset": offset,
-	})
+	response := map[string]any{"items": payload, "total": total, "limit": limit, "offset": offset}
+	if search != "" {
+		response["content_match_truncated"] = truncated
+	}
+	writeSessionJSON(w, http.StatusOK, response)
 }
 
 func (h *SessionHandler) serveDetail(w http.ResponseWriter, r *http.Request, id string) {
@@ -575,7 +587,7 @@ func (h *SessionHandler) sessionPayload(ctx context.Context, session sessions.Se
 		"is_pinned":        session.IsPinned,
 		"pinned_at":        timePtrAny(session.PinnedAt),
 		"is_example":       session.IsExample,
-		"disable_tools":    append([]string(nil), session.DisableTools...),
+		"disable_tools":    append([]string{}, session.DisableTools...),
 		"ba_version":       stringPtrAny(session.BAVersion),
 		"sandbox_version":  stringPtrAny(session.SandboxVersion),
 		"chat_group_id":    stringPtrAny(session.ChatGroupID),
@@ -1266,7 +1278,10 @@ func containerWorkspacePath(id string) string {
 }
 
 func formatAPITime(value interface{ Format(string) string }) string {
-	return value.Format("2006-01-02T15:04:05.999999999-07:00")
+	if value.Format(".999999999") != "" {
+		return value.Format("2006-01-02T15:04:05.000000-07:00")
+	}
+	return value.Format("2006-01-02T15:04:05-07:00")
 }
 
 func stringPtrAny(value *string) any {

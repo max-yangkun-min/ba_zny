@@ -4,24 +4,16 @@ from __future__ import annotations
 
 import logging
 import os
-import threading
-from collections.abc import Iterator
-from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol
+from urllib.parse import quote
+
+from blade_agent.host.sessions.mcp_sources import private_file_lock
 
 logger = logging.getLogger(__name__)
 
 EXAMPLES_IMPORTED_AT_KEY = "examples_imported_at"
-_import_locks_guard = threading.Lock()
-_import_locks: dict[str, "_ImportLockState"] = {}
-
-
-class _ImportLockState:
-    def __init__(self) -> None:
-        self.lock = threading.Lock()
-        self.users = 0
 
 
 class UserPreferenceStore(Protocol):
@@ -61,7 +53,9 @@ def ensure_user_examples_imported(
     if not paths:
         return
 
-    with _user_import_lock(user_id):
+    with private_file_lock(
+        engine._workspace / ".locks", f"examples-{quote(user_id, safe='')}.lock"
+    ):
         if user_db.get_preference(user_id, EXAMPLES_IMPORTED_AT_KEY):
             return
 
@@ -77,26 +71,6 @@ def ensure_user_examples_imported(
             EXAMPLES_IMPORTED_AT_KEY,
             datetime.now(timezone.utc).isoformat(),
         )
-
-
-@contextmanager
-def _user_import_lock(user_id: str) -> Iterator[None]:
-    with _import_locks_guard:
-        state = _import_locks.get(user_id)
-        if state is None:
-            state = _ImportLockState()
-            _import_locks[user_id] = state
-        state.users += 1
-
-    state.lock.acquire()
-    try:
-        yield
-    finally:
-        state.lock.release()
-        with _import_locks_guard:
-            state.users -= 1
-            if state.users == 0 and _import_locks.get(user_id) is state:
-                del _import_locks[user_id]
 
 
 def _import_examples(

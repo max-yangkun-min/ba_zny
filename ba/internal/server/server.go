@@ -143,7 +143,6 @@ type route struct {
 	// /static/: those are dynamic endpoints, and a JSON 404 that turns into
 	// HTML makes a mistyped API call look like a successful page load.
 	excludedPrefixes []string
-	queryFallback    bool
 	publicSharing    bool
 	// A few Python endpoints deliberately register both slash spellings. Those
 	// routes must not be canonicalized by the generic trailing-slash redirect.
@@ -190,10 +189,9 @@ var routes = []route{
 		methods: []string{http.MethodGet},
 	},
 	{
-		name:          "sessions_list",
-		path:          sessionListPath,
-		methods:       []string{http.MethodGet},
-		queryFallback: true,
+		name:    "sessions_list",
+		path:    sessionListPath,
+		methods: []string{http.MethodGet},
 	},
 	{
 		name:    "sessions_detail",
@@ -209,6 +207,8 @@ var routes = []route{
 		},
 	},
 	{path: "/api/sessions/{session_id}/messages", methods: []string{http.MethodGet}},
+	{name: "sessions_turn_index", path: "/api/sessions/{session_id}/turn-index", methods: []string{http.MethodGet}},
+	{name: "sessions_turn_commands", path: "/api/sessions/{session_id}/turn-commands", methods: []string{http.MethodGet}},
 	{
 		name:    "sessions_turns",
 		path:    "/api/sessions/{session_id}/turns",
@@ -437,9 +437,7 @@ func routeServesRequest(candidate route, r *http.Request) bool {
 	if !routeMatches(candidate, r.URL.Path) {
 		return false
 	}
-	if candidate.queryFallback && sessionListUsesSearch(r) {
-		return false
-	}
+
 	return true
 }
 
@@ -608,16 +606,6 @@ func excludedPrefixMatches(candidate route, path string, values map[string]strin
 		}
 	}
 	return false
-}
-
-// sessionListUsesSearch mirrors the Python/Starlette scalar-query contract:
-// repeated values resolve to the last value, and only a non-empty trimmed
-// value selects the Python full-text search handler.  nginx uses a more
-// conservative duplicate-argument rule (see generateNginxMaps) because its
-// $arg_* variables do not expose that last-value guarantee.
-func sessionListUsesSearch(r *http.Request) bool {
-	value, present := queryValue(r, "q")
-	return present && strings.TrimSpace(value) != ""
 }
 
 // isInternalPath covers whole segments, not similarly named public paths.
@@ -849,24 +837,11 @@ func Run(args []string) error {
 		return fmt.Errorf("configure auth delegation: %w", err)
 	}
 	sessionHandler := NewSessionHandler(database, authClient, configuration.Workspace)
-	// Example session archives are still imported by the Python engine.  Keep
-	// the list request on that implementation whenever the feature is enabled;
-	// otherwise a first-time user would see an empty list because the Go
-	// read-only handler has no importer yet.  The proxy is deliberately scoped
-	// to this route so all other migrated session reads remain on Go.
 	var sessionListHandler http.Handler = sessionHandler
 	if strings.TrimSpace(os.Getenv("BLADE_EXAMPLE_SESSION_PATHS")) != "" {
-		// Reuse the explicitly selected development upstream when present.  A
-		// custom --dev-fallback may point at a different host/port (and may
-		// intentionally carry a path prefix); silently rebuilding 127.0.0.1 here
-		// would send example imports to the wrong Python process.
-		if fallback != nil {
-			sessionListHandler = upstreamHandler(fallback)
-		} else {
-			exampleProxyURL := &url.URL{Scheme: "http", Host: "127.0.0.1:" + pythonPort}
-			sessionListHandler = upstreamHandler(newCORSStrippingReverseProxy(exampleProxyURL))
-		}
+		sessionHandler.SetExampleImporter(newExampleImporter(database, configuration.Workspace, authBaseURL, strings.HasPrefix(configuration.DatabaseURL, "postgres")))
 	}
+
 	driver := sessions.SQLite
 	if strings.HasPrefix(configuration.DatabaseURL, "postgres") {
 		driver = sessions.PostgreSQL
@@ -1140,6 +1115,10 @@ func Run(args []string) error {
 			activeRoutes[i].handler = extraInfoHandler
 		case "/api/sessions/{session_id}/messages":
 			activeRoutes[i].handler = historyHandler.MessagesHandler()
+		case "/api/sessions/{session_id}/turn-index":
+			activeRoutes[i].handler = historyHandler.TurnIndexHandler()
+		case "/api/sessions/{session_id}/turn-commands":
+			activeRoutes[i].handler = historyHandler.TurnCommandsHandler()
 		case "/api/sessions/{session_id}/turns":
 			activeRoutes[i].handler = historyHandler.TurnsHandler()
 		case "/api/sessions/{session_id}/media/{asset_id}":
@@ -1517,51 +1496,6 @@ func generateNginxMaps() error {
 		}
 	}
 
-	for _, candidate := range mergedNginxRoutes() {
-		if !candidate.queryFallback {
-			continue
-		}
-		if !firstBlock {
-			if _, err := fmt.Fprintln(os.Stdout); err != nil {
-				return err
-			}
-		}
-		firstBlock = false
-		methodVariable := nginxMethodVariable(candidate)
-		// `$arg_q` is generally the first value for a repeated argument, while
-		// Starlette's scalar query parameter uses the last value. Inspect raw
-		// `$args` instead. Go is selected only when q is absent, or when there is
-		// exactly one plainly empty q; any duplicate/encoded q conservatively
-		// stays on Python so `q=term&q=` cannot accidentally bypass full-text
-		// search because a proxy guessed the wrong value.
-		if _, err := fmt.Fprintf(os.Stdout, "map $args %s {\n", nginxUpstreamVariable(candidate)); err != nil {
-			return err
-		}
-		if _, err := fmt.Fprintln(os.Stdout, "    default "+nginxPythonFallbackVariable+";"); err != nil {
-			return err
-		}
-		// nginx does not run regex map entries for an unset variable on all
-		// supported versions.  Make the no-query case explicit; otherwise the
-		// canonical GET /api/sessions would unexpectedly fall back to Python.
-		if _, err := fmt.Fprintf(os.Stdout, "    \"\" %s;\n", methodVariable); err != nil {
-			return err
-		}
-		// Percent-encoded arguments are left on Python. Besides avoiding an
-		// incorrect decode in nginx, this covers encoded q names (%71) and
-		// values whose whitespace semantics cannot be inferred from raw args.
-		if _, err := fmt.Fprintf(os.Stdout, "    ~^(?!.*%%)(?!(?:[^&]*&)*q(?:=|&|$)).*$ %s;\n", methodVariable); err != nil {
-			return err
-		}
-		// Exactly one q token with an empty value (`q` or `q=`), surrounded by
-		// arbitrary non-q arguments, has the same normalized value as Go's
-		// queryValue. Repeated q tokens deliberately do not match this rule.
-		if _, err := fmt.Fprintf(os.Stdout, "    ~^(?!.*%%)(?:(?!q(?:=|&|$))[^&]*&)*q=?(?:&(?:(?!q(?:=|&|$))[^&]*))*$ %s;\n", methodVariable); err != nil {
-			return err
-		}
-		if _, err := fmt.Fprintln(os.Stdout, "}"); err != nil {
-			return err
-		}
-	}
 	return nil
 }
 
@@ -1657,11 +1591,6 @@ func nginxDispatchMethods(candidate route) []string {
 }
 
 func nginxUpstreamVariable(candidate route) string {
-	// 查询串参与分流的路由必须有自己的变量名：按方法名共用的话，同一个
-	// $ba_get 不可能既是 Go 又是 Python。
-	if candidate.queryFallback {
-		return "$ba_" + routeVariableName(candidate)
-	}
 	return nginxMethodVariable(candidate)
 }
 

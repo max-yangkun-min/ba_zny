@@ -177,7 +177,7 @@ func (d *windowsStableDirectory) listSubagents() ([]string, error) {
 	return fileNames, nil
 }
 
-func readHistoryAtWithOptions(workspace, sessionID string, includeSubagents bool) (History, error) {
+func readHistoryAtWithOptions(workspace, sessionID string, includeSubagents bool, userOnly ...bool) (History, error) {
 	historyDir, err := openSessionHistoryDirectory(workspace, sessionID)
 	if errors.Is(err, errHistoryNotCreated) {
 		return History{Subagents: map[string][]Entry{}}, nil
@@ -186,7 +186,7 @@ func readHistoryAtWithOptions(workspace, sessionID string, includeSubagents bool
 		return History{}, err
 	}
 	defer historyDir.close()
-	return readHistoryWithOpenersWithOptions(historyDir.openFile, historyDir.listSubagents, includeSubagents)
+	return readHistoryWithOpenersWithOptions(historyDir.openFile, historyDir.listSubagents, includeSubagents, userOnly...)
 }
 
 func readRootEntriesAfterAt(workspace, sessionID string, offset int64, line uint64, identity string) ([]Entry, int64, uint64, string, error) {

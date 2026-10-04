@@ -22,7 +22,6 @@ from blade_agent.server import socketio_handlers
 from blade_agent.server import deps as deps_module
 from blade_agent.server import socket_session_route_proxy
 from blade_agent.server.deps import get_engine, get_user_db
-from blade_agent.server.routes import sessions as sessions_routes
 
 from tests.projection_fixtures import event
 from tests._helpers.history import bind_offline_history
@@ -636,8 +635,7 @@ def test_turns_locate_window_matches_python_handler(tmp_path: Path) -> None:
     能用」但边界不同：limit 被误加上、next_before 取了别的轮、错误码拼错。这里对同一个
     真实会话快照分别跑两侧 handler，直接比响应体。
 
-    Python 侧实现保留作为行为参照（直连 uvicorn 的部署仍用它），所以这个对比不是
-    一次性转录，而是持续可跑的等价性证据。
+    Python 迁移前输出已冻结为 turns_locate.json，避免删除路由后失去行为参照。
     """
     workspace = tmp_path / "workspace"
     skills = tmp_path / "skills"
@@ -648,10 +646,12 @@ def test_turns_locate_window_matches_python_handler(tmp_path: Path) -> None:
     asset_refs = [{"topic_id": "topic-parity", "path": "reports/季度总结.txt"}]
     entries = []
     parent = ""
+    frozen_pages = json.loads((Path(__file__).resolve().parents[1] / "ba/internal/server/testdata/turns_locate.json").read_text(encoding="utf-8"))
     for index in range(8):
         role = "user" if index % 2 == 0 else "assistant"
         entry = {
             "id": f"turn-{index}",
+            "timestamp": frozen_pages["all"]["turns"][index]["started_at"],
             "parent_id": parent,
             "kind": "message",
             "loop_name": "root",
@@ -726,16 +726,7 @@ def test_turns_locate_window_matches_python_handler(tmp_path: Path) -> None:
         assert go_output.is_file(), go_result.stdout + "\n" + go_result.stderr
         go_page = json.loads(go_output.read_text(encoding="utf-8"))
 
-        # 同一份快照上跑 Python handler 作为 oracle。limit 必须与发给 Go 的一致，
-        # 否则比的是两个不同请求。
-        py_page = sessions_routes.get_session_turns_page(
-            session_id,
-            limit=2 if name == "page" else 40,
-            before=None,
-            from_entry_id=anchor if name.startswith("locate") else None,
-            user_id=user_id,
-        )
-        expected = json.loads(py_page.model_dump_json())
+        expected = json.loads((repo_root / "ba/internal/server/testdata/turns_locate.json").read_text(encoding="utf-8"))[name]
 
         assert go_page == expected, f"{name}: Go 与 Python 响应不一致"
 

@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
+import re
 import logging
 from pathlib import Path
 from typing import Literal
@@ -22,7 +23,7 @@ from ..db_models import (
 )
 from ..workspace.file_watcher import iter_visible_files
 from ._index_serialization import row_to_info
-from ._session_search import make_snippet
+
 from .history import (
     DETACHED_ANNOTATION_KINDS,
     FILE_REF_PREFIX,
@@ -722,3 +723,47 @@ class SessionSearchIndex:
             )
         )
         return SearchResult(items[:limit], len(items) > limit)
+
+
+SNIPPET_LEAD_CHARS = 10
+SNIPPET_TRAIL_CHARS = 50
+SNIPPET_MAX_CHARS = 100
+_WHITESPACE_RE = re.compile(r"\s+")
+_ELLIPSIS = "…"
+
+def make_snippet(
+    text: str,
+    q_lower: str,
+    *,
+    lead: int = SNIPPET_LEAD_CHARS,
+    trail: int = SNIPPET_TRAIL_CHARS,
+) -> str:
+    """对一段命中文本提取关键词附近的预览。
+
+    把关键词放在靠前位置（保留 ``lead`` 字符上文，``trail`` 字符下文），
+    便于侧栏窄容器单行/双行截断时仍能看到高亮。
+
+    - 按字符（非字节）截窗
+    - 把所有空白塌缩成单空格
+    - 两端按需补省略号
+    - 总长度不超过 SNIPPET_MAX_CHARS
+    """
+    if not text or not q_lower:
+        return ""
+    collapsed = _WHITESPACE_RE.sub(" ", text).strip()
+    if not collapsed:
+        return ""
+    lower = collapsed.lower()
+    idx = lower.find(q_lower)
+    if idx < 0:
+        return collapsed[:SNIPPET_MAX_CHARS]
+    start = max(0, idx - lead)
+    end = min(len(collapsed), idx + len(q_lower) + trail)
+    snippet = collapsed[start:end]
+    if start > 0:
+        snippet = _ELLIPSIS + snippet
+    if end < len(collapsed):
+        snippet = snippet + _ELLIPSIS
+    if len(snippet) > SNIPPET_MAX_CHARS:
+        snippet = snippet[:SNIPPET_MAX_CHARS] + _ELLIPSIS
+    return snippet

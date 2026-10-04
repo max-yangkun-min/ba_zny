@@ -771,28 +771,6 @@ class EngineSessionStateMixin:
     ) -> SessionInfo | None:
         return self._session_manager.index.set_pinned(session_id, pinned)
 
-    def search_sessions(
-        self,
-        *,
-        q: str,
-        user_id: str | None = None,
-        template_id_prefix: str | None = None,
-        limit: int,
-        offset: int = 0,
-        solution_filter: SessionSolutionFilter | None = None,
-    ):
-        from .sessions._session_search import search_sessions as _search
-
-        return _search(
-            workspace=self._session_manager.workspace,
-            index=self._session_manager.index,
-            user_id=user_id,
-            template_id_prefix=template_id_prefix,
-            q=q,
-            limit=limit,
-            offset=offset,
-            solution_filter=solution_filter,
-        )
 
     def search_owned_content(self, *, user_id: str, q: str, limit: int = 50):
         """Query the rebuildable conversation and file search projection."""

@@ -23,7 +23,7 @@ builtin/clis/blade-cli (Go CLI，编译进沙盒镜像，智能体在沙盒里�
 另有两个沙盒内 Go daemon：browserd（Chrome 画面镜像）、appmirrord（任意 GUI 软件镜像）
 ```
 
-当前执行循环与压缩机制由 `ba/internal/runner/` 拥有，历史查询/投影由 `ba/internal/host/` 提供；Python 提供业务、Context 原子来源、平台工具与 runner 内部查询，不再拥有主执行循环。运行时拆分与边界见 [设计](docs/specs/260929-agent-runtime-split/design.md) 及同目录实现记录。开发端口以 `start_server.sh` 为准：默认公网 Go 网关 8020、Python 18020、Go 内部服务 18021、runner 指标 18122、诊断 pprof 18123。这些是开发拓扑，不代表正式部署的 nginx/容器地址。 入口所有权与仍保留的 cluster/mess 直连 Python 拓扑见 [Go 入口路由边界](ba/internal/server/README.md)；公开 `/api/version`、Python q 搜索/turn-index 与公开 internal 阻断边界都需保持。
+当前执行循环与压缩机制由 `ba/internal/runner/` 拥有，历史查询/投影由 `ba/internal/host/` 提供；Python 提供业务、Context 原子来源、平台工具与 runner 内部查询，不再拥有主执行循环。运行时拆分与边界见 [设计](docs/specs/260929-agent-runtime-split/design.md) 及同目录实现记录。开发端口以 `start_server.sh` 为准：默认公网 Go 网关 8020、Python 18020、Go 内部服务 18021、runner 指标 18122、诊断 pprof 18123。这些是开发拓扑，不代表正式部署的 nginx/容器地址。 生产由 nginx 分流，入口所有权见 [Go 入口路由边界](ba/internal/server/README.md)；公开 `/api/version`、Go 会话搜索/turn-index 与公开 internal 阻断边界都需保持。
 
 三个 Python 模块通过 namespace package `blade_agent` 共享命名空间——`blade_agent/` 目录下**没有** `__init__.py`，这是故意的，不要补。
 

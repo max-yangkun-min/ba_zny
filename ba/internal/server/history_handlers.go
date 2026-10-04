@@ -321,14 +321,18 @@ func (l FileHistoryLoader) LoadRoot(ctx context.Context, sessionID string) (Hist
 	return l.load(ctx, sessionID, false)
 }
 
-func (l FileHistoryLoader) load(ctx context.Context, sessionID string, includeSubagents bool) (HistorySnapshot, error) {
+func (l FileHistoryLoader) load(ctx context.Context, sessionID string, includeSubagents bool, indexOnly ...bool) (HistorySnapshot, error) {
 	_, err := historyRoot(l.Workspace, sessionID)
 	if err != nil {
 		return HistorySnapshot{}, err
 	}
 	var history sessions.History
 	if includeSubagents {
-		history, err = sessions.ReadHistoryAt(l.Workspace, sessionID)
+		if len(indexOnly) > 0 && indexOnly[0] {
+			history, err = sessions.ReadTurnIndexHistoryAt(l.Workspace, sessionID)
+		} else {
+			history, err = sessions.ReadHistoryAt(l.Workspace, sessionID)
+		}
 	} else {
 		history, err = sessions.ReadRootHistoryAt(l.Workspace, sessionID)
 	}
@@ -954,41 +958,12 @@ func (h *HistoryHandler) Turns(w http.ResponseWriter, r *http.Request) {
 		redactContext(value, includeContext)
 		primaryEntryMaps = append(primaryEntryMaps, value)
 	}
-	var turns []projections.TurnProjection
-	if snapshotProjector, supportsSnapshot := h.projector.(SnapshotHistoryProjector); supportsSnapshot {
-		// The production Go builder must receive the immutable snapshot rather
-		// than the legacy pre-filtered slice. In particular, a child log can start
-		// with parent_id="" and only become attributable after the builder sees
-		// the root fork marker in AllEntries().
-		turns, err = snapshotProjector.ProjectHistorySnapshot(r.Context(), snapshot, includeContext)
-	} else {
-		visibleBranch := visibleEntries(snapshot.allNodeEntries(), primaryBranch)
-		entryMaps := make([]map[string]any, 0, len(visibleBranch))
-		for _, entry := range visibleBranch {
-			value, mapErr := entryMap(entry)
-			if mapErr != nil {
-				historyError(w, mapErr)
-				return
-			}
-			redactContext(value, includeContext)
-			entryMaps = append(entryMaps, value)
-		}
-		annotationMaps := make([]map[string]any, 0, len(snapshot.Annotations))
-		for _, entry := range snapshot.Annotations {
-			value, mapErr := entryMap(entry)
-			if mapErr != nil {
-				historyError(w, mapErr)
-				return
-			}
-			redactContext(value, includeContext)
-			annotationMaps = append(annotationMaps, value)
-		}
-		turns, err = h.projector.ProjectHistory(r.Context(), entryMaps, annotationMaps, snapshot.ActiveBranch, includeContext)
-	}
+	turns, err := h.projectSnapshot(r.Context(), snapshot, primaryBranch, includeContext)
 	if err != nil {
 		historyError(w, err)
 		return
 	}
+
 	before, hasBefore := optionalBeforeCursor(r)
 	var start, end int
 	if hasFromEntryID {
@@ -1175,7 +1150,7 @@ func sessionIDFromRequest(r *http.Request) string {
 
 func isHistoryRouteSuffix(value string) bool {
 	switch value {
-	case "messages", "history", "turns", "turn-commands":
+	case "messages", "history", "turns", "turn-commands", "turn-index":
 		return true
 	default:
 		return false
@@ -1929,4 +1904,42 @@ func nonEmpty(value, fallback string) string {
 		return fallback
 	}
 	return value
+}
+
+func (h *HistoryHandler) projectSnapshot(ctx context.Context, snapshot HistorySnapshot, branch []sessions.Entry, includeContext bool) ([]projections.TurnProjection, error) {
+	var err error
+	var turns []projections.TurnProjection
+	if snapshotProjector, supportsSnapshot := h.projector.(SnapshotHistoryProjector); supportsSnapshot {
+		// The production Go builder must receive the immutable snapshot rather
+		// than the legacy pre-filtered slice. In particular, a child log can start
+		// with parent_id="" and only become attributable after the builder sees
+		// the root fork marker in AllEntries().
+		turns, err = snapshotProjector.ProjectHistorySnapshot(ctx, snapshot, includeContext)
+	} else {
+		visibleBranch := visibleEntries(snapshot.allNodeEntries(), branch)
+		entryMaps := make([]map[string]any, 0, len(visibleBranch))
+		for _, entry := range visibleBranch {
+			value, mapErr := entryMap(entry)
+			if mapErr != nil {
+				return nil, mapErr
+			}
+			redactContext(value, includeContext)
+			entryMaps = append(entryMaps, value)
+		}
+		annotationMaps := make([]map[string]any, 0, len(snapshot.Annotations))
+		for _, entry := range snapshot.Annotations {
+			value, mapErr := entryMap(entry)
+			if mapErr != nil {
+				return nil, mapErr
+			}
+			redactContext(value, includeContext)
+			annotationMaps = append(annotationMaps, value)
+		}
+		turns, err = h.projector.ProjectHistory(ctx, entryMaps, annotationMaps, snapshot.ActiveBranch, includeContext)
+	}
+	return turns, err
+}
+
+func (l FileHistoryLoader) LoadTurnIndex(ctx context.Context, id string) (HistorySnapshot, error) {
+	return l.load(ctx, id, true, true)
 }

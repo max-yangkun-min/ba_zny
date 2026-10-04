@@ -784,7 +784,7 @@ class SessionIndex:
         return db.rowcount(result) > 0
 
     def run_select(self, stmt: sa.Select[Any]) -> list[Any]:
-        """受控查询入口，供包内 ``_session_search.py`` 等兄弟模块复用连接/锁，
+        """受控查询入口，供包内查询调用方复用连接/锁，
         取代直接摸 ``_conn``/``_lock`` 私有句柄（ORM 化前的旧模式）。"""
         with self._sessionmaker() as s:
             return list(s.execute(stmt).all())

@@ -366,7 +366,7 @@ def test_sandbox_pat_cookie_authorizes_navigation_only_under_sdk_path(
     assert "SDK User" in authorize.text
 
     # 同一个 cookie 拿去调授权页之外的接口必须无效，否则授权这道关形同虚设。
-    assert sdk_client.get("/api/sessions").status_code == 401
+    assert sdk_client.get("/api/sessions/with-skill-data").status_code == 401
 
 
 def test_sandbox_pat_cookie_rejects_non_v3_value(sdk_client: TestClient) -> None:

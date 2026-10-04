@@ -139,7 +139,7 @@ func TestSessionRoutesMatchOnlySupportedMethodsAndSegments(t *testing.T) {
 	}
 }
 
-func TestSessionRoutesKeepSearchAndSpecialPathsOnFallback(t *testing.T) {
+func TestSessionRoutesOwnQueriesAndKeepSpecialPathsOnFallback(t *testing.T) {
 	tests := []struct {
 		name   string
 		method string
@@ -149,9 +149,9 @@ func TestSessionRoutesKeepSearchAndSpecialPathsOnFallback(t *testing.T) {
 		{name: "list without query", method: http.MethodGet, path: "/api/sessions", want: true},
 		{name: "list empty query", method: http.MethodGet, path: "/api/sessions?q=", want: true},
 		{name: "list whitespace query", method: http.MethodGet, path: "/api/sessions?q=%20%20", want: true},
-		{name: "list content search", method: http.MethodGet, path: "/api/sessions?q=budget", want: false},
+		{name: "list content search", method: http.MethodGet, path: "/api/sessions?q=budget", want: true},
 		{name: "list repeated last empty", method: http.MethodGet, path: "/api/sessions?q=budget&q=", want: true},
-		{name: "list repeated last search", method: http.MethodGet, path: "/api/sessions?q=&q=budget", want: false},
+		{name: "list repeated last search", method: http.MethodGet, path: "/api/sessions?q=&q=budget", want: true},
 		{name: "list write", method: http.MethodPost, path: "/api/sessions", want: false},
 		{name: "detail", method: http.MethodGet, path: "/api/sessions/session-1", want: true},
 		{name: "detail delete", method: http.MethodDelete, path: "/api/sessions/session-1", want: false},
@@ -177,39 +177,14 @@ func TestSessionRoutesKeepSearchAndSpecialPathsOnFallback(t *testing.T) {
 	}
 }
 
-// Turn index 只有 Python 一份实现（server/.../routes/sessions.py 的
-// GET /{session_id}/turn-index）。这条路径必须整条落在 Go 拥有的路由之外，
-// 否则 nginx 会把 GET 交给 Go，而 Go 没有对应 handler，请求以 JSON 404 结束，
-// Python 那份实现根本收不到——现象只是「目录没数据」，不会报错。
-func TestRouterLeavesTurnIndexToPython(t *testing.T) {
-	request := httptest.NewRequest(http.MethodGet, "/api/sessions/session-1/turn-index", nil)
-	if ownsRouteIn(routes, request) {
-		t.Fatal("turn-index must not be claimed by a Go route")
-	}
-	// 对照组：紧邻的 /turns 仍归 Go，证明上面的判定不是因为匹配整体失效。
-	if !ownsRouteIn(routes, httptest.NewRequest(http.MethodGet, "/api/sessions/session-1/turns", nil)) {
-		t.Fatal("turns route must stay Go-owned")
-	}
-	var got string
-	python := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got = r.URL.Path
-		w.WriteHeader(http.StatusTeapot)
-	}))
-	defer python.Close()
-	proxy, _, err := fallbackTarget(python.URL, "18020")
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec := httptest.NewRecorder()
-	router(proxy).ServeHTTP(rec, request)
-	if rec.Code != http.StatusTeapot || got != "/api/sessions/session-1/turn-index" {
-		t.Fatalf("status=%d path=%q body=%s", rec.Code, got, rec.Body.String())
+func TestRouterOwnsTurnIndexAndCommands(t *testing.T) {
+	for _, path := range []string{"/api/sessions/session-1/turn-index", "/api/sessions/session-1/turn-commands"} {
+		if !ownsRouteIn(routes, httptest.NewRequest(http.MethodGet, path, nil)) {
+			t.Fatalf("route must be Go-owned: %s", path)
+		}
 	}
 }
 
-// 定位请求（带 from_entry_id）不再整条送到 Python：切片与校验已搬进 Go，
-// 路由对它和普通翻页一视同仁。这条用例钉的是"改路由表时别把它又推回 Python"，
-// 因为那种回退不会报错，只会让定位重新走一遍 Python 的全量投影。
 func TestRouterServesTurnsLocateInGo(t *testing.T) {
 	var forwarded []string
 	python := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -290,13 +265,7 @@ func TestRouterKeepsSessionWritesOnFallback(t *testing.T) {
 	if post.Code != http.StatusCreated || calls != 1 {
 		t.Fatalf("post status=%d calls=%d", post.Code, calls)
 	}
-	// A GET with a search query must remain on Python, too.  This catches the
-	// common regression where the new list route shadows the full-text handler.
-	search := httptest.NewRecorder()
-	router(proxy).ServeHTTP(search, httptest.NewRequest(http.MethodGet, "/api/sessions?q=budget", nil))
-	if search.Code != http.StatusNotFound || calls != 2 {
-		t.Fatalf("search status=%d calls=%d body=%s", search.Code, calls, search.Body.String())
-	}
+
 }
 
 func TestNginxLocationRendersSessionPatterns(t *testing.T) {
@@ -341,8 +310,6 @@ func TestGenerateNginxMapsUsesHttpContextAndMethodFallback(t *testing.T) {
 		"map $request_method $ba_get {",
 		"GET http://blade_agent_go;",
 		"default " + nginxPythonFallbackVariable + ";",
-		"map $args $ba_sessions_list {",
-		`    "" $ba_get;`,
 	} {
 		if !strings.Contains(output, want) {
 			t.Fatalf("generated map missing %q: %s", want, output)

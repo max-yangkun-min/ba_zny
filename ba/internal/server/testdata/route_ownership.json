@@ -1,31 +1,250 @@
 [
-  {"name": "public-version", "method": "GET", "uri": "/api/version", "development": "python", "runtime": "python", "legacy": "python", "upgrade": false},
-  {"name": "session-list", "method": "GET", "uri": "/api/sessions", "development": "go", "runtime": "go", "legacy": "python", "upgrade": false},
-  {"name": "session-list-head", "method": "HEAD", "uri": "/api/sessions", "development": "python", "runtime": "python", "legacy": "python", "upgrade": false},
-  {"name": "session-create", "method": "POST", "uri": "/api/sessions", "development": "python", "runtime": "python", "legacy": "python", "upgrade": false},
-  {"name": "session-detail", "method": "GET", "uri": "/api/sessions/s1", "development": "go", "runtime": "go", "legacy": "python", "upgrade": false},
-  {"name": "session-delete", "method": "DELETE", "uri": "/api/sessions/s1", "development": "python", "runtime": "python", "legacy": "python", "upgrade": false},
-  {"name": "session-console", "method": "GET", "uri": "/api/sessions/console", "development": "go", "runtime": "go", "legacy": "python", "upgrade": false},
-  {"name": "session-import", "method": "GET", "uri": "/api/sessions/import", "development": "python", "runtime": "python", "legacy": "python", "upgrade": false},
-  {"name": "empty-q", "method": "GET", "uri": "/api/sessions?q=", "development": "go", "runtime": "go", "legacy": "python", "upgrade": false},
-  {"name": "bare-q", "method": "GET", "uri": "/api/sessions?q", "development": "go", "runtime": "go", "legacy": "python", "upgrade": false},
-  {"name": "no-q-filter", "method": "GET", "uri": "/api/sessions?limit=5", "development": "go", "runtime": "go", "legacy": "python", "upgrade": false},
-  {"name": "search", "method": "GET", "uri": "/api/sessions?q=budget", "development": "python", "runtime": "python", "legacy": "python", "upgrade": false},
-  {"name": "encoded-q-name", "method": "GET", "uri": "/api/sessions?%71=budget", "development": "python", "runtime": "python", "legacy": "python", "upgrade": false},
-  {"name": "encoded-empty-q", "method": "GET", "uri": "/api/sessions?%71=", "development": "go", "runtime": "python", "legacy": "python", "upgrade": false},
-  {"name": "whitespace-q", "method": "GET", "uri": "/api/sessions?q=%20%20", "development": "go", "runtime": "python", "legacy": "python", "upgrade": false},
-  {"name": "repeated-q-empty-last", "method": "GET", "uri": "/api/sessions?q=budget&q=", "development": "go", "runtime": "python", "legacy": "python", "upgrade": false},
-  {"name": "repeated-q-search-last", "method": "GET", "uri": "/api/sessions?q=&q=budget", "development": "python", "runtime": "python", "legacy": "python", "upgrade": false},
-  {"name": "turns-locate", "method": "GET", "uri": "/api/sessions/s1/turns?from_entry_id=t2", "development": "go", "runtime": "go", "legacy": "python", "upgrade": false},
-  {"name": "turn-index", "method": "GET", "uri": "/api/sessions/s1/turn-index", "development": "python", "runtime": "python", "legacy": "python", "upgrade": false},
-  {"name": "socket-polling", "method": "GET", "uri": "/socket.io/?EIO=4&transport=polling", "development": "python", "runtime": "python", "legacy": "python", "upgrade": false},
-  {"name": "socket-websocket", "method": "GET", "uri": "/socket.io/?EIO=4&transport=websocket", "development": "python", "runtime": "python", "legacy": "python", "upgrade": true},
-  {"name": "blocked--api-internal", "method": "GET", "uri": "/api/internal", "development": "blocked", "runtime": "blocked", "legacy": "blocked", "upgrade": false},
-  {"name": "blocked--api-internal-", "method": "GET", "uri": "/api/internal/", "development": "blocked", "runtime": "blocked", "legacy": "blocked", "upgrade": false},
-  {"name": "blocked--api-internal-whoami", "method": "GET", "uri": "/api/internal/whoami", "development": "blocked", "runtime": "blocked", "legacy": "blocked", "upgrade": false},
-  {"name": "blocked--internal", "method": "GET", "uri": "/internal", "development": "blocked", "runtime": "blocked", "legacy": "blocked", "upgrade": false},
-  {"name": "blocked--internal-", "method": "GET", "uri": "/internal/", "development": "blocked", "runtime": "blocked", "legacy": "blocked", "upgrade": false},
-  {"name": "blocked--internal-daemon-forward", "method": "GET", "uri": "/internal/daemon-forward", "development": "blocked", "runtime": "blocked", "legacy": "blocked", "upgrade": false},
-  {"name": "unknown-api", "method": "GET", "uri": "/api/not-migrated", "development": "python", "runtime": "python", "legacy": "python", "upgrade": false},
-  {"name": "similarly-named-public-path", "method": "GET", "uri": "/api/internal-public", "development": "python", "runtime": "python", "legacy": "python", "upgrade": false}
+  {
+    "name": "public-version",
+    "method": "GET",
+    "uri": "/api/version",
+    "development": "python",
+    "runtime": "python",
+    "upgrade": false
+  },
+  {
+    "name": "session-list",
+    "method": "GET",
+    "uri": "/api/sessions",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "session-list-head",
+    "method": "HEAD",
+    "uri": "/api/sessions",
+    "development": "python",
+    "runtime": "python",
+    "upgrade": false
+  },
+  {
+    "name": "session-create",
+    "method": "POST",
+    "uri": "/api/sessions",
+    "development": "python",
+    "runtime": "python",
+    "upgrade": false
+  },
+  {
+    "name": "session-detail",
+    "method": "GET",
+    "uri": "/api/sessions/s1",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "session-delete",
+    "method": "DELETE",
+    "uri": "/api/sessions/s1",
+    "development": "python",
+    "runtime": "python",
+    "upgrade": false
+  },
+  {
+    "name": "session-console",
+    "method": "GET",
+    "uri": "/api/sessions/console",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "session-import",
+    "method": "GET",
+    "uri": "/api/sessions/import",
+    "development": "python",
+    "runtime": "python",
+    "upgrade": false
+  },
+  {
+    "name": "empty-q",
+    "method": "GET",
+    "uri": "/api/sessions?q=",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "bare-q",
+    "method": "GET",
+    "uri": "/api/sessions?q",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "no-q-filter",
+    "method": "GET",
+    "uri": "/api/sessions?limit=5",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "search",
+    "method": "GET",
+    "uri": "/api/sessions?q=budget",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "encoded-q-name",
+    "method": "GET",
+    "uri": "/api/sessions?%71=budget",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "encoded-empty-q",
+    "method": "GET",
+    "uri": "/api/sessions?%71=",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "whitespace-q",
+    "method": "GET",
+    "uri": "/api/sessions?q=%20%20",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "repeated-q-empty-last",
+    "method": "GET",
+    "uri": "/api/sessions?q=budget&q=",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "repeated-q-search-last",
+    "method": "GET",
+    "uri": "/api/sessions?q=&q=budget",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "turns-locate",
+    "method": "GET",
+    "uri": "/api/sessions/s1/turns?from_entry_id=t2",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "turn-index",
+    "method": "GET",
+    "uri": "/api/sessions/s1/turn-index",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "socket-polling",
+    "method": "GET",
+    "uri": "/socket.io/?EIO=4&transport=polling",
+    "development": "python",
+    "runtime": "python",
+    "upgrade": false
+  },
+  {
+    "name": "socket-websocket",
+    "method": "GET",
+    "uri": "/socket.io/?EIO=4&transport=websocket",
+    "development": "python",
+    "runtime": "python",
+    "upgrade": true
+  },
+  {
+    "name": "blocked--api-internal",
+    "method": "GET",
+    "uri": "/api/internal",
+    "development": "blocked",
+    "runtime": "blocked",
+    "upgrade": false
+  },
+  {
+    "name": "blocked--api-internal-",
+    "method": "GET",
+    "uri": "/api/internal/",
+    "development": "blocked",
+    "runtime": "blocked",
+    "upgrade": false
+  },
+  {
+    "name": "blocked--api-internal-whoami",
+    "method": "GET",
+    "uri": "/api/internal/whoami",
+    "development": "blocked",
+    "runtime": "blocked",
+    "upgrade": false
+  },
+  {
+    "name": "blocked--internal",
+    "method": "GET",
+    "uri": "/internal",
+    "development": "blocked",
+    "runtime": "blocked",
+    "upgrade": false
+  },
+  {
+    "name": "blocked--internal-",
+    "method": "GET",
+    "uri": "/internal/",
+    "development": "blocked",
+    "runtime": "blocked",
+    "upgrade": false
+  },
+  {
+    "name": "blocked--internal-daemon-forward",
+    "method": "GET",
+    "uri": "/internal/daemon-forward",
+    "development": "blocked",
+    "runtime": "blocked",
+    "upgrade": false
+  },
+  {
+    "name": "unknown-api",
+    "method": "GET",
+    "uri": "/api/not-migrated",
+    "development": "python",
+    "runtime": "python",
+    "upgrade": false
+  },
+  {
+    "name": "similarly-named-public-path",
+    "method": "GET",
+    "uri": "/api/internal-public",
+    "development": "python",
+    "runtime": "python",
+    "upgrade": false
+  },
+  {
+    "name": "turn-commands",
+    "method": "GET",
+    "uri": "/api/sessions/s1/turn-commands",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  },
+  {
+    "name": "encoded-registry-id",
+    "method": "GET",
+    "uri": "/api/sessions?solution_registry_id=org%2Fname",
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
+  }
 ]

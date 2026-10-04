@@ -53,7 +53,7 @@ PG_VIBE_PORT_LOCK_KEY = 728316
 # blade-os → 落库 complete" 这段关键区间跨进程/跨实例互斥用(第二个参数
 # 传 project_id,同一个 key 配不同 project_id 天然实现按 project 分段)。
 # 会话级锁(不是 xact 版本)——这段区间横跨一次到 blade-os 的网络请求,
-# 不能包进数据库事务里；cluster_mode 下同一个 project 的不同协作者可能
+# 不能包进数据库事务里；多实例部署下同一个 project 的不同协作者可能
 # 被 gateway 按 user_id 路由到不同 ba 实例,进程内锁管不到这种情况。见
 # host/src/blade_agent/host/agent_board/_project_market_version_store.py
 # 的 market_version_lock。

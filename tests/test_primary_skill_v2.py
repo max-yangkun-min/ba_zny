@@ -129,11 +129,11 @@ def test_create_session_with_primary_skill_id_writes_snapshot(tmp_path: Path) ->
     session_id = resp.json()["session_id"]
 
     # session 记录携带 primary_skill_id
-    detail = client.get(f"/api/sessions/{session_id}", headers=_auth(user_id)).json()
-    assert detail["primary_skill_id"] == "demo/skill"
+    engine = get_engine()
+    assert engine.get_session(session_id).primary_skill_id == "demo/skill"
 
     # snapshot 文件存在且结构正确
-    snapshot = detail["primary_skill_snapshot"]
+    snapshot = engine.session_manager.read_primary_skill_snapshot(session_id)
     assert snapshot is not None
     assert snapshot["version"] == 1
     assert snapshot["skill_id"] == "demo/skill"
@@ -183,6 +183,7 @@ def test_create_session_without_primary_skill_leaves_snapshot_null(tmp_path: Pat
     assert resp.status_code == 200, resp.text
     session_id = resp.json()["session_id"]
 
-    detail = client.get(f"/api/sessions/{session_id}", headers=_auth(user_id)).json()
-    assert detail["primary_skill_id"] is None
-    assert detail["primary_skill_snapshot"] is None
+    engine = get_engine()
+    assert engine.get_session(session_id).primary_skill_id is None
+    assert engine.session_manager.read_primary_skill_snapshot(session_id) is None
+

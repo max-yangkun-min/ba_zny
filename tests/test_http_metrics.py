@@ -631,11 +631,11 @@ def test_endpoint_label_uses_the_route_template():
     from blade_agent.server.http_metrics import endpoint_label
 
     class _Route:
-        path = "/api/sessions/{session_id}/messages"
+        path = "/api/sessions/{session_id}/stats"
 
     assert (
         endpoint_label({"route": _Route()}, "sessions")
-        == "/api/sessions/{session_id}/messages"
+        == "/api/sessions/{session_id}/stats"
     )
 
 
@@ -703,12 +703,12 @@ async def test_session_ids_do_not_become_endpoint_labels():
         }
         await app(scope, receive, send)
 
-    await hit("/api/sessions/endpoint-probe-one/messages")
-    await hit("/api/sessions/endpoint-probe-two/messages")
+    await hit("/api/sessions/endpoint-probe-one/stats")
+    await hit("/api/sessions/endpoint-probe-two/stats")
 
     body = metrics_text()
     # 两个不同 session 归入同一条模板 series。
-    assert 'endpoint="/api/sessions/{session_id}/messages"' in body
+    assert 'endpoint="/api/sessions/{session_id}/stats"' in body
     assert "endpoint-probe-one" not in body
     assert "endpoint-probe-two" not in body
 
@@ -769,7 +769,7 @@ async def test_endpoint_metric_records_non_success_status():
         "type": "http",
         "method": "GET",
         # 未鉴权时会返回 401/403，正好验证非 2xx 落到独立标签。
-        "path": "/api/sessions/status-probe/messages",
+        "path": "/api/sessions/status-probe/stats",
         "headers": [],
         "query_string": b"",
         "server": ("test", 80),
@@ -786,6 +786,6 @@ async def test_endpoint_metric_records_non_success_status():
 
     body = metrics_text()
     assert (
-        'endpoint="/api/sessions/{session_id}/messages"' in body
+        'endpoint="/api/sessions/{session_id}/stats"' in body
         and f'status="{status}"' in body
     ), body

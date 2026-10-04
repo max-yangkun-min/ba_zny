@@ -107,6 +107,7 @@ from .routes import (
     internal_auth,
     internal_daemon_call,
     internal_runner,
+    internal_examples,
     market_publish,
     memories,
     observability,
@@ -119,7 +120,6 @@ from .routes import (
     registry,
     computer_transfers,
     remote_computers,
-    search,
     scheduled_tasks,
     self_test,
     agent_board,
@@ -133,7 +133,6 @@ from .routes import (
     session_app_mirror,
     session_assets,
     session_browser,
-    session_extra_info,
     session_port_proxy,
     sessions,
     sessions_files,
@@ -1141,6 +1140,7 @@ def create_app(
     app.include_router(internal_auth.router)
     app.include_router(internal_daemon_call.router)
     app.include_router(internal_runner.router)
+    app.include_router(internal_examples.router)
     from .runner_maintenance import router as runner_maintenance_router
     app.include_router(runner_maintenance_router)
     from .runner_finalization import create_finalization_router
@@ -1171,7 +1171,6 @@ def create_app(
     app.include_router(session_app_mirror.router)
     # Legacy cluster workers still run Python directly.  The standard runtime
     # nginx routes these paths to Go before reaching this fallback.
-    app.include_router(session_extra_info.router)
     app.include_router(resources.router)
     app.include_router(session_port_proxy.router)
     app.include_router(user_preferences.router)
@@ -1224,7 +1223,6 @@ def create_app(
     app.include_router(registry.router)
     # Production nginx intercepts GET /api/search and sends it to Go. Keep the
     # Python route for the documented direct-uvicorn development topology.
-    app.include_router(search.router)
     app.include_router(swagger.router)
     app.include_router(self_test.router)
     app.include_router(frontend_config.router)

@@ -122,11 +122,9 @@ def test_shared_topic_sessions_remain_private_and_removed_members_lose_context(
     manager = get_engine().session_manager
     assert manager.group_workspace("b", group["id"]).is_dir()
     assert get_engine()._group_instruction_for_session(sid) == (group["id"], "主题介绍")
-    assert client.get(f"/api/sessions/{sid}", headers=_auth()).status_code in (403, 404)
+    assert client.get(f"/api/sessions/{sid}/stats", headers=_auth()).status_code in (403, 404)
     assert (
-        client.get(
-            "/api/sessions", headers=_auth(), params={"chat_group_id": group["id"]}
-        ).json()["items"]
+        get_engine().list_sessions(user_id="a", chat_group_id=group["id"])
         == []
     )
     assert (
@@ -139,7 +137,7 @@ def test_shared_topic_sessions_remain_private_and_removed_members_lose_context(
     assert client.delete(base + "/members/b", headers=_auth()).status_code == 200
     assert manager.index.get(sid).chat_group_id is None
     assert get_engine()._group_instruction_for_session(sid) is None
-    assert client.get(f"/api/sessions/{sid}", headers=_auth("b")).status_code == 200
+    assert client.get(f"/api/sessions/{sid}/stats", headers=_auth("b")).status_code == 200
 
 
 @pytest.mark.usefixtures("offline_maintenance")
@@ -162,7 +160,7 @@ def test_viewer_can_create_own_session_and_topic_delete_preserves_it(tmp_path):
     )
     assert get_engine().session_manager.index.get(sid).chat_group_id is None
     assert not files.parent.exists()
-    assert client.get(f"/api/sessions/{sid}", headers=_auth("v")).status_code == 200
+    assert client.get(f"/api/sessions/{sid}/stats", headers=_auth("v")).status_code == 200
 
 
 def test_tasks_permissions_sorting_and_departed_owner(tmp_path):
@@ -313,7 +311,7 @@ def test_topic_asset_cleanup_failure_keeps_committed_deletion(
     assert response.json()["deleted"] is True
     assert get_engine()._chat_group_store.get(group["id"], "a") is None
     assert manager.index.get(sid).chat_group_id is None
-    assert client.get(f"/api/sessions/{sid}", headers=_auth("b")).status_code == 200
+    assert client.get(f"/api/sessions/{sid}/stats", headers=_auth("b")).status_code == 200
     assert (files / "report.txt").read_text() == "shared"
     assert "主题已删除，资产目录清理失败，需人工清理" in caplog.text
     assert str(files.parent) in caplog.text

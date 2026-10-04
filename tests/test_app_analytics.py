@@ -101,7 +101,7 @@ def test_ensure_app_omitting_service_url_keeps_existing_value(tmp_path: Path) ->
 
 def test_ensure_app_explicit_none_clears_service_url(tmp_path: Path) -> None:
     """Codex review 指出（P2，已核实为真实 bug）：之前 service_url 参数是
-    ``service_url or row.service_url``，显式传 None（比如 mess_mode 下重新
+    ``service_url or row.service_url``，显式传 None（比如 多实例部署 下重新
     部署算不出地址，想清掉上一次的旧地址）会被悄悄兜底回旧值——短链代理会
     继续转发到上一次部署、可能已经被别的进程占用的旧端口。"""
     _client(tmp_path)

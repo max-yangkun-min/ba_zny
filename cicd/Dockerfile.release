@@ -220,8 +220,7 @@ ENV BLADE_AGENT_VERSION=${BLADE_AGENT_VERSION} \
     WORKSPACE_PATH=/app/workspace \
     OAUTH_CONFIG_YAML_DEFAULT_PATH=/app/oauth_config.yaml \
     BLADE_SERVICE_OAUTH_URL="" \
-    BLADE_AGENT_LICENSE_SERVICE_TOKEN="" \
-    PYTHONPATH="/app/cluster_mode:${PYTHONPATH}"
+    BLADE_AGENT_LICENSE_SERVICE_TOKEN=""
 
 WORKDIR /app
 
@@ -299,8 +298,6 @@ COPY web/apps/web/dist /app/web/apps/web/dist
 # nginx / Go 网关 / Python 静态服务都读这一个变量。见 docs/legacy-browser-build.md。
 COPY web/apps/web/dist-legacy /app/web/apps/web/dist-legacy
 COPY browser-extension /app/browser-extension
-COPY cluster_mode /app/cluster_mode
-COPY mess_mode /app/mess_mode
 COPY --chmod=755 docker/runtime/entrypoint.sh /app/docker/runtime/entrypoint.sh
 COPY --chmod=755 docker/runtime/healthcheck.sh /app/docker/runtime/healthcheck.sh
 COPY docker/runtime/nginx.conf.template /app/docker/runtime/nginx.conf.template

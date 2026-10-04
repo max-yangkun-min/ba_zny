@@ -9,7 +9,7 @@ import pytest
 from fastapi import HTTPException
 
 from blade_agent.server import socketio_handlers
-from blade_agent.server.routes import payload_logs, session_extra_info, sessions_helpers
+from blade_agent.server.routes import payload_logs, sessions_helpers
 
 FIXTURE = json.loads(
     (Path(__file__).parents[1] / "ba/internal/runner/testdata/session_access.json").read_text()
@@ -40,14 +40,11 @@ async def test_resource_access_matrix(monkeypatch, case):
     monkeypatch.setattr(sessions_helpers, "_is_session_project_member", member)
     monkeypatch.setattr(socketio_handlers, "_is_session_project_member", member)
     monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
-    monkeypatch.setattr(session_extra_info, "get_engine", lambda: engine)
     monkeypatch.setattr(payload_logs, "get_engine", lambda: engine)
     expected = case["expected"]
     status = 403 if case["exists"] else 404
     assert_access(lambda: sessions_helpers._get_readable_session(engine, "session01", viewer), expected["detail_python"], status)
     assert_access(lambda: sessions_helpers._get_owned_session(engine, "session01", viewer), expected["write"], status)
-    assert_access(lambda: session_extra_info._get_readable_session("session01", viewer), expected["extra"], status)
-    assert_access(lambda: session_extra_info._get_owned_session("session01", viewer), expected["write"], status)
     if expected["payload"]:
         payload_logs._check_session_owner("session01", viewer)
     else:
@@ -83,13 +80,6 @@ async def test_membership_validation_failure_never_grants_access(monkeypatch):
         await socketio_handlers._resolve_session_access_level(sio, "socket", "session01")
 
 
-def test_legacy_by_task_skips_member_and_deleted_sessions(monkeypatch):
-    infos = [SimpleNamespace(session_id=name, extra={}) for name in ("deleted", "member", "shared")]
-    sessions = {"member": SimpleNamespace(user_id="other", shared=False), "shared": SimpleNamespace(user_id="other", shared=True)}
-    engine = SimpleNamespace(get_session=sessions.get, session_manager=SimpleNamespace(index=SimpleNamespace(find_extra_info_by_task_id=lambda _: infos)))
-    monkeypatch.setattr(session_extra_info, "get_engine", lambda: engine)
-    monkeypatch.setattr(session_extra_info, "_extra_info_to_dict", lambda info, sid: {"session_id": sid})
-    assert session_extra_info.get_session_extra_info_by_task("task", "viewer") == {"session_id": "shared"}
 
 
 @pytest.mark.asyncio

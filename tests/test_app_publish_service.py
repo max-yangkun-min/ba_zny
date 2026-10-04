@@ -1531,7 +1531,7 @@ def test_build_blade_os_archive_rejects_dockerfile_with_wrong_base_image(
 
 # ---------------------------------------------------------------------------
 # service_url host：优先用配置的公开端点，没配退 loopback。仍然不做本机网络
-# 探测（局域网出口 IP / mess_mode 判断）——四轮 Codex review 依次证明那条路
+# 探测（局域网出口 IP / 多实例部署 判断）——四轮 Codex review 依次证明那条路
 # 在容器化部署的各种拓扑下都会给出连不通的地址。退 loopback 不是同一类猜测：
 # 反代只从 service_url 反解端口、固定连 _PROXY_HOST，主机名不参与连接，而端口
 # 在这一刻是确定值（见 _service_url_for 文档字符串）。
@@ -2606,7 +2606,7 @@ async def test_deploy_to_blade_os_prefers_fresh_blade_os_url_when_unable_to_comp
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Codex review 指出的真实问题：blade-agent 自己算不出 service_url（这里是
-    没配公网端点，跟 mess_mode 放弃是同一类"确实没有可用地址"）时，之前不管
+    没配公网端点，跟 多实例部署 放弃是同一类"确实没有可用地址"）时，之前不管
     上传响应里是否已经带了地址都直接传 None 清空——但 Blade OS 自己算的地址
     不一定跟 blade-agent 这套机制绑定，响应已经带了地址时明明有一个可用地址，
     却被硬清掉，短链代理直接 502。"""

@@ -233,10 +233,7 @@ ENV BLADE_AGENT_VERSION=${BLADE_AGENT_VERSION} \
     WORKSPACE_PATH=/app/workspace \
     OAUTH_CONFIG_YAML_DEFAULT_PATH=/app/oauth_config.yaml \
     BLADE_SERVICE_OAUTH_URL="" \
-    BLADE_AGENT_LICENSE_SERVICE_TOKEN="" \
-    BLADE_AGENT_CLUSTER_NGINX_CONFIG=/app/cluster_mode/nginx/ba-nginx.conf \
-    BLADE_AGENT_MESS_NGINX_CONFIG=/app/mess_mode/nginx/ba-nginx.conf \
-    PYTHONPATH="/app/cluster_mode:${PYTHONPATH}"
+    BLADE_AGENT_LICENSE_SERVICE_TOKEN=""
 
 WORKDIR /app
 
@@ -255,8 +252,6 @@ COPY builtin/clis/chrome-cli/chrome /app/builtin/clis/chrome-cli/chrome
 COPY --from=web-build /app/web/apps/web/dist /app/web/apps/web/dist
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
-COPY cluster_mode /app/cluster_mode
-COPY mess_mode /app/mess_mode
 COPY --chmod=755 docker/runtime/entrypoint.sh /app/docker/runtime/entrypoint.sh
 COPY --chmod=755 docker/runtime/healthcheck.sh /app/docker/runtime/healthcheck.sh
 COPY docker/runtime/nginx.conf.template /app/docker/runtime/nginx.conf.template

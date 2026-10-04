@@ -13,8 +13,6 @@ import pytest
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-CLUSTER_NGINX_CONFIG = REPO_ROOT / "cluster_mode" / "nginx" / "ba-nginx.conf"
-MESS_NGINX_CONFIG = REPO_ROOT / "mess_mode" / "nginx" / "ba-nginx.conf"
 # 真正的 app-localhost.conf 是本机自己改的、已 gitignore；仓库里跟踪的是这份示例，
 # 部署照着它抄。断言要盯跟踪的那份，否则本机有没有那个文件会决定测试过不过。
 APP_LOCALHOST_NGINX_CONFIG = (
@@ -29,10 +27,6 @@ RUNTIME_PROXY_CONFIG = REPO_ROOT / "docker" / "runtime" / "blade-agent-proxy.con
 RUNTIME_ENTRYPOINT = REPO_ROOT / "docker" / "runtime" / "entrypoint.sh"
 RUNTIME_HEALTHCHECK = REPO_ROOT / "docker" / "runtime" / "healthcheck.sh"
 START_SERVER = REPO_ROOT / "start_server.sh"
-CLUSTER_COMPOSE = (
-    REPO_ROOT / "cluster_mode" / "examples" / "docker-compose.cluster.yaml"
-)
-MESS_COMPOSE = REPO_ROOT / "mess_mode" / "examples" / "docker-compose.mess.yaml"
 ROUTE_OWNERSHIP_CASES = json.loads(
     (REPO_ROOT / "ba/internal/server/testdata/route_ownership.json").read_text(
         encoding="utf-8"
@@ -40,56 +34,10 @@ ROUTE_OWNERSHIP_CASES = json.loads(
 )
 
 
-def test_cluster_nginx_proxies_backend_entrypoints() -> None:
-    config = CLUSTER_NGINX_CONFIG.read_text(encoding="utf-8")
-
-    for prefix in ("/api/", "/frontend_config/", "/socket.io/"):
-        location_start = config.index(f"location ^~ {prefix}")
-        location_end = config.index("\n    }\n", location_start)
-        location_block = config[location_start:location_end]
-
-        assert "proxy_pass http://host.docker.internal:8021;" in location_block
-        assert "proxy_set_header Host $http_host;" in location_block
 
 
-def test_deployed_nginx_serves_public_config_and_disables_html_cache() -> None:
-    for path in (CLUSTER_NGINX_CONFIG, MESS_NGINX_CONFIG):
-        config = path.read_text(encoding="utf-8")
-        config_start = config.index("location = /config.json")
-        config_end = config.index("\n        }", config_start)
-        config_block = config[config_start:config_end]
-        assert "alias /etc/blade/endpoints.json;" in config_block
-        assert "default_type application/json;" in config_block
-        assert 'add_header Cache-Control "no-store" always;' in config_block
-
-        index_start = config.index("location = /index.html")
-        index_end = config.index("\n        }", index_start)
-        index_block = config[index_start:index_end]
-        assert 'add_header Cache-Control "no-store" always;' in index_block
-        assert "try_files /index.html =404;" in index_block
-
-        assets_start = config.index("location ^~ /assets/")
-        assets_end = config.index("\n        }", assets_start)
-        assets_block = config[assets_start:assets_end]
-        assert (
-            'add_header Cache-Control "public, max-age=31536000, immutable" always;'
-            in assets_block
-        )
 
 
-def test_deployed_nginx_preserves_engineio_transport_and_streaming() -> None:
-    for path in (CLUSTER_NGINX_CONFIG, MESS_NGINX_CONFIG):
-        config = path.read_text(encoding="utf-8")
-        assert "map $http_upgrade $connection_upgrade {" in config
-        assert '        "" close;' in config
-
-        location_start = config.index("location ^~ /socket.io/")
-        location_end = config.index("\n        }", location_start)
-        location_block = config[location_start:location_end]
-        assert "proxy_set_header Upgrade $http_upgrade;" in location_block
-        assert "proxy_set_header Connection $connection_upgrade;" in location_block
-        assert "proxy_request_buffering off;" in location_block
-        assert "proxy_buffering off;" in location_block
 
 
 def test_runtime_nginx_lets_go_route_regexes_own_api() -> None:
@@ -162,57 +110,6 @@ def test_runtime_image_uses_supervised_entrypoint_and_healthcheck() -> None:
     assert "http://127.0.0.1:$public_port/api/health" in healthcheck
     assert "urls=(" not in healthcheck
 
-    cluster_compose = CLUSTER_COMPOSE.read_text(encoding="utf-8")
-    assert (
-        "BLADE_AGENT_HEALTHCHECK_URL: http://127.0.0.1:8021/health" in cluster_compose
-    )
-    assert (
-        "BLADE_AGENT_HEALTHCHECK_URL: http://127.0.0.1:80/api/health" in cluster_compose
-    )
-    mess_compose = MESS_COMPOSE.read_text(encoding="utf-8")
-    assert "BLADE_AGENT_HEALTHCHECK_URL: http://127.0.0.1:80/api/health" in mess_compose
-
-
-def test_direct_python_workers_keep_history_and_extra_info_fallback() -> None:
-    """Direct worker topologies retain Python-only routes behind Go cutovers."""
-    compose = CLUSTER_COMPOSE.read_text(encoding="utf-8")
-    mess_compose = MESS_COMPOSE.read_text(encoding="utf-8")
-    route_source = (
-        REPO_ROOT
-        / "server"
-        / "src"
-        / "blade_agent"
-        / "server"
-        / "routes"
-        / "session_extra_info.py"
-    ).read_text(encoding="utf-8")
-    app_source = (
-        REPO_ROOT / "server" / "src" / "blade_agent" / "server" / "app.py"
-    ).read_text(encoding="utf-8")
-    sessions_source = (
-        REPO_ROOT
-        / "server"
-        / "src"
-        / "blade_agent"
-        / "server"
-        / "routes"
-        / "sessions.py"
-    ).read_text(encoding="utf-8")
-
-    assert 'command: ["uvicorn", "blade_agent.server.app:create_app"' in compose
-    assert 'command: ["uvicorn", "blade_agent.server.app:create_app"' in mess_compose
-    assert "session_extra_info" in route_source
-    assert "session_extra_info," in app_source
-    assert "app.include_router(session_extra_info.router)" in app_source
-    for path in (
-        "/{session_id}/messages",
-        "/{session_id}/turns",
-        "/{session_id}/history",
-        # 消息导航目录只有 Python 一份实现（Go 侧没有对应 handler），直连 uvicorn 的
-        # 部署必须自己注册它。
-        "/{session_id}/turn-index",
-    ):
-        assert f'@router.get("{path}"' in sessions_source
 
 
 def _write_executable(path: Path, content: str) -> None:
@@ -649,8 +546,6 @@ def test_shared_route_ownership_matrix_matches_shipped_nginx(case: dict) -> None
         runtime = runtime.replace(directive, path.read_text(encoding="utf-8"))
     for name, config, expected in (
         ("runtime", runtime, case["runtime"]),
-        ("cluster", CLUSTER_NGINX_CONFIG.read_text(encoding="utf-8"), case["legacy"]),
-        ("mess", MESS_NGINX_CONFIG.read_text(encoding="utf-8"), case["legacy"]),
     ):
         assert _nginx_request_owner(config, case["method"], case["uri"]) == expected, (
             name,

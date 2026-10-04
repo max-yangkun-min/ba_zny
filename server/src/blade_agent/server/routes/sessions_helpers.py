@@ -8,7 +8,6 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from blade_agent.host.prompting.context_projector import strip_internal_context_fields
 from blade_agent.host.sessions.access import is_owner_or_shared, is_session_owner
 from blade_agent.host.sessions import SessionInfo, SessionStatus
 from blade_agent.host.solutions import Solution, solution_ref_to_dict
@@ -33,13 +32,6 @@ def derive_run_state(status: SessionStatus, *, is_live: bool) -> str:
     return status.value
 
 
-def console_source(session_type: str | None, *, board_task_id: int | None = None) -> str:
-    """Map board linkage metadata to the small public console vocabulary."""
-    if board_task_id is not None:
-        return "board_task"
-    if session_type:
-        return "board_conversation"
-    return "chat"
 
 
 def _solution_to_manifest_subset(
@@ -250,19 +242,6 @@ def _sandbox_ports_for_session(session_id: str) -> list[dict[str, int]]:
     ]
 
 
-def _search_hit_to_dict(hit, viewer_user_id: str | None = None) -> dict[str, Any]:
-    """搜索结果项：在 SessionInfo 序列化基础上附加 ``match`` 字段。
-
-    ``match.snippet`` 仅在 field='content' 时非空；前端用它在会话项下方
-    渲染 "…关键词…" 的命中预览。
-    """
-    payload = _session_to_dict(hit.info, viewer_user_id)
-    snippet = hit.match.snippet
-    payload["match"] = {
-        "field": hit.match.field,
-        "snippet": None if snippet is None else {"role": snippet.role, "text": snippet.text},
-    }
-    return payload
 
 
 def _get_session_or_404(engine, session_id: str):
@@ -303,25 +282,6 @@ def _get_readable_session(engine, session_id: str, user_id: str):
     raise HTTPException(403, "Access denied")
 
 
-def _get_session_turns(
-    engine,
-    session_id: str,
-    *,
-    include_context_content: bool = True,
-):
-    entries = engine.get_messages(session_id)
-    redacted: list[dict[str, Any]] = []
-    for entry in entries:
-        safe_entry = strip_internal_context_fields(entry)
-        if (
-            not include_context_content
-            and safe_entry.get("kind") == "context"
-            and "message" in safe_entry
-        ):
-            safe_entry = dict(safe_entry)
-            safe_entry.pop("message", None)
-        redacted.append(safe_entry)
-    return redacted
 
 
 class SandboxContext:

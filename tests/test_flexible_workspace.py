@@ -2103,13 +2103,6 @@ def test_user_can_explicitly_delete_only_the_default_session_workspace(
     )
     workspace = engine.session_manager.sandbox_workspace_for_session(session_id)
     (workspace / "draft.txt").write_text("draft", encoding="utf-8")
-    detail = client.get(f"/api/sessions/{session_id}", headers=headers)
-
-    assert detail.status_code == 200
-    assert detail.json()[
-        "workspace_path"
-    ] == engine.session_manager.workspace_display_path(session_id)
-
     response = client.delete(
         f"/api/sessions/{session_id}?delete_workspace=true",
         headers=headers,

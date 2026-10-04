@@ -520,7 +520,7 @@ func readHistoryWithOpeners(open historyOpenFunc, listSubagents historyListFunc)
 	return readHistoryWithOpenersWithOptions(open, listSubagents, true)
 }
 
-func readHistoryWithOpenersWithOptions(open historyOpenFunc, listSubagents historyListFunc, includeSubagents bool) (History, error) {
+func readHistoryWithOpenersWithOptions(open historyOpenFunc, listSubagents historyListFunc, includeSubagents bool, userOnly ...bool) (History, error) {
 	file, err := open("session.jsonl")
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -536,7 +536,7 @@ func readHistoryWithOpenersWithOptions(open historyOpenFunc, listSubagents histo
 	if closeErr != nil {
 		return History{}, closeErr
 	}
-	if err := materializeExternalEntriesWithOpener(open, entries); err != nil {
+	if err := materializeExternalEntriesWithOpener(open, entries, userOnly...); err != nil {
 		return History{}, err
 	}
 	history := HistoryFromEntries(entries)
@@ -571,7 +571,7 @@ func readHistoryWithOpenersWithOptions(open historyOpenFunc, listSubagents histo
 		if closeErr != nil {
 			return History{}, closeErr
 		}
-		if err := materializeExternalEntriesWithOpener(open, child); err != nil {
+		if err := materializeExternalEntriesWithOpener(open, child, userOnly...); err != nil {
 			return History{}, err
 		}
 		history.Subagents[id] = child
@@ -592,10 +592,18 @@ func ReadRootHistory(historyRoot string) (History, error) {
 	)
 }
 
-func materializeExternalEntriesWithOpener(open historyOpenFunc, entries []Entry) error {
+func materializeExternalEntriesWithOpener(open historyOpenFunc, entries []Entry, userOnly ...bool) error {
 	for i := range entries {
 		if !externalizedKind(entries[i].Kind) || len(entries[i].Message) == 0 {
 			continue
+		}
+		if len(userOnly) > 0 && userOnly[0] {
+			var message struct {
+				Role string `json:"role"`
+			}
+			if json.Unmarshal(entries[i].Message, &message) != nil || message.Role != "user" {
+				continue
+			}
 		}
 		var content string
 		contentStart, contentEnd, ok := objectFieldRange(entries[i].Message, "content")
@@ -604,10 +612,16 @@ func materializeExternalEntriesWithOpener(open historyOpenFunc, entries []Entry)
 		}
 		name := strings.TrimPrefix(content, fileRefPrefix)
 		if name == "" || strings.ContainsAny(name, `/\\`) || filepath.Base(name) != name {
+			if len(userOnly) > 0 && userOnly[0] {
+				replaceEntryMessageContent(&entries[i], contentStart, contentEnd, []byte(`""`))
+			}
 			continue
 		}
 		f, err := open(filepath.Join(toolResultDir, name))
 		if errors.Is(err, os.ErrNotExist) {
+			if len(userOnly) > 0 && userOnly[0] {
+				replaceEntryMessageContent(&entries[i], contentStart, contentEnd, []byte(`""`))
+			}
 			continue
 		}
 		if err != nil {
@@ -630,17 +644,21 @@ func materializeExternalEntriesWithOpener(open historyOpenFunc, entries []Entry)
 		if err != nil {
 			return err
 		}
-		updated := make([]byte, 0, len(entries[i].Message)-contentEnd+contentStart+len(b))
-		updated = append(updated, entries[i].Message[:contentStart]...)
-		updated = append(updated, b...)
-		updated = append(updated, entries[i].Message[contentEnd:]...)
-		entries[i].Message = updated
-		if entries[i].rawKnown == nil {
-			entries[i].rawKnown = make(map[string]json.RawMessage)
-		}
-		entries[i].rawKnown["message"] = append(json.RawMessage(nil), updated...)
+		replaceEntryMessageContent(&entries[i], contentStart, contentEnd, b)
 	}
 	return nil
+}
+
+func replaceEntryMessageContent(entry *Entry, contentStart, contentEnd int, b []byte) {
+	updated := make([]byte, 0, len(entry.Message)-contentEnd+contentStart+len(b))
+	updated = append(updated, entry.Message[:contentStart]...)
+	updated = append(updated, b...)
+	updated = append(updated, entry.Message[contentEnd:]...)
+	entry.Message = updated
+	if entry.rawKnown == nil {
+		entry.rawKnown = make(map[string]json.RawMessage)
+	}
+	entry.rawKnown["message"] = append(json.RawMessage(nil), updated...)
 }
 
 func externalizedKind(kind string) bool {
@@ -1164,4 +1182,13 @@ func HistoryFromEntries(entries []Entry) History {
 		}
 	}
 	return history
+}
+
+// ReadTurnIndexHistoryAt materializes only user speech; tool results and long
+// assistant answers cannot enter the navigation index and need no disk IO.
+func ReadTurnIndexHistoryAt(workspace, sessionID string) (History, error) {
+	if err := validateHistorySessionID(sessionID); err != nil {
+		return History{}, err
+	}
+	return readHistoryAtWithOptions(workspace, sessionID, true, true)
 }

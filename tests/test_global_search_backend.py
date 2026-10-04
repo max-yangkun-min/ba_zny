@@ -4,12 +4,9 @@ import asyncio
 import json
 from pathlib import Path
 from threading import Event
-from threading import get_ident
 from types import SimpleNamespace
 
-from fastapi import FastAPI
 import pytest
-from fastapi.testclient import TestClient
 
 from blade_agent.host.sessions import JsonlHistoryStore, SessionIndex
 from blade_agent.host.sessions.search_index import (
@@ -22,8 +19,6 @@ from blade_agent.host.db_models import (
     SessionSearchFileRow,
 )
 from blade_agent.host import db
-from blade_agent.server.auth import AuthenticatedUser
-from blade_agent.server.routes import search as search_route
 from blade_agent.server.search_index_runtime import SearchIndexRuntime
 
 
@@ -669,91 +664,8 @@ def test_search_projection_is_filtered_by_user_at_database_query(
     assert [item.session.id for item in result.items] == ["mine"]
 
 
-def test_search_route_passes_user_and_params_and_serializes(monkeypatch, tmp_path: Path) -> None:  # noqa: ANN001
-    _workspace, session_index, _search_index_instance = _search_index(tmp_path)
-    session = session_index.create("s1", "预算报告", user_id="alice")
-    calls: list[tuple[str, str, int]] = []
-    indexing_calls: list[str] = []
-
-    class FakeIndex:
-        def search(self, *, user_id: str, q: str, limit: int):  # noqa: ANN001
-            calls.append((user_id, q, limit))
-            return SimpleNamespace(
-                items=[
-                    SimpleNamespace(
-                        type="file",
-                        session=session,
-                        snippet="reports/预算.xlsx",
-                        matched="name",
-                        path="reports/预算.xlsx",
-                        name="预算.xlsx",
-                    )
-                ],
-                truncated=True,
-            )
-
-    def indexing_for_user(user_id: str) -> bool:
-        indexing_calls.append(user_id)
-        return user_id == "alice"
-
-    runtime = SimpleNamespace(
-        index=FakeIndex(),
-        indexing_for_user=indexing_for_user,
-    )
-    monkeypatch.setattr(search_route, "get_search_index_runtime", lambda: runtime)
-    app = FastAPI()
-    app.include_router(search_route.router)
-    app.dependency_overrides[search_route.get_current_auth] = lambda: AuthenticatedUser(
-        user_id="alice", username="alice", avatar_url=None
-    )
-
-    response = TestClient(app).get("/api/search", params={"q": "预算", "limit": 7})
-
-    assert response.status_code == 200
-    assert calls == [("alice", "预算", 7)]
-    assert indexing_calls == ["alice"]
-    payload = response.json()
-    assert payload["indexing"] is True
-    assert payload["truncated"] is True
-    assert payload["items"] == [
-        {
-            "type": "file",
-            "session": payload["items"][0]["session"],
-            "snippet": "reports/预算.xlsx",
-            "matched": "name",
-            "path": "reports/预算.xlsx",
-            "name": "预算.xlsx",
-        }
-    ]
-    assert payload["items"][0]["session"]["id"] == "s1"
 
 
-def test_search_route_checks_indexing_status_in_a_worker_thread(monkeypatch, tmp_path: Path) -> None:
-    _workspace, session_index, _search_index_instance = _search_index(tmp_path)
-    session_index.create("s1", "标题", user_id="alice")
-    caller_thread = get_ident()
-    indexing_threads: list[int] = []
-
-    class FakeIndex:
-        def search(self, **_kwargs):
-            return SimpleNamespace(items=[], truncated=False)
-
-    def indexing_for_user(_user_id: str) -> bool:
-        indexing_threads.append(get_ident())
-        return False
-
-    runtime = SimpleNamespace(index=FakeIndex(), indexing_for_user=indexing_for_user)
-    monkeypatch.setattr(search_route, "get_search_index_runtime", lambda: runtime)
-    app = FastAPI()
-    app.include_router(search_route.router)
-    app.dependency_overrides[search_route.get_current_auth] = lambda: AuthenticatedUser(
-        user_id="alice", username="alice", avatar_url=None
-    )
-
-    response = TestClient(app).get("/api/search", params={"q": "预算"})
-
-    assert response.status_code == 200
-    assert indexing_threads and indexing_threads[0] != caller_thread
 
 
 def test_indexing_status_is_scoped_to_the_authenticated_user() -> None:

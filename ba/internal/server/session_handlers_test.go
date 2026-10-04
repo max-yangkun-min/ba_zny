@@ -323,7 +323,7 @@ func TestSessionHandlerValidatesListParameters(t *testing.T) {
 	}
 	search := httptest.NewRecorder()
 	h.ServeHTTP(search, httptest.NewRequest(http.MethodGet, "/api/sessions?q=title", nil))
-	if search.Code != http.StatusNotImplemented {
+	if search.Code != http.StatusOK {
 		t.Fatalf("search status=%d body=%s", search.Code, search.Body.String())
 	}
 }
@@ -346,6 +346,30 @@ func TestSessionHandlerRepeatedQueryValuesUseLastValue(t *testing.T) {
 	value := decodeSessionHandlerJSON(t, response)
 	if value["limit"] != float64(1) || value["offset"] != float64(0) {
 		t.Fatalf("pagination=%#v body=%s", value, response.Body.String())
+	}
+}
+
+func TestSessionHandlerSearchQueryDecoding(t *testing.T) {
+	h := NewSessionHandler(sessionHandlerDB(t), sessionHandlerAuth(t, "u1"))
+	for _, c := range []struct {
+		query  string
+		search bool
+	}{
+		{"%71=title", true}, {"q=missing&q=title", true},
+		{"q=title&q=", false}, {"q=%20%20", false}, {"%71=", false},
+	} {
+		t.Run(c.query, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			h.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/sessions?"+c.query, nil))
+			if response.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+			}
+			value := decodeSessionHandlerJSON(t, response)
+			_, searching := value["content_match_truncated"]
+			if searching != c.search || value["total"] != float64(1) {
+				t.Fatalf("query result=%#v", value)
+			}
+		})
 	}
 }
 

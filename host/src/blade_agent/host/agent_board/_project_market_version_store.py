@@ -27,7 +27,7 @@ many rounds of review):
    old listing's ``last_known_version`` keep blocking the new listing
    forever. Scoping to ``(project_id, listing_id)`` and resetting on a
    listing_id mismatch fixes this.
-5. Multiple ba instances (``cluster_mode/``) can concurrently touch the same
+5. Multiple ba instances can concurrently touch the same
    project's row: the gateway routes by *user_id* stickiness, and a project
    can have several collaborators (``AgentBoardProjectMember``) — so two
    different collaborators' sessions land on two different instances, and
@@ -100,7 +100,7 @@ class ProjectMarketVersionStoreMixin:
 
         两条 ``UPDATE ... WHERE`` 语句(listing 不一致 / 同 listing 递增
         比较)各自是数据库层面的原子条件写——见模块 docstring 第 5 点,这
-        是跨进程/跨实例(cluster_mode 多个 ba 实例)安全所必须的,不能退化
+        是跨进程/跨实例安全所必须的,不能退化
         成"先 SELECT、Python 里判断、再写回去"。
         """
         now = datetime.now(timezone.utc)

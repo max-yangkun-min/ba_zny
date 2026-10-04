@@ -26,7 +26,7 @@ _SERVICE_KEY_RE = re.compile(r"^[a-zA-Z0-9._:/-]{1,200}$")
 # ensure_app() 的 service_url 参数专用哨兵——区分"调用方没传这个参数,保持原值
 # 不动"和"调用方显式传了 None,就是要清空它"。默认值不能直接写 None,那样这两种
 # 意图从函数签名上就分不清,`service_url or row.service_url` 这种写法会把
-# "确实该清空"的 None 悄悄兜底回旧值(Codex review 指出的真实问题:mess_mode
+# "确实该清空"的 None 悄悄兜底回旧值(Codex review 指出的真实问题:多实例部署
 # 下重新部署算不出 service_url 时传 None 想清掉过期地址,实际完全没生效,
 # 短链代理会继续转发到上一次部署的旧端口)。
 _UNSET_SERVICE_URL: Any = object()

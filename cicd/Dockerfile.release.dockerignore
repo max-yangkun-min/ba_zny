@@ -35,11 +35,7 @@ appmirrord/dist/**
 !browser-extension/
 !browser-extension/**
 
-!cluster_mode/
-!cluster_mode/**
 
-!mess_mode/
-!mess_mode/**
 
 !cicd/
 !cicd/github-known-hosts
@@ -75,6 +71,5 @@ appmirrord/dist/**
 *.md
 !README.md
 !docs/specs/260901-operations-analytics/analyst-prompt.txt
-!mess_mode/README.md
 !builtin/clis/blade-cli/internal/cmd/skill_header.md
 !builtin/**/*.md
