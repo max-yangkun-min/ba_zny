@@ -1,0 +1,362 @@
+package loop
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"sync"
+	"time"
+
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/compaction"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/hooks"
+	contextprojection "github.com/blade-hq/blade-agent/ba/internal/runner/context"
+)
+
+func (r *runState) prepareInput(inputCtx context.Context, content any) (any, error) {
+	e := r.e
+
+	var read func(context.Context, string) ([]byte, error)
+	if reader, ok := r.tool.(interface {
+		ReadInputAttachment(context.Context, string) ([]byte, error)
+	}); ok {
+		read = reader.ReadInputAttachment
+	}
+	return sessions.PrepareInputAttachments(inputCtx, e.Workspace, r.lookup.SessionID, content, read)
+}
+
+func (r *runState) startWatchers() {
+	r.workCtx, r.cancelWork = context.WithCancel(r.ctx)
+	r.watchCtx, r.cancelWatch = context.WithCancel(r.ctx)
+	r.watchDone = make(chan struct{})
+	r.activeHandle = r.handle
+	go func() {
+		defer close(r.watchDone)
+		r.observedStop = r.activeHandle.WatchStop(r.watchCtx, r.claim.Request.RunID, r.compacting.Load, func() { r.stopRequested.Store(true); r.cancelWork() })
+	}()
+}
+
+func (r *runState) startRenewal() {
+	e := r.e
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	var stopOnce sync.Once
+	r.stopRenew = func() {
+		stopOnce.Do(func() { close(stop); r.cancelWatch(); r.cancelWork() })
+		<-done
+		<-r.watchDone
+	}
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(10 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				_ = e.Redis.Heartbeat(r.ctx, e.RunnerID)
+				_ = r.activeHandle.Renew(r.ctx, e.UserLimit)
+			}
+		}
+	}()
+}
+
+func (r *runState) runManualCompaction() (bool, error) {
+	if !r.resuming && r.claim.Request.Input != nil && r.claim.Request.Input.StartReason == "manual-compaction" {
+		_, compactErr := r.compact(r.spec.BranchTip, "manual")
+		status, reason := "completed", "completed"
+		if compactErr != nil {
+			if errors.Is(compactErr, context.Canceled) && r.workCtx.Err() != nil {
+				status, reason = "interrupted", "user_cancel"
+			} else if errors.Is(compactErr, compaction.ErrSkipped) {
+				status, reason = "failed", "compaction_skipped"
+			} else {
+				status, reason = "failed", "compaction_error"
+			}
+		}
+		if r.workCtx.Err() != nil {
+			_, _, err := r.handle.DrainRunCommands(r.ctx, r.claim.Request.RunID, r.spec.BranchTip, true)
+			if err != nil {
+				return true, err
+			}
+		}
+		finished := r.handle
+		r.handle = nil
+		err := r.endOwned(r.ctx, finished, sessions.RunOutcome{Status: status, FinishReason: reason, CompactionRun: true})
+		if err == nil {
+			r.runStatus = status
+		}
+		return true, err
+	}
+
+	return false, nil
+}
+
+func (r *runState) resumeOrPause() (bool, error) {
+	e := r.e
+	var err error
+	var hookExecutor hooks.Executor
+	if executor, ok := r.tool.(hooks.Executor); ok {
+		hookExecutor = executor
+	}
+	hookConfigs, err := e.Server.GetHookConfigs(r.ctx, r.lookup)
+	if err != nil {
+		select {
+		case <-time.After(200 * time.Millisecond):
+		case <-r.ctx.Done():
+			return true, r.ctx.Err()
+		}
+		hookConfigs, err = e.Server.GetHookConfigs(r.ctx, r.lookup)
+		if err != nil {
+			finished := r.handle
+			r.handle = nil
+			r.runStatus = "failed"
+			return true, errors.Join(fmt.Errorf("load hook configs: %w", err), r.endOwned(r.ctx, finished, sessions.RunOutcome{Status: "failed", FinishReason: "hook_config_error"}))
+		}
+	}
+	r.hookRunner = hooks.New(hookConfigs, hookExecutor)
+	r.workCtx = context.WithValue(r.workCtx, hookConfigKey{}, hookConfigs)
+	// Pending child questions belong to the selected branch, not whichever
+	// physical branch happened to be active before this admission.
+	if r.spec.BranchTip != "" {
+		r.history.ActiveBranch = r.spec.BranchTip
+	}
+	r.chatInput = r.claim.Request.Input
+	if r.resuming {
+		r.chatInput = nil
+	}
+	r.childContinuation = false
+	if tip, result, resumed, resumeErr := func() (string, ToolResult, bool, error) {
+		if r.resuming {
+			return "", ToolResult{}, false, nil
+		}
+		return e.resumeChild(r.workCtx, r.handle, r.tool,
+			r.claim.Request.RunID, lastRootMessageTip(r.history.ActiveBranchEntries()), r.history)
+	}(); resumed {
+		// Python resumes the child directly, then the parent with message=None.
+		// Neither continuation runs ChatStart for the original root message.
+		r.childContinuation = true
+		if resumeErr != nil {
+			return true, resumeErr
+		}
+		if result.Interrupted {
+			return true, errors.New("child execution state is unknown")
+		}
+		if result.Pause != nil {
+			finished := r.handle
+			r.handle = nil
+			err := r.endOwned(r.ctx, finished, pausedOutcome(result.Pause))
+			if err == nil {
+				r.runStatus = "waiting_for_input"
+			}
+			return true, err
+		}
+		r.history, err = sessions.ReadRootHistoryAt(e.Workspace, r.lookup.SessionID)
+		if err != nil {
+			return true, err
+		}
+		r.spec.BranchTip = tip
+		if tip != "" {
+			r.history.ActiveBranch = tip
+		}
+		r.chatInput = nil // the answer belongs to the child, not a new root turn.
+	}
+	if _, pendingPause, _, _, pending := pendingChild(r.history); pending > 0 {
+		finished := r.handle
+		r.handle = nil
+		err := r.endOwned(r.ctx, finished, pausedOutcome(pendingPause.PauseToolData))
+		if err == nil {
+			r.runStatus = "waiting_for_input"
+		}
+		return true, err
+	}
+	if r.spec.BranchTip != "" {
+		r.history.ActiveBranch = r.spec.BranchTip
+	}
+	r.branchTip = r.history.ActiveBranch
+
+	return false, nil
+}
+
+func (r *runState) writeTurnInput() (bool, error) {
+	e := r.e
+	var err error
+	r.atoms, err = e.Server.LoadContextAtoms(r.ctx, r.lookup)
+	if err != nil {
+		return true, err
+	}
+	contextRecords, err := contextprojection.Project(r.atoms, r.history)
+	if err != nil {
+		return true, err
+	}
+	for _, record := range contextRecords {
+		record.ParentID = r.branchTip
+		written, err := r.handle.Append(r.ctx, record)
+		if err != nil {
+			return true, err
+		}
+		r.branchTip = written.ID
+		r.history.Entries = append(r.history.Entries, written)
+		r.history.ActiveBranch = written.ID
+	}
+	if input := r.chatInput; input != nil && len(input.Message) > 0 && string(input.Message) != "null" {
+		alreadyWritten := false
+		if input.ClientRequestID != "" {
+			for _, entry := range r.history.ActiveBranchEntries() {
+				var id string
+				_ = json.Unmarshal(entry.Extra["client_request_id"], &id)
+				if entry.Kind == "message" && id == input.ClientRequestID {
+					alreadyWritten = true
+					break
+				}
+			}
+		}
+		if !alreadyWritten && input.CommandID != "" {
+			for _, entry := range r.history.ActiveBranchEntries() {
+				var commandID string
+				_ = json.Unmarshal(entry.Extra["command_id"], &commandID)
+				if entry.Kind != "message" || entry.LoopName != "root" || commandID != input.CommandID {
+					continue
+				}
+				var message struct {
+					Role string `json:"role"`
+				}
+				if json.Unmarshal(entry.Message, &message) == nil && message.Role == "user" {
+					// The late supplement already supplied this queue item.
+					// Keep its current descendants (including fresh Context),
+					// rather than appending Q again or rewinding to its ID.
+					alreadyWritten = true
+					break
+				}
+			}
+		}
+		if !alreadyWritten {
+			var runtimeContent any
+			if err := json.Unmarshal(input.Message, &runtimeContent); err != nil {
+				return true, fmt.Errorf("invalid run input message: %w", err)
+			}
+			originalContent := runtimeContent
+			runtimeContent, err = r.prepareInput(r.workCtx, runtimeContent)
+			if err != nil {
+				return true, err
+			}
+			displayContent := runtimeContent
+			if len(input.DisplayMessage) > 0 && string(input.DisplayMessage) != "null" {
+				var originalDisplay any
+				if err := json.Unmarshal(input.DisplayMessage, &originalDisplay); err != nil {
+					return true, fmt.Errorf("invalid run display message: %w", err)
+				}
+				if !reflect.DeepEqual(originalDisplay, originalContent) {
+					displayContent, err = r.prepareInput(r.workCtx, originalDisplay)
+					if err != nil {
+						return true, err
+					}
+				}
+			}
+			message := map[string]any{"role": "user", "content": displayContent, "_display_content": displayContent}
+			// Only the normalized identities are historical display metadata.
+			// Frozen authoritative content stays in run_start's Raw RunSpec.
+			refs := r.spec.TopicAssetRefs
+			if len(refs) == 0 {
+				refs = input.TopicAssetRefs
+			}
+			if len(refs) > 0 && string(refs) != "null" {
+				message["topic_asset_refs"] = refs
+			}
+			if !reflect.DeepEqual(runtimeContent, displayContent) {
+				message["_runtime_content"] = runtimeContent
+			}
+			raw, err := json.Marshal(message)
+			if err != nil {
+				return true, err
+			}
+			entry := sessions.Entry{Kind: "message", ID: newID("msg"), ParentID: r.branchTip,
+				LoopName: "root", Timestamp: time.Now().UTC().Format("2006-01-02T15:04:05.000000+00:00"), Message: raw}
+			if input.ClientRequestID != "" {
+				requestID, _ := json.Marshal(input.ClientRequestID)
+				entry.Extra = map[string]json.RawMessage{"client_request_id": requestID}
+			}
+			if input.CommandID != "" {
+				if entry.Extra == nil {
+					entry.Extra = map[string]json.RawMessage{}
+				}
+				entry.Extra["command_id"], _ = json.Marshal(input.CommandID)
+			}
+			written, err := r.handle.Append(r.ctx, entry)
+			if err != nil {
+				return true, err
+			}
+			r.branchTip = written.ID
+			r.history.Entries = append(r.history.Entries, written)
+			r.history.ActiveBranch = written.ID
+		}
+	}
+	r.messages = modelHistory(r.history.ActiveBranchEntries())
+	if len(r.messages) == 0 {
+		if len(r.spec.Message) == 0 || string(r.spec.Message) == "null" {
+			return true, errors.New("run has no user message")
+		}
+		var content any
+		if json.Unmarshal(r.spec.Message, &content) != nil {
+			return true, errors.New("run has invalid user message")
+		}
+		r.messages = append(r.messages, map[string]any{"role": "user", "content": content})
+	}
+	if !r.resuming && !r.childContinuation && ((len(r.spec.Message) != 0 && string(r.spec.Message) != "null") || r.claim.Request.NotificationID != "") {
+		var content any
+		activeEntries := r.history.ActiveBranchEntries()
+		for index := len(activeEntries) - 1; index >= 0; index-- {
+			entry := activeEntries[index]
+			if entry.Kind != "message" || entry.LoopName != "root" {
+				continue
+			}
+			var message map[string]any
+			if json.Unmarshal(entry.Message, &message) == nil && message["role"] == "user" {
+				content = message["content"]
+				if runtimeContent, ok := message["_runtime_content"]; ok {
+					content = runtimeContent
+				}
+				break
+			}
+		}
+		if content == nil && r.claim.Request.NotificationID == "" && len(r.spec.Message) != 0 {
+			_ = json.Unmarshal(r.spec.Message, &content)
+		}
+		startHook := r.hookRunner.Run(r.ctx, hooks.Event{Name: "ChatStart", SessionID: r.lookup.SessionID, Message: messageText(content)})
+		if startHook.Decision == "deny" {
+			reason := startHook.Reason
+			if reason == "" {
+				reason = "本条消息被 ChatStart hook 拒绝"
+			}
+			if _, err := appendMessage(r.ctx, r.handle, r.branchTip, map[string]any{"role": "assistant", "content": reason}); err != nil {
+				return true, err
+			}
+			finished := r.handle
+			r.handle = nil
+			outcome := sessions.RunOutcome{Status: "completed", FinishReason: "chat_start_denied"}
+			if r.headless {
+				outcome.Status = "failed"
+				outcome.StructuredResult = headlessEndResult(reason, r.outputSchema, "")
+			}
+			err := r.endOwned(r.ctx, finished, outcome)
+			if err == nil {
+				r.runStatus = outcome.Status
+			}
+			return true, err
+		}
+	}
+	r.prompt = r.spec.SystemPrompt
+	r.maxTurns = r.spec.MaxTurns
+	r.imageCache = map[string]string{}
+	r.noToolRetries = 0
+	r.compactedThisRun = false
+	r.lastOutput = ""
+	if r.maxTurns < 1 {
+		r.maxTurns = 300
+	}
+
+	return false, nil
+}

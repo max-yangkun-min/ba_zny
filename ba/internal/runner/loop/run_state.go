@@ -1,0 +1,180 @@
+package loop
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"sync/atomic"
+
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/blade-hq/blade-agent/ba/internal/runner"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/compaction"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/hooks"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
+	contextprojection "github.com/blade-hq/blade-agent/ba/internal/runner/context"
+)
+
+type runState struct {
+	review                                                                         *planReviewer
+	e                                                                              *Engine
+	claim                                                                          runner.PendingRun
+	ctx, workCtx, watchCtx                                                         context.Context
+	cancelWork, cancelWatch                                                        context.CancelFunc
+	lookup                                                                         serverapi.Lookup
+	secrets                                                                        serviceauth.RuntimeSecrets
+	runtimeEnv                                                                     map[string]string
+	spec                                                                           serverapi.RunSpec
+	credentials                                                                    serverapi.Credential
+	env                                                                            map[string]string
+	resuming, headless, checkpointsEnabled, needsTools, started, childContinuation bool
+	outputSchema                                                                   json.RawMessage
+	handle, activeHandle                                                           *runner.RunHandle
+	tool                                                                           Tool
+	runStatus                                                                      string
+	observedStop                                                                   *runner.PendingCommand
+	stopRequested, compacting                                                      atomic.Bool
+	watchDone                                                                      chan struct{}
+	stopRenew                                                                      func()
+	history                                                                        sessions.History
+	branchTip                                                                      string
+	messages                                                                       []any
+	atoms                                                                          []serverapi.Atom
+	chatInput                                                                      *runner.ChatInput
+	hookRunner                                                                     *hooks.Runner
+	prompt, lastOutput, lastTurnID                                                 string
+	maxTurns, firstIndex, noToolRetries                                            int
+	compactedThisRun                                                               bool
+	toolCallLog                                                                    []string
+	imageCache                                                                     map[string]string
+	mcpIdentities                                                                  mcpIdentities
+}
+
+func (r *runState) snapshotFiles(tip string) {
+	e := r.e
+
+	if !r.checkpointsEnabled {
+		return
+	}
+	var key *string
+	if tip != "" {
+		key = &tip
+	}
+	// A cancelled model/tool must still capture its final files. Do not
+	// detach a timed-out copy while releasing the owning history lock.
+	if err := e.Server.SnapshotSkillFiles(context.WithoutCancel(r.ctx), r.lookup, key); err != nil && e.Logger != nil {
+		e.Logger.Warn("skill file snapshot failed", "session_id", r.lookup.SessionID, "error_type", fmt.Sprintf("%T", err))
+	}
+}
+
+func (r *runState) snapshotCurrent(owned *runner.RunHandle) {
+
+	if !r.checkpointsEnabled || owned == nil {
+		return
+	}
+	entries, err := owned.Entries()
+	if err == nil {
+		r.snapshotFiles(sessions.HistoryFromEntries(entries).ActiveBranch)
+	}
+}
+
+func (r *runState) runCancelled() bool {
+	return r.stopRequested.Load() || r.ctx.Err() != nil
+}
+
+func (r *runState) afterSnapshotOutcome(outcome sessions.RunOutcome) sessions.RunOutcome {
+
+	if r.runCancelled() && !outcome.CompactionRun {
+		outcome.Status, outcome.FinishReason = "interrupted", "user_stop"
+		outcome.StructuredResult, outcome.PauseToolData = nil, nil
+	}
+	return outcome
+}
+
+func (r *runState) endOwned(endCtx context.Context, owned *runner.RunHandle, outcome sessions.RunOutcome) error {
+
+	r.snapshotCurrent(owned)
+	if state := CWDStateFromContext(r.ctx); state != nil {
+		cwd := state.Get()
+		outcome.WorkspaceCWD = &cwd
+	}
+	r.stopRenew()
+	outcome = r.afterSnapshotOutcome(outcome)
+	var stopErr error
+	if r.observedStop != nil {
+		stopErr = owned.RecordObservedStop(endCtx, *r.observedStop)
+	}
+	err := owned.EndWithOutcome(endCtx, outcome)
+	if err == nil {
+		r.runStatus = outcome.Status
+	}
+	return errors.Join(stopErr, err)
+}
+
+func (r *runState) compact(tip, trigger string) (string, error) {
+	e := r.e
+
+	r.compacting.Store(true)
+	defer r.compacting.Store(false)
+	return compaction.Run(r.workCtx, e.Workspace, r.lookup.SessionID, tip,
+		trigger, r.spec, r.credentials, e.Model, r.handle, e.Redis)
+}
+
+func (r *runState) drainInputs() (int, bool, error) {
+	e := r.e
+
+	entries, stopped, err := r.handle.DrainRunCommands(r.ctx, r.claim.Request.RunID, r.branchTip, false)
+	for _, entry := range entries {
+		r.branchTip = entry.ID
+		var message map[string]any
+		if json.Unmarshal(entry.Message, &message) == nil {
+			r.messages = append(r.messages, modelMessage(message))
+		}
+	}
+	if err != nil {
+		// Redis outages leave commands queued, but an invalid command or a
+		// failed durable append must end this owned run visibly.
+		var networkErr net.Error
+		var urlErr *url.Error
+		if !errors.As(err, &networkErr) && !errors.As(err, &urlErr) &&
+			!errors.Is(err, context.DeadlineExceeded) {
+			return len(entries), stopped, err
+		}
+		if e.Logger != nil {
+			e.Logger.Warn("command stream unavailable", "session_id", r.lookup.SessionID, "error_type", fmt.Sprintf("%T", err))
+		}
+		return len(entries), r.workCtx.Err() != nil, nil
+	}
+	return len(entries), stopped || r.workCtx.Err() != nil, nil
+}
+
+func (r *runState) rehydrateAfterCompaction(compactTip string) error {
+	e := r.e
+
+	r.branchTip = compactTip
+	fresh, err := sessions.ReadRootHistoryAt(e.Workspace, r.lookup.SessionID)
+	if err != nil {
+		return err
+	}
+	// Forced compaction removes the representation, not this run's frozen
+	// assembly. Match Python's rehydrator without re-running any loader.
+	rehydrated, err := contextprojection.Project(r.atoms, fresh)
+	if err != nil {
+		return err
+	}
+	for _, record := range rehydrated {
+		record.ParentID = r.branchTip
+		written, err := r.handle.Append(r.ctx, record)
+		if err != nil {
+			return err
+		}
+		r.branchTip = written.ID
+		fresh.Entries = append(fresh.Entries, written)
+		fresh.ActiveBranch = written.ID
+	}
+	r.messages = modelHistory(fresh.ActiveBranchEntries())
+	return nil
+}
