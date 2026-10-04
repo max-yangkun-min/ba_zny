@@ -96,6 +96,11 @@ func Open(ctx context.Context, opts Options) (*sql.DB, error) {
 			_ = database.Close()
 		}
 	}()
+	if driver == "pgx" {
+		// Queue bursts within the caller's context instead of opening one PG
+		// connection per request and exhausting the server shared with Python.
+		database.SetMaxOpenConns(8)
+	}
 	if driver == "sqlite" {
 		database.SetMaxOpenConns(1)
 		var lastLog time.Time
