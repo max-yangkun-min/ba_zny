@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/blade-hq/blade-agent/daemonrpc"
 )
 
 func TestStagedWritePreservesTagsAndUnrelatedXattrs(t *testing.T) {
@@ -64,7 +66,7 @@ func TestStagedWriteCommitOutlivesAbortAndDrainsAtShutdown(t *testing.T) {
 	gate := s.runtimeGateFor("commit-scope")
 	committed := make(chan response, 1)
 	go func() {
-		committed <- stagedRPC(t, s, owner, "commit_file_write", fileWriteChunkParams{runtimeScope: p.runtimeScope, WriteID: id})
+		committed <- stagedRPC(t, s, owner, "commit_file_write", fileWriteChunkParams{runtimeScope: p.runtimeScope, FileWriteChunkParams: daemonrpc.FileWriteChunkParams{WriteID: id}})
 		close(committed)
 	}()
 	t.Cleanup(func() {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
+	"github.com/blade-hq/blade-agent/daemonrpc"
 )
 
 func newID() string {
@@ -49,17 +50,13 @@ func (s *sandbox) Close() error                        { return s.client.Close()
 
 func (s *sandbox) Execute(ctx context.Context, cmd Command, onOutput func([]byte)) (CommandResult, error) {
 	id := newID()
-	if _, err := s.client.Call(ctx, "prep-"+id, "prepare_execution", map[string]string{"execution_id": id}, nil); err != nil {
+	if _, err := s.client.Call(ctx, "prep-"+id, daemonrpc.MethodPrepareExecution, daemonrpc.ExecutionIDParams{ExecutionID: id}, nil); err != nil {
 		return CommandResult{}, fmt.Errorf("无法准备命令执行：%w", err)
 	}
 	callCtx, cancel := context.WithTimeout(ctx, cmd.Timeout+time.Minute)
 	defer cancel()
 	output := commandOutput{emit: onOutput}
-	raw, err := s.client.Call(callCtx, "cmd-"+id, "execute_command", map[string]any{
-		"execution_id": id, "command": cmd.Text, "cwd": cmd.CWD,
-		"timeout_sec": cmd.Timeout.Seconds(), "env": cmd.Env, "agent_access": true,
-		"max_output_bytes": maxCommandOutputBytes,
-	}, func(encoded string) {
+	raw, err := s.client.Call(callCtx, "cmd-"+id, daemonrpc.MethodExecuteCommand, daemonrpc.ExecuteCommandParams{ExecutionID: id, Command: cmd.Text, Cwd: cmd.CWD, TimeoutSec: cmd.Timeout.Seconds(), Env: cmd.Env, AgentAccess: true, MaxOutputBytes: maxCommandOutputBytes}, func(encoded string) {
 		if data, decodeErr := base64.StdEncoding.DecodeString(encoded); decodeErr == nil {
 			output.write(data)
 		}
@@ -82,13 +79,11 @@ func (s *sandbox) Execute(ctx context.Context, cmd Command, onOutput func([]byte
 }
 
 func (s *sandbox) ReadFile(ctx context.Context, path string, maxBytes int) ([]byte, error) {
-	raw, err := s.client.Call(ctx, "read-"+newID(), "read_file", map[string]any{"path": path, "max_bytes": maxBytes, "agent_access": true}, nil)
+	raw, err := s.client.Call(ctx, "read-"+newID(), daemonrpc.MethodReadFile, daemonrpc.ReadFileParams{Path: path, MaxBytes: int64(maxBytes), AgentAccess: true}, nil)
 	if err != nil {
 		return nil, err
 	}
-	var value struct {
-		Content string `json:"content_base64"`
-	}
+	var value daemonrpc.ReadFileResult
 	if err := json.Unmarshal(raw, &value); err != nil {
 		return nil, err
 	}
@@ -96,17 +91,12 @@ func (s *sandbox) ReadFile(ctx context.Context, path string, maxBytes int) ([]by
 }
 
 func (s *sandbox) WriteFile(ctx context.Context, path string, content []byte, tags ...string) error {
-	params := map[string]any{
-		"path": path, "agent_access": true,
-	}
-	if len(tags) > 0 {
-		params["tags"] = tags
-	}
+	params := daemonrpc.BeginFileWriteParams{Path: path, AgentAccess: true, Tags: tags}
 	return s.writeFile(ctx, params, content)
 }
 
 func (s *sandbox) List(ctx context.Context, path string) ([]FileEntry, error) {
-	raw, err := s.client.Call(ctx, "ls-"+newID(), "list_dir", map[string]any{"path": path, "agent_access": true}, nil)
+	raw, err := s.client.Call(ctx, "ls-"+newID(), daemonrpc.MethodListDir, daemonrpc.PathParams{Path: path, AgentAccess: true}, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -118,15 +108,19 @@ func (s *sandbox) List(ctx context.Context, path string) ([]FileEntry, error) {
 }
 
 func (s *sandbox) Stat(ctx context.Context, path string) (FileInfo, error) {
-	raw, err := s.client.Call(ctx, "stat-"+newID(), "path_info", map[string]any{"path": path, "agent_access": true}, nil)
+	raw, err := s.client.Call(ctx, "stat-"+newID(), daemonrpc.MethodPathInfo, daemonrpc.PathParams{Path: path, AgentAccess: true}, nil)
 	if err != nil {
 		return FileInfo{}, err
 	}
-	var info FileInfo
+	var info daemonrpc.PathInfo
 	if err := json.Unmarshal(raw, &info); err != nil {
 		return FileInfo{}, err
 	}
-	return info, nil
+	result := FileInfo{Exists: info.Exists, IsDir: info.IsDir, CanonicalPath: info.CanonicalPath}
+	if info.Size != nil {
+		result.Size = *info.Size
+	}
+	return result, nil
 }
 
 type desktop struct {
@@ -142,7 +136,7 @@ func (e resultUnknown) Is(target error) bool {
 }
 
 func (d *desktop) EnsureRunning(ctx context.Context) error {
-	_, err := d.call(ctx, "session_runtime_fence", map[string]string{"action": "open"}, 35*time.Second)
+	_, err := d.call(ctx, daemonrpc.MethodSessionRuntimeFence, daemonrpc.RuntimeFenceParams{Action: "open"}, 35*time.Second)
 	return err
 }
 func (d *desktop) Close() error { return nil }
@@ -174,16 +168,12 @@ func (d *desktop) call(ctx context.Context, method string, params any, timeout t
 
 func (d *desktop) Execute(ctx context.Context, cmd Command, _ func([]byte)) (CommandResult, error) {
 	id := newID()
-	if _, err := d.call(ctx, "prepare_execution", map[string]string{"execution_id": id}, 10*time.Second); err != nil {
+	if _, err := d.call(ctx, daemonrpc.MethodPrepareExecution, daemonrpc.ExecutionIDParams{ExecutionID: id}, 10*time.Second); err != nil {
 		return CommandResult{}, fmt.Errorf("无法准备命令执行：%v", err)
 	}
 	callCtx, cancel := context.WithTimeout(ctx, cmd.Timeout+10*time.Second)
 	defer cancel()
-	raw, err := d.call(callCtx, "execute_command", map[string]any{
-		"execution_id": id, "command": cmd.Text, "cwd": cmd.CWD,
-		"timeout_sec": cmd.Timeout.Seconds(), "env": cmd.Env, "agent_access": true,
-		"max_output_bytes": maxCommandOutputBytes,
-	}, cmd.Timeout+10*time.Second)
+	raw, err := d.call(callCtx, daemonrpc.MethodExecuteCommand, daemonrpc.ExecuteCommandParams{ExecutionID: id, Command: cmd.Text, Cwd: cmd.CWD, TimeoutSec: cmd.Timeout.Seconds(), Env: cmd.Env, AgentAccess: true, MaxOutputBytes: maxCommandOutputBytes}, cmd.Timeout+10*time.Second)
 	if err != nil {
 		return CommandResult{}, resultUnknown{err}
 	}
@@ -195,13 +185,11 @@ func (d *desktop) Execute(ctx context.Context, cmd Command, _ func([]byte)) (Com
 }
 
 func (d *desktop) ReadFile(ctx context.Context, path string, maxBytes int) ([]byte, error) {
-	raw, err := d.call(ctx, "read_file", map[string]any{"path": path, "max_bytes": maxBytes, "agent_access": true}, 120*time.Second)
+	raw, err := d.call(ctx, daemonrpc.MethodReadFile, daemonrpc.ReadFileParams{Path: path, MaxBytes: int64(maxBytes), AgentAccess: true}, 120*time.Second)
 	if err != nil {
 		return nil, err
 	}
-	var value struct {
-		Content string `json:"content_base64"`
-	}
+	var value daemonrpc.ReadFileResult
 	if err := json.Unmarshal(raw, &value); err != nil {
 		return nil, err
 	}
@@ -209,11 +197,11 @@ func (d *desktop) ReadFile(ctx context.Context, path string, maxBytes int) ([]by
 }
 
 func (d *desktop) WriteFile(ctx context.Context, path string, content []byte, _ ...string) error {
-	return d.writeFile(ctx, map[string]any{"path": path, "agent_access": true}, content)
+	return d.writeFile(ctx, daemonrpc.BeginFileWriteParams{Path: path, AgentAccess: true}, content)
 }
 
 func (d *desktop) List(ctx context.Context, path string) ([]FileEntry, error) {
-	raw, err := d.call(ctx, "list_dir", map[string]any{"path": path, "agent_access": true}, 120*time.Second)
+	raw, err := d.call(ctx, daemonrpc.MethodListDir, daemonrpc.PathParams{Path: path, AgentAccess: true}, 120*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -225,13 +213,17 @@ func (d *desktop) List(ctx context.Context, path string) ([]FileEntry, error) {
 }
 
 func (d *desktop) Stat(ctx context.Context, path string) (FileInfo, error) {
-	raw, err := d.call(ctx, "path_info", map[string]any{"path": path, "agent_access": true}, 120*time.Second)
+	raw, err := d.call(ctx, daemonrpc.MethodPathInfo, daemonrpc.PathParams{Path: path, AgentAccess: true}, 120*time.Second)
 	if err != nil {
 		return FileInfo{}, err
 	}
-	var info FileInfo
+	var info daemonrpc.PathInfo
 	if err := json.Unmarshal(raw, &info); err != nil {
 		return FileInfo{}, err
 	}
-	return info, nil
+	result := FileInfo{Exists: info.Exists, IsDir: info.IsDir, CanonicalPath: info.CanonicalPath}
+	if info.Size != nil {
+		result.Size = *info.Size
+	}
+	return result, nil
 }

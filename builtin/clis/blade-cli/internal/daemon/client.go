@@ -22,6 +22,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/blade-hq/blade-agent/daemonrpc"
 )
 
 type ClientConfig struct {
@@ -485,7 +487,7 @@ func (c *Client) handleRPCRequest(raw []byte, conn *websocket.Conn, owner *fileW
 
 func rpcSummary(req request) string {
 	switch req.Method {
-	case "execute_command":
+	case daemonrpc.MethodExecuteCommand:
 		var p executeCommandParams
 		if json.Unmarshal(req.Params, &p) == nil {
 			cmd := p.Command
@@ -494,7 +496,7 @@ func rpcSummary(req request) string {
 			}
 			return fmt.Sprintf("cmd=%q cwd=%s", cmd, p.Cwd)
 		}
-	case "read_file":
+	case daemonrpc.MethodReadFile:
 		var p readFileParams
 		if json.Unmarshal(req.Params, &p) == nil {
 			return fmt.Sprintf("path=%s", p.Path)
@@ -504,7 +506,7 @@ func rpcSummary(req request) string {
 		if json.Unmarshal(req.Params, &p) == nil {
 			return fmt.Sprintf("path=%s (%d bytes)", p.Path, len(p.ContentBase64)*3/4)
 		}
-	case "list_dir":
+	case daemonrpc.MethodListDir:
 		var p listDirParams
 		if json.Unmarshal(req.Params, &p) == nil {
 			return fmt.Sprintf("path=%s", p.Path)

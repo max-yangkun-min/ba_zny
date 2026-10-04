@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/blade-hq/blade-agent/daemonrpc"
 )
 
 func TestSocketPermissionsAllowHostBackendConnection(t *testing.T) {
@@ -82,11 +84,11 @@ func TestDispatchFileOps(t *testing.T) {
 	if !readResp.OK {
 		t.Fatalf("read_file failed: %+v", readResp)
 	}
-	result, ok := readResp.Result.(map[string]string)
+	result, ok := readResp.Result.(daemonrpc.ReadFileResult)
 	if !ok {
 		t.Fatalf("unexpected read result type: %T", readResp.Result)
 	}
-	data, err := base64.StdEncoding.DecodeString(result["content_base64"])
+	data, err := base64.StdEncoding.DecodeString(result.Content)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,12 +172,7 @@ func TestCancelExecutionStopsProcessGroup(t *testing.T) {
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		_, err := server.executeCommand(executeCommandParams{
-			ExecutionID: executionID,
-			Command:     "(trap '' TERM; while true; do printf x >> " + marker + "; sleep 0.02; done) >/dev/null 2>&1 & wait",
-			Cwd:         workspace,
-			TimeoutSec:  300,
-		})
+		_, err := server.executeCommand(executeCommandParams{ExecuteCommandParams: daemonrpc.ExecuteCommandParams{ExecutionID: executionID, Command: "(trap '' TERM; while true; do printf x >> " + marker + "; sleep 0.02; done) >/dev/null 2>&1 & wait", Cwd: workspace, TimeoutSec: 300}})
 		done <- err
 	}()
 	defer func() {
@@ -199,7 +196,7 @@ func TestCancelExecutionStopsProcessGroup(t *testing.T) {
 		t.Fatalf("command did not start: info=%v err=%v", info, err)
 	}
 
-	params, _ := json.Marshal(cancelExecutionParams{ExecutionID: executionID})
+	params, _ := json.Marshal(cancelExecutionParams{ExecutionIDParams: daemonrpc.ExecutionIDParams{ExecutionID: executionID}})
 	resp := server.dispatch(request{Method: "cancel_execution", Params: params})
 	if !resp.OK {
 		t.Fatalf("cancel_execution failed: %+v", resp)
@@ -241,12 +238,7 @@ func TestCancelExecutionBeforeStartPreventsCommand(t *testing.T) {
 	}
 
 	marker := filepath.Join(workspace, "must-not-exist.txt")
-	_, err = server.executeCommand(executeCommandParams{
-		ExecutionID: executionID,
-		Command:     "printf started > " + marker,
-		Cwd:         workspace,
-		TimeoutSec:  30,
-	})
+	_, err = server.executeCommand(executeCommandParams{ExecuteCommandParams: daemonrpc.ExecuteCommandParams{ExecutionID: executionID, Command: "printf started > " + marker, Cwd: workspace, TimeoutSec: 30}})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("executeCommand() error = %v, want context.Canceled", err)
 	}
@@ -265,12 +257,7 @@ func TestCancelExecutionAfterCompletionDoesNotCreateTombstone(t *testing.T) {
 	if err := server.prepareExecution(executionID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := server.executeCommand(executeCommandParams{
-		ExecutionID: executionID,
-		Command:     "printf done",
-		Cwd:         workspace,
-		TimeoutSec:  30,
-	}); err != nil {
+	if _, err := server.executeCommand(executeCommandParams{ExecuteCommandParams: daemonrpc.ExecuteCommandParams{ExecutionID: executionID, Command: "printf done", Cwd: workspace, TimeoutSec: 30}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -298,25 +285,20 @@ func TestExecuteCommandValidationFailureClearsPreparation(t *testing.T) {
 		params executeCommandParams
 	}{
 		{
-			name: "missing command",
-			params: executeCommandParams{
-				ExecutionID: "exec-empty-command",
-				Cwd:         workspace,
-			},
+			name:   "missing command",
+			params: executeCommandParams{ExecuteCommandParams: daemonrpc.ExecuteCommandParams{ExecutionID: "exec-empty-command", Cwd: workspace}},
 		},
 		{
-			name: "command and argv",
-			params: executeCommandParams{
-				ExecutionID: "exec-ambiguous", Command: "echo unsafe", Argv: []string{"echo", "unsafe"},
-			},
+			name:   "command and argv",
+			params: executeCommandParams{Argv: []string{"echo", "unsafe"}, ExecuteCommandParams: daemonrpc.ExecuteCommandParams{ExecutionID: "exec-ambiguous", Command: "echo unsafe"}},
 		},
 		{
 			name:   "empty argv",
-			params: executeCommandParams{ExecutionID: "exec-empty-argv", Argv: []string{}},
+			params: executeCommandParams{Argv: []string{}, ExecuteCommandParams: daemonrpc.ExecuteCommandParams{ExecutionID: "exec-empty-argv"}},
 		},
 		{
 			name:   "empty executable",
-			params: executeCommandParams{ExecutionID: "exec-empty-executable", Argv: []string{"", "unsafe"}},
+			params: executeCommandParams{Argv: []string{"", "unsafe"}, ExecuteCommandParams: daemonrpc.ExecuteCommandParams{ExecutionID: "exec-empty-executable"}},
 		},
 	}
 
@@ -354,17 +336,12 @@ func TestExecuteCommandAcceptsCwdOutsideAllowedRoots(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := server.executeCommand(executeCommandParams{
-		ExecutionID: executionID,
-		Command:     "pwd",
-		Cwd:         outside,
-		AgentAccess: true,
-	})
+	result, err := server.executeCommand(executeCommandParams{ExecuteCommandParams: daemonrpc.ExecuteCommandParams{ExecutionID: executionID, Command: "pwd", Cwd: outside, AgentAccess: true}})
 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.TrimSpace(result["output"].(string)); got != outside {
+	if got := strings.TrimSpace(result.(daemonrpc.CommandResult).Output); got != outside {
 		t.Fatalf("pwd = %q, want %q", got, outside)
 	}
 }
@@ -381,17 +358,11 @@ func TestExecuteCommandCapsOutputBeforeRPCResponse(t *testing.T) {
 	if err := server.prepareExecution(executionID); err != nil {
 		t.Fatal(err)
 	}
-	result, err := server.executeCommand(executeCommandParams{
-		ExecutionID:    executionID,
-		Command:        "echo abcdefghij",
-		Cwd:            workspace,
-		AgentAccess:    true,
-		MaxOutputBytes: 5,
-	})
+	result, err := server.executeCommand(executeCommandParams{ExecuteCommandParams: daemonrpc.ExecuteCommandParams{ExecutionID: executionID, Command: "echo abcdefghij", Cwd: workspace, AgentAccess: true, MaxOutputBytes: 5}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result["output"] != "abcde" || result["truncated"] != true || result["exit_code"] != 0 {
+	if result.(daemonrpc.CommandResult).Output != "abcde" || result.(daemonrpc.CommandResult).Truncated != true || *result.(daemonrpc.CommandResult).ExitCode != 0 {
 		t.Fatalf("bounded result = %#v", result)
 	}
 }
@@ -475,7 +446,7 @@ func TestCreateDirectoryExclusiveCreatesMissingParents(t *testing.T) {
 		home:      workspace,
 	}
 	target := filepath.Join(workspace, ".blade", "runtime", "session-1", "skills")
-	if _, err := server.fenceRuntime(runtimeFenceParams{runtimeScope: runtimeScope{"session-1", 1}, Action: "open"}); err != nil {
+	if _, err := server.fenceRuntime(runtimeFenceParams{runtimeScope: runtimeScope{"session-1", 1}, RuntimeFenceParams: daemonrpc.RuntimeFenceParams{Action: "open"}}); err != nil {
 		t.Fatal(err)
 	}
 	params, _ := json.Marshal(map[string]any{"path": target, "exclusive": true, "runtime_session_id": "session-1", "runtime_generation": 1})
@@ -841,15 +812,15 @@ func TestPathInfoReturnsCanonicalDirectory(t *testing.T) {
 	if !result.OK {
 		t.Fatalf("path_info failed: %s", result.Error)
 	}
-	info, ok := result.Result.(map[string]any)
+	info, ok := result.Result.(daemonrpc.PathInfo)
 	if !ok {
 		t.Fatalf("unexpected result type: %T", result.Result)
 	}
-	if info["canonical_path"] != target {
-		t.Fatalf("canonical path = %v, want %s", info["canonical_path"], target)
+	if info.CanonicalPath != target {
+		t.Fatalf("canonical path = %v, want %s", info.CanonicalPath, target)
 	}
-	if info["is_dir"] != true {
-		t.Fatalf("symlinked directory is_dir = %v", info["is_dir"])
+	if info.IsDir != true {
+		t.Fatalf("symlinked directory is_dir = %v", info.IsDir)
 	}
 }
 

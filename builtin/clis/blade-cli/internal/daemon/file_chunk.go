@@ -11,25 +11,15 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+
+	"github.com/blade-hq/blade-agent/daemonrpc"
 )
 
 const maxFileChunkBytes = 256 << 10
 
-type fileChunkParams struct {
-	readFileParams
-	Offset     *int64 `json:"offset"`
-	Length     int    `json:"length"`
-	TotalSize  *int64 `json:"total_size"`
-	ModifiedNS string `json:"modified_ns"`
-}
+type fileChunkParams = daemonrpc.FileChunkParams
 
-type fileChunkResult struct {
-	Offset     int64  `json:"offset"`
-	TotalSize  int64  `json:"total_size"`
-	ModifiedNS string `json:"modified_ns"`
-	Content    string `json:"content_base64"`
-	SHA256     string `json:"sha256,omitempty"`
-}
+type fileChunkResult = daemonrpc.FileChunkResult
 
 // Each request owns just one file descriptor and one bounded chunk. The first
 // request hashes a fixed-size view of the source; the receiver verifies the
@@ -65,7 +55,8 @@ func (s *Server) readFileChunkRequest(raw json.RawMessage) response {
 	if *p.Offset > info.Size() {
 		return errorResponse(fmt.Errorf("file offset exceeds source size"))
 	}
-	result := fileChunkResult{Offset: *p.Offset, TotalSize: info.Size(), ModifiedNS: modified}
+	size := info.Size()
+	result := fileChunkResult{Offset: p.Offset, TotalSize: &size, ModifiedNS: modified}
 	if *p.Offset == 0 {
 		checksum, err := hashFileSource(io.NewSectionReader(file, 0, info.Size()), info.Size(), time.Now)
 		if err != nil {
@@ -84,7 +75,8 @@ func (s *Server) readFileChunkRequest(raw json.RawMessage) response {
 	if after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) {
 		return errorResponse(fmt.Errorf("file changed during read"))
 	}
-	result.Content = base64.StdEncoding.EncodeToString(data)
+	content := base64.StdEncoding.EncodeToString(data)
+	result.Content = &content
 	return response{OK: true, Result: result}
 }
 

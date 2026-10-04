@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/blade-hq/blade-agent/daemonrpc"
 )
 
 func stagedServer(t *testing.T) (*Server, *fileWriteOwner) {
@@ -42,19 +44,19 @@ func stagedRPC(t *testing.T, s *Server, owner *fileWriteOwner, method string, pa
 
 func stagedParams(p writeFileParams, data []byte) beginFileWriteParams {
 	size, digest := int64(len(data)), sha256.Sum256(data)
-	return beginFileWriteParams{writeFileParams: p, Size: &size, SHA256: hex.EncodeToString(digest[:])}
+	return beginFileWriteParams{BeginFileWriteParams: daemonrpc.BeginFileWriteParams{Path: p.Path, Root: p.Root, AgentAccess: p.AgentAccess, Tags: p.Tags, Size: &size, SHA256: hex.EncodeToString(digest[:])}, Exclusive: p.Exclusive, Mode: p.Mode}
 }
 
 func stagedBegin(t *testing.T, s *Server, owner *fileWriteOwner, p beginFileWriteParams) string {
 	t.Helper()
 	r := stagedRPC(t, s, owner, "begin_file_write", p)
 	requireRuntimeOK(t, r)
-	return r.Result.(map[string]string)["write_id"]
+	return r.Result.(daemonrpc.BeginFileWriteResult).WriteID
 }
 
 func stagedChunk(t *testing.T, s *Server, owner *fileWriteOwner, id string, offset int64, data []byte) response {
 	t.Helper()
-	return stagedRPC(t, s, owner, "write_file_chunk", fileWriteChunkParams{WriteID: id, Offset: &offset, ContentBase64: base64.StdEncoding.EncodeToString(data)})
+	return stagedRPC(t, s, owner, "write_file_chunk", fileWriteChunkParams{FileWriteChunkParams: daemonrpc.FileWriteChunkParams{WriteID: id, Offset: &offset, ContentBase64: base64.StdEncoding.EncodeToString(data)}})
 }
 
 func stagedUpload(t *testing.T, s *Server, owner *fileWriteOwner, p beginFileWriteParams, data []byte) string {
@@ -62,7 +64,7 @@ func stagedUpload(t *testing.T, s *Server, owner *fileWriteOwner, p beginFileWri
 	id := stagedBegin(t, s, owner, p)
 	for offset := 0; offset < len(data); offset += maxFileChunkBytes {
 		position := int64(offset)
-		r := stagedRPC(t, s, owner, "write_file_chunk", fileWriteChunkParams{runtimeScope: p.runtimeScope, WriteID: id, Offset: &position, ContentBase64: base64.StdEncoding.EncodeToString(data[offset:min(offset+maxFileChunkBytes, len(data))])})
+		r := stagedRPC(t, s, owner, "write_file_chunk", fileWriteChunkParams{runtimeScope: p.runtimeScope, FileWriteChunkParams: daemonrpc.FileWriteChunkParams{WriteID: id, Offset: &position, ContentBase64: base64.StdEncoding.EncodeToString(data[offset:min(offset+maxFileChunkBytes, len(data))])}})
 		requireRuntimeOK(t, r)
 	}
 	return id
@@ -88,7 +90,7 @@ func TestStagedWriteDefersMutationAndPreservesBytes(t *testing.T) {
 			r := stagedRPC(t, s, owner, "commit_file_write", map[string]string{"write_id": id, "path": filepath.Join(s.home, "ignored.txt")})
 			requireRuntimeOK(t, r)
 			got, err := os.ReadFile(path)
-			if err != nil || !bytes.Equal(got, data) || !r.Result.(map[string]bool)["written"] {
+			if err != nil || !bytes.Equal(got, data) || !r.Result.(daemonrpc.CommitFileWriteResult).Written {
 				t.Fatalf("content=%q err=%v response=%+v", got, err, r)
 			}
 			if _, err := os.Stat(spool); !os.IsNotExist(err) {
@@ -267,15 +269,15 @@ func TestStagedWriteChecksScopeOnSharedConnection(t *testing.T) {
 	id := stagedBegin(t, s, owner, p)
 	for _, scope := range []runtimeScope{{}, {"session-b", 1}, {"session-a", 2}} {
 		for _, method := range []string{"write_file_chunk", "commit_file_write", "abort_file_write"} {
-			r := stagedRPC(t, s, owner, method, fileWriteChunkParams{runtimeScope: scope, WriteID: id})
+			r := stagedRPC(t, s, owner, method, fileWriteChunkParams{runtimeScope: scope, FileWriteChunkParams: daemonrpc.FileWriteChunkParams{WriteID: id}})
 			if r.Code != "runtime_scope_mismatch" {
 				t.Fatalf("scope %+v method %s: %+v", scope, method, r)
 			}
 		}
 	}
 	offset := int64(0)
-	requireRuntimeOK(t, stagedRPC(t, s, owner, "write_file_chunk", fileWriteChunkParams{runtimeScope: p.runtimeScope, WriteID: id, Offset: &offset, ContentBase64: "eA=="}))
-	requireRuntimeOK(t, stagedRPC(t, s, owner, "commit_file_write", fileWriteChunkParams{runtimeScope: p.runtimeScope, WriteID: id}))
+	requireRuntimeOK(t, stagedRPC(t, s, owner, "write_file_chunk", fileWriteChunkParams{runtimeScope: p.runtimeScope, FileWriteChunkParams: daemonrpc.FileWriteChunkParams{WriteID: id, Offset: &offset, ContentBase64: "eA=="}}))
+	requireRuntimeOK(t, stagedRPC(t, s, owner, "commit_file_write", fileWriteChunkParams{runtimeScope: p.runtimeScope, FileWriteChunkParams: daemonrpc.FileWriteChunkParams{WriteID: id}}))
 	got, err := os.ReadFile(p.Path)
 	if err != nil || string(got) != "x" {
 		t.Fatalf("correct scope failed: %q %v", got, err)
@@ -368,7 +370,7 @@ func TestStagedWriteExclusiveAndModeSemantics(t *testing.T) {
 		id := stagedUpload(t, s, owner, p, []byte(data))
 		r := stagedRPC(t, s, owner, "commit_file_write", map[string]string{"write_id": id})
 		requireRuntimeOK(t, r)
-		if r.Result.(map[string]bool)["written"] != (data == "first") {
+		if r.Result.(daemonrpc.CommitFileWriteResult).Written != (data == "first") {
 			t.Fatalf("exclusive result: %+v", r)
 		}
 	}
@@ -398,7 +400,7 @@ func TestStagedWriteCommitReadmitsFrozenRuntime(t *testing.T) {
 	gate.mu.Lock()
 	gate.record.Generation = 2
 	gate.mu.Unlock()
-	r := stagedRPC(t, s, owner, "commit_file_write", fileWriteChunkParams{runtimeScope: p.runtimeScope, WriteID: id})
+	r := stagedRPC(t, s, owner, "commit_file_write", fileWriteChunkParams{runtimeScope: p.runtimeScope, FileWriteChunkParams: daemonrpc.FileWriteChunkParams{WriteID: id}})
 	if r.Code != "runtime_generation_stale" {
 		t.Fatalf("frozen generation was not readmitted: %+v", r)
 	}

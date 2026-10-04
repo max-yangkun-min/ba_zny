@@ -11,6 +11,8 @@ import (
 	"io"
 	"os"
 	"time"
+
+	"github.com/blade-hq/blade-agent/daemonrpc"
 )
 
 // These bound abandoned uploads, not file size. A desktop connection is shared
@@ -25,17 +27,16 @@ const (
 type fileWriteOwner struct{ closed bool }
 
 type beginFileWriteParams struct {
-	writeFileParams
 	runtimeScope
-	Size   *int64 `json:"size"`
-	SHA256 string `json:"sha256"`
+	daemonrpc.BeginFileWriteParams
+	Exclusive     bool    `json:"exclusive,omitempty"`
+	Mode          *uint32 `json:"mode,omitempty"`
+	ContentBase64 string  `json:"content_base64"`
 }
 
 type fileWriteChunkParams struct {
 	runtimeScope
-	WriteID       string `json:"write_id"`
-	Offset        *int64 `json:"offset"`
-	ContentBase64 string `json:"content_base64"`
+	daemonrpc.FileWriteChunkParams
 }
 
 type pendingFileWrite struct {
@@ -59,7 +60,7 @@ func (s *Server) fileWriteRequest(req request) response {
 	if req.writeOwner == nil {
 		return errorResponse(runtimeFailure("bad_params", "file writes require a transport owner"))
 	}
-	if req.Method == "begin_file_write" {
+	if req.Method == daemonrpc.MethodBeginFileWrite {
 		return s.beginFileWrite(req)
 	}
 	var p fileWriteChunkParams
@@ -80,18 +81,18 @@ func (s *Server) fileWriteRequest(req request) response {
 		s.discardFileWriteLocked(p.WriteID, w)
 		w = nil
 	}
-	if req.Method == "abort_file_write" {
+	if req.Method == daemonrpc.MethodAbortFileWrite {
 		if w != nil {
 			s.discardFileWriteLocked(p.WriteID, w)
 		}
 		s.fileWriteMu.Unlock()
-		return response{OK: true, Result: map[string]bool{"aborted": true}}
+		return response{OK: true, Result: daemonrpc.AbortFileWriteResult{Aborted: true}}
 	}
 	if w == nil {
 		s.fileWriteMu.Unlock()
 		return errorResponse(runtimeFailure("file_write_missing", "write is absent or expired"))
 	}
-	if req.Method == "write_file_chunk" {
+	if req.Method == daemonrpc.MethodWriteFileChunk {
 		defer s.fileWriteMu.Unlock()
 		if p.Offset == nil || *p.Offset != w.offset || len(p.ContentBase64) > base64.StdEncoding.EncodedLen(maxFileChunkBytes) {
 			return errorResponse(runtimeFailure("bad_params", "chunk requires the exact next offset and at most 262144 bytes"))
@@ -112,7 +113,8 @@ func (s *Server) fileWriteRequest(req request) response {
 		w.offset += int64(n)
 		w.expires = s.fileWriteTime().Add(fileWriteIdleTimeout)
 		w.timer.Reset(fileWriteIdleTimeout)
-		return response{OK: true, Result: map[string]int64{"next_offset": w.offset}}
+		offset := w.offset
+		return response{OK: true, Result: daemonrpc.WriteChunkResult{NextOffset: &offset}}
 	}
 	// Taking the upload is the commit boundary. Disconnect/abort can no longer
 	// close its source; shutdown waits for this one local write to finish.
@@ -139,16 +141,16 @@ func (s *Server) fileWriteRequest(req request) response {
 	// Re-admit the frozen destination and runtime generation, never the later
 	// caller's params. Re-resolve confinement and symlinks immediately before IO.
 	raw, _ := json.Marshal(w.params)
-	release, err := s.admitRuntimeRequest(request{Method: "begin_file_write", Params: raw})
+	release, err := s.admitRuntimeRequest(request{Method: daemonrpc.MethodBeginFileWrite, Params: raw})
 	if err != nil {
 		return errorResponse(err)
 	}
 	defer release()
-	written, err := s.writeFileFromReader(w.params.writeFileParams, io.NewSectionReader(w.file, 0, *w.params.Size), *w.params.Size)
+	written, err := s.writeFileFromReader(writeFileParams{Path: w.params.Path, Root: w.params.Root, AgentAccess: w.params.AgentAccess, Tags: w.params.Tags, Exclusive: w.params.Exclusive, Mode: w.params.Mode}, io.NewSectionReader(w.file, 0, *w.params.Size), *w.params.Size)
 	if err != nil {
 		return errorResponse(err)
 	}
-	return response{OK: true, Result: map[string]bool{"written": written}}
+	return response{OK: true, Result: daemonrpc.CommitFileWriteResult{Written: written}}
 }
 
 func (s *Server) beginFileWrite(req request) response {
@@ -202,7 +204,7 @@ func (s *Server) beginFileWrite(req request) response {
 	w := &pendingFileWrite{owner: req.writeOwner, params: p, file: file, digest: sha256.New(), expires: s.fileWriteTime().Add(fileWriteIdleTimeout)}
 	s.fileWrites[id] = w
 	w.timer = time.AfterFunc(fileWriteIdleTimeout, func() { s.expireFileWrite(id) })
-	return response{OK: true, Result: map[string]string{"write_id": id}}
+	return response{OK: true, Result: daemonrpc.BeginFileWriteResult{WriteID: id}}
 }
 
 func (s *Server) expireFileWrite(id string) {

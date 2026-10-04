@@ -3,6 +3,7 @@ module github.com/blade-hq/blade-agent/ba
 go 1.24.0
 
 require (
+	github.com/blade-hq/blade-agent/daemonrpc v0.0.0
 	github.com/alicebob/miniredis/v2 v2.37.0
 	github.com/blade-hq/blade-oauth/sdk/go v0.4.22
 	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.3.0
@@ -67,3 +68,5 @@ require (
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.11.0 // indirect
 )
+
+replace github.com/blade-hq/blade-agent/daemonrpc => ../daemonrpc

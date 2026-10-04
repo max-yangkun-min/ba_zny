@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/blade-hq/blade-agent/daemonrpc"
 )
 
 func TestExecuteArgvBypassesShellStartupAndKeepsCommandBehavior(t *testing.T) {
@@ -43,10 +45,7 @@ exec /usr/bin/env -i HOME="$HOME" PATH=/usr/bin:/bin BASH_ENV="$BASH_ENV" "${0%/
 	t.Setenv("ENV", "")
 	server := &Server{workspace: workspace, home: workspace}
 	for _, direct := range []bool{false, true} {
-		params := executeCommandParams{
-			ExecutionID: "test-profile", Cwd: workspace, TimeoutSec: 2,
-			Env: map[string]string{"BASH_ENV": profile},
-		}
+		params := executeCommandParams{ExecuteCommandParams: daemonrpc.ExecuteCommandParams{ExecutionID: "test-profile", Cwd: workspace, TimeoutSec: 2, Env: map[string]string{"BASH_ENV": profile}}}
 		if direct {
 			params.Argv = []string{"/bin/sh", "-c", "printf control"}
 		} else {
@@ -59,7 +58,7 @@ exec /usr/bin/env -i HOME="$HOME" PATH=/usr/bin:/bin BASH_ENV="$BASH_ENV" "${0%/
 		if err != nil {
 			t.Fatal(err)
 		}
-		output := result["output"].(string)
+		output := result.(daemonrpc.CommandResult).Output
 		if direct && output != "control" {
 			t.Fatalf("argv sourced a startup file: %q", output)
 		}

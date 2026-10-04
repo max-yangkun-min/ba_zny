@@ -21,6 +21,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/blade-hq/blade-agent/daemonrpc"
 )
 
 type Config struct {
@@ -101,23 +103,14 @@ type writeFileParams struct {
 	ContentBase64 string   `json:"content_base64"`
 }
 
-type readFileParams struct {
-	Path        string `json:"path"`
-	Root        string `json:"root,omitempty"`
-	AgentAccess bool   `json:"agent_access,omitempty"`
-	MaxBytes    int64  `json:"max_bytes,omitempty"`
-}
+type readFileParams = daemonrpc.ReadFileParams
 
 type roamStartParams struct {
 	Path string `json:"path,omitempty"`
 	Port int    `json:"port,omitempty"`
 }
 
-type listDirParams struct {
-	Path        string `json:"path"`
-	Root        string `json:"root,omitempty"`
-	AgentAccess bool   `json:"agent_access,omitempty"`
-}
+type listDirParams = daemonrpc.PathParams
 
 type createDirectoryParams struct {
 	Path      string `json:"path"`
@@ -125,12 +118,7 @@ type createDirectoryParams struct {
 	Root      string `json:"root,omitempty"`
 }
 
-type listDirEntry struct {
-	Name      string  `json:"name"`
-	IsDir     bool    `json:"is_dir"`
-	Size      int64   `json:"size"`
-	CreatedAt float64 `json:"created_at"`
-}
+type listDirEntry = daemonrpc.FileEntry
 
 type initSessionParams struct {
 	SessionID string `json:"session_id"`
@@ -152,14 +140,8 @@ type pathOperationParams struct {
 
 type executeCommandParams struct {
 	runtimeScope
-	ExecutionID    string            `json:"execution_id"`
-	Command        string            `json:"command"`
-	Argv           []string          `json:"argv,omitempty"`
-	Cwd            string            `json:"cwd"`
-	AgentAccess    bool              `json:"agent_access,omitempty"`
-	TimeoutSec     float64           `json:"timeout_sec"`
-	Env            map[string]string `json:"env"`
-	MaxOutputBytes int               `json:"max_output_bytes,omitempty"`
+	daemonrpc.ExecuteCommandParams
+	Argv []string `json:"argv,omitempty"`
 }
 
 // boundedCommandOutput keeps draining stdout/stderr after the limit so the
@@ -200,8 +182,8 @@ func (b *boundedCommandOutput) Write(p []byte) (int, error) {
 
 type cancelExecutionParams struct {
 	runtimeScope
-	ExecutionID    string `json:"execution_id"`
-	PreparePending bool   `json:"prepare_pending,omitempty"`
+	daemonrpc.ExecutionIDParams
+	PreparePending bool `json:"prepare_pending,omitempty"`
 }
 
 type runningExecution struct {
@@ -359,10 +341,10 @@ func writeResponse(w io.Writer, resp response) error {
 
 func (s *Server) dispatch(req request) response {
 	switch req.Method {
-	case "begin_file_write", "write_file_chunk", "commit_file_write", "abort_file_write":
+	case daemonrpc.MethodBeginFileWrite, daemonrpc.MethodWriteFileChunk, daemonrpc.MethodCommitFileWrite, daemonrpc.MethodAbortFileWrite:
 		return s.fileWriteRequest(req)
 	}
-	if req.Method == "session_runtime_fence" {
+	if req.Method == daemonrpc.MethodSessionRuntimeFence {
 		var params runtimeFenceParams
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			return response{OK: false, Code: "bad_params", Error: err.Error()}
@@ -426,11 +408,11 @@ func (s *Server) dispatchRuntime(req request) response {
 			return errorResponse(err)
 		}
 		return response{OK: true, Result: map[string]bool{"written": written}}
-	case "read_text":
+	case daemonrpc.MethodReadText:
 		return s.readTextRequest(req.Params)
-	case "read_file_chunk":
+	case daemonrpc.MethodReadFileChunk:
 		return s.readFileChunkRequest(req.Params)
-	case "read_file":
+	case daemonrpc.MethodReadFile:
 		var params readFileParams
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			return response{OK: false, Error: err.Error(), Code: "bad_params"}
@@ -440,12 +422,10 @@ func (s *Server) dispatchRuntime(req request) response {
 			return errorResponse(err)
 		}
 		return response{
-			OK: true,
-			Result: map[string]string{
-				"content_base64": base64.StdEncoding.EncodeToString(data),
-			},
+			OK:     true,
+			Result: daemonrpc.ReadFileResult{Content: base64.StdEncoding.EncodeToString(data)},
 		}
-	case "list_dir":
+	case daemonrpc.MethodListDir:
 		var params listDirParams
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			return response{OK: false, Error: err.Error(), Code: "bad_params"}
@@ -467,7 +447,7 @@ func (s *Server) dispatchRuntime(req request) response {
 			return errorResponse(err)
 		}
 		return response{OK: true, Result: result}
-	case "path_info":
+	case daemonrpc.MethodPathInfo:
 		var params listDirParams
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			return response{OK: false, Error: err.Error(), Code: "bad_params"}
@@ -483,25 +463,17 @@ func (s *Server) dispatchRuntime(req request) response {
 		info, err := os.Stat(path)
 		if errors.Is(err, os.ErrNotExist) {
 			return response{
-				OK: true,
-				Result: map[string]any{
-					"exists":         false,
-					"is_dir":         false,
-					"canonical_path": canonicalPath,
-				},
+				OK:     true,
+				Result: daemonrpc.PathInfo{CanonicalPath: canonicalPath},
 			}
 		}
 		if err != nil {
 			return errorResponse(err)
 		}
+		size := info.Size()
 		return response{
-			OK: true,
-			Result: map[string]any{
-				"exists":         true,
-				"is_dir":         info.IsDir(),
-				"canonical_path": canonicalPath,
-				"size":           info.Size(),
-			},
+			OK:     true,
+			Result: daemonrpc.PathInfo{Exists: true, IsDir: info.IsDir(), CanonicalPath: canonicalPath, Size: &size},
 		}
 	case "remove_path":
 		var params pathOperationParams
@@ -609,7 +581,7 @@ func (s *Server) dispatchRuntime(req request) response {
 			return errorResponse(err)
 		}
 		return response{OK: true, Result: map[string]bool{"accepted": true}}
-	case "execute_command":
+	case daemonrpc.MethodExecuteCommand:
 		var params executeCommandParams
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			return response{OK: false, Error: err.Error(), Code: "bad_params"}
@@ -619,7 +591,7 @@ func (s *Server) dispatchRuntime(req request) response {
 			return errorResponse(err)
 		}
 		return response{OK: true, Result: result}
-	case "prepare_execution":
+	case daemonrpc.MethodPrepareExecution:
 		var params cancelExecutionParams
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			return response{OK: false, Error: err.Error(), Code: "bad_params"}
@@ -627,8 +599,8 @@ func (s *Server) dispatchRuntime(req request) response {
 		if err := s.prepareExecutionScoped(params.ExecutionID, params.runtimeScope); err != nil {
 			return errorResponse(err)
 		}
-		return response{OK: true, Result: map[string]bool{"prepared": true}}
-	case "cancel_execution":
+		return response{OK: true, Result: daemonrpc.PrepareExecutionResult{Prepared: true}}
+	case daemonrpc.MethodCancelExecution:
 		var params cancelExecutionParams
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			return response{OK: false, Error: err.Error(), Code: "bad_params"}
@@ -637,7 +609,7 @@ func (s *Server) dispatchRuntime(req request) response {
 		if err != nil {
 			return errorResponse(err)
 		}
-		return response{OK: true, Result: map[string]bool{"cancelled": cancelled}}
+		return response{OK: true, Result: daemonrpc.CancelResult{Cancelled: cancelled}}
 	case "native_chat":
 		var params nativeCodexParams
 		if err := json.Unmarshal(req.Params, &params); err != nil {
@@ -1292,11 +1264,11 @@ func (s *Server) copyPath(params pathOperationParams) error {
 	return nil
 }
 
-func (s *Server) executeCommand(params executeCommandParams) (map[string]any, error) {
+func (s *Server) executeCommand(params executeCommandParams) (any, error) {
 	return s.executeCommandWithOutput(params, nil)
 }
 
-func (s *Server) executeCommandWithOutput(params executeCommandParams, onOutput func([]byte)) (map[string]any, error) {
+func (s *Server) executeCommandWithOutput(params executeCommandParams, onOutput func([]byte)) (any, error) {
 	if params.MaxOutputBytes < 0 {
 		return nil, errors.New("max_output_bytes must not be negative")
 	}
@@ -1402,12 +1374,7 @@ func (s *Server) executeCommandWithOutput(params executeCommandParams, onOutput 
 	if onOutput != nil {
 		resultOutput = ""
 	}
-	return map[string]any{
-		"output":    resultOutput,
-		"exit_code": exitCode,
-		"timed_out": timedOut,
-		"truncated": output.truncated,
-	}, nil
+	return daemonrpc.CommandResult{Output: resultOutput, ExitCode: &exitCode, TimedOut: timedOut, Truncated: output.truncated}, nil
 }
 
 // mergeEnvironment applies request-scoped values as overrides.  exec.Cmd.Env

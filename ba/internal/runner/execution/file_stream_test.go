@@ -16,6 +16,8 @@ import (
 	"testing"
 
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
+
+	"github.com/blade-hq/blade-agent/daemonrpc"
 )
 
 func fileDigest(data []byte) string { sum := sha256.Sum256(data); return hex.EncodeToString(sum[:]) }
@@ -51,7 +53,7 @@ func TestFileStreamRejectsInvalidFirstChunk(t *testing.T) {
 			response := chunkResponse([]byte("pdf"), 0)
 			tc.change(response)
 			raw, _ := json.Marshal(response)
-			stream, err := openFileStream(context.Background(), "/tmp/file.pdf", func(context.Context, map[string]any) (json.RawMessage, error) { return raw, nil })
+			stream, err := openFileStream(context.Background(), "/tmp/file.pdf", func(context.Context, daemonrpc.FileChunkParams) (json.RawMessage, error) { return raw, nil })
 			if err == nil {
 				stream.Close()
 				t.Fatal("invalid chunk accepted")
@@ -64,13 +66,13 @@ func TestFileStreamExactBytesAndMidReadFailures(t *testing.T) {
 	for _, mode := range []string{"unchanged", "same-size replacement", "wrong offset", "changed size", "changed stamp", "short read", "disconnected"} {
 		t.Run(mode, func(t *testing.T) {
 			calls := 0
-			stream, err := openFileStream(context.Background(), "/tmp/file.pdf", func(_ context.Context, p map[string]any) (json.RawMessage, error) {
-				offset := p["offset"].(int64)
+			stream, err := openFileStream(context.Background(), "/tmp/file.pdf", func(_ context.Context, p daemonrpc.FileChunkParams) (json.RawMessage, error) {
+				offset := *p.Offset
 				calls++
-				if p["agent_access"] != true || p["length"] != fileChunkBytes {
+				if !p.AgentAccess || p.Length != fileChunkBytes {
 					t.Errorf("invalid call: %+v", p)
 				}
-				if offset > 0 && (p["total_size"] != int64(len(data)) || p["modified_ns"] != "1234567890123456789") {
+				if offset > 0 && (*p.TotalSize != int64(len(data)) || p.ModifiedNS != "1234567890123456789") {
 					t.Errorf("missing source identity: %+v", p)
 				}
 				r := chunkResponse(data, offset)
@@ -119,9 +121,9 @@ func TestFileStreamCancellationStopsPendingRead(t *testing.T) {
 			data := bytes.Repeat([]byte("x"), fileChunkBytes+1)
 			entered := make(chan struct{})
 			var calls atomic.Int32
-			stream, err := openFileStream(ctx, "/tmp/file.pdf", func(ctx context.Context, p map[string]any) (json.RawMessage, error) {
+			stream, err := openFileStream(ctx, "/tmp/file.pdf", func(ctx context.Context, p daemonrpc.FileChunkParams) (json.RawMessage, error) {
 				calls.Add(1)
-				offset := p["offset"].(int64)
+				offset := *p.Offset
 				if offset > 0 {
 					close(entered)
 					<-ctx.Done()

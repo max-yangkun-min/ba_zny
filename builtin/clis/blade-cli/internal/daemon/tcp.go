@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/blade-hq/blade-agent/daemonrpc"
 )
 
 const (
@@ -21,22 +23,9 @@ const (
 	tcpWriteTimeout = 30 * time.Second
 )
 
-type tcpRequest struct {
-	ID     string          `json:"id"`
-	Token  string          `json:"token"`
-	Method string          `json:"method"`
-	Params json.RawMessage `json:"params,omitempty"`
-}
+type tcpRequest = daemonrpc.TCPRequest[json.RawMessage]
 
-type tcpFrame struct {
-	ID     string `json:"id"`
-	Type   string `json:"type"`
-	OK     *bool  `json:"ok,omitempty"`
-	Result any    `json:"result,omitempty"`
-	Error  string `json:"error,omitempty"`
-	Code   string `json:"code,omitempty"`
-	Data   string `json:"data_base64,omitempty"`
-}
+type tcpFrame = daemonrpc.TCPFrame[any]
 
 // TCP is a separate, opt-in transport. The Unix request/response loop and
 // runtime fence retain their existing wire format and dispatch semantics.
@@ -105,22 +94,22 @@ func (s *Server) handleTCPConnWithWriteTimeout(conn net.Conn, token string, writ
 	for scanner.Scan() {
 		var req tcpRequest
 		if err := json.Unmarshal(scanner.Bytes(), &req); err != nil {
-			_ = write(tcpFrame{Type: "result", OK: &failed, Code: "bad_request", Error: err.Error()})
+			_ = write(tcpFrame{Type: daemonrpc.FrameResult, OK: &failed, Code: "bad_request", Error: err.Error()})
 			return
 		}
 		if req.ID == "" || req.Method == "" {
-			_ = write(tcpFrame{ID: req.ID, Type: "result", OK: &failed, Code: "bad_request", Error: "id and method are required"})
+			_ = write(tcpFrame{ID: req.ID, Type: daemonrpc.FrameResult, OK: &failed, Code: "bad_request", Error: "id and method are required"})
 			return
 		}
 		// Hash both sides before comparing so unequal token lengths follow the
 		// same constant-time comparison path. Never include a token in replies.
 		got, want := sha256.Sum256([]byte(req.Token)), sha256.Sum256([]byte(token))
 		if req.Token == "" || subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
-			_ = write(tcpFrame{ID: req.ID, Type: "result", OK: &failed, Code: "unauthorized", Error: "unauthorized"})
+			_ = write(tcpFrame{ID: req.ID, Type: daemonrpc.FrameResult, OK: &failed, Code: "unauthorized", Error: "unauthorized"})
 			return
 		}
 		var executionID string
-		if req.Method == "execute_command" {
+		if req.Method == daemonrpc.MethodExecuteCommand {
 			var params executeCommandParams
 			if json.Unmarshal(req.Params, &params) == nil {
 				executionID = params.ExecutionID
@@ -137,7 +126,7 @@ func (s *Server) handleTCPConnWithWriteTimeout(conn net.Conn, token string, writ
 			return
 		}
 		if duplicate {
-			_ = write(tcpFrame{ID: req.ID, Type: "result", OK: &failed, Code: "duplicate_id", Error: "request id already in use"})
+			_ = write(tcpFrame{ID: req.ID, Type: daemonrpc.FrameResult, OK: &failed, Code: "duplicate_id", Error: "request id already in use"})
 			continue
 		}
 		go func() {
@@ -148,7 +137,7 @@ func (s *Server) handleTCPConnWithWriteTimeout(conn net.Conn, token string, writ
 			}()
 			var resp response
 			switch req.Method {
-			case "execute_command":
+			case daemonrpc.MethodExecuteCommand:
 				var params executeCommandParams
 				if err := json.Unmarshal(req.Params, &params); err != nil {
 					resp = response{OK: false, Code: "bad_params", Error: err.Error()}
@@ -159,7 +148,7 @@ func (s *Server) handleTCPConnWithWriteTimeout(conn net.Conn, token string, writ
 						resp = errorResponse(err)
 					} else {
 						result, runErr := s.executeCommandWithOutput(params, func(data []byte) {
-							_ = write(tcpFrame{ID: req.ID, Type: "output", Data: base64.StdEncoding.EncodeToString(data)})
+							_ = write(tcpFrame{ID: req.ID, Type: daemonrpc.FrameOutput, Data: base64.StdEncoding.EncodeToString(data)})
 						})
 						pendingMu.Lock()
 						delete(prepared, strings.TrimSpace(params.ExecutionID))
@@ -172,7 +161,7 @@ func (s *Server) handleTCPConnWithWriteTimeout(conn net.Conn, token string, writ
 						}
 					}
 				}
-			case "cancel_execution":
+			case daemonrpc.MethodCancelExecution:
 				var params cancelExecutionParams
 				if err := json.Unmarshal(req.Params, &params); err != nil {
 					resp = response{OK: false, Code: "bad_params", Error: err.Error()}
@@ -191,13 +180,13 @@ func (s *Server) handleTCPConnWithWriteTimeout(conn net.Conn, token string, writ
 						if stopErr != nil {
 							resp = errorResponse(stopErr)
 						} else {
-							resp = response{OK: true, Result: map[string]bool{"stopped": stopped}}
+							resp = response{OK: true, Result: daemonrpc.CancelStopResult{Stopped: stopped}}
 						}
 					}
 				}
 			default:
 				resp = s.dispatch(request{Method: req.Method, Params: req.Params, writeOwner: owner})
-				if req.Method == "prepare_execution" && resp.OK {
+				if req.Method == daemonrpc.MethodPrepareExecution && resp.OK {
 					var params cancelExecutionParams
 					if json.Unmarshal(req.Params, &params) == nil {
 						id := strings.TrimSpace(params.ExecutionID)
@@ -215,7 +204,7 @@ func (s *Server) handleTCPConnWithWriteTimeout(conn net.Conn, token string, writ
 				}
 			}
 			ok := resp.OK
-			writeErr := write(tcpFrame{ID: req.ID, Type: "result", OK: &ok, Result: resp.Result, Error: resp.Error, Code: resp.Code})
+			writeErr := write(tcpFrame{ID: req.ID, Type: daemonrpc.FrameResult, OK: &ok, Result: resp.Result, Error: resp.Error, Code: resp.Code})
 			if resp.afterWrite != nil {
 				resp.afterWrite(writeErr)
 			}

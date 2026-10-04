@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/blade-hq/blade-agent/daemonrpc"
 )
 
 func lifecycleServer(t *testing.T) *Server {
@@ -140,7 +142,7 @@ func TestConcurrentSameGenerationCloseReturnsTheCompletedTransition(t *testing.T
 		select {
 		case result := <-results:
 			requireRuntimeOK(t, result)
-			if result.Result.(map[string]any)["state"] != "closed" {
+			if result.Result.(daemonrpc.RuntimeFenceResult).State != "closed" {
 				t.Fatalf("same-generation close result = %+v", result)
 			}
 		case <-time.After(2 * time.Second):

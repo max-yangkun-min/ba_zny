@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/blade-hq/blade-agent/daemonrpc"
 )
 
 func TestPathInfoCanonicalMutationTargets(t *testing.T) {
@@ -61,9 +63,9 @@ func TestPathInfoCanonicalMutationTargets(t *testing.T) {
 			if !result.OK {
 				t.Fatalf("path_info=%+v", result)
 			}
-			info := result.Result.(map[string]any)
+			info := result.Result.(daemonrpc.PathInfo)
 			want, _ := canonicalRuntimePath(target)
-			if info["canonical_path"] != want || info["exists"] != exists {
+			if info.CanonicalPath != want || info.Exists != exists {
 				t.Fatalf("info=%v want path %q exists %v", info, want, exists)
 			}
 			// Missing parent links cannot be created by MkdirAll; identity lookup itself

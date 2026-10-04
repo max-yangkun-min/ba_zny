@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
+
+	"github.com/blade-hq/blade-agent/daemonrpc"
 )
 
 // Exercise exactly the staged protocol, without giving adapters a one-shot fallback.
@@ -154,7 +156,7 @@ func TestFileWriteRejectsMalformedRepliesAndAborts(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var methods []string
-			err := writeFileChunks(context.Background(), map[string]any{"path": "a"}, []byte("test"), func(_ context.Context, method string, _ any) (json.RawMessage, error) {
+			err := writeFileChunks(context.Background(), daemonrpc.BeginFileWriteParams{Path: "a"}, []byte("test"), func(_ context.Context, method string, _ any) (json.RawMessage, error) {
 				methods = append(methods, method)
 				if method == tc.method {
 					return json.RawMessage(tc.reply), nil
@@ -194,7 +196,7 @@ func TestFileWriteCancellationAndErrorsKeepCleanupBounded(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				var methods []string
-				err := writeFileChunks(ctx, map[string]any{"path": "a"}, []byte("test"), func(callCtx context.Context, method string, _ any) (json.RawMessage, error) {
+				err := writeFileChunks(ctx, daemonrpc.BeginFileWriteParams{Path: "a"}, []byte("test"), func(callCtx context.Context, method string, _ any) (json.RawMessage, error) {
 					methods = append(methods, method)
 					if method == failedMethod {
 						if cause == context.Canceled || cause == context.DeadlineExceeded {
@@ -234,7 +236,7 @@ func TestFileWriteCancellationAndErrorsKeepCleanupBounded(t *testing.T) {
 		}
 	}
 	for _, reply := range []string{`{}`, `{"aborted":false}`, `{"aborted":`, `{"aborted":"true"}`} {
-		err := writeFileChunks(context.Background(), map[string]any{}, []byte("test"), func(_ context.Context, method string, _ any) (json.RawMessage, error) {
+		err := writeFileChunks(context.Background(), daemonrpc.BeginFileWriteParams{}, []byte("test"), func(_ context.Context, method string, _ any) (json.RawMessage, error) {
 			if method == "write_file_chunk" {
 				return nil, failure
 			}
@@ -258,7 +260,7 @@ func TestFileWriteStopsBeforeNextMutationOnCancellation(t *testing.T) {
 				cancel()
 			}
 			var methods []string
-			err := writeFileChunks(ctx, map[string]any{}, []byte("test"), func(_ context.Context, method string, _ any) (json.RawMessage, error) {
+			err := writeFileChunks(ctx, daemonrpc.BeginFileWriteParams{}, []byte("test"), func(_ context.Context, method string, _ any) (json.RawMessage, error) {
 				methods = append(methods, method)
 				if method == cancelAfter {
 					cancel()

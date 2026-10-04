@@ -83,6 +83,7 @@ FROM ${GOLANG_IMAGE} AS blade-cli-build
 ARG TARGETARCH
 ARG BLADE_AGENT_VERSION=dev
 ENV CGO_ENABLED=0
+COPY daemonrpc /app/daemonrpc
 WORKDIR /app/builtin/clis/blade-cli
 COPY builtin/clis/blade-cli/go.mod builtin/clis/blade-cli/go.sum ./
 RUN go mod download
@@ -108,6 +109,7 @@ RUN git config --global url."ssh://git@github.com/blade-hq/blade-oauth".insteadO
 ENV GOPRIVATE=github.com/blade-hq/blade-oauth
 ENV GIT_SSH_COMMAND="ssh -i /run/secrets/blade_oauth_ssh_key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/ssh/ssh_known_hosts"
 ARG BLADE_AGENT_VERSION=dev
+COPY daemonrpc /app/daemonrpc
 WORKDIR /app/ba
 COPY ba/go.mod ./
 COPY ba ./

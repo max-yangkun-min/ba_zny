@@ -73,3 +73,6 @@ appmirrord/dist/**
 !docs/specs/260901-operations-analytics/analyst-prompt.txt
 !builtin/clis/blade-cli/internal/cmd/skill_header.md
 !builtin/**/*.md
+
+!daemonrpc/
+!daemonrpc/**

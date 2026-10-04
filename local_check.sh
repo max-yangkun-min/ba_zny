@@ -42,6 +42,7 @@ if [ "$(uname -s)" != "Linux" ]; then
   )
 fi
 pytest_workers="${PYTEST_WORKERS:-4}"
+(cd daemonrpc && GOWORK=off go test ./...)
 # Match CI: prepare the Go history fixture outside pytest's per-test timeout.
 (cd ba && GOWORK=off go test ./internal/server -run '^$')
 uv run --no-sync pytest -q -n "$pytest_workers" --dist loadfile --block-external-network --timeout=30 --durations=20 \

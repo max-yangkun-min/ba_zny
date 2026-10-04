@@ -101,6 +101,7 @@ jobs:
               - '.github/actions/private-go/**'
               - 'cicd/github-known-hosts'
               - 'builtin/clis/blade-cli/**'
+              - 'daemonrpc/**'
               - 'go.work'
               - 'cicd/Dockerfile'
               - 'cicd/Dockerfile.release'
@@ -125,6 +126,7 @@ jobs:
               - '.github/actions/private-go/**'
               - 'cicd/github-known-hosts'
               - 'ba/**'
+              - 'daemonrpc/**'
               # RequiredRevision 把 Go 绑在 Alembic head 上，改迁移必须跑 ba 的测试
               - 'server/alembic/versions/**'
               - 'docker/runtime/blade-agent-go-routes.conf'
@@ -243,6 +245,10 @@ jobs:
       - name: Test and lint
         working-directory: ba
         run: make test lint
+
+      - name: Test shared daemon protocol
+        working-directory: daemonrpc
+        run: GOWORK=off go test ./...
 
       - name: Verify generated nginx routes
         working-directory: ba

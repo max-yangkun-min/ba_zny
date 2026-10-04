@@ -4,18 +4,17 @@ import (
 	"context"
 	"errors"
 	"strings"
+
+	"github.com/blade-hq/blade-agent/daemonrpc"
 )
 
 // Planning mutations reuse the daemon's existing confined write operation.
 // The filesystem owner resolves parent links and rejects a symlink target.
-func workspaceWriteParams(path, root string, tags []string) (map[string]any, error) {
+func workspaceWriteParams(path, root string, tags []string) (daemonrpc.BeginFileWriteParams, error) {
 	if strings.TrimSpace(root) == "" {
-		return nil, errors.New("write workspace root is unavailable")
+		return daemonrpc.BeginFileWriteParams{}, errors.New("write workspace root is unavailable")
 	}
-	params := map[string]any{"path": path, "root": root, "agent_access": false}
-	if len(tags) > 0 {
-		params["tags"] = tags
-	}
+	params := daemonrpc.BeginFileWriteParams{Path: path, Root: root, Tags: tags}
 	return params, nil
 }
 

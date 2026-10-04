@@ -12,19 +12,13 @@ import (
 	"net"
 	"sync"
 	"time"
+
+	"github.com/blade-hq/blade-agent/daemonrpc"
 )
 
 const maxFrame = 8 << 20
 
-type Frame struct {
-	ID     string          `json:"id"`
-	Type   string          `json:"type"`
-	OK     *bool           `json:"ok"`
-	Result json.RawMessage `json:"result"`
-	Error  string          `json:"error"`
-	Code   string          `json:"code"`
-	Data   string          `json:"data_base64"`
-}
+type Frame = daemonrpc.TCPFrame[json.RawMessage]
 
 type Client struct {
 	conn    net.Conn
@@ -124,7 +118,7 @@ func (c *Client) start(id, method string, params any) (<-chan Frame, error) {
 	}
 	c.pending[id] = channel
 	c.mu.Unlock()
-	payload, err := json.Marshal(map[string]any{"id": id, "token": c.token, "method": method, "params": params})
+	payload, err := json.Marshal(daemonrpc.TCPRequest[any]{ID: id, Token: c.token, Method: method, Params: params})
 	if err != nil {
 		c.remove(id)
 		return nil, err
@@ -163,13 +157,13 @@ func (c *Client) Call(ctx context.Context, id, method string, params any, onOutp
 			if !ok {
 				return nil, ErrDisconnected
 			}
-			if frame.Type == "output" {
+			if frame.Type == daemonrpc.FrameOutput {
 				if onOutput != nil {
 					onOutput(frame.Data)
 				}
 				continue
 			}
-			if frame.Type != "result" || frame.OK == nil {
+			if frame.Type != daemonrpc.FrameResult || frame.OK == nil {
 				return nil, resultUnknown{errors.New("invalid daemon frame")}
 			}
 			if !*frame.OK {
@@ -183,13 +177,11 @@ func (c *Client) Call(ctx context.Context, id, method string, params any, onOutp
 // Cancel requires an explicit stopped=true acknowledgement. Anything else
 // leaves side effects uncertain, so the run must end as interrupted.
 func (c *Client) Cancel(ctx context.Context, id, executionID string) error {
-	result, err := c.Call(ctx, id, "cancel_execution", map[string]string{"execution_id": executionID}, nil)
+	result, err := c.Call(ctx, id, daemonrpc.MethodCancelExecution, daemonrpc.ExecutionIDParams{ExecutionID: executionID}, nil)
 	if err != nil {
 		return errors.Join(ErrStopUnconfirmed, err)
 	}
-	var value struct {
-		Stopped bool `json:"stopped"`
-	}
+	var value daemonrpc.CancelStopResult
 	if json.Unmarshal(result, &value) != nil || !value.Stopped {
 		return ErrStopUnconfirmed
 	}

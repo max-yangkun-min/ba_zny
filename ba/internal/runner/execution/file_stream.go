@@ -10,6 +10,8 @@ import (
 	"hash"
 	"io"
 	"time"
+
+	"github.com/blade-hq/blade-agent/daemonrpc"
 )
 
 const fileChunkBytes = 256 << 10
@@ -22,15 +24,9 @@ type FileStream struct {
 	SHA256 string
 }
 
-type fileChunkReply struct {
-	Offset     *int64  `json:"offset"`
-	TotalSize  *int64  `json:"total_size"`
-	ModifiedNS string  `json:"modified_ns"`
-	Content    *string `json:"content_base64"`
-	SHA256     string  `json:"sha256"`
-}
+type fileChunkReply = daemonrpc.FileChunkResult
 
-type fileChunkCall func(context.Context, map[string]any) (json.RawMessage, error)
+type fileChunkCall func(context.Context, daemonrpc.FileChunkParams) (json.RawMessage, error)
 
 type fileStreamReader struct {
 	ctx      context.Context
@@ -60,9 +56,10 @@ func (r *fileStreamReader) next() error {
 	if err := r.ctx.Err(); err != nil {
 		return err
 	}
-	params := map[string]any{"path": r.path, "offset": r.offset, "length": fileChunkBytes, "agent_access": true}
+	offset := r.offset
+	params := daemonrpc.FileChunkParams{Path: r.path, Offset: &offset, Length: fileChunkBytes, AgentAccess: true}
 	if r.offset > 0 {
-		params["total_size"], params["modified_ns"] = r.size, r.modified
+		params.TotalSize, params.ModifiedNS = &r.size, r.modified
 	}
 	raw, err := r.call(r.ctx, params)
 	if err != nil {
@@ -125,13 +122,13 @@ func (r *fileStreamReader) Close() error {
 }
 
 func (s *sandbox) ReadFileStream(ctx context.Context, path string) (*FileStream, error) {
-	return openFileStream(ctx, path, func(ctx context.Context, params map[string]any) (json.RawMessage, error) {
-		return s.client.Call(ctx, "read-chunk-"+newID(), "read_file_chunk", params, nil)
+	return openFileStream(ctx, path, func(ctx context.Context, params daemonrpc.FileChunkParams) (json.RawMessage, error) {
+		return s.client.Call(ctx, "read-chunk-"+newID(), daemonrpc.MethodReadFileChunk, params, nil)
 	})
 }
 
 func (d *desktop) ReadFileStream(ctx context.Context, path string) (*FileStream, error) {
-	return openFileStream(ctx, path, func(ctx context.Context, params map[string]any) (json.RawMessage, error) {
-		return d.call(ctx, "read_file_chunk", params, 120*time.Second)
+	return openFileStream(ctx, path, func(ctx context.Context, params daemonrpc.FileChunkParams) (json.RawMessage, error) {
+		return d.call(ctx, daemonrpc.MethodReadFileChunk, params, 120*time.Second)
 	})
 }

@@ -3,6 +3,7 @@ module github.com/so2liu/blade-agent/cli
 go 1.23.0
 
 require (
+	github.com/blade-hq/blade-agent/daemonrpc v0.0.0
 	github.com/creack/pty v1.1.24
 	github.com/go-resty/resty/v2 v2.16.5
 	github.com/google/jsonschema-go v0.3.0
@@ -24,3 +25,5 @@ require (
 	golang.org/x/oauth2 v0.30.0 // indirect
 	golang.org/x/sys v0.28.0 // indirect
 )
+
+replace github.com/blade-hq/blade-agent/daemonrpc => ../../../daemonrpc

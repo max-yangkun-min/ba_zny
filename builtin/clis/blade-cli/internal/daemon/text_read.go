@@ -13,22 +13,15 @@ import (
 	"syscall"
 
 	textunicode "golang.org/x/text/encoding/unicode"
+
+	"github.com/blade-hq/blade-agent/daemonrpc"
 )
 
 // This operation returns the Read tool's bounded display page, never the
 // source file. Binary reads and attachment reads retain read_file.
-type textReadParams struct {
-	readFileParams
-	Offset int `json:"offset"`
-	Limit  int `json:"limit"`
-}
+type textReadParams = daemonrpc.TextReadParams
 
-type textReadResult struct {
-	Content      string `json:"content"`
-	ContentChars int    `json:"content_chars"`
-	TotalLines   int    `json:"total_lines"`
-	Checksum     string `json:"checksum"`
-}
+type textReadResult = daemonrpc.TextPage
 
 func (s *Server) readTextRequest(params json.RawMessage) response {
 	var p textReadParams

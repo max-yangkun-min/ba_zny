@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/blade-hq/blade-agent/daemonrpc"
 )
 
 // These errors describe what the runner can safely conclude about an operation.
@@ -18,19 +20,9 @@ type Command struct {
 	Timeout time.Duration
 }
 
-type CommandResult struct {
-	Output    string `json:"output"`
-	ExitCode  *int   `json:"exit_code"`
-	TimedOut  bool   `json:"timed_out"`
-	Truncated bool   `json:"truncated"`
-}
+type CommandResult = daemonrpc.CommandResult
 
-type FileEntry struct {
-	Name      string  `json:"name"`
-	IsDir     bool    `json:"is_dir"`
-	Size      int64   `json:"size"`
-	CreatedAt float64 `json:"created_at"`
-}
+type FileEntry = daemonrpc.FileEntry
 
 type FileInfo struct {
 	Exists        bool   `json:"exists"`

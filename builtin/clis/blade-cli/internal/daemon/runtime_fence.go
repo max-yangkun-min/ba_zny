@@ -15,19 +15,17 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/blade-hq/blade-agent/daemonrpc"
 )
 
 // Runtime scope is platform lifecycle ownership, not a new user path permission.
 // Unscoped operations on ordinary business paths keep their existing semantics.
-type runtimeScope struct {
-	RuntimeSessionID  string `json:"runtime_session_id,omitempty"`
-	RuntimeGeneration int64  `json:"runtime_generation,omitempty"`
-}
+type runtimeScope daemonrpc.RuntimeScope
 
 type runtimeFenceParams struct {
 	runtimeScope
-	Action     string  `json:"action"`
-	TimeoutSec float64 `json:"timeout_sec,omitempty"`
+	daemonrpc.RuntimeFenceParams
 }
 
 type runtimeRecord struct {
@@ -159,7 +157,7 @@ func (s *Server) acquireRuntime(scope runtimeScope) (func(), error) {
 	}, nil
 }
 
-func (s *Server) fenceRuntime(params runtimeFenceParams) (map[string]any, error) {
+func (s *Server) fenceRuntime(params runtimeFenceParams) (daemonrpc.RuntimeFenceResult, error) {
 	s.stopMu.RLock()
 	stopReadLocked := true
 	defer func() {
@@ -168,21 +166,21 @@ func (s *Server) fenceRuntime(params runtimeFenceParams) (map[string]any, error)
 		}
 	}()
 	if s.stopping {
-		return nil, runtimeFailure("runtime_stopping", "daemon is stopping")
+		return daemonrpc.RuntimeFenceResult{}, runtimeFailure("runtime_stopping", "daemon is stopping")
 	}
 
 	if err := params.runtimeScope.validate(); err != nil {
-		return nil, err
+		return daemonrpc.RuntimeFenceResult{}, err
 	}
 	if params.Action != "open" && params.Action != "close" && params.Action != "cleanup" {
-		return nil, runtimeFailure("bad_params", "unknown runtime fence action")
+		return daemonrpc.RuntimeFenceResult{}, runtimeFailure("bad_params", "unknown runtime fence action")
 	}
 	seconds := params.TimeoutSec
 	if seconds == 0 {
 		seconds = 30
 	}
 	if math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds <= 0 || seconds > 120 {
-		return nil, runtimeFailure("bad_params", "timeout_sec must be positive and at most 120")
+		return daemonrpc.RuntimeFenceResult{}, runtimeFailure("bad_params", "timeout_sec must be positive and at most 120")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(seconds*float64(time.Second)))
 	defer cancel()
@@ -190,36 +188,36 @@ func (s *Server) fenceRuntime(params runtimeFenceParams) (map[string]any, error)
 	gate.mu.Lock()
 	if gate.loadErr != nil {
 		gate.mu.Unlock()
-		return nil, gate.loadErr
+		return daemonrpc.RuntimeFenceResult{}, gate.loadErr
 	}
 	if gate.recoveryRequired {
 		gate.mu.Unlock()
-		return nil, runtimeFailure("recovery_required", "runtime has unconfirmed work from an earlier daemon process")
+		return daemonrpc.RuntimeFenceResult{}, runtimeFailure("recovery_required", "runtime has unconfirmed work from an earlier daemon process")
 	}
 	old := gate.record
 	if params.RuntimeGeneration < old.Generation {
 		gate.mu.Unlock()
-		return nil, runtimeFailure("runtime_generation_stale", "runtime generation is stale")
+		return daemonrpc.RuntimeFenceResult{}, runtimeFailure("runtime_generation_stale", "runtime generation is stale")
 	}
-	result := func(state string) map[string]any {
-		return map[string]any{"runtime_session_id": params.RuntimeSessionID, "runtime_generation": params.RuntimeGeneration, "state": state}
+	result := func(state string) daemonrpc.RuntimeFenceResult {
+		return daemonrpc.RuntimeFenceResult{RuntimeSessionID: params.RuntimeSessionID, RuntimeGeneration: params.RuntimeGeneration, State: state}
 	}
 	if params.Action == "cleanup" {
 		defer gate.mu.Unlock()
 		if params.RuntimeGeneration != old.Generation || old.State != "closed" {
-			return nil, runtimeFailure("runtime_closed_required", "cleanup requires the current closed generation")
+			return daemonrpc.RuntimeFenceResult{}, runtimeFailure("runtime_closed_required", "cleanup requires the current closed generation")
 		}
 		if gate.active != 0 {
-			return nil, runtimeFailure("runtime_busy", "runtime operations have not drained")
+			return daemonrpc.RuntimeFenceResult{}, runtimeFailure("runtime_busy", "runtime operations have not drained")
 		}
 		if err := s.persistRuntimeRecord(params.RuntimeSessionID, old); err != nil {
-			return nil, err
+			return daemonrpc.RuntimeFenceResult{}, err
 		}
 		if err := os.RemoveAll(s.runtimeRoot(params.RuntimeSessionID)); err != nil {
-			return nil, err
+			return daemonrpc.RuntimeFenceResult{}, err
 		}
 		out := result("closed")
-		out["cleaned"] = true
+		out.Cleaned = true
 		return out, nil
 	}
 	desired := "closing"
@@ -233,7 +231,7 @@ func (s *Server) fenceRuntime(params runtimeFenceParams) (map[string]any, error)
 		}
 		if old.State != desired {
 			gate.mu.Unlock()
-			return nil, runtimeFailure("runtime_generation_stale", "a closed or differently used generation cannot be reopened")
+			return daemonrpc.RuntimeFenceResult{}, runtimeFailure("runtime_generation_stale", "a closed or differently used generation cannot be reopened")
 		}
 	} else {
 		// Publish the fence in memory before IO; on a persistence error stay closed.
@@ -241,7 +239,7 @@ func (s *Server) fenceRuntime(params runtimeFenceParams) (map[string]any, error)
 	}
 	if err := s.persistRuntimeRecord(params.RuntimeSessionID, gate.record); err != nil {
 		gate.mu.Unlock()
-		return nil, err
+		return daemonrpc.RuntimeFenceResult{}, err
 	}
 	idle := gate.idle
 	gate.mu.Unlock()
@@ -250,28 +248,28 @@ func (s *Server) fenceRuntime(params runtimeFenceParams) (map[string]any, error)
 	stopReadLocked = false
 	executions := s.cancelOlderRuntimeExecutions(params.runtimeScope)
 	if err := s.stopOlderNativeRuntime(ctx, params.runtimeScope); err != nil {
-		return nil, err
+		return daemonrpc.RuntimeFenceResult{}, err
 	}
 	select {
 	case <-idle:
 	case <-ctx.Done():
-		return nil, runtimeFailure("runtime_busy", "runtime operations did not drain before the deadline")
+		return daemonrpc.RuntimeFenceResult{}, runtimeFailure("runtime_busy", "runtime operations did not drain before the deadline")
 	}
 	if err := s.stopOlderNativeRuntime(ctx, params.runtimeScope); err != nil {
-		return nil, err
+		return daemonrpc.RuntimeFenceResult{}, err
 	}
 	for _, execution := range executions {
 		select {
 		case <-execution.terminationDone:
 		case <-ctx.Done():
-			return nil, runtimeFailure("runtime_busy", "execution termination did not finish")
+			return daemonrpc.RuntimeFenceResult{}, runtimeFailure("runtime_busy", "execution termination did not finish")
 		}
 	}
 	// A new transition may have overtaken the wait; never undo its newer fence.
 	gate.mu.Lock()
 	defer gate.mu.Unlock()
 	if gate.record.Generation != params.RuntimeGeneration {
-		return nil, runtimeFailure("runtime_generation_stale", "runtime transition was superseded")
+		return daemonrpc.RuntimeFenceResult{}, runtimeFailure("runtime_generation_stale", "runtime transition was superseded")
 	}
 	completed := "closed"
 	if params.Action == "open" {
@@ -284,15 +282,15 @@ func (s *Server) fenceRuntime(params runtimeFenceParams) (map[string]any, error)
 		return result(completed), nil
 	}
 	if gate.record.State != desired {
-		return nil, runtimeFailure("runtime_generation_stale", "runtime transition was superseded")
+		return daemonrpc.RuntimeFenceResult{}, runtimeFailure("runtime_generation_stale", "runtime transition was superseded")
 	}
 	if gate.processes != 0 {
-		return nil, runtimeFailure("runtime_busy", "runtime process ownership has not drained")
+		return daemonrpc.RuntimeFenceResult{}, runtimeFailure("runtime_busy", "runtime process ownership has not drained")
 	}
 	if params.Action == "open" {
 		next := runtimeRecord{Generation: params.RuntimeGeneration, State: completed}
 		if err := s.persistRuntimeRecord(params.RuntimeSessionID, next); err != nil {
-			return nil, err
+			return daemonrpc.RuntimeFenceResult{}, err
 		}
 		gate.record = next
 		return result(completed), nil
@@ -301,7 +299,7 @@ func (s *Server) fenceRuntime(params runtimeFenceParams) (map[string]any, error)
 	s.cancelOlderRuntimeExecutions(params.runtimeScope)
 	next := runtimeRecord{Generation: params.RuntimeGeneration, State: completed}
 	if err := s.persistRuntimeRecord(params.RuntimeSessionID, next); err != nil {
-		return nil, err
+		return daemonrpc.RuntimeFenceResult{}, err
 	}
 	gate.record = next
 	return result(completed), nil
@@ -466,18 +464,18 @@ func (s *Server) admitRuntimeRequest(req request) (func(), error) {
 	}
 	var paths []string
 	switch req.Method {
-	case "write_file", "begin_file_write", "create_directory", "remove_directory", "remove_path", "transfer_pull", "transfer_push":
+	case "write_file", daemonrpc.MethodBeginFileWrite, "create_directory", "remove_directory", "remove_path", "transfer_pull", "transfer_push":
 		paths = []string{params.Path}
 	case "rename_path":
 		paths = []string{params.Source, params.Target}
 	case "copy_path", "copy_directory":
 		paths = []string{params.Target}
-	case "execute_command":
+	case daemonrpc.MethodExecuteCommand:
 		paths = []string{params.Cwd}
 	}
 	effectiveRoot := params.Root
 	switch req.Method {
-	case "remove_directory", "copy_directory", "transfer_pull", "transfer_push", "execute_command":
+	case "remove_directory", "copy_directory", "transfer_pull", "transfer_push", daemonrpc.MethodExecuteCommand:
 		effectiveRoot = ""
 	}
 	managed := false
