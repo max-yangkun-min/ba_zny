@@ -368,7 +368,7 @@ async def wake_browser(
     410。这里复用同一套 warmup，给用户的显式点击接上真正会拉起容器的动作。
     """
     engine = get_engine()
-    _get_owned_session(engine, session_id, user_id)
+    await asyncio.to_thread(_get_owned_session, engine, session_id, user_id)
 
     # 显式重连与 WS、/tabs 的自动恢复必须走同一条强制自愈路径。旧实现单独调用
     # 普通 warmup，失败后还固定返回 204：容器根本没启动，前端却被告知“成功”，

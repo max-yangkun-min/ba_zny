@@ -352,7 +352,8 @@ async def test_global_token_403_triggers_one_heal_and_one_retry(
     monkeypatch.setattr(mod, "_self_heal_appmirrord", fake_heal)
 
     response = await mod._proxy_with_token_self_heal(
-        "session-403", "user-403", "GET", "/health"
+        "session-403", "user-403", "GET", "/health",
+        base="http://127.0.0.1:49179", headers={"X-Appmirrord-Token": "token"}
     )
 
     assert response.status_code == 200
@@ -414,7 +415,8 @@ async def test_global_token_rejection_after_heal_stays_retryable(
     monkeypatch.setattr(mod, "_self_heal_appmirrord", healed)
 
     response = await mod._proxy_with_token_self_heal(
-        "session-403", "user-403", "GET", "/health"
+        "session-403", "user-403", "GET", "/health",
+        base="http://127.0.0.1:49179", headers={"X-Appmirrord-Token": "token"}
     )
 
     assert response.status_code == 503
@@ -451,7 +453,8 @@ async def test_token_recovery_timeout_has_explicit_recovery_signal(
     monkeypatch.setattr(mod, "_self_heal_appmirrord", recovering)
 
     response = await mod._proxy_with_token_self_heal(
-        "session-403", "user-403", "GET", "/health"
+        "session-403", "user-403", "GET", "/health",
+        base="http://127.0.0.1:49179", headers={"X-Appmirrord-Token": "token"}
     )
 
     assert response.status_code == 503

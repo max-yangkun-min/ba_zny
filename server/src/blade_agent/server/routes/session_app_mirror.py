@@ -223,11 +223,10 @@ async def _proxy_with_token_self_heal(
     method: str,
     path: str,
     request: Request | None = None,
+    *,
+    base: str,
+    headers: dict[str, str],
 ) -> Response:
-    try:
-        base, headers = _appmirrord_base(get_engine(), session_id, user_id)
-    except ProbeError as exc:
-        return exc.to_response()
     resp = await _passthrough(method, f"{base}{path}", request, headers)
     if not _is_global_token_rejection(resp):
         return resp
@@ -245,7 +244,9 @@ async def _proxy_with_token_self_heal(
     if outcome == "failed":
         return ProbeError(503, "电脑镜像恢复失败，请稍后重试").to_response()
     try:
-        base, headers = _appmirrord_base(get_engine(), session_id, user_id)
+        base, headers = await asyncio.to_thread(
+            _appmirrord_base, get_engine(), session_id, user_id
+        )
     except ProbeError as exc:
         return exc.to_response()
     retry = await _passthrough(method, f"{base}{path}", request, headers)
@@ -301,7 +302,9 @@ async def app_mirror_health(
     session_id: str, user_id: str = Depends(get_current_user_id)
 ) -> Response:
     try:
-        base, headers = _appmirrord_base(get_engine(), session_id, user_id)
+        base, headers = await asyncio.to_thread(
+            lambda: _appmirrord_base(get_engine(), session_id, user_id)
+        )
     except ProbeError as exc:
         return exc.to_response()
     # 两次探测互不依赖（各自开自己的 httpx.AsyncClient），并发发出去而不是
@@ -310,7 +313,9 @@ async def app_mirror_health(
     # 丢弃、按错误响应返回，那次 /internal/status 请求算是提前预支的成本，
     # 换来的是成功路径下延迟减半，这笔账划算。
     health_resp, running = await asyncio.gather(
-        _proxy_with_token_self_heal(session_id, user_id, "GET", "/health"),
+        _proxy_with_token_self_heal(
+            session_id, user_id, "GET", "/health", base=base, headers=headers
+        ),
         _appmirrord_target_running(base, headers, session_id),
     )
     if health_resp.status_code != 200:
@@ -338,7 +343,9 @@ async def app_mirror_stream(websocket: WebSocket, session_id: str) -> None:
     engine = get_engine()
     try:
         auth = await authenticate_request(websocket, allow_query_token=True)  # type: ignore[arg-type]
-        base, headers = _appmirrord_base(engine, session_id, auth.user_id)
+        base, headers = await asyncio.to_thread(
+            _appmirrord_base, engine, session_id, auth.user_id
+        )
     except HTTPException as exc:
         await websocket.close(code=1008, reason=str(exc.detail))
         return
@@ -385,7 +392,9 @@ async def app_mirror_stream(websocket: WebSocket, session_id: str) -> None:
         await safe_close_websocket(websocket, 1013, "电脑镜像正在恢复，请稍后重试")
         return
     try:
-        base, headers = _appmirrord_base(engine, session_id, auth.user_id)
+        base, headers = await asyncio.to_thread(
+            _appmirrord_base, engine, session_id, auth.user_id
+        )
         retry_url = _appmirrord_ws_url(base, session_id, raw_query)
         async with internal_websocket(
             retry_url, max_size=None, open_timeout=10, additional_headers=headers

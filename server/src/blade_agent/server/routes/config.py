@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from collections import Counter
 from collections.abc import Callable
@@ -166,7 +167,7 @@ async def get_models_config_route(request: Request) -> ModelsConfig:
             user_auth = (api_key, {"X-User-ID": auth.user_id})
     except HTTPException:
         user_auth = None
-    config = get_models_config(user_auth=user_auth)
+    config = await asyncio.to_thread(get_models_config, user_auth=user_auth)
     if not authenticated:
         # 这个接口鉴权失败时会退回匿名（历史行为），但内网模型服务地址不该匿名可读。
         # 认不出身份就只给模型列表。判据是"认没认出人"，不是"有没有缓存到 PAT"——

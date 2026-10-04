@@ -1539,3 +1539,59 @@ async def test_startup_cleans_definite_non_delivery_without_terminal_record(tmp_
     assert owned.root.exists()
     task_run_routes.emit_board_task_changed.assert_not_awaited()
     task_run_routes.notify_origin_session.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["create", "update"])
+async def test_cancelled_route_finishes_persistence_and_schedules_queued_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    import threading
+
+    from blade_agent.server.routes import agent_board as routes
+
+    store, project_id, task_id = _task_store(tmp_path)
+    store.update_task(task_id, project_id, assignee_type="user", assignee_user_id="u1")
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+    scheduled = []
+    method_name = "create_task" if operation == "create" else "update_task"
+    persist = getattr(store, method_name)
+
+    def blocked_write(*args, **kwargs):
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(5), "test did not release worker"
+        return persist(*args, **kwargs)
+
+    def schedule(task):
+        assert asyncio.get_running_loop() is loop
+        run = store.get_active_task_run(task.id, project_id)
+        assert run is not None and run.state == AgentBoardTaskRunState.QUEUED
+        scheduled.append(task.id)
+        return task, run
+
+    monkeypatch.setattr(store, method_name, blocked_write)
+    monkeypatch.setattr(routes, "get_agent_board_store", lambda: store)
+    monkeypatch.setattr(routes, "_require_linked_project_session", lambda *_: None)
+    monkeypatch.setattr(routes, "_require_task_update_actor", lambda *_: None)
+    monkeypatch.setattr(routes, "_proxy_to_session_owner", AsyncMock(return_value=None))
+    monkeypatch.setattr(routes, "_task_payload", lambda task: {"id": task.id})
+    monkeypatch.setattr(routes, "_ensure_board_task_skill_credentials", AsyncMock())
+    monkeypatch.setattr(routes, "schedule_queued_task_run", schedule)
+    monkeypatch.setattr(routes, "emit_board_task_changed", AsyncMock())
+    auth = SimpleNamespace(user_id="u1", token="")
+    if operation == "create":
+        request = routes.CreateBoardTaskRequest(title="创建任务", assignee_type="agent")
+        call = routes.create_board_task(project_id, request, None, auth)
+    else:
+        request = routes.UpdateBoardTaskRequest(assignee_type="agent")
+        call = routes.update_board_task(project_id, task_id, request, None, auth)
+    caller = asyncio.create_task(call)
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        caller.cancel()
+    finally:
+        release.set()
+    result = await asyncio.wait_for(caller, 2)
+    assert scheduled == [result["id"]]

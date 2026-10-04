@@ -121,25 +121,27 @@ async def say(
     不调这个就是听完不说话——群里和它自己的历史都不会留下痕迹。平台**不会**把它
     这一轮的最终回复自动投进群。
     """
-    from blade_agent.server.routes.chat_rooms import (
-        broadcast_and_notify,
-    )
+    from blade_agent.server.routes.chat_rooms import broadcast_and_notify
 
-    member = _resolve_member(payload.session_id, auth.user_id)
-    store = get_chat_room_store()
-    mentions = resolve_mentions(
-        (m.model_dump() for m in payload.mentions),
-        members=store.list_members(member.room_id),
-        text=payload.text,
-    )
-    message = store.append_message(
-        room_id=member.room_id,
-        author_member_id=member.id,
-        text=payload.text,
-        mentions=mentions,
-        in_reply_to_seq=payload.in_reply_to_seq,
-    )
-    view = _views(member.room_id, [message])[0]
+    def load_say():
+        member = _resolve_member(payload.session_id, auth.user_id)
+        store = get_chat_room_store()
+        mentions = resolve_mentions(
+            (m.model_dump() for m in payload.mentions),
+            members=store.list_members(member.room_id),
+            text=payload.text,
+        )
+        message = store.append_message(
+            room_id=member.room_id,
+            author_member_id=member.id,
+            text=payload.text,
+            mentions=mentions,
+            in_reply_to_seq=payload.in_reply_to_seq,
+        )
+        view = _views(member.room_id, [message])[0]
+        return member, message, view
+
+    member, message, view = await asyncio.to_thread(load_say)
     await broadcast_and_notify(member.room_id, message, view)
     return view
 
@@ -194,7 +196,7 @@ async def upload_file(
     """
     from blade_agent.server.routes.chat_rooms import broadcast_and_notify
 
-    member = _resolve_member(session_id, auth.user_id)
+    member = await asyncio.to_thread(_resolve_member, session_id, auth.user_id)
     try:
         saved = await asyncio.to_thread(
             get_chat_room_file_store().save,
@@ -207,14 +209,18 @@ async def upload_file(
     except ChatRoomFileError as exc:
         raise HTTPException(400, str(exc)) from exc
 
-    store = get_chat_room_store()
-    message = store.append_message(
-        room_id=member.room_id,
-        author_member_id=member.id,
-        text=text.strip(),
-        attachments=(Attachment(name=saved.name, size=saved.size),),
-    )
-    view = _views(member.room_id, [message])[0]
+    def write_upload_file():
+        store = get_chat_room_store()
+        message = store.append_message(
+            room_id=member.room_id,
+            author_member_id=member.id,
+            text=text.strip(),
+            attachments=(Attachment(name=saved.name, size=saved.size),),
+        )
+        view = _views(member.room_id, [message])[0]
+        return message, view
+
+    message, view = await asyncio.to_thread(write_upload_file)
     await broadcast_and_notify(member.room_id, message, view)
     return {"file": saved.view(), "message": view}
 
@@ -236,5 +242,5 @@ async def show_on_stage(
     """
     from blade_agent.server.routes.chat_rooms import set_room_stage
 
-    member = _resolve_member(payload.session_id, auth.user_id)
+    member = await asyncio.to_thread(_resolve_member, payload.session_id, auth.user_id)
     return await set_room_stage(member.room_id, member, payload.file_name.strip())

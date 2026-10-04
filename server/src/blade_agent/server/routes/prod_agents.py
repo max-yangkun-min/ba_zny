@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from dataclasses import asdict
 import json
 import os
@@ -851,7 +853,9 @@ async def start_prod_agent_session(
         raise HTTPException(422, "bladeai通用助手不支持从此处发起会话")
     engine = get_engine()
     try:
-        record = get_agent_biz_role_store().get(record_id, user_id=user_id)
+        record = await asyncio.to_thread(
+            lambda: get_agent_biz_role_store().get(record_id, user_id=user_id)
+        )
     except KeyError as exc:
         raise HTTPException(404, f"prod agent not found: {record_id}") from exc
 

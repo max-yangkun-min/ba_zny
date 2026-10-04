@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from fastapi import APIRouter, Depends
@@ -111,7 +112,7 @@ async def test_web_access(
     密钥对不对、网络通不通，管理员自己试不出来，让服务端替他试。
     """
     del auth
-    config = _merge(store.load(), payload)
+    config = await asyncio.to_thread(lambda: _merge(store.load(), payload))
     if not config.enabled:
         return WebAccessTestResponse(ok=False, detail="还没有填写 API Key")
 

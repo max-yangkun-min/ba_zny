@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-
 import json
 import logging
 from typing import Any
@@ -141,7 +140,7 @@ async def list_project_file_ops(
     _get_project_or_404(project_id, user_id)
     store = get_agent_board_store()
     ops: list[dict[str, Any]] = []
-    for session in store.list_sessions(project_id):
+    for session in await asyncio.to_thread(store.list_sessions, project_id):
         ops.extend((await asyncio.to_thread(_collect_session_file_ops, project_id, session.session_id)))
     ops.sort(key=lambda item: str(item.get("created_at") or ""), reverse=True)
     return {"items": ops[:limit]}

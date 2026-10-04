@@ -1712,15 +1712,14 @@ async def commit_and_push_project(
                 timeout=5,
             )
             identity_env: dict[str, str] | None = None
-            if (
-                not _has_full_identity(_parse_identity_config(config_output))
-                and not await _daemon_has_complete_git_identity_env(
-                    runtime, project.workspace_path
-                )
+            if not _has_full_identity(
+                _parse_identity_config(config_output)
+            ) and not await _daemon_has_complete_git_identity_env(
+                runtime, project.workspace_path
             ):
                 # daemon 环境可能残留半套 GIT_AUTHOR_*/GIT_COMMITTER_*；
                 # -c 无法覆盖环境变量，单命令环境覆盖才能保证身份完整。
-                name, email = _commit_identity(user_id)
+                name, email = await asyncio.to_thread(_commit_identity, user_id)
                 identity_env = {
                     "GIT_AUTHOR_NAME": name,
                     "GIT_AUTHOR_EMAIL": email,
@@ -1801,7 +1800,7 @@ async def commit_and_push_project(
         if _has_full_identity(repo_config):
             commit_env.update(_resolve_identity_env(repo_config))
         else:
-            name, email = _commit_identity(user_id)
+            name, email = await asyncio.to_thread(_commit_identity, user_id)
             commit_env.update(
                 GIT_AUTHOR_NAME=name,
                 GIT_AUTHOR_EMAIL=email,

@@ -856,3 +856,57 @@ async def test_project_bootstrap_does_not_copy_project_files(
 
     await background_sessions[session_id]
     assert "./.agents/skills/agent_board/SKILL.md" in chat_messages[0]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_project_creation_waits_for_write_then_rolls_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """取消 asyncio waiter 不能让仍在运行的文件写入绕过补偿。"""
+    import threading
+    from types import SimpleNamespace
+
+    from blade_agent.host.agent_board import AgentBoardStore
+    from blade_agent.server.auth import AuthenticatedUser
+
+    home = tmp_path / "home"
+    home.mkdir()
+    store = AgentBoardStore(tmp_path / "board.sqlite")
+    entered = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    async def runtime(_user_id):
+        return ProjectRuntime(
+            runtime_type="sandbox", home_path="/root", user_id="u1", host_home=home
+        )
+
+    async def members(*_args):
+        return []
+
+    async def request_json():
+        return {"create_mode": "blank"}
+
+    def write_uploads(root, _files):
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(5), "test did not release worker"
+        (root / "uploaded.txt").write_text("finished after cancellation")
+        return ["uploaded.txt"]
+
+    monkeypatch.setattr(agent_board_routes, "default_project_runtime", runtime)
+    monkeypatch.setattr(agent_board_routes, "resolve_member_ids", members)
+    monkeypatch.setattr(agent_board_routes, "resolve_bootstrap_model", lambda _: None)
+    monkeypatch.setattr(agent_board_routes, "get_agent_board_store", lambda: store)
+    monkeypatch.setattr(agent_board_routes, "write_project_uploads_sync", write_uploads)
+    request = SimpleNamespace(headers={}, json=request_json)
+    auth = AuthenticatedUser(user_id="u1", username="u1", avatar_url="", token="")
+    task = asyncio.create_task(agent_board_routes.create_project(request, auth))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        task.cancel()
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 2)
+    assert store.list_for_user("u1") == []
+    assert list((home / "projects").iterdir()) == []

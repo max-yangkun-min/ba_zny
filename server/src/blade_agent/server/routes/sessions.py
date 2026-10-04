@@ -8,7 +8,7 @@ import shutil
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any, Literal, cast
 from urllib.parse import quote, urlparse
 
@@ -871,15 +871,18 @@ async def create_session(
         ) is None:
             raise HTTPException(404, "聊天分组不存在")
 
-    async def _create_off_loop(*args: Any, **kwargs: Any) -> Any:
+    async def _create_off_loop(
+        create: Callable[..., Any], *args: Any, **kwargs: Any
+    ) -> Any:
         """Finish a worker-thread create even if request cancellation arrives."""
-        task = asyncio.create_task(asyncio.to_thread(engine.create_session, *args, **kwargs))
+        task = asyncio.create_task(asyncio.to_thread(create, *args, **kwargs))
         try:
             return await asyncio.shield(task)
         except asyncio.CancelledError:
             # Cancelling to_thread leaves its worker running. Await it before cleanup so
             # staged solutions are not released while the worker still uses them.
             return await asyncio.shield(task)
+
     staged_solution: Solution | None = None
     try:
         default_resolver = getattr(engine, "resolve_default_model", None)
@@ -906,7 +909,9 @@ async def create_session(
             create_kwargs["registry_token"] = await _registry_token(auth)
         memory_enabled = body.memory_enabled
         if memory_enabled is None:
-            pref = get_user_db().get_preference(user_id, "memory.enabled")
+            pref = await asyncio.to_thread(
+                lambda: get_user_db().get_preference(user_id, "memory.enabled")
+            )
             memory_enabled = pref != "false"
         create_kwargs["memory_enabled"] = memory_enabled
         if resolved_solution.biz_role_id is not None:
@@ -922,8 +927,8 @@ async def create_session(
         create_kwargs["pre_init_hook"] = _ensure_user_sandbox_ports
 
         # Runtime 绑定
-        runtime_type, runtime_daemon_id, runtime_agent_id = _resolve_create_runtime(
-            body, user_id
+        runtime_type, runtime_daemon_id, runtime_agent_id = await asyncio.to_thread(
+            _resolve_create_runtime, body, user_id
         )
         session_depth = guard_session_creation(engine, user_id, body, runtime_type)
         if body.mcp_sources:
@@ -939,7 +944,7 @@ async def create_session(
                     422, "daemon_id is required when runtime_type is daemon or native"
                 )
             daemon_store = get_daemon_store()
-            inst = daemon_store.get_instance(runtime_daemon_id)
+            inst = await asyncio.to_thread(daemon_store.get_instance, runtime_daemon_id)
             if inst is None or inst.user_id != user_id:
                 raise HTTPException(404, "daemon 实例不存在")
             daemon_registry = get_daemon_registry()
@@ -985,6 +990,7 @@ async def create_session(
                     raise HTTPException(502, "daemon 未返回会话工作目录")
                 workspace_path = str(result["workspace_path"])
                 provider_thread_id: str | None = None
+
                 def _bind_daemon_runtime(
                     created_session_id: str,
                     _workspace: Path,
@@ -999,6 +1005,7 @@ async def create_session(
                     )
 
                 session_id = await _create_off_loop(
+                    engine.create_session,
                     body.intent,
                     **create_kwargs,
                     session_id=session_id,
@@ -1021,7 +1028,11 @@ async def create_session(
                     }, timeout=45)
                     if not isinstance(native_payload, dict) or not native_payload.get("thread_id"):
                         raise HTTPException(502, "Codex 未返回 thread_id")
-                    get_session_runtime_index().update_provider_thread(session_id, str(native_payload["thread_id"]))
+                    await asyncio.to_thread(
+                        lambda: get_session_runtime_index().update_provider_thread(
+                            session_id, str(native_payload["thread_id"])
+                        )
+                    )
                 await materialize_daemon_session_assets(engine, session_id, scoped_runtime)
             except BaseException as exc:
                 rollback_complete = not session_created
@@ -1051,16 +1062,21 @@ async def create_session(
                 raise HTTPException(502, f"daemon 初始化会话失败: {exc}") from exc
         else:
             await engine.ensure_user_home_async(user_id)
-            session_id = await _create_off_loop(body.intent, **create_kwargs)
-            try:
-                get_session_runtime_index().bind(
-                    session_id=session_id,
-                    runtime_type="sandbox",
+
+            def create_sandbox():
+                created_session_id = engine.create_session(body.intent, **create_kwargs)
+                try:
+                    get_session_runtime_index().bind(
+                        session_id=created_session_id, runtime_type="sandbox"
+                    )
+                except Exception as exc:
+                    log.warning("session_runtime bind failed: %s", exc)
+                record_sandbox_session(
+                    engine, created_session_id, body.parent_session_id, session_depth
                 )
-            except Exception as exc:
-                log.warning("session_runtime bind failed: %s", exc)
-        if runtime_type == "sandbox":
-            record_sandbox_session(engine, session_id, body.parent_session_id, session_depth)
+                return created_session_id
+
+            session_id = await _create_off_loop(create_sandbox)
     except RemoteSolutionManifestError as exc:
         log.warning(
             "invalid remote solution manifest while creating session: registry_id=%s",
@@ -1150,7 +1166,7 @@ async def resume_session_rest(
 ) -> dict[str, Any]:
     """Resume a stale/interrupted session in the background."""
     engine = get_engine()
-    session = _get_session_or_404(engine, session_id)
+    session = await asyncio.to_thread(_get_session_or_404, engine, session_id)
     if session.user_id != auth.user_id and not _console_is_admin(auth):
         raise HTTPException(403, "Access denied")
     background = get_background_sessions().get(session_id)
@@ -1263,7 +1279,7 @@ async def stop_session_rest(
 ) -> dict[str, Any]:
     """Stop a session without requiring a chat Socket.IO connection."""
     engine = get_engine()
-    session = _get_session_or_404(engine, session_id)
+    session = await asyncio.to_thread(_get_session_or_404, engine, session_id)
     if session.user_id != auth.user_id and not _console_is_admin(auth):
         raise HTTPException(403, "Access denied")
     from blade_agent.server.socketio_handlers import stop_session
@@ -1667,7 +1683,9 @@ async def acquire_session_port(
     # 推导的 {HOST}:port」行为,离线部署无感。
     access_url = app_domain.sandbox_port_url(lease.host_port, session_id)
     if access_url is None:
-        access_host = get_session_access_host_store().get(session_id)
+        access_host = await asyncio.to_thread(
+            lambda: get_session_access_host_store().get(session_id)
+        )
         access_url = (
             f"{access_host.scheme}://{access_host.host}:{lease.host_port}"
             if access_host is not None
@@ -1772,7 +1790,7 @@ async def register_session_preview(
     user_id: str = Depends(get_current_user_id),
 ):
     engine = get_engine()
-    session = _get_owned_session(engine, session_id, user_id)
+    session = await asyncio.to_thread(_get_owned_session, engine, session_id, user_id)
     preview_url = body.url.strip()
     parsed = urlparse(preview_url)
     # blade ui 传进来的可能是 acquire 的域名 access_url(配了 BLADE_APP_DOMAIN 时)——
@@ -1804,7 +1822,7 @@ async def register_session_preview(
         path=parsed.path or "/",
     ).geturl()
     if session.solution_id == "app-dev":
-        scope_kind, scope_id = _app_dev_port_scope(session_id)
+        scope_kind, scope_id = await asyncio.to_thread(_app_dev_port_scope, session_id)
         listeners = await _sandbox_listeners(session_id)
         await run_in_threadpool(
             _sync_port_observations,
@@ -1820,13 +1838,15 @@ async def register_session_preview(
             preview_path += f"?{parsed.query}"
         if parsed.fragment:
             preview_path += f"#{parsed.fragment}"
-        lease = get_agent_board_store().register_port_preview(
-            host_id=get_host_id(),
-            scope_kind=scope_kind,
-            scope_id=scope_id,
-            runtime_user_id=session.user_id,
-            host_port=port,
-            preview_path=preview_path,
+        lease = await asyncio.to_thread(
+            lambda: get_agent_board_store().register_port_preview(
+                host_id=get_host_id(),
+                scope_kind=scope_kind,
+                scope_id=scope_id,
+                runtime_user_id=session.user_id,
+                host_port=port,
+                preview_path=preview_path,
+            )
         )
         if lease is None:
             raise HTTPException(409, "请先用 blade port acquire 申请这个端口")
@@ -2426,7 +2446,7 @@ async def rewind(
     session_id: str, body: RewindRequest, user_id: str = Depends(get_current_user_id)
 ):
     engine = get_engine()
-    _get_owned_session(engine, session_id, user_id)
+    await asyncio.to_thread(_get_owned_session, engine, session_id, user_id)
     result = await engine.rewind(
         session_id, body.checkpoint_id, mode=body.mode, linear=body.linear
     )
@@ -2446,7 +2466,7 @@ async def rewind(
 @router.post("/{session_id}/compact")
 async def compact_session(session_id: str, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
-    _get_owned_session(engine, session_id, user_id)
+    await asyncio.to_thread(_get_owned_session, engine, session_id, user_id)
     try:
         return await engine.run_manual_compaction(session_id)
     except CompactionSkipped as exc:
@@ -2462,7 +2482,7 @@ async def checkout(
     session_id: str, body: CheckoutRequest, user_id: str = Depends(get_current_user_id)
 ):
     engine = get_engine()
-    _get_owned_session(engine, session_id, user_id)
+    await asyncio.to_thread(_get_owned_session, engine, session_id, user_id)
     try:
         result = await engine.checkout(
             session_id,
@@ -2491,7 +2511,7 @@ async def switch_branch(
     session_id: str, body: RewindRequest, user_id: str = Depends(get_current_user_id)
 ):
     engine = get_engine()
-    _get_owned_session(engine, session_id, user_id)
+    await asyncio.to_thread(_get_owned_session, engine, session_id, user_id)
     try:
         result = await engine.switch_branch(session_id, body.checkpoint_id)
         try:
@@ -2548,7 +2568,7 @@ async def list_background_tasks(
     user_id: str = Depends(get_current_user_id),
 ):
     engine = get_engine()
-    _get_owned_session(engine, session_id, user_id)
+    await asyncio.to_thread(_get_owned_session, engine, session_id, user_id)
     return await engine.list_background_tasks(session_id, debug=debug)
 
 
@@ -2558,7 +2578,7 @@ async def get_skill_stats(
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
     engine = get_engine()
-    _get_owned_session(engine, session_id, auth.user_id)
+    await asyncio.to_thread(_get_owned_session, engine, session_id, auth.user_id)
     return await engine.get_skill_stats(
         session_id, registry_token=await _registry_token(auth)
     )
@@ -2569,7 +2589,7 @@ async def list_session_skills(
     session_id: str, user_id: str = Depends(get_current_user_id)
 ):
     engine = get_engine()
-    _get_owned_session(engine, session_id, user_id)
+    await asyncio.to_thread(_get_owned_session, engine, session_id, user_id)
     return await engine.list_session_skills(session_id)
 
 

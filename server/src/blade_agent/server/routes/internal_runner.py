@@ -757,7 +757,7 @@ async def prepare_workflow(
     _service: None = Depends(service_auth.require_service_auth),
     engine: Any = Depends(deps.get_engine),
 ) -> dict[str, Any]:
-    _owned_session(engine, request)
+    await asyncio.to_thread(_owned_session, engine, request)
     resources = engine.resources
     if resources._is_daemon_session(request.session_id):
         raise HTTPException(422, "工作流暂不支持在本地电脑(daemon)会话里运行,请在沙盒会话里使用")
@@ -840,7 +840,7 @@ async def finish_workflow(
     _service: None = Depends(service_auth.require_service_auth),
     engine: Any = Depends(deps.get_engine),
 ) -> dict[str, bool]:
-    _owned_session(engine, request)
+    await asyncio.to_thread(_owned_session, engine, request)
     resources = engine.resources
     root = resources.store_for(request.session_id).root / "workflows"
     snapshot = root / f".run-{request.run_id}"

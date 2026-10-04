@@ -261,7 +261,7 @@ async def get_room(
 
 
 @router.patch("/{room_id}")
-async def update_room(
+def update_room(
     room_id: str,
     payload: UpdateRoomRequest,
     user_id: str = Depends(get_current_user_id),
@@ -327,28 +327,33 @@ async def add_user_member(
     auth_user: AuthenticatedUser = Depends(get_current_auth),
 ) -> dict[str, Any]:
     user_id = auth_user.user_id
-    _require_member(room_id, user_id)
+    await asyncio.to_thread(_require_member, room_id, user_id)
     # 必须走 resolve_member_ids，和 agent_board 加成员同一个收口：它以当前 bo 花名册
     # 为准，拒掉跨组织与不存在的人。前端 /assignable-users 的过滤是界面便利，不
     # 是安全边界——直接发请求就能绕过，所以判定必须在服务端。
     resolved = await resolve_member_ids([payload.user_id], auth_user)
-    if not resolved:
-        if get_user_db().get_by_id(payload.user_id) is None:
-            raise HTTPException(404, "用户不存在")
-        raise HTTPException(403, "只能添加同组织成员")
-    member_user_id = resolved[0]
-    display_name, avatar_url = _user_display(member_user_id)
-    try:
-        member = get_chat_room_store().add_member(
-            room_id=room_id,
-            kind="user",
-            user_id=member_user_id,
-            display_name=display_name,
-            avatar_url=avatar_url,
-            added_by=user_id,
-        )
-    except ChatRoomMemberExists as exc:
-        raise HTTPException(409, "这个人已经在房间里了") from exc
+
+    def write_add_user_member():
+        if not resolved:
+            if get_user_db().get_by_id(payload.user_id) is None:
+                raise HTTPException(404, "用户不存在")
+            raise HTTPException(403, "只能添加同组织成员")
+        member_user_id = resolved[0]
+        display_name, avatar_url = _user_display(member_user_id)
+        try:
+            member = get_chat_room_store().add_member(
+                room_id=room_id,
+                kind="user",
+                user_id=member_user_id,
+                display_name=display_name,
+                avatar_url=avatar_url,
+                added_by=user_id,
+            )
+        except ChatRoomMemberExists as exc:
+            raise HTTPException(409, "这个人已经在房间里了") from exc
+        return member
+
+    member = await asyncio.to_thread(write_add_user_member)
     await _broadcast_members_changed(room_id)
     return (await _member_payloads([member]))[0]
 
@@ -391,28 +396,37 @@ async def add_agent_member(
     会话是它的运行现场，**不通过房间暴露**（成员视图里没有 session_id）。房间只
     记录谁说了什么。
     """
-    user_id = auth.user_id
-    _require_member(room_id, user_id)
-    if payload.agent_ref == GENERAL_BLADEAI_AGENT_ID:
-        # 通用助手没有数据库记录，用一条等价的合成记录走完全相同的建会话路径。
-        record = general_assistant_record(user_id)
-    else:
-        try:
-            # 按 (record_id, user_id) 取——不是自己的直接 KeyError，归属在这里就卡死了。
-            record = get_agent_biz_role_store().get(payload.agent_ref, user_id=user_id)
-        except KeyError as exc:
-            raise HTTPException(404, "找不到这个智能体，或者它不属于你") from exc
 
-    store = get_chat_room_store()
-    display_name = (
-        payload.nickname.strip() or record.name.strip() or payload.agent_ref
-    )
-    # 先查名字再建会话。反过来的话，撞 409 时会留下一个谁也用不到的孤儿会话，
-    # 而且它还占着沙盒资源。
-    if store.name_taken(room_id, display_name):
-        raise HTTPException(
-            409, f"「{display_name}」这个名字已经有人用了，换一个再拉进来"
+    def load_add_agent_member():
+        user_id = auth.user_id
+        _require_member(room_id, user_id)
+        if payload.agent_ref == GENERAL_BLADEAI_AGENT_ID:
+            # 通用助手没有数据库记录，用一条等价的合成记录走完全相同的建会话路径。
+            record = general_assistant_record(user_id)
+        else:
+            try:
+                # 按 (record_id, user_id) 取——不是自己的直接 KeyError，归属在这里就卡死了。
+                record = get_agent_biz_role_store().get(
+                    payload.agent_ref, user_id=user_id
+                )
+            except KeyError as exc:
+                raise HTTPException(404, "找不到这个智能体，或者它不属于你") from exc
+
+        store = get_chat_room_store()
+        display_name = (
+            payload.nickname.strip() or record.name.strip() or payload.agent_ref
         )
+        # 先查名字再建会话。反过来的话，撞 409 时会留下一个谁也用不到的孤儿会话，
+        # 而且它还占着沙盒资源。
+        if store.name_taken(room_id, display_name):
+            raise HTTPException(
+                409, f"「{display_name}」这个名字已经有人用了，换一个再拉进来"
+            )
+        return display_name, record, store, user_id
+
+    display_name, record, store, user_id = await asyncio.to_thread(
+        load_add_agent_member
+    )
 
     # **不要在这里加 except Exception。** 建会话会抛 UserHomeUnavailableError 这类
     # 带明确原因的异常，app.py 有对应的处理器把原文和正确的状态码返给调用方
@@ -423,21 +437,23 @@ async def add_agent_member(
     )
 
     try:
-        member = store.add_member(
-            room_id=room_id,
-            kind="agent",
-            user_id=user_id,
-            agent_ref=payload.agent_ref,
-            # 展示名与头像是加入时的快照：来源改名后历史消息的署名不该跟着变。
-            display_name=display_name,
-            # 改了群内名之后还得认得出这本来是哪一个智能体。
-            source_name=record.name.strip() or payload.agent_ref,
-            # record.icon 是图标名不是图片地址，所以进 icon 而不是 avatar_url。
-            avatar_url="",
-            icon=(record.icon or "").strip(),
-            added_by=user_id,
-            session_id=session_id,
-            delivery_mode=payload.delivery_mode,
+        member = await asyncio.to_thread(
+            lambda: store.add_member(
+                room_id=room_id,
+                kind="agent",
+                user_id=user_id,
+                agent_ref=payload.agent_ref,
+                # 展示名与头像是加入时的快照：来源改名后历史消息的署名不该跟着变。
+                display_name=display_name,
+                # 改了群内名之后还得认得出这本来是哪一个智能体。
+                source_name=record.name.strip() or payload.agent_ref,
+                # record.icon 是图标名不是图片地址，所以进 icon 而不是 avatar_url。
+                avatar_url="",
+                icon=(record.icon or "").strip(),
+                added_by=user_id,
+                session_id=session_id,
+                delivery_mode=payload.delivery_mode,
+            )
         )
     except ChatRoomMemberExists as exc:
         # 上面查过重了，走到这里说明有并发的同一次加入；两次都建了会话，
@@ -624,7 +640,7 @@ async def upload_room_file(
     文件进存储、消息进流，两件事一起做：只存不发的话，群里没人知道有新文件；
     只发不存的话，点开是空的。
     """
-    member = _require_member(room_id, auth.user_id)
+    member = await asyncio.to_thread(_require_member, room_id, auth.user_id)
     store = get_chat_room_store()
     try:
         saved = await asyncio.to_thread(
@@ -638,13 +654,17 @@ async def upload_room_file(
     except ChatRoomFileError as exc:
         raise HTTPException(400, str(exc)) from exc
 
-    message = store.append_message(
-        room_id=room_id,
-        author_member_id=member.id,
-        text="",
-        attachments=(Attachment(name=saved.name, size=saved.size),),
-    )
-    view = _messages_payload(room_id, [message])[0]
+    def write_upload_room_file():
+        message = store.append_message(
+            room_id=room_id,
+            author_member_id=member.id,
+            text="",
+            attachments=(Attachment(name=saved.name, size=saved.size),),
+        )
+        view = _messages_payload(room_id, [message])[0]
+        return message, view
+
+    message, view = await asyncio.to_thread(write_upload_room_file)
     await broadcast_and_notify(room_id, message, view)
     return {"file": saved.view(), "message": view}
 
@@ -677,12 +697,22 @@ async def delete_room_file(
     群文件是共享材料，不是谁的私产；删错了重传一份就是。为它加一层"只有上传者
     能删"，代价是别人清理不了过期材料，收益却只有防手滑。
     """
-    _require_member(room_id, user_id)
+
+    def delete_and_clear_stage():
+        _require_member(room_id, user_id)
+        try:
+            deleted = get_chat_room_file_store().delete(room_id, name)
+        except ChatRoomFileError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        cleared = deleted and get_chat_room_store().clear_stage_if_showing(room_id, name)
+        return deleted, cleared
+
+    persistence = asyncio.create_task(asyncio.to_thread(delete_and_clear_stage))
     try:
-        deleted = get_chat_room_file_store().delete(room_id, name)
-    except ChatRoomFileError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    if deleted and get_chat_room_store().clear_stage_if_showing(room_id, name):
+        deleted, cleared = await asyncio.shield(persistence)
+    except asyncio.CancelledError:
+        deleted, cleared = await asyncio.shield(persistence)
+    if cleared:
         await _broadcast_stage(room_id, None)
     return {"deleted": deleted}
 
@@ -736,7 +766,7 @@ async def show_on_stage(
     payload: ShowOnStageRequest,
     auth: AuthenticatedUser = Depends(get_current_auth),
 ) -> dict[str, Any]:
-    member = _require_member(room_id, auth.user_id)
+    member = await asyncio.to_thread(_require_member, room_id, auth.user_id)
     return await set_room_stage(room_id, member, payload.file_name.strip())
 
 
@@ -751,22 +781,27 @@ async def rename_member(
 
     权限和移除同一条规则：房主，或这个成员的归属者。
     """
-    _require_member(room_id, user_id)
-    store = get_chat_room_store()
-    target = store.get_member(member_id)
-    if target is None or target.room_id != room_id or not target.is_active:
-        raise HTTPException(404, "Member not found")
-    room = store.get_room(room_id)
-    assert room is not None
-    if not _can_manage_member(target, room, user_id):
-        raise HTTPException(403, "只有本人或创建者可以改这个名字")
-    name = payload.display_name.strip()
-    if store.name_taken(room_id, name, exclude_member_id=member_id):
-        raise HTTPException(409, f"「{name}」这个名字已经有人用了")
 
-    store.rename_member(member_id, name)
-    renamed = store.get_member(member_id)
-    assert renamed is not None
+    def load_rename_member():
+        _require_member(room_id, user_id)
+        store = get_chat_room_store()
+        target = store.get_member(member_id)
+        if target is None or target.room_id != room_id or not target.is_active:
+            raise HTTPException(404, "Member not found")
+        room = store.get_room(room_id)
+        assert room is not None
+        if not _can_manage_member(target, room, user_id):
+            raise HTTPException(403, "只有本人或创建者可以改这个名字")
+        name = payload.display_name.strip()
+        if store.name_taken(room_id, name, exclude_member_id=member_id):
+            raise HTTPException(409, f"「{name}」这个名字已经有人用了")
+
+        store.rename_member(member_id, name)
+        renamed = store.get_member(member_id)
+        assert renamed is not None
+        return renamed
+
+    renamed = await asyncio.to_thread(load_rename_member)
     await _broadcast_members_changed(room_id)
     return (await _member_payloads([renamed]))[0]
 

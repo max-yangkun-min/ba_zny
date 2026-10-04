@@ -844,7 +844,7 @@ async def install_app_cli(
     auth: AuthenticatedUser = Depends(get_current_auth),
 ) -> AppCliAttachment:
     engine = get_engine()
-    _get_owned_session(engine, session_id, auth.user_id)
+    await asyncio.to_thread(_get_owned_session, engine, session_id, auth.user_id)
     _session_paths(engine, session_id)
 
     command = command.strip()

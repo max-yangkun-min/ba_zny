@@ -506,7 +506,7 @@ async def skill_publish(
         raise HTTPException(503, "skill registry disabled")
 
     engine = get_engine()
-    _get_owned_session(engine, session_id, auth_user.user_id)
+    await asyncio.to_thread(_get_owned_session, engine, session_id, auth_user.user_id)
     sandbox = engine.get_session_sandbox(session_id).resolve()
     skill_data = sandbox / "skill_data"
     if not skill_data.exists() or not skill_data.is_dir():
@@ -520,7 +520,7 @@ async def skill_publish(
     display_name = metadata.get("_parsed_name")
     if not display_name:
         raise HTTPException(400, "Cannot extract skill name from SKILL.md")
-    content = skill_md.read_text(encoding="utf-8")
+    content = await asyncio.to_thread(skill_md.read_text, encoding="utf-8")
     _validate_publishable_skill_metadata(metadata, content)
 
     buf = io.BytesIO(await asyncio.to_thread(_build_skill_zip, skill_data))
@@ -574,7 +574,11 @@ async def skill_publish(
                     raise HTTPException(502, "registry 未返回有效 skill_id")
                 # 回写 canonical id，下次发布走"同步 main"分支。
                 try:
-                    (skill_data / SKILL_ID_FILENAME).write_text(published_id, encoding="utf-8")
+                    await asyncio.to_thread(
+                        (skill_data / SKILL_ID_FILENAME).write_text,
+                        published_id,
+                        encoding="utf-8",
+                    )
                 except OSError as exc:
                     log.warning("回写 .skill_id 失败 %s: %s", published_id, exc)
     except httpx.HTTPStatusError as exc:

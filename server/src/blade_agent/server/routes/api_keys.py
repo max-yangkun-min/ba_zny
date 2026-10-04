@@ -15,6 +15,8 @@ list/get/create 的响应体都包含 ``plaintext`` 字段（完整 key 原文�
 
 from __future__ import annotations
 
+import asyncio
+
 from datetime import datetime
 
 from blade_auth_client import CasdoorClaims
@@ -79,7 +81,9 @@ async def list_api_keys(
     user_id = current_auth.user_id
     if not get_auth().config.oauth.mock:
         await deps.ensure_user_pat_async(user_id, bearer_token=current_auth.token)
-    items = [_to_public(item) for item in store.list_active(user_id)]
+    items = [
+        _to_public(item) for item in await asyncio.to_thread(store.list_active, user_id)
+    ]
     return items
 
 

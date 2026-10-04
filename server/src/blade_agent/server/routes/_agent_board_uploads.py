@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from fastapi import HTTPException
@@ -64,31 +65,38 @@ def validate_project_uploads(files: list[UploadFile | StarletteUploadFile]) -> N
 async def write_project_uploads(
     project_root: Path, files: list[UploadFile | StarletteUploadFile]
 ) -> list[str]:
-    """Persist project-creation uploads and return project-relative paths."""
+    """Persist project-creation uploads without blocking the event loop."""
+    return await asyncio.to_thread(write_project_uploads_sync, project_root, files)
+
+
+def write_project_uploads_sync(
+    project_root: Path, files: list[UploadFile | StarletteUploadFile]
+) -> list[str]:
+    """Read upload streams and write files in the same worker."""
     project_root = project_root.resolve()
     uploaded: list[str] = []
     for upload in files:
         raw_name = upload.filename or ""
         normalized = _normalize_upload_relative_path(raw_name)
         if normalized is None:
-            await upload.close()
+            upload.file.close()
             continue
         display_path, relative_path = normalized
         validate_project_content_path(display_path)
         target = (project_root / relative_path).resolve()
         if not _is_within(target, project_root):
-            await upload.close()
+            upload.file.close()
             continue
         if target.exists() or target.is_symlink():
             target = _deduplicate_filename(target.parent, target.name).resolve()
             if not _is_within(target, project_root):
-                await upload.close()
+                upload.file.close()
                 continue
             display_path = target.relative_to(project_root).as_posix()
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(await upload.read())
+            target.write_bytes(upload.file.read())
             uploaded.append(display_path)
         finally:
-            await upload.close()
+            upload.file.close()
     return uploaded

@@ -185,3 +185,46 @@ def test_daemon_write_burst_keeps_default_executor_available(
                 event.remove(engine, "commit", block_first_commit)
 
     asyncio.run(scenario())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revoke", [False, True], ids=["rotate", "revoke"])
+async def test_key_change_cancel_still_disconnects_daemons(tmp_path, monkeypatch, revoke):
+    from unittest.mock import AsyncMock
+
+    from blade_agent.server.daemon_store import DaemonStore
+    from blade_agent.server.routes import daemon
+
+    store = DaemonStore(tmp_path / "daemon.db")
+    store._user_db.ensure_casdoor_user("u1", "user-1")
+    old_key = store.generate_key("u1")
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+    method = "revoke_key" if revoke else "generate_key"
+    original = getattr(store, method)
+
+    def slow_change(user_id):
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(5)
+        return original(user_id)
+
+    monkeypatch.setattr(store, method, slow_change)
+    disconnect = AsyncMock()
+    registry = SimpleNamespace(disconnect_user_daemons=disconnect)
+    route = daemon.revoke_key if revoke else daemon.generate_key
+    caller = asyncio.create_task(route("u1", store, registry))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        caller.cancel()
+    finally:
+        release.set()
+    result = await asyncio.wait_for(caller, 2)
+    key = store.get_key("u1")
+    if revoke:
+        assert key == "" and result is None
+    else:
+        assert key == result.key and key != old_key
+    disconnect.assert_awaited_once_with(
+        "u1", reason="daemon key revoked" if revoke else "daemon key rotated"
+    )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import secrets
@@ -322,11 +323,13 @@ async def authorize_sdk(
     if isinstance(auth_or_redirect, HTMLResponse):
         return auth_or_redirect
 
-    confirmation_token = get_sdk_authorization_store().create(
-        kind=CONFIRMATION_KIND,
-        user_id=auth_or_redirect.user_id,
-        client_origin=normalized_origin,
-        state=checked_state,
+    confirmation_token = await asyncio.to_thread(
+        lambda: get_sdk_authorization_store().create(
+            kind=CONFIRMATION_KIND,
+            user_id=auth_or_redirect.user_id,
+            client_origin=normalized_origin,
+            state=checked_state,
+        )
     )
     return _authorization_page(
         client_origin=normalized_origin,
@@ -357,12 +360,14 @@ async def confirm_sdk_authorization(request: Request) -> Response:
             status_value="error",
             error=error,
         )
-    confirmation = get_sdk_authorization_store().consume(
-        confirmation_token,
-        kind=CONFIRMATION_KIND,
-        client_origin=client_origin,
-        state=state_value,
-        user_id=auth.user_id,
+    confirmation = await asyncio.to_thread(
+        lambda: get_sdk_authorization_store().consume(
+            confirmation_token,
+            kind=CONFIRMATION_KIND,
+            client_origin=client_origin,
+            state=state_value,
+            user_id=auth.user_id,
+        )
     )
     if confirmation is None:
         raise HTTPException(
@@ -394,11 +399,13 @@ async def confirm_sdk_authorization(request: Request) -> Response:
             status_value="error",
             error="pat_unavailable",
         )
-    code = get_sdk_authorization_store().create(
-        kind=AUTHORIZATION_CODE_KIND,
-        user_id=auth.user_id,
-        client_origin=client_origin,
-        state=state_value,
+    code = await asyncio.to_thread(
+        lambda: get_sdk_authorization_store().create(
+            kind=AUTHORIZATION_CODE_KIND,
+            user_id=auth.user_id,
+            client_origin=client_origin,
+            state=state_value,
+        )
     )
     logger.info(
         "sdk authorization approved user=%s origin=%s", auth.user_id, client_origin

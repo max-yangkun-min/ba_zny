@@ -81,7 +81,7 @@ from ._agent_board_uploads import (
     PROJECT_UPLOAD_FORM_MAX_FILES,
     validate_project_content_path,
     validate_project_uploads,
-    write_project_uploads,
+    write_project_uploads_sync,
 )
 from ._agent_board_workspace import is_sandbox_builtin_workspace
 from ._session_file_helpers import _normalize_upload_relative_path
@@ -790,7 +790,7 @@ class UpdateProjectRequest(BaseModel):
 
 
 @router.get("/projects")
-async def list_projects(user_id: str = Depends(get_current_user_id)):
+def list_projects(user_id: str = Depends(get_current_user_id)):
     store = get_agent_board_store()
     user_db = get_user_db()
     projects = store.list_for_member(user_id)
@@ -863,7 +863,7 @@ async def list_assignable_users(
 
 
 @router.get("/projects/{project_id}")
-async def get_project(project_id: int, user_id: str = Depends(get_current_user_id)):
+def get_project(project_id: int, user_id: str = Depends(get_current_user_id)):
     project = _get_project_or_404(project_id, user_id)
     return asdict(project)
 
@@ -885,9 +885,7 @@ def _member_view(member, user_db) -> dict[str, object]:  # noqa: ANN001
 
 
 @router.get("/projects/{project_id}/members")
-async def list_members(
-    project_id: int, user_id: str = Depends(get_current_user_id)
-):
+def list_members(project_id: int, user_id: str = Depends(get_current_user_id)):
     _get_project_or_404(project_id, user_id)  # member read gate
     store = get_agent_board_store()
     user_db = get_user_db()
@@ -901,7 +899,9 @@ async def add_member(
     auth_user: AuthenticatedUser = Depends(get_current_auth),
 ):
     user_id = auth_user.user_id
-    project = _get_project_or_404(project_id, user_id)  # any member may add (全员平权)
+    project = await asyncio.to_thread(
+        _get_project_or_404, project_id, user_id
+    )  # any member may add (全员平权)
     if project.owner_session_id:
         # 对话的任务容器不是共享项目，它借的是这个对话自己的工作区。放人进来等于
         # 把一段私人对话的工作区暴露给别人——成员位是跨用户隔离的门禁，不能从这
@@ -911,18 +911,22 @@ async def add_member(
     # 解析按花名册来，顺带把没登录过的同事补建成本地用户，所以这个入口不依赖
     # 前端先调过 assignable-users。解析结果是本地 id——请求里给的可能是花名册 id。
     resolved = await resolve_member_ids([req.user_id], auth_user)
-    if not resolved:
-        if user_db.get_by_id(req.user_id) is None:
-            raise HTTPException(404, "用户不存在")
-        raise HTTPException(403, "只能添加同组织成员")
-    member_id = resolved[0]
-    store = get_agent_board_store()
-    store.add_member(project_id, member_id, added_by=user_id)
-    return [_member_view(m, user_db) for m in store.list_members(project_id)]
+
+    def write_add_member():
+        if not resolved:
+            if user_db.get_by_id(req.user_id) is None:
+                raise HTTPException(404, "用户不存在")
+            raise HTTPException(403, "只能添加同组织成员")
+        member_id = resolved[0]
+        store = get_agent_board_store()
+        store.add_member(project_id, member_id, added_by=user_id)
+        return [_member_view(m, user_db) for m in store.list_members(project_id)]
+
+    return await asyncio.to_thread(write_add_member)
 
 
 @router.delete("/projects/{project_id}/members/{member_user_id}")
-async def remove_member(
+def remove_member(
     project_id: int,
     member_user_id: str,
     user_id: str = Depends(get_current_user_id),
@@ -962,7 +966,9 @@ async def set_pending_members(
     if session is None or session.user_id != user_id:
         raise HTTPException(404, "会话不存在")
     valid = await resolve_member_ids(req.user_ids, auth_user)
-    get_agent_board_store().set_pending_members(req.session_id, valid)
+    await asyncio.to_thread(
+        lambda: get_agent_board_store().set_pending_members(req.session_id, valid)
+    )
     return {"ok": True, "pending_member_count": len(valid)}
 
 
@@ -981,7 +987,7 @@ def _ensure_session_board_project(session_id: str, user_id: str) -> AgentBoardPr
 
 
 @router.get("/sessions/{session_id}/board-project")
-async def get_session_board_project(
+def get_session_board_project(
     session_id: str, user_id: str = Depends(get_current_user_id)
 ):
     project = _ensure_session_board_project(session_id, user_id)
@@ -1009,35 +1015,33 @@ async def get_session_task_container(
     "有没有"，不需要"对齐好没有"；尚无看板时返回 null。对齐留给真正要派任务的调用（`create=true`
     和 CLI 解析看板 ID）。
     """
-    engine = get_engine()
-    session = engine.session_manager.index.get(session_id)
-    if session is None:
-        raise HTTPException(404, "会话不存在")
 
-    store = get_agent_board_store()
-    project = store.get_by_session(session_id)
-    if project is not None:
-        if not store.is_member(project.id, user_id):
+    def load_container():
+        engine = get_engine()
+        session = engine.session_manager.index.get(session_id)
+        if session is None:
+            raise HTTPException(404, "会话不存在")
+        store = get_agent_board_store()
+        project = store.get_by_session(session_id)
+        if project is not None:
+            if not store.is_member(project.id, user_id):
+                raise HTTPException(403, "无权访问该会话的任务")
+            return engine, session, store, project, None, False
+        if session.user_id != user_id:
             raise HTTPException(403, "无权访问该会话的任务")
+        existing = store.get_by_owner_session(session_id)
+        blocked = bool(
+            probe and existing and _session_runtime_blocks_board_tasks(session_id)
+        )
+        return engine, session, store, None, existing, blocked
+
+    engine, session, store, project, existing, blocked = await asyncio.to_thread(
+        load_container
+    )
+    if project is not None:
         return asdict(project)
-
-    if session.user_id != user_id:
-        raise HTTPException(403, "无权访问该会话的任务")
-
-    existing = store.get_by_owner_session(session_id)
     if probe:
-        # 只读探测到此为止：命中就返回已有行，不碰运行时也不做对齐。容器的工作
-        # 区/运行时绑定在真正派任务前一定会被对齐一次，所以这里读到旧值也不会让
-        # 任务跑错目录。
-        if existing is None:
-            return None
-        if _session_runtime_blocks_board_tasks(session_id):
-            # 原生运行时不支持后台任务，页签必须和创建路径一样不出现。这里只查
-            # 绑定表，不走 session_runtime——那正是探测要避开的重活。
-            # session_runtime 只在绑定是 daemon-backed（daemon/native）时才带着
-            # agent_runtime_id，所以两者判定的是同一件事。
-            return None
-        return asdict(existing)
+        return asdict(existing) if existing is not None and not blocked else None
     if existing is None and not create:
         # 界面用的只读探测：看板页签只该出现在真的派过任务的对话上，不能因为谁
         # 打开了一次右侧面板就给每个对话建一条容器。
@@ -1059,17 +1063,45 @@ async def get_session_task_container(
         raise HTTPException(409, "当前对话的运行环境暂不支持后台任务")
     # 建好之后每次也要对一遍：对话可以自己换工作目录（cd），容器必须跟着走，
     # 否则之后派的任务会悄悄跑在换目录之前的那个文件夹里。
-    container = store.get_or_create_session_container(
-        session_id,
-        user_id=user_id,
-        name=(session.intent or "").strip() or "当前对话",
-        workspace_path=workspace_path,
-        runtime_type=runtime.runtime_type,
-        daemon_id=runtime.daemon_id,
-        solution_id=(session.solution_id or "").strip(),
-        biz_role_id=(session.biz_role_id or "").strip(),
+    container = await asyncio.to_thread(
+        lambda: store.get_or_create_session_container(
+            session_id,
+            user_id=user_id,
+            name=(session.intent or "").strip() or "当前对话",
+            workspace_path=workspace_path,
+            runtime_type=runtime.runtime_type,
+            daemon_id=runtime.daemon_id,
+            solution_id=(session.solution_id or "").strip(),
+            biz_role_id=(session.biz_role_id or "").strip(),
+        )
     )
     return asdict(container)
+
+
+def _extract_local_project_zip(project_root: Path, zip_data: bytes) -> None:
+    import io
+    import zipfile
+
+    project_root = project_root.resolve()
+    with zipfile.ZipFile(io.BytesIO(zip_data)) as archive:
+        files = [item for item in archive.infolist() if not item.is_dir()]
+        for info in files:
+            parts = info.filename.split("/")
+            relative = (
+                "/".join(parts[1:])
+                if len(parts) > 1
+                and all(item.filename.startswith(parts[0] + "/") for item in files)
+                else info.filename
+            )
+            if not relative:
+                continue
+            validate_project_content_path(relative)
+            dest = (project_root / relative).resolve()
+            if not dest.is_relative_to(project_root):
+                continue
+            validate_project_content_path(dest.relative_to(project_root).as_posix())
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(archive.read(info))
 
 
 @router.post("/projects")
@@ -1127,6 +1159,7 @@ async def create_project(
             raise HTTPException(422, str(exc)) from exc
     else:
         selected_model = await asyncio.to_thread(resolve_bootstrap_model, user_id)
+    member_ids = await resolve_member_ids(req.member_user_ids, current_auth)
     runtime = await default_project_runtime(user_id)
     store = get_agent_board_store()
     created_project_dir = False
@@ -1187,18 +1220,55 @@ async def create_project(
             resolved.mkdir(parents=True)
         created_project_dir = True
 
+    def persist_project():
+        project = None
+        try:
+            project = store.create(
+                user_id=user_id,
+                name="",
+                description=req.description,
+                workspace_path=workspace_path,
+                create_mode=req.create_mode,
+                runtime_type=runtime.runtime_type,
+                daemon_id=runtime.daemon_id,
+                member_user_ids=member_ids,
+            )
+            if is_daemon_backed(runtime.runtime_type):
+                return project, [], False
+            assert resolved is not None
+            uploaded = write_project_uploads_sync(resolved, files)
+            if import_zip is not None:
+                _extract_local_project_zip(resolved, import_zip.file.read())
+            return project, uploaded, import_zip is not None
+        except BaseException:
+            if project is not None:
+                store.delete_for_user(project.id, user_id)
+            if resolved is not None:
+                rollback_project_directory(resolved, created=created_project_dir)
+            raise
+
+    # A cancelled request must wait for the worker before deleting its result.
+    # The worker owns local writes and their compensation; it cannot be stopped
+    # by cancelling the asyncio waiter.
+    persistence = asyncio.create_task(asyncio.to_thread(persist_project))
     try:
-        project = store.create(
-            user_id=user_id,
-            name="",
-            description=req.description,
-            workspace_path=workspace_path,
-            create_mode=req.create_mode,
-            runtime_type=runtime.runtime_type,
-            daemon_id=runtime.daemon_id,
-            member_user_ids=await resolve_member_ids(req.member_user_ids, current_auth),
-        )
-    except Exception as exc:
+        try:
+            project, uploaded_files, has_include = await asyncio.shield(persistence)
+        except asyncio.CancelledError:
+            try:
+                project, _, _ = await persistence
+            except Exception:
+                pass  # The worker already compensated its failed writes.
+            else:
+                await asyncio.to_thread(store.delete_for_user, project.id, user_id)
+                if resolved is not None:
+                    await asyncio.to_thread(
+                        rollback_project_directory,
+                        resolved,
+                        created=created_project_dir,
+                    )
+            raise
+    except BaseException as exc:
         if is_daemon_backed(runtime.runtime_type):
             if created_project_dir:
                 try:
@@ -1210,8 +1280,6 @@ async def create_project(
                         "failed to roll back daemon project directory: %s",
                         workspace_path,
                     )
-        elif resolved is not None:
-            rollback_project_directory(resolved, created=created_project_dir)
         if isinstance(exc, IntegrityError):
             raise HTTPException(
                 409,
@@ -1249,26 +1317,19 @@ async def create_project(
                     uploaded_files.append(display_path)
                 finally:
                     await upload.close()
-        else:
-            assert resolved is not None
-            uploaded_files = await write_project_uploads(resolved, files)
 
         # 模板/zip 是显式导入，直接解压到 Project.workspace_path。
-        has_include = False
-        if import_zip is not None:
+        if import_zip is not None and is_daemon_backed(runtime.runtime_type):
             import io
             import zipfile
 
-            if is_daemon_backed(runtime.runtime_type):
-                zip_data, too_large = await read_daemon_upload_content(import_zip)
-                if too_large:
-                    raise HTTPException(
-                        413,
-                        "导入压缩包超过 daemon 单文件 "
-                        f"{daemon_rpc_file_size_limit() // (1024 * 1024)} MB 限制",
-                    )
-            else:
-                zip_data = await import_zip.read()
+            zip_data, too_large = await read_daemon_upload_content(import_zip)
+            if too_large:
+                raise HTTPException(
+                    413,
+                    "导入压缩包超过 daemon 单文件 "
+                    f"{daemon_rpc_file_size_limit() // (1024 * 1024)} MB 限制",
+                )
             with zipfile.ZipFile(io.BytesIO(zip_data)) as zf:
                 for info in zf.infolist():
                     if info.is_dir():
@@ -1287,36 +1348,24 @@ async def create_project(
                     if not rel_path:
                         continue
                     validate_project_content_path(rel_path)
-                    if is_daemon_backed(runtime.runtime_type):
-                        if info.file_size > daemon_rpc_file_size_limit():
-                            raise HTTPException(
-                                413,
-                                f"压缩包内文件 {rel_path} 超过 daemon 单文件 "
-                                f"{daemon_rpc_file_size_limit() // (1024 * 1024)} MB 限制",
-                            )
-                        target = _join_runtime_path(runtime, workspace_path, rel_path)
-                        await daemon_request(
-                            runtime,
-                            "write_file",
-                            {
-                                "path": target,
-                                "root": workspace_path,
-                                "content_base64": base64.b64encode(
-                                    zf.read(info)
-                                ).decode("ascii"),
-                            },
+                    if info.file_size > daemon_rpc_file_size_limit():
+                        raise HTTPException(
+                            413,
+                            f"压缩包内文件 {rel_path} 超过 daemon 单文件 "
+                            f"{daemon_rpc_file_size_limit() // (1024 * 1024)} MB 限制",
                         )
-                    else:
-                        assert resolved is not None
-                        project_root = resolved.resolve()
-                        dest = (project_root / rel_path).resolve()
-                        if not dest.is_relative_to(project_root):
-                            continue
-                        validate_project_content_path(
-                            dest.relative_to(project_root).as_posix()
-                        )
-                        dest.parent.mkdir(parents=True, exist_ok=True)
-                        dest.write_bytes(zf.read(info))
+                    target = _join_runtime_path(runtime, workspace_path, rel_path)
+                    await daemon_request(
+                        runtime,
+                        "write_file",
+                        {
+                            "path": target,
+                            "root": workspace_path,
+                            "content_base64": base64.b64encode(zf.read(info)).decode(
+                                "ascii"
+                            ),
+                        },
+                    )
             has_include = True
         initialization_session_id = await _start_project_bootstrap(
             project,
@@ -1338,8 +1387,8 @@ async def create_project(
             reasoning_level=req.reasoning_level or None,
             registry_token=get_registry_pat_for_user(user_id, bearer_token=current_auth.token),
         )
-    except Exception as exc:
-        store.delete_for_user(project.id, user_id)
+    except BaseException as exc:
+        await asyncio.to_thread(store.delete_for_user, project.id, user_id)
         if is_daemon_backed(runtime.runtime_type):
             if created_project_dir:
                 try:
@@ -1353,7 +1402,9 @@ async def create_project(
                     )
         else:
             assert resolved is not None
-            rollback_project_directory(resolved, created=created_project_dir)
+            await asyncio.to_thread(
+                rollback_project_directory, resolved, created=created_project_dir
+            )
         if isinstance(exc, SandboxPortPoolExhausted):
             raise HTTPException(409, str(exc)) from exc
         raise
@@ -1478,7 +1529,9 @@ async def create_project_from_session(
     if session.chat_group_id is not None:
         raise HTTPException(409, "聊天分组中的会话不能加入软件工厂项目")
     store = get_agent_board_store()
-    if store.get_by_session(req.session_id) is not None:
+    if await asyncio.to_thread(
+        lambda: store.get_by_session(req.session_id) is not None
+    ):
         raise HTTPException(409, "当前会话已经属于项目")
     runtime = await session_runtime(req.session_id, user_id)
     from_path = manager.workspace_display_path(req.session_id)
@@ -1565,48 +1618,63 @@ async def create_project_from_session(
                     target_root,
                 )
         pending_members = await resolve_member_ids(
-            store.list_pending_members(req.session_id), auth_user
+            await asyncio.to_thread(store.list_pending_members, req.session_id),
+            auth_user,
         )
         project_name = req.name.strip() or session.intent.strip()
-        project = store.create(
-            user_id=user_id,
-            name=project_name,
-            description=session.intent or "",
-            workspace_path=normalized_target,
-            create_mode="local",
-            runtime_type=runtime.runtime_type,
-            daemon_id=runtime.daemon_id,
-            member_user_ids=pending_members,
-        )
-        store.add_session(
-            project_id=project.id,
-            session_id=req.session_id,
-            session_type="conversation",
-            label=project_name,
-            solution_id=session.solution_id or "",
-            biz_role_id=session.biz_role_id or "",
-        )
-        store.clear_pending_members(req.session_id)
-        manager.clear_standalone_workspace_path(req.session_id)
-        change = _workspace_change_entry(
-            from_path=from_path,
-            to_path=normalized_target,
-            project=project,
-            files_copied=files_copied,
-        )
-        await asyncio.to_thread(lambda: manager.history_store(req.session_id).append(
-            {"kind": "workspace_change", "loop_name": "root", "data": change}
-        ))
-        if runtime.runtime_type == "sandbox":
-            store.transfer_session_port_leases_to_project(
-                host_id=get_host_id(),
-                session_id=req.session_id,
-                project_id=project.id,
-                runtime_user_id=user_id,
-            )
+
+        def persist_session_project():
+            project = None
+            try:
+                project = store.create(
+                    user_id=user_id,
+                    name=project_name,
+                    description=session.intent or "",
+                    workspace_path=normalized_target,
+                    create_mode="local",
+                    runtime_type=runtime.runtime_type,
+                    daemon_id=runtime.daemon_id,
+                    member_user_ids=pending_members,
+                )
+                store.add_session(
+                    project_id=project.id,
+                    session_id=req.session_id,
+                    session_type="conversation",
+                    label=project_name,
+                    solution_id=session.solution_id or "",
+                    biz_role_id=session.biz_role_id or "",
+                )
+                store.clear_pending_members(req.session_id)
+                manager.clear_standalone_workspace_path(req.session_id)
+                change = _workspace_change_entry(
+                    from_path=from_path,
+                    to_path=normalized_target,
+                    project=project,
+                    files_copied=files_copied,
+                )
+                manager.history_store(req.session_id).append(
+                    {"kind": "workspace_change", "loop_name": "root", "data": change}
+                )
+                if runtime.runtime_type == "sandbox":
+                    store.transfer_session_port_leases_to_project(
+                        host_id=get_host_id(),
+                        session_id=req.session_id,
+                        project_id=project.id,
+                        runtime_user_id=user_id,
+                    )
+                return project, change
+            except BaseException:
+                if project is not None:
+                    store.delete_for_user(project.id, user_id)
+                manager.index.update_workspace_path(req.session_id, old_workspace_path)
+                if created_target and target_root is not None:
+                    rollback_project_directory(target_root, created=True)
+                raise
+
+        project, change = await asyncio.to_thread(persist_session_project)
     except Exception as exc:
         if project is not None:
-            store.delete_for_user(project.id, user_id)
+            await asyncio.to_thread(store.delete_for_user, project.id, user_id)
         manager.index.update_workspace_path(req.session_id, old_workspace_path)
         if created_target:
             if is_daemon_backed(runtime.runtime_type):
@@ -1801,7 +1869,7 @@ async def import_git_project(
 
 
 @router.patch("/projects/{project_id}")
-async def update_project(
+def update_project(
     project_id: int,
     req: UpdateProjectRequest,
     user_id: str = Depends(get_current_user_id),
@@ -1835,11 +1903,15 @@ def _reject_busy_sessions(session_ids: list[str]) -> None:
 
 @router.delete("/projects/{project_id}")
 async def delete_project(project_id: int, user_id: str = Depends(get_current_user_id)):
-    store = get_agent_board_store()
-    project = store.get_for_user(project_id, user_id)
-    if not project:
-        raise HTTPException(404, "项目不存在")
-    runtime_binding = store.get_runtime(project.id)
+    def load_delete_project():
+        store = get_agent_board_store()
+        project = store.get_for_user(project_id, user_id)
+        if not project:
+            raise HTTPException(404, "项目不存在")
+        runtime_binding = store.get_runtime(project.id)
+        return project, runtime_binding, store
+
+    project, runtime_binding, store = await asyncio.to_thread(load_delete_project)
     user_home = (
         None
         if runtime_binding is not None and is_daemon_backed(runtime_binding.runtime_type)
@@ -1847,29 +1919,36 @@ async def delete_project(project_id: int, user_id: str = Depends(get_current_use
     )
     validate_linked_sessions(project.id, store, get_engine(), user_id)
     _reject_busy_sessions(
-        [linked.session_id for linked in store.list_sessions(project.id)]
+        [
+            linked.session_id
+            for linked in await asyncio.to_thread(store.list_sessions, project.id)
+        ]
     )
     await delete_linked_sessions(project.id, store, get_engine(), user_id)
-    if user_home is not None:
-        for task in store.list_tasks(project.id):
-            try:
-                workspace = TaskWorkspace.from_json(task.execution_json)
-            except (TypeError, ValueError, json.JSONDecodeError):
-                logger.warning(
-                    "ignore invalid task workspace while deleting project: task=%s",
-                    task.id,
-                )
-                continue
-            cleanup_task_workspace(workspace, user_home=user_home)
-    store.delete_for_user(project_id, user_id)
-    return {"ok": True}
+
+    def finish_delete_project():
+        if user_home is not None:
+            for task in store.list_tasks(project.id):
+                try:
+                    workspace = TaskWorkspace.from_json(task.execution_json)
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    logger.warning(
+                        "ignore invalid task workspace while deleting project: task=%s",
+                        task.id,
+                    )
+                    continue
+                cleanup_task_workspace(workspace, user_home=user_home)
+        store.delete_for_user(project_id, user_id)
+        return {"ok": True}
+
+    return await asyncio.to_thread(finish_delete_project)
 
 
 # ── project sessions ────────────────────────────────────────────────────────
 
 
 @router.get("/drafts")
-async def list_factory_drafts(user_id: str = Depends(get_current_user_id)):
+def list_factory_drafts(user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
     store = get_agent_board_store()
     sessions = engine.list_sessions(
@@ -1985,7 +2064,7 @@ async def register_project_session(
     req: RegisterSessionRequest,
     user_id: str = Depends(get_current_user_id),
 ):
-    project = _get_project_or_404(project_id, user_id)
+    project = await asyncio.to_thread(_get_project_or_404, project_id, user_id)
     session_id = validate_linked_session_id(req.session_id)
     linked_session = get_engine().session_manager.index.get(session_id)
     if linked_session is None:
@@ -2005,46 +2084,51 @@ async def register_project_session(
     ):
         raise HTTPException(409, "这个对话与项目不在同一个运行环境，不能加入")
     store = get_agent_board_store()
-    existing_project = store.get_by_session(session_id)
+    existing_project = await asyncio.to_thread(store.get_by_session, session_id)
     if existing_project is not None:
         raise HTTPException(409, "会话已经加入其他软件工厂项目")
     old_workspace_path = linked_session.workspace_path
     from_path = get_engine().session_manager.workspace_display_path(session_id)
-    try:
-        session = store.add_session(
-            project_id,
-            session_id,
-            req.session_type,
-            req.label,
-            req.solution_id,
-            req.biz_role_id,
-        )
-    except ValueError as exc:
-        raise HTTPException(409, "会话已经属于聊天分组或不存在") from exc
-    except IntegrityError as exc:
-        raise HTTPException(409, "会话已经加入其他软件工厂项目") from exc
-    except Exception as exc:
-        logger.exception("failed to register project session: %s", session_id)
-        raise HTTPException(500, "加入项目失败") from exc
-    engine = get_engine()
-    try:
-        engine.session_manager.clear_standalone_workspace_path(session_id)
-        engine.rebind_session_workspace(session_id)
-        if session_execution.runtime_type == "sandbox":
-            store.transfer_session_port_leases_to_project(
-                host_id=get_host_id(),
-                session_id=session_id,
-                project_id=project_id,
-                runtime_user_id=user_id,
+
+    def attach_session():
+        try:
+            session = store.add_session(
+                project_id,
+                session_id,
+                req.session_type,
+                req.label,
+                req.solution_id,
+                req.biz_role_id,
             )
-    except Exception:
-        store.remove_session(project_id, session_id)
-        engine.session_manager.index.update_workspace_path(
-            session_id,
-            old_workspace_path,
-        )
-        engine.rebind_session_workspace(session_id)
-        raise
+        except ValueError as exc:
+            raise HTTPException(409, "会话已经属于聊天分组或不存在") from exc
+        except IntegrityError as exc:
+            raise HTTPException(409, "会话已经加入其他软件工厂项目") from exc
+        except Exception as exc:
+            logger.exception("failed to register project session: %s", session_id)
+            raise HTTPException(500, "加入项目失败") from exc
+        engine = get_engine()
+        try:
+            engine.session_manager.clear_standalone_workspace_path(session_id)
+            engine.rebind_session_workspace(session_id)
+            if session_execution.runtime_type == "sandbox":
+                store.transfer_session_port_leases_to_project(
+                    host_id=get_host_id(),
+                    session_id=session_id,
+                    project_id=project_id,
+                    runtime_user_id=user_id,
+                )
+        except Exception:
+            store.remove_session(project_id, session_id)
+            engine.session_manager.index.update_workspace_path(
+                session_id,
+                old_workspace_path,
+            )
+            engine.rebind_session_workspace(session_id)
+            raise
+        return engine, session
+
+    engine, session = await asyncio.to_thread(attach_session)
     change = _workspace_change_entry(
         from_path=from_path,
         to_path=project.workspace_path,
@@ -2080,18 +2164,24 @@ async def remove_project_session(
     session_id: str,
     user_id: str = Depends(get_current_user_id),
 ):
-    _get_project_or_404(project_id, user_id)
+    await asyncio.to_thread(_get_project_or_404, project_id, user_id)
     store = get_agent_board_store()
     engine = get_engine()
     linked_record = next(
-        (item for item in store.list_sessions(project_id) if item.session_id == session_id),
+        (
+            item
+            for item in await asyncio.to_thread(store.list_sessions, project_id)
+            if item.session_id == session_id
+        ),
         None,
     )
     if linked_record is None:
         raise HTTPException(404, "会话不存在")
     await reject_board_task_session_deletion(store, session_id)
     _reject_busy_sessions([session_id])
-    if not store.remove_session(project_id, session_id):
+    if await asyncio.to_thread(
+        lambda: not store.remove_session(project_id, session_id)
+    ):
         raise HTTPException(404, "会话不存在")
     # 删除对话本身，项目文件夹里的文件保持不变。
     try:
@@ -2101,7 +2191,8 @@ async def remove_project_session(
         # 会话没删掉就把它放回项目里，否则它会变成一个指向已删工作区、
         # 在产品里既打不开也重试不了的孤儿草稿。
         with suppress(Exception):
-            store.add_session(
+            await asyncio.to_thread(
+                store.add_session,
                 project_id=project_id,
                 session_id=session_id,
                 session_type=linked_record.session_type,
@@ -2196,15 +2287,20 @@ async def list_board_task_events(
     task_id: int,
     user_id: str = Depends(get_current_user_id),
 ):
-    _get_project_or_404(project_id, user_id)
-    store = get_agent_board_store()
-    task = store.get_task(task_id, project_id)
-    if not task:
-        raise HTTPException(404, "任务不存在")
+    def load_list_board_task_events():
+        _get_project_or_404(project_id, user_id)
+        store = get_agent_board_store()
+        task = store.get_task(task_id, project_id)
+        if not task:
+            raise HTTPException(404, "任务不存在")
+        return store, task
+
+    store, task = await asyncio.to_thread(load_list_board_task_events)
     await asyncio.to_thread(sync_task_runtime_events, task)
     return [
         asdict(event)
-        for event in store.list_task_events(
+        for event in await asyncio.to_thread(
+            store.list_task_events,
             project_id,
             task_id,
             run_id=task.active_run_id,
@@ -2281,7 +2377,7 @@ def _require_task_update_actor(task: AgentBoardTask, user_id: str) -> None:
 
 
 @router.post("/projects/{project_id}/board-tasks/{task_id}/comments")
-async def add_board_task_comment(
+def add_board_task_comment(
     project_id: int,
     task_id: int,
     req: AddBoardTaskCommentRequest,
@@ -2319,19 +2415,26 @@ async def stop_board_task(
     request: Request,
     user_id: str = Depends(get_current_user_id),
 ):
-    _get_project_or_404(project_id, user_id)
-    requester_session_id = req.requester_session_id.strip()
-    if not requester_session_id:
-        raise HTTPException(400, "requester_session_id 不能为空")
-    _require_project_session(requester_session_id, project_id, user_id)
-    store = get_agent_board_store()
-    task = store.get_task(task_id, project_id)
-    if task is None:
-        raise HTTPException(404, "任务不存在")
-    if not task.origin_session_id or task.origin_session_id != requester_session_id:
-        raise HTTPException(403, "只能停止当前会话自己派发的任务")
-    if task.assignee_type != "agent":
-        raise HTTPException(409, "只有智能体任务可以停止")
+    def load_stop_board_task():
+        _get_project_or_404(project_id, user_id)
+        requester_session_id = req.requester_session_id.strip()
+        if not requester_session_id:
+            raise HTTPException(400, "requester_session_id 不能为空")
+        _require_project_session(requester_session_id, project_id, user_id)
+        store = get_agent_board_store()
+        task = store.get_task(task_id, project_id)
+        if task is None:
+            raise HTTPException(404, "任务不存在")
+        if not task.origin_session_id or task.origin_session_id != requester_session_id:
+            raise HTTPException(403, "只能停止当前会话自己派发的任务")
+        if task.assignee_type != "agent":
+            raise HTTPException(409, "只有智能体任务可以停止")
+        route_session_id = task_run_route_session(task) or task.origin_session_id
+        return requester_session_id, route_session_id, task
+
+    requester_session_id, route_session_id, task = await asyncio.to_thread(
+        load_stop_board_task
+    )
     if task.status in {
         AgentBoardTaskStatus.REVIEW,
         AgentBoardTaskStatus.DONE,
@@ -2344,7 +2447,6 @@ async def stop_board_task(
     }:
         raise HTTPException(409, "任务当前状态不能停止")
 
-    route_session_id = task_run_route_session(task) or task.origin_session_id
     if route_session_id:
         proxied = await _proxy_to_session_owner(request, route_session_id)
         if proxied is not None:
@@ -2367,20 +2469,23 @@ async def request_board_task_rework(
     request: Request,
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
-    user_id = auth.user_id
-    project = _get_project_or_404(project_id, user_id)
-    comment = req.message.strip()
-    if not comment:
-        raise HTTPException(400, "返工说明不能为空")
-    store = get_agent_board_store()
-    task = store.get_task(task_id, project_id)
-    if not task:
-        raise HTTPException(404, "任务不存在")
-    if (
-        task.assignee_type != "agent"
-        or task.status != AgentBoardTaskStatus.REVIEW
-    ):
-        raise HTTPException(409, "只有待确认的智能体任务可以发起返工")
+    def load_request_board_task_rework():
+        user_id = auth.user_id
+        project = _get_project_or_404(project_id, user_id)
+        comment = req.message.strip()
+        if not comment:
+            raise HTTPException(400, "返工说明不能为空")
+        store = get_agent_board_store()
+        task = store.get_task(task_id, project_id)
+        if not task:
+            raise HTTPException(404, "任务不存在")
+        if task.assignee_type != "agent" or task.status != AgentBoardTaskStatus.REVIEW:
+            raise HTTPException(409, "只有待确认的智能体任务可以发起返工")
+        return comment, project, store, task
+
+    comment, project, store, task = await asyncio.to_thread(
+        load_request_board_task_rework
+    )
     if task.origin_session_id:
         proxied = await _proxy_to_session_owner(
             request,
@@ -2399,16 +2504,18 @@ async def request_board_task_rework(
         )
     except RuntimeError as exc:
         raise HTTPException(409, str(exc)) from exc
-    store.add_task_event(
-        project_id=project_id,
-        task_id=task.id,
-        run_id=run.id,
-        session_id="board",
-        source_id=f"rework-requested:{run.id}",
-        kind="rework_requested",
-        description=comment,
-        payload_json=json.dumps({"message": comment}, ensure_ascii=False),
-        actor="user",
+    await asyncio.to_thread(
+        lambda: store.add_task_event(
+            project_id=project_id,
+            task_id=task.id,
+            run_id=run.id,
+            session_id="board",
+            source_id=f"rework-requested:{run.id}",
+            kind="rework_requested",
+            description=comment,
+            payload_json=json.dumps({"message": comment}, ensure_ascii=False),
+            actor="user",
+        )
     )
     await emit_board_task_changed(project_id, updated_task, "updated")
     return _task_payload(updated_task)
@@ -2554,9 +2661,9 @@ async def start_board_task(
     session pointer alone drives the session↔task link.
     """
     user_id = auth_user.user_id
-    project = _get_project_or_404(project_id, user_id)  # member gate only
+    project = await asyncio.to_thread(_get_project_or_404, project_id, user_id)  # member gate only
     store = get_agent_board_store()
-    task = store.get_task(task_id, project_id)
+    task = await asyncio.to_thread(store.get_task, task_id, project_id)
     if not task:
         raise HTTPException(404, "任务不存在")
     if task.assignee_type == "agent":
@@ -2575,7 +2682,7 @@ async def start_board_task(
         ) or auth_user.token
     solution_id = solution_id or APP_DEV_SOLUTION_ID
     biz_role_id = biz_role_id or APP_DEV_DEFAULT_ROLE_ID
-    binding = store.get_runtime(project_id)
+    binding = await asyncio.to_thread(store.get_runtime, project_id)
     if binding is None or not is_daemon_backed(binding.runtime_type):
         await engine.ensure_user_home_async(user_id)
     runtime = await project_runtime(project_id, user_id)
@@ -2609,37 +2716,48 @@ async def start_board_task(
     except SandboxPortPoolExhausted as exc:
         raise HTTPException(409, str(exc)) from exc
 
-    store.add_session(
-        project_id=project_id,
-        session_id=session_id,
-        session_type="agent_board_task",
-        label=task.title,
-        solution_id=solution_id,
-        biz_role_id=biz_role_id,
-        board_task_id=task.id,
-        board_task_origin_session_id=task.origin_session_id,
-    )
-    previous_session_id = (task.session_id or "").strip()
-    if previous_session_id and previous_session_id != session_id:
-        store.add_task_event(
+    def persist_start():
+        store.add_session(
             project_id=project_id,
-            task_id=task_id,
-            session_id=previous_session_id,
-            source_id=f"takeover:{previous_session_id}:{session_id}",
-            kind="session_replaced",
-            description="任务已由新的会话接手",
-            actor="user",
-            payload_json=json.dumps(
-                {"previous_session_id": previous_session_id, "session_id": session_id},
-                ensure_ascii=False,
-            ),
+            session_id=session_id,
+            session_type="agent_board_task",
+            label=task.title,
+            solution_id=solution_id,
+            biz_role_id=biz_role_id,
+            board_task_id=task.id,
+            board_task_origin_session_id=task.origin_session_id,
         )
-    updated = store.update_task(
-        task_id,
-        project_id,
-        session_id=session_id,
-        status=AgentBoardTaskStatus.RUNNING,
-    )
+        previous_session_id = (task.session_id or "").strip()
+        if previous_session_id and previous_session_id != session_id:
+            store.add_task_event(
+                project_id=project_id,
+                task_id=task_id,
+                session_id=previous_session_id,
+                source_id=f"takeover:{previous_session_id}:{session_id}",
+                kind="session_replaced",
+                description="任务已由新的会话接手",
+                actor="user",
+                payload_json=json.dumps(
+                    {
+                        "previous_session_id": previous_session_id,
+                        "session_id": session_id,
+                    },
+                    ensure_ascii=False,
+                ),
+            )
+        updated = store.update_task(
+            task_id,
+            project_id,
+            session_id=session_id,
+            status=AgentBoardTaskStatus.RUNNING,
+        )
+        return updated
+
+    persistence = asyncio.create_task(asyncio.to_thread(persist_start))
+    try:
+        updated = await asyncio.shield(persistence)
+    except asyncio.CancelledError:
+        updated = await asyncio.shield(persistence)
     if updated is not None:
         await emit_board_task_changed(project_id, updated, "updated")
     await broadcast_session_created(get_socketio_server(), user_id, session_id)
@@ -2654,7 +2772,7 @@ async def create_board_task(
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
     user_id = auth.user_id
-    project = _get_project_or_404(project_id, user_id)
+    project = await asyncio.to_thread(_get_project_or_404, project_id, user_id)
     title = req.title.strip()
     if not title:
         raise HTTPException(400, "任务标题不能为空")
@@ -2663,7 +2781,9 @@ async def create_board_task(
     origin_session_id: str | None = None
     raw_origin = (req.origin_session_id or "").strip()
     if raw_origin:
-        _require_project_session(raw_origin, project_id, user_id)
+        await asyncio.to_thread(
+            _require_project_session, raw_origin, project_id, user_id
+        )
         origin_session_id = raw_origin
         if req.assignee_type == "agent":
             proxied = await _proxy_to_session_owner(request, raw_origin)
@@ -2677,14 +2797,14 @@ async def create_board_task(
     biz_role_id = ""
     if req.assignee_type == "user":
         _reject_user_assignment_on_container(project)
-        assignee_user_id, assignee_name = _resolve_assignee_user(
-            project_id, req.assignee_user_id, assignee_name
+        assignee_user_id, assignee_name = await asyncio.to_thread(
+            _resolve_assignee_user, project_id, req.assignee_user_id, assignee_name
         )
     if req.assignee_type == "agent":
         assignee_name = assignee_name or "default"
         agent_config_id = req.agent_config_id
-        config = _resolve_board_agent_config(
-            project_id, agent_config_id, assignee_name
+        config = await asyncio.to_thread(
+            _resolve_board_agent_config, project_id, agent_config_id, assignee_name
         )
         if config is not None:
             assignee_name = assignee_name or config.agent_key
@@ -2700,21 +2820,30 @@ async def create_board_task(
         await _ensure_board_task_skill_credentials(
             project, auth, solution_id, biz_role_id
         )
-    task = store.create_task(
-        project_id,
-        title=title,
-        description=req.description.strip(),
-        status=AgentBoardTaskStatus.TODO,
-        assignee_type=req.assignee_type,
-        assignee_name=assignee_name,
-        assignee_user_id=assignee_user_id,
-        agent_config_id=agent_config_id,
-        session_id=None,
-        solution_id=solution_id,
-        biz_role_id=biz_role_id,
-        origin_session_id=origin_session_id,
-        queue_run=req.assignee_type == "agent",
+    persistence = asyncio.create_task(
+        asyncio.to_thread(
+            lambda: store.create_task(
+                project_id,
+                title=title,
+                description=req.description.strip(),
+                status=AgentBoardTaskStatus.TODO,
+                assignee_type=req.assignee_type,
+                assignee_name=assignee_name,
+                assignee_user_id=assignee_user_id,
+                agent_config_id=agent_config_id,
+                session_id=None,
+                solution_id=solution_id,
+                biz_role_id=biz_role_id,
+                origin_session_id=origin_session_id,
+                queue_run=req.assignee_type == "agent",
+            )
+        )
     )
+    try:
+        task = await asyncio.shield(persistence)
+    except asyncio.CancelledError:
+        # Finish the committed write and schedule its run on this loop.
+        task = await asyncio.shield(persistence)
     if task.assignee_type == "agent":
         try:
             task, _run = schedule_queued_task_run(task)
@@ -2733,12 +2862,12 @@ async def update_board_task(
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
     user_id = auth.user_id
-    project = _get_project_or_404(project_id, user_id)
+    project = await asyncio.to_thread(_get_project_or_404, project_id, user_id)
     store = get_agent_board_store()
-    current_task = store.get_task(task_id, project_id)
+    current_task = await asyncio.to_thread(store.get_task, task_id, project_id)
     if not current_task:
         raise HTTPException(404, "任务不存在")
-    _require_task_update_actor(current_task, user_id)
+    await asyncio.to_thread(_require_task_update_actor, current_task, user_id)
 
     payload = req.model_dump(exclude_unset=True)
     assignee_type = payload.get("assignee_type")
@@ -2848,9 +2977,13 @@ async def update_board_task(
     will_keep_origin = not (assignment_changed and target_assignee_type == "user")
     if raw_origin and will_keep_origin:
         if "origin_session_id" in payload:
-            _require_project_session(raw_origin, project_id, user_id)
+            await asyncio.to_thread(
+                _require_project_session, raw_origin, project_id, user_id
+            )
         else:
-            _require_linked_project_session(raw_origin, project_id)
+            await asyncio.to_thread(
+                _require_linked_project_session, raw_origin, project_id
+            )
         if (
             "origin_session_id" in payload
             and not assignment_changed
@@ -2876,8 +3009,10 @@ async def update_board_task(
 
     if assignee_type == "user":
         _reject_user_assignment_on_container(project)
-        resolved_user_id, resolved_name = _resolve_assignee_user(
-            project_id, req.assignee_user_id, (req.assignee_name or "").strip()
+        resolved_user_id, resolved_name = await asyncio.to_thread(
+            lambda: _resolve_assignee_user(
+                project_id, req.assignee_user_id, (req.assignee_name or "").strip()
+            )
         )
         updates["assignee_type"] = "user"
         updates["assignee_name"] = resolved_name
@@ -2891,8 +3026,8 @@ async def update_board_task(
     elif assignee_type == "agent":
         assignee_name = requested_assignee_name
         agent_config_id = target_agent_config_id
-        config = _resolve_board_agent_config(
-            project_id, agent_config_id, assignee_name
+        config = await asyncio.to_thread(
+            _resolve_board_agent_config, project_id, agent_config_id, assignee_name
         )
         new_agent_assignment = current_task.assignee_type != "agent"
         if (
@@ -2958,12 +3093,20 @@ async def update_board_task(
             str(updates.get("solution_id", current_task.solution_id) or ""),
             str(updates.get("biz_role_id", current_task.biz_role_id) or ""),
         )
-    task = store.update_task(
-        task_id,
-        project_id,
-        queue_run=assignment_changed and target_assignee_type == "agent",
-        **updates,
+    persistence = asyncio.create_task(
+        asyncio.to_thread(
+            store.update_task,
+            task_id,
+            project_id,
+            queue_run=assignment_changed and target_assignee_type == "agent",
+            **updates,
+        )
     )
+    try:
+        task = await asyncio.shield(persistence)
+    except asyncio.CancelledError:
+        # Finish the committed write and schedule its run on this loop.
+        task = await asyncio.shield(persistence)
     if not task:
         raise HTTPException(404, "任务不存在")
     if assignment_changed and task.assignee_type == "agent":
@@ -3005,16 +3148,14 @@ class UpdateAgentConfigRequest(BaseModel):
 
 
 @router.get("/projects/{project_id}/agent-configs")
-async def list_agent_configs(
-    project_id: int, user_id: str = Depends(get_current_user_id)
-):
+def list_agent_configs(project_id: int, user_id: str = Depends(get_current_user_id)):
     _get_project_or_404(project_id, user_id)
     store = get_agent_board_store()
     return [asdict(c) for c in store.list_agent_configs(project_id)]
 
 
 @router.post("/projects/{project_id}/agent-configs")
-async def create_agent_config(
+def create_agent_config(
     project_id: int,
     req: CreateAgentConfigRequest,
     user_id: str = Depends(get_current_user_id),
@@ -3043,7 +3184,7 @@ async def create_agent_config(
 
 
 @router.patch("/projects/{project_id}/agent-configs/{config_id}")
-async def update_agent_config(
+def update_agent_config(
     project_id: int,
     config_id: int,
     req: UpdateAgentConfigRequest,
@@ -3066,7 +3207,7 @@ async def update_agent_config(
 
 
 @router.delete("/projects/{project_id}/agent-configs/{config_id}")
-async def delete_agent_config(
+def delete_agent_config(
     project_id: int,
     config_id: int,
     user_id: str = Depends(get_current_user_id),
@@ -3083,13 +3224,17 @@ async def list_project_published_apps(
     project_id: int,
     user_id: str = Depends(get_current_user_id),
 ):
-    _get_project_or_404(project_id, user_id)
-    store = get_agent_board_store()
-    sessions = store.list_sessions(project_id)
-    session_ids = {s.session_id for s in sessions}
+    def load_list_project_published_apps():
+        _get_project_or_404(project_id, user_id)
+        store = get_agent_board_store()
+        sessions = store.list_sessions(project_id)
+        session_ids = {s.session_id for s in sessions}
+        service = get_publish_service()
+        return service, session_ids
+
+    service, session_ids = await asyncio.to_thread(load_list_project_published_apps)
     if not session_ids:
         return {"items": []}
-    service = get_publish_service()
     items = await service.list_apps(user_id=user_id, session_ids=session_ids)
     return {"items": items}
 
@@ -3102,7 +3247,7 @@ async def list_workspace_dirs(
     project_id: int, parent: str = "/root", user_id: str = Depends(get_current_user_id)
 ):
     """列出指定容器路径下的子目录，供导出文件选择器逐级浏览。"""
-    project = _get_project_or_404(project_id, user_id)
+    project = await asyncio.to_thread(_get_project_or_404, project_id, user_id)
     user_home = await get_engine().ensure_user_home_async(user_id)
     proj_resolved = _resolve_project_dir(project.workspace_path, user_home).resolve()
     host_dir = _resolve_project_dir(parent, user_home)
@@ -3143,7 +3288,7 @@ async def export_project(
 ):
     from starlette.responses import StreamingResponse as SSEResponse
 
-    _get_project_or_404(project_id, user_id)
+    await asyncio.to_thread(_get_project_or_404, project_id, user_id)
     runtime = await project_runtime(project_id, user_id)
     if is_daemon_backed(runtime.runtime_type):
         raise HTTPException(

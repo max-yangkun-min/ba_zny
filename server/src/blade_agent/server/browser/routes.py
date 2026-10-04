@@ -274,7 +274,9 @@ async def post_browser_command(
 ) -> dict[str, Any]:
     if payload.action not in ALLOWED_ACTIONS:
         raise HTTPException(422, f"未知操作: {payload.action}")
-    _get_owned_session(get_engine(), payload.session_id, user_id)
+    await asyncio.to_thread(
+        lambda: _get_owned_session(get_engine(), payload.session_id, user_id)
+    )
     manager: BrowserChannelManager = request.app.state.browser_manager
     try:
         return await manager.send_command(
@@ -296,7 +298,9 @@ async def get_browser_status(
     session_id: str = Query(...),
     user_id: str = Depends(get_current_user_id),
 ) -> dict[str, Any]:
-    _get_owned_session(get_engine(), session_id, user_id)
+    await asyncio.to_thread(
+        _get_owned_session, get_engine(), session_id, user_id
+    )
     manager: BrowserChannelManager = request.app.state.browser_manager
     return manager.status(user_id=user_id, session_id=session_id)
 

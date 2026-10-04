@@ -351,8 +351,10 @@ async def solution_publish(
             f"Solution 名称 {body.name!r} 不合法,只能用英文、数字、._- 且以字母/数字开头",
         )
 
-    _, solution_name_dir = _resolve_session_solution_name(session_id, auth_user.user_id)
-    raw = _load_solution_yaml(solution_name_dir)
+    _, solution_name_dir = await asyncio.to_thread(
+        _resolve_session_solution_name, session_id, auth_user.user_id
+    )
+    raw = await asyncio.to_thread(_load_solution_yaml, solution_name_dir)
     _validate_publishable_solution_metadata(raw)
     try:
         solution_ref = HubSolutionRef(org=body.org, name=body.name)
@@ -362,7 +364,8 @@ async def solution_publish(
 
     # 草稿允许使用临时 ID；发布边界把上传产物规范为 org/name。Hub 收到的
     # package 坐标与 solution.yaml.id 始终一致，而用户无需手工修改草稿。
-    payload = _build_solution_zip_bytes(
+    payload = await asyncio.to_thread(
+        _build_solution_zip_bytes,
         solution_name_dir,
         solution_ref.name,
         published_solution_id=canonical_id,

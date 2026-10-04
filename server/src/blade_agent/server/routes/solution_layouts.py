@@ -163,8 +163,10 @@ def stream_session_solution_layout_build(
     )
 
 
-@router.get("/api/sessions/{session_id}/solution-layout/assets/{build_id}/{file_path:path}")
-async def get_session_solution_layout_asset(
+@router.get(
+    "/api/sessions/{session_id}/solution-layout/assets/{build_id}/{file_path:path}"
+)
+def get_session_solution_layout_asset(
     session_id: str,
     build_id: str,
     file_path: str,

@@ -208,7 +208,11 @@ async def generate_key(
     store: DaemonStore = Depends(deps.get_daemon_store),
     registry: DaemonRegistry = Depends(deps.get_daemon_registry),
 ) -> KeyResponse:
-    key = store.generate_key(user_id)
+    mutation = asyncio.create_task(asyncio.to_thread(store.generate_key, user_id))
+    try:
+        key = await asyncio.shield(mutation)
+    except asyncio.CancelledError:
+        key = await asyncio.shield(mutation)
     await registry.disconnect_user_daemons(user_id, reason="daemon key rotated")
     return KeyResponse(key=key)
 
@@ -219,7 +223,11 @@ async def revoke_key(
     store: DaemonStore = Depends(deps.get_daemon_store),
     registry: DaemonRegistry = Depends(deps.get_daemon_registry),
 ) -> None:
-    store.revoke_key(user_id)
+    mutation = asyncio.create_task(asyncio.to_thread(store.revoke_key, user_id))
+    try:
+        await asyncio.shield(mutation)
+    except asyncio.CancelledError:
+        await asyncio.shield(mutation)
     await registry.disconnect_user_daemons(user_id, reason="daemon key revoked")
 
 
@@ -257,7 +265,7 @@ async def update_instance(
     store: DaemonStore = Depends(deps.get_daemon_store),
     registry: DaemonRegistry = Depends(deps.get_daemon_registry),
 ) -> DaemonInstanceResponse:
-    inst = store.get_instance(instance_id)
+    inst = await asyncio.to_thread(store.get_instance, instance_id)
     if inst is None or inst.user_id != user_id:
         raise HTTPException(404, "daemon instance not found")
 
@@ -270,13 +278,15 @@ async def update_instance(
             raise HTTPException(400, "电脑名字不能包含斜杠")
         if any(not (ch.isprintable() or ch == " ") for ch in body.label):
             raise HTTPException(400, "电脑名字不能包含控制字符")
-        store.update_label(instance_id, user_id, body.label)
+        await asyncio.to_thread(store.update_label, instance_id, user_id, body.label)
 
     if body.allowed_paths is not None:
-        store.update_allowed_paths(instance_id, user_id, body.allowed_paths)
+        await asyncio.to_thread(
+            store.update_allowed_paths, instance_id, user_id, body.allowed_paths
+        )
         await registry.send_config_update(instance_id, body.allowed_paths)
 
-    updated = store.get_instance(instance_id)
+    updated = await asyncio.to_thread(store.get_instance, instance_id)
     if updated is None:
         raise HTTPException(404, "daemon instance not found")
     return await _to_response(updated, registry)
@@ -820,7 +830,9 @@ async def check_upgrade(
 
     platform = str(probe.get("platform") or "")
     binary = _platform_binary(platform)
-    available_checksum = _binary_checksum(binary) if binary else None
+    available_checksum = await asyncio.to_thread(
+        lambda: _binary_checksum(binary) if binary else None
+    )
     current_checksum = str(probe.get("checksum") or "") or None
 
     response = UpgradeCheckResponse(
@@ -866,7 +878,9 @@ async def apply_upgrade(
     )
     platform = str(probe.get("platform") or "")
     binary = _platform_binary(platform)
-    checksum = _binary_checksum(binary) if binary else None
+    checksum = await asyncio.to_thread(
+        lambda: _binary_checksum(binary) if binary else None
+    )
     if checksum is None:
         raise HTTPException(404, f"服务端没有为 {platform or '这个平台'} 构建连接程序")
 
@@ -901,7 +915,7 @@ def _cli_dist_dir() -> Path:
 
 
 @router.get("/install-script/version")
-async def daemon_install_version() -> dict:
+def daemon_install_version() -> dict:
     """Return metadata generated alongside the downloadable daemon binaries."""
     manifest = _cli_dist_dir() / "manifest.json"
     try:
