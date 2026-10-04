@@ -15,7 +15,6 @@ from blade_agent.host.db_models import (
     ChatGroupRow,
     SessionRow,
 )
-from blade_agent.host.projections import ProjectionBuilder
 from blade_agent.host.prompting.context_projector import ContextProjector
 from blade_agent.host.sessions import SessionManager
 from tests._helpers.history import bind_offline_history
@@ -248,8 +247,6 @@ async def test_task_lifetime_history_and_nonblocking_load(topic, monkeypatch, tm
         user["message"]["content"] == "read it"
         and user["message"]["topic_asset_refs"] == refs()
     )
-    projected = ProjectionBuilder().from_history(store)
-    assert next(p for p in projected if p.role == "user").topic_asset_refs == refs()
     assert all("topic_asset_refs" not in msg for msg in builder.build_llm_context())
     with maker() as session:
         session.execute(

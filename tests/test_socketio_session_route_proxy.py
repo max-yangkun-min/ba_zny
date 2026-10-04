@@ -14,8 +14,6 @@ import pytest
 import socketio
 
 from blade_agent.core.events import Event
-from blade_agent.host.projections import ProjectionBuilder
-from blade_agent.host.projections._context import emit_context_entry
 from blade_agent.server.app import create_app
 from blade_agent.server.bridge import SocketBridge
 from blade_agent.server import socketio_handlers
@@ -23,7 +21,6 @@ from blade_agent.server import deps as deps_module
 from blade_agent.server import socket_session_route_proxy
 from blade_agent.server.deps import get_engine, get_user_db
 
-from tests.projection_fixtures import event
 from tests._helpers.history import bind_offline_history
 
 
@@ -462,11 +459,12 @@ async def test_routed_context_raw_event_matches_history_projection(
     local_socket = BatchSocket()
     bridge = SocketBridge(local_socket, session_id)
     for entry in rest_history[:2]:
-        emit_context_entry(
-            bridge,
-            session_id=session_id,
-            entry_id=entry["id"],
-            entry=entry,
+        bridge.on_event(
+            Event(
+                type="context:entry",
+                session_id=session_id,
+                payload={"loop_name": "root", "entry": {**entry, "id": entry["id"]}},
+            )
         )
         if entry["id"] == "context-100":
             bridge.on_event(
@@ -478,11 +476,15 @@ async def test_routed_context_raw_event_matches_history_projection(
             )
     bridge._flush_raw_events()  # noqa: SLF001 - force the production batch boundary
     await asyncio.sleep(0)
-    emit_context_entry(
-        bridge,
-        session_id=session_id,
-        entry_id=rest_history[2]["id"],
-        entry=rest_history[2],
+    bridge.on_event(
+        Event(
+            type="context:entry",
+            session_id=session_id,
+            payload={
+                "loop_name": "root",
+                "entry": {**rest_history[2], "id": rest_history[2]["id"]},
+            },
+        )
     )
     bridge.on_event(
         Event(
@@ -550,62 +552,6 @@ async def test_routed_context_raw_event_matches_history_projection(
         entry["message"] for entry in rest_history[:3]
     ]
 
-    local_builder = ProjectionBuilder()
-    routed_builder = ProjectionBuilder()
-    local_contexts = []
-    routed_contexts = []
-    for raw_event in [item for batch in artifact_batches for item in batch["events"]]:
-        local = local_builder.on_event(
-            event(
-                raw_event["type"],
-                seconds=raw_event["stream_sequence"],
-                payload=raw_event["payload"],
-            )
-        )
-        if (
-            local is not None
-            and not isinstance(local, list)
-            and getattr(local, "kind", None) == "context"
-        ):
-            local_contexts.append(local)
-    for _event_name, payload, _sid in forwarded:
-        for raw_event in payload["events"]:
-            routed = routed_builder.on_event(
-                event(
-                    raw_event["type"],
-                    seconds=raw_event["stream_sequence"],
-                    payload=raw_event["payload"],
-                )
-            )
-            if (
-                routed is not None
-                and not isinstance(routed, list)
-                and getattr(routed, "kind", None) == "context"
-            ):
-                routed_contexts.append(routed)
-
-    class ArtifactHistory:
-        def entries(self, *, branch_tip: str | None = None) -> list[dict[str, Any]]:
-            del branch_tip
-            return list(artifact_history)
-
-    historical = ProjectionBuilder().from_history(ArtifactHistory())  # type: ignore[arg-type]
-    historical_contexts = [turn for turn in historical if turn.kind == "context"]
-    assert [turn.context_order for turn in local_contexts] == [100, 200, 300]
-    assert [turn.context_order for turn in routed_contexts] == [100, 200, 300]
-    assert [turn.model_dump(mode="json") for turn in local_contexts] == [
-        turn.model_dump(mode="json") for turn in routed_contexts
-    ]
-
-    def context_payload(turn: Any) -> dict[str, Any]:
-        payload = turn.model_dump(mode="json")
-        payload.pop("sequence", None)
-        return payload
-
-    assert [context_payload(turn) for turn in local_contexts] == [
-        context_payload(turn) for turn in historical_contexts
-    ]
-
     sdk_result = await asyncio.to_thread(
         subprocess.run,
         [
@@ -670,19 +616,8 @@ def test_turns_locate_window_matches_python_handler(tmp_path: Path) -> None:
         session_id="turns-parity-session", intent="turns parity", entries=entries,
     )
 
-    projected = ProjectionBuilder().from_history(history_store)
-    assert [(turn.role, turn.topic_asset_refs) for turn in projected] == [
-        ("user", None),
-        ("assistant", None),
-        ("user", None),
-        ("assistant", None),
-        ("user", []),
-        ("assistant", None),
-        ("user", asset_refs),
-        ("assistant", None),
-    ]
-    turn_ids = [turn.turn_id for turn in projected]
-    assert len(turn_ids) >= 4, f"用例前提：至少 4 轮，实际 {turn_ids}"
+    turn_ids = [turn["turn_id"] for turn in frozen_pages["all"]["turns"]]
+    assert len(turn_ids) >= 4
 
     repo_root = Path(__file__).resolve().parents[1]
     # 定位到中间某一轮：窗口应包含它及其后的全部轮。

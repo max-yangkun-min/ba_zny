@@ -4,7 +4,6 @@ import asyncio
 from datetime import date
 import hashlib
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -23,7 +22,6 @@ from blade_agent.host.instructions.reader import LocalInstructionFileSystem
 from blade_agent.host.instructions.types import InstructionDiscoveryConfig
 from blade_agent.host.network_env import NetworkEnv
 from blade_agent.host.orchestrator import PromptBuilder
-from blade_agent.host.projections import ProjectionBuilder
 from blade_agent.host.prompting.context_projector import (
     ContextProjector,
     canonical_json,
@@ -985,14 +983,11 @@ async def test_compactor_folds_context_but_excludes_it_from_summary_input(
     ]
     tip = _append_projection(store, projection.history_entries, result.new_branch_tip)
     visible_entries = builder.build_llm_context_entries(branch_tip=tip)
-    historical = ProjectionBuilder().from_history(
-        SimpleNamespace(entries=lambda **_: visible_entries),
-    )
-    historical_contexts = [turn for turn in historical if turn.kind == "context"]
-    assert len(historical_contexts) == 1
-    assert historical_contexts[0].context_action == "published"
-    assert historical_contexts[0].context_kind == "test-context"
-    assert historical_contexts[0].context_content.endswith("CONTEXT_SECRET")
+    contexts = [entry for entry in visible_entries if entry["kind"] == "context"]
+    assert len(contexts) == 1
+    assert contexts[0]["data"]["action"] == "published"
+    assert contexts[0]["source"]["kind"] == "test-context"
+    assert contexts[0]["message"]["content"].endswith("CONTEXT_SECRET")
 
 
 @pytest.mark.asyncio

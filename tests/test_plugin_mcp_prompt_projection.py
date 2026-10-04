@@ -269,7 +269,6 @@ async def _project(
     tip: str | None,
     content: str | None,
 ) -> str | None:
-    from blade_agent.host.projections._context import emit_context_entry
     assembly = await _assembly(content)
     projection = projector.project(
         session_id="session-1", expected=assembly.contexts,
@@ -277,7 +276,16 @@ async def _project(
     )
     for entry in projection.history_entries:
         tip = store.append(entry, branch_tip=tip)
-        emit_context_entry(handler, session_id="session-1", entry_id=tip, entry=entry)
+        handler.on_event(
+            Event(
+                type="context:entry",
+                session_id="session-1",
+                payload={
+                    "loop_name": "root",
+                    "entry": strip_internal_context_fields({**entry, "id": tip}),
+                },
+            )
+        )
     return tip
 
 

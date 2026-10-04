@@ -454,7 +454,7 @@ def load_session_stats_snapshot(
     branch_tip: str | None,
 ) -> SessionStatsSnapshot:
     """取一次一致快照。只有这里可能产生 IO。"""
-    from blade_agent.host.projections._history_dispatch import visible_history_entries
+    from .history_view import visible_history_entries
 
     entries = visible_history_entries(store, branch_tip)
     read_annotations: Any = getattr(store, "annotations", None)

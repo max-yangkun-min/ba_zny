@@ -9,9 +9,7 @@ from typing import Any
 
 import pytest
 
-from blade_agent.core.events import Event
 from blade_agent.host.orchestrator import PromptBuilder
-from blade_agent.host.projections._context import emit_context_entry
 from blade_agent.host.prompting.assembler import PromptAssembler
 from blade_agent.host.prompting.context_projector import (
     ContextProjector,
@@ -319,36 +317,6 @@ def test_frozen_contexts_rebuild_present_values() -> None:
     assert isinstance(contexts[0].result, Present)
 
 
-def test_emit_context_entry_strips_internal_state() -> None:
-    events: list[Event] = []
-
-    class Handler:
-        def on_event(self, event: Event) -> None:
-            events.append(event)
-
-    entry = {
-        "kind": "context",
-        "loop_name": "root",
-        "source": {"kind": "doc", "form": "snapshot", "key": "main"},
-        "message": {"role": "user", "content": "published"},
-        "data": {
-            "contribution_name": "doc",
-            "revision": "sha256:x",
-            "action": "published",
-            "full_content": "SECRET FULL STATE",
-            "update_format": "diff",
-            "baseline_revision": "sha256:y",
-        },
-    }
-
-    emit_context_entry(Handler(), session_id="s1", entry_id="e1", entry=entry)
-
-    assert len(events) == 1
-    payload = events[0].payload["entry"]
-    assert payload["data"]["contribution_name"] == "doc"
-    assert "full_content" not in payload["data"]
-    assert "update_format" not in payload["data"]
-    assert "baseline_revision" not in payload["data"]
 
 
 @pytest.mark.process

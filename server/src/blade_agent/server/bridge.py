@@ -14,8 +14,6 @@ from typing import Any
 import socketio
 
 from blade_agent.core.events import Event, EventHandler
-from blade_agent.host.projections.builder import STREAM_DELTA_FLUSH_INTERVAL
-from blade_agent.host.projections._notifications import background_task_status
 from blade_agent.host.sessions import is_daemon_backed
 from blade_agent.host._tool_ui_meta import extract_tool_ui_payload as _extract_tool_ui_payload
 from blade_agent.host._tool_bridge_meta import extract_tool_bridge_payload as _extract_tool_bridge_payload
@@ -130,6 +128,25 @@ _AGENT_BOARD_FILE_OP_EVENTS = frozenset(
         "llm:response:done",
     }
 )
+_AGENT_BOARD_PARTIAL_EMIT_INTERVAL = 0.05
+
+
+def _background_task_status(payload: dict[str, Any]) -> str:
+    """Match backgroundTaskStatus in the SDK projection builder."""
+    tasks = payload.get("tasks")
+    if not isinstance(tasks, list):
+        return "done"
+    for task in tasks:
+        if not isinstance(task, dict):
+            continue
+        if task.get("status") in {"failed", "cancelled", "lost"}:
+            return "error"
+        exit_code = task.get("exit_code")
+        if isinstance(exit_code, (int, float)) and exit_code != 0:
+            return "error"
+    return "done"
+
+
 # Five visible updates per second keep text perceptibly streaming while avoiding
 # tiny Socket.IO packets that dominate event-loop scheduling under concurrency.
 _RAW_EVENT_FLUSH_INTERVAL = 0.2
@@ -902,7 +919,7 @@ class SocketBridge(EventHandler):
                     "notification_type": event_type,
                     "status": (
                         ("error" if payload.get("ok") is False else "done")
-                        if is_agent else background_task_status(payload)
+                        if is_agent else _background_task_status(payload)
                     ),
                     "title": (
                         str(payload.get("description") or "子任务已结束")
@@ -1342,7 +1359,7 @@ class SocketBridge(EventHandler):
         parts = self._agent_board_tool_call_arguments.setdefault(key, [])
         parts.append(arguments_delta)
         now = time.monotonic()
-        if now - self._agent_board_partial_emit_at.get(key, 0.0) < STREAM_DELTA_FLUSH_INTERVAL:
+        if now - self._agent_board_partial_emit_at.get(key, 0.0) < _AGENT_BOARD_PARTIAL_EMIT_INTERVAL:
             return None
         self._agent_board_partial_emit_at[key] = now
         return "".join(parts)

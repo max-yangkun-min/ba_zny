@@ -18,7 +18,6 @@ _EXPORTS = {
     "ChatResult": (".orchestrator", "ChatResult"),
     "ContextBuilder": (".sessions", "ContextBuilder"),
     "ContextLengthExceeded": (".llm", "ContextLengthExceeded"),
-    "ContentBlock": (".projections", "ContentBlock"),
     "CURRENT_WORKSPACE_VERSION": (".sessions", "CURRENT_WORKSPACE_VERSION"),
     "Engine": (".engine", "Engine"),
     "EngineConfig": (".llm", "EngineConfig"),
@@ -32,8 +31,6 @@ _EXPORTS = {
     "ModeManager": (".sessions", "ModeManager"),
     "ModeSpec": (".sessions", "ModeSpec"),
     "OpenAICompatLLMClient": (".llm", "OpenAICompatLLMClient"),
-    "PatchEnvelope": (".projections", "PatchEnvelope"),
-    "ProjectionBuilder": (".projections", "ProjectionBuilder"),
     "PromptBuildResult": (".orchestrator", "PromptBuildResult"),
     "PromptBuilder": (".orchestrator", "PromptBuilder"),
     "SessionConfig": (".sessions", "SessionConfig"),
@@ -44,8 +41,6 @@ _EXPORTS = {
     "SkillRegistry": (".skills", "SkillRegistry"),
     "TEMPLATES": (".sessions", "TEMPLATES"),
     "TemplateId": (".sessions", "TemplateId"),
-    "ToolCallProjection": (".projections", "ToolCallProjection"),
-    "TurnProjection": (".projections", "TurnProjection"),
     "WorkspaceVersionTooNewError": (".sessions", "WorkspaceVersionTooNewError"),
 }
 

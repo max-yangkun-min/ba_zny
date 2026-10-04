@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -33,7 +32,6 @@ from blade_agent.host.prompting.types import (
     InjectionPolicy,
     Present,
 )
-from blade_agent.host.projections import ProjectionBuilder
 from blade_agent.host.sessions import ContextBuilder, JsonlHistoryStore
 
 NAME = "skill-prefill"
@@ -489,16 +487,3 @@ async def test_cancelled_load_writes_no_context_entry(tmp_path: Path) -> None:
     with pytest.raises(asyncio.CancelledError):
         await assembler.assemble_contexts(_load_context(), system=_system())
     assert store.entries() == []
-
-
-def test_once_injection_has_one_projection_for_stream_and_history(tmp_path: Path) -> None:
-    from blade_agent.host.projections._context import emit_context_entry
-    store = JsonlHistoryStore(tmp_path / "session", local_writes=True)
-    projection, tip = _loop(store, ContextBuilder(store), ContextProjector(), _expected(_present("正文一")), tip=None)
-    recorder = _Recorder()
-    entry = store.entries(branch_tip=tip)[0]
-    emit_context_entry(recorder, session_id=SESSION, entry_id=entry["id"], entry=entry)
-    assert "full_content" not in recorder.events[0].payload["entry"]["data"]
-    streamed = ProjectionBuilder().on_event(recorder.events[0])
-    historical = ProjectionBuilder().from_history(SimpleNamespace(entries=lambda **_: store.entries(branch_tip=tip)))
-    assert streamed.model_dump(mode="json") == historical[0].model_dump(mode="json")

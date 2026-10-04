@@ -25,7 +25,6 @@ from blade_agent.host.orchestrator.replay import (
     validate_replay_source,
 )
 from blade_agent.host.orchestrator.chat_types import WorkspaceRuntimeContext
-from blade_agent.host.projections import ProjectionBuilder, TurnProjection
 from blade_agent.host.sessions import SessionManager, SessionStatus
 from blade_agent.host.tool_host.registry import DynamicToolEntry, ToolRegistry
 from tests._helpers.fake_sandbox import fake_runtime_provider
@@ -306,8 +305,6 @@ async def test_run_replay_slice_writes_actual_user_and_recorded_assistant(tmp_pa
     assert manager.index.get("replay").status == SessionStatus.COMPLETED
 
 
-
-
 @pytest.mark.usefixtures("offline_model_metadata")
 @pytest.mark.process
 @pytest.mark.asyncio
@@ -410,40 +407,19 @@ async def test_replay_skips_context_and_first_autonomous_request_publishes_basel
         if "<agent_instructions>" in str(message.get("content"))
     )
 
-    history_contexts = [
-        turn
-        for turn in ProjectionBuilder().from_history(replay_history)
-        if turn.kind == "context"
-    ]
     live_contexts = [
-        TurnProjection.model_validate(event["payload"]["turn"])
+        event["payload"]["turn"]
         for record in autonomous["records"]
         for event in record["events"]
         if event["type"] == "turn:snapshot"
         and event["payload"]["turn"]["kind"] == "context"
     ]
-    assert [turn.context_kind for turn in history_contexts] == [
-        "platform-services",
-        "date-info",
-        "runtime-context",
-        "runtime-context",
-        "agent-instructions",
-        "skill-catalog",
-        "workspace-context",
-        "memory",
+    assert [turn["context_kind"] for turn in live_contexts] == [
+        "platform-services", "date-info", "runtime-context", "runtime-context",
+        "agent-instructions", "skill-catalog", "workspace-context", "memory",
         "skill-recommendations",
     ]
-    assert [turn.context_action for turn in history_contexts] == ["published"] * 9
-
-    def without_sequence(turn: TurnProjection) -> dict[str, object]:
-        payload = turn.model_dump(mode="json")
-        payload.pop("sequence", None)
-        return payload
-
-    assert len(live_contexts) == len(history_contexts)
-    for live, history in zip(live_contexts, history_contexts, strict=True):
-        left, right = without_sequence(live), without_sequence(history)
-        assert left == right, {key: (left.get(key), right.get(key)) for key in left.keys() | right.keys() if left.get(key) != right.get(key)}
+    assert [turn["context_action"] for turn in live_contexts] == ["published"] * 9
 
 
 @pytest.mark.asyncio

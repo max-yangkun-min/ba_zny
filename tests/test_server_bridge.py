@@ -9,7 +9,6 @@ from unittest import mock
 import pytest
 
 from blade_agent.core.events import Event
-from blade_agent.host.projections._context import emit_context_entry
 from blade_agent.server import bridge as bridge_module
 from blade_agent.server.bridge import (
     SocketBridge,
@@ -111,23 +110,28 @@ async def test_socket_bridge_context_event_keeps_display_metadata_and_model_cont
     sio = _FakeSocketServer()
     bridge = SocketBridge(sio, "session-1")
 
-    emit_context_entry(
-        bridge,
-        session_id="session-1",
-        entry_id="context-1",
-        entry={
-            "kind": "context",
-            "loop_name": "root",
-            "source": {"kind": "runtime-context", "key": "session-runtime"},
-            "message": {"role": "user", "content": "model-only snapshot"},
-            "data": {
-                "contribution_name": "runtime-context",
-                "order": 300,
-                "action": "published",
-                "revision": "sha256:runtime",
-                "display": {"title": "当前工作环境", "sources": []},
+    bridge.on_event(
+        Event(
+            type="context:entry",
+            session_id="session-1",
+            payload={
+                "loop_name": "root",
+                "entry": {
+                    "kind": "context",
+                    "loop_name": "root",
+                    "source": {"kind": "runtime-context", "key": "session-runtime"},
+                    "message": {"role": "user", "content": "model-only snapshot"},
+                    "data": {
+                        "contribution_name": "runtime-context",
+                        "order": 300,
+                        "action": "published",
+                        "revision": "sha256:runtime",
+                        "display": {"title": "当前工作环境", "sources": []},
+                    },
+                    "id": "context-1",
+                },
             },
-        },
+        )
     )
     bridge._flush_raw_events()
     await asyncio.sleep(0)
@@ -237,26 +241,31 @@ async def test_socket_bridge_redacts_context_content_for_shared_viewer() -> None
         is_session_shared=lambda _session_id: True,
     )
 
-    emit_context_entry(
-        bridge,
-        session_id="session-1",
-        entry_id="context-1",
-        entry={
-            "kind": "context",
-            "loop_name": "root",
-            "source": {"kind": "skill-catalog", "key": "available-skills"},
-            "message": {
-                "role": "user",
-                "content": "<available_skills>private-skill</available_skills>",
+    bridge.on_event(
+        Event(
+            type="context:entry",
+            session_id="session-1",
+            payload={
+                "loop_name": "root",
+                "entry": {
+                    "kind": "context",
+                    "loop_name": "root",
+                    "source": {"kind": "skill-catalog", "key": "available-skills"},
+                    "message": {
+                        "role": "user",
+                        "content": "<available_skills>private-skill</available_skills>",
+                    },
+                    "data": {
+                        "contribution_name": "skill-catalog",
+                        "order": 200,
+                        "action": "published",
+                        "revision": "sha256:skills",
+                        "display": {"title": "可用能力", "sources": []},
+                    },
+                    "id": "context-1",
+                },
             },
-            "data": {
-                "contribution_name": "skill-catalog",
-                "order": 200,
-                "action": "published",
-                "revision": "sha256:skills",
-                "display": {"title": "可用能力", "sources": []},
-            },
-        },
+        )
     )
     bridge._flush_raw_events()
     await asyncio.sleep(0)
@@ -297,23 +306,28 @@ async def test_socket_bridge_redacts_context_content_for_viewer_replay() -> None
 
     sio = ReplaySocket()
     bridge = SocketBridge(sio, "session-1", session_shared=True)
-    emit_context_entry(
-        bridge,
-        session_id="session-1",
-        entry_id="context-1",
-        entry={
-            "kind": "context",
-            "loop_name": "root",
-            "source": {"kind": "skill-catalog", "key": "available-skills"},
-            "message": {"role": "user", "content": "private-skill"},
-            "data": {
-                "contribution_name": "skill-catalog",
-                "order": 200,
-                "action": "published",
-                "revision": "sha256:skills",
-                "display": {"title": "可用能力", "sources": []},
+    bridge.on_event(
+        Event(
+            type="context:entry",
+            session_id="session-1",
+            payload={
+                "loop_name": "root",
+                "entry": {
+                    "kind": "context",
+                    "loop_name": "root",
+                    "source": {"kind": "skill-catalog", "key": "available-skills"},
+                    "message": {"role": "user", "content": "private-skill"},
+                    "data": {
+                        "contribution_name": "skill-catalog",
+                        "order": 200,
+                        "action": "published",
+                        "revision": "sha256:skills",
+                        "display": {"title": "可用能力", "sources": []},
+                    },
+                    "id": "context-1",
+                },
             },
-        },
+        )
     )
 
     await bridge.replay_and_subscribe(
@@ -664,7 +678,9 @@ async def test_socket_bridge_includes_root_ask_user_pause_in_final_raw_batch() -
         },
     }
 
-    bridge.on_event(Event(type="loop:turn", session_id="session-1", payload={"loop_name": "root"}))
+    bridge.on_event(
+        Event(type="loop:turn", session_id="session-1", payload={"loop_name": "root"})
+    )
     bridge.on_event(
         Event(
             type="chat:end",
@@ -788,7 +804,13 @@ async def test_socket_bridge_emits_raw_events_for_ask_user_answer() -> None:
     sio = _FakeSocketServer()
     bridge = SocketBridge(sio, "session-1")
 
-    bridge.on_event(Event(type="loop:ask_user_answer", session_id="session-1", payload={"loop_name": "agent:child"}))
+    bridge.on_event(
+        Event(
+            type="loop:ask_user_answer",
+            session_id="session-1",
+            payload={"loop_name": "agent:child"},
+        )
+    )
     bridge._flush_raw_events()
     await asyncio.sleep(0)
 
@@ -972,9 +994,7 @@ async def test_first_subscription_replays_tool_call_events_in_wire_order() -> No
             },
         ),
     ]:
-        bridge.on_event(
-            Event(type=event_type, session_id="session-1", payload=payload)
-        )
+        bridge.on_event(Event(type=event_type, session_id="session-1", payload=payload))
 
     buffered = bridge.get_event_buffer()
     assert bridge._is_token_overlay_event(buffered[1]) is False
@@ -1041,7 +1061,11 @@ def test_agent_board_partial_preview_replaces_instead_of_appending_after_reset(
     assert first[0]["content_preview"] == "attempt one"
 
     bridge.on_event(
-        Event(type="llm:stream:reset", session_id="session-1", payload={"loop_name": "root"})
+        Event(
+            type="llm:stream:reset",
+            session_id="session-1",
+            payload={"loop_name": "root"},
+        )
     )
 
     retried = bridge._agent_board_file_op_payloads_from_partial(
