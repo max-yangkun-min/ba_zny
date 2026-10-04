@@ -65,48 +65,6 @@ func parseTime(v any) (time.Time, error) {
 	t, err := time.Parse(time.RFC3339Nano, strings.Replace(s, "Z", "+00:00", 1))
 	return t, err
 }
-func nullableString(v any) *string {
-	if v == nil {
-		return nil
-	}
-	s := fmt.Sprint(v)
-	return &s
-}
-func rawJSON(v any) json.RawMessage {
-	if v == nil {
-		return nil
-	}
-	s := fmt.Sprint(v)
-	x, err := decodeJSONPreservingNumbers([]byte(s))
-	if err != nil {
-		return nil
-	}
-	b, _ := json.Marshal(x)
-	return b
-}
-
-// decodeJSONPreservingNumbers keeps Python's arbitrary-precision integers
-// intact instead of converting them to float64 through interface{}.
-func decodeJSONPreservingNumbers(data []byte) (any, error) {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-	var value any
-	if err := dec.Decode(&value); err != nil {
-		return nil, err
-	}
-	return value, nil
-}
-func boolValue(v any) bool {
-	switch x := v.(type) {
-	case bool:
-		return x
-	case int64:
-		return x != 0
-	case []byte:
-		return string(x) == "1" || string(x) == "true"
-	}
-	return false
-}
 
 const sessionColumns = `id,intent,status,created_at,updated_at,plan_summary,user_id,solution_id,solution_identity_json,biz_role_id,template_id,model,shared,primary_skill_id,bound_skill_id,replay_state,is_pinned,pinned_at,is_example,memory_enabled,is_persistent,is_headless,session_env,compaction_ratio,workspace_id,workspace_path,disable_tools_json,ba_version,sandbox_version,chat_group_id,initiator`
 

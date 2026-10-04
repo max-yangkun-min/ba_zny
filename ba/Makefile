@@ -1,7 +1,7 @@
 VERSION ?= dev
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: build test acceptance lint fmt routes clean
+.PHONY: staticlint build test acceptance lint fmt routes clean
 
 build:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o dist/ba ./cmd/ba
@@ -27,3 +27,9 @@ fmt:
 
 clean:
 	rm -rf dist/
+
+# Slow static analysis runs locally and in the weekly workflow, never in PR CI.
+staticlint:
+	GOOS=linux staticcheck -tags acceptance ./...
+	GOOS=linux staticcheck -tags acceptance,blade_dev ./...
+	../scripts/check_go_deadcode.sh linux: linux:acceptance linux:blade_dev darwin: windows:

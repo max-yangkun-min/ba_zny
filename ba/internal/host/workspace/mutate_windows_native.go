@@ -152,12 +152,6 @@ func mutationRelativeParts(root, path string, pin *PinnedRoot) ([]string, error)
 	return parts, nil
 }
 
-// These path helpers remain for package-local compatibility. They are purely
-// lexical and intentionally do not call MkdirAll/Lstat/Open/Rename/Remove.
-func windowsMutationPath(root, path string, createParent bool, pins ...*PinnedRoot) (string, error) {
-	return windowsMutationPathOptions(root, path, createParent, false, false, pins...)
-}
-
 func windowsMutationPathOptions(root, path string, _ bool, _ bool, allowRoot bool, pins ...*PinnedRoot) (string, error) {
 	parts, err := mutationRelativeParts(root, path, firstPinned(pins))
 	if err != nil {
@@ -171,16 +165,6 @@ func windowsMutationPathOptions(root, path string, _ bool, _ bool, allowRoot boo
 		return "", err
 	}
 	return filepath.Clean(abs), nil
-}
-
-func verifyWindowsWithinPinned(root, path string, pins ...*PinnedRoot) error {
-	_, err := mutationRelativeParts(root, path, firstPinned(pins))
-	return err
-}
-
-func verifyWindowsWithin(root, path string) error {
-	_, err := mutationRelativeParts(root, path, nil)
-	return err
 }
 
 // Reopening pin.path here would recreate the junction race. The only check
@@ -451,20 +435,6 @@ func createWindowsTempFile(parent *os.File, prefix string) (*os.File, string, er
 	return nil, "", os.ErrExist
 }
 
-func createWindowsTempDirectory(parent *os.File, prefix string) (*os.File, string, error) {
-	for attempt := 0; attempt < 128; attempt++ {
-		name := windowsMutationTempName(prefix)
-		directory, err := createMutationDirectory(parent, name)
-		if err == nil {
-			return directory, name, nil
-		}
-		if !errors.Is(err, os.ErrExist) {
-			return nil, "", err
-		}
-	}
-	return nil, "", os.ErrExist
-}
-
 func renameMutationHandle(file, parent *os.File, name string, replace bool) error {
 	if file == nil || parent == nil || !validWindowsMutationComponent(name) {
 		return ErrOutsideRoot
@@ -590,10 +560,6 @@ func discardWindowsHandle(file *os.File) {
 	_ = file.Close()
 }
 
-func secureWriteFile(root, path string, content io.Reader, pins ...*PinnedRoot) error {
-	return secureWriteFileMode(root, path, content, true, pins...)
-}
-
 // secureWriteFileMode stages bytes under a private name and publishes the
 // completed handle with a relative rename. Readers therefore never observe a
 // partially streamed upload, and a junction replacement cannot redirect the
@@ -659,10 +625,6 @@ func secureWriteFileMode(root, path string, content io.Reader, replace bool, pin
 	}
 	committed = true
 	return nil
-}
-
-func secureCreateFile(root, path string, content io.Reader, pins ...*PinnedRoot) error {
-	return secureWriteFileMode(root, path, content, false, pins...)
 }
 
 func secureDelete(root, path string, pins ...*PinnedRoot) error {

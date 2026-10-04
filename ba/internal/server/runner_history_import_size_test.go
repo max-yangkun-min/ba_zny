@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -146,7 +145,7 @@ func TestRunnerImportCancelledBeforeCopy(t *testing.T) {
 		t.Fatal("cancelled import succeeded")
 	}
 	if _, err = os.Stat(filepath.Join(c.Workspace, "s1", ".blade", "history", "tool-results", "payload.txt")); !os.IsNotExist(err) {
-		t.Fatal(fmt.Sprintf("cancelled import wrote asset: %v", err))
+		t.Fatalf("cancelled import wrote asset: %v", err)
 	}
 }
 

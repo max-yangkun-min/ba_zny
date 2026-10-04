@@ -337,28 +337,6 @@ func rejectProtectedMetadataPath(root, path string) error {
 	return nil
 }
 
-// resolveReadTarget is kept as a small compatibility wrapper for package
-// tests and callers that do not already own a pinned root. Request handlers
-// must use resolvePinnedReadTarget below so the pathname is never re-resolved
-// after the session manager selected its descriptor.
-func resolveReadTarget(root, path string) (string, error) {
-	pin, err := pinUntrustedRoot(root)
-	if err != nil {
-		return "", err
-	}
-	defer pin.Close()
-	return resolvePinnedReadTarget(pin, root, path)
-}
-
-func resolveArchiveDirectory(root, path string) (string, error) {
-	pin, err := pinUntrustedRoot(root)
-	if err != nil {
-		return "", err
-	}
-	defer pin.Close()
-	return resolvePinnedArchiveDirectory(pin, root, path)
-}
-
 // userHomePath recognizes the container-visible /root namespace.  The
 // session workspace alias is handled before this function, so
 // /root/智能助手工作空间/<session> remains session-local.
@@ -603,14 +581,6 @@ func statResolvedEntry(root, path string, pins ...*PinnedRoot) (os.FileInfo, err
 		return nil, ErrUnsupported
 	}
 	return nil, fileErr
-}
-
-func displayPath(parent, name string) string {
-	parent = filepath.ToSlash(parent)
-	if parent == "" || parent == "." {
-		return name
-	}
-	return strings.TrimSuffix(parent, "/") + "/" + name
 }
 
 func displayEntryPath(root, path string, userHome bool) string {

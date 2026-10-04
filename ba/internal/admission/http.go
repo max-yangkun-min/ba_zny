@@ -53,9 +53,6 @@ const limitsEnvName = "BLADE_AGENT_HTTP_ADMISSION_LIMITS"
 // than on the behaviour it means to check.
 func OrdinaryTotal() int { return envLimits()[groupOrdinary].total }
 
-// OrdinaryUser reports the effective per-user cap for ordinary traffic.
-func OrdinaryUser() int { return envLimits()[groupOrdinary].perUser }
-
 const (
 	groupOrdinary = 0
 	groupControl  = 1

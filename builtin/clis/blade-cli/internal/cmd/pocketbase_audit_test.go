@@ -28,8 +28,6 @@ func ownerScoped(name string) pbclient.Collection {
 	}
 }
 
-func countBlocks(r auditReport) int { return r.blockCount() }
-
 func hasFinding(r auditReport, col, sev string) bool {
 	for _, f := range r.Findings {
 		if f.Collection == col && f.Severity == sev {

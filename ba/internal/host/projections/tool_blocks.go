@@ -231,12 +231,3 @@ func randomSuffix() string {
 	// across the two projection implementations.
 	return hex.EncodeToString(raw[:])[:8]
 }
-
-// SanitizeToolResultContent performs the same ordering as Python's builder:
-// UI metadata is removed first, then bridge metadata. Callers that also need
-// the side-channel values should call the extraction functions directly.
-func SanitizeToolResultContent(content string) string {
-	withoutUI, _ := ExtractToolUIPayload(content)
-	withoutBridge, _ := ExtractToolBridgePayload(withoutUI)
-	return withoutBridge
-}

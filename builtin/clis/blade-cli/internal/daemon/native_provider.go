@@ -104,9 +104,7 @@ func (s *codexNativeSession) CancelAndWait(ctx context.Context) error {
 
 func nativeProviderFor(runtimeID string) (nativeProvider, error) {
 	providerID := strings.TrimSpace(runtimeID)
-	if strings.HasPrefix(providerID, "rt_") {
-		providerID = strings.TrimPrefix(providerID, "rt_")
-	}
+	providerID = strings.TrimPrefix(providerID, "rt_")
 	if provider, ok := nativeProviders[providerID]; ok {
 		return provider, nil
 	}

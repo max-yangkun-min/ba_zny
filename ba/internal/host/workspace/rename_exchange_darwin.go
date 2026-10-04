@@ -22,6 +22,7 @@ func renameExchangeAt(oldDirFD int, oldName string, newDirFD int, newName string
 	if err != nil {
 		return err
 	}
+	//lint:ignore SA1019 Darwin atomic rename flags require renameatx_np; renameat cannot replace it.
 	_, _, errno := unix.Syscall6(
 		unix.SYS_RENAMEATX_NP,
 		uintptr(oldDirFD), uintptr(unsafe.Pointer(oldPtr)),

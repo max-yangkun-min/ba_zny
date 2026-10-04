@@ -313,11 +313,6 @@ func hasDirectNonFiniteArrayElement(raw []byte) bool {
 	return false
 }
 
-func rawIsArray(raw []byte) bool {
-	trimmed := bytes.TrimSpace(raw)
-	return len(trimmed) > 0 && trimmed[0] == '['
-}
-
 func bareNonFinite(raw []byte) bool {
 	switch strings.TrimSpace(string(raw)) {
 	case "NaN", "Infinity", "-Infinity":
@@ -595,12 +590,6 @@ func ReadRootHistory(historyRoot string) (History, error) {
 		func() ([]string, error) { return nil, os.ErrNotExist },
 		false,
 	)
-}
-
-func materializeExternalEntries(historyRoot string, entries []Entry) error {
-	return materializeExternalEntriesWithOpener(func(relative string) (*os.File, error) {
-		return openHistoryNoFollow(historyRoot, relative)
-	}, entries)
 }
 
 func materializeExternalEntriesWithOpener(open historyOpenFunc, entries []Entry) error {

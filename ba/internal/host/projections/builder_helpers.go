@@ -14,7 +14,6 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // ProjectionFromAssistantMessageOptions describes the persisted assistant
@@ -197,11 +196,6 @@ func NormalizePostChatFollowup(data map[string]any, assistantEntryID string) *Po
 		FeedbackEligible: feedbackEligible,
 		FeedbackScope:    "latest_result",
 	}
-}
-
-// ContextTurn is a compatibility spelling for adapters that prefer a noun.
-func ContextTurn(entry map[string]any, sequence int, fallbackTurnID func() string) *TurnProjection {
-	return BuildContextTurn(entry, sequence, fallbackTurnID)
 }
 
 // ProjectionFromAssistantMessage converts one persisted assistant message to
@@ -476,13 +470,6 @@ func resolveHistoryDisplayName(base func(string) string, name string) string {
 		return name
 	}
 	return base(name)
-}
-
-// AttachToolResultToProjection updates the matching call and upserts one
-// result block.  Repeated done/delta events replace the existing block rather
-// than producing duplicate UI rows.
-func AttachToolResultToProjection(projection *TurnProjection, toolCallID string, result any, durationMS *int, ranInParallel *bool, isError bool, startedAt *string) {
-	AttachToolResultToProjectionWithSource(projection, toolCallID, result, durationMS, ranInParallel, isError, nil, startedAt)
 }
 
 // AttachToolResultToProjectionWithSource is the history-aware form of
@@ -807,28 +794,6 @@ func EmitMarker(turnID string, sequence int, loopID string, blockType ContentBlo
 	return historyMarker(turnID, sequence, loopID, blockType, content, nil)
 }
 
-func SyncPatch(state *TurnState, sequence int) (PatchEnvelope, error) {
-	if state == nil {
-		return PatchEnvelope{}, ErrInvalidState
-	}
-	turn, err := state.Snapshot(sequence, StatusStreaming, time.Time{})
-	if err != nil {
-		return PatchEnvelope{}, err
-	}
-	return PatchEnvelope{Sequence: sequence, TurnID: state.TurnID, LoopID: state.LoopID, PatchType: "sync", Data: map[string]any{"turn": turn}}, nil
-}
-
-func FinalizeTurn(state *TurnState, sequence int, status TurnStatus, finishedAt time.Time) (*TurnProjection, error) {
-	if state == nil {
-		return nil, nil
-	}
-	turn, err := state.Finalize(sequence, status, finishedAt)
-	if err != nil {
-		return nil, err
-	}
-	return &turn, nil
-}
-
 // SourceLoopFor and MaybeEnrichAskUserResult remain pure extension points for
 // the child-pause slice.  They are harmless for ordinary root tool calls.
 func SourceLoopFor(loopID string, descriptions map[string]string) map[string]string {
@@ -1077,15 +1042,6 @@ func pythonJSONNumber(token string) string {
 	return formatPythonFloat(parsed)
 }
 
-func AskUserResultFromPausePayload(pauseToolData map[string]any, sourceLoop map[string]string) string {
-	arguments := mapValue(pauseToolData["arguments"])
-	payload := map[string]any{"questions": valueOr(arguments["questions"], []any{})}
-	if sourceLoop != nil {
-		payload["source_loop"] = map[string]any{"loop_name": sourceLoop["loop_name"], "description": sourceLoop["description"]}
-	}
-	return marshalJSONCompact(payload)
-}
-
 func optionalStringValue(value any) *string {
 	if value == nil {
 		return nil
@@ -1163,14 +1119,6 @@ func strictIntegerValue(value any) (int, bool) {
 	default:
 		return 0, false
 	}
-}
-
-func roundedNonNegativeInt(value any) int {
-	p := roundedNonNegativeIntPtr(value)
-	if p == nil {
-		return 0
-	}
-	return *p
 }
 
 func roundedNonNegativeIntPtr(value any) *int {
@@ -1367,24 +1315,4 @@ func cloneAny(value any) any {
 	default:
 		return value
 	}
-}
-
-func marshalJSONCompact(value any) string {
-	data, err := json.Marshal(value)
-	if err != nil {
-		return "null"
-	}
-	return string(data)
-}
-
-// Keep a tiny strict JSON helper for tests and future adapters.  It accepts
-// Python's separators while avoiding HTML escaping in tool payloads.
-func marshalJSONNoHTML(value any) []byte {
-	var out bytes.Buffer
-	encoder := json.NewEncoder(&out)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(value); err != nil {
-		return []byte("null")
-	}
-	return bytes.TrimSpace(out.Bytes())
 }

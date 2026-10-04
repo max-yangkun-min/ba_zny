@@ -71,21 +71,6 @@ func NewExportShareHandler(options ExportShareOptions) *ExportShareHandler {
 	return &ExportShareHandler{options: options}
 }
 
-func (h *ExportShareHandler) ExportHandler() http.Handler {
-	if h == nil || h.options.Auth == nil || h.options.Database == nil {
-		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			writeExportError(w, 500, "export auth is not configured")
-		})
-	}
-	return daemonAwareAfterAuth(
-		http.HandlerFunc(h.export),
-		h.options.Reader,
-		func(next http.Handler) http.Handler {
-			return auth.RequireReadableSessionWithQueryToken(h.options.Auth, h.options.Database, next)
-		},
-	)
-}
-
 func (h *ExportShareHandler) CreateShareHandler() http.Handler {
 	if h == nil || h.options.Auth == nil || h.options.Database == nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { writeExportError(w, 500, "share auth is not configured") })

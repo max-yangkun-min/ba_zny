@@ -208,14 +208,6 @@ func spawnSuccessor(cfg ClientConfig, exe string) (*exec.Cmd, error) {
 	return cmd, nil
 }
 
-// waitForSuccessor 等接班进程真的连上后端。
-//
-// 判据是它自己写进 pid 文件的连接状态——不是"进程还活着"：起来了但连不上后端
-// 的新版本，和没起来一样糟。
-func waitForSuccessor(cfg ClientConfig, pid int) error {
-	return waitForSuccessorWithTimeout(cfg, pid, handoverTimeout)
-}
-
 // waitForSuccessorWithTimeout 把时限提出来，测试不必等 45 秒。
 func waitForSuccessorWithTimeout(cfg ClientConfig, pid int, timeout time.Duration, exitSignals ...<-chan struct{}) error {
 	path := daemonPIDPath(cfg)

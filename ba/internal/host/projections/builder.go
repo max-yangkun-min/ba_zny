@@ -167,12 +167,6 @@ func NewProjectionBuilder(displayNameResolver func(string) string, sequenceProvi
 	})
 }
 
-// NewProjectionHistoryBuilder is the legacy constructor spelling retained for
-// adapters that were written against the prototype.
-func NewProjectionHistoryBuilder(displayNameResolver func(string) string, sequenceProvider func() int) *ProjectionBuilder {
-	return NewProjectionBuilder(displayNameResolver, sequenceProvider)
-}
-
 // NewBuilderWithDeltaFlushInterval is a convenient explicit-duration
 // constructor for adapters and tests.  Passing zero disables coalescing;
 // callers that want the default can pass STREAM_DELTA_FLUSH_INTERVAL or use
@@ -918,10 +912,6 @@ func upsertSubagentRun(runs []RunTiming, run RunTiming) []RunTiming {
 	return append(runs, run)
 }
 
-func (b *ProjectionBuilder) emitMarker(blockType ContentBlockType, loopID string, content any) TurnProjection {
-	return EmitMarker(b.nextTurnID(string(blockType)), b.nextSequence(), loopID, blockType, content)
-}
-
 func (b *ProjectionBuilder) modeChangeContent(from, to any) map[string]string {
 	content := make(map[string]string, 2)
 	if from != nil && asString(from) != "" {
@@ -1354,12 +1344,6 @@ func (b *ProjectionBuilder) dropIncompleteToolCalls(state *TurnState) {
 	state.Blocks = filtered
 }
 
-func (b *ProjectionBuilder) applyStreamTimingToLatest(loopID string, duration float64) {
-	if latest := b.LatestTurns[loopID]; latest != nil {
-		latest.FirstTokenDeliveryMS = &duration
-	}
-}
-
 func (b *ProjectionBuilder) nextSequence() int {
 	if b == nil || b.sequenceProvider == nil {
 		return 0
@@ -1478,13 +1462,6 @@ func BuildTurnsFromHistory(builder *ProjectionBuilder, store any, branchTip ...*
 		builder = NewBuilder(BuilderOptions{})
 	}
 	return builder.FromHistory(store, firstBranchTip(branchTip))
-}
-
-func BootstrapBuilderState(builder *ProjectionBuilder, store any, branchTip ...*string) error {
-	if builder == nil {
-		return ErrInvalidState
-	}
-	return builder.Bootstrap(store, firstBranchTip(branchTip))
 }
 
 // ProjectionHistoryStore is the preferred adapter contract.  The method is

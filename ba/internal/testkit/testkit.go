@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"sort"
-	"strings"
 	"unicode/utf8"
 )
 
@@ -83,10 +82,4 @@ func CompareFiles(expectedPath, actualPath string) error {
 		return err
 	}
 	return Compare(expected, actual)
-}
-
-// CanonicalString is useful to golden tests and diagnostics.
-func CanonicalString(data []byte) (string, error) {
-	normalized, err := Normalize(data)
-	return strings.TrimSpace(string(normalized)), err
 }

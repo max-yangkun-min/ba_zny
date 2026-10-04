@@ -199,7 +199,6 @@ func (c *Client) Complete(ctx context.Context, req Request, onDelta func(DeltaEv
 			timer := time.NewTimer(time.Second << attempt)
 			select {
 			case <-ctx.Done():
-				err = ctx.Err()
 			case <-timer.C:
 			}
 			timer.Stop()

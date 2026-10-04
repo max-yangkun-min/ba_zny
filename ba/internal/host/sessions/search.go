@@ -106,10 +106,6 @@ func MakeSearchSnippet(text, query string) string {
 	}
 	return out
 }
-func lowerRunes(in []rune) []rune {
-	return []rune(searchLower(string(in)))
-}
-
 func lowerRunesWithMap(in []rune) ([]rune, []int) {
 	lower := []rune(searchLower(string(in)))
 	mapping := make([]int, 0, len(in))

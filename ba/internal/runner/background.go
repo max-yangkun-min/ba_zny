@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
-	"golang.org/x/sys/unix"
 )
 
 var ErrBackgroundPending = errors.New("background notification needs retry")
@@ -90,15 +89,7 @@ func writeRootBytes(root *os.Root, name string, data []byte) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	folder, err := root.Open(".")
-	if err != nil {
-		return err
-	}
-	defer folder.Close()
-	if err := unix.Renameat(int(folder.Fd()), tmp, int(folder.Fd()), name); err != nil {
-		return err
-	}
-	return folder.Sync()
+	return renameBackgroundFile(root, tmp, name)
 }
 
 func RegisterBackgroundTask(workspace string, task BackgroundTask) error {

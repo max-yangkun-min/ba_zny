@@ -107,7 +107,6 @@ func (e *Engine) resumeChild(ctx context.Context, handle *runner.RunHandle, tool
 		return "", ToolResult{}, true, err
 	}
 	childEntries := make([]sessions.Entry, 0)
-	childTip := frozen.ParentTip
 	answeredCalls := map[string]bool{pause.ChildPauseToolCallID: true}
 	for _, entry := range history.Entries {
 		if entry.Kind != "ask_user_answer" || entry.LoopName != loopName || entry.LogSeq > pause.Sequence {
@@ -131,7 +130,6 @@ func (e *Engine) resumeChild(ctx context.Context, handle *runner.RunHandle, tool
 			continue
 		}
 		if entry.Kind == "message" && entry.ID != "" {
-			childTip = entry.ID
 			var message map[string]any
 			if json.Unmarshal(entry.Message, &message) == nil && message["role"] == "tool" {
 				if id, _ := message["tool_call_id"].(string); answeredCalls[id] {

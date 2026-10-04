@@ -417,13 +417,8 @@ func emptyWildcardSeparator(path string, pathParts []string, pathIndex, remainin
 }
 
 func splitPath(path string) []string {
-	trimmed := path
-	if strings.HasPrefix(trimmed, "/") {
-		trimmed = trimmed[1:]
-	}
-	if strings.HasSuffix(trimmed, "/") {
-		trimmed = trimmed[:len(trimmed)-1]
-	}
+	trimmed := strings.TrimPrefix(path, "/")
+	trimmed = strings.TrimSuffix(trimmed, "/")
 	if trimmed == "" {
 		return nil
 	}
@@ -527,10 +522,6 @@ func cloneURL(value *url.URL) *url.URL {
 	}
 	copy := *value
 	return &copy
-}
-
-func goHandler(r *http.Request) http.Handler {
-	return goHandlerIn(routes, r)
 }
 
 func goHandlerIn(table []route, r *http.Request) http.Handler {

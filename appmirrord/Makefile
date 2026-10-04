@@ -2,7 +2,7 @@ VERSION ?= dev
 COMMIT  := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 LDFLAGS := -s -w
 
-.PHONY: build build-all test fmt lint clean
+.PHONY: staticlint build build-all test fmt lint clean
 
 build:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o dist/blade-appmirrord .
@@ -31,3 +31,8 @@ lint:
 
 clean:
 	rm -rf dist/
+
+# Slow static analysis runs locally and in the weekly workflow, never in PR CI.
+staticlint:
+	staticcheck ./...
+	../scripts/check_go_deadcode.sh linux: darwin:

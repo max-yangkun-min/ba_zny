@@ -8,7 +8,7 @@ LDFLAGS := -s -w \
 	-X github.com/so2liu/blade-agent/cli/internal/daemon.Commit=$(COMMIT) \
 	-X github.com/so2liu/blade-agent/cli/internal/daemon.BuildTime=$(BUILT_AT)
 
-.PHONY: build build-all build-daemon print-ldflags test fmt lint clean
+.PHONY: staticlint build build-all build-daemon print-ldflags test fmt lint clean
 
 build:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o dist/blade .
@@ -46,3 +46,8 @@ lint:
 
 clean:
 	rm -rf dist/
+
+# Slow static analysis runs locally and in the weekly workflow, never in PR CI.
+staticlint:
+	staticcheck ./...
+	../../../scripts/check_go_deadcode.sh linux: darwin: windows:

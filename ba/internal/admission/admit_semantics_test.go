@@ -48,6 +48,7 @@ func TestAdmitLockedDecisionTable(t *testing.T) {
 	t.Run("same user twice shares one reservation", func(t *testing.T) {
 		budgets := New()
 		lease := newLease(budgets, groupOrdinary, "search")
+		//lint:ignore SA4000 Repeated admission has side effects and must remain idempotent.
 		if !admit(budgets, lease, "u1") || !admit(budgets, lease, "u1") {
 			t.Fatal("repeated admission of one user must both succeed")
 		}

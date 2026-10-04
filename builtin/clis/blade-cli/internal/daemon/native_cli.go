@@ -90,7 +90,7 @@ func (s *cliNativeSession) Chat(message, approvalPolicy string, writableRoots []
 	if s.provider.mode == "opencode" {
 		return s.chatOpenCode(message)
 	}
-	payload := map[string]any{}
+	var payload map[string]any
 	switch s.provider.mode {
 	case "claude":
 		payload = map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": []map[string]string{{"type": "text", "text": message}}}}

@@ -135,13 +135,6 @@ func (c *Client) ListCollections() ([]Collection, error) {
 	}
 }
 
-// CreateBackup asks the running instance to produce an online consistent backup.
-// Note (spike §b): the archive lands inside pb_data/backups on the instance; the
-// caller is responsible for copying it to a volume-external rollback area.
-func (c *Client) CreateBackup(name string) error {
-	return c.do(http.MethodPost, "/api/backups", map[string]string{"name": name}, nil)
-}
-
 // Health returns nil when the instance answers its health probe.
 func (c *Client) Health() error {
 	return c.do(http.MethodGet, "/api/health", nil, nil)

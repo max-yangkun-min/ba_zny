@@ -478,13 +478,6 @@ func (doc *metaDocument) dump(value map[string]any) string {
 	return out.String()
 }
 
-func dumpJSONObjectJSON(value map[string]any) string {
-	// Kept for callers/tests in this package that do not have a parsed
-	// document. Such maps have no source order, so sort keys deterministically.
-	doc := &metaDocument{value: value, order: make(map[uintptr][]string)}
-	return doc.dump(value)
-}
-
 func writePythonJSON(out *bytes.Buffer, value any, order map[uintptr][]string, seen map[visit]bool) error {
 	if value == nil {
 		out.WriteString("null")
@@ -888,14 +881,6 @@ func normalizeNonFiniteJSON(data []byte, markers nonFiniteMarkers) []byte {
 		i++
 	}
 	return out.Bytes()
-}
-
-func nonEmptyString(value any) (string, bool) {
-	s, ok := trimmedStringValue(value)
-	if !ok {
-		return "", false
-	}
-	return s.text, s.text != ""
 }
 
 type trimmedString struct {

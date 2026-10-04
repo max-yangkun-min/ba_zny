@@ -177,13 +177,6 @@ func (d *windowsStableDirectory) listSubagents() ([]string, error) {
 	return fileNames, nil
 }
 
-// readHistoryAt is the Windows counterpart of the Unix descriptor-relative
-// walk. Every directory handle remains open until parsing is complete, and
-// each path-based re-open is checked against the original handle identity.
-func readHistoryAt(workspace, sessionID string) (History, error) {
-	return readHistoryAtWithOptions(workspace, sessionID, true)
-}
-
 func readHistoryAtWithOptions(workspace, sessionID string, includeSubagents bool) (History, error) {
 	historyDir, err := openSessionHistoryDirectory(workspace, sessionID)
 	if errors.Is(err, errHistoryNotCreated) {
@@ -282,14 +275,6 @@ func openSessionHistoryRoot(workspace, sessionID string) (*os.Root, error) {
 		return nil, ErrPathChanged
 	}
 	return root, nil
-}
-
-func requireWindowsDirectory(root, relative string) error {
-	dir, err := openHistoryDirectory(root, relative)
-	if err != nil {
-		return err
-	}
-	return dir.Close()
 }
 
 func rejectWindowsSymlinkComponents(root, relative string) error {

@@ -432,10 +432,6 @@ type visit struct {
 	len int
 }
 
-func pythonizeValueDepth(v any, depth int) any {
-	return pythonizeValueSeen(v, depth, map[visit]bool{})
-}
-
 func pythonizeValueSeen(v any, depth int, seen map[visit]bool) any {
 	if depth > 1000 {
 		return json.RawMessage("!")

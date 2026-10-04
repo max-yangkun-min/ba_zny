@@ -112,50 +112,6 @@ func DownloadPath() string {
 	return "/api/daemon/download/" + runtime.GOOS + "-" + runtime.GOARCH
 }
 
-// ApplyUpgrade 下载、校验、替换二进制。**不负责重启**，由调用方决定什么时候重启。
-//
-// 返回替换后的二进制路径。
-func ApplyUpgrade(backend, downloadPath, expectedChecksum string) (string, error) {
-	exe := currentExecutable()
-	if exe == "" {
-		return "", fmt.Errorf("解析不出当前二进制路径")
-	}
-	if !pathWritable(exe) {
-		return "", fmt.Errorf("没有权限替换 %s，请用有权限的账号重新安装", exe)
-	}
-
-	base, err := httpBaseURL(backend)
-	if err != nil {
-		return "", err
-	}
-	staged := exe + partialSuffix
-	if err := downloadTo(base+downloadPath, staged); err != nil {
-		os.Remove(staged)
-		return "", err
-	}
-	defer os.Remove(staged) // 换成功之后这个名字已经不存在，Remove 是空操作
-
-	sum, err := fileChecksum(staged)
-	if err != nil {
-		return "", fmt.Errorf("校验新二进制失败：%w", err)
-	}
-	if expectedChecksum != "" && sum != expectedChecksum {
-		return "", fmt.Errorf(
-			"新二进制校验和不匹配（期望 %s，实到 %s），已放弃升级",
-			shortSum(expectedChecksum), shortSum(sum))
-	}
-	if sum == currentChecksum(exe) {
-		return "", fmt.Errorf("服务端提供的二进制和当前运行的是同一个，无需升级")
-	}
-	if err := os.Chmod(staged, 0o755); err != nil {
-		return "", fmt.Errorf("设置可执行权限失败：%w", err)
-	}
-	if err := swapBinary(staged, exe); err != nil {
-		return "", err
-	}
-	return exe, nil
-}
-
 func downloadTo(url, dest string) error {
 	client := &http.Client{Timeout: upgradeDownloadTimeout}
 	resp, err := client.Get(url)

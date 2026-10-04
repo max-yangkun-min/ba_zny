@@ -85,13 +85,6 @@ func ResolveSessionWorkspace(workspace string, session Session) (string, bool) {
 	return "", false
 }
 
-// ResolveSessionUserHome returns a local/mock host user-home. Production
-// callers must use ResolveSessionUserHomeWithResolver; this compatibility API
-// deliberately does not join an authentication id to the global files mount.
-func ResolveSessionUserHome(workspace string, session Session) (string, bool) {
-	return resolveSessionUserHomeWithProductionRoot(workspace, session, "")
-}
-
 func resolveSessionUserHomeWithProductionRoot(workspace string, session Session, productionRoot string) (string, bool) {
 	if session.UserID == nil || strings.TrimSpace(*session.UserID) == "" {
 		return "", false

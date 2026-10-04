@@ -16,6 +16,8 @@ import (
 // legacy string callbacks: a root symlink is only accepted through the
 // explicit OpenTrustedRoot API, where the session manager can pin it before
 // exposing the writable sandbox.
+var errPinnedRootChanged = errors.New("workspace root changed while pinning")
+
 func openPinnedRootPlatform(path string, followRootSymlink bool) (*PinnedRoot, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {

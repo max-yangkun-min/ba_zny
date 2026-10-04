@@ -1,12 +1,9 @@
 package workspace
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 )
-
-var errPinnedRootChanged = errors.New("workspace root changed while pinning")
 
 // PinnedRoot is a workspace root selected by a trusted session manager.
 //
@@ -39,16 +36,6 @@ func OpenTrustedRoot(path string) (*PinnedRoot, error) {
 func (r *PinnedRoot) Path() string {
 	if r == nil {
 		return ""
-	}
-	return r.path
-}
-
-func (r *PinnedRoot) sourcePath() string {
-	if r == nil {
-		return ""
-	}
-	if r.source != "" {
-		return r.source
 	}
 	return r.path
 }

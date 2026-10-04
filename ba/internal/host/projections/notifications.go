@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // backgroundTaskStatus follows the SDK/Python projection contract.
@@ -101,19 +100,6 @@ func optionalDetail(value *string) any {
 		return nil
 	}
 	return *value
-}
-
-// BuildTimestampedNotificationTurn is a convenience for event adapters that
-// use the event timestamp as started_at. It does not alter notification
-// semantics; callers can omit it when timestamp is not part of their wire
-// fixture.
-func BuildTimestampedNotificationTurn(sequence int, turnID, loopID, notificationType, status, title string, detail *string, metadata map[string]any, timestamp *time.Time) TurnProjection {
-	turn := BuildSystemNotificationTurn(sequence, turnID, loopID, notificationType, status, title, detail, metadata)
-	if timestamp != nil {
-		formatted := timestamp.Format("2006-01-02T15:04:05.000000-07:00")
-		turn.StartedAt = &formatted
-	}
-	return turn
 }
 
 // specialNotification contains the lifecycle notifications that are emitted

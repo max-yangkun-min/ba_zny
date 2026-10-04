@@ -246,10 +246,6 @@ func Run(ctx context.Context, cfg Config) error {
 	return server.runWithTCP(ctx, cfg.TCPListen, cfg.Token)
 }
 
-func (s *Server) run(ctx context.Context) error {
-	return s.runWithTCP(ctx, "", "")
-}
-
 func (s *Server) runWithTCP(ctx context.Context, address, token string) error {
 	defer s.shutdownRuntimes()
 
@@ -415,6 +411,7 @@ func (s *Server) dispatchRuntime(req request) response {
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			return response{OK: false, Error: err.Error(), Code: "bad_params"}
 		}
+		//lint:ignore SA4023 Non-Windows builds intentionally reject plugin publication.
 		if err := s.publishPlugin(params); err != nil {
 			return errorResponse(err)
 		}

@@ -20,6 +20,7 @@ func TestGlobalPoolIsBoundedAndControlHasReservedCapacity(t *testing.T) {
 	go func() {
 		defer close(done)
 		budgets.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			//lint:ignore SA4000 Repeated admission has side effects and verifies identity stability.
 			if !AdmitVerifiedUser(r.Context(), "a") || !AdmitVerifiedUser(r.Context(), "a") || AdmitVerifiedUser(r.Context(), "b") {
 				t.Error("request reservation was not idempotent or identity changed")
 			}

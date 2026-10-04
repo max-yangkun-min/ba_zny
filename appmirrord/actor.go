@@ -243,18 +243,17 @@ type launchWorkerDone struct {
 	generation uint64
 	// execPath 是 launchReq.exec 的原始值，只在成功路径上非空——见
 	// sessionState.rawExec 头注释，applyLaunchResult 把它存进那个字段。
-	execPath         string
-	resolvedExec     string
-	args             []string
-	cwd              string
-	width, height    int
-	cmd              *exec.Cmd
-	targetExited     <-chan error
-	xvncCmd          *exec.Cmd
-	xvncExited       <-chan struct{}
-	websockifyCmd    *exec.Cmd
-	websockifyExited <-chan struct{}
-	err              *apiError
+	execPath      string
+	resolvedExec  string
+	args          []string
+	cwd           string
+	width, height int
+	cmd           *exec.Cmd
+	targetExited  <-chan error
+	xvncCmd       *exec.Cmd
+	xvncExited    <-chan struct{}
+	websockifyCmd *exec.Cmd
+	err           *apiError
 	// ack 只在成功路径上非空——launchWorker 发完这条消息之后会等它被关闭
 	// 才让 shutdownGuard 停止监控（见 shutdownGuard 头注释、launchWorker
 	// 结尾处的等待）：从"消息进了 inbox"到"applyLaunchResult 真的把这次

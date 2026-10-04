@@ -470,12 +470,6 @@ type SnapshotHistoryProjector interface {
 }
 
 // ProjectorFunc adapts an ordinary function to HistoryProjector.
-type ProjectorFunc func(context.Context, []map[string]any, []map[string]any, string, bool) ([]projections.TurnProjection, error)
-
-func (f ProjectorFunc) ProjectHistory(ctx context.Context, entries, annotations []map[string]any, branchTip string, includeContext bool) ([]projections.TurnProjection, error) {
-	return f(ctx, entries, annotations, branchTip, includeContext)
-}
-
 // HistoryBuilder is the narrow portion of the projection builder needed by
 // this package.  A builder is stateful (sequence counters, synthetic IDs and
 // live reducer maps), so it must never be shared by concurrent history
@@ -745,12 +739,6 @@ func cloneAny(value any) any {
 // current_mode.
 type ModeResolver interface {
 	ResolveMode(context.Context, []map[string]any, string) (string, error)
-}
-
-type ModeResolverFunc func(context.Context, []map[string]any, string) (string, error)
-
-func (f ModeResolverFunc) ResolveMode(ctx context.Context, entries []map[string]any, branchTip string) (string, error) {
-	return f(ctx, entries, branchTip)
 }
 
 // HistoryHandler implements the three read endpoints from #2214. It does not
@@ -1472,17 +1460,6 @@ func parseTurnLimit(raw string) (int, error) {
 	return limit, nil
 }
 
-// pageBounds retains the small package-local helper's historical signature for
-// callers that already normalized an omitted cursor to "". HTTP handlers use
-// pageBoundsWithCursor below so an explicitly supplied empty value remains
-// distinguishable and invalid.
-func pageBounds(turns []projections.TurnProjection, before string, limit int) (int, int, error) {
-	if before == "" {
-		return pageBoundsWithCursor(turns, nil, limit)
-	}
-	return pageBoundsWithCursor(turns, &before, limit)
-}
-
 func pageBoundsWithCursor(turns []projections.TurnProjection, before *string, limit int) (int, int, error) {
 	end := len(turns)
 	if before != nil {
@@ -1910,17 +1887,6 @@ func formatHistoryRat(value *big.Rat) string {
 	point := len(digits) - scale
 	digits = strings.TrimRight(strings.TrimRight(digits[:point]+"."+digits[point:], "0"), ".")
 	return sign + digits
-}
-
-// numberOrZero remains a small compatibility helper for package-local tests
-// and callers that explicitly request an int64.  Handler serialization uses
-// parseHistoryNumber above and never truncates counters.
-func numberOrZero(value any) int64 {
-	number, ok := parseHistoryNumber(value)
-	if !ok || !number.rat.IsInt() || !number.rat.Num().IsInt64() {
-		return 0
-	}
-	return number.rat.Num().Int64()
 }
 
 func extractText(value any) string {

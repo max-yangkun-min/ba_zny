@@ -8,8 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 const BackgroundMaxConcurrent = 8
@@ -26,11 +24,7 @@ func BackgroundBudgetLock(root string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := unix.Flock(int(file.Fd()), unix.LOCK_EX); err != nil {
-		file.Close()
-		return nil, err
-	}
-	return func() { _ = unix.Flock(int(file.Fd()), unix.LOCK_UN); _ = file.Close() }, nil
+	return lockBackgroundBudgetFile(file)
 }
 
 func backgroundBudgetScope(root string) string {

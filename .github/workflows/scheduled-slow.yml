@@ -58,3 +58,29 @@ jobs:
         run: GOWORK=off go test ./internal/server -run '^$'
       - name: Process tests
         run: uv run --no-sync pytest -q -n 0 -m process --run-process --block-external-network --timeout=120 --durations=20
+
+  staticlint-go:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [ba, builtin/clis/blade-cli, browserd, appmirrord]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure private Go dependencies
+        uses: ./.github/actions/private-go
+        with:
+          ssh-private-key: ${{ secrets.BLADE_OAUTH_READ_SSH_KEY }}
+      - name: Install Go for static analysis tools
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: ${{ matrix.module }}/go.sum
+      - name: Install fixed static analysis tools
+        run: |
+          go install honnef.co/go/tools/cmd/staticcheck@v0.8.1
+          go install golang.org/x/tools/cmd/deadcode@v0.51.0
+      - name: Static analysis
+        working-directory: ${{ matrix.module }}
+        run: make staticlint

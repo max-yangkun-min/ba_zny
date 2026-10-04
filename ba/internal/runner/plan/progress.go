@@ -76,7 +76,7 @@ func Review(ctx context.Context, files Files, model Model, spec serverapi.RunSpe
 	if yaml.Unmarshal(content, &node) != nil {
 		return nil, nil
 	}
-	steps, ok := document["steps"].([]any)
+	_, ok := document["steps"].([]any)
 	if !ok {
 		return nil, nil
 	}
@@ -152,7 +152,7 @@ func Review(ctx context.Context, files Files, model Model, spec serverapi.RunSpe
 	if yaml.Unmarshal(content, &document) != nil || yaml.Unmarshal(content, &node) != nil {
 		return nil, err
 	}
-	steps, ok = document["steps"].([]any)
+	steps, ok := document["steps"].([]any)
 	if !ok {
 		return nil, nil
 	}

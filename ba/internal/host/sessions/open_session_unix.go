@@ -13,14 +13,6 @@ import (
 
 const directoryOpenFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
 
-// readHistoryAt walks the workspace/session/.blade/history hierarchy by file
-// descriptor. No component is resolved through a path after the walk starts,
-// so a session-directory replacement cannot redirect a read outside the
-// configured workspace.
-func readHistoryAt(workspace, sessionID string) (History, error) {
-	return readHistoryAtWithOptions(workspace, sessionID, true)
-}
-
 func readHistoryAtWithOptions(workspace, sessionID string, includeSubagents bool) (History, error) {
 	historyFD, err := openSessionHistoryDirectory(workspace, sessionID)
 	if errors.Is(err, errHistoryNotCreated) {

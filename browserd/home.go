@@ -20,11 +20,6 @@ func homeURL() string {
 	return "http://127.0.0.1:" + port + "/home"
 }
 
-// isHomeURL 判断某地址是否是导航主页（前端据此把地址栏显示为空）。
-func isHomeURL(u string) bool {
-	return strings.HasSuffix(u, "/home") && strings.Contains(u, "127.0.0.1")
-}
-
 func Home(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write([]byte(homeHTML))

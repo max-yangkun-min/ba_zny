@@ -97,22 +97,6 @@ func NewSessionHandler(database *sql.DB, authClient *auth.Client, workspace ...s
 	return h
 }
 
-// NewSessionHandlerWithReader is useful to embedders that already selected a
-// SQLite/PG reader (and to tests that use a fake database driver).
-func NewSessionHandlerWithReader(reader *sessions.Reader, authClient *auth.Client, workspace ...string) *SessionHandler {
-	root := ""
-	if len(workspace) > 0 {
-		root = strings.TrimSpace(workspace[0])
-	}
-	h := &SessionHandler{reader: reader, authClient: authClient, workspace: root}
-	if reader != nil {
-		h.projectWorkspaceResolver = reader.ProjectWorkspace
-		h.bizRoleWhitelistResolver = reader.BizRoleWhitelist
-		h.solutionMetadataResolver = h.defaultSolutionMetadataResolver
-	}
-	return h
-}
-
 // defaultSolutionMetadataResolver reads the shipped builtin manifests when the
 // Go process is constructed without an explicit registry adapter.  Cut-over
 // wiring may replace this with a live registry callback; keeping a filesystem
@@ -753,11 +737,6 @@ func (h *SessionHandler) readPreviewURL(sessionID string) any {
 		}
 	}
 	return nil
-}
-
-func (h *SessionHandler) readSolutionManifest(ctx context.Context, sessionID string, session sessions.Session, viewerID string) any {
-	value, _ := h.readSolutionManifestWithError(ctx, sessionID, session, viewerID)
-	return value
 }
 
 func (h *SessionHandler) readSolutionManifestWithError(ctx context.Context, sessionID string, session sessions.Session, viewerID string) (any, error) {
