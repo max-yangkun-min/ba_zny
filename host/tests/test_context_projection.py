@@ -10,7 +10,11 @@ from typing import Any
 import pytest
 
 from tests._helpers.history import bind_offline_history
-from tests._helpers.replay import make_context_engine, run_go_context_turn
+from tests._helpers.replay import (
+    go_replay_baseline_binary as go_replay_baseline_binary,
+    make_context_engine,
+    run_go_context_turn,
+)
 
 from blade_agent.core.runtime.types import ToolSpec
 from blade_agent.host.llm.compat import DEFAULT_COMPAT

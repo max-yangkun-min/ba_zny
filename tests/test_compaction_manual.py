@@ -14,7 +14,11 @@ from blade_agent.host.sessions import SessionManager
 from blade_agent.server import runner_dispatch
 from blade_agent.server.routes import sessions as session_routes
 from tests._helpers.history import bind_offline_history
-from tests._helpers.replay import make_context_engine, run_go_context_turn
+from tests._helpers.replay import (
+    go_replay_baseline_binary as go_replay_baseline_binary,
+    make_context_engine,
+    run_go_context_turn,
+)
 
 
 def _manual_engine(tmp_path):
