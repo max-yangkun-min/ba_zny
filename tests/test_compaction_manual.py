@@ -9,7 +9,7 @@ import pytest
 from fastapi import HTTPException
 
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
-from blade_agent.host.runner_port import RunState, RunTicket
+from blade_agent.host.runner_port import RunState, RunTicket, RunBusyError
 from blade_agent.host.sessions import SessionManager
 from blade_agent.server import runner_dispatch
 from blade_agent.server.routes import sessions as session_routes
@@ -138,6 +138,21 @@ async def test_run_manual_compaction_returns_409_when_chat_is_running(tmp_path, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("wait", [False, True], ids=["socket", "rest"])
+async def test_manual_compaction_busy_submit_keeps_conflict_response(tmp_path, monkeypatch, wait):
+    engine, port = _manual_engine(tmp_path)
+    port.submit.side_effect = RunBusyError(RunTicket("s1", "compaction-race"))
+    monkeypatch.setattr(session_routes, "get_engine", lambda: engine)
+    with pytest.raises(HTTPException if wait else ManualCompactionConflictError) as rejected:
+        if wait:
+            await session_routes.compact_session("s1", user_id="user-1")
+        else:
+            await engine.run_manual_compaction("s1", wait=False)
+    assert rejected.value.status_code == 409
+    port.observe_compaction.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_run_manual_compaction_returns_409_during_checkpoint_restore(tmp_path):
     engine, port = _manual_engine(tmp_path)
     port.state.return_value = RunState("s1", "previous-chat", "completed", busy=True)
@@ -195,9 +210,10 @@ async def test_chat_rejects_new_run_while_manual_compaction_is_active(tmp_path, 
     redis = SimpleNamespace(eval=AsyncMock())
     engine.set_runner(RunnerAdapter(engine, redis, client, SimpleNamespace()))
     try:
-        with pytest.raises(HTTPException) as rejected:
+        with pytest.raises(RunBusyError) as rejected:
             await engine._chat("s1", "new request")
         assert rejected.value.status_code == 409
+        assert str(rejected.value) == "会话正在执行其他操作，请稍后重试"
         assert len(requests) == 1
         redis.eval.assert_not_awaited()
     finally:

@@ -239,3 +239,26 @@ async def test_notification_waits_durably_when_a_second_run_wins_admission(queue
     claim = await queue.dispatch_next("s")
     assert claim.id == pending.id
     starter.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_adapter_precheck_busy_does_not_reject_an_uncertain_earlier_delivery(queue):
+    from blade_agent.server.runner_adapter import RunnerAdapter
+    from blade_agent.host.runner_port import RunnerRequest
+
+    item = (await queue.enqueue("s", "original", dispatch=False)).items[0]
+    claim = queue.store.claim_next("s")
+    await queue.recover_claim(claim, RunDeliveryError(RunTicket("s", claim.execution_id), OSError("reply lost")))
+    uncertain = queue.store.item("s", item.id)
+    retry = queue.store.retry_failed_attempt(uncertain)
+    adapter = RunnerAdapter(object(), object(), SimpleNamespace(request=AsyncMock(return_value={
+        "status": "running", "run_id": claim.execution_id, "busy": True,
+    })), object())
+    with pytest.raises(RuntimeError) as busy:
+        await adapter.submit(RunnerRequest("s", "u", {"message": "original"}, run_id=claim.execution_id))
+    await queue.recover_claim(retry, busy.value)
+    assert queue.store.item("s", item.id).status == "claimed"
+    assert not queue.store.snapshot("s").paused
+    await queue.finish_claim("s", item.id)
+    assert queue.store.item("s", item.id).status == "consumed"
+    assert queue.store.claim_next("s") is None

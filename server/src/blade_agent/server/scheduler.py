@@ -8,7 +8,6 @@ from datetime import datetime, timezone
 from typing import Any
 
 from blade_agent.host import Engine
-from blade_agent.host.tool_approval import AutoApproveToolApproval
 
 from .runner_business import new_ticket, settle_owned_run
 from .scheduled_tasks import (
@@ -150,9 +149,6 @@ class SchedulerService:
             result = await self._engine.chat(
                 run.session_id, task.prompt, start_reason="background",
                 event_handler=None, run_owner=owner, run_id=ticket.run_id,
-                tool_approval_override=(
-                    AutoApproveToolApproval() if task.skip_confirmations else None
-                ),
             )
             error = _chat_result_error(result) if result.status != "completed" else None
             status = "completed" if error is None else "failed"

@@ -14,8 +14,6 @@ from ._async_io import run_async_cancellation_safe
 from .runner_port import RunResult, UNSET
 
 if TYPE_CHECKING:
-    from blade_agent.core.protocols.tool_host import ToolApproval
-
     from .knowledge_base import KnowledgeBaseSelection
 
     from .engine import Engine
@@ -41,7 +39,6 @@ class ChatService:
         event_handler: EventHandler | None = None,
         askuser_answer: dict[str, Any] | None = None,
         registry_token: str | None = None,
-        tool_approval_override: "ToolApproval | None" = None,
         headless: bool = False,
         output_schema: dict[str, Any] | None = None,
         submit_result_validator: Any | None = None,
@@ -71,7 +68,6 @@ class ChatService:
             event_handler=event_handler,
             askuser_answer=askuser_answer,
             registry_token=registry_token,
-            tool_approval_override=tool_approval_override,
             headless=headless,
             output_schema=output_schema,
             submit_result_validator=submit_result_validator,

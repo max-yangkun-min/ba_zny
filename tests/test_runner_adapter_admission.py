@@ -3,9 +3,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from fastapi import HTTPException
 
-from blade_agent.host.runner_port import RunnerRequest
+from blade_agent.host.runner_port import RunnerRequest, RunBusyError, RunTicket
 from blade_agent.server.runner_adapter import RunnerAdapter
 from blade_agent.server import runner_adapter
 
@@ -23,9 +22,11 @@ async def test_known_busy_rejects_before_owner_registration_and_delivery(monkeyp
     monkeypatch.setattr("blade_agent.server.runner_lifecycle.submit_waited_run", waited)
     client = SimpleNamespace(request=AsyncMock(return_value=state))
     adapter = RunnerAdapter(object(), object(), client, object())
-    with pytest.raises(HTTPException) as caught:
+    with pytest.raises(RunBusyError) as caught:
         await adapter.submit(RunnerRequest("s", "u", {"message": "work"}), owner=owner)
     assert caught.value.status_code == 409
+    assert caught.value.ticket == RunTicket("s", "")
+    assert str(caught.value) == "会话正在执行其他操作，请稍后重试"
     direct.assert_not_called()
     waited.assert_not_called()
     client.request.assert_awaited_once_with("state", {"session_id": "s", "include_pending": True})

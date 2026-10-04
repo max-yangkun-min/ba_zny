@@ -6,6 +6,7 @@ import json
 import logging
 from typing import Any
 
+from blade_agent.host.runner_port import RunBusyError, RunRejectedError, is_busy_rejection
 from blade_agent.host.agent_board.models import AgentBoardTask
 
 from ..deps import (
@@ -194,8 +195,8 @@ async def notify_origin_session(
 
     try:
         await engine.chat(target_sid, message, start_reason="background")
-    except RuntimeError as exc:
-        if "already running" in str(exc):
+    except (RunBusyError, RunRejectedError) as exc:
+        if is_busy_rejection(exc):
             await append_pending_user_message(target_sid, message)
         else:
             logger.exception("notify origin session %s failed", target_sid)

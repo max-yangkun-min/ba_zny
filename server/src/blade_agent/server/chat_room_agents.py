@@ -24,6 +24,7 @@ import logging
 from typing import Any
 
 from blade_agent.core.events import Event
+from blade_agent.host.runner_port import RunBusyError, RunRejectedError, is_busy_rejection
 from blade_agent.host._engine_helpers import extract_message_text
 from blade_agent.host.chat_rooms import (
     DEFAULT_AGENT_TURN_LIMIT,
@@ -409,8 +410,8 @@ async def _engage(
             session_id, text, event_handler=RoomStartObserver(),
             room_note=note, start_reason="background"
         )
-    except RuntimeError as exc:
-        if "already running" in str(exc):
+    except (RunBusyError, RunRejectedError) as exc:
+        if is_busy_rejection(exc):
             await append_pending_user_message(session_id, text)
             return
         raise

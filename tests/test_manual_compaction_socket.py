@@ -101,6 +101,19 @@ async def test_public_manual_compaction_keeps_disabled_and_busy_replies(manual_s
     manual_socket.redis.eval.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_public_manual_compaction_pending_race_keeps_409(manual_socket):
+    def state_response(request):
+        pending = json.loads(request.content).get("include_pending", False)
+        return httpx.Response(200, json={"status": "completed", "busy": pending})
+
+    await manual_socket.client._client.aclose()
+    manual_socket.client._client = httpx.AsyncClient(transport=httpx.MockTransport(state_response))
+    reply = await manual_socket.handle("socket", {"session_id": "s1"})
+    assert reply["status"] == "error" and reply["code"] == 409
+    manual_socket.redis.eval.assert_not_awaited()
+
+
 @pytest.mark.process
 @pytest.mark.asyncio
 @pytest.mark.parametrize("unavailable", [False, True])

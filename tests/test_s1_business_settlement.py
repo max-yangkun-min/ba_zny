@@ -117,7 +117,6 @@ async def test_scheduler_explicit_owner_atomic_outcomes(business_db, tmp_path, o
         ticket = RunTicket(sid, kwargs["run_id"])
         assert kwargs["run_owner"] == f"scheduler:{run.id}"
         assert kwargs["event_handler"] is None
-        assert kwargs["tool_approval_override"] is not None
         if outcome == "submit_failed":
             raise RuntimeError("pre-registration preparation failed")
         waiter(engine, ticket, kwargs["run_owner"])

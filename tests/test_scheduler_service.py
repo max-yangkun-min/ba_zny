@@ -14,7 +14,7 @@ import sqlalchemy as sa
 
 from blade_agent.host.runner_port import RunTicket
 from blade_agent.server.scheduled_tasks import ScheduledTaskStore
-from blade_agent.server.scheduler import AutoApproveToolApproval, SchedulerService
+from blade_agent.server.scheduler import SchedulerService
 
 
 class FakeEngine:
@@ -126,7 +126,6 @@ async def test_scheduler_triggers_session_chat_and_completes_run(
     assert engine.chats[0]["message"] == "run report"
     assert engine.chats[0]["event_handler"] is None
     assert engine.chats[0]["start_reason"] == "background"
-    assert isinstance(engine.chats[0]["tool_approval_override"], AutoApproveToolApproval)
     assert engine.create_thread_ids[0] != threading.get_ident()
 
 

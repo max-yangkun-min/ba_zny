@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from blade_agent.core.protocols.tool_host import ToolApproval
 from blade_agent.core.runtime.types import LLMRequestConfig
 from blade_agent.host.knowledge_base import KnowledgeBaseSelection
 from blade_agent.host.topic_assets import TopicAssetSelection
@@ -23,7 +22,6 @@ class ChatRequest:
     reasoning_level_override: str | None = None
     branch_tip: str | None = None
     registry_token: str | None = None
-    tool_approval_override: ToolApproval | None = None
     headless: bool = False
     output_schema: dict[str, Any] | None = None
     submit_result_validator: Any | None = None

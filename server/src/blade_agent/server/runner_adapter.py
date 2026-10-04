@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 
 from blade_agent.host._engine_helpers import extract_message_text
-from blade_agent.host.runner_port import RunnerRequest, RunResult, RunState, RunTicket, RunDeliveryRejected, UNSET
+from blade_agent.host.runner_port import RunnerRequest, RunResult, RunState, RunTicket, RunDeliveryRejected, RunBusyError, UNSET
 
 from .runner_client import RunnerInternalClient
 from .runner_dispatch import ChatInput, observe_compaction_end, observe_run_end, observe_run_start, stop_run, submit_run, wait_run_end, _ADD_COMMAND
@@ -38,8 +38,7 @@ class RunnerAdapter:
         # or delivering work. The runner still owns the final lock admission.
         state = await self.state(request.session_id, branch_tip=data.branch_tip, include_pending=True)
         if state.running or state.busy or state.maintenance_run_id:
-            from fastapi import HTTPException
-            raise HTTPException(409, "会话正在执行其他操作，请稍后重试")
+            raise RunBusyError(RunTicket(request.session_id, request.run_id or ""))
         if state.pending_child_question is not None and data.start_reason != "ask-user-resume":
             answer_source = data.display_message if data.display_message is not None else data.message
             answer_text = extract_message_text(answer_source).strip() if answer_source is not None else ""

@@ -21,7 +21,7 @@ class ForkResumeMixin:
         input_command_id: str | None = None,
         display_message: Any | None = None, client_request_id: str | None = None,
         askuser_answer: dict[str, Any] | None = None, registry_token: str | None = None,
-        tool_approval_override: Any = None, headless: bool = False,
+        headless: bool = False,
         output_schema: dict[str, Any] | None = None, submit_result_validator: Any = None,
         compaction_ratio: float | None = None, start_reason: str = "user",
         app_runtime_note: str | None = None, room_note: str | None = None,

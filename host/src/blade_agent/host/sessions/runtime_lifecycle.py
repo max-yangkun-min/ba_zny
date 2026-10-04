@@ -51,7 +51,7 @@ class RuntimeLifecycle:
             return False
         if self._after_restore is not None:
             # The CAS has won this generation. A stale restore must never
-            # invalidate a native turn already running in a newer epoch.
+            # invalidate an active native turn in a newer epoch.
             await self._after_restore(binding)
         await self._fence(restored, "open")
         return True

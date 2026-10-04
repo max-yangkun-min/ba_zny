@@ -319,7 +319,6 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
         "model_override": input.model_override,
         "thinking_override": effective_thinking,
         "reasoning_level_override": input.reasoning_level_override,
-        "tool_approval_override": None,
         "output_schema": input.output_schema,
         "submit_result_validator": runner_validators.load(engine, lookup.session_id) if headless else None,
         "compaction_ratio": resolve_compaction_ratio(

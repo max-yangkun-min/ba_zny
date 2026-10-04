@@ -26,6 +26,19 @@ class RunRejectedError(RuntimeError):
         self.ticket = ticket
 
 
+class RunBusyError(RuntimeError):
+    """Precheck found the session busy; no durable rejection receipt exists."""
+    status_code = 409
+
+    def __init__(self, ticket: RunTicket) -> None:
+        super().__init__("会话正在执行其他操作，请稍后重试")
+        self.ticket = ticket
+
+
+def is_busy_rejection(exc: BaseException) -> bool:
+    return isinstance(exc, RunBusyError) or (isinstance(exc, RunRejectedError) and exc.reason == "busy")
+
+
 class RunAcceptedError(RuntimeError):
     """Failure after an independently owned run may have been accepted."""
     def __init__(self, ticket: RunTicket, cause: BaseException) -> None:
