@@ -92,20 +92,6 @@ def _stopped_past_retention(container, now: float) -> bool:
     return now - stopped_at.timestamp() >= _STOPPED_PERSISTENT_RETENTION_SEC
 
 
-async def _call_on_reap(
-    on_reap: Callable[[str], int | None | Awaitable[int | None]] | None,
-    session_id: str,
-) -> None:
-    if on_reap is None or not session_id or session_id == "?":
-        return
-    try:
-        result = on_reap(session_id)
-        if hasattr(result, "__await__"):
-            await result
-    except Exception:
-        logger.warning("orphan 回收后释放 session 资源失败: session=%s", session_id, exc_info=True)
-
-
 async def reap_orphans(
     *,
     timeout_sec: int = 1800,

@@ -6,25 +6,12 @@ import platform
 import shutil
 import subprocess
 import tempfile
-import uuid
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from ._docker_persistent import _sanitize_container_name_part
 
 DAEMON_HOST_TMP_DIRNAME = "blade-agent-daemon"
-
-
-def build_container_name(session_id: str, sandbox_type: str) -> str:
-    """生成 docker ps 一眼能定位的容器名：blade-{session}-{type}-{short}。"""
-    short = uuid.uuid4().hex[:6]
-    sanitized_session = _sanitize_container_name_part(session_id, "anon")
-    sanitized_type = _sanitize_container_name_part(sandbox_type, "default")
-    name = f"blade-{sanitized_session}-{sanitized_type}-{short}"
-    if not name[:1].isalnum():
-        name = f"b-{name}"
-    return name[:253]
 
 
 def normalize_port_bindings(

@@ -615,30 +615,10 @@ def _ensure_unique_override(settings: RuntimeModelSettings, model: str) -> None:
         raise HTTPException(status_code=409, detail=f"模型“{model}”已经有配置")
 
 
-def _require_model_service(settings: RuntimeModelSettings) -> None:
-    if not settings.service_config.base_url.strip():
-        raise HTTPException(status_code=422, detail="请先保存模型服务连接")
-
-
 def _saved_key_for_base_url(config: EngineConfig, base_url: str) -> str:
     current_url = config.base_url.strip().rstrip("/")
     submitted_url = base_url.strip().rstrip("/")
     return config.api_key if current_url == submitted_url else ""
-
-
-def _model_config_from_body(
-    body: ModelConfigInput,
-    *,
-    base: EngineConfig,
-) -> EngineConfig:
-    return merge_model_config(
-        base,
-        {
-            "model": body.model.id,
-            "context_window": body.model.context_window,
-            "supports_vision": body.model.supports_vision,
-        },
-    )
 
 
 def _model_override_from_body(

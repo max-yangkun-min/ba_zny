@@ -124,10 +124,6 @@ def _parse_semver_tag(tag: str | None) -> tuple[int, int, int] | None:
     return tuple(int(part) for part in match.groups())
 
 
-def _version_to_string(version: tuple[int, int, int]) -> str:
-    return f"v{version[0]}.{version[1]}.{version[2]}"
-
-
 def resolve_newest_local_sandbox_image(
     client: Any,
     configured_image: str,

@@ -7,7 +7,6 @@ normalized or truncated — recall sources must quote the user's own words.
 
 from __future__ import annotations
 
-from typing import Any
 
 from blade_agent.host.prompting.types import MessageContent
 
@@ -36,10 +35,3 @@ def user_query(message: MessageContent | None) -> str | None:
             texts.append(text)
     joined = "\n".join(texts).strip()
     return joined or None
-
-
-def message_text(message: Any | None) -> str | None:
-    """Best-effort text for callers holding an opaque message object."""
-    if isinstance(message, (str, list)) or message is None:
-        return user_query(message)
-    return None

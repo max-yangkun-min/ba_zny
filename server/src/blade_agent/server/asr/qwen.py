@@ -53,10 +53,6 @@ class QwenAsrConfig:
             raise ValueError(f"不支持的 Qwen 提交方式: {self.api_mode!r}")
 
 
-class AsrBufferOverflow(RuntimeError):
-    """Raised when one recording exceeds the in-memory safety limit."""
-
-
 def _pcm16_mono_16k_to_wav(pcm: bytes) -> bytes:
     """Wrap the frontend's PCM16/16kHz/mono bytes in a WAV container."""
 

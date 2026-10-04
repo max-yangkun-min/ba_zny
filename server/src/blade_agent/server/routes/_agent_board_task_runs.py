@@ -864,27 +864,6 @@ async def _reconcile_terminal_session(
     return True
 
 
-def _settle_session_status(
-    task: AgentBoardTask,
-    state: AgentBoardTaskRunState,
-) -> None:
-    if not task.session_id:
-        return
-    engine = get_engine()
-    session = engine.session_manager.index.get(task.session_id)
-    if session is None:
-        return
-    session_status = {
-        AgentBoardTaskRunState.SUCCEEDED: SessionStatus.COMPLETED,
-        AgentBoardTaskRunState.FAILED: SessionStatus.FAILED,
-        AgentBoardTaskRunState.STOPPED: SessionStatus.INTERRUPTED,
-    }[state]
-    engine.session_manager.index.update_status(
-        task.session_id,
-        session_status,
-    )
-
-
 async def _waiter_ticket(run: AgentBoardTaskRun) -> RunTicket | None:
     import sqlalchemy as sa
 

@@ -124,23 +124,6 @@ def _pick_target_total_tokens(context_window: int, best_total_tokens: int) -> in
     return target
 
 
-def _estimate_usage_overhead(attempts: list[dict[str, object]]) -> int:
-    deltas: list[int] = []
-    for attempt in attempts:
-        if not bool(attempt.get("ok")):
-            continue
-        probe_units = _safe_int(attempt.get("probe_units"))
-        actual_total = _safe_int(attempt.get("actual_total_tokens"))
-        if probe_units is None or actual_total is None:
-            continue
-        delta = actual_total - probe_units
-        if delta > 0:
-            deltas.append(delta)
-    if not deltas:
-        return 0
-    return max(deltas)
-
-
 def _format_latency(milliseconds: int) -> str:
     if milliseconds < 1_000:
         return f"{milliseconds} ms"

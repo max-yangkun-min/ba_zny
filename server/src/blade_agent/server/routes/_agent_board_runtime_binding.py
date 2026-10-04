@@ -163,36 +163,6 @@ async def scope_daemon_session(runtime: ProjectRuntime, session_id: str) -> Proj
     return scoped
 
 
-async def bind_session_runtime(
-    session_id: str,
-    runtime: ProjectRuntime,
-) -> None:
-    workspace_path: str | None = None
-    if is_daemon_backed(runtime.runtime_type) and runtime.daemon_id:
-        response = await get_daemon_registry().send_request(
-            runtime.daemon_id,
-            "init_session",
-            {"session_id": session_id},
-            timeout=10,
-        )
-        if not response.get("ok"):
-            raise HTTPException(
-                502, str(response.get("error") or "daemon 初始化会话失败")
-            )
-        result = response.get("result")
-        if not isinstance(result, dict) or not result.get("workspace_path"):
-            raise HTTPException(502, "daemon 未返回会话工作目录")
-        workspace_path = str(result["workspace_path"])
-        get_engine().session_manager.index.update_workspace_path(
-            session_id, workspace_path
-        )
-    bind_session_runtime_record(
-        session_id,
-        runtime,
-        blade_home=workspace_path,
-    )
-
-
 def bind_session_runtime_record(
     session_id: str,
     runtime: ProjectRuntime,

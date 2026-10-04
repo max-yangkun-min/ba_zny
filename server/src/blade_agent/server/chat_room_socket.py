@@ -46,10 +46,6 @@ _local_subscriptions = LocalRoomSubscriptions()
 _fanout = RoomFanout()
 
 
-def local_subscriptions() -> LocalRoomSubscriptions:
-    return _local_subscriptions
-
-
 def chat_room_socket_room(room_id: str) -> str:
     return f"chat-room:{room_id}"
 

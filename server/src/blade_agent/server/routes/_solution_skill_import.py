@@ -5,105 +5,15 @@ Extracted from ``solution_name.py`` to stay under the 1500-line limit.
 
 from __future__ import annotations
 
-import json
 import logging
-import re
 import shutil
 from pathlib import Path
 from typing import Any
 
 from packaging.version import Version
 
-import yaml
-
-
-
 
 log = logging.getLogger(__name__)
-
-
-def _serialize_frontmatter(frontmatter: dict[str, Any]) -> str:
-    """把 dict 序列化成 YAML frontmatter 文本块（含 --- 包裹）。"""
-    if not frontmatter:
-        return ""
-    lines = ["---"]
-    for key, value in frontmatter.items():
-        if isinstance(value, list):
-            # 列表项可能是 str / dict；逐项 dump
-            if not value:
-                lines.append(f"{key}: []")
-                continue
-            lines.append(f"{key}:")
-            for item in value:
-                if isinstance(item, str):
-                    # 含特殊字符的串加引号
-                    if any(c in item for c in ":#&*!|>'\"%@`"):
-                        lines.append(f"  - {json.dumps(item, ensure_ascii=False)}")
-                    else:
-                        lines.append(f"  - {item}")
-                else:
-                    dumped = yaml.safe_dump(
-                        item, allow_unicode=True, default_flow_style=False
-                    ).rstrip()
-                    # 缩进每行（yaml dump 出来是多行）
-                    for ln in dumped.split("\n"):
-                        lines.append(f"  {ln}" if ln else "")
-        elif isinstance(value, dict):
-            dumped = yaml.safe_dump(
-                value, allow_unicode=True, default_flow_style=False
-            ).rstrip()
-            # 多行嵌套 dict 整体缩进
-            for i, ln in enumerate(dumped.split("\n")):
-                if i == 0:
-                    lines.append(f"{key}: {ln}")
-                else:
-                    lines.append(f"  {ln}")
-        elif isinstance(value, str):
-            # 长字符串 / 含特殊字符的用 block scalar
-            if "\n" in value or any(c in value for c in ":#&*!|>'\"%@`{}[],"):
-                # block scalar
-                lines.append(f"{key}: >-")
-                for ln in value.split("\n"):
-                    lines.append(f"  {ln}")
-            else:
-                lines.append(f"{key}: {value}")
-        elif isinstance(value, bool):
-            lines.append(f"{key}: {'true' if value else 'false'}")
-        elif value is None:
-            lines.append(f"{key}: null")
-        else:
-            lines.append(f"{key}: {value}")
-    lines.append("---")
-    return "\n".join(lines)
-
-
-def _rewrite_skill_md_links(body: str, link_remap: dict[str, str]) -> tuple[str, list[str]]:
-    """把 SKILL.md body 里的 markdown 链接 `[text](path)` 按 link_remap 重写路径。
-
-    返回 (new_body, rewritten_links)。rewritten_links 是被改写的 [old → new] 列表。
-    """
-    if not link_remap:
-        return body, []
-    rewritten: list[str] = []
-    # 匹配 [text](path) ，path 不含 ) 字符；不匹配 ![alt](path) 也无所谓（也改）
-    link_re = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
-
-    def repl(m: re.Match[str]) -> str:
-        text, path = m.group(1), m.group(2)
-        # 只重写相对路径（不含 scheme://）
-        if "://" in path or path.startswith("#"):
-            return m.group(0)
-        # 去掉锚点
-        path_no_anchor = path.split("#", 1)[0]
-        for old, new in link_remap.items():
-            if path_no_anchor == old or path_no_anchor.endswith("/" + old):
-                new_path = path.replace(path_no_anchor, new)
-                rewritten.append(f"{path} → {new_path}")
-                return f"[{text}]({new_path})"
-        return m.group(0)
-
-    new_body = link_re.sub(repl, body)
-    return new_body, rewritten
 
 
 def _register_bladehub_skill(
@@ -165,24 +75,3 @@ def _register_bladehub_skill(
 
 
 _normalize_imported_skill = _register_bladehub_skill
-
-
-def _write_resource_readme(resource_dir: Path) -> None:
-    """为 resource/ 写一个简单的 README.md 索引，列出所有 JSON 文件。"""
-    if not resource_dir.is_dir():
-        return
-    files = sorted(f for f in resource_dir.glob("*.json") if f.is_file())
-    if not files:
-        return
-    lines = [
-        "# 资源清单",
-        "",
-        "由 BladeHub 导入流程自动生成的资源索引。",
-        "（`data/*.json` 已规范化到此处，名字用 `__` 替代了原目录分隔符。）",
-        "",
-    ]
-    for f in files:
-        lines.append(f"- `{f.name}`")
-    readme = resource_dir / "README.md"
-    if not readme.exists():
-        readme.write_text("\n".join(lines) + "\n", encoding="utf-8")

@@ -272,21 +272,6 @@ async def container_file_states(
     return _parse_probe(getattr(result, "output", b"") or b"")
 
 
-async def container_file_digest(
-    container: Any,
-    to_thread: Any,
-    *,
-    path: str,
-    operation: str,
-) -> str | None:
-    """Digest of one file in the container; ``None`` when it cannot be read."""
-    states = await container_file_states(
-        container, to_thread, paths=[path], operation=operation
-    )
-    state = states.get(path)
-    return state.digest if state is not None else None
-
-
 async def put_assets_if_changed(
     container: Any,
     to_thread: Any = None,

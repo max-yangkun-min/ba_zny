@@ -441,10 +441,6 @@ class CheckoutRequest(BaseModel):
     linear: bool = False
 
 
-class BgTaskOutputRequest(BaseModel):
-    tail: int = 100
-
-
 class RenameFileRequest(BaseModel):
     new_name: str
 

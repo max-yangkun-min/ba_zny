@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from fastapi import HTTPException
@@ -93,31 +92,3 @@ async def write_project_uploads(
         finally:
             await upload.close()
     return uploaded
-
-
-def copy_project_uploads_to_session(
-    project_root: Path, session_workspace: Path, uploaded_files: list[str]
-) -> list[str]:
-    """Mirror initial project uploads into the bootstrap session workspace."""
-    project_root = project_root.resolve()
-    session_workspace = session_workspace.resolve()
-    session_workspace.mkdir(parents=True, exist_ok=True)
-    copied: list[str] = []
-    for uploaded_file in uploaded_files:
-        normalized = _normalize_upload_relative_path(uploaded_file)
-        if normalized is None:
-            continue
-        _display_path, relative_path = normalized
-        source = (project_root / relative_path).resolve()
-        session_relative_path = PROJECT_UPLOAD_SESSION_DIR / relative_path
-        target = (session_workspace / session_relative_path).resolve()
-        if (
-            not source.is_file()
-            or not _is_within(source, project_root)
-            or not _is_within(target, session_workspace)
-        ):
-            continue
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, target)
-        copied.append(session_relative_path.as_posix())
-    return copied

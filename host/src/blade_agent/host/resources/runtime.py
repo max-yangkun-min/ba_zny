@@ -1277,8 +1277,4 @@ class ResourceRuntime:
             self._forget_mcp(session_id)
 
 
-def workflow_dir_display(display_root: Path, name: str) -> str:
-    return str(display_root / "workflows" / name)
-
-
 __all__ = ["ResourceRuntime", "WorkflowRun", "json", "FileSystem"]

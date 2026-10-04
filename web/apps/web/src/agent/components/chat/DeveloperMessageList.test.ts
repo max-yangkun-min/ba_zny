@@ -31,12 +31,6 @@ vi.mock("../markdown/MarkdownContent", () => ({
   MarkdownContent: ({ children }: { children: unknown }) => children,
 }))
 
-vi.mock("../../api/payload-logs", () => ({
-  listPayloads: vi.fn().mockResolvedValue([]),
-  getPayload: vi.fn(),
-}))
-
-
 function turn(overrides: Partial<TurnProjection>): TurnProjection {
   return {
     id: "turn-1",

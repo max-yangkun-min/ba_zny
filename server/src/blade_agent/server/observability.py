@@ -7,7 +7,6 @@ import logging
 import os
 import shutil
 import time
-from collections.abc import Awaitable, Callable
 from contextlib import contextmanager
 from typing import Any
 
@@ -288,11 +287,6 @@ def observe_stage(stage: str):
         _agent_stage_duration.labels(stage=stage).observe(
             max(time.monotonic() - started, 0.0)
         )
-
-
-async def observe_async_stage(stage: str, fn: Callable[[], Awaitable[Any]]) -> Any:
-    with observe_stage(stage):
-        return await fn()
 
 
 async def run_event_loop_lag_monitor(interval_seconds: float = 1.0) -> None:

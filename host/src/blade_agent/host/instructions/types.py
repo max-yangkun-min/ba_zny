@@ -45,15 +45,6 @@ def rejection_category(reason: str | None) -> str | None:
     return category if category in REJECTION_CATEGORIES else "read-failed"
 
 
-def has_transient_failure(
-    diagnostics: tuple["InstructionDiagnostic", ...],
-) -> bool:
-    return any(
-        rejection_category(item.rejection_reason) in TRANSIENT_FAILURE_CATEGORIES
-        for item in diagnostics
-    )
-
-
 @dataclass(frozen=True, slots=True)
 class SafeFileRead:
     content: str | None

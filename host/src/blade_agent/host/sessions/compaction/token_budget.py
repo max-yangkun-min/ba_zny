@@ -439,12 +439,3 @@ def _size_from_base64_payload(payload: str) -> tuple[int, int] | None:
             return int(image.width), int(image.height)
     except Exception:
         return None
-
-
-def _same_message(left: dict[str, Any], right: dict[str, Any]) -> bool:
-    return (
-        left.get("role") == right.get("role")
-        and left.get("content") == right.get("content")
-        and left.get("tool_call_id") == right.get("tool_call_id")
-        and left.get("name") == right.get("name")
-    )

@@ -24,10 +24,6 @@ class TokenRefreshRequest(BaseModel):
     user: dict[str, Any]
 
 
-def _normalize_email(value: str | None) -> str:
-    return (value or "").strip().lower()
-
-
 def _resolve_repo_root() -> Path:
     return Path(__file__).resolve().parents[5]
 

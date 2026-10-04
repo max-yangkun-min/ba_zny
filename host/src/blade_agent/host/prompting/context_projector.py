@@ -6,7 +6,7 @@ import difflib
 import hashlib
 import json
 from dataclasses import asdict, dataclass, field, replace
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping
 
 from blade_agent.host.prompting.types import (
     Absent,
@@ -94,20 +94,6 @@ class PriorContextState:
 
     def for_contribution(self, name: str) -> PriorContext:
         return self.values.get(name, PriorContext())
-
-
-def with_persisted_entry_ids(
-    projection: ContextProjection,
-    entry_ids: Mapping[str, str],
-) -> ContextProjection:
-    """Attach IDs only after Context history entries have been persisted."""
-    return replace(
-        projection,
-        projected=tuple(
-            replace(item, entry_id=entry_ids.get(item.name))
-            for item in projection.projected
-        ),
-    )
 
 
 def canonical_json(value: Any) -> str:
@@ -808,10 +794,3 @@ def strip_internal_context_fields(entry: dict[str, Any]) -> dict[str, Any]:
             if key not in _INTERNAL_DATA_FIELDS
         },
     }
-
-
-def frozen_context_sequence(
-    prior: PriorContextState,
-) -> Sequence[AssembledContext]:
-    """Alias kept for readability at continuation call sites."""
-    return frozen_contexts(prior)

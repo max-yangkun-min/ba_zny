@@ -1599,20 +1599,6 @@ def _trim_market_listing(item: dict[str, Any]) -> dict[str, Any]:
     return {key: item.get(key) for key in _MARKET_LISTING_FIELDS}
 
 
-def cleanup_release_versions(session_release_root: Path, keep_dir: Path) -> None:
-    if not session_release_root.is_dir():
-        return
-    keep_resolved = keep_dir.resolve()
-    for child in session_release_root.iterdir():
-        if child.name.startswith("."):
-            shutil.rmtree(child, ignore_errors=True)
-            continue
-        if child.resolve() == keep_resolved:
-            continue
-        if child.is_dir():
-            shutil.rmtree(child)
-
-
 class PublishService:
     def __init__(
         self,

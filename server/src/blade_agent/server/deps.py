@@ -980,11 +980,6 @@ def get_workspace_assistant_session_store() -> WorkspaceAssistantSessionStore:
     return _workspace_assistant_session_store
 
 
-def get_multica_service() -> AgentPlatformService:
-    # Backward-compatible alias for existing callers.
-    return get_agent_platform_service()
-
-
 def get_background_sessions() -> dict[str, asyncio.Task]:
     return _background_sessions
 

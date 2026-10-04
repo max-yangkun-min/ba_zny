@@ -109,7 +109,6 @@ from ._org_directory import (
     sync_mock_org_ids,
 )
 from ..deps import (
-    get_background_sessions,
     get_current_auth,
     get_current_user_id,
     get_engine,
@@ -2219,13 +2218,6 @@ class AddBoardTaskCommentRequest(BaseModel):
 
 class StopBoardTaskRequest(BaseModel):
     requester_session_id: str
-
-
-def _is_session_running(session_id: str) -> bool:
-    if session_id in get_background_sessions():
-        return True
-    session = get_engine().session_manager.index.get(session_id)
-    return bool(session and session.status.value in {"running", "streaming"})
 
 
 def _session_owns_board(session_id: str, project_id: int) -> bool:
