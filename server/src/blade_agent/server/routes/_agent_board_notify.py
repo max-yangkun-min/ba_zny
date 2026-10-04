@@ -7,7 +7,7 @@ import logging
 from typing import Any
 
 from blade_agent.host.runner_port import RunBusyError, RunRejectedError, is_busy_rejection
-from blade_agent.host.agent_board.models import AgentBoardTask
+from blade_agent.host.agent_board.models import AgentBoardTask, AgentBoardTaskStatus
 
 from ..deps import (
     append_pending_user_message,
@@ -60,14 +60,16 @@ def build_task_notification_message(
     )
     err_msg = runtime_summary.get("runtime_err_msg", "")
     outputs = runtime_summary.get("outputs", [])
-    status_label = "失败" if err_msg or session_failed else "待审核"
+    status_label = "已完成" if task.status == AgentBoardTaskStatus.DONE else "待审核"
 
     if stopped:
         parts = [
             f"看板任务「{task.title}」(#{task.id}) 已停止执行，"
-            "状态已更新为「待审核」。可能保留了部分修改，请检查现场后决定后续处理。",
+            f"状态已更新为「{status_label}」。可能保留了部分修改，请检查现场后决定后续处理。",
         ]
     else:
+        if err_msg or session_failed:
+            status_label = "失败"
         parts = [
             f"看板任务「{task.title}」(#{task.id}) 已完成执行，"
             f"状态已更新为「{status_label}」。",
