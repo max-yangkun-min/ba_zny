@@ -787,16 +787,15 @@ class ResourceRuntime:
         由每轮对账在 Hub 请求前调用——仅"被查看/保留"从不再跑工作流的会话,
         崩一次的残留也会在下一次同步时清掉,不必等下一次运行。
         """
-        store = self.store_for(session_id)
-        base = store.root / "workflows"
-        if not base.is_dir():
-            return
         async with self.sync.state(session_id).store_lock:
             # 活跃集必须在锁内取:锁外快照的话,一个刚拿锁建完快照又放锁的新 run
             # 不在集合里,会被本次清扫误删,工作流跑到一半 cd/import 全断
             active = {f".run-{r.run_id}" for r in self.runs.for_session(session_id)}
 
             def _reap() -> None:
+                base = self.store_for(session_id).root / "workflows"
+                if not base.is_dir():
+                    return
                 now = time.time()
                 for p in base.iterdir():
                     if _orphan_snapshot(p, active, now):

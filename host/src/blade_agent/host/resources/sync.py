@@ -177,7 +177,7 @@ class AccountSync:
         return ok
 
     async def _reconcile(self, session_id: str, st: _SessionSync) -> bool:
-        store = self._store_for(session_id)
+        store = await self._store_io(st, self._store_for, session_id)
         # 脏通知补发放在 Hub 请求之前；它只服务工作流/Hook 等非插件投影。
         for (k, n), action in list(st.dirty_notify.items()):
             cur = store.get(k, n)

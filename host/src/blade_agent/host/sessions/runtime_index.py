@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+from blade_agent.host.runner_reads import runner_read
+
 import threading
 from collections.abc import Collection
 from dataclasses import dataclass
@@ -112,6 +114,7 @@ class SessionRuntimeIndex:
             raise RuntimeLifecycleError("会话执行环境正在关闭，请稍后重试")
         return binding if binding is not None and binding.runtime_state == "active" else None
 
+    @runner_read
     def get_including_closed(self, session_id: str) -> SessionRuntime | None:
         """查询 session 的 runtime 绑定。"""
         with self._session() as s:

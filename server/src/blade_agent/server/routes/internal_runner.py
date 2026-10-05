@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.requests import ClientDisconnect
 
+from blade_agent.host.runner_reads import runner_read_scope
 from blade_agent.host.run_credentials import scoped_run_registry_token
 from blade_agent.host._async_io import run_sync_cancellation_safe
 from blade_agent.host.checkpoints import SKILL_EDITOR_SOLUTION_ID, is_file_checkpoints_enabled
@@ -436,21 +437,22 @@ async def load_context_atoms(
     _service: None = Depends(service_auth.require_service_auth),
     engine: Any = Depends(deps.get_engine),
 ) -> dict[str, Any]:
-    spec, prompt = await asyncio.to_thread(_run_spec_and_prompt, engine, lookup)
-    frozen_input = (lookup.input or ChatInput()).model_copy(update={"topic_asset_note": spec["topic_asset_note"]})
-    lookup = lookup.model_copy(update={"input": frozen_input})
-    memory_state: dict[str, Any] = {}
-    assembly, _ = await _assemble_context(
-        engine, lookup, prompt, spec["message"], "root", spec["branch_tip"], spec["start_reason"],
-        memory_state=memory_state,
-    )
-    atoms = [_serialize_atom(item) for item in assembly.contexts]
-    injected = memory_state.get("injection_result", {}).get("injected", [])
-    hit_ids = sorted({int(item["id"]) for item in injected if str(item.get("id", "")).isdigit() and int(item["id"]) > 0})
-    for atom in atoms:
-        if atom["name"] == "memory" and atom["status"] == "present":
-            atom["memory_hit_ids"] = hit_ids
-    return {"atoms": atoms}
+    with runner_read_scope():
+        spec, prompt = await asyncio.to_thread(_run_spec_and_prompt, engine, lookup)
+        frozen_input = (lookup.input or ChatInput()).model_copy(update={"topic_asset_note": spec["topic_asset_note"]})
+        lookup = lookup.model_copy(update={"input": frozen_input})
+        memory_state: dict[str, Any] = {}
+        assembly, _ = await _assemble_context(
+            engine, lookup, prompt, spec["message"], "root", spec["branch_tip"], spec["start_reason"],
+            memory_state=memory_state,
+        )
+        atoms = [_serialize_atom(item) for item in assembly.contexts]
+        injected = memory_state.get("injection_result", {}).get("injected", [])
+        hit_ids = sorted({int(item["id"]) for item in injected if str(item.get("id", "")).isdigit() and int(item["id"]) > 0})
+        for atom in atoms:
+            if atom["name"] == "memory" and atom["status"] == "present":
+                atom["memory_hit_ids"] = hit_ids
+        return {"atoms": atoms}
 
 
 def _serialize_atom(item: Any) -> dict[str, Any]:
@@ -600,18 +602,19 @@ async def get_run_spec(
         token = await _registry_token(lookup)
         with scoped_run_registry_token(lookup.session_id, token):
             await engine._pre_chat_resource_sync(lookup.session_id)
-    spec = await asyncio.to_thread(_run_spec, engine, lookup)
-    if spec["runtime_type"] == "sandbox":
-        # Only cold, server-owned paths/configuration: Go prepares Docker on first command.
-        runtime = await asyncio.to_thread(engine._execution_runtime.runtime_for_session, lookup.session_id)
-        from blade_agent.host.sandbox.runner_spec import runner_sandbox_spec
-        def cold_paths() -> dict[str, Any]:
-            provider = runtime.sandbox.provider
-            return {"sandbox_spec": runner_sandbox_spec(provider),
-                    "bg_host_root": str(provider.background_host_root()),
-                    "bg_container_root": provider._background_container_root()}
-        spec.update(await asyncio.to_thread(cold_paths))
-    return spec
+    with runner_read_scope():
+        spec = await asyncio.to_thread(_run_spec, engine, lookup)
+        if spec["runtime_type"] == "sandbox":
+            # Only cold, server-owned paths/configuration: Go prepares Docker on first command.
+            runtime = await asyncio.to_thread(engine._execution_runtime.runtime_for_session, lookup.session_id)
+            from blade_agent.host.sandbox.runner_spec import runner_sandbox_spec
+            def cold_paths() -> dict[str, Any]:
+                provider = runtime.sandbox.provider
+                return {"sandbox_spec": runner_sandbox_spec(provider),
+                        "bg_host_root": str(provider.background_host_root()),
+                        "bg_container_root": provider._background_container_root()}
+            spec.update(await asyncio.to_thread(cold_paths))
+        return spec
 
 
 @router.post("/start-transition-preview")
@@ -729,15 +732,16 @@ async def get_child_spec(
         )
         return prompt, tools, tool_names
 
-    prompt, tools, tool_names = await asyncio.to_thread(build)
-    assembly, _ = await _assemble_context(
-        engine, lookup, prompt, lookup.prompt, lookup.loop_name, None, "child-start"
-    )
-    # Freeze domain values, including explicit Absent/Unavailable states. The
-    # paired Go runner owns projection and derives messages from durable records.
-    return {"system_prompt": assembly.system_prompt, "tools": tools,
-            "tool_names": tool_names, "context_loop_name": lookup.loop_name,
-            "context_atoms": [_serialize_atom(item) for item in assembly.contexts]}
+    with runner_read_scope():
+        prompt, tools, tool_names = await asyncio.to_thread(build)
+        assembly, _ = await _assemble_context(
+            engine, lookup, prompt, lookup.prompt, lookup.loop_name, None, "child-start"
+        )
+        # Freeze domain values, including explicit Absent/Unavailable states. The
+        # paired Go runner owns projection and derives messages from durable records.
+        return {"system_prompt": assembly.system_prompt, "tools": tools,
+                "tool_names": tool_names, "context_loop_name": lookup.loop_name,
+                "context_atoms": [_serialize_atom(item) for item in assembly.contexts]}
 
 
 class WorkflowPrepare(RunLookup):
@@ -879,7 +883,8 @@ async def render_system_sections(
         )
         return prompt.system_prompt
 
-    return {"system_prompt": await asyncio.to_thread(render)}
+    with runner_read_scope():
+        return {"system_prompt": await asyncio.to_thread(render)}
 
 
 @router.post("/credential")

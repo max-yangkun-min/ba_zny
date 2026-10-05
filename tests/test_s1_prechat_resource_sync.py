@@ -88,6 +88,11 @@ async def test_first_run_query_syncs_hooks_before_building_real_spec(
     loop_thread = threading.get_ident()
     cleaned = []
     original_cleanup = ResourceStore.cleanup_stray
+    original_store_for = engine._resources.sync._store_for
+    def resolve_store(session_id):
+        assert threading.get_ident() != loop_thread, "resource path queries blocked the event loop"
+        return original_store_for(session_id)
+    monkeypatch.setattr(engine._resources.sync, "_store_for", resolve_store)
 
     def cleanup(store):
         assert threading.get_ident() != loop_thread

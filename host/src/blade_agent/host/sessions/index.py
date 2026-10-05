@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from blade_agent.host.runner_reads import runner_read
+
 import hashlib
 import json
 import secrets
@@ -732,6 +734,7 @@ class SessionIndex:
         with self._sessionmaker() as s:
             return list(s.execute(stmt).all())
 
+    @runner_read
     def get(self, session_id: str) -> SessionInfo | None:
         with self._sessionmaker() as s:
             row = s.execute(

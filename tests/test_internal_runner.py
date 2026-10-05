@@ -812,7 +812,33 @@ def test_real_engine_query_service_survives_loop_removal(tmp_path, monkeypatch):
     assert not hasattr(engine, "_chat_orchestrator")
     assert callable(engine.runtime_services._build_prompt)
     assert callable(engine.runtime_services._build_context_services)
-    spec = internal_runner._run_spec(engine, lookup)
+    from sqlalchemy import event
+    from blade_agent.host import db
+    from blade_agent.host.runner_reads import runner_read_scope
+
+    queries = []
+    database = db.get_engine(engine.session_manager.workspace / ".sessions.db")
+    def count_sql(_conn, _cursor, statement, _params, _ctx, _many):
+        queries.append(statement)
+    event.listen(database, "before_cursor_execute", count_sql)
+    try:
+        baseline = internal_runner._run_spec(engine, lookup)
+        baseline_reads = len(queries)
+        queries.clear()
+        with runner_read_scope():
+            spec = internal_runner._run_spec(engine, lookup)
+        snapshot_reads = len(queries)
+        assert spec == baseline
+        assert snapshot_reads < baseline_reads / 2
+        print(f"run-spec SQL baseline={baseline_reads}, snapshot={snapshot_reads}")
+        engine.session_manager.index.update_memory_enabled(session_id, False)
+        with runner_read_scope():
+            assert engine.get_session(session_id).memory_enabled is False
+            with pytest.raises(HTTPException) as error:
+                internal_runner._owned_session(engine, lookup.model_copy(update={"user_id": "bob"}))
+            assert error.value.status_code == 404
+    finally:
+        event.remove(database, "before_cursor_execute", count_sql)
     assert spec["session_id"] == session_id
     assert spec["model"] == "test"
     assert spec["message"] == "hello"
@@ -915,3 +941,75 @@ def test_runner_does_not_fallback_when_thinking_disabled(enabled, level):
     profile = LLMProfile(model="fixture", api_base="http://127.0.0.1", enable_thinking=enabled,
                          reasoning_level=level, thinking_request_format="openai_reasoning_effort")
     assert internal_runner._runner_provider(profile)["reasoning_fallbacks"] == []
+
+
+@pytest.mark.asyncio
+async def test_runner_snapshot_threads_requests_and_workspace_updates(tmp_path):
+    from sqlalchemy import event
+    from blade_agent.host import db
+    from blade_agent.host.runner_reads import runner_read_scope
+
+    manager = SessionManager(tmp_path, index=SessionIndex(tmp_path))
+    manager.index.create(session_id="alice", intent="a", user_id="alice", workspace_path="/root/old")
+    manager.index.create(session_id="bob", intent="b", user_id="bob", workspace_path="/root/bob")
+    database = db.get_engine(tmp_path / ".sessions.db")
+    reads = []
+    def count_sql(_conn, _cursor, statement, _params, _ctx, _many):
+        reads.append(statement)
+    event.listen(database, "before_cursor_execute", count_sql)
+    entered, changed = asyncio.Event(), asyncio.Event()
+    try:
+        async def old_request():
+            with runner_read_scope():
+                first = await asyncio.to_thread(manager.index.get, "alice")
+                entered.set()
+                await changed.wait()
+                copies = await asyncio.gather(*[
+                    asyncio.to_thread(manager.index.get, "alice") for _ in range(8)
+                ])
+                assert all(info is first for info in copies)
+                assert await asyncio.to_thread(manager.workspace_display_path, "alice") == "/root/old"
+
+        async def next_request():
+            await entered.wait()
+            await asyncio.to_thread(manager.index.update_workspace_path, "alice", "/root/new")
+            with runner_read_scope():
+                assert (await asyncio.to_thread(manager.index.get, "alice")).workspace_path == "/root/new"
+                assert (await asyncio.to_thread(manager.index.get, "bob")).user_id == "bob"
+            changed.set()
+
+        await asyncio.gather(old_request(), next_request())
+        # UPDATE and its own readback are separate from the three scoped reads.
+        selects = [sql for sql in reads if sql.startswith("SELECT")]
+        assert len(selects) == 4
+        assert manager.workspace_display_path("alice") == "/root/new"
+    finally:
+        event.remove(database, "before_cursor_execute", count_sql)
+
+
+@pytest.mark.asyncio
+async def test_runner_completed_read_does_not_wait_for_other_cold_metadata(tmp_path):
+    import threading
+    from blade_agent.host.runner_reads import runner_read, runner_read_scope
+
+    index = SessionIndex(tmp_path)
+    index.create(session_id="alice", intent="task", user_id="alice")
+    entered, release = threading.Event(), threading.Event()
+
+    class SlowMetadata:
+        @runner_read
+        def get(self, _sid):
+            entered.set()
+            assert release.wait(2)
+            return None
+
+    with runner_read_scope():
+        session = await asyncio.to_thread(index.get, "alice")
+        cold = asyncio.create_task(asyncio.to_thread(SlowMetadata().get, "alice"))
+        try:
+            assert await asyncio.to_thread(entered.wait, 1)
+            cached = await asyncio.wait_for(asyncio.to_thread(index.get, "alice"), 0.5)
+            assert cached is session
+        finally:
+            release.set()
+            await cold

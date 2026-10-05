@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from blade_agent.host.runner_reads import runner_read
+
 import asyncio
 import json
 import sqlite3
@@ -617,6 +619,7 @@ class AgentBoardStore(
             ).first()
         return _row_to_project(row) if row else None
 
+    @runner_read
     def get_by_session(self, session_id: str) -> AgentBoardProject | None:
         with self._sessionmaker() as s:
             row = s.execute(
@@ -1138,6 +1141,7 @@ class AgentBoardStore(
             ).first()
         return _row_to_task(row) if row else None
 
+    @runner_read
     def get_task_by_session(self, session_id: str) -> AgentBoardTask | None:
         with self._sessionmaker() as s:
             row = s.execute(

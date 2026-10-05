@@ -320,3 +320,25 @@ def test_to_display_cwd_is_a_display_only_helper(
 
     assert to_display_cwd(workspace) == DISPLAY_ROOT
     assert to_display_cwd(workspace, rel="subdir") == f"{DISPLAY_ROOT}/subdir"
+
+
+def test_registered_home_lookup_uses_nearest_parent_without_enumerating_users(tmp_path, monkeypatch):
+    from blade_agent.host import paths
+
+    class GrowingHomes(set):
+        def __iter__(self):
+            iterator = super().__iter__()
+            yield next(iterator)
+            # Deterministically reproduce another request registering a home
+            # between two iterations, as observed in the 300-user load.
+            self.add(tmp_path / "concurrently-added")
+            yield from iterator
+
+    outer = tmp_path / "users"
+    home = outer / "alice"
+    # A parent may itself be registered; the closest home must own the path.
+    monkeypatch.setattr(paths, "_registered_user_homes", GrowingHomes([outer, home]))
+    assert paths._registered_user_home_for(home / "documents" / "nested") == home
+    paths.register_user_home_path(outer / "bob")
+    assert paths._registered_user_home_for(outer / "bob" / "documents") == outer / "bob"
+    assert paths._registered_user_home_for(tmp_path / "unregistered") is None

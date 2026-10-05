@@ -25,12 +25,9 @@ def register_user_home_path(path: str | Path) -> None:
 
 def _registered_user_home_for(path: Path) -> Path | None:
     resolved = Path(realpath(path))
-    matches = [
-        home
-        for home in _registered_user_homes
-        if resolved == home or home in resolved.parents
-    ]
-    return max(matches, key=lambda item: len(item.parts), default=None)
+    # Walk nearest parents instead of scanning a set that other users extend.
+    return next((home for home in (resolved, *resolved.parents)
+                 if home in _registered_user_homes), None)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
