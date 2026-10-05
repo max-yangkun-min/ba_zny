@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/hooks"
@@ -43,15 +44,16 @@ type Model interface {
 }
 
 type ToolResult struct {
-	Output        string
-	IsError       bool
-	Metadata      map[string]any
-	ExtraContent  []any
-	Truncated     bool
-	AppendRecords []sessions.Entry
-	Interrupted   bool
-	Pause         map[string]any
-	Terminal      map[string]any
+	PluginPresentation *sessionmcp.Presentation
+	Output             string
+	IsError            bool
+	Metadata           map[string]any
+	ExtraContent       []any
+	Truncated          bool
+	AppendRecords      []sessions.Entry
+	Interrupted        bool
+	Pause              map[string]any
+	Terminal           map[string]any
 }
 
 type Tool interface {

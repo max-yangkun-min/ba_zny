@@ -1239,3 +1239,15 @@ class ChatRoomBuiltinAgentState(Base):
     # 等它真决定开口时，从这里往后一次性补齐，否则一张嘴就缺前因后果。
     last_ingested_seq = sa.Column(sa.Integer, nullable=False, server_default="0")
     updated_at = sa.Column(sa.Text, nullable=False)
+
+
+class PluginInstallationRow(Base):
+    """Hub installation mirrored by the cold path for Go invocation admission."""
+
+    __tablename__ = "plugin_installation"
+
+    org_id = sa.Column(sa.Text, primary_key=True)
+    owner_id = sa.Column(sa.Text, primary_key=True)
+    plugin_id = sa.Column(sa.Text, primary_key=True)
+    digest = sa.Column(sa.Text, nullable=False)
+    package_root = sa.Column(sa.Text, nullable=True)

@@ -19,9 +19,10 @@ import (
 )
 
 type Client struct {
-	baseURL string
-	key     []byte
-	http    *http.Client
+	baseURL   string
+	pluginURL string
+	key       []byte
+	http      *http.Client
 }
 
 type StatusError struct {
@@ -55,18 +56,6 @@ func WithRegistryToken(ctx context.Context, sessionID, token string) context.Con
 	return context.WithValue(ctx, registryTokenKey{}, runCredential{sessionID, token})
 }
 
-type mcpSnapshotKey struct{}
-type runMCPSnapshot struct {
-	sessionID string
-	snapshot  json.RawMessage
-}
-
-// WithMCPToolSnapshot freezes tool catalogs across every worker and child query.
-// Source endpoints and credentials are never part of this metadata.
-func WithMCPToolSnapshot(ctx context.Context, sessionID string, snapshot json.RawMessage) context.Context {
-	return context.WithValue(ctx, mcpSnapshotKey{}, runMCPSnapshot{sessionID, append(json.RawMessage(nil), snapshot...)})
-}
-
 type Lookup struct {
 	EffectiveMode   string            `json:"effective_mode,omitempty"`
 	Resume          bool              `json:"resume,omitempty"`
@@ -93,7 +82,6 @@ func (c *Client) GetExecutionBinding(ctx context.Context, lookup Lookup) (Execut
 
 type RunSpec struct {
 	EnforceNoSpacePaths    *bool             `json:"enforce_no_space_paths,omitempty"`
-	MCPToolSnapshot        json.RawMessage   `json:"mcp_tool_snapshot,omitempty"`
 	FileCheckpointsEnabled bool              `json:"file_checkpoints_enabled"`
 	ClientRequestID        string            `json:"client_request_id"`
 	StartReason            string            `json:"start_reason"`
@@ -234,22 +222,7 @@ func (c *Client) post(ctx context.Context, path string, input, output any) error
 			return err
 		}
 	}
-	if snapshot, ok := ctx.Value(mcpSnapshotKey{}).(runMCPSnapshot); ok && len(snapshot.snapshot) > 0 &&
-		(path == "/internal/runner/run-spec" || path == "/internal/runner/context-atoms" || path == "/internal/runner/child-spec" || path == "/internal/runner/platform-tool") {
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(body, &fields); err != nil {
-			return err
-		}
-		var sessionID string
-		if err := json.Unmarshal(fields["session_id"], &sessionID); err != nil || sessionID != snapshot.sessionID {
-			return errors.New("mismatched MCP snapshot scope")
-		}
-		fields["mcp_tool_snapshot"] = snapshot.snapshot
-		body, err = json.Marshal(fields)
-		if err != nil {
-			return err
-		}
-	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(body))
 	if err != nil {
 		return err
@@ -315,6 +288,14 @@ func (c *Client) GetRunSpec(ctx context.Context, lookup Lookup) (RunSpec, error)
 	err := c.post(prepareCtx, "/internal/runner/run-spec", lookup, &raw)
 	if err == nil {
 		err = json.Unmarshal(raw, &spec)
+		if err == nil && c.pluginURL != "" {
+			installPluginDefinitions(spec.Mode, &spec.Tools, &spec.ToolNames)
+			var fields map[string]json.RawMessage
+			_ = json.Unmarshal(raw, &fields)
+			fields["tools"], _ = json.Marshal(spec.Tools)
+			fields["tool_names"], _ = json.Marshal(spec.ToolNames)
+			raw, err = json.Marshal(fields)
+		}
 		// The host mount path is only needed in this process. Keep it out of
 		// run_start, which is part of the user-visible durable history.
 		var frozen map[string]json.RawMessage
@@ -345,6 +326,12 @@ func (c *Client) GetChildSpec(ctx context.Context, lookup Lookup, loopName, prom
 	var spec ChildSpec
 	err := c.call(ctx, "child-spec", map[string]any{"session_id": lookup.SessionID,
 		"user_id": lookup.UserID, "loop_name": loopName, "prompt": prompt, "skill_id": skillID, "effective_mode": optionalString(lookup.EffectiveMode)}, &spec)
+	if err == nil && c.pluginURL != "" {
+		installPluginDefinitions(lookup.EffectiveMode, &spec.Tools, &spec.ToolNames)
+		if atom, atomErr := c.pluginAtom(ctx, lookup); atomErr == nil {
+			spec.ContextAtoms = append(spec.ContextAtoms, atom)
+		}
+	}
 	return spec, err
 }
 
@@ -382,6 +369,14 @@ func (c *Client) LoadContextAtoms(ctx context.Context, lookup Lookup) ([]Atom, e
 		Atoms []Atom `json:"atoms"`
 	}
 	err := c.call(ctx, "context-atoms", lookup, &value)
+	if err == nil && c.pluginURL != "" {
+		atom, atomErr := c.pluginAtom(ctx, lookup)
+		if atomErr == nil {
+			value.Atoms = append(value.Atoms, atom)
+		} else {
+			value.Atoms = append(value.Atoms, Atom{Name: "plugin_catalog", Order: 55, Status: "unavailable", ErrorCode: "plugin_unavailable"})
+		}
+	}
 	return value.Atoms, err
 }
 
@@ -475,11 +470,8 @@ func (c *Client) ConvertRichFile(ctx context.Context, lookup Lookup, content io.
 	return value, err
 }
 
-func (c *Client) EnrichBashResult(ctx context.Context, lookup Lookup, command, callID string, payload map[string]any, enrichMCP bool) (map[string]any, string, error) {
+func (c *Client) EnrichBashResult(ctx context.Context, lookup Lookup, command, callID string, payload map[string]any) (map[string]any, string, error) {
 	timeout := 15 * time.Second
-	if enrichMCP {
-		timeout = 90 * time.Second
-	}
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var result struct {
@@ -488,7 +480,7 @@ func (c *Client) EnrichBashResult(ctx context.Context, lookup Lookup, command, c
 	}
 	err := c.post(callCtx, "/internal/runner/enrich-bash-result", map[string]any{
 		"session_id": lookup.SessionID, "user_id": lookup.UserID,
-		"command": command, "tool_call_id": callID, "payload": payload, "enrich_mcp": enrichMCP,
+		"command": command, "tool_call_id": callID, "payload": payload,
 	}, &result)
 	return result.Payload, result.CurrentCWD, err
 }

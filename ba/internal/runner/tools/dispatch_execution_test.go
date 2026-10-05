@@ -132,38 +132,6 @@ func TestCompletedOutputDoesNotDuplicateStreamedChunks(t *testing.T) {
 	}
 }
 
-func TestBashMCPReceiptUsesServerEnrichment(t *testing.T) {
-	called := false
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		called = true
-		if r.URL.Path != "/internal/runner/enrich-bash-result" || r.Header.Get("Authorization") == "" {
-			t.Errorf("invalid enrichment request: %s auth=%q", r.URL.Path, r.Header.Get("Authorization"))
-		}
-		var body struct {
-			SessionID  string         `json:"session_id"`
-			ToolCallID string         `json:"tool_call_id"`
-			Payload    map[string]any `json:"payload"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.SessionID != "s1" || body.ToolCallID != "call-1" {
-			t.Errorf("enrichment input=%+v err=%v", body, err)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"payload":{"command":"mcp2cli","output":"{\"ok\":true}","_meta":{"ui":{"resourceHTML":"<html>card</html>"}}}}`))
-	}))
-	defer server.Close()
-	api, err := serverapi.New(server.URL, make([]byte, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	env := &fakeEnvironment{finalOutput: `{"mcp2cliCall":{"toolName":"show","arguments":{}},"ok":true}`}
-	d := &Dispatcher{api: api, lookup: serverapi.Lookup{SessionID: "s1", UserID: "alice"},
-		execution: env, spec: serverapi.RunSpec{CWD: "/workspace"}}
-	result := d.bash(context.Background(), "call-1", map[string]any{"description": "fixture command", "command": "mcp2cli"})
-	if !called || result.IsError || !strings.Contains(result.Output, "resourceHTML") || strings.Contains(result.Output, "mcp2cliCall") {
-		t.Fatalf("MCP enrichment was not applied: called=%v result=%+v", called, result)
-	}
-}
-
 func TestSubmitResultUsesServerValidationBeforeTerminalOutcome(t *testing.T) {
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -22,7 +22,7 @@ func TestDiscoverAndCallThroughGoConnector(t *testing.T) {
 	mcp.AddTool(server, &mcp.Tool{Name: "echo"}, func(_ context.Context, req *mcp.CallToolRequest, args struct {
 		Text string `json:"text"`
 	}) (*mcp.CallToolResult, any, error) {
-		if req.Params.Meta["blade_tool_call_id"] != "call-1" {
+		if req.Params.Meta[Namespace+"user"] != "alice" {
 			t.Errorf("tool call metadata was lost: %+v", req.Params.Meta)
 		}
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: args.Text}}}, nil, nil
@@ -63,11 +63,12 @@ func TestDiscoverAndCallThroughGoConnector(t *testing.T) {
 	if len(discovered.Tools) != 1 || discovered.Tools[0].Name != "echo" {
 		t.Fatalf("unexpected tools: %+v", discovered.Tools)
 	}
-	called := request("/api/internal/session-mcp/call", map[string]any{
-		"source": source, "name": "echo", "arguments": map[string]any{"text": "hello"}, "meta": map[string]any{"blade_tool_call_id": "call-1"},
-	})
-	if called.Result == nil || len(called.Result.Content) != 1 {
-		t.Fatalf("unexpected call result: %+v", called.Result)
+	authority := &httpTestAuthority{admitted: Admission{ID: "remote", Transport: "streamable-http", URL: remote.URL, BearerToken: "session-token"}}
+	dispatcher := NewDispatcher(authority, HTTPConnector)
+	defer dispatcher.Close()
+	called, err := dispatcher.AdmitAndDispatch(context.Background(), Identity{"alice", "session"}, "remote", "echo", map[string]any{"text": "hello"}, AgentPurpose)
+	if err != nil || called == nil || len(called.Content) != 1 {
+		t.Fatalf("unexpected call: %v %+v", err, called)
 	}
 }
 
@@ -139,3 +140,13 @@ func TestMcpErrorsKeepTheirCategory(t *testing.T) {
 		}
 	}
 }
+
+type httpTestAuthority struct{ admitted Admission }
+
+func (a *httpTestAuthority) List(context.Context, Identity) ([]Entry, error) {
+	return []Entry{{ID: a.admitted.ID}}, nil
+}
+func (a *httpTestAuthority) Admit(context.Context, Identity, string, Purpose) (Admission, error) {
+	return a.admitted, nil
+}
+func (a *httpTestAuthority) Expire(context.Context, Identity, Admission) error { return nil }

@@ -163,6 +163,7 @@ type route struct {
 const (
 	userPreferencesPath   = "/api/user/preferences"
 	userPreferencePath    = "/api/user/preferences/{key}"
+	pluginToolsPath       = "/api/sessions/{session_id}/plugin-tools/{operation}"
 	persistentDefaultPath = "/api/users/me/preferences/sandbox.persistent_default"
 	envBucketsPath        = "/api/user/env-buckets"
 	envBucketPath         = "/api/user/env-buckets/{bucket...}"
@@ -172,6 +173,7 @@ var routes = []route{
 	{path: "/api/plugins/catalog", methods: []string{http.MethodGet}},
 	{path: pluginConfigPath, methods: []string{http.MethodGet, http.MethodPut}},
 	{path: pluginConfigPreparePath, methods: []string{http.MethodPost}},
+	{path: pluginToolsPath, methods: []string{http.MethodPost}},
 	{path: "/api/sessions/console", methods: []string{http.MethodGet}},
 	{path: "/api/sessions/console/sandboxes", methods: []string{http.MethodGet}},
 	{path: "/api/sessions/console/users", methods: []string{http.MethodGet}},
@@ -928,6 +930,19 @@ func Run(args []string) error {
 		}
 	}
 
+	serviceKey, err := serviceauth.LoadOrCreate(configuration.Workspace)
+	if err != nil {
+		return fmt.Errorf("runner service key: %w", err)
+	}
+	redisURL := os.Getenv("BLADE_RUNNER_REDIS_URL")
+	if redisURL == "" {
+		return errors.New("BLADE_RUNNER_REDIS_URL is required")
+	}
+	pluginStore := &sessionmcp.Store{DB: database, Postgres: driver == sessions.PostgreSQL, Workspace: configuration.Workspace, Config: pluginConfigurationProvider{store: pluginConfigStore}}
+	pluginDispatcher := sessionmcp.NewDispatcher(pluginStore, pluginConnector(serviceKey))
+	defer pluginDispatcher.Close()
+	pluginHTTP := &pluginDispatchHandler{DB: database, Postgres: driver == sessions.PostgreSQL, Dispatcher: pluginDispatcher, Store: pluginStore, Identity: consoleAuth}
+	pluginInternal := &pluginDispatchHandler{DB: database, Postgres: driver == sessions.PostgreSQL, Dispatcher: pluginDispatcher, Store: pluginStore}
 	extraInfoHandler := NewSessionExtraInfoHandler(database, driver, authClient)
 	// User settings share the gateway's database handle; the store only reads
 	// and writes existing tables (#2201 forbids migrations on the Go side).
@@ -1153,6 +1168,8 @@ func Run(args []string) error {
 			activeRoutes[i].handler = pluginConfigHTTP
 		case topicAssetsPath, topicAssetFilePath, topicAssetUploadPath, topicAssetFoldersPath, topicAgentFilesPath, topicAgentContentPath, topicAgentSubmitPath:
 			activeRoutes[i].handler = topicAssetHandler
+		case pluginToolsPath:
+			activeRoutes[i].handler = pluginHTTP
 		case "/api/sessions/console", "/api/sessions/console/sandboxes", "/api/sessions/console/users", "/api/sessions/console/snapshot", "/api/sessions/console/{console_id}/series":
 			activeRoutes[i].handler = consoleHandler
 		case extraInfoByTaskPath, extraInfoPostPath, extraInfoGetPath:
@@ -1271,14 +1288,7 @@ func Run(args []string) error {
 	} else {
 		defer visitsService.Close()
 	}
-	serviceKey, err := serviceauth.LoadOrCreate(configuration.Workspace)
-	if err != nil {
-		return fmt.Errorf("runner service key: %w", err)
-	}
-	redisURL := os.Getenv("BLADE_RUNNER_REDIS_URL")
-	if redisURL == "" {
-		return errors.New("BLADE_RUNNER_REDIS_URL is required")
-	}
+
 	redisOptions, err := redis.ParseURL(redisURL)
 	if err != nil {
 		return errors.New("invalid runner Redis configuration")
@@ -1288,6 +1298,8 @@ func Run(args []string) error {
 	runnerWrites := runner.HistoryWrites{Workspace: configuration.Workspace, Queue: runnerQueue}
 	runnerConsumer := WithRunnerQueueSettlement(NewRunnerConsumer(database, configuration.Workspace, driver == sessions.PostgreSQL))
 	runnerMux := http.NewServeMux()
+	runnerMux.Handle("POST /api/internal/runner/plugins/{operation}", pluginInternal)
+	runnerMux.HandleFunc("POST /api/internal/runner/plugins/publish", pluginInternal.publish)
 	runnerQuery, err := serverapi.New(authBaseURL, serviceKey)
 	if err != nil {
 		return fmt.Errorf("runner finalization query: %w", err)

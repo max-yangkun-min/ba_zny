@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 )
@@ -162,4 +163,16 @@ func appendToolPresentation(ctx context.Context, handle *runner.RunHandle, loopN
 		tip = written.ID
 	}
 	return tip, nil
+}
+
+func trustedPluginPresentation(message map[string]any, presentation *sessionmcp.Presentation) []sessions.Entry {
+	if presentation == nil {
+		return nil
+	}
+	annotateMCPResultIdentity(message, mcpIdentity{presentation.ServerID, presentation.ToolName, presentation.DisplayName})
+	if presentation.UI == nil {
+		return nil
+	}
+	raw, _ := json.Marshal(map[string]any{"tool_call_id": message["tool_call_id"], "ui": presentation.UI})
+	return []sessions.Entry{{Kind: "tool_ui", Extra: map[string]json.RawMessage{"data": raw}}}
 }

@@ -53,12 +53,14 @@ class AccountSync:
         on_change: Materialized | None = None,
         client_factory: Callable[[str], HubClient] = HubClient,
         pre_reconcile: Callable[[str], Awaitable[None]] | None = None,
+        on_snapshot: Callable[[str, list[InstalledItem], HubClient], Awaitable[None]] | None = None,
     ) -> None:
         self._store_for = store_for
         self._token_for = token_for
         self._on_change = on_change
         self._client_factory = client_factory
         self._pre_reconcile = pre_reconcile
+        self._on_snapshot = on_snapshot
         self._sessions: dict[str, _SessionSync] = {}
         self._blocked: set[str] = set()
 
@@ -204,6 +206,14 @@ class AccountSync:
             if item.kind in by_kind and len(by_kind[item.kind]) < LIMITS.account_resources_per_kind:
                 by_kind[item.kind][item.name] = item
 
+        snapshot_ok = True
+        if self._on_snapshot is not None:
+            try:
+                await self._on_snapshot(session_id, list(by_kind["plugins"].values()), client)
+            except (HubError, OSError, ValueError, SessionSkillMutationLockError):
+                logger.warning("插件安装授权同步失败，下轮重试：session=%s", session_id)
+                snapshot_ok = False
+
         for kind in ("workflows", "hooks"):
             want = by_kind[kind]
             have = {i.name: i for i in store.list(kind)}
@@ -262,7 +272,7 @@ class AccountSync:
                     logger.warning("资源 %s/%s 安装失败,下轮重试: %s", kind, name, exc)
         if changed:
             self.state(session_id).version += 1
-        return True
+        return snapshot_ok
 
     async def _notify(self, session_id: str, kind: str, name: str, action: str, st: _SessionSync | None = None) -> None:
         if self._on_change is None:

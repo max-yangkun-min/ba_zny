@@ -29,3 +29,5 @@
 共享样本 `testdata/route_ownership.json` 同时驱动 Go 的真实 dev router 测试与
 `tests/test_cluster_nginx_config.py` 的真实模板/include 静态解析；生成产物还有
 Go 字节级 parity 测试。此解析验证 location/map 选择，不冒充真实 nginx 进程 smoke。
+
+插件入口 `POST /api/sessions/{session_id}/plugin-tools/{list|inspect|run}` 由 Go 直接完成认证、会话所有权和当前插件授权；参数只有来源 ID、工具名和业务参数。内部 runner 的固定工具通过受服务密钥保护的 `/api/internal/runner/plugins/` 调同一 dispatcher。安装包来自 Python 的 Hub 冷路径，内部发布只写当前安装的摘要与服务端缓存路径；每次调用不回调 Python。

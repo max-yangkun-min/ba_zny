@@ -21,7 +21,6 @@ import (
 // so the parent cannot reach a paired step boundary before the child returns.
 // The frozen loop spec remains in the log when a child waits for input.
 type childSpec struct {
-	MCPIdentities         mcpIdentities      `json:"mcp_identities,omitempty"`
 	SessionID             string             `json:"session_id"`
 	UserID                string             `json:"user_id"`
 	Description           string             `json:"description"`
@@ -71,7 +70,7 @@ func (e *Engine) runChild(ctx context.Context, handle *runner.RunHandle, tool To
 	childTools, childNames := resolved.Tools, resolved.ToolNames
 	childRunID := newID("child")
 	startedAt := time.Now().UTC()
-	frozen := childSpec{MCPIdentities: catalogMCPIdentities(spec.MCPToolSnapshot), SessionID: spec.SessionID, UserID: spec.UserID, Description: description, Prompt: prompt, SystemPrompt: resolved.SystemPrompt,
+	frozen := childSpec{SessionID: spec.SessionID, UserID: spec.UserID, Description: description, Prompt: prompt, SystemPrompt: resolved.SystemPrompt,
 		Tools: childTools, ToolNames: childNames, Provider: spec.Provider, ParentTip: parentTip, ParentCallID: callID,
 		ParentSummary: parentHistorySummary(parentMessages), MaxTurns: spec.MaxTurns,
 		ParentHistorySnapshot: parentHistorySnapshot(parentMessages),
@@ -258,7 +257,6 @@ func (e *Engine) continueChild(ctx context.Context, handle *runner.RunHandle, to
 			}
 		}
 	}
-	mcpIdentities := frozen.MCPIdentities
 	imageCache := map[string]string{}
 	for turn := startTurn; turn < frozen.MaxTurns; turn++ {
 		conversation, err := prepareConversation(frozen.SystemPrompt, messages, frozen.Provider,
@@ -276,14 +274,13 @@ func (e *Engine) continueChild(ctx context.Context, handle *runner.RunHandle, to
 			err = errors.New("模型未返回有效内容，请重试")
 		}
 		if err != nil {
-			if _, partialErr := appendInterruptedAssistant(ctx, handle, loopName, branchTip, "", callID, answer, ctx.Err() != nil, func(message map[string]any) { mcpIdentities.annotateAssistant(message, frozen.ToolNames) }); partialErr != nil {
+			if _, partialErr := appendInterruptedAssistant(ctx, handle, loopName, branchTip, "", callID, answer, ctx.Err() != nil); partialErr != nil {
 				return ToolResult{Interrupted: true}
 			}
 			return ToolResult{Output: "子智能体请求失败", IsError: true}
 		}
 		argumentFailures := sanitizeToolArguments(&answer)
 		assistant := answerMessage(answer)
-		mcpIdentities.annotateAssistant(assistant, frozen.ToolNames)
 		assistant["_parent_fork_tool_call_id"] = callID
 		written, err := appendLoopMessage(ctx, handle, loopName, branchTip, assistant)
 		if err != nil {
@@ -352,9 +349,9 @@ func (e *Engine) continueChild(ctx context.Context, handle *runner.RunHandle, to
 			}
 			message := map[string]any{"role": "tool", "tool_call_id": call.ID, "name": name, "content": content,
 				"_error": result.IsError, "_parent_fork_tool_call_id": callID}
-			mcpIdentities.annotateResult(message, name, arguments)
 			applyWorkspaceMetadata(message, result.Metadata)
 			presentation := normalizeToolPresentation(message)
+			presentation = append(presentation, trustedPluginPresentation(message, result.PluginPresentation)...)
 			entry, err := appendLoopMessage(ctx, handle, loopName, branchTip, message)
 			if err != nil {
 				return ToolResult{Interrupted: true}

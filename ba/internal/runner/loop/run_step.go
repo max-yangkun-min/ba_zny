@@ -18,7 +18,6 @@ import (
 )
 
 func (r *runState) prepareSteps() {
-	r.mcpIdentities = catalogMCPIdentities(r.spec.MCPToolSnapshot)
 	r.lastTurnID = ""
 	r.firstIndex = 0
 	if r.resuming {
@@ -112,7 +111,6 @@ func (r *runState) runStep(index int) (bool, error) {
 	r.lastOutput = answer.Content
 	argumentFailures := sanitizeToolArguments(&answer)
 	assistantMessage := answerMessage(answer)
-	r.mcpIdentities.annotateAssistant(assistantMessage, r.spec.ToolNames)
 	assistant, err := appendMessageWithID(r.ctx, r.handle, r.branchTip, boundary.TurnID, assistantMessage)
 	if err != nil {
 		return true, err
@@ -314,7 +312,7 @@ func (r *runState) completeModel(start sessions.Entry, boundary sessions.StepBou
 			finishLLM(map[string]any{"status": "error"})
 		}
 		var partialErr error
-		r.branchTip, partialErr = appendInterruptedAssistant(r.ctx, r.handle, "root", r.branchTip, boundary.TurnID, "", answer, r.workCtx.Err() != nil, func(message map[string]any) { r.mcpIdentities.annotateAssistant(message, r.spec.ToolNames) })
+		r.branchTip, partialErr = appendInterruptedAssistant(r.ctx, r.handle, "root", r.branchTip, boundary.TurnID, "", answer, r.workCtx.Err() != nil)
 		if partialErr != nil {
 			return llm.Message{}, true, errors.Join(err, partialErr)
 		}

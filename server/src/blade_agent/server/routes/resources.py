@@ -26,7 +26,7 @@ from blade_agent.host.resources.mcp_app_context import (
 from blade_agent.host.resources.mcp_apps import MCPAppCallbackError
 
 from blade_agent.host.resources.plugin_display import PluginDisplayError
-from blade_agent.host.resources.plugin_mcp_runtime import PluginMCPUnsupportedRuntimeError
+from blade_agent.host.resources.plugin_errors import PluginMCPUnsupportedRuntimeError
 from blade_agent.host.skills.registry_url import normalized_registry_url, registry_enabled
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import get_current_auth, get_engine, get_registry_pat_for_user_async, get_socketio_server

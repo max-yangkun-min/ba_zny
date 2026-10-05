@@ -1269,3 +1269,48 @@ def test_extract_package_preserves_execute_bits_without_privileged_modes(tmp_pat
     mode = (destination / "bin/mcp-server").stat().st_mode
     assert mode & 0o111 == 0o111
     assert mode & 0o7000 == 0
+
+
+@pytest.mark.asyncio
+async def test_background_sync_restores_enabled_plugin_authorization_without_replacing_user_edits(tmp_path):
+    class Publisher:
+        def __init__(self):
+            self.snapshots = []
+            self.packages = []
+
+        async def installed(self, sid, items):
+            self.snapshots.append([(item.name, item.digest) for item in items])
+
+        async def package(self, sid, name, digest, root):
+            self.packages.append((name, digest, root))
+
+    publisher = Publisher()
+    runtime = ResourceRuntime(
+        runtime_state_dir=lambda sid: tmp_path / sid,
+        runtime_state_display_path=lambda sid: tmp_path / sid,
+        execution_runtime=None, token_for=_token_tok, env_for=lambda sid: {},
+        spawn_fork=lambda req: None, plugin_selection=lambda sid: {"demo"},
+        plugin_mutation=lambda sid, operation: operation(), go_plugins=publisher,
+    )
+    store = runtime.store_for("session")
+    package = store.cache_put("plugins", "demo", "d1", _zip(PLUGIN))
+    store.install("plugins", "demo", "d1", package)
+    skill = store.dir("plugins", "demo") / "skills/greet/SKILL.md"
+    skill.write_text("user edited skill")
+    hub = FakeHub([InstalledItem("plugins", "demo", "d1", {})], {("plugins", "demo"): _zip(PLUGIN)})
+    runtime.sync._client_factory = lambda token: hub
+    await runtime.sync.run_now("session")
+    assert publisher.snapshots[-1] == [("demo", "d1")]
+    assert publisher.packages[-1][:2] == ("demo", "d1")
+    assert hub.downloads == []
+    assert skill.read_text() == "user edited skill"
+
+    hub.items = [InstalledItem("plugins", "demo", "d2", {})]
+    await runtime.sync.run_now("session")
+    assert publisher.packages[-1][:2] == ("demo", "d2")
+    assert hub.downloads == [("plugins", "demo")]
+    assert skill.read_text() == "user edited skill"
+    published = list(publisher.snapshots)
+    hub.fail = True
+    await runtime.sync.run_now("session")
+    assert publisher.snapshots == published

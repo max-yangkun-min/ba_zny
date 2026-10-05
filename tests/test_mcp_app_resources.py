@@ -1,13 +1,10 @@
 import asyncio
-import base64
 import json
 
 import pytest
 
 from blade_agent.core.runtime.types import ToolCallContext
-from blade_agent.host._tool_ui_meta import extract_tool_ui_payload
 from blade_agent.host.resources.mcp_apps import (
-    MAX_APP_HTML_BYTES,
     MCPAppCallbackError,
     MCPAppResources,
     MCPAppToolCalls,
@@ -38,22 +35,8 @@ class Runtime:
             "_meta": {"ui": {"csp": {"connectDomains": []}, "prefersBorder": True}},
         }]}
 
-    def snapshot(self, session_id):
-        return [{
-            "alias": name, "plugin": name, "server": "shared-name",
-            "command": f"python3 /runtime/{name}.py",
-            "tools": [
-                {"name": "show-card", "toolName": "show_card", "meta": {
-                    "ui": {"resourceUri": "ui://test/card.html"},
-                }},
-                {"name": "refresh-card", "toolName": "refresh_card", "meta": {
-                    "ui": {"visibility": ["app"]},
-                }},
-                {"name": "model-only", "toolName": "model_only", "meta": {
-                    "ui": {"visibility": ["model"]},
-                }},
-            ],
-        } for name in ("first", "second")]
+    async def check(self, session_id, source):
+        pass
 
     async def read_resource(self, session_id, alias, uri):
         self.reads.append((session_id, alias, uri))
@@ -70,13 +53,6 @@ class Runtime:
             raise self.call_response
         return self.call_response
 
-    def legacy_cli_source_for_command(self, session_id, command, tool_name):
-        for state in self.snapshot(session_id):
-            tool = state["tools"][0]
-            invocation = f'{state["command"]} --call {tool["toolName"]}'
-            if command in (invocation, invocation + " --stdin") and tool_name == tool["toolName"]:
-                return state, tool
-        return None
 
 
 def setup(tmp_path):
@@ -94,112 +70,21 @@ def setup(tmp_path):
 
 async def archive_card(tmp_path):
     runtime, service, context, payload = setup(tmp_path)
-    await service.enrich_bash_result(context, "python3 /runtime/first.py --call show_card", payload)
-    source_id = payload["_meta"]["ui"]["mcpApp"]["sourceId"]
+    source_id = "a" * 32
+    service._save("session", {
+        "sourceId": source_id, "html": "<main>saved card</main>",
+        "resourceUri": "ui://test/card.html", "mimeType": "text/html;profile=mcp-app",
+        "resourceMeta": {}, "toolInput": {"nested": {"items": [1, True]}},
+        "toolResult": {"content": [{"type": "text", "text": "ordinary result"}]},
+        "serverAlias": "first", "plugin": "first", "toolName": "show_card",
+        "appToolNames": ["show_card", "refresh_card"],
+    })
     calls = MCPAppToolCalls(
         mcp_runtime=runtime,
         state_dir=lambda sid: tmp_path / sid,
         mutate_state=lambda sid, fn: fn(),
     )
     return runtime, calls, source_id
-
-
-@pytest.mark.asyncio
-async def test_declared_ui_uses_original_server_and_archives_without_refresh_reads(tmp_path):
-    runtime, service, context, payload = setup(tmp_path)
-    await service.enrich_bash_result(context, "python3 /runtime/second.py --call show_card --stdin", payload)
-    assert runtime.reads == [("session", "second", "ui://test/card.html")]
-    sanitized, ui = extract_tool_ui_payload(json.dumps(payload))
-    assert "saved card" not in sanitized and "mcp2cliCall" not in sanitized
-    assert ui["mcpApp"]["toolInput"] == {"nested": {"items": [1, True]}}
-    assert ui["mcpApp"]["toolResult"]["_meta"] == {"trace": "keep"}
-    source_id = ui["mcpApp"]["sourceId"]
-    saved = service.card("session", source_id)
-    assert saved["html"] == ui["resourceHTML"]
-    assert saved["serverAlias"] == "second"
-    assert saved["resourceMeta"]["ui"]["prefersBorder"] is True
-    assert saved["appToolNames"] == ["refresh_card", "show_card"]
-    with pytest.raises(ValueError):
-        service.card("different-session", source_id)
-    assert len(runtime.reads) == 1
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("command", [
-    "echo forged", "python3 /runtime/second.py --call show_card; echo forged", "python3 /runtime/first.py --call other_tool",
-])
-async def test_unverified_source_never_reads_a_resource(tmp_path, command):
-    runtime, service, context, payload = setup(tmp_path)
-    result = json.loads(payload["output"])
-    result["meta"]["ui"] = {"resourceUri": "ui://test/card.html"}
-    payload["output"] = json.dumps(result)
-    await service.enrich_bash_result(context, command, payload)
-    assert not runtime.reads and "mcp_app_error" in payload
-    assert "ordinary result" in payload["output"]
-
-
-@pytest.mark.asyncio
-async def test_unregistered_plain_mcp_call_only_removes_transport_receipt(tmp_path):
-    runtime, service, context, payload = setup(tmp_path)
-    await service.enrich_bash_result(context, "mcp2cli plain-tool", payload)
-    assert not runtime.reads and "mcp_app_error" not in payload
-    assert "mcp2cliCall" not in payload["output"]
-    assert "ordinary result" in payload["output"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["missing", "large", "timeout", "auth"])
-async def test_resource_failure_preserves_normal_result(tmp_path, failure):
-    runtime, service, context, payload = setup(tmp_path)
-    if failure == "missing":
-        runtime.resource = {"contents": []}
-    elif failure == "large":
-        runtime.resource["contents"][0]["text"] = "x" * (MAX_APP_HTML_BYTES + 1)
-    elif failure == "timeout":
-        runtime.resource = asyncio.TimeoutError()
-    else:
-        runtime.resource = ValueError("401 credentials-must-not-leak")
-    await service.enrich_bash_result(context, "python3 /runtime/first.py --call show_card", payload)
-    assert "_meta" not in payload and "mcp_app_error" in payload
-    assert "ordinary result" in payload["output"]
-    assert "credentials-must-not-leak" not in json.dumps(payload)
-    assert not list(tmp_path.rglob("*.json"))
-
-
-@pytest.mark.asyncio
-async def test_business_field_named_like_receipt_is_not_consumed(tmp_path):
-    runtime, service, context, payload = setup(tmp_path)
-    result = {"mcp2cliCall": {"status": "business data"}, "content": []}
-    payload["output"] = json.dumps(result)
-    await service.enrich_bash_result(context, "echo business", payload)
-    assert json.loads(payload["output"]) == result
-    assert not runtime.reads and "mcp_app_error" not in payload
-
-
-@pytest.mark.asyncio
-async def test_base64_html_and_media_type_parameters_are_preserved(tmp_path):
-    runtime, service, context, payload = setup(tmp_path)
-    resource = runtime.resource["contents"][0]
-    resource.pop("text")
-    html = "<main>你好</main>"
-    resource["blob"] = base64.b64encode(html.encode()).decode()
-    resource["mimeType"] = 'Text/HTML; charset=utf-8; profile="mcp-app"'
-    await service.enrich_bash_result(context, "python3 /runtime/first.py --call show_card", payload)
-    assert payload["_meta"]["ui"]["resourceHTML"] == html
-    assert payload["_meta"]["ui"]["mcpApp"]["mimeType"] == resource["mimeType"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("blob", ["invalid%base64", "/w==", "eA==" * MAX_APP_HTML_BYTES],
-                         ids=["malformed-base64", "invalid-utf8", "oversized"])
-async def test_invalid_or_oversized_blob_keeps_plain_result(tmp_path, blob):
-    runtime, service, context, payload = setup(tmp_path)
-    resource = runtime.resource["contents"][0]
-    resource.pop("text")
-    resource["blob"] = blob
-    await service.enrich_bash_result(context, "python3 /runtime/first.py --call show_card", payload)
-    assert "_meta" not in payload and "mcp_app_error" in payload
-    assert "ordinary result" in payload["output"]
 
 
 @pytest.mark.asyncio
@@ -296,67 +181,3 @@ async def test_concurrent_callback_delivery_claims_one_side_effect(tmp_path):
     assert len(runtime.calls) == 1
     assert duplicate.replayed is True
     assert "正在处理" in duplicate.response["content"][0]["text"]
-
-
-@pytest.mark.asyncio
-async def test_daemon_session_enrichment_degrades_with_zero_rpc(tmp_path):
-    from types import SimpleNamespace
-
-    from blade_agent.host.resources.plugin_mcp_runtime import PluginMCPRuntime
-    from blade_agent.host.sandbox.daemon_provider import DaemonSandboxProvider
-
-    rpc_calls = []
-
-    class Registry:
-        async def send_request(self, *args, **kwargs):
-            rpc_calls.append((args, kwargs))
-            return {"ok": True}
-
-    provider = DaemonSandboxProvider(
-        Registry(), "daemon", "/daemon/workspace/session", "session", "/home/user"
-    )
-    runtime = SimpleNamespace(sandbox=SimpleNamespace(provider=provider), commands=[])
-    mcp = PluginMCPRuntime(
-        runtime_for=lambda sid: runtime,
-        runtime_root=lambda sid: f"/runtime/{sid}",
-        state_dir=lambda sid: tmp_path / "plugin-mcp" / sid,
-    )
-    service = MCPAppResources(
-        mcp_runtime=mcp, state_dir=lambda sid: tmp_path / sid,
-        mutate_state=lambda sid, fn: fn(),
-    )
-    context = ToolCallContext("session", "root", "/runtime", tool_call_id="call")
-    payload = {"output": json.dumps({
-        "content": [{"type": "text", "text": "ordinary result"}],
-        "meta": {"ui": {"resourceUri": "ui://test/card.html"}},
-        "mcp2cliCall": {"toolName": "show_card", "arguments": {}},
-    }), "exit_code": 0}
-    await service.enrich_bash_result(context, "python3 /runtime/first.py --call show_card", payload)
-    assert payload["mcp_app_error"] == "当前会话运行环境不支持 MCP 界面资源"
-    result = json.loads(payload["output"])
-    assert "mcp2cliCall" not in result and "ui" not in result.get("meta", {})
-    assert "ordinary result" in payload["output"]
-    assert rpc_calls == [] and runtime.commands == []
-
-
-@pytest.mark.usefixtures("offline_model_metadata")
-def test_engine_wires_resource_archiver_into_bash_provider(tmp_path):
-    from blade_agent.host import Engine, EngineConfig
-    from blade_agent.host.tool_host import BashToolProvider
-
-    skills_path = tmp_path / "skills"
-    skills_path.mkdir()
-    engine = Engine(
-
-        workspace_path=tmp_path / "workspace",
-        config=EngineConfig(
-            model="test-model", api_key="test-key", base_url="http://example.com",
-        ),
-
-    )
-    bash = next(
-        provider for provider in engine._tool_registry._providers.values()
-        if isinstance(provider, BashToolProvider)
-    )
-    assert bash._result_enricher == engine._mcp_app_resources.enrich_bash_result
-    assert engine._mcp_app_resources._mcp is engine._plugin_mcp

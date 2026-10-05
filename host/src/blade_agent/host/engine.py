@@ -79,14 +79,10 @@ from .orchestrator import (
     load_tasks_from_plan_yaml,
 )
 from .paths import to_display_cwd
+from .resources.go_plugins import GoPluginApps, GoPluginPublisher
 from .resources.mcp_app_context import MCPAppContextStore
 from .resources.mcp_apps import MCPAppResources, MCPAppToolCalls
 from .resources.plugin_catalog import PluginCatalog
-from .resources.plugin_mcp_prompt import render_plugin_mcp_capabilities_prompt
-from .resources.plugin_mcp_runtime import (
-    PluginMCPRuntime,
-    PluginMCPUnsupportedRuntimeError,
-)
 from .resources.runtime import ResourceRuntime
 
 from .project_title import ProjectTitleCallbacks
@@ -263,7 +259,9 @@ class Engine(
         self._workspace_leases = WorkspaceLeaseRegistry()
         mark_stage("execution_runtime")
         # 插件 / 工作流 / Hook 运行时:唯一入口对象(设计文档 §3.1)
+        self._go_plugins = GoPluginPublisher(self._workspace)
         self._resources = ResourceRuntime(
+            go_plugins=self._go_plugins,
             runtime_state_dir=self._session_manager.runtime_state_dir,
             runtime_state_display_path=self._session_manager.runtime_state_display_path,
             resource_meta_dir=self._session_manager.resource_meta_dir,
@@ -274,8 +272,8 @@ class Engine(
             select_plugin=self._session_manager.index.set_plugin_selected,
             plugin_mutation=self._session_manager.index.run_plugin_mutation,
             prepare_session=self._prepare_plugin_session,
-            prepare_mcp=lambda sid, name, package: self._plugin_mcp.prepare_plugin(sid, name, package),
-            forget_mcp=lambda sid: self._plugin_mcp.forget_session(sid),
+            prepare_mcp=None,
+            forget_mcp=None,
             plugin_catalog=PluginCatalog(
                 cache_root_for=self._plugin_catalog_cache_root,
             ),
@@ -285,12 +283,7 @@ class Engine(
             is_daemon_session=self._is_daemon_session,
             session_skill_mutation=self.run_session_skill_mutation,
         )
-        self._plugin_mcp = PluginMCPRuntime(
-            runtime_for=self._instruction_runtime_for_session,
-            runtime_root=self._session_plugin_runtime_root,
-            state_dir=lambda sid: self._session_manager.resource_meta_dir(sid) / "plugin-mcp",
-            mutation=lambda sid, operation: self._session_manager.index.run_plugin_mutation(sid, operation),
-        )
+        self._plugin_mcp = GoPluginApps(self._workspace)
         self._mcp_app_resources = MCPAppResources(
             mcp_runtime=self._plugin_mcp,
             state_dir=lambda sid: self._session_manager.resource_meta_dir(sid) / "mcp-apps",
@@ -446,7 +439,7 @@ class Engine(
         return self._resources
 
     @property
-    def plugin_mcp(self) -> PluginMCPRuntime:
+    def plugin_mcp(self) -> GoPluginApps:
         return self._plugin_mcp
 
     @property
@@ -461,39 +454,6 @@ class Engine(
         """
         return self._mcp_app_context.snapshot(session_id) or None
 
-    def render_session_plugin_mcp_capabilities(self, session_id: str) -> str | None:
-        """给 ChatOrchestrator 的 plugin_mcp_capabilities_resolver。
-
-        数据源只有两个：会话数据库的插件选择 + 沙盒 MCP snapshot(#2276)。
-        daemon-backed session 不投影任何入口（沙盒-only 执行后端门禁，见
-        ``PluginMCPRuntime._sandbox_runtime``），选择为空或没有对应 state 时
-        返回 ``None`` 让投影器按 Absent 处理。瞬时读不到 snapshot（执行环境
-        短暂不可用）返回 unavailable 哨兵，投影器保留上一版而不写 removal；
-        选择本身失败只静默降级为空，绝不让提示词构造把插件状态异常放大成
-        聊天错误。
-        """
-        if self._is_daemon_session(session_id):
-            return None
-        if self._resources is None:
-            return None
-        try:
-            selected = self._resources.selected_plugins(session_id)
-        except (RuntimeError, KeyError, ValueError):
-            # 含会话行不存在（get_plugin_selection 的 ValueError）：静默降级为空。
-            return None
-        if not selected:
-            return None
-        try:
-            states = self._plugin_mcp.snapshot(session_id)
-        except PluginMCPUnsupportedRuntimeError:
-            # 运行时不支持插件 MCP：不投影入口，也不回落到别的执行后端。
-            return None
-        except ValueError:
-            # 执行环境不可用等瞬时问题：保留上一版投影，不当作“已取消”。
-            from .prompting.builtin.plugin_mcp import _PLUGIN_MCP_UNAVAILABLE
-
-            return _PLUGIN_MCP_UNAVAILABLE
-        return render_plugin_mcp_capabilities_prompt(states, selected=selected)
 
     def _session_plugin_runtime_root(self, session_id: str) -> str:
         from pathlib import PurePosixPath, PureWindowsPath
@@ -547,7 +507,6 @@ class Engine(
             instruction_runtime_resolver=self._instruction_runtime_for_session,
             group_instruction_resolver=self._group_instruction_for_session,
             connected_computers_resolver=getattr(self, "_connected_computers_resolver", None),
-            plugin_mcp_capabilities_resolver=self.render_session_plugin_mcp_capabilities,
             mcp_app_context_resolver=self.render_session_mcp_app_context,
             environment_context_resolver=getattr(self, "_environment_context_resolver", None),
             env_resolver=self._env_resolver,

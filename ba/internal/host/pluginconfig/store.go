@@ -413,7 +413,7 @@ func (s *Store) LoadInvocationConfig(ctx context.Context, id Identity, plugin st
 		}
 	}
 	if c.validate("global", g.Values) != nil || c.validate("personal", p.Values) != nil {
-		return nil, errors.New("请先填写插件配置")
+		return nil, ErrRequired
 	}
 	out.GlobalRevision = g.Revision
 	out.PersonalRevision = p.Revision

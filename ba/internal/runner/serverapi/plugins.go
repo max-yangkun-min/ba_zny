@@ -1,0 +1,88 @@
+package serverapi
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
+)
+
+// EnablePluginGateway connects the runner directly to the Go domain service.
+// The Python query API remains responsible for its existing business queries.
+func (c *Client) EnablePluginGateway(url string) { c.pluginURL = strings.TrimRight(url, "/") }
+func (c *Client) plugin(ctx context.Context, lookup Lookup, operation string, source, tool string, args map[string]any, out any) error {
+	if c.pluginURL == "" {
+		return errors.New("插件服务暂时不可用")
+	}
+	gateway := *c
+	gateway.baseURL = c.pluginURL
+	requestCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	return gateway.post(requestCtx, "/api/internal/runner/plugins/"+operation, map[string]any{"session_id": lookup.SessionID, "source": source, "tool": tool, "arguments": args}, out)
+}
+func (c *Client) CallPlugin(ctx context.Context, lookup Lookup, operation string, args map[string]any) (sessionmcp.Result, error) {
+	source, _ := args["source"].(string)
+	tool, _ := args["tool"].(string)
+	arguments, _ := args["arguments"].(map[string]any)
+	if operation == "run" {
+		if arguments == nil {
+			return sessionmcp.Result{}, errors.New("arguments 必须是对象")
+		}
+		var result sessionmcp.Result
+		err := c.plugin(ctx, lookup, operation, source, tool, arguments, &result)
+		return result, err
+	}
+	var value json.RawMessage
+	err := c.plugin(ctx, lookup, operation, source, "", nil, &value)
+	return sessionmcp.Result{Output: string(value)}, err
+}
+func (c *Client) pluginAtom(ctx context.Context, lookup Lookup) (Atom, error) {
+	var entries []sessionmcp.Entry
+	if err := c.plugin(ctx, lookup, "list", "", "", nil, &entries); err != nil {
+		return Atom{}, err
+	}
+	encoded, _ := json.Marshal(entries)
+	digest := sha256.Sum256(encoded)
+	return Atom{Name: "plugin_catalog", Order: 55, Status: "present", UpdateFormat: "snapshot", InjectionPolicy: "refresh", Value: &ContextValue{
+		Content: "Available plugin and session MCP sources (use plugin_inspect before plugin_run):\n" + string(encoded),
+		Source:  map[string]any{"kind": "runtime-context", "key": "plugin_catalog", "form": "diff", "version": hex.EncodeToString(digest[:])}, Display: map[string]any{},
+	}}, nil
+}
+func pluginDefinitions(mode string) ([]json.RawMessage, map[string]string) {
+	if mode != "executing" {
+		return nil, nil
+	}
+	definitions := []struct {
+		name, description string
+		properties        map[string]any
+		required          []string
+	}{
+		{"list", "List currently available plugin and session MCP sources and their login status.", map[string]any{}, nil},
+		{"inspect", "Read the tool schemas for a source from the current plugin list.", map[string]any{"source": map[string]any{"type": "string"}}, []string{"source"}},
+		{"run", "Call an inspected plugin tool. Arguments contain business parameters only.", map[string]any{"source": map[string]any{"type": "string"}, "tool": map[string]any{"type": "string"}, "arguments": map[string]any{"type": "object"}}, []string{"source", "tool", "arguments"}},
+	}
+	names := map[string]string{}
+	var tools []json.RawMessage
+	for _, definition := range definitions {
+		llmName := "plugin_" + definition.name
+		encoded, _ := json.Marshal(map[string]any{"type": "function", "function": map[string]any{"name": llmName, "description": definition.description, "parameters": map[string]any{"type": "object", "properties": definition.properties, "required": definition.required, "additionalProperties": false}}})
+		tools = append(tools, encoded)
+		names[llmName] = "plugin:" + definition.name
+	}
+	return tools, names
+}
+func installPluginDefinitions(mode string, tools *[]json.RawMessage, names *map[string]string) {
+	definitions, mapping := pluginDefinitions(mode)
+	if *names == nil {
+		*names = map[string]string{}
+	}
+	*tools = append(*tools, definitions...)
+	for name, runtime := range mapping {
+		(*names)[name] = runtime
+	}
+}

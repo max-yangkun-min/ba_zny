@@ -51,14 +51,6 @@ def _bind_delete_owner(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
     bind_offline_maintenance_port(engine, monkeypatch)
 
 
-@pytest.mark.usefixtures("offline_model_metadata")
-def test_plugin_mcp_metadata_uses_server_owned_resource_root(tmp_path: Path) -> None:
-    engine = _make_engine(tmp_path)
-    session_id = engine.create_session("intent", user_id="user-1")
-
-    state_dir = engine.plugin_mcp._state_dir(session_id)
-    assert state_dir == engine.session_manager.resource_meta_dir(session_id) / "plugin-mcp"
-    assert not state_dir.is_relative_to(engine.session_manager.runtime_state_dir(session_id))
 
 
 # ---------------------------------------------------------------------------

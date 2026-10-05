@@ -85,16 +85,3 @@ func TestQuestionRepairsUnescapedQuotesInSerializedArguments(t *testing.T) {
 		t.Fatalf("normalized questions=%s err=%v", result.Output, err)
 	}
 }
-
-func TestMCPEnrichmentOnlyForReceiptOrUIClaim(t *testing.T) {
-	for _, output := range []string{"plain output", `{"ok":true}`, `{"output":"text"}`} {
-		if needsMCPEnrichment(map[string]any{"output": output}) {
-			t.Fatalf("ordinary Bash output requested MCP enrichment: %s", output)
-		}
-	}
-	for _, output := range []string{`{"mcp2cliCall":{"toolName":"x","arguments":{}}}`, `{"_meta":{"ui":{"resourceUri":"ui://card"}}}`} {
-		if !needsMCPEnrichment(map[string]any{"output": output}) {
-			t.Fatalf("MCP output missed enrichment: %s", output)
-		}
-	}
-}

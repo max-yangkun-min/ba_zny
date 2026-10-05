@@ -11,7 +11,6 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -22,8 +21,9 @@ var allowlistPath = "/etc/blade/session-mcp-allowlist.json"
 var dnsSlots = make(chan struct{}, 4)
 
 type source struct {
-	URL         string `json:"url"`
-	BearerToken string `json:"bearer_token"`
+	URL         string            `json:"url"`
+	BearerToken string            `json:"bearer_token"`
+	Headers     map[string]string `json:"headers,omitempty"`
 }
 
 type request struct {
@@ -44,15 +44,12 @@ type response struct {
 func Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if r.Method != http.MethodPost || (r.URL.Path != "/api/internal/session-mcp/discover" && r.URL.Path != "/api/internal/session-mcp/call") {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/internal/session-mcp/discover" {
 			http.NotFound(w, r)
 			return
 		}
 		var input request
 		requestLimit := int64(16 << 10)
-		if strings.HasSuffix(r.URL.Path, "/call") {
-			requestLimit = 4 << 20
-		}
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, requestLimit))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&input); err != nil || input.Source.URL == "" {
@@ -62,36 +59,18 @@ func Handler() http.Handler {
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
 		limit := int64(1 << 20)
-		if strings.HasSuffix(r.URL.Path, "/call") {
-			limit = 4 << 20
-		}
 		session, err := connect(ctx, input.Source, limit)
 		if err != nil {
 			writeMcpError(w, err)
 			return
 		}
 		defer session.Close()
-		if strings.HasSuffix(r.URL.Path, "/discover") {
-			tools, err := listTools(ctx, session)
-			if err != nil {
-				writeMcpError(w, err)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(response{Tools: tools})
-			return
-		}
-		if input.Name == "" {
-			writeError(w, http.StatusBadRequest, "MCP tool name is required")
-			return
-		}
-		result, err := session.CallTool(ctx, &mcp.CallToolParams{
-			Meta: mcp.Meta(input.Meta), Name: input.Name, Arguments: input.Arguments,
-		})
+		tools, err := listTools(ctx, session)
 		if err != nil {
 			writeMcpError(w, err)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(response{Result: result})
+		_ = json.NewEncoder(w).Encode(response{Tools: tools})
 	})
 }
 
@@ -142,12 +121,17 @@ func connect(ctx context.Context, src source, maxResponse int64) (*mcp.ClientSes
 }
 
 func listTools(ctx context.Context, session *mcp.ClientSession) ([]*mcp.Tool, error) {
+	return listToolsWithMeta(ctx, session, nil)
+}
+
+func listToolsWithMeta(ctx context.Context, session *mcp.ClientSession, meta mcp.Meta) ([]*mcp.Tool, error) {
 	var tools []*mcp.Tool
 	definitionBytes := 0
 	seen := map[string]bool{}
+	names := map[string]bool{}
 	cursor := ""
 	for page := 0; page < 256; page++ {
-		result, err := session.ListTools(ctx, &mcp.ListToolsParams{Cursor: cursor})
+		result, err := session.ListTools(ctx, &mcp.ListToolsParams{Cursor: cursor, Meta: meta})
 		if err != nil {
 			return nil, err
 		}
@@ -155,7 +139,15 @@ func listTools(ctx context.Context, session *mcp.ClientSession) ([]*mcp.Tool, er
 			if tool == nil {
 				return nil, errors.New("MCP returned an empty tool definition")
 			}
-			retained := &mcp.Tool{Name: tool.Name, Title: tool.Title, Description: tool.Description, InputSchema: tool.InputSchema}
+			retained := &mcp.Tool{Name: tool.Name, Title: tool.Title, Description: tool.Description, InputSchema: tool.InputSchema, OutputSchema: tool.OutputSchema, Meta: safeToolMeta(tool.Meta)}
+			if tool.Name == "" || len(tool.Name) > 128 || len(tool.Title) > 256 || len(tool.Description) > 4000 || names[tool.Name] {
+				return nil, errors.New("MCP 工具名称重复或定义过长")
+			}
+			names[tool.Name] = true
+			schema, err := json.Marshal(tool.InputSchema)
+			if err != nil || len(schema) > 32000 {
+				return nil, errors.New("MCP 工具参数定义超过上限")
+			}
 			encoded, err := json.Marshal(retained)
 			if err != nil {
 				return nil, errors.New("MCP returned an invalid tool definition")
@@ -182,8 +174,10 @@ func listTools(ctx context.Context, session *mcp.ClientSession) ([]*mcp.Tool, er
 }
 
 type pinnedTransport struct {
+	ssePaths bool
 	endpoint *url.URL
 	bearer   string
+	headers  map[string]string
 	limit    int64
 	base     *http.Transport
 }
@@ -196,11 +190,11 @@ func newPinnedTransport(src source, limit int64) (*pinnedTransport, error) {
 	base := http.DefaultTransport.(*http.Transport).Clone()
 	base.Proxy = nil
 	base.DisableKeepAlives = true
-	return &pinnedTransport{endpoint: endpoint, bearer: src.BearerToken, limit: limit, base: base}, nil
+	return &pinnedTransport{endpoint: endpoint, bearer: src.BearerToken, headers: src.Headers, limit: limit, base: base}, nil
 }
 
 func (t *pinnedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.URL.String() != t.endpoint.String() {
+	if req.URL.String() != t.endpoint.String() && !(t.ssePaths && req.URL.Scheme == t.endpoint.Scheme && req.URL.Host == t.endpoint.Host && req.URL.User == nil && req.URL.Fragment == "") {
 		return nil, errors.New("MCP request left its configured endpoint")
 	}
 	if req.Method == http.MethodDelete {
@@ -249,6 +243,9 @@ func (t *pinnedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 	}
 	copyReq := req.Clone(req.Context())
+	for name, value := range t.headers {
+		copyReq.Header.Set(name, value)
+	}
 	if t.bearer != "" {
 		copyReq.Header.Set("Authorization", "Bearer "+t.bearer)
 	}

@@ -31,7 +31,6 @@ async def test_child_spec_returns_frozen_three_state_atoms(monkeypatch, tmp_path
     registry = SimpleNamespace(to_llm_schema=lambda: [], list_tools=lambda: [])
     monkeypatch.setattr(internal_runner, "_owned_session", lambda *_: SimpleNamespace(disable_tools=()))
     monkeypatch.setattr(internal_runner, "build_mode_tool_registry", lambda *_args, **_kwargs: registry)
-    monkeypatch.setattr(internal_runner, "install_mcp_snapshot", lambda *_args, **_kwargs: None)
     def forbidden_project(*_args, **_kwargs):
         raise AssertionError("Python must not decide child Context records")
     monkeypatch.setattr(ContextProjector, "project", forbidden_project)

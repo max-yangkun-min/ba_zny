@@ -142,6 +142,9 @@ func (d *Dispatcher) Call(ctx context.Context, loopName, name, callID string, ar
 }
 
 func (d *Dispatcher) call(ctx context.Context, loopName, name, callID string, args map[string]any) loop.ToolResult {
+	if strings.HasPrefix(name, "plugin:") {
+		return d.pluginCall(ctx, name, args)
+	}
 	local := name
 	if !strings.HasPrefix(name, "mcp_") {
 		if _, tail, ok := strings.Cut(name, ":"); ok {
@@ -274,9 +277,9 @@ func (d *Dispatcher) bash(ctx context.Context, callID string, args map[string]an
 		"output": completedOutput(result.Output, output.String()), "truncated": result.Truncated, "timed_out": result.TimedOut,
 	}
 	previousCWD := d.cwd()
-	enrichMCP := needsMCPEnrichment(payload)
+	sanitizeMCPResult(payload)
 	if d.api != nil {
-		enriched, currentCWD, queryErr := d.api.EnrichBashResult(ctx, d.lookup, command, callID, payload, enrichMCP)
+		enriched, currentCWD, queryErr := d.api.EnrichBashResult(ctx, d.lookup, command, callID, payload)
 		if queryErr == nil {
 			if enriched != nil {
 				payload = enriched
@@ -290,15 +293,9 @@ func (d *Dispatcher) bash(ctx context.Context, callID string, args map[string]an
 			}
 		} else {
 			payload["cwd_refresh_error"] = "当前工作目录暂时无法确认，命令结果已保留"
-			if enrichMCP {
-				sanitizeMCPResult(payload)
-				payload["mcp_app_error"] = "界面资源暂不可用，命令结果已保留"
-			}
 		}
-	} else if enrichMCP {
-		sanitizeMCPResult(payload)
-		payload["mcp_app_error"] = "界面资源暂不可用，命令结果已保留"
 	}
+
 	if cwd != d.cwd() {
 		payload["cwd_reset"] = d.cwd()
 		payload["cwd_reset_note"] = "工作目录已恢复为 " + d.cwd()
@@ -311,27 +308,6 @@ func (d *Dispatcher) bash(ctx context.Context, callID string, args map[string]an
 	}
 	return loop.ToolResult{Output: strings.TrimSuffix(encoded.String(), "\n"), IsError: result.TimedOut || result.ExitCode != nil && *result.ExitCode != 0,
 		Metadata: map[string]any{"exit_code": result.ExitCode, "workspace_changed": previousCWD != d.cwd()}}
-}
-
-func needsMCPEnrichment(payload map[string]any) bool {
-	output, _ := payload["output"].(string)
-	var result map[string]any
-	if json.Unmarshal([]byte(output), &result) != nil {
-		return false
-	}
-	if _, ok := result["mcp2cliCall"]; ok {
-		return true
-	}
-	for _, key := range []string{"_meta", "meta"} {
-		meta, _ := result[key].(map[string]any)
-		ui, _ := meta["ui"].(map[string]any)
-		for _, uriKey := range []string{"resourceUri", "resourceURI"} {
-			if uri, _ := ui[uriKey].(string); strings.HasPrefix(uri, "ui://") {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func sanitizeMCPResult(payload map[string]any) {

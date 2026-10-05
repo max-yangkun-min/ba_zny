@@ -17,6 +17,7 @@ const Namespace = "cn.com.bladeai.agent"
 
 var ErrInvalid = errors.New("配置未通过校验，请检查必填项和字段格式")
 var ErrContract = errors.New("插件配置声明无效")
+var ErrRequired = errors.New("请先填写插件配置")
 
 func contractError(reason string) error { return fmt.Errorf("%w：%s", ErrContract, reason) }
 

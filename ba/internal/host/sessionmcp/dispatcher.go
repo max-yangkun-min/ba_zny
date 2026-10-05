@@ -1,0 +1,469 @@
+package sessionmcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"github.com/google/jsonschema-go/jsonschema"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+const Namespace = "cn.com.bladeai.agent/"
+
+// Identity is supplied by the authenticated gateway, never tool arguments.
+type Identity struct {
+	UserID    string
+	SessionID string
+}
+
+type Purpose string
+
+const (
+	AgentPurpose    Purpose = "agent"
+	WebPurpose      Purpose = "web"
+	EntityPurpose   Purpose = "entity"
+	ResourcePurpose Purpose = "resource"
+)
+
+// Admission is a fresh authoritative read for this invocation. It must not
+// come from the run's frozen catalog or from a client-provided descriptor.
+type Admission struct {
+	ID                 string
+	Plugin             string
+	Server             string
+	Description        string
+	Status             string
+	Digest             string
+	Revision           string
+	Generation         string
+	Transport          string
+	URL                string
+	BearerToken        string
+	Headers            map[string]string
+	Credentials        map[string]any
+	CredentialRevision string
+	Files              map[string]any
+	IncludeTools       []string
+	Environment        map[string]string
+	Definition         *ServerDefinition
+	PackageRoot        string
+	Sensitive          []string
+}
+
+type Entry struct {
+	ID          string `json:"id"`
+	Description string `json:"description"`
+	Status      string `json:"status"`
+}
+
+type Authority interface {
+	List(context.Context, Identity) ([]Entry, error)
+	Admit(context.Context, Identity, string, Purpose) (Admission, error)
+	Expire(context.Context, Identity, Admission) error
+}
+
+// Connector owns transport setup; stdio is provided by Go execution, HTTP
+// uses the pinned network policy, and hosted HTTP checks applied generation.
+type Connector func(context.Context, Identity, Admission) (*mcp.ClientSession, error)
+
+type connectionKey struct {
+	Identity
+	Source, Digest, Revision, CredentialRevision, Generation string
+}
+
+type connection struct {
+	idle    *time.Timer
+	session *mcp.ClientSession
+	refs    int
+	retired bool
+	ready   chan struct{}
+	err     error
+}
+
+type Dispatcher struct {
+	authority   Authority
+	connect     Connector
+	mu          sync.Mutex
+	connections map[connectionKey]*connection
+	closed      bool
+}
+
+func NewDispatcher(authority Authority, connector Connector) *Dispatcher {
+	return &Dispatcher{authority: authority, connect: connector, connections: make(map[connectionKey]*connection)}
+}
+
+func (d *Dispatcher) List(ctx context.Context, identity Identity) ([]Entry, error) {
+	if identity.UserID == "" || identity.SessionID == "" {
+		return nil, errors.New("会话身份不可用")
+	}
+	entries, err := d.authority.List(ctx, identity)
+	if err == nil {
+		visible := map[string]bool{}
+		for _, entry := range entries {
+			visible[entry.ID] = true
+		}
+		d.retire(identity, func(source string) bool { return !visible[source] })
+	}
+	return entries, err
+}
+
+func invocationMeta(identity Identity, admitted Admission) mcp.Meta {
+	return mcp.Meta{
+		Namespace + "user":                identity.UserID,
+		Namespace + "session":             identity.SessionID,
+		Namespace + "credentials":         admitted.Credentials,
+		Namespace + "credential_revision": admitted.CredentialRevision,
+		Namespace + "files":               admitted.Files,
+	}
+}
+
+func connectionID(identity Identity, admitted Admission) connectionKey {
+	return connectionKey{identity, admitted.ID, admitted.Digest, admitted.Revision, admitted.CredentialRevision, admitted.Generation}
+}
+
+func (d *Dispatcher) acquire(ctx context.Context, identity Identity, admitted Admission) (*connection, error) {
+	key := connectionID(identity, admitted)
+	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return nil, errors.New("插件服务暂时不可用")
+	}
+	for previous, entry := range d.connections {
+		sameOwner := previous.Identity == identity && previous.Source == key.Source && previous != key
+		if admitted.Transport == "stdio" && admitted.Plugin != "" && previous.Identity == identity && strings.HasPrefix(previous.Source, "plugin:"+admitted.Plugin+"/") {
+			sameOwner = previous.Digest != key.Digest || previous.Revision != key.Revision || previous.CredentialRevision != key.CredentialRevision || previous.Generation != key.Generation
+		}
+		if sameOwner {
+			wasRetired := entry.retired
+			entry.retired = true
+			if entry.refs == 0 && entry.session != nil && !wasRetired {
+				go func(previous connectionKey, entry *connection) {
+					_ = entry.session.Close()
+					d.mu.Lock()
+					if d.connections[previous] == entry {
+						delete(d.connections, previous)
+					}
+					d.mu.Unlock()
+				}(previous, entry)
+			}
+			if admitted.Transport == "stdio" {
+				d.mu.Unlock()
+				return nil, domainError("插件正在更新，请稍后重试")
+			}
+		}
+	}
+	entry := d.connections[key]
+	if entry != nil && entry.retired {
+		d.mu.Unlock()
+		return nil, domainError("插件正在更新，请稍后重试")
+	}
+	owner := entry == nil
+	if owner {
+		entry = &connection{ready: make(chan struct{})}
+		d.connections[key] = entry
+	}
+	if entry.idle != nil {
+		entry.idle.Stop()
+		entry.idle = nil
+	}
+	entry.refs++
+	d.mu.Unlock()
+	if owner {
+		setup, cancel := context.WithTimeout(ctx, 20*time.Second)
+		session, err := d.connect(setup, identity, admitted)
+		cancel()
+		d.mu.Lock()
+		entry.session, entry.err = session, err
+		entry.retired = entry.retired || err != nil || d.closed
+		close(entry.ready)
+		d.mu.Unlock()
+	} else {
+		select {
+		case <-entry.ready:
+		case <-ctx.Done():
+			d.release(identity, admitted, entry, false)
+			return nil, ctx.Err()
+		}
+	}
+	d.mu.Lock()
+	err, retired := entry.err, entry.retired
+	d.mu.Unlock()
+	if err != nil || retired {
+		d.release(identity, admitted, entry, true)
+		if err != nil {
+			return nil, err
+		}
+		return nil, domainError("插件正在更新，请稍后重试")
+	}
+	return entry, nil
+}
+
+func (d *Dispatcher) release(identity Identity, admitted Admission, entry *connection, failed bool) {
+	d.mu.Lock()
+	entry.refs--
+	entry.retired = entry.retired || failed
+	closeNow := entry.retired && entry.refs == 0
+	key := connectionID(identity, admitted)
+	session := entry.session
+	if !entry.retired && entry.refs == 0 {
+		entry.idle = time.AfterFunc(10*time.Minute, func() { d.expireIdle(key, entry) })
+	}
+	d.mu.Unlock()
+	if closeNow {
+		if session != nil {
+			_ = session.Close()
+		}
+		d.mu.Lock()
+		if d.connections[key] == entry {
+			delete(d.connections, key)
+		}
+		d.mu.Unlock()
+	}
+}
+
+func (d *Dispatcher) admitted(ctx context.Context, identity Identity, id string, purpose Purpose) (Admission, error) {
+	if identity.UserID == "" || identity.SessionID == "" || id == "" {
+		return Admission{}, errors.New("插件或会话身份不可用")
+	}
+	admitted, err := d.authority.Admit(ctx, identity, id, purpose)
+	if err != nil {
+		d.retire(identity, func(source string) bool { return source == id })
+		return Admission{}, err
+	}
+	if admitted.ID != id {
+		return Admission{}, errors.New("插件授权来源不匹配")
+	}
+	return admitted, nil
+}
+
+func visibleTool(admitted Admission, name string) bool {
+	if admitted.IncludeTools == nil {
+		return true
+	}
+	for _, allowed := range admitted.IncludeTools {
+		if allowed == name {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *Dispatcher) Inspect(ctx context.Context, identity Identity, id string, purpose Purpose) ([]*mcp.Tool, error) {
+	admitted, err := d.admitted(ctx, identity, id, purpose)
+	if err != nil {
+		return nil, err
+	}
+	entry, err := d.acquire(ctx, identity, admitted)
+	if err != nil {
+		return nil, err
+	}
+	tools, err := listToolsWithMeta(ctx, entry.session, invocationMeta(identity, admitted))
+	d.release(identity, admitted, entry, err != nil)
+	if err != nil {
+		return nil, err
+	}
+	visible := make([]*mcp.Tool, 0, len(tools))
+	for _, tool := range tools {
+		if visibleTool(admitted, tool.Name) && toolVisibleTo(tool, purpose) {
+			tool.Title = redactText(tool.Title, admitted.Sensitive)
+			tool.Description = redactText(tool.Description, admitted.Sensitive)
+			if len(admitted.Sensitive) > 0 {
+				raw, _ := json.Marshal(tool.InputSchema)
+				var schema any
+				if json.Unmarshal(raw, &schema) == nil {
+					tool.InputSchema = redactValue(schema, admitted.Sensitive)
+				}
+				tool.Meta = safeToolMeta(mcp.Meta(redactValue(map[string]any(tool.Meta), admitted.Sensitive).(map[string]any)))
+			}
+			visible = append(visible, tool)
+		}
+	}
+	return visible, nil
+}
+
+// AdmitAndDispatch is the sole execution admission boundary for agents, web
+// tools, entity loaders and continued/child runs. Arguments are business data;
+// they cannot replace the trusted identity, destination or request metadata.
+func (d *Dispatcher) AdmitAndDispatch(ctx context.Context, identity Identity, id, name string, arguments map[string]any, purpose Purpose) (*mcp.CallToolResult, error) {
+	admitted, err := d.admitted(ctx, identity, id, purpose)
+	if err != nil {
+		return nil, err
+	}
+	if name == "" || !visibleTool(admitted, name) {
+		return nil, errors.New("工具未对当前会话开放")
+	}
+	encoded, err := json.Marshal(arguments)
+	if err != nil || len(encoded) > 4<<20 {
+		return nil, errors.New("工具参数不可用或超过上限")
+	}
+	entry, err := d.acquire(ctx, identity, admitted)
+	if err != nil {
+		return nil, err
+	}
+	tools, err := listToolsWithMeta(ctx, entry.session, invocationMeta(identity, admitted))
+	if err != nil {
+		d.release(identity, admitted, entry, true)
+		return nil, err
+	}
+	allowed := false
+	for _, tool := range tools {
+		if tool.Name == name && toolVisibleTo(tool, purpose) {
+			encodedSchema, _ := json.Marshal(tool.InputSchema)
+			var schema jsonschema.Schema
+			if err = json.Unmarshal(encodedSchema, &schema); err != nil {
+				break
+			}
+			var validator *jsonschema.Resolved
+			validator, err = schema.Resolve(&jsonschema.ResolveOptions{Loader: func(*url.URL) (*jsonschema.Schema, error) { return nil, errors.New("外部参数定义不可用") }})
+			if err != nil {
+				break
+			}
+			if arguments == nil {
+				arguments = map[string]any{}
+			}
+			var decoded any
+			_ = json.Unmarshal(encoded, &decoded)
+			if decoded == nil {
+				decoded = map[string]any{}
+			}
+			if err = validator.Validate(decoded); err != nil {
+				break
+			}
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		d.release(identity, admitted, entry, false)
+		return nil, errors.New("工具未对当前用途开放")
+	}
+	result, err := entry.session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: arguments, Meta: invocationMeta(identity, admitted)})
+	d.release(identity, admitted, entry, err != nil)
+	if err != nil {
+		return nil, err
+	}
+	if result.IsError {
+		status, _ := result.Meta[Namespace+"auth"].(map[string]any)
+		if status["status"] == "login_required" {
+			if err := d.authority.Expire(ctx, identity, admitted); err != nil {
+				return nil, err
+			}
+		}
+	}
+	redactResult(result, admitted.Sensitive)
+	return result, nil
+}
+
+func (d *Dispatcher) ReadResource(ctx context.Context, identity Identity, id, uri string) (*mcp.ReadResourceResult, error) {
+	admitted, err := d.admitted(ctx, identity, id, ResourcePurpose)
+	if err != nil {
+		return nil, err
+	}
+	entry, err := d.acquire(ctx, identity, admitted)
+	if err != nil {
+		return nil, err
+	}
+	result, err := entry.session.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri, Meta: invocationMeta(identity, admitted)})
+	d.release(identity, admitted, entry, err != nil)
+	return result, err
+}
+
+func (d *Dispatcher) Close() error {
+	d.mu.Lock()
+	d.closed = true
+	entries := d.connections
+	d.connections = make(map[connectionKey]*connection)
+	var sessions []*mcp.ClientSession
+	for _, entry := range entries {
+		entry.retired = true
+		if entry.session != nil {
+			sessions = append(sessions, entry.session)
+		}
+	}
+	d.mu.Unlock()
+	for _, session := range sessions {
+		_ = session.Close()
+	}
+	return nil
+}
+
+func (d *Dispatcher) retire(identity Identity, matches func(string) bool) {
+	d.mu.Lock()
+	for key, entry := range d.connections {
+		if key.Identity == identity && matches(key.Source) && !entry.retired {
+			entry.retired = true
+			if entry.refs == 0 && entry.session != nil {
+				go func(key connectionKey, entry *connection) {
+					_ = entry.session.Close()
+					d.mu.Lock()
+					if d.connections[key] == entry {
+						delete(d.connections, key)
+					}
+					d.mu.Unlock()
+				}(key, entry)
+			}
+		}
+	}
+	d.mu.Unlock()
+}
+
+func safeToolMeta(meta mcp.Meta) mcp.Meta {
+	ui, ok := meta["ui"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	retained := map[string]any{}
+	for _, key := range []string{"resourceUri", "resourceURI", "visibility"} {
+		if value, ok := ui[key]; ok {
+			retained[key] = value
+		}
+	}
+	return mcp.Meta{"ui": retained}
+}
+func toolVisibleTo(tool *mcp.Tool, purpose Purpose) bool {
+	ui, _ := tool.Meta["ui"].(map[string]any)
+	raw, exists := ui["visibility"]
+	if !exists {
+		return true
+	}
+	values, ok := raw.([]any)
+	if !ok {
+		return false
+	}
+	audience := "model"
+	if purpose == WebPurpose {
+		audience = "app"
+	}
+	visible := false
+	for _, value := range values {
+		if value != "model" && value != "app" {
+			return false
+		}
+		visible = visible || value == audience
+	}
+	return visible
+}
+
+func (d *Dispatcher) expireIdle(key connectionKey, entry *connection) {
+	d.mu.Lock()
+	if entry.refs != 0 || entry.retired || d.connections[key] != entry {
+		d.mu.Unlock()
+		return
+	}
+	entry.retired = true
+	session := entry.session
+	d.mu.Unlock()
+	if session != nil {
+		_ = session.Close()
+	}
+	d.mu.Lock()
+	if d.connections[key] == entry {
+		delete(d.connections, key)
+	}
+	d.mu.Unlock()
+}

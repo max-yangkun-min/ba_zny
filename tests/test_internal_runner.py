@@ -504,7 +504,6 @@ async def test_child_spec_loads_skill_and_child_context_without_root_spec(monkey
         assert load.services.memory_recall is None
         assert load.services.user_profile is not None
         assert load.services.sandbox_agents_md is not None
-        assert load.services.plugin_mcp_capabilities is not None
         return SimpleNamespace(system_prompt=prompt.system_prompt, contexts=(
             AssembledContext("child-memory", 1, Present(ContextValue(
                 content="child memory", source=ContextSource(kind="memory", key="child", form="snapshot"),
@@ -515,7 +514,6 @@ async def test_child_spec_loads_skill_and_child_context_without_root_spec(monkey
     services = ContextServices(
         user_profile=lambda _ctx: None,
         sandbox_agents_md=lambda _ctx: None,
-        plugin_mcp_capabilities=lambda _ctx: None,
     )
     orchestrator = SimpleNamespace(
         _tool_registry=object(), _skill_registry=SimpleNamespace(get_session_skills=lambda _: [skill]),

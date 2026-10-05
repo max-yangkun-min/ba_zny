@@ -18,7 +18,7 @@ from pathlib import Path, PurePosixPath
 
 from .fetch import read_manifest_bytes
 from .limits import LIMITS
-from .plugin_mcp import AUTH_NAMESPACE
+from .plugin_namespace import AUTH_NAMESPACE
 
 logger = logging.getLogger(__name__)
 

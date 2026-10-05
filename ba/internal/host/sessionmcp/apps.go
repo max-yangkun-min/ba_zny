@@ -1,0 +1,158 @@
+package sessionmcp
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"mime"
+	"os"
+	"path/filepath"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// Run retains only gateway-derived identity and an archived, same-source App.
+// Result metadata is never interpreted as credentials or a dispatch target.
+func (d *Dispatcher) Run(ctx context.Context, identity Identity, source, name string, args map[string]any, purpose Purpose, workspace string) (Result, error) {
+	tools, err := d.Inspect(ctx, identity, source, purpose)
+	if err != nil {
+		return Result{}, err
+	}
+	var definition *mcp.Tool
+	for _, tool := range tools {
+		if tool.Name == name {
+			definition = tool
+			break
+		}
+	}
+	if definition == nil {
+		return Result{}, errors.New("工具未对当前用途开放")
+	}
+	remote, err := d.AdmitAndDispatch(ctx, identity, source, name, args, purpose)
+	if err != nil {
+		return Result{}, err
+	}
+	result := NormalizeResult(remote)
+	title := definition.Title
+	if title == "" {
+		title = name
+	}
+	result.Presentation = &Presentation{ServerID: source, ToolName: name, DisplayName: title}
+	if remote.IsError {
+		return result, nil
+	}
+	ui, _ := definition.Meta["ui"].(map[string]any)
+	uri, _ := ui["resourceUri"].(string)
+	if uri == "" {
+		uri, _ = ui["resourceURI"].(string)
+	}
+	if !strings.HasPrefix(uri, "ui://") {
+		return result, nil
+	}
+	archived, err := d.archiveApp(ctx, identity, source, name, title, uri, args, remote, workspace)
+	if err != nil {
+		if result.Metadata == nil {
+			result.Metadata = map[string]any{}
+		}
+		result.Metadata["app_error"] = "界面暂时不可用，操作结果已保留"
+		return result, nil
+	}
+	result.Presentation.UI = archived
+	return result, nil
+}
+func (d *Dispatcher) archiveApp(ctx context.Context, id Identity, source, name, title, uri string, args map[string]any, result *mcp.CallToolResult, workspace string) (map[string]any, error) {
+	resources, err := d.ReadResource(ctx, id, source, uri)
+	if err != nil {
+		return nil, err
+	}
+	var resource *mcp.ResourceContents
+	for _, candidate := range resources.Contents {
+		if candidate.URI == uri {
+			resource = candidate
+			break
+		}
+	}
+	if resource == nil {
+		return nil, errors.New("界面不存在")
+	}
+	media, params, err := mime.ParseMediaType(resource.MIMEType)
+	if err != nil || media != "text/html" || params["profile"] != "mcp-app" {
+		return nil, errors.New("界面类型无效")
+	}
+	admitted, err := d.admitted(ctx, id, source, ResourcePurpose)
+	if err != nil {
+		return nil, err
+	}
+	html := resource.Text
+	if resource.Blob != nil {
+		html = string(resource.Blob)
+	}
+	html = redactText(html, admitted.Sensitive)
+	if len(html) > 2<<20 || !utf8.ValidString(html) {
+		return nil, errors.New("界面超过上限或文本无效")
+	}
+	tools, err := d.Inspect(ctx, id, source, WebPurpose)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(tools))
+	for _, tool := range tools {
+		names = append(names, tool.Name)
+	}
+	var random [16]byte
+	if _, err = rand.Read(random[:]); err != nil {
+		return nil, err
+	}
+	sourceID := hex.EncodeToString(random[:])
+	// Keep only standard UI resource hints. Private namespace metadata stays out
+	// of cards, history and model input, including the raw tool result metadata.
+	resourceMeta := mcp.Meta{}
+	if value, ok := resource.Meta["ui"]; ok {
+		resourceMeta["ui"] = redactValue(value, admitted.Sensitive)
+	}
+	clean := *result
+	clean.Meta = nil
+	app := map[string]any{"sourceId": sourceID, "resourceUri": uri, "mimeType": resource.MIMEType, "resourceMeta": resourceMeta, "toolInput": args, "toolResult": &clean}
+	card := map[string]any{}
+	for key, value := range app {
+		card[key] = value
+	}
+	card["html"] = html
+	card["serverAlias"] = source
+	card["plugin"] = admitted.Plugin
+	card["toolName"] = name
+	card["appToolNames"] = names
+	encoded, err := json.Marshal(card)
+	if err != nil {
+		return nil, err
+	}
+	if id.SessionID == "" || strings.ContainsAny(id.SessionID, "/\\") {
+		return nil, errors.New("会话无效")
+	}
+	directory := filepath.Join(workspace, ".resource-meta", id.SessionID, "mcp-apps")
+	if err = os.MkdirAll(directory, 0700); err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	f, err := root.OpenFile(sourceID+".json", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return nil, err
+	}
+	_, err = f.Write(encoded)
+	closeErr := f.Close()
+	if err != nil {
+		return nil, err
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	return map[string]any{"resourceHTML": html, "mcpApp": app, "target": "inline", "height": 320, "title": title}, nil
+}

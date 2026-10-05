@@ -27,7 +27,7 @@ from blade_agent.core.runtime.types import ToolCallContext, ToolResult
 from ..session_skill_mutation import SessionSkillMutationLockError
 from ..sandbox import SandboxCreateError
 from .hooks import SandboxHookExecutor, discover_hook_files
-from .hub import HubError, InstalledItem
+from .hub import HubClient, HubError, InstalledItem
 from .limits import LIMITS
 from .store import PackageError, ResourceStore, validate_plugin_manifest_bytes
 from .sync import AccountSync
@@ -40,7 +40,7 @@ from .workflow import (
     parse_workflow_log_line,
     read_flow_inputs,
 )
-from .plugin_mcp_runtime import (
+from .plugin_errors import (
     PLUGIN_MCP_UNSUPPORTED_RUNTIME,
     PluginMCPUnsupportedRuntimeError,
 )
@@ -138,7 +138,9 @@ class ResourceRuntime:
         prepare_mcp: Callable[[str, str, Path], Awaitable[Any]] | None = None,
         forget_mcp: Callable[[str], None] | None = None,
         plugin_catalog: PluginCatalog | None = None,
+        go_plugins: Any = None,
     ) -> None:
+        self._go_plugins = go_plugins
         self._runtime_state_dir = runtime_state_dir
         self._display_path = runtime_state_display_path
         self._resource_meta_dir = resource_meta_dir
@@ -182,7 +184,35 @@ class ResourceRuntime:
         self.sync = AccountSync(
             self.store_for, token_for, on_change=_changed,
             pre_reconcile=self.reap_orphan_snapshots,
+            on_snapshot=self._publish_plugin_snapshot,
         )
+
+    async def _publish_plugin_snapshot(self, session_id: str, items: list[InstalledItem], client: HubClient) -> None:
+        """Restore current authorization in the existing background sync, without rebuilding user projections."""
+        if self._go_plugins is None:
+            return
+        store = self.store_for(session_id)
+        for item in items:
+            ResourceStore.validate_resource_name("plugins", item.name)
+        await self._go_plugins.installed(session_id, items)
+        selected = await asyncio.to_thread(self.selected_plugins, session_id)
+        failed = False
+        for item in items:
+            if item.name not in selected:
+                continue
+            try:
+                package = await asyncio.to_thread(store.cached, "plugins", item.name, item.digest)
+                if package is None:
+                    raw = await client.download("plugins", item.name)
+                    package = await self._plugin_store_io(
+                        session_id, lambda: store.cache_put("plugins", item.name, item.digest, raw),
+                    )
+                await self._go_plugins.package(session_id, item.name, item.digest, package)
+            except (HubError, PackageError, OSError, ValueError, SessionSkillMutationLockError):
+                failed = True
+                logger.warning("插件包授权准备失败：%s", item.name)
+        if failed:
+            raise HubError("插件包授权准备失败，下轮重试")
 
     def set_on_change(self, cb: Callable[[str, str, str, str], Awaitable[None]] | None) -> None:
         """追加非插件资源变更回调(例如工作流/Hook 的运行时投影同步)。"""
@@ -248,6 +278,8 @@ class ResourceRuntime:
                 store.dir("plugins", item.name)
         except PackageError as exc:
             raise InvalidPluginListError("installed 响应插件名称非法") from exc
+        if self._go_plugins is not None:
+            await self._go_plugins.installed(session_id, items)
         return items
 
     def _plugin_status(
@@ -590,6 +622,17 @@ class ResourceRuntime:
             session_id,
             lambda: self._validate_plugin_readiness(store, item.name),
         )
+        if self._go_plugins is not None:
+            package = await asyncio.to_thread(store.cached, "plugins", item.name, item.digest)
+            if package is None:
+                token = await registry_token_for() if registry_token_for else await self._token_for(session_id)
+                if not token:
+                    raise HubError("请先登录插件商店")
+                raw = await self.sync._client_factory(token).download("plugins", item.name)
+                package = await self._plugin_store_io(
+                    session_id, lambda: store.cache_put("plugins", item.name, item.digest, raw),
+                )
+            await self._go_plugins.package(session_id, item.name, item.digest, package)
         if self._invalidate_skills is not None:
             self._invalidate_skills(store.skill_root())
         return None

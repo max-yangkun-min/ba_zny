@@ -27,9 +27,7 @@ func TestBashRefreshesAuthoritativeCWDBeforeNextFileTool(t *testing.T) {
 				calls++
 				var body map[string]any
 				_ = json.NewDecoder(r.Body).Decode(&body)
-				if body["enrich_mcp"] != false {
-					t.Error("ordinary Bash unexpectedly enriched MCP")
-				}
+
 				_ = json.NewEncoder(w).Encode(map[string]any{"payload": body["payload"], "current_cwd": "/workspace/created-project"})
 			}))
 			defer endpoint.Close()

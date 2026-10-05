@@ -49,7 +49,6 @@ from blade_agent.host.llm.model_capabilities import get_model_vision_override_ep
 from blade_agent.host.orchestrator.multimodal_policy import build_multimodal_policy
 from blade_agent.server import deps, service_auth
 from blade_agent.server import runner_validators
-from blade_agent.server.runner_mcp import install_mcp_snapshot
 from blade_agent.server.runner_dispatch import ChatInput
 from blade_agent.server.runner_payloads import enqueue_attempt
 
@@ -72,7 +71,6 @@ class RunLookup(BaseModel):
     environment_keys: list[str] | None = None
     registry_token: str | None = Field(default=None, repr=False)
     resume: bool = False
-    mcp_tool_snapshot: dict[str, Any] | None = None
     effective_mode: Literal["planning", "executing"] | None = None
 
 
@@ -225,10 +223,6 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
         runtime_services._tool_registry, tool_filter,
         disable_tools=getattr(session, "disable_tools", ()),
     )
-    mcp_snapshot = install_mcp_snapshot(
-        tool_registry, manager, lookup.session_id, tool_filter,
-        getattr(session, "disable_tools", ()), lookup.mcp_tool_snapshot, enabled=mode_id == "executing",
-    )
     if headless:
         inject_submit_result_tool(tool_registry, input.output_schema)
     solution = engine.get_session_solution(lookup.session_id)
@@ -286,7 +280,6 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
         "system_prompt": prompt.system_prompt,
         "tools": tool_schemas,
         "tool_specs": [asdict(tool) for tool in tool_specs],
-        "mcp_tool_snapshot": mcp_snapshot,
         "tool_names": {item["function"]["name"]: tool_registry.resolve_from_llm(item["function"]["name"])
                        for item in tool_schemas},
         "runtime_type": runtime.runtime_type if runtime else "sandbox",
@@ -557,7 +550,6 @@ async def _assemble_context(
             user_profile=services.user_profile,
             sandbox_agents_md=services.sandbox_agents_md,
             group_instruction=services.group_instruction,
-            plugin_mcp_capabilities=services.plugin_mcp_capabilities,
             knowledge_base_notes=services.knowledge_base_notes,
             topic_assets=services.topic_assets,
             topic_asset_references=services.topic_asset_references,
@@ -689,10 +681,6 @@ async def get_child_spec(
         registry = build_mode_tool_registry(
             runtime_services._tool_registry, mode.tool_filter,
             disable_tools=getattr(session, "disable_tools", ()),
-        )
-        install_mcp_snapshot(
-            registry, manager, lookup.session_id, mode.tool_filter,
-            getattr(session, "disable_tools", ()), lookup.mcp_tool_snapshot, enabled=mode_id == "executing",
         )
         schemas = registry.to_llm_schema()
         tool_names = {
@@ -965,10 +953,6 @@ async def call_platform_tool(
             engine.runtime_services._tool_registry, mode.tool_filter,
             disable_tools=getattr(session, "disable_tools", ()),
         )
-        install_mcp_snapshot(
-            registry, manager, payload.session_id, mode.tool_filter,
-            getattr(session, "disable_tools", ()), payload.mcp_tool_snapshot, enabled=mode_id == "executing",
-        )
         return registry
 
     registry = await asyncio.to_thread(scoped_registry)
@@ -1015,7 +999,6 @@ class WorkspaceCommit(RunLookup):
 
 
 class BashEnrichment(RunLookup):
-    enrich_mcp: bool = True
     command: str
     tool_call_id: str
     payload: dict[str, Any]
@@ -1031,18 +1014,7 @@ async def enrich_bash_result(
     workspace = await asyncio.to_thread(
         lambda: engine.runtime_services._workspace_context(request.session_id),
     )
-    context = ToolCallContext(
-        session_id=request.session_id,
-        loop_name="root",
-        cwd=workspace.tool_cwd,
-        workspace_root=str(workspace.host_path),
-        runtime_home=workspace.runtime_home,
-        path_namespace=workspace.path_namespace,
-        tool_call_id=request.tool_call_id,
-    )
     result = dict(request.payload)
-    if request.enrich_mcp:
-        await engine._mcp_app_resources.enrich_bash_result(context, request.command, result)
     return {"payload": result, "current_cwd": workspace.tool_cwd}
 
 

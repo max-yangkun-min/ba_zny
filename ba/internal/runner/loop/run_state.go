@@ -12,10 +12,10 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/compaction"
+	contextprojection "github.com/blade-hq/blade-agent/ba/internal/runner/context"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/hooks"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
-	contextprojection "github.com/blade-hq/blade-agent/ba/internal/runner/context"
 )
 
 type runState struct {
@@ -50,7 +50,6 @@ type runState struct {
 	compactedThisRun                                                               bool
 	toolCallLog                                                                    []string
 	imageCache                                                                     map[string]string
-	mcpIdentities                                                                  mcpIdentities
 }
 
 func (r *runState) snapshotFiles(tip string) {

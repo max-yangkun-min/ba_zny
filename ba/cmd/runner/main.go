@@ -39,6 +39,7 @@ func run() error {
 	// Deployment supplies Redis in the process environment. This flag default is
 	// captured before optional workspace resolution loads the developer .env.
 	redisURL := flag.String("redis-url", os.Getenv("BLADE_RUNNER_REDIS_URL"), "internal Redis URL")
+	pluginURL := flag.String("plugin-gateway-url", "http://127.0.0.1:18021", "Go plugin gateway internal URL")
 	serverURL := flag.String("server-url", "", "internal Python query/tool API URL (required)")
 	listen := flag.String("listen", "127.0.0.1:18122", "internal metrics and health address")
 	pprofListen := flag.String("pprof-listen", "127.0.0.1:18123", "internal pprof address")
@@ -74,6 +75,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	api.EnablePluginGateway(*pluginURL)
 	var instanceID [12]byte
 	if _, err := rand.Read(instanceID[:]); err != nil {
 		return err

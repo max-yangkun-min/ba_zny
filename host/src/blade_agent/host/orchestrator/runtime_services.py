@@ -151,7 +151,6 @@ class RuntimeQueryServices:
         instruction_runtime_resolver: Callable[[str], ExecutionRuntime | None] | None = None,
         group_instruction_resolver: Callable[[str], tuple[str, str] | None] | None = None,
         connected_computers_resolver: Callable[[str], str | None] | None = None,
-        plugin_mcp_capabilities_resolver: Callable[[str], str | None] | None = None,
         mcp_app_context_resolver: Callable[[str], str | None] | None = None,
         environment_context_resolver: Callable[[str], Sequence[str]] | None = None,
         env_resolver: EnvResolver | None = None,
@@ -175,7 +174,6 @@ class RuntimeQueryServices:
         self._instruction_runtime_resolver = instruction_runtime_resolver
         self._group_instruction_resolver = group_instruction_resolver
         self._connected_computers_resolver = connected_computers_resolver
-        self._plugin_mcp_capabilities_resolver = plugin_mcp_capabilities_resolver
         self._mcp_app_context_resolver = mcp_app_context_resolver
         self._environment_context_resolver = environment_context_resolver
         self._env_resolver = env_resolver
@@ -288,13 +286,7 @@ class RuntimeQueryServices:
                 return await asyncio.to_thread(connected, session_id)
 
             services = replace(services, connected_computers=load_connected)
-        plugin_mcp = self._plugin_mcp_capabilities_resolver
-        if plugin_mcp is not None:
 
-            async def load_plugin_mcp(_ctx: ContextLoadContext) -> str | None:
-                return await asyncio.to_thread(plugin_mcp, session_id)
-
-            services = replace(services, plugin_mcp_capabilities=load_plugin_mcp)
         mcp_app_context = self._mcp_app_context_resolver
         if mcp_app_context is not None:
 

@@ -168,9 +168,9 @@ func (r *runState) runToolBatch(answer llm.Message, argumentFailures map[string]
 		if origin, ok := result.Metadata["skill_origin"].(map[string]any); ok {
 			message["_skill_origin"] = origin
 		}
-		r.mcpIdentities.annotateResult(message, name, args)
 		applyWorkspaceMetadata(message, result.Metadata)
 		presentation := normalizeToolPresentation(message)
+		presentation = append(presentation, trustedPluginPresentation(message, result.PluginPresentation)...)
 		entry, err := appendMessage(r.ctx, r.handle, r.branchTip, message)
 		if err != nil {
 			return pause, terminal, true, err

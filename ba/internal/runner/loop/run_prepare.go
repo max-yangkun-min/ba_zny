@@ -87,7 +87,6 @@ func (r *runState) prepareSpec() (bool, error) {
 		if err != nil {
 			return true, err
 		}
-		r.ctx = serverapi.WithMCPToolSnapshot(r.ctx, r.lookup.SessionID, r.spec.MCPToolSnapshot)
 		fresh, err := e.Server.GetRunSpec(r.ctx, r.lookup)
 		if err != nil {
 			return true, err
@@ -106,7 +105,6 @@ func (r *runState) prepareSpec() (bool, error) {
 	if r.spec.SessionID != r.lookup.SessionID || r.spec.UserID != r.lookup.UserID || len(r.spec.Raw) == 0 {
 		return true, errors.New("server returned a mismatched or empty run spec")
 	}
-	r.ctx = serverapi.WithMCPToolSnapshot(r.ctx, r.lookup.SessionID, r.spec.MCPToolSnapshot)
 	// GetRunSpec has authorized and frozen this message's asset selection.
 	// Every later Context load, including post-compaction rehydration, must
 	// use that snapshot instead of resolving the original references again.

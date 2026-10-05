@@ -1,0 +1,186 @@
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/execution"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"path"
+)
+
+type pluginDispatchHandler struct {
+	DB         *sql.DB
+	Postgres   bool
+	Dispatcher *sessionmcp.Dispatcher
+	Store      *sessionmcp.Store
+	Identity   consoleIdentity
+}
+type pluginRequest struct {
+	SessionID string         `json:"session_id"`
+	Source    string         `json:"source"`
+	Tool      string         `json:"tool"`
+	Arguments map[string]any `json:"arguments"`
+}
+
+func (h *pluginDispatchHandler) owner(ctx context.Context, session string) (sessionmcp.Identity, error) {
+	var owner sql.NullString
+	err := h.DB.QueryRowContext(ctx, `SELECT user_id FROM sessions WHERE id=`+sqlBind(h.Postgres, 1), session).Scan(&owner)
+	if err != nil || !owner.Valid || owner.String == "" {
+		return sessionmcp.Identity{}, errors.New("会话身份不可用")
+	}
+	return sessionmcp.Identity{UserID: owner.String, SessionID: session}, nil
+}
+func (h *pluginDispatchHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	var input pluginRequest
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&input) != nil {
+		writeJSONError(w, 400, "插件请求格式无效")
+		return
+	}
+	purpose := sessionmcp.AgentPurpose
+	if h.Identity != nil {
+		user, _, err := h.Identity(r.Context(), r)
+		if err != nil {
+			writeJSONError(w, 401, "请先登录")
+			return
+		}
+		input.SessionID = r.PathValue("session_id")
+		identity, err := h.owner(r.Context(), input.SessionID)
+		if err != nil || identity.UserID != user {
+			writeJSONError(w, 403, "无权使用此会话的插件")
+			return
+		}
+		purpose = sessionmcp.WebPurpose
+	}
+	identity, err := h.owner(r.Context(), input.SessionID)
+	if err != nil {
+		writeJSONError(w, 403, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	var output any
+	switch r.PathValue("operation") {
+	case "list":
+		output, err = h.Dispatcher.List(ctx, identity)
+	case "inspect":
+		output, err = h.Dispatcher.Inspect(ctx, identity, input.Source, purpose)
+	case "run":
+		output, err = h.Dispatcher.Run(ctx, identity, input.Source, input.Tool, input.Arguments, purpose, h.Store.Workspace)
+	case "app-inspect":
+		if h.Identity != nil {
+			writeJSONError(w, 404, "插件操作不存在")
+			return
+		}
+		input.Source, err = h.Store.ResolveAppSource(ctx, identity, input.Source)
+		if err == nil {
+			output, err = h.Dispatcher.Inspect(ctx, identity, input.Source, sessionmcp.WebPurpose)
+		}
+	case "app-run":
+		if h.Identity != nil {
+			writeJSONError(w, 404, "插件操作不存在")
+			return
+		}
+		input.Source, err = h.Store.ResolveAppSource(ctx, identity, input.Source)
+		if err == nil {
+			output, err = h.Dispatcher.AdmitAndDispatch(ctx, identity, input.Source, input.Tool, input.Arguments, sessionmcp.WebPurpose)
+		}
+	default:
+		writeJSONError(w, 404, "插件操作不存在")
+		return
+	}
+	if err != nil {
+		// Transport errors can include customer headers, tokens or response text.
+		// Only domain errors from admission have business-facing explanations.
+		message := "插件暂时不可用，请稍后重试；已提交的操作请先检查结果"
+		var rejected sessionmcp.AdmissionError
+		if errors.As(err, &rejected) {
+			message = rejected.Error()
+		}
+		writeJSONError(w, 502, message)
+		return
+	}
+	writeUserJSON(w, 200, output)
+}
+func (h *pluginDispatchHandler) publish(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		SessionID string                        `json:"session_id"`
+		Installed []sessionmcp.InstalledPackage `json:"installed"`
+		Plugin    string                        `json:"plugin"`
+		Digest    string                        `json:"digest"`
+		Package   string                        `json:"package"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&input) != nil || input.SessionID == "" {
+		writeJSONError(w, 400, "插件安装记录无效")
+		return
+	}
+	var err error
+	if input.Plugin != "" {
+		err = h.Store.PublishPackage(r.Context(), input.SessionID, input.Plugin, input.Digest, input.Package)
+	} else {
+		err = h.Store.PublishInstalled(r.Context(), input.SessionID, input.Installed)
+	}
+	if err != nil {
+		writeJSONError(w, 409, "插件安装状态变化或暂不可用，请重试")
+		return
+	}
+	writeUserJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func pluginConnector(key []byte) sessionmcp.Connector {
+	return func(ctx context.Context, id sessionmcp.Identity, admitted sessionmcp.Admission) (*mcp.ClientSession, error) {
+		if admitted.Transport != "stdio" {
+			return sessionmcp.HTTPConnector(ctx, id, admitted)
+		}
+		if admitted.Definition == nil {
+			return nil, errors.New("插件启动声明不可用")
+		}
+		address, token, err := execution.RunningSandboxMCPBinding(ctx, id.UserID, key)
+		if err != nil {
+			return nil, err
+		}
+		definition := admitted.Definition
+		digest := sha256.Sum256([]byte(admitted.Digest))
+		root := path.Join("/root/.blade/mcp-packages", admitted.Plugin, hex.EncodeToString(digest[:]))
+		data := path.Join("/root/.blade/runtime", id.SessionID, "plugin-data", admitted.Plugin)
+		expand := func(value string) string {
+			return strings.NewReplacer("${PLUGIN_ROOT}", root, "${PLUGIN_DATA}", data).Replace(value)
+		}
+		command := definition.Command
+		if strings.HasPrefix(command, "./") {
+			command = path.Join(root, command)
+		}
+		cwd := definition.CWD
+		if cwd == "" {
+			cwd = root
+		} else if strings.HasPrefix(cwd, "./") {
+			cwd = path.Join(root, cwd)
+		} else {
+			cwd = expand(cwd)
+		}
+		args := make([]string, len(definition.Args))
+		for i, value := range definition.Args {
+			args[i] = expand(value)
+		}
+		env := map[string]string{"PLUGIN_ROOT": root, "PLUGIN_DATA": data}
+		for name, value := range definition.Env {
+			env[name] = expand(value)
+		}
+		for name, value := range admitted.Environment {
+			env[name] = value
+		}
+		return execution.ConnectSandboxMCP(ctx, address, token, execution.StdioCommand{ProtocolClient: sessionmcp.InvocationClient(id, admitted), PackageSource: admitted.PackageRoot, PackageRoot: root, Command: command, Args: args, CWD: cwd, DataDir: data, Env: env})
+	}
+}
