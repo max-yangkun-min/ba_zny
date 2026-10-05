@@ -93,6 +93,7 @@ export function UserMessageBubble({ message, className }: UserMessageProps) {
     contexts: textContexts,
   } = extractTextAttachments(message.content)
   const trimmedClean = cleanText.trim()
+  const pluginPills = message.refs?.length ? <div className="flex flex-wrap justify-end gap-1.5" aria-label="选择的插件条目">{message.refs.map((ref) => <span key={`${ref.plugin}:${ref.server}:${ref.id}`} className="max-w-full truncate rounded-full border border-border bg-muted px-2.5 py-1 text-xs">{ref.label}</span>)}</div> : null
   const topicAssetPills = message.topic_asset_refs?.length ? (
     <div className="flex max-w-full flex-wrap justify-end gap-1.5" aria-label="引用的主题资产">
       {message.topic_asset_refs.map((ref) => (
@@ -117,6 +118,7 @@ export function UserMessageBubble({ message, className }: UserMessageProps) {
     return (
       <div part="user-row" className="blade-chat-user-row flex justify-end">
         <div className="blade-chat-user-col group flex max-w-[72%] flex-col items-end gap-2">
+          {pluginPills}
           {topicAssetPills}
           <WhatIfUserBubble parsed={whatifParsed} />
           {whatifParsed.userText && (
@@ -271,7 +273,8 @@ export function UserMessageBubble({ message, className }: UserMessageProps) {
           />
         )}
         <MessageContextPills contexts={textContexts} />
-        {topicAssetPills}
+        {pluginPills}
+          {topicAssetPills}
         {trimmedClean && (
           // 原型：不对称圆角（指向发送侧的一角收窄），无边框、无内阴影。
           customBubble != null ? customBubble : <div

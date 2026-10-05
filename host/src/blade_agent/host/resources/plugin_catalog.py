@@ -13,10 +13,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import json
+
+import httpx2
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from .go_plugins import GoPluginPublisher
 from .fetch import read_manifest_bytes
 from .hub import HubClient, HubError, InstalledItem
 from .limits import LIMITS
@@ -111,7 +114,9 @@ class PluginCatalog:
         cache_root_for: Callable[[str], Path],
         client_factory: Callable[[str], HubClient] = HubClient,
         max_downloads: int = MAX_DOWNLOADS,
+        publisher: GoPluginPublisher | None = None,
     ) -> None:
+        self._publisher = publisher
         self._cache_root_for = cache_root_for
         self._client_factory = client_factory
         self._max_downloads = max(1, max_downloads)
@@ -131,9 +136,15 @@ class PluginCatalog:
         """
         items = await self._installed_items(token)
         store = self._store_for(user_id)
+        identity = "user:" + user_id
+        if self._publisher is not None:
+            try:
+                await self._publisher.installed(identity, items)
+            except (ValueError, OSError, httpx2.HTTPError):
+                logger.warning("plugin account publication unavailable", exc_info=True)
         semaphore = asyncio.Semaphore(self._max_downloads)
         entries = await asyncio.gather(
-            *(self._entry(store, item, token, semaphore) for item in items)
+            *(self._entry(store, item, token, semaphore, identity) for item in items)
         )
         return sorted(entries, key=lambda entry: entry.name)
 
@@ -202,11 +213,17 @@ class PluginCatalog:
         item: InstalledItem,
         token: str | None,
         semaphore: asyncio.Semaphore,
+        identity: str,
     ) -> CatalogPlugin:
         try:
-            package = store.cached("plugins", item.name, item.digest)
+            package = await asyncio.to_thread(store.cached, "plugins", item.name, item.digest)
             if package is None:
                 package = await self._materialize(store, item, token, semaphore)
+            if self._publisher is not None:
+                try:
+                    await self._publisher.package(identity, item.name, item.digest, package)
+                except (ValueError, OSError, httpx2.HTTPError):
+                    logger.warning("plugin package publication unavailable", exc_info=True)
             display, icon = await asyncio.to_thread(_display_and_icon, package)
             auth_required = await asyncio.to_thread(_auth_required, package)
         except (HubError, PackageError, OSError, ValueError):

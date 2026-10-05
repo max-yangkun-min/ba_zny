@@ -30,10 +30,14 @@ type pluginRequest struct {
 	Source    string                 `json:"source"`
 	Tool      string                 `json:"tool"`
 	Arguments map[string]any         `json:"arguments"`
+	Refs      []sessionmcp.EntityRef `json:"refs,omitempty"`
 	Files     sessionmcp.FileRequest `json:"files,omitempty"`
 }
 
 func (h *pluginDispatchHandler) owner(ctx context.Context, session string) (sessionmcp.Identity, error) {
+	if strings.HasPrefix(session, "user:") {
+		return sessionmcp.Identity{UserID: strings.TrimPrefix(session, "user:"), SessionID: session}, nil
+	}
 	var owner sql.NullString
 	err := h.DB.QueryRowContext(ctx, `SELECT user_id FROM sessions WHERE id=`+sqlBind(h.Postgres, 1), session).Scan(&owner)
 	if err != nil || !owner.Valid || owner.String == "" {
@@ -57,6 +61,9 @@ func (h *pluginDispatchHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 			return
 		}
 		input.SessionID = r.PathValue("session_id")
+		if input.SessionID == "" && r.PathValue("operation") == "mentions" {
+			input.SessionID = "user:" + user
+		}
 		identity, err := h.owner(r.Context(), input.SessionID)
 		if err != nil || identity.UserID != user {
 			writeJSONError(w, 403, "无权使用此会话的插件")
@@ -74,6 +81,16 @@ func (h *pluginDispatchHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 	ctx = sessionmcp.WithFileRequest(ctx, input.Files)
 	var output any
 	switch r.PathValue("operation") {
+	case "mentions":
+		query, _ := input.Arguments["query"].(string)
+		cursor, _ := input.Arguments["cursor"].(string)
+		output, err = h.Dispatcher.Mentions(ctx, identity, query, cursor)
+	case "context":
+		if h.Identity != nil {
+			writeJSONError(w, 404, "插件操作不存在")
+			return
+		}
+		output, err = h.Dispatcher.EntityContext(ctx, identity, input.Refs)
 	case "list":
 		output, err = h.Dispatcher.List(ctx, identity)
 	case "inspect":

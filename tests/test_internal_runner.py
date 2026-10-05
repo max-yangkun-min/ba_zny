@@ -152,6 +152,31 @@ def test_get_run_spec_excludes_credentials(monkeypatch, tmp_path) -> None:
     assert explicit["app_runtime_note"] is None
 
 
+def test_plugin_selection_inherits_clears_and_freezes_on_continuation(tmp_path):
+    ref = {"provider": "plugin", "plugin": "library", "server": "main", "id": "one", "label": "差旅"}
+    snapshot = {"refs": [ref], "content": "冻结制度", "version": "v1"}
+    entries = [
+        {"kind": "message", "id": "tip", "parent_id": None},
+        {"kind": "run_start", "run_id": "original", "run_spec": {"branch_tip": "tip", "refs": [ref], "plugin_context": snapshot}},
+    ]
+    (tmp_path / "session.jsonl").write_text("\n".join(json.dumps(entry) for entry in entries), encoding="utf-8")
+    engine = SimpleNamespace(
+        get_session=lambda _: SimpleNamespace(user_id="alice"),
+        session_manager=SimpleNamespace(history_dir=lambda _: tmp_path, history_store=lambda _: SimpleNamespace(active_branch="tip")),
+    )
+    def resolve(**input):
+        return internal_runner._resolve_run_input(engine, internal_runner.RunLookup(
+            session_id="s1", user_id="alice", input=internal_runner.ChatInput(**input),
+        ))
+    assert resolve(message="下一问").refs == [ref]
+    assert resolve(message="下一问").plugin_context is None
+    assert resolve(message="清空", refs=[]).refs == []
+    for reason in ("ask-user-resume", "background-completion", "parent-continuation"):
+        resumed = resolve(start_reason=reason, refs=[])
+        assert resumed.refs == [ref]
+        assert resumed.plugin_context == snapshot
+
+
 def test_continuation_inherits_headless_session_before_first_frozen_run(tmp_path):
     engine = SimpleNamespace(
         get_session=lambda _: SimpleNamespace(user_id="alice", is_headless=True),

@@ -140,6 +140,7 @@ export interface SendOptions {
   /** 用户显式选择的知识库 id；后端将元信息作为 once Context 提供给模型。 */
   kbIds?: number[]
   /** Explicit topic assets for this message only. */
+  refs?: import("../schemas/plugin-refs").PluginRef[]
   topicAssetRefs?: TopicAssetRef[]
   /**
    * 声明"会话在跑就把这条消息放进等待队列"。默认不排队、运行中直接报错：
@@ -342,6 +343,7 @@ export class AgentSession {
   private bufferedCommandDeliveries: PendingCommandDelivery[] | null = null
   private pendingReplayMessage: MessageContent | null = null
   private pendingReplayMode: string | undefined
+  private pendingReplayRefs: import("../schemas/plugin-refs").PluginRef[] | undefined
   private pendingReplayKbIds: number[] | undefined
   private pendingReplayTopicAssetRefs: TopicAssetRef[] | undefined
   private recentChatEndAt = 0
@@ -923,7 +925,7 @@ export class AgentSession {
     let optimisticAskAnswer: AskUserAnswerData | undefined
     let previousAskAnswer: AskUserAnswerData | undefined
     this.update((state) => {
-      const next = addUserMessage(state, content, clientRequestId, options.topicAssetRefs)
+      const next = addUserMessage(state, content, clientRequestId, options.topicAssetRefs, options.refs)
       optimisticTurnId = next.turns.at(-1)?.turn_id ?? null
       return next
     })
@@ -941,6 +943,7 @@ export class AgentSession {
     if (!options.replayDecision) {
       this.pendingReplayMessage = content
       this.pendingReplayMode = options.mode
+      this.pendingReplayRefs = options.refs
       this.pendingReplayKbIds = options.kbIds
       this.pendingReplayTopicAssetRefs = options.topicAssetRefs
     }
@@ -957,6 +960,7 @@ export class AgentSession {
       whatif: options.whatif,
       replay_decision: options.replayDecision,
       app_context: appContext,
+      refs: options.refs,
       kb_ids: options.kbIds,
       topic_asset_refs: options.topicAssetRefs,
       // 运行中提交不必由客户端挑命令：服务端按会话运行状态决定直接执行还是入队。
@@ -1080,6 +1084,7 @@ export class AgentSession {
     }
     this.pendingReplayMessage = null
     this.pendingReplayMode = undefined
+    this.pendingReplayRefs = undefined
     this.pendingReplayKbIds = undefined
     this.pendingReplayTopicAssetRefs = undefined
     this.update((current) => {
@@ -1739,10 +1744,12 @@ export class AgentSession {
   _handleReplayMismatch(data: { actual_message?: string; expected_message?: string }): void {
     const message = this.pendingReplayMessage ?? data.actual_message ?? ""
     const mode = this.pendingReplayMode
+    const refs = this.pendingReplayRefs
     const kbIds = this.pendingReplayKbIds
     const topicAssetRefs = this.pendingReplayTopicAssetRefs
     this.pendingReplayMessage = null
     this.pendingReplayMode = undefined
+    this.pendingReplayRefs = undefined
     this.pendingReplayKbIds = undefined
     this.pendingReplayTopicAssetRefs = undefined
     const respond = (decision: "keep_replay" | "continue_replay") => {
@@ -1754,6 +1761,7 @@ export class AgentSession {
             message,
             mode,
             replay_decision: decision,
+            refs,
             kb_ids: kbIds,
             topic_asset_refs: topicAssetRefs,
           },

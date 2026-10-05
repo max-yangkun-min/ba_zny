@@ -25,7 +25,7 @@ class ForkResumeMixin:
         output_schema: dict[str, Any] | None = None, submit_result_validator: Any = None,
         compaction_ratio: float | None = None, start_reason: str = "user",
         app_runtime_note: str | None = None, room_note: str | None = None,
-        kb_note: Any = None, topic_asset_refs: Any = UNSET, topic_asset_note: Any = UNSET,
+        kb_note: Any = None, refs: Any = UNSET, topic_asset_refs: Any = UNSET, topic_asset_note: Any = UNSET,
         mode_override: str | None = None, whatif: dict[str, Any] | None = None,
         runtime_env: dict[str, str] | None = None, run_owner: str | None = None,
         run_id: str | None = None, run_timeout: float | None = None,
@@ -60,7 +60,7 @@ class ForkResumeMixin:
         for name, value in optional.items():
             if value is not None:
                 data[name] = asdict(value) if is_dataclass(value) and not isinstance(value, type) else value
-        for name, value in (("topic_asset_refs", topic_asset_refs), ("topic_asset_note", topic_asset_note)):
+        for name, value in (("refs", refs), ("topic_asset_refs", topic_asset_refs), ("topic_asset_note", topic_asset_note)):
             if value is not UNSET:
                 data[name] = value.to_dict() if hasattr(value, "to_dict") else value
         if run_owner is not None and run_id is None:

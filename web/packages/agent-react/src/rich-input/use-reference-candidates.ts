@@ -7,11 +7,12 @@ import { createReferenceCandidateController, type ReferenceCandidateSources } fr
 /** One controller per editor; source callbacks always use the current host services. */
 export function useReferenceCandidates(getScope: () => readonly [BladeClient, unknown, unknown, unknown], sources: ReferenceCandidateSources) {
   const readScope = useEffectEvent(getScope)
+  const plugins = useEffectEvent((query: string) => sources.plugins?.(query) ?? Promise.resolve([]))
   const kbs = useEffectEvent(sources.kbs)
   const topics = useEffectEvent(sources.topics)
   const files = useEffectEvent(sources.files)
   const ref = useRef<ReturnType<typeof createReferenceCandidateController> | null>(null)
-  if (!ref.current) ref.current = createReferenceCandidateController(readScope, { kbs, topics, files })
+  if (!ref.current) ref.current = createReferenceCandidateController(readScope, { plugins, kbs, topics, files })
   const controller = ref.current
   const [client, identity, session, topic] = getScope()
   // Cookie-auth hosts may change identity without changing client.token.

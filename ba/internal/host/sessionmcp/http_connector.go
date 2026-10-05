@@ -64,7 +64,7 @@ func InvocationClient(identity Identity, admitted Admission) *mcp.Client {
 func connectInvocationHTTP(ctx context.Context, endpoint string, transport http.RoundTripper, client *mcp.Client) (*mcp.ClientSession, error) {
 	return client.Connect(ctx, &mcp.StreamableClientTransport{
 		Endpoint:   endpoint,
-		HTTPClient: &http.Client{Transport: transport, Timeout: 25 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("MCP redirect blocked") }},
+		HTTPClient: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("MCP redirect blocked") }},
 		MaxRetries: -1,
 	}, nil)
 }

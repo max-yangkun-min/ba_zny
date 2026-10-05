@@ -42,6 +42,15 @@ export namespace ChatSendPayloadSchema {
   /**
    * @maxItems 20
    */
+  export type Refs = []|[PluginRef]|[PluginRef, PluginRef]|[PluginRef, PluginRef, PluginRef]|[PluginRef, PluginRef, PluginRef, PluginRef]|[PluginRef, PluginRef, PluginRef, PluginRef, PluginRef]|[PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef]|[PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef]|[PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef]|[PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef]|[PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef]|[PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef]|[PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef]|[PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef]|[PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef]|[PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef]|[PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef]|[PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef]|[PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef]|[PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef]|[PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef, PluginRef]
+  export type Provider = "plugin"
+  export type Plugin = string
+  export type Server = string
+  export type Id = string
+  export type Label = string
+  /**
+   * @maxItems 20
+   */
   export type TopicAssetRefs = []|[TopicAssetRef]|[TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]|[TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef, TopicAssetRef]
   export type TopicId = string
   export type Path = string
@@ -65,6 +74,7 @@ export namespace ChatSendPayloadSchema {
   compaction_ratio?: CompactionRatio
   native_approval_policy?: NativeApprovalPolicy
   kb_ids?: KbIds
+  refs?: Refs
   topic_asset_refs?: TopicAssetRefs
   queue_when_running?: QueueWhenRunning
   [k: string]: unknown
@@ -76,6 +86,14 @@ export namespace ChatSendPayloadSchema {
   from_step?: FromStep
   quotes?: Quotes
   deprecate_entry_ids?: DeprecateEntryIds
+  [k: string]: unknown
+  }
+  export interface PluginRef {
+  provider: Provider
+  plugin: Plugin
+  server: Server
+  id: Id
+  label: Label
   [k: string]: unknown
   }
   export interface TopicAssetRef {

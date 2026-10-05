@@ -18,6 +18,14 @@ class WhatIfPayload(_AllowExtraModel):
     deprecate_entry_ids: list[str] | None = None
 
 
+class PluginRef(BaseModel):
+    provider: Literal["plugin"]
+    plugin: str = Field(min_length=1, max_length=64)
+    server: str = Field(min_length=1, max_length=128)
+    id: str = Field(min_length=1, max_length=2048)
+    label: str = Field(min_length=1, max_length=512)
+
+
 class TopicAssetRef(BaseModel):
     topic_id: str = Field(min_length=1, max_length=128)
     path: str = Field(min_length=1, max_length=2048)
@@ -42,6 +50,7 @@ class ChatSend(BaseModel):
     native_approval_policy: Literal["unlessTrusted", "never"] | None = None
     # 用户显式选择的知识库；缺失表示保留既有 Context，空数组表示显式清除。
     kb_ids: list[int] | None = None
+    refs: list[PluginRef] = Field(default_factory=list, max_length=20)
     topic_asset_refs: list[TopicAssetRef] = Field(default_factory=list, max_length=20)
     # 客户端声明"会话在跑就把这条消息放进等待队列"。是否入队由服务端按运行状态判定：
     # 纯文本运行时入队，其他情况（等待回答、空闲、暂停）照常直接执行或按队列语义处理。

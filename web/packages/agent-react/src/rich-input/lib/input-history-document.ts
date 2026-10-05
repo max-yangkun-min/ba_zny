@@ -4,6 +4,7 @@ import type { EditorJSON } from "./composer-content"
 /** Copy only the composer schema. Stored JSON must never introduce arbitrary nodes or attrs. */
 export function copyEditorDocument(value: unknown): EditorJSON | null {
   const attributes: Record<string, Record<string, string>> = {
+    pluginMention: { provider: "string", plugin: "string", server: "string", id: "string", label: "string" },
     fileMention: { path: "string", name: "string" },
     kbMention: { kbId: "number", name: "string" },
     topicAssetMention: { topic_id: "string", path: "string" },

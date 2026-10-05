@@ -129,7 +129,9 @@ func (h *pluginHostGateway) desired(ctx context.Context) ([]pluginhost.Desired, 
 		if e != nil {
 			continue
 		}
-		cacheKey := *item.root + "\x00" + item.digest
+		// Session/account caches are copies of the same immutable Hub package.
+		// A new cache path or file timestamp must not restart its shared process.
+		cacheKey := item.plugin + "\x00" + item.digest
 		cached, exists := h.archives[cacheKey]
 		if !exists {
 			exportRoot := filepath.Join(h.store.Workspace, ".plugin-host-export")
@@ -263,7 +265,7 @@ func (h *pluginHostGateway) connector(base sessionmcp.Connector) sessionmcp.Conn
 		}
 		client := sessionmcp.InvocationClient(id, a)
 		transport := &sessionmcp.SignedTransport{Base: http.DefaultTransport, Key: h.config.Keys.Signing, Identity: id, Admission: a}
-		return client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: a.URL, HTTPClient: &http.Client{Transport: transport, Timeout: 25 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect blocked") }}, MaxRetries: -1}, nil)
+		return client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: a.URL, HTTPClient: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect blocked") }}, MaxRetries: -1}, nil)
 	}
 }
 

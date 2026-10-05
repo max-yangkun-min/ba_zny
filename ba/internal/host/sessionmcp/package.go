@@ -41,6 +41,8 @@ type HostedCommand struct {
 }
 type Package struct {
 	Name, Description string
+	DisplayName, Icon string
+	Mentions, Context *EntityTool
 	Servers           map[string]ServerDefinition
 	Errors            map[string]string
 }
@@ -102,6 +104,12 @@ func LoadPackage(path, expected string) (*Package, error) {
 	}
 	out := &Package{Name: expected, Servers: map[string]ServerDefinition{}, Errors: map[string]string{}}
 	out.Description, _ = manifest["description"].(string)
+	extensions, _ := manifest["extensions"].(map[string]any)
+	blade, _ := extensions["cn.com.bladeai.agent"].(map[string]any)
+	out.DisplayName, _ = blade["display_name"].(string)
+	out.Icon, _ = blade["icon"].(string)
+	out.Mentions = entityTool(blade["mentions"])
+	out.Context = entityTool(blade["context"])
 	if len(out.Description) > 4000 {
 		return nil, errors.New("插件简介超过上限")
 	}
@@ -128,8 +136,8 @@ func LoadPackage(path, expected string) (*Package, error) {
 	if err != nil {
 		return nil, err
 	}
-	extensions, _ := manifest["extensions"].(map[string]any)
-	blade, _ := extensions["cn.com.bladeai.agent"].(map[string]any)
+	extensions, _ = manifest["extensions"].(map[string]any)
+	blade, _ = extensions["cn.com.bladeai.agent"].(map[string]any)
 	hosted, _ := blade["hosted_servers"].(map[string]any)
 	for name, raw := range servers {
 		var input any

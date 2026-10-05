@@ -282,13 +282,6 @@ func (h *pluginConfigHandler) catalog(w http.ResponseWriter, r *http.Request) {
 		auth.WriteAuthFailure(w, err)
 		return
 	}
-	id, err := h.identityForUser(r.Context(), user)
-	statuses := map[string]string{}
-	if err == nil && h.store != nil {
-		statuses, err = h.store.AuthStatuses(r.Context(), id)
-	}
-	// Configuration trouble must not hide installed skills or block the directory.
-	configAvailable := err == nil && h.store != nil
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.python+"/api/plugins/catalog", nil)
@@ -316,6 +309,23 @@ func (h *pluginConfigHandler) catalog(w http.ResponseWriter, r *http.Request) {
 		configFailure(w, pluginconfig.ErrContract)
 		return
 	}
+	// Catalog preparation also publishes account packages. Bind them to the
+	// current organization before Host reads its desired processes.
+	if len(out.Plugins) > 0 && h.organization != nil {
+		if current, lookupErr := h.organization(r.Context(), r); lookupErr == nil {
+			changed, syncErr := (&sessionmcp.Store{DB: h.database}).SyncOrganization(r.Context(), user, current)
+			if syncErr == nil && changed && h.host != nil {
+				h.host.notify()
+			}
+		}
+	}
+	id, err := h.identityForUser(r.Context(), user)
+	statuses := map[string]string{}
+	if err == nil && h.store != nil {
+		statuses, err = h.store.AuthStatuses(r.Context(), id)
+	}
+	// Configuration trouble must not hide installed skills or block the directory.
+	configAvailable := err == nil && h.store != nil
 	for _, entry := range out.Plugins {
 		required, _ := entry["auth_required"].(bool)
 		delete(entry, "auth_required")

@@ -485,3 +485,7 @@ blade-chat::part(input-toolbar) { gap: 12px; }
 会话文件树可通过宿主提供的提交动作显示“提交到资产”；只读或未关联主题时不显示写入口，服务端仍会独立检查权限。
 
 文件提交共享组件：`TopicAssetSubmitDialog`（属性 `TopicAssetSubmitDialogProps`）提供目录选择和提交说明；`useTopicAssetSubmissionAccess` 查询当前会话的主题及写权限。二者用于宿主文件树接入，不能替代服务端鉴权。
+
+### 选择插件条目
+
+ChatView 和 `<blade-chat>` 的默认轻量输入支持 @ 搜索插件条目，候选显示中文插件名和图标。选中条目在输入框上方显示，可点 × 移除；发送后保留选择，刷新后恢复最近用户消息的选择。富输入使用同样的候选接口与 PluginRef 身份。自动读取失败时模型会收到明确失败说明。

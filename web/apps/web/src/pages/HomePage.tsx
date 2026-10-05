@@ -51,6 +51,7 @@ export function HomePage() {
               reasoningLevel,
               onUploadProgress,
               kbIds: extras?.kbIds,
+              refs: extras?.refs,
               topicAssetRefs: extras?.topicAssetRefs,
               chatGroupId: extras?.chatGroupId,
             })

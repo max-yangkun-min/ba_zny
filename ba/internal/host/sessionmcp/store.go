@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -46,6 +47,26 @@ func (s *Store) bind(n int) string {
 	return "?"
 }
 func (s *Store) owner(ctx context.Context, id Identity) (string, []string, error) {
+	if id.SessionID == "user:"+id.UserID {
+		var org sql.NullString
+		if err := s.DB.QueryRowContext(ctx, `SELECT org_id FROM users WHERE id=`+s.bind(1), id.UserID).Scan(&org); err != nil {
+			return "", nil, err
+		}
+		rows, err := s.DB.QueryContext(ctx, `SELECT plugin_id FROM plugin_installation WHERE org_id=`+s.bind(1)+` AND owner_id=`+s.bind(2), org.String, id.UserID)
+		if err != nil {
+			return "", nil, err
+		}
+		defer rows.Close()
+		var selected []string
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err != nil {
+				return "", nil, err
+			}
+			selected = append(selected, name)
+		}
+		return org.String, selected, rows.Err()
+	}
 	var owner, org sql.NullString
 	var selection sql.NullString
 	err := s.DB.QueryRowContext(ctx, `SELECT s.user_id,u.org_id,s.plugin_selection FROM sessions s LEFT JOIN users u ON u.id=s.user_id WHERE s.id=`+s.bind(1), id.SessionID).Scan(&owner, &org, &selection)
@@ -71,8 +92,11 @@ func (s *Store) List(ctx context.Context, id Identity) ([]Entry, error) {
 			continue
 		}
 		for _, admitted := range sources {
-			entries = append(entries, Entry{ID: admitted.ID, Description: admitted.Description, Status: admitted.Status})
+			entries = append(entries, Entry{ID: admitted.ID, Description: admitted.Description, Status: admitted.Status, Entities: admitted.Mentions != nil && admitted.Context != nil && admitted.Mentions.Server == admitted.Server && admitted.Context.Server == admitted.Server, DisplayName: admitted.DisplayName})
 		}
+	}
+	if id.SessionID == "user:"+id.UserID {
+		return entries, nil
 	}
 	sources, err := s.sessionSources(id)
 	if err != nil {
@@ -93,8 +117,11 @@ func (s *Store) Admit(ctx context.Context, id Identity, source string, purpose P
 	if err != nil {
 		return Admission{}, err
 	}
-	if purpose != AgentPurpose && purpose != WebPurpose && purpose != ResourcePurpose {
+	if purpose != AgentPurpose && purpose != WebPurpose && purpose != ResourcePurpose && purpose != EntityPurpose {
 		return Admission{}, domainError("插件未声明此用途")
+	}
+	if purpose == EntityPurpose && !strings.HasPrefix(source, "plugin:") {
+		return Admission{}, domainError("此来源未声明条目用途")
 	}
 	if strings.HasPrefix(source, "session:") {
 		sources, err := s.sessionSources(id)
@@ -190,7 +217,7 @@ func (s *Store) pluginSources(ctx context.Context, id Identity, plugin string) (
 	}
 	var runtime string
 	err = s.DB.QueryRowContext(ctx, `SELECT runtime_type FROM session_runtime WHERE session_id=`+s.bind(1), id.SessionID).Scan(&runtime)
-	if err != nil || runtime != "sandbox" {
+	if id.SessionID != "user:"+id.UserID && (err != nil || runtime != "sandbox") {
 		return nil, domainError("此会话运行环境暂时不可用")
 	}
 	var digest string
@@ -236,7 +263,7 @@ func (s *Store) pluginSources(ctx context.Context, id Identity, plugin string) (
 		if transport == "hosted" {
 			sourceStatus = "暂时不可用"
 		}
-		admitted := Admission{ID: "plugin:" + plugin + "/" + server, Plugin: plugin, Server: server, Description: redactText(pkg.Description, config.Sensitive), Status: sourceStatus, Digest: digest, Revision: strconv.FormatInt(config.GlobalRevision, 10), CredentialRevision: strconv.FormatInt(config.PersonalRevision, 10), Transport: transport, URL: definition.URL, Headers: definition.Headers, Credentials: config.Credentials, Environment: config.Env, Definition: &definition, PackageRoot: root.String, Sensitive: sensitive}
+		admitted := Admission{ID: "plugin:" + plugin + "/" + server, Plugin: plugin, Server: server, Description: redactText(pkg.Description, config.Sensitive), Status: sourceStatus, Digest: digest, Revision: strconv.FormatInt(config.GlobalRevision, 10), CredentialRevision: strconv.FormatInt(config.PersonalRevision, 10), Transport: transport, URL: definition.URL, Headers: definition.Headers, Credentials: config.Credentials, Environment: config.Env, Definition: &definition, PackageRoot: root.String, Sensitive: sensitive, Mentions: pkg.Mentions, Context: pkg.Context, DisplayName: pkg.DisplayName, Icon: pkg.Icon}
 		if transport == "hosted" && s.Hosted != nil {
 			admitted = s.Hosted(ctx, org, admitted)
 			if status != "可用" {
@@ -346,7 +373,13 @@ func (s *Store) SyncOrganization(ctx context.Context, user, org string) (bool, e
 func (s *Store) PublishInstalled(ctx context.Context, session string, items []InstalledPackage) error {
 	var user string
 	var organization sql.NullString
-	err := s.DB.QueryRowContext(ctx, `SELECT s.user_id,u.org_id FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=`+s.bind(1), session).Scan(&user, &organization)
+	var err error
+	if strings.HasPrefix(session, "user:") {
+		user = strings.TrimPrefix(session, "user:")
+		err = s.DB.QueryRowContext(ctx, `SELECT org_id FROM users WHERE id=`+s.bind(1), user).Scan(&organization)
+	} else {
+		err = s.DB.QueryRowContext(ctx, `SELECT s.user_id,u.org_id FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=`+s.bind(1), session).Scan(&user, &organization)
+	}
 	if err != nil || user == "" {
 		return domainError("插件安装身份不可用")
 	}
@@ -401,6 +434,17 @@ func (s *Store) PublishPackage(ctx context.Context, session, plugin, digest, pat
 		return domainError("插件身份无效")
 	}
 	expected := filepath.Join(s.Workspace, ".resource-meta", session, "registry-cache", "plugins", plugin)
+	if strings.HasPrefix(session, "user:") {
+		user := strings.TrimPrefix(session, "user:")
+		if user == "" || strings.ContainsAny(user, "/\\") || user == "." || user == ".." {
+			return domainError("插件身份无效")
+		}
+		home := strings.Trim(regexp.MustCompile(`[^A-Za-z0-9_.-]+`).ReplaceAllString(user, "-"), "/.")
+		if home == "" {
+			home = "anon"
+		}
+		expected = filepath.Join(s.Workspace, "users", home, ".blade", "plugin-cache", "plugins", plugin)
+	}
 	base, err := filepath.EvalSymlinks(expected)
 	if err != nil {
 		return err
@@ -416,7 +460,12 @@ func (s *Store) PublishPackage(ctx context.Context, session, plugin, digest, pat
 	if _, err := LoadPackage(resolved, plugin); err != nil {
 		return err
 	}
-	result, err := s.DB.ExecContext(ctx, `UPDATE plugin_installation SET package_root=`+s.bind(1)+` WHERE EXISTS(SELECT 1 FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=`+s.bind(2)+` AND s.user_id=plugin_installation.owner_id AND COALESCE(u.org_id,'')=plugin_installation.org_id) AND plugin_id=`+s.bind(3)+` AND digest=`+s.bind(4), resolved, session, plugin, digest)
+	var result sql.Result
+	if strings.HasPrefix(session, "user:") {
+		result, err = s.DB.ExecContext(ctx, `UPDATE plugin_installation SET package_root=`+s.bind(1)+` WHERE owner_id=`+s.bind(2)+` AND org_id=COALESCE((SELECT org_id FROM users WHERE id=`+s.bind(3)+`),'') AND plugin_id=`+s.bind(4)+` AND digest=`+s.bind(5), resolved, strings.TrimPrefix(session, "user:"), strings.TrimPrefix(session, "user:"), plugin, digest)
+	} else {
+		result, err = s.DB.ExecContext(ctx, `UPDATE plugin_installation SET package_root=`+s.bind(1)+` WHERE EXISTS(SELECT 1 FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=`+s.bind(2)+` AND s.user_id=plugin_installation.owner_id AND COALESCE(u.org_id,'')=plugin_installation.org_id) AND plugin_id=`+s.bind(3)+` AND digest=`+s.bind(4), resolved, session, plugin, digest)
+	}
 	if err != nil {
 		return err
 	}

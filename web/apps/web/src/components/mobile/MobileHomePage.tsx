@@ -62,6 +62,7 @@ export function MobileHomePage({ lite = false }: { lite?: boolean }) {
               reasoningLevel,
               onUploadProgress,
               kbIds: extras?.kbIds,
+              refs: extras?.refs,
               topicAssetRefs: extras?.topicAssetRefs,
               chatGroupId: extras?.chatGroupId,
             })

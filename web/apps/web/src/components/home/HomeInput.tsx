@@ -1,3 +1,4 @@
+import { PluginMention, isPluginSuggestionItem, getPluginSuggestionItems, collectPluginMentions } from "@blade-hq/agent-react/rich-input"
 import type { TopicAssetRef } from "@blade-hq/agent-client"
 import { TopicAssetMention, isTopicAssetSuggestionItem, getTopicAssetSuggestionItems, collectTopicAssetMentions, retainTopicAssetMentions } from "@blade-hq/agent-react/rich-input"
 import {
@@ -159,6 +160,7 @@ function isKeyboardComposing(event: KeyboardEvent) {
 /** 除正文和附件外随首条消息一起发出的内容；目前只有 @ 的知识库。 */
 export interface HomeSendExtras {
   kbIds?: number[]
+  refs?: import("@blade-hq/agent-client").PluginRef[]
   topicAssetRefs?: TopicAssetRef[]
   chatGroupId?: string
 }
@@ -221,6 +223,7 @@ export function HomeInput({
   const referenceCandidates = useReferenceCandidates(
     () => [client, client.token, null, topicId],
     {
+      plugins: isAppDevMode ? undefined : (query) => getPluginSuggestionItems(client, null, query),
       kbs: getKbSuggestionItems,
       topics: getTopicSuggestions,
       files: (query) => getUserHomeSuggestionItems(client, query),
@@ -315,7 +318,9 @@ export function HomeInput({
               .chain()
               .focus()
               .insertContentAt(range, [
-                isTopicAssetSuggestionItem(item)
+                isPluginSuggestionItem(item)
+                  ? { type: "pluginMention", attrs: { provider: item.provider, plugin: item.plugin, server: item.server, id: item.id, label: item.label } }
+                : isTopicAssetSuggestionItem(item)
                   ? { type: "topicAssetMention", attrs: { topic_id: item.topic_id, path: item.path } }
                   : isKbSuggestionItem(item)
                   ? { type: "kbMention", attrs: { kbId: item.kbId, name: item.name } }
@@ -399,6 +404,7 @@ export function HomeInput({
       }),
       WorkflowMention,
       KbMention,
+      PluginMention,
       TopicAssetMention,
       SkillMention.configure({
         suggestion: {
@@ -758,6 +764,8 @@ export function HomeInput({
     const skill = findLeadingSkillMention(json)
     const kbMentions = collectKbMentions(json)
     const kbIds = kbMentions.map((item) => item.kbId)
+    const refs = collectPluginMentions(json)
+    if (refs.length > 20) { toast.error("每条消息最多选择 20 个插件条目"); return }
     const topicAssetRefs = collectTopicAssetMentions(json)
     if (topicAssetRefs.length > 20) { toast.error("每条消息最多引用 20 个主题资产"); return }
     if (topicAssetRefs.some((ref) => ref.topic_id !== topicId)) { toast.error("引用来自其他主题，请移除后重新选择"); return }
@@ -797,7 +805,7 @@ export function HomeInput({
         thinkingAvailable && selectedReasoningLevel ? true : undefined,
         thinkingAvailable ? selectedReasoningLevel || undefined : undefined,
         (progress) => setUploadProgress(progress),
-        { kbIds: kbIds.length > 0 ? kbIds : undefined, topicAssetRefs: topicAssetRefs.length > 0 ? topicAssetRefs : undefined, chatGroupId: topicId || undefined },
+        { refs, kbIds: kbIds.length > 0 ? kbIds : undefined, topicAssetRefs: topicAssetRefs.length > 0 ? topicAssetRefs : undefined, chatGroupId: topicId || undefined },
       )
       if (outcome?.status === "discarded") return
       if (outcome?.status === "deferred") {

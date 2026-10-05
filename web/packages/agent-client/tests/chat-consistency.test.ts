@@ -61,6 +61,25 @@ it("模式标记按条目 id 合并重放，同内容的不同条目仍保留", 
   expect(state.turns.map((turn) => turn.turn_id)).toEqual(["e0000001", "e0000002"])
 })
 
+it.each([
+  { name: "selected", refs: [{ provider: "plugin" as const, plugin: "knowledge-library", server: "library", id: "policy", label: "差旅制度" }] },
+  { name: "cleared", refs: [] },
+])("插件条目 $name 在纯流式与历史中一致", async ({ refs }) => {
+  const sample = structuredClone(samples.find((item) => item.name === "thinking")!)
+  for (const frame of sample.frames) {
+    if (frame.event !== "turn:events") continue
+    for (const event of frame.data.events as Array<{ type: string; payload: Record<string, unknown> }>) {
+      if (event.type === "user:message") event.payload.refs = refs
+    }
+  }
+  for (const snapshot of sample.history.snapshots) {
+    for (const turn of snapshot.response.turns) if (turn.role === "user") turn.refs = refs
+  }
+  const pair = await streamOnlyPair(sample)
+  expectConsistent([pair])
+  if (refs.length) expect(pair.actual).toMatchObject({ messages: { root: expect.arrayContaining([expect.objectContaining({ refs })]) } })
+})
+
 type Check = "converged" | "checkpoint" | "checkpoint-before-end" | "stream-only"
 
 /**

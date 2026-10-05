@@ -463,6 +463,7 @@ def _queued_message_text(
     output_schema: Any,
     topic_asset_refs: list[dict[str, str]] | None = None,
     topic_asset_refs_declared: bool = False,
+    refs_declared: bool = False,
 ) -> str | None:
     """运行中提交时这条消息能否改成排队，返回可入队的正文，不能则返回 None。
 
@@ -481,7 +482,7 @@ def _queued_message_text(
         return None
     if askuser_answer or whatif or replay_decision or runtime_env or app_context:
         return None
-    if output_schema or kb_ids or kb_selection_declared or topic_asset_refs or topic_asset_refs_declared:
+    if output_schema or kb_ids or kb_selection_declared or topic_asset_refs or topic_asset_refs_declared or refs_declared:
         return None
     if not isinstance(message, str) or not message.strip():
         return None
@@ -539,6 +540,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
         if payload is None:
             return
         kb_selection_declared = "kb_ids" in payload.model_fields_set
+        refs_declared = "refs" in payload.model_fields_set
         topic_asset_refs_declared = "topic_asset_refs" in payload.model_fields_set
         data = payload.model_dump(mode="python", exclude_none=True)
         session_id = data.get("session_id", "")
@@ -881,6 +883,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     kb_ids=kb_ids,
                     topic_asset_refs=topic_asset_refs,
                     topic_asset_refs_declared=topic_asset_refs_declared,
+                    refs_declared=refs_declared,
                     kb_selection_declared=kb_selection_declared,
                     runtime_env=runtime_env,
                     app_context=app_context,
@@ -1237,6 +1240,8 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                 )
                 if runtime_notes:
                     chat_kwargs["display_message"] = display_message
+                if refs_declared:
+                    chat_kwargs["refs"] = data.get("refs", [])
                 if topic_asset_refs_declared:
                     chat_kwargs["topic_asset_refs"] = topic_asset_refs
                 if kb_ids:

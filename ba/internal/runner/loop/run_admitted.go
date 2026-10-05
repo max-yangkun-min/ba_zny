@@ -11,8 +11,8 @@ import (
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/compaction"
-	"github.com/blade-hq/blade-agent/ba/internal/runner/hooks"
 	contextprojection "github.com/blade-hq/blade-agent/ba/internal/runner/context"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/hooks"
 )
 
 func (r *runState) prepareInput(inputCtx context.Context, content any) (any, error) {
@@ -259,6 +259,9 @@ func (r *runState) writeTurnInput() (bool, error) {
 			message := map[string]any{"role": "user", "content": displayContent, "_display_content": displayContent}
 			// Only the normalized identities are historical display metadata.
 			// Frozen authoritative content stays in run_start's Raw RunSpec.
+			if len(r.spec.Refs) > 0 {
+				message["refs"] = r.spec.Refs
+			}
 			refs := r.spec.TopicAssetRefs
 			if len(refs) == 0 {
 				refs = input.TopicAssetRefs

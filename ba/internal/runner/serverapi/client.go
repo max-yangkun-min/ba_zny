@@ -116,6 +116,8 @@ type RunSpec struct {
 	CompactionRatio        float64           `json:"compaction_ratio"`
 	BgHostRoot             string            `json:"bg_host_root"`
 	BgContainerRoot        string            `json:"bg_container_root"`
+	Refs                   json.RawMessage   `json:"refs,omitempty"`
+	PluginContext          json.RawMessage   `json:"plugin_context,omitempty"`
 	TopicAssetRefs         json.RawMessage   `json:"topic_asset_refs,omitempty"`
 	TopicAssetNote         json.RawMessage   `json:"topic_asset_note,omitempty"`
 	Raw                    json.RawMessage   `json:"-"`
@@ -294,6 +296,10 @@ func (c *Client) GetRunSpec(ctx context.Context, lookup Lookup) (RunSpec, error)
 			installPluginDefinitions(spec.Mode, &spec.Tools, &spec.ToolNames)
 			var fields map[string]json.RawMessage
 			_ = json.Unmarshal(raw, &fields)
+			if spec.StartReason == "user" && !lookup.Resume && len(spec.Message) > 0 && string(spec.Message) != "null" {
+				spec.PluginContext = c.resolveEntities(ctx, lookup, spec.Refs)
+			}
+			fields["plugin_context"] = spec.PluginContext
 			fields["tools"], _ = json.Marshal(spec.Tools)
 			fields["tool_names"], _ = json.Marshal(spec.ToolNames)
 			raw, err = json.Marshal(fields)
@@ -328,9 +334,10 @@ func optionalString(value string) any {
 func (c *Client) GetChildSpec(ctx context.Context, lookup Lookup, loopName, prompt, skillID string) (ChildSpec, error) {
 	var spec ChildSpec
 	err := c.call(ctx, "child-spec", map[string]any{"session_id": lookup.SessionID,
-		"user_id": lookup.UserID, "loop_name": loopName, "prompt": prompt, "skill_id": skillID, "effective_mode": optionalString(lookup.EffectiveMode)}, &spec)
+		"user_id": lookup.UserID, "input": lookup.Input, "loop_name": loopName, "prompt": prompt, "skill_id": skillID, "effective_mode": optionalString(lookup.EffectiveMode)}, &spec)
 	if err == nil && c.pluginURL != "" {
 		installPluginDefinitions(lookup.EffectiveMode, &spec.Tools, &spec.ToolNames)
+		spec.ContextAtoms = append(spec.ContextAtoms, entityAtom(lookup.Input))
 		if atom, atomErr := c.pluginAtom(ctx, lookup); atomErr == nil {
 			spec.ContextAtoms = append(spec.ContextAtoms, atom)
 		}
@@ -379,6 +386,9 @@ func (c *Client) LoadContextAtoms(ctx context.Context, lookup Lookup) ([]Atom, e
 		} else {
 			value.Atoms = append(value.Atoms, Atom{Name: "plugin_catalog", Order: 55, Status: "unavailable", ErrorCode: "plugin_unavailable"})
 		}
+	}
+	if err == nil {
+		value.Atoms = append(value.Atoms, entityAtom(lookup.Input))
 	}
 	return value.Atoms, err
 }

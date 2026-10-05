@@ -82,7 +82,7 @@ def _owned_session(engine: Any, lookup: RunLookup) -> Any:
 
 
 # These fields describe one input, not the configuration of a continuation.
-_RUN_INPUT_FIELDS = {"message", "display_message", "client_request_id", "branch_tip", "start_reason", "topic_asset_refs", "mode_override", "whatif", "command_id"}
+_RUN_INPUT_FIELDS = {"message", "display_message", "client_request_id", "branch_tip", "start_reason", "refs", "plugin_context", "topic_asset_refs", "mode_override", "whatif", "command_id"}
 
 
 def _branch_run_spec(entries: list[dict[str, Any]], branch_tip: str | None) -> dict[str, Any]:
@@ -156,7 +156,8 @@ def _resolve_run_input(engine: Any, lookup: RunLookup) -> ChatInput:
     session = _owned_session(engine, lookup)
     supplied = lookup.input.model_dump(exclude_unset=True) if lookup.input else {}
     values: dict[str, Any] = {"headless": bool(getattr(session, "is_headless", False))}
-    if supplied.get("message") is None or supplied.get("start_reason", "user") != "user":
+    if supplied.get("message") is None or supplied.get("start_reason", "user") != "user" or "refs" not in supplied:
+        # Read the branch snapshot once, on the existing worker-thread query path.
         path = engine.session_manager.history_dir(lookup.session_id) / "session.jsonl"
         branch_tip = supplied.get("branch_tip")
         if branch_tip is None:
@@ -174,9 +175,16 @@ def _resolve_run_input(engine: Any, lookup: RunLookup) -> ChatInput:
         except FileNotFoundError:
             pass  # A first run has no frozen configuration yet.
         frozen = _branch_run_spec(entries, branch_tip)
+        continuation = supplied.get("message") is None or supplied.get("start_reason", "user") != "user"
+        if "refs" in frozen:
+            values["refs"] = frozen["refs"]
+        if continuation:
+            values["plugin_context"] = frozen.get("plugin_context")
+            if "plugin_context" not in supplied and "refs" in frozen:
+                supplied["refs"] = frozen["refs"]
         values.update({key: value for key, value in frozen.items()
-                       if key in ChatInput.model_fields and key not in _RUN_INPUT_FIELDS})
-        if not values.get("model_override") and frozen.get("model"):
+                       if continuation and key in ChatInput.model_fields and key not in _RUN_INPUT_FIELDS})
+        if continuation and not values.get("model_override") and frozen.get("model"):
             values["model_override"] = frozen["model"]
     values.update(supplied)
     return ChatInput.model_validate(values)
@@ -321,6 +329,8 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
         ),
         "app_runtime_note": input.app_runtime_note,
         "kb_note": input.kb_note,
+        "refs": input.refs,
+        "plugin_context": input.plugin_context,
         "topic_asset_refs": [ref.to_dict() for ref in normalize_topic_asset_refs(input.topic_asset_refs)],
         "topic_asset_note": topic_asset_note,
         "room_note": input.room_note,

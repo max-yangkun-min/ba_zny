@@ -185,12 +185,14 @@ func cloneExtra(original map[string]json.RawMessage) map[string]json.RawMessage 
 }
 
 func entriesToMessages(entries []sessions.Entry, includeNonRoot bool, deprecated map[string]bool) []any {
+	entries = sessions.ReplaceContextSnapshots(entries)
 	result := make([]any, 0, len(entries))
 	for _, entry := range entries {
 		var message map[string]any
 		if json.Unmarshal(entry.Message, &message) == nil && message != nil {
 			delete(message, "_display_content")
 			delete(message, "topic_asset_refs")
+			delete(message, "refs")
 			if runtime, ok := message["_runtime_content"]; ok {
 				delete(message, "_runtime_content")
 				if runtime != nil {

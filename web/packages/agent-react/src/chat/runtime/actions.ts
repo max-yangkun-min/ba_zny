@@ -40,6 +40,7 @@ export interface ChatSendExtras {
   thinkingOverride?: boolean
   reasoningLevel?: string
   kbIds?: number[]
+  refs?: SendOptions["refs"]
   topicAssetRefs?: SendOptions["topicAssetRefs"]
   whatif?: SendOptions["whatif"]
   replayDecision?: SendOptions["replayDecision"]
@@ -65,6 +66,7 @@ export function sendToSession(
     thinkingOverride: extras.thinkingOverride,
     reasoningLevel: extras.reasoningLevel,
     kbIds: extras.kbIds,
+    refs: extras.refs,
     topicAssetRefs: extras.topicAssetRefs,
     whatif: extras.whatif,
     replayDecision: extras.replayDecision,

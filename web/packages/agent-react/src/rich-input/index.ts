@@ -51,3 +51,7 @@ export * from "./extensions/topic-asset-mention"
 export * from "./lib/topic-asset-suggestions"
 
 export * from "./use-reference-candidates"
+
+export { PluginMention, isPluginSuggestionItem } from "./extensions/plugin-mention"
+export { getPluginSuggestionItems } from "./lib/plugin-suggestions"
+export { collectPluginMentions } from "./lib/composer-content"

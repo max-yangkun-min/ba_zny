@@ -341,6 +341,7 @@ it("chat @ queries the shared fixed sources with its own session services", asyn
   const listDir = vi.fn(async () => [{ name: "同名", path: "report.md", is_dir: false, created_at: 0 }])
   const client = {
     token: "identity",
+    json: vi.fn(async () => ({ items: [{ provider: "plugin", plugin: "library", server: "main", id: "policy", label: "差旅制度" }], errors: [] })),
     sessions: { listDir, getSession: vi.fn(async () => ({ runtime_type: "sandbox", chat_group_id: "g1" })) },
     chatGroups: { listAssets: vi.fn(async () => ({ items: [{ path: "report.md", is_dir: false }] })) },
   } as unknown as import("@blade-hq/agent-client").BladeClient
@@ -355,10 +356,12 @@ it("chat @ queries the shared fixed sources with its own session services", asyn
     const element = container.querySelector('[data-testid="chat-message-input"]') as HTMLElement & { editor: import("@tiptap/react").Editor }
     const suggestion = element.editor.extensionManager.extensions.find((extension) => extension.name === "fileMention")!.options.suggestion
     expect(await suggestion.items({ query: "report" })).toEqual([
+      { kind: "plugin", provider: "plugin", plugin: "library", server: "main", id: "policy", label: "差旅制度", name: "差旅制度" },
       { kind: "kb", kbId: 7, name: "同名", description: "" },
       { kind: "topicAsset", topic_id: "g1", path: "report.md", name: "report.md" },
       { name: "同名", path: "report.md", is_dir: false, created_at: 0 },
     ])
     expect(listDir).toHaveBeenCalledWith("s-candidates", ".")
+    expect(client.json).toHaveBeenCalledWith("POST", "/api/sessions/s-candidates/plugin-tools/mentions", { arguments: { query: "report", cursor: "" } })
   } finally { fake.dispose() }
 })

@@ -197,6 +197,8 @@ it("home history preserves same-name IDs, repeated mentions, typed @text and top
 })
 
 it("home @ queries the shared fixed sources and retains mixed candidate identities", async () => {
+  vi.spyOn(testClient.plugins, "catalog").mockResolvedValue({ plugins: [] })
+  vi.spyOn(testClient, "json").mockResolvedValue({ items: [], errors: [] })
   const { fetchKnowledgeBases, getUserHomeSuggestionItems } = await import("@/agent")
   vi.mocked(fetchKnowledgeBases).mockResolvedValueOnce([{ id: 7, name: "同名" }])
   vi.mocked(getUserHomeSuggestionItems).mockResolvedValueOnce([{ name: "同名", path: "/root/report.md", is_dir: false, created_at: 0 }])

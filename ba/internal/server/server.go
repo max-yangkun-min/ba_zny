@@ -174,6 +174,7 @@ var routes = []route{
 	{path: pluginConfigPath, methods: []string{http.MethodGet, http.MethodPut}},
 	{path: pluginConfigPreparePath, methods: []string{http.MethodPost}},
 	{path: pluginFilesPath, methods: []string{http.MethodGet, http.MethodPut}},
+	{path: "/api/plugin-mentions/{operation}", methods: []string{http.MethodPost}},
 	{path: pluginToolsPath, methods: []string{http.MethodPost}},
 	{path: pluginHostPath, methods: []string{http.MethodGet, http.MethodPost}},
 	{path: "/api/sessions/console", methods: []string{http.MethodGet}},
@@ -1198,7 +1199,7 @@ func Run(args []string) error {
 			activeRoutes[i].handler = topicAssetHandler
 		case pluginFilesPath:
 			activeRoutes[i].handler = pluginFiles
-		case pluginToolsPath:
+		case pluginToolsPath, "/api/plugin-mentions/{operation}":
 			activeRoutes[i].handler = pluginHTTP
 		case "/api/sessions/console", "/api/sessions/console/sandboxes", "/api/sessions/console/users", "/api/sessions/console/snapshot", "/api/sessions/console/{console_id}/series":
 			activeRoutes[i].handler = consoleHandler

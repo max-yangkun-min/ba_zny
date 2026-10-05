@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/pluginconfig"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
@@ -56,4 +57,27 @@ func TestHostedDesiredRequiresCurrentNonemptyOrganization(t *testing.T) {
 	if desired[0].Key != pluginhost.Key("org", "demo") || desired[0].Digest != "current" || desired[0].Reason != "" {
 		t.Fatalf("unverified membership exported: %+v", desired)
 	}
+	copyRoot := t.TempDir()
+	for _, name := range []string{"plugin.json", "mcp.json"} {
+		raw, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(copyRoot, name)
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		stamp := time.Unix(1234, 0)
+		if err := os.Chtimes(path, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`UPDATE plugin_installation SET package_root=? WHERE owner_id='member'`, copyRoot); err != nil {
+		t.Fatal(err)
+	}
+	copied, err := h.desired(context.Background())
+	if err != nil || len(copied) != 1 || pluginhost.Fingerprint(copied[0]) != pluginhost.Fingerprint(desired[0]) {
+		t.Fatal("same package in a new session would restart the Host process", copied, err)
+	}
+
 }

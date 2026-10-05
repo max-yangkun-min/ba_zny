@@ -88,6 +88,9 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
         throw new Error("请先在当前网页点击 Blade Agent 图标打开助手")
       }
       const preparedSessionId = await prepareSession(context, { model: options.model })
+      for (const plugin of new Set((options.refs ?? []).map((ref) => ref.plugin))) {
+        await client.sessions.setSessionPluginActivation(preparedSessionId, plugin, true)
+      }
       const taskText = typeof message === "string" ? message : Array.isArray(message) ? message.map((part) => "text" in part ? part.text : "").join(" ") : ""
       await nameTaskGroup(taskText)
       // Same SDK mapping and background command transport as every later message.

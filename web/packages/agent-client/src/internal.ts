@@ -223,3 +223,6 @@ export type { AsrAudioPayload } from "./types/socket-events"
 
 export { normalizeTopicAssetRefs } from "./schemas/topic-assets"
 export type { TopicAssetRef } from "./schemas/topic-assets"
+
+export { normalizePluginRefs } from "./schemas/plugin-refs"
+export type { PluginRef } from "./schemas/plugin-refs"

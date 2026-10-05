@@ -32,6 +32,7 @@ interface Props {
   toolbarClassName?: string
   queueKey?: string
   hasAttachments?: boolean
+  onKeyDown?: (event: KeyboardEvent<HTMLTextAreaElement>) => void
 }
 
 interface ChatInputKeyboardEvent {
@@ -75,6 +76,7 @@ export function ChatInput({
   toolbarClassName,
   queueKey,
   hasAttachments = false,
+  onKeyDown,
 }: Props) {
   const trimmed = value.trim()
   const latestValue = useRef(value)
@@ -104,6 +106,8 @@ export function ChatInput({
   }
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    onKeyDown?.(event)
+    if (event.defaultPrevented) return
     // 输入法组合中回车用于选字，不能触发发送。
     if (shouldSubmitChatInput({
       key: event.key,

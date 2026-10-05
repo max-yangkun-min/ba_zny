@@ -155,3 +155,41 @@ func TestPluginConfigConflictResponseRefreshesDialog(t *testing.T) {
 		t.Fatal(w.Code, w.Body)
 	}
 }
+
+func TestPluginCatalogBindsFreshAccountPackagesToOrganization(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	for _, statement := range []string{
+		`CREATE TABLE users(id TEXT, org_id TEXT)`,
+		`INSERT INTO users VALUES('alice',NULL)`,
+		`CREATE TABLE plugin_installation(org_id TEXT,owner_id TEXT,plugin_id TEXT,digest TEXT,package_root TEXT,PRIMARY KEY(org_id,owner_id,plugin_id))`,
+	} {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	python := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := db.Exec(`INSERT INTO plugin_installation VALUES('','alice','demo','digest','/prepared')`); err != nil {
+			t.Error(err)
+		}
+		json.NewEncoder(w).Encode(map[string]any{"plugins": []map[string]any{{"name": "demo"}}})
+	}))
+	defer python.Close()
+	h := &pluginConfigHandler{database: db, python: python.URL,
+		identity:     func(context.Context, *http.Request) (string, *bladeauth.Claims, error) { return "alice", nil, nil },
+		organization: func(context.Context, *http.Request) (string, error) { return "org", nil },
+	}
+	w := httptest.NewRecorder()
+	h.catalog(w, httptest.NewRequest("GET", "/api/plugins/catalog", nil))
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	var org, root string
+	if err := db.QueryRow(`SELECT org_id,package_root FROM plugin_installation WHERE owner_id='alice'`).Scan(&org, &root); err != nil || org != "org" || root != "/prepared" {
+		t.Fatal("fresh Host package was not published to the verified organization", org, root, err)
+	}
+}

@@ -1,3 +1,6 @@
+import { PluginMention, isPluginSuggestionItem } from "./extensions/plugin-mention"
+import { getPluginSuggestionItems, pluginRefsForSend } from "./lib/plugin-suggestions"
+import { collectPluginMentions } from "./lib/composer-content"
 import { TopicAssetMention, isTopicAssetSuggestionItem } from "./extensions/topic-asset-mention"
 import { getTopicAssetSuggestionItems } from "./lib/topic-asset-suggestions"
 import { useDismissSkillSuggestionsOnModeChange } from "./use-dismiss-skill-suggestions-on-mode-change"
@@ -1101,6 +1104,7 @@ export function ChatInput({
   const referenceCandidates = useReferenceCandidates(
     () => [client, client.token, activeSessionId, currentSession?.chat_group_id],
     {
+      plugins: (query) => getPluginSuggestionItems(client, getSessionId(), query),
       kbs: getKbSuggestionItems,
       topics: getTopicSuggestions,
       files: (query) => getFileSuggestionItems(client, getSessionId(), query),
@@ -1209,7 +1213,9 @@ export function ChatInput({
               .chain()
               .focus()
               .insertContentAt(range, [
-                isTopicAssetSuggestionItem(item)
+                isPluginSuggestionItem(item)
+                  ? { type: "pluginMention", attrs: { provider: item.provider, plugin: item.plugin, server: item.server, id: item.id, label: item.label } }
+                : isTopicAssetSuggestionItem(item)
                   ? { type: "topicAssetMention", attrs: { topic_id: item.topic_id, path: item.path } }
                   : isKbSuggestionItem(item)
                   ? { type: "kbMention", attrs: { kbId: item.kbId, name: item.name } }
@@ -1293,6 +1299,7 @@ export function ChatInput({
       }),
       WorkflowMention,
       KbMention,
+      PluginMention,
       TopicAssetMention,
       SkillMention.configure({
         suggestion: {
@@ -1574,6 +1581,22 @@ export function ChatInput({
   // 页面协作（`AgentSession.insertText` / `attach`，跟进建议与 MCP 应用在宿主没接输入框通道时也走这里）：
   // 转进输入框通道，和卡片、预览放进来的内容走同一条路
   const sessionHandle = useSessionHandle(activeSessionId)
+  const restoredPluginSelection = useRef<string | null>(null)
+  useEffect(() => {
+    if (!sessionHandle || !activeSessionId || !editor) return
+    const restore = () => {
+      if (restoredPluginSelection.current === activeSessionId) return
+      const turns = sessionHandle.getState().turns
+      const latest = [...turns].reverse().find((turn) => turn.role === "user")
+      if (!latest || latest.turn_id.startsWith("local-user-")) return
+      restoredPluginSelection.current = activeSessionId
+      if (!getEditorText(editor).trim() && latest.refs?.length) {
+        editor.commands.setContent({ type: "doc", content: [{ type: "paragraph", content: latest.refs.flatMap((ref) => [{ type: "pluginMention", attrs: { ...ref } }, { type: "text", text: " " }]) }] })
+      }
+    }
+    restore()
+    return sessionHandle.subscribe(restore)
+  }, [sessionHandle, activeSessionId, editor])
   useEffect(() => {
     if (!sessionHandle || !activeSessionId) return
     const offInsert = sessionHandle.on("insertTextRequested", ({ text }) => {
@@ -1693,7 +1716,7 @@ export function ChatInput({
     // 避免字段丢失。
     if (isStreaming) {
       const json = editor?.getJSON()
-      if (composerAttachments.length > 0 || collectKbMentions(json).length > 0 || collectTopicAssetMentions(json).length > 0) {
+      if (composerAttachments.length > 0 || collectPluginMentions(json).length > 0 || collectKbMentions(json).length > 0 || collectTopicAssetMentions(json).length > 0) {
         notifyChat(environment, "info", "当前回复尚未结束，带附件或引用的消息请等待本轮结束后再发送")
         return
       }
@@ -1733,6 +1756,8 @@ export function ChatInput({
       const skill = findLeadingSkillMention(json)
       const kbMentions = collectKbMentions(json)
       const kbIds = kbMentions.map((item) => item.kbId)
+      const refs = collectPluginMentions(json)
+      if (refs.length > 20) { notifyChat(environment, "error", "每条消息最多选择 20 个插件条目"); return }
       const topicAssetRefs = collectTopicAssetMentions(json)
       if (topicAssetRefs.length > 20) {
         notifyChat(environment, "error", "每条消息最多引用 20 个主题资产")
@@ -1911,7 +1936,7 @@ export function ChatInput({
           reasoningLevel:
             thinkingAvailable ? selectedReasoningLevel || undefined : undefined,
           // 只有用户显式 @ 知识库才传选择；纯文本不附加知识库指令。
-          kbIds: kbIds.length > 0 ? kbIds : undefined,
+          refs: pluginRefsForSend(refs, sessionHandle?.getState().turns), kbIds: kbIds.length > 0 ? kbIds : undefined,
           topicAssetRefs: topicAssetRefs.length > 0 ? topicAssetRefs : undefined,
         })
       } catch (error) {
@@ -1932,6 +1957,9 @@ export function ChatInput({
           setComposerAttachments(updatedAttachments)
         }
         return
+      }
+      if (refs.length && editor && !getEditorText(editor).trim()) {
+        editor.commands.setContent({ type: "doc", content: [{ type: "paragraph", content: refs.flatMap((ref) => [{ type: "pluginMention", attrs: { ...ref } }, { type: "text", text: " " }]) }] })
       }
       if (activeSessionId && activePendingContexts.length > 0) {
         composerChannels.consumePendingContexts(activeSessionId)

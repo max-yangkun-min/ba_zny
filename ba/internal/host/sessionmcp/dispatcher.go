@@ -52,10 +52,14 @@ type Admission struct {
 	Environment        map[string]string
 	Definition         *ServerDefinition
 	PackageRoot        string
+	Mentions, Context  *EntityTool
+	DisplayName, Icon  string
 	Sensitive          []string
 }
 
 type Entry struct {
+	Entities    bool   `json:"entities,omitempty"`
+	DisplayName string `json:"display_name,omitempty"`
 	ID          string `json:"id"`
 	Description string `json:"description"`
 	Status      string `json:"status"`
@@ -294,6 +298,16 @@ func (d *Dispatcher) AdmitAndDispatch(ctx context.Context, identity Identity, id
 	admitted, err := d.admitted(ctx, identity, id, purpose)
 	if err != nil {
 		return nil, err
+	}
+	return d.dispatch(ctx, identity, admitted, name, arguments, purpose)
+}
+
+func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted Admission, name string, arguments map[string]any, purpose Purpose) (*mcp.CallToolResult, error) {
+	if purpose == EntityPurpose {
+		declared := (admitted.Mentions != nil && admitted.Mentions.Server == admitted.Server && admitted.Mentions.Tool == name) || (admitted.Context != nil && admitted.Context.Server == admitted.Server && admitted.Context.Tool == name)
+		if !declared {
+			return nil, domainError("此工具未声明条目用途")
+		}
 	}
 	if name == "" || !visibleTool(admitted, name) {
 		return nil, errors.New("工具未对当前会话开放")

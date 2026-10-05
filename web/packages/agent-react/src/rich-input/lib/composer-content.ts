@@ -1,4 +1,4 @@
-import { normalizeTopicAssetRefs, type TopicAssetRef, type SkillMentionAvailability } from "@blade-hq/agent-client"
+import { normalizePluginRefs, type PluginRef, normalizeTopicAssetRefs, type TopicAssetRef, type SkillMentionAvailability } from "@blade-hq/agent-client"
 
 /**
  * 输入框（tiptap）文档的最小结构，以及把它翻译成待发送文本的规则。
@@ -40,6 +40,8 @@ export function serializeEditorContent(node: EditorJSON | null | undefined): str
     return name ? `运行工作流 ${name}` : ""
   }
 
+  if (node.type === "pluginMention") return `@${node.attrs?.label ?? ""}`
+
   if (node.type === "topicAssetMention") {
     const path = typeof node.attrs?.path === "string" ? node.attrs.path : ""
     return path ? `@${path}` : ""
@@ -80,6 +82,7 @@ function scanLeadingSkillMention(
     return { skill: null, seenContent: true }
   }
 
+  if (node.type === "pluginMention") return { skill: null, seenContent }
   if (node.type === "topicAssetMention") return { skill: null, seenContent }
 
   if (node.type === "kbMention") {
@@ -264,4 +267,15 @@ export function retainTopicAssetMentions(node: EditorJSON, topicId: string | nul
         .map((child) => retainTopicAssetMentions(child, topicId)),
     } : {}),
   }
+}
+
+export function collectPluginMentions(node: EditorJSON | null | undefined): PluginRef[] {
+  const refs: unknown[] = []
+  const visit = (current: EditorJSON | null | undefined) => {
+    if (!current) return
+    if (current.type === "pluginMention") refs.push(current.attrs)
+    current.content?.forEach(visit)
+  }
+  visit(node)
+  return normalizePluginRefs(refs)
 }

@@ -98,6 +98,7 @@ export interface TurnProjection {
   /** started_at 是否来自生产者上报（而非旧会话的落盘回落）。瀑布只承认前者。 */
   has_reported_timing?: boolean
   context_window?: number
+  refs?: import("./plugin-refs").PluginRef[] | null
   topic_asset_refs?: import("./topic-assets").TopicAssetRef[] | null
   memory_refs?: MemoryRef[] | null
   parent_fork_tool_call_id?: string | null

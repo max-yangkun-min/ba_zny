@@ -377,3 +377,17 @@ def test_context_builder_ignores_cancelled_or_skipped_compaction(tmp_path: Path)
         context = ContextBuilder(store).build_llm_context(branch_tip=store.active_branch)
 
         assert [message["content"] for message in context] == ["before", "answer", "after"]
+
+
+def test_complete_replacement_context_removes_old_model_text() -> None:
+    from blade_agent.host.sessions.context import ContextBuilder
+
+    source = {"kind": "selection", "key": "current", "data": {"replace_previous": True}}
+    entries = [
+        {"kind": "context", "source": source, "message": {"role": "user", "content": "old private document"}},
+        {"kind": "message", "message": {"role": "user", "content": "new question"}},
+        {"kind": "context", "source": source, "message": {"role": "user", "content": "selected document unavailable"}},
+    ]
+    messages = ContextBuilder._entries_to_messages(entries)
+    assert [message["content"] for message in messages] == ["new question", "selected document unavailable"]
+    assert entries[0]["message"]["content"] == "old private document"

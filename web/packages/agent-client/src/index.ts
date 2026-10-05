@@ -110,3 +110,6 @@ export { normalizeTopicAssetRefs } from "./schemas/topic-assets"
 export type { TopicAssetRef } from "./schemas/topic-assets"
 
 export type { ChatGroup, ChatGroupRole, ChatGroupMember, ChatGroupTask, CreateChatGroupTask, UpdateChatGroupTask, ChatGroupAsset, ChatGroupAssetList } from "./resources/chat-groups"
+
+export { normalizePluginRefs } from "./schemas/plugin-refs"
+export type { PluginRef } from "./schemas/plugin-refs"

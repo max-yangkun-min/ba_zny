@@ -116,6 +116,8 @@ func (r *runState) prepareSpec() (bool, error) {
 			return true, err
 		}
 	}
+	frozenInput.Refs = r.spec.Refs
+	frozenInput.PluginContext = r.spec.PluginContext
 	frozenInput.TopicAssetRefs = r.spec.TopicAssetRefs
 	frozenInput.TopicAssetNote = r.spec.TopicAssetNote
 	r.lookup.Input, err = json.Marshal(frozenInput)

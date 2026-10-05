@@ -438,13 +438,30 @@ class ContextBuilder:
            to ignore. ``child_pause`` is intentionally excluded from
            ``LLM_CONTEXT_KINDS`` and never reaches the model.
         """
+        latest: dict[tuple[str, str, str], int] = {}
+        replacement_keys: dict[int, tuple[str, str, str]] = {}
+        for index, entry in enumerate(entries):
+            source = entry.get("source") or {}
+            if not isinstance(source, dict):
+                continue
+            data = source.get("data") or {}
+            if not isinstance(data, dict):
+                continue
+            if entry.get("kind") == "context" and data.get("replace_previous") is True:
+                key = (str(entry.get("loop_name") or "root"), str(source.get("kind")), str(source.get("key")))
+                replacement_keys[index] = key
+                latest[key] = index
         result: list[dict[str, Any]] = []
-        for entry in entries:
+        for index, entry in enumerate(entries):
+            key = replacement_keys.get(index)
+            if key is not None and latest[key] != index:
+                continue
             message = entry.get("message")
             if isinstance(message, dict):
                 copied = dict(message)
                 copied.pop("_display_content", None)
                 copied.pop("topic_asset_refs", None)
+                copied.pop("refs", None)
                 runtime_content = copied.pop("_runtime_content", None)
                 if runtime_content is not None:
                     copied["content"] = runtime_content

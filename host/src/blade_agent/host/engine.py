@@ -276,6 +276,7 @@ class Engine(
             forget_mcp=None,
             plugin_catalog=PluginCatalog(
                 cache_root_for=self._plugin_catalog_cache_root,
+                publisher=self._go_plugins,
             ),
             env_for=lambda session_id: self._resolve_tool_env(session_id, None),
             spawn_fork=self._spawn_fork_agent,

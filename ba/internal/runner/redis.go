@@ -77,6 +77,8 @@ type ChatInput struct {
 	StartReason            string          `json:"start_reason,omitempty"`
 	AppRuntimeNote         string          `json:"app_runtime_note,omitempty"`
 	KBNote                 json.RawMessage `json:"kb_note,omitempty"`
+	Refs                   json.RawMessage `json:"refs,omitempty"`
+	PluginContext          json.RawMessage `json:"plugin_context,omitempty"`
 	TopicAssetRefs         json.RawMessage `json:"topic_asset_refs,omitempty"`
 	TopicAssetNote         json.RawMessage `json:"topic_asset_note,omitempty"`
 	RoomNote               string          `json:"room_note,omitempty"`
