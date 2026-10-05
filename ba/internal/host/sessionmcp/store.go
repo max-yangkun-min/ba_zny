@@ -36,6 +36,7 @@ type Store struct {
 	Postgres  bool
 	Workspace string
 	Config    ConfigProvider
+	Hosted    func(context.Context, string, Admission) Admission
 }
 
 func (s *Store) bind(n int) string {
@@ -128,6 +129,9 @@ func (s *Store) Admit(ctx context.Context, id Identity, source string, purpose P
 	}
 	for _, item := range sources {
 		if item.ID == source {
+			if item.Transport == "hosted" && item.Status != "可用" && item.Status != "未登录" && item.Status != "已过期" {
+				return Admission{}, domainError("插件" + item.Status + "，请稍后重试")
+			}
 			if item.Status == "暂时不可用" {
 				return Admission{}, domainError("插件暂时不可用")
 			}
@@ -232,7 +236,14 @@ func (s *Store) pluginSources(ctx context.Context, id Identity, plugin string) (
 		if transport == "hosted" {
 			sourceStatus = "暂时不可用"
 		}
-		sources = append(sources, Admission{ID: "plugin:" + plugin + "/" + server, Plugin: plugin, Server: server, Description: redactText(pkg.Description, config.Sensitive), Status: sourceStatus, Digest: digest, Revision: strconv.FormatInt(config.GlobalRevision, 10), CredentialRevision: strconv.FormatInt(config.PersonalRevision, 10), Transport: transport, URL: definition.URL, Headers: definition.Headers, Credentials: config.Credentials, Environment: config.Env, Definition: &definition, PackageRoot: root.String, Sensitive: sensitive})
+		admitted := Admission{ID: "plugin:" + plugin + "/" + server, Plugin: plugin, Server: server, Description: redactText(pkg.Description, config.Sensitive), Status: sourceStatus, Digest: digest, Revision: strconv.FormatInt(config.GlobalRevision, 10), CredentialRevision: strconv.FormatInt(config.PersonalRevision, 10), Transport: transport, URL: definition.URL, Headers: definition.Headers, Credentials: config.Credentials, Environment: config.Env, Definition: &definition, PackageRoot: root.String, Sensitive: sensitive}
+		if transport == "hosted" && s.Hosted != nil {
+			admitted = s.Hosted(ctx, org, admitted)
+			if status != "可用" {
+				admitted.Status = status
+			}
+		}
+		sources = append(sources, admitted)
 	}
 	for server, reason := range pkg.Errors {
 		sources = append(sources, Admission{ID: "plugin:" + plugin + "/" + server, Plugin: plugin, Server: server, Description: reason, Status: "暂时不可用"})
@@ -305,6 +316,33 @@ type InstalledPackage struct {
 
 // PublishInstalled mirrors a successful Hub response. A network failure never
 // turns an offline installation into a deletion; actual uninstall does.
+// SyncOrganization keeps the user's installation mirror with its verified identity.
+// Config and Host admission then share the same organization, including first login.
+func (s *Store) SyncOrganization(ctx context.Context, user, org string) (bool, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	changed := false
+	for _, query := range []string{
+		`UPDATE users SET org_id=$1 WHERE id=$2 AND COALESCE(org_id,'')<>$1`,
+		`INSERT INTO plugin_installation(org_id,owner_id,plugin_id,digest,package_root) SELECT $1,owner_id,plugin_id,digest,package_root FROM plugin_installation WHERE owner_id=$2 AND org_id<>$1 ON CONFLICT(org_id,owner_id,plugin_id) DO NOTHING`,
+		`DELETE FROM plugin_installation WHERE owner_id=$2 AND org_id<>$1`,
+	} {
+		result, err := tx.ExecContext(ctx, query, org, user)
+		if err != nil {
+			return false, err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return false, err
+		}
+		changed = changed || count > 0
+	}
+	return changed, tx.Commit()
+}
+
 func (s *Store) PublishInstalled(ctx context.Context, session string, items []InstalledPackage) error {
 	var user string
 	var organization sql.NullString

@@ -452,3 +452,18 @@ func (s *Store) AuthStatuses(ctx context.Context, id Identity) (map[string]strin
 	}
 	return out, rows.Err()
 }
+
+// LoadGlobalConfig starts shared processes independently of personal login.
+func (s *Store) LoadGlobalConfig(ctx context.Context, id Identity, plugin string, c *Contract) (map[string]string, int64, error) {
+	if c == nil || !c.HasScope("global") {
+		return map[string]string{}, 0, nil
+	}
+	global, err := s.load(ctx, id, plugin, "global")
+	if err != nil {
+		return nil, 0, err
+	}
+	if c.validate("global", global.Values) != nil {
+		return nil, 0, ErrRequired
+	}
+	return c.Environment(global.Values), global.Revision, nil
+}

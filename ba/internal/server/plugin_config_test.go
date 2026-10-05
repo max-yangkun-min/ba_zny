@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/pluginconfig"
+	"github.com/blade-hq/blade-agent/ba/internal/pluginhost"
 	bladeauth "github.com/blade-hq/blade-oauth/sdk/go"
 )
 
@@ -22,7 +23,7 @@ func TestPluginConfigHTTPAuthorityAndSecretRedaction(t *testing.T) {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	for _, statement := range []string{`CREATE TABLE users(id TEXT,org_id TEXT)`, `INSERT INTO users VALUES('admin','org'),('alice','org'),('bob','org')`, `CREATE TABLE sessions(id TEXT,user_id TEXT)`, `INSERT INTO sessions VALUES('admin-session','admin'),('alice-session','alice'),('bob-session','bob')`, `CREATE TABLE user_admins(user_id TEXT,source TEXT)`, `CREATE TABLE plugin_configuration(org_id TEXT,owner_id TEXT,plugin_id TEXT,scope TEXT,ciphertext TEXT,revision BIGINT,status TEXT,PRIMARY KEY(org_id,owner_id,plugin_id,scope))`} {
+	for _, statement := range []string{`CREATE TABLE plugin_installation(org_id TEXT,owner_id TEXT,plugin_id TEXT,digest TEXT,package_root TEXT,PRIMARY KEY(org_id,owner_id,plugin_id))`, `INSERT INTO plugin_installation VALUES('','alice','demo','digest','/prepared')`, `CREATE TABLE users(id TEXT,org_id TEXT)`, `INSERT INTO users VALUES('admin','org'),('alice','org'),('bob','org')`, `CREATE TABLE sessions(id TEXT,user_id TEXT)`, `INSERT INTO sessions VALUES('admin-session','admin'),('alice-session','alice'),('bob-session','bob')`, `CREATE TABLE user_admins(user_id TEXT,source TEXT)`, `CREATE TABLE plugin_configuration(org_id TEXT,owner_id TEXT,plugin_id TEXT,scope TEXT,ciphertext TEXT,revision BIGINT,status TEXT,PRIMARY KEY(org_id,owner_id,plugin_id,scope))`} {
 		if _, err = db.Exec(statement); err != nil {
 			t.Fatal(err)
 		}
@@ -80,6 +81,10 @@ func TestPluginConfigHTTPAuthorityAndSecretRedaction(t *testing.T) {
 	if w := call("alice", "alice-session", "personal", "PUT", `{"set":[{"path":"/password","value":123}]}`); w.Code != 422 || strings.Contains(w.Body.String(), "123") {
 		t.Fatal(w.Code, w.Body)
 	}
+	var installedOrg, installedRoot string
+	if err = db.QueryRow(`SELECT org_id,package_root FROM plugin_installation WHERE owner_id='alice'`).Scan(&installedOrg, &installedRoot); err != nil || installedOrg != "org" || installedRoot != "/prepared" {
+		t.Fatal("first-login installation lost", installedOrg, installedRoot, err)
+	}
 	// A cached organization must not let an administrator keep writing the old tenant.
 	h.organization = func(context.Context, *http.Request) (string, error) { return "new-org", nil }
 	if w := call("admin", "admin-session", "global", "PUT", `{"set":[{"path":"/key","value":"new-secret"}]}`); w.Code != 200 {
@@ -89,6 +94,32 @@ func TestPluginConfigHTTPAuthorityAndSecretRedaction(t *testing.T) {
 	if err = db.QueryRow(`SELECT revision FROM plugin_configuration WHERE org_id='org' AND scope='global'`).Scan(&revision); err != nil || revision != 1 {
 		t.Fatal("old organization modified", revision, err)
 	}
+	// Host controls must use verified current organization, even with a stale profile.
+	if _, err = db.Exec(`UPDATE users SET org_id='org' WHERE id='admin'`); err != nil {
+		t.Fatal(err)
+	}
+	restarted := make(chan string, 1)
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/restart" {
+			restarted <- r.URL.Query().Get("key")
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer host.Close()
+	h.host = &pluginHostGateway{hostURL: host.URL, token: "token", client: host.Client()}
+	r := httptest.NewRequest("POST", "/api/sessions/admin-session/plugins/demo/host", nil)
+	r.Header.Set("Test-User", "admin")
+	r.SetPathValue("session_id", "admin-session")
+	r.SetPathValue("name", "demo")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	if key := <-restarted; key != pluginhost.Key("new-org", "demo") {
+		t.Fatal("old organization restarted", key)
+	}
+	h.host = nil
 	h.organization = func(context.Context, *http.Request) (string, error) { return "", nil }
 	if w := call("admin", "admin-session", "global", "GET", ""); w.Code != 409 {
 		t.Fatal(w.Code, w.Body)

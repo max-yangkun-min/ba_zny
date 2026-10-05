@@ -9,12 +9,16 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/host/pluginconfig"
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
+	"github.com/blade-hq/blade-agent/ba/internal/pluginhost"
 )
 
+const pluginHostPath = "/api/sessions/{session_id}/plugins/{name}/host"
 const pluginConfigPath = "/api/sessions/{session_id}/plugins/{name}/config"
 const pluginConfigPreparePath = "/api/sessions/{session_id}/plugins/{name}:prepare-config"
 
@@ -26,6 +30,7 @@ type pluginConfigHandler struct {
 	python       string
 	failure      error
 	organization func(context.Context, *http.Request) (string, error)
+	host         *pluginHostGateway
 }
 
 func (h *pluginConfigHandler) identityForUser(ctx context.Context, user string) (pluginconfig.Identity, error) {
@@ -140,11 +145,14 @@ func (h *pluginConfigHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		configFailure(w, err)
 		return
 	}
-	if contract != nil && len(contract.Fields) > 0 {
-		if h.failure != nil || h.store == nil {
-			configFailure(w, h.failure)
-			return
-		}
+	needsConfig := contract != nil && len(contract.Fields) > 0
+	if needsConfig && (h.failure != nil || h.store == nil) {
+		configFailure(w, h.failure)
+		return
+	}
+	hostControl := strings.HasSuffix(r.URL.Path, "/host")
+	hosted := hostedPackage(root, name)
+	if needsConfig || hostControl || hosted {
 		// Organization is an authorization boundary, not a permanent profile cache.
 		if h.organization != nil {
 			current, lookupErr := h.organization(r.Context(), r)
@@ -152,18 +160,46 @@ func (h *pluginConfigHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 				configFailure(w, lookupErr)
 				return
 			}
-			if current != id.OrgID {
-				if _, err = h.database.ExecContext(r.Context(), `UPDATE users SET org_id=$1 WHERE id=$2`, current, user); err != nil {
-					configFailure(w, err)
-					return
-				}
-				id.OrgID = current
+			changed, syncErr := (&sessionmcp.Store{DB: h.database}).SyncOrganization(r.Context(), user, current)
+			if syncErr != nil {
+				configFailure(w, syncErr)
+				return
+			}
+			id.OrgID = current
+			if changed && h.host != nil {
+				h.host.notify()
 			}
 		}
-		if contract.HasScope("global") && id.OrgID == "" {
+		if (hostControl || hosted || contract.HasScope("global")) && id.OrgID == "" {
 			writeJSONError(w, http.StatusConflict, "当前账号尚未加入组织，请联系管理员")
 			return
 		}
+	}
+	if hostControl {
+		if !id.Admin {
+			configFailure(w, pluginconfig.ErrForbidden)
+			return
+		}
+		if h.host == nil {
+			writeJSONError(w, 503, "插件服务暂时不可用")
+			return
+		}
+		if r.Method == http.MethodPost {
+			request, _ := http.NewRequestWithContext(r.Context(), "POST", h.host.hostURL+"/restart?key="+pluginhost.Key(id.OrgID, name), nil)
+			request.Header.Set("Authorization", "Bearer "+h.host.token)
+			response, callErr := h.host.client.Do(request)
+			if callErr != nil {
+				writeJSONError(w, 503, "插件服务暂时不可用")
+				return
+			}
+			response.Body.Close()
+			if response.StatusCode != 202 {
+				writeJSONError(w, 503, "插件服务暂时不可用")
+				return
+			}
+		}
+		writeUserJSON(w, 200, map[string]any{"host": h.hostSummary(r.Context(), id.OrgID, name, root)})
+		return
 	}
 	var state *pluginconfig.State
 	if r.Method == http.MethodPut {
@@ -175,6 +211,9 @@ func (h *pluginConfigHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		state, err = h.store.Update(r.Context(), id, name, scope, contract, update)
+		if err == nil && h.host != nil {
+			h.host.notify()
+		}
 	} else {
 		state, err = h.store.Read(r.Context(), id, name, scope, contract)
 	}
@@ -182,7 +221,7 @@ func (h *pluginConfigHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		configFailure(w, err)
 		return
 	}
-	writeUserJSON(w, 200, map[string]any{"plugin": name, "config": state, "can_configure_global": id.Admin && contract.HasScope("global")})
+	writeUserJSON(w, 200, map[string]any{"plugin": name, "config": state, "can_configure_global": id.Admin && contract.HasScope("global"), "host": h.hostSummary(r.Context(), id.OrgID, name, root)})
 }
 
 // Python activation reads only a summary. The loopback caller cannot request decrypted values.

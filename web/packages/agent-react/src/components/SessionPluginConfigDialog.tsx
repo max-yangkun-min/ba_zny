@@ -70,7 +70,26 @@ function ConfigDialogState({
   onSaved,
   onClose,
 }: SessionPluginConfigDialogProps) {
-  const [scope, setScope] = useState<"personal" | "global">("personal")
+  const [host, setHost] = useState<{ state: string; digest: string; revision: string; reason: string; restarts: number; recent?: string[] } | null>(null)
+ const [restarting, setRestarting] = useState(false)
+ const [scope, setScope] = useState<"personal" | "global">("personal")
+  const waitingForHost = host?.state === "starting" || host?.state === "updating"
+  useEffect(() => {
+    if (!waitingForHost) return
+    const abort = new AbortController()
+    let timer: ReturnType<typeof setTimeout>
+    const refresh = async () => {
+      try {
+        const next = await client.sessions.getSessionPluginConfig(sessionId, plugin.name, { signal: abort.signal }, scope)
+        if (!abort.signal.aborted) setHost(next.host ?? null)
+      } catch {
+        // Preserve the last business status while the connection recovers.
+      }
+      if (!abort.signal.aborted) timer = setTimeout(refresh, 2000)
+    }
+    timer = setTimeout(refresh, 2000)
+    return () => { abort.abort(); clearTimeout(timer) }
+  }, [client, sessionId, plugin.name, scope, waitingForHost])
   const [canConfigureGlobal, setCanConfigureGlobal] = useState(false)
   const [config, setConfig] = useState<SessionPluginConfigState | null>(null)
   const [loading, setLoading] = useState(true)
@@ -95,9 +114,10 @@ function ConfigDialogState({
     setLoading(true)
     setLoadFailure(null)
     try {
-      const { config: state, can_configure_global } = await client.sessions.getSessionPluginConfig(sessionId, plugin.name, undefined, scope)
+      const { config: state, can_configure_global,host: hostState } = await client.sessions.getSessionPluginConfig(sessionId, plugin.name, undefined, scope)
       if (!alive.current || generation.current !== current) return
       setCanConfigureGlobal(can_configure_global ?? false)
+ setHost(hostState ?? null)
       setConfig(state)
       setFormVersion((value) => value + 1)
     } catch (error) {
@@ -209,6 +229,19 @@ function ConfigDialogState({
             <button type="button" disabled={saving} aria-pressed={scope === "global"} onClick={() => setScope("global")}>组织共享配置</button>
           </div>
         ) : null}
+        {host ? <div className="mb-3 space-y-1 text-xs">
+          <p>服务：{host.reason} · 已恢复 {host.restarts} 次</p>
+          {canConfigureGlobal ? <>
+            <p className="break-all text-[hsl(var(--muted-foreground))]">包摘要：{host.digest} · 配置：{host.revision}</p>
+            <button type="button" disabled={restarting || saving} onClick={() => {
+              setRestarting(true)
+              void client.sessions.restartSessionPluginHost(sessionId, plugin.name)
+                .then(() => load()).catch(() => setFailure("服务暂时不可用，请稍后重试"))
+                .finally(() => { if (alive.current) setRestarting(false) })
+            }}>{restarting ? "正在重启…" : "重启服务"}</button>
+            {host.recent?.length ? <details><summary>最近活动</summary>{host.recent.map((line, index) => <p key={`${index}-${line}`}>{line}</p>)}</details> : null}
+          </> : null}
+        </div> : null}
         {scope === "personal" && config?.auth_status === "expired" ? <p className="mb-2 text-xs">登录已过期，请重新填写</p> : null}
         {scope === "personal" && config?.global_ready === false ? <p className="mb-2 text-xs">请联系管理员填写共享配置</p> : null}
         {scope === "global" ? <p className="mb-2 text-xs">共享密钥用于插件服务。命令类插件的沙盒代码可以读取它；需保密时请使用托管服务。</p> : null}

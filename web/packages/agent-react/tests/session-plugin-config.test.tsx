@@ -316,6 +316,25 @@ const plugin: SessionPlugin = {
 }
 
 describe("SessionPluginConfigDialog", () => {
+  it("更新结束自动显示可用并保留未保存的输入", async () => {
+    vi.useFakeTimers()
+    const host = { state: "updating", reason: "正在更新", digest: "d", revision: "1", restarts: 0 }
+    const getSessionPluginConfig = vi.fn()
+      .mockResolvedValueOnce({ config: state({ values: { mode: "password", account: { username: "saved" } } }), host })
+      .mockResolvedValue({ config: state(), host: { ...host, state: "ready", reason: "可用" } })
+    let view: ReturnType<typeof render> | undefined
+    try {
+      await act(async () => { view = render(<SessionPluginConfigDialog client={clientWith({ getSessionPluginConfig })} sessionId="s1" plugin={plugin} onClose={vi.fn()} />) })
+      fireEvent.change(screen.getByLabelText("用户名"), { target: { value: "draft" } })
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+      expect(screen.getByText(/服务：.*可用/)).toBeTruthy()
+      expect(screen.getByDisplayValue("draft")).toBeTruthy()
+    } finally {
+      view?.unmount()
+      vi.useRealTimers()
+    }
+  })
+
   it("切换插件后忽略旧读取结果", async () => {
     let finishOld!: (value: unknown) => void
     const getSessionPluginConfig = vi.fn()

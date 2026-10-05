@@ -175,6 +175,7 @@ var routes = []route{
 	{path: pluginConfigPreparePath, methods: []string{http.MethodPost}},
 	{path: pluginFilesPath, methods: []string{http.MethodGet, http.MethodPut}},
 	{path: pluginToolsPath, methods: []string{http.MethodPost}},
+	{path: pluginHostPath, methods: []string{http.MethodGet, http.MethodPost}},
 	{path: "/api/sessions/console", methods: []string{http.MethodGet}},
 	{path: "/api/sessions/console/sandboxes", methods: []string{http.MethodGet}},
 	{path: "/api/sessions/console/users", methods: []string{http.MethodGet}},
@@ -940,10 +941,13 @@ func Run(args []string) error {
 		return errors.New("BLADE_RUNNER_REDIS_URL is required")
 	}
 	pluginStore := &sessionmcp.Store{DB: database, Postgres: driver == sessions.PostgreSQL, Workspace: configuration.Workspace, Config: pluginConfigurationProvider{store: pluginConfigStore}}
-	pluginDispatcher := sessionmcp.NewDispatcher(pluginStore, pluginConnector(serviceKey))
+	hostGateway := newPluginHostGateway(pluginStore, pluginConfigStore)
+	pluginStore.Hosted = hostGateway.admission
+	pluginConfigHTTP.host = hostGateway
+	pluginDispatcher := sessionmcp.NewDispatcher(pluginStore, hostGateway.connector(pluginConnector(serviceKey)))
 	defer pluginDispatcher.Close()
-	pluginHTTP := &pluginDispatchHandler{DB: database, Postgres: driver == sessions.PostgreSQL, Dispatcher: pluginDispatcher, Store: pluginStore, Identity: consoleAuth}
-	pluginInternal := &pluginDispatchHandler{DB: database, Postgres: driver == sessions.PostgreSQL, Dispatcher: pluginDispatcher, Store: pluginStore}
+	pluginHTTP := &pluginDispatchHandler{DB: database, Postgres: driver == sessions.PostgreSQL, Dispatcher: pluginDispatcher, Store: pluginStore, Identity: consoleAuth, Notify: hostGateway.notify}
+	pluginInternal := &pluginDispatchHandler{DB: database, Postgres: driver == sessions.PostgreSQL, Dispatcher: pluginDispatcher, Store: pluginStore, Notify: hostGateway.notify}
 	extraInfoHandler := NewSessionExtraInfoHandler(database, driver, authClient)
 	// User settings share the gateway's database handle; the store only reads
 	// and writes existing tables (#2201 forbids migrations on the Go side).
@@ -1188,7 +1192,7 @@ func Run(args []string) error {
 		switch activeRoutes[i].path {
 		case "/api/plugins/catalog":
 			activeRoutes[i].handler = http.HandlerFunc(pluginConfigHTTP.catalog)
-		case pluginConfigPath, pluginConfigPreparePath:
+		case pluginConfigPath, pluginConfigPreparePath, pluginHostPath:
 			activeRoutes[i].handler = pluginConfigHTTP
 		case topicAssetsPath, topicAssetFilePath, topicAssetUploadPath, topicAssetFoldersPath, topicAgentFilesPath, topicAgentContentPath, topicAgentSubmitPath:
 			activeRoutes[i].handler = topicAssetHandler
@@ -1368,7 +1372,19 @@ func Run(args []string) error {
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	errCh := make(chan error, 2)
+	errCh := make(chan error, 3)
+	hostControlSrv := &http.Server{Addr: ":18224", Handler: hostGateway, ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		listener, err := net.Listen("tcp4", hostControlSrv.Addr)
+		if err != nil {
+			log.Printf("plugin host control unavailable: %v", err)
+			return
+		}
+		if err = hostControlSrv.Serve(listener); err != nil && err != http.ErrServerClosed {
+			log.Printf("plugin host control unavailable: %v", err)
+		}
+	}()
+	defer hostControlSrv.Close()
 	go func() { errCh <- srv.ListenAndServe() }()
 	var internalSrv *http.Server
 	if *internalListen != "" {

@@ -93,6 +93,7 @@ COPY ba ./
 RUN --mount=type=secret,id=blade_oauth_ssh_key \
     test "$(GOFLAGS= go list -f '{{join .GoFiles " "}}' ./internal/license | grep -o dev_disabled.go)" = dev_disabled.go && \
     GOFLAGS= CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${BLADE_AGENT_VERSION}" -o /out/ba ./cmd/ba && \
+    GOFLAGS= CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/plugin-hostd ./cmd/plugin-host && \
     go clean -modcache -cache
 
 
@@ -243,6 +244,7 @@ WORKDIR /app
 COPY --from=python-final /app /app
 COPY --from=blade-cli-build /out/ /app/builtin/clis/blade-cli/dist/
 COPY --from=ba-build /out/ba /usr/local/bin/ba
+COPY --from=ba-build /out/plugin-hostd /usr/local/bin/plugin-hostd
 # 沙盒浏览器两件套：browserd（镜像服务）+ chrome CLI（LLM 操作通道，Python 单文件）。
 # 路径须能被 _docker_helpers 的父目录遍历解析到
 # （/app/browserd/dist、/app/builtin/clis/chrome-cli）。

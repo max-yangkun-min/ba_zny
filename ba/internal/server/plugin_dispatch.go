@@ -23,6 +23,7 @@ type pluginDispatchHandler struct {
 	Dispatcher *sessionmcp.Dispatcher
 	Store      *sessionmcp.Store
 	Identity   consoleIdentity
+	Notify     func()
 }
 type pluginRequest struct {
 	SessionID string                 `json:"session_id"`
@@ -137,6 +138,9 @@ func (h *pluginDispatchHandler) publish(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		writeJSONError(w, 409, "插件安装状态变化或暂不可用，请重试")
 		return
+	}
+	if h.Notify != nil {
+		h.Notify()
 	}
 	writeUserJSON(w, 200, map[string]bool{"ok": true})
 }

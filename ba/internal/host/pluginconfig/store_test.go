@@ -173,3 +173,20 @@ func TestPersonalOnlyConfigWithoutOrganization(t *testing.T) {
 		t.Fatal(v, err)
 	}
 }
+
+func TestSharedProcessStartsBeforePersonalLogin(t *testing.T) {
+	s, c, id := fixture(t)
+	update(t, s, c, id, "global", SetOperation{"/key", "first"})
+	env, revision, err := s.LoadGlobalConfig(context.Background(), id, "demo", c)
+	if err != nil || env["API_KEY"] != "first" || revision != 1 {
+		t.Fatal(env, revision, err)
+	}
+	if _, err = s.LoadInvocationConfig(context.Background(), id, "demo", c); !errors.Is(err, ErrRequired) {
+		t.Fatal("personal login unexpectedly ready", err)
+	}
+	update(t, s, c, id, "global", SetOperation{"/key", "second"})
+	env, revision, err = s.LoadGlobalConfig(context.Background(), id, "demo", c)
+	if err != nil || env["API_KEY"] != "second" || revision != 2 {
+		t.Fatal(env, revision, err)
+	}
+}

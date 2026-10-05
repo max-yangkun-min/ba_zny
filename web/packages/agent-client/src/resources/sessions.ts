@@ -77,6 +77,15 @@ export interface SessionPluginConfigError {
   message: string
 }
 
+export interface SessionPluginHostState {
+ digest: string
+ revision: string
+ state: string
+ reason: string
+ restarts: number
+ recent?: string[]
+}
+
 export interface SessionPluginConfigState {
   state: SessionPluginConfigStateName
   reason: string | null
@@ -538,7 +547,7 @@ export class SessionsResource {
    *
    * Secrets are never returned: `write_only` lists the pointers that hold one.
    */
-  getSessionPluginConfig(sessionId: string, name: string, init?: RequestInit, scope: "personal" | "global" = "personal"): Promise<{ plugin: string; config: SessionPluginConfigState; can_configure_global?: boolean }> {
+  getSessionPluginConfig(sessionId: string, name: string, init?: RequestInit, scope: "personal" | "global" = "personal"): Promise<{ plugin: string; config: SessionPluginConfigState; can_configure_global?: boolean; host?: SessionPluginHostState | null }> {
     return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/plugins/${encodeURIComponent(name)}/config?scope=${scope}`, init)
   }
 
@@ -547,10 +556,14 @@ export class SessionsResource {
    *
    * Fields absent from both lists keep their stored value, so a form never has
    * to round-trip a secret. Rejections preserve the previous values; the
-   * call never restarts MCP servers.
+   * shared settings restart only the affected hosted plugin.
    */
   updateSessionPluginConfig(sessionId: string, name: string, update: SessionPluginConfigUpdate, init?: RequestInit, scope: "personal" | "global" = "personal"): Promise<{ plugin: string; config: SessionPluginConfigState }> {
     return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/plugins/${encodeURIComponent(name)}/config?scope=${scope}`, { method: "PUT", body: JSON.stringify(update), ...init })
+  }
+
+  restartSessionPluginHost(sessionId: string, name: string): Promise<{ host: SessionPluginHostState | null }> {
+    return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/plugins/${encodeURIComponent(name)}/host`, { method: "POST" })
   }
 
   /** 创建新会话并直接连接，返回可收发消息的 AgentSession。 */
