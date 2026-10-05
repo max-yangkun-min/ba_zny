@@ -116,14 +116,18 @@ CI 使用专用的只读 deploy key，保存在 `BLADE_OAUTH_READ_SSH_KEY` Actio
 在同一构建步骤结束前清理，不进入镜像层或导出的中间层缓存。
 配置、权限与轮换说明见 [私有 Go SDK 构建设计](docs/specs/260908-private-go-sdk/design.md)。
 
-运行并挂载持久化的前端配置目录：
+运行并挂载持久化的前端配置、插件密钥与控制目录：
 
 ```bash
 docker run --rm \
   -p 8020:8020 \
   -v blade-agent-frontend-config:/app/data/frontend_config \
+  -v blade-agent-plugin-secrets:/app/data/plugin-secrets \
+  -v blade-agent-plugin-control:/app/data/plugin-control \
   blade-agent:latest
 ```
+
+插件数据库与 `blade-agent-plugin-secrets` 必须配套备份和恢复。升级替换容器时继续挂载原命名卷；单独保留数据库而丢失密钥会使已有凭据无法解密。Host 只读挂载 `blade-agent-plugin-control`，插件进程和沙盒不挂载私钥卷。
 
 `BLADE_AGENT_PORT` 控制 nginx 的容器内监听端口，默认仍为 `8020`。如需覆盖数据目录
 位置，可设置 `FRONTEND_CONFIG_DIR`；如需覆盖前端产物目录，可设置

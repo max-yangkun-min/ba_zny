@@ -325,6 +325,7 @@ export function useSessionPluginActivation({
     const target = configuring
     if (!target) return
     setConfiguring(null)
+    void loadCatalog()
     setPlugins((current) => current.map((item) => item.name === target.name ? { ...item, config: state.state } : item))
     if (!target.pendingActivation || state.state !== "configured") {
       void load()
@@ -338,7 +339,7 @@ export function useSessionPluginActivation({
     setDesired(target.name, true)
     markInFlight(target.name, true)
     void commitActivation(target.name, true, mutation, startedAt)
-  }, [commitActivation, configuring, load, markInFlight, setDesired])
+  }, [commitActivation, configuring, load, loadCatalog, markInFlight, setDesired])
 
   const onConfigClose = useCallback(() => {
     const target = configuring

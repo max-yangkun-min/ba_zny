@@ -89,6 +89,8 @@ export interface SessionPluginConfigState {
   /** Opaque revision for optimistic concurrency; null when nothing is stored. */
   revision: string | null
   errors: SessionPluginConfigError[]
+  auth_status?: "login_required" | "ready" | "expired"
+  global_ready?: boolean
 }
 
 export interface SessionPluginConfigSet {
@@ -536,19 +538,19 @@ export class SessionsResource {
    *
    * Secrets are never returned: `write_only` lists the pointers that hold one.
    */
-  getSessionPluginConfig(sessionId: string, name: string, init?: RequestInit): Promise<{ plugin: string; config: SessionPluginConfigState }> {
-    return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/plugins/${encodeURIComponent(name)}/config`, init)
+  getSessionPluginConfig(sessionId: string, name: string, init?: RequestInit, scope: "personal" | "global" = "personal"): Promise<{ plugin: string; config: SessionPluginConfigState; can_configure_global?: boolean }> {
+    return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/plugins/${encodeURIComponent(name)}/config?scope=${scope}`, init)
   }
 
   /**
-   * Publish explicit set/remove operations to the user's keychain file.
+   * Save explicit set/remove operations to encrypted server storage.
    *
    * Fields absent from both lists keep their stored value, so a form never has
-   * to round-trip a secret. Rejections leave the previous file untouched; the
+   * to round-trip a secret. Rejections preserve the previous values; the
    * call never restarts MCP servers.
    */
-  updateSessionPluginConfig(sessionId: string, name: string, update: SessionPluginConfigUpdate, init?: RequestInit): Promise<{ plugin: string; config: SessionPluginConfigState }> {
-    return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/plugins/${encodeURIComponent(name)}/config`, { method: "PUT", body: JSON.stringify(update), ...init })
+  updateSessionPluginConfig(sessionId: string, name: string, update: SessionPluginConfigUpdate, init?: RequestInit, scope: "personal" | "global" = "personal"): Promise<{ plugin: string; config: SessionPluginConfigState }> {
+    return this.client.jsonFromInit(`/api/sessions/${encodeURIComponent(sessionId)}/plugins/${encodeURIComponent(name)}/config?scope=${scope}`, { method: "PUT", body: JSON.stringify(update), ...init })
   }
 
   /** 创建新会话并直接连接，返回可收发消息的 AgentSession。 */

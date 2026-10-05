@@ -24,14 +24,7 @@ from blade_agent.host.resources.mcp_app_context import (
     MCPAppContextError,
 )
 from blade_agent.host.resources.mcp_apps import MCPAppCallbackError
-from blade_agent.host.resources.plugin_config import (
-    PluginConfigChannelError,
-    PluginConfigConflict,
-    PluginConfigError,
-    PluginConfigInvalid,
-    PluginConfigUnavailable,
-    PluginConfigUnsupported,
-)
+
 from blade_agent.host.resources.plugin_display import PluginDisplayError
 from blade_agent.host.resources.plugin_mcp_runtime import PluginMCPUnsupportedRuntimeError
 from blade_agent.host.skills.registry_url import normalized_registry_url, registry_enabled
@@ -193,105 +186,18 @@ async def set_session_plugin_activation(
     return {"plugin": plugin, "sync_version": engine.resources.sync.version(session_id)}
 
 
-class PluginConfigSetOperation(BaseModel):
-    """One explicit set: JSON Pointer path plus the value to publish there."""
-
-    path: str = Field(min_length=1, max_length=4096)
-    value: Any
-
-
-class PluginConfigUpdateRequest(BaseModel):
-    # 保留语义的载体：没出现在 set/remove 里的字段保持原值，未提交的秘密继续
-    # 保留。null 是一个合法值，不等于删除。
-    expected_revision: str | None = None
-    set: list[PluginConfigSetOperation] = Field(default_factory=list)
-    remove: list[str] = Field(default_factory=list)
-
-
-def _plugin_config_error(exc: PluginConfigError) -> HTTPException:
-    """Map configuration failures to REST without echoing user input."""
-    if isinstance(exc, PluginConfigConflict):
-        return HTTPException(
-            409, {"message": exc.message, "revision": exc.revision, "code": exc.code}
-        )
-    if isinstance(exc, PluginConfigInvalid):
-        return HTTPException(
-            422, {"message": exc.message, "errors": exc.errors, "code": exc.code}
-        )
-    if isinstance(exc, PluginConfigUnsupported):
-        return HTTPException(422, {"message": exc.message, "code": exc.code})
-    if isinstance(exc, PluginConfigUnavailable):
-        return HTTPException(404, {"message": exc.message, "code": exc.code})
-    if isinstance(exc, PluginConfigChannelError):
-        return HTTPException(503, {"message": exc.message, "code": exc.code})
-    return HTTPException(400, {"message": exc.message, "code": exc.code})
-
-
-@router.get("/api/sessions/{session_id}/plugins/{name}/config")
-async def get_session_plugin_config(
-    session_id: str,
-    name: str,
-    auth: AuthenticatedUser = Depends(get_current_auth),
+@router.get("/api/internal/plugin-config/package", include_in_schema=False)
+async def plugin_config_package(
+    name: str, auth: AuthenticatedUser = Depends(get_current_auth),
 ):
-    """Read one plugin's configuration contract and user value, secrets removed."""
-    engine = get_engine()
-    await asyncio.to_thread(_get_owned_session, engine, session_id, auth.user_id)
+    """Installed package acquisition only; Go owns all config operations."""
     try:
-        state = await engine.resources.config.read(session_id, name)
-    except PluginConfigError as exc:
-        raise _plugin_config_error(exc) from exc
-    return {"plugin": name, "config": state.as_dict()}
-
-
-@router.put("/api/sessions/{session_id}/plugins/{name}/config")
-async def update_session_plugin_config(
-    session_id: str,
-    name: str,
-    body: PluginConfigUpdateRequest,
-    auth: AuthenticatedUser = Depends(get_current_auth),
-):
-    """Publish explicit set/remove operations to the user's keychain file.
-
-    Never restarts MCP servers, clears plugin data or refreshes tokens: the
-    plugin re-reads the file itself. A rejected update leaves the previous file
-    untouched.
-    """
-    engine = get_engine()
-    await asyncio.to_thread(_get_owned_session, engine, session_id, auth.user_id)
-    try:
-        state = await engine.resources.config.update(
-            session_id,
-            name,
-            expected_revision=body.expected_revision,
-            set_values=[operation.model_dump() for operation in body.set],
-            remove=body.remove,
+        package = await get_engine().resources.plugin_catalog.package_for_user(
+            auth.user_id, name, token=await _registry_token(auth)
         )
-    except PluginConfigError as exc:
-        raise _plugin_config_error(exc) from exc
-    return {"plugin": name, "config": state.as_dict()}
-
-
-@router.post("/api/sessions/{session_id}/plugins/{name}:prepare-config")
-async def prepare_session_plugin_config(
-    session_id: str,
-    name: str,
-    auth: AuthenticatedUser = Depends(get_current_auth),
-):
-    """为「尚未激活」的插件准备包与配置,供前端在开启前读取配置表单。
-
-    只准备,不激活:不改 selected plugins、不写 plugin status、不连接 MCP。
-    """
-    engine = get_engine()
-    await asyncio.to_thread(_get_owned_session, engine, session_id, auth.user_id)
-    try:
-        state = await engine.resources.prepare_plugin_config(
-            session_id, name, registry_token_for=lambda: _registry_token(auth)
-        )
-    except HubError as exc:
+    except (HubError, PackageError) as exc:
         raise HTTPException(503, "插件商店暂不可用，请重试") from exc
-    except PluginConfigError as exc:
-        raise _plugin_config_error(exc) from exc
-    return {"plugin": name, "config": state.as_dict()}
+    return {"package": str(package)}
 
 
 @router.get("/api/sessions/{session_id}/plugins/{name}/icon")

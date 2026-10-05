@@ -149,8 +149,13 @@ export function PluginConnectorList({
                   已配置的用 hover 才出现的「更新配置」（静态态不摆一个天天点不动的
                   链接，占位常隐所以行内不跳）；没填完/声明有问题的用常显的
                   「填写配置」——那是用户此刻必须做的事，不能藏在 hover 里。
-                  配置存在用户 Home、按 user_id + 插件寻址（不按会话复制），填过一次
+                  配置加密存在服务端、按 user_id + 插件寻址（不按会话复制），填过一次
                   每个会话都带着它，所以入口要一直找得到。 */}
+              {item.auth_status === "expired" || item.auth_status === "login_required" || item.auth_status === "unavailable" ? (
+                <button type="button" disabled={!sessionId || busy} onClick={() => onEditConfig(item)} className="shrink-0 text-[10px] underline">
+                  {item.auth_status === "expired" ? "登录已过期" : item.auth_status === "unavailable" ? "暂时不可用" : "未登录"}
+                </button>
+              ) : null}
               {!draft && item.config === "configured" ? (
                 <button
                   type="button"

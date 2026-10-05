@@ -7,14 +7,12 @@ import io
 import json
 import zipfile
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from blade_agent.core.runtime.types import ToolResult
-from blade_agent.host.engine import Engine
 from blade_agent.host.resources.hub import InstalledItem
-from blade_agent.host.resources.plugin_config import PluginConfigUnavailable, user_config_path
+from blade_agent.host.resources.plugin_config import PluginConfigState
 from blade_agent.host.resources.runtime import ResourceRuntime
 from blade_agent.host.sessions.index import SessionIndex
 
@@ -28,19 +26,12 @@ LOGIN_SCHEMA = {
 }
 
 
-@pytest.mark.parametrize("runtime_type", ["daemon", "native"])
-def test_daemon_backed_runtime_never_receives_sandbox_config_path(runtime_type):
-    engine = SimpleNamespace(_session_runtime_index=SimpleNamespace(
-        get=lambda _: SimpleNamespace(runtime_type=runtime_type),
-    ))
-    assert Engine._plugin_config_channel(engine, "session") is None
-
-
 def package(name: str = "demo", *, schema: dict | None = None, skill: bool = True, mcp: bool = True) -> bytes:
     contents: dict[str, str] = {
         "plugin.json": json.dumps({
             "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
             "name": name,
+            "extensions": {"cn.com.bladeai.agent": {"config": {"schema": "./cn.com.bladeai.agent/config.schema.json", "fields": {"token": {"scope": "personal", "secret": True}}}}} if schema is not None else {},
         })
     }
     if schema is not None:
@@ -109,13 +100,17 @@ def runtime_for(
         select_plugin=index.set_plugin_selected,
         plugin_mutation=index.run_plugin_mutation,
         prepare_mcp=prepare_mcp,
-        plugin_config_channel=lambda sid: (
-            channel_calls.append(sid) if channel_calls is not None else None
-        )
-        or channel,
-        plugin_config_lock_root=lambda sid: tmp_path / "locks",
     )
     runtime.sync._client_factory = lambda token: hub
+    class Config:
+        state = "required" if b"config.schema.json" in hub._payload else "not_required"
+        def declare(self, *_):
+            return "unchecked" if self.state != "not_required" else "not_required"
+        async def read(self, *_):
+            return PluginConfigState(self.state, None, None, {}, [], None, [])
+        async def state_for_activation(self, *_):
+            return self.state
+    runtime.config = Config()
     return runtime
 
 
@@ -145,7 +140,7 @@ async def test_missing_config_keeps_selection_but_skips_mcp(tmp_path, index):
     assert result["status"] == "required"
     assert prepared == []
     assert index.get_plugin_selection("s1") == {"demo"}
-    assert channel.writes == 0 and channel.reads == 1
+    assert channel.writes == 0
     # 包与 Skill 投影已经就绪，但能力清单不能说它可用
     assert runtime.plugin_skill_names("s1") == {"demo"}
     assert runtime.pending_plugin_config("s1") == {"demo"}
@@ -170,10 +165,7 @@ async def test_saving_config_does_not_touch_mcp_and_the_next_activation_finishes
     await runtime.set_plugin_active("s1", "demo", True)
     assert prepared == []
 
-    saved = await runtime.config.update(
-        "s1", "demo", expected_revision=None, set_values=[{"path": "/token", "value": "t-1"}], remove=[]
-    )
-    assert saved.state == "configured" and channel.writes == 1
+    runtime.config.state = "configured"
     # 保存配置本身不重启 MCP、不清缓存
     assert prepared == []
     assert (await runtime.config.read("s1", "demo")).values == {}
@@ -197,9 +189,7 @@ async def test_pure_skill_plugin_config_gate_uses_the_same_readiness(tmp_path, i
     assert runtime.plugin_skill_names("s1") == {"demo"}
     assert runtime.pending_plugin_config("s1") == {"demo"}
 
-    await runtime.config.update(
-        "s1", "demo", expected_revision=None, set_values=[{"path": "/token", "value": "t-1"}], remove=[]
-    )
+    runtime.config.state = "configured"
     ready = await runtime.set_plugin_active("s1", "demo", True)
     assert ready["status"] == "valid"
     assert runtime.plugin_skill_names("s1") == {"demo"}
@@ -219,72 +209,3 @@ async def test_declaration_free_plugin_keeps_its_old_behaviour(tmp_path, index):
     assert result["status"] == "valid" and prepared == ["demo"]
     listed = {item["name"]: item for item in await runtime.list_plugins("s1")}
     assert listed["demo"]["config"] == "not_required"
-
-
-@pytest.mark.asyncio
-async def test_a_broken_declaration_does_not_start_mcp(tmp_path, index):
-    prepared: list[str] = []
-
-    async def prepare_mcp(session_id, name, package):
-        prepared.append(name)
-
-    channel = Channel()
-    broken = {"$schema": DIALECT, "type": "array", "items": {"writeOnly": True}}
-    runtime = runtime_for(
-        tmp_path, index, Hub(package(schema=broken)), channel, prepare_mcp=prepare_mcp
-    )
-    result = await runtime.set_plugin_active("s1", "demo", True)
-
-    assert result["status"] == "required" and prepared == []
-    listed = {item["name"]: item for item in await runtime.list_plugins("s1")}
-    assert listed["demo"]["config"] == "error"
-
-
-@pytest.mark.asyncio
-async def test_default_config_reaches_the_file_the_plugin_reads(tmp_path, index):
-    channel = Channel()
-    runtime = runtime_for(
-        tmp_path, index, Hub(package(schema=LOGIN_SCHEMA)), channel, prepare_mcp=None
-    )
-    await runtime.set_plugin_active("s1", "demo", True)
-    await runtime.config.update(
-        "s1", "demo", expected_revision=None, set_values=[{"path": "/token", "value": "t-1"}], remove=[]
-    )
-
-    assert json.loads(channel.files[user_config_path("demo")]) == {"token": "t-1"}
-    # 配置属于用户而不是会话：另一个会话准备同一个插件后读到的是同一份文件
-    await runtime.set_plugin_active("s2", "demo", True)
-    assert (await runtime.config.read("s2", "demo")).state == "configured"
-    assert channel.writes == 1
-    # 没有准备该插件的会话读不到配置：它连声明都没有，也就没有可校验的 schema
-    with pytest.raises(PluginConfigUnavailable):
-        await runtime.config.read("s3", "demo")
-
-
-@pytest.mark.asyncio
-async def test_listing_and_chat_never_open_the_keychain(tmp_path, index):
-    channel = Channel()
-    calls: list[str] = []
-    runtime = runtime_for(
-        tmp_path, index, Hub(package(schema=LOGIN_SCHEMA)), channel, channel_calls=calls
-    )
-    await runtime.set_plugin_active("s1", "demo", True)
-    calls.clear()
-    channel.reads = 0
-    assert channel.writes == 0
-
-    for _ in range(50):
-        await runtime.list_plugins("s1")
-    assert calls == []
-    assert channel.reads == 0
-
-    # 一个用户保存一次只写一次：同用户 50 个会话不会 fan-out 成 50 次写。
-    for session in range(1, 51):
-        index.create(f"extra-{session}", "test", user_id="ba-user")
-    await runtime.config.update(
-        "s1", "demo", expected_revision=None, set_values=[{"path": "/token", "value": "t-2"}], remove=[]
-    )
-    assert channel.writes == 1
-    for session in range(1, 51):
-        await runtime.list_plugins(f"extra-{session}")
-    assert channel.writes == 1 and channel.reads == 1

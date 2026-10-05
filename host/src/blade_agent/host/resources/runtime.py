@@ -46,10 +46,7 @@ from .plugin_mcp_runtime import (
 )
 from .plugin_catalog import PluginCatalog
 from .plugin_config import (
-    PluginConfigChannel,
     PluginConfigService,
-    PluginConfigState,
-    PluginConfigUnavailable,
 )
 from .plugin_display import (
     PluginDisplay,
@@ -140,8 +137,6 @@ class ResourceRuntime:
         prepare_session: Callable[[str], Awaitable[None]] | None = None,
         prepare_mcp: Callable[[str, str, Path], Awaitable[Any]] | None = None,
         forget_mcp: Callable[[str], None] | None = None,
-        plugin_config_channel: Callable[[str], PluginConfigChannel | None] | None = None,
-        plugin_config_lock_root: Callable[[str], Path | None] | None = None,
         plugin_catalog: PluginCatalog | None = None,
     ) -> None:
         self._runtime_state_dir = runtime_state_dir
@@ -173,12 +168,9 @@ class ResourceRuntime:
         self._activation_tasks: dict[str, set[asyncio.Task]] = {}
         # 展示元数据只随包 digest 变化，进程内按 "最后一个包" 缓存即可。
         self._display_cache: dict[tuple[str, str, str], tuple[PluginDisplay, PluginIcon | None]] = {}
-        # 插件配置的唯一权威位置是用户 Home，与"哪个会话在跑"无关：服务只拿
-        # store_for（读包内声明）和 Engine 注入的文件通道与用户级互斥。
+        # 凭据由 Go 网关保存；Python 激活仅查询脱敏的配置摘要。
         self.config = PluginConfigService(
             store_for=lambda session_id: self.store_for(session_id),
-            channel_for=plugin_config_channel or (lambda session_id: None),
-            lock_root_for=plugin_config_lock_root or (lambda session_id: None),
         )
 
         async def _changed(session_id: str, kind: str, name: str, action: str) -> None:
@@ -601,71 +593,6 @@ class ResourceRuntime:
         if self._invalidate_skills is not None:
             self._invalidate_skills(store.skill_root())
         return None
-
-    async def prepare_plugin_config(
-        self,
-        session_id: str,
-        name: str,
-        *,
-        registry_token_for: Callable[[], Awaitable[str | None]] | None = None,
-    ) -> PluginConfigState:
-        """准备一个插件的包与配置,但绝不激活它。
-
-        用户的启用意图仍然只在 ``set_plugin_active`` 提交:这里不改 selected
-        plugins、不写 plugin status、不连接 MCP,只把包(含 Skill 投影)准备好,
-        并只读地返回现有配置状态,供前端在开关打开前决定是否弹配置表单。
-        """
-        try:
-            ResourceStore.validate_resource_name("plugins", name)
-        except PackageError as exc:
-            # 不回声原始输入,也不与"插件不存在"区分为不同的外部语义。
-            raise PluginConfigUnavailable("插件暂不可用，请重试") from exc
-
-        item = next(
-            (
-                candidate
-                for candidate in await self._installed_plugins(session_id, registry_token_for)
-                if candidate.name == name
-            ),
-            None,
-        )
-        if item is None:
-            raise PluginConfigUnavailable("插件不在安装列表中")
-        # 与 set_plugin_active 同一条前置:包和配置都落在用户 HOME 下的会话目录里,
-        # 首页新会话在首条消息前走到这里时 HOME 可能还没建,先按权威 HOME 准备好,
-        # 否则第一次启用会在一个还不存在的目录上失败。
-        if self._prepare_session is not None:
-            try:
-                await self._prepare_session(session_id)
-            except (OSError, SandboxCreateError) as exc:
-                logger.warning("plugin %s prepare-config home unavailable", name, exc_info=True)
-                raise PluginConfigUnavailable("插件暂不可用，请重试") from exc
-        try:
-            failure = await self._prepare_plugin_package(session_id, item, registry_token_for)
-        except HubError:
-            raise
-        except (PackageError, OSError, ValueError, SessionSkillMutationLockError) as exc:
-            # 包准备失败的原因可能带 URL 或运行时细节,对外只给稳定文案。
-            logger.warning("plugin %s prepare-config failed", name, exc_info=True)
-            raise PluginConfigUnavailable("插件暂不可用，请重试") from exc
-        if failure is not None:
-            raise PluginConfigUnavailable("插件暂不可用，请重试")
-        state = await self.config.read(session_id, name)
-        # 准备会把包和 Skill 投影落进会话运行目录，而「这次会话的已加载技能」只看这
-        # 棵树。缺配置的插件此刻没有也不该有 MCP 连接，所以必须用与激活路径同一个
-        # config-required 标记把它的投影挡住；否则用户一旦取消配置，那些技能就留在
-        # 模型的能力清单里，而插件其实没有被启用。
-        #
-        # 反过来，准备之后配置是完整的（含"不需要配置"）就把这个标记清掉：同一个包
-        # 可能因为之前的失败留下过标记，留着它会让一个本来可用的插件一直被隐藏。
-        await self._plugin_store_io(
-            session_id,
-            self.store_for(session_id).set_plugin_status,
-            name,
-            _PLUGIN_CONFIG_REQUIRED_STATUS if state.state == "required" else "not_prepared",
-            _PLUGIN_CONFIG_REQUIRED_REASON if state.state == "required" else None,
-        )
-        return state
 
     async def _prepare_plugin(
         self,

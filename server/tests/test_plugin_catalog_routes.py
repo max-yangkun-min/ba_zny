@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import asyncio
 import hashlib
 import io
@@ -20,7 +22,6 @@ from blade_agent.core.runtime.types import ToolResult
 from blade_agent.host.resources.hub import HubError, InstalledItem
 from blade_agent.host.resources.plugin_catalog import PluginCatalog
 from blade_agent.host.resources.runtime import ResourceRuntime
-from blade_agent.host.sessions.index import SessionIndex
 from blade_agent.server import deps
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.routes import resources
@@ -133,8 +134,6 @@ def runtime_for(tmp_path, index, hub: Hub) -> ResourceRuntime:
         plugin_selection=index.get_plugin_selection,
         select_plugin=index.set_plugin_selected,
         plugin_mutation=index.run_plugin_mutation,
-        plugin_config_channel=lambda sid: Channel(),
-        plugin_config_lock_root=lambda sid: tmp_path / "locks",
     )
     runtime.sync._client_factory = lambda token: hub
     return runtime
@@ -163,6 +162,7 @@ def test_catalog_route_returns_plugins_with_exactly_the_locked_shape(monkeypatch
         "display_name": "客户系统",
         "icon": digest_of(payload),
         "installed": True,
+        "auth_required": False,
     }
     assert {item["name"] for item in plugins} == {"crm-a"}
 
@@ -231,63 +231,12 @@ def test_icon_route_serves_bytes_and_hides_missing_icons(monkeypatch, tmp_path):
 # ------------------------------------------------------------ prepare-config
 
 
-def test_prepare_config_route_returns_config_without_activating(monkeypatch, tmp_path):
-    index = SessionIndex(tmp_path / "db")
-    index.create("s1", "test", user_id="ba-user")
+def test_package_route_authorizes_installation_and_prepares_cache(monkeypatch, tmp_path):
     hub = Hub({"demo": package_bytes("demo")})
-    runtime = runtime_for(tmp_path, index, hub)
-    engine = _Engine({"s1": _Session("ba-user")}, runtime)
+    engine = _Engine({}, SimpleNamespace(plugin_catalog=catalog_for(tmp_path, hub)))
     _token(monkeypatch, "pat")
     client = _client(engine, monkeypatch, user_id="ba-user")
-
-    response = client.post("/api/sessions/s1/plugins/demo:prepare-config")
-
+    response = client.get("/api/internal/plugin-config/package?name=demo")
     assert response.status_code == 200
-    body = response.json()
-    assert body["plugin"] == "demo"
-    assert body["config"]["state"] == "not_required"
-    assert set(body["config"]) == {
-        "state", "reason", "schema", "values", "write_only", "revision", "errors",
-    }
-    assert index.get_plugin_selection("s1") == set()
-
-
-def test_prepare_config_route_404s_for_a_plugin_that_is_not_installed(monkeypatch, tmp_path):
-    index = SessionIndex(tmp_path / "db")
-    index.create("s1", "test", user_id="ba-user")
-    runtime = runtime_for(tmp_path, index, Hub({"other": package_bytes("other")}))
-    engine = _Engine({"s1": _Session("ba-user")}, runtime)
-    _token(monkeypatch, "pat")
-    client = _client(engine, monkeypatch, user_id="ba-user")
-
-    response = client.post("/api/sessions/s1/plugins/ghost:prepare-config")
-
-    assert response.status_code == 404
-    assert response.json()["detail"]["code"] == "plugin_config_unavailable"
-    assert index.get_plugin_selection("s1") == set()
-
-
-def test_prepare_config_route_maps_a_hub_outage_to_503(monkeypatch, tmp_path):
-    index = SessionIndex(tmp_path / "db")
-    index.create("s1", "test", user_id="ba-user")
-    runtime = runtime_for(tmp_path, index, Hub({}, fail_installed=True))
-    engine = _Engine({"s1": _Session("ba-user")}, runtime)
-    _token(monkeypatch, "pat")
-    client = _client(engine, monkeypatch, user_id="ba-user")
-
-    response = client.post("/api/sessions/s1/plugins/demo:prepare-config")
-
-    assert response.status_code == 503
-    assert response.json()["detail"] == "插件商店暂不可用，请重试"
-
-
-def test_prepare_config_route_requires_ownership(monkeypatch, tmp_path):
-    index = SessionIndex(tmp_path / "db")
-    index.create("s1", "test", user_id="owner")
-    runtime = runtime_for(tmp_path, index, Hub({}))
-    engine = _Engine({"s1": _Session("owner")}, runtime)
-    _token(monkeypatch, "pat")
-    client = _client(engine, monkeypatch, user_id="attacker")
-
-    assert client.post("/api/sessions/s1/plugins/demo:prepare-config").status_code == 403
-    assert client.post("/api/sessions/missing/plugins/demo:prepare-config").status_code == 404
+    assert Path(response.json()["package"]).joinpath("plugin.json").is_file()
+    assert client.get("/api/internal/plugin-config/package?name=ghost").status_code == 503

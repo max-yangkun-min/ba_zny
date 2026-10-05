@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,6 +44,7 @@ class CatalogPlugin:
     display_name: str | None
     icon: str | None
     installed: bool
+    auth_required: bool = False
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -50,7 +52,22 @@ class CatalogPlugin:
             "display_name": self.display_name,
             "icon": self.icon,
             "installed": self.installed,
+            "auth_required": self.auth_required,
         }
+
+
+def _auth_required(package: Path) -> bool:
+    raw = read_manifest_bytes(package / "plugin.json", LIMITS.workflow_manifest_bytes)
+    if raw is None:
+        raise PackageError("插件 manifest 不可读")
+    manifest = json.loads(raw)
+    extensions = manifest.get("extensions", {})
+    extension = extensions.get("cn.com.bladeai.agent", {}) if isinstance(extensions, dict) else {}
+    config = extension.get("config", {}) if isinstance(extension, dict) else {}
+    fields = config.get("fields", {}) if isinstance(config, dict) else {}
+    if not isinstance(fields, dict):
+        raise PackageError("配置字段声明无效")
+    return any(isinstance(field, dict) and field.get("scope") == "personal" for field in fields.values())
 
 
 def _read_display(package: Path) -> PluginDisplay:
@@ -120,6 +137,16 @@ class PluginCatalog:
         )
         return sorted(entries, key=lambda entry: entry.name)
 
+    async def package_for_user(self, user_id: str, name: str, *, token: str | None) -> Path:
+        """Authorize against the current installation and prepare only the package cache."""
+        ResourceStore.validate_resource_name("plugins", name)
+        item = next((item for item in await self._installed_items(token) if item.name == name), None)
+        if item is None:
+            raise PackageError("插件不在安装列表中")
+        return await self._materialize(
+            self._store_for(user_id), item, token, asyncio.Semaphore(self._max_downloads)
+        )
+
     def icon_for_user(self, user_id: str, name: str) -> PluginIcon:
         """Serve one plugin's package-local icon from the user-level cache.
 
@@ -181,16 +208,19 @@ class PluginCatalog:
             if package is None:
                 package = await self._materialize(store, item, token, semaphore)
             display, icon = await asyncio.to_thread(_display_and_icon, package)
+            auth_required = await asyncio.to_thread(_auth_required, package)
         except (HubError, PackageError, OSError, ValueError):
             # One unreadable or unfetchable package degrades to the technical ID
             # and the shared placeholder. The rest of the list stays usable.
             logger.warning("plugin %s display metadata unavailable", item.name, exc_info=True)
             display, icon = PluginDisplay(), None
+            auth_required = False
         return CatalogPlugin(
             name=item.name,
             display_name=display.display_name,
             icon=icon_token(display, item.digest) if icon is not None else None,
             installed=True,
+            auth_required=auth_required,
         )
 
     async def _materialize(

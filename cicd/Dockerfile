@@ -292,7 +292,7 @@ PY
 #   bind mount /app/oauth_config.yaml + 设 OAUTH_CONFIG_YAML_PATH 显式覆盖
 COPY configs/oauth_config.mock.yaml /app/oauth_config.yaml
 
-VOLUME ["/app/data/frontend_config"]
+VOLUME ["/app/data/frontend_config", "/app/data/plugin-secrets", "/app/data/plugin-control"]
 
 EXPOSE 80 8020
 

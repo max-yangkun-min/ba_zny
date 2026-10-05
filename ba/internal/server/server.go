@@ -29,6 +29,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/db"
 	"github.com/blade-hq/blade-agent/ba/internal/diag"
 	"github.com/blade-hq/blade-agent/ba/internal/host/agentboard"
+	"github.com/blade-hq/blade-agent/ba/internal/host/pluginconfig"
 	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sandboxmetrics"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sandboxports"
@@ -134,7 +135,7 @@ func serveRuntimeUnavailable(w http.ResponseWriter, status int, detail string) {
 // on Python during the incremental cut-over.
 type route struct {
 	name           string
-	path           string // Go ServeMux-style path; segments in braces are variables.
+	path           string // Named segments may have a literal action suffix.
 	methods        []string
 	handler        http.Handler
 	excludedValues map[string]map[string]struct{}
@@ -168,6 +169,9 @@ const (
 )
 
 var routes = []route{
+	{path: "/api/plugins/catalog", methods: []string{http.MethodGet}},
+	{path: pluginConfigPath, methods: []string{http.MethodGet, http.MethodPut}},
+	{path: pluginConfigPreparePath, methods: []string{http.MethodPost}},
 	{path: "/api/sessions/console", methods: []string{http.MethodGet}},
 	{path: "/api/sessions/console/sandboxes", methods: []string{http.MethodGet}},
 	{path: "/api/sessions/console/users", methods: []string{http.MethodGet}},
@@ -327,6 +331,22 @@ var routes = []route{
 	},
 }
 
+// Action endpoints retain their literal suffix after the named segment.
+func routeParameter(part string) (name, suffix string, ok bool) {
+	if !strings.HasPrefix(part, "{") {
+		return "", "", false
+	}
+	end := strings.IndexByte(part, '}')
+	if end < 2 {
+		return "", "", false
+	}
+	name, suffix = part[1:end], part[end+1:]
+	if strings.ContainsAny(name, "{}") || strings.ContainsAny(suffix, "{}") || suffix != "" && !strings.HasPrefix(suffix, ":") {
+		return "", "", false
+	}
+	return name, suffix, true
+}
+
 func routeMatch(pattern, path string) (map[string]string, bool) {
 	patternParts := splitPath(pattern)
 	pathParts := splitPath(path)
@@ -370,18 +390,19 @@ func routeMatch(pattern, path string) (map[string]string, bool) {
 		if pathIndex >= len(pathParts) {
 			return nil, false
 		}
-		if strings.HasPrefix(part, "{") && strings.HasSuffix(part, "}") {
-			name := strings.TrimSuffix(strings.TrimPrefix(part, "{"), "}")
-			if name == "" || strings.ContainsAny(name, "{}.") {
+		if strings.HasPrefix(part, "{") {
+			name, suffix, valid := routeParameter(part)
+			if !valid || strings.ContainsAny(name, "{}.") || !strings.HasSuffix(pathParts[pathIndex], suffix) {
 				return nil, false
 			}
+			value := strings.TrimSuffix(pathParts[pathIndex], suffix)
 			// Starlette's string converter is `[^/]+`; an empty segment is
 			// never a valid dynamic value (notably, it must not produce an
 			// owned route for `/api/sessions//...`).
-			if pathParts[pathIndex] == "" {
+			if value == "" {
 				return nil, false
 			}
-			values[name] = pathParts[pathIndex]
+			values[name] = value
 			pathIndex++
 			continue
 		}
@@ -888,6 +909,25 @@ func Run(args []string) error {
 		log.Printf("session console unavailable: %v", consoleErr)
 	}
 	consoleHandler := &sessionConsoleHandler{service: consoleService, database: database, identity: consoleAuth}
+	pluginConfigStore, pluginConfigErr := pluginconfig.New(ctx, database, pluginconfig.SecretsDir, pluginconfig.ControlDir)
+	if pluginConfigErr != nil {
+		log.Printf("plugin config unavailable: %v", pluginConfigErr)
+	}
+	pluginConfigHTTP := &pluginConfigHandler{store: pluginConfigStore, database: database, identity: consoleAuth, admin: consoleHandler, python: authBaseURL, failure: pluginConfigErr}
+	if oauthEndpoint != "" && !oauthConfig.OAuth.Mock {
+		organizationClient := bladeauth.NewSessionClient(oauthEndpoint)
+		pluginConfigHTTP.organization = func(ctx context.Context, r *http.Request) (string, error) {
+			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			credential := auth.SelectCredential(r, oauthConfig.Cookie.CookieName(), false)
+			profile, err := organizationClient.Me(ctx, credential.Token)
+			if err != nil {
+				return "", err
+			}
+			return profile.OrgID, nil
+		}
+	}
+
 	extraInfoHandler := NewSessionExtraInfoHandler(database, driver, authClient)
 	// User settings share the gateway's database handle; the store only reads
 	// and writes existing tables (#2201 forbids migrations on the Go side).
@@ -1107,6 +1147,10 @@ func Run(args []string) error {
 	}
 	for i := range activeRoutes {
 		switch activeRoutes[i].path {
+		case "/api/plugins/catalog":
+			activeRoutes[i].handler = http.HandlerFunc(pluginConfigHTTP.catalog)
+		case pluginConfigPath, pluginConfigPreparePath:
+			activeRoutes[i].handler = pluginConfigHTTP
 		case topicAssetsPath, topicAssetFilePath, topicAssetUploadPath, topicAssetFoldersPath, topicAgentFilesPath, topicAgentContentPath, topicAgentSubmitPath:
 			activeRoutes[i].handler = topicAssetHandler
 		case "/api/sessions/console", "/api/sessions/console/sandboxes", "/api/sessions/console/users", "/api/sessions/console/snapshot", "/api/sessions/console/{console_id}/series":
@@ -1256,6 +1300,7 @@ func Run(args []string) error {
 	RegisterRunnerMaintenanceHandlers(runnerMux, runnerConsumer, runnerWrites, runnerFinalizer)
 	registerRunnerStateHandler(runnerMux, configuration.Workspace, database, driver == sessions.PostgreSQL)
 	internalMux := http.NewServeMux()
+	internalMux.HandleFunc("/api/internal/plugin-config/state", pluginConfigHTTP.activation)
 	internalMux.Handle("/api/internal/session-mcp/", sessionmcp.Handler())
 	internalMux.Handle("/api/internal/runner/", runnerServiceAuth(serviceKey, runnerMux))
 	internalHandler := loopbackMCPHandler(internalMux)
@@ -1277,7 +1322,7 @@ func Run(args []string) error {
 		// which layer answers it. Placing it inside the router would leave
 		// forwarded requests invisible on the Go side.
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasPrefix(r.URL.Path, "/api/internal/session-mcp/") || strings.HasPrefix(r.URL.Path, "/api/internal/runner/") {
+			if r.URL.Path == "/api/internal/plugin-config/state" || strings.HasPrefix(r.URL.Path, "/api/internal/session-mcp/") || strings.HasPrefix(r.URL.Path, "/api/internal/runner/") {
 				internalHandler.ServeHTTP(w, r)
 				return
 			}
@@ -1544,7 +1589,7 @@ func routeVariableName(candidate route) string {
 	name := strings.TrimSpace(candidate.name)
 	if name == "" {
 		name = strings.Trim(candidate.path, "/")
-		name = strings.NewReplacer("/", "_", "{", "", "}", "", "-", "_").Replace(name)
+		name = strings.NewReplacer("/", "_", "{", "", "}", "", "-", "_", ":", "_").Replace(name)
 	}
 	if name == "" {
 		return "route"
@@ -1609,9 +1654,15 @@ func nginxLocationForRoute(candidate route) (string, error) {
 		if i > 0 {
 			b.WriteByte('/')
 		}
-		if strings.HasPrefix(part, "{") && strings.HasSuffix(part, "}") {
-			name := strings.TrimSuffix(strings.TrimPrefix(part, "{"), "}")
+		if strings.HasPrefix(part, "{") {
+			name, suffix, valid := routeParameter(part)
+			if !valid {
+				return "", fmt.Errorf("invalid route parameter %q", part)
+			}
 			if strings.HasSuffix(name, "...") {
+				if suffix != "" {
+					return "", fmt.Errorf("invalid catch-all action %q", part)
+				}
 				name = strings.TrimSuffix(name, "...")
 				if name == "" || strings.ContainsAny(name, "{}") {
 					return "", fmt.Errorf("invalid route parameter %q", part)
@@ -1632,7 +1683,7 @@ func nginxLocationForRoute(candidate route) (string, error) {
 					if value == "" || strings.ContainsAny(value, `\\.^$*+?()[{|`) {
 						return "", fmt.Errorf("invalid route exclusion %q", value)
 					}
-					values = append(values, regexp.QuoteMeta(value)+"/?$")
+					values = append(values, regexp.QuoteMeta(value)+regexp.QuoteMeta(suffix)+"/?$")
 				}
 				sort.Strings(values)
 				b.WriteString("(?!")
@@ -1645,6 +1696,7 @@ func nginxLocationForRoute(candidate route) (string, error) {
 				b.WriteByte(')')
 			}
 			b.WriteString("[^/]+")
+			b.WriteString(regexp.QuoteMeta(suffix))
 			continue
 		}
 		// A literal dot is a real path segment in Python

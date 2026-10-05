@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1530,5 +1531,41 @@ func TestPublicSharingFilterRemovesOnlyPublicShareRoutes(t *testing.T) {
 	}
 	if !routeForPathIn(filtered, "/api/sessions/s1/share-file") {
 		t.Fatal("share-file must remain available when public links are disabled")
+	}
+}
+
+func TestPrepareConfigDoesNotOwnPluginActivation(t *testing.T) {
+	table := []route{{path: pluginConfigPreparePath, methods: []string{http.MethodPost}, handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("name") != "demo" {
+			t.Error("plugin name includes action", r.PathValue("name"))
+		}
+		w.WriteHeader(http.StatusOK)
+	})}}
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusAccepted) }))
+	defer fallback.Close()
+	target, _ := url.Parse(fallback.URL)
+	handler := routerWithRoutes(table, httputil.NewSingleHostReverseProxy(target))
+	for _, test := range []struct {
+		action string
+		status int
+	}{{"prepare-config", 200}, {"activation", 202}} {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/sessions/s/plugins/demo:"+test.action, nil))
+		if w.Code != test.status {
+			t.Fatal(test.action, w.Code, w.Body)
+		}
+	}
+	location, err := nginxLocation(pluginConfigPreparePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expression, err := regexp.Compile(strings.TrimPrefix(location, "location ~ "))
+	if err != nil {
+		t.Fatal(location, err)
+	}
+	for _, action := range []string{"prepare-config", "activation"} {
+		if got := expression.MatchString("/api/sessions/s/plugins/demo:" + action); got != (action == "prepare-config") {
+			t.Fatal("nginx action ownership", action, location)
+		}
 	}
 }

@@ -455,3 +455,18 @@ class AdminTrendDailyUser(Base):
 
     day = sa.Column(sa.Text, primary_key=True)  # 北京时间日期 YYYY-MM-DD
     user_id = sa.Column(sa.Text, primary_key=True)
+
+
+class PluginConfigurationRow(Base):
+    """Schema metadata only; Go owns configuration reads and writes."""
+
+    __tablename__ = "plugin_configuration"
+    __table_args__ = (sa.CheckConstraint("scope IN ('global', 'personal')"),)
+
+    org_id = sa.Column(sa.Text, primary_key=True)
+    owner_id = sa.Column(sa.Text, primary_key=True)
+    plugin_id = sa.Column(sa.Text, primary_key=True)
+    scope = sa.Column(sa.Text, primary_key=True)
+    ciphertext = sa.Column(sa.Text, nullable=False)
+    revision = sa.Column(sa.BigInteger, nullable=False)
+    status = sa.Column(sa.Text, nullable=False)

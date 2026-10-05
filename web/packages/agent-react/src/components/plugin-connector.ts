@@ -14,6 +14,7 @@ export interface PluginConnectorItem {
   icon: string | null
   /** 图标从哪个接口取：账号级目录，还是会话内已准备的包。 */
   iconSource: "account" | "session"
+  auth_status?: PluginCatalogEntry["auth_status"]
   installed: boolean | null
   /** 会话里已提交的选择；首页候选恒为 false。 */
   active: boolean
@@ -31,6 +32,7 @@ export function catalogToConnectorItems(catalog: PluginCatalogEntry[]): PluginCo
     icon: entry.icon,
     iconSource: "account",
     installed: entry.installed,
+    auth_status: entry.auth_status,
     active: false,
     status: "not_prepared",
     projected: false,
@@ -70,6 +72,7 @@ export function mergeConnectorItems(
       icon: entry.icon,
       iconSource: "account" as const,
       installed: entry.installed,
+      auth_status: entry.auth_status,
       active: plugin.active,
       status: plugin.status,
       reason: plugin.reason,

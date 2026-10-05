@@ -70,6 +70,8 @@ function ConfigDialogState({
   onSaved,
   onClose,
 }: SessionPluginConfigDialogProps) {
+  const [scope, setScope] = useState<"personal" | "global">("personal")
+  const [canConfigureGlobal, setCanConfigureGlobal] = useState(false)
   const [config, setConfig] = useState<SessionPluginConfigState | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadFailure, setLoadFailure] = useState<string | null>(null)
@@ -93,8 +95,9 @@ function ConfigDialogState({
     setLoading(true)
     setLoadFailure(null)
     try {
-      const { config: state } = await client.sessions.getSessionPluginConfig(sessionId, plugin.name)
+      const { config: state, can_configure_global } = await client.sessions.getSessionPluginConfig(sessionId, plugin.name, undefined, scope)
       if (!alive.current || generation.current !== current) return
+      setCanConfigureGlobal(can_configure_global ?? false)
       setConfig(state)
       setFormVersion((value) => value + 1)
     } catch (error) {
@@ -118,7 +121,7 @@ function ConfigDialogState({
       alive.current = false
       generation.current++
     }
-  }, [client, sessionId, plugin.name])
+  }, [client, sessionId, plugin.name, scope])
 
   const save = async (draft: SessionPluginConfigDraft) => {
     if (!config) return
@@ -135,11 +138,13 @@ function ConfigDialogState({
           set: draft.set,
           remove: draft.remove,
         },
+        undefined,
+        scope,
       )
       if (!alive.current || generation.current !== current) return
       setConfig(state)
       setFormVersion((value) => value + 1)
-      onSaved?.(state)
+      if (scope === "personal") onSaved?.(state)
     } catch (error) {
       if (!alive.current || generation.current !== current) return
       const detail = await readFailure(error)
@@ -198,6 +203,15 @@ function ConfigDialogState({
             关闭
           </button>
         </div>
+        {canConfigureGlobal ? (
+          <div className="mb-3 flex gap-2 text-xs">
+            <button type="button" disabled={saving} aria-pressed={scope === "personal"} onClick={() => setScope("personal")}>我的登录</button>
+            <button type="button" disabled={saving} aria-pressed={scope === "global"} onClick={() => setScope("global")}>组织共享配置</button>
+          </div>
+        ) : null}
+        {scope === "personal" && config?.auth_status === "expired" ? <p className="mb-2 text-xs">登录已过期，请重新填写</p> : null}
+        {scope === "personal" && config?.global_ready === false ? <p className="mb-2 text-xs">请联系管理员填写共享配置</p> : null}
+        {scope === "global" ? <p className="mb-2 text-xs">共享密钥用于插件服务。命令类插件的沙盒代码可以读取它；需保密时请使用托管服务。</p> : null}
         {loading ? (
           <p className="text-xs text-[hsl(var(--muted-foreground))]">正在读取配置…</p>
         ) : null}

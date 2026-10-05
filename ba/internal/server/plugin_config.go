@@ -1,0 +1,296 @@
+package server
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"time"
+
+	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/host/pluginconfig"
+)
+
+const pluginConfigPath = "/api/sessions/{session_id}/plugins/{name}/config"
+const pluginConfigPreparePath = "/api/sessions/{session_id}/plugins/{name}:prepare-config"
+
+type pluginConfigHandler struct {
+	store        *pluginconfig.Store
+	database     *sql.DB
+	identity     consoleIdentity
+	admin        *sessionConsoleHandler
+	python       string
+	failure      error
+	organization func(context.Context, *http.Request) (string, error)
+}
+
+func (h *pluginConfigHandler) identityForUser(ctx context.Context, user string) (pluginconfig.Identity, error) {
+	id := pluginconfig.Identity{UserID: user}
+	var org sql.NullString
+	err := h.database.QueryRowContext(ctx, `SELECT org_id FROM users WHERE id=$1`, user).Scan(&org)
+	if err != nil {
+		return id, err
+	}
+	id.OrgID = org.String
+
+	return id, nil
+}
+func configFailure(w http.ResponseWriter, err error) {
+	status := http.StatusServiceUnavailable
+	message := "插件配置暂时不可用，请稍后重试"
+	switch {
+	case errors.Is(err, pluginconfig.ErrForbidden):
+		status = 403
+		message = err.Error()
+	case errors.Is(err, pluginconfig.ErrConflict):
+		writeUserJSON(w, http.StatusConflict, map[string]any{"detail": map[string]string{"code": "plugin_config_conflict", "message": err.Error()}})
+		return
+	case errors.Is(err, pluginconfig.ErrInvalid):
+		status = 422
+		message = err.Error()
+	case errors.Is(err, pluginconfig.ErrContract):
+		status = 422
+		message = err.Error()
+	case errors.Is(err, pluginconfig.ErrRestore):
+		message = err.Error()
+	}
+	writeJSONError(w, status, message)
+}
+
+// Only package acquisition stays in Python. Config, validation, ACL and encryption run here.
+func (h *pluginConfigHandler) packageFor(r *http.Request, name string) (string, error) {
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.python+"/api/internal/plugin-config/package?name="+url.QueryEscape(name), nil)
+	if err != nil {
+		return "", err
+	}
+	for _, key := range []string{"Authorization", "Cookie"} {
+		req.Header.Set(key, r.Header.Get(key))
+	}
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	response, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != 200 {
+		return "", errors.New("插件商店暂不可用")
+	}
+	var out struct {
+		Package string `json:"package"`
+	}
+	err = json.NewDecoder(io.LimitReader(response.Body, 16<<10)).Decode(&out)
+	if err != nil || out.Package == "" {
+		return "", pluginconfig.ErrContract
+	}
+	return out.Package, nil
+}
+func (h *pluginConfigHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	auth.ApplyCORS(w, r)
+	w.Header().Set("Cache-Control", "no-store")
+	if h.identity == nil {
+		configFailure(w, errors.New("identity unavailable"))
+		return
+	}
+	user, claims, err := h.identity(r.Context(), r)
+	if err != nil {
+		auth.WriteAuthFailure(w, err)
+		return
+	}
+	var owner sql.NullString
+	if err = h.database.QueryRowContext(r.Context(), `SELECT user_id FROM sessions WHERE id=$1`, r.PathValue("session_id")).Scan(&owner); err != nil || !owner.Valid || owner.String != user {
+		writeJSONError(w, 403, "只能配置自己的插件")
+		return
+	}
+	id, err := h.identityForUser(r.Context(), user)
+	if err != nil {
+		configFailure(w, err)
+		return
+	}
+	id.Admin, err = h.admin.admin(r.Context(), user, claims)
+	if err != nil {
+		configFailure(w, err)
+		return
+	}
+	scope := r.URL.Query().Get("scope")
+	if scope == "" {
+		scope = "personal"
+	}
+	if scope != "personal" && scope != "global" {
+		configFailure(w, pluginconfig.ErrContract)
+		return
+	}
+	if scope == "global" && !id.Admin {
+		configFailure(w, pluginconfig.ErrForbidden)
+		return
+	}
+	name := r.PathValue("name")
+	root, err := h.packageFor(r, name)
+	if err != nil {
+		configFailure(w, err)
+		return
+	}
+	contract, err := pluginconfig.LoadContract(root)
+	if err != nil {
+		configFailure(w, err)
+		return
+	}
+	if contract != nil && len(contract.Fields) > 0 {
+		if h.failure != nil || h.store == nil {
+			configFailure(w, h.failure)
+			return
+		}
+		// Organization is an authorization boundary, not a permanent profile cache.
+		if h.organization != nil {
+			current, lookupErr := h.organization(r.Context(), r)
+			if lookupErr != nil {
+				configFailure(w, lookupErr)
+				return
+			}
+			if current != id.OrgID {
+				if _, err = h.database.ExecContext(r.Context(), `UPDATE users SET org_id=$1 WHERE id=$2`, current, user); err != nil {
+					configFailure(w, err)
+					return
+				}
+				id.OrgID = current
+			}
+		}
+		if contract.HasScope("global") && id.OrgID == "" {
+			writeJSONError(w, http.StatusConflict, "当前账号尚未加入组织，请联系管理员")
+			return
+		}
+	}
+	var state *pluginconfig.State
+	if r.Method == http.MethodPut {
+		var update pluginconfig.Update
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&update) != nil {
+			configFailure(w, pluginconfig.ErrContract)
+			return
+		}
+		state, err = h.store.Update(r.Context(), id, name, scope, contract, update)
+	} else {
+		state, err = h.store.Read(r.Context(), id, name, scope, contract)
+	}
+	if err != nil {
+		configFailure(w, err)
+		return
+	}
+	writeUserJSON(w, 200, map[string]any{"plugin": name, "config": state, "can_configure_global": id.Admin && contract.HasScope("global")})
+}
+
+// Python activation reads only a summary. The loopback caller cannot request decrypted values.
+func (h *pluginConfigHandler) activation(w http.ResponseWriter, r *http.Request) {
+	if h.store == nil {
+		configFailure(w, h.failure)
+		return
+	}
+	var in struct {
+		SessionID string `json:"session_id"`
+		Plugin    string `json:"plugin"`
+		Package   string `json:"package"`
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&in) != nil {
+		configFailure(w, pluginconfig.ErrContract)
+		return
+	}
+	var user string
+	if err := h.database.QueryRowContext(r.Context(), `SELECT user_id FROM sessions WHERE id=$1`, in.SessionID).Scan(&user); err != nil {
+		configFailure(w, err)
+		return
+	}
+	id, err := h.identityForUser(r.Context(), user)
+	if err != nil {
+		configFailure(w, err)
+		return
+	}
+	c, err := pluginconfig.LoadContract(in.Package)
+	if err != nil {
+		configFailure(w, err)
+		return
+	}
+	state, err := h.store.Read(r.Context(), id, in.Plugin, "personal", c)
+	if err != nil {
+		configFailure(w, err)
+		return
+	}
+	state.Values = map[string]any{}
+	state.WriteOnly = []string{}
+	state.Schema = nil
+	if !state.GlobalReady {
+		state.State = "required"
+		reason := "请联系管理员填写共享配置"
+		state.Reason = &reason
+	}
+	writeUserJSON(w, 200, map[string]any{"config": state})
+}
+
+func (h *pluginConfigHandler) catalog(w http.ResponseWriter, r *http.Request) {
+	auth.ApplyCORS(w, r)
+	w.Header().Set("Cache-Control", "no-store")
+	if h.identity == nil {
+		configFailure(w, errors.New("identity unavailable"))
+		return
+	}
+	user, _, err := h.identity(r.Context(), r)
+	if err != nil {
+		auth.WriteAuthFailure(w, err)
+		return
+	}
+	id, err := h.identityForUser(r.Context(), user)
+	statuses := map[string]string{}
+	if err == nil && h.store != nil {
+		statuses, err = h.store.AuthStatuses(r.Context(), id)
+	}
+	// Configuration trouble must not hide installed skills or block the directory.
+	configAvailable := err == nil && h.store != nil
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.python+"/api/plugins/catalog", nil)
+	if err != nil {
+		configFailure(w, err)
+		return
+	}
+	for _, key := range []string{"Authorization", "Cookie"} {
+		req.Header.Set(key, r.Header.Get(key))
+	}
+	response, err := (&http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
+	if err != nil {
+		configFailure(w, err)
+		return
+	}
+	defer response.Body.Close()
+	if response.StatusCode != 200 {
+		configFailure(w, errors.New("catalog unavailable"))
+		return
+	}
+	var out struct {
+		Plugins []map[string]any `json:"plugins"`
+	}
+	if json.NewDecoder(io.LimitReader(response.Body, 2<<20)).Decode(&out) != nil {
+		configFailure(w, pluginconfig.ErrContract)
+		return
+	}
+	for _, entry := range out.Plugins {
+		required, _ := entry["auth_required"].(bool)
+		delete(entry, "auth_required")
+		status := "ready"
+		if required {
+			status = "login_required"
+			if !configAvailable {
+				status = "unavailable"
+			}
+		}
+		if current, ok := statuses[fmt.Sprint(entry["name"])]; ok {
+			status = current
+		}
+		entry["auth_status"] = status
+	}
+	writeUserJSON(w, 200, out)
+}
