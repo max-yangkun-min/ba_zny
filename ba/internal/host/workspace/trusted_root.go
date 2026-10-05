@@ -3,6 +3,7 @@ package workspace
 import (
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // PinnedRoot is a workspace root selected by a trusted session manager.
@@ -76,4 +77,25 @@ func pinUntrustedRoot(path string) (*PinnedRoot, error) {
 		root.source = filepath.Clean(abs)
 	}
 	return root, err
+}
+
+// OpenRootUnder pins a workspace below a platform-owned anchor without
+// following any descendant symlink. The anchor itself is not user-writable.
+// Opening the session root this way closes the check/open race in path maps.
+func OpenRootUnder(anchor, target string) (*PinnedRoot, error) {
+	relative, err := filepath.Rel(anchor, target)
+	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) || filepath.IsAbs(relative) {
+		return nil, ErrOutsideRoot
+	}
+	pin, err := pinUntrustedRoot(anchor)
+	if err != nil {
+		return nil, err
+	}
+	defer pin.Close()
+	canonical := filepath.Join(pin.Path(), relative)
+	file, err := openDirectoryNoFollow(pin.Path(), canonical, pin)
+	if err != nil {
+		return nil, err
+	}
+	return &PinnedRoot{path: canonical, source: canonical, file: file}, nil
 }

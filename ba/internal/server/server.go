@@ -173,6 +173,7 @@ var routes = []route{
 	{path: "/api/plugins/catalog", methods: []string{http.MethodGet}},
 	{path: pluginConfigPath, methods: []string{http.MethodGet, http.MethodPut}},
 	{path: pluginConfigPreparePath, methods: []string{http.MethodPost}},
+	{path: pluginFilesPath, methods: []string{http.MethodGet, http.MethodPut}},
 	{path: pluginToolsPath, methods: []string{http.MethodPost}},
 	{path: "/api/sessions/console", methods: []string{http.MethodGet}},
 	{path: "/api/sessions/console/sandboxes", methods: []string{http.MethodGet}},
@@ -1059,6 +1060,29 @@ func Run(args []string) error {
 	}
 	workspaceRead := NewWorkspaceFileHandlers(workspaceOptions)
 	workspaceWrite := NewWorkspaceWriteHandlers(workspaceOptions)
+	fileOrigin := strings.TrimRight(os.Getenv("BLADE_SERVICE_AGENT_URL"), "/")
+	if fileOrigin == "" {
+		// The production Go listener is container-local; plugins reach nginx.
+		publicPort := strings.TrimSpace(os.Getenv("BLADE_AGENT_PORT"))
+		if publicPort == "" {
+			publicPort = "8020"
+		}
+		fileOrigin = "http://host.docker.internal:" + publicPort
+	}
+	pluginFiles := &pluginFileService{Origin: fileOrigin, Resolve: func(ctx context.Context, id string) (*workspace.PinnedRoot, error) {
+		mapped, err := workspaceOptions.SessionWorkspace(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		for _, anchor := range []string{configuration.Workspace, "/opt/box/files"} {
+			relative, relErr := filepath.Rel(anchor, mapped)
+			if relErr == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) && !filepath.IsAbs(relative) {
+				return workspace.OpenRootUnder(anchor, mapped)
+			}
+		}
+		return nil, workspace.ErrOutsideRoot
+	}}
+	pluginDispatcher.Files = pluginFiles
 	if !versionResolver.usesBladeOS() {
 		// Local deployments intentionally have no persistent Blade OS home. Make
 		// both handlers use the descriptor-pinned session-local .root fallback;
@@ -1168,6 +1192,8 @@ func Run(args []string) error {
 			activeRoutes[i].handler = pluginConfigHTTP
 		case topicAssetsPath, topicAssetFilePath, topicAssetUploadPath, topicAssetFoldersPath, topicAgentFilesPath, topicAgentContentPath, topicAgentSubmitPath:
 			activeRoutes[i].handler = topicAssetHandler
+		case pluginFilesPath:
+			activeRoutes[i].handler = pluginFiles
 		case pluginToolsPath:
 			activeRoutes[i].handler = pluginHTTP
 		case "/api/sessions/console", "/api/sessions/console/sandboxes", "/api/sessions/console/users", "/api/sessions/console/snapshot", "/api/sessions/console/{console_id}/series":

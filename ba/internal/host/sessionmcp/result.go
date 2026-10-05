@@ -121,6 +121,7 @@ func NormalizeResult(result *mcp.CallToolResult) Result {
 		blocks = append(blocks, map[string]any{"type": "text", "text": fmt.Sprintf("\n[MCP 内容类型暂不支持：%s]", strings.Join(names, ", "))})
 	}
 	out := Result{IsError: result.IsError || len(unsupported) > 0}
+	out.Metadata, _ = result.Meta[Namespace+"file_result"].(map[string]any)
 	media := false
 	for _, block := range blocks {
 		if block["type"] != "text" {

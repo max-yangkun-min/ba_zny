@@ -15,7 +15,7 @@ import (
 // EnablePluginGateway connects the runner directly to the Go domain service.
 // The Python query API remains responsible for its existing business queries.
 func (c *Client) EnablePluginGateway(url string) { c.pluginURL = strings.TrimRight(url, "/") }
-func (c *Client) plugin(ctx context.Context, lookup Lookup, operation string, source, tool string, args map[string]any, out any) error {
+func (c *Client) plugin(ctx context.Context, lookup Lookup, operation string, source, tool string, args map[string]any, out any, files ...any) error {
 	if c.pluginURL == "" {
 		return errors.New("插件服务暂时不可用")
 	}
@@ -23,7 +23,11 @@ func (c *Client) plugin(ctx context.Context, lookup Lookup, operation string, so
 	gateway.baseURL = c.pluginURL
 	requestCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	return gateway.post(requestCtx, "/api/internal/runner/plugins/"+operation, map[string]any{"session_id": lookup.SessionID, "source": source, "tool": tool, "arguments": args}, out)
+	input := map[string]any{"session_id": lookup.SessionID, "source": source, "tool": tool, "arguments": args}
+	if len(files) > 0 {
+		input["files"] = files[0]
+	}
+	return gateway.post(requestCtx, "/api/internal/runner/plugins/"+operation, input, out)
 }
 func (c *Client) CallPlugin(ctx context.Context, lookup Lookup, operation string, args map[string]any) (sessionmcp.Result, error) {
 	source, _ := args["source"].(string)
@@ -34,7 +38,7 @@ func (c *Client) CallPlugin(ctx context.Context, lookup Lookup, operation string
 			return sessionmcp.Result{}, errors.New("arguments 必须是对象")
 		}
 		var result sessionmcp.Result
-		err := c.plugin(ctx, lookup, operation, source, tool, arguments, &result)
+		err := c.plugin(ctx, lookup, operation, source, tool, arguments, &result, args["files"])
 		return result, err
 	}
 	var value json.RawMessage
@@ -64,7 +68,7 @@ func pluginDefinitions(mode string) ([]json.RawMessage, map[string]string) {
 	}{
 		{"list", "List currently available plugin and session MCP sources and their login status.", map[string]any{}, nil},
 		{"inspect", "Read the tool schemas for a source from the current plugin list.", map[string]any{"source": map[string]any{"type": "string"}}, []string{"source"}},
-		{"run", "Call an inspected plugin tool. Arguments contain business parameters only.", map[string]any{"source": map[string]any{"type": "string"}, "tool": map[string]any{"type": "string"}, "arguments": map[string]any{"type": "object"}}, []string{"source", "tool", "arguments"}},
+		{"run", "Call an inspected plugin tool. Arguments contain business parameters only. To transfer files, use files.read for session-relative input paths and files.write for an output filename.", map[string]any{"source": map[string]any{"type": "string"}, "tool": map[string]any{"type": "string"}, "arguments": map[string]any{"type": "object"}, "files": map[string]any{"type": "object", "properties": map[string]any{"read": map[string]any{"type": "array", "maxItems": 8, "items": map[string]any{"type": "string"}}, "write": map[string]any{"type": "string"}}, "additionalProperties": false}}, []string{"source", "tool", "arguments"}},
 	}
 	names := map[string]string{}
 	var tools []json.RawMessage

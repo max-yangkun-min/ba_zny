@@ -25,10 +25,11 @@ type pluginDispatchHandler struct {
 	Identity   consoleIdentity
 }
 type pluginRequest struct {
-	SessionID string         `json:"session_id"`
-	Source    string         `json:"source"`
-	Tool      string         `json:"tool"`
-	Arguments map[string]any `json:"arguments"`
+	SessionID string                 `json:"session_id"`
+	Source    string                 `json:"source"`
+	Tool      string                 `json:"tool"`
+	Arguments map[string]any         `json:"arguments"`
+	Files     sessionmcp.FileRequest `json:"files,omitempty"`
 }
 
 func (h *pluginDispatchHandler) owner(ctx context.Context, session string) (sessionmcp.Identity, error) {
@@ -69,6 +70,7 @@ func (h *pluginDispatchHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
+	ctx = sessionmcp.WithFileRequest(ctx, input.Files)
 	var output any
 	switch r.PathValue("operation") {
 	case "list":

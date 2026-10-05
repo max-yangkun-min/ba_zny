@@ -86,6 +86,7 @@ type connection struct {
 }
 
 type Dispatcher struct {
+	Files       FileAccess
 	authority   Authority
 	connect     Connector
 	mu          sync.Mutex
@@ -342,10 +343,33 @@ func (d *Dispatcher) AdmitAndDispatch(ctx context.Context, identity Identity, id
 		d.release(identity, admitted, entry, false)
 		return nil, errors.New("工具未对当前用途开放")
 	}
+	var files FileCall
+	if request, ok := ctx.Value(fileRequestKey{}).(FileRequest); ok && (len(request.Read) > 0 || request.Write != "") {
+		if d.Files == nil {
+			d.release(identity, admitted, entry, false)
+			return nil, domainError("文件服务暂时不可用")
+		}
+		files, err = d.Files.Begin(ctx, identity, admitted, request)
+		if err != nil {
+			d.release(identity, admitted, entry, false)
+			return nil, domainError("文件授权未完成，请检查会话文件路径")
+		}
+		defer files.Close()
+		admitted.Files = files.Meta()
+		admitted.Sensitive = append(admitted.Sensitive, files.Secrets()...)
+	}
 	result, err := entry.session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: arguments, Meta: invocationMeta(identity, admitted)})
 	d.release(identity, admitted, entry, err != nil)
 	if err != nil {
 		return nil, err
+	}
+	var fileMetadata map[string]any
+	if files != nil && !result.IsError {
+		metadata, fileErr := files.Finish()
+		if fileErr != nil {
+			return nil, domainError("插件未完成文件传输，请重新发起操作")
+		}
+		fileMetadata = metadata
 	}
 	if result.IsError {
 		status, _ := result.Meta[Namespace+"auth"].(map[string]any)
@@ -356,6 +380,7 @@ func (d *Dispatcher) AdmitAndDispatch(ctx context.Context, identity Identity, id
 		}
 	}
 	redactResult(result, admitted.Sensitive)
+	trustedFileResult(result, fileMetadata)
 	return result, nil
 }
 
