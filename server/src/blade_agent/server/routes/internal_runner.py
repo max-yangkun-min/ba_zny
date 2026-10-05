@@ -17,6 +17,7 @@ from typing import Any, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.requests import ClientDisconnect
 
 from blade_agent.host.run_credentials import scoped_run_registry_token
 from blade_agent.host._async_io import run_sync_cancellation_safe
@@ -61,7 +62,13 @@ async def record_llm_attempt(
     _service: None = Depends(service_auth.require_service_auth),
     engine: Any = Depends(deps.get_engine),
 ) -> dict[str, bool]:
-    return await enqueue_attempt(await request.body(), engine)
+    try:
+        raw = await request.body()
+    except ClientDisconnect:
+        # The runner's best-effort deadline may end before the body arrives.
+        # A partial observation cannot be validated or stored.
+        return {"accepted": False}
+    return await enqueue_attempt(raw, engine)
 
 
 class RunLookup(BaseModel):

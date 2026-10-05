@@ -11,12 +11,31 @@ from fastapi import FastAPI
 import httpx
 import pytest
 import sqlalchemy as sa
+from starlette.requests import Request
 
 from blade_agent.host.db_models import LlmCallMetric
 from blade_agent.host.sessions import PayloadLogStore, SessionManager
 from blade_agent.server import deps, runner_payloads, service_auth
 from blade_agent.server.routes import internal_runner
 from tests._helpers.history import bind_offline_history
+
+
+@pytest.mark.asyncio
+async def test_disconnected_observation_is_not_enqueued(monkeypatch):
+    messages = iter([
+        {"type": "http.request", "body": b'{"request_body":', "more_body": True},
+        {"type": "http.disconnect"},
+    ])
+
+    async def receive():
+        return next(messages)
+
+    async def unexpected_enqueue(*args):
+        pytest.fail("A partial observation must not reach the payload store")
+
+    monkeypatch.setattr(internal_runner, "enqueue_attempt", unexpected_enqueue)
+    request = Request({"type": "http", "method": "POST", "path": "/internal/runner/llm-attempt"}, receive)
+    assert await internal_runner.record_llm_attempt(request, _service=None, engine=None) == {"accepted": False}
 
 
 @pytest.mark.asyncio

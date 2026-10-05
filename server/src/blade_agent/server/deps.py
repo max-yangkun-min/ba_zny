@@ -559,7 +559,11 @@ def init_deps(
 
     _runner_internal_client = RunnerInternalClient()
     redis_url = os.environ.get("BLADE_RUNNER_REDIS_URL")
-    _runner_redis = redis.from_url(redis_url, decode_responses=True) if redis_url else None
+    # Keep redis-py's 100-connection budget, but let bursts reuse a returned
+    # connection instead of failing delivery/stop with MaxConnectionsError.
+    _runner_redis = redis.Redis.from_pool(redis.BlockingConnectionPool.from_url(
+        redis_url, max_connections=100, timeout=5, decode_responses=True,
+    )) if redis_url else None
     _runner_adapter = RunnerAdapter(engine, _runner_redis, _runner_internal_client,
                                     get_db_engine(workspace / ".sessions.db"))
     engine.set_runner(_runner_adapter)
