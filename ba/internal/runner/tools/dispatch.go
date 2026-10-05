@@ -43,7 +43,7 @@ func New(ctx context.Context, spec serverapi.RunSpec, _ serverapi.Credential, en
 	}
 	d := &Dispatcher{sharedPlanMu: mu, cwdState: loop.CWDStateFromContext(ctx), spec: spec, lookup: serverapi.Lookup{SessionID: spec.SessionID, UserID: spec.UserID, EffectiveMode: spec.Mode}, api: api, env: env, workspace: workspace}
 	var err error
-	d.execution, err = execution.Open(ctx, spec, api, key)
+	d.execution, err = execution.Open(execution.WithWorkspace(ctx, workspace), spec, api, key)
 	if err != nil {
 		return nil, err
 	}

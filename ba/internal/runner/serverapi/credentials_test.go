@@ -23,7 +23,7 @@ func TestRunCredentialReachesChildContextAndPlatformWithoutPersisting(t *testing
 		seen[r.URL.Path]++
 		if strings.HasSuffix(r.URL.Path, "/run-spec") {
 			// Even an accidental echoed query field cannot enter run_start.Raw.
-			_ = json.NewEncoder(w).Encode(map[string]any{"session_id": "s1", "user_id": "alice", "registry_token": token, "runtime_env": map[string]string{"secret": "env-secret"}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"session_id": "s1", "user_id": "alice", "registry_token": token, "runtime_env": map[string]string{"secret": "env-secret"}, "sandbox_spec": map[string]any{"environment": map[string]string{"PLUGIN_TOKEN": "sandbox-secret"}}})
 		} else if strings.HasSuffix(r.URL.Path, "/platform-tool") {
 			http.Error(w, "credential failed: "+token, http.StatusBadGateway)
 		} else {
@@ -38,8 +38,11 @@ func TestRunCredentialReachesChildContextAndPlatformWithoutPersisting(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(spec.Raw), token) || strings.Contains(string(spec.Raw), "env-secret") {
+	if strings.Contains(string(spec.Raw), token) || strings.Contains(string(spec.Raw), "env-secret") || strings.Contains(string(spec.Raw), "sandbox-secret") {
 		t.Fatal("credential entered durable spec")
+	}
+	if spec.SandboxSpec == nil || spec.SandboxSpec.Environment["PLUGIN_TOKEN"] != "sandbox-secret" {
+		t.Fatal("cold execution lost its private configuration")
 	}
 	if _, err = client.GetChildSpec(ctx, lookup, "agent:one", "prompt", "skill"); err != nil {
 		t.Fatal(err)

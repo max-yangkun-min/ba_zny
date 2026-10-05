@@ -35,7 +35,7 @@ from blade_agent.server.deps import (
     resolve_session_model,
     validate_model_selection,
 )
-from blade_agent.server.observability import observe_chat_send_accepted, observe_stage
+from blade_agent.server.observability import observe_chat_send_accepted
 from blade_agent.server.search_index_runtime import schedule_search_index_rebuild_async
 from blade_agent.server.routes.app_cli import (
     app_context_snapshot_id,
@@ -728,28 +728,6 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
         engine = socketio_handlers.get_engine()
         bg = socketio_handlers.get_background_sessions()
 
-        async def _warmup() -> None:
-            try:
-                session_data = await sio.get_session(sid) if sid is not None else None
-                user_id = session_data.get("user_id") if isinstance(session_data, dict) else None
-                if isinstance(user_id, str):
-                    from blade_agent.server.deps import get_sandbox_port_pool
-
-                    with observe_stage("sandbox_port_block"):
-                        bindings = await asyncio.to_thread(
-                            get_sandbox_port_pool().ensure_user_block, user_id
-                        )
-                    with observe_stage("sandbox_warmup_total"):
-                        await engine.warmup_user_sandbox(
-                            user_id, source="chat:send", port_bindings=bindings
-                        )
-            except Exception:
-                log.warning(
-                    "sandbox warmup failed: session=%s source=chat:send",
-                    session_id,
-                    exc_info=True,
-                )
-
         session = engine.get_session(session_id)
         if not session:
             await _reply(sio,
@@ -780,7 +758,6 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                 )
                 _untrack_pending_chat_send(session_id, request_task)
                 return {"status": "error", "message": str(exc)}
-            asyncio.create_task(_warmup())
 
         model_override = model.strip() if isinstance(model, str) and model.strip() else None
         session_model = getattr(session, "model", None)

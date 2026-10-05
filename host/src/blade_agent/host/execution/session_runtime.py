@@ -278,12 +278,15 @@ class SessionExecutionRuntime(ExecutionRuntime):
     async def sandbox_agents_md_for_session(self, session_id: str) -> str | None:
         # 用 runtime_for_session 惰性创建（而非只读缓存的 get），否则新会话/后端重启
         # 后的第一轮 prompt（最重要的一轮）会因 runtime 尚未创建而拿不到 AGENTS.md。
-        # read_baked_agents_md 读取时本就会 ensure 容器，失败也只返回 None。
+        # Docker 的说明在服务启动期从未启动的镜像容器冷准备，聊天只读缓存。
         started = time.monotonic()
         runtime_started = time.monotonic()
-        runtime = self.runtime_for_session(session_id)
+        runtime = await asyncio.to_thread(self.runtime_for_session, session_id)
         runtime_ms = (time.monotonic() - runtime_started) * 1000.0
         provider = runtime.sandbox.provider
+        cold_manifest = getattr(provider, "cold_agents_md", None)
+        if callable(cold_manifest):
+            return cold_manifest()
         cache_key = self._sandbox_agents_md_process_cache_key(provider)
         if cache_key is not None and cache_key in self._sandbox_agents_md_cache:
             logger.info(

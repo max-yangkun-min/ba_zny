@@ -13,7 +13,6 @@ from cryptography.exceptions import InvalidTag
 from pydantic import ValidationError
 
 from blade_agent.host.run_credentials import run_registry_token, scoped_run_registry_token
-from blade_agent.host.sessions.runtime_index import SandboxExecutionBinding
 from blade_agent.server import deps, service_auth
 from blade_agent.server.routes import internal_runner
 from blade_agent.server.runner_dispatch import ChatInput, submit_run
@@ -127,24 +126,24 @@ async def test_platform_registry_scope_is_concurrent_and_does_not_leak(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_run_spec_uses_live_binding_and_leaves_daemon_native_unchanged(monkeypatch):
-    bindings = [SandboxExecutionBinding("127.0.0.1:10001", "container-a"), SandboxExecutionBinding("127.0.0.1:10002", "container-b")]
+async def test_run_spec_returns_cold_inputs_and_leaves_daemon_native_unchanged(monkeypatch):
     provider = SimpleNamespace(
-        get_runner_binding=AsyncMock(side_effect=bindings),
+        get_runner_binding=AsyncMock(side_effect=AssertionError("chat must not prepare Docker")),
         background_host_root=lambda: Path("/host/bg"),
         _background_container_root=lambda: "/sandbox/bg",
     )
+    from blade_agent.host.sandbox import runner_spec
+    monkeypatch.setattr(runner_spec, "runner_sandbox_spec", lambda _: {"image": "sandbox"})
     engine = SimpleNamespace(get_session=lambda _: SimpleNamespace(user_id="alice"), _pre_chat_resource_sync=AsyncMock(), _execution_runtime=SimpleNamespace(runtime_for_session=lambda _: SimpleNamespace(sandbox=SimpleNamespace(provider=provider))))
     monkeypatch.setattr(internal_runner, "_run_spec", lambda *_: {"runtime_type": "sandbox"})
     lookup = internal_runner.RunLookup(session_id="s1", user_id="alice")
-    for binding in bindings:
-        assert await internal_runner.get_run_spec(lookup, None, engine) == {
-            "runtime_type": "sandbox", "sandbox_address": binding.sandbox_address, "container_id": binding.container_id,
-            "bg_host_root": "/host/bg", "bg_container_root": "/sandbox/bg"}
+    assert await internal_runner.get_run_spec(lookup, None, engine) == {
+        "runtime_type": "sandbox", "sandbox_spec": {"image": "sandbox"},
+        "bg_host_root": "/host/bg", "bg_container_root": "/sandbox/bg"}
     for runtime_type in ("daemon", "native"):
         monkeypatch.setattr(internal_runner, "_run_spec", lambda *_: {"runtime_type": runtime_type, "daemon_id": "device"})
         assert await internal_runner.get_run_spec(lookup, None, engine) == {"runtime_type": runtime_type, "daemon_id": "device"}
-    assert provider.get_runner_binding.await_count == 2
+    provider.get_runner_binding.assert_not_awaited()
 
 
 def test_daemon_token_matches_known_hmac():

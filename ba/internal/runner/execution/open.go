@@ -29,6 +29,9 @@ func Open(ctx context.Context, spec serverapi.RunSpec, api *serverapi.Client, ke
 	if spec.RuntimeType == "daemon" {
 		return &desktop{api: api, lookup: serverapi.Lookup{SessionID: spec.SessionID, UserID: spec.UserID}}, nil
 	}
+	if spec.RuntimeType == "sandbox" && spec.SandboxSpec != nil {
+		return &lazySandbox{spec: spec, key: key, workspace: WorkspaceFromContext(ctx)}, nil
+	}
 	if spec.RuntimeType != "sandbox" || spec.SandboxAddress == "" || spec.ContainerID == "" {
 		return nil, errors.New("sandbox execution endpoint is unavailable")
 	}

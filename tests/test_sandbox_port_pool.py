@@ -331,3 +331,35 @@ async def test_reset_releases_block_only_after_success(monkeypatch: pytest.Monke
     await user_preferences.reset_my_computer("u1", engine)
     assert pool.list_user_block("u1") == []
     assert pool.ensure_user_block("u2", unavailable_host_ports=set()) == first
+
+
+def test_cold_run_spec_refreshes_a_reassigned_port_block(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from blade_agent.host import db
+    from blade_agent.host.sandbox.docker import DockerSandboxProvider
+    from blade_agent.host.sandbox.runner_spec import runner_sandbox_spec
+
+    pool = _pool(tmp_path)
+    old = pool.ensure_user_block("u1")
+    provider = DockerSandboxProvider(
+        root=tmp_path / "workspace" / "session" / "workspace",
+        user_id="u1", user_home_host_path=tmp_path / "home",
+        builtin_skills_source_root=tmp_path / "skills",
+        port_bindings=old,
+        port_bindings_resolver=lambda: pool.ensure_user_block("u1", renew=True),
+    )
+    pool.release_user_block("u1")
+    other = pool.ensure_user_block("u2")
+    asset = tmp_path / "asset"
+    asset.write_text("fixture")
+    monkeypatch.setattr(db, "get_host_id", lambda: "test-host")
+    monkeypatch.setattr(provider, "_prepare_wrapper_script", lambda: asset)
+    monkeypatch.setattr(provider, "_prepare_bg_wrapper_script", lambda: asset)
+    monkeypatch.setattr(provider, "_resolve_blade_cli_binary", lambda: asset)
+    monkeypatch.setattr(provider, "_resolve_builtin_cli_asset", lambda _: asset)
+    monkeypatch.setattr(provider, "_get_client", lambda: pytest.fail("cold spec must not call Docker"))
+
+    spec = runner_sandbox_spec(provider)
+    current = pool.list_user_block("u1")
+    assert current and set(current).isdisjoint(other)
+    assert spec["ports"] == [{"host_port": p.host_port, "container_port": p.container_port} for p in current]
+    assert provider._port_bindings != tuple((p.host_port, p.container_port) for p in old)

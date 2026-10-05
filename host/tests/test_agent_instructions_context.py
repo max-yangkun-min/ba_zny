@@ -1352,3 +1352,37 @@ async def test_role_render_failure_keeps_other_scopes_available(
     assert isinstance(workspace_result, Present)
     assert "WORKSPACE SURVIVES" in str(workspace_result.value.content)
     assert isinstance(by_name["agent-instructions-workspace"], Absent)
+
+
+@pytest.mark.parametrize("temporary", [False, True], ids=["user-home", "batch"] )
+def test_shared_sandbox_instructions_use_safe_host_reader(tmp_path: Path, temporary: bool) -> None:
+    from blade_agent.host.instructions.discovery import discover_instruction_files
+    from blade_agent.host.instructions.reader import read_instruction_files
+
+    home = tmp_path / "alice"
+    project = home / "work" / "project"
+    project.mkdir(parents=True)
+    instruction_home = project / ".root" if temporary else home
+    (instruction_home / ".agents").mkdir(parents=True)
+    (instruction_home / ".agents" / "AGENTS.md").write_text("global instructions")
+    (project / "AGENTS.md").write_text("project instructions")
+    provider = SimpleNamespace(_user_home_host_path=None if temporary else home, _is_persistent=not temporary, root=project, CONTAINER_SESSION_DIR="/root/work/project", cold_agents_md=lambda: "image instructions")
+    runtime = SimpleNamespace(sandbox=SimpleNamespace(provider=provider), run_command=lambda *a, **k: pytest.fail("Context started a sandbox"))
+    manager = SimpleNamespace(workspace_display_path=lambda _: "/root/work/project")
+    config, _ = build_instruction_inputs(
+        session_id="alice-session", session_manager=manager,
+        workspace=SimpleNamespace(runtime_home="/root", tool_cwd="/root/work/project"), runtime=runtime,
+    )
+    documents = read_instruction_files(discover_instruction_files(config).candidates).documents
+    assert [(d.scope, d.content) for d in documents] == [("home", "global instructions"), ("workspace", "project instructions")]
+    assert config.workspace_root == project
+    assert config.workspace_visible_root == "/root/work/project"
+
+    # A link to another user's instructions stays outside the authorized root.
+    other = tmp_path / "bob"
+    other.mkdir()
+    (other / "AGENTS.md").write_text("private instructions")
+    (project / "AGENTS.md").unlink()
+    (project / "AGENTS.md").symlink_to(other / "AGENTS.md")
+    documents = read_instruction_files(discover_instruction_files(config).candidates).documents
+    assert [d.content for d in documents] == ["global instructions"]

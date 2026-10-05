@@ -585,18 +585,15 @@ async def get_run_spec(
             await engine._pre_chat_resource_sync(lookup.session_id)
     spec = await asyncio.to_thread(_run_spec, engine, lookup)
     if spec["runtime_type"] == "sandbox":
-        # Resolve/wake the actual user container on every start and handoff.
-        # Neither endpoint nor container identity comes from the run payload.
+        # Only cold, server-owned paths/configuration: Go prepares Docker on first command.
         runtime = await asyncio.to_thread(engine._execution_runtime.runtime_for_session, lookup.session_id)
-        binding = await runtime.sandbox.provider.get_runner_binding()
-        def background_paths() -> tuple[str, str]:
+        from blade_agent.host.sandbox.runner_spec import runner_sandbox_spec
+        def cold_paths() -> dict[str, Any]:
             provider = runtime.sandbox.provider
-            return str(provider.background_host_root()), provider._background_container_root()
-        bg_host_root, bg_container_root = await asyncio.to_thread(background_paths)
-        spec.update(
-            sandbox_address=binding.sandbox_address, container_id=binding.container_id,
-            bg_host_root=bg_host_root, bg_container_root=bg_container_root,
-        )
+            return {"sandbox_spec": runner_sandbox_spec(provider),
+                    "bg_host_root": str(provider.background_host_root()),
+                    "bg_container_root": provider._background_container_root()}
+        spec.update(await asyncio.to_thread(cold_paths))
     return spec
 
 
@@ -641,14 +638,6 @@ async def get_execution_binding(
         return deps.get_session_runtime_index().get(lookup.session_id)
     binding = await asyncio.to_thread(read)
     kind = binding.runtime_type if binding else "sandbox"
-    if kind == "sandbox":
-        from blade_agent.host.sandbox._daemon_client import SandboxDaemonError
-        try:
-            runtime = await asyncio.to_thread(engine._execution_runtime.runtime_for_session, lookup.session_id)
-            current = await runtime.sandbox.provider.read_runner_binding(admitted=True)
-        except (OSError, TimeoutError, SandboxDaemonError) as error:
-            raise HTTPException(503, "沙盒执行环境暂不可用") from error
-        return {"runtime_type": kind, "sandbox_address": current.sandbox_address, "container_id": current.container_id}
     return {"runtime_type": kind, "daemon_id": binding.daemon_id if binding else None}
 
 

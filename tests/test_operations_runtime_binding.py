@@ -92,13 +92,18 @@ async def test_independent_engine_builds_same_temporary_run_spec_and_binding(tmp
     monkeypatch.setattr(deps, "_api_key_store", SimpleNamespace(first_active_v3_plaintext=lambda _: "test-token"))
     container = _container(selected)
     _attach(monkeypatch, [selected, original], container)
-    monkeypatch.setattr(selected, "get_runner_binding", selected.read_runner_binding)
+    get_binding = AsyncMock(side_effect=AssertionError("cold run-spec prepared a sandbox"))
+    monkeypatch.setattr(selected, "get_runner_binding", get_binding)
     lookup = internal_runner.RunLookup(session_id=session_id, user_id="alice", input=internal_runner.ChatInput(
         message="分析", headless=True, output_schema={"type": "object"},
     ))
     spec = await internal_runner.get_run_spec(lookup, None, worker)
     assert spec["cwd"] == selected.CONTAINER_SESSION_DIR
-    assert spec["container_id"] == container.id
+    assert spec["container_id"] is None
+    assert spec["sandbox_spec"]["persistent"] is False
+    assert spec["sandbox_spec"]["name"] == container.name
+    assert {m["target"]: m["source"] for m in spec["sandbox_spec"]["mounts"]}["/root"] == str(original.root / ".root")
+    get_binding.assert_not_awaited()
     assert spec["submit_result_validator"]["params"]["output_dir"] == str(original.root)
     # A third worker has neither an override nor a cached container.
     cold = _make_engine(tmp_path)

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/blade-hq/blade-agent/ba/internal/host/sandbox"
 	"io"
 	"net/http"
 	"strings"
@@ -81,6 +82,7 @@ func (c *Client) GetExecutionBinding(ctx context.Context, lookup Lookup) (Execut
 }
 
 type RunSpec struct {
+	SandboxSpec            *sandbox.Spec     `json:"sandbox_spec,omitempty"`
 	EnforceNoSpacePaths    *bool             `json:"enforce_no_space_paths,omitempty"`
 	FileCheckpointsEnabled bool              `json:"file_checkpoints_enabled"`
 	ClientRequestID        string            `json:"client_request_id"`
@@ -307,6 +309,7 @@ func (c *Client) GetRunSpec(ctx context.Context, lookup Lookup) (RunSpec, error)
 			delete(frozen, "bg_container_root")
 			delete(frozen, "registry_token")
 			delete(frozen, "runtime_env")
+			delete(frozen, "sandbox_spec")
 			delete(frozen, "sandbox_address")
 			delete(frozen, "container_id")
 			spec.Raw, err = json.Marshal(frozen)

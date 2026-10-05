@@ -51,3 +51,13 @@ func (r Resolver) DeleteFileOrEmptyDirectory(ctx context.Context, userID, sessio
 	}
 	return secureDeleteEmpty(target.root, target.path, target.pin)
 }
+
+// StatStrict uses the same pinned, descriptor-relative target as file reads.
+func (r Resolver) StatStrict(ctx context.Context, userID, sessionID, rawPath string) (os.FileInfo, error) {
+	target, err := r.resolveTarget(ctx, userID, sessionID, rawPath)
+	if err != nil {
+		return nil, err
+	}
+	defer target.pin.Close()
+	return statResolvedEntry(target.root, target.path, target.pin)
+}

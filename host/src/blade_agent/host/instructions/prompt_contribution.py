@@ -108,7 +108,43 @@ def build_instruction_inputs(
         else None
     )
     host_fs = LocalInstructionFileSystem()
-    if PureWindowsPath(workspace_root_text).drive or not callable(
+    provider = getattr(getattr(runtime, "sandbox", None), "provider", None)
+    shared_home = getattr(provider, "_user_home_host_path", None)
+    cold_sandbox = callable(getattr(provider, "cold_agents_md", None))
+    if cold_sandbox:
+        if shared_home is None and not getattr(provider, "_is_persistent", True):
+            shared_home = provider.root / ".root"
+        shared_roots = [(runtime_home, Path(shared_home))] if shared_home is not None else []
+        if getattr(provider, "_user_home_host_path", None) is None and getattr(provider, "CONTAINER_SESSION_DIR", ""):
+            shared_roots.insert(0, (str(Path(provider.CONTAINER_SESSION_DIR).parent), provider.root.parent))
+        # Only the server-owned shared HOME maps to host files. Container-only
+        # directories never turn into arbitrary host paths or start a sandbox.
+        def shared_path(value: str) -> Path | None:
+            expanded = _expand_runtime_home(value, runtime_home)
+            for visible, source in shared_roots:
+                try:
+                    relative = Path(expanded).relative_to(visible)
+                except ValueError:
+                    continue
+                if ".." in relative.parts:
+                    return None
+                return source / relative
+            return None
+
+        config = InstructionDiscoveryConfig(
+            host_file_system=host_fs,
+            home_file_system=host_fs,
+            workspace_file_system=host_fs,
+            home_root=Path(shared_home) if shared_home is not None else None,
+            solution_root=solution_root,
+            role_root=role_root,
+            workspace_root=shared_path(workspace_root_text),
+            workspace_cwd=shared_path(workspace_cwd_text),
+            home_visible_root=runtime_home,
+            solution_visible_root=solution_visible_root,
+            workspace_visible_root=_expand_runtime_home(workspace_root_text, runtime_home),
+        )
+    elif PureWindowsPath(workspace_root_text).drive or not callable(
         getattr(runtime, "run_command", None)
     ):
         # Known limitation: the runtime batch currently uses POSIX pathlib/open
@@ -244,19 +280,13 @@ async def _load_instructions(context: AssembleContext) -> _LoadedInstructions:
             discovery_errors = (*runtime_errors, *host_discovered.errors)
             read_result = _merge_read_results(runtime_read, host_read)
         else:
-            try:
+            def read_shared_files():
                 discovered = discover_instruction_files(config)
-            except Exception:
-                return _LoadedInstructions(
-                    shared_error="agent-instructions-discovery-failed"
-                )
-            discovery_errors = discovered.errors
+                return read_instruction_files(discovered.candidates), discovered.errors
             try:
-                read_result = read_instruction_files(discovered.candidates)
+                read_result, discovery_errors = await asyncio.to_thread(read_shared_files)
             except Exception:
-                return _LoadedInstructions(
-                    shared_error="agent-instructions-read-failed"
-                )
+                return _LoadedInstructions(shared_error="agent-instructions-read-failed")
 
     read_result = _without_empty_documents(
         _render_templates_once(_without_empty_documents(read_result))
