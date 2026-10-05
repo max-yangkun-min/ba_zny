@@ -44,6 +44,7 @@ type Model interface {
 }
 
 type ToolResult struct {
+	Evidence           []sessionmcp.Evidence
 	PluginPresentation *sessionmcp.Presentation
 	Output             string
 	IsError            bool

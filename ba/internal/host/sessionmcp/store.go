@@ -263,7 +263,7 @@ func (s *Store) pluginSources(ctx context.Context, id Identity, plugin string) (
 		if transport == "hosted" {
 			sourceStatus = "暂时不可用"
 		}
-		admitted := Admission{ID: "plugin:" + plugin + "/" + server, Plugin: plugin, Server: server, Description: redactText(pkg.Description, config.Sensitive), Status: sourceStatus, Digest: digest, Revision: strconv.FormatInt(config.GlobalRevision, 10), CredentialRevision: strconv.FormatInt(config.PersonalRevision, 10), Transport: transport, URL: definition.URL, Headers: definition.Headers, Credentials: config.Credentials, Environment: config.Env, Definition: &definition, PackageRoot: root.String, Sensitive: sensitive, Mentions: pkg.Mentions, Context: pkg.Context, DisplayName: pkg.DisplayName, Icon: pkg.Icon}
+		admitted := Admission{ID: "plugin:" + plugin + "/" + server, Plugin: plugin, Server: server, Description: redactText(pkg.Description, config.Sensitive), Status: sourceStatus, Digest: digest, Revision: strconv.FormatInt(config.GlobalRevision, 10), CredentialRevision: strconv.FormatInt(config.PersonalRevision, 10), Transport: transport, URL: definition.URL, Headers: definition.Headers, Credentials: config.Credentials, Environment: config.Env, Definition: &definition, PackageRoot: root.String, Sensitive: sensitive, Mentions: pkg.Mentions, Context: pkg.Context, Evidence: pkg.Evidence, DisplayName: pkg.DisplayName, Icon: pkg.Icon}
 		if transport == "hosted" && s.Hosted != nil {
 			admitted = s.Hosted(ctx, org, admitted)
 			if status != "可用" {

@@ -226,3 +226,5 @@ export type { TopicAssetRef } from "./schemas/topic-assets"
 
 export { normalizePluginRefs } from "./schemas/plugin-refs"
 export type { PluginRef } from "./schemas/plugin-refs"
+
+export type { ToolEvidence } from "./schemas/projection"

@@ -55,7 +55,7 @@ type mcpPresentationTool struct{}
 func (*mcpPresentationTool) Close() error { return nil }
 func (*mcpPresentationTool) Call(_ context.Context, _ string, _ string, _ string, args map[string]any) ToolResult {
 	source, _ := args["source"].(string)
-	return ToolResult{PluginPresentation: &sessionmcp.Presentation{ServerID: source, ToolName: "show", DisplayName: map[string]string{"alpha": "Alpha report", "beta": "Beta report"}[source]}, Output: "business result", Metadata: map[string]any{"mcp_identity": map[string]any{"server_id": "forged", "bearer_token": "synthetic-secret"}}}
+	return ToolResult{Evidence: []sessionmcp.Evidence{{ID: "same", Title: source, Text: "saved paragraph", Plugin: "library", Digest: "old"}}, PluginPresentation: &sessionmcp.Presentation{ServerID: source, ToolName: "show", DisplayName: map[string]string{"alpha": "Alpha report", "beta": "Beta report"}[source]}, Output: "business result", Metadata: map[string]any{"mcp_identity": map[string]any{"server_id": "forged", "bearer_token": "synthetic-secret"}}}
 }
 
 func TestPluginRootAndChildPersistAuthorizedPresentation(t *testing.T) {
@@ -76,6 +76,7 @@ func TestPluginRootAndChildPersistAuthorizedPresentation(t *testing.T) {
 		t.Fatal(err)
 	}
 	found := map[string]int{}
+	labels := map[int64]bool{}
 	for _, record := range records {
 		if record.Kind != "message" {
 			continue
@@ -91,6 +92,14 @@ func TestPluginRootAndChildPersistAuthorizedPresentation(t *testing.T) {
 			}
 		}
 		if identity, ok := message["_mcp_identity"].(map[string]any); ok {
+			var evidence []savedEvidence
+			_ = json.Unmarshal(record.Message, &struct {
+				Evidence *[]savedEvidence `json:"_evidence"`
+			}{Evidence: &evidence})
+			if len(evidence) != 1 || labels[evidence[0].N] || evidence[0].ToolCallID != message["tool_call_id"] {
+				t.Fatalf("root/child evidence lost: %#v", evidence)
+			}
+			labels[evidence[0].N] = true
 			server, _ := identity["server_id"].(string)
 			if identity["display_name"] != map[string]string{"alpha": "Alpha report", "beta": "Beta report"}[server] {
 				t.Fatalf("catalog label lost: %v", identity)

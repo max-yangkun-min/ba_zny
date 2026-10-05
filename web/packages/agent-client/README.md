@@ -721,3 +721,5 @@ chat.renderers = {
 `PluginRef` 保存 `{ provider: "plugin", plugin, server, id, label }`，`normalizePluginRefs(value)` 按插件、服务和条目 id 去重。label 只用于展示，条目权限和全文由服务端按当前账号重新读取。
 
 `session.send(text, { refs })` 选择本轮条目；不传 refs 继承上一轮选择，`refs: []` 清除，新的数组替换。AskUser 和暂停续跑沿用本轮冻结内容，下一条新消息才重新读取。流式消息和历史消息都保留 `message.refs`。
+
+`ToolEvidence` 是工具调用的原文快照类型。`ToolCallInfo.evidence` 保存引用编号、原文、插件包摘要及具体调用身份；历史查看直接使用该字段，插件停用或卸载后仍可核查当时内容。

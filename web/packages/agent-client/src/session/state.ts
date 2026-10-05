@@ -396,6 +396,7 @@ function projectionToMessage(turn: TurnProjection): ChatMessage | null {
           display_name: toolCall.display_name,
           arguments: toolCall.arguments,
           result: toolCall.result ?? undefined,
+        ...(toolCall.evidence ? { evidence: toolCall.evidence } : {}),
           pending_question_ref: toolCall.pending_question_ref ?? undefined,
           status:
             toolCall.status === "pending" ||

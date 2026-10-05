@@ -9,6 +9,7 @@ import { buildContextTurn } from "./context"
 import { isRecord } from "../type-guards"
 import { isToolUiCard, resolveToolUiCardContent } from "../tool-ui-card"
 import {
+  attachToolEvidence,
   applyAskUserPauseToTurn,
   applyChildPauseToParent,
   buildCompactionTurn,
@@ -134,6 +135,7 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
             ? "error"
             : inferToolStatus(String(message.content ?? ""))
           toolCall.result = message.content ?? ""
+          attachToolEvidence(toolCall, message._evidence)
           const duration = numberOrNull(message._duration_ms)
           if (duration !== null) toolCall.duration_ms = duration
           if (typeof message._started_at === "string") {

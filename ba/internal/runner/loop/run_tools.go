@@ -168,6 +168,7 @@ func (r *runState) runToolBatch(answer llm.Message, argumentFailures map[string]
 		if origin, ok := result.Metadata["skill_origin"].(map[string]any); ok {
 			message["_skill_origin"] = origin
 		}
+		attachEvidence(r.workCtx, message, result, "root", r.branchTip)
 		applyWorkspaceMetadata(message, result.Metadata)
 		presentation := normalizeToolPresentation(message)
 		presentation = append(presentation, trustedPluginPresentation(message, result.PluginPresentation)...)

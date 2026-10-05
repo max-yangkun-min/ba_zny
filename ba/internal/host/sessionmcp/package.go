@@ -43,6 +43,7 @@ type Package struct {
 	Name, Description string
 	DisplayName, Icon string
 	Mentions, Context *EntityTool
+	Evidence          []EntityTool
 	Servers           map[string]ServerDefinition
 	Errors            map[string]string
 }
@@ -110,6 +111,10 @@ func LoadPackage(path, expected string) (*Package, error) {
 	out.Icon, _ = blade["icon"].(string)
 	out.Mentions = entityTool(blade["mentions"])
 	out.Context = entityTool(blade["context"])
+	if presentation, ok := blade["result_presentation"].(map[string]any); ok {
+		raw, _ := json.Marshal(presentation["evidence"])
+		_ = json.Unmarshal(raw, &out.Evidence)
+	}
 	if len(out.Description) > 4000 {
 		return nil, errors.New("插件简介超过上限")
 	}

@@ -2,6 +2,7 @@ import type {
   ContentBlock,
   PendingQuestionRef,
   ToolCallProjection,
+  ToolEvidence,
   TurnProjection,
 } from "../../schemas/projection"
 import type { TurnState } from "./state"
@@ -792,4 +793,10 @@ export function normalizeChildPause(
   }
 
   return { pauseToolData, childLoopName, childToolCallId, description }
+}
+
+/** Copy only the trusted protocol field, never evidence embedded in output. */
+export function attachToolEvidence(call: ToolCallProjection | undefined, evidence: unknown): void {
+  if (!call) return
+  call.evidence = call.status === "done" && Array.isArray(evidence) ? evidence as ToolEvidence[] : undefined
 }

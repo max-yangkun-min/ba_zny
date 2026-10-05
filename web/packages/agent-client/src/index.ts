@@ -113,3 +113,5 @@ export type { ChatGroup, ChatGroupRole, ChatGroupMember, ChatGroupTask, CreateCh
 
 export { normalizePluginRefs } from "./schemas/plugin-refs"
 export type { PluginRef } from "./schemas/plugin-refs"
+
+export type { ToolEvidence } from "./schemas/projection"

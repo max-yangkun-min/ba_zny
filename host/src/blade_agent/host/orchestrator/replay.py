@@ -198,6 +198,13 @@ async def run_replay_slice(
         )
 
         tool_results_by_id = _tool_results_by_call_id(replay_slice.following_entries)
+        tool_evidence_by_id = {
+            str(message.get("tool_call_id")): message["_evidence"]
+            for entry in replay_slice.following_entries
+            if isinstance(message := entry.get("message"), dict)
+            and message.get("role") == "tool" and not message.get("_error")
+            and isinstance(message.get("_evidence"), list)
+        }
         current_mode = str(replay_state.get("mode") or "executing")
         for entry in replay_slice.following_entries:
             kind = str(entry.get("kind") or "message")
@@ -235,6 +242,7 @@ async def run_replay_slice(
                         session_id=session_id,
                         message=message,
                         tool_results_by_id=tool_results_by_id,
+                        tool_evidence_by_id=tool_evidence_by_id,
                         mode=current_mode,
                         event_handler=event_handler,
                         workspace_context=workspace_context,
@@ -493,6 +501,7 @@ async def _execute_recorded_tools(
     session_id: str,
     message: dict[str, Any],
     tool_results_by_id: dict[str, Any],
+    tool_evidence_by_id: dict[str, Any] | None = None,
     mode: str,
     event_handler: EventHandler | None,
     workspace_context: WorkspaceRuntimeContext | None = None,
@@ -572,6 +581,7 @@ async def _execute_recorded_tools(
             loop_name="root",
             tool_call_id=tool_call_id,
             content=recorded_result,
+            **({"evidence": tool_evidence_by_id[tool_call_id]} if tool_evidence_by_id and tool_call_id in tool_evidence_by_id else {}),
             turn_id=turn_id, replayed=True,
         )
 
@@ -580,11 +590,33 @@ def _visible_source_entries(
     session_manager: SessionManager,
     source_session_id: str,
 ) -> list[dict[str, Any]]:
-    return [
-        dict(entry)
-        for entry in session_manager.history_store(source_session_id).entries()
-        if str(entry.get("loop_name") or "root") == "root"
-    ]
+    entries = session_manager.history_store(source_session_id).entries()
+    # Replay folds children into their recorded parent result. Keep the saved
+    # sources with that result without executing or reloading the old plugin.
+    child_evidence: dict[str, list[dict[str, Any]]] = {}
+    for entry in entries:
+        message = entry.get("message")
+        if not isinstance(message, dict) or message.get("role") != "tool" or message.get("_error"):
+            continue
+        parent = message.get("_parent_fork_tool_call_id")
+        evidence = message.get("_evidence")
+        if parent and isinstance(evidence, list):
+            child_evidence.setdefault(str(parent), []).extend(
+                {**item, "parent_tool_call_id": str(parent)}
+                for item in evidence if isinstance(item, dict)
+            )
+    visible = []
+    for entry in entries:
+        if str(entry.get("loop_name") or "root") != "root":
+            continue
+        copied = dict(entry)
+        message = entry.get("message")
+        if isinstance(message, dict) and message.get("role") == "tool":
+            forwarded = child_evidence.get(str(message.get("tool_call_id")))
+            if forwarded and not message.get("_error"):
+                copied["message"] = {**message, "_evidence": [*message.get("_evidence", []), *forwarded]}
+        visible.append(copied)
+    return visible
 
 
 def _first_source_user_entry(

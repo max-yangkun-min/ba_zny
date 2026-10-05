@@ -124,13 +124,16 @@ type CitationRefProps = ComponentPropsWithRef<"span"> & {
  * 在渲染这一刻被清空）就静默退化回纯文本 `[n]`，不展示假的可点样式。 */
 function CitationRefBlock({ "data-n": dataN, citations }: CitationRefProps) {
   const overlayRoot = useOverlayRoot()
+  const [snapshotOpen, setSnapshotOpen] = useState(false)
   const n = Number(dataN)
   const entry = Number.isFinite(n) ? citations?.[n] : undefined
 
   if (!entry) return <>[{dataN}]</>
 
   const handleClick = () => {
-    if (entry.previewUrl) {
+    if (entry.snapshot) {
+      setSnapshotOpen(true)
+    } else if (entry.previewUrl) {
       window.open(entry.previewUrl, "_blank", "noopener,noreferrer")
     }
   }
@@ -145,7 +148,7 @@ function CitationRefBlock({ "data-n": dataN, citations }: CitationRefProps) {
             className={cn(
               "not-prose mx-0.5 inline-flex h-4 min-w-4 shrink-0 translate-y-[-2px] items-center justify-center rounded px-1 align-super text-[10px] leading-none font-medium",
               "bg-[hsl(var(--muted))]/60 text-[hsl(var(--muted-foreground))] transition-colors",
-              entry.previewUrl
+              entry.snapshot || entry.previewUrl
                 ? "cursor-pointer hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
                 : "cursor-default",
             )}
@@ -170,13 +173,24 @@ function CitationRefBlock({ "data-n": dataN, citations }: CitationRefProps) {
             {entry.text ? (
               <div className="line-clamp-4 text-[hsl(var(--muted-foreground))]">{entry.text}</div>
             ) : null}
-            {entry.previewUrl ? (
+            {entry.snapshot || entry.previewUrl ? (
               <div className="text-[10px] text-[hsl(var(--muted-foreground))]/70">点击查看原文</div>
             ) : null}
             <TooltipPrimitive.Arrow className="fill-[hsl(var(--popover))]" />
           </TooltipPrimitive.Content>
         </TooltipPrimitive.Portal>
       </TooltipPrimitive.Root>
+      {entry.snapshot ? (
+        <Dialog open={snapshotOpen} onOpenChange={setSnapshotOpen}>
+          <DialogContent aria-describedby={undefined} className="max-h-[80vh] overflow-y-auto">
+            <DialogTitle>{entry.title}</DialogTitle>
+            <p className="text-xs text-[hsl(var(--muted-foreground))]">回答时保存的原文</p>
+            <div className="whitespace-pre-wrap break-words text-sm">{entry.text.slice(0, 20000)}</div>
+            {entry.text.length > 20000 ? <p className="text-xs text-[hsl(var(--muted-foreground))]">原文较长，此处显示前 20000 字符；完整内容已保存在对话中。</p> : null}
+            {entry.previewUrl ? <ExternalAnchor href={entry.previewUrl}>打开来源页面</ExternalAnchor> : null}
+          </DialogContent>
+        </Dialog>
+      ) : null}
     </TooltipPrimitive.Provider>
   )
 }

@@ -9,3 +9,9 @@ Python ASGI 服务在启动前 `from blade_plugin_auth import PluginAuth`，用 
 个人令牌缓存按 user + credential_revision 分开。登录失败返回 `isError:true`，并用 `_meta["cn.com.bladeai.agent/auth"]={"status":"login_required"}`，普通业务失败和超时不标过期。插件日志避免写密钥；Host 不收集原始 stdout/stderr，管理界面展示稳定业务原因。
 
 一个插件的一组 server 共享同 uid/data。更新时全部旧进程退出才启动新进程，数据保留。插件自己保证 user 数据域隔离，不用会话 MCP session 当用户身份。
+
+# 检索原文与回答引用
+
+在 `extensions["cn.com.bladeai.agent"].result_presentation.evidence` 声明 `[{"server":"library","tool":"search"}]`。对应工具成功返回的 `_meta["cn.com.bladeai.agent/evidence"]` 为 `[{"id":"paragraph-id","title":"差旅制度","text":"住宿上限600元","url":"https://example.test/policy"}]`；url 可省略。text 放完整原文段落，不用知识库旧格式，也不自行指定引用编号。
+
+Blade 只接受包声明的工具证据，清除已知凭据，绑定包摘要和调用身份，再分配 `[n]` 编号；插件把同一 id 返回多次也按不同条目保存。模型引用平台分配的编号。证据与工具结果一起写入 JSONL，查看历史直接打开原文快照，更新或卸载包不改变已经保存的内容。每次最多 20 条、单条原文 64 KiB、证据 JSON 总计 256 KiB，过限证据不接受，普通工具结果仍可用；作者应返回最相关的原文段落。详见 [证据快照设计](evidence.md)。

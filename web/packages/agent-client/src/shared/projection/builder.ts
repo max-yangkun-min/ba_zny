@@ -2,6 +2,7 @@ import { normalizePluginRefs } from "../../schemas/plugin-refs"
 import { normalizeTopicAssetRefs } from "../../schemas/topic-assets"
 import type { MemoryRef, RunTiming, TurnProjection } from "../../schemas/projection"
 import {
+  attachToolEvidence,
   applyAskUserPauseToTurn,
   applyChildPauseToParent,
   applyChildResultToParent,
@@ -903,6 +904,7 @@ export class ClientProjectionBuilder {
     const sl = sourceLoopFor(state.loopId, this.loopDescriptions)
     const startedAt = typeof payload.started_at === "string" && payload.started_at ? payload.started_at : null
     applyToolResult(state, toolCallId, content, status, durationMs, ranInParallel, sl, startedAt)
+    attachToolEvidence(state.toolCalls.find((call) => call.id === toolCallId), payload.evidence)
     const pendingChild = [...this.pendingChildPauses.values()].find(
       (pause) => pause.parentLoopName === loopId && pause.parentToolCallId === toolCallId,
     )

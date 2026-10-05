@@ -611,6 +611,7 @@ func (b *ProjectionBuilder) handleToolResultDone(loopID string, state *TurnState
 		startedAt = &value
 	}
 	ApplyToolResult(state, toolCallID, result, status, duration, parallel, startedAt)
+	applyToolEvidence(state.ToolCalls, toolCallID, event.Payload["evidence"], status)
 	if b.shouldFinalizeAfterToolResults(state) {
 		return b.finalize(loopID, StatusCompleted, event.Timestamp)
 	}
@@ -1771,6 +1772,7 @@ func (b *ProjectionBuilder) buildTurnsFromEntries(entries []map[string]any, deta
 					sourceLoop = SourceLoopFor(loopID, b.LoopDescriptions)
 				}
 				AttachToolResultToProjectionWithSource(&projections[index], toolID, result, duration, parallel, pycompat.Truthy(message["_error"]), sourceLoop, startedAt)
+				applyToolEvidence(projections[index].ToolCalls, toolID, message["_evidence"], ToolDone)
 			}
 			for _, event := range EventsFromRecord(entry) {
 				if event.Type == "workspace:changed" {
@@ -2947,4 +2949,16 @@ func eventHasExplicitZone(event Event) bool {
 		return *event.TimestampHasZone
 	}
 	return hasExplicitZone(event.Timestamp)
+}
+
+// Evidence comes only from durable runner fields or the trusted replay event.
+func applyToolEvidence(calls []ToolCallProjection, id string, evidence any, status ToolCallStatus) {
+	for i := range calls {
+		if calls[i].ID == id {
+			if status == ToolDone && calls[i].Status == ToolDone {
+				calls[i].Evidence = evidence
+			}
+			return
+		}
+	}
 }

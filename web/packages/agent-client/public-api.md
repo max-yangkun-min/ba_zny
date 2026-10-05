@@ -3,7 +3,7 @@
 > 本文件由 `scripts/public-api-report.mjs` 生成，请勿手改。
 > 公共面变更时重新生成本报告，并同步更新 README 对应章节——CI 会校验两者。
 
-共 102 个公开声明。
+共 103 个公开声明。
 
 ## `AccountComputer` (interface)
 
@@ -1069,11 +1069,30 @@ export type TokenStorageMode = "local" | "memory"
 arguments: string
 display_name: string | null | undefined
 duration_ms: number | null | undefined
+evidence: ToolEvidence[] | undefined
 id: string
 name: string
 pending_question_ref: PendingQuestionRef | null | undefined
 result: unknown
 status: "done" | "error" | "cancelled" | "awaiting_answer" | "pending" | undefined
+```
+
+## `ToolEvidence` (interface)
+
+```ts
+branch: string
+digest: string
+id: string
+loop: string
+n: number
+parent_tool_call_id: string | undefined
+plugin: string
+server: string
+source: string
+text: string
+title: string
+tool_call_id: string
+url: string | undefined
 ```
 
 ## `TopicAssetRef` (interface)

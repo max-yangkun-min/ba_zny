@@ -228,6 +228,7 @@ func (r *runState) admit() error {
 			r.snapshotFiles(r.spec.BranchTip)
 		}
 	}
+	r.ctx = withEvidenceCounter(r.ctx, r.history.Entries)
 	identity := llm.CallIdentity{SessionID: r.lookup.SessionID, UserID: r.lookup.UserID,
 		RunID: r.claim.Request.RunID, LoopName: "root", CallRole: "main", Source: "ui"}
 	if r.spec.Headless {

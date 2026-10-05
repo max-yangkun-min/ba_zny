@@ -39,7 +39,25 @@ export interface RunTiming {
   status: "completed" | "failed" | "cancelled" | "paused" | "incomplete"
 }
 
+export interface ToolEvidence {
+  n: number
+  id: string
+  title: string
+  text: string
+  url?: string
+  plugin: string
+  server: string
+  source: string
+  digest: string
+  tool_call_id: string
+  parent_tool_call_id?: string
+  loop: string
+  branch: string
+}
+
 export interface ToolCallProjection {
+  evidence?: ToolEvidence[]
+
   id: string
   tool_name: string
   display_name: string

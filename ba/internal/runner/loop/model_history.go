@@ -191,6 +191,7 @@ func entriesToMessages(entries []sessions.Entry, includeNonRoot bool, deprecated
 		var message map[string]any
 		if json.Unmarshal(entry.Message, &message) == nil && message != nil {
 			delete(message, "_display_content")
+			delete(message, "_evidence")
 			delete(message, "topic_asset_refs")
 			delete(message, "refs")
 			if runtime, ok := message["_runtime_content"]; ok {

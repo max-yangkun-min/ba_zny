@@ -350,6 +350,7 @@ func (e *Engine) continueChild(ctx context.Context, handle *runner.RunHandle, to
 			}
 			message := map[string]any{"role": "tool", "tool_call_id": call.ID, "name": name, "content": content,
 				"_error": result.IsError, "_parent_fork_tool_call_id": callID}
+			attachEvidence(ctx, message, result, loopName, branchTip)
 			applyWorkspaceMetadata(message, result.Metadata)
 			presentation := normalizeToolPresentation(message)
 			presentation = append(presentation, trustedPluginPresentation(message, result.PluginPresentation)...)

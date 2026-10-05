@@ -178,6 +178,7 @@ type RunTiming struct {
 }
 
 type ToolCallProjection struct {
+	Evidence      any            `json:"evidence,omitempty"`
 	ID            string         `json:"id"`
 	ToolName      string         `json:"tool_name"`
 	DisplayName   string         `json:"display_name"`

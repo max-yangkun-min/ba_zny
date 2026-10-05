@@ -1,3 +1,4 @@
+import type { ToolEvidence } from "./projection"
 export interface ContentDelta {
   content: string
   loop_name?: string
@@ -24,6 +25,7 @@ export interface ToolCallArgumentsDelta {
 }
 
 export interface ToolResultDone {
+  evidence?: ToolEvidence[]
   tool_call_id: string
   loop_name?: string
   function: {

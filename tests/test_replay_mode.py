@@ -690,6 +690,14 @@ async def test_run_replay_slice_emits_replayed_marker_events(tmp_path: Path) -> 
             },
         }
     )
+    saved = [{"n": 1, "id": "same", "tool_call_id": "child_call", "text": "old paragraph", "digest": "old"}]
+    source_history.append({"kind": "message", "loop_name": "agent:child", "message": {
+        "role": "tool", "tool_call_id": "child_call", "content": "child result",
+        "_parent_fork_tool_call_id": "call_1", "_evidence": saved,
+    }})
+    source_history.append({"kind": "message", "loop_name": "root", "message": {
+        "role": "tool", "tool_call_id": "call_1", "content": "recorded result",
+    }})
     source_history.append(
         {
             "kind": "tool_ui",
@@ -741,6 +749,12 @@ async def test_run_replay_slice_emits_replayed_marker_events(tmp_path: Path) -> 
         event_handler=handler,
     )
 
+    expected_evidence = [{**saved[0], "parent_tool_call_id": "call_1"}]
+    result_event = next(event for event in handler.events if event.type == "tool:result:done")
+    assert result_event.payload["evidence"] == expected_evidence
+    copied_result = next(entry["message"] for entry in manager.history_store("replay").entries()
+                         if entry.get("message", {}).get("role") == "tool")
+    assert copied_result["_evidence"] == expected_evidence
     event_types = [event.type for event in handler.events]
     assert "loop:tool_ui" in event_types
     assert "loop:tool_bridge" in event_types

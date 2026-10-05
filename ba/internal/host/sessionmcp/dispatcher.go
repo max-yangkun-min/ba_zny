@@ -53,6 +53,7 @@ type Admission struct {
 	Definition         *ServerDefinition
 	PackageRoot        string
 	Mentions, Context  *EntityTool
+	Evidence           []EntityTool
 	DisplayName, Icon  string
 	Sensitive          []string
 }
@@ -393,8 +394,15 @@ func (d *Dispatcher) dispatch(ctx context.Context, identity Identity, admitted A
 			}
 		}
 	}
+	evidence := trustedEvidence(ctx, result, admitted, name)
 	redactResult(result, admitted.Sensitive)
 	trustedFileResult(result, fileMetadata)
+	if len(evidence) > 0 {
+		if result.Meta == nil {
+			result.Meta = mcp.Meta{}
+		}
+		result.Meta[Namespace+"evidence"] = evidence
+	}
 	return result, nil
 }
 

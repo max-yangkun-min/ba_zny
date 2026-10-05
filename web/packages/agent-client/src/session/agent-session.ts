@@ -2101,6 +2101,7 @@ export class AgentSession {
         display_name: toolCall.display_name,
         arguments: toolCall.arguments,
         result: toolCall.result ?? undefined,
+        ...(toolCall.evidence ? { evidence: toolCall.evidence } : {}),
         status:
           toolCall.status === "pending" ||
           toolCall.status === "awaiting_answer" ||

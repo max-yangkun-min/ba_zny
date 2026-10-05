@@ -24,6 +24,7 @@ type Presentation struct {
 	UI          map[string]any `json:"ui,omitempty"`
 }
 type Result struct {
+	Evidence     []Evidence     `json:"evidence,omitempty"`
 	Presentation *Presentation  `json:"presentation,omitempty"`
 	Output       string         `json:"output"`
 	IsError      bool           `json:"is_error"`
@@ -121,6 +122,9 @@ func NormalizeResult(result *mcp.CallToolResult) Result {
 		blocks = append(blocks, map[string]any{"type": "text", "text": fmt.Sprintf("\n[MCP 内容类型暂不支持：%s]", strings.Join(names, ", "))})
 	}
 	out := Result{IsError: result.IsError || len(unsupported) > 0}
+	if !out.IsError {
+		out.Evidence, _ = result.Meta[Namespace+"evidence"].([]Evidence)
+	}
 	out.Metadata, _ = result.Meta[Namespace+"file_result"].(map[string]any)
 	media := false
 	for _, block := range blocks {

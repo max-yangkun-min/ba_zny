@@ -1,4 +1,4 @@
-import type { ContentBlock, PendingQuestionRef, ToolBridgeContent } from "./projection"
+import type { ToolEvidence, ContentBlock, PendingQuestionRef, ToolBridgeContent } from "./projection"
 import type { ContextProjectionData } from "./context"
 
 export interface TextContentPart {
@@ -26,6 +26,7 @@ export type MessageContentPart = TextContentPart | ImageUrlContentPart | FileCon
 export type MessageContent = string | MessageContentPart[]
 
 export interface ToolCallInfo {
+  evidence?: ToolEvidence[]
   id: string
   name: string
   display_name?: string | null
