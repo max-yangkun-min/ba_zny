@@ -12,7 +12,8 @@ from blade_agent.server import runner_adapter
 @pytest.mark.asyncio
 @pytest.mark.parametrize("state", [
     {"run_id": "running", "status": "running", "busy": True},
-    {"run_id": "old", "status": "completed", "busy": True},
+    {"status": "created", "busy": True},
+    {"run_id": "old", "status": "waiting_for_input", "busy": True},
     {"run_id": "old", "status": "completed", "maintenance_run_id": "manual"},
 ])
 @pytest.mark.parametrize("owner", [None, "board:1"])
@@ -34,11 +35,12 @@ async def test_known_busy_rejects_before_owner_registration_and_delivery(monkeyp
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("owner", [None, "board:1"])
-async def test_available_submission_carries_exact_admission_version(monkeypatch, owner):
+@pytest.mark.parametrize("status,busy", [("completed", False), ("completed", True), ("failed", True), ("interrupted", True)])
+async def test_available_submission_carries_exact_admission_version(monkeypatch, owner, status, busy):
     direct, waited = AsyncMock(), AsyncMock()
     monkeypatch.setattr(runner_adapter, "submit_run", direct)
     monkeypatch.setattr("blade_agent.server.runner_lifecycle.submit_waited_run", waited)
-    client = SimpleNamespace(request=AsyncMock(return_value={"status": "completed", "admission_log_seq": 42}))
+    client = SimpleNamespace(request=AsyncMock(return_value={"status": status, "busy": busy, "admission_log_seq": 42}))
     adapter = RunnerAdapter(object(), object(), client, object())
     await adapter.submit(RunnerRequest("s", "u", {"message": "work"}), owner=owner)
     assert (waited if owner else direct).call_args.kwargs["expected_admission_log_seq"] == 42

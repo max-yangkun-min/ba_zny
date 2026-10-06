@@ -19,7 +19,7 @@ async def test_room_admission_race(monkeypatch, failure):
                              chat=AsyncMock(side_effect=error))
     if failure == "adapter-busy":
         adapter = RunnerAdapter(engine, object(), SimpleNamespace(request=AsyncMock(side_effect=[
-            {"status": "completed"}, {"status": "completed", "busy": True},
+            {"status": "completed"}, {"status": "running", "busy": True},
         ])), object())
         engine.runner = adapter
         async def chat(session_id, message, **kwargs):
@@ -63,7 +63,7 @@ async def test_board_admission_race(monkeypatch, failure):
                              chat=AsyncMock(side_effect=error))
     if failure == "adapter-busy":
         adapter = RunnerAdapter(engine, object(), SimpleNamespace(request=AsyncMock(side_effect=[
-            {"status": "completed"}, {"status": "completed", "busy": True},
+            {"status": "completed"}, {"status": "running", "busy": True},
         ])), object())
         engine.runner = adapter
         async def chat(session_id, message, **kwargs):

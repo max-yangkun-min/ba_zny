@@ -35,9 +35,12 @@ class RunnerAdapter:
                       expected_admission_log_seq: int | None = None) -> RunTicket:
         data = ChatInput.model_validate(request.input)
         # Preserve the public known-busy rejection before registering an owner
-        # or delivering work. The runner still owns the final lock admission.
+        # or delivering work. A terminal run can still hold its finalization lock;
+        # the Go queue owns the next run's lock and history-version admission.
         state = await self.state(request.session_id, branch_tip=data.branch_tip, include_pending=True)
-        if state.running or state.busy or state.maintenance_run_id:
+        finishing = (data.start_reason != "manual-compaction"
+                     and state.status in {"completed", "failed", "interrupted"})
+        if state.running or state.maintenance_run_id or (state.busy and not finishing):
             raise RunBusyError(RunTicket(request.session_id, request.run_id or ""))
         if state.pending_child_question is not None and data.start_reason != "ask-user-resume":
             answer_source = data.display_message if data.display_message is not None else data.message
