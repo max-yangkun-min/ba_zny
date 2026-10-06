@@ -1,7 +1,7 @@
 """Extract the user's original words from a chat message.
 
 The query is what the user actually typed. It never includes attachments,
-app context, runtime reminders or knowledge-base notes, and it is never
+app context, runtime reminders, and it is never
 normalized or truncated — recall sources must quote the user's own words.
 """
 

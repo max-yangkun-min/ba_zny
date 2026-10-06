@@ -1,14 +1,14 @@
 import { ToggleGroup, ToggleGroupItem } from "@blade-hq/ui/components/toggle-group"
 import { Dialog, DialogContent, DialogTitle } from "@blade-hq/ui/composites/dialog"
 import { useQueryClient } from "@tanstack/react-query"
-import { BookOpen, ChevronDown, ChevronUp, Database, Send, Trash2, Wrench, X } from "lucide-react"
+import { ChevronDown, ChevronUp, Database, Send, Trash2, Wrench, X } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
 import { toast } from "sonner"
 import { apiFetch } from "@/agent"
 import { queryKeys } from "@/lib/query-keys"
 import { type SkillInfoResourceItem, useSkillInfo } from "./skill-info-query"
 
-type ResourceGroupKey = "datasource" | "knowledge" | "tools" | "agent"
+type ResourceGroupKey = "datasource" | "tools" | "agent"
 
 const resourceGroupStyles: Record<
   ResourceGroupKey,
@@ -25,12 +25,6 @@ const resourceGroupStyles: Record<
     iconTextClass: "text-white",
     iconAccentClass: "text-blue-400",
     tabActiveClass: "border-blue-500 bg-blue-500/12 hover:bg-blue-500/12 data-[state=on]:bg-blue-500/12",
-  },
-  knowledge: {
-    iconBgClass: "bg-green-500",
-    iconTextClass: "text-white",
-    iconAccentClass: "text-green-400",
-    tabActiveClass: "border-green-500 bg-green-500/12 hover:bg-green-500/12 data-[state=on]:bg-green-500/12",
   },
   tools: {
     iconBgClass: "bg-orange-500",
@@ -72,12 +66,6 @@ export function SkillExistingResources({ sessionId }: { sessionId: string }) {
         label: "数据源",
         icon: Database,
         items: Array.isArray(resources.datasource) ? resources.datasource : [],
-      },
-      {
-        key: "knowledge" as const,
-        label: "知识库",
-        icon: BookOpen,
-        items: Array.isArray(resources.knowledge) ? resources.knowledge : [],
       },
       {
         key: "tools" as const,
@@ -571,7 +559,6 @@ function buildSummary(resource: SkillInfoResourceItem, fallbackLabel: string) {
   pushRow(rows, "类型", resource.subtype || fallbackLabel)
   pushRow(rows, "驱动", resource.driver)
   pushRow(rows, "服务", resource.provider_type)
-  pushRow(rows, "知识库", resource.kg_name)
   pushRow(rows, "地址", resource.base_url)
 
   if (resource.config) {
@@ -627,7 +614,6 @@ function buildDetailRows(resource: SkillInfoResourceItem, fallbackLabel: string)
   pushRow(rows, "类型", resource.subtype || fallbackLabel)
   pushRow(rows, "驱动", resource.driver)
   pushRow(rows, "服务", resource.provider_type)
-  pushRow(rows, "知识库", resource.kg_name)
   pushRow(rows, "地址", resource.base_url)
   pushRow(rows, "文件", resource._filename)
 
@@ -636,7 +622,6 @@ function buildDetailRows(resource: SkillInfoResourceItem, fallbackLabel: string)
 
 function getGroupIcon(groupKey: ResourceGroupKey) {
   if (groupKey === "datasource") return Database
-  if (groupKey === "knowledge") return BookOpen
   if (groupKey === "tools") return Wrench
   return Send
 }

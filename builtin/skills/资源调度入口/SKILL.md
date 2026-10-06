@@ -1,7 +1,7 @@
 ---
 blade_builtin: true
 name: 资源调度入口
-description: 用户提到"操作 / 查询 / 使用"已配置的数据源、工具、知识库、智能体时，先用本 skill 通过 blade resource CLI 查清楚资源信息，再按映射表读取本目录下对应的子文档执行
+description: 用户提到"操作 / 查询 / 使用"已配置的数据源、工具、智能体时，先用本 skill 通过 blade resource CLI 查清楚资源信息，再按映射表读取本目录下对应的子文档执行
 summary: 已配置资源的统一入口 —— 找资源 → 拿配置 → 读对应子文档操作
 ---
 
@@ -12,10 +12,9 @@ summary: 已配置资源的统一入口 —— 找资源 → 拿配置 → 读�
 - "查一下 prod-mysql 里 orders 表的最新 10 条"
 - "把这段会议录音转成文字"（asr）
 - "调一下 jira-api 拿我名下的工单"（tool/http）
-- "在 product-docs 知识库里搜下 '退款政策'"（knowledgebase）
 - "让 resume-screener 帮我筛一下这份简历"（agent）
 
-**核心信号**：用户用了**资源名**（如 prod-mysql / jira-api / product-docs / resume-screener），或者用了"我的 XX 数据源 / 知识库 / 智能体"这种指代。
+**核心信号**：用户用了**资源名**（如 prod-mysql / jira-api / resume-screener），或者用了"我的 XX 数据源 / 智能体"这种指代。
 
 > 不适用：用户从零开始问"怎么连 MySQL"——那是配置类问题，让他去前端 `/data-sources/register`，不走本 skill。
 
@@ -40,8 +39,8 @@ blade resource list --owner me --json --jq '.items[] | select(.name=="prod-mysql
 blade resource list --type datasource          # 肉眼好挑
 ```
 
-> **`--type` 取值固定四个**：`datasource | tool | knowledgebase | agent`
-> （`knowledgebase` 无下划线，跟前端模板对齐）
+
+> **`--type` 取值**：`datasource | tool | agent`
 
 ### 第 2 步：取明文配置
 
@@ -79,7 +78,6 @@ blade resource get <id> --reveal --json --jq '.config.password' # 密字段才 -
 | `datasource` | `mq` | `kafka` | `kafka.md` |
 | `datasource` | `mq` | `rabbitmq` | `rabbitmq.md` |
 | `datasource` | `mq` | `rocketmq` | `rocketmq.md` |
-| `knowledgebase` | `dify` | — | `dify-kb.md` |
 | `agent` | `dify` | — | `dify-agent.md` |
 | `tool` | `http` | — | 直接执行（见下方 "Tool 类直接执行"） |
 | `tool` | `mcp` | — | 直接执行（见下方 "Tool 类直接执行"） |
@@ -189,7 +187,7 @@ mongodb.md    redis.md       elasticsearch.md
 s3.md         ftp.md         hdfs.md        local.md
 imap.md       pop3.md
 kafka.md      rabbitmq.md    rocketmq.md
-dify-kb.md    dify-agent.md
+dify-agent.md
 asr.md        prometheus.md
 ```
 

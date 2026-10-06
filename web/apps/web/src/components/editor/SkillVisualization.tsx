@@ -551,7 +551,6 @@ export function SkillVisualization({
   const resources = skillInfo?.resources
   const allResources = [
     ...(resources?.datasource ?? []),
-    ...(resources?.knowledge ?? []),
     ...(resources?.tools ?? []),
     ...(resources?.agent ?? []),
   ] as ResourceItem[]

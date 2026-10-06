@@ -19,7 +19,6 @@ export interface BladeHost {
   /** 可在输入框里提及的技能清单。 */
   listSkills?(context: { sessionId?: string }): Promise<HostCatalogItem[]>
   /** 可在输入框里提及的知识库清单。 */
-  listKnowledgeBases?(context: { sessionId?: string }): Promise<HostCatalogItem[]>
 }
 
 /** 宿主上传完成的附件。 */

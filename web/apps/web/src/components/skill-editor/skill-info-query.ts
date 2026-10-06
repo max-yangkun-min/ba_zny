@@ -18,7 +18,7 @@ export type SkillInfoResourceItem = {
   [key: string]: unknown
 }
 
-export type SkillInfoResourceCategory = "datasource" | "knowledge" | "tools" | "agent"
+export type SkillInfoResourceCategory = "datasource" | "tools" | "agent"
 
 export interface SkillToolParameter {
   title?: string

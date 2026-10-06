@@ -23,7 +23,7 @@ describe("resolveNavTabs", () => {
       { id: "group-chat", visible: true },
       { id: "skills", visible: false },
     ])
-    expect(openedLast.map((tab) => tab.id)).toEqual(["group-chat", "knowledge", "apps", "factory", "scheduled"])
+    expect(openedLast.map((tab) => tab.id)).toEqual(["group-chat", "apps", "factory", "scheduled"])
   })
 
   it("按配置隐藏、改名、换图标、排序", () => {
@@ -32,7 +32,7 @@ describe("resolveNavTabs", () => {
       { id: "factory", visible: false },
     ])
 
-    expect(tabs.map((tab) => tab.id)).toEqual(["scheduled", "skills", "knowledge", "apps"])
+    expect(tabs.map((tab) => tab.id)).toEqual(["scheduled", "skills", "apps"])
     expect(tabs[0].name).toBe("例行工作")
     expect(tabs[0].Icon).not.toBe(NAV_TABS.find((def) => def.id === "scheduled")!.defaultIcon)
   })
@@ -90,9 +90,9 @@ describe("resolveNavTabs", () => {
   })
 
   it("未接入能力中心时隐藏依赖它的页签，配置也压不过能力缺失", () => {
-    const tabs = resolveNavTabs([{ id: "knowledge", visible: true }], { hubEnabled: false })
+    const tabs = resolveNavTabs([{ id: "skills", visible: true }], { hubEnabled: false })
 
-    expect(tabs.some((tab) => tab.id === "knowledge")).toBe(false)
+    expect(tabs.some((tab) => tab.id === "skills")).toBe(false)
     expect(tabs.some((tab) => tab.id === "factory")).toBe(true)
   })
 
@@ -117,7 +117,7 @@ describe("groupNavEntries", () => {
     expect(groupNavEntries(tabs, false)).toEqual(tabs)
   })
 
-  it("偏好打开时三个页签收进「商店」，占第一个成员原来的位置", () => {
+  it("偏好打开时两个页签收进「商店」，占第一个成员原来的位置", () => {
     // 管理员把应用市场排到了最前面：分组跟着第一个成员走，不另起一处。
     const tabs = resolveNavTabs([{ id: "apps", visible: true }])
     const entries = groupNavEntries(tabs, true)
@@ -125,15 +125,15 @@ describe("groupNavEntries", () => {
     expect(entries.map((entry) => entry.id)).toEqual(["store", "factory", "scheduled"])
     const store = entries[0] as NavStoreGroup
     expect(store.name).toBe("商店")
-    expect(store.tabs.map((tab) => tab.id)).toEqual(["apps", "skills", "knowledge"])
+    expect(store.tabs.map((tab) => tab.id)).toEqual(["apps", "skills"])
   })
 
   it("分组里的页签仍是管理员配置过的那份（改名、换图标照样生效）", () => {
     const tabs = resolveNavTabs([{ id: "skills", visible: true, name: "工具箱" }])
     const store = groupNavEntries(tabs, true)[0] as NavStoreGroup
 
-    expect(store.tabs.map((tab) => tab.name)).toEqual(["工具箱", "知识库", "应用市场"])
-    expect(store.tabs.map((tab) => tab.href)).toEqual(["/skills", "/knowledge", "/app-market"])
+    expect(store.tabs.map((tab) => tab.name)).toEqual(["工具箱", "应用市场"])
+    expect(store.tabs.map((tab) => tab.href)).toEqual(["/skills", "/app-market"])
   })
 
   it("成员不足两个时不分组——没接能力中心就只剩应用市场一个", () => {

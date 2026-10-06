@@ -1,12 +1,9 @@
 import type { PluginSuggestionItem, PluginSuggestionError } from "../extensions/plugin-mention"
 import type { FileEntry } from "@blade-hq/agent-client"
-import type { KbSuggestionItem } from "../extensions/kb-mention"
 import type { TopicAssetSuggestionError, TopicAssetSuggestionItem } from "../extensions/topic-asset-mention"
-import { KB_SUGGESTION_TIMEOUT_MS } from "./kb-suggestions"
 
 export interface ReferenceCandidateGroups {
   plugins: Array<PluginSuggestionItem | PluginSuggestionError>
-  kbs: KbSuggestionItem[]
   topics: Array<TopicAssetSuggestionItem | TopicAssetSuggestionError>
   files: FileEntry[]
 }
@@ -19,7 +16,6 @@ export interface ReferenceCandidateSnapshot {
 }
 export interface ReferenceCandidateSources {
   plugins?: (query: string) => Promise<Array<PluginSuggestionItem | PluginSuggestionError>>
-  kbs: (query: string) => Promise<ReferenceCandidateGroups["kbs"]>
   topics: (query: string) => Promise<ReferenceCandidateGroups["topics"]>
   files: (query: string) => Promise<ReferenceCandidateGroups["files"]>
 }
@@ -28,7 +24,7 @@ export interface ReferenceCandidateSources {
 export function createReferenceCandidateController(
   getScope: () => readonly unknown[],
   sources: ReferenceCandidateSources,
-  timeoutMs = KB_SUGGESTION_TIMEOUT_MS,
+  timeoutMs = 300,
 ) {
   const requests = new WeakMap<ReferenceCandidateItem[], Request>()
   interface Request {
@@ -48,8 +44,8 @@ export function createReferenceCandidateController(
     current = undefined
     previous?.finish()
     previous?.listener?.({
-      groups: { plugins: [], kbs: [], topics: [], files: [] }, items: [],
-      loading: { plugins: false, kbs: false, topics: false, files: false }, errors: {},
+      groups: { plugins: [], topics: [], files: [] }, items: [],
+      loading: { plugins: false, topics: false, files: false }, errors: {},
     })
     if (previous) previous.listener = undefined
   }
@@ -58,8 +54,8 @@ export function createReferenceCandidateController(
     query(query: string): Promise<ReferenceCandidateItem[]> {
       cancel()
       const snapshot: ReferenceCandidateSnapshot = {
-        groups: { plugins: [], kbs: [], topics: [], files: [] }, items: [],
-        loading: { plugins: Boolean(sources.plugins), kbs: true, topics: true, files: true }, errors: {},
+        groups: { plugins: [], topics: [], files: [] }, items: [],
+        loading: { plugins: Boolean(sources.plugins), topics: true, files: true }, errors: {},
       }
       let resolve!: (items: ReferenceCandidateItem[]) => void
       let finished = false
@@ -79,12 +75,12 @@ export function createReferenceCandidateController(
       const timer = setTimeout(request.finish, timeoutMs)
       const publish = () => {
         if (!isCurrent(request)) return
-        snapshot.items = [...snapshot.groups.plugins, ...snapshot.groups.kbs, ...snapshot.groups.topics, ...snapshot.groups.files]
+        snapshot.items = [...snapshot.groups.plugins, ...snapshot.groups.topics, ...snapshot.groups.files]
         request.listener?.(snapshot)
         if (!Object.values(snapshot.loading).some(Boolean)) request.finish()
       }
       // Start together; a rejected (or synchronous-throwing) source cannot stop its peers.
-      for (const key of ["plugins", "kbs", "topics", "files"] as const) {
+      for (const key of ["plugins", "topics", "files"] as const) {
         void Promise.resolve().then(async (): Promise<ReferenceCandidateItem[]> => { if (key === "plugins") await new Promise((done) => setTimeout(done, 150)); return isCurrent(request) ? (sources[key]?.(query) ?? []) : [] }).then((items) => {
           if (!isCurrent(request)) return
           Object.assign(snapshot.groups, { [key]: items })
@@ -103,8 +99,8 @@ export function createReferenceCandidateController(
     observe(items: ReferenceCandidateItem[], listener: (snapshot: ReferenceCandidateSnapshot) => void) {
       const request = requests.get(items)
       if (!request || !isCurrent(request)) {
-        listener({ groups: { plugins: [], kbs: [], topics: [], files: [] }, items: [],
-          loading: { plugins: false, kbs: false, topics: false, files: false }, errors: {} })
+        listener({ groups: { plugins: [], topics: [], files: [] }, items: [],
+          loading: { plugins: false, topics: false, files: false }, errors: {} })
         return
       }
       request.listener = listener

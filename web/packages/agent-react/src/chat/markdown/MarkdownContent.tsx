@@ -152,7 +152,7 @@ function CitationRefBlock({ "data-n": dataN, citations }: CitationRefProps) {
                 ? "cursor-pointer hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
                 : "cursor-default",
             )}
-            aria-label={`引用来源：${entry.title}${entry.page ? ` 第 ${entry.page} 页` : ""}`}
+            aria-label={`引用来源：${entry.title}`}
           >
             {entry.n}
           </button>
@@ -165,11 +165,7 @@ function CitationRefBlock({ "data-n": dataN, citations }: CitationRefProps) {
           >
             <div className="font-medium">
               {entry.title}
-              {entry.page ? ` · 第 ${entry.page} 页` : ""}
             </div>
-            {entry.kbName ? (
-              <div className="text-[11px] text-[hsl(var(--muted-foreground))]">《{entry.kbName}》</div>
-            ) : null}
             {entry.text ? (
               <div className="line-clamp-4 text-[hsl(var(--muted-foreground))]">{entry.text}</div>
             ) : null}

@@ -9,8 +9,6 @@ import (
 )
 
 // Both foreground and background commands consume the same input policy.
-// Planning permits one fixed executable and reconstructed literal arguments;
-// this is intentionally not a general shell interpreter.
 func (d *Dispatcher) bashInput(ctx context.Context, args map[string]any) (string, string, map[string]string, error) {
 	command := textArg(args, "command")
 	if command == "" {
@@ -25,44 +23,6 @@ func (d *Dispatcher) bashInput(ctx context.Context, args map[string]any) (string
 	env, err := d.commandEnv(args)
 	if err != nil {
 		return "", "", nil, err
-	}
-	if d.spec.Mode == "planning" {
-		if overrides, ok := args["env"].(map[string]any); ok && len(overrides) != 0 {
-			return "", "", nil, fmt.Errorf("规划模式下 blade kb search 不接受自定义环境变量")
-		}
-		argv, err := planningWords(command)
-		invalid := err != nil || len(argv) < 4
-		if !invalid {
-			invalid = argv[0] != "blade" || argv[1] != "kb" || argv[2] != "search"
-		}
-		for _, arg := range argv {
-			switch arg {
-			case ";", "&", "&&", "|", "||", "<", ">", "(", ")":
-				invalid = true
-			}
-		}
-		if len(argv) > 3 {
-			for _, arg := range argv[3:] {
-				if arg == "--api-url" || arg == "--api-token" || strings.HasPrefix(arg, "--api-url=") || strings.HasPrefix(arg, "--api-token=") {
-					invalid = true
-				}
-			}
-		}
-		if invalid {
-			return "", "", nil, fmt.Errorf("规划模式下 Bash 只能运行只读的 blade kb search")
-		}
-		argv[0] = "/usr/local/bin/blade"
-		for i := range argv {
-			argv[i] = shellQuote(argv[i])
-		}
-		command = strings.Join(argv, " ")
-		for key := range env {
-			switch key {
-			case "BLADE_API_URL", "BLADE_API_TOKEN", "BLADE_SESSION_ID", "NO_PROXY", "no_proxy":
-			default:
-				delete(env, key)
-			}
-		}
 	}
 	cwd := textArg(args, "cwd")
 	if cwd == "" {
@@ -162,12 +122,6 @@ func unquotedBackground(command string) bool {
 		return true
 	}
 	return false
-}
-
-// Match the old shlex punctuation/quote boundary, then shellQuote every word.
-// Even punctuation not rejected by the legacy allowlist becomes inert text.
-func planningWords(command string) ([]string, error) {
-	return shellWords(command, true, true)
 }
 
 func shellWords(command string, punctuation, comments bool) ([]string, error) {

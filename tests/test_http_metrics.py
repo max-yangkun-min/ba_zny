@@ -207,7 +207,6 @@ async def test_endpoint_metric_stays_within_the_gateway_scrape_cap():
         (path, method)
         for path, method in route_methods
         if path.startswith(("/app-proxy", "/api-registry", "/api/registry", "/api/workflows"))
-        or "/hub/kb" in path
     }
     # 平台自己的每条接口通常只产生少数固定状态码。
     statuses_per_endpoint = 6
@@ -346,31 +345,6 @@ async def test_only_forwarded_status_is_collapsed_on_the_same_route(monkeypatch)
     await invoke(_app_with_status(413, forwarded=False), path=path)
 
     assert [status for _, status in seen] == ["503", "5xx", "401", "4xx", "413"]
-
-
-async def test_hub_passthrough_marks_the_response_status(monkeypatch):
-    import httpx
-    from fastapi import HTTPException
-
-    from blade_agent.server import http_metrics
-    from blade_agent.server.routes.hub_kb import _passthrough
-
-    seen: list[str] = []
-    monkeypatch.setattr(
-        http_metrics, "observe_http_endpoint",
-        lambda endpoint, method, status, duration: seen.append(status),
-    )
-
-    async def app(scope, receive, send):
-        try:
-            _passthrough(httpx.Response(503, text="Hub unavailable"))
-        except HTTPException as exc:
-            await send({"type": "http.response.start", "status": exc.status_code, "headers": []})
-            await send({"type": "http.response.body", "body": b""})
-
-    await invoke(app, path="/api/sessions/s1/hub/kb")
-
-    assert seen == ["5xx"]
 
 
 async def test_upstream_marker_survives_a_child_handler_task(monkeypatch):

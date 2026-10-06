@@ -50,8 +50,6 @@ from blade_agent.server.routes.app_cli import (
     take_app_cli_generation,
     write_app_context,
 )
-from blade_agent.host.knowledge_base import build_clear_selection
-from blade_agent.server.knowledge_context import build_knowledge_note
 from blade_agent.server.session_message_queue import (
     QueuedMessage,
     active_chat_run_id,
@@ -456,8 +454,6 @@ def _queued_message_text(
     askuser_answer: Any,
     whatif: Any,
     replay_decision: Any,
-    kb_ids: list[int],
-    kb_selection_declared: bool,
     runtime_env: Any,
     app_context: Any,
     output_schema: Any,
@@ -482,7 +478,7 @@ def _queued_message_text(
         return None
     if askuser_answer or whatif or replay_decision or runtime_env or app_context:
         return None
-    if output_schema or kb_ids or kb_selection_declared or topic_asset_refs or topic_asset_refs_declared or refs_declared:
+    if output_schema or topic_asset_refs or topic_asset_refs_declared or refs_declared:
         return None
     if not isinstance(message, str) or not message.strip():
         return None
@@ -539,7 +535,6 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
             payload = await validate_socket_payload(sio, sid, ChatSend, data)
         if payload is None:
             return
-        kb_selection_declared = "kb_ids" in payload.model_fields_set
         refs_declared = "refs" in payload.model_fields_set
         topic_asset_refs_declared = "topic_asset_refs" in payload.model_fields_set
         data = payload.model_dump(mode="python", exclude_none=True)
@@ -567,10 +562,6 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
         runtime_env = data.get("runtime_env")  # optional: 会话级临时环境变量，如 {"SEAT_IP": "..."}
         app_context = data.get("app_context")
         topic_asset_refs = data.get("topic_asset_refs", [])
-        raw_kb_ids = data.get("kb_ids")
-        kb_ids: list[int] = (
-            list(dict.fromkeys(raw_kb_ids)) if isinstance(raw_kb_ids, list) else []
-        )
         # 客户端只声明"运行中就排队"；真正入队与否由下面的服务端状态判定。
         queue_when_running = bool(data.get("queue_when_running", False))
         # chat:send 校验失败的 system:error 一律带上 session_id（即使是空串/非串原值），
@@ -880,11 +871,9 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     askuser_answer=askuser_answer,
                     whatif=whatif,
                     replay_decision=replay_decision,
-                    kb_ids=kb_ids,
                     topic_asset_refs=topic_asset_refs,
                     topic_asset_refs_declared=topic_asset_refs_declared,
                     refs_declared=refs_declared,
-                    kb_selection_declared=kb_selection_declared,
                     runtime_env=runtime_env,
                     app_context=app_context,
                     output_schema=output_schema,
@@ -1244,20 +1233,6 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     chat_kwargs["refs"] = data.get("refs", [])
                 if topic_asset_refs_declared:
                     chat_kwargs["topic_asset_refs"] = topic_asset_refs
-                if kb_ids:
-                    # 显式选择是普通 once Context；搜索由模型通过 blade CLI 发起。
-                    kb_started = time.monotonic()
-                    chat_kwargs["kb_note"] = await build_knowledge_note(
-                        kb_ids=kb_ids,
-                        registry_token=chat_kwargs["registry_token"],
-                    )
-                    chat_kwargs["display_message"] = display_message
-                    run_prestep_timing["kb_note_ms"] = (
-                        time.monotonic() - kb_started
-                    ) * 1000.0
-                elif kb_selection_declared:
-                    # 字段缺失表示继承；只有显式空数组表示清除。
-                    chat_kwargs["kb_note"] = build_clear_selection()
                 if isinstance(thinking_override, bool):
                     chat_kwargs["thinking_override"] = thinking_override
                 if isinstance(reasoning_level, str):

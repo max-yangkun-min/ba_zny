@@ -7,12 +7,6 @@ import {
   installSuggestionOutsideDismiss,
   FileMention,
   FileSizeLimitDialog,
-  KbMention,
-  isKbSuggestionItem,
-  toKbSuggestionItems,
-  fetchKnowledgeBases,
-  useKnowledgeBases,
-  collectKbMentions,
   ModelSelector,
   ReasoningModeSelect,
   PlanningToggle,
@@ -72,7 +66,7 @@ import {
 } from "lucide-react"
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
-import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useQuery } from "@tanstack/react-query"
 import { toast } from "sonner"
 import {
   ComposerAttachmentViewport,
@@ -159,7 +153,6 @@ function isKeyboardComposing(event: KeyboardEvent) {
 
 /** 除正文和附件外随首条消息一起发出的内容；目前只有 @ 的知识库。 */
 export interface HomeSendExtras {
-  kbIds?: number[]
   refs?: import("@blade-hq/agent-client").PluginRef[]
   topicAssetRefs?: TopicAssetRef[]
   chatGroupId?: string
@@ -211,20 +204,10 @@ export function HomeInput({
   // 仅在成功连接技能商店后才在输入区展示提示，未登录时不占位。
   const skillStoreConnected =
     !skillStatsLoading && !skillStatsError && skillStats.remote_connected
-  const queryClient = useQueryClient()
-  // 菜单打开时才拉知识库列表（缓存一分钟）；Hub 没接或失败就只剩文件分组。
-  const getKbSuggestionItems = useEffectEvent(async () => {
-    try {
-      return toKbSuggestionItems(await fetchKnowledgeBases(queryClient))
-    } catch {
-      return []
-    }
-  })
   const referenceCandidates = useReferenceCandidates(
     () => [client, client.token, null, topicId],
     {
       plugins: isAppDevMode ? undefined : (query) => getPluginSuggestionItems(client, null, query),
-      kbs: getKbSuggestionItems,
       topics: getTopicSuggestions,
       files: (query) => getUserHomeSuggestionItems(client, query),
     },
@@ -322,8 +305,6 @@ export function HomeInput({
                   ? { type: "pluginMention", attrs: { provider: item.provider, plugin: item.plugin, server: item.server, id: item.id, label: item.label } }
                 : isTopicAssetSuggestionItem(item)
                   ? { type: "topicAssetMention", attrs: { topic_id: item.topic_id, path: item.path } }
-                  : isKbSuggestionItem(item)
-                  ? { type: "kbMention", attrs: { kbId: item.kbId, name: item.name } }
                   : { type: "fileMention", attrs: { name: item.name, path: item.path } },
                 {
                   type: "text",
@@ -403,7 +384,6 @@ export function HomeInput({
         },
       }),
       WorkflowMention,
-      KbMention,
       PluginMention,
       TopicAssetMention,
       SkillMention.configure({
@@ -517,7 +497,7 @@ export function HomeInput({
       attributes: {
         "aria-label": "输入任务",
         class:
-          "min-h-[40px] max-h-[200px] w-full overflow-y-auto text-[15px] leading-[1.55] text-foreground outline-none [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p.is-editor-empty:first-child::before]:pointer-events-none [&_p.is-editor-empty:first-child::before]:float-left [&_p.is-editor-empty:first-child::before]:h-0 [&_p.is-editor-empty:first-child::before]:content-[attr(data-placeholder)] [&_p.is-editor-empty:first-child::before]:text-muted-foreground/60 [&_.file-mention-pill]:inline-flex [&_.file-mention-pill]:items-center [&_.file-mention-pill]:rounded-full [&_.file-mention-pill]:bg-accent [&_.file-mention-pill]:px-2 [&_.file-mention-pill]:py-0.5 [&_.file-mention-pill]:font-medium [&_.file-mention-pill]:text-primary [&_.file-mention-pill]:select-none [&_.file-mention-pill]:whitespace-nowrap [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-muted [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-muted-foreground [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap [&_.kb-mention-pill]:inline-flex [&_.kb-mention-pill]:items-center [&_.kb-mention-pill]:rounded-full [&_.kb-mention-pill]:bg-accent [&_.kb-mention-pill]:px-2 [&_.kb-mention-pill]:py-0.5 [&_.kb-mention-pill]:font-medium [&_.kb-mention-pill]:text-primary [&_.kb-mention-pill]:select-none [&_.kb-mention-pill]:whitespace-nowrap",
+          "min-h-[40px] max-h-[200px] w-full overflow-y-auto text-[15px] leading-[1.55] text-foreground outline-none [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p.is-editor-empty:first-child::before]:pointer-events-none [&_p.is-editor-empty:first-child::before]:float-left [&_p.is-editor-empty:first-child::before]:h-0 [&_p.is-editor-empty:first-child::before]:content-[attr(data-placeholder)] [&_p.is-editor-empty:first-child::before]:text-muted-foreground/60 [&_.file-mention-pill]:inline-flex [&_.file-mention-pill]:items-center [&_.file-mention-pill]:rounded-full [&_.file-mention-pill]:bg-accent [&_.file-mention-pill]:px-2 [&_.file-mention-pill]:py-0.5 [&_.file-mention-pill]:font-medium [&_.file-mention-pill]:text-primary [&_.file-mention-pill]:select-none [&_.file-mention-pill]:whitespace-nowrap [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-muted [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-muted-foreground [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap",
       },
       handleDOMEvents: {
         keydown: (_view, event) => {
@@ -651,59 +631,19 @@ export function HomeInput({
     }
   }, [editor, isControlled, value])
 
-  // `?kb=<id>` 预填：blade-os「用智能助手问这个」会带着库 id 跳过来，输入框开门就
   // 摆好「@库名」药丸。只有带参数时才拉列表；列表里没有就强制刷新一次（可能是刚
   // 建/刚分享的库还在一分钟缓存外），再没有就放弃。按参数值记账，参数变了会重来。
   // 必须放在上面「受控 value 同步」effect 之后：同一轮 commit 里先插药丸再跑同步，
   // 同步看到的还是旧的空 value，会把刚插的药丸清掉。
   const search = useSearch()
-  const kbParam = new URLSearchParams(search).get("kb")
-  const {
-    data: knowledgeBases,
-    loading: knowledgeBasesLoading,
-    refetch: refetchKnowledgeBases,
-  } = useKnowledgeBases({ enabled: Boolean(kbParam) })
-  const kbPrefillStateRef = useRef<{ param: string; refetched: boolean; done: boolean } | null>(null)
-  useEffect(() => {
-    if (!editor || !kbParam) return
-    if (kbPrefillStateRef.current?.param !== kbParam) {
-      kbPrefillStateRef.current = { param: kbParam, refetched: false, done: false }
-    }
-    const state = kbPrefillStateRef.current
-    if (state.done) return
-    const kbId = Number(kbParam)
-    if (!Number.isInteger(kbId) || kbId <= 0) {
-      state.done = true
-      return
-    }
-    if (knowledgeBasesLoading) return
-    const kb = knowledgeBases.find((item) => item.id === kbId)
-    if (!kb) {
-      if (!state.refetched) {
-        state.refetched = true
-        void refetchKnowledgeBases()
-      } else {
-        state.done = true
-      }
-      return
-    }
-    state.done = true
-    editor
-      .chain()
-      .insertContentAt(0, [
-        { type: "kbMention", attrs: { kbId: kb.id, name: kb.name } },
-        { type: "text", text: " " },
-      ])
-      .focus("end")
-      .run()
-  }, [editor, kbParam, knowledgeBases, knowledgeBasesLoading, refetchKnowledgeBases])
+
 
   // `?skill=<id>` 预填：技能页点"去使用/安装并使用"跳过来，开门就摆好「/技能名」
   // 药丸。展示名和 installed 从 URL 带过来（列表页已经有，再发请求反而拿不到
   // 远程技能的 display_name）；技能页只有能力中心技能，local 恒为 false，
   // 未安装的发送时会自动生成"先安装"指令。药丸必须插在位置 0——发送时只认
   // 开头的技能药丸。
-  // 同样必须放在「受控 value 同步」effect 之后，理由同上面 ?kb=。
+  // 同样必须放在「受控 value 同步」effect 之后，避免后续受控输入覆盖。
   const skillParam = new URLSearchParams(search).get("skill")
   const skillPrefillStateRef = useRef<{ param: string; done: boolean } | null>(null)
   useEffect(() => {
@@ -762,8 +702,6 @@ export function HomeInput({
     const json = editorRef.current?.getJSON() as EditorJSON | undefined
     const rawText = json ? serializeEditorContent(json) : draft
     const skill = findLeadingSkillMention(json)
-    const kbMentions = collectKbMentions(json)
-    const kbIds = kbMentions.map((item) => item.kbId)
     const refs = collectPluginMentions(json)
     if (refs.length > 20) { toast.error("每条消息最多选择 20 个插件条目"); return }
     const topicAssetRefs = collectTopicAssetMentions(json)
@@ -805,7 +743,7 @@ export function HomeInput({
         thinkingAvailable && selectedReasoningLevel ? true : undefined,
         thinkingAvailable ? selectedReasoningLevel || undefined : undefined,
         (progress) => setUploadProgress(progress),
-        { refs, kbIds: kbIds.length > 0 ? kbIds : undefined, topicAssetRefs: topicAssetRefs.length > 0 ? topicAssetRefs : undefined, chatGroupId: topicId || undefined },
+        { refs, topicAssetRefs: topicAssetRefs.length > 0 ? topicAssetRefs : undefined, chatGroupId: topicId || undefined },
       )
       if (outcome?.status === "discarded") return
       if (outcome?.status === "deferred") {

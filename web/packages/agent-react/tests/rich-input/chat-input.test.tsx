@@ -100,19 +100,6 @@ function renderRunning(
 }
 
 describe("富输入运行中提交", () => {
-  it("仍走同一条发送路径：是否入队由服务端按会话状态判定", async () => {
-    const onSend = vi.fn((_message: unknown, _options?: unknown) => true)
-    renderRunning(onSend)
-    await pressEnter()
-
-    await vi.waitFor(() => expect(onSend).toHaveBeenCalledTimes(1))
-    expect(String(onSend.mock.calls[0]?.[0])).toContain("排队这条")
-    // 宿主不管模型时不带模型发送（用会话保存的或后端默认）
-    expect(onSend.mock.calls[0]?.[1]).toMatchObject({ kbIds: undefined, model: null })
-    await vi.waitFor(() =>
-      expect(container.querySelector('[data-testid="chat-message-input"]')?.textContent).toBe(""),
-    )
-  })
 
   it("没有队列面板的宿主：运行中不给排队入口，草稿保留", async () => {
     const onSend = vi.fn(() => true)
@@ -311,31 +298,6 @@ describe("topic reference lifetime in the shared composer", () => {
   })
 })
 
-
-it("chat history preserves same-name IDs, repeats and typed @text on resend", async () => {
-  Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value: () => [] })
-  Object.defineProperty(Range.prototype, "getBoundingClientRect", { configurable: true, value: () => new DOMRect() })
-  setTestEnvironment({ useSessionDetail: () => ({ chat_group_id: "g1" } as import("@blade-hq/agent-client").SessionInfo) })
-  const fake = registerFakeSession("s-history")
-  const onSend = vi.fn<(...args: unknown[]) => boolean>(() => true)
-  try {
-    render(<ChatInput sessionId="s-history" onSend={onSend} onStop={() => {}} isStreaming={false} inputLabel="输入消息" />, { useConnection: connected, useModelCatalog: () => ({ models: [{ id: "m", label: "Model" }], defaultModel: "m", thinkingAvailable: false, unavailableProviderIds: [], unavailableModelIds: [], isLoading: false, isFetching: false, refresh: async () => {} }) })
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
-    const element = container.querySelector('[data-testid="chat-message-input"]') as HTMLElement & { editor: import("@tiptap/react").Editor }
-    const kb = (kbId: number, name: string) => ({ type: "kbMention", attrs: { kbId, name } })
-    act(() => element.editor.commands.setContent({ type: "doc", content: [
-      { type: "paragraph", content: [kb(1, "同名"), kb(2, "同名"), kb(3, "同"), kb(1, "同名"), { type: "text", text: " @同名" }] },
-      { type: "paragraph", content: [{ type: "topicAssetMention", attrs: { topic_id: "g1", path: "报告.md" } }, { type: "text", text: "第二行" }] },
-    ] }))
-    await pressEnter()
-    await act(async () => { element.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true })) })
-    expect(element.editor.getJSON().content![0].content!.filter((node) => node.type === "kbMention")).toHaveLength(4)
-    await pressEnter()
-    expect(onSend.mock.calls[1]).toEqual(onSend.mock.calls[0])
-    expect(onSend.mock.calls[1]?.[1]).toMatchObject({ kbIds: [1, 2, 3] })
-  } finally { fake.dispose(); resetTestEnvironment() }
-})
-
 it("chat @ queries the shared fixed sources with its own session services", async () => {
   const { BladeProvider } = await import("../../src/context")
   const listDir = vi.fn(async () => [{ name: "同名", path: "report.md", is_dir: false, created_at: 0 }])
@@ -349,7 +311,6 @@ it("chat @ queries the shared fixed sources with its own session services", asyn
   try {
     render(<BladeProvider client={client}><ChatInput sessionId="s-candidates" onSend={() => true} onStop={() => {}} isStreaming={false} inputLabel="输入消息" /></BladeProvider>, {
       useConnection: connected,
-      useKnowledgeBaseLoader: () => async () => [{ id: 7, name: "同名" }],
       useModelCatalog: () => ({ models: [], defaultModel: "", thinkingAvailable: false, unavailableProviderIds: [], unavailableModelIds: [], isLoading: false, isFetching: false, refresh: async () => {} }),
     })
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
@@ -357,7 +318,6 @@ it("chat @ queries the shared fixed sources with its own session services", asyn
     const suggestion = element.editor.extensionManager.extensions.find((extension) => extension.name === "fileMention")!.options.suggestion
     expect(await suggestion.items({ query: "report" })).toEqual([
       { kind: "plugin", provider: "plugin", plugin: "library", server: "main", id: "policy", label: "差旅制度", name: "差旅制度" },
-      { kind: "kb", kbId: 7, name: "同名", description: "" },
       { kind: "topicAsset", topic_id: "g1", path: "report.md", name: "report.md" },
       { name: "同名", path: "report.md", is_dir: false, created_at: 0 },
     ])

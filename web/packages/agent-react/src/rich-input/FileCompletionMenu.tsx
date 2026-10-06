@@ -4,10 +4,8 @@ import type { SuggestionProps } from "@tiptap/suggestion"
 import { BookOpen, ChevronRight, File, Folder } from "lucide-react"
 import { forwardRef, useCallback, useImperativeHandle, useMemo, useState } from "react"
 import type { BladeClient, FileEntry } from "@blade-hq/agent-client"
-import { filterKbSuggestions } from "./lib/kb-suggestions"
 import { getLastUserHomeRuntime, getUserHomeRuntime, listUserHomeDir, type UserHomeRuntime } from "./lib/user-home"
 import type { FileSuggestionItem } from "./extensions/file-mention"
-import { isKbSuggestionItem, type KbSuggestionItem } from "./extensions/kb-mention"
 
 const ROOT_DIR = "."
 
@@ -19,17 +17,13 @@ const ROOT_DIR = "."
  */
 export type FileBrowseScope = "session" | "userHome"
 
-/** `@` 菜单选中的条目：文件（插 fileMention）或知识库（插 kbMention）。 */
-export type MentionSuggestionItem = FileSuggestionItem | PluginSuggestionItem | KbSuggestionItem | TopicAssetSuggestionItem
+/** Selected file, plugin entry or topic asset. */
+export type MentionSuggestionItem = FileSuggestionItem | PluginSuggestionItem | TopicAssetSuggestionItem
 
-/**
- * `items` 里可以混着知识库候选（`kind: "kb"`）和文件条目：知识库来自 blade_hub
- * `/api/kb`，文件来自会话工作区或云电脑 HOME。菜单把两者拆成「知识库 / 文件」
- * 两组渲染，键盘上下键跨组连续移动。
- */
+/** Candidates from the shared reference sources. */
 export interface FileCompletionMenuProps
   extends Omit<SuggestionProps<FileSuggestionItem, FileSuggestionItem>, "command" | "items"> {
-  items: Array<FileEntry | PluginSuggestionError | PluginSuggestionItem | KbSuggestionItem | TopicAssetSuggestionItem | TopicAssetSuggestionError>
+  items: Array<FileEntry | PluginSuggestionError | PluginSuggestionItem | TopicAssetSuggestionItem | TopicAssetSuggestionError>
   command: (props: MentionSuggestionItem) => void
   onExit?: () => void
   sessionId?: string | null
@@ -227,10 +221,10 @@ export const FileCompletionMenu = forwardRef<FileCompletionMenuRef, FileCompleti
           : parseSuggestionQuery(query),
       [query, scope],
     )
-    const { pluginItems, pluginError, kbItems, fileItems, topicItems, topicError } = useMemo(() => {
+    const { pluginItems, pluginError, fileItems, topicItems, topicError } = useMemo(() => {
       let pluginError: string | undefined
       const pluginItems: PluginSuggestionItem[] = []
-      const kbs: KbSuggestionItem[] = []
+
       const files: FileEntry[] = []
       const topicItems: TopicAssetSuggestionItem[] = []
       let topicError: string | undefined
@@ -239,16 +233,13 @@ export const FileCompletionMenu = forwardRef<FileCompletionMenuRef, FileCompleti
         else if (isPluginSuggestionItem(item)) pluginItems.push(item)
         else if (isTopicAssetSuggestionItem(item)) topicItems.push(item)
         else if (isTopicAssetSuggestionError(item)) topicError = item.message
-        else if (isKbSuggestionItem(item)) kbs.push(item)
         else files.push(item)
       }
-      // 知识库按用户敲的原始 query 过滤（两种文件模式下 query 语义不同，但对知识库
-      // 而言只要出现路径分隔符就说明在翻目录，分组直接收起）。
-      return { pluginItems, pluginError, kbItems: filterKbSuggestions(kbs, query), fileItems: files, topicItems, topicError }
-    }, [items, query])
+      return { pluginItems, pluginError, fileItems: files, topicItems, topicError }
+    }, [items])
     return (
       <FileCompletionMenuContent
-        key={`${scope}:${sessionId ?? "none"}:${dirPath}:${filterQuery}:${kbItems.length}`}
+        key={`${scope}:${sessionId ?? "none"}:${dirPath}:${filterQuery}`}
         ref={ref}
         command={command}
         editor={editor}
@@ -256,7 +247,6 @@ export const FileCompletionMenu = forwardRef<FileCompletionMenuRef, FileCompleti
         items={fileItems}
         pluginError={pluginError}
         pluginItems={pluginItems}
-        kbItems={kbItems}
         topicItems={topicItems}
         topicError={topicError}
         onExit={onExit}
@@ -277,7 +267,6 @@ const FileCompletionMenuContent = forwardRef<
     items: FileEntry[]
     pluginError?: string
     pluginItems: PluginSuggestionItem[]
-    kbItems: KbSuggestionItem[]
     topicItems: TopicAssetSuggestionItem[]
     topicError?: string
     onExit?: () => void
@@ -286,22 +275,22 @@ const FileCompletionMenuContent = forwardRef<
     sessionId?: string | null
   }
 >(function FileCompletionMenuContent(
-  { command, editor, filterQuery, items, pluginItems, pluginError, kbItems, topicItems, topicError, onExit, range, scope, sessionId },
+  { command, editor, filterQuery, items, pluginItems, pluginError, topicItems, topicError, onExit, range, scope, sessionId },
   ref,
 ) {
   const [rawSelectedIndex, setRawSelectedIndex] = useState(0)
   const filteredEntries = useMemo(() => filterEntries(items, filterQuery), [filterQuery, items])
   // 键盘导航的扁平列表：知识库在前、文件在后，索引连续。
-  const navigableItems = useMemo<Array<PluginSuggestionItem | KbSuggestionItem | TopicAssetSuggestionItem | FileEntry>>(
-    () => [...pluginItems, ...kbItems, ...topicItems, ...filteredEntries],
-    [filteredEntries, pluginItems, kbItems, topicItems],
+  const navigableItems = useMemo<Array<PluginSuggestionItem | TopicAssetSuggestionItem | FileEntry>>(
+    () => [...pluginItems, ...topicItems, ...filteredEntries],
+    [filteredEntries, pluginItems, topicItems],
   )
   const selectedIndex =
     navigableItems.length === 0 ? 0 : Math.min(rawSelectedIndex, navigableItems.length - 1)
 
   const handleSelect = useCallback(
-    (entry: PluginSuggestionItem | KbSuggestionItem | TopicAssetSuggestionItem | FileEntry) => {
-      if (isPluginSuggestionItem(entry) || isKbSuggestionItem(entry) || isTopicAssetSuggestionItem(entry)) {
+    (entry: PluginSuggestionItem | TopicAssetSuggestionItem | FileEntry) => {
+      if (isPluginSuggestionItem(entry) || isTopicAssetSuggestionItem(entry)) {
         command(entry)
         return
       }
@@ -376,7 +365,7 @@ const FileCompletionMenuContent = forwardRef<
       element.scrollIntoView({ block: "nearest" })
     }
   }
-  const showGroupLabels = pluginItems.length > 0 || kbItems.length > 0 || topicItems.length > 0 || Boolean(topicError)
+  const showGroupLabels = pluginItems.length > 0 || topicItems.length > 0 || Boolean(topicError)
   const fileEmptyLabel =
     scope === "session" && !sessionId ? "暂无会话" : filteredEntries.length === 0 ? "没有文件" : null
 
@@ -391,39 +380,12 @@ const FileCompletionMenuContent = forwardRef<
           <span className="ml-auto truncate text-xs text-muted-foreground">{item.display_name}</span>
         </button>
       ))}
-      {kbItems.length > 0 ? (
-        <>
-          <div className="px-3 pt-1 pb-0.5 text-[10px] font-medium uppercase tracking-wider text-[hsl(var(--muted-foreground))]">
-            知识库
-          </div>
-          {kbItems.map((item, index) => (
-            <button
-              key={`kb-${item.kbId}`}
-              ref={selectedRef(pluginItems.length + index)}
-              type="button"
-              onMouseDown={(event) => {
-                event.preventDefault()
-                handleSelect(item)
-              }}
-              className={rowClassName(pluginItems.length + index)}
-            >
-              <BookOpen size={14} className="shrink-0 text-[hsl(var(--primary))]" />
-              <span className="truncate">{item.name}</span>
-              {item.description ? (
-                <span className="ml-auto max-w-[50%] truncate text-xs text-[hsl(var(--muted-foreground))]">
-                  {item.description}
-                </span>
-              ) : null}
-            </button>
-          ))}
-        </>
-      ) : null}
       {topicItems.length > 0 || topicError ? (
         <>
           <div className="px-3 pt-1 pb-0.5 text-xs font-medium text-muted-foreground">主题资产</div>
           {topicError ? <output className="block px-3 py-2 text-xs text-muted-foreground">{topicError}</output> : null}
           {topicItems.map((item, topicIndex) => {
-            const index = pluginItems.length + kbItems.length + topicIndex
+            const index = pluginItems.length + topicIndex
             return <button key={`${item.topic_id}:${item.path}`} ref={selectedRef(index)} type="button" title={item.path} className={rowClassName(index)} onMouseDown={(event) => { event.preventDefault(); handleSelect(item) }}>
               <File size={14} className="shrink-0 text-muted-foreground" /><span className="truncate">{item.path}</span>
             </button>
@@ -439,7 +401,7 @@ const FileCompletionMenuContent = forwardRef<
         <div className="px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">{fileEmptyLabel}</div>
       ) : (
         filteredEntries.map((entry, fileIndex) => {
-          const index = pluginItems.length + kbItems.length + topicItems.length + fileIndex
+          const index = pluginItems.length + topicItems.length + fileIndex
           return (
             <button
               key={entry.path}

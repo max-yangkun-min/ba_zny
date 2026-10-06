@@ -169,38 +169,10 @@ it("the home composer sends selected topic pills once and allows removing them",
   expect(element.querySelector(".topic-asset-mention-pill")).toBeNull()
 })
 
-
-it("home history preserves same-name IDs, repeated mentions, typed @text and topic references on resend", async () => {
-  Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value: () => [] })
-  Object.defineProperty(Range.prototype, "getBoundingClientRect", { configurable: true, value: () => new DOMRect() })
-  const onSend = vi.fn<OnSend>(async () => undefined)
-  const element = await renderInput(onSend)
-  await vi.waitFor(() => expect(container.querySelector('option[value="g1"]')).not.toBeNull())
-  const select = container.querySelector<HTMLSelectElement>('[aria-label="选择主题"]')!
-  act(() => { select.value = "g1"; select.dispatchEvent(new Event("change", { bubbles: true })) })
-  const editor = (element as HTMLElement & { editor: Editor }).editor
-  const kb = (kbId: number, name: string) => ({ type: "kbMention", attrs: { kbId, name } })
-  act(() => editor.commands.setContent({ type: "doc", content: [
-    { type: "paragraph", content: [kb(1, "同名"), kb(2, "同名"), kb(3, "同"), kb(1, "同名"), { type: "text", text: " @同名" }] },
-    { type: "paragraph", content: [{ type: "topicAssetMention", attrs: { topic_id: "g1", path: "报告.md" } }, { type: "text", text: " 总结" }] },
-  ] }))
-  await pressEnter(element)
-  await act(async () => { element.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true })) })
-  expect(editor.getJSON().content![0].content!.filter((node) => node.type === "kbMention")).toHaveLength(4)
-  await pressEnter(element)
-  expect(onSend.mock.calls[1]?.[0]).toEqual(onSend.mock.calls[0]?.[0])
-  expect(onSend.mock.calls[1]?.[8]).toEqual(onSend.mock.calls[0]?.[8])
-  expect(onSend.mock.calls[1]?.[8]).toMatchObject({ kbIds: [1, 2, 3], topicAssetRefs: [{ topic_id: "g1", path: "报告.md" }] })
-  act(() => { select.value = ""; select.dispatchEvent(new Event("change", { bubbles: true })) })
-  await act(async () => { element.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true })) })
-  expect(element.querySelector(".topic-asset-mention-pill")).toBeNull()
-})
-
 it("home @ queries the shared fixed sources and retains mixed candidate identities", async () => {
   vi.spyOn(testClient.plugins, "catalog").mockResolvedValue({ plugins: [] })
   vi.spyOn(testClient, "json").mockResolvedValue({ items: [], errors: [] })
-  const { fetchKnowledgeBases, getUserHomeSuggestionItems } = await import("@/agent")
-  vi.mocked(fetchKnowledgeBases).mockResolvedValueOnce([{ id: 7, name: "同名" }])
+  const { getUserHomeSuggestionItems } = await import("@/agent")
   vi.mocked(getUserHomeSuggestionItems).mockResolvedValueOnce([{ name: "同名", path: "/root/report.md", is_dir: false, created_at: 0 }])
   vi.spyOn(testClient.chatGroups, "listAssets").mockResolvedValue({ items: [{ path: "report.md", is_dir: false }] } as Awaited<ReturnType<typeof testClient.chatGroups.listAssets>>)
   const element = await renderInput(vi.fn<OnSend>(async () => undefined))
@@ -211,7 +183,6 @@ it("home @ queries the shared fixed sources and retains mixed candidate identiti
   const suggestion = editor.extensionManager.extensions.find((extension) => extension.name === "fileMention")!.options.suggestion
   const items = await suggestion.items({ query: "report" })
   expect(items).toEqual([
-    { kind: "kb", kbId: 7, name: "同名", description: "" },
     { kind: "topicAsset", topic_id: "g1", path: "report.md", name: "report.md" },
     { name: "同名", path: "/root/report.md", is_dir: false, created_at: 0 },
   ])

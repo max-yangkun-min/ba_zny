@@ -86,11 +86,8 @@ export { ENTRY_SCROLL_MARGIN_PX, calculateStickyAwareMargin, normalizeScrollEntr
 export { BashRenderer } from "./tool-renderers/BashRenderer"
 export { FileEditRenderer } from "./tool-renderers/FileEditRenderer"
 export { FileReadRenderer } from "./tool-renderers/FileReadRenderer"
-export { KbSearchRenderer } from "./tool-renderers/KbSearchRenderer"
 export { SearchRenderer } from "./tool-renderers/SearchRenderer"
 export { SubmitResultRenderer } from "./tool-renderers/SubmitResultRenderer"
-export { parseKbSearchResult, formatKbSearchLabel } from "./tool-renderers/kb-search-result"
-export type { KbSearchHit, KbSearchResult } from "./tool-renderers/kb-search-result"
 export { getRenderer } from "./tool-renderers/registry"
 export { getResultText, getResultImages, parseJsonValue, isPlainObject, getStringValue, getNumberValue, getBooleanValue, extractErrorMessage, getFileName, getCodeLanguage, formatBytes, CodePreview } from "./tool-renderers/shared"
 export { shouldFollowWritePreview, scrollWritePreviewToLatest } from "./tool-renderers/write-preview-scroll"
@@ -99,7 +96,6 @@ export {
   type ConnectorComputerSectionProps,
   type InputConnection,
   type InputDataState,
-  type InputKnowledgeBase,
   type InputModelCatalog,
   type InputModelOption,
   type InputModelPreferences,

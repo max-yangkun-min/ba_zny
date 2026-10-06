@@ -359,32 +359,6 @@ class BashToolProvider:
                     "请移除 `&`，否则状态无法追踪。"
                 )
 
-        if context.mode == "planning":
-            if arguments.get("env"):
-                return json_error("规划模式下 `blade kb search` 不接受自定义环境变量")
-            try:
-                lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|<>()")
-                lexer.whitespace_split = True
-                argv = list(lexer)
-            except ValueError:
-                return json_error("规划模式下只能运行 `blade kb search`")
-            shell_operators = {";", "&", "&&", "|", "||", "<", ">", "(", ")"}
-            connection_flags = ("--api-url", "--api-token")
-            if (
-                argv[:3] != ["blade", "kb", "search"]
-                or len(argv) < 4
-                or any(token in shell_operators for token in argv)
-                or any(
-                    token == flag or token.startswith(f"{flag}=")
-                    for token in argv[3:]
-                    for flag in connection_flags
-                )
-            ):
-                return json_error("规划模式下 Bash 只能运行只读的 `blade kb search`")
-            # Rebuild from parsed argv so shell operators, substitutions and
-            # redirections become inert argument text instead of executable syntax.
-            command = shlex.join(["/usr/local/bin/blade", *argv[1:]])
-
         try:
             cwd = _resolve_cwd(arguments.get("cwd"), context)
             root_cwd = resolve_tool_path(
@@ -418,20 +392,6 @@ class BashToolProvider:
             **_tool_description_env(description),
             **dict(env or {}),
         }
-        if context.mode == "planning":
-            merged_env = {
-                key: value
-                for key, value in merged_env.items()
-                if key
-                in {
-                    "BLADE_API_URL",
-                    "BLADE_API_TOKEN",
-                    "BLADE_SESSION_ID",
-                    "NO_PROXY",
-                    "no_proxy",
-                }
-            }
-
         if local_name == "Bash":
             # 合并顺序：用户配置的会话 env（global 桶 + runtime_env）在下，
             # LLM 通过 env 参数传入的值在上覆盖。宿主 os.environ 由 sandbox 层兜底。

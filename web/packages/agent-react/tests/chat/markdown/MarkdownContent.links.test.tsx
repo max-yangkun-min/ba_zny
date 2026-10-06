@@ -104,7 +104,7 @@ describe("MarkdownContent links", () => {
 it.each(["streaming", "static"] as const)("opens a saved citation as plain text in %s mode", (mode) => {
   const text = '<script>window.evidenceAttack = true</script><img src=x onerror=alert(1)>'
   act(() => root.render(<MarkdownContent mode={mode} citations={{ 1: { n: 1, title: "差旅制度", text,
-    kbName: "", path: "", page: null, heading: null, previewUrl: null, snapshot: true } }}>住宿上限600元[1]</MarkdownContent>))
+    previewUrl: null, snapshot: true } }}>住宿上限600元[1]</MarkdownContent>))
   const button = container.querySelector('button[aria-label="引用来源：差旅制度"]')
   expect(button).not.toBeNull()
   act(() => (button as HTMLButtonElement).click())

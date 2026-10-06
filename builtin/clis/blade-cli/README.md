@@ -8,7 +8,6 @@ Blade Agent 的命令行工具，agent-friendly 设计。
 |--------|------|
 | `blade chat` | 创建会话、发送普通消息、等待或停止运行 |
 | `blade memory` | 记忆机制：搜索、列举、读取、写入 |
-| `blade kb` | 知识库：建库、传文档、检索、上架到市场、安装（Blade Hub 托管；Agent 通过 `blade kb search` 检索） |
 | `blade session` | 历史会话：列举、搜索、上传、查看 tree、下载文件或目录 |
 | `blade version` | 显示版本 |
 

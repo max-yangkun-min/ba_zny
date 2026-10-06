@@ -26,7 +26,7 @@ func TestCompleteOutcomeIncludesOnlyRootRunAcrossHandoff(t *testing.T) {
 }
 
 func TestChatInputPreservesExplicitClearsWhenForwarded(t *testing.T) {
-	raw := []byte(`{"message":null,"display_message":"","branch_tip":"","headless":false,"thinking_override":false,"compaction_ratio":0,"model_override":"","app_runtime_note":null,"room_note":"","output_schema":null,"kb_note":null}`)
+	raw := []byte(`{"message":null,"display_message":"","branch_tip":"","headless":false,"thinking_override":false,"compaction_ratio":0,"model_override":"","app_runtime_note":null,"room_note":"","output_schema":null}`)
 	var input ChatInput
 	if err := json.Unmarshal(raw, &input); err != nil {
 		t.Fatal(err)

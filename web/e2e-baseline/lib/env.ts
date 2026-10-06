@@ -86,7 +86,6 @@ export const richSession = optional("BASELINE_RICH_SESSION")
 export const factoryProject = optional("BASELINE_FACTORY_PROJECT")
 /** S6 在软件工厂项目页停留多久（从导航起算），用来看清按时间触发的轮询。 */
 export const factoryDwellMs = Number(optional("BASELINE_FACTORY_DWELL_MS") ?? 45_000)
-export const knowledgeBase = optional("BASELINE_KNOWLEDGE_BASE")
 
 /**
  * S4 发送的消息：要短，但要让智能体调用工具跑一会儿。顺带让它更新计划、最后提一个问题，

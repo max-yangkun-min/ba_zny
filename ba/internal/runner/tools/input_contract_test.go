@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -34,37 +32,6 @@ func (e *inputExecution) WriteFile(_ context.Context, name string, _ []byte, _ .
 func (e *inputExecution) List(_ context.Context, name string) ([]execution.FileEntry, error) {
 	e.paths = append(e.paths, name)
 	return nil, nil
-}
-
-func TestPlanningBashRejectsMutatingAndRedirectedCommands(t *testing.T) {
-	for _, command := range []string{"rm -f file", "blade kb search", "blade kb search q; touch file", "blade kb search q > file", "blade kb search q --api-url=https://other", "blade kb search q --api-token token", "blade kb search 'unterminated"} {
-		t.Run(command, func(t *testing.T) {
-			e := &inputExecution{}
-			d := &Dispatcher{execution: e, spec: serverapi.RunSpec{Mode: "planning", CWD: "/workspace"}}
-			r := d.Call(context.Background(), "root", "bash:Bash", "call", map[string]any{"description": "fixture command", "command": command})
-			if !r.IsError || e.command.Text != "" {
-				t.Fatalf("planning command reached execution: %q %+v", command, r)
-			}
-		})
-	}
-}
-
-func TestPlanningBashRebuildsLiteralArgumentsAndFiltersEnvironment(t *testing.T) {
-	e := &inputExecution{}
-	d := &Dispatcher{execution: e, env: map[string]string{"BASH_ENV": "unsafe", "PATH": "unsafe", "BLADE_API_TOKEN": "test-token", "NO_PROXY": "localhost"}, spec: serverapi.RunSpec{Mode: "planning", CWD: "/workspace"}}
-	args := map[string]any{"command": `blade kb search "$(touch unsafe)"`, "description": "search"}
-	r := d.Call(context.Background(), "root", "bash:Bash", "call", args)
-	if r.IsError || !strings.Contains(e.command.Text, "/usr/local/bin/blade") || !strings.Contains(e.command.Text, `'$(touch unsafe)'`) {
-		t.Fatalf("not a literal trusted search: %+v %+v", r, e.command)
-	}
-	if len(e.command.Env) != 2 || e.command.Env["BLADE_API_TOKEN"] != "test-token" {
-		t.Fatalf("unexpected environment: %v", e.command.Env)
-	}
-	e.command = execution.Command{}
-	args["env"] = map[string]any{"SAFE": "value"}
-	if r := d.Call(context.Background(), "root", "bash:Bash", "call", args); !r.IsError || e.command.Text != "" {
-		t.Fatal("planning accepted a custom environment")
-	}
 }
 
 func TestBashRelativeCWDUsesSessionDirectory(t *testing.T) {
@@ -95,56 +62,6 @@ func TestQwenRepairsOnlyMissingOriginalPathsWithoutMutatingInput(t *testing.T) {
 		if r.IsError || len(e.paths) != 1 || e.paths[0] != want || args["file_path"] != "报告 Q1.txt" {
 			t.Fatalf("result=%+v paths=%v args=%v", r, e.paths, args)
 		}
-	}
-}
-
-func TestPlanningLexerMatchesPythonShlexFixture(t *testing.T) {
-	// Generated with the replaced provider's shlex(posix=True,
-	// punctuation_chars=";&|<>()", whitespace_split=True), not shell eval.
-	data, err := os.ReadFile("testdata/planning_words.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var cases []struct {
-		Command string
-		Words   []string
-		Error   bool
-	}
-	if err := json.Unmarshal(data, &cases); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range cases {
-		words, err := planningWords(tc.Command)
-		if (err != nil) != tc.Error || err == nil && !reflect.DeepEqual(words, tc.Words) {
-			t.Fatalf("%q got=%q/%v want=%q error=%v", tc.Command, words, err, tc.Words, tc.Error)
-		}
-	}
-}
-
-func TestPlanningReconstructionDoesNotExecuteSubstitutions(t *testing.T) {
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("POSIX shell unavailable")
-	}
-	root := t.TempDir()
-	marker := filepath.Join(root, "must-not-exist")
-	query := "$(touch " + marker + ")"
-	d := &Dispatcher{spec: serverapi.RunSpec{Mode: "planning", CWD: root}}
-	command, _, _, err := d.bashInput(context.Background(), map[string]any{"description": "fixture command", "command": "blade kb search " + shellQuote(query)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	prefix := shellQuote("/usr/local/bin/blade")
-	if !strings.HasPrefix(command, prefix) {
-		t.Fatalf("untrusted executable: %s", command)
-	}
-	// Substitute a harmless printf only for the fixed trusted binary. The
-	// untrusted argument encoding is executed exactly as sent by the tool.
-	output, err := exec.Command("sh", "-c", "printf '%s\\n'"+strings.TrimPrefix(command, prefix)).Output()
-	if err != nil || string(output) != "kb\nsearch\n"+query+"\n" {
-		t.Fatalf("output=%q error=%v", output, err)
-	}
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatal("a quoted substitution was executed")
 	}
 }
 

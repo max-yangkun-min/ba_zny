@@ -236,12 +236,6 @@ export const solutionsPageRoute = createRouteLoader(["/solutions"], () => import
 export const scheduledTasksPageRoute = createRouteLoader(["/scheduled"], () => import("@/pages/ScheduledTasksPage"), "ScheduledTasksPage",
 )
 
-export const knowledgeBasesPageRoute = createRouteLoader(["/knowledge"], () => import("@/pages/KnowledgeBasesPage"), "KnowledgeBasesPage",
-)
-
-export const knowledgeBaseDetailPageRoute = createRouteLoader(["/knowledge/:id"], () => import("@/pages/KnowledgeBaseDetailPage"), "KnowledgeBaseDetailPage",
-)
-
 export const skillsCatalogPageRoute = createRouteLoader(["/skills"], () => import("@/pages/SkillsCatalogPage"), "SkillsCatalogPage",
 )
 

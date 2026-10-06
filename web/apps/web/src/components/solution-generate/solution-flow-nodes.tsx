@@ -337,7 +337,6 @@ export function SkillNode({ id, data }: NodeProps<Node<SkillNodeData & { onMeasu
 export const resourceIcons: Record<string, typeof Wrench> = {
   tool: Wrench,
   data: Database,
-  knowledge: BookOpen,
   agent: Bot,
   datasource: Database,
   references: FileText,
@@ -349,7 +348,6 @@ export const resourceLabels: Record<string, string> = {
   data: "data",
   resource: "resource",
   references: "references",
-  knowledge: "知识库",
   agent: "智能体",
   datasource: "数据源",
   reference: "引用",

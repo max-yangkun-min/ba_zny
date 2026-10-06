@@ -478,7 +478,7 @@ blade-chat::part(input-toolbar) { gap: 12px; }
 
 主题资产候选通过当前主题的资产列表获取，使用专用 `TopicAssetMention` 药丸；没有关联主题时不展示候选。首页与会话输入框复用候选查询、引用序列化和展示结构。
 
-`useReferenceCandidates(getScope, { kbs, topics, files })` 在富输入子入口提供固定三组候选的并发查询、短等待与迟到刷新；作用域为 client、鉴权身份、session、topic，菜单使用 query 返回数组绑定 observe，退出时 cancel。宿主继续提供原有数据适配，控制器不执行工具或改写发送协议。
+`useReferenceCandidates(getScope, { plugins, topics, files })` 在富输入子入口提供固定三组候选的并发查询、短等待与迟到刷新；作用域为 client、鉴权身份、session、topic，菜单使用 query 返回数组绑定 observe，退出时 cancel。宿主继续提供原有数据适配，控制器不执行工具或改写发送协议。
 
 `queueTopicAssetReference(sessionId, { topic_id, path })`（`@blade-hq/agent-react/rich-input`）可在导航到当前用户的同主题会话前预填引用。发送只携带引用身份，元数据和权限由服务端重新判断；本轮续跑保留引用，下一条消息默认不继承。
 

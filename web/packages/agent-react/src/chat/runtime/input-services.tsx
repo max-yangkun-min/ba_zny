@@ -56,12 +56,6 @@ export function parseModelReasoningLevels(value: string | null | undefined): Rec
   }
 }
 
-export interface InputKnowledgeBase {
-  id: number
-  name: string
-  description?: string | null
-}
-
 export interface InputSessionSkill {
   skill_id: string
   display_name?: string | null
@@ -104,7 +98,6 @@ export interface RichInputServices {
   useModelCatalog?: () => InputModelCatalog
   useModelPreferences?: () => InputModelPreferences
   /** 知识库清单（`@` 菜单打开时才调用）。 */
-  useKnowledgeBaseLoader?: () => () => Promise<InputKnowledgeBase[]>
   /** 语音是否可用（部署可以关掉）；默认不可用，不显示麦克风。 */
   voiceEnabled?: boolean
   /** 语音的 AudioWorklet 脚本地址。 */

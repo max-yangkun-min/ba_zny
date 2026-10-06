@@ -35,7 +35,6 @@ class ChatInput(BaseModel):
     compaction_ratio: float | None = None
     start_reason: str = "user"
     app_runtime_note: str | None = None
-    kb_note: dict[str, Any] | None = None
     refs: list[dict[str, str]] = Field(default_factory=list, max_length=20)
     plugin_context: dict[str, Any] | None = None
     topic_asset_refs: list[dict[str, str]] = Field(default_factory=list, max_length=20)

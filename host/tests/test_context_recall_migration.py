@@ -9,9 +9,6 @@ import pytest
 from blade_agent.host.prompting.builtin.application_runtime import (
     load_application_runtime,
 )
-from blade_agent.host.prompting.builtin.knowledge_base_notes import (
-    load_knowledge_base_notes,
-)
 from blade_agent.host.prompting.builtin.memory import load_memory_context
 from blade_agent.host.prompting.builtin.skill_recommendations import (
     load_skill_recommendations,
@@ -182,22 +179,6 @@ async def test_application_runtime_reflects_explicit_clear() -> None:
     assert retained == Present(previous)
 
 
-@pytest.mark.asyncio
-async def test_knowledge_base_notes_reflect_explicit_clear() -> None:
-    from blade_agent.host.knowledge_base import KnowledgeBaseSelection
-
-    async def note(_ctx: ContextLoadContext) -> KnowledgeBaseSelection:
-        return KnowledgeBaseSelection(kb_ids=(), content="")
-
-    previous = _previous("old kb", "knowledge-base-notes", "selection")
-    cleared = await load_knowledge_base_notes(
-        _ctx(
-            query=None,
-            services=ContextServices(knowledge_base_notes=note),
-            previous=previous,
-        )
-    )
-    assert isinstance(cleared, Absent)
 
 
 def test_user_query_extraction_keeps_only_user_text() -> None:

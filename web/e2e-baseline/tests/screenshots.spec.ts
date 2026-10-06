@@ -236,10 +236,6 @@ for (const variant of VARIANTS) {
       await shoot(page, `skills-${variant}`)
     })
 
-    test(`知识库页 ${variant}`, async ({ page }) => {
-      await open(page, variant, "/knowledge")
-      await shoot(page, `knowledge-${variant}`)
-    })
 
     test(`设置对话框各页签 ${variant}`, async ({ page }) => {
       const recorder = await open(page, variant, "/chat")

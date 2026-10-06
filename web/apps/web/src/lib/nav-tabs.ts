@@ -62,15 +62,6 @@ export const NAV_TABS: NavTabDef[] = [
     requires: "hub",
   },
   {
-    id: "knowledge",
-    defaultName: "知识库",
-    defaultIcon: BookOpen,
-    href: "/knowledge",
-    matchPaths: ["/knowledge"],
-    description: "团队的知识库，看到有哪些、点一个直接提问",
-    requires: "hub",
-  },
-  {
     id: "apps",
     defaultName: "应用市场",
     defaultIcon: LayoutGrid,
@@ -148,7 +139,7 @@ export interface ResolvedNavTab {
  */
 export const NAV_STORE_GROUP_ID = "store"
 export const NAV_STORE_GROUP_NAME = "商店"
-export const NAV_STORE_GROUP_TAB_IDS: readonly string[] = ["skills", "knowledge", "apps"]
+export const NAV_STORE_GROUP_TAB_IDS: readonly string[] = ["skills", "apps"]
 
 /** 收拢了若干页签的「商店」分组。 */
 export interface NavStoreGroup {

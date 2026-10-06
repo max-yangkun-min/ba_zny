@@ -64,7 +64,6 @@ import type { VoiceInputError } from "./voice/voice-input-support"
 import { VoiceWaveform } from "./voice/VoiceWaveform"
 import {
   useComposerConnection,
-  useKnowledgeBaseLoader,
   useRichInputServices,
   useSessionDataInvalidation,
 } from "./services"
@@ -75,13 +74,11 @@ import { SkillStatusBar } from "./SkillStatusBar"
 import { BackgroundTasksPill } from "./BackgroundTasksPill"
 import { ConnectButton } from "./ConnectButton"
 import { getSlashSuggestions } from "./lib/skill-suggestions"
-import { toKbSuggestionItems } from "./lib/kb-suggestions"
 import { useVoiceInput } from "./voice/use-voice-input"
 import {
-  buildEditorDocumentWithKbMentions,
+  buildEditorDocument,
   retainTopicAssetMentions,
   collectTopicAssetMentions,
-  collectKbMentions,
   findLeadingSkillMention,
   serializeEditorContent,
 } from "./lib/composer-content"
@@ -118,7 +115,6 @@ import {
   FileMention,
   fileMentionSuggestionKey,
 } from "./extensions/file-mention"
-import { KbMention, isKbSuggestionItem, type KbSuggestionItem } from "./extensions/kb-mention"
 import {
   SkillMention,
   type SkillSuggestionItem,
@@ -215,7 +211,7 @@ function replaceEditorText(
     return
   }
 
-  editor.commands.setContent(buildEditorDocumentWithKbMentions(text, []))
+  editor.commands.setContent(buildEditorDocument(text))
   editor.commands.focus("end")
 }
 
@@ -1078,7 +1074,6 @@ export function ChatInput({
     activeSessionId ? state.sendRequests[activeSessionId] : undefined,
   )
   const connectionStatus = useComposerConnection(activeSessionId)
-  const loadKnowledgeBases = useKnowledgeBaseLoader()
   const inputHistory = useInputHistory(activeSessionId, client)
   const queuedTopicRefs = useComposerChannels((state) => activeSessionId ? state.topicAssetReferences[activeSessionId] : undefined)
   const getTopicSuggestions = useEffectEvent(async (query: string) => {
@@ -1092,20 +1087,10 @@ export function ChatInput({
   })
   const getSessionId = useEffectEvent(() => activeSessionId)
   const handleSlashCommand = useEffectEvent((commandId: string) => onCommand?.(commandId))
-  // 知识库候选（blade_hub /api/kb）：和首页输入框同一份数据、同一套过滤，进 `@` 菜单单独一组。
-  // 宿主不提供或请求失败就只剩文件分组。
-  const getKbSuggestionItems = useEffectEvent(async (): Promise<KbSuggestionItem[]> => {
-    try {
-      return toKbSuggestionItems(await loadKnowledgeBases())
-    } catch {
-      return []
-    }
-  })
   const referenceCandidates = useReferenceCandidates(
     () => [client, client.token, activeSessionId, currentSession?.chat_group_id],
     {
       plugins: (query) => getPluginSuggestionItems(client, getSessionId(), query),
-      kbs: getKbSuggestionItems,
       topics: getTopicSuggestions,
       files: (query) => getFileSuggestionItems(client, getSessionId(), query),
     },
@@ -1217,8 +1202,6 @@ export function ChatInput({
                   ? { type: "pluginMention", attrs: { provider: item.provider, plugin: item.plugin, server: item.server, id: item.id, label: item.label } }
                 : isTopicAssetSuggestionItem(item)
                   ? { type: "topicAssetMention", attrs: { topic_id: item.topic_id, path: item.path } }
-                  : isKbSuggestionItem(item)
-                  ? { type: "kbMention", attrs: { kbId: item.kbId, name: item.name } }
                   : { type: "fileMention", attrs: { name: item.name, path: item.path } },
                 {
                   type: "text",
@@ -1298,7 +1281,6 @@ export function ChatInput({
         },
       }),
       WorkflowMention,
-      KbMention,
       PluginMention,
       TopicAssetMention,
       SkillMention.configure({
@@ -1392,7 +1374,7 @@ export function ChatInput({
         },
       }),
     ],
-    content: buildEditorDocumentWithKbMentions(initialInput, []),
+    content: buildEditorDocument(initialInput),
     onCreate: ({ editor: editorInstance }) => {
       editorRef.current = editorInstance
       syncEditorState(editorInstance)
@@ -1410,7 +1392,7 @@ export function ChatInput({
         "data-testid": "chat-message-input",
         "data-blade-input-label": resolvedInputLabel,
         class:
-          "min-h-[34px] max-h-[240px] overflow-y-auto px-5 py-3 text-sm leading-relaxed text-[hsl(var(--foreground))] focus:outline-none [&_.file-mention-pill]:inline-flex [&_.file-mention-pill]:items-center [&_.file-mention-pill]:rounded-full [&_.file-mention-pill]:bg-[hsl(var(--accent))] [&_.file-mention-pill]:px-2 [&_.file-mention-pill]:py-0.5 [&_.file-mention-pill]:font-medium [&_.file-mention-pill]:text-[hsl(var(--primary))] [&_.file-mention-pill]:select-none [&_.file-mention-pill]:whitespace-nowrap [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-[hsl(var(--primary)/0.15)] [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-[hsl(var(--primary))] [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap [&_.kb-mention-pill]:inline-flex [&_.kb-mention-pill]:items-center [&_.kb-mention-pill]:rounded-full [&_.kb-mention-pill]:bg-[hsl(var(--accent))] [&_.kb-mention-pill]:px-2 [&_.kb-mention-pill]:py-0.5 [&_.kb-mention-pill]:font-medium [&_.kb-mention-pill]:text-[hsl(var(--primary))] [&_.kb-mention-pill]:select-none [&_.kb-mention-pill]:whitespace-nowrap [&_p:first-child]:mt-0 [&_p:last-child]:mb-0",
+          "min-h-[34px] max-h-[240px] overflow-y-auto px-5 py-3 text-sm leading-relaxed text-[hsl(var(--foreground))] focus:outline-none [&_.file-mention-pill]:inline-flex [&_.file-mention-pill]:items-center [&_.file-mention-pill]:rounded-full [&_.file-mention-pill]:bg-[hsl(var(--accent))] [&_.file-mention-pill]:px-2 [&_.file-mention-pill]:py-0.5 [&_.file-mention-pill]:font-medium [&_.file-mention-pill]:text-[hsl(var(--primary))] [&_.file-mention-pill]:select-none [&_.file-mention-pill]:whitespace-nowrap [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-[hsl(var(--primary)/0.15)] [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-[hsl(var(--primary))] [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap [&_p:first-child]:mt-0 [&_p:last-child]:mb-0",
       },
       handleDOMEvents: {
         focus: () => {
@@ -1716,7 +1698,7 @@ export function ChatInput({
     // 避免字段丢失。
     if (isStreaming) {
       const json = editor?.getJSON()
-      if (composerAttachments.length > 0 || collectPluginMentions(json).length > 0 || collectKbMentions(json).length > 0 || collectTopicAssetMentions(json).length > 0) {
+      if (composerAttachments.length > 0 || collectPluginMentions(json).length > 0 || collectTopicAssetMentions(json).length > 0) {
         notifyChat(environment, "info", "当前回复尚未结束，带附件或引用的消息请等待本轮结束后再发送")
         return
       }
@@ -1754,8 +1736,6 @@ export function ChatInput({
       let submittedSessionId = activeSessionId
       const submittedAttachmentIds = composerAttachments.map((attachment) => attachment.id)
       const skill = findLeadingSkillMention(json)
-      const kbMentions = collectKbMentions(json)
-      const kbIds = kbMentions.map((item) => item.kbId)
       const refs = collectPluginMentions(json)
       if (refs.length > 20) { notifyChat(environment, "error", "每条消息最多选择 20 个插件条目"); return }
       const topicAssetRefs = collectTopicAssetMentions(json)
@@ -1936,8 +1916,7 @@ export function ChatInput({
           reasoningLevel:
             thinkingAvailable ? selectedReasoningLevel || undefined : undefined,
           // 只有用户显式 @ 知识库才传选择；纯文本不附加知识库指令。
-          refs: pluginRefsForSend(refs, sessionHandle?.getState().turns), kbIds: kbIds.length > 0 ? kbIds : undefined,
-          topicAssetRefs: topicAssetRefs.length > 0 ? topicAssetRefs : undefined,
+          refs: pluginRefsForSend(refs, sessionHandle?.getState().turns), topicAssetRefs: topicAssetRefs.length > 0 ? topicAssetRefs : undefined,
         })
       } catch (error) {
         notifyChat(environment, "error", error instanceof Error ? error.message : "发送失败，请重试")

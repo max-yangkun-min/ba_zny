@@ -47,11 +47,6 @@ export function serializeEditorContent(node: EditorJSON | null | undefined): str
     return path ? `@${path}` : ""
   }
 
-  if (node.type === "kbMention") {
-    // 用户原话里保留「@库名」就够了，库 id 单独走 kb_ids 字段随消息发给后端。
-    const name = kbMentionName(node)
-    return name ? `@${name}` : ""
-  }
 
   const children = (node.content ?? []).map((child) => serializeEditorContent(child))
 
@@ -85,10 +80,6 @@ function scanLeadingSkillMention(
   if (node.type === "pluginMention") return { skill: null, seenContent }
   if (node.type === "topicAssetMention") return { skill: null, seenContent }
 
-  if (node.type === "kbMention") {
-    // 「@知识库 /技能 …」里技能仍算开头：知识库药丸只是圈定检索范围，不是正文。
-    return { skill: null, seenContent }
-  }
 
   if (node.type === "skillMention") {
     const skillId = typeof node.attrs?.skillId === "string" ? node.attrs.skillId : null
@@ -127,101 +118,6 @@ export function findLeadingSkillMention(
   return scanLeadingSkillMention(node, false).skill
 }
 
-export interface KbMentionRef {
-  kbId: number
-  name: string
-}
-
-function kbMentionName(node: EditorJSON): string {
-  const name = typeof node.attrs?.name === "string" ? node.attrs.name.trim() : ""
-  if (name) return name
-  const kbId = node.attrs?.kbId
-  return typeof kbId === "number" && kbId > 0 ? `知识库 #${kbId}` : ""
-}
-
-/**
- * 收集正文里所有知识库药丸（按出现顺序去重）。位置不限——不像技能只认开头，
- * 用户在句中 @ 一个库同样是在圈定这条消息的检索范围。
- */
-export function collectKbMentions(node: EditorJSON | null | undefined): KbMentionRef[] {
-  const result: KbMentionRef[] = []
-  const seen = new Set<number>()
-  const visit = (current: EditorJSON | null | undefined) => {
-    if (!current) return
-    if (current.type === "kbMention") {
-      const kbId = current.attrs?.kbId
-      if (typeof kbId === "number" && Number.isInteger(kbId) && kbId > 0 && !seen.has(kbId)) {
-        seen.add(kbId)
-        result.push({ kbId, name: kbMentionName(current) })
-      }
-      return
-    }
-    for (const child of current.content ?? []) visit(child)
-  }
-  visit(node)
-  return result
-}
-
-/**
- * 输入历史（ArrowUp/ArrowDown 召回）只存了序列化后的纯文本——知识库药丸序列化
- * 成 `@库名` 就是普通文字，`kbId` 早就丢了。召回时如果只是把文字塞回编辑器，
- * 画面上看着还是 `@库名`，但已经是纯文本、不是真的 kbMention 节点，
- * `collectKbMentions` 找不到，后端就不会收到这次显式的知识库 Context 声明。
- *
- * 这里按文字里 `@库名` 出现的位置，把召回时一并存下来的 `kbMentions` 换回真的
- * kbMention 节点，其余部分照旧当纯文本——只在能找到对应文字的地方才替换，
- * 找不到就原样留成文字，不强行拼接、不假装恢复成功。
- */
-export function buildEditorDocumentWithKbMentions(
-  text: string,
-  kbMentions: readonly KbMentionRef[],
-): EditorJSON {
-  return {
-    type: "doc",
-    content: text.split("\n").map((line) => ({
-      type: "paragraph",
-      content: line ? buildLineContentWithKbMentions(line, kbMentions) : [],
-    })),
-  }
-}
-
-function buildLineContentWithKbMentions(
-  line: string,
-  kbMentions: readonly KbMentionRef[],
-): EditorJSON[] {
-  if (kbMentions.length === 0) {
-    return [{ type: "text", text: line }]
-  }
-  type Match = { start: number; end: number; kbId: number; name: string }
-  const matches: Match[] = []
-  for (const mention of kbMentions) {
-    if (!mention.name) continue
-    const marker = `@${mention.name}`
-    const index = line.indexOf(marker)
-    if (index === -1) continue
-    // 已经被更早的 mention 占用的区间不再重复匹配（比如库名互为子串的极端情况）。
-    if (matches.some((m) => index < m.end && index + marker.length > m.start)) continue
-    matches.push({ start: index, end: index + marker.length, kbId: mention.kbId, name: mention.name })
-  }
-  if (matches.length === 0) {
-    return [{ type: "text", text: line }]
-  }
-  matches.sort((a, b) => a.start - b.start)
-  const content: EditorJSON[] = []
-  let cursor = 0
-  for (const match of matches) {
-    if (match.start > cursor) {
-      content.push({ type: "text", text: line.slice(cursor, match.start) })
-    }
-    content.push({ type: "kbMention", attrs: { kbId: match.kbId, name: match.name } })
-    cursor = match.end
-  }
-  if (cursor < line.length) {
-    content.push({ type: "text", text: line.slice(cursor) })
-  }
-  return content
-}
-
 /** Asset identity travels separately; no metadata or retrieval instruction enters the user's text. */
 export function collectTopicAssetMentions(node: EditorJSON | null | undefined): TopicAssetRef[] {
   const refs: unknown[] = []
@@ -234,8 +130,8 @@ export function collectTopicAssetMentions(node: EditorJSON | null | undefined): 
   return normalizeTopicAssetRefs(refs)
 }
 
-export function buildEditorDocumentWithMentions(text: string, kbMentions: readonly KbMentionRef[] = [], topicAssetRefs: readonly TopicAssetRef[] = []): EditorJSON {
-  const doc = buildEditorDocumentWithKbMentions(text, kbMentions)
+export function buildEditorDocumentWithMentions(text: string, topicAssetRefs: readonly TopicAssetRef[] = []): EditorJSON {
+  const doc = buildEditorDocument(text)
   const replace = (node: EditorJSON): EditorJSON[] => {
     if (node.type !== "text") return [{ ...node, ...(node.content ? { content: node.content.flatMap(replace) } : {}) }]
     let nodes: EditorJSON[] = [node]
@@ -278,4 +174,8 @@ export function collectPluginMentions(node: EditorJSON | null | undefined): Plug
   }
   visit(node)
   return normalizePluginRefs(refs)
+}
+
+export function buildEditorDocument(text: string): EditorJSON {
+  return { type: "doc", content: text.split("\n").map((line) => ({ type: "paragraph", content: line ? [{ type: "text", text: line }] : [] })) }
 }

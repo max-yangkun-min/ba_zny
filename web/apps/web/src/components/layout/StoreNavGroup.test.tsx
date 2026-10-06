@@ -44,7 +44,7 @@ const group: NavStoreGroup = {
   Icon: Store,
   tabs: [
     tab("skills", "技能", "/skills", Sparkles),
-    tab("knowledge", "知识库", "/knowledge", BookOpen),
+    tab("documents", "资料", "/documents", BookOpen),
     tab("apps", "应用市场", "/app-market", LayoutGrid),
   ],
 }
@@ -191,7 +191,7 @@ describe("StoreNavGroup", () => {
     expect(isOpen()).toBe(true)
     expect(links().map((link) => link.textContent?.trim())).toEqual([
       "技能",
-      "知识库",
+      "资料",
       "应用市场",
     ])
   })
@@ -310,13 +310,13 @@ describe("StoreNavGroup", () => {
   })
 
   it("菜单里的页签按 open_mode 分流，当前所在的那一项带 aria-current", async () => {
-    locationRef.value = "/knowledge"
+    locationRef.value = "/documents"
     const windowed: NavStoreGroup = {
       ...group,
       tabs: [
         tab("skills", "技能", "/skills", Sparkles),
         tab("factory", "软件工厂", "/projects", Sparkles, "window"),
-        tab("knowledge", "知识库", "/knowledge", BookOpen),
+        tab("documents", "资料", "/documents", BookOpen),
       ],
     }
     act(() => {
@@ -333,7 +333,7 @@ describe("StoreNavGroup", () => {
     ).toEqual([
       { href: "/skills", target: null, current: null },
       { href: "/projects", target: "_blank", current: null },
-      { href: "/knowledge", target: null, current: "page" },
+      { href: "/documents", target: null, current: "page" },
     ])
   })
 

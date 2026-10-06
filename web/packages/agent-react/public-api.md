@@ -35,7 +35,6 @@ streaming: boolean
 ## `BladeHost` (interface)
 
 ```ts
-listKnowledgeBases: ((context: { sessionId?: string; }) => Promise<HostCatalogItem[]>) | undefined
 listSkills: ((context: { sessionId?: string; }) => Promise<HostCatalogItem[]>) | undefined
 openPreview: ((target: { sessionId: string; url?: string; port?: number; }) => void | Promise<void>) | undefined
 openProject: ((projectId: string) => void) | undefined

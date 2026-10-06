@@ -10,16 +10,10 @@ import { listSessionSkills } from "../api/skills"
 import { useBackgroundTasks } from "../hooks/use-background-tasks"
 import { useContextStats } from "../hooks/use-context-stats"
 import { useInputModelPreferences, useModelConfig } from "../hooks/use-model-preferences"
-import { fetchKnowledgeBases } from "../hooks/use-registry"
 import { useSkillStats } from "../hooks/use-skill-stats"
 import { useConnectionStore } from "../stores/connection-store"
 import { useRuntimeFeaturesStore } from "../stores/runtime-features-store"
 import { ConnectorAccountsSection, ConnectorComputerSection } from "./connector-sections"
-
-function useKnowledgeBaseLoader() {
-  const queryClient = useQueryClient()
-  return useMemo(() => () => fetchKnowledgeBases(queryClient), [queryClient])
-}
 
 function useGlobalConnection(): InputConnection {
   const status = useConnectionStore((state) => state.status)
@@ -61,7 +55,6 @@ const voiceWorkletUrl = `${import.meta.env.BASE_URL ?? "/"}asr/pcm-worklet.js`
 const staticServices: Omit<RichInputServices, "voiceEnabled"> = {
   useModelCatalog: useModelConfig,
   useModelPreferences: useInputModelPreferences,
-  useKnowledgeBaseLoader,
   voiceWorkletUrl,
   useConnection: useGlobalConnection,
   useSessionSkills,

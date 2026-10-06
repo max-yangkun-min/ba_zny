@@ -7,7 +7,6 @@ import { useMemo, useRef } from "react"
 import {
   type InputConnection,
   type InputDataState,
-  type InputKnowledgeBase,
   type InputModelCatalog,
   type InputModelPreferences,
   type InputSessionSkill,
@@ -16,7 +15,6 @@ import {
 } from "../chat/runtime/input-services"
 import { useSessionState } from "../chat/runtime/session-source"
 import { useBladeClient } from "../context"
-import { fetchClientQuery } from "./lib/client-query"
 import {
   refreshClientSessionSkills,
   useClientBackgroundTasks,
@@ -30,7 +28,6 @@ export {
   type ConnectorComputerSectionProps,
   type InputConnection,
   type InputDataState,
-  type InputKnowledgeBase,
   type InputModelCatalog,
   type InputModelOption,
   type InputModelPreferences,
@@ -48,28 +45,6 @@ export function useModelCatalog(): InputModelCatalog {
 
 export function useModelPreferences(): InputModelPreferences {
   const use = useRichInputServices().useModelPreferences ?? useClientModelPreferences
-  return use()
-}
-
-type KnowledgeBaseListResponse = InputKnowledgeBase[] | { items?: InputKnowledgeBase[] }
-
-function loadKnowledgeBases(client: ReturnType<typeof useBladeClient>): Promise<InputKnowledgeBase[]> {
-  return client.json<KnowledgeBaseListResponse>("GET", "/api/registry/kb").then((response) =>
-    (Array.isArray(response) ? response : (response?.items ?? [])).filter((item) => typeof item?.id === "number"),
-  )
-}
-
-/** 默认：菜单打开时才拉知识库清单（blade_hub `/api/kb`），一分钟内复用。 */
-function useClientKnowledgeBaseLoader(): () => Promise<InputKnowledgeBase[]> {
-  const client = useBladeClient()
-  return useMemo(
-    () => () => fetchClientQuery(client, "knowledge-bases", loadKnowledgeBases, { staleMs: 60_000 }),
-    [client],
-  )
-}
-
-export function useKnowledgeBaseLoader(): () => Promise<InputKnowledgeBase[]> {
-  const use = useRichInputServices().useKnowledgeBaseLoader ?? useClientKnowledgeBaseLoader
   return use()
 }
 

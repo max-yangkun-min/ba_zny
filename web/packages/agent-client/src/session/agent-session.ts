@@ -138,7 +138,6 @@ export interface SendOptions {
   }
   replayDecision?: "keep_replay" | "continue_replay"
   /** 用户显式选择的知识库 id；后端将元信息作为 once Context 提供给模型。 */
-  kbIds?: number[]
   /** Explicit topic assets for this message only. */
   refs?: import("../schemas/plugin-refs").PluginRef[]
   topicAssetRefs?: TopicAssetRef[]
@@ -344,7 +343,6 @@ export class AgentSession {
   private pendingReplayMessage: MessageContent | null = null
   private pendingReplayMode: string | undefined
   private pendingReplayRefs: import("../schemas/plugin-refs").PluginRef[] | undefined
-  private pendingReplayKbIds: number[] | undefined
   private pendingReplayTopicAssetRefs: TopicAssetRef[] | undefined
   private recentChatEndAt = 0
   /**
@@ -944,7 +942,6 @@ export class AgentSession {
       this.pendingReplayMessage = content
       this.pendingReplayMode = options.mode
       this.pendingReplayRefs = options.refs
-      this.pendingReplayKbIds = options.kbIds
       this.pendingReplayTopicAssetRefs = options.topicAssetRefs
     }
     this.pendingChatRequestId = clientRequestId
@@ -961,7 +958,6 @@ export class AgentSession {
       replay_decision: options.replayDecision,
       app_context: appContext,
       refs: options.refs,
-      kb_ids: options.kbIds,
       topic_asset_refs: options.topicAssetRefs,
       // 运行中提交不必由客户端挑命令：服务端按会话运行状态决定直接执行还是入队。
       queue_when_running: options.queueWhenRunning === true,
@@ -1085,7 +1081,6 @@ export class AgentSession {
     this.pendingReplayMessage = null
     this.pendingReplayMode = undefined
     this.pendingReplayRefs = undefined
-    this.pendingReplayKbIds = undefined
     this.pendingReplayTopicAssetRefs = undefined
     this.update((current) => {
       // withTurns 第一个参数要传已经去掉这条乐观 turn 的 current（而不是原始
@@ -1745,12 +1740,10 @@ export class AgentSession {
     const message = this.pendingReplayMessage ?? data.actual_message ?? ""
     const mode = this.pendingReplayMode
     const refs = this.pendingReplayRefs
-    const kbIds = this.pendingReplayKbIds
     const topicAssetRefs = this.pendingReplayTopicAssetRefs
     this.pendingReplayMessage = null
     this.pendingReplayMode = undefined
     this.pendingReplayRefs = undefined
-    this.pendingReplayKbIds = undefined
     this.pendingReplayTopicAssetRefs = undefined
     const respond = (decision: "keep_replay" | "continue_replay") => {
       void this.runtime
@@ -1762,7 +1755,6 @@ export class AgentSession {
             mode,
             replay_decision: decision,
             refs,
-            kb_ids: kbIds,
             topic_asset_refs: topicAssetRefs,
           },
           30_000,

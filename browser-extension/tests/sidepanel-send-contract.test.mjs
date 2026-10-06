@@ -85,7 +85,7 @@ function commandFixture() {
     hold: () => { let resolve; release = { promise: new Promise((r) => { resolve = r; }) }; return resolve; } };
 }
 const payload = { session_id: 'session-1', message: [{ type: 'text', text: 'hello' }], model: 'model',
-  thinking_override: false, reasoning_level: 'high', kb_ids: [3, 8], topic_asset_refs: [{ topic_id: 'topic', path: 'folder/file.txt' }],
+  thinking_override: false, reasoning_level: 'high', topic_asset_refs: [{ topic_id: 'topic', path: 'folder/file.txt' }],
   app_context: { existing: 'application snapshot' } };
 
 test('first and subsequent SDK payloads retain the full contract at the control boundary', async () => {
@@ -93,7 +93,7 @@ test('first and subsequent SDK payloads retain the full contract at the control 
   for (let i = 0; i < 2; i++) await f.run({ type: 'sidepanel:command', event: 'chat:send', payload });
   assert.deepEqual(f.sent[0], f.sent[1]);
   const actual = f.sent[0].payload;
-  for (const key of ['message', 'model', 'thinking_override', 'reasoning_level', 'kb_ids', 'topic_asset_refs'])
+  for (const key of ['message', 'model', 'thinking_override', 'reasoning_level', 'topic_asset_refs'])
     assert.deepEqual(actual[key], payload[key]);
   assert.equal(actual.app_context.application, payload.app_context);
   assert.match(actual.app_context.browser_extension.runtime_context, /Browser safety/);

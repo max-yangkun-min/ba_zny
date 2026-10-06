@@ -196,7 +196,6 @@ export function DetailPanel({
 function getTypeLabel(type?: string) {
   if (type === "tools") return "工具详情"
   if (type === "data") return "数据源详情"
-  if (type === "knowledge") return "知识库详情"
   if (type === "agent") return "智能体详情"
   return "资源详情"
 }
@@ -226,15 +225,6 @@ function buildDetailRows(resource: DetailPanelResource) {
         label: "连接配置摘要",
         value: renderConfigSummary(resource.config),
       },
-    )
-    return rows
-  }
-
-  if (resource.type === "knowledge") {
-    rows.push(
-      { label: "subtype", value: resource.subtype || "-" },
-      { label: "base_url", value: resource.base_url || "-" },
-      { label: "kg_name", value: resource.kg_name || "-" },
     )
     return rows
   }

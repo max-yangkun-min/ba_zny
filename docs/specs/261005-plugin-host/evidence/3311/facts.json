@@ -1,0 +1,227 @@
+{
+  "platform": {
+    "before": [
+      {
+        "name": "ph3311-ba",
+        "image": "sha256:15f62dd8258bd9570e93d090f55b4f17401158fbbc108da44b0c527d1c40c683",
+        "pid": 3656117,
+        "started": "2026-10-05T12:01:07.459791199Z"
+      },
+      {
+        "name": "ph3311-runner",
+        "image": "sha256:15f62dd8258bd9570e93d090f55b4f17401158fbbc108da44b0c527d1c40c683",
+        "pid": 3656412,
+        "started": "2026-10-05T12:01:08.574142271Z"
+      },
+      {
+        "name": "ph3311-host",
+        "image": "sha256:98df30b1ddc633dc663fb290637b13db2e87bc384c3e4f6a6e9828a47d474950",
+        "pid": 3666932,
+        "started": "2026-10-05T12:06:37.334399318Z"
+      }
+    ],
+    "after": [
+      {
+        "name": "ph3311-ba",
+        "image": "sha256:15f62dd8258bd9570e93d090f55b4f17401158fbbc108da44b0c527d1c40c683",
+        "pid": 3656117,
+        "started": "2026-10-05T12:01:07.459791199Z"
+      },
+      {
+        "name": "ph3311-runner",
+        "image": "sha256:15f62dd8258bd9570e93d090f55b4f17401158fbbc108da44b0c527d1c40c683",
+        "pid": 3656412,
+        "started": "2026-10-05T12:01:08.574142271Z"
+      },
+      {
+        "name": "ph3311-host",
+        "image": "sha256:98df30b1ddc633dc663fb290637b13db2e87bc384c3e4f6a6e9828a47d474950",
+        "pid": 3666932,
+        "started": "2026-10-05T12:06:37.334399318Z"
+      }
+    ],
+    "plugin_processes_before": "PID                 COMMAND\n3666932             /plugin-host --gateway http://127.0.0.1:18224\n3666956             /plugin-env/bin/python /var/lib/blade-plugin-host/packages/15a192bf328defd3fb4c7b99ace3b64805c2b0ceb6ae0deb9ef4000d691f47a4/server.py\n3667019             /plugin-env/bin/python /var/lib/blade-plugin-host/packages/904c336b30f4a582237caced3cf5acfcceb04c3452aae58ad3d1d7dcad4808b0/server.py\n3667064             /plugin-env/bin/python /var/lib/blade-plugin-host/packages/b9b3745030bbe9c996b8975f1e829f93891434ddb6be04f1fe762f0083913030/server.py\n3667295             /plugin-env/bin/python /var/lib/blade-plugin-host/packages/dbc62fda7a60ca368358c975c144962c51dadbf782f9127365c2e71aa1061891/server.py\n3668407             /plugin-env/bin/python /var/lib/blade-plugin-host/packages/e0f611a550f5707f6259d7fc35d62ba398646a5534f1a12522a50390ce901a5b/server.py\n",
+    "plugin_processes_after": "PID                 COMMAND\n3666932             /plugin-host --gateway http://127.0.0.1:18224\n3666956             /plugin-env/bin/python /var/lib/blade-plugin-host/packages/15a192bf328defd3fb4c7b99ace3b64805c2b0ceb6ae0deb9ef4000d691f47a4/server.py\n3667019             /plugin-env/bin/python /var/lib/blade-plugin-host/packages/904c336b30f4a582237caced3cf5acfcceb04c3452aae58ad3d1d7dcad4808b0/server.py\n3667064             /plugin-env/bin/python /var/lib/blade-plugin-host/packages/b9b3745030bbe9c996b8975f1e829f93891434ddb6be04f1fe762f0083913030/server.py\n3667295             /plugin-env/bin/python /var/lib/blade-plugin-host/packages/dbc62fda7a60ca368358c975c144962c51dadbf782f9127365c2e71aa1061891/server.py\n3668470             /plugin-env/bin/python /var/lib/blade-plugin-host/packages/368ce1eb689e806f61788ba2d593faea31e3d6b43ce7faabfc76ec0ecd542e92/server.py\n",
+    "platform_commit": "ec433e37e65b47863c8a775d4e06cb2933b6529e",
+    "package_sha256": "531daf13263d277521c596c283e014e4741af750ad71f1e2a7e0afbaa62cc3cf",
+    "platform_source_unchanged": true
+  },
+  "artifacts_before": {
+    "platform_commit": "ec433e37e65b47863c8a775d4e06cb2933b6529e",
+    "platform_git_diff": "",
+    "artifacts": {
+      "ba": "0aa113fa3241addae8f70cf4310925c8ee28e938392f74b3292e76079ec0a621",
+      "runner": "ab90f5d88b802472304a00115415772798a1433e69e9c8c7044903599cc9cbcf",
+      "plugin-host": "ac1831462d704932f36a975ecf558d6e4e4743ce9be4c706bc5a4e927ce891fd",
+      "blade": "1d36e88932e7f1332f582925dc6f354f43b7fdfaa1c5e8e01403f0bd1f80d74f",
+      "source.tar.gz": "39e2d7520b76db6050296f4790164fd26cef27794f6ee8b60dabd7134206ddaf",
+      "web-dist.tar.gz": "0347cfdc17e238347a3e478608793470e14bfcde3dbc7c3339a8a2db75a9db9c"
+    }
+  },
+  "git_after_package_only_upgrade": {
+    "head": "ec433e37e65b47863c8a775d4e06cb2933b6529e",
+    "diff": ""
+  },
+  "package_digests": {
+    "knowledge-library.zip": "4cd43e577905ab7864f98d65c7d28d57885c90de6adcb752aaeb615e37928d6d",
+    "contact-directory.zip": "6d44603578cafe3b45948a904561f015a32772b77f39b61d7b0a748e818e9db2",
+    "knowledge-library-v2.zip": "531daf13263d277521c596c283e014e4741af750ad71f1e2a7e0afbaa62cc3cf",
+    "mock-dispatch.zip": "bcfb4799dbc8e6582a0b510fe042d238e10b827accb241f693b5ef0c95eacd38",
+    "mock-image.zip": "dd22cde80df4d809b1e77a61e51734196a5b03cae764eb97ead7ae460d72cb20",
+    "ppt-files.zip": "61539d064ef19cff7c80c06d65a7db026f3eec56c1ddc489324a00e0f455e3a9",
+    "ba": "0aa113fa3241addae8f70cf4310925c8ee28e938392f74b3292e76079ec0a621",
+    "runner": "ab90f5d88b802472304a00115415772798a1433e69e9c8c7044903599cc9cbcf",
+    "plugin-host": "ac1831462d704932f36a975ecf558d6e4e4743ce9be4c706bc5a4e927ce891fd"
+  },
+  "first_round_context": [
+    {
+      "scenario": "请检索住宿标准并给出原文引用",
+      "first_request_contains_selected_full_text": true,
+      "selected_text": "差旅制度：住宿上限600元。报销需要发票。"
+    },
+    {
+      "scenario": "SDK验收：",
+      "first_request_contains_selected_full_text": true,
+      "selected_text": "差旅制度：住宿上限600元。报销需要发票。"
+    },
+    {
+      "scenario": "首轮验收：",
+      "first_request_contains_selected_full_text": true,
+      "selected_text": "差旅制度：住宿上限600元。报销需要发票。"
+    },
+    {
+      "scenario": "联系人验收：",
+      "first_request_contains_selected_full_text": true,
+      "selected_text": "负责差旅报销"
+    }
+  ],
+  "zero_sandbox": {
+    "test_user_ids": [
+      "51c00026-39d7-44f6-8788-3d8b06892f3f",
+      "a9d7c94a-45db-441c-ad3f-b10e4327a5a1"
+    ],
+    "matching_user_sandbox_containers": [],
+    "scope": "all running and stopped containers after all accepted chats/PPT/replay/Host failure"
+  },
+  "ppt_download": [
+    {
+      "user": "ph3311admin",
+      "status": 200,
+      "size": 28325,
+      "sha256": "bcd2c15602e8c7fbf925d39dba6ed430de24b40ce4f40f1c8848ae19375a078b",
+      "valid_pptx": true,
+      "slide_contains_imported_policy": true
+    },
+    {
+      "user": "ph3311bob",
+      "status": 403
+    }
+  ],
+  "history_artifacts": {
+    "plugin_output_file_recorded_in_authoritative_history": true,
+    "title": "智能体周报.pptx"
+  },
+  "public_egress": {
+    "public_egress_blocked": true
+  },
+  "main_before": {
+    "pid": 2141550,
+    "started": "2026-10-04T23:45:35.465318641Z",
+    "health": "healthy"
+  },
+  "main_after": {
+    "name": "box-ba",
+    "image": "sha256:15f62dd8258bd9570e93d090f55b4f17401158fbbc108da44b0c527d1c40c683",
+    "pid": 2141550,
+    "started": "2026-10-04T23:45:35.465318641Z",
+    "status": "running",
+    "restart_count": 0,
+    "health": "healthy"
+  },
+  "cleanup": [
+    {
+      "operation": "remove test install",
+      "user": "ph3311admin",
+      "plugin": "knowledge-library",
+      "status": 404
+    },
+    {
+      "operation": "remove test install",
+      "user": "ph3311admin",
+      "plugin": "contact-directory",
+      "status": 204
+    },
+    {
+      "operation": "remove test install",
+      "user": "ph3311admin",
+      "plugin": "mock-dispatch",
+      "status": 204
+    },
+    {
+      "operation": "remove test install",
+      "user": "ph3311admin",
+      "plugin": "mock-image",
+      "status": 204
+    },
+    {
+      "operation": "remove test install",
+      "user": "ph3311admin",
+      "plugin": "ppt-template",
+      "status": 204
+    },
+    {
+      "operation": "remove test install",
+      "user": "ph3311bob",
+      "plugin": "knowledge-library",
+      "status": 404
+    },
+    {
+      "operation": "remove test install",
+      "user": "ph3311bob",
+      "plugin": "contact-directory",
+      "status": 204
+    },
+    {
+      "operation": "remove test install",
+      "user": "ph3311bob",
+      "plugin": "mock-dispatch",
+      "status": 204
+    },
+    {
+      "operation": "remove test install",
+      "user": "ph3311bob",
+      "plugin": "mock-image",
+      "status": 204
+    },
+    {
+      "operation": "remove test install",
+      "user": "ph3311bob",
+      "plugin": "ppt-template",
+      "status": 204
+    },
+    {
+      "operation": "delete disposable user",
+      "user": "ph3311admin",
+      "status": 200
+    },
+    {
+      "operation": "delete disposable user",
+      "user": "ph3311bob",
+      "status": 200
+    },
+    {
+      "operation": "delete disposable org",
+      "status": 200
+    }
+  ],
+  "screenshots": {
+    "extension-fresh-citation.jpg": "d5ce2d1156b0f0f9ee40069ab77876c8247784d26e363eea456f33c4a26d565b",
+    "uninstalled-host-down.jpg": "94cc2f87ea294d3b4764543a5aaf4b7993fd3a1215c2f97ad1ce24bf30f352d5",
+    "replay-citation.jpg": "008c9b399c6579f0bc994364e6ceda6e95a71512c0d881703afb700e53dd9bcd",
+    "web-citation.jpg": "4e8016aaa4682ebe845bb968a68386b6772d72d7e29c587a952f32bcb741adbb",
+    "sdk-citation.jpg": "329875e7f33f13ead1eb15db46c285bb36be02e0dd6ad2260aa1fb1ed30916f6",
+    "ordinary-host-down.jpg": "1be3b7b58b1818ec5ad34501c18ec208bafed281cb5b516ac0b9a8d11edfede0",
+    "contact-citation.jpg": "8e4d56438a0a7549a39c78e4f33b579e34168400a7fa5a53daf174e2e0a7a2c0",
+    "ppt-file-card.jpg": "f80abd781f1e897e85e33af0d0d5156acfe5ef3348bf81149dadd26328dcd906"
+  }
+}

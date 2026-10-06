@@ -31,7 +31,6 @@ from blade_agent.host.tool_host.headless import build_submit_result_spec, _valid
 from blade_agent.host.tool_host.bash import enforce_no_space_paths
 from blade_agent.host.resources.hooks import discover_hook_files
 from blade_agent.host._engine_compaction import resolve_compaction_ratio
-from blade_agent.host.knowledge_base import KnowledgeBaseSelection
 from blade_agent.host.topic_assets import TopicAssetSelection, normalize_topic_asset_refs, resolve_topic_asset_refs
 from blade_agent.host.memory import MemoryInjectionCoordinator
 from blade_agent.host.prompting.context_projector import ContextProjector, PriorContextState
@@ -336,7 +335,6 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
             runtime_services.config.compaction_ratio,
         ),
         "app_runtime_note": input.app_runtime_note,
-        "kb_note": input.kb_note,
         "refs": input.refs,
         "plugin_context": input.plugin_context,
         "topic_asset_refs": [ref.to_dict() for ref in normalize_topic_asset_refs(input.topic_asset_refs)],
@@ -503,12 +501,6 @@ async def _assemble_context(
     input = (await asyncio.to_thread(_resolve_run_input, engine, lookup)
              if loop_name == "root" else lookup.input)
     topic_asset_note = TopicAssetSelection.from_dict(input.topic_asset_note) if input and input.topic_asset_note is not None else None
-    kb_note = None
-    if input and input.kb_note is not None:
-        kb_note = KnowledgeBaseSelection(
-            kb_ids=tuple(input.kb_note.get("kb_ids", ())),
-            content=str(input.kb_note.get("content", "")),
-        )
     if loop_name != "root":
         root_prior = await asyncio.to_thread(
             ContextProjector().prior_state,
@@ -517,11 +509,6 @@ async def _assemble_context(
         root_assets = root_prior.values.get("topic-asset-references")
         topic_asset_note = (TopicAssetSelection.from_dict({"refs": root_assets.value.source.data.get("refs"), "content": root_assets.value.content})
                             if root_assets and root_assets.value else TopicAssetSelection())
-        root_kb = root_prior.values.get("knowledge-base-notes")
-        if kb_note is None and root_kb and root_kb.value and isinstance(root_kb.value.content, str):
-            ids = root_kb.value.source.data.get("kb_ids")
-            if isinstance(ids, list) and all(isinstance(item, int) and item > 0 for item in ids):
-                kb_note = KnowledgeBaseSelection(kb_ids=cast(tuple[int, ...], tuple(ids)), content=root_kb.value.content)
     registry_token = await _registry_token(lookup)
     biz_role_owner = build_biz_role_owner(
         solution_ref_manifest_id(solution.ref) if solution and solution.ref else (
@@ -540,7 +527,6 @@ async def _assemble_context(
         registry_token=registry_token,
         registry_allowed=solution.skill_tools_enabled if solution else True,
         app_runtime_note=input.app_runtime_note if input else None,
-        kb_note=kb_note,
         topic_asset_refs=input.topic_asset_refs if input else None,
         topic_asset_note=topic_asset_note,
         room_note=input.room_note if input else None,
@@ -569,7 +555,6 @@ async def _assemble_context(
             user_profile=services.user_profile,
             sandbox_agents_md=services.sandbox_agents_md,
             group_instruction=services.group_instruction,
-            knowledge_base_notes=services.knowledge_base_notes,
             topic_assets=services.topic_assets,
             topic_asset_references=services.topic_asset_references,
         )

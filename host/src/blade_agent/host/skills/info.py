@@ -57,7 +57,6 @@ def _resource_type_label(data: dict[str, Any]) -> str:
 
 _TYPE_DISPLAY: dict[str, str] = {
     "datasource": "数据源",
-    "knowledge": "知识库",
     "tools": "工具",
     "agent": "智能体",
 }
@@ -65,7 +64,6 @@ _TYPE_DISPLAY: dict[str, str] = {
 # Mapping from JSON `type` field → resources dict key
 _TYPE_TO_CATEGORY: dict[str, str] = {
     "datasource": "datasource",
-    "knowledge": "knowledge",
     "tools": "tools",
     "agent": "agent",
 }
@@ -82,7 +80,6 @@ class SkillInfo:
     def __init__(self) -> None:
         self.resources: dict[str, Any] = {
             "datasource": [],
-            "knowledge": [],
             "tools": [],
             "agent": [],
         }
@@ -108,7 +105,6 @@ class SkillInfo:
         else:
             # Legacy fallback: subdirectory-based layout
             self._process_subdir_resources(resource_dir, "datasource", "datasource")
-            self._process_subdir_resources(resource_dir, "knowledge", "knowledge")
             self._process_subdir_resources(resource_dir, "tool", "tools")
             self._process_subdir_resources(resource_dir, "agent", "agent")
         return self.resources
@@ -661,7 +657,6 @@ def delete_skill_resource(
     if not resource_file.exists():
         type_mapping = {
             "datasource": "datasource",
-            "knowledge": "knowledge",
             "tools": "tool",
             "agent": "agent",
         }

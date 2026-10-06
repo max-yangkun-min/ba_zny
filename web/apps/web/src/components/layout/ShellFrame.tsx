@@ -23,8 +23,6 @@ const SHELL_ROUTES: readonly ShellRoute[] = [
   { path: "/scheduled" },
   { path: "/app-market" },
   { path: "/skills" },
-  { path: "/knowledge" },
-  { path: "/knowledge/:id" },
 ]
 
 /**

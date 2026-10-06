@@ -25,7 +25,7 @@ class ForkResumeMixin:
         output_schema: dict[str, Any] | None = None, submit_result_validator: Any = None,
         compaction_ratio: float | None = None, start_reason: str = "user",
         app_runtime_note: str | None = None, room_note: str | None = None,
-        kb_note: Any = None, refs: Any = UNSET, topic_asset_refs: Any = UNSET, topic_asset_note: Any = UNSET,
+        refs: Any = UNSET, topic_asset_refs: Any = UNSET, topic_asset_note: Any = UNSET,
         mode_override: str | None = None, whatif: dict[str, Any] | None = None,
         runtime_env: dict[str, str] | None = None, run_owner: str | None = None,
         run_id: str | None = None, run_timeout: float | None = None,
@@ -55,7 +55,7 @@ class ForkResumeMixin:
             "reasoning_level_override": reasoning_level_override, "branch_tip": branch_tip,
             "display_message": display_message, "client_request_id": client_request_id,
             "output_schema": output_schema, "compaction_ratio": compaction_ratio,
-            "app_runtime_note": app_runtime_note, "room_note": room_note, "kb_note": kb_note,
+            "app_runtime_note": app_runtime_note, "room_note": room_note,
         }
         for name, value in optional.items():
             if value is not None:

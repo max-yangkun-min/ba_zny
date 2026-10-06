@@ -23,8 +23,7 @@ describe("side-panel standard SDK send mapping", () => {
         sendBrowserCommand(event, payload, async () => ({ ok: true, is_running: false })),
     } as unknown as SessionRuntime
     const session = new AgentSession("session-1", runtime, "connected")
-    const options = { model: "model", thinkingOverride: false, reasoningLevel: "high", kbIds: [3, 8],
-      topicAssetRefs: [{ topic_id: "topic", path: "folder/file.txt" }], mode: "executing", queueWhenRunning: true }
+    const options = { model: "model", thinkingOverride: false, reasoningLevel: "high", topicAssetRefs: [{ topic_id: "topic", path: "folder/file.txt" }], mode: "executing", queueWhenRunning: true }
     try {
       // Execute the real host callback, not a copy of its options mapping.
       const source = readFileSync(new URL("../src/sidepanel/SidePanelApp.tsx", import.meta.url), "utf8")
@@ -47,10 +46,10 @@ describe("side-panel standard SDK send mapping", () => {
       expect(await session.send("same input", options)).toBe(true)
       expect(commands).toHaveLength(2)
       const payloads = commands.map((c) => c.payload as Record<string, unknown>)
-      for (const key of ["message", "model", "thinking_override", "reasoning_level", "kb_ids", "topic_asset_refs"])
+      for (const key of ["message", "model", "thinking_override", "reasoning_level", "topic_asset_refs"])
         expect(payloads[0][key]).toEqual(payloads[1][key])
       expect(payloads[0]).toMatchObject({ model: options.model, thinking_override: false,
-        reasoning_level: options.reasoningLevel, kb_ids: options.kbIds, topic_asset_refs: options.topicAssetRefs })
+        reasoning_level: options.reasoningLevel, topic_asset_refs: options.topicAssetRefs })
       expect(commands.every((c) => c.type === "sidepanel:command" && c.tabId === 1 && c.windowId === 10)).toBe(true)
     } finally {
       runtime.onDispose = () => true

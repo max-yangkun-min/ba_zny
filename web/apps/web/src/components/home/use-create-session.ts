@@ -44,7 +44,6 @@ export interface CreateSessionParams {
   reasoningLevel: string | undefined
   onUploadProgress?: (progress: number) => void
   /** 输入框里 @ 的知识库 id，随首条消息发给后端做预检索。 */
-  kbIds?: number[]
   refs?: import("@blade-hq/agent-client").PluginRef[]
   topicAssetRefs?: TopicAssetRef[]
   chatGroupId?: string
@@ -174,7 +173,6 @@ export function useCreateSession() {
       thinkingEnabled,
       reasoningLevel,
       onUploadProgress,
-      kbIds,
       refs,
       topicAssetRefs,
       chatGroupId,
@@ -211,7 +209,6 @@ export function useCreateSession() {
           if (reasoningLevel) form.set("reasoning_level", reasoningLevel)
           form.set("model", model || "")
           if (thinkingEnabled !== undefined) form.set("enable_thinking", String(thinkingEnabled))
-          for (const kbId of kbIds ?? []) form.append("knowledge_base_ids", String(kbId))
           for (const attachment of attachments) form.append("files", attachment.file, attachment.name)
           const response = await apiFetch<CreateProjectResponse>("/api/agent-board/projects", {
             method: "POST",
@@ -344,7 +341,6 @@ export function useCreateSession() {
           model: model || undefined,
           thinkingOverride: thinkingEnabled,
           reasoningLevel,
-          kbIds,
           refs,
           topicAssetRefs,
         })

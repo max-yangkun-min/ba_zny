@@ -42,7 +42,7 @@ type TextRow = {
   failed?: boolean
   /** 本轮（含子智能体循环）真实检索到的引用证据，只有 assistant 文本行才有——
    * 跟 AssistantTurnBlock.tsx 的 turnToolCalls/citations 同一套算法，不然轻量
-   * 模式下 kb_search 的 [n] 角标只能停在纯文本，点不开、也 hover 不出来源。 */
+   * 模式下 插件引用的 [n] 角标只能停在纯文本，点不开、也 hover 不出来源。 */
   citations?: Record<number, CitationEntry>
 }
 type MemoryRefsRow = { type: "memory-refs"; key: string; refs: NonNullable<ChatMessage["memory_refs"]> }
@@ -171,7 +171,7 @@ export function buildLiteRows({
       rows.push({ type: "context-divider", key: block.key })
     } else if (block.type === "assistant_turn") {
       // 含子智能体循环的全部工具调用——跟 AssistantTurnBlock.tsx 的 turnToolCalls
-      // 同一套算法，kb_search 命中要在本轮范围内找，不能只看单条消息自己的调用。
+      // 同一套算法，插件证据要在本轮范围内找，不能只看单条消息自己的调用。
       // 下面「问题」那段也要用同一份 turnMessages，提到外层的 let 里共用一次计算。
       turnMessages = collectTurnMessages({
         rootMessages: block.messages,

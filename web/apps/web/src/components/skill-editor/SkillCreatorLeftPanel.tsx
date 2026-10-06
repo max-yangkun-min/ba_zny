@@ -30,7 +30,7 @@ import { WorkspaceFilesPanel } from "../workspace/WorkspaceFilesPanel"
 import { SkillPublishDialog } from "./SkillPublishDialog"
 import { useSkillInfo } from "./skill-info-query"
 
-type ResourceCategoryKey = "database" | "knowledge" | "tools" | "agent" | "env"
+type ResourceCategoryKey = "database" | "tools" | "agent" | "env"
 
 type ResourceItem = {
   id: string
@@ -47,7 +47,7 @@ type ResourceCategoryConfig = {
   label: string
   colorClass: string
   items: ResourceItem[]
-  apiType: string // Type to send to API: 'datasource', 'knowledge', 'tools', 'agent'
+  apiType: string // Type to send to API: 'datasource', 'tools', 'agent'
 }
 
 function buildResourceAddedKey(resourceType: string, resourceId: string) {
@@ -103,7 +103,7 @@ export function SkillCreatorLeftPanel({
 }) {
   const [query, setQuery] = useState("")
   const [expandedResources, setExpandedResources] = useState<Set<ResourceCategoryKey>>(
-    new Set(["database", "knowledge", "tools", "agent", "env"]),
+    new Set(["database", "tools", "agent", "env"]),
   )
   const queryClient = useQueryClient()
 

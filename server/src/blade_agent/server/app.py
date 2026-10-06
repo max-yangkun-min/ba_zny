@@ -141,7 +141,6 @@ from .routes import (
     solution_layouts,
     stats,
     solution_name,
-    hub_kb,
     skills,
     solutions,
     swagger,
@@ -1199,7 +1198,6 @@ def create_app(
     app.include_router(skills.router)
     app.include_router(skills.skill_store_router)
     app.include_router(skills.session_skills_router)
-    app.include_router(hub_kb.hub_kb_router)
     app.include_router(memories.router)
     app.include_router(payload_logs.router)
     app.include_router(stats.router)

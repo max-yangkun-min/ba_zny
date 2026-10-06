@@ -181,14 +181,10 @@ class _FakeEngine:
         output_schema: dict[str, Any] | None = None,
         display_message: object | None = None,
         client_request_id: str | None = None,
-        kb_ids: list[int] | None = None,
         app_runtime_note: str | None = None,
-        kb_note: str | None = None,
         **runner_kwargs: object,
     ) -> RunResult:
         del event_handler, registry_token, model_override
-        # kb 范围每轮都会传下来（空列表表示这一轮没 @ 知识库，要清掉记住的范围），
-        # 只有非空才记进断言用的调用记录，免得每条既有用例都要写一遍 kb_ids: []。
         self.call_order.append("chat")
         call: dict[str, object] = {
             "session_id": session_id,
@@ -206,12 +202,8 @@ class _FakeEngine:
             call["reasoning_level_override"] = reasoning_level_override
         if client_request_id is not None:
             call["client_request_id"] = client_request_id
-        if kb_ids:
-            call["kb_ids"] = kb_ids
         if app_runtime_note is not None:
             call["app_runtime_note"] = app_runtime_note
-        if kb_note is not None:
-            call["kb_note"] = kb_note
         self.chat_calls.append(call)
         return RunResult(status="completed", finish_reason="stop")
 
@@ -1990,54 +1982,6 @@ async def test_chat_send_while_waiting_for_input_keeps_older_queue_items(
 
 
 @pytest.mark.asyncio
-async def test_chat_send_while_running_rejects_what_the_queue_cannot_carry(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """队列条目只存正文：带附件形态或知识库声明的消息仍然明确报错，不静默丢字段。"""
-
-    running = asyncio.get_running_loop().create_future()
-    sio, engine, _sessions, emitted = _chat_send_harness(
-        monkeypatch, background_sessions={"session01": running}
-    )
-    queue_service = deps_module.get_session_message_queue()
-
-    with_kb = await sio.handlers["/"]["chat:send"](
-        "sid-1",
-        {
-            "session_id": "session01",
-            "message": "看这个",
-            "kb_ids": [7],
-            "queue_when_running": True,
-        },
-    )
-    with_parts = await sio.handlers["/"]["chat:send"](
-        "sid-1",
-        {
-            "session_id": "session01",
-            "message": [{"type": "text", "text": "看这个"}],
-            "queue_when_running": True,
-        },
-    )
-    with_kb_clear = await sio.handlers["/"]["chat:send"](
-        "sid-1",
-        {
-            "session_id": "session01",
-            "message": "不再使用知识库",
-            "kb_ids": [],
-            "queue_when_running": True,
-        },
-    )
-    running.cancel()
-
-    assert with_kb == {"status": "error", "message": "当前回复尚未结束，请稍后再发送"}
-    assert with_kb_clear == {"status": "error", "message": "当前回复尚未结束，请稍后再发送"}
-    assert with_parts == {"status": "error", "message": "当前回复尚未结束，请稍后再发送"}
-    assert queue_service.snapshot("session01").items == []
-    assert engine.chat_calls == []
-    assert not [data for event, data in emitted if event == "system:error"]
-
-
-@pytest.mark.asyncio
 async def test_queued_messages_run_one_after_another_when_the_turn_completes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2229,7 +2173,7 @@ async def test_headless_runner_result_matches_submit_result_history_without_doub
             model_override: str | None = None,
             headless: bool = False,
             output_schema: dict[str, Any] | None = None,
-            **_kb_kwargs: object,
+            **_kwargs: object,
         ) -> None:
             del message, askuser_answer, registry_token, model_override, output_schema
             assert headless is True
@@ -3492,12 +3436,12 @@ async def test_native_subscribe_batch_rechecks_running_state_after_replay_slot_w
     assert result["results"][1]["is_running"] is False
 
 
-class _KbEngine(_FakeEngine):
-    """记录 `_chat` 收到的 kb 相关入参——预检索走的就是这条 kwargs 通道。"""
+class _InputEngine(_FakeEngine):
+    """记录 `_chat` 收到的结构化输入。"""
 
     def __init__(self) -> None:
         super().__init__(mode="executing")
-        self.kb_calls: list[dict[str, Any]] = []
+        self.input_calls: list[dict[str, Any]] = []
 
     async def _chat(
         self,
@@ -3507,19 +3451,18 @@ class _KbEngine(_FakeEngine):
         _operation_reserved: bool = False,
         **kwargs: object,
     ) -> None:
-        self.kb_calls.append(
+        self.input_calls.append(
             {
                 "message": message,
-                "kb_note": kwargs.get("kb_note"),
                 "topic_asset_refs": kwargs.get("topic_asset_refs"),
                 "askuser_answer": kwargs.get("askuser_answer"),
             }
         )
         return RunResult(status="completed", finish_reason="stop")
 
-async def _run_kb_chat_send(
+async def _run_input_chat_send(
     monkeypatch: pytest.MonkeyPatch,
-    engine: _KbEngine,
+    engine: _InputEngine,
     data: dict[str, object],
 ) -> None:
     sio = socketio.AsyncServer(async_mode="asgi")
@@ -3552,89 +3495,10 @@ async def _run_kb_chat_send(
     sio.get_session = fake_get_session  # type: ignore[method-assign]
     sio.emit = fake_emit  # type: ignore[method-assign]
 
-    await sio.handlers["/"]["chat:send"]("sid-kb", data)
+    await sio.handlers["/"]["chat:send"]("sid-input", data)
     task = background_sessions.get("session01")
     if task is not None:
         await task
-
-
-@pytest.mark.asyncio
-async def test_chat_send_prefixes_knowledge_note_for_a_new_message(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """显式选择知识库只生成 Context；消息原文不变，也不向 Engine 传搜索范围。"""
-    engine = _KbEngine()
-    calls: list[dict[str, object]] = []
-
-    async def fake_note(*, kb_ids, registry_token):
-        calls.append({"kb_ids": kb_ids, "token": registry_token})
-        return "<knowledge_base_context>说明</knowledge_base_context>"
-
-    monkeypatch.setattr(socketio_chat_handlers, "build_knowledge_note", fake_note)
-
-    await _run_kb_chat_send(
-        monkeypatch,
-        engine,
-        {"session_id": "session01", "message": "毛利率", "kb_ids": [3]},
-    )
-
-    assert [call["kb_ids"] for call in calls] == [[3]]
-    (chat_call,) = engine.kb_calls
-    # 用户消息保持原话，@KB 说明改由 knowledge-base-notes Context 承载。
-    assert chat_call["message"] == "毛利率"
-    assert str(chat_call["kb_note"]).startswith("<knowledge_base_context>")
-
-
-@pytest.mark.asyncio
-async def test_chat_send_projects_explicit_knowledge_selection_when_resuming(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """AskUser 续跑中的显式选择仍作为 Context 提交，不依赖进程内 scope。"""
-    engine = _KbEngine()
-    async def fake_note(*, kb_ids, registry_token):
-        return "<knowledge_base_context>说明</knowledge_base_context>"
-
-    monkeypatch.setattr(socketio_chat_handlers, "build_knowledge_note", fake_note)
-
-    await _run_kb_chat_send(
-        monkeypatch,
-        engine,
-        {
-            "session_id": "session01",
-            "message": "选 A",
-            "kb_ids": [3],
-            "askuser_answer": {"tool_call_id": "ask-1", "selections": {"0": [0]}},
-        },
-    )
-
-    (chat_call,) = engine.kb_calls
-    assert chat_call["askuser_answer"] == {
-        "tool_call_id": "ask-1",
-        "selections": {"0": [0]},
-    }
-    assert chat_call["message"] == "选 A"
-    assert str(chat_call["kb_note"]).startswith("<knowledge_base_context>")
-
-
-@pytest.mark.asyncio
-async def test_chat_send_distinguishes_missing_selection_from_explicit_clear(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    engine = _KbEngine()
-
-    await _run_kb_chat_send(
-        monkeypatch,
-        engine,
-        {"session_id": "session01", "message": "不改变选择"},
-    )
-    await _run_kb_chat_send(
-        monkeypatch,
-        engine,
-        {"session_id": "session01", "message": "清除选择", "kb_ids": []},
-    )
-
-    assert engine.kb_calls[0]["kb_note"] is None
-    assert "已明确清除知识库选择" in str(engine.kb_calls[1]["kb_note"])
 
 
 @pytest.mark.asyncio
@@ -3803,10 +3667,10 @@ async def test_chat_send_socket_closed_is_silent(
 
 @pytest.mark.asyncio
 async def test_chat_send_forwards_topic_asset_refs_without_prompt_rewrite(monkeypatch):
-    engine = _KbEngine()
+    engine = _InputEngine()
     refs = [{"topic_id": "topic", "path": "report.txt"}]
-    await _run_kb_chat_send(monkeypatch, engine, {"session_id": "session01", "message": "read it", "topic_asset_refs": refs})
-    await _run_kb_chat_send(monkeypatch, engine, {"session_id": "session01", "message": "next"})
-    assert engine.kb_calls[0]["topic_asset_refs"] == refs
-    assert engine.kb_calls[0]["message"] == "read it"
-    assert engine.kb_calls[1]["topic_asset_refs"] is None
+    await _run_input_chat_send(monkeypatch, engine, {"session_id": "session01", "message": "read it", "topic_asset_refs": refs})
+    await _run_input_chat_send(monkeypatch, engine, {"session_id": "session01", "message": "next"})
+    assert engine.input_calls[0]["topic_asset_refs"] == refs
+    assert engine.input_calls[0]["message"] == "read it"
+    assert engine.input_calls[1]["topic_asset_refs"] is None

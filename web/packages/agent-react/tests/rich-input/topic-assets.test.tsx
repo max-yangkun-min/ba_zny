@@ -24,13 +24,13 @@ describe("explicit topic asset references", () => {
     const text = serializeEditorContent(editor.getJSON())
     editor.commands.clearContent()
     expect(collectTopicAssetMentions(editor.getJSON())).toEqual([])
-    editor.commands.setContent(buildEditorDocumentWithMentions(text, [], [reference]))
+    editor.commands.setContent(buildEditorDocumentWithMentions(text, [reference]))
     expect(collectTopicAssetMentions(editor.getJSON())).toEqual([reference])
     editor.destroy()
   })
 
   it("removes previous-topic pills without changing text or other references", () => {
-    const doc = buildEditorDocumentWithMentions("@报告/季度计划.md 文字", [], [reference])
+    const doc = buildEditorDocumentWithMentions("@报告/季度计划.md 文字", [reference])
     expect(collectTopicAssetMentions(retainTopicAssetMentions(doc, "another-topic"))).toEqual([])
     expect(serializeEditorContent(retainTopicAssetMentions(doc, null))).toBe(" 文字")
     expect(collectTopicAssetMentions(retainTopicAssetMentions(doc, reference.topic_id))).toEqual([reference])

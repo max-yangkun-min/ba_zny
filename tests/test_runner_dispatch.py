@@ -24,7 +24,7 @@ async def test_submit_encrypts_snapshot_and_checks_ownership(tmp_path):
     fields = dict(message=[{"type": "text", "text": "hello"}], display_message="visible",
                   client_request_id="request", thinking_override=False, branch_tip="branch",
                   headless=True, output_schema={"type": "object"}, compaction_ratio=0.5,
-                  start_reason="background", app_runtime_note="app", kb_note={"kb_ids": [1]}, room_note="room")
+                  start_reason="background", app_runtime_note="app", room_note="room")
     input = ChatInput(**fields)
     tickets = []
     for env in ({"KEY": "secret", "应用": "中文"}, {}, None):

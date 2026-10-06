@@ -968,26 +968,6 @@ describe("AgentSession + SessionHub", () => {
     })
   })
 
-  it("回放冲突重发时带上原本 @ 的知识库范围，不丢成搜全部库", async () => {
-    const socket = new FakeSocket()
-    const session = await new SessionHub(makeClient(socket)).connect("s1")
-    session.on("replayMismatch", ({ respond }) => respond("keep_replay"))
-
-    await session.send("检索一下季度报告", { kbIds: [3, 7] })
-
-    socket.fire("replay:input_mismatch", {
-      session_id: "s1",
-      actual_message: "检索一下季度报告",
-      expected_message: "原输入",
-    })
-
-    expect(socket.emittedEvents("chat:send").at(-1)?.data).toMatchObject({
-      session_id: "s1",
-      replay_decision: "keep_replay",
-      kb_ids: [3, 7],
-    })
-  })
-
   it("logoutToken 会清空当前身份的会话并断开实时连接", () => {
     const client = new BladeClient({ baseUrl: "https://blade.example.com" })
     client.setToken("old-token")

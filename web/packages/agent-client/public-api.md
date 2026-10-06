@@ -717,7 +717,6 @@ SDK_VERSION: string
 
 ```ts
 askUserAnswer: Record<string, unknown> | undefined
-kbIds: number[] | undefined
 mode: string | undefined
 model: string | undefined
 queueWhenRunning: boolean | undefined

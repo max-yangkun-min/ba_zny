@@ -4,37 +4,37 @@ import { act, renderHook } from "@testing-library/react"
 import { Editor } from "@tiptap/react"
 import StarterKit from "@tiptap/starter-kit"
 import { beforeEach, describe, expect, it } from "vitest"
-import { KbMention } from "../../src/rich-input/extensions/kb-mention"
+import { FileMention } from "../../src/rich-input/extensions/file-mention"
 import { TopicAssetMention } from "../../src/rich-input/extensions/topic-asset-mention"
-import { collectKbMentions, collectTopicAssetMentions, retainTopicAssetMentions, serializeEditorContent, type EditorJSON } from "../../src/rich-input/lib/composer-content"
+import { collectTopicAssetMentions, retainTopicAssetMentions, serializeEditorContent, type EditorJSON } from "../../src/rich-input/lib/composer-content"
 import { copyEditorDocument } from "../../src/rich-input/lib/input-history-document"
 import { useInputHistory } from "../../src/rich-input/use-input-history"
 
-const kb = (kbId: number, name: string): EditorJSON => ({ type: "kbMention", attrs: { kbId, name } })
+const file = (id: number, name: string): EditorJSON => ({ type: "fileMention", attrs: { path: `/files/${id}`, name } })
 const ref = { topic_id: "g1", path: "报告.md" }
 const doc: EditorJSON = { type: "doc", content: [
-  { type: "paragraph", content: [kb(1, "同名"), kb(2, "同名"), kb(3, "同"), kb(1, "同名"), { type: "text", text: " @同名 手打" }] },
+  { type: "paragraph", content: [file(1, "同名"), file(2, "同名"), file(3, "同"), file(1, "同名"), { type: "text", text: " @同名 手打" }] },
   { type: "paragraph", content: [{ type: "topicAssetMention", attrs: ref }, { type: "hardBreak" }, { type: "text", text: "第二行" }] },
 ] }
-const payload = (document: EditorJSON) => ({ text: serializeEditorContent(document), kbIds: collectKbMentions(document).map((item) => item.kbId), topicAssetRefs: collectTopicAssetMentions(document) })
+const payload = (document: EditorJSON) => ({ text: serializeEditorContent(document), topicAssetRefs: collectTopicAssetMentions(document) })
 beforeEach(() => window.sessionStorage.clear())
 
 describe("document input history shared by HomeInput and ChatInput", () => {
   it("round trips identical names, prefixes, repeated pills, multiline and mixed references through storage and setContent", () => {
-    const editor = new Editor({ extensions: [StarterKit, KbMention, TopicAssetMention], content: doc })
+    const editor = new Editor({ extensions: [StarterKit, FileMention, TopicAssetMention], content: doc })
     const original: EditorJSON = editor.getJSON()
     const first = renderHook(() => useInputHistory("roundtrip"))
     act(() => first.result.current.addEntry(original))
-    original.content![0].content![0].attrs!.kbId = 999
+    original.content![0].content![0].attrs!.path = "/files/999"
     first.unmount()
     const history = renderHook(() => useInputHistory("roundtrip"))
     let entry: ReturnType<typeof history.result.current.navigateUp> = null
     act(() => { entry = history.result.current.navigateUp() })
     editor.commands.setContent(entry!.document)
     expect(payload(editor.getJSON())).toEqual(payload(doc))
-    expect(editor.getJSON().content![0].content!.filter((node) => node.type === "kbMention")).toHaveLength(4)
-    entry!.document.content![0].content![0].attrs!.kbId = 888
-    expect(history.result.current.currentEntry.document.content![0].content![0].attrs!.kbId).toBe(1)
+    expect(editor.getJSON().content![0].content!.filter((node) => node.type === "fileMention")).toHaveLength(4)
+    entry!.document.content![0].content![0].attrs!.path = "/files/888"
+    expect(history.result.current.currentEntry.document.content![0].content![0].attrs!.path).toBe("/files/1")
     editor.destroy()
   })
   it("restores the unsent editor draft and never grants identities to typed @text", () => {
@@ -45,9 +45,9 @@ describe("document input history shared by HomeInput and ChatInput", () => {
     let restored: ReturnType<typeof result.current.navigateDown> = null
     act(() => { restored = result.current.navigateDown() })
     expect(restored!.document).toEqual(typed)
-    expect(payload(restored!.document)).toMatchObject({ kbIds: [], topicAssetRefs: [] })
+    expect(payload(restored!.document)).toMatchObject({ topicAssetRefs: [] })
   })
-  it.each([JSON.stringify(["old", { text: "@同名", kbMentions: [{ kbId: 1, name: "同名" }] }]), "invalid JSON", JSON.stringify([{ version: 2, document: { type: "unknown" } }])])("expires old and invalid formats: %s", (raw) => {
+  it.each([JSON.stringify(["old", { text: "@同名", mentions: [{ path: "/files/1", name: "同名" }] }]), "invalid JSON", JSON.stringify([{ version: 2, document: { type: "unknown" } }])])("expires old and invalid formats: %s", (raw) => {
     window.sessionStorage.setItem("input-history:invalid", raw)
     const { result } = renderHook(() => useInputHistory("invalid"))
     expect(result.current.navigateUp()).toBeNull()
@@ -61,17 +61,16 @@ describe("document input history shared by HomeInput and ChatInput", () => {
     expect(result.current.isNavigating).toBe(false)
     expect(result.current.navigateUp()).toBeNull()
   })
-  it("drops old-topic assets on recall while retaining KB identity and typed text", () => {
+  it("drops old-topic assets on recall while retaining file identity and typed text", () => {
     const restored = retainTopicAssetMentions(copyEditorDocument(doc)!, "g2")
     expect(collectTopicAssetMentions(restored)).toEqual([])
-    expect(collectKbMentions(restored)).toEqual(collectKbMentions(doc))
     expect(serializeEditorContent(restored)).toContain("@同名 手打")
   })
   it("copies only supported attrs and rejects invalid identities or structural nodes", () => {
-    const copied = copyEditorDocument({ type: "doc", content: [{ type: "paragraph", attrs: { injected: true }, content: [{ ...kb(1, "a"), attrs: { kbId: 1, name: "a", injected: { mutable: true } } }] }] })!
+    const copied = copyEditorDocument({ type: "doc", content: [{ type: "paragraph", attrs: { injected: true }, content: [{ ...file(1, "a"), attrs: { path: "/files/1", name: "a", injected: { mutable: true } } }] }] })!
     expect(copied.content![0].attrs).toBeUndefined()
-    expect(copied.content![0].content![0].attrs).toEqual({ kbId: 1, name: "a" })
-    expect(copyEditorDocument({ type: "doc", content: [{ type: "paragraph", content: [kb(Number.NaN, "a")] }] })).toBeNull()
+    expect(copied.content![0].content![0].attrs).toEqual({ path: "/files/1", name: "a" })
+    expect(copyEditorDocument({ type: "doc", content: [{ type: "paragraph", content: [{ type: "topicAssetMention", attrs: { topic_id: "", path: "a" } }] }] })).toBeNull()
     expect(copyEditorDocument({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "x", marks: "bad" }] }] })).toBeNull()
   })
   it("preserves file metadata, skill availability and simple text marks", () => {

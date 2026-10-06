@@ -2,7 +2,7 @@ import type { MessageContent, MessageContentPart } from "@/agent"
 import type { ReactNode } from "react"
 import yaml from "js-yaml"
 
-export type ResourceCategoryKey = "database" | "knowledge" | "tools" | "agent" | "env"
+export type ResourceCategoryKey = "database" | "tools" | "agent" | "env"
 
 export type ResourceItem = {
   id: string
@@ -24,7 +24,6 @@ export type ResourceCategoryConfig = {
 
 export type SkillInfoResources = {
   datasource: Array<{ id: string; name?: string; [key: string]: unknown }>
-  knowledge: Array<{ id: string; name?: string; [key: string]: unknown }>
   tools: Array<{ id: string; name?: string; [key: string]: unknown }>
   agent: Array<{ id: string; name?: string; [key: string]: unknown }>
 }
@@ -132,7 +131,6 @@ export function resolveDialogBadgeClass(colorClass: string): string {
 export const RESOURCE_TYPE_LABELS: Record<string, string> = {
   datasource: "数据源",
   tools: "工具",
-  knowledge: "知识库",
   agent: "智能体",
 }
 

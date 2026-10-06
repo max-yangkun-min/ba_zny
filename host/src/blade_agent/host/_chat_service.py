@@ -14,7 +14,6 @@ from ._async_io import run_async_cancellation_safe
 from .runner_port import RunResult, UNSET
 
 if TYPE_CHECKING:
-    from .knowledge_base import KnowledgeBaseSelection
 
     from .engine import Engine
 
@@ -45,7 +44,6 @@ class ChatService:
         compaction_ratio: float | None = None,
         start_reason: str = "user",
         app_runtime_note: str | None = None,
-        kb_note: KnowledgeBaseSelection | None = None,
         refs: Any = UNSET,
         topic_asset_refs: Any = UNSET,
         topic_asset_note: Any = UNSET,
@@ -75,7 +73,6 @@ class ChatService:
             compaction_ratio=compaction_ratio,
             start_reason=start_reason,
             app_runtime_note=app_runtime_note,
-            kb_note=kb_note,
             refs=refs,
             topic_asset_refs=topic_asset_refs,
             topic_asset_note=topic_asset_note,

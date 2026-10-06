@@ -87,8 +87,6 @@ def test_references_cannot_enter_text_only_queue():
         askuser_answer=None,
         whatif=None,
         replay_decision=None,
-        kb_ids=[],
-        kb_selection_declared=False,
         runtime_env=None,
         app_context=None,
         output_schema=None,
@@ -98,7 +96,7 @@ def test_references_cannot_enter_text_only_queue():
 
 
 @pytest.mark.asyncio
-async def test_go_child_inherits_root_selection_even_with_explicit_kb_note(
+async def test_go_child_inherits_root_selection(
     tmp_path, monkeypatch
 ):
     from blade_agent.host.prompting.context_projector import ContextProjector
@@ -172,7 +170,7 @@ async def test_go_child_inherits_root_selection_even_with_explicit_kb_note(
     lookup = RunLookup(
         session_id="s1",
         user_id="alice",
-        input=ChatInput(kb_note={"kb_ids": [3], "content": "kb"}),
+        input=ChatInput(),
     )
     await internal_runner._assemble_context(
         engine, lookup, prompt, "child task", "agent:child", None, "child-start"

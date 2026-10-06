@@ -45,8 +45,6 @@ const COUNTED_PAGES: readonly string[] = [
   "/studio/skill-editor",
   // 技能、知识库与应用
   "/skills",
-  "/knowledge",
-  "/knowledge/:id",
   "/app-market",
   "/apps",
   "/app-mirror/:sessionId",

@@ -180,7 +180,7 @@ def test_declared_topic_refs_never_lose_presence_in_plaintext_queue(refs):
     assert handlers._queued_message_text(
         server_initiated=False, has_resume_payload=False, waiting_for_input=False,
         headless=False, message="hello", askuser_answer=None, whatif=None,
-        replay_decision=None, kb_ids=[], kb_selection_declared=False,
+        replay_decision=None,
         runtime_env=None, app_context=None, output_schema=None,
         topic_asset_refs=refs, topic_asset_refs_declared=True,
     ) is None

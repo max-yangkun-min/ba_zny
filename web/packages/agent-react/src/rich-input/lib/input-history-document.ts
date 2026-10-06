@@ -6,7 +6,6 @@ export function copyEditorDocument(value: unknown): EditorJSON | null {
   const attributes: Record<string, Record<string, string>> = {
     pluginMention: { provider: "string", plugin: "string", server: "string", id: "string", label: "string" },
     fileMention: { path: "string", name: "string" },
-    kbMention: { kbId: "number", name: "string" },
     topicAssetMention: { topic_id: "string", path: "string" },
     skillMention: { skillId: "string", displayName: "string", description: "string", local: "boolean", installed: "boolean" },
     workflowMention: { name: "string" },
@@ -43,7 +42,6 @@ export function copyEditorDocument(value: unknown): EditorJSON | null {
           (expected === "boolean" && typeof attr !== "boolean")) return null
       attrs[key] = attr
     }
-    if (type === "kbMention" && !(Number.isInteger(attrs.kbId) && (attrs.kbId as number) > 0)) return null
     if (type === "topicAssetMention" && normalizeTopicAssetRefs([attrs]).length !== 1) return null
     return { type, attrs }
   }

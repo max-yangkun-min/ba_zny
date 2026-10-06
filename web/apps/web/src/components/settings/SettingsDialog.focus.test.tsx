@@ -253,7 +253,7 @@ describe("设置弹窗定位", () => {
       await nextFrame()
     })
 
-    // 第三个复选框是「用「商店」收纳技能、知识库和应用市场」。
+    // 第三个复选框是「用「商店」收纳技能和应用市场」。
     const store = preferenceCheckboxes()[2]
     act(() => store.click())
     act(() => findButton("保存").click())

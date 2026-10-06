@@ -1210,31 +1210,31 @@ def test_latest_visible_context_entries_drops_superseded_identity() -> None:
     selected = {
         "id": "ctx-selected",
         "kind": "context",
-        "source": {"kind": "knowledge-base-notes", "key": "selection:3"},
-        "data": {"contribution_name": "knowledge-base-notes"},
+        "source": {"kind": "plugin-references", "key": "selection:3"},
+        "data": {"contribution_name": "plugin-references"},
     }
     cleared = {
         "id": "ctx-cleared",
         "kind": "context",
-        "source": {"kind": "knowledge-base-notes", "key": "selection:none"},
+        "source": {"kind": "plugin-references", "key": "selection:none"},
         "data": {
-            "contribution_name": "knowledge-base-notes",
+            "contribution_name": "plugin-references",
             "supersedes_entry_id": "ctx-selected",
         },
     }
     selected_again = {
         "id": "ctx-selected-again",
         "kind": "context",
-        "source": {"kind": "knowledge-base-notes", "key": "selection:3"},
+        "source": {"kind": "plugin-references", "key": "selection:3"},
         "data": {
-            "contribution_name": "knowledge-base-notes",
+            "contribution_name": "plugin-references",
             "supersedes_entry_id": "ctx-cleared",
         },
     }
 
     latest = latest_visible_context_entries([selected, cleared, selected_again])
 
-    assert latest == {("knowledge-base-notes", "selection:3"): selected_again}
+    assert latest == {("plugin-references", "selection:3"): selected_again}
 
 
 @pytest.mark.asyncio

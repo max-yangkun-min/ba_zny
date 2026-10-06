@@ -73,7 +73,7 @@ func newResourceCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "resource",
 		Short: "用户资源：列举、获取（datasource / tool / agent）",
-		Long: `查询用户在 skill_registry 上配置好的资源（数据源、工具、agent 等）。知识库见 blade kb 命令组。
+		Long: `查询用户在 skill_registry 上配置好的资源（数据源、工具、agent 等）。
 
 典型用法：
   blade resource list --owner me                  # 自己的所有资源

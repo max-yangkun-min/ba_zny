@@ -353,27 +353,6 @@ async def test_continuation_reuses_frozen_contexts_without_loading(
         assert next(entry for entry in entries if entry["kind"] == "context")["data"]["action"] == "published"
 
 
-@pytest.mark.process
-@pytest.mark.asyncio
-async def test_ask_user_resume_applies_explicit_kb_clear(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, go_replay_baseline_binary: Path,
-) -> None:
-    manager = SessionManager(tmp_path / "workspace", default_model="test-model")
-    bind_offline_history(manager)
-    session_id = "session-kb-resume"
-    manager.create_session(session_id, "intent", user_id="user-1")
-    engine = make_context_engine(tmp_path, manager)
-    await run_go_context_turn(
-        engine, go_replay_baseline_binary, session_id, "先看知识库", "done", monkeypatch,
-        run_input={"kb_note": {"kb_ids": [3], "content": "使用知识库 #3"}},
-    )
-    await run_go_context_turn(
-        engine, go_replay_baseline_binary, session_id, "不用知识库了", "done", monkeypatch,
-        run_input={"start_reason": "ask-user-resume", "kb_note": {"kb_ids": [], "content": ""}},
-    )
-    kb_entries = [entry for entry in manager.history_store(session_id).entries()
-                  if entry.get("kind") == "context" and entry.get("data", {}).get("contribution_name") == "knowledge-base-notes"]
-    assert [entry["data"]["action"] for entry in kb_entries] == ["published", "removed"]
 
 
 @pytest.mark.parametrize("changed", [False, True], ids=["same-revision", "new-revision"])

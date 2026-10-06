@@ -31,9 +31,6 @@
         "compaction_ratio": 0.75,
         "start_reason": "user",
         "app_runtime_note": "应用",
-        "kb_note": {
-          "name": "知识库"
-        },
         "room_note": "房间"
       }
     },
@@ -98,9 +95,6 @@
       "compaction_ratio": 0.75,
       "start_reason": "user",
       "app_runtime_note": "应用",
-      "kb_note": {
-        "name": "知识库"
-      },
       "room_note": "房间"
     },
     "runtime_env": null

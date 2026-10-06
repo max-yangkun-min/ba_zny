@@ -20,7 +20,6 @@ from ..deps import (
     get_socketio_server,
 )
 from ._agent_board_messages import ProjectBootstrapOrigin, build_project_initial_message
-from ..knowledge_context import build_knowledge_note
 
 logger = logging.getLogger(__name__)
 UNNAMED_TITLE = "未命名"
@@ -67,7 +66,6 @@ async def start_project_bootstrap(
     template_name: str = "",
     original_requirement: str = "",
     initial_mode: str = "executing",
-    knowledge_base_ids: list[int] | None = None,
     reasoning_level: str | None = None,
     registry_token: str | None = None,
 ) -> str:
@@ -130,11 +128,6 @@ async def start_project_bootstrap(
         try:
             if initial_mode != "executing":
                 await engine.switch_mode(session_id, initial_mode, event_handler=None)
-            kb_note = None
-            if knowledge_base_ids:
-                kb_note = await build_knowledge_note(
-                    kb_ids=knowledge_base_ids, registry_token=registry_token
-                )
             token_scope = engine._scoped_registry_token(session_id, registry_token) if registry_token else contextlib.nullcontext()
             with token_scope:
                 await engine.chat(
@@ -142,7 +135,6 @@ async def start_project_bootstrap(
                     headless=False, event_handler=None,
                     reasoning_level_override=reasoning_level,
                     registry_token=registry_token,
-                    kb_note=kb_note,
                 )
         except asyncio.CancelledError:
             # Cancelling the local observer does not interrupt the runner.

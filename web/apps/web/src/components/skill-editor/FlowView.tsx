@@ -1,5 +1,5 @@
 import { skillDisplayName, type ResourceBase } from "@/agent"
-import { ArrowUpRight, BookOpen, Database, Loader2, Settings, Wrench } from "lucide-react"
+import { ArrowUpRight, Database, Loader2, Settings, Wrench } from "lucide-react"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { SkillVisualization } from "../editor/SkillVisualization"
 import {
@@ -18,8 +18,8 @@ import {
 import "@xyflow/react/dist/style.css"
 import { type SkillInfoResourceItem, useSkillInfo } from "./skill-info-query"
 
-type ResourceCategory = "datasource" | "knowledge" | "tools" | "agent" | "env"
-type NormalizedResourceType = "data" | "knowledge" | "tools" | "agent" | "env"
+type ResourceCategory = "datasource" | "tools" | "agent" | "env"
+type NormalizedResourceType = "data" | "tools" | "agent" | "env"
 
 type FlowViewProps = {
   sessionId: string
@@ -47,7 +47,6 @@ type NormalizedFlowResource = ResourceBase & {
   subtype?: string
   driver?: string
   base_url?: string
-  kg_name?: string
   provider_type?: string
   config?: Record<string, unknown>
 }
@@ -81,17 +80,6 @@ const resourceMeta: Record<
       glow: "bg-blue-500/12",
       badge: "bg-blue-500/20",
       badgeText: "text-blue-300",
-    },
-  },
-  knowledge: {
-    type: "knowledge",
-    label: "知识库",
-    icon: BookOpen,
-    color: {
-      border: "border-emerald-400/70",
-      glow: "bg-emerald-500/12",
-      badge: "bg-emerald-500/20",
-      badgeText: "text-emerald-300",
     },
   },
   tools: {
@@ -150,12 +138,6 @@ export function FlowView({ sessionId, onSelectResource }: FlowViewProps) {
         label: resourceMeta.datasource.label,
         type: resourceMeta.datasource.type,
         resources: Array.isArray(source.datasource) ? source.datasource : [],
-      },
-      {
-        key: "knowledge" as const,
-        label: resourceMeta.knowledge.label,
-        type: resourceMeta.knowledge.type,
-        resources: Array.isArray(source.knowledge) ? source.knowledge : [],
       },
       {
         key: "tools" as const,
@@ -437,7 +419,6 @@ function resolveResourceCategory(
   if (!source) return null
 
   if (source === "datasource" || source === "database") return "datasource"
-  if (source === "knowledge") return "knowledge"
   if (source === "tools" || source === "tool") return "tools"
   if (source === "agent" || source === "agents") return "agent"
   if (source === "env" || source === "environment") return "env"
@@ -518,9 +499,7 @@ function normalizeResource(
     type:
       category === "datasource"
         ? "data"
-        : category === "knowledge"
-          ? "knowledge"
-          : category === "tools"
+        : category === "tools"
             ? "tools"
             : category === "env"
               ? "env"
@@ -540,7 +519,6 @@ function getResourceSummary(resource: SkillInfoResourceItem, fallbackCategoryLab
   take("类型", resource.subtype || fallbackCategoryLabel)
   take("驱动", resource.driver)
   take("服务", resource.provider_type)
-  take("知识库", resource.kg_name)
   take("基地址", resource.base_url)
 
   if (resource.config) {

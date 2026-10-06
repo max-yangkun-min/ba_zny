@@ -426,7 +426,6 @@ export const useCardContext = kit.useCardContext
 export const useCardState = kit.useCardState
 export const useAgents = kit.useAgents
 export const useDataSources = kit.useDataSources
-export const useKnowledgeBases = kit.useKnowledgeBases
 export const useToolProviders = kit.useToolProviders
 export const useInputHistory = kit.useInputHistory
 export const useVoiceInput = kit.useVoiceInput

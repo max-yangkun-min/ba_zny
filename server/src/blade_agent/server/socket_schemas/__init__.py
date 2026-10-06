@@ -49,7 +49,6 @@ class ChatSend(BaseModel):
     compaction_ratio: float | None = Field(None, ge=0, lt=1)
     native_approval_policy: Literal["unlessTrusted", "never"] | None = None
     # 用户显式选择的知识库；缺失表示保留既有 Context，空数组表示显式清除。
-    kb_ids: list[int] | None = None
     refs: list[PluginRef] = Field(default_factory=list, max_length=20)
     topic_asset_refs: list[TopicAssetRef] = Field(default_factory=list, max_length=20)
     # 客户端声明"会话在跑就把这条消息放进等待队列"。是否入队由服务端按运行状态判定：

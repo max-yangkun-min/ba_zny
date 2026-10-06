@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from typing import Any
 
 from blade_agent.core.runtime.types import LLMRequestConfig
-from blade_agent.host.knowledge_base import KnowledgeBaseSelection
 from blade_agent.host.topic_assets import TopicAssetSelection
 from blade_agent.host.workspace_context import WorkspaceRuntimeContext  # noqa: F401
 
@@ -32,7 +31,6 @@ class ChatRequest:
     # Server-rendered runtime notes that used to be prefixed onto the user
     # message. They become Context contributions instead.
     app_runtime_note: str | None = None
-    kb_note: KnowledgeBaseSelection | None = None
     topic_asset_refs: list[dict[str, str]] | None = None
     topic_asset_note: TopicAssetSelection | None = None
     # 协同空间的房间现场（房间标识、成员名单、说话方式）。内置智能体被房间叫醒

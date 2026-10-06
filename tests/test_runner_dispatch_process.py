@@ -54,7 +54,7 @@ def _ingress_worker(workspace, url, pipe):
                 output_schema={"type": "object"}, start_reason="background", room_note="现场",
                 model_override="chosen", reasoning_level_override="off", compaction_ratio=0.5,
                 app_runtime_note="app", client_request_id="client-1",
-                kb_note={"kb_ids": [1], "content": "笔记"}, branch_tip="tip",
+                branch_tip="tip",
             ), runtime_env={"API_KEY": "ingress-secret", "seat_ip": "192.0.2.4",
                             "BLADE_API_TOKEN": "must-not-replace"})
             pipe.send(ticket.run_id)
@@ -132,7 +132,6 @@ def test_real_redis_separate_workers_and_go_decrypt(tmp_path):
         assert resolved["env"]["BLADE_API_TOKEN"] == "trusted-token"
         assert resolved["input"]["thinking_override"] is False
         assert resolved["input"]["display_message"] == "显示"
-        assert resolved["input"]["kb_note"]["content"] == "笔记"
         assert resolved["input"]["model_override"] == "chosen"
         assert resolved["input"]["reasoning_level_override"] == "off"
         assert resolved["input"]["compaction_ratio"] == 0.5

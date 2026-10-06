@@ -74,10 +74,8 @@ async def test_spawn_fork_agent_resolves_solution_from_session_snapshot(monkeypa
 
 async def test_spawn_fork_agent_injects_workspace_info_and_keeps_child_context_on_user_workspace(monkeypatch, tmp_path, go_replay_baseline_binary):
     manager = _manager(tmp_path)
-    kb = "用户当前选择了知识库 #3；检索时使用 `--kb 3`。"
     assets = "Frozen topic asset metadata with blade topic files get report.txt"
     for name, order, content, key, data in (
-        ("knowledge-base-notes", 368, kb, "selection:3", {"kb_ids": [3], "replace_contribution": True}),
         ("topic-asset-references", 369, assets, "message-selection", {"refs": [{"topic_id": "topic", "path": "report.txt"}], "replace_contribution": True}),
     ):
         projection = ContextProjector().project(
@@ -99,7 +97,7 @@ async def test_spawn_fork_agent_injects_workspace_info_and_keeps_child_context_o
     assert "<workspace-info>" in text
     assert "当前工作目录: $HOME/智能助手工作空间/session-1" in text
     assert "Docker 沙盒" in text
-    assert kb in text and assets in text
+    assert assets in text
     assert text.index("<workspace-info>") < text.index("# 你的任务")
     assert child["solution"].id == "general_chat"
     boundary = next(record for record in result["records"] if record["kind"] == "loop_started")

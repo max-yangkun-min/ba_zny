@@ -128,7 +128,7 @@ export { useSkills } from "./hooks/use-skills"
 // 富输入的部件（首页输入框、方案布局）直接来自 agent-react/rich-input
 export {
   ATTACHMENT_SIZE_LIMIT_BYTES,
-  buildEditorDocumentWithKbMentions,
+  buildEditorDocument,
   buildVoiceInputUnavailableError,
   ConnectButton,
   getSkillSuggestions,
@@ -138,19 +138,14 @@ export {
   useReasoningLevelPreference,
   useResolvedModel,
   useVoiceInput,
-  collectKbMentions,
   FileCompletionMenu,
   FileMention,
   FileSizeLimitDialog,
   fileMentionSuggestionKey,
-  filterKbSuggestions,
   findLeadingSkillMention,
   formatFileSize,
   getUserHomeSuggestionItems,
   installSuggestionOutsideDismiss,
-  isKbSuggestionItem,
-  KbMention,
-  notifyWhenKbSuggestionsArriveLate,
   PlanningToggle,
   ReasoningModeSelect,
   serializeEditorContent,
@@ -158,11 +153,9 @@ export {
   SkillMention,
   skillMentionSuggestionKey,
   splitFilesBySize,
-  toKbSuggestionItems,
   useInputHistory,
   useTiptapVoiceInput,
   VoiceWaveform,
-  withKbSuggestionTimeout,
   WorkflowMention,
   workflowParamsTail,
   workflowRunText,
@@ -173,9 +166,6 @@ export type {
   FileCompletionMenuProps,
   FileCompletionMenuRef,
   FileSuggestionItem,
-  KbMentionAttrs,
-  KbMentionRef,
-  KbSuggestionItem,
   MentionSuggestionItem,
   OversizedFileInfo,
   SkillCompletionMenuRef,
@@ -188,10 +178,8 @@ export type {
   VoiceInputStatus,
 } from "@blade-hq/agent-react/rich-input"
 export {
-  fetchKnowledgeBases,
   useAgents,
   useDataSources,
-  useKnowledgeBases,
   useToolProviders,
 } from "./hooks/use-registry"
 // Utilities
@@ -306,7 +294,6 @@ export type { BizRole, Solution, SolutionAppUiConfig, SolutionAppField, Solution
 export * from "./schemas/studio/resource-base"
 export * from "./schemas/studio/database"
 export * from "./schemas/studio/tool"
-export * from "./schemas/knowledge-base"
 export * from "./schemas/studio/agent"
 export * from "./schemas/studio/scene"
 export * from "./schemas/studio/env"

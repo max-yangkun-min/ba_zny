@@ -8,7 +8,6 @@ from collections.abc import Callable, Awaitable, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
-from ..knowledge_base import KnowledgeBaseSelection
 from ..topic_assets import TopicAssetSelection, load_topic_asset_directory, normalize_topic_asset_refs, resolve_topic_asset_refs
 from ..memory import (
     MemoryInjectionCoordinator,
@@ -17,10 +16,6 @@ from ..memory import (
 )
 from ..paths import with_home_alias
 from ..prompting.assembler import load_context_for_snapshot
-from ..prompting.builtin.knowledge_base_notes import (
-    KNOWLEDGE_BASE_NOTES_ORDER,
-    load_knowledge_base_notes,
-)
 from ..prompting.context_projector import (
     frozen_contexts_from_values,
 )
@@ -210,7 +205,6 @@ class RuntimeQueryServices:
         memory_state: dict[str, Any] | None = None,
         memory_commit_ref: list[Callable[[], None]] | None = None,
         app_runtime_note: str | None = None,
-        kb_note: KnowledgeBaseSelection | None = None,
         topic_asset_refs: list[dict[str, str]] | None = None,
         topic_asset_note: TopicAssetSelection | None = None,
         room_note: str | None = None,
@@ -364,15 +358,6 @@ class RuntimeQueryServices:
 
             services = replace(services, application_runtime=load_app_runtime)
 
-        if kb_note is not None:
-
-            async def load_kb_notes(
-                _ctx: ContextLoadContext,
-            ) -> KnowledgeBaseSelection:
-                return kb_note
-
-            services = replace(services, knowledge_base_notes=load_kb_notes)
-
         # 房间现场不随 runtime_notes_active 走：它只在协同空间叫醒智能体时才有值，
         # 不是一个「本轮注不注运行时说明」的开关问题。
         if room_note is not None:
@@ -439,20 +424,6 @@ class RuntimeQueryServices:
             frozen = [item for item in frozen if item.name != "chat-group-assets"]
             frozen.append(AssembledContext(name="chat-group-assets", order=346,
                 result=await load_topic_assets(load_context), update_format="diff"))
-            # AskUser 的正文沿用原运行快照，但用户可在这次作答里重新声明或清空
-            # 知识库选择；这项显式输入必须覆盖冻结值并进入标准投影。
-            if load_context.services.knowledge_base_notes is not None:
-                frozen = [
-                    item for item in frozen if item.name != "knowledge-base-notes"
-                ]
-                frozen.append(
-                    AssembledContext(
-                        name="knowledge-base-notes",
-                        order=KNOWLEDGE_BASE_NOTES_ORDER,
-                        result=await load_knowledge_base_notes(load_context),
-                        injection_policy="once",
-                    )
-                )
             frozen.sort(key=lambda item: (item.order, item.name))
             return AssembledPrompt(
                 system_prompt=system.system_prompt,

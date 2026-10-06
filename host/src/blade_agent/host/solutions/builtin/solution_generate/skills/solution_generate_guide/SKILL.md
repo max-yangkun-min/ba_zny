@@ -130,7 +130,7 @@ imported_skills: []
 跨技能共享的文件放在 `solution_name/` 根目录下（任选其一或多个）：
 
 - `data/` — 业务数据、JSON 配置等
-- `resource/` — 工具/数据源/知识库等资源定义
+- `resource/` — 工具/数据源等资源定义
 - `references/` — 参考文档、知识库摘录
 
 关系图谱会递归扫描这些目录（不限于 JSON）。单个技能私有的配置仍放在 `skills/<skill_id>/resource/`，不会出现在图谱资源列。

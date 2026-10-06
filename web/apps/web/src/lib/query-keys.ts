@@ -114,15 +114,6 @@ export const queryKeys = {
     list: ["prod-users", "list"] as const,
   },
   /** 知识库（Hub 侧，没有 socket 推送）。 */
-  knowledge: {
-    /** 我的库列表；聊天输入框的 @ 联想（agent/hooks/use-registry.ts）共用这个 key。 */
-    list: ["registry", "knowledge-bases"] as const,
-    market: ["registry", "kb-market"] as const,
-    detail: (kbId: Id) => ["registry", "kb-detail", id(kbId)] as const,
-    docs: (kbId: Id) => ["registry", "kb-docs", id(kbId)] as const,
-    netdisk: (path: string) => ["registry", "kb-netdisk", path] as const,
-    platforms: ["kb", "platforms"] as const,
-  },
   eliteDesign: {
     sessions: ["elite-design-sessions"] as const,
   },

@@ -1118,7 +1118,7 @@ function AssistantMessageContent({
   className?: string
   /** 正文在执行过程里（字号更小）；自定义正文渲染器据此区分。 */
   compact?: boolean
-  /** 本轮（含子 Agent 循环）全部工具调用，用于把 kb_search 命中接到答案里的 [n] 角标上。
+  /** 本轮（含子 Agent 循环）全部工具调用，用于把 插件证据接到答案里的 [n] 角标上。
    * 不传则退化成只用这条消息自己的 tool_calls（第二处调用点：折叠详情逐步展示，
    * 那里天然就是"当前消息自己的调用"）。*/
   toolCalls?: ToolCallInfo[]

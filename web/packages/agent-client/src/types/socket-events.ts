@@ -38,7 +38,6 @@ export namespace ChatSendPayloadSchema {
   } | null)
   export type CompactionRatio = (number | null)
   export type NativeApprovalPolicy = (("unlessTrusted" | "never") | null)
-  export type KbIds = (number[] | null)
   /**
    * @maxItems 20
    */
@@ -73,7 +72,6 @@ export namespace ChatSendPayloadSchema {
   app_context?: AppContext
   compaction_ratio?: CompactionRatio
   native_approval_policy?: NativeApprovalPolicy
-  kb_ids?: KbIds
   refs?: Refs
   topic_asset_refs?: TopicAssetRefs
   queue_when_running?: QueueWhenRunning
