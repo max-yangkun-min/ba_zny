@@ -440,7 +440,10 @@ def _load_app_background_refs(
     if cached is not None:
         return cached
     try:
-        with _open_app_state(engine, session_id, create=False) as (app_fd, _):
+        with (
+            runner_read_scope(),
+            _open_app_state(engine, session_id, create=False) as (app_fd, _),
+        ):
             references = _read_app_background_refs(app_fd)
     except (AttributeError, FileNotFoundError, HTTPException, OSError, ValueError):
         references = {}
