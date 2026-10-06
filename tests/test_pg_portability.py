@@ -1118,3 +1118,68 @@ def test_pg_group_join_cannot_race_committed_deletion(tmp_path, operation):
         assert not index.list(user_id="group-user", chat_group_id=group.id)
     finally:
         sa.event.remove(engine, "before_cursor_execute", before_write)
+
+
+def _port_pool_for_renewal_test(tmp_path, monkeypatch):
+    from blade_agent.services import sandbox_port_pool
+
+    monkeypatch.setattr(sandbox_port_pool, "get_host_id", lambda: "renew-test-host")
+    monkeypatch.setattr(sandbox_port_pool, "_can_bind_port", lambda *_: True)
+    return sandbox_port_pool.SandboxPortPool(
+        tmp_path / "ports.db", host_port_start=21000, host_port_end=21019,
+    )
+
+
+def test_port_renewals_do_not_wait_for_other_users_global_lock(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import sqlalchemy as sa
+    from blade_agent.host import db
+
+    first = _port_pool_for_renewal_test(tmp_path, monkeypatch)
+    second = _port_pool_for_renewal_test(tmp_path, monkeypatch)
+    blocks = {user: first.ensure_user_block(user) for user in ("u1", "u2")}
+    engine = db.get_engine(tmp_path / "ports.db")
+    executor = ThreadPoolExecutor(max_workers=2)
+    with engine.connect() as conn:
+        transaction = conn.begin()
+        conn.execute(sa.text("SELECT pg_advisory_xact_lock(:key)"), {"key": db.PG_PORT_POOL_LOCK_KEY})
+        try:
+            futures = [executor.submit(pool.ensure_user_block, user, renew=True)
+                       for pool, user in ((first, "u1"), (second, "u2"))]
+            assert [future.result(timeout=5) for future in futures] == [blocks["u1"], blocks["u2"]]
+        finally:
+            transaction.rollback()
+            executor.shutdown(wait=True)
+
+
+def test_port_reconcile_reads_renewal_after_waiting_for_user_rows(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import time
+    import sqlalchemy as sa
+    from blade_agent.host import db
+    from blade_agent.host.db_models import SandboxPortPoolRow
+
+    pool = _port_pool_for_renewal_test(tmp_path, monkeypatch)
+    block = pool.ensure_user_block("u1")
+    engine = db.get_engine(tmp_path / "ports.db")
+    with engine.begin() as conn:
+        conn.execute(sa.update(SandboxPortPoolRow).values(allocated_at=100.0))
+    attempted = threading.Event()
+    def lock_read(_conn, _cursor, statement, _params, _ctx, _many):
+        if "sandbox_port_pool" in statement and "FOR UPDATE" in statement:
+            attempted.set()
+    sa.event.listen(engine, "before_cursor_execute", lock_read)
+    executor = ThreadPoolExecutor(max_workers=1)
+    with engine.connect() as conn:
+        transaction = conn.begin()
+        conn.execute(sa.update(SandboxPortPoolRow).values(allocated_at=time.time()))
+        try:
+            future = executor.submit(pool.release_if_stale, "u1")
+            assert attempted.wait(5)
+            assert not future.done()
+        finally:
+            transaction.commit()
+            executor.shutdown(wait=True)
+            sa.event.remove(engine, "before_cursor_execute", lock_read)
+    assert future.result() == 0
+    assert pool.list_user_block("u1") == block

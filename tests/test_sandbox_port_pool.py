@@ -363,3 +363,10 @@ def test_cold_run_spec_refreshes_a_reassigned_port_block(tmp_path: Path, monkeyp
     assert current and set(current).isdisjoint(other)
     assert spec["ports"] == [{"host_port": p.host_port, "container_port": p.container_port} for p in current]
     assert provider._port_bindings != tuple((p.host_port, p.container_port) for p in old)
+
+
+def test_forced_renewal_of_existing_block_does_not_lock_whole_pool(tmp_path, monkeypatch):
+    pool = _pool(tmp_path)
+    block = pool.ensure_user_block("u1")
+    monkeypatch.setattr(pool, "_lock_pool", lambda _: pytest.fail("renewal only locks this user's rows"))
+    assert pool.ensure_user_block("u1", renew=True) == block

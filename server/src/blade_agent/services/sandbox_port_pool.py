@@ -138,8 +138,14 @@ class SandboxPortPool:
                             for _, allocated_at in block_rows
                         ):
                             return [PortBinding(port, port) for port, _ in block_rows]
-                    self._lock_pool(s)
-                    block_rows = self._user_block(s, user_id)
+                    block_rows = self._user_block(s, user_id, lock_rows=True)
+                    if not block_rows:
+                        # A concurrent release may have changed a locked row.
+                        # End that read transaction before taking the pool lock.
+                        s.rollback()
+                        self._lock_pool(s)
+                        # Another worker may have allocated while we waited.
+                        block_rows = self._user_block(s, user_id, lock_rows=True)
                     block = [port for port, _ in block_rows]
                     if not block:
                         unavailable = (
@@ -195,7 +201,7 @@ class SandboxPortPool:
         """Release a user's block after their persistent containers are deleted."""
         with self._lock, self._sessionmaker() as s:
             self._lock_pool(s)
-            ports = [port for port, _ in self._user_block(s, user_id)]
+            ports = [port for port, _ in self._user_block(s, user_id, lock_rows=True)]
             count = self._release_block(s, user_id, ports, now=time.time())
             s.commit()
             return count
@@ -223,7 +229,7 @@ class SandboxPortPool:
         now = time.time() if now is None else now
         with self._lock, self._sessionmaker() as s:
             self._lock_pool(s)
-            rows = self._user_block(s, user_id)
+            rows = self._user_block(s, user_id, lock_rows=True)
             if not rows or any(
                 allocated_at is not None and allocated_at > now - RECENT_ALLOCATION_SECONDS
                 for _, allocated_at in rows
@@ -277,15 +283,15 @@ class SandboxPortPool:
             ).scalars()
             return [PortBinding(int(port), int(port)) for port in rows]
 
-    def _user_block(self, s: Session, user_id: str) -> list[tuple[int, float | None]]:
-        return [
-            (int(port), allocated_at) for port, allocated_at in s.execute(
-                sa.select(SandboxPortPoolRow.host_port, SandboxPortPoolRow.allocated_at).where(
-                    SandboxPortPoolRow.host_id == self._host_id,
-                    SandboxPortPoolRow.user_id == user_id,
-                ).order_by(SandboxPortPoolRow.host_port)
-            )
-        ]
+    def _user_block(self, s: Session, user_id: str, *, lock_rows: bool = False) -> list[tuple[int, float | None]]:
+        query = sa.select(SandboxPortPoolRow.host_port, SandboxPortPoolRow.allocated_at).where(
+            SandboxPortPoolRow.host_id == self._host_id,
+            SandboxPortPoolRow.user_id == user_id,
+        ).order_by(SandboxPortPoolRow.host_port)
+        if lock_rows:
+            query = query.with_for_update()
+        return [(int(port), allocated_at) for port, allocated_at in s.execute(query)]
+
 
 def _first_contiguous_block_with_probe(
     candidates: list[int],

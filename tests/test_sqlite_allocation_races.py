@@ -167,7 +167,7 @@ def test_postgresql_allocation_branches_keep_existing_advisory_locks(tmp_path, m
     session.reset_mock()
     monkeypatch.setattr(sandbox_port_pool.db, "is_postgresql", lambda _: True)
     monkeypatch.setattr(pool, "_sessionmaker", lambda: session)
-    monkeypatch.setattr(pool, "_user_block", lambda *_: [])
+    monkeypatch.setattr(pool, "_user_block", lambda *_, **_kw: [])
     monkeypatch.setattr(pool, "_free_candidates", lambda *_: list(range(21000, 21010)))
     monkeypatch.setattr(sandbox_port_pool, "_can_bind_port", lambda *_: True)
     assert len(pool.ensure_user_block("u")) == 10
