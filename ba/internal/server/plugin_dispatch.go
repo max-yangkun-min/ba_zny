@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/blade-hq/blade-agent/ba/internal/auth"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessionmcp"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/execution"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -57,7 +58,7 @@ func (h *pluginDispatchHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 	if h.Identity != nil {
 		user, _, err := h.Identity(r.Context(), r)
 		if err != nil {
-			writeJSONError(w, 401, "请先登录")
+			auth.WriteAuthFailure(w, err)
 			return
 		}
 		input.SessionID = r.PathValue("session_id")

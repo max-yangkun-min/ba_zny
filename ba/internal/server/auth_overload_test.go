@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -8,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	bladeauth "github.com/blade-hq/blade-oauth/sdk/go"
 )
 
 func TestAllAuthExitsPreserveOverloadAndCookieContract(t *testing.T) {
@@ -27,6 +29,10 @@ func TestAllAuthExitsPreserveOverloadAndCookieContract(t *testing.T) {
 				t.Fatal(err)
 			}
 			database := sessionHandlerDB(t)
+			plugin := &pluginDispatchHandler{Identity: func(ctx context.Context, r *http.Request) (string, *bladeauth.Claims, error) {
+				user, err := client.UserID(ctx, r)
+				return user, nil, err
+			}}
 			never := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 				t.Fatal("business handler ran after authentication rejection")
 			})
@@ -40,11 +46,12 @@ func TestAllAuthExitsPreserveOverloadAndCookieContract(t *testing.T) {
 				"session list":           {NewSessionHandler(database, client), "/api/sessions"},
 				"session detail":         {NewSessionHandler(database, client), "/api/sessions/owned"},
 				"search":                 {NewSearchHandler(nil, client, ""), "/api/search?q=fixture"},
+				"plugin mentions":        {plugin, "/api/plugin-mentions/mentions"},
 			} {
 				t.Run(name, func(t *testing.T) {
 					response := httptest.NewRecorder()
 					response.Header().Set("Access-Control-Expose-Headers", "X-Trace")
-					tc.handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, tc.path, nil))
+					tc.handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, tc.path, strings.NewReader(`{}`)))
 					if response.Code != status || response.Header().Get("Retry-After") != "120" ||
 						response.Header().Get("Set-Cookie") != "session=; Max-Age=0" ||
 						response.Header().Get("Access-Control-Expose-Headers") != "X-Trace, Retry-After" ||
