@@ -22,6 +22,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
+from blade_agent.host.runner_reads import runner_read_scope
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import (
     get_background_sessions,
@@ -304,6 +305,7 @@ def _prune_generations(generations_fd: int, retained: set[str]) -> None:
             )
 
 
+@runner_read_scope()
 def get_app_cli_runtime(
     engine: Any,
     session_id: str,

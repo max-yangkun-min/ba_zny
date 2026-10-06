@@ -923,3 +923,26 @@ def test_normalize_upload_relative_path_rejects_traversal_and_absolute_paths() -
     assert _normalize_upload_relative_path("folder/../escape.txt") is None
     assert _normalize_upload_relative_path("/absolute/file.txt") is None
     assert _normalize_upload_relative_path("C:/absolute/file.txt") is None
+
+
+def test_app_cli_runtime_reads_session_once_for_each_call(tmp_path):
+    from sqlalchemy import event
+    from blade_agent.host import db
+
+    _make_client(tmp_path)
+    session_id, _ = _create_session()
+    engine = get_engine()
+    database = db.get_engine(engine.session_manager.workspace / ".sessions.db")
+    reads = []
+    def count(_conn, _cursor, statement, _params, _ctx, _many):
+        if statement.startswith("SELECT sessions."):
+            reads.append(statement)
+    event.listen(database, "before_cursor_execute", count)
+    try:
+        for snapshot_id in ("a" * 64, "b" * 64):
+            reads.clear()
+            runtime = app_cli_routes.get_app_cli_runtime(engine, session_id, context_snapshot_id=snapshot_id)
+            assert len(reads) == 1
+            assert runtime["BLADE_APP_CONTEXT_FILE"].endswith(f"/{snapshot_id}.json")
+    finally:
+        event.remove(database, "before_cursor_execute", count)

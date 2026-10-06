@@ -563,18 +563,19 @@ async def test_chat_send_injects_app_context_without_changing_display_message(
         "get_runtime_env_store",
         lambda: runtime_store,
     )
-    monkeypatch.setattr(
-        socketio_chat_handlers,
-        "get_app_cli_runtime",
-        lambda _engine, _session_id, *, context_snapshot_id: {
+    import threading
+    main_thread = threading.get_ident()
+    def read_runtime(_engine, _session_id, *, context_snapshot_id):
+        assert threading.get_ident() != main_thread
+        return {
             "command": "library",
             "BLADE_INTERNAL_APP_BIN": "/root/.blade/runtime/session01/app-cli/bin",
             "BLADE_APP_CONTEXT_FILE": (
                 f"/root/.blade/runtime/session01/app-cli/contexts/"
                 f"{context_snapshot_id}.json"
             ),
-        },
-    )
+        }
+    monkeypatch.setattr(socketio_chat_handlers, "get_app_cli_runtime", read_runtime)
     monkeypatch.setattr(
         socketio_chat_handlers,
         "write_app_context",

@@ -942,9 +942,8 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
 
             async with app_cli_state_lock(session_id):
                 await reconcile_app_background_refs(engine, session_id)
-                app_cli_runtime = get_app_cli_runtime(
-                    engine,
-                    session_id,
+                app_cli_runtime = await asyncio.to_thread(
+                    get_app_cli_runtime, engine, session_id,
                     context_snapshot_id=context_snapshot_id,
                 )
                 export_app_context = "BLADE_APP_CONTEXT_FILE" in app_cli_runtime
