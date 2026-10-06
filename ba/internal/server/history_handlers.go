@@ -1271,7 +1271,7 @@ func displayHistoryEntry(entry sessions.Entry) sessions.Entry {
 }
 
 func entryMap(entry sessions.Entry) (map[string]any, error) {
-	b, err := json.Marshal(entry)
+	b, err := entry.MarshalJSON()
 	if err != nil {
 		return nil, err
 	}

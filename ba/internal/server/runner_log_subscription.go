@@ -57,7 +57,7 @@ func (r *RunnerLogReader) Read(ctx context.Context, after uint64) ([]map[string]
 		}}
 	}
 	for _, entry := range all {
-		data, err := json.Marshal(displayHistoryEntry(entry))
+		data, err := displayHistoryEntry(entry).MarshalJSON()
 		if err != nil {
 			return nil, err
 		}
