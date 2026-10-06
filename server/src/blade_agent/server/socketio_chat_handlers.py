@@ -720,7 +720,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
         engine = socketio_handlers.get_engine()
         bg = socketio_handlers.get_background_sessions()
 
-        session = engine.get_session(session_id)
+        session = await asyncio.to_thread(engine.get_session, session_id)
         if not session:
             await _reply(sio,
                 "system:error",
@@ -1152,7 +1152,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                 replay_started = time.monotonic()
                 # 服务端发起的运行没有连接：replay 门是交互输入才会触发的检查。
                 socket_session = await sio.get_session(sid) if sid is not None else {}
-                latest_session = engine.get_session(session_id)
+                latest_session = await asyncio.to_thread(engine.get_session, session_id)
                 latest_replay_state = dict(getattr(latest_session, "replay_state", None) or {})
                 if latest_replay_state.get("status") == "replay":
                     if replay_decision == "continue_replay":

@@ -565,6 +565,15 @@ async def test_chat_send_injects_app_context_without_changing_display_message(
     )
     import threading
     main_thread = threading.get_ident()
+    session_read_threads: list[int] = []
+    original_get_session = engine.get_session
+
+    def read_session(session_id: str):
+        if not engine.chat_calls:
+            session_read_threads.append(threading.get_ident())
+        return original_get_session(session_id)
+
+    monkeypatch.setattr(engine, "get_session", read_session)
     def read_runtime(_engine, _session_id, *, context_snapshot_id):
         assert threading.get_ident() != main_thread
         return {
@@ -611,6 +620,8 @@ async def test_chat_send_injects_app_context_without_changing_display_message(
     )
     await background_sessions["session01"]
 
+    assert len(session_read_threads) >= 2
+    assert all(thread != main_thread for thread in session_read_threads)
     assert written_contexts == ['{"route":"/books","selectedBookId":"book-42"}']
     assert cleared_contexts == []
     assert observed_runtime_env[0]["BLADE_APP_CONTEXT_FILE"].endswith(".json")
