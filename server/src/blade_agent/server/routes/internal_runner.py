@@ -905,7 +905,8 @@ async def get_credential(
             "plan_llm_extra_body": _runner_extra_body(plan_profile) if plan_profile else {},
             "blade_api_token": env.get("BLADE_API_TOKEN"),
         }
-    return await asyncio.to_thread(read)
+    with runner_read_scope():
+        return await asyncio.to_thread(read)
 
 
 class ToolEnvLookup(RunLookup):
@@ -924,7 +925,8 @@ async def resolve_tool_env(
         env = (resolver(lookup.session_id, None, runtime_env=lookup.runtime_env or {}) if callable(resolver)
                else deps.compose_blade_cli_env(lookup.user_id, session_id=lookup.session_id))
         return {"env": {str(key): str(value) for key, value in cast(dict[str, str], env).items()}}
-    return await asyncio.to_thread(read)
+    with runner_read_scope():
+        return await asyncio.to_thread(read)
 
 
 class PlatformToolCall(RunLookup):

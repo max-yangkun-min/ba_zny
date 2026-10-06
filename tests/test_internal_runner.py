@@ -1013,3 +1013,48 @@ async def test_runner_completed_read_does_not_wait_for_other_cold_metadata(tmp_p
         finally:
             release.set()
             await cold
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("credential", [True, False], ids=["credential", "tool-env"])
+async def test_runner_lookup_reuses_session_but_refreshes_next_request(tmp_path, monkeypatch, credential):
+    from sqlalchemy import event
+    from blade_agent.host import db
+
+    manager = SessionManager(tmp_path, index=SessionIndex(tmp_path))
+    manager.index.create(session_id="s1", intent="a", user_id="alice", model="old")
+    profile = LLMProfile(model="old", api_key="old-key")
+    monkeypatch.setattr(deps, "compose_blade_cli_env", lambda *_a, **_kw: {})
+    engine = SimpleNamespace(
+        get_session=manager.index.get, session_manager=manager,
+        _resolve_session_user_id=lambda sid: manager.index.get(sid).user_id,
+        resolve_model_profile=lambda _: profile,
+        runtime_services=SimpleNamespace(config=RuntimeQueryConfig("old", 300, 0.75, None)),
+    )
+    engine.runtime_services._env_resolver = deps._make_env_resolver(
+        SimpleNamespace(get_env_bucket=lambda *_a: {}), SimpleNamespace(get=lambda _: {}), engine,
+    )
+    lookup = internal_runner.ToolEnvLookup(
+        session_id="s1", user_id="alice", input=internal_runner.ChatInput(message="hello", refs=[]),
+    )
+    call = internal_runner.get_credential if credential else internal_runner.resolve_tool_env
+    database = db.get_engine(tmp_path / ".sessions.db")
+    reads = []
+    def count_sql(_conn, _cursor, statement, _params, _ctx, _many):
+        if statement.startswith("SELECT"):
+            reads.append(statement)
+    event.listen(database, "before_cursor_execute", count_sql)
+    try:
+        await call(lookup, engine=engine)
+        assert len(reads) == 1
+        manager.index.update_session_env("s1", {"CURRENT": "new"})
+        profile = LLMProfile(model="old", api_key="new-key")
+        reads.clear()
+        result = await call(lookup, engine=engine)
+        assert len(reads) == 1
+        assert (result["llm_api_key"] if credential else result["env"]["CURRENT"]) == ("new-key" if credential else "new")
+        with pytest.raises(HTTPException) as error:
+            await call(lookup.model_copy(update={"user_id": "bob"}), engine=engine)
+        assert error.value.status_code == 404
+    finally:
+        event.remove(database, "before_cursor_execute", count_sql)
