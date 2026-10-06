@@ -26,11 +26,12 @@ async def test_completed_auth_is_not_cached_and_cold_work_is_bounded(user_db, mo
     reset_refresh_state(monkeypatch)
     started, release = asyncio.Event(), asyncio.Event()
     calls = 0
+    capacity = auth_setup._VERIFY_PROVISION_REFRESH_CAPACITY
 
     async def verify(token):
         nonlocal calls
         calls += 1
-        if calls == 20:
+        if calls == capacity:
             started.set()
         await release.wait()
         return CasdoorClaims(sub=token)
@@ -39,7 +40,7 @@ async def test_completed_auth_is_not_cached_and_cold_work_is_bounded(user_db, mo
         return user_db.ensure_casdoor_user(claims.sub, claims.sub)
 
     monkeypatch.setattr(auth_setup, "_auth", SimpleNamespace(verify=verify, provision=provision))
-    tasks = [asyncio.create_task(auth_setup.verify_and_provision(str(i))) for i in range(20)]
+    tasks = [asyncio.create_task(auth_setup.verify_and_provision(str(i))) for i in range(capacity)]
     try:
         await asyncio.wait_for(started.wait(), 2)
         with pytest.raises(auth_setup.AuthRefreshBusy):
@@ -47,7 +48,7 @@ async def test_completed_auth_is_not_cached_and_cold_work_is_bounded(user_db, mo
         release.set()
         await asyncio.gather(*tasks)
         await auth_setup.verify_and_provision("0")
-        assert calls == 21
+        assert calls == capacity + 1
         assert not auth_setup._verify_provision_inflight
     finally:
         release.set()

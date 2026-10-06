@@ -95,7 +95,7 @@ class _VerifyProvisionWork:
         self.waiters = 0
 
 
-_VERIFY_PROVISION_REFRESH_CAPACITY = 20
+_VERIFY_PROVISION_REFRESH_CAPACITY = 40
 _verify_provision_inflight: dict[str, _VerifyProvisionWork] = {}
 _verify_provision_lock = threading.Lock()
 
