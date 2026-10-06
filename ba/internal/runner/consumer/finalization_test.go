@@ -232,7 +232,8 @@ func TestFinalizationKeepsRunEndTimeForMemoryIdleWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start, _ := sessions.RunStartEntry("r1", json.RawMessage(`{"mode":"executing"}`))
+	spec := json.RawMessage(`{"mode":"executing","headless":false,"start_reason":"user","thinking_override":true,"tools":[{"name":"read"}]}`)
+	start, _ := sessions.RunStartEntry("r1", spec)
 	end, _ := sessions.RunEndEntry("r1", sessions.RunOutcome{Status: "completed"})
 	finished, err := time.Parse(time.RFC3339Nano, end.Timestamp)
 	if err != nil || finished.Location() != time.UTC {
@@ -260,6 +261,13 @@ func TestFinalizationKeepsRunEndTimeForMemoryIdleWindow(t *testing.T) {
 	if job.RunEnd.Timestamp != end.Timestamp {
 		t.Fatal("persisted finish time changed in finalization payload")
 	}
+	if string(job.RunSpec) != string(spec) {
+		t.Fatal("complete frozen runtime configuration changed")
+	}
+	history, err := sessions.ReadRootMetadataAt(c.Workspace, "s1")
+	if err != nil || string(history.Entries[0].Extra["run_spec"]) != string(spec) {
+		t.Fatalf("source history changed: %v", err)
+	}
 	found := false
 	for _, e := range job.Entries {
 		if e.ID == "u1" {
@@ -268,6 +276,28 @@ func TestFinalizationKeepsRunEndTimeForMemoryIdleWindow(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("source user time lost from finalization payload")
+	}
+}
+
+func TestFinalizationEntryCopyPreservesBranchControls(t *testing.T) {
+	for _, reason := range []string{"user", "manual-compaction"} {
+		t.Run(reason, func(t *testing.T) {
+			spec, _ := json.Marshal(map[string]any{"headless": true, "start_reason": reason, "branch_tip": "tip", "model": "mock"})
+			entry, _ := sessions.RunStartEntry("r1", spec)
+			copied := finalizationEntries([]sessions.Entry{entry})[0]
+			var control struct {
+				Headless    bool   `json:"headless"`
+				StartReason string `json:"start_reason"`
+				BranchTip   string `json:"branch_tip"`
+			}
+			if err := json.Unmarshal(copied.Extra["run_spec"], &control); err != nil || !control.Headless || control.StartReason != reason || control.BranchTip != "tip" || sessions.BusinessRunStatus(copied) != sessions.BusinessRunStatus(entry) {
+				t.Fatalf("control semantics changed: %+v %v", control, err)
+			}
+			copied.Extra["run_id"] = json.RawMessage(`"changed"`)
+			if string(entry.Extra["run_id"]) != `"r1"` || string(entry.Extra["run_spec"]) != string(spec) {
+				t.Fatal("queue copy mutated its source")
+			}
+		})
 	}
 }
 

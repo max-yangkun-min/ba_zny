@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
@@ -87,13 +88,37 @@ func (c Consumer) enqueueFinalization(ctx context.Context, tx *sql.Tx, sid strin
 	if !contributed {
 		return nil
 	}
-	job := Finalization{SessionID: sid, RunID: runID, BranchTip: source.ActiveBranch, RunEnd: end, RunSpec: start.Extra["run_spec"], RunStartLogSeq: start.LogSeq, Entries: active}
+	job := Finalization{SessionID: sid, RunID: runID, BranchTip: source.ActiveBranch, RunEnd: end, RunSpec: start.Extra["run_spec"], RunStartLogSeq: start.LogSeq, Entries: finalizationEntries(active)}
 	data, err := json.Marshal(job)
 	if err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO session_pending_finalization(session_id,run_id,payload) VALUES (`+c.bind(1)+`,`+c.bind(2)+`,`+c.bind(3)+`) ON CONFLICT(session_id,run_id) DO NOTHING`, sid, runID, string(data))
 	return err
+}
+
+// Generation uses RunSpec for the current configuration and Entries for the
+// frozen conversation. Keep control semantics without duplicating every
+// run's prompts, tool schemas and credentials in the queue payload.
+func finalizationEntries(entries []sessions.Entry) []sessions.Entry {
+	result := append([]sessions.Entry(nil), entries...)
+	for i, entry := range result {
+		if entry.Kind != "run_start" || len(entry.Extra["run_spec"]) == 0 {
+			continue
+		}
+		var control struct {
+			Headless    bool   `json:"headless"`
+			StartReason string `json:"start_reason,omitempty"`
+			BranchTip   string `json:"branch_tip,omitempty"`
+		}
+		if json.Unmarshal(entry.Extra["run_spec"], &control) != nil {
+			continue
+		}
+		data, _ := json.Marshal(control)
+		result[i].Extra = maps.Clone(entry.Extra)
+		result[i].Extra["run_spec"] = data
+	}
+	return result
 }
 
 func (c Consumer) pruneFinalizations(ctx context.Context, tx *sql.Tx, sid string, history sessions.History) error {
