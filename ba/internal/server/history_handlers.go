@@ -992,6 +992,7 @@ func (h *HistoryHandler) Turns(w http.ResponseWriter, r *http.Request) {
 			writeHistoryCursorError(w)
 			return
 		}
+		start = includeLeadingPluginEvidence(turns, start)
 	}
 	mode, err := h.mode.ResolveMode(r.Context(), primaryEntryMaps, snapshot.ActiveBranch)
 	if err != nil {
@@ -1458,6 +1459,44 @@ func pageBoundsWithCursor(turns []projections.TurnProjection, before *string, li
 		start = 0
 	}
 	return start, end, nil
+}
+
+// A page may begin midway through a user exchange. Include that exchange's
+// earlier saved plugin calls so every view can resolve the same citations as live.
+// Ordinary pages keep their size; this only extends a page with omitted evidence.
+func includeLeadingPluginEvidence(turns []projections.TurnProjection, start int) int {
+	boundary := start
+	foundEvidence := false
+	for i := start; i >= 0 && i < len(turns); i-- {
+		turn := turns[i]
+		if i < start {
+			for _, call := range turn.ToolCalls {
+				if evidence, ok := call.Evidence.([]any); call.Status == projections.ToolDone && ok && len(evidence) > 0 {
+					foundEvidence = true
+				}
+			}
+		}
+		if turn.Role == projections.RoleUser && turn.Kind != projections.KindContext &&
+			turn.Kind != projections.KindCompaction && (turn.LoopID == "" || turn.LoopID == "root") {
+			var texts []string
+			for _, block := range turn.Blocks {
+				if block.Type == projections.ContentText {
+					content, _ := json.Marshal(block.Content)
+					texts = append(texts, sessions.ExchangeInputText(content))
+				}
+			}
+			text, _ := json.Marshal(strings.Join(texts, "\n\n"))
+			if !sessions.IsInternalExchangeInput(text) {
+				boundary = i
+				break
+			}
+		}
+		boundary = i
+	}
+	if foundEvidence {
+		return boundary
+	}
+	return start
 }
 
 func writeHistoryCursorError(w http.ResponseWriter) {

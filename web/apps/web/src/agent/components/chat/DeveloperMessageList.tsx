@@ -1,5 +1,5 @@
-import { BackgroundWakeNotice } from "@blade-hq/agent-react/internal"
-import { isBackgroundWakeMessage, parentForkToolCallIdFromTurn } from "@blade-hq/agent-client/internal"
+import { buildCitationsFromToolCalls, type CitationEntry, BackgroundWakeNotice } from "@blade-hq/agent-react/internal"
+import { getTextContent, normalizeMessageContent, isBackgroundWakeMessage, parentForkToolCallIdFromTurn } from "@blade-hq/agent-client/internal"
 import {
   Bot,
   Brain,
@@ -145,6 +145,7 @@ function toolCallFromProjection(toolCall: TurnProjection["tool_calls"][number]):
         : "pending",
     duration_ms: toolCall.duration_ms,
     pending_question_ref: toolCall.pending_question_ref,
+    evidence: toolCall.evidence,
   }
 }
 
@@ -312,24 +313,26 @@ function developerToolLabel(toolCall: ToolCallInfo): string {
 }
 
 
-function TextEvent({ content, sessionId }: { content: unknown; sessionId: string }) {
+function TextEvent({ content, sessionId, citations }: { content: unknown; sessionId: string; citations?: Record<number, CitationEntry> }) {
   const text = formatDeveloperContent(content)
   if (!text.trim()) return null
   return (
     <div className="py-2 pl-7 text-[15px] leading-7 text-[hsl(var(--foreground))]">
-      <MarkdownContent sessionId={sessionId}>{text}</MarkdownContent>
+      <MarkdownContent sessionId={sessionId} citations={citations}>{text}</MarkdownContent>
     </div>
   )
+}
+
+function developerUserText(turn: TurnProjection): string {
+  return turn.blocks.filter((block) => block.type === "text")
+    .map((block) => getTextContent(normalizeMessageContent(block.content))).join("\n\n")
 }
 
 function UserEvent({ turn }: { turn: TurnProjection }) {
   if (isBackgroundWakeMessage({ blocks: turn.blocks })) {
     return <div data-entry-id={turn.turn_id}><BackgroundWakeNotice /></div>
   }
-  const content = turn.blocks
-    .filter((block) => block.type === "text")
-    .map((block) => formatDeveloperContent(block.content))
-    .join("\n\n")
+  const content = developerUserText(turn)
   if (
     !content.trim() ||
     isHiddenInternalMessage(
@@ -543,6 +546,40 @@ function toolsForTurn(turn: TurnProjection): Map<string, ToolCallInfo> {
   return toolCalls
 }
 
+/** Use the same saved evidence as the SDK views, across model requests in one user turn. */
+export function developerCitationsByTurn(
+  rootTurns: TurnProjection[],
+  children: ReadonlyMap<string, TurnProjection[]>,
+): Map<string, Record<number, CitationEntry>> {
+  const result = new Map<string, Record<number, CitationEntry>>()
+  let group: TurnProjection[] = []
+  const flush = () => {
+    const calls: ToolCallInfo[] = []
+    const visited = new Set<string>()
+    const collect = (turn: TurnProjection) => {
+      if (visited.has(turn.turn_id)) return
+      visited.add(turn.turn_id)
+      for (const call of turn.tool_calls) {
+        calls.push(toolCallFromProjection(call))
+        for (const child of children.get(call.id) ?? []) collect(child)
+      }
+    }
+    group.forEach(collect)
+    const citations = buildCitationsFromToolCalls(calls)
+    for (const id of visited) result.set(id, citations)
+    group = []
+  }
+  for (const turn of rootTurns) {
+    const userText = developerUserText(turn)
+    if (turn.role === "user" && turn.kind !== "context" && turn.kind !== "compaction" &&
+      userText.trim() && !isBackgroundWakeMessage({ blocks: turn.blocks }) &&
+      !isHiddenInternalMessage({ role: "user", content: userText }, { includeLegacyForkContext: false })) flush()
+    group.push(turn)
+  }
+  flush()
+  return result
+}
+
 function isPendingQuestion(tool: ToolCallInfo, turn: TurnProjection, answers?: Record<string, AskUserAnswerData>): boolean {
   return formatToolName(tool.name) === "AskUserQuestion" && !answers?.[tool.id] &&
     (tool.status === "awaiting_answer" || (tool.status === "pending" && turn.status === "paused"))
@@ -556,6 +593,7 @@ function TurnTimeline({
   askAnswers,
   onAnswer,
   childTurnsByToolCallId,
+  citationsByTurn,
   revealingTurnId = null,
   isRevealingAny = false,
 }: {
@@ -566,6 +604,7 @@ function TurnTimeline({
   askAnswers?: Record<string, AskUserAnswerData>
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   childTurnsByToolCallId: ReadonlyMap<string, TurnProjection[]>
+  citationsByTurn: ReadonlyMap<string, Record<number, CitationEntry>>
   /** 打字机式显示节流当前作用的目标 turn（当前最新一条根时间线助手 turn）。 */
   revealingTurnId?: string | null
   /** 节流是否还没追平——只对 revealingTurnId 命中的 turn 有意义。 */
@@ -615,7 +654,7 @@ function TurnTimeline({
       const streaming = isLastBlock && (turn.status === "streaming" || (isRevealTarget && isRevealingAny))
       events.push(<ThinkingEvent key={`${turn.turn_id}-thinking-${index}`} content={block.content} streaming={streaming} />)
     } else if (block.type === "text") {
-      events.push(<TextEvent key={`${turn.turn_id}-text-${index}`} content={block.content} sessionId={sessionId} />)
+      events.push(<TextEvent key={`${turn.turn_id}-text-${index}`} content={block.content} sessionId={sessionId} citations={citationsByTurn.get(turn.turn_id)} />)
     } else if (block.type === "tool_use" && block.tool_call_id) {
       const toolCall = toolCalls.get(block.tool_call_id)
       if (toolCall) {
@@ -634,6 +673,7 @@ function TurnTimeline({
               askAnswers={askAnswers}
               onAnswer={onAnswer}
               childTurnsByToolCallId={childTurnsByToolCallId}
+              citationsByTurn={citationsByTurn}
             />
           ) : <ToolEventWithAnswer
             key={`${turn.turn_id}-tool-${toolCall.id}`}
@@ -669,6 +709,7 @@ function TurnTimeline({
           askAnswers={askAnswers}
           onAnswer={onAnswer}
           childTurnsByToolCallId={childTurnsByToolCallId}
+          citationsByTurn={citationsByTurn}
         />
       ) : <ToolEventWithAnswer
         key={`${turn.turn_id}-tool-${toolCall.id}`}
@@ -697,6 +738,7 @@ function DeveloperAgentEvent({
   askAnswers,
   onAnswer,
   childTurnsByToolCallId,
+  citationsByTurn,
 }: {
   turnId: string
   toolCall: ToolCallInfo
@@ -707,6 +749,7 @@ function DeveloperAgentEvent({
   askAnswers?: Record<string, AskUserAnswerData>
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
   childTurnsByToolCallId: ReadonlyMap<string, TurnProjection[]>
+  citationsByTurn: ReadonlyMap<string, Record<number, CitationEntry>>
 }) {
   const description = getToolDescription(toolCall) || "子智能体"
   const pendingQuestion = childTurns.flatMap((turn) => [...toolsForTurn(turn).values()]
@@ -777,6 +820,7 @@ function DeveloperAgentEvent({
           askAnswers={askAnswers}
           onAnswer={onAnswer}
           childTurnsByToolCallId={childTurnsByToolCallId}
+          citationsByTurn={citationsByTurn}
         />
       ))}
     </AgentTaskCard>
@@ -1034,6 +1078,7 @@ export function DeveloperMessageList({
     existing.push(...(turnsByLoopName.get(loopName) ?? []))
     childTurnsByToolCallId.set(parentToolCallId, existing)
   }
+  const citationsByTurn = developerCitationsByTurn(rootTurns, childTurnsByToolCallId)
   const { scrollRef, onScroll } = useDeveloperScroll(revealedRootTurns, Boolean(isStreaming) || isRevealingAny)
   const loadingOlderRef = useRef(false)
   useEffect(() => {
@@ -1208,6 +1253,7 @@ export function DeveloperMessageList({
                       if (!askAnswers?.[toolCallId]) onAnswer?.(answer, toolCallId, answerData)
                     }}
                     childTurnsByToolCallId={childTurnsByToolCallId}
+                    citationsByTurn={citationsByTurn}
                     revealingTurnId={latestAssistantTurn?.turn_id ?? null}
                     isRevealingAny={isRevealingAny}
                   />

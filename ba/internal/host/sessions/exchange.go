@@ -17,7 +17,7 @@ func LatestRootExchangeIDs(entries []Entry) (user, assistant string) {
 			Content json.RawMessage
 		}
 		_ = json.Unmarshal(entry.Message, &message)
-		if message.Role == "user" && !internalExchangeInput(message.Content) {
+		if message.Role == "user" && !IsInternalExchangeInput(message.Content) {
 			user, assistant = entry.ID, ""
 		} else if message.Role == "assistant" {
 			assistant = entry.ID
@@ -26,12 +26,13 @@ func LatestRootExchangeIDs(entries []Entry) (user, assistant string) {
 	return
 }
 
-func internalExchangeInput(content json.RawMessage) bool {
+// ExchangeInputText reads either string or content-part user input.
+func ExchangeInputText(content json.RawMessage) string {
 	var text string
 	if json.Unmarshal(content, &text) != nil {
 		var parts []struct{ Type, Text string }
 		if json.Unmarshal(content, &parts) != nil {
-			return false
+			return ""
 		}
 		var texts []string
 		for _, part := range parts {
@@ -41,7 +42,12 @@ func internalExchangeInput(content json.RawMessage) bool {
 		}
 		text = strings.Join(texts, "\n")
 	}
-	text = strings.ToLower(strings.TrimSpace(text))
+	return text
+}
+
+// IsInternalExchangeInput identifies platform inputs rather than a new user request.
+func IsInternalExchangeInput(content json.RawMessage) bool {
+	text := strings.ToLower(strings.TrimSpace(ExchangeInputText(content)))
 	for _, tag := range []string{"system-reminder", "system-notification"} {
 		if strings.HasPrefix(text, "<"+tag+">") && strings.HasSuffix(text, "</"+tag+">") {
 			return true

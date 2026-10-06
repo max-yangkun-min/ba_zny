@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it, vi } from "vitest"
 import { contextProjectionData } from "@blade-hq/agent-client/internal"
 import type { TurnProjection } from "../../schemas/projection"
-import { DeveloperMessageList, formatDeveloperContent, getDeveloperBlockLabel } from "./DeveloperMessageList"
+import { developerCitationsByTurn, DeveloperMessageList, formatDeveloperContent, getDeveloperBlockLabel } from "./DeveloperMessageList"
 import { registerFakeSession } from "./test-fake-session"
 
 vi.hoisted(() => {
@@ -1286,5 +1286,42 @@ describe("子智能体卡片状态", () => {
       act(() => root.unmount())
       fake.dispose()
     }
+  })
+})
+
+
+describe("开发者视图插件引用", () => {
+  function evidenceTurn(id: string, n = 1): TurnProjection {
+    return turn({ turn_id: id, tool_calls: [{
+      id, tool_name: "plugin_run", display_name: "检索资料", arguments: "{}", result: "ok", status: "done",
+      evidence: [{ n, tool_call_id: id, id: "policy", title: "差旅制度", text: "每晚600元", plugin: "knowledge-library", server: "library", source: "plugin:knowledge-library/library", digest: "digest", loop: "root", branch: "main" }],
+    }] })
+  }
+
+  it("跨模型请求保留证据，Context 不清除，下一用户回合不沿用", () => {
+    const turns = [
+      turn({ turn_id: "user-1", role: "user", blocks: [{ type: "text", content: "问题一" }] }), evidenceTurn("search"),
+      turn({ turn_id: "context", kind: "context", role: "user" }),
+      turn({ turn_id: "reminder", role: "user", blocks: [{ type: "text", content: "<system-reminder>后台任务完成</system-reminder>" }] }),
+      turn({ turn_id: "notification", role: "user", blocks: [{ type: "text", content: "<system-notification>已完成</system-notification>" }] }),
+      turn({ turn_id: "parts-reminder", role: "user", blocks: [{ type: "text", content: [{ type: "text", text: "<system-reminder>数组后台提示</system-reminder>" }] }] }),
+      turn({ turn_id: "parts-notification", role: "user", blocks: [{ type: "text", content: [{ type: "text", text: "<system-notification>数组后台提示</system-notification>" }] }] }),
+      turn({ turn_id: "answer", blocks: [{ type: "text", content: "上限600元[1]" }] }),
+      turn({ turn_id: "user-2", role: "user", blocks: [{ type: "text", content: "问题二" }] }), turn({ turn_id: "next-answer" }),
+    ]
+    const sources = developerCitationsByTurn(turns, new Map())
+    expect(sources.get("answer")?.[1]).toMatchObject({ text: "每晚600元", snapshot: true })
+    expect(sources.get("next-answer")).toEqual({})
+    expect(renderDeveloperTurns(turns)).toContain("引用来源：差旅制度")
+    expect(renderDeveloperTurns(turns)).not.toContain("数组后台提示")
+  })
+
+  it("子智能体证据能用于根回答，保持 SDK 的冲突编号判定", () => {
+    const agent = turn({ turn_id: "agent", tool_calls: [{ id: "agent-call", tool_name: "Agent", display_name: "子任务", arguments: "{}", result: "ok", status: "done" }] })
+    const child = evidenceTurn("child-search")
+    const answer = turn({ turn_id: "answer" })
+    const children = new Map([["agent-call", [child]]])
+    expect(developerCitationsByTurn([agent, answer], children).get("answer")?.[1]?.toolCallId).toBe("child-search")
+    expect(developerCitationsByTurn([agent, evidenceTurn("other-search"), answer], children).get("answer")).toEqual({})
   })
 })
