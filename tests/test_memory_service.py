@@ -466,6 +466,29 @@ def test_memory_service_search_biz_role_across_users() -> None:
     assert "user_id" not in service._client.search_calls[-1]["filters"]
 
 
+def test_empty_lexical_memory_skips_tokenizer_and_sees_new_memory(monkeypatch) -> None:
+    from blade_agent.host.memory import lexical
+
+    service = LexicalMemoryService(store=_store())
+    calls = []
+    original = lexical.tokenize_memory_text
+
+    def tokenize(text):
+        calls.append(text)
+        return original(text)
+
+    monkeypatch.setattr(lexical, "tokenize_memory_text", tokenize)
+    args = dict(query="PRD 业务背景", user_id="u1", scope="user", owner="u1")
+    assert service.search_memory(**args) == []
+    assert calls == []
+    service.add_memory(
+        type="feedback", content="PRD 必须先写业务背景", source_session="s1",
+        user_id="u1", scope="user", owner="u1", topic="prd",
+    )
+    assert service.search_memory(**args)
+    assert calls
+
+
 def test_lexical_memory_service_writes_and_recalls_without_embedding() -> None:
     store = _store()
     service = LexicalMemoryService(store=store)

@@ -250,8 +250,10 @@ class LexicalMemoryService(MemoryService):
             owner=owner,
             limit=max(limit * 8, 40),
         )
+        if not rows:
+            return []
         query_tokens = tokenize_memory_text(query)
-        if not query_tokens or not rows:
+        if not query_tokens:
             return []
         scored = _bm25_score(query_tokens, rows)
         results: list[dict[str, Any]] = []
