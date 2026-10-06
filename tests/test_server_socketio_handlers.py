@@ -1537,7 +1537,6 @@ async def test_runner_observer_cleanup_does_not_repeat_r4_followups(
     assert memory_finalized is False
     assert runtime_released is False
     assert background_sessions == {}
-    assert task not in socketio_handlers._finalizing_chat_tasks
 
 
 @pytest.mark.asyncio
@@ -3674,3 +3673,53 @@ async def test_chat_send_forwards_topic_asset_refs_without_prompt_rewrite(monkey
     assert engine.input_calls[0]["topic_asset_refs"] == refs
     assert engine.input_calls[0]["message"] == "read it"
     assert engine.input_calls[1]["topic_asset_refs"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status, runner_id, accepted", [
+    ("completed", "run_old", True),
+    ("waiting_for_input", "run_old", True),
+    ("lookup-error", "run_old", False),
+    ("running", "run_old", False),
+    ("completed", "run_previous", False),
+])
+async def test_next_turn_waits_only_for_its_terminal_observer(
+    monkeypatch, status, runner_id, accepted,
+) -> None:
+    sio, engine, sessions, _ = _chat_send_harness(monkeypatch)
+    release = asyncio.Event()
+
+    async def observer():
+        await release.wait()
+        sessions.pop("session01")
+        clear_active_chat_run("session01", "run_old")
+
+    old_task = asyncio.create_task(observer())
+    sessions["session01"] = old_task
+    register_active_chat_run("session01", "run_old")
+
+    async def state(_session_id):
+        if status == "lookup-error":
+            raise RuntimeError("state unavailable")
+        if accepted:
+            release.set()
+        return RunState("session01", runner_id, status)
+
+    engine.runner.state.side_effect = state
+    try:
+        response = await sio.handlers["/"]["chat:send"](
+            "sid-1", {"session_id": "session01", "message": "next"},
+        )
+        assert response["status"] == ("accepted" if accepted else "error")
+        if accepted:
+            assert old_task.done() and not old_task.cancelled()
+            next_task = sessions.get("session01")
+            if next_task is not None:
+                await next_task
+            assert [call["message"] for call in engine.chat_calls] == ["next"]
+        else:
+            assert not old_task.done()
+            assert engine.chat_calls == []
+    finally:
+        release.set()
+        await old_task

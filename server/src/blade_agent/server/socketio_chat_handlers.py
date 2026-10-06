@@ -71,7 +71,6 @@ from blade_agent.server.socketio_handlers import (
     _safe_error_message,
     _extract_text_from_message,
     _extract_whatif_user_text,
-    _finalizing_chat_tasks,
     _invalidate_pending_chat_stop_verification,
     _queued_chat_send_tasks,
     _pending_chat_send_ownership,
@@ -837,11 +836,25 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
         # session after that cleanup removes its busy entry.
         async with _chat_send_lock(session_id):
             active_task = bg.get(session_id)
-            if (
-                active_task is not None
-                and not active_task.done()
-                and active_task in _finalizing_chat_tasks
-            ):
+            finishing = False
+            run_id = active_chat_run_id(session_id)
+            if active_task is not None and not active_task.done() and run_id and uses_sandbox:
+                try:
+                    state = await engine.runner.state(session_id)
+                except Exception:
+                    # Preserve the existing busy/queue response if Go cannot
+                    # confirm that this observer's run has ended.
+                    pass
+                else:
+                    # Go can publish the terminal event before its local observer
+                    # finishes cleanup. Match the run so a newly preparing task is
+                    # never mistaken for the previous completed turn.
+                    finishing = (
+                        state.run_id == run_id
+                        and state.status in {"completed", "failed", "interrupted", "waiting_for_input"}
+                        and not state.maintenance_run_id
+                    )
+            if finishing and active_task is not None:
                 try:
                     await asyncio.shield(active_task)
                 except asyncio.CancelledError:

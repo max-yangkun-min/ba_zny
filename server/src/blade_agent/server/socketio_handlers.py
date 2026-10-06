@@ -104,7 +104,6 @@ from blade_agent.server.workspace_watchers import (
 
 log = logging.getLogger(__name__)
 _SOCKET_TRACE_ENABLED = os.environ.get("BLADE_SOCKETIO_TRACE", "1") not in {"0", "false", "False"}
-_finalizing_chat_tasks: set[asyncio.Task[Any]] = set()
 # The existing background task owns replay preparation and the Go maintenance
 # response. Keep its request identity even when the user exits replay mode.
 _replay_chat_tasks: dict[asyncio.Task[Any], tuple[str, str | None]] = {}
@@ -606,7 +605,7 @@ async def stop_session(
         return {"status": "idle"}
     if task.done():
         return {"status": "done"}
-    if task in _finalizing_chat_tasks or task.cancelling():
+    if task.cancelling():
         return {
             "status": "stopping",
             "message": "Stop request accepted but cleanup is still running",
