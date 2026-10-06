@@ -41,6 +41,20 @@ func replayTurns(records []map[string]any) []projections.TurnProjection {
 	return result
 }
 
+func TestDisplayHistoryPreservesRunRecoveryData(t *testing.T) {
+	var entry sessions.Entry
+	if err := json.Unmarshal([]byte(`{"kind":"run_start","run_id":"r1","run_spec":{"start_reason":"manual-compaction","model":{"name":"test"}}}`), &entry); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := json.Marshal(entry)
+	view := displayHistoryEntry(entry)
+	view.Extra["run_id"] = json.RawMessage(`"changed"`)
+	after, _ := json.Marshal(entry)
+	if string(before) != string(after) || sessions.BusinessRunStatus(entry) != "" {
+		t.Fatal("display conversion changed the recovery or manual-compaction state")
+	}
+}
+
 func TestRunnerLogReplayMatchesRESTAndIsReadOnly(t *testing.T) {
 	data := `{"kind":"run_start","log_seq":1,"run_id":"r1","run_spec":{}}
 {"kind":"message","id":"u1","log_seq":2,"loop_name":"root","message":{"role":"user","content":"hello"}}

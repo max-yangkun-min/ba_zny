@@ -57,7 +57,7 @@ func (r *RunnerLogReader) Read(ctx context.Context, after uint64) ([]map[string]
 		}}
 	}
 	for _, entry := range all {
-		data, err := json.Marshal(entry)
+		data, err := json.Marshal(displayHistoryEntry(entry))
 		if err != nil {
 			return nil, err
 		}
@@ -71,7 +71,11 @@ func (r *RunnerLogReader) Read(ctx context.Context, after uint64) ([]map[string]
 		runID, _ := record["run_id"].(string)
 		if entry.Kind == "run_start" {
 			activeManualRun = ""
-			if spec, ok := record["run_spec"].(map[string]any); ok && spec["start_reason"] == "manual-compaction" {
+			var spec struct {
+				StartReason string `json:"start_reason"`
+			}
+			_ = json.Unmarshal(entry.Extra["run_spec"], &spec)
+			if spec.StartReason == "manual-compaction" {
 				manualRuns[runID] = true
 				activeManualRun = runID
 			}

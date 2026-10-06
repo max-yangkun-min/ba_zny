@@ -629,6 +629,15 @@ func (p BuilderProjector) ProjectHistorySnapshot(_ context.Context, snapshot His
 // endpoint and gives context redaction the same boundary as the generic HTTP
 // path.
 func newSnapshotProjectionStore(snapshot HistorySnapshot, includeContext bool) (snapshotProjectionInput, error) {
+	snapshot = cloneHistorySnapshot(snapshot)
+	for i, entry := range snapshot.Entries {
+		snapshot.Entries[i] = displayHistoryEntry(entry)
+	}
+	for key, entries := range snapshot.Subagents {
+		for i, entry := range entries {
+			snapshot.Subagents[key][i] = displayHistoryEntry(entry)
+		}
+	}
 	raw := snapshot.NewProjectionStore().WithContextAccess(includeContext)
 	primary, err := raw.Entries(&snapshot.ActiveBranch)
 	if err != nil {
@@ -1243,6 +1252,22 @@ func historyRoot(workspace, sessionID string) (string, error) {
 		return "", ErrHistorySessionID
 	}
 	return filepath.Join(workspace, sessionID, ".blade", "history"), nil
+}
+
+// Recovery configuration stays in durable history, but no turn reducer uses it.
+// Copy Extra before removing it so another reader can still resume the run.
+func displayHistoryEntry(entry sessions.Entry) sessions.Entry {
+	if entry.Kind != "run_start" || entry.Extra["run_spec"] == nil {
+		return entry
+	}
+	extra := make(map[string]json.RawMessage, len(entry.Extra))
+	for key, value := range entry.Extra {
+		if key != "run_spec" {
+			extra[key] = value
+		}
+	}
+	entry.Extra = extra
+	return entry
 }
 
 func entryMap(entry sessions.Entry) (map[string]any, error) {
