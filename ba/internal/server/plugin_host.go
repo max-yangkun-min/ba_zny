@@ -105,6 +105,11 @@ func (h *pluginHostGateway) desired(ctx context.Context) ([]pluginhost.Desired, 
 		if conflicts[key] || item.root == nil {
 			continue
 		}
+		// Members share one process. Keep checking all digests, but only load
+		// the first valid package and global config for this organization.
+		if _, ready := next[key]; ready {
+			continue
+		}
 		pkg, e := sessionmcp.LoadPackage(*item.root, item.plugin)
 		if e != nil {
 			continue

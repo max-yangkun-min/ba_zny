@@ -44,6 +44,12 @@ func TestHostedDesiredRequiresCurrentNonemptyOrganization(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if _, err := db.Exec(`INSERT INTO users VALUES('a-unreadable','org')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO plugin_installation VALUES('org','a-unreadable','demo','current',?)`, filepath.Join(root, "missing")); err != nil {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
 	config, err := pluginconfig.New(context.Background(), db, filepath.Join(dir, "secrets"), filepath.Join(dir, "control"))
 	if err != nil {
@@ -78,6 +84,25 @@ func TestHostedDesiredRequiresCurrentNonemptyOrganization(t *testing.T) {
 	copied, err := h.desired(context.Background())
 	if err != nil || len(copied) != 1 || pluginhost.Fingerprint(copied[0]) != pluginhost.Fingerprint(desired[0]) {
 		t.Fatal("same package in a new session would restart the Host process", copied, err)
+	}
+	for _, query := range []string{
+		`INSERT INTO users VALUES('member2','org'),('member3','org')`,
+		`INSERT INTO plugin_installation SELECT org_id,'member2',plugin_id,digest,package_root FROM plugin_installation WHERE owner_id='member'`,
+	} {
+		if _, err := db.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shared, err := h.desired(context.Background())
+	if err != nil || len(shared) != 1 || pluginhost.Fingerprint(shared[0]) != pluginhost.Fingerprint(desired[0]) {
+		t.Fatal("another member would change the shared Host process", shared, err)
+	}
+	if _, err := db.Exec(`INSERT INTO plugin_installation VALUES('org','member3','demo','next',?)`, copyRoot); err != nil {
+		t.Fatal(err)
+	}
+	conflicted, err := h.desired(context.Background())
+	if err != nil || len(conflicted) != 1 || conflicted[0].Reason != "组织内插件版本不一致，请先统一版本" {
+		t.Fatal("duplicate installations hid a later version conflict", conflicted, err)
 	}
 
 }
