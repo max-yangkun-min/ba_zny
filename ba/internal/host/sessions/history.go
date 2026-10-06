@@ -1055,6 +1055,9 @@ func objectFieldRange(data []byte, wanted string) (int, int, bool) {
 }
 
 func normalizeNonFinite(data []byte) []byte {
+	if !bytes.Contains(data, []byte("NaN")) && !bytes.Contains(data, []byte("Infinity")) {
+		return data
+	}
 	var out bytes.Buffer
 	inString, escaped := false, false
 	for i := 0; i < len(data); {
