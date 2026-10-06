@@ -21,6 +21,9 @@ func (r Redis) ScanBackground(ctx context.Context, workspace string) error {
 			return err
 		}
 		completion, ready, err := CheckBackgroundTask(task)
+		if err != nil {
+			logBackgroundError("scan completion", task, err)
+		}
 		if err != nil || !ready || (completion.Status != "succeeded" && completion.Status != "failed") {
 			continue
 		}
@@ -29,27 +32,32 @@ func (r Redis) ScanBackground(ctx context.Context, workspace string) error {
 			continue
 		}
 		if err != nil {
+			logBackgroundError("open history", task, err)
 			continue
 		}
 		// The completed task may have been consumed by a run while we waited
 		// for the session lock. Re-read its marker and log under that lock.
 		completion, ready, err = CheckBackgroundTask(task)
+		if err != nil {
+			logBackgroundError("scan completion", task, err)
+		}
 		if err != nil || !ready || (completion.Status != "succeeded" && completion.Status != "failed") {
-			_ = writer.Close()
+			_ = closeBackgroundWriter(writer, task)
 			continue
 		}
 		entries, err := writer.Entries()
 		if err != nil {
-			_ = writer.Close()
+			logBackgroundError("read history", task, err)
+			_ = closeBackgroundWriter(writer, task)
 			continue
 		}
 		if waitingForAnswer(entries) {
-			_ = writer.Close()
+			_ = closeBackgroundWriter(writer, task)
 			continue
 		}
 		if backgroundInputPresent(entries, BackgroundNotificationID(task)) {
 			_ = MarkBackgroundNotified(workspace, task)
-			_ = writer.Close()
+			_ = closeBackgroundWriter(writer, task)
 			continue
 		}
 		request := RunRequest{SessionID: task.SessionID, UserID: task.UserID,
@@ -65,8 +73,9 @@ func (r Redis) ScanBackground(ctx context.Context, workspace string) error {
 				_ = r.Client.Del(ctx, key).Err()
 			}
 		}
-		closeErr := writer.Close()
+		closeErr := closeBackgroundWriter(writer, task)
 		if err != nil {
+			logBackgroundError("queue notification", task, err)
 			return err
 		}
 		if closeErr != nil {
@@ -74,4 +83,12 @@ func (r Redis) ScanBackground(ctx context.Context, workspace string) error {
 		}
 	}
 	return nil
+}
+
+func closeBackgroundWriter(writer *sessions.Writer, task BackgroundTask) error {
+	err := writer.Close()
+	if err != nil {
+		logBackgroundError("close history", task, err)
+	}
+	return err
 }

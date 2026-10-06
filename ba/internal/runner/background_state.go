@@ -20,13 +20,13 @@ func HasPendingBackground(workspace, sid string) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		_, err = root.Stat("notified")
+		notified, err := backgroundNotified(root)
 		root.Close()
-		if errors.Is(err, os.ErrNotExist) {
-			return true, nil
-		}
 		if err != nil {
 			return false, err
+		}
+		if !notified {
+			return true, nil
 		}
 	}
 	return false, nil

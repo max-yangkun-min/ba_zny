@@ -9,11 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
@@ -181,6 +183,8 @@ func BackgroundTasks(workspace string) ([]BackgroundTask, error) {
 		found, err := backgroundTasksForSession(workspace, session.Name())
 		if err == nil {
 			tasks = append(tasks, found...)
+		} else {
+			logBackgroundError("read session index", BackgroundTask{SessionID: session.Name()}, err)
 		}
 	}
 	return tasks, nil
@@ -215,6 +219,8 @@ func backgroundTasksForSession(workspace, sid string) ([]BackgroundTask, error) 
 		id := strings.TrimSuffix(entry.Name(), ".json")
 		if task, err := ReadBackgroundTask(workspace, sid, id); err == nil {
 			tasks = append(tasks, task)
+		} else {
+			logBackgroundError("read task index", BackgroundTask{SessionID: sid, TaskID: id}, err)
 		}
 	}
 	return tasks, nil
@@ -257,6 +263,30 @@ func readSmall(root *os.Root, name string) ([]byte, error) {
 	return data, err
 }
 
+// backgroundNotified distinguishes a missing marker from an unreadable one.
+func backgroundNotified(root *os.Root) (bool, error) {
+	_, err := root.Stat("notified")
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// loggedBackgroundErrors keeps the scanner, which runs every few seconds, from
+// repeating the same warning for a task that stays broken.
+var loggedBackgroundErrors sync.Map
+
+func logBackgroundError(operation string, task BackgroundTask, err error) {
+	key := operation + "\x00" + task.SessionID + "\x00" + task.TaskID + "\x00" + err.Error()
+	if _, seen := loggedBackgroundErrors.LoadOrStore(key, struct{}{}); seen {
+		return
+	}
+	slog.Warn("background notification failed", "operation", operation,
+		"session_id", task.SessionID, "task_id", task.TaskID,
+		"notification_id", BackgroundNotificationID(task),
+		"error_type", fmt.Sprintf("%T", err), "error", err)
+}
+
 func CheckBackgroundTask(task BackgroundTask) (BackgroundCompletion, bool, error) {
 	return checkBackgroundTask(task, false)
 }
@@ -267,7 +297,11 @@ func checkBackgroundTask(task BackgroundTask, ignoreNotified bool) (BackgroundCo
 		return BackgroundCompletion{}, false, err
 	}
 	defer root.Close()
-	if _, err := root.Stat("notified"); err == nil && !ignoreNotified {
+	notified, err := backgroundNotified(root)
+	if err != nil {
+		return BackgroundCompletion{}, false, err
+	}
+	if notified && !ignoreNotified {
 		return BackgroundCompletion{}, false, nil
 	}
 	meta, err := readSmall(root, "meta.json")
@@ -358,7 +392,12 @@ func checkBackgroundTask(task BackgroundTask, ignoreNotified bool) (BackgroundCo
 	return completion, true, nil
 }
 
-func MarkBackgroundNotified(workspace string, task BackgroundTask) error {
+func MarkBackgroundNotified(workspace string, task BackgroundTask) (err error) {
+	defer func() {
+		if err != nil {
+			logBackgroundError("mark notified", task, err)
+		}
+	}()
 	root, err := taskRoot(task)
 	if err != nil {
 		return err
@@ -392,6 +431,9 @@ func pruneBackgroundTasks(workspace, hostRoot string) {
 		data, err := readSmall(root, "notified")
 		_ = root.Close()
 		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				logBackgroundError("read notified for pruning", task, err)
+			}
 			continue
 		}
 		var marker struct {
@@ -598,7 +640,12 @@ func appendTaskInput(ctx context.Context, writer *sessions.Writer, workspace str
 	return written, nil
 }
 
-func (h *RunHandle) TakeBackgroundNotifications(ctx context.Context, workspace, sessionID string) ([]sessions.Entry, error) {
+func (h *RunHandle) TakeBackgroundNotifications(ctx context.Context, workspace, sessionID string) (written []sessions.Entry, err error) {
+	defer func() {
+		if err != nil {
+			logBackgroundError("take notifications", BackgroundTask{SessionID: sessionID}, err)
+		}
+	}()
 	tasks, err := backgroundTasksForSession(workspace, sessionID)
 	if err != nil {
 		return nil, err
@@ -614,6 +661,9 @@ func (h *RunHandle) TakeBackgroundNotifications(ctx context.Context, workspace, 
 			continue
 		}
 		completion, ready, err := CheckBackgroundTask(task)
+		if err != nil {
+			logBackgroundError("consume completion", task, err)
+		}
 		if err != nil || !ready {
 			continue
 		}
@@ -627,7 +677,6 @@ func (h *RunHandle) TakeBackgroundNotifications(ctx context.Context, workspace, 
 		}
 		pending = append(pending, task)
 	}
-	var written []sessions.Entry
 	if len(completions) > 0 {
 		history, err := sessions.ReadRootHistoryAt(workspace, sessionID)
 		if err != nil {

@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,7 +17,7 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-func backgroundFixture(t *testing.T) (string, Redis, BackgroundTask) {
+func backgroundFileFixture(t *testing.T) (string, BackgroundTask) {
 	t.Helper()
 	workspace := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(workspace, "s1", ".blade", "history"), 0700); err != nil {
@@ -52,6 +53,12 @@ func backgroundFixture(t *testing.T) (string, Redis, BackgroundTask) {
 	if err := RegisterBackgroundTask(workspace, task); err != nil {
 		t.Fatal(err)
 	}
+	return workspace, task
+}
+
+func backgroundFixture(t *testing.T) (string, Redis, BackgroundTask) {
+	t.Helper()
+	workspace, task := backgroundFileFixture(t)
 	server, err := miniredis.Run()
 	if err != nil {
 		t.Fatal(err)
@@ -568,5 +575,168 @@ func TestLostTaskIsConsumedByRunningLoopWithoutAutoWake(t *testing.T) {
 	}
 	if err := handle.Close(ctx); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Repeated scans and drains must not revive deleted tasks or persisted notices.
+func TestBackgroundRepeatedScanAndTake(t *testing.T) {
+	for _, shape := range []string{"deleted-directory", "deleted-meta", "notification_id", "notification_ids"} {
+		t.Run(shape, func(t *testing.T) {
+			workspace, queue, task := backgroundFixture(t)
+			ctx := context.Background()
+			dir := filepath.Join(task.HostRoot, task.TaskID)
+			wantInputs := 0
+			if strings.HasPrefix(shape, "notification") {
+				writer, err := sessions.OpenWriter(workspace, task.SessionID, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				id, _ := json.Marshal(BackgroundNotificationID(task))
+				if shape == "notification_ids" {
+					id, _ = json.Marshal([]string{BackgroundNotificationID(task), "other:nonce"})
+				}
+				_, err = writer.Append(ctx, sessions.Entry{Kind: "message", ID: "prior-notice", LoopName: "root",
+					Message: json.RawMessage(`{"role":"user","content":"completed"}`),
+					Extra:   map[string]json.RawMessage{shape: id}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := writer.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if err := MarkBackgroundNotified(workspace, task); err != nil {
+					t.Fatal(err)
+				}
+				wantInputs = 1
+			} else if shape == "deleted-directory" {
+				if err := os.RemoveAll(dir); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				for _, name := range []string{"meta.json", "result.json"} {
+					if err := os.Remove(filepath.Join(dir, name)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			for i := 0; i < 3; i++ {
+				if wantInputs > 0 {
+					if err := os.Remove(filepath.Join(dir, "notified")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := queue.ScanBackground(ctx, workspace); err != nil {
+					t.Fatal(err)
+				}
+				claims, err := queue.ClaimNew(ctx, "runner-1", 10)
+				if err != nil || len(claims) != 0 {
+					t.Fatalf("claims=%v err=%v", claims, err)
+				}
+				writer, err := sessions.OpenWriter(workspace, task.SessionID, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Use the real drain with a held writer, without starting a run.
+				handle := &RunHandle{writer: writer}
+				if wantInputs > 0 {
+					if err := os.Remove(filepath.Join(dir, "notified")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				notices, err := handle.TakeBackgroundNotifications(ctx, workspace, task.SessionID)
+				if err != nil || len(notices) != 0 {
+					t.Fatalf("notices=%v err=%v", notices, err)
+				}
+				entries, err := writer.Entries()
+				if err != nil {
+					t.Fatal(err)
+				}
+				inputs := 0
+				for _, entry := range entries {
+					if entry.Kind == "run_start" {
+						t.Fatal("unexpected run_start")
+					}
+					if backgroundInputPresent([]sessions.Entry{entry}, BackgroundNotificationID(task)) {
+						inputs++
+					}
+				}
+				if inputs != wantInputs {
+					t.Fatalf("inputs=%d want=%d", inputs, wantInputs)
+				}
+				if err := writer.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if wantInputs > 0 {
+					if _, err := os.Stat(filepath.Join(dir, "notified")); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestBackgroundMarkerWriteFailureDoesNotRepeatInput(t *testing.T) {
+	workspace, task := backgroundFileFixture(t)
+	ctx := context.Background()
+	dir := filepath.Join(task.HostRoot, task.TaskID)
+	if err := os.Chmod(dir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
+	writer, err := sessions.OpenWriter(workspace, task.SessionID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	handle := &RunHandle{writer: writer}
+	notices, err := handle.TakeBackgroundNotifications(ctx, workspace, task.SessionID)
+	if !errors.Is(err, os.ErrPermission) || len(notices) != 1 {
+		t.Fatalf("expected persisted input and EACCES: notices=%v err=%v", notices, err)
+	}
+	for i := 0; i < 3; i++ {
+		notices, err = handle.TakeBackgroundNotifications(ctx, workspace, task.SessionID)
+		if !errors.Is(err, os.ErrPermission) || len(notices) != 0 {
+			t.Fatalf("retry notices=%v err=%v", notices, err)
+		}
+	}
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if notices, err = handle.TakeBackgroundNotifications(ctx, workspace, task.SessionID); err != nil || len(notices) != 0 {
+		t.Fatalf("repair notices=%v err=%v", notices, err)
+	}
+	entries, err := writer.Entries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputs := 0
+	for _, entry := range entries {
+		if entry.Kind == "run_start" {
+			t.Fatal("unexpected run_start")
+		}
+		if backgroundInputPresent([]sessions.Entry{entry}, BackgroundNotificationID(task)) {
+			inputs++
+		}
+	}
+	if inputs != 1 {
+		t.Fatalf("inputs=%d", inputs)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBackgroundNotifiedStatError(t *testing.T) {
+	_, task := backgroundFileFixture(t)
+	// A self-referencing symlink produces a real non-ENOENT Stat error.
+	if err := os.Symlink("notified", filepath.Join(task.HostRoot, task.TaskID, "notified")); err != nil {
+		t.Fatal(err)
+	}
+	for _, ignore := range []bool{false, true} {
+		_, ready, err := checkBackgroundTask(task, ignore)
+		if err == nil || errors.Is(err, os.ErrNotExist) || ready {
+			t.Fatalf("ignore=%v ready=%v err=%v", ignore, ready, err)
+		}
 	}
 }
