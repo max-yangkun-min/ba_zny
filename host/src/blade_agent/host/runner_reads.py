@@ -20,11 +20,27 @@ def runner_read_scope() -> Iterator[None]:
     store closes its transaction before returning a detached value. The lock
     prevents parallel Context loaders from querying the same key twice.
     """
+    if _reads.get() is not None:
+        yield
+        return
     token = _reads.set(({}, RLock()))
     try:
         yield
     finally:
         _reads.reset(token)
+
+
+class _ReadOwner:
+    """Keep the owner alive and compare by identity, including unhashable facades."""
+
+    def __init__(self, value: Any) -> None:
+        self.value = value
+
+    def __hash__(self) -> int:
+        return id(self.value)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _ReadOwner) and self.value is other.value
 
 
 def runner_read(fn: Callable[P, T]) -> Callable[P, T]:
@@ -35,7 +51,7 @@ def runner_read(fn: Callable[P, T]) -> Callable[P, T]:
         if scope is None:
             return fn(*args, **kwargs)
         values, lock = scope
-        key = (fn, *args, *sorted(kwargs.items()))
+        key = (fn, _ReadOwner(args[0]), *args[1:], *sorted(kwargs.items()))
         # Completed reads must not wait behind an unrelated cold PG lookup.
         if key in values:
             return values[key]

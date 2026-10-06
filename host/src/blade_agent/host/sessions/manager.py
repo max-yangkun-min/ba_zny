@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from blade_agent.host.runner_reads import runner_read
+
 import logging
 import zipfile
 import hashlib
@@ -1229,6 +1231,7 @@ class SessionManager:
     def get_mode(self, session_id: str, *, branch_tip: str | None = None) -> str:
         return self._mode_manager.get_mode(self.history_store(session_id), branch_tip)
 
+    @runner_read
     def get_session_config(self, session_id: str) -> SessionConfig:
         header = self.history_store(session_id).session_header() or {}
         # Index model (user's latest selection) takes precedence over header

@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from blade_agent.host.runner_reads import runner_read
+
 import hashlib
 import threading
 import uuid
@@ -620,6 +622,7 @@ class ApiKeyStore:
             ).first()
         return row is not None
 
+    @runner_read
     def first_active_v3_plaintext(self, user_id: str) -> str | None:
         """Return the preferred active v3 PAT plaintext for a user.
 

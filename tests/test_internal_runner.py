@@ -436,9 +436,9 @@ def test_runner_routes_require_service_key_and_owned_session(tmp_path) -> None:
     app.dependency_overrides[deps.get_engine] = lambda: engine
     client = TestClient(app)
     body = {"session_id": "s1", "user_id": "bob"}
-    assert client.post("/internal/runner/run-spec", json=body).status_code == 401
+    assert client.post("/internal/runner/prepare", json=body).status_code == 401
     key = service_auth._load_or_create_key().hex()
-    result = client.post("/internal/runner/run-spec", json=body, headers={"Authorization": f"Bearer {key}"})
+    result = client.post("/internal/runner/prepare", json=body, headers={"Authorization": f"Bearer {key}"})
     assert result.status_code == 404
 
 
@@ -457,20 +457,30 @@ async def test_context_atoms_return_loader_result_without_projecting(monkeypatch
     value = ContextValue(
         content="profile text", source=ContextSource(kind="profile", form="snapshot", key="alice"), display={},
     )
+    from tests.test_session_mcp import channel_context
+    from tests._helpers.history import bind_offline_history
+    channel_manager = SessionManager(tmp_path / "channel-workspace")
+    bind_offline_history(channel_manager)
+    channel_session, _ = channel_manager.create_session("channel-session", "channel retry", user_id="alice")
+    channel = channel_context("准备重试仍需要周围群聊")
+    channel_manager.write_channel_context(channel_session.id, "channel-request", channel)
+    channels = []
     env_keys = []
     async def assemble(_prompt, _load):
+        channels.append(await _load.services.channel_context(_load))
         if _load.services.environment_keys is not None:
             env_keys.append(await _load.services.environment_keys(_load))
         return SimpleNamespace(contexts=(AssembledContext(name="user-profile", order=10, result=Present(value)),))
     orchestrator = SimpleNamespace(
-        _build_context_services=lambda **_kw: ContextServices(),
+        _build_context_services=lambda **kw: ContextServices(channel_context=AsyncMock(return_value=kw["channel_context"])),
         _complete_prompt_assembly=assemble,
     )
     manager = SimpleNamespace(
         read_mcp_sources=lambda *_args, **_kw: [],
         history_store=lambda _: SimpleNamespace(active_branch=None),
         history_dir=lambda _: tmp_path,
-        read_chat_runtime=lambda *_args: ([], False, None),
+        read_chat_runtime=lambda _sid, request: channel_manager.read_chat_runtime(channel_session.id, request),
+        read_channel_context=lambda *_args: None,
     )
     engine = SimpleNamespace(
         runtime_services=orchestrator, session_manager=manager,
@@ -486,11 +496,15 @@ async def test_context_atoms_return_loader_result_without_projecting(monkeypatch
         "error_code": None, "update_format": "snapshot", "injection_policy": "refresh", "retained_value": None,
     }]
 
+    manager.read_channel_context = lambda _sid, request: channel_manager.read_channel_context(channel_session.id, request)
     for keys in (["seat_ip", "API_KEY", "API_KEY"], []):
         await internal_runner.load_context_atoms(
-            internal_runner.RunLookup(session_id="s1", user_id="alice", environment_keys=keys), None, engine,
+            internal_runner.RunLookup(session_id="s1", user_id="alice", environment_keys=keys,
+                input=internal_runner.ChatInput(client_request_id="channel-request")), None, engine,
         )
     assert env_keys == [["__FULL_BASELINE__", "API_KEY", "seat_ip"], ["__FULL_BASELINE__"]]
+    assert channels == [None, channel, channel]
+    assert channel_manager.read_channel_context(channel_session.id, "channel-request") == channel
 
 
 @pytest.mark.asyncio
@@ -553,7 +567,7 @@ async def test_child_spec_loads_skill_and_child_context_without_root_spec(monkey
         get_mode=lambda _, **_kw: "executing", sandbox_skill_root=lambda _: tmp_path,
         history_store=lambda _: SimpleNamespace(active_branch=None),
         history_dir=lambda _: tmp_path,
-        read_chat_runtime=lambda *_args: ([], False, None),
+        read_channel_context=lambda *_args: None,
     )
     engine = SimpleNamespace(
         session_manager=manager, runtime_services=orchestrator,

@@ -104,17 +104,20 @@ async def test_first_run_query_syncs_hooks_before_building_real_spec(
 
     monkeypatch.setattr(ResourceStore, "cleanup_stray", cleanup)
     snapshots = []
-    original_spec = internal_runner._run_spec
+    original_spec = internal_runner._run_spec_and_prompt
 
     def build_spec(engine, lookup):
         assert threading.get_ident() != loop_thread
         snapshots.append(discover_hook_files(engine._resources.store_for(lookup.session_id)))
         return original_spec(engine, lookup)
 
-    monkeypatch.setattr(internal_runner, "_run_spec", build_spec)
+    monkeypatch.setattr(internal_runner, "_run_spec_and_prompt", build_spec)
     try:
-        spec = await internal_runner.get_run_spec(_lookup(), None, engine)
-        hooks = await internal_runner.get_hook_configs(_lookup(), None, engine)
+        prepared = await internal_runner.prepare_run(internal_runner.PrepareLookup.model_validate(_lookup().model_dump(exclude_unset=True)), None, engine)
+        spec = prepared["spec"]
+        hooks = {"configs": prepared["configs"]}
+        assert set(prepared) == {"spec", "credential", "env", "binding", "configs", "atoms"}
+        assert "credential" not in spec and "env" not in spec
         assert spec["session_id"] == "s1" and spec["tools"] and spec["system_prompt"]
         assert snapshots == [hooks["configs"]]
         assert hooks["configs"][0]["hooks"]["PreToolUse"][0]["hooks"] == [{"command": "exit 2"}]
@@ -123,6 +126,20 @@ async def test_first_run_query_syncs_hooks_before_building_real_spec(
         assert "request-scoped-fixture-token" not in json.dumps(spec)
         await internal_runner.get_run_spec(_lookup(resume=True), None, engine)
         assert seen_tokens == ["request-scoped-fixture-token"], "handoff must not refresh frozen resources"
+
+        def unused_hooks(_store):
+            raise AssertionError("manual compaction must not discover hooks")
+
+        async def unused_context(*args, **kwargs):
+            raise AssertionError("manual compaction must work without Context sources")
+
+        monkeypatch.setattr(internal_runner, "discover_hook_files", unused_hooks)
+        monkeypatch.setattr(internal_runner, "load_context_atoms", unused_context)
+        manual = internal_runner.PrepareLookup.model_validate(_lookup().model_dump(exclude_unset=True))
+        manual.input = manual.input.model_copy(update={"start_reason": "manual-compaction"})
+        prepared = await internal_runner.prepare_run(manual, None, engine)
+        assert prepared["spec"]["start_reason"] == "manual-compaction"
+        assert set(prepared) == {"spec", "credential", "env", "binding"}
     finally:
         await engine._resources.sync.cancel("s1")
 

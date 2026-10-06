@@ -6,6 +6,7 @@ import json
 import logging
 from types import SimpleNamespace
 from typing import Any, Callable, Iterator
+from unittest.mock import Mock
 
 import pytest
 import pytest_asyncio
@@ -1066,6 +1067,7 @@ async def test_chat_send_passes_thinking_override_and_reasoning_level(
     engine = _FakeEngine(mode="executing")
     background_sessions: dict[str, object] = {}
     cleared_contexts: list[str] = []
+    engine.session_manager.write_channel_context = Mock()
 
     monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
     monkeypatch.setattr(

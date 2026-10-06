@@ -58,6 +58,7 @@ func WithRegistryToken(ctx context.Context, sessionID, token string) context.Con
 }
 
 type Lookup struct {
+	Section         string            `json:"section,omitempty"`
 	EffectiveMode   string            `json:"effective_mode,omitempty"`
 	Resume          bool              `json:"resume,omitempty"`
 	RegistryToken   string            `json:"registry_token,omitempty"`
@@ -77,7 +78,11 @@ type ExecutionBinding struct {
 
 func (c *Client) GetExecutionBinding(ctx context.Context, lookup Lookup) (ExecutionBinding, error) {
 	var binding ExecutionBinding
-	err := c.call(ctx, "execution-binding", lookup, &binding)
+	var value struct {
+		Binding ExecutionBinding `json:"binding"`
+	}
+	err := c.prepareSection(ctx, "binding", lookup, &value)
+	binding = value.Binding
 	return binding, err
 }
 
@@ -242,7 +247,11 @@ func (c *Client) post(ctx context.Context, path string, input, output any) error
 		text, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
 		return &StatusError{Path: path, Code: response.StatusCode, Body: redactCredential(strings.TrimSpace(string(text)), token)}
 	}
-	if err := json.NewDecoder(io.LimitReader(response.Body, 8<<20)).Decode(output); err != nil {
+	limit := int64(8 << 20)
+	if path == "/internal/runner/prepare" {
+		limit *= 7 // The bundle replaces seven individually bounded responses.
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, limit)).Decode(output); err != nil {
 		return err
 	}
 	status = "ok"
@@ -282,14 +291,73 @@ func (c *Client) postBinary(ctx context.Context, path string, content io.Reader,
 	return nil
 }
 
-func (c *Client) GetRunSpec(ctx context.Context, lookup Lookup) (RunSpec, error) {
-	var spec RunSpec
-	var raw json.RawMessage
-	// Preparing a cold container belongs to run admission and may outlast a
-	// normal metadata query. Cancellation still propagates to server.
+type PreparedRun struct {
+	Spec       RunSpec           `json:"spec"`
+	Credential Credential        `json:"credential"`
+	Env        map[string]string `json:"env"`
+	Binding    ExecutionBinding  `json:"binding"`
+	Configs    []json.RawMessage `json:"configs"`
+	Atoms      []Atom            `json:"atoms"`
+}
+
+func (c *Client) PrepareRun(ctx context.Context, lookup Lookup) (PreparedRun, error) {
+	var value PreparedRun
+	var response struct {
+		Spec       json.RawMessage   `json:"spec"`
+		Credential Credential        `json:"credential"`
+		Env        map[string]string `json:"env"`
+		Binding    ExecutionBinding  `json:"binding"`
+		Configs    []json.RawMessage `json:"configs"`
+		Atoms      []Atom            `json:"atoms"`
+	}
 	prepareCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
-	err := c.post(prepareCtx, "/internal/runner/run-spec", lookup, &raw)
+	err := c.post(prepareCtx, "/internal/runner/prepare", lookup, &response)
+	if err != nil {
+		return value, err
+	}
+	value.Spec, err = c.decodeRunSpec(ctx, lookup, response.Spec)
+	value.Credential, value.Env, value.Binding = response.Credential, response.Env, response.Binding
+	value.Configs = response.Configs
+	if err == nil {
+		var input map[string]json.RawMessage
+		if len(lookup.Input) > 0 {
+			err = json.Unmarshal(lookup.Input, &input)
+		}
+		if input == nil {
+			input = map[string]json.RawMessage{}
+		}
+		for name, field := range map[string]json.RawMessage{"refs": value.Spec.Refs, "plugin_context": value.Spec.PluginContext, "topic_asset_refs": value.Spec.TopicAssetRefs, "topic_asset_note": value.Spec.TopicAssetNote} {
+			if !lookup.Resume && len(field) > 0 {
+				input[name] = field
+			}
+		}
+		if err == nil {
+			lookup.Input, err = json.Marshal(input)
+		}
+		if err == nil && value.Spec.StartReason != "manual-compaction" {
+			value.Atoms = c.completeAtoms(ctx, lookup, response.Atoms)
+		}
+	}
+	return value, err
+}
+
+func (c *Client) prepareSection(ctx context.Context, section string, input, output any) error {
+	raw, err := json.Marshal(input)
+	if err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err = json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	fields["section"], _ = json.Marshal(section)
+	return c.call(ctx, "prepare", fields, output)
+}
+
+func (c *Client) decodeRunSpec(ctx context.Context, lookup Lookup, raw json.RawMessage) (RunSpec, error) {
+	var spec RunSpec
+	var err error
 	if err == nil {
 		err = json.Unmarshal(raw, &spec)
 		if err == nil && c.pluginURL != "" {
@@ -366,7 +434,7 @@ func (c *Client) RenderSystemSections(ctx context.Context, lookup Lookup, spec R
 	var value struct {
 		SystemPrompt string `json:"system_prompt"`
 	}
-	err := c.call(ctx, "system-sections", map[string]any{
+	err := c.prepareSection(ctx, "system", map[string]any{
 		"session_id": lookup.SessionID, "user_id": lookup.UserID,
 		"message": json.RawMessage(spec.Message), "tool_specs": spec.ToolSpecs,
 		"headless": spec.Headless, "output_schema": spec.OutputSchema,
@@ -374,23 +442,16 @@ func (c *Client) RenderSystemSections(ctx context.Context, lookup Lookup, spec R
 	return value.SystemPrompt, err
 }
 
-func (c *Client) LoadContextAtoms(ctx context.Context, lookup Lookup) ([]Atom, error) {
-	var value struct {
-		Atoms []Atom `json:"atoms"`
-	}
-	err := c.call(ctx, "context-atoms", lookup, &value)
-	if err == nil && c.pluginURL != "" {
-		atom, atomErr := c.pluginAtom(ctx, lookup)
-		if atomErr == nil {
-			value.Atoms = append(value.Atoms, atom)
+func (c *Client) completeAtoms(ctx context.Context, lookup Lookup, atoms []Atom) []Atom {
+	if c.pluginURL != "" {
+		atom, err := c.pluginAtom(ctx, lookup)
+		if err == nil {
+			atoms = append(atoms, atom)
 		} else {
-			value.Atoms = append(value.Atoms, Atom{Name: "plugin_catalog", Order: 55, Status: "unavailable", ErrorCode: "plugin_unavailable"})
+			atoms = append(atoms, Atom{Name: "plugin_catalog", Order: 55, Status: "unavailable", ErrorCode: "plugin_unavailable"})
 		}
 	}
-	if err == nil {
-		value.Atoms = append(value.Atoms, entityAtom(lookup.Input))
-	}
-	return value.Atoms, err
+	return append(atoms, entityAtom(lookup.Input))
 }
 
 func (c *Client) CommitWorkspaceChange(ctx context.Context, lookup Lookup, recordID string) error {
@@ -410,7 +471,11 @@ func (c *Client) CommitWorkspaceChange(ctx context.Context, lookup Lookup, recor
 
 func (c *Client) GetCredential(ctx context.Context, lookup Lookup) (Credential, error) {
 	var value Credential
-	err := c.call(ctx, "credential", lookup, &value)
+	var response struct {
+		Credential Credential `json:"credential"`
+	}
+	err := c.prepareSection(ctx, "credential", lookup, &response)
+	value = response.Credential
 	return value, err
 }
 
@@ -418,7 +483,7 @@ func (c *Client) ResolveToolEnv(ctx context.Context, lookup Lookup) (map[string]
 	var value struct {
 		Env map[string]string `json:"env"`
 	}
-	err := c.call(ctx, "tool-env", lookup, &value)
+	err := c.prepareSection(ctx, "env", lookup, &value)
 	return value.Env, err
 }
 
@@ -507,14 +572,6 @@ func (c *Client) ValidateSubmitResult(ctx context.Context, lookup Lookup, argume
 		"arguments": arguments, "output_schema": schema,
 	}, &result)
 	return result.Error, err
-}
-
-func (c *Client) GetHookConfigs(ctx context.Context, lookup Lookup) ([]json.RawMessage, error) {
-	var result struct {
-		Configs []json.RawMessage `json:"configs"`
-	}
-	err := c.call(ctx, "hook-configs", lookup, &result)
-	return result.Configs, err
 }
 
 func registryToken(ctx context.Context) string {

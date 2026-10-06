@@ -19,8 +19,10 @@ import (
 
 type manualStopServer struct{ spec serverapi.RunSpec }
 
-func (s manualStopServer) GetRunSpec(context.Context, serverapi.Lookup) (serverapi.RunSpec, error) {
-	return s.spec, nil
+func (s manualStopServer) PrepareRun(context.Context, serverapi.Lookup) (serverapi.PreparedRun, error) {
+	spec := s.spec
+	spec.SystemPrompt = "system"
+	return serverapi.PreparedRun{Spec: spec}, nil
 }
 func (s manualStopServer) GetExecutionBinding(context.Context, serverapi.Lookup) (serverapi.ExecutionBinding, error) {
 	return serverapi.ExecutionBinding{}, nil
@@ -37,14 +39,8 @@ func (s manualStopServer) ResolveToolEnv(context.Context, serverapi.Lookup) (map
 func (s manualStopServer) RenderSystemSections(context.Context, serverapi.Lookup, serverapi.RunSpec) (string, error) {
 	return "system", nil
 }
-func (s manualStopServer) LoadContextAtoms(context.Context, serverapi.Lookup) ([]serverapi.Atom, error) {
-	return nil, nil
-}
 func (s manualStopServer) CommitWorkspaceChange(context.Context, serverapi.Lookup, string) error {
 	return nil
-}
-func (s manualStopServer) GetHookConfigs(context.Context, serverapi.Lookup) ([]json.RawMessage, error) {
-	return nil, nil
 }
 
 type manualStopModel struct {

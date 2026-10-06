@@ -1397,6 +1397,14 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                         try:
                             if isinstance(queue_item_id, str):
                                 await get_session_message_queue().finish_claim(session_id, queue_item_id)
+                            elif isinstance(client_request_id, str):
+                                # Preparation only reads Context; durable terminal proof permits cleanup.
+                                try:
+                                    await asyncio.to_thread(
+                                        engine.session_manager.write_channel_context, session_id, client_request_id, None,
+                                    )
+                                except Exception:
+                                    log.warning("failed to clear consumed channel context for %s", session_id, exc_info=True)
                         finally:
                             await _handoff_to_queue(session_id, queue_run_id, run_terminal_status)
                     else:

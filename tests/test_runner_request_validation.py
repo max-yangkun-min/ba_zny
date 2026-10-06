@@ -45,17 +45,17 @@ def test_run_spec_rejects_unsupported_reasoning_without_masking_server_errors(
     app.include_router(internal_runner.router)
     app.dependency_overrides[deps.get_engine] = lambda: engine
     headers = {"Authorization": f"Bearer {service_auth._load_or_create_key().hex()}"}
-    body = {"session_id": "s1", "user_id": "alice", "input": {"message": "continue"}}
+    body = {"section": "spec","session_id": "s1", "user_id": "alice", "input": {"message": "continue"}}
     with TestClient(app, raise_server_exceptions=False) as client:
-        assert client.post("/internal/runner/run-spec", json=body, headers=headers).status_code == 200
-        rejected = client.post("/internal/runner/run-spec", headers=headers, json={
+        assert client.post("/internal/runner/prepare", json=body, headers=headers).status_code == 200
+        rejected = client.post("/internal/runner/prepare", headers=headers, json={
             **body, "input": {**body["input"], **request_input},
         })
         assert rejected.status_code == 422
         assert detail in rejected.json()["detail"]
         # A rejected override must not poison the next supported request.
-        assert client.post("/internal/runner/run-spec", json=body, headers=headers).status_code == 200
+        assert client.post("/internal/runner/prepare", json=body, headers=headers).status_code == 200
         def unavailable_dialect(*_args, **_kw):
             raise LLMError("unrelated server failure")
         monkeypatch.setattr(internal_runner, "_resolve_dialect_for", unavailable_dialect)
-        assert client.post("/internal/runner/run-spec", json=body, headers=headers).status_code == 500
+        assert client.post("/internal/runner/prepare", json=body, headers=headers).status_code == 500

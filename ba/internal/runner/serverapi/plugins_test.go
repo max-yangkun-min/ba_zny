@@ -11,13 +11,17 @@ import (
 
 func TestPluginCatalogUsesGoAndRootChildShareFixedTools(t *testing.T) {
 	python := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/internal/runner/run-spec":
-			w.Write([]byte(`{"session_id":"s1","user_id":"alice","mode":"executing","tools":[],"tool_names":{}}`))
+		var lookup map[string]any
+		json.NewDecoder(r.Body).Decode(&lookup)
+		path := r.URL.Path
+		if path == "/internal/runner/prepare" {
+			path += "/all"
+		}
+		switch path {
+		case "/internal/runner/prepare/all":
+			w.Write([]byte(`{"spec":{"session_id":"s1","user_id":"alice","mode":"executing","tools":[],"tool_names":{}},"atoms":[]}`))
 		case "/internal/runner/child-spec":
 			w.Write([]byte(`{"system_prompt":"child","context_loop_name":"agent:one","context_atoms":[],"tools":[],"tool_names":{}}`))
-		case "/internal/runner/context-atoms":
-			w.Write([]byte(`{"atoms":[]}`))
 		default:
 			t.Errorf("unexpected Python callback %s", r.URL.Path)
 			http.Error(w, "unexpected", 500)
@@ -47,7 +51,8 @@ func TestPluginCatalogUsesGoAndRootChildShareFixedTools(t *testing.T) {
 	client, _ := New(python.URL, make([]byte, 32))
 	client.EnablePluginGateway(gateway.URL)
 	lookup := Lookup{SessionID: "s1", UserID: "alice", EffectiveMode: "executing"}
-	root, err := client.GetRunSpec(context.Background(), lookup)
+	prepared, err := client.PrepareRun(context.Background(), lookup)
+	root := prepared.Spec
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,23 +68,23 @@ func TestPluginCatalogUsesGoAndRootChildShareFixedTools(t *testing.T) {
 			t.Fatal("catalog leaked into fixed definitions")
 		}
 	}
-	first, err := client.LoadContextAtoms(context.Background(), lookup)
+	first, err := client.PrepareRun(context.Background(), lookup)
 	if err != nil {
 		t.Fatal(err)
 	}
-	same, err := client.LoadContextAtoms(context.Background(), lookup)
+	same, err := client.PrepareRun(context.Background(), lookup)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first[0].Value.Source["version"] != same[0].Value.Source["version"] || first[0].Value.Source["form"] != "diff" {
+	if first.Atoms[0].Value.Source["version"] != same.Atoms[0].Value.Source["version"] || first.Atoms[0].Value.Source["form"] != "diff" {
 		t.Fatal("unchanged catalog invalidates Context")
 	}
 	status = "已过期"
-	changed, err := client.LoadContextAtoms(context.Background(), lookup)
+	changed, err := client.PrepareRun(context.Background(), lookup)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first[0].Value.Source["version"] == changed[0].Value.Source["version"] {
+	if first.Atoms[0].Value.Source["version"] == changed.Atoms[0].Value.Source["version"] {
 		t.Fatal("current login status not reflected")
 	}
 	result, err := client.CallPlugin(context.Background(), lookup, "run", map[string]any{"source": "plugin:crm/customer", "tool": "search", "arguments": map[string]any{}})

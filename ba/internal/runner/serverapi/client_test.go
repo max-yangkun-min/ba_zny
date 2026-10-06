@@ -22,8 +22,8 @@ func TestClientAuthenticatesAndDoesNotRetry(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&lookup); err != nil || lookup.SessionID != "session-1" || lookup.UserID != "alice" {
 			t.Fatalf("lookup=%#v err=%v", lookup, err)
 		}
-		if strings.HasSuffix(r.URL.Path, "/run-spec") {
-			w.Write([]byte(`{"session_id":"session-1","user_id":"alice","model":"m","message":{"role":"user","content":"hi"}}`))
+		if r.URL.Path == "/internal/runner/prepare" && calls.Load() == 1 {
+			w.Write([]byte(`{"spec":{"session_id":"session-1","user_id":"alice","model":"m","message":{"role":"user","content":"hi"}}}`))
 		} else {
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		}
@@ -34,7 +34,8 @@ func TestClientAuthenticatesAndDoesNotRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	lookup := Lookup{SessionID: "session-1", UserID: "alice"}
-	spec, err := client.GetRunSpec(context.Background(), lookup)
+	prepared, err := client.PrepareRun(context.Background(), lookup)
+	spec := prepared.Spec
 	if err != nil || spec.Model != "m" {
 		t.Fatalf("spec=%#v err=%v", spec, err)
 	}

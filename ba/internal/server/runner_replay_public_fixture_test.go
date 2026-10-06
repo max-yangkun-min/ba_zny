@@ -23,9 +23,9 @@ import (
 
 type replayPublicServer struct{ manualStopServer }
 
-func (replayPublicServer) GetRunSpec(_ context.Context, lookup serverapi.Lookup) (serverapi.RunSpec, error) {
+func (replayPublicServer) PrepareRun(_ context.Context, lookup serverapi.Lookup) (serverapi.PreparedRun, error) {
 	raw, _ := json.Marshal(map[string]any{"session_id": lookup.SessionID, "user_id": lookup.UserID, "mode": "executing"})
-	return serverapi.RunSpec{SessionID: lookup.SessionID, UserID: lookup.UserID, Mode: "executing", MaxTurns: 1, Provider: serverapi.Provider{Model: "fixture"}, Raw: raw}, nil
+	return serverapi.PreparedRun{Spec: serverapi.RunSpec{SessionID: lookup.SessionID, UserID: lookup.UserID, Mode: "executing", SystemPrompt: "system", MaxTurns: 1, Provider: serverapi.Provider{Model: "fixture"}, Raw: raw}}, nil
 }
 
 type replayPublicModel struct{}

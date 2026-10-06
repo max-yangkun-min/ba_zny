@@ -855,7 +855,7 @@ func TestPausePairsRemainingCallsWithoutExecutingThem(t *testing.T) {
 	}
 }
 
-func TestHookConfigFailureEndsRunInsteadOfSkippingHooks(t *testing.T) {
+func TestHookConfigFailureLeavesPreparationPending(t *testing.T) {
 	ctx := context.Background()
 	redisServer := miniredis.RunT(t)
 	queue := runner.Redis{Client: redis.NewClient(&redis.Options{Addr: redisServer.Addr()})}
@@ -883,20 +883,22 @@ func TestHookConfigFailureEndsRunInsteadOfSkippingHooks(t *testing.T) {
 	engine := Engine{Redis: queue, Server: server, Model: errorModel{}, NewTools: func(context.Context, serverapi.RunSpec, serverapi.Credential, map[string]string) (Tool, error) {
 		return resultTool{}, nil
 	}, Workspace: workspace, RunnerID: "runner", UserLimit: 1}
-	if err := engine.Run(ctx, claims[0]); err == nil || server.calls != 2 {
+	if err := engine.Run(ctx, claims[0]); err == nil || server.calls != 1 {
 		t.Fatalf("hook failure was skipped: calls=%d err=%v", server.calls, err)
 	}
 	history, err := sessions.ReadRootHistoryAt(workspace, "s1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var failed bool
 	for _, entry := range history.Entries {
-		failed = failed || entry.Kind == "run_end" && string(entry.Extra["status"]) == `"failed"` && string(entry.Extra["finish_reason"]) == `"hook_config_error"`
+		if entry.Kind == "run_start" || entry.Kind == "run_end" {
+			t.Fatal("failed preparation took ownership")
+		}
 	}
-	if !failed {
-		t.Fatal("hook configuration failure did not fail the run")
+	if queue.Client.XPending(ctx, "runs:pending", "runners").Val().Count != 1 {
+		t.Fatal("failed preparation lost pending delivery")
 	}
+
 }
 
 func TestHeadlessFailuresPersistStructuredResult(t *testing.T) {

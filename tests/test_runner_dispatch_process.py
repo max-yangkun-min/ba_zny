@@ -103,9 +103,9 @@ def test_real_redis_separate_workers_and_go_decrypt(tmp_path):
         with httpx.Client() as http:
             while True:
                 try:
-                    response = http.post(query_url + "/internal/runner/tool-env",
+                    response = http.post(query_url + "/internal/runner/prepare",
                                          headers={"Authorization": "Bearer " + key.hex()},
-                                         json={"session_id": "s1", "user_id": "alice", "runtime_env": {}})
+                                         json={"section": "env", "session_id": "s1", "user_id": "alice", "runtime_env": {}})
                     assert response.status_code == 200
                     break
                 except httpx.ConnectError:

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/alicebob/miniredis/v2"
@@ -38,10 +39,26 @@ func (s *transitionServer) CommitStartFiles(context.Context, serverapi.Lookup) e
 	return nil
 }
 
-type transitionModel struct{ calls int }
+func (s *transitionServer) PrepareRun(ctx context.Context, lookup serverapi.Lookup) (serverapi.PreparedRun, error) {
+	return fixturePreparedRun(ctx, s, lookup)
+}
+func (s *transitionServer) LoadContextAtoms(context.Context, serverapi.Lookup) ([]serverapi.Atom, error) {
+	content := "directories-before-whatif"
+	if s.files > 0 {
+		content = "directories-after-whatif"
+	}
+	return []serverapi.Atom{{Name: "directory-tree", Status: "present", Value: &serverapi.ContextValue{Content: content, Source: map[string]any{"kind": "workspace", "form": "diff", "key": "directories"}}}}, nil
+}
 
-func (m *transitionModel) Complete(context.Context, llm.Request, func(llm.DeltaEvent)) (llm.Message, error) {
+type transitionModel struct {
+	calls                 int
+	sawUpdatedDirectories bool
+}
+
+func (m *transitionModel) Complete(_ context.Context, req llm.Request, _ func(llm.DeltaEvent)) (llm.Message, error) {
 	m.calls++
+	encoded, _ := json.Marshal(req.Messages)
+	m.sawUpdatedDirectories = strings.Contains(string(encoded), "directories-after-whatif")
 	return llm.Message{Role: "assistant", Content: "done"}, nil
 }
 
@@ -91,6 +108,9 @@ func TestStartTransitionCommitsOnlyAfterClaimBeforeUserMessage(t *testing.T) {
 	engine, service, model, claim := transitionFixture(t)
 	if err := engine.Run(context.Background(), claim); err != nil {
 		t.Fatal(err)
+	}
+	if !model.sawUpdatedDirectories {
+		t.Fatal("first model request used the directory snapshot from before what-if")
 	}
 	history, err := sessions.ReadRootMetadataAt(engine.Workspace, "s1")
 	if err != nil {

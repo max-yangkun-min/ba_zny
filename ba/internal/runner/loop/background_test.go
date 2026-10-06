@@ -21,6 +21,36 @@ func (wakeHookServer) GetHookConfigs(context.Context, serverapi.Lookup) ([]json.
 	return []json.RawMessage{json.RawMessage(`{"hooks":{"ChatStart":[{"hooks":[{"command":"capture"}]}]}}`)}, nil
 }
 
+type changingHookServer struct {
+	wakeHookServer
+	tool      *wakeHookTool
+	workspace string
+}
+
+func (s changingHookServer) RenderSystemSections(context.Context, serverapi.Lookup, serverapi.RunSpec) (string, error) {
+	if s.tool.calls > 0 {
+		return "prompt-after-hook", nil
+	}
+	return "prompt-before-hook", nil
+}
+func (s changingHookServer) LoadContextAtoms(context.Context, serverapi.Lookup) ([]serverapi.Atom, error) {
+	history, err := sessions.ReadRootHistoryAt(s.workspace, "s1")
+	if err != nil {
+		return nil, err
+	}
+	content := "context-before-completion"
+	for _, entry := range history.Entries {
+		if len(entry.Extra["notification_id"]) > 0 {
+			content = "context-after-completion"
+		}
+	}
+	return []serverapi.Atom{{Name: "memory", Status: "present", Value: &serverapi.ContextValue{Content: content, Source: map[string]any{"kind": "memory", "form": "diff", "key": "s1"}}}}, nil
+}
+
+func (s changingHookServer) PrepareRun(ctx context.Context, lookup serverapi.Lookup) (serverapi.PreparedRun, error) {
+	return fixturePreparedRun(ctx, s, lookup)
+}
+
 type wakeHookTool struct {
 	message string
 	calls   int
@@ -40,10 +70,12 @@ func (t *wakeHookTool) ExecuteHook(_ context.Context, _ string, payload string, 
 	return 0, "", nil
 }
 
-type backgroundModel struct{ sawCompletion bool }
+type backgroundModel struct{ sawCompletion, sawHookPrompt, sawCompletionContext bool }
 
 func (m *backgroundModel) Complete(_ context.Context, req llm.Request, _ func(llm.DeltaEvent)) (llm.Message, error) {
 	encoded, _ := json.Marshal(req.Messages)
+	m.sawCompletionContext = strings.Contains(string(encoded), "context-after-completion")
+	m.sawHookPrompt = strings.Contains(string(encoded), "prompt-after-hook")
 	m.sawCompletion = strings.Contains(string(encoded), "bg-123") && strings.Contains(string(encoded), "check time")
 	return llm.Message{Role: "assistant", Content: "task finished"}, nil
 }
@@ -52,8 +84,8 @@ func TestBackgroundCompletionWakesEndedRun(t *testing.T) {
 	engine, queue, workspace, _ := childRunFixture(t, false)
 	server := engine.Server.(childServer)
 	server.spec.Message = json.RawMessage(`"old user message"`)
-	engine.Server = wakeHookServer{server}
 	hookTool := &wakeHookTool{}
+	engine.Server = changingHookServer{wakeHookServer{server}, hookTool, workspace}
 	engine.NewTools = func(context.Context, serverapi.RunSpec, serverapi.Credential, map[string]string) (Tool, error) {
 		return hookTool, nil
 	}
@@ -101,6 +133,12 @@ func TestBackgroundCompletionWakesEndedRun(t *testing.T) {
 	engine.Model = model
 	if err := engine.Run(ctx, claims[0]); err != nil {
 		t.Fatal(err)
+	}
+	if !model.sawCompletionContext {
+		t.Fatal("first model request used context from before background admission")
+	}
+	if !model.sawHookPrompt {
+		t.Fatal("first model request used prompt from before ChatStart")
 	}
 	if !model.sawCompletion {
 		t.Fatal("background completion did not reach the resumed model")

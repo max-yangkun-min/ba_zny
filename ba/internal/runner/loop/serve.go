@@ -181,9 +181,7 @@ func logRunFailure(logger *slog.Logger, sessionID, runID string, err error) {
 		// Keep only fixed routes. Error text, response bodies and arbitrary URLs
 		// can contain credentials, including when preparation wraps the error.
 		switch status.Path {
-		case "/internal/runner/run-spec", "/internal/runner/credential", "/internal/runner/tool-env",
-			"/internal/runner/execution-binding", "/internal/daemon/call",
-			"/internal/runner/context-atoms", "/internal/runner/hook-configs":
+		case "/internal/runner/prepare", "/internal/daemon/call":
 			fields = append(fields, "internal_route", status.Path)
 		}
 	} else {

@@ -19,6 +19,7 @@ import (
 )
 
 type runState struct {
+	prepared                                                                       serverapi.PreparedRun
 	review                                                                         *planReviewer
 	e                                                                              *Engine
 	claim                                                                          runner.PendingRun

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
+	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/compaction"
 	contextprojection "github.com/blade-hq/blade-agent/ba/internal/runner/context"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/hooks"
@@ -102,21 +103,7 @@ func (r *runState) resumeOrPause() (bool, error) {
 	if executor, ok := r.tool.(hooks.Executor); ok {
 		hookExecutor = executor
 	}
-	hookConfigs, err := e.Server.GetHookConfigs(r.ctx, r.lookup)
-	if err != nil {
-		select {
-		case <-time.After(200 * time.Millisecond):
-		case <-r.ctx.Done():
-			return true, r.ctx.Err()
-		}
-		hookConfigs, err = e.Server.GetHookConfigs(r.ctx, r.lookup)
-		if err != nil {
-			finished := r.handle
-			r.handle = nil
-			r.runStatus = "failed"
-			return true, errors.Join(fmt.Errorf("load hook configs: %w", err), r.endOwned(r.ctx, finished, sessions.RunOutcome{Status: "failed", FinishReason: "hook_config_error"}))
-		}
-	}
+	hookConfigs := r.prepared.Configs
 	r.hookRunner = hooks.New(hookConfigs, hookExecutor)
 	r.workCtx = context.WithValue(r.workCtx, hookConfigKey{}, hookConfigs)
 	// Pending child questions belong to the selected branch, not whichever
@@ -182,11 +169,32 @@ func (r *runState) resumeOrPause() (bool, error) {
 }
 
 func (r *runState) writeTurnInput() (bool, error) {
-	e := r.e
 	var err error
-	r.atoms, err = e.Server.LoadContextAtoms(r.ctx, r.lookup)
-	if err != nil {
-		return true, err
+	whatif := !r.resuming && r.claim.Request.Input != nil &&
+		len(r.claim.Request.Input.WhatIf) > 0 && string(r.claim.Request.Input.WhatIf) != "null"
+	if r.childContinuation || r.claim.Request.NotificationID != "" || whatif {
+		// Admission can change input/files; a resumed child can change workspace context.
+		// Refresh the durable input snapshot without repeating resource synchronization.
+		lookup := r.lookup
+		lookup.Section = "context"
+		lookup.Resume = true
+		if r.claim.Request.NotificationID != "" {
+			var input runner.ChatInput
+			if err := json.Unmarshal(lookup.Input, &input); err != nil {
+				return true, err
+			}
+			input.Message, input.DisplayMessage = nil, nil
+			input.BranchTip, input.StartReason = r.spec.BranchTip, "background-completion"
+			lookup.Input, err = json.Marshal(input)
+			if err != nil {
+				return true, err
+			}
+		}
+		fresh, err := r.e.Server.PrepareRun(r.workCtx, lookup)
+		if err != nil {
+			return true, err
+		}
+		r.atoms, r.spec.SystemPrompt = fresh.Atoms, fresh.Spec.SystemPrompt
 	}
 	contextRecords, err := contextprojection.Project(r.atoms, r.history)
 	if err != nil {
@@ -349,6 +357,12 @@ func (r *runState) writeTurnInput() (bool, error) {
 				r.runStatus = outcome.Status
 			}
 			return true, err
+		}
+		// Configured hooks can change skills or workspace prompt sources.
+		if len(r.prepared.Configs) > 0 {
+			if updated, err := r.e.Server.RenderSystemSections(r.ctx, r.lookup, r.spec); err == nil && updated != "" {
+				r.spec.SystemPrompt = updated
+			}
 		}
 	}
 	r.prompt = r.spec.SystemPrompt

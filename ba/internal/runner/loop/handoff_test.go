@@ -266,8 +266,8 @@ func TestHandoffRestoresSameRunAndFrozenConfig(t *testing.T) {
 					t.Fatalf("lost frozen input: %+v", input)
 				}
 			}
-			if len(server.contextLookups) != 2 {
-				t.Fatalf("context loads=%d, want initial and resumed", len(server.contextLookups))
+			if len(server.contextLookups) != 4 {
+				t.Fatalf("context loads=%d, want initial, preclaim retry attempts, and resumed", len(server.contextLookups))
 			}
 			for _, lookup := range append(server.lookups, server.contextLookups...) {
 				if lookup.RegistryToken != registryToken {

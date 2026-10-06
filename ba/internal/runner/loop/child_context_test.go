@@ -128,21 +128,39 @@ func (s *pausedContextServer) GetChildSpec(ctx context.Context, lookup serverapi
 	return spec, err
 }
 
-func (s *pausedContextServer) LoadContextAtoms(ctx context.Context, lookup serverapi.Lookup) ([]serverapi.Atom, error) {
-	if s.frozen && s.childModel.childCalls < 2 {
-		return nil, fmt.Errorf("context sources must not reload during child resume")
+func (s *pausedContextServer) PrepareRun(ctx context.Context, lookup serverapi.Lookup) (serverapi.PreparedRun, error) {
+	return fixturePreparedRun(ctx, s, lookup)
+}
+
+func (s *pausedContextServer) LoadContextAtoms(context.Context, serverapi.Lookup) ([]serverapi.Atom, error) {
+	content := "parent workspace before child"
+	if s.childModel.childCalls >= 2 {
+		content = "parent workspace after child"
 	}
-	return s.childServer.LoadContextAtoms(ctx, lookup)
+	return []serverapi.Atom{{Name: "workspace", Status: "present", Value: &serverapi.ContextValue{
+		Content: content, Source: map[string]any{"kind": "test", "key": "workspace", "form": "snapshot", "version": s.childModel.childCalls},
+	}}}, nil
+}
+
+func (s *pausedContextServer) RenderSystemSections(context.Context, serverapi.Lookup, serverapi.RunSpec) (string, error) {
+	if s.childModel.childCalls >= 2 {
+		return "parent prompt after child", nil
+	}
+	return "parent prompt before child", nil
 }
 
 type pausedContextModel struct {
 	*childModel
 	resumedChildRequest []any
+	parentRequest       []any
 }
 
 func (m *pausedContextModel) Complete(ctx context.Context, request llm.Request, delta func(llm.DeltaEvent)) (llm.Message, error) {
 	if m.childCalls > 0 && request.Messages[0].(map[string]any)["content"] == "child prompt" {
 		m.resumedChildRequest = request.Messages
+	}
+	if m.childCalls >= 2 && request.Messages[0].(map[string]any)["content"] != "child prompt" {
+		m.parentRequest = request.Messages
 	}
 	return m.childModel.Complete(ctx, request, delta)
 }
@@ -231,6 +249,10 @@ func TestPausedChildLegacySpecAndFrozenEmptyResumeWithoutSources(t *testing.T) {
 			}
 			if !strings.Contains(string(request), "saved answer") || strings.Contains(string(request), "obsolete spec payload") || strings.Contains(string(request), "child context") == empty {
 				t.Fatalf("restored child model input=%s", request)
+			}
+			parent, err := json.Marshal(model.parentRequest)
+			if err != nil || !strings.Contains(string(parent), "parent workspace after child") || !strings.Contains(string(parent), "parent prompt after child") {
+				t.Fatalf("parent kept its pre-child snapshot: %s, %v", parent, err)
 			}
 			history, err := sessions.ReadRootHistoryAt(workspace, "s1")
 			if err != nil {

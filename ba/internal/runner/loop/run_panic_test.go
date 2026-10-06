@@ -9,15 +9,15 @@ import (
 
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
-	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/llm"
 )
 
 type panicAfterStartServer struct {
-	Server
+	Model
 	entered, release chan struct{}
 }
 
-func (s panicAfterStartServer) LoadContextAtoms(context.Context, serverapi.Lookup) ([]serverapi.Atom, error) {
+func (s panicAfterStartServer) Complete(context.Context, llm.Request, func(llm.DeltaEvent)) (llm.Message, error) {
 	close(s.entered)
 	<-s.release
 	panic("after start")
@@ -31,8 +31,8 @@ func TestRunPanicAfterObservedStop(t *testing.T) { characterizeRunPanic(t, true,
 func characterizeRunPanic(t *testing.T, stop bool, wantReason string) {
 	t.Helper()
 	engine, queue, workspace, _ := childRunFixture(t, false)
-	gate := panicAfterStartServer{engine.Server, make(chan struct{}), make(chan struct{})}
-	engine.Server = gate
+	gate := panicAfterStartServer{engine.Model, make(chan struct{}), make(chan struct{})}
+	engine.Model = gate
 	claim := claimChildRun(t, queue, runner.RunRequest{SessionID: "s1", UserID: "alice", RunID: "panic-start", Kind: "start"})
 	done := make(chan error, 1)
 	go func() { done <- engine.Run(context.Background(), claim) }()

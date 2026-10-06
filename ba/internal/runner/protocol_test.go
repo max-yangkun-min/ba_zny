@@ -108,23 +108,25 @@ func TestPreviousProtocolSamples(t *testing.T) {
 		t.Fatal(err)
 	}
 	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/internal/runner/run-spec" {
+		if r.URL.Path != "/internal/runner/prepare" {
 			t.Errorf("path=%s", r.URL.Path)
 		}
 		var input any
 		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 			t.Error(err)
 		}
-		assertProtocolJSON(t, f.Lookup, input)
+		fields := input.(map[string]any)
+		assertProtocolJSON(t, f.Lookup, fields)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(f.RunSpec)
+		_, _ = w.Write(append(append([]byte(`{"spec":`), f.RunSpec...), byte('}')))
 	}))
 	defer httpServer.Close()
 	client, err := serverapi.New(httpServer.URL, []byte("01234567890123456789012345678901"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec, err := client.GetRunSpec(ctx, lookup)
+	prepared, err := client.PrepareRun(ctx, lookup)
+	spec := prepared.Spec
 	if err != nil {
 		t.Fatal(err)
 	}

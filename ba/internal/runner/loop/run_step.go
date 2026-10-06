@@ -72,8 +72,10 @@ func (r *runState) runStep(index int) (bool, error) {
 		}
 	}
 	stepStarted := time.Now()
-	if updated, err := e.Server.RenderSystemSections(r.ctx, r.lookup, r.spec); err == nil && updated != "" {
-		r.prompt = updated
+	if r.resuming || index > r.firstIndex {
+		if updated, err := e.Server.RenderSystemSections(r.ctx, r.lookup, r.spec); err == nil && updated != "" {
+			r.prompt = updated
+		}
 	}
 	boundary := sessions.StepBoundary{
 		RunID: r.claim.Request.RunID, StepIndex: index, TurnLimit: r.maxTurns,

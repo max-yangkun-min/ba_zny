@@ -29,14 +29,11 @@ import (
 
 type Server interface {
 	SnapshotSkillFiles(context.Context, serverapi.Lookup, *string) error
-	GetRunSpec(context.Context, serverapi.Lookup) (serverapi.RunSpec, error)
+	PrepareRun(context.Context, serverapi.Lookup) (serverapi.PreparedRun, error)
 	GetExecutionBinding(context.Context, serverapi.Lookup) (serverapi.ExecutionBinding, error)
 	GetCredential(context.Context, serverapi.Lookup) (serverapi.Credential, error)
-	ResolveToolEnv(context.Context, serverapi.Lookup) (map[string]string, error)
 	RenderSystemSections(context.Context, serverapi.Lookup, serverapi.RunSpec) (string, error)
-	LoadContextAtoms(context.Context, serverapi.Lookup) ([]serverapi.Atom, error)
 	CommitWorkspaceChange(context.Context, serverapi.Lookup, string) error
-	GetHookConfigs(context.Context, serverapi.Lookup) ([]json.RawMessage, error)
 }
 
 type Model interface {

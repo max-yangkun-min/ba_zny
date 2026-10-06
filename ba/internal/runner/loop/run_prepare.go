@@ -87,7 +87,9 @@ func (r *runState) prepareSpec() (bool, error) {
 		if err != nil {
 			return true, err
 		}
-		fresh, err := e.Server.GetRunSpec(r.ctx, r.lookup)
+		r.lookup.RuntimeEnv = r.runtimeEnv
+		r.prepared, err = e.Server.PrepareRun(r.ctx, r.lookup)
+		fresh := r.prepared.Spec
 		if err != nil {
 			return true, err
 		}
@@ -98,15 +100,18 @@ func (r *runState) prepareSpec() (bool, error) {
 		r.spec.BgHostRoot, r.spec.BgContainerRoot = fresh.BgHostRoot, fresh.BgContainerRoot
 		r.spec.SandboxAddress, r.spec.ContainerID, r.spec.DaemonID = fresh.SandboxAddress, fresh.ContainerID, fresh.DaemonID
 	} else {
-		r.spec, err = e.Server.GetRunSpec(r.ctx, r.lookup)
+		r.lookup.RuntimeEnv = r.runtimeEnv
+		r.prepared, err = e.Server.PrepareRun(r.ctx, r.lookup)
+		r.spec = r.prepared.Spec
 		if err != nil {
 			return true, err
 		}
 	}
+	r.lookup.RuntimeEnv = nil // Only the preparation request needs the decrypted environment.
 	if r.spec.SessionID != r.lookup.SessionID || r.spec.UserID != r.lookup.UserID || len(r.spec.Raw) == 0 {
 		return true, errors.New("server returned a mismatched or empty run spec")
 	}
-	// GetRunSpec has authorized and frozen this message's asset selection.
+	// PrepareRun has authorized and frozen this message's asset selection.
 	// Every later Context load, including post-compaction rehydration, must
 	// use that snapshot instead of resolving the original references again.
 	// Keep claim.Request.Input unchanged: it owns display/new-message scope.
@@ -126,16 +131,7 @@ func (r *runState) prepareSpec() (bool, error) {
 	}
 	r.checkpointsEnabled = r.spec.FileCheckpointsEnabled && (r.claim.Request.Input == nil || r.claim.Request.Input.StartReason != "manual-compaction")
 	r.headless, r.outputSchema = r.spec.Headless, r.spec.OutputSchema
-	r.credentials, err = e.Server.GetCredential(r.ctx, r.lookup)
-	if err != nil {
-		return true, err
-	}
-	envLookup := r.lookup
-	envLookup.RuntimeEnv = r.runtimeEnv
-	r.env, err = e.Server.ResolveToolEnv(r.ctx, envLookup)
-	if err != nil {
-		return true, err
-	}
+	r.credentials, r.env, r.atoms = r.prepared.Credential, r.prepared.Env, r.prepared.Atoms
 	// Context queries need the keys of this run, not another worker's environment cache.
 	keys := make([]string, 0, len(r.env))
 	for key := range r.env {
@@ -204,7 +200,7 @@ func (r *runState) admit() error {
 	}
 	explicitTip := r.claim.Request.Input != nil && r.claim.Request.Input.BranchTip != ""
 	if r.claim.Request.NotificationID != "" || (!r.resuming && !explicitTip) {
-		// GetRunSpec froze the tip before StartClaim drained queued writes or
+		// PrepareRun froze the tip before StartClaim drained queued writes or
 		// appended a background completion. Without an explicit tip from the
 		// caller, the freshly read log tip is the active branch for every path.
 		r.spec.BranchTip = r.history.ActiveBranch

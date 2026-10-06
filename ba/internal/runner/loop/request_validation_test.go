@@ -24,7 +24,8 @@ type validationServer struct {
 }
 
 func (s validationServer) GetRunSpec(ctx context.Context, lookup serverapi.Lookup) (serverapi.RunSpec, error) {
-	return s.client.GetRunSpec(ctx, lookup)
+	prepared, err := s.client.PrepareRun(ctx, lookup)
+	return prepared.Spec, err
 }
 
 type validationModel struct{ calls atomic.Int32 }
@@ -38,7 +39,7 @@ func validationHTTPFixture(t *testing.T, engine *Engine, status *atomic.Int32, c
 	t.Helper()
 	base := engine.Server.(childServer).fakeServer
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		if request.URL.Path != "/internal/runner/run-spec" {
+		if request.URL.Path != "/internal/runner/prepare" {
 			t.Errorf("unexpected query: %s", request.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -50,7 +51,7 @@ func validationHTTPFixture(t *testing.T, engine *Engine, status *atomic.Int32, c
 			_, _ = w.Write([]byte(`{"detail":"unsupported input; private-server-detail"}`))
 			return
 		}
-		_ = json.NewEncoder(w).Encode(base.spec)
+		_ = json.NewEncoder(w).Encode(map[string]any{"spec": base.spec})
 	}))
 	t.Cleanup(api.Close)
 	client, err := serverapi.New(api.URL, make([]byte, 32))

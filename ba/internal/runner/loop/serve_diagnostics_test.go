@@ -24,13 +24,13 @@ func (e *unformattedRunError) Unwrap() error { return e.cause }
 func TestLogRunFailurePreservesSafeHTTPDetails(t *testing.T) {
 	const secret = "secret-body-token-marker"
 	for _, route := range []string{
-		"/internal/runner/run-spec",
-		"/internal/runner/credential",
-		"/internal/runner/tool-env",
-		"/internal/runner/execution-binding",
+		"/internal/runner/prepare",
+		"/internal/runner/prepare",
+		"/internal/runner/prepare",
+		"/internal/runner/prepare",
 		"/internal/daemon/call",
-		"/internal/runner/context-atoms",
-		"/internal/runner/hook-configs",
+		"/internal/runner/prepare",
+		"/internal/runner/prepare",
 	} {
 		t.Run(route, func(t *testing.T) {
 			err := &PreclaimError{Err: &unformattedRunError{cause: &serverapi.StatusError{
@@ -52,10 +52,10 @@ func TestLogRunFailurePreservesSafeHTTPDetails(t *testing.T) {
 func TestLogRunFailureOmitsUnknownRoutesAndErrorText(t *testing.T) {
 	for _, route := range []string{
 		"/internal/runner/unknown-secret",
-		"/internal/runner/run-spec?token=secret",
-		"https://user:secret@private.example/internal/runner/run-spec",
-		"/internal/runner/context-atoms?token=secret",
-		"https://user:secret@private.example/internal/runner/hook-configs",
+		"/internal/runner/prepare?token=secret",
+		"https://user:secret@private.example/internal/runner/prepare",
+		"/internal/runner/prepare?token=secret",
+		"https://user:secret@private.example/internal/runner/prepare",
 	} {
 		t.Run(route, func(t *testing.T) {
 			err := &PermanentError{Err: errors.Join(&unformattedRunError{}, &serverapi.StatusError{

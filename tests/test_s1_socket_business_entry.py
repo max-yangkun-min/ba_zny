@@ -25,7 +25,7 @@ def entry(monkeypatch, tmp_path):
                               intent="", solution_id="default", template_id=None)
     engine = SimpleNamespace(
         get_session=lambda sid: session,
-        session_manager=SimpleNamespace(index=SimpleNamespace(get=lambda sid: session, update_status=Mock())),
+        session_manager=SimpleNamespace(write_channel_context=Mock(), index=SimpleNamespace(get=lambda sid: session, update_status=Mock())),
         get_mode=lambda sid: "executing", ensure_user_home_async=AsyncMock(),
         get_session_sandbox=lambda sid: None, runner=SimpleNamespace(
             db=database, stop=AsyncMock(), history_path=lambda sid: tmp_path / f"{sid}.jsonl",
@@ -86,7 +86,7 @@ async def test_entry_dispatches_explicit_owner_without_old_bridge(entry, headles
 
     entry.engine._chat = AsyncMock(side_effect=chat)
     reply = await entry.handle(None, dict(session_id="s", message="work", headless=headless,
-                                          runtime_env={"JOB": "one"}, topic_asset_refs=[]))
+                                          runtime_env={"JOB": "one"}, topic_asset_refs=[], client_request_id="channel-request"))
     assert reply["status"] == "accepted"
     assert isinstance(reply["chat_run_id"], str)
     task = entry.background["s"]
@@ -98,6 +98,7 @@ async def test_entry_dispatches_explicit_owner_without_old_bridge(entry, headles
     entry.bridge.assert_not_called()
     assert not any(call.args[0] == "chat:end" for call in entry.sio.emit.call_args_list)
     entry.queue.on_run_finished.assert_awaited_once()
+    entry.engine.session_manager.write_channel_context.assert_called_once_with("s", "channel-request", None)
     with entry.db.connect() as conn:
         states = conn.execute(sa.text("SELECT state FROM session_run_waiters")).scalars().all()
     assert states == (["settled"] if headless else [])
@@ -115,7 +116,7 @@ async def test_observer_cancel_or_failure_never_stops_or_forges_terminal(entry, 
         await asyncio.Event().wait()
 
     entry.engine._chat = AsyncMock(side_effect=chat)
-    await entry.handle(None, dict(session_id="s", message="work"))
+    await entry.handle(None, dict(session_id="s", message="work", client_request_id="channel-request"))
     task = entry.background["s"]
     await started.wait()
     if failure == "cancel":
@@ -127,6 +128,7 @@ async def test_observer_cancel_or_failure_never_stops_or_forges_terminal(entry, 
     entry.engine.stop.assert_not_called()
     entry.engine.session_manager.index.update_status.assert_not_called()
     entry.queue.on_run_finished.assert_not_called()
+    entry.engine.session_manager.write_channel_context.assert_not_called()
     assert not any(call.args[0] == "chat:end" for call in entry.sio.emit.call_args_list)
     assert "s" not in entry.background
 

@@ -44,7 +44,6 @@ func waitStopReceipt(t *testing.T, what string, check func() bool) {
 
 type stopReceiptFailureServer struct {
 	Server
-	target  string
 	err     error
 	entered chan struct{}
 	release chan struct{}
@@ -59,45 +58,39 @@ func (s *stopReceiptFailureServer) fail() error {
 	return s.err
 }
 
-func (s *stopReceiptFailureServer) LoadContextAtoms(ctx context.Context, lookup serverapi.Lookup) ([]serverapi.Atom, error) {
-	if s.target == "context" {
-		return nil, s.fail()
+// Projection still runs after WatchStop starts, although domain reads now happen in prepare.
+func (s *stopReceiptFailureServer) PrepareRun(ctx context.Context, lookup serverapi.Lookup) (serverapi.PreparedRun, error) {
+	value, err := s.Server.PrepareRun(ctx, lookup)
+	if err == nil {
+		value.Atoms = append(value.Atoms, serverapi.Atom{Name: "receipt-failure", Status: "present", Value: &serverapi.ContextValue{Content: stopReceiptContent{s}, Source: map[string]any{"kind": "test", "key": "receipt", "form": "snapshot", "version": 1}}})
 	}
-	return s.Server.LoadContextAtoms(ctx, lookup)
+	return value, err
 }
 
-func (s *stopReceiptFailureServer) GetHookConfigs(ctx context.Context, lookup serverapi.Lookup) ([]json.RawMessage, error) {
-	if s.target == "hooks" {
-		return nil, s.fail()
-	}
-	return s.Server.GetHookConfigs(ctx, lookup)
-}
+type stopReceiptContent struct{ server *stopReceiptFailureServer }
+
+func (c stopReceiptContent) MarshalJSON() ([]byte, error) { return nil, c.server.fail() }
 
 func TestStopRunReceiptSurvivesPostWatchFailure(t *testing.T) {
 	for _, test := range []struct {
-		name   string
-		target string
-		http   bool
-		stop   bool
+		name string
+		http bool
+		stop bool
 	}{
-		{name: "context_http500", target: "context", http: true, stop: true},
-		{name: "context_generic", target: "context", stop: true},
-		{name: "hooks_http500", target: "hooks", http: true, stop: true},
-		{name: "no_stop_generic", target: "context"},
+		{name: "projection_http500", http: true, stop: true},
+		{name: "projection_generic", stop: true},
+		{name: "no_stop_generic"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			engine, queue, workspace, _ := childRunFixture(t, false)
 			model := new(validationModel)
 			engine.Model = model
 			injected := error(errors.New("injected post-watch failure"))
-			route := "/internal/runner/context-atoms"
-			if test.target == "hooks" {
-				route = "/internal/runner/hook-configs"
-			}
+			route := "/internal/runner/prepare"
 			if test.http {
 				injected = &serverapi.StatusError{Path: route, Code: 500, Body: "injected test failure"}
 			}
-			service := &stopReceiptFailureServer{Server: engine.Server, target: test.target, err: injected,
+			service := &stopReceiptFailureServer{Server: engine.Server, err: injected,
 				entered: make(chan struct{}), release: make(chan struct{})}
 			engine.Server = service
 			var release sync.Once
@@ -213,9 +206,6 @@ func TestStopRunReceiptSurvivesPostWatchFailure(t *testing.T) {
 			checkRetained()
 			check := context.Background()
 			wantCalls := int32(1)
-			if test.target == "hooks" {
-				wantCalls = 2
-			}
 			if queue.Client.XLen(check, "runs:pending").Val() != 0 || queue.Client.XPending(check, "runs:pending", "runners").Val().Count != 0 ||
 				queue.Client.Exists(check, "sess:{s1}:lease").Val() != 0 || queue.Client.ZCard(check, "user:{alice}:leases").Val() != 0 ||
 				model.calls.Load() != 0 || service.calls.Load() != wantCalls {

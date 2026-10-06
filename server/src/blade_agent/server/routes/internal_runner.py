@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.requests import ClientDisconnect
 
-from blade_agent.host.runner_reads import runner_read_scope
+from blade_agent.host.runner_reads import runner_read, runner_read_scope
 from blade_agent.host.run_credentials import scoped_run_registry_token
 from blade_agent.host._async_io import run_sync_cancellation_safe
 from blade_agent.host.checkpoints import SKILL_EDITOR_SOLUTION_ID, is_file_checkpoints_enabled
@@ -82,8 +82,13 @@ class RunLookup(BaseModel):
 
 
 def _owned_session(engine: Any, lookup: RunLookup) -> Any:
-    session = engine.get_session(lookup.session_id)
-    if session is None or session.user_id != lookup.user_id:
+    return _read_owned_session(engine, lookup.session_id, lookup.user_id)
+
+
+@runner_read
+def _read_owned_session(engine: Any, session_id: str, user_id: str) -> Any:
+    session = engine.get_session(session_id)
+    if session is None or session.user_id != user_id:
         raise HTTPException(404, "找不到会话")
     return session
 
@@ -155,11 +160,17 @@ def _branch_run_spec(entries: list[dict[str, Any]], branch_tip: str | None) -> d
 
 
 def _resolve_run_input(engine: Any, lookup: RunLookup) -> ChatInput:
+    return _read_run_input(engine, lookup.model_dump_json(exclude_unset=True))
+
+
+@runner_read
+def _read_run_input(engine: Any, encoded: str) -> ChatInput:
     """All continuation queries use explicit fields over the latest frozen run on the selected branch.
 
     Call from a worker thread: Python HistoryStore drops idless Go controls,
     so the frozen run_spec must be read from the log itself.
     """
+    lookup = RunLookup.model_validate_json(encoded)
     session = _owned_session(engine, lookup)
     supplied = lookup.input.model_dump(exclude_unset=True) if lookup.input else {}
     values: dict[str, Any] = {"headless": bool(getattr(session, "is_headless", False))}
@@ -299,8 +310,7 @@ def _run_spec_and_prompt(engine: Any, lookup: RunLookup) -> tuple[dict[str, Any]
                        for item in tool_schemas},
         "runtime_type": runtime.runtime_type if runtime else "sandbox",
         "daemon_id": runtime.daemon_id if runtime else None,
-        # The async run-spec endpoint fills these from the live provider.
-        # Context-only queries do not wake or create containers.
+        # Prepare returns cold execution inputs; no query wakes or creates containers.
         "sandbox_address": None,
         "container_id": None,
         "bg_host_root": str(manager.bg_logs_dir(lookup.session_id)),
@@ -429,20 +439,21 @@ def _run_spec(engine: Any, lookup: RunLookup) -> dict[str, Any]:
     return _run_spec_and_prompt(engine, lookup)[0]
 
 
-@router.post("/context-atoms")
 async def load_context_atoms(
     lookup: RunLookup,
     _service: None = Depends(service_auth.require_service_auth),
     engine: Any = Depends(deps.get_engine),
+    prepared: tuple[dict[str, Any], Any] | None = None,
+    resolved_input: ChatInput | None = None,
 ) -> dict[str, Any]:
     with runner_read_scope():
-        spec, prompt = await asyncio.to_thread(_run_spec_and_prompt, engine, lookup)
+        spec, prompt = prepared or await asyncio.to_thread(_run_spec_and_prompt, engine, lookup)
         frozen_input = (lookup.input or ChatInput()).model_copy(update={"topic_asset_note": spec["topic_asset_note"]})
         lookup = lookup.model_copy(update={"input": frozen_input})
         memory_state: dict[str, Any] = {}
         assembly, _ = await _assemble_context(
             engine, lookup, prompt, spec["message"], "root", spec["branch_tip"], spec["start_reason"],
-            memory_state=memory_state,
+            memory_state=memory_state, resolved_input=resolved_input,
         )
         atoms = [_serialize_atom(item) for item in assembly.contexts]
         injected = memory_state.get("injection_result", {}).get("injected", [])
@@ -475,6 +486,7 @@ async def _assemble_context(
     engine: Any, lookup: RunLookup, prompt: Any, message: Any,
     loop_name: str, branch_tip: str | None, start_reason: str,
     *, memory_state: dict[str, Any] | None = None,
+    resolved_input: ChatInput | None = None,
 ) -> tuple[Any, ContextBuilder | None]:
     snapshot = getattr(prompt, "assemble_context", None)
     runtime_services = await asyncio.to_thread(lambda: engine.runtime_services)
@@ -484,9 +496,9 @@ async def _assemble_context(
         history_store = engine.session_manager.history_store(lookup.session_id)
         return (
             history_store, engine.get_session_solution(lookup.session_id), _owned_session(engine, lookup),
-            engine.session_manager.read_chat_runtime(
-                lookup.session_id, lookup.input.client_request_id if lookup.input else ""
-            )[2] if loop_name == "root" else None,
+            engine.session_manager.read_channel_context(
+                lookup.session_id, lookup.input.client_request_id
+            ) if loop_name == "root" and lookup.input and lookup.input.client_request_id else None,
         )
 
     history_store, solution, session, channel_context = await asyncio.to_thread(read_session_context)
@@ -498,7 +510,7 @@ async def _assemble_context(
         )
         if loop_name == "root" else PriorContextState()
     )
-    input = (await asyncio.to_thread(_resolve_run_input, engine, lookup)
+    input = (resolved_input or await asyncio.to_thread(_resolve_run_input, engine, lookup)
              if loop_name == "root" else lookup.input)
     topic_asset_note = TopicAssetSelection.from_dict(input.topic_asset_note) if input and input.topic_asset_note is not None else None
     if loop_name != "root":
@@ -576,30 +588,13 @@ async def _assemble_context(
     return assembly, builder
 
 
-@router.post("/run-spec")
 async def get_run_spec(
     lookup: RunLookup,
-    _service: None = Depends(service_auth.require_service_auth),
+    _service: None = None,
     engine: Any = Depends(deps.get_engine),
 ) -> dict[str, Any]:
-    await asyncio.to_thread(_owned_session, engine, lookup)
-    if not lookup.resume:
-        token = await _registry_token(lookup)
-        with scoped_run_registry_token(lookup.session_id, token):
-            await engine._pre_chat_resource_sync(lookup.session_id)
-    with runner_read_scope():
-        spec = await asyncio.to_thread(_run_spec, engine, lookup)
-        if spec["runtime_type"] == "sandbox":
-            # Only cold, server-owned paths/configuration: Go prepares Docker on first command.
-            runtime = await asyncio.to_thread(engine._execution_runtime.runtime_for_session, lookup.session_id)
-            from blade_agent.host.sandbox.runner_spec import runner_sandbox_spec
-            def cold_paths() -> dict[str, Any]:
-                provider = runtime.sandbox.provider
-                return {"sandbox_spec": runner_sandbox_spec(provider),
-                        "bg_host_root": str(provider.background_host_root()),
-                        "bg_container_root": provider._background_container_root()}
-            spec.update(await asyncio.to_thread(cold_paths))
-        return spec
+    request = PrepareLookup.model_validate(lookup.model_dump(exclude_unset=True))
+    return (await prepare_run(request.model_copy(update={"section": "spec"}), engine=engine))["spec"]
 
 
 @router.post("/start-transition-preview")
@@ -630,20 +625,10 @@ async def commit_start_transition_files(
     return await run_sync_cancellation_safe(write)
 
 
-@router.post("/execution-binding")
-async def get_execution_binding(
-    lookup: RunLookup,
-    _service: None = Depends(service_auth.require_service_auth),
-    engine: Any = Depends(deps.get_engine),
-) -> dict[str, Any]:
-    # The Go caller already holds the history lock. This must remain read-only:
-    # no container wake/create/replace and no recursive history guard acquisition.
-    def read() -> Any:
-        _owned_session(engine, lookup)
-        return deps.get_session_runtime_index().get(lookup.session_id)
-    binding = await asyncio.to_thread(read)
-    kind = binding.runtime_type if binding else "sandbox"
-    return {"runtime_type": kind, "daemon_id": binding.daemon_id if binding else None}
+async def get_execution_binding(lookup: RunLookup, _service: None = None, engine: Any = Depends(deps.get_engine)) -> dict[str, Any]:
+    request = PrepareLookup.model_validate(lookup.model_dump(exclude_unset=True))
+    value = await prepare_run(request.model_copy(update={"section": "binding"}), engine=engine)
+    return value["binding"]
 
 
 async def _registry_token(lookup: RunLookup) -> str | None:
@@ -843,90 +828,65 @@ class SystemSectionsRequest(RunLookup):
     output_schema: dict[str, Any] | None = None
 
 
-@router.post("/system-sections")
-async def render_system_sections(
-    lookup: SystemSectionsRequest,
-    _service: None = Depends(service_auth.require_service_auth),
-    engine: Any = Depends(deps.get_engine),
-) -> dict[str, str]:
-    def render() -> str:
-        session = _owned_session(engine, lookup)
-        manager = engine.session_manager
-        mode = manager.mode_manager.get_spec("executing" if lookup.headless else manager.get_mode(lookup.session_id))
-        runtime_services = engine.runtime_services
-        solution = engine.get_session_solution(lookup.session_id)
-        prompt = runtime_services._build_prompt(
-            message=lookup.message, template=None, solution=solution,
-            session_id=lookup.session_id, biz_role_id=getattr(session, "biz_role_id", None),
-            mode=mode, session_user_id=lookup.user_id,
-            session_dir=runtime_services._workspace_context(lookup.session_id).host_path,
-            tools=[ToolSpec(**item) for item in lookup.tool_specs],
-            registry_allowed=solution.skill_tools_enabled if solution else True,
-            headless=lookup.headless, output_schema=lookup.output_schema,
-            builtin_skills=(runtime_services._builtin_skills_resolver(lookup.session_id)
-                            if runtime_services._builtin_skills_resolver else runtime_services._builtin_skills),
-        )
-        return prompt.system_prompt
-
-    with runner_read_scope():
-        return {"system_prompt": await asyncio.to_thread(render)}
+def _read_render_system_sections(lookup: SystemSectionsRequest, engine: Any) -> str:
+    session = _owned_session(engine, lookup)
+    manager = engine.session_manager
+    mode = manager.mode_manager.get_spec("executing" if lookup.headless else manager.get_mode(lookup.session_id))
+    runtime_services = engine.runtime_services
+    solution = engine.get_session_solution(lookup.session_id)
+    prompt = runtime_services._build_prompt(
+        message=lookup.message, template=None, solution=solution,
+        session_id=lookup.session_id, biz_role_id=getattr(session, "biz_role_id", None),
+        mode=mode, session_user_id=lookup.user_id,
+        session_dir=runtime_services._workspace_context(lookup.session_id).host_path,
+        tools=[ToolSpec(**item) for item in lookup.tool_specs],
+        registry_allowed=solution.skill_tools_enabled if solution else True,
+        headless=lookup.headless, output_schema=lookup.output_schema,
+        builtin_skills=(runtime_services._builtin_skills_resolver(lookup.session_id)
+                        if runtime_services._builtin_skills_resolver else runtime_services._builtin_skills),
+    )
+    return prompt.system_prompt
 
 
-@router.post("/credential")
-async def get_credential(
-    lookup: RunLookup,
-    _service: None = Depends(service_auth.require_service_auth),
-    engine: Any = Depends(deps.get_engine),
-) -> dict[str, Any]:
-    def read() -> dict[str, Any]:
-        _owned_session(engine, lookup)
-        manager = engine.session_manager
-        input = _resolve_run_input(engine, lookup)
-        mode_id = "executing" if input.headless else input.mode_override or (manager.get_mode(lookup.session_id, branch_tip=input.branch_tip)
-                                         if input.branch_tip is not None else manager.get_mode(lookup.session_id))
-        mode = manager.mode_manager.get_spec(mode_id)
-        config = manager.get_session_config(lookup.session_id)
-        runtime_services = engine.runtime_services
-        model = (input.model_override
-                 or mode.model_override or config.model or runtime_services.config.default_model)
-        profile = _runner_request_profile(engine.resolve_model_profile(model), lookup)
-        plan_profile = runtime_services.config.plan_progress_profile
-        if plan_profile is not None:
-            plan_profile = _runner_request_profile(plan_profile, lookup)
-        env = deps.compose_blade_cli_env(lookup.user_id, session_id=lookup.session_id)
-        return {
-            "llm_api_key": profile.api_key,
-            "llm_api_base": profile.api_base,
-            "llm_headers": dict(profile.extra_headers),
-            "llm_extra_body": _runner_extra_body(profile),
-            "plan_llm_api_key": plan_profile.api_key if plan_profile else None,
-            "plan_llm_api_base": plan_profile.api_base if plan_profile else None,
-            "plan_llm_headers": dict(plan_profile.extra_headers) if plan_profile else {},
-            "plan_llm_extra_body": _runner_extra_body(plan_profile) if plan_profile else {},
-            "blade_api_token": env.get("BLADE_API_TOKEN"),
-        }
-    with runner_read_scope():
-        return await asyncio.to_thread(read)
+def _read_get_credential(lookup: RunLookup, engine: Any) -> dict[str, Any]:
+    _owned_session(engine, lookup)
+    manager = engine.session_manager
+    input = _resolve_run_input(engine, lookup)
+    mode_id = "executing" if input.headless else input.mode_override or (manager.get_mode(lookup.session_id, branch_tip=input.branch_tip)
+                                     if input.branch_tip is not None else manager.get_mode(lookup.session_id))
+    mode = manager.mode_manager.get_spec(mode_id)
+    config = manager.get_session_config(lookup.session_id)
+    runtime_services = engine.runtime_services
+    model = (input.model_override
+             or mode.model_override or config.model or runtime_services.config.default_model)
+    profile = _runner_request_profile(engine.resolve_model_profile(model), lookup)
+    plan_profile = runtime_services.config.plan_progress_profile
+    if plan_profile is not None:
+        plan_profile = _runner_request_profile(plan_profile, lookup)
+    env = deps.compose_blade_cli_env(lookup.user_id, session_id=lookup.session_id)
+    return {
+        "llm_api_key": profile.api_key,
+        "llm_api_base": profile.api_base,
+        "llm_headers": dict(profile.extra_headers),
+        "llm_extra_body": _runner_extra_body(profile),
+        "plan_llm_api_key": plan_profile.api_key if plan_profile else None,
+        "plan_llm_api_base": plan_profile.api_base if plan_profile else None,
+        "plan_llm_headers": dict(plan_profile.extra_headers) if plan_profile else {},
+        "plan_llm_extra_body": _runner_extra_body(plan_profile) if plan_profile else {},
+        "blade_api_token": env.get("BLADE_API_TOKEN"),
+    }
 
 
 class ToolEnvLookup(RunLookup):
     runtime_env: dict[str, str] | None = None
 
 
-@router.post("/tool-env")
-async def resolve_tool_env(
-    lookup: ToolEnvLookup,
-    _service: None = Depends(service_auth.require_service_auth),
-    engine: Any = Depends(deps.get_engine),
-) -> dict[str, dict[str, str]]:
-    def read() -> dict[str, dict[str, str]]:
-        _owned_session(engine, lookup)
-        resolver = getattr(engine.runtime_services, "_env_resolver", None)
-        env = (resolver(lookup.session_id, None, runtime_env=lookup.runtime_env or {}) if callable(resolver)
-               else deps.compose_blade_cli_env(lookup.user_id, session_id=lookup.session_id))
-        return {"env": {str(key): str(value) for key, value in cast(dict[str, str], env).items()}}
-    with runner_read_scope():
-        return await asyncio.to_thread(read)
+def _read_resolve_tool_env(lookup: ToolEnvLookup, engine: Any) -> dict[str, Any]:
+    _owned_session(engine, lookup)
+    resolver = getattr(engine.runtime_services, "_env_resolver", None)
+    env = (resolver(lookup.session_id, None, runtime_env=lookup.runtime_env or {}) if callable(resolver)
+           else deps.compose_blade_cli_env(lookup.user_id, session_id=lookup.session_id))
+    return {"env": {str(key): str(value) for key, value in cast(dict[str, str], env).items()}}
 
 
 class PlatformToolCall(RunLookup):
@@ -1045,17 +1005,10 @@ async def validate_submit_result(
     )}
 
 
-@router.post("/hook-configs")
-async def get_hook_configs(
-    lookup: RunLookup,
-    _service: None = Depends(service_auth.require_service_auth),
-    engine: Any = Depends(deps.get_engine),
-) -> dict[str, Any]:
-    await asyncio.to_thread(_owned_session, engine, lookup)
-    configs = await asyncio.to_thread(
-        lambda: discover_hook_files(engine._resources.store_for(lookup.session_id)),
-    )
-    return {"configs": configs}
+async def get_hook_configs(lookup: RunLookup, _service: None = None, engine: Any = Depends(deps.get_engine)) -> dict[str, Any]:
+    request = PrepareLookup.model_validate(lookup.model_dump(exclude_unset=True))
+    value = await prepare_run(request.model_copy(update={"section": "hooks"}), engine=engine)
+    return {"configs": value["configs"]}
 
 
 @router.post("/commit-workspace-change")
@@ -1155,3 +1108,84 @@ async def convert_rich_file(
         raise
     finally:
         await run_sync_cancellation_safe(resources.close)
+
+
+class PrepareLookup(ToolEnvLookup, SystemSectionsRequest):
+    section: Literal["all", "spec", "credential", "env", "binding", "hooks", "context", "system"] = "all"
+    message: Any = None
+    tool_specs: list[dict[str, Any]] = Field(default_factory=list)
+    headless: bool = False
+    output_schema: dict[str, Any] | None = None
+
+
+@router.post("/prepare")
+async def prepare_run(
+    lookup: PrepareLookup,
+    _service: None = Depends(service_auth.require_service_auth),
+    engine: Any = Depends(deps.get_engine),
+) -> dict[str, Any]:
+    # Synchronization precedes the read snapshot; continuations do not resync.
+    if lookup.section in {"all", "spec"} and not lookup.resume:
+        await asyncio.to_thread(_owned_session, engine, lookup)
+        token = await _registry_token(lookup)
+        with scoped_run_registry_token(lookup.session_id, token):
+            await engine._pre_chat_resource_sync(lookup.session_id)
+    with runner_read_scope():
+        def read() -> tuple[dict[str, Any], Any, ChatInput | None]:
+            _owned_session(engine, lookup)
+            value: dict[str, Any] = {}
+            prompt = None
+            resolved_input = None
+            if lookup.section in {"all", "spec", "context"}:
+                if lookup.section == "spec":
+                    spec = _run_spec(engine, lookup)
+                else:
+                    resolved_input = _resolve_run_input(engine, lookup)
+                    spec, prompt = _run_spec_and_prompt(engine, lookup)
+                    resolved_input = resolved_input.model_copy(update={"topic_asset_note": spec["topic_asset_note"]})
+                if lookup.section in {"all", "spec"} and spec["runtime_type"] == "sandbox":
+                    from blade_agent.host.sandbox.runner_spec import runner_sandbox_spec
+                    runtime = engine._execution_runtime.runtime_for_session(lookup.session_id)
+                    provider = runtime.sandbox.provider
+                    spec.update(sandbox_spec=runner_sandbox_spec(provider),
+                                bg_host_root=str(provider.background_host_root()),
+                                bg_container_root=provider._background_container_root())
+                value["spec"] = spec
+            if lookup.section in {"all", "credential"}:
+                value["credential"] = _read_get_credential(lookup, engine)
+            if lookup.section in {"all", "env"}:
+                value.update(_read_resolve_tool_env(lookup, engine))
+            if lookup.section in {"all", "binding"}:
+                binding = deps.get_session_runtime_index().get(lookup.session_id)
+                value["binding"] = {"runtime_type": binding.runtime_type if binding else "sandbox",
+                                    "daemon_id": binding.daemon_id if binding else None}
+            if lookup.section == "hooks" or (lookup.section == "all" and value["spec"].get("start_reason") != "manual-compaction"):
+                value["configs"] = discover_hook_files(engine._resources.store_for(lookup.session_id))
+            if lookup.section == "system":
+                value["system_prompt"] = _read_render_system_sections(lookup, engine)
+            return value, prompt, resolved_input
+
+        value, prompt, resolved_input = await asyncio.to_thread(read)
+        if lookup.section == "context" or (lookup.section == "all" and value["spec"].get("start_reason") != "manual-compaction"):
+            if "env" in value:
+                lookup = lookup.model_copy(update={"environment_keys": sorted(value["env"])})
+            value.update(await load_context_atoms(lookup, engine=engine, prepared=(value["spec"], prompt), resolved_input=resolved_input))
+        return value
+
+
+async def get_credential(lookup: RunLookup, _service: Any = None, engine: Any = Depends(deps.get_engine)) -> dict[str, Any]:
+    with runner_read_scope():
+        value = await asyncio.to_thread(_read_get_credential, lookup, engine)
+        return value
+
+
+async def resolve_tool_env(lookup: ToolEnvLookup, _service: Any = None, engine: Any = Depends(deps.get_engine)) -> dict[str, Any]:
+    with runner_read_scope():
+        value = await asyncio.to_thread(_read_resolve_tool_env, lookup, engine)
+        return value
+
+
+async def render_system_sections(lookup: SystemSectionsRequest, _service: Any = None, engine: Any = Depends(deps.get_engine)) -> dict[str, Any]:
+    with runner_read_scope():
+        value = await asyncio.to_thread(_read_render_system_sections, lookup, engine)
+        return {"system_prompt": value}
