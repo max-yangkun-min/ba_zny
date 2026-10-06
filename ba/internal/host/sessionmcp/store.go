@@ -80,13 +80,13 @@ func (s *Store) owner(ctx context.Context, id Identity) (string, []string, error
 	return org.String, selected, nil
 }
 func (s *Store) List(ctx context.Context, id Identity) ([]Entry, error) {
-	_, selected, err := s.owner(ctx, id)
+	org, selected, err := s.owner(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	entries := []Entry{}
 	for _, plugin := range selected {
-		sources, err := s.pluginSources(ctx, id, plugin)
+		sources, err := s.pluginSources(ctx, id, plugin, org)
 		if err != nil {
 			entries = append(entries, Entry{ID: "plugin:" + plugin, Description: plugin, Status: "暂时不可用"})
 			continue
@@ -113,7 +113,7 @@ func (s *Store) List(ctx context.Context, id Identity) ([]Entry, error) {
 	return entries, nil
 }
 func (s *Store) Admit(ctx context.Context, id Identity, source string, purpose Purpose) (Admission, error) {
-	_, selected, err := s.owner(ctx, id)
+	org, selected, err := s.owner(ctx, id)
 	if err != nil {
 		return Admission{}, err
 	}
@@ -150,7 +150,7 @@ func (s *Store) Admit(ctx context.Context, id Identity, source string, purpose P
 	if !enabled {
 		return Admission{}, domainError("此插件尚未启用")
 	}
-	sources, err := s.pluginSources(ctx, id, plugin)
+	sources, err := s.pluginSources(ctx, id, plugin, org)
 	if err != nil {
 		return Admission{}, err
 	}
@@ -177,12 +177,12 @@ func (s *Store) ResolveAppSource(ctx context.Context, id Identity, source string
 	if !strings.HasPrefix(source, "mcp-") {
 		return source, nil
 	}
-	_, selected, err := s.owner(ctx, id)
+	org, selected, err := s.owner(ctx, id)
 	if err != nil {
 		return "", err
 	}
 	for _, plugin := range selected {
-		sources, err := s.pluginSources(ctx, id, plugin)
+		sources, err := s.pluginSources(ctx, id, plugin, org)
 		if err != nil {
 			continue
 		}
@@ -210,19 +210,17 @@ func oldAppAlias(session, plugin, server string) string {
 	return "mcp-" + hex.EncodeToString(digest[:])[:24]
 }
 
-func (s *Store) pluginSources(ctx context.Context, id Identity, plugin string) ([]Admission, error) {
-	org, _, err := s.owner(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	var runtime string
-	err = s.DB.QueryRowContext(ctx, `SELECT runtime_type FROM session_runtime WHERE session_id=`+s.bind(1), id.SessionID).Scan(&runtime)
-	if id.SessionID != "user:"+id.UserID && (err != nil || runtime != "sandbox") {
-		return nil, domainError("此会话运行环境暂时不可用")
+func (s *Store) pluginSources(ctx context.Context, id Identity, plugin, org string) ([]Admission, error) {
+	if id.SessionID != "user:"+id.UserID {
+		var runtime string
+		err := s.DB.QueryRowContext(ctx, `SELECT runtime_type FROM session_runtime WHERE session_id=`+s.bind(1), id.SessionID).Scan(&runtime)
+		if err != nil || runtime != "sandbox" {
+			return nil, domainError("此会话运行环境暂时不可用")
+		}
 	}
 	var digest string
 	var root sql.NullString
-	err = s.DB.QueryRowContext(ctx, `SELECT digest,package_root FROM plugin_installation WHERE org_id=`+s.bind(1)+` AND owner_id=`+s.bind(2)+` AND plugin_id=`+s.bind(3), org, id.UserID, plugin).Scan(&digest, &root)
+	err := s.DB.QueryRowContext(ctx, `SELECT digest,package_root FROM plugin_installation WHERE org_id=`+s.bind(1)+` AND owner_id=`+s.bind(2)+` AND plugin_id=`+s.bind(3), org, id.UserID, plugin).Scan(&digest, &root)
 	if err != nil || !root.Valid {
 		return nil, domainError("插件尚未安装或准备完成")
 	}

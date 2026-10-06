@@ -54,6 +54,9 @@ func (d *Dispatcher) entityCall(ctx context.Context, id Identity, source string,
 	if err != nil {
 		return nil, Admission{}, err
 	}
+	return d.callAdmittedEntity(ctx, id, admitted, read, args)
+}
+func (d *Dispatcher) callAdmittedEntity(ctx context.Context, id Identity, admitted Admission, read bool, args map[string]any) (*mcp.CallToolResult, Admission, error) {
 	declaration := admitted.Mentions
 	if read {
 		declaration = admitted.Context
@@ -140,9 +143,9 @@ func (d *Dispatcher) Mentions(ctx context.Context, id Identity, query, cursor st
 			continue
 		}
 		wg.Add(1)
-		go func(source string) {
+		go func(admitted Admission) {
 			defer wg.Done()
-			result, admitted, err := d.entityCall(ctx, id, source, false, map[string]any{"query": query, "cursor": cursor})
+			result, admitted, err := d.callAdmittedEntity(ctx, id, admitted, false, map[string]any{"query": query, "cursor": cursor})
 			var data struct {
 				Items []struct {
 					ID          string `json:"id"`
@@ -173,7 +176,7 @@ func (d *Dispatcher) Mentions(ctx context.Context, id Identity, query, cursor st
 				}
 				out.Items = append(out.Items, EntityItem{EntityRef: EntityRef{"plugin", admitted.Plugin, admitted.Server, item.ID, item.Label}, Description: item.Description, DisplayName: name, Icon: icon})
 			}
-		}(entry.ID)
+		}(admitted)
 	}
 	wg.Wait()
 	return out, nil

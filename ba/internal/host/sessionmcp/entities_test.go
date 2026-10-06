@@ -73,6 +73,11 @@ func TestEntityCallsRequirePackageDeclarationAndFreshItemPermission(t *testing.T
 	if err != nil || !strings.Contains(snapshot["content"].(string), "读取失败") {
 		t.Fatalf("revoked=%v err=%v", snapshot, err)
 	}
+	callsBefore := calls
+	candidates, err = dispatcher.Mentions(context.Background(), id, "张", "")
+	if err != nil || len(candidates.Items) != 0 || len(candidates.Errors) != 1 || calls != callsBefore {
+		t.Fatalf("revoked candidate request: %+v %v calls=%d", candidates, err, calls)
+	}
 	empty, err := dispatcher.EntityContext(context.Background(), id, nil)
 	if err != nil || empty["content"] != "" {
 		t.Fatalf("empty=%v err=%v", empty, err)

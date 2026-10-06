@@ -126,6 +126,11 @@ func TestPluginDispatchReadsCurrentInstallationSelectionAndDigest(t *testing.T) 
 		t.Fatal("another user's installation was reused")
 	}
 
+	catalog, err := store.List(ctx, Identity{"alice", "user:alice"})
+	if err != nil || len(catalog) != 1 || catalog[0].ID != admitted.ID || catalog[0].Status != "可用" {
+		t.Fatalf("user catalog: %+v %v", catalog, err)
+	}
+
 	db.Exec(`UPDATE users SET org_id=NULL WHERE id='alice'`)
 	if err := store.PublishInstalled(ctx, "one", []InstalledPackage{{Name: "crm", Digest: "first"}}); err != nil {
 		t.Fatal(err)
@@ -136,6 +141,11 @@ func TestPluginDispatchReadsCurrentInstallationSelectionAndDigest(t *testing.T) 
 	if _, err := store.Admit(ctx, id, "plugin:crm/customers", AgentPurpose); err != nil {
 		t.Fatal("unassigned user plugin blocked:", err)
 	}
+	catalog, err = store.List(ctx, Identity{"alice", "user:alice"})
+	if err != nil || len(catalog) != 1 || catalog[0].ID != admitted.ID || catalog[0].Status != "可用" {
+		t.Fatalf("user catalog did not read the next organization: %+v %v", catalog, err)
+	}
+
 	db.Exec(`UPDATE users SET org_id='org-a' WHERE id='alice'`)
 	legacy := "mcp-6cd8bce8d7977f12655249e5"
 	if source, err := store.ResolveAppSource(ctx, id, legacy); err != nil || source != admitted.ID {
