@@ -151,7 +151,7 @@ func (r *RunnerLogReader) Read(ctx context.Context, after uint64) ([]map[string]
 		// Child logs are part of the REST projection. Child records carry no root
 		// log_seq, so the baseline omits them and catch-up always resends child
 		// turns; this runs only on reconnect.
-		full, err := sessions.ReadHistoryAt(r.Workspace, r.SessionID)
+		full, err := sessions.ReadHistoryWithRootAt(r.Workspace, r.SessionID, all)
 		if err != nil {
 			return nil, err
 		}

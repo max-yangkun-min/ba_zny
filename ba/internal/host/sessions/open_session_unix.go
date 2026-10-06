@@ -13,7 +13,7 @@ import (
 
 const directoryOpenFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
 
-func readHistoryAtWithOptions(workspace, sessionID string, includeSubagents bool, userOnly ...bool) (History, error) {
+func readHistoryAtWithOptions(workspace, sessionID string, includeSubagents bool, rootEntries *[]Entry, userOnly ...bool) (History, error) {
 	historyFD, err := openSessionHistoryDirectory(workspace, sessionID)
 	if errors.Is(err, errHistoryNotCreated) {
 		return History{Subagents: map[string][]Entry{}}, nil
@@ -39,7 +39,7 @@ func readHistoryAtWithOptions(workspace, sessionID string, includeSubagents bool
 		defer file.Close()
 		return file.Readdirnames(-1)
 	}
-	return readHistoryWithOpenersWithOptions(open, listSubagents, includeSubagents, userOnly...)
+	return readHistoryWithOpenersWithOptions(open, listSubagents, includeSubagents, rootEntries, userOnly...)
 }
 
 func readRootEntriesAfterAt(workspace, sessionID string, offset int64, line uint64, identity string) ([]Entry, int64, uint64, string, error) {

@@ -417,7 +417,16 @@ func ReadHistoryAt(workspace, sessionID string) (History, error) {
 	if err := validateHistorySessionID(sessionID); err != nil {
 		return History{}, err
 	}
-	return readHistoryAtWithOptions(workspace, sessionID, true)
+	return readHistoryAtWithOptions(workspace, sessionID, true, nil)
+}
+
+// ReadHistoryWithRootAt reuses materialized root entries from the same session's
+// incremental read. Child logs still use the normal safe open and materialization.
+func ReadHistoryWithRootAt(workspace, sessionID string, entries []Entry) (History, error) {
+	if err := validateHistorySessionID(sessionID); err != nil {
+		return History{}, err
+	}
+	return readHistoryAtWithOptions(workspace, sessionID, true, &entries)
 }
 
 // ReadRootHistoryAt reads and materializes only the root session log below a
@@ -429,7 +438,7 @@ func ReadRootHistoryAt(workspace, sessionID string) (History, error) {
 	if err := validateHistorySessionID(sessionID); err != nil {
 		return History{}, err
 	}
-	return readHistoryAtWithOptions(workspace, sessionID, false)
+	return readHistoryAtWithOptions(workspace, sessionID, false, nil)
 }
 
 // ReadRootEntriesAfterAt reads complete physical lines after a durable cursor.
@@ -517,27 +526,33 @@ type historyListFunc func() ([]string, error)
 // identical for path-based and descriptor-relative callers. The opener must
 // reject symlinks and stay rooted at the same history directory.
 func readHistoryWithOpeners(open historyOpenFunc, listSubagents historyListFunc) (History, error) {
-	return readHistoryWithOpenersWithOptions(open, listSubagents, true)
+	return readHistoryWithOpenersWithOptions(open, listSubagents, true, nil)
 }
 
-func readHistoryWithOpenersWithOptions(open historyOpenFunc, listSubagents historyListFunc, includeSubagents bool, userOnly ...bool) (History, error) {
-	file, err := open("session.jsonl")
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return History{Subagents: map[string][]Entry{}}, nil
+func readHistoryWithOpenersWithOptions(open historyOpenFunc, listSubagents historyListFunc, includeSubagents bool, rootEntries *[]Entry, userOnly ...bool) (History, error) {
+	var entries []Entry
+	if rootEntries != nil {
+		entries = *rootEntries
+	} else {
+		file, err := open("session.jsonl")
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return History{Subagents: map[string][]Entry{}}, nil
+			}
+			return History{}, err
 		}
-		return History{}, err
-	}
-	entries, readErr := ReadFrom(file)
-	closeErr := file.Close()
-	if readErr != nil {
-		return History{}, readErr
-	}
-	if closeErr != nil {
-		return History{}, closeErr
-	}
-	if err := materializeExternalEntriesWithOpener(open, entries, userOnly...); err != nil {
-		return History{}, err
+		var readErr error
+		entries, readErr = ReadFrom(file)
+		closeErr := file.Close()
+		if readErr != nil {
+			return History{}, readErr
+		}
+		if closeErr != nil {
+			return History{}, closeErr
+		}
+		if err := materializeExternalEntriesWithOpener(open, entries, userOnly...); err != nil {
+			return History{}, err
+		}
 	}
 	history := HistoryFromEntries(entries)
 	if !includeSubagents {
@@ -588,7 +603,7 @@ func ReadRootHistory(historyRoot string) (History, error) {
 			return openHistoryNoFollow(historyRoot, relative)
 		},
 		func() ([]string, error) { return nil, os.ErrNotExist },
-		false,
+		false, nil,
 	)
 }
 
@@ -1193,5 +1208,5 @@ func ReadTurnIndexHistoryAt(workspace, sessionID string) (History, error) {
 	if err := validateHistorySessionID(sessionID); err != nil {
 		return History{}, err
 	}
-	return readHistoryAtWithOptions(workspace, sessionID, true, true)
+	return readHistoryAtWithOptions(workspace, sessionID, true, nil, true)
 }

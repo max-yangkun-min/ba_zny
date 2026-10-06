@@ -311,6 +311,37 @@ func TestReadHistoryMaterializesToolResultsAndSubagents(t *testing.T) {
 	}
 }
 
+func TestReadHistoryReusesRootAndMaterializesChild(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "subagents"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "tool-results"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "tool-results", "r.txt"), []byte("child output"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "subagents", "agent-child.jsonl"), []byte(`{"kind":"message","id":"c","message":{"role":"tool","content":"__FILE__:r.txt"}}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	entries := []Entry{{Kind: "message", ID: "root", Message: json.RawMessage(`{"role":"user","content":"root"}`)}}
+	open := func(relative string) (*os.File, error) {
+		if relative == "session.jsonl" {
+			t.Fatal("cached root was read again")
+		}
+		return os.Open(filepath.Join(root, relative))
+	}
+	history, err := readHistoryWithOpenersWithOptions(open, func() ([]string, error) { return []string{"agent-child.jsonl"}, nil }, true, &entries)
+	if err != nil || len(history.Entries) != 1 || history.Entries[0].ID != "root" || len(history.Subagents["child"]) != 1 {
+		t.Fatalf("history=%+v error=%v", history, err)
+	}
+	var message map[string]any
+	if err := json.Unmarshal(history.Subagents["child"][0].Message, &message); err != nil || message["content"] != "child output" {
+		t.Fatalf("message=%v error=%v", message, err)
+	}
+}
+
 func TestReadRootHistoryAtIgnoresUnreadableSubagent(t *testing.T) {
 	workspace := t.TempDir()
 	historyRoot := filepath.Join(workspace, "session-1", ".blade", "history")
