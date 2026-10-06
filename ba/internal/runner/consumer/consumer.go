@@ -61,6 +61,22 @@ func (c Consumer) Consume(ctx context.Context, sid string) error {
 	if _, err := runner.HistoryRoot(c.Workspace, sid); err != nil {
 		return err
 	}
+	var offset, physicalLine int64
+	var fileID string
+	err := c.DB.QueryRowContext(ctx, `SELECT byte_offset,physical_line,file_id FROM session_event_progress WHERE session_id=`+c.bind(1), sid).Scan(&offset, &physicalLine, &fileID)
+	if err == nil {
+		entries, nextOffset, nextLine, nextFileID, readErr := sessions.ReadRootEntriesAfterAt(c.Workspace, sid, offset, uint64(physicalLine), fileID)
+		if readErr != nil {
+			return readErr
+		}
+		if len(entries) == 0 && nextOffset == offset && nextLine == uint64(physicalLine) && nextFileID == fileID {
+			return nil
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	// Changed histories are re-read after locking progress in the original
+	// transaction. A readonly probe never commits business effects or a cursor.
 	tx, err := c.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -73,8 +89,7 @@ func (c Consumer) Consume(ctx context.Context, sid string) error {
 	if c.Postgres {
 		query += " FOR UPDATE"
 	}
-	var current, offset, physicalLine int64
-	var fileID string
+	var current int64
 	if err = tx.QueryRowContext(ctx, query, sid).Scan(&current, &offset, &physicalLine, &fileID); err != nil {
 		return err
 	}

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 )
@@ -102,6 +103,55 @@ func TestPostgresConcurrentConsumeAndFinalization(t *testing.T) {
 	var calls int
 	if err := c.DB.QueryRow(`SELECT calls FROM effects`).Scan(&calls); err != nil || calls != 1 {
 		t.Fatalf("calls=%d err=%v", calls, err)
+	}
+}
+
+func TestPostgresUnchangedConsumeDoesNotWaitForProgressLock(t *testing.T) {
+	c := pgFixture(t)
+	ctx := context.Background()
+	endedRun(t, c, "r1")
+	if err := c.Consume(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := c.ReadProgress(ctx, "s1")
+	tx, err := c.DB.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var seq int64
+	if err = tx.QueryRow(`SELECT log_seq FROM session_event_progress WHERE session_id='s1' FOR UPDATE`).Scan(&seq); err != nil {
+		t.Fatal(err)
+	}
+	probe, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if err = c.Consume(probe, "s1"); err != nil {
+		t.Fatalf("unchanged history waited for a writer: %v", err)
+	}
+	w, err := sessions.OpenWriter(c.Workspace, "s1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendRecord(t, w, "message", nil)
+	if err = w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	blocked, stop := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer stop()
+	if err = c.Consume(blocked, "s1"); err == nil {
+		t.Fatal("changed history bypassed the progress lock")
+	}
+	if got, err := c.ReadProgress(ctx, "s1"); err != nil || got != before {
+		t.Fatalf("failed transaction moved progress: %d %v", got, err)
+	}
+	if err = tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err = c.Consume(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := c.ReadProgress(ctx, "s1"); err != nil || got != before+1 {
+		t.Fatalf("new event not consumed after lock release: %d %v", got, err)
 	}
 }
 
