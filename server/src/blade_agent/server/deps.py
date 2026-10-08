@@ -61,7 +61,6 @@ from .operations_analytics_runner import OperationsAnalyticsRunner
 from blade_agent.host.operations_analytics import OperationsAnalyticsStore
 from .prod_solution_store import ProdSolutionStore
 from .session_access import SessionAccessHostStore
-from .room_subscriptions import RoomSubscriptionRegistry
 from .session_service_routes import (
     SessionServiceRouteStore,
     current_service_url_from_env,
@@ -93,7 +92,7 @@ from .web_access_config import WebAccessSettingsStore
 from .sdk_version import server_version
 
 if TYPE_CHECKING:
-    import socketio
+    from .socketio_bridge import BusinessSocket
     from .search_index_runtime import SearchIndexRuntime
 
 logger = logging.getLogger(__name__)
@@ -104,15 +103,21 @@ class _SessionRequestContext(QueueRequestContext):
         self._manager = manager
 
     async def mark_queued(self, session_id: str, request_id: str) -> None:
-        await asyncio.to_thread(self._manager.mark_channel_context_queued, session_id, request_id)
+        await asyncio.to_thread(
+            self._manager.mark_channel_context_queued, session_id, request_id
+        )
 
     async def exists(self, session_id: str, request_id: str) -> bool:
         return await asyncio.to_thread(
-            lambda: self._manager.read_channel_context(session_id, request_id) is not None
+            lambda: (
+                self._manager.read_channel_context(session_id, request_id) is not None
+            )
         )
 
     async def clear(self, session_id: str, request_id: str) -> None:
-        await asyncio.to_thread(self._manager.write_channel_context, session_id, request_id, None)
+        await asyncio.to_thread(
+            self._manager.write_channel_context, session_id, request_id, None
+        )
 
 
 _DEFAULT_LOOPBACK_API_URL = "http://127.0.0.1:8020"
@@ -258,8 +263,7 @@ def _connected_computers_diff(session_id: str) -> str | None:
 _runtime_env_store: "RuntimeEnvStore | None" = None
 _session_access_host_store: SessionAccessHostStore | None = None
 _session_service_route_store: SessionServiceRouteStore | None = None
-_room_subscription_registry: RoomSubscriptionRegistry | None = None
-_socketio_server: "socketio.AsyncServer | None" = None
+_socketio_server: "BusinessSocket | None" = None
 _runtime_model_config_store: RuntimeModelSettingsStore | None = None
 _runtime_sandbox_limits_store: RuntimeSandboxLimitsStore | None = None
 _web_access_store: WebAccessSettingsStore | None = None
@@ -339,7 +343,10 @@ def _make_env_resolver(user_db: UserDB, runtime_store: RuntimeEnvStore, engine: 
     的请求会清空它）。返回值不含宿主 os.environ。"""
 
     def resolve(
-        session_id: str, skill_id: str | None, *, runtime_env: dict[str, str] | None = None,
+        session_id: str,
+        skill_id: str | None,
+        *,
+        runtime_env: dict[str, str] | None = None,
     ) -> dict[str, str]:
         merged: dict[str, str] = {}
         # 平台桶：所有用户共享，优先级最低，可被任何用户级配置覆盖
@@ -353,7 +360,9 @@ def _make_env_resolver(user_db: UserDB, runtime_store: RuntimeEnvStore, engine: 
         session = engine.get_session(session_id)
         if session is not None:
             merged.update(session.session_env or {})
-        merged.update(runtime_store.get(session_id) if runtime_env is None else runtime_env)
+        merged.update(
+            runtime_store.get(session_id) if runtime_env is None else runtime_env
+        )
         app_bin = merged.pop("BLADE_INTERNAL_APP_BIN", None)
         if app_bin:
             effective_path = merged.get(
@@ -426,17 +435,9 @@ def init_deps(
     *,
     memory_client: Mem0Client | None = None,
 ) -> None:
-    global \
-        _engine, \
-        _user_db, \
-        _user_profile_provider, \
-        _agent_board_store
+    global _engine, _user_db, _user_profile_provider, _agent_board_store
     global _chat_room_store, _chat_room_file_store
-    global \
-        _runtime_env_store, \
-        _session_access_host_store, \
-        _session_service_route_store, \
-        _room_subscription_registry
+    global _runtime_env_store, _session_access_host_store, _session_service_route_store
     global _session_message_queue
     global _prod_solution_store
     global _api_key_store, _api_key_last_used_buffer, _sdk_authorization_store
@@ -545,7 +546,6 @@ def init_deps(
     runtime_env_store = RuntimeEnvStore()
     session_access_host_store = SessionAccessHostStore()
     session_service_route_store = SessionServiceRouteStore(workspace / ".sessions.db")
-    room_subscription_registry = RoomSubscriptionRegistry(workspace / ".sessions.db")
     session_message_queue = SessionMessageQueueService(
         SessionMessageQueueStore(workspace / ".sessions.db"),
         request_context=_SessionRequestContext(engine.session_manager),
@@ -561,26 +561,41 @@ def init_deps(
     redis_url = os.environ.get("BLADE_RUNNER_REDIS_URL")
     # Keep redis-py's 100-connection budget, but let bursts reuse a returned
     # connection instead of failing delivery/stop with MaxConnectionsError.
-    _runner_redis = redis.Redis.from_pool(redis.BlockingConnectionPool.from_url(
-        redis_url, max_connections=100, timeout=5, decode_responses=True,
-    )) if redis_url else None
-    _runner_adapter = RunnerAdapter(engine, _runner_redis, _runner_internal_client,
-                                    get_db_engine(workspace / ".sessions.db"))
+    _runner_redis = (
+        redis.Redis.from_pool(
+            redis.BlockingConnectionPool.from_url(
+                redis_url,
+                max_connections=100,
+                timeout=5,
+                decode_responses=True,
+            )
+        )
+        if redis_url
+        else None
+    )
+    _runner_adapter = RunnerAdapter(
+        engine,
+        _runner_redis,
+        _runner_internal_client,
+        get_db_engine(workspace / ".sessions.db"),
+    )
     engine.set_runner(_runner_adapter)
     engine.session_manager.set_history_writer(
         lambda sid, operation, payload: _runner_internal_client.request_sync(
-            "history/" + operation, {"session_id": sid, **payload}, timeout=None,
+            "history/" + operation,
+            {"session_id": sid, **payload},
+            timeout=None,
         )
     )
     engine._runner_daemon_token_resolver = lambda container_id: derive_daemon_token(
-        service_auth._load_or_create_key(), container_id,
+        service_auth._load_or_create_key(),
+        container_id,
     )
     _user_db = user_db
     _user_profile_provider = user_profile_provider
     _runtime_env_store = runtime_env_store
     _session_access_host_store = session_access_host_store
     _session_service_route_store = session_service_route_store
-    _room_subscription_registry = room_subscription_registry
     _session_message_queue = session_message_queue
     _agent_board_store = agent_board_store
     _chat_room_store = ChatRoomStore(workspace / ".sessions.db")
@@ -656,7 +671,9 @@ def init_deps(
     # 管理员配过的沙盒资源上限要在启动时就装回引擎，否则重启一次就退回默认值。
     engine.apply_sandbox_limits(_runtime_sandbox_limits_store.load_limits())
     engine.set_sandbox_io_limits_reader(_runtime_sandbox_limits_store.load_io_limits)
-    engine._session_capacity_reader = lambda: get_runtime_sandbox_limits_store().load_limits().max_active_sessions_per_user
+    engine._session_capacity_reader = lambda: (
+        get_runtime_sandbox_limits_store().load_limits().max_active_sessions_per_user
+    )
     _web_access_store = WebAccessSettingsStore(user_db)
     # 同理：没配过就不注册联网检索工具，配过的要在启动时装回去。
     engine.apply_web_access_config(_web_access_store.load())
@@ -1009,10 +1026,6 @@ def get_session_service_route_store() -> SessionServiceRouteStore | None:
     return _session_service_route_store
 
 
-def get_room_subscription_registry() -> RoomSubscriptionRegistry | None:
-    return _room_subscription_registry
-
-
 def get_session_message_queue() -> "SessionMessageQueueService":
     assert _session_message_queue is not None, (
         "SessionMessageQueueService not initialized"
@@ -1020,12 +1033,12 @@ def get_session_message_queue() -> "SessionMessageQueueService":
     return _session_message_queue
 
 
-def set_socketio_server(sio: "socketio.AsyncServer") -> None:
+def set_socketio_server(sio: "BusinessSocket") -> None:
     global _socketio_server
     _socketio_server = sio
 
 
-def get_socketio_server() -> "socketio.AsyncServer":
+def get_socketio_server() -> "BusinessSocket":
     assert _socketio_server is not None, "Socket.IO server not initialized"
     return _socketio_server
 

@@ -463,7 +463,7 @@ jobs:
             BASE_IMAGE=ghcr.io/blade-hq/blade-agent-base:1
             PYTHON_IMAGE=python:3.12-slim
             DOCKER_CLI_IMAGE=docker:27-cli
-            GOLANG_IMAGE=golang:1.24-alpine
+            GOLANG_IMAGE=golang:1.26-alpine
             SOURCE_DATE_EPOCH=1704067200
 
       # 老分支的源码可能没有 runner Dockerfile；跳过 runner 镜像而不是让构建失败。
@@ -490,7 +490,7 @@ jobs:
             org.opencontainers.image.revision=${{ steps.source.outputs.sha }}
           provenance: false
           build-args: |
-            GOLANG_IMAGE=golang:1.24-alpine
+            GOLANG_IMAGE=golang:1.26-alpine
 
   publish-manifest:
     needs:

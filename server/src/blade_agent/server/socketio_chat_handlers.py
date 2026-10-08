@@ -8,7 +8,7 @@ import time
 import weakref
 from typing import Any
 
-import socketio
+from .socketio_bridge import BusinessSocket
 from pydantic import ValidationError
 
 from blade_agent.core.events import Event
@@ -111,7 +111,7 @@ def _escape_app_context_for_prompt(serialized: str) -> str:
 
 
 async def _broadcast_session_intent_updated(
-    sio: socketio.AsyncServer,
+    sio: BusinessSocket,
     engine: Any,
     session_id: str,
     new_intent: str,
@@ -140,7 +140,7 @@ async def _broadcast_session_intent_updated(
 
 
 async def _finalize_post_chat_followup(
-    sio: socketio.AsyncServer,
+    sio: BusinessSocket,
     engine: Any,
     session_id: str,
     pending: dict[str, Any] | None,
@@ -159,7 +159,7 @@ async def _finalize_post_chat_followup(
 
 
 async def _finalize_early_session_title(
-    sio: socketio.AsyncServer,
+    sio: BusinessSocket,
     engine: Any,
     session_id: str,
     message: Any,
@@ -241,7 +241,7 @@ async def _handoff_to_queue(session_id: str, run_id: str, status: str | None) ->
 
 
 async def _reply(
-    sio: socketio.AsyncServer,
+    sio: BusinessSocket,
     event: str,
     data: Any = None,
     *,
@@ -287,7 +287,7 @@ def _build_native_answer_entry(
 
 async def _run_native_chat(
     *,
-    sio: socketio.AsyncServer,
+    sio: BusinessSocket,
     engine: Any,
     bridge: SocketBridge,
     session_id: str,
@@ -484,7 +484,7 @@ def _queued_message_text(
     return message
 
 
-def register_chat_send_handler(sio: socketio.AsyncServer):
+def register_chat_send_handler(sio: BusinessSocket):
     """Register the ``chat:send`` Socket.IO event handler.
 
     Returns the handler function so callers (e.g. the ``chat:append``

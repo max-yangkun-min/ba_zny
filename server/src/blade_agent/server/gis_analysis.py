@@ -8,7 +8,7 @@ import logging
 import re
 from typing import Any
 
-import socketio
+from .socketio_bridge import BusinessSocket
 
 from blade_agent.host.sessions import LegacySessionLayoutError
 from blade_agent.server.deps import (
@@ -94,7 +94,7 @@ def validate_gis_analysis_request_payload(data: Any) -> tuple[dict[str, Any] | N
 
 
 async def run_gis_analysis_chat_background(
-    sio: socketio.AsyncServer,
+    sio: BusinessSocket,
     sid: str,
     session_id: str,
     user_message: str,

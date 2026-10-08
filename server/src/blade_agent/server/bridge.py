@@ -11,7 +11,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
-import socketio
+from .socketio_bridge import BusinessSocket
 
 from blade_agent.core.events import Event, EventHandler
 from blade_agent.host.sessions import is_daemon_backed
@@ -215,7 +215,7 @@ def user_room(user_id: str) -> str:
 
 
 async def broadcast_session_created(
-    sio: socketio.AsyncServer,
+    sio: BusinessSocket,
     user_id: str,
     session_id: str,
 ) -> None:
@@ -300,7 +300,7 @@ async def broadcast_user_session_created(user_id: str, session_id: str) -> None:
 
 
 def create_socket_bridge(
-    sio: socketio.AsyncServer,
+    sio: BusinessSocket,
     engine: Any,
     session_id: str,
 ) -> "SocketBridge":
@@ -357,7 +357,7 @@ class SocketBridge(EventHandler):
 
     def __init__(
         self,
-        sio: socketio.AsyncServer,
+        sio: BusinessSocket,
         session_id: str,
         *,
         is_session_shared: Callable[[str], bool] | None = None,
@@ -1193,7 +1193,7 @@ class SocketBridge(EventHandler):
                 # should still be allowed to join the live room.
                 pass
         async with self._raw_emit_lock:
-            if not self.sio.manager.is_connected(sid, "/"):
+            if not await self.sio.is_connected(sid, "/"):
                 return False
             if self._raw_event_flush_handle is not None:
                 self._raw_event_flush_handle.cancel()
@@ -1219,7 +1219,7 @@ class SocketBridge(EventHandler):
             # replay must not monopolize the worker's event loop.
             frames = await asyncio.to_thread(self._raw_event_frames, replay_events)
             for event_payload, _ in frames:
-                if not self.sio.manager.is_connected(sid, "/"):
+                if not await self.sio.is_connected(sid, "/"):
                     return False
                 origins = [
                     origin
@@ -1242,7 +1242,7 @@ class SocketBridge(EventHandler):
                     )
                 else:
                     await self.sio.emit("turn:events", replay_payload, to=sid)
-            if not self.sio.manager.is_connected(sid, "/"):
+            if not await self.sio.is_connected(sid, "/"):
                 return False
             await self.sio.enter_room(sid, room)
             if stream_tokens:

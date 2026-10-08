@@ -25,6 +25,9 @@ class _FakeSocketServer:
         self.emitted: list[tuple[str, dict[str, object], str | None]] = []
         self.manager = SimpleNamespace(is_connected=lambda *_args: True)
 
+    async def is_connected(self, sid, namespace=None):
+        return self.manager.is_connected(sid, namespace or "/")
+
     async def emit(
         self,
         event: str,

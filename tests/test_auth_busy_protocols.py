@@ -1,13 +1,10 @@
-"""Typed refresh overload survives HTTP, accepted WebSocket and Socket.IO boundaries."""
-
-from types import SimpleNamespace
+"""Typed refresh overload survives HTTP and accepted WebSocket boundaries."""
 
 import pytest
-import socketio
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from blade_agent.server import api_key_middleware, deps, socketio_handlers
+from blade_agent.server import api_key_middleware, deps
 from blade_agent.server.app import create_app
 from blade_agent.server.auth_setup import AuthRefreshBusy
 from blade_auth_client import CasdoorClaims
@@ -86,39 +83,3 @@ def test_accepted_browser_websocket_uses_temporary_close_without_http_response(
                 ws.receive_json()
     assert error.value.code == (1013 if busy else 1008)
     assert ("busy" if busy else "invalid api key") in error.value.reason
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "token", ["sk-blade-v3-fixture", "jwt-fixture"], ids=["pat", "jwt"]
-)
-async def test_socketio_reports_typed_temporary_auth_error(monkeypatch, token):
-    sio = socketio.AsyncServer(async_mode="asgi")
-    socketio_handlers.register_handlers(sio)
-    monkeypatch.setattr(
-        socketio_handlers,
-        "get_auth",
-        lambda: SimpleNamespace(
-            config=SimpleNamespace(cookie=SimpleNamespace(name="fixture-cookie")),
-        ),
-    )
-
-    async def verify(token):
-        raise AuthRefreshBusy()
-
-    monkeypatch.setattr(socketio_handlers, "verify_and_provision", verify)
-    with pytest.raises(socketio.exceptions.ConnectionRefusedError) as error:
-        await sio.handlers["/"]["connect"]("fixture-sid", {}, {"token": token})
-    assert error.value.error_args["data"] == {
-        "code": "auth_busy",
-        "status": 429,
-        "retry_after": 1,
-    }
-
-    async def invalid(token):
-        raise InvalidTokenError("invalid fixture token")
-
-    monkeypatch.setattr(socketio_handlers, "verify_and_provision", invalid)
-    assert (
-        await sio.handlers["/"]["connect"]("fixture-sid", {}, {"token": token}) is False
-    )

@@ -15,7 +15,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, TypedDict
 
-import socketio
+from .socketio_bridge import BusinessSocket
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -40,7 +40,9 @@ from blade_agent.host.sandbox import run_sandbox_preflight
 from blade_agent.host.sandbox._docker_reaper import has_persistent_user_container
 from blade_agent.host.sandbox.port_lifecycle_lock import user_port_lifecycle_lock
 from blade_agent.host._async_io import run_async_cancellation_safe
-from blade_agent.host.tool_host._document_reader_config import describe_document_reader_config
+from blade_agent.host.tool_host._document_reader_config import (
+    describe_document_reader_config,
+)
 from blade_agent.services.license_client import close_license_client
 
 from .admin_dashboard import rollup as admin_trends_rollup
@@ -154,12 +156,10 @@ from .observability import run_event_loop_lag_monitor, start_pyroscope_from_env
 from .daemon_registry import DaemonDisconnected, DaemonVersionError
 from .socketio_daemon import daemon_websocket_handler
 from .socketio_handlers import register_handlers
-from .chat_room_socket import chat_room_socket_room
 from .platform_config_fanout import (
     PlatformConfigReloadPayload,
     apply_reload as apply_platform_config_reload,
 )
-from .room_fanout import FORWARDED_ROOM_EVENTS, RoomFanoutPayload
 from .session_route_proxy import SessionRouteProxy
 from .session_service_routes import current_service_url_from_env
 
@@ -179,7 +179,7 @@ class _CorsOptions(TypedDict):
 # instead of a 404, which reads as "the preview works" while nothing is
 # proxied. The list stays narrower than the Go router's because nginx has an
 # explicit prefix location for every other dynamic path.
-_SPA_EXCLUDED_PREFIXES = {"api", "frontend_config", "static", "proxy"}
+_SPA_EXCLUDED_PREFIXES = {"api", "frontend_config", "static", "proxy", "socket.io"}
 _FRONTEND_HTML_CACHE_CONTROL = "no-store"
 _FRONTEND_ASSET_CACHE_CONTROL = "public, max-age=31536000, immutable"
 # 非 hash 命名的前端静态文件（fonts/、images/、tailwindcss.js 等）：短缓存 + ETag 复验
@@ -209,7 +209,9 @@ def _resolve_repo_root() -> Path:
     return Path(__file__).resolve().parents[4]
 
 
-def _resolve_repo_relative_path(configured: str | None, *, default_relative: str) -> Path:
+def _resolve_repo_relative_path(
+    configured: str | None, *, default_relative: str
+) -> Path:
     # Python startup owns these paths. WORKSPACE_PATH follows Go config.Load's
     # unset/empty and repository-relative rules; Path.resolve also follows
     # symlinks, while Go's filepath.Abs/Clean keeps their spelling.
@@ -347,9 +349,13 @@ async def _run_startup_sandbox_cleanup() -> None:
     engine = get_engine()
     try:
         removed = await engine.cleanup_legacy_sandbox_containers()
-        logger.info("startup background legacy sandbox cleanup finished: removed=%d", removed)
+        logger.info(
+            "startup background legacy sandbox cleanup finished: removed=%d", removed
+        )
     except Exception:
-        logger.debug("legacy sandbox cleanup in background failed (non-fatal)", exc_info=True)
+        logger.debug(
+            "legacy sandbox cleanup in background failed (non-fatal)", exc_info=True
+        )
     try:
         await engine.reap_sandbox_orphans(
             release_port_block=get_sandbox_port_pool().release_user_block
@@ -371,7 +377,9 @@ async def _run_startup_archive_tmp_cleanup() -> None:
         )
         logger.info("startup background archive tmp cleanup finished")
     except Exception:
-        logger.debug("archive tmp cleanup in background failed (non-fatal)", exc_info=True)
+        logger.debug(
+            "archive tmp cleanup in background failed (non-fatal)", exc_info=True
+        )
 
 
 #: 中转文件的清扫间隔。闲置判定本身是 30 分钟，扫得比它勤一点就够。
@@ -417,10 +425,14 @@ async def _run_startup_workflow_snapshot_reap() -> None:
             try:
                 await engine.resources.reap_orphan_snapshots(info.session_id)
             except Exception:  # noqa: BLE001 — 单会话失败不拦其余
-                logger.debug("workflow snapshot reap failed: %s", info.session_id, exc_info=True)
+                logger.debug(
+                    "workflow snapshot reap failed: %s", info.session_id, exc_info=True
+                )
         logger.info("startup background workflow snapshot reap finished")
     except Exception:
-        logger.debug("workflow snapshot reap in background failed (non-fatal)", exc_info=True)
+        logger.debug(
+            "workflow snapshot reap in background failed (non-fatal)", exc_info=True
+        )
 
 
 async def _run_startup_agent_board_recovery() -> None:
@@ -459,9 +471,12 @@ async def _run_startup_operations_analytics_session_cleanup() -> None:
 
         def cleanup_ready(session_id: str) -> bool:
             with engine.runner.db.connect() as conn:
-                rows = conn.execute(sa.text(
-                    "SELECT run_id,state FROM session_run_waiters WHERE session_id=:sid"
-                ), {"sid": session_id}).all()
+                rows = conn.execute(
+                    sa.text(
+                        "SELECT run_id,state FROM session_run_waiters WHERE session_id=:sid"
+                    ),
+                    {"sid": session_id},
+                ).all()
             # Settled already proves either a durable terminal or definitive
             # no-delivery. The latter correctly has no run terminal to reread.
             # The Go deletion writer still excludes any active execution.
@@ -495,7 +510,9 @@ async def _run_startup_operations_analytics_session_cleanup() -> None:
         )
 
 
-async def _run_analytics_cleanup(interval_seconds: float = SESSION_ASSET_CLEANUP_INTERVAL_SECONDS) -> None:
+async def _run_analytics_cleanup(
+    interval_seconds: float = SESSION_ASSET_CLEANUP_INTERVAL_SECONDS,
+) -> None:
     import asyncio
 
     while True:
@@ -505,7 +522,9 @@ async def _run_analytics_cleanup(interval_seconds: float = SESSION_ASSET_CLEANUP
             if removed:
                 logger.info("cleaned up %d expired analytics events", removed)
         except Exception:
-            logger.debug("analytics retention cleanup failed (non-fatal)", exc_info=True)
+            logger.debug(
+                "analytics retention cleanup failed (non-fatal)", exc_info=True
+            )
 
 
 async def _run_asset_cleanup(
@@ -533,7 +552,9 @@ async def _run_published_app_reconciler(interval_seconds: float) -> None:
         try:
             await get_publish_service().reconcile()
         except Exception:
-            logger.debug("periodic published app reconcile failed (non-fatal)", exc_info=True)
+            logger.debug(
+                "periodic published app reconcile failed (non-fatal)", exc_info=True
+            )
 
 
 async def _run_app_dev_port_reconciler(interval_seconds: float) -> None:
@@ -549,7 +570,9 @@ async def _run_app_dev_port_reconciler(interval_seconds: float) -> None:
 
             await reconcile_app_dev_port_leases()
         except Exception:
-            logger.debug("periodic app-dev port reconcile failed (non-fatal)", exc_info=True)
+            logger.debug(
+                "periodic app-dev port reconcile failed (non-fatal)", exc_info=True
+            )
         await asyncio.sleep(interval_seconds)
 
 
@@ -696,12 +719,7 @@ def create_app(
     mark_startup_stage("auth_setup")
 
     # Socket.IO server
-    sio = socketio.AsyncServer(
-        async_mode="asgi",
-        cors_allowed_origins="*",
-        ping_interval=60,
-        ping_timeout=180,
-    )
+    sio = BusinessSocket()
     set_socketio_server(sio)
     register_handlers(sio)
     from .deps import get_session_runtime_index
@@ -725,7 +743,9 @@ def create_app(
 
         # 账号对账仍需把工作流/Hook 投影同步到 daemon；插件选择属于 sandbox-only
         # 运行时，不能把插件资源变更发布到 daemon。
-        async def _resource_changed_daemon_sync(sid: str, kind: str, name: str, action: str) -> None:
+        async def _resource_changed_daemon_sync(
+            sid: str, kind: str, name: str, action: str
+        ) -> None:
             del name, action
             if kind == "plugins":
                 return
@@ -739,6 +759,7 @@ def create_app(
 
     @asynccontextmanager
     async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+        await sio.start()
         lifespan_start = time.perf_counter()
         lifespan_last_stage = lifespan_start
 
@@ -747,11 +768,15 @@ def create_app(
             now = time.perf_counter()
             elapsed_ms = (now - lifespan_last_stage) * 1000.0
             lifespan_last_stage = now
-            logger.info("startup lifespan stage %s finished in %.1f ms", stage, elapsed_ms)
+            logger.info(
+                "startup lifespan stage %s finished in %.1f ms", stage, elapsed_ms
+            )
 
         engine = get_engine()
         if os.environ.get("GITHUB_ACTIONS") == "true":
-            logger.warning("skip sandbox preflight in GitHub Actions type-generation job")
+            logger.warning(
+                "skip sandbox preflight in GitHub Actions type-generation job"
+            )
         else:
             sandbox_result = await asyncio.to_thread(
                 run_sandbox_preflight,
@@ -774,7 +799,10 @@ def create_app(
             logger.warning(
                 "Token counting may fail until tokenizer.json is downloaded successfully."
             )
-            logger.warning("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!", exc_info=True)
+            logger.warning(
+                "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!",
+                exc_info=True,
+            )
         mark_lifespan_stage("tokenizer_warmup")
 
         try:
@@ -782,9 +810,13 @@ def create_app(
             for user_id in user_ids:
                 prod_agents._sync_builtin_prod_agents_for_user(user_id)
             if user_ids:
-                logger.info("builtin prod agents sync finished for %d user(s)", len(user_ids))
+                logger.info(
+                    "builtin prod agents sync finished for %d user(s)", len(user_ids)
+                )
         except Exception:
-            logger.warning("builtin prod agents sync at startup failed (non-fatal)", exc_info=True)
+            logger.warning(
+                "builtin prod agents sync at startup failed (non-fatal)", exc_info=True
+            )
         mark_lifespan_stage("builtin_prod_agents_sync")
 
         api_key_store = get_api_key_store()
@@ -802,6 +834,7 @@ def create_app(
         mark_lifespan_stage("pat_ensure")
         from .deps import get_runner_adapter, get_runner_redis
         from .runner_lifecycle import RunnerLifecycle
+
         # Redis is mandatory for the atomic switch. No Python fallback exists.
         get_runner_redis()
         runner_lifecycle = RunnerLifecycle(get_runner_adapter())
@@ -814,9 +847,13 @@ def create_app(
                 service_url=current_service_url_from_env(),
             )
             if restored:
-                logger.info("startup session queue recovery finished: sessions=%d", restored)
+                logger.info(
+                    "startup session queue recovery finished: sessions=%d", restored
+                )
         except Exception:
-            logger.warning("startup session queue recovery failed (non-fatal)", exc_info=True)
+            logger.warning(
+                "startup session queue recovery failed (non-fatal)", exc_info=True
+            )
         mark_lifespan_stage("session_queue_recovery")
         # 运营中心趋势预聚合：启动时回填一次（有时间上限），随后交给后台循环。
         # 多 worker 下只有 daemon worker 汇总，其余 worker 各算一遍没有意义。
@@ -867,7 +904,9 @@ def create_app(
         app_dev_port_reconcile_task = asyncio.create_task(
             _run_app_dev_port_reconciler(APP_DEV_PORT_RECONCILE_INTERVAL_SECONDS)
         )
-        startup_sandbox_cleanup_task = asyncio.create_task(_run_startup_sandbox_cleanup())
+        startup_sandbox_cleanup_task = asyncio.create_task(
+            _run_startup_sandbox_cleanup()
+        )
         startup_archive_tmp_cleanup_task = asyncio.create_task(
             _run_startup_archive_tmp_cleanup()
         )
@@ -924,6 +963,7 @@ def create_app(
         try:
             yield
         finally:
+            await sio.close()
             # Stop producers before draining owners, while runner maintenance
             # and transports can still stop runs and publish terminal records.
             scheduler.stop()
@@ -965,6 +1005,7 @@ def create_app(
                 await _cancel_and_await(trends_rollup_task)
             await _cancel_and_await(flush_task)
             from .socketio_handlers import close_runner_log_subscriptions
+
             await close_runner_log_subscriptions()
             await get_runner_adapter().client.close()
             await get_runner_redis().aclose()
@@ -998,7 +1039,10 @@ def create_app(
                 logger.debug("db engine dispose failed", exc_info=True)
 
     # FastAPI app — disable default /docs (CDN); use routes/swagger + local /static
-    app = FastAPI(title="Agent Server", docs_url=None, redoc_url=None, lifespan=_lifespan)
+    app = FastAPI(
+        title="Agent Server", docs_url=None, redoc_url=None, lifespan=_lifespan
+    )
+    app.include_router(sio.router())
     app.state.session_route_proxy = SessionRouteProxy(get_session_service_route_store())
 
     @app.middleware("http")
@@ -1029,7 +1073,9 @@ def create_app(
     from blade_agent.host.sessions.runtime_index import RuntimeLifecycleError
 
     @app.exception_handler(RuntimeLifecycleError)
-    async def handle_runtime_unavailable(request: Request, exc: RuntimeLifecycleError) -> JSONResponse:
+    async def handle_runtime_unavailable(
+        request: Request, exc: RuntimeLifecycleError
+    ) -> JSONResponse:
         del request
         return JSONResponse(status_code=503, content={"detail": str(exc)})
 
@@ -1059,12 +1105,18 @@ def create_app(
         "allow_credentials": True,
         "allow_methods": ["*"],
         "allow_headers": ["*"],
-        "expose_headers": ["Retry-After", "X-Blade-Appmirrord-Recovery", "X-Request-ID"],
+        "expose_headers": [
+            "Retry-After",
+            "X-Blade-Appmirrord-Recovery",
+            "X-Request-ID",
+        ],
     }
     app.add_middleware(CORSMiddleware, **cors_options)
     http_budgets = HTTPBudgets()
     admission_rejection = CORSMiddleware(overload_response(), **cors_options)
-    app.add_middleware(HTTPAdmission, budgets=http_budgets, rejection_app=admission_rejection)
+    app.add_middleware(
+        HTTPAdmission, budgets=http_budgets, rejection_app=admission_rejection
+    )
 
     # API Key → /me override: blade-auth-client 的 /me 只认 JWT/cookie，
     # 不读 api_key_middleware 注入的 request.state.api_key_user。
@@ -1072,6 +1124,7 @@ def create_app(
     @app.get("/api/auth/me")
     async def api_key_me_override(request: Request):
         from .auth import AuthenticatedUser, User as UserModel, resolve_admin
+
         api_key_user: UserModel | None = getattr(request.state, "api_key_user", None)
         if api_key_user is not None:
             # 和其他管理员入口共用同一个 resolver：env 白名单、v3 PAT 带出的 BO
@@ -1098,9 +1151,11 @@ def create_app(
             }
         # 非 API Key 请求 → 放行给后面的 SDK /me
         from .auth_setup import authenticate_request
+
         try:
             auth_user = await authenticate_request(request, allow_query_token=True)
             from .auth import resolve_admin
+
             claims_map = auth_user.claims if isinstance(auth_user.claims, dict) else {}
             is_admin = resolve_admin(get_user_db(), auth_user)
             await ensure_user_pat_async(
@@ -1127,10 +1182,14 @@ def create_app(
             # license 门等显式 HTTPException（如 403 证书无效）须原样透传，
             # 否则被下面的兜底吞成 401，前端只见"未登录"而看不到证书提示。
             return JSONResponse(
-                status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers,
+                status_code=exc.status_code,
+                content={"detail": exc.detail},
+                headers=exc.headers,
             )
         except Exception:
-            return JSONResponse(status_code=500, content={"detail": "Internal Server Error"})
+            return JSONResponse(
+                status_code=500, content={"detail": "Internal Server Error"}
+            )
 
     # REST routes
     app.include_router(config.router)
@@ -1141,8 +1200,10 @@ def create_app(
     app.include_router(internal_runner.router)
     app.include_router(internal_examples.router)
     from .runner_maintenance import router as runner_maintenance_router
+
     app.include_router(runner_maintenance_router)
     from .runner_finalization import create_finalization_router
+
     app.include_router(create_finalization_router())
     app.include_router(auth.router, prefix="/api/auth")
     app.include_router(extension_auth.router)
@@ -1247,14 +1308,20 @@ def create_app(
         daemon_id = str(payload.get("daemon_id") or "")
         method = str(payload.get("method") or "")
         if not daemon_id or not method:
-            return JSONResponse(status_code=400, content={"detail": "daemon_id and method are required"})
+            return JSONResponse(
+                status_code=400, content={"detail": "daemon_id and method are required"}
+            )
         params = payload.get("params")
         try:
             timeout = float(payload.get("timeout", 120))
         except (TypeError, ValueError):
-            return JSONResponse(status_code=400, content={"detail": "timeout must be a number"})
+            return JSONResponse(
+                status_code=400, content={"detail": "timeout must be a number"}
+            )
         try:
-            result = await registry.send_request(daemon_id, method, params, timeout=timeout)
+            result = await registry.send_request(
+                daemon_id, method, params, timeout=timeout
+            )
         except DaemonVersionError as exc:
             return JSONResponse(status_code=410, content={"detail": str(exc)})
         except DaemonDisconnected as exc:
@@ -1277,39 +1344,13 @@ def create_app(
         ids = [item for item in daemon_ids.split(",") if item]
         return JSONResponse({"online": {i: registry.is_online(i) for i in ids}})
 
-    @app.post("/internal/rooms/fanout", include_in_schema=False)
-    async def internal_room_fanout(payload: RoomFanoutPayload) -> JSONResponse:
-        """接收其他 worker 转来的房间事件，在本进程内广播。
-
-        与 ``/internal/daemon/rpc`` 同类：nginx 对 ``/internal/`` 直接 404
-        （见 docker/runtime/nginx.conf.template），所以容器外到不了这里。
-
-        但“只可能来自内部”不足以放任：同容器内还有沙盒等其它进程，所以
-        **事件名走白名单**。这个 handler 会把事件名原样 emit 给该房间的所有连接，
-        不限制就变成一个“能向任意客户端报任意事件”的反射面。
-
-        收到后仍然只做**本进程**的 emit，不再转给其他 worker——登记表里已经
-        包含所有 worker，源头那一跳已经覆盖了它们，再转一次会放大成 N²。
-        """
-        if payload.event not in FORWARDED_ROOM_EVENTS:
-            return JSONResponse(
-                status_code=400,
-                content={"detail": f"event not forwarded: {payload.event}"},
-            )
-        await sio.emit(
-            payload.event,
-            payload.payload,
-            room=chat_room_socket_room(payload.room_id),
-        )
-        return JSONResponse({"ok": True})
-
     @app.post("/internal/platform-config/reload", include_in_schema=False)
     async def internal_platform_config_reload(
         payload: PlatformConfigReloadPayload,
     ) -> JSONResponse:
         """其他 worker 告知某类平台级配置已变更，本进程回库里重新加载。
 
-        与 ``/internal/rooms/fanout`` 同类：nginx 对 ``/internal/`` 直接 404，
+        nginx 对 ``/internal/`` 直接 404，
         容器外到不了这里。但同容器里还有沙盒等别的进程，所以**类别走白名单**——
         handler 会照着它去调 Engine 的 apply_*，不限制就成了一个能让任意进程
         触发任意配置重放的入口。白名单是 payload 的字段类型，非法类别进不到这里。
@@ -1367,21 +1408,5 @@ def create_app(
             include_in_schema=False,
         )
 
-    # Mount Socket.IO as ASGI sub-app
-    asgi_app = socketio.ASGIApp(sio, other_asgi_app=app)
-
-    # Store sio on the FastAPI app for access if needed
     app.state.sio = sio
-
-    # 套在 Socket.IO 外面而不是 FastAPI 的 add_middleware:/socket.io/ 由 socketio.ASGIApp
-    # 直接分发、不经过 FastAPI 中间件,而它的 connect 同样接受 cookie 登录态。
-    # 应用子域页面发往平台主站的跨源请求(HTTP / WebSocket / Socket.IO)在这里剥掉 cookie,
-    # 只剩 bearer 一条路(见 app_domain_guard 模块说明)。
-    # BackendMarker 在最外层:HTTP 准入拒绝和 Socket.IO 轮询同样要带上后端标识。
-    #
-    # HTTPMetrics 也放在这一层,而不是 FastAPI 的 add_middleware:Socket.IO 的 HTTP
-    # 轮询由上面的 asgi_app 直接分发、根本不进 FastAPI 中间件链,注册在里层会把最繁忙的
-    # 一类长轮询流量整类漏掉,而接口本身不报错、只是数字偏小。放在最外层每种请求恰好记一次。
-    return BackendMarker(HTTPAccessLog(HTTPMetrics(AppDomainOriginGuard(HTTPAdmission(
-        asgi_app, budgets=http_budgets, rejection_app=admission_rejection, socketio_only=True,
-    )))))  # type: ignore[return-value]
+    return BackendMarker(HTTPAccessLog(HTTPMetrics(AppDomainOriginGuard(app))))  # type: ignore[return-value]

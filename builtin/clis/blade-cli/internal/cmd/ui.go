@@ -161,14 +161,14 @@ func readUIHTML(safePath string) (string, error) {
 	maxBytes := int64(maxUIHTMLBytes)
 	limitLabel := "200KB"
 	if info.Size() > maxBytes {
-		return "", client.NewInputError(fmt.Sprintf("--html 文件不能超过 %s", limitLabel))
+		return "", client.NewInputError("--html 文件不能超过 %s", limitLabel)
 	}
 	content, err := os.ReadFile(safePath)
 	if err != nil {
 		return "", fmt.Errorf("读取 HTML 文件失败: %w", err)
 	}
 	if int64(len(content)) > maxBytes {
-		return "", client.NewInputError(fmt.Sprintf("--html 文件不能超过 %s", limitLabel))
+		return "", client.NewInputError("--html 文件不能超过 %s", limitLabel)
 	}
 	return string(content), nil
 }

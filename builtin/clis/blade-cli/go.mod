@@ -1,6 +1,6 @@
 module github.com/so2liu/blade-agent/cli
 
-go 1.23.0
+go 1.24.0
 
 require (
 	github.com/blade-hq/blade-agent/daemonrpc v0.0.0

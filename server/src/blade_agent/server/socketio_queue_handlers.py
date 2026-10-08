@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-import socketio
+from .socketio_bridge import BusinessSocket
 
 from blade_agent.host.runner_port import RunTicket
 
@@ -46,7 +46,7 @@ def _error_ack(message: str) -> dict[str, Any]:
 
 
 def register_queue_handlers(
-    sio: socketio.AsyncServer, *, validate_socket_payload: Any
+    sio: BusinessSocket, *, validate_socket_payload: Any
 ) -> None:
     """注册 ``chat:queue:*`` 命令，并把服务接回 socket 层。"""
     # 通过模块对象调用（而不是 from ... import 名字），测试才能在

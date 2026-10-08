@@ -132,12 +132,12 @@ export BLADE_AGENT_HTTP_WORKER_UPSTREAMS="${http_worker_upstreams%$'\n'}"
 # 就恒定落主 worker，会话归属跟着恒定集中（#2756）。
 if ((python_workers == 1)); then
     export BLADE_AGENT_API_UPSTREAM="http://blade_agent_uvicorn"
-    export BLADE_AGENT_SOCKET_UPSTREAM="http://blade_agent_uvicorn"
+    export BLADE_AGENT_SOCKET_UPSTREAM="http://127.0.0.1:18021"
     export BLADE_AGENT_DAEMON_UPSTREAM="http://blade_agent_uvicorn"
     export BLADE_AGENT_PYTHON_UPSTREAM="http://blade_agent_uvicorn"
 else
     export BLADE_AGENT_API_UPSTREAM="http://blade_agent_http_workers"
-    export BLADE_AGENT_SOCKET_UPSTREAM="http://blade_agent_http_workers"
+    export BLADE_AGENT_SOCKET_UPSTREAM="http://127.0.0.1:18021"
     export BLADE_AGENT_DAEMON_UPSTREAM="http://blade_agent_daemon_worker"
     export BLADE_AGENT_PYTHON_UPSTREAM="http://blade_agent_http_workers"
 fi

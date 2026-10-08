@@ -248,6 +248,17 @@ ${BLADE_AGENT_HTTP_WORKER_UPSTREAMS}
         }
         location /api/ { proxy_pass ${BLADE_AGENT_API_UPSTREAM}; include /etc/nginx/blade-agent-proxy.conf; }
         location ^~ /frontend_config/ { proxy_pass http://blade_agent_uvicorn; include /etc/nginx/blade-agent-proxy.conf; }
+        location = /socket.io {
+            proxy_pass ${BLADE_AGENT_SOCKET_UPSTREAM};
+            proxy_http_version 1.1;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $connection_upgrade;
+            proxy_set_header Host $host;
+            proxy_set_header X-Forwarded-Host $http_host;
+            proxy_set_header X-Forwarded-Proto $blade_agent_forwarded_proto;
+            proxy_read_timeout 300s;
+            proxy_send_timeout 300s;
+        }
         location ^~ /socket.io/ {
             proxy_pass ${BLADE_AGENT_SOCKET_UPSTREAM};
             include /etc/nginx/blade-agent-proxy.conf;

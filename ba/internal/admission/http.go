@@ -187,6 +187,9 @@ func requestGroup(r *http.Request) int {
 // IsSessionTransport identifies the supported session stream routes, regardless
 // of owner-routing configuration or caller-supplied Upgrade headers.
 func IsSessionTransport(r *http.Request) bool {
+	if strings.TrimRight(r.URL.Path, "/") == "/socket.io" {
+		return r.Method == http.MethodGet || r.Method == http.MethodPost
+	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	return r.Method == http.MethodGet && len(parts) == 5 && parts[0] == "api" && parts[1] == "sessions" && (parts[3] == "browser" || parts[3] == "app-mirror") && parts[4] == "stream"
 }

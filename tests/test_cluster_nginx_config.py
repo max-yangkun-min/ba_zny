@@ -520,12 +520,11 @@ def _nginx_request_owner(config: str, method: str, uri: str) -> str:
         return resolve(default)
 
     upstream = resolve(proxy.group(1))
-    if upstream == "http://blade_agent_go":
+    if upstream in {"http://blade_agent_go", "${BLADE_AGENT_SOCKET_UPSTREAM}"}:
         return "go"
     assert upstream in {
         "${BLADE_AGENT_API_UPSTREAM}",
         "${BLADE_AGENT_PYTHON_UPSTREAM}",
-        "${BLADE_AGENT_SOCKET_UPSTREAM}",
         "http://blade_agent_uvicorn",
         "http://host.docker.internal:8021",
         "http://blade_agent_api_backend",

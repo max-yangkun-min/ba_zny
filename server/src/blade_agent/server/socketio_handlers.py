@@ -13,7 +13,7 @@ from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any
 
-import socketio
+from .socketio_bridge import BusinessSocket
 from fastapi import HTTPException
 
 from blade_agent.core.events import Event
@@ -23,19 +23,25 @@ from blade_agent.host.sandbox import SandboxError
 from blade_agent.host.sandbox._daemon_client import SandboxDaemonError
 from blade_agent.host.sessions.access import is_owner_or_shared, is_session_owner
 from blade_agent.host.sessions import SessionStatus, is_daemon_backed
-from blade_agent.host.runner_port import RunDeliveryError, RunDeliveryRejected, RunRejectedError, RunTicket
+from blade_agent.host.runner_port import (
+    RunDeliveryError,
+    RunDeliveryRejected,
+    RunRejectedError,
+    RunTicket,
+)
 from blade_agent.host.sessions.compaction import CompactionSkipped
 from blade_agent.server.asr import AsrBridge, AsrCallbacks, build_asr_bridge
-from blade_agent.server.asr.factory import AsrProviderNotConfigured, resolve_asr_provider
+from blade_agent.server.asr.factory import (
+    AsrProviderNotConfigured,
+    resolve_asr_provider,
+)
 from blade_agent.server.asr.settings import AsrSettingsStore
 from blade_agent.server.agent_board_socket import register_agent_board_socket_handlers
 from blade_agent.server.chat_room_socket import (
     register_chat_room_socket_handlers,
-    release_sid_subscriptions,
 )
 from blade_agent.server.api_keys import KEY_V3_PREFIX as API_KEY_V3_PREFIX
 from blade_agent.server._socketio_common import socket_trace, validate_socket_payload
-from blade_agent.server.auth_setup import AuthRefreshBusy, extract_socket_token, get_auth, require_current_user_key, verify_and_provision
 from blade_agent.services.license_client import LicenseCheckFailed, get_license_client
 from blade_agent.server.bridge import (
     SocketBridge,
@@ -55,7 +61,6 @@ from blade_agent.server.gis_analysis import (
     validate_gis_analysis_request_payload as _validate_gis_analysis_request_payload,
 )
 from blade_agent.server.deps import (
-    get_api_key_store,
     get_background_sessions,
     get_daemon_registry,
     get_engine,
@@ -103,7 +108,11 @@ from blade_agent.server.workspace_watchers import (
 )
 
 log = logging.getLogger(__name__)
-_SOCKET_TRACE_ENABLED = os.environ.get("BLADE_SOCKETIO_TRACE", "1") not in {"0", "false", "False"}
+_SOCKET_TRACE_ENABLED = os.environ.get("BLADE_SOCKETIO_TRACE", "1") not in {
+    "0",
+    "false",
+    "False",
+}
 # The existing background task owns replay preparation and the Go maintenance
 # response. Keep its request identity even when the user exits replay mode.
 _replay_chat_tasks: dict[asyncio.Task[Any], tuple[str, str | None]] = {}
@@ -138,6 +147,7 @@ def _coerce_runtime_env(value: Any) -> dict[str, str] | None:
     """校验 chat:send 的 runtime_env，必须是扁平的 str->str 对象。非法返回 None。"""
     return coerce_runtime_env(value)
 
+
 def _extract_text_from_message(message: Any) -> tuple[str, list[Any]]:
     """Pull the concatenated text out of a chat:send message payload.
 
@@ -165,6 +175,7 @@ def _extract_text_from_message(message: Any) -> tuple[str, list[Any]]:
         return "\n".join(text_fragments), other_parts
     return "", []
 
+
 def _extract_whatif_user_text(text: str) -> str:
     """If text is already a canonical what-if prompt, return its user input tail."""
     marker = "以下消息和 step 产物标记为 deprecated_by_rerun，请基于最新用户假设从 step"
@@ -174,6 +185,7 @@ def _extract_whatif_user_text(text: str) -> str:
     if user_tag not in text:
         return text
     return text.split(user_tag, 1)[1].strip()
+
 
 def _safe_error_message(error: Exception) -> str:
     if isinstance(error, ProviderLLMError):
@@ -187,9 +199,10 @@ def _safe_error_message(error: Exception) -> str:
         return f"沙盒运行环境暂时不可用，请稍后重试。\n\n错误详情：{detail}"
     return f"模型服务暂时不可用，请检查模型配置后重试。\n\n错误详情：{detail}"
 
+
 async def _emit_chat_failure_turn(
     *,
-    sio: socketio.AsyncServer,
+    sio: BusinessSocket,
     engine: Any,
     session_id: str,
     session: Any,
@@ -222,7 +235,9 @@ async def _emit_chat_failure_turn(
                     )
                 )
         except Exception:
-            log.exception("failed to persist chat failure turn for session %s", session_id)
+            log.exception(
+                "failed to persist chat failure turn for session %s", session_id
+            )
 
     bridge.on_event(
         Event(
@@ -246,6 +261,7 @@ async def _emit_chat_failure_turn(
     )
     bridge._flush_raw_events()
 
+
 # sid -> (request_id, 当前语音识别会话)
 _asr_bridges: dict[str, tuple[str, AsrBridge]] = {}
 # sid -> request_id whose bridge.start() is still in progress. A stop can
@@ -264,13 +280,16 @@ def remember_raw_terminal_event(session_id: str, payload: dict[str, Any]) -> Non
 
 
 async def _persist_queued_chat_interruption(
-    sio: socketio.AsyncServer,
+    sio: BusinessSocket,
     session_id: str,
     client_request_ids: list[str],
 ) -> None:
     engine = get_engine()
-    write_channel_context = getattr(engine.session_manager, "write_channel_context", None)
+    write_channel_context = getattr(
+        engine.session_manager, "write_channel_context", None
+    )
     if client_request_ids and callable(write_channel_context):
+
         def clear_channel_contexts() -> None:
             for request_id in dict.fromkeys(client_request_ids):
                 write_channel_context(session_id, request_id, None)
@@ -278,7 +297,11 @@ async def _persist_queued_chat_interruption(
         try:
             await asyncio.to_thread(clear_channel_contexts)
         except Exception:
-            log.warning("failed to clear cancelled channel context for %s", session_id, exc_info=True)
+            log.warning(
+                "failed to clear cancelled channel context for %s",
+                session_id,
+                exc_info=True,
+            )
     # Cancelling a send before admission is not a runner terminal. Both the
     # immediate and delayed ownership checks still clear request context, but
     # only the native bridge retains the legacy interruption event.
@@ -320,7 +343,7 @@ def _invalidate_pending_chat_stop_verification(session_id: str) -> None:
 
 
 async def _cancel_pending_proxied_chat_sends(
-    sio: socketio.AsyncServer,
+    sio: BusinessSocket,
     session_id: str,
     sid: str,
 ) -> None:
@@ -370,9 +393,9 @@ _socket_session_route_proxy = SocketSessionRouteProxy()
 # 会话结束后短暂保留最近 N 个 session 的 projection 终态重放缓存，覆盖
 # 「断线期间刚好结束」——重连订阅带 after_sequence 时可补发 chat:end 等
 # 终态事件。有界 LRU，避免无限增长。
-_recent_projection_replays: OrderedDict[
-    str, list[tuple[str, dict[str, Any]]]
-] = OrderedDict()
+_recent_projection_replays: OrderedDict[str, list[tuple[str, dict[str, Any]]]] = (
+    OrderedDict()
+)
 _RECENT_PROJECTION_REPLAY_LIMIT = 32
 
 
@@ -385,7 +408,10 @@ def update_active_bridge_shared(session_id: str, shared: bool) -> None:
     if bridge is not None:
         bridge.update_session_shared(shared)
 
-async def _resolve_session_access_level(sio: socketio.AsyncServer, sid: str, session_id: str) -> str | None:
+
+async def _resolve_session_access_level(
+    sio: BusinessSocket, sid: str, session_id: str
+) -> str | None:
     if not isinstance(session_id, str) or not _SESSION_ID_RE.fullmatch(session_id):
         return None
 
@@ -411,18 +437,27 @@ async def _resolve_session_access_level(sio: socketio.AsyncServer, sid: str, ses
         return "viewer"
     return None
 
-async def _require_session_access(sio: socketio.AsyncServer, sid: str, session_id: str) -> bool:
+
+async def _require_session_access(
+    sio: BusinessSocket, sid: str, session_id: str
+) -> bool:
     return await _resolve_session_access_level(sio, sid, session_id) is not None
 
-async def _require_session_owner(sio: socketio.AsyncServer, sid: str, session_id: str) -> bool:
+
+async def _require_session_owner(
+    sio: BusinessSocket, sid: str, session_id: str
+) -> bool:
     return await _resolve_session_access_level(sio, sid, session_id) == "owner"
 
-async def _license_ok(sio: socketio.AsyncServer, sid: str) -> bool:
+
+async def _license_ok(sio: BusinessSocket, sid: str) -> bool:
     """长连 socket 的 license 复查：用 connect 时存的令牌走缓存校验。
     证书中途过期时，缓存到期后状态变更事件即被拒，不必等 socket 重连。
     invalid → False；bo 不可达 → fail-open（缓存 unknown 不缓存，与 HTTP 一致）。"""
     socket_session = await sio.get_session(sid)
-    token = socket_session.get("auth_token") if isinstance(socket_session, dict) else None
+    token = (
+        socket_session.get("auth_token") if isinstance(socket_session, dict) else None
+    )
     try:
         await get_license_client().require_valid_license(token)
         return True
@@ -430,9 +465,14 @@ async def _license_ok(sio: socketio.AsyncServer, sid: str) -> bool:
         log.info("socket chat rejected: license invalid sid=%s", sid)
         return False
 
-async def _refresh_session_access_host(sio: socketio.AsyncServer, sid: str, session_id: str) -> None:
+
+async def _refresh_session_access_host(
+    sio: BusinessSocket, sid: str, session_id: str
+) -> None:
     socket_session = await sio.get_session(sid)
-    access_host = socket_session.get("access_host") if isinstance(socket_session, dict) else None
+    access_host = (
+        socket_session.get("access_host") if isinstance(socket_session, dict) else None
+    )
     if access_host is not None:
         get_session_access_host_store().set(session_id, access_host)
 
@@ -483,7 +523,7 @@ def log_socket_session_route(
 async def stop_session(
     session_id: str,
     *,
-    sio: socketio.AsyncServer,
+    sio: BusinessSocket,
     sid: str | None = None,
 ) -> dict[str, Any]:
     """Stop a session immediately; cleanup remains owned by the run task.
@@ -495,14 +535,14 @@ async def stop_session(
     is_rest_call = sid is None
     # 主动停止同时暂停队列：先持久化暂停，再取消当前任务。之后的任何调度尝试
     # （包括本轮 finally 触发的）都会看到暂停而放弃领取下一条。
-    await get_session_message_queue().pause_if_active(session_id, reason=PAUSE_REASON_USER_STOP)
+    await get_session_message_queue().pause_if_active(
+        session_id, reason=PAUSE_REASON_USER_STOP
+    )
     bg = get_background_sessions()
     task = bg.get(session_id)
     queued_tasks = _queued_chat_send_tasks.pop(session_id, set()).copy()
     verified_queued_cancelled = is_rest_call and bool(queued_tasks)
-    pending_ownership_checks: list[
-        tuple[str, asyncio.Task[bool], str | None]
-    ] = []
+    pending_ownership_checks: list[tuple[str, asyncio.Task[bool], str | None]] = []
     cancelled_client_request_ids: list[str] = []
     for queued_task in queued_tasks:
         pending_owner = _pending_chat_send_ownership.get(queued_task)
@@ -544,15 +584,10 @@ async def stop_session(
                     if is_owner:
                         owner_verified = True
                         if client_request_id is not None:
-                            verified_client_request_ids.append(
-                                client_request_id
-                            )
+                            verified_client_request_ids.append(client_request_id)
                 if not owner_verified:
                     return
-                if (
-                    _pending_chat_stop_tokens.get(session_id)
-                    is not verification_token
-                ):
+                if _pending_chat_stop_tokens.get(session_id) is not verification_token:
                     return
                 await _persist_queued_chat_interruption(
                     sio,
@@ -560,17 +595,12 @@ async def stop_session(
                     verified_client_request_ids,
                 )
             finally:
-                if (
-                    _pending_chat_stop_tokens.get(session_id)
-                    is verification_token
-                ):
+                if _pending_chat_stop_tokens.get(session_id) is verification_token:
                     _pending_chat_stop_tokens.pop(session_id, None)
 
         verification_task = asyncio.create_task(emit_verified_rollbacks())
         _pending_chat_stop_verifications.add(verification_task)
-        verification_task.add_done_callback(
-            _pending_chat_stop_verifications.discard
-        )
+        verification_task.add_done_callback(_pending_chat_stop_verifications.discard)
     if verified_queued_cancelled:
         await _persist_queued_chat_interruption(
             sio,
@@ -622,17 +652,33 @@ async def stop_session(
             await get_daemon_registry().send_request(
                 runtime_binding.daemon_id,
                 "native_cancel",
-                {"session_id": session_id, "runtime_session_id": session_id,
-                 "runtime_generation": runtime_binding.runtime_generation},
+                {
+                    "session_id": session_id,
+                    "runtime_session_id": session_id,
+                    "runtime_generation": runtime_binding.runtime_generation,
+                },
                 timeout=2,
             )
         except Exception:
-            log.warning("native agent stop request failed: session=%s", session_id, exc_info=True)
+            log.warning(
+                "native agent stop request failed: session=%s",
+                session_id,
+                exc_info=True,
+            )
     active_bridge = _active_socket_bridges.get(session_id)
     if active_bridge is not None and not active_bridge.chat_ended:
-        engine.session_manager.index.update_status(session_id, SessionStatus.INTERRUPTED)
+        engine.session_manager.index.update_status(
+            session_id, SessionStatus.INTERRUPTED
+        )
         active_bridge.on_event(
-            Event(type="chat:end", session_id=session_id, payload={"status": "interrupted", "chat_run_id": active_chat_run_id(session_id)})
+            Event(
+                type="chat:end",
+                session_id=session_id,
+                payload={
+                    "status": "interrupted",
+                    "chat_run_id": active_chat_run_id(session_id),
+                },
+            )
         )
     task.cancel()
     # The task owns its cleanup in `_run().finally`.  A stop acknowledgement
@@ -654,13 +700,18 @@ async def _stop_replay_chat_task(task: asyncio.Task[Any]) -> dict[str, Any]:
     if not done:
         return {"status": "stopping", "chat_run_id": run_id}
     return {
-        "status": "stopped", "chat_run_id": run_id,
+        "status": "stopped",
+        "chat_run_id": run_id,
         "cancelled_client_request_ids": [request_id] if request_id else [],
     }
 
-def register_handlers(sio: socketio.AsyncServer) -> None:
+
+def register_handlers(sio: BusinessSocket) -> None:
     """Register all Socket.IO event handlers."""
-    from blade_agent.server.socketio_chat_handlers import _chat_send_lock, register_chat_send_handler
+    from blade_agent.server.socketio_chat_handlers import (
+        _chat_send_lock,
+        register_chat_send_handler,
+    )
     from blade_agent.server.socketio_queue_handlers import register_queue_handlers
 
     workspace_watchers = WorkspaceWatcherRegistry(
@@ -680,58 +731,91 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         nonlocal log_subscriptions
         if log_subscriptions is None:
             log_subscriptions = RunnerLogSubscriptions(
-                sio, get_runner_internal_client(), get_runner_redis(),
+                sio,
+                get_runner_internal_client(),
+                get_runner_redis(),
                 authorize=runner_access,
             )
             _runner_log_registries.add(log_subscriptions)
         return log_subscriptions
 
     async def subscribe_runner(
-        sid: str, item: InternalSessionSubscribe, access_level: str,
+        sid: str,
+        item: InternalSessionSubscribe,
+        access_level: str,
     ) -> dict[str, Any]:
         session_id = item.session_id
         if item.mode == "status" and access_level != "owner":
-            return {"session_id": session_id, "ok": False,
-                    "message": "Status subscription requires owner access"}
+            return {
+                "session_id": session_id,
+                "ok": False,
+                "message": "Status subscription requires owner access",
+            }
         key = (sid, session_id)
         generation = object()
         log_subscription_generations[key] = generation
         logs = runner_logs()
         state = await get_runner_adapter().state(session_id)
         if log_subscription_generations.get(key) is not generation:
-            return {"ok": False, "session_id": session_id, "message": "Subscription replaced or closed"}
+            return {
+                "ok": False,
+                "session_id": session_id,
+                "message": "Subscription replaced or closed",
+            }
         if item.mode == "status":
             room = status_room(session_id)
             await enter_status_room(sid, session_id)
         else:
-            if status_room(session_id) in sio.rooms(sid):
+            if status_room(session_id) in (await sio.rooms(sid)):
                 await sio.leave_room(sid, status_room(session_id))
-            room = session_id if access_level == "owner" else shared_viewer_room(session_id)
+            room = (
+                session_id
+                if access_level == "owner"
+                else shared_viewer_room(session_id)
+            )
             await sio.enter_room(sid, room)
             await _refresh_session_access_host(sio, sid, session_id)
             engine = get_engine()
             session = await asyncio.to_thread(engine.get_session, session_id)
             if session is not None:
                 await asyncio.to_thread(ensure_session_user_home, engine, session)
-            runtime_binding = await asyncio.to_thread(get_session_runtime_index().get, session_id)
-            workspace_path = await asyncio.to_thread(engine.get_session_sandbox, session_id)
-            if isinstance(workspace_path, Path) and (runtime_binding is None or not is_daemon_backed(runtime_binding.runtime_type)):
+            runtime_binding = await asyncio.to_thread(
+                get_session_runtime_index().get, session_id
+            )
+            workspace_path = await asyncio.to_thread(
+                engine.get_session_sandbox, session_id
+            )
+            if isinstance(workspace_path, Path) and (
+                runtime_binding is None
+                or not is_daemon_backed(runtime_binding.runtime_type)
+            ):
                 await workspace_watchers.subscribe(sid, session_id, workspace_path)
         if log_subscription_generations.get(key) is not generation:
-            return {"ok": False, "session_id": session_id, "message": "Subscription replaced or closed"}
+            return {
+                "ok": False,
+                "session_id": session_id,
+                "message": "Subscription replaced or closed",
+            }
         await logs.subscribe(
-            sid, session_id, after_log_seq=item.after_log_seq or 0,
-            include_context=access_level == "owner", mode=item.mode,
+            sid,
+            session_id,
+            after_log_seq=item.after_log_seq or 0,
+            include_context=access_level == "owner",
+            mode=item.mode,
             stream_tokens=item.internal_stream_tokens,
         )
-        return {"ok": True, "session_id": session_id, "room": room,
-                "is_running": state.running}
+        return {
+            "ok": True,
+            "session_id": session_id,
+            "room": room,
+            "is_running": state.running,
+        }
 
     async def enter_status_room(sid: str, session_id: str) -> None:
         # One mode transition replaces unsubscribe + subscribe. Keep the status
         # room while dropping full-stream rooms; never remove it in this path.
         await sio.enter_room(sid, status_room(session_id))
-        rooms = set(sio.rooms(sid))
+        rooms = set((await sio.rooms(sid)))
         if session_id in rooms:
             await sio.leave_room(sid, session_id)
             for room in (token_room(session_id), shared_viewer_token_room(session_id)):
@@ -743,38 +827,17 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
     async def connect(sid: str, environ: dict, auth: dict | None = None) -> bool | None:
         """Authenticate on connect via shared auth token or auth cookie."""
         started = time.monotonic()
-        blade_auth = get_auth()
-        token = extract_socket_token(environ, auth, blade_auth.config.cookie.name)
-        if token is None:
-            return False
-        claims: Any | None = None
-        try:
-            if token.startswith(API_KEY_V3_PREFIX):
-                require_current_user_key(token, get_api_key_store())
-            auth_user, claims = await verify_and_provision(token)
-            if token.startswith(API_KEY_V3_PREFIX):
-                require_current_user_key(token, get_api_key_store())
-        except AuthRefreshBusy as exc:
-            raise exc.socketio_error() from exc
-        except Exception:
-            log.info("socketio connect rejected: authentication failed")
-            return False
-        user_id = getattr(auth_user, "id", None) or getattr(auth_user, "user_id", None)
-        username = getattr(auth_user, "username", None) or getattr(auth_user, "name", None)
-        if not isinstance(user_id, str) or not isinstance(username, str):
-            return False
+        identity = environ["blade_identity"]
+        token = identity["token"]
+        user_id = identity["user_id"]
+        username = identity["username"]
         engine = get_engine()
-        engine.remember_git_user_name(user_id, getattr(claims, "name", None))
-        # 整机 license 门：证书无效拒绝建立 socket（与 HTTP 请求同一策略，
-        # invalid → 拒，bo 不可达 → fail-open 放行）。
-        try:
-            await get_license_client().require_valid_license(token)
-        except LicenseCheckFailed:
-            log.info("socketio connect rejected: license invalid")
-            return False
+        engine.remember_git_user_name(user_id, identity.get("name"))
         # 透传给下游 Skill Registry 的令牌必须 user-scoped：优先取本地 key；若当前
         # 连接令牌可被 blade-oauth 接受，则用它现签一枚用户级 v3 PAT。
-        registry_token = await asyncio.to_thread(get_registry_pat_for_user, user_id, bearer_token=token)
+        registry_token = await asyncio.to_thread(
+            get_registry_pat_for_user, user_id, bearer_token=token
+        )
         if registry_token is None and token.startswith(API_KEY_V3_PREFIX):
             registry_token = token
         access_host = extract_session_access_host(environ)
@@ -800,6 +863,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             username,
             (time.monotonic() - started) * 1000.0,
         )
+
     @sio.event
     async def disconnect(sid: str) -> None:
         socket_session = await sio.get_session(sid)
@@ -826,20 +890,6 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             await log_subscriptions.disconnect(sid)
         await _socket_session_route_proxy.disconnect(sid)
         await workspace_watchers.disconnect(sid)
-        # 协同空间的订阅登记要跟着收：Socket.IO 在这之前已经把这个 sid 从房间
-        # 里踢出去了（basic_disconnect），所以“它订阅过哪些”只能从本进程的记录
-        # 里读，见 chat_room_socket.release_sid_subscriptions。
-        if isinstance(socket_session, dict):
-            room_user_id = socket_session.get("user_id")
-            if isinstance(room_user_id, str):
-                try:
-                    await release_sid_subscriptions(sid=sid, user_id=room_user_id)
-                except Exception:
-                    log.warning(
-                        "room subscription release on disconnect failed: sid=%s",
-                        sid,
-                        exc_info=True,
-                    )
         entry = _asr_bridges.pop(sid, None)
         _asr_pending.pop(sid, None)
         if entry is not None:
@@ -851,11 +901,15 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
     @sio.on("session:subscribe")  # type: ignore[misc]
     async def subscribe(sid: str, data: dict[str, Any]) -> dict[str, Any] | None:
         started = time.monotonic()
-        payload = await validate_socket_payload(sio, sid, InternalSessionSubscribe, data)
+        payload = await validate_socket_payload(
+            sio, sid, InternalSessionSubscribe, data
+        )
         if payload is None:
             return
         session_id = payload.session_id
-        owned_here, owner_service_url = await _is_session_owned_by_current_service(session_id)
+        owned_here, owner_service_url = await _is_session_owned_by_current_service(
+            session_id
+        )
         if not owned_here:
             log_subscription_generations.pop((sid, session_id), None)
             if log_subscriptions is not None:
@@ -871,7 +925,10 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 return {
                     "ok": False,
                     "message": "Session route owner is unknown",
-                    "route": {"session_id": session_id, "service_url": owner_service_url},
+                    "route": {
+                        "session_id": session_id,
+                        "service_url": owner_service_url,
+                    },
                 }
             try:
                 return await _socket_session_route_proxy.subscribe(
@@ -901,7 +958,10 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 return {
                     "ok": False,
                     **route_failure_reply(exc),
-                    "route": {"session_id": session_id, "service_url": owner_service_url},
+                    "route": {
+                        "session_id": session_id,
+                        "service_url": owner_service_url,
+                    },
                 }
         log_socket_session_route(
             event="session:subscribe",
@@ -924,7 +984,10 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
         if payload.mode == "status":
             if access_level != "owner":
-                return {"ok": False, "message": "Status subscription requires owner access"}
+                return {
+                    "ok": False,
+                    "message": "Status subscription requires owner access",
+                }
             room = status_room(session_id)
             await enter_status_room(sid, session_id)
             bg = get_background_sessions()
@@ -940,9 +1003,14 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 is_running,
                 (time.monotonic() - started) * 1000.0,
             )
-            return {"ok": True, "session_id": session_id, "room": room, "is_running": is_running}
+            return {
+                "ok": True,
+                "session_id": session_id,
+                "room": room,
+                "is_running": is_running,
+            }
 
-        if status_room(session_id) in sio.rooms(sid):
+        if status_room(session_id) in (await sio.rooms(sid)):
             await sio.leave_room(sid, status_room(session_id))
         room = session_id if access_level == "owner" else shared_viewer_room(session_id)
         overlay_room = (
@@ -952,18 +1020,17 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         )
         bg = get_background_sessions()
         is_running = session_id in bg and not bg[session_id].done()
-        active_bridge = (
-            _active_socket_bridges.get(session_id)
-            if is_running
-            else None
-        )
-        already_subscribed = room in set(sio.rooms(sid))
+        active_bridge = _active_socket_bridges.get(session_id) if is_running else None
+        already_subscribed = room in set((await sio.rooms(sid)))
         if active_bridge is not None and not already_subscribed:
             joined = await active_bridge.replay_and_subscribe(
                 sid, room, stream_tokens=payload.internal_stream_tokens
             )
             if joined is False:
-                return {"ok": False, "message": "Socket disconnected during subscription"}
+                return {
+                    "ok": False,
+                    "message": "Socket disconnected during subscription",
+                }
         else:
             await sio.enter_room(sid, room)
             if payload.internal_stream_tokens:
@@ -977,12 +1044,9 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             await asyncio.to_thread(ensure_session_user_home, engine, session)
         runtime_binding = get_session_runtime_index().get(session_id)
         workspace_path = engine.get_session_sandbox(session_id)
-        if (
-            isinstance(workspace_path, Path)
-            and (
-                runtime_binding is None
-                or not is_daemon_backed(runtime_binding.runtime_type)
-            )
+        if isinstance(workspace_path, Path) and (
+            runtime_binding is None
+            or not is_daemon_backed(runtime_binding.runtime_type)
         ):
             await workspace_watchers.subscribe(sid, session_id, workspace_path)
         if not is_running and payload.resume:
@@ -1000,11 +1064,18 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             is_running,
             (time.monotonic() - started) * 1000.0,
         )
-        return {"ok": True, "session_id": session_id, "room": room, "is_running": is_running}
+        return {
+            "ok": True,
+            "session_id": session_id,
+            "room": room,
+            "is_running": is_running,
+        }
 
     @sio.on("session:subscribe_batch")  # type: ignore[misc]
     async def subscribe_batch(sid: str, data: dict[str, Any]) -> dict[str, Any] | None:
-        payload = await validate_socket_payload(sio, sid, InternalSessionSubscribeBatch, data)
+        payload = await validate_socket_payload(
+            sio, sid, InternalSessionSubscribeBatch, data
+        )
         if payload is None:
             return
         results: list[dict[str, Any] | None] = [None] * len(payload.sessions)
@@ -1026,7 +1097,11 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             )
             access_level = await _resolve_session_access_level(sio, sid, session_id)
             if access_level is None:
-                results[index] = {"session_id": session_id, "ok": False, "message": "Access denied"}
+                results[index] = {
+                    "session_id": session_id,
+                    "ok": False,
+                    "message": "Access denied",
+                }
                 return
             if not await _is_native_session(session_id):
                 async with local_task_limit:
@@ -1034,7 +1109,11 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 return
             if item.mode == "status":
                 if access_level != "owner":
-                    results[index] = {"session_id": session_id, "ok": False, "message": "Status subscription requires owner access"}
+                    results[index] = {
+                        "session_id": session_id,
+                        "ok": False,
+                        "message": "Status subscription requires owner access",
+                    }
                     return
                 room = status_room(session_id)
                 if (session_id, room) not in completed_session_ids:
@@ -1042,18 +1121,39 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                     completed_session_ids.add((session_id, room))
                 bg = get_background_sessions()
                 is_running = session_id in bg and not bg[session_id].done()
-                results[index] = {"session_id": session_id, "ok": True, "room": room, "is_running": is_running}
+                results[index] = {
+                    "session_id": session_id,
+                    "ok": True,
+                    "room": room,
+                    "is_running": is_running,
+                }
                 return
 
-            if status_room(session_id) in sio.rooms(sid):
+            if status_room(session_id) in (await sio.rooms(sid)):
                 await sio.leave_room(sid, status_room(session_id))
-            room = session_id if access_level == "owner" else shared_viewer_room(session_id)
-            overlay_room = token_room(session_id) if access_level == "owner" else shared_viewer_token_room(session_id)
-            already_done = (session_id, room) in completed_session_ids or room in set(sio.rooms(sid))
+            room = (
+                session_id
+                if access_level == "owner"
+                else shared_viewer_room(session_id)
+            )
+            overlay_room = (
+                token_room(session_id)
+                if access_level == "owner"
+                else shared_viewer_token_room(session_id)
+            )
+            already_done = (session_id, room) in completed_session_ids or room in set(
+                (await sio.rooms(sid))
+            )
             async with local_task_limit:
                 current_bg = get_background_sessions()
-                is_running = session_id in current_bg and not current_bg[session_id].done()
-                active_bridge = _active_socket_bridges.get(session_id) if is_running and access_level == "owner" else None
+                is_running = (
+                    session_id in current_bg and not current_bg[session_id].done()
+                )
+                active_bridge = (
+                    _active_socket_bridges.get(session_id)
+                    if is_running and access_level == "owner"
+                    else None
+                )
                 if active_bridge is not None and not already_done:
                     joined = await active_bridge.replay_and_subscribe(
                         sid,
@@ -1061,7 +1161,11 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                         stream_tokens=item.internal_stream_tokens,
                     )
                     if joined is False:
-                        results[index] = {"session_id": session_id, "ok": False, "message": "Socket disconnected during subscription"}
+                        results[index] = {
+                            "session_id": session_id,
+                            "ok": False,
+                            "message": "Socket disconnected during subscription",
+                        }
                         return
                 else:
                     await sio.enter_room(sid, room)
@@ -1077,35 +1181,81 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 await asyncio.to_thread(ensure_session_user_home, engine, session)
             runtime_binding = get_session_runtime_index().get(session_id)
             workspace_path = engine.get_session_sandbox(session_id)
-            if isinstance(workspace_path, Path) and (runtime_binding is None or not is_daemon_backed(runtime_binding.runtime_type)):
+            if isinstance(workspace_path, Path) and (
+                runtime_binding is None
+                or not is_daemon_backed(runtime_binding.runtime_type)
+            ):
                 await workspace_watchers.subscribe(sid, session_id, workspace_path)
             if not is_running and item.resume:
                 terminal = _recent_raw_terminal_events.get(session_id)
                 if terminal is not None:
                     await sio.emit("chat:end", terminal, to=sid)
-            results[index] = {"session_id": session_id, "ok": True, "room": room, "is_running": is_running}
+            results[index] = {
+                "session_id": session_id,
+                "ok": True,
+                "room": room,
+                "is_running": is_running,
+            }
 
         for index, item in enumerate(payload.sessions):
             session_id = item.session_id
-            owned_here, owner_service_url = await _is_session_owned_by_current_service(session_id)
+            owned_here, owner_service_url = await _is_session_owned_by_current_service(
+                session_id
+            )
             if not owned_here:
                 log_subscription_generations.pop((sid, session_id), None)
                 if log_subscriptions is not None:
                     await log_subscriptions.unsubscribe(sid, session_id)
-                log_socket_session_route(event="session:subscribe_batch", session_id=session_id, owner_service_url=owner_service_url, action="proxy", sid=sid)
+                log_socket_session_route(
+                    event="session:subscribe_batch",
+                    session_id=session_id,
+                    owner_service_url=owner_service_url,
+                    action="proxy",
+                    sid=sid,
+                )
                 if owner_service_url is None:
-                    results[index] = {"session_id": session_id, "ok": False, "message": "Session route owner is unknown"}
+                    results[index] = {
+                        "session_id": session_id,
+                        "ok": False,
+                        "message": "Session route owner is unknown",
+                    }
                     continue
                 try:
-                    result = await _socket_session_route_proxy.subscribe(sio=sio, sid=sid, payload=item.model_dump(mode="python", exclude_none=True), session_id=session_id, service_url=owner_service_url)
+                    result = await _socket_session_route_proxy.subscribe(
+                        sio=sio,
+                        sid=sid,
+                        payload=item.model_dump(mode="python", exclude_none=True),
+                        session_id=session_id,
+                        service_url=owner_service_url,
+                    )
                 except Exception as exc:
                     if is_route_socket_closed(exc):
-                        log.debug("socket session route subscribe_batch skipped: sid=%s session=%s socket already closed", sid, session_id)
+                        log.debug(
+                            "socket session route subscribe_batch skipped: sid=%s session=%s socket already closed",
+                            sid,
+                            session_id,
+                        )
                     else:
-                        log.warning("socket session route subscribe_batch failed: sid=%s session=%s owner=%s reason=%s error=%s", sid, session_id, owner_service_url, getattr(exc, "reason", "unexpected"), exc, exc_info=True)
-                    results[index] = {"session_id": session_id, "ok": False, **route_failure_reply(exc)}
+                        log.warning(
+                            "socket session route subscribe_batch failed: sid=%s session=%s owner=%s reason=%s error=%s",
+                            sid,
+                            session_id,
+                            owner_service_url,
+                            getattr(exc, "reason", "unexpected"),
+                            exc,
+                            exc_info=True,
+                        )
+                    results[index] = {
+                        "session_id": session_id,
+                        "ok": False,
+                        **route_failure_reply(exc),
+                    }
                 else:
-                    results[index] = result if isinstance(result, dict) else {"session_id": session_id, "ok": True}
+                    results[index] = (
+                        result
+                        if isinstance(result, dict)
+                        else {"session_id": session_id, "ok": True}
+                    )
                 continue
 
             previous_task = local_task_tails.get(session_id)
@@ -1125,7 +1275,10 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             local_tasks.append(task)
         if local_tasks:
             await asyncio.gather(*local_tasks)
-        return {"ok": True, "results": [result for result in results if result is not None]}
+        return {
+            "ok": True,
+            "results": [result for result in results if result is not None],
+        }
 
     @sio.on("session:unsubscribe")  # type: ignore[misc]
     async def unsubscribe(sid: str, data: dict[str, Any]) -> None:
@@ -1153,7 +1306,9 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
     register_queue_handlers(sio, validate_socket_payload=validate_socket_payload)
 
     @sio.on("gis.event.analysis.request")  # type: ignore[misc]
-    async def gis_event_analysis_request(sid: str, data: dict[str, Any]) -> dict[str, Any]:
+    async def gis_event_analysis_request(
+        sid: str, data: dict[str, Any]
+    ) -> dict[str, Any]:
         log.warning(
             "[GIS→BA] gis.event.analysis.request sid=%s keys=%s",
             sid,
@@ -1229,12 +1384,17 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             user_text = _gis_analysis_user_message_from_payload(valid)
             task = asyncio.create_task(
                 run_gis_analysis_chat_background(
-                    sio, sid, session_id, user_text,
+                    sio,
+                    sid,
+                    session_id,
+                    user_text,
                 ),
             )
             bg[session_id] = task
 
-        log.warning("[GIS→BA] accepted session_id=%s message_id=%s", session_id, message_id)
+        log.warning(
+            "[GIS→BA] accepted session_id=%s message_id=%s", session_id, message_id
+        )
         return {
             "ok": True,
             "accepted": True,
@@ -1249,9 +1409,13 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             return {"status": "error", "message": "Invalid stop request"}
         session_id = payload.session_id
         if not isinstance(session_id, str):
-            await sio.emit("system:error", {"message": "Access denied for session"}, to=sid)
+            await sio.emit(
+                "system:error", {"message": "Access denied for session"}, to=sid
+            )
             return {"status": "error", "message": "Access denied for session"}
-        owned_here, owner_service_url = await _is_session_owned_by_current_service(session_id)
+        owned_here, owner_service_url = await _is_session_owned_by_current_service(
+            session_id
+        )
         if not owned_here:
             if payload.chat_run_id is None:
                 await _cancel_pending_proxied_chat_sends(sio, session_id, sid)
@@ -1263,7 +1427,11 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 sid=sid,
             )
             if owner_service_url is None:
-                await sio.emit("system:error", {"message": "Session route owner is unknown"}, to=sid)
+                await sio.emit(
+                    "system:error",
+                    {"message": "Session route owner is unknown"},
+                    to=sid,
+                )
                 return {"status": "error", "message": "Session route owner is unknown"}
             try:
                 return await _socket_session_route_proxy.chat_stop(
@@ -1305,17 +1473,25 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             sid=sid,
         )
         if not await _require_session_owner(sio, sid, session_id):
-            await sio.emit("system:error", {"message": "Access denied for session"}, to=sid)
+            await sio.emit(
+                "system:error", {"message": "Access denied for session"}, to=sid
+            )
             return {"status": "error", "message": "Access denied for session"}
         if payload.chat_run_id is not None:
             task = get_background_sessions().get(session_id)
             replay_request = _replay_chat_tasks.get(task) if task is not None else None
-            if task is not None and replay_request is not None and replay_request[0] == payload.chat_run_id:
+            if (
+                task is not None
+                and replay_request is not None
+                and replay_request[0] == payload.chat_run_id
+            ):
                 return await _stop_replay_chat_task(task)
             if not await _is_native_session(session_id):
                 # A timed-out SDK call must never stop the next run or pause its
                 # queue. Go also retains a stop that arrives before this run.
-                await get_runner_adapter().stop(RunTicket(session_id, payload.chat_run_id))
+                await get_runner_adapter().stop(
+                    RunTicket(session_id, payload.chat_run_id)
+                )
                 return {"status": "stopping", "chat_run_id": payload.chat_run_id}
             # Native cancellation is session-scoped at the daemon. Serialize
             # identity validation and the existing stop acknowledgement with
@@ -1325,14 +1501,19 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                     return {"status": "idle"}
                 return await stop_session(session_id, sio=sio, sid=sid)
         return await stop_session(session_id, sio=sio, sid=sid)
+
     @sio.on("chat:compact")  # type: ignore[misc]
     async def chat_compact(sid: str, data: dict[str, Any]) -> dict[str, Any] | Any:
         payload = await validate_socket_payload(sio, sid, ChatCompact, data)
         if payload is None:
             return None
         session_id = payload.session_id
-        if not isinstance(session_id, str) or not await _require_session_owner(sio, sid, session_id):
-            await sio.emit("system:error", {"message": "Access denied for session"}, to=sid)
+        if not isinstance(session_id, str) or not await _require_session_owner(
+            sio, sid, session_id
+        ):
+            await sio.emit(
+                "system:error", {"message": "Access denied for session"}, to=sid
+            )
             return {"status": "error", "message": "Access denied for session"}
         if not await _license_ok(sio, sid):
             msg = "证书校验失败：证书无效或已过期"
@@ -1357,13 +1538,23 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         except HTTPException as exc:
             return {"status": "error", "message": exc.detail, "code": exc.status_code}
         except RunDeliveryError:
-            log.exception("manual compaction delivery uncertain: session=%s", session_id)
-            return {"status": "error", "message": "暂时无法确认整理请求，请稍后查看会话进度。", "code": "delivery_unknown"}
+            log.exception(
+                "manual compaction delivery uncertain: session=%s", session_id
+            )
+            return {
+                "status": "error",
+                "message": "暂时无法确认整理请求，请稍后查看会话进度。",
+                "code": "delivery_unknown",
+            }
         except Exception:
             # Unhandled Socket.IO exceptions never send an ACK. Do not turn a
             # failed state query/preparation into the SDK's 30-second timeout.
             log.exception("manual compaction submission failed: session=%s", session_id)
-            return {"status": "error", "message": "整理暂时无法启动，请稍后重试。", "code": 503}
+            return {
+                "status": "error",
+                "message": "整理暂时无法启动，请稍后重试。",
+                "code": 503,
+            }
 
     # ---- 语音识别（豆包 Seed-ASR）流式桥接 ----
 
@@ -1395,13 +1586,19 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             asyncio.create_task(_detach_stop())
 
         async def on_partial(text: str) -> None:
-            await sio.emit("asr:partial", {"text": text, "request_id": request_id}, to=sid)
+            await sio.emit(
+                "asr:partial", {"text": text, "request_id": request_id}, to=sid
+            )
 
         async def on_final(text: str) -> None:
-            await sio.emit("asr:final", {"text": text, "request_id": request_id}, to=sid)
+            await sio.emit(
+                "asr:final", {"text": text, "request_id": request_id}, to=sid
+            )
 
         async def on_error(message: str) -> None:
-            await sio.emit("asr:error", {"message": message, "request_id": request_id}, to=sid)
+            await sio.emit(
+                "asr:error", {"message": message, "request_id": request_id}, to=sid
+            )
 
         async def on_closed() -> None:
             # 只有当前 request_id 对应的 bridge 才从表里移除
@@ -1468,12 +1665,18 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             # bridge 已不存在，前端还在推音频 → 告诉它停下来（带 request_id 避免误伤新会话）
             await sio.emit(
                 "asr:error",
-                {"message": "语音识别会话已关闭", "request_id": incoming_request_id or ""},
+                {
+                    "message": "语音识别会话已关闭",
+                    "request_id": incoming_request_id or "",
+                },
                 to=sid,
             )
             return
         current_request_id, bridge = entry
-        if incoming_request_id is not None and incoming_request_id != current_request_id:
+        if (
+            incoming_request_id is not None
+            and incoming_request_id != current_request_id
+        ):
             # 上一轮录音的延迟音频包，丢弃
             return
         if not isinstance(pcm, (bytes, bytearray)) or not pcm:
@@ -1488,13 +1691,18 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             if isinstance(candidate, str) and candidate.strip():
                 incoming_request_id = candidate.strip()
         pending = _asr_pending.get(sid)
-        if pending is not None and (incoming_request_id is None or incoming_request_id == pending):
+        if pending is not None and (
+            incoming_request_id is None or incoming_request_id == pending
+        ):
             _asr_pending.pop(sid, None)
         entry = _asr_bridges.get(sid)
         if entry is None:
             return
         current_request_id, bridge = entry
-        if incoming_request_id is not None and incoming_request_id != current_request_id:
+        if (
+            incoming_request_id is not None
+            and incoming_request_id != current_request_id
+        ):
             # 旧录音的延迟 stop，忽略以免误杀新会话
             return
         # 不提前 pop：保留 entry 以便 stop 等待 closed 期间到达的 audio 能在

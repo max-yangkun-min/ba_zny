@@ -1,7 +1,7 @@
 ARG NODE_IMAGE=node:24-alpine
 ARG PYTHON_IMAGE=python:3.12-slim
 ARG DOCKER_CLI_IMAGE=docker:27-cli
-ARG GOLANG_IMAGE=golang:1.24-alpine
+ARG GOLANG_IMAGE=golang:1.26-alpine
 ARG BASE_IMAGE=ghcr.io/blade-hq/blade-agent-base:1
 
 FROM ${NODE_IMAGE} AS web-build

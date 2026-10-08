@@ -182,6 +182,8 @@ def request_class(scope: Scope) -> str | None:
     method = scope.get("method", "")
     if method == "OPTIONS":
         return "control"
+    if path.startswith("/api/internal/socket/"):
+        return None  # Service-authenticated bridge has its own bounded jobs.
     if path == "/api/internal/whoami":
         return None  # B1 has its own independent authentication pool.
     if path == PLATFORM_CONFIG_RELOAD_PATH:

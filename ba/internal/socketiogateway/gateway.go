@@ -1,0 +1,397 @@
+// Package socketiogateway owns client transports, not business execution.
+package socketiogateway
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/blade-hq/blade-agent/ba/internal/auth"
+	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
+	"github.com/redis/go-redis/v9"
+	"github.com/zishang520/socket.io/parsers/engine/v3/packet"
+	"github.com/zishang520/socket.io/servers/socket/v3"
+	"github.com/zishang520/socket.io/v3/pkg/types"
+)
+
+const prefix = "blade:socket:"
+const lease = 30 * time.Second
+
+var Events = []string{"chat:send", "chat:stop", "chat:compact", "chat:append", "chat:queue:list", "chat:queue:update", "chat:queue:reorder", "chat:queue:cancel", "chat:queue:deliver", "chat:queue:resume", "session:subscribe", "session:subscribe_batch", "session:unsubscribe", "gis.event.analysis.request", "asr:start", "asr:audio", "asr:stop", "room:subscribe", "room:unsubscribe", "room:heartbeat", "agent-board:project:subscribe", "agent-board:project:unsubscribe"}
+
+type Identity struct {
+	UserID   string `json:"user_id"`
+	Username string `json:"username"`
+	Name     string `json:"name"`
+	Token    string `json:"token"`
+}
+type Authenticate func(context.Context, *http.Request) (Identity, error)
+
+// Nil membership means an ordinary transport room with no additional ACL.
+type RoomMembers func(context.Context, string) (map[string]bool, error)
+type peer struct {
+	socket       *socket.Socket
+	worker, user string
+	generation   atomic.Value
+}
+type Gateway struct {
+	ctx         context.Context
+	cancel      context.CancelFunc
+	io          *socket.Server
+	redis       *redis.Client
+	reader      *redis.Client
+	http        *http.Client
+	auth        Authenticate
+	roomMembers RoomMembers
+	key         []byte
+	workers     []string
+	instance    string
+	mu          sync.RWMutex
+	peers       map[string]*peer
+	authSlots   chan struct{}
+	jobs        chan struct{}
+	controls    chan struct{}
+	userJobs    map[string]int
+	sequence    atomic.Uint64
+	nextWorker  atomic.Uint64
+	wg          sync.WaitGroup
+	stopping    atomic.Bool
+	closeOnce   sync.Once
+}
+
+// Keep the previous AsyncServer's cross-origin SDK support. Credential
+// selection independently strips ambient application-origin cookies.
+func newSocketServer() *socket.Server {
+	opts := socket.DefaultServerOptions()
+	opts.SetPingInterval(60 * time.Second)
+	opts.SetPingTimeout(180 * time.Second)
+	opts.SetIdleTimeout(0)
+	opts.SetMaxHttpBufferSize(1000000)
+	opts.SetCors(&types.Cors{Origin: "*", Credentials: true})
+	return socket.NewServer(nil, opts)
+}
+
+func New(ctx context.Context, options *redis.Options, workers []string, key []byte, authenticate Authenticate, roomMembers RoomMembers) (*Gateway, error) {
+	if len(workers) == 0 {
+		return nil, errors.New("socket business workers missing")
+	}
+	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	id := make([]byte, 16)
+	if _, err := rand.Read(id); err != nil {
+		cancel()
+		return nil, err
+	}
+	readerOptions := *options
+	readerOptions.PoolSize = 1
+	readerOptions.MinIdleConns = 0
+	g := &Gateway{ctx: ctx, cancel: cancel, redis: redis.NewClient(options), reader: redis.NewClient(&readerOptions), http: &http.Client{Transport: &http.Transport{MaxIdleConns: 64, MaxIdleConnsPerHost: 16, IdleConnTimeout: 60 * time.Second}}, auth: authenticate, roomMembers: roomMembers, key: key, workers: workers, instance: hex.EncodeToString(id), peers: map[string]*peer{}, authSlots: make(chan struct{}, 20), jobs: make(chan struct{}, 128), controls: make(chan struct{}, 8), userJobs: map[string]int{}}
+	g.io = newSocketServer()
+	// Capture the stream tail before accepting any client.
+	after, err := g.redis.Get(ctx, prefix+"tail").Result()
+	if err != nil && err != redis.Nil {
+		g.Close()
+		return nil, err
+	}
+	if after == "" {
+		after = "0-0"
+	}
+	if err := g.redis.Set(ctx, prefix+"instance:"+g.instance, "1", lease).Err(); err != nil {
+		g.Close()
+		return nil, err
+	}
+	g.io.Use(g.authenticate)
+	g.io.On("connection", g.connection)
+	g.wg.Add(2)
+	go func() { defer g.wg.Done(); g.relay(after) }()
+	go func() { defer g.wg.Done(); g.heartbeat() }()
+	return g, nil
+}
+func (g *Gateway) Handler() http.Handler { return g.io.ServeHandler(nil) }
+func (g *Gateway) call(ctx context.Context, worker, op string, body any, out any) error {
+	b, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", worker+"/api/internal/socket/"+op, bytes.NewReader(b))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", serviceauth.Bearer(g.key))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := g.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("socket business status %d", resp.StatusCode)
+	}
+	return json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(out)
+}
+func (g *Gateway) authenticate(s *socket.Socket, next func(*socket.ExtendedError)) {
+	fail := func(err error) {
+		code := "auth_busy"
+		status := 429
+		message := "服务正在恢复，请稍后重试。"
+		var upstream *auth.UpstreamError
+		if errors.As(err, &upstream) && upstream.Status < 500 && upstream.Status != 429 {
+			code = "unauthorized"
+			status = upstream.Status
+			message = "登录状态已失效，请重新登录。"
+		}
+		next(socket.NewExtendedError(message, map[string]any{"code": code, "status": status, "retry_after": 1}))
+	}
+	select {
+	case g.authSlots <- struct{}{}:
+		defer func() { <-g.authSlots }()
+	default:
+		fail(errors.New("authentication busy"))
+		return
+	}
+	if g.stopping.Load() {
+		fail(errors.New("gateway stopping"))
+		return
+	}
+	req := s.Request().Request()
+	if req == nil {
+		fail(errors.New("missing handshake"))
+		return
+	}
+	req = req.Clone(g.ctx)
+	req.Header = s.Handshake().Headers.Header().Clone()
+	// Bearer wins over auth.token, including explicitly invalid bearer values.
+	selected := auth.SelectCredential(req, "", false)
+	if selected.Source != auth.BearerSource {
+		if token, exists := s.Handshake().Auth["token"]; exists {
+			text, _ := token.(string)
+			req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(text))
+		}
+	}
+	ctx, cancel := context.WithTimeout(g.ctx, auth.AuthenticationBudget)
+	identity, err := g.auth(ctx, req)
+	cancel()
+	if err != nil {
+		fail(err)
+		return
+	}
+	sid := string(s.Id())
+	worker := g.workers[(g.nextWorker.Add(1)-1)%uint64(len(g.workers))]
+	p := &peer{socket: s, worker: worker, user: identity.UserID}
+	// Bound Engine.IO's pending output while a polling or WS client is slow.
+	var pending atomic.Int64
+	size := func(frame *packet.Packet) int64 {
+		if b, ok := frame.Data.(interface{ Len() int }); ok {
+			return int64(b.Len())
+		}
+		return 0
+	}
+	s.Conn().On("packetCreate", func(args ...any) {
+		if pending.Add(size(args[0].(*packet.Packet))) > 8<<20 {
+			go s.Conn().Close(true)
+		}
+	})
+	s.Conn().On("flush", func(args ...any) {
+		for _, frame := range args[0].([]*packet.Packet) {
+			pending.Add(-size(frame))
+		}
+	})
+	g.mu.Lock()
+	g.peers[sid] = p
+	g.mu.Unlock()
+	cleanup := func() {
+		g.mu.Lock()
+		delete(g.peers, sid)
+		g.mu.Unlock()
+		g.redis.Del(context.Background(), prefix+"sid:"+sid, prefix+"workers:"+sid)
+	}
+	if err := g.register(g.ctx, sid, p); err != nil {
+		cleanup()
+		fail(err)
+		return
+	}
+	body := map[string]any{"sid": sid, "event": "connect", "args": encode([]any{map[string]any{"blade_identity": map[string]any{"user_id": identity.UserID, "username": identity.Username, "name": identity.Name, "token": identity.Token}, "HTTP_HOST": req.Host, "HTTP_X_FORWARDED_HOST": req.Header.Get("X-Forwarded-Host"), "HTTP_X_FORWARDED_PROTO": req.Header.Get("X-Forwarded-Proto")}, nil})}
+	ctx, cancel = context.WithTimeout(g.ctx, 5*time.Second)
+	var result struct {
+		Generation string `json:"generation"`
+	}
+	err = g.call(ctx, worker, "connect", body, &result)
+	cancel()
+	if err != nil {
+		cleanup()
+		go g.disconnectBusiness(sid, worker)
+		fail(err)
+		return
+	}
+	p.generation.Store(result.Generation)
+	s.SetData(p)
+	next(nil)
+}
+func (g *Gateway) register(ctx context.Context, sid string, p *peer) error {
+	record, _ := json.Marshal(map[string]string{"instance": g.instance, "user_id": p.user, "worker": p.worker})
+	return g.redis.Set(ctx, prefix+"sid:"+sid, record, lease).Err()
+}
+func (g *Gateway) connection(a ...any) {
+	s := a[0].(*socket.Socket)
+	p := s.Data().(*peer)
+	sid := string(s.Id())
+	for _, event := range Events {
+		event := event
+		s.On(event, func(args ...any) {
+			var ack socket.Ack
+			if len(args) > 0 {
+				ack, _ = args[len(args)-1].(socket.Ack)
+				if ack != nil {
+					args = args[:len(args)-1]
+				}
+			}
+			reply := func(v []any, err error) {
+				if err != nil {
+					v = []any{map[string]any{"ok": false, "status": "error", "code": "service_unavailable", "message": "本次操作结果暂时无法确认，请查看当前状态。"}}
+				}
+				if ack != nil {
+					ack(v, nil)
+				} else if err != nil {
+					_ = s.Emit("system:error", v[0])
+				}
+			}
+			if g.stopping.Load() {
+				reply(nil, errors.New("stopping"))
+				return
+			}
+			release, admitted := g.admit(p.user, event)
+			if !admitted {
+				reply(nil, errors.New("business busy"))
+				return
+			}
+			budget := 30 * time.Second
+			if strings.HasPrefix(event, "chat:queue:") || event == "chat:append" {
+				budget = 10 * time.Second
+			}
+			if strings.HasPrefix(event, "session:") {
+				budget = 5 * time.Second
+			}
+			ctx, cancel := context.WithTimeout(g.ctx, budget)
+			body := map[string]any{"sid": sid, "event": event, "args": encode(args), "request_id": fmt.Sprintf("%s-%d", g.instance, g.sequence.Add(1)), "budget": budget.Seconds()}
+			finish := func(op string, b any) {
+				defer cancel()
+				defer release()
+				var result wireValue
+				err := g.call(ctx, p.worker, op, b, &result)
+				if err != nil {
+					reply(nil, err)
+					return
+				}
+				value, err := decode(result)
+				if err != nil {
+					reply(nil, err)
+					return
+				}
+				values, ok := value.([]any)
+				if !ok {
+					reply(nil, errors.New("invalid business ACK"))
+					return
+				}
+				reply(values, nil)
+			}
+			if event == "asr:audio" {
+				finish("call", body)
+				return
+			}
+			var accepted map[string]any
+			if err := g.call(ctx, p.worker, "begin", body, &accepted); err != nil {
+				cancel()
+				release()
+				reply(nil, err)
+				return
+			}
+			g.wg.Add(1)
+			go func() { defer g.wg.Done(); finish("result", map[string]any{"request_id": body["request_id"]}) }()
+		})
+	}
+	s.On("disconnect", func(...any) {
+		g.mu.Lock()
+		delete(g.peers, sid)
+		g.mu.Unlock()
+		go func() {
+			g.redis.Del(context.Background(), prefix+"sid:"+sid, prefix+"workers:"+sid)
+			g.disconnectBusiness(sid, p.worker)
+		}()
+	})
+}
+func (g *Gateway) disconnectBusiness(sid, worker string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var result wireValue
+	_ = g.call(ctx, worker, "call", map[string]any{"sid": sid, "event": "disconnect", "args": encode([]any{})}, &result)
+}
+func (g *Gateway) resync() {
+	g.mu.RLock()
+	peers := make([]*peer, 0, len(g.peers))
+	for _, p := range g.peers {
+		peers = append(peers, p)
+	}
+	g.mu.RUnlock()
+	for _, p := range peers {
+		p.socket.Conn().Close(true)
+	}
+}
+func (g *Gateway) Close() {
+	g.closeOnce.Do(func() {
+		g.stopping.Store(true)
+		// Existing accepted operations get their original maximum budget.
+		deadline := time.Now().Add(30 * time.Second)
+		for len(g.jobs)+len(g.controls) > 0 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		g.resync()
+		g.cancel()
+		g.wg.Wait()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = g.redis.Del(ctx, prefix+"instance:"+g.instance).Err()
+		cancel()
+		g.io.Close(nil)
+		g.redis.Close()
+		g.reader.Close()
+		g.http.CloseIdleConnections()
+	})
+}
+
+func (g *Gateway) admit(user, event string) (func(), bool) {
+	pool, limit, key := g.jobs, 20, user
+	if event == "chat:stop" || event == "asr:stop" || event == "chat:queue:cancel" {
+		pool, limit, key = g.controls, 2, "control:"+user
+	}
+	g.mu.Lock()
+	if g.userJobs[key] >= limit {
+		g.mu.Unlock()
+		return nil, false
+	}
+	select {
+	case pool <- struct{}{}:
+	default:
+		g.mu.Unlock()
+		return nil, false
+	}
+	g.userJobs[key]++
+	g.mu.Unlock()
+	return func() {
+		<-pool
+		g.mu.Lock()
+		g.userJobs[key]--
+		if g.userJobs[key] == 0 {
+			delete(g.userJobs, key)
+		}
+		g.mu.Unlock()
+	}, true
+}

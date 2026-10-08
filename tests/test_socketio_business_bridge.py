@@ -1,0 +1,162 @@
+"""The HTTP bridge executes once and carries real binary/ACK values."""
+import asyncio
+import json
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from blade_agent.server import deps
+from blade_agent.server.service_auth import require_service_auth
+from blade_agent.server.socketio_bridge import BusinessSocket, decode, encode, PREFIX
+
+
+@pytest.mark.asyncio
+async def test_ordered_begin_keeps_stop_and_binary_ack_available(monkeypatch):
+    redis = AsyncMock()
+    monkeypatch.setattr(deps, "get_runner_redis", lambda: redis)
+    bridge = BusinessSocket()
+    bridge.sessions["sid"] = {"user_id": "alice"}
+    started, stop = asyncio.Event(), asyncio.Event()
+    received = []
+
+    @bridge.on("asr:start")
+    async def start(sid, payload):
+        started.set()
+        await stop.wait()
+        return ({"stopped": True}, b"\x00\xff")
+
+    @bridge.on("asr:audio")
+    async def audio(sid, payload):
+        received.append(payload["pcm"])
+        return payload
+
+    @bridge.on("asr:stop")
+    async def stop_asr(sid):
+        stop.set()
+
+    app = FastAPI()
+    app.include_router(bridge.router())
+    app.dependency_overrides[require_service_auth] = lambda: None
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://worker") as client:
+        response = await client.post("/api/internal/socket/begin", json={"sid": "sid", "event": "asr:start", "request_id": "one", "args": encode([{}])})
+        assert response.json() == {"accepted": True}
+        assert started.is_set()
+        for pcm in [b"\x00\xff", b"\x01\x00"]:
+            response = await client.post("/api/internal/socket/call", json={"sid": "sid", "event": "asr:audio", "args": encode([{"pcm": pcm, "request_id": "recording"}])})
+            assert decode(response.json())[0]["pcm"] == pcm
+        await client.post("/api/internal/socket/call", json={"sid": "sid", "event": "asr:stop", "args": encode([])})
+        response = await client.post("/api/internal/socket/result", json={"request_id": "one"})
+        assert decode(response.json()) == [{"stopped": True}, b"\x00\xff"]
+        assert received == [b"\x00\xff", b"\x01\x00"]
+        assert not bridge.jobs
+    await bridge.client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_only_real_browser_callback_finishes_delivery(monkeypatch):
+    redis = AsyncMock()
+    monkeypatch.setattr(deps, "get_runner_redis", lambda: redis)
+    bridge = BusinessSocket()
+    bridge.worker = "http://worker"
+    callback = AsyncMock()
+    await bridge.emit("turn:events", {"events": []}, to="sid", callback=callback)
+    callback.assert_not_awaited()
+    record = json.loads(redis.eval.call_args.args[-1])
+    assert "auth_token" not in record
+    app = FastAPI()
+    app.include_router(bridge.router())
+    app.dependency_overrides[require_service_auth] = lambda: None
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://worker") as client:
+        body = {"correlation": record["correlation"], "args": encode([{"received": True}])}
+        await client.post("/api/internal/socket/ack", json=body)
+        await client.post("/api/internal/socket/ack", json=body)
+    callback.assert_awaited_once_with({"received": True})
+    await bridge.client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_owner_context_cleanup_keeps_identity_until_disconnect_finishes(monkeypatch):
+    redis = AsyncMock()
+    monkeypatch.setattr(deps, "get_runner_redis", lambda: redis)
+    bridge = BusinessSocket()
+    bridge.sessions["sid"] = {"user_id": "alice", "auth_token": "private"}
+    identities = []
+    @bridge.event
+    async def disconnect(sid):
+        identities.append((await bridge.get_session(sid))["user_id"])
+    await bridge.cleanup("sid")
+    await bridge.cleanup("sid")
+    assert identities == ["alice"]
+    assert not bridge.sessions
+    redis.set.assert_not_awaited()  # Credentials remain process-local.
+    await bridge.client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_control_waits_for_go_execution_receipt(monkeypatch):
+    redis = AsyncMock()
+    redis.get.return_value = json.dumps({"instance": "go1"})
+    redis.blpop.return_value = ["key", json.dumps({"ok": True, "data": True})]
+    monkeypatch.setattr(deps, "get_runner_redis", lambda: redis)
+    bridge = BusinessSocket()
+    await bridge.enter_room("sid", "room")
+    redis.blpop.assert_awaited_once()
+    record = json.loads(redis.eval.call_args.args[-1])
+    assert record["op"] == "join" and record["instance"] == "go1"
+    redis.delete.assert_awaited_once_with(PREFIX + "reply:" + record["request_id"])
+    await bridge.client.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("live", [False, True], ids=["stopped", "live-timeout"])
+async def test_eviction_is_ordered_and_only_ignores_stopped_gateway(monkeypatch, live):
+    redis = AsyncMock()
+    redis.exists.return_value = int(live)
+    async def keys(**kwargs):
+        yield PREFIX + "instance:unavailable"
+        yield PREFIX + "instance:live"
+    redis.scan_iter = keys
+    monkeypatch.setattr(deps, "get_runner_redis", lambda: redis)
+    bridge = BusinessSocket()
+    async def control(op, **fields):
+        assert json.loads(redis.eval.call_args.args[-1])["op"] == "evict"
+        if fields["instance"] == "unavailable":
+            raise TimeoutError("gateway unavailable")
+        return True
+    monkeypatch.setattr(bridge, "control", control)
+    if live:
+        with pytest.raises(RuntimeError, match="control temporarily unavailable"):
+            await bridge.evict_user("room", "bob", "room-id")
+    else:
+        await bridge.evict_user("room", "bob", "room-id")
+    record = json.loads(redis.eval.call_args.args[-1])
+    assert record["user_id"] == "bob"
+    assert "instance" not in record
+    await bridge.client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_empty_targets_stay_empty_and_expired_callback_cannot_finish(monkeypatch):
+    redis = AsyncMock()
+    monkeypatch.setattr(deps, "get_runner_redis", lambda: redis)
+    bridge = BusinessSocket()
+    await bridge.emit("room:message", {"private": True}, to=[])
+    assert json.loads(redis.eval.call_args.args[-1])["to"] == []
+    loop = asyncio.get_running_loop()
+    timers = []
+    call_later = loop.call_later
+    def capture(delay, callback, *args, **kwargs):
+        if delay == 30:
+            timers.append((callback, args))
+            return None
+        return call_later(delay, callback, *args, **kwargs)
+    monkeypatch.setattr(loop, "call_later", capture)
+    callback = AsyncMock()
+    await bridge.emit("turn:events", {}, to="sid", callback=callback)
+    assert len(bridge.callbacks) == 1
+    timers[0][0](*timers[0][1])
+    assert not bridge.callbacks
+    callback.assert_not_awaited()
+    await bridge.client.aclose()

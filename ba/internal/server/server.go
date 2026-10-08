@@ -43,6 +43,7 @@ import (
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serverapi"
 	"github.com/blade-hq/blade-agent/ba/internal/runner/serviceauth"
+	"github.com/blade-hq/blade-agent/ba/internal/socketiogateway"
 	"github.com/blade-hq/blade-agent/ba/internal/visits"
 	"github.com/redis/go-redis/v9"
 )
@@ -170,6 +171,7 @@ const (
 )
 
 var routes = []route{
+	{path: "/socket.io", acceptTrailingSlash: true, methods: []string{http.MethodGet, http.MethodPost, http.MethodOptions}},
 	{path: "/api/plugins/catalog", methods: []string{http.MethodGet}},
 	{path: pluginConfigPath, methods: []string{http.MethodGet, http.MethodPut}},
 	{path: pluginConfigPreparePath, methods: []string{http.MethodPost}},
@@ -885,6 +887,7 @@ func Run(args []string) error {
 	// custom names would, never less.
 	var oauthConfig bladeauth.Config
 	var consoleAuth consoleIdentity
+	var socketAuth socketiogateway.Authenticate
 	if useLocalAuthChain {
 		chain, oauth, closeChain, chainErr := buildLocalAuthChain(ctx, configuration.RepoRoot, database, driver)
 		if chainErr != nil {
@@ -893,6 +896,14 @@ func Run(args []string) error {
 		defer closeChain()
 		authClient.UseIdentityResolver(chain)
 		consoleAuth = chain.consoleIdentity
+		socketAuth = func(ctx context.Context, request *http.Request) (socketiogateway.Identity, error) {
+			id, credential, claims, err := chain.resolveVerified(ctx, request, false)
+			if err != nil {
+				return socketiogateway.Identity{}, err
+			}
+			identity := identityFromClaims(claims)
+			return socketiogateway.Identity{UserID: id, Username: identity.Username, Name: claims.Name, Token: credential.Token}, nil
+		}
 		oauthEndpoint = oauth.OAuth.InternalEndpoint
 		oauthConfig = oauth
 	}
@@ -1324,6 +1335,23 @@ func Run(args []string) error {
 	if err != nil {
 		return errors.New("invalid runner Redis configuration")
 	}
+	socketWorkers := metrics.WorkerMetricsURLs("127.0.0.1", pythonPort, metrics.PythonWorkerCount())[:metrics.PythonWorkerCount()]
+	for i, worker := range socketWorkers {
+		socketWorkers[i] = strings.TrimSuffix(worker, "/metrics")
+	}
+	if *fallbackURL != "" && len(socketWorkers) == 1 {
+		socketWorkers[0] = authBaseURL
+	}
+	socketGateway, err := socketiogateway.New(ctx, redisOptions, socketWorkers, serviceKey, socketAuth, socketRoomMembers(database))
+	if err != nil {
+		return fmt.Errorf("socket gateway: %w", err)
+	}
+	defer socketGateway.Close()
+	for i := range activeRoutes {
+		if activeRoutes[i].path == "/socket.io" || activeRoutes[i].path == "/socket.io/" {
+			activeRoutes[i].handler = socketGateway.Handler()
+		}
+	}
 	runnerQueue := runner.NewRedisClient(*redisOptions)
 	defer runnerQueue.Client.Close()
 	runnerWrites := runner.HistoryWrites{Workspace: configuration.Workspace, Queue: runnerQueue}
@@ -1394,6 +1422,7 @@ func Run(args []string) error {
 	}
 	select {
 	case <-ctx.Done():
+		socketGateway.Close()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if internalSrv != nil {

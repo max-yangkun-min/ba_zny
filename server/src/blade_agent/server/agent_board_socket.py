@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Awaitable, Callable, TypeVar
 
-import socketio
+from .socketio_bridge import BusinessSocket
 from pydantic import BaseModel
 
 from blade_agent.server.deps import get_agent_board_store
@@ -16,13 +16,13 @@ from blade_agent.server.socket_schemas import (
 
 SocketPayloadT = TypeVar("SocketPayloadT", bound=BaseModel)
 ValidateSocketPayload = Callable[
-    [socketio.AsyncServer, str, type[SocketPayloadT], dict[str, Any]],
+    [BusinessSocket, str, type[SocketPayloadT], dict[str, Any]],
     Awaitable[SocketPayloadT | None],
 ]
 
 
 def register_agent_board_socket_handlers(
-    sio: socketio.AsyncServer,
+    sio: BusinessSocket,
     validate_socket_payload: ValidateSocketPayload,
 ) -> None:
     async def require_project_member(sid: str, project_id: int) -> str | None:

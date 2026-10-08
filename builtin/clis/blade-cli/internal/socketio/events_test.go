@@ -24,3 +24,14 @@ func TestDecodeControlEvents(t *testing.T) {
 		}
 	}
 }
+
+func TestDurableChatControlsKeepRunIdentity(t *testing.T) {
+	event, err := decodeEvent(`["turn:events",{"session_id":"s1","replayed":true,"events":[{"type":"log:record","payload":{"events":[{"type":"chat:start","payload":{"chat_run_id":"old","status":"running"}},{"type":"turn:snapshot","payload":{}},{"type":"chat:end","payload":{"chat_run_id":"new","status":"completed"}}]}}]}]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controls := controlEvents(event)
+	if len(controls) != 2 || controls[0].RunID != "old" || controls[1].RunID != "new" || controls[1].SessionID != "s1" || controls[1].Status != "completed" {
+		t.Fatalf("controls = %#v", controls)
+	}
+}

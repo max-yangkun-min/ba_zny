@@ -1,0 +1,428 @@
+"""Business Socket.IO adapter. Go owns connections; Python owns handlers."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import inspect
+import json
+import logging
+import uuid
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+
+from .internal_http import internal_async_client
+from .service_auth import require_service_auth, _load_or_create_key
+
+PREFIX = "blade:socket:"
+STREAM = PREFIX + "out"
+TAIL = PREFIX + "tail"
+LEASE_SECONDS = 30
+log = logging.getLogger(__name__)
+_APPEND = """
+local prev = redis.call('GET', KEYS[2]) or '0-0'
+local id = redis.call('XADD', KEYS[1], 'MAXLEN', '~', 100000, '*', 'prev', prev, 'record', ARGV[1])
+redis.call('SET', KEYS[2], id)
+return id
+"""
+
+
+def encode(value: Any, attachments: list[str] | None = None) -> dict[str, Any]:
+    """Keep attachment indices separate from arbitrary user dictionaries."""
+    buffers: list[str] = [] if attachments is None else attachments
+
+    def walk(item: Any) -> Any:
+        if isinstance(item, bytes):
+            index = len(buffers)
+            buffers.append(base64.b64encode(item).decode())
+            return ["bytes", index]
+        if isinstance(item, (tuple, list)):
+            return ["list", [walk(x) for x in item]]
+        if isinstance(item, dict):
+            return ["dict", [[k, walk(v)] for k, v in item.items()]]
+        return ["value", item]
+
+    return {"value": walk(value), "attachments": buffers}
+
+
+def decode(value: dict[str, Any]) -> Any:
+    buffers = value.get("attachments", [])
+
+    def walk(node: list[Any]) -> Any:
+        kind, item = node
+        if kind == "bytes":
+            return base64.b64decode(buffers[item], validate=True)
+        if kind == "list":
+            return [walk(x) for x in item]
+        if kind == "dict":
+            return {k: walk(v) for k, v in item}
+        if kind == "value":
+            return item
+        raise ValueError("unknown socket attachment kind")
+
+    return walk(value["value"])
+
+
+class BusinessSocket:
+    def __init__(self) -> None:
+        self.handlers: dict[str, dict[str, Any]] = {"/": {}}
+        self.sessions: dict[str, dict[str, Any]] = {}
+        self.callbacks: dict[str, tuple[str, Any]] = {}
+        self.jobs: dict[str, tuple[str, asyncio.Task[Any]]] = {}
+        self.generation = uuid.uuid4().hex
+        self.client = internal_async_client(timeout=30)
+        self.key: str = ""
+        self.worker = ""
+        self.stopping = False
+        self.reaper: asyncio.Task[None] | None = None
+
+    @property
+    def redis(self):
+        from .deps import get_runner_redis
+
+        return get_runner_redis()
+
+    async def start(self) -> None:
+        from .session_service_routes import current_service_url_from_env
+        import os
+
+        self.key = (await asyncio.to_thread(_load_or_create_key)).hex()
+        self.worker = (
+            current_service_url_from_env()
+            or "http://127.0.0.1:"
+            + os.environ.get("BLADE_AGENT_INTERNAL_PORT", "18020")
+        )
+        self.reaper = asyncio.create_task(self._reap())
+
+    def on(self, event: str, handler=None, namespace=None):
+        if namespace not in (None, "/"):
+            raise ValueError("unsupported namespace")
+
+        def register(fn):
+            self.handlers["/"][event] = fn
+            return fn
+
+        return register(handler) if handler else register
+
+    def event(self, fn):
+        return self.on(fn.__name__, fn)
+
+    async def get_session(self, sid: str, namespace=None) -> dict[str, Any]:
+        self._namespace(namespace)
+        if sid in self.sessions:
+            return self.sessions[sid]
+        record = await self.redis.get(PREFIX + "sid:" + sid)
+        if not record:
+            raise KeyError(sid)
+        # Cross-worker room eviction only needs the verified user id.
+        return {"user_id": json.loads(record)["user_id"]}
+
+    async def save_session(self, sid: str, session: dict[str, Any], namespace=None):
+        self._namespace(namespace)
+        self.sessions[sid] = session
+
+    async def append(self, record: dict[str, Any]):
+        return await self.redis.eval(
+            _APPEND, 2, STREAM, TAIL, json.dumps(record, separators=(",", ":"))
+        )
+
+    @staticmethod
+    def _namespace(namespace):
+        if namespace not in (None, "/"):
+            raise ValueError("unsupported namespace")
+
+    async def control(self, op: str, sid: str | None = None, **fields) -> Any:
+        request_id = uuid.uuid4().hex
+        target = fields.pop("instance", None)
+        if sid:
+            record = await self.redis.get(PREFIX + "sid:" + sid)
+            if not record:
+                if op in ("leave", "connected", "disconnect"):
+                    return False
+                raise KeyError(sid)
+            target = json.loads(record)["instance"]
+        if not target:
+            raise ValueError("missing gateway instance")
+        key = PREFIX + "reply:" + request_id
+        try:
+            await self.append(
+                {
+                    "op": op,
+                    "sid": sid,
+                    "instance": target,
+                    "request_id": request_id,
+                    **fields,
+                }
+            )
+            result = await self.redis.blpop(key, timeout=5)
+            if result is None:
+                raise TimeoutError("socket control temporarily unavailable")
+            reply = json.loads(result[1])
+            if not reply["ok"]:
+                raise RuntimeError("socket control temporarily unavailable")
+            return reply.get("data")
+        finally:
+            await self.redis.delete(key)
+
+    async def enter_room(self, sid, room, namespace=None):
+        self._namespace(namespace)
+        await self.control("join", sid, room=room)
+
+    async def leave_room(self, sid, room, namespace=None):
+        self._namespace(namespace)
+        await self.control("leave", sid, room=room)
+
+    async def rooms(self, sid, namespace=None) -> list[str]:
+        self._namespace(namespace)
+        return await self.control("rooms", sid)
+
+    async def is_connected(self, sid, namespace=None):
+        self._namespace(namespace)
+        return bool(await self.control("connected", sid))
+
+    async def evict_user(self, room: str, user_id: str, room_id: str) -> None:
+        # One ordered command reaches every gateway, even one that is paused.
+        # A resumed reader applies this before later room messages; a stream gap
+        # instead closes its transports. Receipt queries only confirm completion.
+        await self.append({"op": "evict", "room": room, "user_id": user_id,
+                           "args": encode([{"room_id": room_id}])})
+        await self._all_gateways("barrier")
+
+    async def participants(self, room) -> list[dict[str, str]]:
+        return [member for reply in await self._all_gateways("participants", room=room)
+                for member in reply]
+
+    async def _all_gateways(self, op: str, **fields) -> list[Any]:
+        instances = []
+        async for key in self.redis.scan_iter(match=PREFIX + "instance:*"):
+            instances.append((key.decode() if isinstance(key, bytes) else key).split(":")[-1])
+        replies = await asyncio.gather(
+            *(self.control(op, instance=i, **fields) for i in instances),
+            return_exceptions=True,
+        )
+        completed = []
+        for instance, result in zip(instances, replies, strict=True):
+            if isinstance(result, BaseException):
+                if await self.redis.exists(PREFIX + "instance:" + instance):
+                    raise RuntimeError("socket control temporarily unavailable") from result
+            else:
+                completed.append(result)
+        return completed
+
+    async def disconnect(self, sid, namespace=None):
+        self._namespace(namespace)
+        await self.control("disconnect", sid)
+
+    async def emit(
+        self,
+        event,
+        data=None,
+        to=None,
+        room=None,
+        skip_sid=None,
+        namespace=None,
+        callback=None,
+        **kwargs,
+    ):
+        self._namespace(namespace)
+        if kwargs.keys() - {"ignore_queue"}:
+            raise ValueError("unsupported emit options")
+        args = (
+            list(data) if isinstance(data, tuple) else ([] if data is None else [data])
+        )
+        target = to if to is not None else room
+        correlation = uuid.uuid4().hex if callback else None
+        if callback:
+            if not isinstance(target, str):
+                raise ValueError("callback requires one sid")
+            assert correlation is not None
+            assert isinstance(target, str)
+            self.callbacks[correlation] = (target, callback)
+            asyncio.get_running_loop().call_later(
+                30, self.callbacks.pop, correlation, None
+            )
+        await self.append(
+            {
+                "op": "emit",
+                "event": event,
+                "args": encode(args),
+                "to": target,
+                "skip_sid": skip_sid,
+                "correlation": correlation,
+                "worker": self.worker,
+            }
+        )
+
+    async def request(
+        self, worker: str, operation: str, body: dict[str, Any], timeout: float = 30
+    ):
+        response = await self.client.post(
+            worker + "/api/internal/socket/" + operation,
+            json=body,
+            headers={"Authorization": "Bearer " + self.key},
+            timeout=timeout,
+        )
+        response.raise_for_status()
+        return response.json()
+
+    async def invoke(self, body: dict[str, Any]):
+        sid, event = body["sid"], body["event"]
+        if event not in self.handlers["/"]:
+            raise HTTPException(400, "Unknown socket event")
+        if event == "disconnect":
+            await self.cleanup(sid)
+            return []
+        if event != "connect" and sid not in self.sessions:
+            raise HTTPException(409, "Connection is recovering")
+        args = decode(body.get("args", encode([])))
+        fn = self.handlers["/"][event]
+        value = await fn(sid, *args)
+        if event == "connect" and value is False:
+            raise HTTPException(401, "未登录")
+        return (
+            list(value)
+            if isinstance(value, tuple)
+            else ([] if value is None else [value])
+        )
+
+    async def cleanup(self, sid: str):
+        if sid not in self.sessions:
+            return
+        try:
+            await self.handlers["/"]["disconnect"](sid)
+        finally:
+            self.sessions.pop(sid, None)
+            for key, (owner, _) in list(self.callbacks.items()):
+                if owner == sid:
+                    self.callbacks.pop(key, None)
+            for _, (owner, task) in list(self.jobs.items()):
+                if owner == sid and not task.done():
+                    task.cancel()
+
+    async def _reap(self):
+        while True:
+            await asyncio.sleep(5)
+            try:
+                for sid in list(self.sessions):
+                    if not await self.redis.exists(PREFIX + "sid:" + sid):
+                        await self.cleanup(sid)
+            except Exception:
+                log.warning("socket lease cleanup failed", exc_info=True)
+
+    async def close(self):
+        self.stopping = True
+        if self.reaper:
+            self.reaper.cancel()
+            await asyncio.gather(self.reaper, return_exceptions=True)
+        pending = [task for _, task in self.jobs.values() if not task.done()]
+        if pending:
+            await asyncio.wait(pending, timeout=30)
+        await asyncio.gather(
+            *(self.cleanup(sid) for sid in list(self.sessions)), return_exceptions=True
+        )
+        await self.client.aclose()
+
+    def router(self):
+        router = APIRouter(
+            include_in_schema=False,
+            prefix="/api/internal/socket",
+            dependencies=[Depends(require_service_auth)],
+        )
+
+        @router.post("/connect")
+        async def connect(request: Request):
+            body = await request.json()
+            if self.stopping:
+                raise HTTPException(503, "正在恢复")
+            sid = body["sid"]
+            if sid not in self.sessions:
+                await self.invoke(body)
+            await self.redis.sadd(PREFIX + "workers:" + sid, self.worker)
+            await self.redis.expire(PREFIX + "workers:" + sid, LEASE_SECONDS)
+            return {"generation": self.generation}
+
+        @router.post("/attach")
+        async def attach(request: Request):
+            body = await request.json()
+            if self.stopping:
+                raise HTTPException(503, "正在恢复")
+            sid = body["sid"]
+            if not await self.redis.exists(PREFIX + "sid:" + sid):
+                raise HTTPException(409, "Connection closed")
+            session = body["session"]
+            if session.get("access_host") is not None:
+                from .session_access import SessionAccessHost
+
+                session["access_host"] = SessionAccessHost(**session["access_host"])
+            self.sessions.setdefault(sid, session)
+            await self.redis.sadd(PREFIX + "workers:" + sid, self.worker)
+            await self.redis.expire(PREFIX + "workers:" + sid, LEASE_SECONDS)
+            return {"generation": self.generation}
+
+        @router.post("/begin")
+        async def begin(request: Request):
+            body = await request.json()
+            if self.stopping or len(self.jobs) >= 512:
+                raise HTTPException(503, "暂时不可用")
+            request_id = body["request_id"]
+            if request_id in self.jobs:
+                raise HTTPException(409, "Operation already accepted")
+
+            async def run():
+                async with asyncio.timeout(min(30, float(body.get("budget", 30)))):
+                    return await self.invoke(body)
+
+            task = asyncio.create_task(run())
+            task.add_done_callback(
+                lambda done: None if done.cancelled() else done.exception()
+            )
+            self.jobs[request_id] = (body["sid"], task)
+            # Start registration before the next ordered audio/stop packet.
+            await asyncio.sleep(0)
+
+            def expire():
+                entry = self.jobs.pop(request_id, None)
+                if entry and not entry[1].done():
+                    entry[1].cancel()
+
+            asyncio.get_running_loop().call_later(35, expire)
+            return {"accepted": True}
+
+        @router.post("/result")
+        async def result(request: Request):
+            request_id = (await request.json())["request_id"]
+            entry = self.jobs.get(request_id)
+            if entry is None:
+                raise HTTPException(409, "Operation result unavailable")
+            try:
+                return encode(await asyncio.shield(entry[1]))
+            except (TimeoutError, asyncio.CancelledError):
+                raise HTTPException(503, "结果暂时无法确认，请查看当前状态") from None
+            finally:
+                if entry[1].done():
+                    self.jobs.pop(request_id, None)
+
+        @router.post("/call")
+        async def call(request: Request):
+            return encode(await self.invoke(await request.json()))
+
+        @router.post("/heartbeat")
+        async def heartbeat(request: Request):
+            sids = (await request.json())["sids"]
+            return {
+                "generation": self.generation,
+                "missing": [sid for sid in sids if sid not in self.sessions],
+            }
+
+        @router.post("/ack")
+        async def ack(request: Request):
+            body = await request.json()
+            entry = self.callbacks.pop(body["correlation"], None)
+            if entry:
+                result = entry[1](*decode(body["args"]))
+                if inspect.isawaitable(result):
+                    await result
+            return {"ok": True}
+
+        return router

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-import socketio
+from tests._helpers.socket import BusinessSocketStub
 
 from blade_agent.host.runner_port import RunState
 from blade_agent.server import socketio_handlers as handlers
@@ -14,7 +14,7 @@ from blade_agent.server import socketio_handlers as handlers
 @pytest.mark.asyncio
 @pytest.mark.parametrize("batch", [False, True])
 async def test_runner_subscribe_authorization_cursor_and_state(monkeypatch, batch):
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
 
     class Registry:
         subscribe = AsyncMock()
@@ -242,7 +242,7 @@ async def test_queued_send_stop_clears_context_without_runner_terminal(
 
 @pytest.mark.asyncio
 async def test_native_subscription_keeps_bridge_without_runner(monkeypatch):
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     monkeypatch.setattr(
         handlers,
         "_is_session_owned_by_current_service",
@@ -383,7 +383,7 @@ async def test_existing_resolver_observes_share_membership_and_owner_changes(
 async def test_sdk_stop_uses_requested_run_without_touching_queue_or_observer(monkeypatch, current_run):
     from blade_agent.host.runner_port import RunTicket
 
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     sio.emit = AsyncMock()
     adapter = SimpleNamespace(
         state=AsyncMock(return_value=RunState("session01", current_run, "running" if current_run else "idle")),
@@ -416,7 +416,7 @@ async def test_sdk_stop_uses_requested_run_without_touching_queue_or_observer(mo
 
 @pytest.mark.asyncio
 async def test_sdk_targeted_stop_requires_owner_and_preserves_proxy_send(monkeypatch):
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     sio.emit = AsyncMock()
     adapter = SimpleNamespace(stop=AsyncMock())
     monkeypatch.setattr(handlers, "get_runner_adapter", lambda: adapter)
@@ -440,7 +440,7 @@ async def test_sdk_targeted_stop_requires_owner_and_preserves_proxy_send(monkeyp
 
 @pytest.mark.asyncio
 async def test_native_targeted_stop_cannot_cancel_replacement(monkeypatch):
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     sio.emit = AsyncMock()
     monkeypatch.setattr(handlers, "_is_session_owned_by_current_service", AsyncMock(return_value=(True, None)))
     monkeypatch.setattr(handlers, "_require_session_owner", AsyncMock(return_value=True))
@@ -458,7 +458,7 @@ async def test_native_targeted_stop_cannot_cancel_replacement(monkeypatch):
 async def test_native_targeted_stop_serializes_with_replacement_admission(monkeypatch):
     from blade_agent.server.socketio_chat_handlers import _chat_send_lock
 
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     sio.emit = AsyncMock()
     monkeypatch.setattr(handlers, "_is_session_owned_by_current_service", AsyncMock(return_value=(True, None)))
     monkeypatch.setattr(handlers, "_require_session_owner", AsyncMock(return_value=True))

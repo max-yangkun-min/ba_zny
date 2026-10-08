@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
-import socketio
+from tests._helpers.socket import BusinessSocketStub
 
 from blade_agent.host.runner_port import RunState
 from blade_agent.server import socketio_handlers
@@ -23,7 +23,7 @@ async def runner_socket(monkeypatch: pytest.MonkeyPatch):
     exercise the real authorized Socket.IO handlers and LogSubscription using
     their actual Go response envelopes.
     """
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     entered, left, emitted, calls = [], [], [], []
     polled = asyncio.Event()
     completed = asyncio.Event()

@@ -81,6 +81,17 @@ type bladeChatSocket interface {
 	Close() error
 }
 
+// The send receipt identifies this turn; subscription history may arrive first.
+type turnChatSocket struct {
+	bladeChatSocket
+	runID string
+}
+
+func matchesChatTurn(socket bladeChatSocket, event bladesocket.Event) bool {
+	turn, ok := socket.(*turnChatSocket)
+	return !ok || event.RunID == turn.runID || (event.RunID == "" && (event.Name == "chat:error" || event.Name == "system:error"))
+}
+
 func newChatCmd() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "chat",
@@ -459,11 +470,17 @@ func dispatchChatTurn(
 	if mode != "" {
 		payload["mode"] = mode
 	}
-	if err := socket.Emit("chat:send", payload); err != nil {
+	ack, err := socket.Call(ctx, "chat:send", payload)
+	if err != nil {
 		_ = socket.Close()
 		return nil, client.NewNetworkError("send chat message: %v", err)
 	}
-	return socket, nil
+	runID, _ := ack["chat_run_id"].(string)
+	if runID == "" {
+		_ = socket.Close()
+		return nil, client.NewServerError("发送未确认，请查看对话后再继续")
+	}
+	return &turnChatSocket{bladeChatSocket: socket, runID: runID}, nil
 }
 
 func chatCommandContext(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
@@ -516,7 +533,7 @@ func waitForStart(
 		case <-ctx.Done():
 			return "", classifyContextOrNetwork(ctx, ctx.Err())
 		case event := <-socket.Events():
-			if event.SessionID != "" && event.SessionID != sessionID {
+			if !matchesChatTurn(socket, event) || (event.SessionID != "" && event.SessionID != sessionID) {
 				continue
 			}
 			switch event.Name {
@@ -581,7 +598,7 @@ func waitForNewTurnTerminal(
 		case <-ctx.Done():
 			return "", classifyContextOrNetwork(ctx, ctx.Err())
 		case event := <-socket.Events():
-			if event.SessionID != "" && event.SessionID != sessionID {
+			if !matchesChatTurn(socket, event) || (event.SessionID != "" && event.SessionID != sessionID) {
 				continue
 			}
 			switch event.Name {
@@ -649,7 +666,7 @@ func waitForTerminal(
 		case <-ctx.Done():
 			return "", classifyContextOrNetwork(ctx, ctx.Err())
 		case event := <-socket.Events():
-			if event.SessionID != "" && event.SessionID != sessionID {
+			if !matchesChatTurn(socket, event) || (event.SessionID != "" && event.SessionID != sessionID) {
 				continue
 			}
 			switch event.Name {

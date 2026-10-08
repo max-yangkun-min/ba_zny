@@ -150,7 +150,7 @@ func parseEnvFlags(pairs []string) (map[string]string, error) {
 	for _, pair := range pairs {
 		key, value, found := strings.Cut(pair, "=")
 		if !found || key == "" {
-			return nil, client.NewInputError(fmt.Sprintf("--env 格式不对，要 KEY=VALUE：%q", pair))
+			return nil, client.NewInputError("--env 格式不对，要 KEY=VALUE：%q", pair)
 		}
 		out[key] = value
 	}

@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from typing import Any, TypeVar
 
-import socketio
+from .socketio_bridge import BusinessSocket
 from pydantic import BaseModel, ValidationError
 
 log = logging.getLogger(__name__)
@@ -17,7 +17,7 @@ def socket_trace(enabled: bool, message: str, *args: object) -> None:
 
 
 async def validate_socket_payload(
-    sio: socketio.AsyncServer,
+    sio: BusinessSocket,
     sid: str,
     model: type[SocketPayloadT],
     data: Any,

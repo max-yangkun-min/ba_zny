@@ -1,0 +1,382 @@
+package socketiogateway
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"github.com/redis/go-redis/v9"
+	"github.com/zishang520/socket.io/servers/socket/v3"
+	"log"
+	"time"
+)
+
+var snapshot = redis.NewScript(`return {redis.call('XRANGE', KEYS[1], '(' .. ARGV[1], '+', 'COUNT', 256), redis.call('GET', KEYS[2]) or '0-0'}`)
+
+type record struct {
+	Op          string    `json:"op"`
+	Event       string    `json:"event"`
+	SID         string    `json:"sid"`
+	Room        string    `json:"room"`
+	UserID      string    `json:"user_id"`
+	Instance    string    `json:"instance"`
+	RequestID   string    `json:"request_id"`
+	Args        wireValue `json:"args"`
+	To          any       `json:"to"`
+	Skip        any       `json:"skip_sid"`
+	Correlation string    `json:"correlation"`
+	Worker      string    `json:"worker"`
+}
+type streamRow struct {
+	id, prev string
+	record   record
+}
+
+func parseSnapshot(data []any) ([]streamRow, string, error) {
+	if len(data) != 2 {
+		return nil, "", errors.New("invalid stream snapshot")
+	}
+	tail, ok := data[1].(string)
+	if !ok {
+		return nil, "", errors.New("invalid stream tail")
+	}
+	rows, ok := data[0].([]any)
+	if !ok {
+		return nil, tail, errors.New("invalid stream rows")
+	}
+	out := make([]streamRow, 0, len(rows))
+	for _, r := range rows {
+		pair, ok := r.([]any)
+		if !ok || len(pair) != 2 {
+			return nil, tail, errors.New("invalid stream row")
+		}
+		id, ok := pair[0].(string)
+		if !ok {
+			return nil, tail, errors.New("invalid stream id")
+		}
+		fields, ok := pair[1].([]any)
+		if !ok || len(fields)%2 != 0 {
+			return nil, tail, errors.New("invalid stream fields")
+		}
+		values := map[string]string{}
+		for i := 0; i < len(fields); i += 2 {
+			k, kok := fields[i].(string)
+			v, vok := fields[i+1].(string)
+			if !kok || !vok {
+				return nil, tail, errors.New("invalid stream field")
+			}
+			values[k] = v
+		}
+		row := streamRow{id: id, prev: values["prev"]}
+		if err := json.Unmarshal([]byte(values["record"]), &row.record); err != nil {
+			return nil, tail, err
+		}
+		out = append(out, row)
+	}
+	return out, tail, nil
+}
+func continuous(rows []streamRow, after, tail string) bool {
+	if len(rows) == 0 {
+		return after == tail
+	}
+	for _, row := range rows {
+		if row.prev != after {
+			return false
+		}
+		after = row.id
+	}
+	return true
+}
+func (g *Gateway) relay(after string) {
+	for g.ctx.Err() == nil {
+		data, err := snapshot.Run(g.ctx, g.redis, []string{prefix + "out", prefix + "tail"}, after).Slice()
+		if err != nil {
+			select {
+			case <-g.ctx.Done():
+				return
+			case <-time.After(time.Second):
+			}
+			continue
+		}
+		rows, tail, err := parseSnapshot(data)
+		if err != nil || !continuous(rows, after, tail) {
+			log.Printf("socket output interrupted; reconnecting local clients")
+			if tail != "" {
+				after = tail
+			}
+			g.resync()
+			continue
+		}
+		for _, row := range rows {
+			g.deliver(row.record)
+			after = row.id
+		}
+		if len(rows) == 256 {
+			continue
+		}
+		// XREAD is only a wakeup. The atomic snapshot catches even an empty trim.
+		_, err = g.reader.XRead(g.ctx, &redis.XReadArgs{Streams: []string{prefix + "out", after}, Count: 1, Block: time.Second}).Result()
+		if err != nil && err != redis.Nil && g.ctx.Err() == nil {
+			select {
+			case <-g.ctx.Done():
+				return
+			case <-time.After(time.Second):
+			}
+		}
+	}
+}
+func stringsOf(v any) map[string]bool {
+	result := map[string]bool{}
+	switch x := v.(type) {
+	case string:
+		result[x] = true
+	case []any:
+		for _, v := range x {
+			if s, ok := v.(string); ok {
+				result[s] = true
+			}
+		}
+	}
+	return result
+}
+func (g *Gateway) members(room string) (map[string]bool, error) {
+	if g.roomMembers == nil {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(g.ctx, 2*time.Second)
+	defer cancel()
+	return g.roomMembers(ctx, room)
+}
+
+func (g *Gateway) deliver(r record) {
+	if r.Instance != "" && r.Instance != g.instance {
+		return
+	}
+	if r.Op != "emit" {
+		g.control(r)
+		return
+	}
+	value, err := decode(r.Args)
+	if err != nil {
+		g.resync()
+		return
+	}
+	args, ok := value.([]any)
+	if !ok {
+		g.resync()
+		return
+	}
+	to, skip := stringsOf(r.To), stringsOf(r.Skip)
+	allowed := map[string]map[string]bool{}
+	unavailable := map[string]bool{}
+	for target := range to {
+		members, err := g.members(target)
+		if err != nil {
+			members = map[string]bool{}
+			unavailable[target] = true
+		}
+		allowed[target] = members
+	}
+	g.mu.RLock()
+	peers := make(map[string]*peer, len(g.peers))
+	for sid, p := range g.peers {
+		peers[sid] = p
+	}
+	g.mu.RUnlock()
+	for sid, p := range peers {
+		if skip[sid] {
+			continue
+		}
+		match := r.To == nil || to[sid]
+		if !match {
+			for _, room := range p.socket.Rooms().Keys() {
+				name := string(room)
+				if unavailable[name] {
+					p.socket.Conn().Close(true)
+				}
+				if to[name] && (allowed[name] == nil || allowed[name][p.user]) {
+					match = true
+					break
+				}
+			}
+		}
+		if !match {
+			continue
+		}
+		send := append([]any(nil), args...)
+		if r.Correlation != "" {
+			correlation, worker := r.Correlation, r.Worker
+			send = append(send, socket.Ack(func(values []any, err error) {
+				if err != nil {
+					return
+				}
+				go func() {
+					ctx, cancel := context.WithTimeout(g.ctx, 5*time.Second)
+					defer cancel()
+					var result map[string]any
+					_ = g.call(ctx, worker, "ack", map[string]any{"correlation": correlation, "args": encode(values)}, &result)
+				}()
+			}))
+			_ = p.socket.Timeout(30*time.Second).Emit(r.Event, send...)
+		} else {
+			_ = p.socket.Emit(r.Event, send...)
+		}
+	}
+}
+func (g *Gateway) control(r record) {
+	g.mu.RLock()
+	p := g.peers[r.SID]
+	g.mu.RUnlock()
+	var data any
+	ok := true
+	switch r.Op {
+	case "participants":
+		members := []map[string]string{}
+		g.mu.RLock()
+		for sid, p := range g.peers {
+			if p.socket.Rooms().Has(socket.Room(r.Room)) {
+				members = append(members, map[string]string{"sid": sid, "user_id": p.user, "worker": p.worker})
+			}
+		}
+		g.mu.RUnlock()
+		data = members
+	case "barrier":
+		data = true
+	case "evict":
+		value, err := decode(r.Args)
+		args, valid := value.([]any)
+		if err != nil || !valid {
+			g.resync()
+			return
+		}
+		g.mu.RLock()
+		for _, p := range g.peers {
+			if p.user == r.UserID && p.socket.Rooms().Has(socket.Room(r.Room)) {
+				p.socket.Leave(socket.Room(r.Room))
+				_ = p.socket.Emit("room:evicted", args...)
+			}
+		}
+		g.mu.RUnlock()
+		data = true
+	case "join":
+		if p == nil {
+			ok = false
+		} else {
+			members, err := g.members(r.Room)
+			if err != nil || (members != nil && !members[p.user]) {
+				ok = false
+			} else {
+				p.socket.Join(socket.Room(r.Room))
+				data = true
+			}
+		}
+	case "leave":
+		if p != nil {
+			p.socket.Leave(socket.Room(r.Room))
+		}
+		data = true
+	case "rooms":
+		if p == nil {
+			ok = false
+		} else {
+			rooms := []string{}
+			for _, room := range p.socket.Rooms().Keys() {
+				rooms = append(rooms, string(room))
+			}
+			data = rooms
+		}
+	case "connected":
+		data = p != nil
+	case "disconnect":
+		if p != nil {
+			p.socket.Conn().Close(true)
+		}
+		data = true
+	default:
+		ok = false
+	}
+	if r.RequestID != "" {
+		reply, _ := json.Marshal(map[string]any{"ok": ok, "data": data})
+		ctx, cancel := context.WithTimeout(g.ctx, 2*time.Second)
+		defer cancel()
+		pipe := g.redis.TxPipeline()
+		key := prefix + "reply:" + r.RequestID
+		pipe.RPush(ctx, key, reply)
+		pipe.Expire(ctx, key, 10*time.Second)
+		_, _ = pipe.Exec(ctx)
+	}
+}
+func (g *Gateway) heartbeat() {
+	generations := map[string]string{}
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-g.ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		ctx, cancel := context.WithTimeout(g.ctx, 4*time.Second)
+		_ = g.redis.Set(ctx, prefix+"instance:"+g.instance, "1", lease).Err()
+		g.mu.RLock()
+		peers := make(map[string]*peer, len(g.peers))
+		for sid, p := range g.peers {
+			peers[sid] = p
+		}
+		g.mu.RUnlock()
+		byWorker := map[string][]string{}
+		for sid, p := range peers {
+			if exists, err := g.redis.Exists(ctx, prefix+"sid:"+sid).Result(); err == nil && exists == 0 {
+				p.socket.Conn().Close(true)
+				continue
+			}
+			if err := g.register(ctx, sid, p); err != nil {
+				continue
+			}
+			// The connect handler has not published worker state yet.
+			if p.generation.Load() == nil {
+				continue
+			}
+			workers, err := g.redis.SMembers(ctx, prefix+"workers:"+sid).Result()
+			if err != nil {
+				continue
+			}
+			if len(workers) == 0 {
+				p.socket.Conn().Close(true)
+				continue
+			}
+			_ = g.redis.Expire(ctx, prefix+"workers:"+sid, lease).Err()
+			for _, worker := range workers {
+				byWorker[worker] = append(byWorker[worker], sid)
+			}
+		}
+		cancel()
+		// Fixed-worker and owner generations both cover the same browser sid.
+		for worker, sids := range byWorker {
+			ctx, cancel := context.WithTimeout(g.ctx, 2*time.Second)
+			var response struct {
+				Generation string   `json:"generation"`
+				Missing    []string `json:"missing"`
+			}
+			err := g.call(ctx, worker, "heartbeat", map[string]any{"sids": sids}, &response)
+			cancel()
+			if err != nil {
+				continue
+			} // Let a restarting worker become ready before reconnect.
+			previous := generations[worker]
+			generations[worker] = response.Generation
+			if previous != "" && previous != response.Generation {
+				response.Missing = sids
+			}
+			for _, sid := range sids {
+				if p := peers[sid]; p != nil && p.worker == worker && p.generation.Load() != nil && p.generation.Load() != response.Generation {
+					p.socket.Conn().Close(true)
+				}
+			}
+			for _, sid := range response.Missing {
+				if p := peers[sid]; p != nil {
+					p.socket.Conn().Close(true)
+				}
+			}
+		}
+	}
+}

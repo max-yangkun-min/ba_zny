@@ -21,21 +21,6 @@ from blade_agent.server.chat_room_socket import (
 from blade_agent.server.socket_schemas import ChatRoomSubscribe
 
 
-class FakeManager:
-    """socketio manager 的最小替身。
-
-    ``get_participants`` 真实实现 yield 的是 ``(sid, eio_sid)`` 二元组——
-    这条形状错了不会报错，只会静默拿到元组去当 sid 用，所以替身照抄这个形状。
-    """
-
-    def __init__(self, rooms: dict[str, set[str]]) -> None:
-        self._rooms = rooms
-
-    def get_participants(self, _namespace: str, room: str):  # noqa: ANN201
-        for sid in list(self._rooms.get(room, set())):
-            yield sid, f"eio_{sid}"
-
-
 class FakeSio:
     """够用的 AsyncServer 替身：记录注册的 handler、进出房间和 emit。"""
 
@@ -44,7 +29,6 @@ class FakeSio:
         self.sessions = sessions
         self.rooms: dict[str, set[str]] = {}
         self.emitted: list[tuple[str, Any, dict[str, Any]]] = []
-        self.manager = FakeManager(self.rooms)
 
     def on(self, event: str):  # noqa: ANN201 - 模仿 socketio 的装饰器形态
         def register(fn):  # noqa: ANN001, ANN202
@@ -61,6 +45,14 @@ class FakeSio:
 
     async def leave_room(self, sid: str, room: str) -> None:
         self.rooms.get(room, set()).discard(sid)
+
+    async def evict_user(self, room, user_id, room_id):
+        targets = [sid for sid in self.rooms.get(room, set())
+                   if self.sessions.get(sid, {}).get("user_id") == user_id]
+        for sid in targets:
+            await self.leave_room(sid, room)
+        if targets:
+            await self.emit("room:evicted", {"room_id": room_id}, to=targets)
 
     async def emit(self, event: str, data: Any = None, **kwargs: Any) -> None:
         self.emitted.append((event, data, kwargs))
@@ -202,6 +194,7 @@ def test_subscribe_schema_rejects_oversized_room_id() -> None:
     with pytest.raises(Exception):
         ChatRoomSubscribe(room_id="x" * 65)
 
+
 # -- 移除成员必须同时断开实时通道 -----------------------------------------
 
 
@@ -215,7 +208,10 @@ def test_removing_a_member_evicts_their_sockets(
     """
     room = store.create_room(name="群", created_by="alice")
     store.add_member(
-        room_id=room.id, kind="user", user_id="bob", display_name="李四",
+        room_id=room.id,
+        kind="user",
+        user_id="bob",
+        display_name="李四",
         added_by="alice",
     )
     room_name = chat_room_socket_room(room.id)
@@ -245,17 +241,3 @@ def test_eviction_leaves_other_members_alone(
 
     assert sio.rooms[room_name] == {"sid_alice", "sid_carol"}
     assert [e for e in sio.emitted if e[0] == "room:evicted"] == []
-
-
-def test_eviction_tolerates_a_broken_manager(
-    store: ChatRoomStore, sio: FakeSio
-) -> None:
-    """列参与者失败不能把移除成员本身带崩——踢不掉人也不该让操作整个失败。"""
-    room = store.create_room(name="群", created_by="alice")
-
-    def boom(_namespace: str, _room: str):  # noqa: ANN202
-        raise RuntimeError("manager unavailable")
-
-    sio.manager.get_participants = boom  # type: ignore[method-assign]
-
-    asyncio.run(chat_room_socket.evict_user_from_room(room.id, "bob"))

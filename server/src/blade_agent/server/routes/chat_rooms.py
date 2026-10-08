@@ -499,12 +499,15 @@ async def remove_member(
         raise HTTPException(403, "创建者不能退出自己的协同空间，可以直接删除它")
     removed = await asyncio.to_thread(get_chat_room_store().remove_member, member_id)
     if removed:
-        # 把被移除的人从实时通道里真踢出去。只广播「名单变了」不够——他的
-        # ``sid`` 还在 Socket.IO 的房间里，继续收得到后续每条消息。
         if target.kind == "user":
             from blade_agent.server.chat_room_socket import evict_user_from_room
 
-            await evict_user_from_room(room_id, target.user_id)
+            try:
+                await evict_user_from_room(room_id, target.user_id)
+            except Exception as exc:
+                # Go checks committed membership at join and room delivery, so
+                # an unavailable eviction receipt cannot retain data access.
+                raise HTTPException(503, "成员已移除，连接正在恢复，请稍后刷新。") from exc
         await _broadcast_members_changed(room_id)
     return {"removed": removed}
 

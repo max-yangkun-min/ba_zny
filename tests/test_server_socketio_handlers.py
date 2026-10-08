@@ -6,12 +6,13 @@ import json
 import logging
 from types import SimpleNamespace
 from typing import Any, Callable, Iterator
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 import socketio
+from tests._helpers.socket import BusinessSocketStub
 
 from blade_agent.host.sessions import SessionStatus
 from blade_agent.server.bridge import (
@@ -33,7 +34,6 @@ from blade_agent.server.session_message_queue import (
 )
 from blade_agent.server.socket_schemas import ChatEnd, ChatSend
 from blade_agent.host.runner_port import RunResult, RunState
-from unittest.mock import AsyncMock
 
 
 async def wait_until(predicate, timeout_s=5.0):
@@ -537,7 +537,7 @@ def test_chat_send_schema_accepts_headless_fields() -> None:
 async def test_chat_send_injects_app_context_without_changing_display_message(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
     engine = _FakeEngine(mode="executing")
     background_sessions: dict[str, object] = {}
@@ -639,7 +639,7 @@ async def test_chat_send_injects_app_context_without_changing_display_message(
 async def test_chat_send_keeps_context_prompt_when_file_export_is_unavailable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
     engine = _FakeEngine(mode="executing")
     background_sessions: dict[str, object] = {}
@@ -700,75 +700,26 @@ async def test_chat_send_keeps_context_prompt_when_file_export_is_unavailable(
 
 
 @pytest.mark.asyncio
-async def test_connect_does_not_check_sdk_identity(monkeypatch: pytest.MonkeyPatch) -> None:
-    """未声明 SDK 身份的旧客户端照常走鉴权，不再被握手直接拒掉。"""
-    sio = socketio.AsyncServer(async_mode="asgi")
+async def test_connect_initializes_verified_identity_without_sdk_version(monkeypatch):
+    from unittest.mock import AsyncMock
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
-
-    async def _reject_verify(token: str):
-        raise RuntimeError("invalid token")
-
-    monkeypatch.setattr(
-        socketio_handlers,
-        "get_auth",
-        lambda: SimpleNamespace(
-            config=SimpleNamespace(cookie=SimpleNamespace(name="blade_token")),
-            verify=_reject_verify,
-            provision=lambda claims: _async_result(None),
-        ),
-    )
-
-    # token 无效所以最终仍返回 False，但拒绝原因是鉴权而非缺少 SDK 身份声明。
-    assert await sio.handlers["/"]["connect"]("sid-old-sdk", {}, {"token": "token"}) is False
-
-
-@pytest.mark.asyncio
-async def test_connect_rejects_provider_token(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    sio = socketio.AsyncServer(async_mode="asgi")
-    socketio_handlers.register_handlers(sio)
-
-    saved_sessions: list[tuple[str, dict[str, str]]] = []
-
-    async def _reject_verify(token: str):
-        raise RuntimeError("invalid token")
-
-    monkeypatch.setattr(
-        socketio_handlers,
-        "get_auth",
-        lambda: SimpleNamespace(
-            config=SimpleNamespace(cookie=SimpleNamespace(name="blade_token")),
-            verify=_reject_verify,
-            provision=lambda claims: _async_result(None),
-        ),
-    )
-    monkeypatch.setattr(
-        socketio_handlers,
-        "extract_socket_token",
-        lambda environ, auth, cookie_name: "provider-token",
-    )
-
-    async def fake_save_session(sid: str, session_data: dict[str, str]) -> None:
-        saved_sessions.append((sid, session_data))
-
-    sio.save_session = fake_save_session  # type: ignore[method-assign]
-
-    connected = await sio.handlers["/"]["connect"](
-        "sid-provider",
-        {},
-        _socket_auth("provider-token"),
-    )
-
-    assert connected is False
-    assert saved_sessions == []
+    engine = SimpleNamespace(remember_git_user_name=Mock())
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    monkeypatch.setattr(socketio_handlers, "get_registry_pat_for_user", lambda *a, **k: "registry-pat")
+    sio.save_session = AsyncMock()
+    sio.enter_room = AsyncMock()
+    await sio.handlers["/"]["connect"]("sid", {"blade_identity": {"user_id": "alice", "username": "Alice", "name": "Alice", "token": "verified"}, "HTTP_HOST": "localhost"})
+    assert sio.save_session.await_args.args[1]["user_id"] == "alice"
+    assert sio.save_session.await_args.args[1]["auth_token"] == "verified"
+    sio.enter_room.assert_awaited_once_with("sid", user_room("alice"))
 
 
 @pytest.mark.asyncio
 async def test_chat_send_allows_executing_resume_with_askuser_answer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
 
     engine = _FakeEngine(mode="planning")
@@ -856,7 +807,7 @@ async def test_chat_send_admission_failure_preserves_mode_and_history(
 async def test_chat_send_rejects_new_model_outside_effective_catalog(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
     engine = _FakeEngine()
     emitted: list[tuple[str, dict[str, object]]] = []
@@ -899,7 +850,7 @@ async def test_chat_send_rejects_new_model_outside_effective_catalog(
 async def test_chat_send_delegates_existing_session_model_resolution_to_engine(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
     engine = _FakeEngine()
     engine._session.model = "anthropic/claude-fable-5"
@@ -944,7 +895,7 @@ async def test_chat_send_delegates_existing_session_model_resolution_to_engine(
 async def test_chat_send_rejects_unresolved_user_home_before_chat(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
 
     class Engine(_FakeEngine):
@@ -993,7 +944,7 @@ async def test_chat_send_rejects_unresolved_user_home_before_chat(
 async def test_busy_chat_rejects_model_override_without_mutating_session(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
     engine = _FakeEngine()
     engine._session.model = "old-model"
@@ -1061,7 +1012,7 @@ async def test_busy_chat_rejects_model_override_without_mutating_session(
 async def test_chat_send_passes_thinking_override_and_reasoning_level(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
 
     engine = _FakeEngine(mode="executing")
@@ -1127,7 +1078,7 @@ async def test_chat_send_passes_thinking_override_and_reasoning_level(
 async def test_authorized_chat_send_invalidates_rollback_before_license_check_finishes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
     engine = _FakeEngine(mode="executing")
     background_sessions: dict[str, object] = {}
@@ -1190,7 +1141,7 @@ async def test_chat_stop_resolves_pending_send_ownership_before_terminal_event(
     monkeypatch: pytest.MonkeyPatch,
     send_is_owner: bool,
 ) -> None:
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
     engine = _FakeEngine(mode="executing")
     status_updates: list[tuple[str, SessionStatus]] = []
@@ -1302,7 +1253,7 @@ async def test_chat_stop_resolves_pending_send_ownership_before_terminal_event(
 async def test_chat_stop_ignores_delayed_rollback_after_replacement_invalidates_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
     engine = _FakeEngine(mode="executing")
     status_updates: list[tuple[str, SessionStatus]] = []
@@ -1404,7 +1355,7 @@ async def test_chat_stop_ignores_delayed_rollback_after_replacement_invalidates_
 async def test_slow_followup_does_not_block_next_chat(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
     finalizer_started = asyncio.Event()
     release_finalizer = asyncio.Event()
@@ -1493,7 +1444,7 @@ async def test_slow_followup_does_not_block_next_chat(
 async def test_runner_observer_cleanup_does_not_repeat_r4_followups(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
     memory_finalized = False
     runtime_released = False
@@ -1555,7 +1506,7 @@ async def test_runner_observer_cleanup_does_not_repeat_r4_followups(
 
 @pytest.mark.asyncio
 async def test_queue_does_not_start_a_turn_while_waiting_for_an_answer(monkeypatch) -> None:
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
     engine = _FakeEngine(mode="executing")
     engine.session_manager.index.get = lambda _sid: SimpleNamespace(status=SessionStatus.WAITING_FOR_INPUT)
@@ -1574,7 +1525,7 @@ async def test_chat_append_when_idle_starts_the_queued_message(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """空闲时入队：消息落库后由调度器立刻启动同一轮，不再有"降级成 chat:send"的隐式分支。"""
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
     queue_service = deps_module.get_session_message_queue()
 
@@ -1635,7 +1586,7 @@ async def test_chat_append_when_idle_starts_the_queued_message(
 async def test_queue_commands_deny_viewer_without_failing_shared_session(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
     emitted: list[str] = []
 
@@ -1662,7 +1613,7 @@ async def test_chat_append_with_active_chat_queues_pending_message(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """运行中入队：消息留在队列里等本轮结束，当前任务不被打断。"""
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
     queue_service = deps_module.get_session_message_queue()
 
@@ -1729,7 +1680,7 @@ def _chat_send_harness(
 ]:
     """挂上 chat:send 需要的假 socket / 引擎，返回可断言的运行态。"""
 
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
     resolved_engine = engine if engine is not None else _FakeEngine(mode="executing")
     sessions = background_sessions if background_sessions is not None else {}
@@ -1999,7 +1950,7 @@ async def test_queued_messages_run_one_after_another_when_the_turn_completes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Q1/Q2：运行中排队的消息在当前任务正常结束后逐条各自跑一轮，不合并、不依赖浏览器。"""
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
     queue_service = deps_module.get_session_message_queue()
 
@@ -2086,7 +2037,7 @@ async def test_queued_messages_run_one_after_another_when_the_turn_completes(
 async def test_chat_send_passes_headless_fields_to_engine(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
 
     engine = _FakeEngine(mode="executing")
@@ -2216,7 +2167,7 @@ async def test_headless_runner_result_matches_submit_result_history_without_doub
             self.result = RunResult(status="completed", finish_reason="terminal_tool", structured_result=result, duration_ms=312)
             return self.result
 
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
 
     engine = _HeadlessEngine()
@@ -2338,7 +2289,7 @@ async def test_chat_send_observer_error_is_sanitized_without_fabricated_turn(
             )
             raise RuntimeError("upstream key sk-test-secret is invalid")
 
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
 
     engine = _FailingEngine()
@@ -2387,7 +2338,7 @@ async def test_chat_send_submits_one_runner_request_for_multiple_fork_agents(
 ) -> None:
     # Parallel execution is exercised by the real Go barrier test
     # TestParallelChildrenShareOrderedHistory, rather than a Python loop fake.
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
 
     engine = _FakeEngine(mode="executing")
@@ -2443,177 +2394,10 @@ async def test_chat_send_submits_one_runner_request_for_multiple_fork_agents(
 
 
 @pytest.mark.asyncio
-async def test_connect_accepts_casdoor_token(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    sio = socketio.AsyncServer(async_mode="asgi")
-    socketio_handlers.register_handlers(sio)
-
-    saved_sessions: list[tuple[str, dict[str, str]]] = []
-    entered_rooms: list[tuple[str, str]] = []
-
-    provisioned_user = SimpleNamespace(
-        id="casdoor-user-1",
-        username="alice",
-        avatar_url="https://example.com/avatar.png",
-    )
-    fake_claims = SimpleNamespace(sub="casdoor-user-1", name="Alice Zhang")
-    remembered_names: list[tuple[str, str | None]] = []
-
-    class _ConnectionEngine:
-        def remember_git_user_name(
-            self, user_id: str, user_name: str | None
-        ) -> None:
-            remembered_names.append((user_id, user_name))
-
-        async def warmup_user_sandbox(self, user_id: str, **kwargs: Any) -> None:
-            pytest.fail("socket connect must not start a sandbox")
-
-    monkeypatch.setattr(
-        socketio_handlers,
-        "get_engine",
-        lambda: _ConnectionEngine(),
-    )
-    monkeypatch.setattr(
-        socketio_handlers,
-        "get_auth",
-        lambda: SimpleNamespace(
-            config=SimpleNamespace(cookie=SimpleNamespace(name="blade_token")),
-        ),
-    )
-    monkeypatch.setattr(
-        socketio_handlers,
-        "extract_socket_token",
-        lambda environ, auth, cookie_name: "casdoor-token",
-    )
-    monkeypatch.setattr(
-        socketio_handlers,
-        "verify_and_provision",
-        lambda token: _verify_and_provision(token, fake_claims, provisioned_user),
-    )
-    monkeypatch.setattr(
-        socketio_handlers,
-        "get_license_client",
-        lambda: SimpleNamespace(require_valid_license=_allow_license),
-    )
-
-    async def fake_save_session(sid: str, session_data: dict[str, str]) -> None:
-        saved_sessions.append((sid, session_data))
-
-    async def fake_enter_room(sid: str, room: str) -> None:
-        entered_rooms.append((sid, room))
-
-    sio.save_session = fake_save_session  # type: ignore[method-assign]
-    sio.enter_room = fake_enter_room  # type: ignore[method-assign]
-
-    created_tasks: list[asyncio.Task[Any]] = []
-    original_create_task = asyncio.create_task
-
-    def record_task(coro, *args, **kwargs):
-        task = original_create_task(coro, *args, **kwargs)
-        created_tasks.append(task)
-        return task
-
-    monkeypatch.setattr(socketio_handlers.asyncio, "create_task", record_task)
-
-    connected = await sio.handlers["/"]["connect"](
-        "sid-casdoor",
-        {},
-        _socket_auth("casdoor-token"),
-    )
-
-    assert connected is None
-    assert remembered_names == [("casdoor-user-1", "Alice Zhang")]
-    assert len(saved_sessions) == 1
-    sid, session_data = saved_sessions[0]
-    assert sid == "sid-casdoor"
-    assert session_data["user_id"] == "casdoor-user-1"
-    assert session_data["username"] == "alice"
-    assert session_data["registry_token"] is None
-    assert session_data["access_host"] is None
-    assert session_data["auth_token"] == "casdoor-token"
-    assert isinstance(session_data["connected_at_monotonic"], float)
-    assert entered_rooms == [("sid-casdoor", user_room("casdoor-user-1"))]
-    assert created_tasks == []
-
-
-async def _verify_and_provision(
-    token: str,
-    expected_claims: SimpleNamespace,
-    provisioned_user: SimpleNamespace,
-) -> tuple[SimpleNamespace, SimpleNamespace]:
-    assert token == "casdoor-token"
-    return provisioned_user, expected_claims
-
-
-async def _allow_license(token: str) -> None:
-    assert token == "casdoor-token"
-
-
-@pytest.mark.asyncio
-async def test_connect_rejects_revoked_v2_api_key(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    sio = socketio.AsyncServer(async_mode="asgi")
-    socketio_handlers.register_handlers(sio)
-
-    token = "sk-blade-v2-signed"
-    fake_claims = SimpleNamespace(sub="user-1")
-    provisioned_user = SimpleNamespace(id="user-1", username="alice")
-    saved_sessions: list[tuple[str, dict[str, str]]] = []
-    verify_calls = 0
-    provision_calls = 0
-
-    async def _verify(received: str):
-        nonlocal verify_calls
-        verify_calls += 1
-        assert received == token
-        return fake_claims
-
-    async def _provision(claims):
-        nonlocal provision_calls
-        provision_calls += 1
-        assert claims is fake_claims
-        return provisioned_user
-
-    monkeypatch.setattr(
-        socketio_handlers,
-        "get_auth",
-        lambda: SimpleNamespace(
-            config=SimpleNamespace(cookie=SimpleNamespace(name="blade_token")),
-            verify=_verify,
-            provision=_provision,
-        ),
-    )
-    monkeypatch.setattr(
-        socketio_handlers,
-        "extract_socket_token",
-        lambda environ, auth, cookie_name: token,
-    )
-    monkeypatch.setattr(
-        socketio_handlers,
-        "get_api_key_store",
-        lambda: SimpleNamespace(lookup_by_plaintext=lambda plaintext: None),
-    )
-
-    async def fake_save_session(sid: str, session_data: dict[str, str]) -> None:
-        saved_sessions.append((sid, session_data))
-
-    sio.save_session = fake_save_session  # type: ignore[method-assign]
-
-    connected = await sio.handlers["/"]["connect"]("sid-v2", {}, _socket_auth(token))
-
-    assert connected is False
-    assert saved_sessions == []
-    assert verify_calls == 0
-    assert provision_calls == 0
-
-
-@pytest.mark.asyncio
 async def test_chat_send_defers_planning_exit_to_runner_admission(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
 
     engine = _FakeEngine(mode="planning")
@@ -2672,7 +2456,7 @@ async def test_chat_send_defers_planning_exit_to_runner_admission(
 async def test_headless_chat_send_ignores_planning_mode_switch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
 
     engine = _FakeEngine(mode="executing")
@@ -2730,7 +2514,7 @@ async def test_headless_chat_send_ignores_planning_mode_switch(
 async def test_subscribe_allows_shared_viewer_access(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
 
     engine = _FakeEngine()
@@ -2781,7 +2565,7 @@ async def test_subscribe_allows_shared_viewer_access(
 
 @pytest.mark.asyncio
 async def test_unsubscribe_leaves_owner_and_shared_rooms() -> None:
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
 
     left_rooms: list[tuple[str, str]] = []
@@ -2819,7 +2603,7 @@ async def test_unsubscribe_leaves_owner_and_shared_rooms() -> None:
 async def test_core_socket_handlers_emit_system_error_for_invalid_payload(
     event_name: str,
 ) -> None:
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
     emitted: list[tuple[str, dict[str, object], str | None]] = []
 
@@ -2854,7 +2638,7 @@ async def test_core_socket_handlers_emit_system_error_for_invalid_payload(
 async def test_chat_stop_proxies_to_session_owner(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
     calls: list[dict[str, object]] = []
 
@@ -2908,7 +2692,7 @@ async def test_chat_stop_cancels_same_user_send_before_proxy_forwarding(
     monkeypatch: pytest.MonkeyPatch,
     stop_sid: str,
 ) -> None:
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
     send_started = asyncio.Event()
     send_cancelled = asyncio.Event()
@@ -3022,7 +2806,7 @@ async def test_chat_stop_cancels_same_user_send_before_proxy_forwarding(
 @pytest.mark.asyncio
 async def test_chat_stop_ack_targets_ticket_without_waiting_for_observer_cleanup(monkeypatch):
     from blade_agent.host.runner_port import RunTicket
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
     engine = _FakeEngine()
     engine.runner.state.return_value = RunState("session01", "active-run", "running")
@@ -3051,7 +2835,7 @@ async def test_chat_stop_ack_targets_ticket_without_waiting_for_observer_cleanup
 async def test_chat_send_rejects_shared_viewer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
 
     engine = _FakeEngine()
@@ -3098,7 +2882,7 @@ async def test_chat_send_rejects_shared_viewer(
 async def test_chat_send_does_not_apply_legacy_model_allowlist(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
 
     engine = _FakeEngine()
@@ -3157,7 +2941,7 @@ async def test_chat_send_does_not_apply_legacy_model_allowlist(
 async def test_chat_send_rejects_session_without_owner(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
 
     engine = _FakeEngine()
@@ -3201,7 +2985,7 @@ async def test_subscribe_batch_joins_multiple_status_rooms(
 ) -> None:
     """Batch subscribe should join all requested sessions in one packet,
     avoiding Engine.IO max_decode_packets overflow on reconnect."""
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
 
     engine = _FakeEngine()
@@ -3312,7 +3096,7 @@ async def test_native_subscribe_batch_replays_only_running_owner_event_streams(
     monkeypatch.setitem(socketio_handlers._active_socket_bridges, "session01", Bridge())
     monkeypatch.setitem(socketio_handlers._active_socket_bridges, "session02", Bridge())
 
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
 
     async def fake_get_session(sid: str) -> dict[str, str]:
@@ -3328,7 +3112,7 @@ async def test_native_subscribe_batch_replays_only_running_owner_event_streams(
     sio.get_session = fake_get_session  # type: ignore[method-assign]
     sio.enter_room = fake_enter_room  # type: ignore[method-assign]
     sio.leave_room = fake_leave_room  # type: ignore[method-assign]
-    sio.rooms = lambda sid: []  # type: ignore[method-assign]
+    sio.rooms = AsyncMock(side_effect=lambda sid: [])  # type: ignore[method-assign]
 
     result = await sio.handlers["/"]["session:subscribe_batch"](
         "sid-owner",
@@ -3426,12 +3210,12 @@ async def test_native_subscribe_batch_rechecks_running_state_after_replay_slot_w
     monkeypatch.setitem(socketio_handlers._active_socket_bridges, "session01", Bridge("session01"))
     monkeypatch.setitem(socketio_handlers._active_socket_bridges, "session02", Bridge("session02"))
 
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
     sio.get_session = lambda sid: _async_result({"user_id": "user-1"})  # type: ignore[method-assign]
     sio.enter_room = lambda sid, room: _async_result(None)  # type: ignore[method-assign]
     sio.leave_room = lambda sid, room: _async_result(None)  # type: ignore[method-assign]
-    sio.rooms = lambda sid: []  # type: ignore[method-assign]
+    sio.rooms = AsyncMock(side_effect=lambda sid: [])  # type: ignore[method-assign]
 
     subscribe_task = asyncio.create_task(
         sio.handlers["/"]["session:subscribe_batch"](
@@ -3478,7 +3262,7 @@ async def _run_input_chat_send(
     engine: _InputEngine,
     data: dict[str, object],
 ) -> None:
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
     background_sessions: dict[str, object] = {}
     monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
@@ -3529,7 +3313,7 @@ async def test_status_and_full_subscriptions_are_exclusive(monkeypatch, batch):
         pass
 
     monkeypatch.setattr(socketio_handlers, "_refresh_session_access_host", refresh)
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
     rooms = set()
 
@@ -3545,7 +3329,7 @@ async def test_status_and_full_subscriptions_are_exclusive(monkeypatch, batch):
     sio.get_session = get_session
     sio.enter_room = enter
     sio.leave_room = leave
-    sio.rooms = lambda sid: list(rooms)
+    sio.rooms = AsyncMock(side_effect=lambda sid: list(rooms))
 
     async def subscribe(mode):
         item = {"session_id": "session01", "mode": mode}
@@ -3568,7 +3352,7 @@ async def _chat_send_with_failing_route(
     reason: str,
 ) -> tuple[dict[str, Any], list[tuple[str, dict[str, Any]]]]:
     """drive chat:send 走到会话路由分支并让转发失败，返回 (ack, emitted)。"""
-    sio = socketio.AsyncServer(async_mode="asgi")
+    sio = BusinessSocketStub(async_mode="asgi")
     socketio_handlers.register_handlers(sio)
     socketio_handlers._queued_chat_send_tasks.clear()
     socketio_handlers._pending_chat_send_ownership.clear()

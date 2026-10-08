@@ -8,7 +8,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from pathlib import Path
 
-import socketio
+from .socketio_bridge import BusinessSocket
 
 from blade_agent.host.workspace import FileWatcher
 from blade_agent.server.bridge import shared_viewer_room
@@ -22,7 +22,7 @@ class WorkspaceWatcherRegistry:
 
     def __init__(
         self,
-        sio: socketio.AsyncServer,
+        sio: BusinessSocket,
         *,
         is_session_shared: Callable[[str], bool] | None = None,
     ) -> None:

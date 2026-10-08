@@ -10,7 +10,7 @@
 把整串路由 ID（``provider-xxx::model``）当模型名发出去，用户拿到
 ``404 model_not_found``。
 
-形状照抄 ``room_fanout.py``：应用层转发，加一个明确的"需不需要"门控，所以不设
+平台配置通过内部 HTTP 转发，只在多 worker 时启用，所以不设
 ``BLADE_AGENT_PYTHON_WORKERS`` 的部署跑的还是原来那条路径，一个字节都不多发。
 
 两个刻意的选择

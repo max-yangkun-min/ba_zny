@@ -199,6 +199,21 @@ def test_member_can_remove_themselves(client: TestClient) -> None:
     assert client.get(f"/api/rooms/{room_id}", headers=_auth("bob")).status_code == 404
 
 
+def test_live_gateway_failure_does_not_restore_revoked_membership(client, monkeypatch):
+    from types import SimpleNamespace
+    from blade_agent.server import chat_room_socket
+
+    room_id = _create_room(client, "alice")
+    member = _add_user(client, room_id, "alice", "bob")
+    evict = AsyncMock(side_effect=RuntimeError("gateway unavailable"))
+    monkeypatch.setattr(chat_room_socket, "get_socketio_server", lambda: SimpleNamespace(evict_user=evict))
+    response = client.delete(f"/api/rooms/{room_id}/members/{member['id']}", headers=_auth("alice"))
+    assert response.status_code == 503
+    assert "成员已移除" in response.json()["detail"]
+    assert client.get(f"/api/rooms/{room_id}", headers=_auth("bob")).status_code == 404
+    evict.assert_awaited_once_with(f"chat-room:{room_id}", "bob", room_id)
+
+
 def test_outsider_cannot_remove_a_member(client: TestClient) -> None:
     room_id = _create_room(client, "alice")
     member = _add_user(client, room_id, "alice", "bob")

@@ -155,17 +155,17 @@
     "name": "socket-polling",
     "method": "GET",
     "uri": "/socket.io/?EIO=4&transport=polling",
-    "development": "python",
-    "runtime": "python",
+    "development": "go",
+    "runtime": "go",
     "upgrade": false
   },
   {
     "name": "socket-websocket",
     "method": "GET",
     "uri": "/socket.io/?EIO=4&transport=websocket",
-    "development": "python",
-    "runtime": "python",
-    "upgrade": true
+    "development": "go",
+    "runtime": "go",
+    "upgrade": false
   },
   {
     "name": "blocked--api-internal",

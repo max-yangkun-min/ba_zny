@@ -40,7 +40,14 @@ def offline_app_runtime(monkeypatch, offline_model_http):
         return result
 
     monkeypatch.setattr(app_module, "init_deps", init_route_services)
-    transport = SimpleNamespace(aclose=AsyncMock())
+    async def no_gateway_instances(**_kwargs):
+        for key in ():
+            yield key
+
+    transport = SimpleNamespace(
+        aclose=AsyncMock(), eval=AsyncMock(return_value="1-0"),
+        scan_iter=no_gateway_instances,
+    )
     # Only opted-in route units substitute external startup. The real RunnerPort
     # stays intact, so accidental execution is not simulated. Maintenance routes
     # must explicitly opt in to offline_maintenance as a separate fixture.
