@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"github.com/alicebob/miniredis/v2"
+	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runnerstream"
@@ -21,7 +22,8 @@ func TestStreamTimingRequiresOwnerACKAndMatchingDurableTurn(t *testing.T) {
 	wires := []runnerstream.Wire{{"payload": map[string]any{"turn_id": "t1", "loop_name": "root", "started_at": "start", "first_token_ms": float64(2)}}}
 	ack := s.Observe(event, wires)
 	ack(false)
-	records := []map[string]any{{"events": []map[string]any{{"type": "turn:snapshot", "payload": map[string]any{"turn": map[string]any{"turn_id": "t1", "started_at": "start", "first_token_ms": float64(2)}}}}}}
+	started, first := "start", 2
+	records := []map[string]any{{"events": []map[string]any{{"type": "turn:snapshot", "payload": map[string]any{"turn": projections.TurnProjection{TurnID: "t1", StartedAt: &started, FirstTokenMS: &first}}}}}}
 	s.observeDurable(records)
 	if s.timing.turns["t1"].submitted {
 		t.Fatal("saved without delivery ACK")
@@ -52,6 +54,12 @@ func TestStreamTimingRequiresOwnerACKAndMatchingDurableTurn(t *testing.T) {
 			t.Fatal("missing timing")
 		}
 		time.Sleep(time.Millisecond)
+	}
+	// A snapshot without the producer timestamp cannot confirm this ACK.
+	records[0]["events"].([]map[string]any)[0]["payload"].(map[string]any)["turn"] = projections.TurnProjection{TurnID: "t1", FirstTokenMS: &first}
+	s.observeDurable(records)
+	if s.timing.turns["t1"] != nil {
+		t.Fatal("kept timing for a different durable timestamp")
 	}
 	// Retained replay frames and reset are not delivery measurements.
 	event["kind"] = "llm_reset"

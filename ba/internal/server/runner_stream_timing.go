@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/blade-hq/blade-agent/ba/internal/host/projections"
 	"github.com/blade-hq/blade-agent/ba/internal/host/sessions"
 	"github.com/blade-hq/blade-agent/ba/internal/runner"
 	"github.com/blade-hq/blade-agent/ba/internal/runnerstream"
@@ -102,18 +103,23 @@ func (s *runnerStreamSource) observeDurable(records []map[string]any) {
 				continue
 			}
 			payload, _ := event["payload"].(map[string]any)
-			raw, err := json.Marshal(payload["turn"])
-			if err != nil {
+			turn, ok := payload["turn"].(projections.TurnProjection)
+			if !ok {
 				continue
 			}
-			var turn map[string]any
-			_ = json.Unmarshal(raw, &turn)
-			id, _ := turn["turn_id"].(string)
+			id := turn.TurnID
 			candidate := t.turns[id]
 			if candidate == nil {
 				continue
 			}
-			if (candidate.started != nil && !reflect.DeepEqual(candidate.started, turn["started_at"])) || (candidate.first != nil && !reflect.DeepEqual(candidate.first, turn["first_token_ms"])) {
+			var started, first any
+			if turn.StartedAt != nil {
+				started = *turn.StartedAt
+			}
+			if turn.FirstTokenMS != nil {
+				first = float64(*turn.FirstTokenMS)
+			}
+			if (candidate.started != nil && !reflect.DeepEqual(candidate.started, started)) || (candidate.first != nil && !reflect.DeepEqual(candidate.first, first)) {
 				delete(t.turns, id)
 				continue
 			}
