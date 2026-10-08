@@ -17,6 +17,30 @@ type testSource struct {
 	reads   int
 }
 
+func TestIdleSourceRetainedUntilExpiry(t *testing.T) {
+	m := &Manager{sessions: map[string]*session{}}
+	s := &session{manager: m, id: "s1", subs: map[string]*subscription{}, commands: make(chan command, 1)}
+	m.sessions[s.id] = s
+	now := time.Unix(1000, 0)
+	if s.retireIfIdle(now) || s.retireIfIdle(now.Add(time.Minute)) || m.sessions[s.id] != s {
+		t.Fatal("thinking pause discarded the shared source")
+	}
+	// A subscription queued at expiry must win over retirement.
+	s.commands <- command{sid: "new"}
+	if s.retireIfIdle(now.Add(2 * time.Minute)) {
+		t.Fatal("retired a source with a queued subscriber")
+	}
+	<-s.commands
+	s.subs["new"] = &subscription{}
+	if s.retireIfIdle(now.Add(3*time.Minute)) || !s.idleSince.IsZero() {
+		t.Fatal("active source retained an old idle deadline")
+	}
+	delete(s.subs, "new")
+	if s.retireIfIdle(now.Add(4*time.Minute)) || !s.retireIfIdle(now.Add(6*time.Minute)) || m.sessions[s.id] != nil {
+		t.Fatal("expired source was not released")
+	}
+}
+
 func (f *testSource) Refresh(context.Context) (bool, error) { return false, nil }
 func (f *testSource) Read(_ context.Context, after uint64, scope Scope) ([]Wire, error) {
 	f.mu.Lock()
@@ -103,6 +127,15 @@ func TestLateJoinCatchupGapAndUnpublishedTerminal(t *testing.T) {
 		t.Fatal(w)
 	}
 	m.Unsubscribe("a", "s1")
+	if err := m.Subscribe(ctx, "b", "u", "s1", Scope{Context: true, Tokens: true}, 0); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	retained := m.sessions["s1"] == s
+	m.mu.Unlock()
+	if !retained {
+		t.Fatal("next question rebuilt the shared source")
+	}
 }
 func TestRevocationAndSlowSubscriberDoNotBlockAnotherViewer(t *testing.T) {
 	mini := miniredis.RunT(t)

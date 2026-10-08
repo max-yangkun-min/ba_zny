@@ -55,6 +55,7 @@ type session struct {
 	subs        map[string]*subscription
 	done        chan struct{}
 	streamCache map[string]streamRead
+	idleSince   time.Time
 }
 type batch struct {
 	events   []Wire
@@ -216,18 +217,37 @@ func (s *session) run() {
 				cmd.done <- err
 			}
 		case <-s.wake:
-			s.pollAll()
+			if len(s.subs) > 0 {
+				s.pollAll()
+			}
 		case <-tick.C:
-			s.pollAll()
+			if len(s.subs) > 0 {
+				s.pollAll()
+			}
 		}
-		s.manager.mu.Lock()
-		if len(s.subs) == 0 && len(s.commands) == 0 {
-			delete(s.manager.sessions, s.id)
-			s.manager.mu.Unlock()
+		if s.retireIfIdle(time.Now()) {
 			return
 		}
-		s.manager.mu.Unlock()
 	}
+}
+
+// A short thinking pause keeps the same P3 reducer and step index. Delivery
+// cursors and authorization belong to subscriptions and are always recreated.
+func (s *session) retireIfIdle(now time.Time) bool {
+	s.manager.mu.Lock()
+	defer s.manager.mu.Unlock()
+	if len(s.subs) > 0 || len(s.commands) > 0 {
+		s.idleSince = time.Time{}
+		return false
+	}
+	if s.idleSince.IsZero() {
+		s.idleSince = now
+	}
+	if now.Sub(s.idleSince) < 2*time.Minute {
+		return false
+	}
+	delete(s.manager.sessions, s.id)
+	return true
 }
 
 // Sender cleanup only applies to the subscription that encountered the failure.
