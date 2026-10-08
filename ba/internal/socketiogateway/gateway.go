@@ -44,7 +44,7 @@ type peer struct {
 	socket          *socket.Socket
 	worker, user    string
 	generation      atomic.Value
-	deliveryPending atomic.Bool
+	deliveryPending sync.Map // session ID -> one outstanding diagnostic ACK
 	runnerWrite     sync.Mutex
 	session         map[string]any
 	owners          map[string]string // owner URL -> business generation; guarded by g.mu

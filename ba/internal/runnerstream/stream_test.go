@@ -331,3 +331,68 @@ func TestCancelledInitialReadDoesNotInstallSender(t *testing.T) {
 		t.Fatal("valid subscription did not send")
 	}
 }
+
+type timingSource struct{ testSource }
+
+func (s *timingSource) Observe(Wire, []Wire) func(bool) { return func(bool) {} }
+
+func TestDeliveryObserverOnlyForLiveOwner(t *testing.T) {
+	mini := miniredis.RunT(t)
+	ctx := context.Background()
+	opts := &redis.Options{Addr: mini.Addr()}
+	r := redis.NewClient(opts)
+	defer r.Close()
+	add := func(n int) {
+		raw, _ := json.Marshal(Wire{"session_id": "s1", "kind": "llm_delta", "step_log_seq": 1, "delta_seq": n, "payload": Wire{"content": "x"}})
+		if err := r.XAdd(ctx, &redis.XAddArgs{Stream: key("s1"), Values: map[string]any{"payload": string(raw)}}).Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(1)
+	type delivery struct {
+		sid                string
+		replayed, observed bool
+	}
+	ch := make(chan delivery, 10)
+	m := New(ctx, opts, func(string) Source { return &timingSource{} }, func(_ context.Context, user, _ string) (string, error) { return user, nil }, func(_ context.Context, sid, _ string, events []Wire, replayed bool, ack func(bool)) error {
+		for _, event := range events {
+			if event["type"] == "log:delta" {
+				ch <- delivery{sid, replayed, ack != nil}
+				break
+			}
+		}
+		return nil
+	}, func(string) {})
+	defer m.Close()
+	for _, user := range []string{"owner", "viewer"} {
+		if err := m.Subscribe(ctx, user, user, "s1", Scope{Context: user == "owner", Tokens: true}, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	receiveDelivery := func() delivery {
+		select {
+		case d := <-ch:
+			return d
+		case <-time.After(2 * time.Second):
+			t.Fatal("missing delta")
+			return delivery{}
+		}
+	}
+	for i := 0; i < 2; i++ {
+		d := receiveDelivery()
+		if !d.replayed || d.observed {
+			t.Fatal("replay measured", d)
+		}
+	}
+	add(2)
+	m.mu.Lock()
+	s := m.sessions["s1"]
+	m.mu.Unlock()
+	s.wake <- struct{}{}
+	for i := 0; i < 2; i++ {
+		d := receiveDelivery()
+		if d.replayed || d.observed != (d.sid == "owner") {
+			t.Fatal("incorrect live observer", d)
+		}
+	}
+}

@@ -17,51 +17,7 @@ import (
 func (g *Gateway) ConfigureSession(options runnerstream.Factory, access runnerstream.Access, route func(context.Context, string) (string, error), redisOptions *redis.Options) {
 	g.route = route
 	g.runner = runnerstream.New(g.ctx, redisOptions, options, access, func(ctx context.Context, sid, id string, events []map[string]any, replayed bool, delivered func(bool)) error {
-		g.mu.RLock()
-		p := g.peers[sid]
-		g.mu.RUnlock()
-		if p == nil {
-			return errors.New("socket closed")
-		}
-		p.runnerWrite.Lock()
-		defer p.runnerWrite.Unlock()
-		// Do not drain our bounded queue into Engine.IO's unbounded write buffer.
-		deadline := time.NewTimer(5 * time.Second)
-		defer deadline.Stop()
-		tick := time.NewTicker(20 * time.Millisecond)
-		defer tick.Stop()
-		for !p.socket.Conn().Transport().Writable() {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-deadline.C:
-				return errors.New("slow socket")
-			case <-tick.C:
-			}
-		}
-		payload := map[string]any{"session_id": id, "events": events, "replayed": replayed}
-		if delivered == nil || !p.deliveryPending.CompareAndSwap(false, true) {
-			return p.socket.Emit("turn:events", payload)
-		}
-		return p.socket.Timeout(30*time.Second).Emit("turn:events", payload, socket.Ack(func(values []any, err error) {
-			p.deliveryPending.Store(false)
-			if err != nil {
-				return
-			}
-			if len(values) > 0 {
-				if result, ok := values[0].(map[string]any); ok && result["delivered"] == false {
-					return
-				}
-			}
-			go func() {
-				ctx, cancel := context.WithTimeout(g.ctx, 5*time.Second)
-				defer cancel()
-				level, err := access(ctx, p.user, id)
-				if err == nil && level == "owner" {
-					delivered(true)
-				}
-			}()
-		}))
+		return g.sendRunner(ctx, sid, id, events, replayed, delivered, access)
 	}, func(sid string) {
 		g.mu.RLock()
 		p := g.peers[sid]
@@ -71,6 +27,63 @@ func (g *Gateway) ConfigureSession(options runnerstream.Factory, access runnerst
 		}
 	})
 }
+func (g *Gateway) sendRunner(ctx context.Context, sid, id string, events []map[string]any, replayed bool, delivered func(bool), access runnerstream.Access) error {
+	g.mu.RLock()
+	p := g.peers[sid]
+	g.mu.RUnlock()
+	if p == nil {
+		return errors.New("socket closed")
+	}
+	p.runnerWrite.Lock()
+	defer p.runnerWrite.Unlock()
+	// Do not drain our bounded queue into Engine.IO's unbounded write buffer.
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for !p.socket.Conn().Transport().Writable() {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline.C:
+			return errors.New("slow socket")
+		case <-tick.C:
+		}
+	}
+	payload := map[string]any{"session_id": id, "events": events, "replayed": replayed}
+	if delivered == nil {
+		return p.socket.Emit("turn:events", payload)
+	}
+	// One unacknowledged measurement per connection/session; other sessions
+	// and subsequent answer frames keep flowing independently.
+	if _, pending := p.deliveryPending.LoadOrStore(id, struct{}{}); pending {
+		return p.socket.Emit("turn:events", payload)
+	}
+	err := p.socket.Timeout(30*time.Second).Emit("turn:events", payload, socket.Ack(func(values []any, err error) {
+		p.deliveryPending.Delete(id)
+		if err != nil {
+			return
+		}
+		if len(values) > 0 {
+			if result, ok := values[0].(map[string]any); ok && result["delivered"] == false {
+				return
+			}
+		}
+		go func() {
+			ctx, cancel := context.WithTimeout(g.ctx, 5*time.Second)
+			defer cancel()
+			level, err := access(ctx, p.user, id)
+			if err == nil && level == "owner" {
+				delivered(true)
+			}
+		}()
+	}))
+	if err != nil {
+		p.deliveryPending.Delete(id)
+	}
+	return err
+}
+
 func sessionID(event string, args []any) string {
 	if !(strings.HasPrefix(event, "chat:") || strings.HasPrefix(event, "session:")) {
 		return ""
